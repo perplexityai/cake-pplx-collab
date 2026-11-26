@@ -232,6 +232,25 @@
       ]
     },
     {
+      "arch": "sm_107a",
+      "closure_sha256": "e3a64e9ac3ae28d19f348e2ff0bcda745721ba953d72b3a4d03bc9ee06309dfd",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_clamped_swiglu_det_train_98acff99e692980b9b45_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_clamped_swiglu_det_train_98acff99e692980b9b45_sm_107a.so",
+      "sha256": {
+        "csrc/cake_clamped_swiglu_det_train_98acff99e692980b9b45_binding.cu": "6a01992fb19661d153cc50afc8b29c9b341dba4191742f584de97e0c03846227",
+        "csrc/cake_clamped_swiglu_det_train_98acff99e692980b9b45_kernel.cu": "727dad1cfeb9bd1c8c2a54c4bd0186e41c6af09d853f593597f03219b800509a"
+      },
+      "sources": [
+        "csrc/cake_clamped_swiglu_det_train_98acff99e692980b9b45_kernel.cu",
+        "csrc/cake_clamped_swiglu_det_train_98acff99e692980b9b45_binding.cu"
+      ]
+    },
+    {
       "arch": "sm_100a",
       "closure_sha256": "926fa846f6230ddc1dedcf04549cd326187729f64ab41343f89d43bbd89b55fa",
       "entry": "run",

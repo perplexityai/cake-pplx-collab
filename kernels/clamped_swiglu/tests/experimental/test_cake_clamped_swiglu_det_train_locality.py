@@ -14,14 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 Tests of the ``locality="domain"`` route of the Cake routed-expert clamped SwiGLU training kernels: the
-locality-domain twin of the forward on SM107 (R200), the memory whose chunks alternate between the two dies
-(``cake_clamped_swiglu_det_train_domain_empty``), the route's plans
+locality-domain twins of the forward and the weighted backward on SM107 (R200), the memory whose chunks alternate
+between the two dies (``cake_clamped_swiglu_det_train_domain_empty``), the route's plans
 (``cake_clamped_swiglu_det_train_forward_domain_plan``, ``..._backward_domain_plan``) and
-``cake_clamped_swiglu_det_train_domain_release``.  The backward stages have no twin: with ``"domain"`` they run their
-``"off"`` programs (reason ``arch``).
+``cake_clamped_swiglu_det_train_domain_release``.  The unweighted backward has no twin: with ``"domain"`` it runs its
+``"off"`` program (reason ``arch``).
 
-The ``cpu_only`` tests check the pure parts: the twin record serves its role and never enters the row-count route or the
-fine window, with the measured first rows per SM, and the backward stages have no twin record; the item decode covers
+The ``cpu_only`` tests check the pure parts: each twin record serves its role and never enters the row-count route or
+the fine window, with the measured first rows per SM, and the unweighted backward has none; the item decode covers
 every row exactly once against the kernel's formulas (``cake_jit.domain_items``, ``domain_item_rows``), and at
 ``DOMAIN_MAX_ROWS`` rows from the last slot of a chunk gives a pure-Python reference's item counts and rows with every
 index in 32 bits; the grid (and the backend's grid of the twin against it); where a tensor lies in a range of that
@@ -32,7 +32,14 @@ launch it keeps in a checkpoint's recomputation (the common call's arguments, it
 when it runs, its stream's workspace dropped when it raises); the first row counts a forward call can reach before its
 placement is read (``_floors``), a call below them that reads neither the registry nor the SM table, takes no claim
 counters and launches what the ``"off"`` step launches, and a grid of row counts, classes and memory on which the plan
-keeps its reasons and the step and the full checks' path launch what it names; the plan's keys;
+keeps its reasons and the step and the full checks' path launch what it names; the weighted backward step's own
+routing of a common call against the route, the plan and the full checks' path (every BF16 operand placed in one pass,
+the overlap test of buffers in other ranges than the inputs' with only the FP32 pairs, overlaps of every kind), its
+first row counts (``_backward_floors``) and a call below them that reads no registry; the claim home rule (the
+package runtime's ``flip_table`` per die class and its refusals, a registry error for a rule outside its vocabulary,
+``home_table`` per die class of the runtime's forced tables, ``home_table`` and ``home_argument`` made once per device
+and rule) and the SM table each twin takes (the backward's under its record's rule, the forward's the probed one); the
+plans' keys and the backward plan's ``adopt``;
 ``locality`` validation (a non-``str`` is a ``TypeError``, another string a ``ValueError``, before any other check);
 ``"off"`` imports no domain module; the signatures (``locality="off"`` the last keyword of the steps and the autograd
 entry; each plan's signature its step's without ``locality``); and, against a fake driver, the unwind of a mapping that
@@ -49,9 +56,12 @@ The GPU tests (every architecture) check that ``"domain"`` on ordinary memory ru
 tests (skipped elsewhere; an SM107 whose driver reports fewer than two locality domains fails them) check the helper's
 chunks lie in their dies, the refusal and the deferred free during a capture, the twin's bytes against the ``"off"``
 bytes, merged and split, at four phases (row 0 at the start of a die-0 chunk, inside a chunk, in a die-1 chunk, a row
-slice), on grids of 1 and 3 CTAs and the host's grid, in both classes; the backward, weighted and unweighted, on that
-memory (its ``"off"`` program, reason ``arch``); each step running what its plan names, common calls and others, at
-every reason of the route and in both classes; with the shipped first rows, at the ``homed`` first row count, the
+slice), on grids of 1 and 3 CTAs and the host's grid, in both classes, for both twins; the unweighted backward on that
+memory (its ``"off"`` program, reason ``arch``); the weighted backward's twin under a claim home rule (the bits of
+``"off"``, the home table made once, for the shipped rule and others); each step running what its plan names,
+common calls and others, at every reason of the route and in both classes; with the shipped first rows, the forward's
+twin at its first row counts and the weighted backward's at its ``homed`` one, which a row fewer and a call with new
+gradients (class ``anchor``) never take; at the forward's ``homed`` first row count, the
 autograd entry (plain and checkpointed) and a forward without ``out`` reading no registry and running the ``"off"``
 program, and a forward whose ``out`` lies in the anchor's row frame running its twin; the claim counters left zero, a
 launch that raises (in the step's own frame, in a call the step checks in full and in a held launch), two streams, CUDA
@@ -99,12 +109,33 @@ ARCH = "sm_107a"
 I = 2304
 L = 10.0
 STAGES = ("fwd", "bwd", "bwd_unweighted")
-# The twin and its build: the forward's (a row a warp, 4 rows an item, 5 CTAs an SM).  The backward stages have none:
-# with ``"domain"`` they run their ``"off"`` programs.
-TWINS = {"fwd": {"block": 128, "item_rows": 4, "ctas_per_sm": 5}}
-NO_TWIN = ("bwd", "bwd_unweighted")
-# The measured first rows per SM of the twin, per class (a literal copy: a record that drifts fails here).
-FIRST_ROWS = {"fwd": {ARCH: {"homed": 112, "anchor": 128}}}
+# The twins and their builds: the forward's (a row a warp, 4 rows an item, 5 CTAs an SM) and the weighted backward's
+# relay program's (a row a CTA of 3 warps, 2 rows an item, 9 CTAs an SM).  The unweighted backward has none: with
+# ``"domain"`` it runs its ``"off"`` program.
+TWINS = {
+    "fwd": {"block": 128, "item_rows": 4, "ctas_per_sm": 5},
+    "bwd": {"block": 96, "item_rows": 2, "ctas_per_sm": 9},
+}
+NO_TWIN = ("bwd_unweighted",)
+# The first rows per SM of each twin, per class, as its record states them (a literal copy: a record that drifts
+# fails here).  The weighted backward's twin has none for class ``anchor``, so a call of that class never runs it.
+FIRST_ROWS = {"fwd": {ARCH: {"homed": 112, "anchor": 128}}, "bwd": {ARCH: {"homed": 696, "anchor": None}}}
+# The first rows per SM the route tests give the weighted backward's twin (fixture ``bwd_routed``), a test value below
+# the shipped ``homed`` one.
+BWD_FIRST_ROWS = {"homed": 464, "anchor": None}
+# The weighted backward twin's claim home rule, its record's ``claim_home``: the home bit set on half the dies'
+# difference in SMs (rounded half up) of the die with more SMs, supplemental SMs first, then the highest ranks.
+CLAIM_HOME = {"shift": 28, "rule": "surplus", "num": 1, "den": 2, "order": "supplemental"}
+# The SMs that rule marks per die class (dies of n0 and n1 SMs).
+CLAIM_HOME_FLIPS = {
+    (106, 106): 0,
+    (100, 112): 6,
+    (112, 100): 6,
+    (102, 110): 4,
+    (110, 102): 4,
+    (104, 108): 2,
+    (108, 104): 2,
+}
 # The chunk of each helper width, the slots of a chunk and of a row.
 CHUNK = {I: 2097152, 2 * I: 4194304}
 SLOTS = 4096
@@ -135,6 +166,8 @@ PLAN_KEYS = {
     "homed",
     "outputs",
 }
+# A backward plan's keys: a plan's, and ``adopt``.
+BACKWARD_PLAN_KEYS = PLAN_KEYS | {"adopt"}
 
 
 def _twin(stage: str) -> str:
@@ -156,10 +189,28 @@ def _assert_same(what: str, got, want) -> None:
 
 
 def _clear_twin_caches() -> None:
-    """Drop the backend's twins and the first row counts the forward step keeps of each (``_FLOORS``): after a change
-    of the first rows per SM, the architecture or the SM count, the next call makes them again."""
+    """Drop the backend's twins, the first row counts the steps keep of each (``_FLOORS``, ``_BACKWARD_FLOORS``) and the
+    weighted backward twin's SM table (``_BACKWARD_TABLES``): after a change of the first rows per SM, the architecture,
+    the SM count, the SM table or the twin's claim home rule, the next call makes them again."""
     pkg._twin.cache_clear()
     pkg._FLOORS.clear()
+    pkg._BACKWARD_FLOORS.clear()
+    pkg._BACKWARD_TABLES.clear()
+
+
+@pytest.fixture
+def bwd_routed(monkeypatch):
+    """The weighted backward twin's first rows per SM set to ``BWD_FIRST_ROWS`` (``homed`` below the shipped one,
+    ``anchor`` none, as shipped), the twin caches cleared before and after."""
+    monkeypatch.setitem(cake_jit.DOMAIN_FIRST_ROWS_PER_SM["bwd"], ARCH, dict(BWD_FIRST_ROWS))
+    _clear_twin_caches()
+    yield BWD_FIRST_ROWS
+    _clear_twin_caches()
+
+
+def _flips(words: list[int]) -> list[int]:
+    """The SM ids whose word sets the home bit."""
+    return [sm for sm, word in enumerate(words) if word >> locality.ENTRY_HOME_SHIFT & 1]
 
 
 # --------------------------------------------------------------------------- CPU-only: the registry and the decode
@@ -167,10 +218,10 @@ def _clear_twin_caches() -> None:
 
 @pytest.mark.cpu_only
 def test_twin_records_serve_their_roles() -> None:
-    """The forward's twin, on SM107 only, in the forward's locality-domain role, with the forward's lane layout, its
-    grid rule, its claim workspace (one ``uint32`` word a die, re-armed by the kernel) and the measured first rows per
-    SM; the backward stages have no twin.  ``route`` and ``fine`` never name the twin, so the ``"off"`` route is the
-    0.1.10 route."""
+    """Each twin (the forward's and the weighted backward's), on SM107 only, in its stage's locality-domain role, with
+    its base program's lane layout, its grid rule, its claim workspace (one ``uint32`` word a die, re-armed by the
+    kernel) and the measured first rows per SM; the unweighted backward has no twin.  ``route`` and ``fine`` never name
+    a twin, so the ``"off"`` route is the 0.1.10 route."""
     assert cake_jit.DOMAIN == "_domain"
     assert tuple(cake_jit.DOMAIN_REASONS) == REASONS
     assert tuple(cake_jit.DOMAIN_CLASSES) == ("homed", "anchor")
@@ -199,6 +250,7 @@ def test_twin_records_serve_their_roles() -> None:
             "row_slots": 9,
         }
         assert record["first_rows_per_sm"] == FIRST_ROWS[stage]
+        assert record.get("claim_home") == (CLAIM_HOME if stage == "bwd" else None)
         assert cake_jit.domain_rule(name, ARCH) == (12, facts["item_rows"], facts["ctas_per_sm"])
         for arch in ("sm_100a", "sm_103a"):
             with pytest.raises(RuntimeError, match="vocabulary"):
@@ -207,10 +259,11 @@ def test_twin_records_serve_their_roles() -> None:
         for arch in ("sm_100a", "sm_103a"):
             assert cake_jit.domain_program(stage, arch) is None
         base = {"lanes": 32, "rows_per_thread": 1, "width_bits": 128}
-        assert cake_jit.BUILD_OF[stage + "_domain"] == base
+        assert cake_jit.BUILD_OF[stage + "_domain"] == (base if stage == "fwd" else {**base, "tasks_per_row": 3})
         with pytest.raises(ValueError, match="twin"):
             cake_jit.grid(name, 1)
     assert cake_jit.DOMAIN_FIRST_ROWS_PER_SM == FIRST_ROWS
+    assert cake_jit.CLAIM_HOME_ROLES == ("bwd_domain",)
     for stage in STAGES:
         for arch in cake_jit.ARCHES:
             for sm_count in (148, 152, 208, 212):
@@ -245,6 +298,34 @@ def test_a_twin_record_outside_the_vocabulary_is_refused(change, monkeypatch) ->
         record[key] = {**record[key], **value} if key != "first_rows_per_sm" else value
     monkeypatch.setitem(cake_jit.MODULES, name, record)
     with pytest.raises(RuntimeError, match="vocabulary"):
+        cake_jit.domain_rule(name, ARCH)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    ("stage", "home"),
+    [
+        ("bwd", None),
+        ("bwd", {**CLAIM_HOME, "shift": 20}),
+        ("bwd", {**CLAIM_HOME, "num": 3}),
+        ("bwd", {**CLAIM_HOME, "order": "rank"}),
+        ("bwd", {**CLAIM_HOME, "dir": "01"}),
+        ("bwd", [("shift", 28)]),
+        ("fwd", CLAIM_HOME),
+    ],
+    ids=["bwd_none", "bwd_shift_20", "bwd_num_above_den", "bwd_order_rank", "bwd_extra_key", "bwd_a_list", "fwd_any"],
+)
+def test_a_claim_home_rule_outside_the_vocabulary_is_a_registry_error(stage, home, monkeypatch) -> None:
+    """The weighted backward's twin states a claim home rule the package runtime's ``flip_table`` knows, and no other
+    twin states one (``cake_jit.CLAIM_HOME_ROLES``): anything else is a registry error naming the record."""
+    name = _twin(stage)
+    record = dict(cake_jit.MODULES[name])
+    if home is None:
+        record.pop("claim_home", None)
+    else:
+        record["claim_home"] = home
+    monkeypatch.setitem(cake_jit.MODULES, name, record)
+    with pytest.raises(RuntimeError, match=f"{name}.*vocabulary"):
         cake_jit.domain_rule(name, ARCH)
 
 
@@ -556,7 +637,7 @@ def _route(stage, rows, anchor, others=(), outputs=(), inputs=None, callers=()):
 
 
 @pytest.mark.cpu_only
-def test_the_route_reasons_in_order(fake_r200, monkeypatch) -> None:
+def test_the_route_reasons_in_order(fake_r200, bwd_routed, monkeypatch) -> None:
     """Each reason of the route in its order, each the first that holds: ``arch``, ``size`` (below the lower first row
     count, or past ``DOMAIN_MAX_ROWS``), ``sm_table``, ``input_memory``, ``input_layout``, ``overlap``, then for a
     class without a first row count the first operand outside the anchor's row frame (``input_phase``,
@@ -580,7 +661,7 @@ def test_the_route_reasons_in_order(fake_r200, monkeypatch) -> None:
     # below the lower of the two, and past the most rows
     assert _route("fwd", 112 * sms - 1, anchor, outputs=(("h", h),), callers=(h,))[1:3] == ("size", None)
     assert _route("fwd", 2**27 + 1, anchor, outputs=(("h", h),), callers=(h,))[1] == "size"
-    # arch: another architecture, and the backward stages, which have no twin
+    # arch: another architecture, and the unweighted backward, which has no twin
     for stage in NO_TWIN:
         assert _route(stage, R, anchor)[1] == "arch"
     monkeypatch.setattr(pkg, "device_arch", lambda index: "sm_100a")
@@ -625,6 +706,35 @@ def test_the_route_reasons_in_order(fake_r200, monkeypatch) -> None:
     assert found[1:3] == ("out_memory", "anchor")
     assert _route("fwd", R2, gate2, others=(("up", up2),), outputs=(("h", None),))[1:3] == ("no_out", "anchor")
     assert _route("fwd", R2 - 1, gate2, others=(("up", up2),), outputs=homed2, callers=(h2,))[1:3] == ("size", None)
+    # the weighted backward (the route tests' first rows: no anchor row count), so its first operand outside the frame
+    # names the reason
+    R3 = BWD_FIRST_ROWS["homed"] * sms
+    big = FakeTensor(merged, (R3, 2 * I))
+    dh3 = FakeTensor(other, (R3, I))
+    d = FakeTensor(fake_r200.add(2 * I, 600), (R3, 2 * I))
+    homed3 = (("d_gate_up", d),)
+    found = _route("bwd", R3, big, others=(("dh", dh3),), outputs=homed3, callers=(d,))
+    assert found[1:] == ("placed", "homed", (0, 0), {"gate_up": True, "dh": True, "d_gate_up": True})
+    assert found[0].name == _twin("bwd")
+    torch_dh = FakeTensor(9 * BASE, (R3, I))
+    assert _route("bwd", R3, big, others=(("dh", torch_dh),), outputs=homed3, callers=(d,))[1:3] == (
+        "input_phase",
+        "anchor",
+    )
+    torch_out = FakeTensor(9 * BASE, (R3, 2 * I))
+    found = _route("bwd", R3, big, others=(("dh", dh3),), outputs=(("d_gate_up", torch_out),), callers=(torch_out,))
+    assert found[1:3] == ("out_memory", "anchor")
+    assert _route("bwd", R3, big, others=(("dh", dh3),), outputs=(("d_gate_up", None),))[1:3] == ("no_out", "anchor")
+    # a dh of another phase (a row later) is outside the frame too
+    late = FakeTensor(other + 9 * 512, (R3, I))
+    assert _route("bwd", R3, big, others=(("dh", late),), outputs=homed3, callers=(d,))[1] == "input_phase"
+    assert _route("bwd", R3 - 1, big, others=(("dh", dh3),), outputs=homed3, callers=(d,))[1:3] == ("size", None)
+    # a weight gradient over the weight meets an input
+    weight = FakeTensor(10 * BASE, (R3,), size=4)
+    found = _route(
+        "bwd", R3, big, others=(("dh", dh3),), outputs=homed3, inputs=(big, dh3, weight), callers=(d, weight)
+    )
+    assert found[1] == "overlap"
 
 
 @pytest.mark.cpu_only
@@ -1198,6 +1308,652 @@ def test_the_floors_are_the_twins_first_row_counts(fake_r200, monkeypatch) -> No
     monkeypatch.setattr(pkg, "device_arch", lambda index: "sm_100a")
     _clear_twin_caches()
     assert pkg._floors(0) == (most, most, None)
+    _clear_twin_caches()
+
+
+@pytest.mark.cpu_only
+def test_the_backward_floors_are_the_twins_first_row_counts(fake_r200, monkeypatch) -> None:
+    """``_backward_floors`` keeps per device ``(the lower of the two first row counts, the anchor class's, the
+    twin)`` of the weighted backward's twin, each ``rows_per_sm * SMs`` of the device as the twin computes it,
+    ``MAX_ROWS`` for a class without one (``anchor`` as shipped), and ``(MAX_ROWS, MAX_ROWS, None)`` on an
+    architecture without a twin."""
+    most = cake_jit.MAX_ROWS
+    for sms in (212, 148, 7):
+        properties = SimpleNamespace(multi_processor_count=sms)
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index, p=properties: p)
+        for firsts, want in (
+            (FIRST_ROWS["bwd"][ARCH], (696 * sms, most)),
+            (BWD_FIRST_ROWS, (464 * sms, most)),
+            ({"homed": 1, "anchor": None}, (sms, most)),
+            ({"homed": None, "anchor": 3}, (3 * sms, 3 * sms)),
+            ({"homed": 2, "anchor": 3}, (2 * sms, 3 * sms)),
+            ({"homed": None, "anchor": None}, (most, most)),
+        ):
+            monkeypatch.setitem(cake_jit.DOMAIN_FIRST_ROWS_PER_SM["bwd"], ARCH, firsts)
+            _clear_twin_caches()
+            twin = pkg._twin("bwd", 0)
+            got = pkg._backward_floors(0)
+            assert got == (*want, twin) and pkg._BACKWARD_FLOORS[0] == got, (sms, firsts)
+            assert twin.name == _twin("bwd")
+    monkeypatch.setattr(pkg, "device_arch", lambda index: "sm_100a")
+    _clear_twin_caches()
+    assert pkg._backward_floors(0) == (most, most, None)
+    _clear_twin_caches()
+
+
+def _backward_args(dh, first, up, weight, d_first, d_up, d_weight) -> tuple:
+    """The positional arguments of the backward steps (``limit`` ``L``, not rounded)."""
+    return (dh, first, up, weight, L, d_first, d_up, d_weight, False)
+
+
+def _same_arguments(what: str, got: tuple, want: tuple, new: set) -> None:
+    """Two launches' arguments are the same objects and values, but at the positions ``new``: a new output each call
+    allocates, compared by its shape and dtype."""
+    assert len(got) == len(want), what
+    for i, (a, b) in enumerate(zip(got, want)):
+        if i in new:
+            assert type(a) is type(b) is CudaFake and (a.shape, a.dtype) == (b.shape, b.dtype) and a is not b, (what, i)
+        elif type(a) in (int, float, tuple):
+            assert type(a) is type(b) and a == b, (what, i)
+        else:
+            assert a is b, (what, i)
+
+
+# The positions of the weighted backward twin's arguments the checks below read: the gradients, the row count, the
+# first slot and die, the SM table, and the grid (the last three).
+TWIN_D_FIRST, TWIN_D_UP, TWIN_D_WEIGHT, TWIN_ROWS, TWIN_PLACE, TWIN_TABLE = 4, 5, 6, 7, slice(17, 19), 21
+
+
+def _new_positions(weighted: bool, merged: bool, d_first: bool, d_up: bool, d_weight: bool) -> set:
+    """The positions of the new outputs among a backward launch's base arguments (the weighted ones: ``gate, up, dh,
+    w, d_gate, d_up, d_weight, ...``; the unweighted ones without ``w`` and ``d_weight``): ``d_first``, ``d_up``
+    (the merged gradient again for a merged input) and ``d_weight`` say which are new."""
+    at = 4 if weighted else 3
+    new = set()
+    if d_first:
+        new |= {at, at + 1} if merged else {at}
+    if not merged and d_up:
+        new.add(at + 1)
+    if weighted and d_weight:
+        new.add(at + 2)
+    return new
+
+
+@pytest.mark.cpu_only
+def test_the_backward_step_routes_as_the_route_and_the_plan(cpu_domain_reads, monkeypatch) -> None:
+    """The backward step's own routing of a common call (plain contiguous operands, checked and routed in its frame:
+    every BF16 operand placed in one pass over the registry, the C12 test of the caller's buffers with only the FP32
+    pairs when every BF16 buffer lies in a range no BF16 input lies in) makes the decision of ``_domain_route`` and of
+    the plan for every reason and class, without a GPU (a fake registry and fake tensors), as the full checks' path
+    does: the weighted backward's twin, at the route's place, on the plan's grid, with the device's SM table as its
+    FFI entry takes it, exactly when the route places the call, else the ``"off"`` program, with the same arguments
+    in both paths.  The cases hold caller's buffers in the anchor's row frame (in their own ranges, a later frame of
+    an input's range, over an input), new and ordinary buffers, ``dh`` and the up outside the frame, the anchor outside
+    helper memory, off a slot or in a range whose chunk is not whole slots, and FP32 operands that meet: the weight
+    gradient over the weight or ``dh``, the weight over a gradient buffer.  The first rows per SM are set per class
+    (the shipped ones, the route tests' ``homed`` one, each alone, both).  The plan's ``adopt`` is the SMs the twin's
+    SM table marks on the domain route (none on this table), else None."""
+    c = cpu_domain_reads
+    sms = c.sm_count
+    merged_base, gate_base, up_base, dh_base, dm_base, dg_base, du_base = (
+        c.add(width, 600) for width in (2 * I, I, I, I, 2 * I, I, I)
+    )
+    odd = CHUNK[I] + 2048
+    odd_base = BASE * 60
+    memory._register(0, odd_base, 600 * odd, odd, 0)
+    seen: collections.Counter = collections.Counter()
+
+    def check(what, rows, dh, first, up, weight, d_first, d_up, d_weight):
+        stage = "bwd" if weight is not None else "bwd_unweighted"
+        label = "gate_up" if up is None else "gate"
+        others = (("dh", dh),) if up is None else (("up", up), ("dh", dh))
+        outputs = (("d_gate_up", d_first),) if up is None else (("d_gate", d_first), ("d_up", d_up))
+        callers = (d_first, d_up, d_weight)
+        route = pkg._domain_route(stage, 0, rows, (label, first), others, outputs, (first, up, dh, weight), callers)
+        plan = backward_plan(
+            dh, first, up, weight, limit=L, grad_gate_up_or_gate=d_first, grad_up=d_up, grad_weight=d_weight
+        )
+        assert (plan["stage"], plan["reason"], plan["class"]) == (stage, *route[1:3]), (what, plan, route[1:3])
+        assert set(plan) == BACKWARD_PLAN_KEYS and plan["adopt"] == (None if route[0] is None else 0), (what, plan)
+        new = _new_positions(weight is not None, up is None, d_first is None, d_up is None, d_weight is None)
+        launched = {}
+        for path, step in (("step", pkg._backward_step_domain), ("full checks", pkg._backward_domain)):
+            for log in (c.claims, c.twin_launches, c.launches, c.launcher.calls):
+                log.clear()
+            where = f"{what}: {path}"
+            result = step(*_backward_args(dh, first, up, weight, d_first, d_up, d_weight))
+            for got, given in zip(result, callers):
+                assert given is None or got is given, where
+            if route[0] is None:
+                assert plan["route"] == "plain" and not c.twin_launches and not c.claims, where
+                if path == "step":
+                    (arguments,) = c.launches
+                    assert not c.launcher.calls and arguments[-3:] == plan["grid"], where
+                    launched[path] = arguments[:-3]
+                else:
+                    (arguments,) = c.launcher.calls
+                    assert not c.launches and (arguments[0], 1, 1) == plan["grid"], where
+                    launched[path] = arguments[1:]
+            else:
+                twin = route[0]
+                ((name, arguments),) = c.twin_launches
+                assert name == twin.name == plan["program"] and c.claims == [(0, twin.words)], where
+                assert not (c.launches or c.launcher.calls), where
+                assert len(arguments) == len(pkg._DOMAIN_ARGUMENTS["bwd"]) + 3, where
+                assert arguments[TWIN_ROWS] == rows and tuple(arguments[TWIN_PLACE]) == route[3], where
+                assert route[3] == (plan["first_slot"], plan["first_die"]) and arguments[-3:] == plan["grid"], where
+                assert arguments[TWIN_TABLE] is pkg._BACKWARD_TABLES[0], where
+                assert arguments[TWIN_D_FIRST] is result[0] and arguments[TWIN_D_WEIGHT] is result[2], where
+                launched[path] = arguments
+        _same_arguments(what, launched["step"], launched["full checks"], new)
+        seen[route[1]] += 1
+        seen[f"{route[1]} {route[2]}"] += 1
+
+    def cases(rows, row0):
+        """``(what, dh, first, up, weight, d_first, d_up, d_weight)`` of each layout, the operands at row ``row0`` of
+        their ranges."""
+        weight = CudaFake(ORDINARY + (1 << 40), (rows,), torch.float32)
+        d_weight = CudaFake(ORDINARY + (5 << 40), (rows,), torch.float32)
+        dh = CudaFake(dh_base + row0 * 9 * 512, (rows, I))
+        merged = CudaFake(merged_base + row0 * 9 * 1024, (rows, 2 * I))
+        gate = CudaFake(gate_base + row0 * 9 * 512, (rows, I))
+        up = CudaFake(up_base + row0 * 9 * 512, (rows, I))
+        d_merged = CudaFake(dm_base + row0 * 9 * 1024, (rows, 2 * I))
+        d_gate = CudaFake(dg_base + row0 * 9 * 512, (rows, I))
+        d_up = CudaFake(du_base + row0 * 9 * 512, (rows, I))
+        ordinary = CudaFake(ORDINARY + (2 << 40), (rows, I))
+        # a whole number of row frames (8,192 rows: 9 slots a row, 8,192 slots two chunks) past the call's rows
+        later = -(-rows // 8192) * 8192
+        for name, first, second, d_first, d_second in (
+            ("merged", merged, None, d_merged, None),
+            ("split", gate, up, d_gate, d_up),
+        ):
+            unit = 1024 if second is None else 512  # the bytes of a slot of the first's range
+            yield f"{name} homed", dh, first, second, weight, d_first, d_second, d_weight
+            yield f"{name} homed, new d_weight", dh, first, second, weight, d_first, d_second, None
+            yield f"{name} unweighted", dh, first, second, None, d_first, d_second, None
+            yield f"{name} new d_first", dh, first, second, weight, None, d_second, d_weight
+            yield (
+                f"{name} ordinary d_first",
+                dh,
+                first,
+                second,
+                weight,
+                CudaFake(ORDINARY + (3 << 40), first.shape),
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} d_first in an odd range",
+                dh,
+                first,
+                second,
+                weight,
+                CudaFake(odd_base, first.shape),
+                d_second,
+                d_weight,
+            )
+            yield f"{name} ordinary dh", ordinary, first, second, weight, d_first, d_second, d_weight
+            yield (
+                f"{name} dh a row later",
+                CudaFake(dh.address + 9 * 512, (rows, I)),
+                first,
+                second,
+                weight,
+                d_first,
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} ordinary first",
+                dh,
+                CudaFake(ORDINARY + (4 << 40), first.shape),
+                second,
+                weight,
+                d_first,
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} off a slot",
+                dh,
+                CudaFake(first.address + 16, first.shape),
+                second,
+                weight,
+                d_first,
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} first in an odd range",
+                dh,
+                CudaFake(odd_base, first.shape),
+                second,
+                weight,
+                d_first,
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} d_first over the first",
+                dh,
+                first,
+                second,
+                weight,
+                CudaFake(first.address, first.shape),
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} d_first a frame later in the first's range",
+                dh,
+                first,
+                second,
+                weight,
+                CudaFake(first.address + later * 9 * unit, first.shape),
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} d_first in dh's range, a frame earlier",
+                dh,
+                first,
+                second,
+                weight,
+                CudaFake(dh.address - 8192 * 9 * 512 * (row0 >= 8192), first.shape),
+                d_second,
+                d_weight,
+            )
+            yield (
+                f"{name} d_weight over the weight",
+                dh,
+                first,
+                second,
+                weight,
+                d_first,
+                d_second,
+                CudaFake(weight.address, (rows,), torch.float32),
+            )
+            yield (
+                f"{name} d_weight over dh",
+                dh,
+                first,
+                second,
+                weight,
+                d_first,
+                d_second,
+                CudaFake(dh.address + 4 * 512, (rows,), torch.float32),
+            )
+            yield (
+                f"{name} d_weight over the first",
+                dh,
+                first,
+                second,
+                weight,
+                d_first,
+                d_second,
+                CudaFake(first.address, (rows,), torch.float32),
+            )
+            yield (
+                f"{name} weight over d_first",
+                dh,
+                first,
+                second,
+                CudaFake(d_first.address + 512, (rows,), torch.float32),
+                d_first,
+                d_second,
+                d_weight,
+            )
+        late = CudaFake(up.address + 9 * 512, (rows, I))
+        yield "split up a row later", dh, gate, late, weight, d_gate, d_up, d_weight
+        yield "split ordinary up", dh, gate, ordinary, weight, d_gate, d_up, d_weight
+        yield "split new d_up", dh, gate, up, weight, d_gate, None, d_weight
+        yield "split ordinary d_up", dh, gate, up, weight, d_gate, CudaFake(ORDINARY + (6 << 40), (rows, I)), d_weight
+        yield "split d_up over dh", dh, gate, up, weight, d_gate, CudaFake(dh.address, (rows, I)), d_weight
+        yield "split d_up over the up", dh, gate, up, weight, d_gate, CudaFake(up.address, (rows, I)), d_weight
+        yield "split d_gate over the up", dh, gate, up, weight, CudaFake(up.address, (rows, I)), d_up, d_weight
+        yield (
+            "split d_weight over the up",
+            dh,
+            gate,
+            up,
+            weight,
+            d_gate,
+            d_up,
+            CudaFake(up.address + 512, (rows,), torch.float32),
+        )
+        yield (
+            "split weight over d_up",
+            dh,
+            gate,
+            up,
+            CudaFake(d_up.address, (rows,), torch.float32),
+            d_gate,
+            d_up,
+            d_weight,
+        )
+
+    settings = (
+        (FIRST_ROWS["bwd"][ARCH], (696 * sms - 1, 696 * sms, 2000)),
+        (BWD_FIRST_ROWS, (464 * sms - 1, 464 * sms)),
+        ({"homed": 1, "anchor": None}, (1, sms - 1, sms, 2000)),
+        ({"homed": None, "anchor": 1}, (2000,)),
+        ({"homed": 2, "anchor": 3}, (2 * sms - 1, 2 * sms, 3 * sms - 1, 3 * sms)),
+    )
+    for firsts, counts in settings:
+        monkeypatch.setitem(cake_jit.DOMAIN_FIRST_ROWS_PER_SM["bwd"], ARCH, firsts)
+        _clear_twin_caches()
+        for rows in counts:
+            for row0 in (0, 456, 8192 + 200):
+                for what, *operands in cases(rows, row0):
+                    check(f"{firsts} {rows} rows at row {row0}: {what}", rows, *operands)
+    monkeypatch.setitem(cake_jit.DOMAIN_FIRST_ROWS_PER_SM["bwd"], ARCH, dict(BWD_FIRST_ROWS))
+    _clear_twin_caches()
+    rows = 464 * sms
+    operands = next(cases(rows, 0))[1:]
+    most = cake_jit.DOMAIN_MAX_ROWS + 1
+    big = [None if t is None else CudaFake(t.address, (most, *t.shape[1:]), t.dtype) for t in operands]
+    check("past the most rows", most, *big)
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, "_TABLES", {})
+        _clear_twin_caches()  # a device's SM table, once probed, never changes: the step keeps its FFI form
+        check("no SM table", rows, *operands)
+    with monkeypatch.context() as patch:
+        patch.setattr(pkg, "device_arch", lambda index: "sm_100a")
+        _clear_twin_caches()
+        check("another architecture", rows, *operands)
+    _clear_twin_caches()
+    assert set(REASONS) <= set(seen), seen
+    classes = {"placed homed", "placed anchor", "size homed", "size anchor", "size None", "overlap None"}
+    assert classes <= set(seen), seen
+
+
+@pytest.mark.cpu_only
+def test_below_its_first_rows_a_domain_backward_runs_the_off_step_without_the_registry(
+    cpu_domain_reads, bwd_routed, monkeypatch
+) -> None:
+    """A ``"domain"`` backward call with fewer rows than the first row count its class can reach before its placement
+    is read (the weighted backward's ``anchor`` class has none, so a call that allocates a BF16 gradient never reads it;
+    the ``homed`` one with the caller's buffers), and every unweighted call, reads neither the registry nor the SM
+    table, takes no claim counters and launches what the ``"off"`` step launches: a common call as
+    :func:`_backward_step`, a call checked in full as ``_backward``.  Every operand lies in helper memory in the
+    anchor's row frame, merged and split; the first row counts are the route tests' (``BWD_FIRST_ROWS``), then the
+    shipped ones, a row below the ``homed`` one."""
+    c = cpu_domain_reads
+    sms = c.sm_count
+    homed = BWD_FIRST_ROWS["homed"] * sms
+    merged_base, gate_base, up_base, dh_base, dm_base, dg_base, du_base = (
+        c.add(width, 600) for width in (2 * I, I, I, I, 2 * I, I, I)
+    )
+    cases = 0
+    for rows, kinds in (
+        (1, ("caller", "new", "unweighted")),
+        (4096, ("caller", "new", "unweighted")),
+        (homed - 1, ("caller", "new", "unweighted")),
+        (homed, ("new", "unweighted")),
+        (2 * homed, ("new", "unweighted")),
+    ):
+        for merged in (True, False):
+            for kind in kinds:
+                first = CudaFake(merged_base, (rows, 2 * I)) if merged else CudaFake(gate_base, (rows, I))
+                up = None if merged else CudaFake(up_base, (rows, I))
+                dh = CudaFake(dh_base, (rows, I))
+                weight = None if kind == "unweighted" else CudaFake(ORDINARY + (1 << 40), (rows,), torch.float32)
+                if kind == "new":
+                    d_first = d_up = None
+                else:
+                    d_first = CudaFake(dm_base, (rows, 2 * I)) if merged else CudaFake(dg_base, (rows, I))
+                    d_up = None if merged else CudaFake(du_base, (rows, I))
+                what = f"{rows} rows merged={merged} {kind}"
+                plan = backward_plan(dh, first, up, weight, limit=L, grad_gate_up_or_gate=d_first, grad_up=d_up)
+                assert plan["route"] == "plain", (what, plan)
+                new = _new_positions(weight is not None, merged, d_first is None, d_up is None, True)
+                c.reads.clear()
+                for log in (c.claims, c.twin_launches, c.launches, c.launcher.calls):
+                    log.clear()
+                args = _backward_args(dh, first, up, weight, d_first, d_up, None)
+                pkg._backward_step_domain(*args)
+                pkg._backward_step(*args)
+                pkg._backward_domain(*args)
+                pkg._backward(*args[:-1], rounded=False)
+                assert len(c.launches) == len(c.launcher.calls) == 2, what
+                _same_arguments(f"{what} step", c.launches[0], c.launches[1], new)
+                _same_arguments(f"{what} full checks", c.launcher.calls[0], c.launcher.calls[1], {i + 1 for i in new})
+                assert not c.reads and not c.claims and not c.twin_launches, (what, dict(c.reads))
+                cases += 1
+    assert cases == 26
+    assert pkg._BACKWARD_FLOORS[0] == (homed, cake_jit.MAX_ROWS, pkg._twin("bwd", 0))
+    # the shipped first rows: a weighted call with the caller's buffers in the frame, a row below the ``homed`` first
+    # row count, reads nothing either
+    monkeypatch.setitem(cake_jit.DOMAIN_FIRST_ROWS_PER_SM["bwd"], ARCH, FIRST_ROWS["bwd"][ARCH])
+    _clear_twin_caches()
+    shipped = FIRST_ROWS["bwd"][ARCH]["homed"] * sms
+    for merged in (True, False):
+        rows = shipped - 1
+        first = CudaFake(merged_base, (rows, 2 * I)) if merged else CudaFake(gate_base, (rows, I))
+        up = None if merged else CudaFake(up_base, (rows, I))
+        d_first = CudaFake(dm_base, (rows, 2 * I)) if merged else CudaFake(dg_base, (rows, I))
+        d_up = None if merged else CudaFake(du_base, (rows, I))
+        weight = CudaFake(ORDINARY + (1 << 40), (rows,), torch.float32)
+        dh = CudaFake(dh_base, (rows, I))
+        plan = backward_plan(dh, first, up, weight, limit=L, grad_gate_up_or_gate=d_first, grad_up=d_up)
+        assert (plan["route"], plan["reason"], plan["class"], plan["adopt"]) == ("plain", "size", None, None), plan
+        c.reads.clear()
+        for log in (c.claims, c.twin_launches, c.launches, c.launcher.calls):
+            log.clear()
+        pkg._backward_step_domain(*_backward_args(dh, first, up, weight, d_first, d_up, None))
+        assert not c.reads and not c.claims and not c.twin_launches and len(c.launches) == 1, (merged, dict(c.reads))
+    assert pkg._BACKWARD_FLOORS[0] == (shipped, cake_jit.MAX_ROWS, pkg._twin("bwd", 0))
+
+
+def _uneven_table(n0: int, n1: int, supplemental: bool = True) -> tuple[tuple[int, int], list[int], list[int]]:
+    """``(counts, words, dies)`` of a device of ``n0`` SMs on die 0 and ``n1`` on die 1: the first ``2 min(n0, n1)``
+    SM ids alternate between the dies (two at a time, the last one at a time for an odd ``min(n0, n1)``), the rest lie
+    in the die with more SMs; with ``supplemental`` every 37th SM id from 5 is a supplemental SM."""
+    low = min(n0, n1)
+    pairs = 2 * (low - low % 2)  # the SM ids that alternate two at a time
+    dies = [((sm >> 1) & 1 if sm < pairs else sm & 1) if sm < 2 * low else int(n1 > n0) for sm in range(n0 + n1)]
+    rows = [[sm, die, int(supplemental and sm % 37 == 5), len(dies)] for sm, die in enumerate(dies)]
+    counts, words = locality.pack_rows(rows)
+    assert counts == (n0, n1)
+    return counts, words, dies
+
+
+def _rule(num: int = 1, den: int = 2) -> dict:
+    return {**CLAIM_HOME, "num": num, "den": den}
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    ("n0", "n1", "num", "den", "k"),
+    [
+        *((n0, n1, 1, 2, k) for (n0, n1), k in CLAIM_HOME_FLIPS.items()),
+        (102, 110, 3, 8, 3),
+        (100, 112, 1, 1, 12),
+        (100, 112, 0, 1, 0),
+        (105, 108, 1, 2, 2),
+        (108, 105, 1, 6, 1),
+    ],
+)
+@pytest.mark.parametrize("supplemental", [True, False], ids=["supplemental", "no_supplemental"])
+def test_a_claim_home_rule_marks_k_sms_of_the_bigger_die(n0, n1, num, den, k, supplemental) -> None:
+    """The package runtime's ``flip_table`` sets the home bit (28, above every field) in ``k`` words, ``k`` the
+    rounded (halves up) ``num / den`` of the dies' difference in SMs, all of the die with more SMs: its supplemental
+    SMs first, then its highest ranks (its highest SM ids).  No other bit changes, the input is not written, a table
+    under the rule maps to itself, and no rule gives the words as they are."""
+    counts, words, dies = _uneven_table(n0, n1, supplemental)
+    assert memory._die_counts(words) == counts
+    big = int(n1 > n0)
+    supp = {sm for sm in range(len(dies)) if supplemental and sm % 37 == 5}
+    order = sorted((sm for sm in range(len(dies)) if dies[sm] == big), key=lambda sm: (-(sm in supp), -sm))
+    given = list(words)
+    flipped = locality.flip_table(words, counts, _rule(num, den))
+    assert words == given
+    changed = [sm for sm in range(SM_TABLE_LENGTH) if flipped[sm] != words[sm]]
+    assert all(flipped[sm] == words[sm] | 1 << 28 for sm in changed), changed
+    assert len(changed) == k and set(changed) == set(order[:k]) == set(_flips(flipped)), (changed, order[:k])
+    assert memory._die_counts(flipped) == counts
+    assert locality.flip_table(flipped, counts, _rule(num, den)) == flipped
+    assert locality.flip_table(words, counts, None) == words
+    assert locality.flip_table(tuple(words), counts, _rule(num, den)) == flipped
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {key: value for key, value in CLAIM_HOME.items() if key != "shift"},
+        {**CLAIM_HOME, "dir": "01"},
+        {**CLAIM_HOME, "shift": 20},
+        {**CLAIM_HOME, "shift": 21},
+        {**CLAIM_HOME, "shift": 24},
+        _rule(num=3, den=2),
+        _rule(num=-1),
+        _rule(den=0),
+        {**CLAIM_HOME, "num": 0.5},
+        {**CLAIM_HOME, "rule": "deficit"},
+        {**CLAIM_HOME, "order": "rank"},
+        [("shift", 28)],
+        "surplus",
+    ],
+    ids=[
+        "no_shift",
+        "extra_key",
+        "shift_20",
+        "shift_21",
+        "shift_24",
+        "num_above_den",
+        "num_minus_1",
+        "den_0",
+        "float_num",
+        "rule_deficit",
+        "order_rank",
+        "a_list",
+        "a_str",
+    ],
+)
+def test_a_claim_home_rule_outside_the_vocabulary_is_refused(rule) -> None:
+    counts, words, _ = _uneven_table(100, 112)
+    with pytest.raises(ValueError, match="vocabulary"):
+        locality.flip_table(words, counts, rule)
+
+
+@pytest.mark.cpu_only
+def test_a_claim_home_rule_needs_k_sms_in_the_table() -> None:
+    _, words, _ = _uneven_table(100, 112)
+    with pytest.raises(ValueError, match="flips 200 SMs of die 1"):
+        locality.flip_table(words, (0, 200), _rule(num=1, den=1))
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(("n0", "n1"), list(CLAIM_HOME_FLIPS), ids=[f"{a}_{b}" for a, b in CLAIM_HOME_FLIPS])
+def test_the_home_table_of_each_die_class(n0, n1, monkeypatch) -> None:
+    """For each die class (the runtime's ``_force_table`` of ``n0`` SMs on die 0 and ``n1`` on die 1), the device's
+    home table under the shipped rule marks ``CLAIM_HOME_FLIPS`` SMs, the highest SM ids of the die with more SMs (the
+    forced table has no supplemental SM), and changes no other bit; the probed table is not written."""
+    monkeypatch.setattr(locality, "_TABLES", {})
+    monkeypatch.setattr(locality, "_PROBED", {})
+    forced = locality._force_table((n0, n1))
+    table = forced.entries
+    words = table.tolist()
+    monkeypatch.setattr(memory, "_TABLES", {0: table})
+    monkeypatch.setattr(memory, "_HOME_TABLES", {})
+    home = memory.home_table(0, CLAIM_HOME)
+    k = CLAIM_HOME_FLIPS[(n0, n1)]
+    big = range(n0, n0 + n1) if n1 > n0 else range(n0)
+    want = sorted(big)[len(big) - k :] if k else []
+    assert forced.counts == (n0, n1) and memory._die_counts(words) == (n0, n1)
+    assert _flips(home.tolist()) == want, (n0, n1)
+    assert [word & ~(1 << 28) for word in home.tolist()] == words
+    assert home.dtype == torch.int32 and home.is_contiguous() and table.tolist() == words
+    assert memory.home_table(0, CLAIM_HOME) is home
+
+
+@pytest.mark.cpu_only
+def test_home_tables_are_made_once_per_device_and_rule(monkeypatch) -> None:
+    """``home_table`` is the device's SM table under a rule (the runtime's ``flip_table`` with the table's dies), a
+    contiguous CPU int32 tensor made once per device and rule (the table itself with no rule, None for a device with no
+    table); ``home_argument`` is it as the FFI entry takes it, a ``tvm_ffi`` tensor over the same memory, made once.  A
+    device whose table object changes gets new ones.  A rule outside the vocabulary is a ``ValueError``."""
+    pytest.importorskip("tvm_ffi")
+    counts, words, _ = _uneven_table(100, 112)
+    table = torch.tensor(words, dtype=torch.int32)
+    monkeypatch.setattr(memory, "_TABLES", {0: table, 1: None})
+    monkeypatch.setattr(memory, "_HOME_TABLES", {})
+    monkeypatch.setattr(memory, "_TABLE_ARGUMENTS", {})
+    assert memory.home_table(0, None) is table and memory.home_table(1, None) is None
+    assert memory.home_table(1, _rule()) is None and memory.home_table(2, _rule()) is None
+    assert memory.home_argument(1, _rule()) is None and memory.home_argument(2, None) is None
+    for rule, k in ((_rule(), 6), (_rule(0, 1), 0), (_rule(1, 1), 12)):
+        home = memory.home_table(0, rule)
+        assert home is memory.home_table(0, dict(reversed(list(rule.items()))))
+        assert home.device.type == "cpu" and home.dtype == torch.int32 and tuple(home.shape) == (SM_TABLE_LENGTH,)
+        assert home.is_contiguous() and home.tolist() == locality.flip_table(words, counts, rule)
+        assert len(_flips(home.tolist())) == k, rule
+        argument = memory.home_argument(0, rule)
+        assert argument is memory.home_argument(0, rule)
+        assert torch.from_dlpack(argument).data_ptr() == home.data_ptr()
+    assert memory.home_table(0, _rule()) is not memory.home_table(0, _rule(1, 1))
+    plain = memory.home_argument(0, None)
+    assert plain is memory.home_argument(0, None) and torch.from_dlpack(plain).data_ptr() == table.data_ptr()
+    assert table.tolist() == words  # the probed table is never written
+    old_home, old_argument = memory.home_table(0, _rule()), memory.home_argument(0, _rule())
+    again = table.clone()
+    memory._TABLES[0] = again
+    home = memory.home_table(0, _rule())
+    assert home is not old_home and home.tolist() == old_home.tolist()
+    argument = memory.home_argument(0, _rule())
+    assert argument is not old_argument and torch.from_dlpack(argument).data_ptr() == home.data_ptr()
+    assert torch.from_dlpack(memory.home_argument(0, None)).data_ptr() == again.data_ptr()
+    for bad in ({**CLAIM_HOME, "shift": 20}, ["shift"], {"shift": [28]}):
+        with pytest.raises(ValueError, match="vocabulary"):
+            memory.home_table(0, bad)
+
+
+@pytest.mark.cpu_only
+def test_each_twin_takes_its_sm_table(cpu_domain_reads, bwd_routed, monkeypatch) -> None:
+    """The weighted backward's twin takes the device's SM table under its record's claim home rule (``claim_home``, the
+    shipped rule by default), as ``home_argument`` makes it once per device and rule, in the step's own launch and in
+    the full checks' launch, and its plan's ``adopt`` counts the SMs that table marks; the forward's twin takes the
+    probed table itself.  The rule is read when the device's backward table is made, so a new rule needs the twin
+    caches cleared.  A rule outside the vocabulary is a registry error."""
+    pytest.importorskip("tvm_ffi")
+    c = cpu_domain_reads
+    sms = c.sm_count
+    counts, words, _ = _uneven_table(100, 112)
+    table = torch.tensor(words, dtype=torch.int32)
+    monkeypatch.setattr(memory, "_TABLES", {0: table})
+    rows = BWD_FIRST_ROWS["homed"] * sms
+    first = CudaFake(c.add(2 * I, 600), (rows, 2 * I))
+    dh = CudaFake(c.add(I, 600), (rows, I))
+    d_first = CudaFake(c.add(2 * I, 600), (rows, 2 * I))
+    h = CudaFake(c.add(I, 600), (rows, I))
+    weight = CudaFake(ORDINARY + (1 << 40), (rows,), torch.float32)
+    record = cake_jit.MODULES[_twin("bwd")]
+    assert record["claim_home"] == CLAIM_HOME
+    for rule, k in ((CLAIM_HOME, 6), (_rule(0, 1), 0), (_rule(1, 1), 12), (_rule(3, 8), 5)):
+        monkeypatch.setitem(record, "claim_home", rule)
+        _clear_twin_caches()
+        want = locality.flip_table(words, counts, rule)
+        assert len(_flips(want)) == k, rule
+        plan = backward_plan(dh, first, None, weight, limit=L, grad_gate_up_or_gate=d_first)
+        assert (plan["route"], plan["class"], plan["adopt"]) == ("domain", "homed", k), (rule, plan)
+        for step in (pkg._backward_step_domain, pkg._backward_domain):
+            c.twin_launches.clear()
+            step(*_backward_args(dh, first, None, weight, d_first, None, None))
+            ((name, arguments),) = c.twin_launches
+            assert name == _twin("bwd") and arguments[TWIN_TABLE] is memory.home_argument(0, rule), (rule, step)
+            assert arguments[TWIN_TABLE] is pkg._BACKWARD_TABLES[0]
+            assert torch.from_dlpack(arguments[TWIN_TABLE]).tolist() == want, (rule, step)
+        held = pkg._HeldLaunch()
+        pkg._forward_step_domain(first, None, weight, L, h, held)
+        ((launch, arguments),) = held
+        assert launch is pkg._launch_held_twin and arguments[13] is table, rule
+    assert table.tolist() == words  # the probed table is never written
+    monkeypatch.setitem(record, "claim_home", {**CLAIM_HOME, "shift": 20})
+    _clear_twin_caches()
+    with pytest.raises(RuntimeError, match="vocabulary"):
+        pkg._backward_step_domain(*_backward_args(dh, first, None, weight, d_first, None, None))
     _clear_twin_caches()
 
 
@@ -2084,8 +2840,9 @@ def _check_outputs(what: str, got: tuple, want: tuple) -> None:
 @pytest.mark.parametrize("weighted", [True, False], ids=["weighted", "unweighted"])
 def test_domain_on_ordinary_memory_runs_the_off_program(merged: bool, weighted: bool, device, monkeypatch) -> None:
     """On every architecture, ``"domain"`` on ordinary memory gives the bits of ``"off"`` (steps and autograd) and
-    launches the ``"off"`` programs; the plans say why: ``arch`` off SM107 and for the backward, else ``size``
-    below the twin's first row count and ``sm_table`` or ``input_memory`` above it."""
+    launches the ``"off"`` programs; the plans say why: ``arch`` off SM107 and for the unweighted backward, else
+    ``size`` below the twin's first row count and ``sm_table`` or ``input_memory`` above it (the weighted backward's
+    ``size``: every row count here is below its shipped ``homed`` first row count, 696 rows per SM)."""
     arch = pkg.device_arch(device.index)
     sms = torch.cuda.get_device_properties(device).multi_processor_count
     for rows in (1, 129, 4097, 120 * sms):
@@ -2096,13 +2853,13 @@ def test_domain_on_ordinary_memory_runs_the_off_program(merged: bool, weighted: 
         _check_outputs(f"{rows} rows", (h, *grads), want)
         fplan = forward_plan(t.first, t.second, t.weight, limit=L)
         bplan = backward_plan(t.dh, t.first, t.second, t.weight, limit=L)
-        assert set(fplan) == set(bplan) == PLAN_KEYS
+        assert set(fplan) == PLAN_KEYS and set(bplan) == BACKWARD_PLAN_KEYS and bplan["adopt"] is None
         for plan in (fplan, bplan):
             assert plan["route"] == "plain" and plan["program"] in cake_jit.MODULES
             assert not cake_jit.MODULES[plan["program"]]["role"].endswith("_domain")
         assert fplan["outputs"] == {"h": "empty"}
         assert bplan["stage"] == ("bwd" if weighted else "bwd_unweighted")
-        assert bplan["reason"] == "arch", bplan
+        assert bplan["reason"] == ("size" if weighted and arch == ARCH else "arch"), bplan
         if arch != ARCH:
             assert fplan["reason"] == "arch"
         else:
@@ -2284,13 +3041,12 @@ PHASES = {"chunk_start": 0, "inside": 200, "die1": 456, "slice": 1500}
 @pytest.mark.parametrize("grid", ["host", 1, 3])
 @pytest.mark.parametrize("phase", sorted(PHASES))
 @pytest.mark.parametrize("merged", [True, False], ids=["merged", "split"])
-def test_the_twin_gives_the_off_bytes(
+def test_the_twins_give_the_off_bytes(
     merged: bool, phase: str, grid, homed: bool, low_firsts, twins_run, monkeypatch, r200
 ) -> None:
-    """The forward's twin, on helper memory at each phase, on grids of 1 and 3 CTAs and the host's, with an output
-    buffer in the anchor's frame (class ``homed``) or a new ``h`` (``anchor``), gives the bits of ``"off"`` on ordinary
-    memory; the plan names the twin with the anchor's first slot and die.  The backward on the same memory runs its
-    ``"off"`` program (reason ``arch``) with the ``"off"`` bits."""
+    """The forward's and the weighted backward's twins, on helper memory at each phase, on grids of 1 and 3 CTAs and
+    the host's, with output buffers in the anchor's frame (class ``homed``) or new outputs (``anchor``), give the bits
+    of ``"off"`` on ordinary memory; the plans name the twins with the anchor's first slot and die."""
     if grid != "host":
         monkeypatch.setattr(pkg, "_twin_grid", lambda twin, rows, place, grid=grid: grid)
     rows = 1237
@@ -2303,33 +3059,33 @@ def test_the_twin_gives_the_off_bytes(
     bplan = backward_plan(
         d.dh, d.first, d.second, d.weight, limit=L, grad_gate_up_or_gate=d.d_first, grad_up=d.d_second
     )
-    assert fplan["route"] == "domain" and fplan["reason"] == "placed", fplan
-    assert fplan["class"] == ("homed" if homed else "anchor") and fplan["program"] == _twin("fwd")
-    assert (fplan["first_slot"], fplan["first_die"], fplan["chunk_shift"]) == (slot, die, 12)
-    assert fplan["item_rows"] == TWINS["fwd"]["item_rows"]
-    if grid == "host":
-        assert fplan["grid"] == cake_jit.domain_grid(_twin("fwd"), ARCH, rows, slot, die, low_firsts)
-    assert (bplan["route"], bplan["reason"], bplan["class"]) == ("plain", "arch", None), bplan
+    for plan, stage in ((fplan, "fwd"), (bplan, "bwd")):
+        assert plan["route"] == "domain" and plan["reason"] == "placed", plan
+        assert plan["class"] == ("homed" if homed else "anchor") and plan["program"] == _twin(stage)
+        assert (plan["first_slot"], plan["first_die"], plan["chunk_shift"]) == (slot, die, 12)
+        assert plan["item_rows"] == TWINS[stage]["item_rows"]
+        if grid == "host":
+            assert plan["grid"] == cake_jit.domain_grid(_twin(stage), ARCH, rows, slot, die, low_firsts)
+    assert "adopt" not in fplan and bplan["adopt"] == _adopted(r200), bplan
     got = _domain_step(d)
     torch.cuda.synchronize(r200)
-    assert twins_run == [_twin("fwd")]
+    assert twins_run == [_twin("fwd"), _twin("bwd")]
     _check_outputs(f"{phase} grid {grid}", got, want)
     # run to run: the same bits again
     _check_outputs(f"{phase} grid {grid} again", _domain_step(d), want)
 
 
-@pytest.mark.parametrize("weighted", [True, False], ids=["weighted", "unweighted"])
 @pytest.mark.parametrize("merged", [True, False], ids=["merged", "split"])
-def test_the_backward_on_helper_memory_runs_its_off_program(merged: bool, weighted: bool, low_firsts, twins_run, r200):
-    """The backward, weighted and unweighted, with every operand and output buffer in the anchor's row frame (the
-    forward's ``homed`` class) runs the ``"off"`` program of its row count (reason ``arch``: no backward stage has a
-    twin) with the ``"off"`` bits; the forward on the same memory runs its twin."""
+def test_the_unweighted_backward_on_helper_memory_runs_its_off_program(merged: bool, low_firsts, twins_run, r200):
+    """The unweighted backward with every operand and output buffer in the anchor's row frame runs the ``"off"``
+    program of its row count (reason ``arch``: it has no twin) with the ``"off"`` bits; the forward on the same memory
+    runs its twin."""
     rows = 999
-    t = _inputs(rows, seed=5, device=torch.device("cuda", r200), merged=merged, weighted=weighted)
+    t = _inputs(rows, seed=5, device=torch.device("cuda", r200), merged=merged, weighted=False)
     want = _off(t)
     d = _place(t, r200, 0, rows, True)
-    plan = backward_plan(d.dh, d.first, d.second, d.weight, limit=L, grad_gate_up_or_gate=d.d_first, grad_up=d.d_second)
-    stage = "bwd" if weighted else "bwd_unweighted"
+    plan = backward_plan(d.dh, d.first, d.second, None, limit=L, grad_gate_up_or_gate=d.d_first, grad_up=d.d_second)
+    stage = "bwd_unweighted"
     assert (plan["stage"], plan["route"], plan["reason"], plan["class"]) == (stage, "plain", "arch", None)
     assert (plan["program"], plan["grid"]) == pkg._plain_plan(stage, r200, rows), plan
     got = _domain_step(d)
@@ -2338,13 +3094,74 @@ def test_the_backward_on_helper_memory_runs_its_off_program(merged: bool, weight
     _check_outputs(stage, got, want)
 
 
-def test_the_measured_first_rows_route_the_twin(twins_run, r200) -> None:
+def _adopted(index: int) -> int:
+    """The SMs the shipped claim home rule marks on device ``index``: half the dies' difference in SMs, rounded half
+    up (its probed dies)."""
+    n0, n1 = locality.probe_table(index, ARCH).counts
+    return (abs(n1 - n0) + 1) // 2
+
+
+@pytest.mark.parametrize("num", [1, 0, 2], ids=["shipped", "none", "all"])
+def test_the_backward_twin_under_a_claim_home_rule_gives_the_off_bytes(
+    num: int, low_firsts, twins_run, monkeypatch, r200
+) -> None:
+    """With the weighted backward twin's claim home rule (the shipped one, half the dies' difference in SMs of the die
+    with more SMs, supplemental SMs first; none; all of it), the twin takes the device's home table (the probed table
+    under the rule, made once, its home bit set on those SMs) and gives the bits of ``"off"``, merged and split, in the
+    ``homed`` class; the forward's twin takes the probed table."""
+    name = _twin("bwd")
+    rule = {**CLAIM_HOME, "num": num, "den": 2}
+    monkeypatch.setitem(cake_jit.MODULES[name], "claim_home", rule)
+    tables: dict = {"fwd": [], "bwd": []}
+    entry = pkg._entry
+    stages = {_twin("fwd"): "fwd", name: "bwd"}
+
+    def spy(program, arch):
+        run = entry(program, arch)
+        stage = stages.get(program)
+        if stage is None:
+            return run
+
+        def recorded(*args):
+            # the SM table: the forward twin's argument 16, the backward twin's 21
+            tables[stage].append(args[21 if stage == "bwd" else 16])
+            return run(*args)
+
+        return recorded
+
+    monkeypatch.setattr(pkg, "_entry", spy)
+    _clear_twin_caches()
+    domain_empty((1, I), device=r200)
+    probed = memory.sm_table(r200)
+    words = probed.tolist()
+    counts = locality.probe_table(r200, ARCH).counts
+    want_table = locality.flip_table(words, counts, rule)
+    n0, n1 = counts
+    assert len(_flips(want_table)) == {1: _adopted(r200), 0: 0, 2: abs(n1 - n0)}[num]
+    dev = torch.device("cuda", r200)
+    for merged in (True, False):
+        rows = 1237
+        t = _inputs(rows, seed=61 + merged, device=dev, merged=merged)
+        want = _off(t)
+        d = _place(t, r200, 200, rows, True)
+        got = _domain_step(d)
+        torch.cuda.synchronize(r200)
+        _check_outputs(f"claim home {num}/2 merged={merged}", got, want)
+    assert twins_run == [_twin("fwd"), name] * 2, twins_run
+    assert len(tables["bwd"]) == 2 and tables["bwd"][0] is tables["bwd"][1] is memory.home_argument(r200, rule)
+    assert torch.from_dlpack(tables["bwd"][0]).tolist() == want_table == memory.home_table(r200, rule).tolist()
+    assert all(table is probed for table in tables["fwd"]) and len(tables["fwd"]) == 2
+    assert probed.tolist() == words  # the probed table is never written
+
+
+def test_the_measured_first_rows_route_the_twins(twins_run, r200) -> None:
     """With the shipped first rows per SM: the forward's twin from 112 rows per SM (homed) and 128 (anchor); the
-    backward runs its ``"off"`` program (reason ``arch``) also with every operand in the anchor's row frame; the
-    bits of ``"off"``."""
+    weighted backward's from 696 (homed) and never for class ``anchor``.  A backward call with every operand and output
+    buffer in the anchor's row frame runs its twin at 696 rows per SM (``adopt``: the device's marked SMs) and its
+    ``"off"`` program a row below (reason ``size``); the call with new gradients (class ``anchor``) runs ``"off"``.
+    Each gives the bits of ``"off"``."""
     sms = torch.cuda.get_device_properties(r200).multi_processor_count
-    homed, anchor = 112 * sms, 128 * sms
-    rows = anchor
+    homed, anchor, rows = 112 * sms, 128 * sms, FIRST_ROWS["bwd"][ARCH]["homed"] * sms
     t = _inputs(rows, seed=1, device=torch.device("cuda", r200))
     want = _off(t)
     d = _place(t, r200, 0, rows, True)
@@ -2357,11 +3174,25 @@ def test_the_measured_first_rows_route_the_twin(twins_run, r200) -> None:
     assert (fplan(homed, d.h)["reason"], fplan(homed, d.h)["class"]) == ("placed", "homed")
     assert (fplan(homed - 1, d.h)["reason"], fplan(homed - 1, d.h)["class"]) == ("size", None)
     plan = backward_plan(d.dh, d.first, None, d.weight, limit=L, grad_gate_up_or_gate=d.d_first)
-    assert (plan["route"], plan["reason"], plan["class"]) == ("plain", "arch", None), plan
+    assert (plan["route"], plan["reason"], plan["class"]) == ("domain", "placed", "homed"), plan
+    assert plan["program"] == _twin("bwd") and plan["adopt"] == _adopted(r200), plan
+    below = rows - 1
+    plan = backward_plan(
+        d.dh[:below], d.first[:below], None, d.weight[:below], limit=L, grad_gate_up_or_gate=d.d_first[:below]
+    )
+    assert (plan["route"], plan["reason"], plan["class"], plan["adopt"]) == ("plain", "size", None, None), plan
+    plan = backward_plan(d.dh, d.first, None, d.weight, limit=L)
+    assert (plan["route"], plan["reason"], plan["class"], plan["adopt"]) == ("plain", "no_out", "anchor", None), plan
     got = _domain_step(d)
     torch.cuda.synchronize(r200)
-    assert twins_run == [_twin("fwd")]
-    _check_outputs("measured first rows", got, want)
+    assert twins_run == [_twin("fwd"), _twin("bwd")], twins_run
+    _check_outputs("shipped first rows", got, want)
+    twins_run.clear()
+    grads = backward(d.dh, d.first, None, d.weight, limit=L, locality="domain")
+    torch.cuda.synchronize(r200)
+    assert not twins_run, twins_run
+    for name, a, b in zip(("d_first", "d_up", "d_weight"), grads, want[1:], strict=True):
+        _assert_same(f"new gradients: {name}", a, b)
 
 
 def test_below_the_anchor_rows_a_new_h_reads_no_registry(twins_run, monkeypatch, r200) -> None:
@@ -2436,14 +3267,16 @@ def _but(d: SimpleNamespace, **changes) -> SimpleNamespace:
 
 
 def test_each_step_runs_its_plan(low_firsts, twins_run, monkeypatch, r200) -> None:
-    """Each step runs what its plan names, a common call (plain contiguous operands: checked and routed in the forward
-    step's own frame) as any other call (the full checks): the forward's twin, from the plan's first slot and die on
-    the plan's grid, exactly when the plan routes the call to it, else the ``"off"`` program, with the bits of
-    ``"off"``; the backward runs its ``"off"`` program (reason ``arch``) for every call.  The calls meet both classes
-    and every reason of the route, the class reasons with the forward's class ``anchor`` given no first row count."""
+    """Each step runs what its plan names, a common call (plain contiguous operands: checked and routed in the step's
+    own frame) as any other call (the full checks): the twin, from the plan's first slot and die on the plan's grid,
+    exactly when the plan routes the call to it, else the ``"off"`` program, with the bits of ``"off"``.  The calls
+    meet both classes and every reason of the route (the weighted backward's class ``anchor`` without a first row
+    count, as shipped; then the forward's too)."""
+    monkeypatch.setitem(cake_jit.DOMAIN_FIRST_ROWS_PER_SM["bwd"], ARCH, {"homed": 1, "anchor": None})
+    _clear_twin_caches()
     grids: list = []
     general: list = []
-    twin_grid, forward_domain = pkg._twin_grid, pkg._forward_domain
+    twin_grid, forward_domain, backward_domain = pkg._twin_grid, pkg._forward_domain, pkg._backward_domain
 
     def grid_of(twin, rows, place):
         grid = twin_grid(twin, rows, place)
@@ -2454,8 +3287,13 @@ def test_each_step_runs_its_plan(low_firsts, twins_run, monkeypatch, r200) -> No
         general.append("fwd")
         return forward_domain(*args, **kwargs)
 
+    def backward_general(*args, **kwargs):
+        general.append("bwd")
+        return backward_domain(*args, **kwargs)
+
     monkeypatch.setattr(pkg, "_twin_grid", grid_of)
     monkeypatch.setattr(pkg, "_forward_domain", forward_general)
+    monkeypatch.setattr(pkg, "_backward_domain", backward_general)
     seen: collections.Counter = collections.Counter()
 
     def check(what: str, f: SimpleNamespace, b: SimpleNamespace, want, common: bool = True) -> tuple:
@@ -2478,17 +3316,15 @@ def test_each_step_runs_its_plan(low_firsts, twins_run, monkeypatch, r200) -> No
             locality="domain",
         )
         torch.cuda.synchronize(r200)
-        assert (bplan["route"], bplan["reason"], bplan["class"]) == ("plain", "arch", None), (what, bplan)
-        assert not cake_jit.MODULES[bplan["program"]]["role"].endswith(cake_jit.DOMAIN), (what, bplan)
-        twins = [fplan] if fplan["route"] == "domain" else []
-        assert twins_run == [plan["program"] for plan in twins], (what, fplan["reason"])
+        twins = [plan for plan in (fplan, bplan) if plan["route"] == "domain"]
+        assert twins_run == [plan["program"] for plan in twins], (what, fplan["reason"], bplan["reason"])
         assert grids == [(p["program"], (p["first_slot"], p["first_die"]), p["grid"][0]) for p in twins], what
-        assert general == ([] if common else ["fwd"]), what
+        assert general == ([] if common else ["fwd", "bwd"]), what
         seen.update((fplan["reason"], bplan["reason"]))
         seen.update(f"{plan['stage']} {plan['class']}" for plan in twins)
         if want is not None:
             _check_outputs(what, (h, *grads), want)
-        return fplan["reason"], fplan["class"]
+        return (fplan["reason"], fplan["class"]), (bplan["reason"], bplan["class"])
 
     def shifted(value: torch.Tensor) -> torch.Tensor:
         """``value`` in helper memory 16 bytes after a row start: contiguous and aligned, off every slot."""
@@ -2505,26 +3341,37 @@ def test_each_step_runs_its_plan(low_firsts, twins_run, monkeypatch, r200) -> No
         t = _inputs(rows, seed=31 + merged, device=dev, merged=merged)
         want = _off(t)
         d = _place(t, r200, 200, rows, True)
-        assert check(f"homed {m}", d, d, want) == ("placed", "homed")
+        assert check(f"homed {m}", d, d, want) == (("placed", "homed"), ("placed", "homed"))
         new = _place(t, r200, 200, rows, False)
-        assert check(f"new outputs {m}", new, new, want) == ("placed", "anchor")
+        assert check(f"new outputs {m}", new, new, want) == (("placed", "anchor"), ("no_out", "anchor"))
         ordinary = _but(
             d,
             h=torch.empty_like(t.dh),
             d_first=torch.empty_like(t.first),
             d_second=None if merged else torch.empty_like(t.second),
         )
-        assert check(f"ordinary buffers {m}", ordinary, ordinary, want) == ("placed", "anchor")
+        assert check(f"ordinary buffers {m}", ordinary, ordinary, want) == (
+            ("placed", "anchor"),
+            ("out_memory", "anchor"),
+        )
         later = _place(t, r200, 201, rows, True)
         f = d if merged else _but(d, second=later.second)
-        assert check(f"a row later {m}", f, _but(d, dh=later.dh), want) == ("placed", "homed" if merged else "anchor")
+        assert check(f"a row later {m}", f, _but(d, dh=later.dh), want) == (
+            ("placed", "homed" if merged else "anchor"),
+            ("input_phase", "anchor"),
+        )
         first = _but(d, first=t.first, second=t.second)
-        assert check(f"ordinary first {m}", first, first, want) == ("input_memory", None)
+        assert check(f"ordinary first {m}", first, first, want) == (("input_memory", None), ("input_memory", None))
         off_slot = _but(d, first=shifted(t.first))
-        assert check(f"off a slot {m}", off_slot, off_slot, want) == ("input_layout", None)
+        assert check(f"off a slot {m}", off_slot, off_slot, want) == (
+            ("input_layout", None),
+            ("input_layout", None),
+        )
         with monkeypatch.context() as patch:
             patch.setattr(memory, "_TABLES", {})
-            assert check(f"no SM table {m}", d, d, want) == ("sm_table", None)
+            _clear_twin_caches()  # the backward twin's SM table is kept per device
+            assert check(f"no SM table {m}", d, d, want) == (("sm_table", None), ("sm_table", None))
+        _clear_twin_caches()
         part = _but(
             d,
             **{
@@ -2534,10 +3381,10 @@ def test_each_step_runs_its_plan(low_firsts, twins_run, monkeypatch, r200) -> No
             },
         )
         cut = tuple(None if value is None else value[:small] for value in want)
-        assert check(f"{small} rows {m}", part, part, cut) == ("size", None)
+        assert check(f"{small} rows {m}", part, part, cut) == (("size", None), ("size", None))
         tu = _inputs(rows, seed=41 + merged, device=dev, merged=merged, weighted=False)
         du = _place(tu, r200, 200, rows, True)
-        assert check(f"unweighted {m}", du, du, _off(tu)) == ("placed", "homed")
+        assert check(f"unweighted {m}", du, du, _off(tu)) == (("placed", "homed"), ("arch", None))
         # not a common call: the two halves of a merged helper tensor as the two tensors (the up half off a slot),
         # or a merged input with a padded row
         if merged:
@@ -2549,27 +3396,41 @@ def test_each_step_runs_its_plan(low_firsts, twins_run, monkeypatch, r200) -> No
             whole.copy_(torch.cat((t.first, t.second), dim=1))
             g = _but(new, first=whole[:, :I], second=whole[:, I:])
         assert check(f"general {m}", g, g, want, common=False) == (
-            ("input_memory", None) if merged else ("placed", "anchor")
+            ("input_memory", None) if merged else ("placed", "anchor"),
+            ("input_memory", None) if merged else ("input_phase", "anchor"),
         )
         # a caller's buffer that meets an input (the bits of such a call are not compared)
         o = _place(t, r200, 200, rows, True)
         out = o.first.view(-1)[: rows * I].view(rows, I) if merged else o.second
-        assert check(f"overlap {m}", _but(o, h=out), _but(o, d_first=o.first), None) == ("overlap", None)
-        # the forward's class anchor without a first row count: its first operand outside the frame names the reason
+        assert check(f"overlap {m}", _but(o, h=out), _but(o, d_first=o.first), None) == (
+            ("overlap", None),
+            ("overlap", None),
+        )
+        # the forward's class anchor without a first row count too: its first operand outside the frame names the
+        # reason
         with monkeypatch.context() as patch:
             patch.setitem(cake_jit.DOMAIN_FIRST_ROWS_PER_SM["fwd"], ARCH, {"homed": 1, "anchor": None})
             _clear_twin_caches()
-            assert check(f"no anchor rows: homed {m}", d, d, want) == ("placed", "homed")
-            assert check(f"no anchor rows: new outputs {m}", new, new, want) == ("no_out", "anchor")
+            assert check(f"no anchor rows: homed {m}", d, d, want) == (("placed", "homed"), ("placed", "homed"))
+            assert check(f"no anchor rows: new outputs {m}", new, new, want) == (
+                ("no_out", "anchor"),
+                ("no_out", "anchor"),
+            )
             assert check(f"no anchor rows: ordinary buffers {m}", ordinary, ordinary, want) == (
-                "out_memory",
-                "anchor",
+                ("out_memory", "anchor"),
+                ("out_memory", "anchor"),
             )
             if not merged:
-                assert check(f"no anchor rows: a row later {m}", f, d, want) == ("input_phase", "anchor")
-                assert check(f"no anchor rows: general {m}", g, g, want, common=False) == ("input_phase", "anchor")
+                assert check(f"no anchor rows: a row later {m}", f, d, want) == (
+                    ("input_phase", "anchor"),
+                    ("placed", "homed"),
+                )
+                assert check(f"no anchor rows: general {m}", g, g, want, common=False) == (
+                    ("input_phase", "anchor"),
+                    ("input_phase", "anchor"),
+                )
         _clear_twin_caches()
-    assert set(REASONS) <= set(seen) and {"fwd homed", "fwd anchor"} <= set(seen), seen
+    assert set(REASONS) <= set(seen) and {"fwd homed", "fwd anchor", "bwd homed"} <= set(seen), seen
 
 
 def test_counters_are_zero_after_calls_and_a_raising_launch_drops_its_workspace(low_firsts, monkeypatch, r200) -> None:

@@ -21,8 +21,8 @@ and the FP32 route-weight gradient ``d_weight = sum dh a``, intermediate width 2
 Without a device: the registry (per stage a small-R program on every architecture, a fine program with one window
 ``[0, hi]`` of rows per SM on every architecture, for ``fwd`` and ``bwd`` a large-R program with its windows of rows
 per SM on some and for ``bwd`` a relay program with its windows; the unweighted backward ``bwd_unweighted`` with no
-weight, weight flag or weight gradient; on SM107 the locality-domain twin of ``fwd``, which the route by rows never
-runs; each record delivered for its architectures and for no other, the launch facts, the argument
+weight, weight flag or weight gradient; on SM107 the locality-domain twins of ``fwd`` and ``bwd``, which the route
+by rows never runs; each record delivered for its architectures and for no other, the launch facts, the argument
 plans), the route of a launch by its rows per SM (1 row, one row below, at and above each edge of the
 windows and the most rows, on the SM counts of the delivered GPUs: the fine, the small-R, the large-R and the relay
 program each running the row counts its windows hold, and the route of 0.1.9's code for the same records on an
@@ -189,7 +189,7 @@ WINDOWS = {
     "bwd_unweighted_fine": {"sm_100a": [[0, 4]], "sm_103a": [[0, 4]], "sm_107a": [[0, 2]]},
 }
 LANE_LAYOUT = {"lanes": 32, "rows_per_thread": 1, "width_bits": 128}
-# The build facts of each role with records: the lane layout, in ``bwd_unweighted`` and ``bwd_relay`` 3 tasks a row (a warp per (row, run)) and in a fine role 9 tasks a row (one load of each input a task); the forward's twin keeps the forward's.
+# The build facts of each role with records: the lane layout, in ``bwd_unweighted`` and ``bwd_relay`` 3 tasks a row (a warp per (row, run)) and in a fine role 9 tasks a row (one load of each input a task); a twin keeps its base program's (the forward's, the relay's).
 BUILDS = {
     "fwd": LANE_LAYOUT,
     "fwd_large": LANE_LAYOUT,
@@ -201,6 +201,7 @@ BUILDS = {
     "bwd_unweighted": {**LANE_LAYOUT, "tasks_per_row": 3},
     "bwd_unweighted_fine": {**LANE_LAYOUT, "tasks_per_row": 9},
     "fwd_domain": LANE_LAYOUT,
+    "bwd_domain": {**LANE_LAYOUT, "tasks_per_row": 3},
 }
 # The program a forced launch runs: the small-R, the large-R or the fine program of its stage and, when a record
 # ships one, its relay program (:func:`_force`).
@@ -246,9 +247,8 @@ PARAMETERS = {
     ),
 }
 BUFFERS = {"gate", "up", "w", "h", "dh", "d_gate", "d_up", "d_weight"}
-# The parameters of the forward's locality-domain twin (the backward stages have none): the forward's kernel
-# parameters, the claim counters of both dies (buffers), the placement and geometry scalars, the SM table (by value),
-# then the column offset.
+# The parameters of a stage's locality-domain twin: its base program's kernel parameters, the claim counters of both
+# dies (buffers), the placement and geometry scalars, the SM table (by value), then the column offsets.
 COLUMN_OFFSETS = ("up_col", "d_up_col")
 TWIN_PARAMETERS = {
     stage: (
@@ -262,7 +262,7 @@ TWIN_PARAMETERS = {
         "sm_table",
         *(key for key in PARAMETERS[stage] if key in COLUMN_OFFSETS),
     )
-    for stage in ("fwd",)
+    for stage in ("fwd", "bwd")
 }
 TWIN_KINDS = {"counters0": "buffer", "counters1": "buffer", "sm_table": "param_array"}
 L = 10.0
@@ -831,10 +831,9 @@ def test_registry_records_are_well_formed() -> None:
         assert threads % build["lanes"] == 0, name
         per_cta = threads // build["lanes"] * build["rows_per_thread"]
         assert cake_jit.cta_tasks(name) == (per_cta, build.get("tasks_per_row", 1)), name
-        # a relay program runs one row a CTA (its kernel's grid is one CTA per row)
+        # a relay program runs one row a CTA (its kernel's grid is one CTA per row); so does the relay's twin
         assert not record["role"].endswith(RELAY) or cake_jit.cta_tasks(name) == (3, 3), name
-        # only the forward has a twin
-        assert not record["role"].endswith(DOMAIN) or record["role"] == "fwd" + DOMAIN, name
+        assert record["role"] != "bwd" + DOMAIN or cake_jit.cta_tasks(name) == (3, 3), name
     # The BF16 stride and alignment rule is one load of the widest build: 8 values and 16 bytes for 128-bit loads.
     widest = max(build["width_bits"] for build in cake_jit.BUILD_OF.values())
     assert cake_jit.VECTOR_ELEMENTS == widest // 16 and cake_jit.ALIGNMENT_BYTES == widest // 8

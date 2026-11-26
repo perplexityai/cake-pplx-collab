@@ -125,29 +125,41 @@ R200 (``sm_107a``) has two dies with their own SMs and memory, and default
 memory alternates between them every 4 KB.
 ``cake_clamped_swiglu_det_train_domain_empty`` allocates BF16 ``[R, 2304]`` or
 ``[R, 4608]`` tensors whose chunks alternate between the dies.  With
-``locality="domain"``, the forward runs a locality-domain twin, whose CTAs
-claim the rows of their own die first, when the first input lies in that
-memory, ``R`` reaches the twin's first rows per SM for the call's class (every
-BF16 operand in the first input's rows, or not) and no output buffer overlaps
-an input; every other call runs the ``"off"`` program.  The backward has no
-twin: with ``"domain"`` it runs the ``"off"`` program.  The twin stores the
-bits of the ``"off"`` programs.  The ``*_domain_plan`` functions say what a
-call runs and why, without launching.  State of the domain route: the helper's
-memory (outside torch's allocator; freeing its last view synchronizes the
-device), the SM table probed by a device's first helper call, and per-die claim
-counters per stream or per CUDA graph capture (a graph instantiated more than
-once shares its counters: replay its copies one at a time).
+``locality="domain"``, the forward and the weighted backward each run a
+locality-domain twin, whose CTAs claim the rows of their own die first, when
+the first input lies in that memory, ``R`` reaches the twin's first rows per SM
+for the call's class (every BF16 operand in the first input's rows, or not; a
+class without a value never runs the twin) and no output buffer overlaps an
+input; every other call runs the ``"off"`` program.  On an R200 whose dies
+have different SM counts, a few SMs of the die with more SMs claim the other
+die's rows first in the backward's twin.  The unweighted backward has no twin:
+with ``"domain"`` it runs the ``"off"`` program.  The twins store the bits of
+the ``"off"`` programs.  The ``*_domain_plan`` functions say what a call runs
+and why, without launching.  State of the domain route: the helper's memory
+(outside torch's allocator; freeing its last view synchronizes the device), the
+SM table probed by a device's first helper call (and the backward twin's copy
+of it with those SMs marked, made once per device), and per-die claim counters
+per stream or per CUDA graph capture (a graph instantiated more than once
+shares its counters: replay its copies one at a time).
 Measured costs on R200s of 212 SMs (the backend package's README lists them):
-where the twin runs, its route and launch add 2.0 to 3.6 us of host time to an
-autograd step and 9.0 to 11.3 us to a checkpointed one, so an eager step whose
-host time exceeds its device time ran slower than with ``"off"`` (up to 4.5 %
-at 27,136 rows; checkpointed, up to 6.6 % from 27,136 rows until 49,152 with a
-merged input or 65,536 with two tensors), while its device time was shorter.  A
+where the forward's twin runs, its route and launch add 1.5 to 4.5 us of host
+time to an autograd step and 6.9 to 11.6 us to a checkpointed one, so an eager
+step whose host time exceeds its device time ran slower than with ``"off"`` (on
+the same memory, up to 5.7 % at 27,136 and 32,768 rows and, checkpointed, up to
+6.8 % from 27,136 rows until 49,152 with a merged input or 65,536 with two
+tensors; against ``"off"`` on default memory, up to 4.7 % at 27,136 and 32,768
+rows and, checkpointed, up to 6.6 % from 27,136 rows until 65,536 with a merged
+input or 98,304 with two tensors), while its device time was shorter.  A
 forward between two GEMMs on inputs with a gate of -88 in each third of every
-row ran up to 1.7 % slower near the first row counts (23,744 and 27,136 rows),
-and up to 0.9 % slower at 98,304 rows than ``"off"`` on default memory.  Below
-the first row counts a ``"domain"`` forward call takes up to about 0.2 us more
-host time.
+row ran up to 2.4 % slower than ``"off"`` on the same memory near the first row
+counts (23,744 and 27,136 rows), and up to 1.2 % slower at 98,304 rows than
+``"off"`` on default memory (up to 0.9 % slower than ``"off"`` on the same
+memory).  Below the first row counts a ``"domain"`` forward call takes up to
+0.3 us more host time.  The weighted backward's twin runs in class ``homed``
+only, from 147,552 rows (696 per SM): from there to 196,608 rows a call took
+0.9 to 5.7 % less device time than with ``"off"`` in eager calls, with 2.6 to
+2.8 us more host time per call (medians of the issue time per call in a loop of
+eager calls).
 
 Usage::
 
@@ -400,9 +412,10 @@ def cake_clamped_swiglu_det_train_backward(
         Preallocated contiguous FP32 ``[R]`` route-weight gradient (needs ``weight``).  It must not overlap any input
         or another output (not checked).
     locality : str, optional
-        ``"off"`` (the default) or ``"domain"``.  The backward has no locality-domain twin: either value runs the
-        ``"off"`` program, with the same bits (:func:`cake_clamped_swiglu_det_train_backward_domain_plan` reports
-        reason ``"arch"``).  ``"domain"`` is accepted so that a caller can pass one ``locality`` to both steps.
+        ``"off"`` (the default) or ``"domain"``.  With ``"domain"`` a weighted call runs the backward's
+        locality-domain twin where the domain route places it (see the module documentation and
+        :func:`cake_clamped_swiglu_det_train_backward_domain_plan`), else the ``"off"`` program; an unweighted call
+        runs the ``"off"`` program (the unweighted backward has no twin: reason ``"arch"``).  The same bits.
 
     Returns
     -------
@@ -463,7 +476,8 @@ def cake_clamped_swiglu_det(
         ``"off"`` (the default) or ``"domain"``: the forward and backward steps with that ``locality``.  Autograd
         allocates ``h`` and the gradients with ``torch.empty``, so on an R200 the forward runs its twin for inputs in
         :func:`cake_clamped_swiglu_det_train_domain_empty` memory from the forward's ``anchor`` first rows per SM, and
-        the backward runs its ``"off"`` program (the backward has no twin).  The same bits.
+        the backward runs its ``"off"`` program (its gradients are new, so the call is of class ``anchor``, where the
+        backward's twin has no first rows per SM).  The same bits.
 
     Returns
     -------
@@ -627,8 +641,11 @@ def cake_clamped_swiglu_det_train_backward_domain_plan(
     -------
     dict
         The keys of :func:`cake_clamped_swiglu_det_train_forward_domain_plan`, with ``stage`` ``"bwd"`` for a
-        weighted call and ``"bwd_unweighted"`` for an unweighted one.  The backward has no twin: ``route`` is
-        ``"plain"`` and ``reason`` ``"arch"`` (``"empty"`` for ``R = 0``), with the ``"off"`` program and its grid.
+        weighted call and ``"bwd_unweighted"`` for an unweighted one (which has no twin: ``route`` ``"plain"``,
+        reason ``"arch"``, ``"empty"`` for ``R = 0``), and ``outputs`` naming ``d_gate_up`` (merged) or ``d_gate``
+        and ``d_up``, and ``d_weight`` for a weighted call; plus ``adopt``: on the domain route, the number of SMs
+        whose CTAs claim the other die's rows first under the twin's claim home rule (0 when the dies have as many
+        SMs); else None.
 
     Raises
     ------
