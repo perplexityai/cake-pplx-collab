@@ -1323,87 +1323,46 @@ def _placed_zeros(residue: int, made: list):
     return zeros
 
 
-def _view_of(tensor: torch.Tensor, base: int) -> tuple:
-    """A workspace view as its offset from the allocation (``None`` for a view
-    of no elements, whose address is not its place), shape, strides, dtype and
-    whether it is all zero."""
-    return (
-        tensor.data_ptr() - base if tensor.numel() else None,
-        tuple(tensor.shape),
-        tensor.stride(),
-        tensor.dtype,
-        bool((tensor == 0).all()),
-    )
+def _cpu_bytes(nbytes: int, residue: int, value: int) -> torch.Tensor:
+    """``nbytes`` CPU bytes holding ``value``, starting at ``residue`` modulo
+    1024 (where a device allocation may start)."""
+    block = torch.empty(nbytes + 2048, dtype=torch.uint8)
+    skip = (residue - block.data_ptr()) % 1024
+    return block[skip : skip + nbytes].fill_(value)
 
 
-def _bind(pkg, call: dict, residue: int, seam: str | None) -> tuple:
-    """``(outcome, allocations, helper calls)`` of the package's binding of the
-    workspace of a backward ``call`` given none, its allocations at
-    ``residue`` modulo 1024: the views (:func:`_view_of`) or the error;
-    ``seam``: ``"workspace"``, with the package's ``_package_workspace``
-    replaced by a recorder of its calls (``(nbytes, hidden)``); ``"views"``,
-    with its ``_workspace_views`` replaced by a recorder of the workspace each
-    call binds (``(bytes, offset in its allocation)``); each recorder calls
-    the package's helper."""
-    made: list = []
-    calls: list = []
-    helper, views = pkg._package_workspace, pkg._workspace_views
-
-    def recording(nbytes: int, device: torch.device, hidden: int) -> torch.Tensor:
-        calls.append((nbytes, hidden))
-        return helper(nbytes, device, hidden)
-
-    def recording_views(workspace: torch.Tensor, record: dict, **kwargs) -> tuple:
-        calls.append((workspace.numel(), workspace.data_ptr() - made[0][1]))
-        return views(workspace, record, **kwargs)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(torch, "zeros", _placed_zeros(residue, made))
-        if seam == "workspace":
-            patch.setattr(pkg, "_package_workspace", recording)
-        elif seam == "views":
-            patch.setattr(pkg, "_workspace_views", recording_views)
-        try:
-            partial, counters = pkg._bound_workspace(None, **call)
-        except (ValueError, RuntimeError) as error:
-            return ("error", type(error), str(error)), made, calls
-    base = made[0][1]
-    return ("views", _view_of(partial, base), _view_of(counters, base)), made, calls
-
-
-def _same_binding(pkg, call: dict, residue: int, label) -> tuple:
-    """The outcome (:func:`_bind`) of a backward ``call``'s workspace binding,
-    the same with the package's helpers in place and through each replaced
-    helper."""
-    got = _bind(pkg, call, residue, seam=None)[0]
-    assert got == _bind(pkg, call, residue, seam="workspace")[0], label
-    assert got == _bind(pkg, call, residue, seam="views")[0], label
-    return got
-
-
-def test_the_package_workspace_views_are_the_placed_views(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("mode", MODES)
+def test_a_backward_given_no_workspace_binds_the_package_offsets(
+    mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The non-deterministic backward given no workspace, at every H = 128
-    backward call of :func:`_calls` (single kernels and pairs, both weight
-    dtypes, with and without residual) on every architecture, and at the
-    lowest window of another width: with the package's workspace helpers in
-    place it binds the same ``partial`` and ``counters`` views -- offset in
-    the allocation, shape, strides, dtype, zeroed -- of the same single
-    allocation as the path through ``_package_workspace`` and
-    ``_workspace_views``, each replaced alone by a recorder (the replaced
-    helper is called once: ``_package_workspace`` with the call's bytes,
-    ``_workspace_views`` with the workspace ``_package_workspace`` returns);
-    H = 128 views sit at the 256 mod 1024 placement; an allocation whose
-    placement does not fit (or, for another width, is not 256-byte aligned)
-    raises that path's error.  The same holds for a layout the call's bytes
-    do not hold: another width's whose total exceeds the bytes the call
-    allocates while its partial region fits them, or whose bytes are 1024
-    short of its total (``_workspace_bytes`` replaced); an H = 128 single
-    kernel's whose partial region reaches past its total."""
-    pkg, loader = _package("nondet"), _loader("nondet")
+    """The backward given no workspace, at every H = 128 backward call of
+    :func:`_calls` (both weight dtypes, with and without residual; pairs,
+    column tasks, single and part-row kernels as the registry has them) on
+    every architecture, and at the lowest window of another width, its area
+    (``_quiescent_area``) and its buffer (``_uninitialized``) replaced by CPU
+    bytes, the buffer at each 256-byte residue modulo 1024: the call takes one
+    area -- ``COUNTERS_BYTES`` long (det); ``_quiescent_bytes`` long at the
+    width's placement (nondet) -- and binds the layout's counter words at its
+    ``counters_offset``; a single kernel's sums are the layout's
+    ``partial_bytes`` at ``partial_offset`` of the same area, and a column
+    task's ``partial`` is empty; a pair's or a part-row kernel's rows lie
+    ``partial_offset`` bytes into one buffer of the call's ``total_bytes``
+    (``_WORKSPACE_SLACK`` more for a placed width, its start then at the
+    placement whatever the buffer's address), which the call does not fill,
+    except a part-row kernel's scratch rows, which it zero-fills."""
+    pkg, loader = _package(mode), _loader(mode)
     cpu = torch.device("cpu")
-    checked = others = errors = larger = beyond = 0
+    areas: list = []
+    buffers: list = []
+
+    def area_of(device, residue: int = 0, nbytes: int | None = None):
+        size = loader.COUNTERS_BYTES if nbytes is None else nbytes
+        areas.append((residue, size, _cpu_bytes(size, residue, 0)))
+        return areas[-1][2]
+
+    monkeypatch.setattr(pkg, "_quiescent_area", area_of)
+    placed = getattr(pkg, "_WORKSPACE_RESIDUES", {})
+    seen: dict = {}
     for arch in loader.ARCHES:
         monkeypatch.setattr(loader, "sm_count", _sm_count({0: BOARD_SMS[arch][0]}))
         token = pkg._registry_token()
@@ -1411,89 +1370,94 @@ def test_the_package_workspace_views_are_the_placed_views(
         for kind, hidden, residual, w_dtype, rows in _calls(loader, arch):
             if kind != "bwd" or (hidden != HIDDEN and other):
                 continue
-            _names, record, layout = pkg._backward_plan(
-                0, arch, hidden, residual, w_dtype, rows, token
-            )
-            nbytes = int(layout["total_bytes"])
-            if hidden != HIDDEN:
-                other = True
-                nbytes += 512  # the size that serves every window up to ``rows``
-                monkeypatch.setattr(pkg, "_workspace_bytes", lambda *args, n=nbytes: n)
-            call = {
-                "record": record,
-                "layout": layout,
-                "rows": rows,
-                "hidden": hidden,
-                "residual": residual,
-                "device": cpu,
-            }
-            slack = 768 if hidden == HIDDEN else 0
-            residues = (0, 256, 512, 768, 64, 300) if hidden == HIDDEN else (0, 512, 64)
-            for residue in residues:
-                label = (arch, hidden, residual, w_dtype, rows, residue)
-                got, made, calls = _bind(pkg, call, residue, seam=None)
-                want, made_seam, calls_seam = _bind(
-                    pkg, call, residue, seam="workspace"
+            other = other or hidden != HIDDEN
+            if mode == "det":
+                plan = pkg._backward_plan(
+                    0,
+                    arch,
+                    hidden,
+                    residual,
+                    w_dtype,
+                    rows,
+                    pkg.selected_modules,
+                    token,
                 )
-                viewed, made_views, calls_views = _bind(
-                    pkg, call, residue, seam="views"
+                record, layout = plan[1], plan[3]
+            else:
+                _names, record, layout = pkg._backward_plan(
+                    0, arch, hidden, residual, w_dtype, rows, token
                 )
-                assert got == want == viewed, label
-                assert calls == [] and calls_seam == [(nbytes, hidden)], label
-                for allocations in (made, made_seam, made_views):
-                    assert [size for size, _ in allocations] == [nbytes + slack], label
-                # the workspace ``_package_workspace`` returns: at the placed
-                # offset of an H = 128 allocation, else the allocation itself
-                start = (256 - residue) % 1024 if hidden == HIDDEN else 0
-                assert calls_views == [(min(nbytes, nbytes + slack - start), start)]
-                if got[0] == "error":
-                    errors += 1
+            rule = record["workspace_rule"]["kind"]
+            residue = placed.get(hidden, 0)
+            for shift in (0, 256, 512, 768):
+                label = (mode, arch, hidden, residual, w_dtype, rows, rule, shift)
+                monkeypatch.setattr(
+                    pkg,
+                    "_uninitialized",
+                    lambda nbytes, device, shift=shift: (
+                        buffers.append(_cpu_bytes(nbytes, shift, 0xAB)) or buffers[-1]
+                    ),
+                )
+                areas.clear()
+                buffers.clear()
+                if mode == "det":
+                    partial, counters = pkg._package_views(
+                        record, layout=layout, rows=rows, device=cpu
+                    )
+                    want_bytes = loader.COUNTERS_BYTES
+                else:
+                    partial, counters = pkg._bound_workspace(
+                        None,
+                        record=record,
+                        layout=layout,
+                        rows=rows,
+                        hidden=hidden,
+                        residual=residual,
+                        device=cpu,
+                    )
+                    want_bytes = pkg._quiescent_bytes(residue, token)
+                assert len(areas) == 1, label
+                its_residue, its_bytes, area = areas[0]
+                assert (its_residue, its_bytes) == (residue, want_bytes), label
+                assert counters.dtype == torch.uint32, label
+                assert (
+                    counters.data_ptr() == area.data_ptr() + layout["counters_offset"]
+                )
+                assert counters.numel() == max(int(layout["counters"]), 1), label
+                if rule == "claim_sum_f32":
+                    assert buffers == [], label
+                    if mode == "det":
+                        assert partial.numel() == 0, label
+                    else:
+                        assert 4 * partial.numel() == layout["partial_bytes"], label
+                        if partial.numel():
+                            begin = area.data_ptr() + layout["partial_offset"]
+                            assert partial.data_ptr() == begin, label
+                    seen[rule] = seen.get(rule, 0) + 1
                     continue
-                # the workspace's start, from the counters (never empty)
-                assert got[2][0] - layout["counters_offset"] == start, label
-                if hidden == HIDDEN:
-                    assert (made[0][1] + start) % 1024 == 256, label
-                    assert (made_views[0][1] + start) % 1024 == 256, label
-                    checked += 1
+                assert len(buffers) == 1, label
+                buffer = buffers[0]
+                slack = pkg._WORKSPACE_SLACK if residue else 0
+                assert buffer.numel() == int(layout["total_bytes"]) + slack, label
+                start = (
+                    partial.data_ptr() - buffer.data_ptr() - layout["partial_offset"]
+                )
+                if residue:
+                    assert 0 <= start <= slack, label
+                    assert (buffer.data_ptr() + start) % 1024 == residue, label
                 else:
                     assert start == 0, label
-                    others += 1
-            label = (arch, hidden, residual, w_dtype, rows)
-            if hidden != HIDDEN:
-                # a total past the call's bytes, the partial region within them
-                assert layout["partial_offset"] + layout["partial_bytes"] <= nbytes
-                over = dict(call, layout=dict(layout, total_bytes=nbytes + 256))
-                got = _same_binding(pkg, over, 0, label)
-                assert got[0] == "error" and got[1] is ValueError, label
-                assert f"workspace holds {nbytes} bytes" in got[2], label
-                short = int(layout["total_bytes"]) - 1024
-                monkeypatch.setattr(pkg, "_workspace_bytes", lambda *args, n=short: n)
-                got = _same_binding(pkg, call, 0, label)
-                assert got[0] == "error" and got[1] is ValueError, label
-                assert f"workspace holds {short} bytes" in got[2], label
-                larger += 1
-            elif record["workspace_rule"]["kind"] in (
-                "claim_sum_f32",
-                "claim_part_f32",
-            ):
-                # the partial region of a single kernel 256 bytes past the total
-                wide = dict(
-                    layout,
-                    partial_bytes=nbytes - int(layout["partial_offset"]) + 256,
-                )
-                got = _same_binding(pkg, dict(call, layout=wide), 256, label)
-                if got[0] == "views" and got[1][0] is not None:
-                    # the partial view (when not empty) ends within the workspace
-                    start = got[2][0] - layout["counters_offset"]
-                    assert got[1][0] - start + 4 * got[1][1][0] <= nbytes, label
-                beyond += 1
-    assert checked and others and errors and larger and beyond, (
-        checked,
-        others,
-        errors,
-        larger,
-        beyond,
-    )
+                rows_bytes = 4 * partial.numel()
+                if rule == "chunk_partials":
+                    per_chunk = int(layout.get("partial_rows", 1) or 1)
+                    want = 4 * int(layout["n_chunks"]) * per_chunk * hidden
+                    assert rows_bytes == want, (label, rows_bytes, want)
+                    assert bool((partial.view(torch.uint8) == 0xAB).all()), label
+                else:
+                    assert rows_bytes == layout["partial_bytes"], label
+                    assert not bool(partial.any()), label
+                seen[rule] = seen.get(rule, 0) + 1
+    assert seen.get("chunk_partials") and seen.get("claim_sum_f32"), seen
 
 
 def _outcome(function, given, *args, **kwargs) -> tuple:
@@ -1736,9 +1700,16 @@ def test_a_call_returns_and_writes_back_its_outputs(
                             size = shape if full else (hidden,)
                             buffers[given[0]] = _buffer(size, dtype, given[1])
                         with pytest.MonkeyPatch.context() as patch:
-                            # the workspace the call allocates, at an address
-                            # where a device allocation may start
+                            # the area and the rows the call binds, at an
+                            # address where a device allocation may start
                             patch.setattr(torch, "zeros", _placed_zeros(0, []))
+                            patch.setattr(
+                                pkg,
+                                "_quiescent_area",
+                                lambda device, residue=0, nbytes=None: _cpu_bytes(
+                                    nbytes or _loader(mode).COUNTERS_BYTES, residue, 0
+                                ),
+                            )
                             results = backward(g, x, w, rstd, **extra, **buffers)
                         label = (mode, arch, "bwd", residual, lead, given)
                         _check_outputs(

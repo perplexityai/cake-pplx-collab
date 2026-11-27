@@ -573,14 +573,6 @@ def cake_rmsnorm_det_train_backward_workspace_bytes(
     return total
 
 
-# Widths whose backward given no workspace allocates only the launched module's
-# layout bytes (the buffer is private to the call): H 128, whose pair windows
-# make the size that serves every window up to the token count much larger than
-# a call of its column-task window binds.  Other widths allocate the size of
-# :func:`cake_rmsnorm_det_train_backward_workspace_bytes`, as the allocator does.
-_PER_CALL_WORKSPACE_WIDTHS = frozenset({128})
-
-
 def cake_rmsnorm_det_train_backward_workspace(
     rows: int, hidden: int, device: torch.device, *, residual: bool = False
 ) -> torch.Tensor:
@@ -642,6 +634,214 @@ def _workspace_views(
         torch.uint32
     )
     return partial, counters, layout
+
+
+# A backward given no workspace (W1).  The workspace's counters (its first
+# ``cake_jit.COUNTERS_BYTES`` bytes) must be zero when a launch starts, and every
+# launch leaves them so; a pair main kernel writes each partial row its dw reduce
+# reads before that reduce starts, and a column-task kernel binds no rows.  So a
+# call given no workspace binds its counters to an area of ``COUNTERS_BYTES``
+# bytes kept per (device, stream), zero-filled once when made and kept for the
+# process: the calls of one stream run in order and leave it at rest, so they
+# share it, with no fill per call.  Only a pair call allocates per call: a buffer
+# of its own layout's ``total_bytes``, not filled, its rows at their usual offset
+# (``COUNTERS_BYTES``), so they keep the address a package workspace gives them.
+# A call during CUDA Graph capture takes its area from a reserve instead
+# (``_capture_area``), so a graph never shares one with eager calls or other
+# graphs.
+_AREA_MODULUS = 1024
+
+# The areas of captured calls.  A replay must find its counters at rest when its
+# first kernel starts and no other launch may use them, yet a fill inside the
+# graph adds a kernel to every replay.  So eager calls given no workspace keep a
+# reserve of zero-filled areas per device, filled outside any capture:
+# ``_RESERVE_SIZE`` at a time from one allocation, each ready once a later eager
+# call has seen its fill complete (``Event.query``).  The first such call of a
+# capture on a capture stream takes a ready one for good and adds no node to the
+# graph: the first replay finds it at rest, every launch leaves it so, launches
+# of one graph never overlap and no other launch gets it.  Later calls of the
+# same capture on the same capture stream run after it in the graph and reuse it
+# (capture ids from cuda-python; without it, each captured call takes its own).
+# No graph can tell this package when it is destroyed, so the reserve's memory
+# is kept for the process: at most ``_RESERVE_LIMIT`` areas per device (1 MiB).
+# With none ready (the reserve still filling or used up), a captured call
+# zero-fills an area from the graph's pool inside the graph: one fill kernel of
+# ``COUNTERS_BYTES`` bytes per replay, never of the rows.  ``_AREA_LOCK``
+# serializes the areas' bookkeeping between threads.
+_RESERVE_SIZE = 64
+_RESERVE_LIMIT = 1024
+# (device index, raw stream) -> the stream's area
+_STREAM_AREAS: dict[tuple[int, int], torch.Tensor] = {}
+# device index -> {"ready": [area, ...], "pending": [(event recorded after the
+# fill, [area, ...]), ...], "blocks": [allocation, ...], "carved": int}
+_RESERVES: dict[int, dict[str, Any]] = {}
+# (device index, capture stream) -> (capture id, its area)
+_CAPTURE_AREAS: dict[tuple[int, int], tuple[int, torch.Tensor]] = {}
+_AREA_LOCK = threading.Lock()
+
+
+def _zeroed_areas(
+    count: int, device: torch.device
+) -> tuple[torch.Tensor, list[torch.Tensor]]:
+    """``(allocation, areas)``: ``count`` zero-filled areas of
+    ``COUNTERS_BYTES`` bytes, each starting at a multiple of ``_AREA_MODULUS``,
+    carved from one ``torch.zeros`` allocation on the current stream of
+    ``device``."""
+
+    nbytes = int(_loader.COUNTERS_BYTES)
+    stride = -(-nbytes // _AREA_MODULUS) * _AREA_MODULUS
+    block = torch.zeros(
+        count * stride + _AREA_MODULUS, dtype=torch.uint8, device=device
+    )
+    start = (-block.data_ptr()) % _AREA_MODULUS
+    return block, [
+        block[start + i * stride : start + i * stride + nbytes] for i in range(count)
+    ]
+
+
+def _refill_reserve(index: int, device: torch.device) -> None:
+    """Eager calls: move filled reserve areas to ready and, below half the
+    reserve and under the limit, zero-fill ``_RESERVE_SIZE`` more on the current
+    stream (no host synchronization)."""
+
+    reserve = _RESERVES.get(index)
+    if (
+        reserve is not None
+        and not reserve["pending"]
+        and (
+            2 * len(reserve["ready"]) >= _RESERVE_SIZE
+            or reserve["carved"] >= _RESERVE_LIMIT
+        )
+    ):
+        # The common case, read without the lock: no fill pending and at least
+        # half the reserve ready (or none left to carve), where the locked path
+        # returns as well.
+        return
+    with _AREA_LOCK:
+        reserve = _RESERVES.get(index)
+        if reserve is None:
+            reserve = _RESERVES[index] = {
+                "ready": [],
+                "pending": [],
+                "blocks": [],
+                "carved": 0,
+            }
+        pending = reserve["pending"]
+        while pending and pending[0][0].query():
+            reserve["ready"].extend(pending.pop(0)[1])
+        waiting = sum(len(areas) for _, areas in pending)
+        count = min(_RESERVE_SIZE, _RESERVE_LIMIT - reserve["carved"])
+        if 2 * (len(reserve["ready"]) + waiting) >= _RESERVE_SIZE or count <= 0:
+            return
+        block, areas = _zeroed_areas(count, device)
+        filled = torch.cuda.Event()
+        filled.record(torch.cuda.current_stream(device))
+        reserve["blocks"].append(block)
+        reserve["carved"] += count
+        pending.append((filled, areas))
+
+
+@functools.cache
+def _cudart() -> Any:
+    """cuda-python's runtime module, or None when it is not installed."""
+
+    try:
+        from cuda.bindings import runtime
+    except ImportError:
+        return None
+    return runtime
+
+
+def _capture_id(cudart: Any, stream: Any) -> int | None:
+    """The id of the capture in progress on ``stream``, or None."""
+
+    result = cudart.cudaStreamGetCaptureInfo(cudart.cudaStream_t(stream.cuda_stream))
+    if (
+        result[0] != cudart.cudaError_t.cudaSuccess
+        or result[1] != cudart.cudaStreamCaptureStatus.cudaStreamCaptureStatusActive
+    ):
+        return None
+    return int(result[2])
+
+
+def _capture_area(index: int, device: torch.device) -> torch.Tensor:
+    """The area of a call given no workspace during CUDA Graph capture on the
+    current stream of ``device``."""
+
+    stream = torch.cuda.current_stream(device)
+    cudart = _cudart()
+    capture = None if cudart is None else _capture_id(cudart, stream)
+    key = (index, stream.cuda_stream)
+    if capture is not None:
+        held = _CAPTURE_AREAS.get(key)
+        if held is not None and held[0] == capture:
+            return held[1]
+    with _AREA_LOCK:
+        reserve = _RESERVES.get(index)
+        area = reserve["ready"].pop() if reserve and reserve["ready"] else None
+    if area is None:
+        # inside the graph, from its pool: zero-filled at every replay
+        area = _zeroed_areas(1, device)[1][0]
+    if capture is not None:
+        _CAPTURE_AREAS[key] = (capture, area)
+    return area
+
+
+def _quiescent_area(device: torch.device) -> torch.Tensor:
+    """The area at rest that a call given no workspace binds its counters to:
+    the current stream's (eager), or the capture's."""
+
+    index = _device_index(device)
+    if torch.cuda.is_current_stream_capturing():
+        return _capture_area(index, device)
+    _refill_reserve(index, device)
+    if _RAW_STREAM is not None:
+        stream = _RAW_STREAM(index)
+    else:
+        stream = torch.cuda.current_stream(device).cuda_stream
+    key = (index, stream)
+    area = _STREAM_AREAS.get(key)
+    if area is None:
+        with _AREA_LOCK:
+            area = _STREAM_AREAS.get(key)
+            if area is None:
+                area = _STREAM_AREAS[key] = _zeroed_areas(1, device)[1][0]
+    return area
+
+
+def _uninitialized(nbytes: int, device: torch.device) -> torch.Tensor:
+    """``nbytes`` bytes on ``device`` that no kernel fills: a tensor over a new
+    ``UntypedStorage``.  ``torch.empty`` fills its memory while
+    ``torch.use_deterministic_algorithms(True)`` asks for it; a storage made on
+    its own is never filled, whatever that setting."""
+
+    storage = torch.UntypedStorage(nbytes, device=device)
+    return torch.empty(0, dtype=torch.uint8, device=device).set_(
+        storage, 0, (nbytes,), (1,)
+    )
+
+
+def _package_views(
+    record: dict, *, layout: dict[str, int], rows: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(partial, counters)`` of a backward call given no workspace: the
+    counters in the area at rest of the call's stream (:func:`_quiescent_area`);
+    a pair's partial rows in a buffer of the call's own layout bytes, not
+    filled; a column-task kernel's empty ``partial`` at the end of the area."""
+
+    area = _quiescent_area(device)
+    begin = int(layout["counters_offset"])
+    counters = area[begin : begin + 4 * max(int(layout["counters"]), 1)].view(
+        torch.uint32
+    )
+    if record["workspace_rule"]["kind"] == "claim_sum_f32":
+        end = area.numel()
+        return area[end:end].view(torch.float32), counters
+    buffer = _uninitialized(int(layout["total_bytes"]), device)
+    partial, _counters, _layout = _workspace_views(
+        buffer, record, rows=rows, device=device, layout=layout
+    )
+    return partial, counters
 
 
 # Entries of each host-path memo (``_backward_plan``, ``_launch_plan``,
@@ -1208,9 +1408,17 @@ def cake_rmsnorm_det_train_backward(
     workspace : torch.Tensor, optional
         Caller-owned ``uint8`` buffer from
         :func:`cake_rmsnorm_det_train_backward_workspace` sized for at least this
-        many rows; allocated when omitted.  ``workspace`` must not share memory
-        with ``g``, ``x``, ``w``, ``rstd`` or ``g_residual``; the call does not
-        check this.
+        many rows.  When omitted, the call fills no workspace: it keeps the
+        counters in an area of the current stream (1 KiB, zero-filled once
+        when the stream's first such backward runs; every launch leaves it at
+        rest), and a pair window allocates its partial rows for the call
+        through the caching allocator, not filled.  The process keeps, per
+        device, the area of every stream that ran such a backward and a
+        reserve of zero-filled areas for calls during CUDA Graph capture,
+        filled by eager calls (at most 1024 areas, 1 MiB); a call captured
+        while the reserve has none ready zero-fills its 1 KiB area inside the
+        graph.  ``workspace`` must not share memory with ``g``, ``x``, ``w``,
+        ``rstd`` or ``g_residual``; the call does not check this.
     dx, dw : torch.Tensor, optional
         Preallocated outputs: BF16 ``dx`` of ``x``'s shape and FP32 ``[H]``.
         Contiguous aligned buffers are written directly; any other layout
@@ -1322,15 +1530,6 @@ def cake_rmsnorm_det_train_backward(
         selected_modules,
         registry,
     )
-    if workspace is None and hidden in _PER_CALL_WORKSPACE_WIDTHS:
-        # private to this call: only the launched module's layout bytes, with the
-        # partial capacity ``_workspace_views`` binds, not every window's
-        nbytes = layout["total_bytes"]
-        workspace = torch.zeros(int(nbytes), dtype=torch.uint8, device=device)
-    if workspace is None:
-        workspace = cake_rmsnorm_det_train_backward_workspace(
-            rows, hidden, device, residual=has_residual
-        )
     # The chunk table is the launched main module's (its slot count and rows
     # per pipeline step); the partial capacity is the route's.  The main kernel
     # claims the chunks from the counters and writes one partial row per chunk;
@@ -1339,9 +1538,14 @@ def cake_rmsnorm_det_train_backward(
     # of a route of column tasks alone) runs alone: its CTAs claim the column
     # tasks and the chunks, store ``dx`` by row and ``dw`` by column, each
     # column summed in a fixed order.
-    partial, counters, layout = _workspace_views(
-        workspace, record, rows=rows, device=device, owner=owner, layout=layout
-    )
+    if workspace is None:
+        partial, counters = _package_views(
+            record, layout=layout, rows=rows, device=device
+        )
+    else:
+        partial, counters, layout = _workspace_views(
+            workspace, record, rows=rows, device=device, owner=owner, layout=layout
+        )
     # The plain kernel keeps the residual-gradient parameters in its signature
     # and never reads them: bind them to ``g`` exactly like the source launcher.
     g_h = g_residual if has_residual else g

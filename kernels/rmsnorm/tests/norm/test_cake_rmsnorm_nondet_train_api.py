@@ -23,8 +23,8 @@ backward alert: ``RuntimeError``; with ``warn_only``, one warning naming the
 det entry point, then this package's kernels), the standalone import of the
 backend, the workspace contract (one buffer serves any sequence of layouts and
 is at rest after every call; the package's allocator places it at a fast
-address for H = 128; given none, an H = 128 backward allocates only its own
-call's bytes), the one-kernel launch of a single-kernel window and the N-D autograd
+address for H = 128; given none, a backward fills no workspace and allocates
+only a pair's partial rows), the one-kernel launch of a single-kernel window and the N-D autograd
 gradients.  Every output a test here computes meets the
 naive PyTorch BF16 tier over the draws (no tolerance: its error against an FP64
 oracle beside the naive's, ``tests/norm/test_helpers/
@@ -961,7 +961,7 @@ def _no_workspace_windows(
     arch: str,
 ) -> list[tuple[str, tuple[int, bool, str, int], bool]]:
     """``(kind, window, own < public)`` of the calls of
-    ``test_the_backward_given_no_workspace_allocates_only_its_own_bytes``,
+    ``test_the_backward_given_no_workspace_allocates_only_its_rows``,
     chosen at run time from ``arch``'s registry (``own`` and ``public`` of
     :func:`_no_workspace_bytes`): for the H = 128 single kernel and the H = 128
     pair each, the first window (:func:`_owner_windows`) whose own bytes are
@@ -1017,39 +1017,34 @@ def _no_workspace_windows(
 
 
 @requires_device
-def test_the_backward_given_no_workspace_allocates_only_its_own_bytes(
+def test_the_backward_given_no_workspace_allocates_only_its_rows(
     no_determinism, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Given no workspace, an H = 128 backward (called directly, and through
-    autograd, which never passes one) allocates its workspace through the
-    package's workspace helper with exactly the ``total_bytes`` of its own
-    call's layout, never more than
-    :func:`cake_rmsnorm_nondet_train_backward_workspace_bytes` (the size that
-    serves every window up to the token count), in a single-kernel window and a
-    deterministic-pair window of the device's registry; a backward of another
-    width allocates that function's size, as before.  The windows are those of
-    :func:`_no_workspace_windows`: where the registry has an H = 128 window
-    whose own bytes are fewer than the public size (a single kernel above the
-    pair windows), one of them is called and the strict inequality asserted,
-    so a backward that allocated the public size there fails; where another
-    width has such a window, the other-width call is in one, so a backward
-    that allocated that call's own bytes there fails.  ``dx`` is bitwise the
-    ``dx`` of the same call on a zeroed buffer of the public size, and so is a
-    pair's fixed-order ``dw``."""
+    """Given no workspace, a backward (called directly, and through autograd,
+    which never passes one) fills no workspace: it binds its counters (and a
+    single kernel's FP32 sums) to the area of its stream and placement --
+    132352 bytes, at 256 modulo 1024 and the width's own quiescent bytes for H
+    = 128 -- which is at rest after every call, and allocates, not filled, only
+    a deterministic pair's partial rows: exactly the ``total_bytes`` of its own
+    call's layout (768 bytes more for H = 128, placed like the package's
+    workspace); nothing in a single-kernel window.  The windows are those of
+    :func:`_no_workspace_windows` (H = 128 and another width).  ``dx`` is
+    bitwise the ``dx`` of the same call on a zeroed buffer of the public size,
+    and so is a pair's fixed-order ``dw``."""
     arch = loader.device_arch(_device().index or 0)
     found = _no_workspace_windows(arch)
     if not found:
         pytest.skip(f"no H 128 single-kernel or pair backward window on {arch}")
-    sizes: list[tuple[int, int]] = []
-    helper = backend._package_workspace
+    sizes: list[int] = []
+    uninitialized = backend._uninitialized
 
-    def recording(nbytes: int, device: torch.device, hidden: int) -> torch.Tensor:
-        sizes.append((nbytes, hidden))
-        return helper(nbytes, device, hidden)
+    def recording(nbytes: int, device: torch.device) -> torch.Tensor:
+        sizes.append(nbytes)
+        return uninitialized(nbytes, device)
 
-    monkeypatch.setattr(backend, "_package_workspace", recording)
+    monkeypatch.setattr(backend, "_uninitialized", recording)
     generator = torch.Generator(device=_device()).manual_seed(SEED + 59)
-    for kind, window, smaller in found:
+    for kind, window, _smaller in found:
         hidden, residual, token, tokens = window
         label = (kind, hidden, residual, token, tokens)
         eps = EPS.get(hidden, 1e-6)
@@ -1060,18 +1055,32 @@ def test_the_backward_given_no_workspace_allocates_only_its_own_bytes(
         _y, rstd = cake_rmsnorm_nondet_train_forward(x, w, eps)
         record, own, public = _no_workspace_bytes(arch, window)
         assert own <= public, (label, own, public)
-        if smaller:
-            assert own < public, (label, own, public)
-        want = own if hidden == 128 else public
+        slack = backend._WORKSPACE_SLACK if hidden in backend._WORKSPACE_RESIDUES else 0
+        rule = record["workspace_rule"]["kind"]
+        want = [] if rule == "claim_sum_f32" else [own + slack]
         sizes.clear()
         dx, dw = cake_rmsnorm_nondet_train_backward(g, x, w, rstd, g_residual=gh)
-        assert sizes == [(want, hidden)], (label, sizes, want, public)
+        assert sizes == want, (label, sizes, want, public)
+        residue = backend._WORKSPACE_RESIDUES.get(hidden, 0)
+        nbytes = backend._quiescent_bytes(residue, backend._registry_token())
+        key = (
+            _device().index or 0,
+            torch.cuda.current_stream(_device()).cuda_stream,
+            residue,
+            nbytes,
+        )
+        area = backend._STREAM_AREAS[key]
+        assert area.numel() == nbytes, (label, area.numel(), nbytes)
+        assert area.data_ptr() % backend._AREA_MODULUS == residue, label
+        if residue == 0:
+            assert nbytes == loader.PAIR_ROWS_OFFSET, (label, nbytes)
+        assert _at_rest(area), label
         fresh = torch.zeros(public, dtype=torch.uint8, device=_device())
         dx0, dw0 = cake_rmsnorm_nondet_train_backward(
             g, x, w, rstd, g_residual=gh, workspace=fresh
         )
         assert torch.equal(dx, dx0), label
-        if record["workspace_rule"]["kind"] == "chunk_partials":
+        if rule == "chunk_partials":
             assert torch.equal(dw, dw0), label
         xa = x.clone().requires_grad_(True)
         wa = w.clone().requires_grad_(True)
@@ -1085,7 +1094,58 @@ def test_the_backward_given_no_workspace_allocates_only_its_own_bytes(
         sizes.clear()
         torch.autograd.backward(outputs, grads)
         torch.cuda.synchronize()
-        assert sizes == [(want, hidden)], ("autograd", label, sizes, want)
+        assert sizes == want, ("autograd", label, sizes, want)
+
+
+@requires_device
+def test_the_backward_given_no_workspace_reuses_the_views_of_its_stream_area(
+    no_determinism,
+) -> None:
+    """Calls given no workspace on one stream bind the same views of their
+    stream's area: the first call makes them (one ``_AREA_VIEWS`` entry per
+    area, record and layout offsets), later calls on the stream reuse that
+    entry and their outputs keep the bits of the first.  A call captured in a
+    CUDA Graph binds an area that is not a stream area and adds no entry, and
+    every entry is of a stream area (``_STREAM_AREA_IDS``)."""
+    arch = loader.device_arch(_device().index or 0)
+    found = _no_workspace_windows(arch)
+    if not found:
+        pytest.skip(f"no H 128 single-kernel or pair backward window on {arch}")
+    generator = torch.Generator(device=_device()).manual_seed(SEED + 61)
+    for kind, window, _smaller in found:
+        hidden, residual, token, tokens = window
+        label = (kind, hidden, residual, token, tokens)
+        eps = EPS.get(hidden, 1e-6)
+        x = _randn(tokens, hidden, generator=generator)
+        g = _randn(tokens, hidden, generator=generator)
+        w = _randn(hidden, generator=generator).to(ref.W_DTYPES[token])
+        gh = _randn(tokens, hidden, generator=generator) if residual else None
+        _y, rstd = cake_rmsnorm_nondet_train_forward(x, w, eps)
+        dx, _dw = cake_rmsnorm_nondet_train_backward(g, x, w, rstd, g_residual=gh)
+        entries = dict(backend._AREA_VIEWS)
+        assert entries, label
+        assert all(key[0] in backend._STREAM_AREA_IDS for key in entries), label
+        dx2, _dw2 = cake_rmsnorm_nondet_train_backward(g, x, w, rstd, g_residual=gh)
+        assert set(backend._AREA_VIEWS) == set(entries), label
+        held = backend._AREA_VIEWS
+        assert all(held[key] is entry for key, entry in entries.items()), label
+        assert torch.equal(dx, dx2), label
+        side = torch.cuda.Stream(_device())
+        side.wait_stream(torch.cuda.current_stream(_device()))
+        with torch.cuda.stream(side):
+            for _ in range(3):  # eager calls on the capture stream: its area
+                cake_rmsnorm_nondet_train_backward(g, x, w, rstd, g_residual=gh)
+        side.synchronize()
+        before = set(backend._AREA_VIEWS)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=side):
+            gdx, _gdw = cake_rmsnorm_nondet_train_backward(g, x, w, rstd, g_residual=gh)
+        assert set(backend._AREA_VIEWS) == before, label
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(gdx, dx), label
+        ids = backend._STREAM_AREA_IDS
+        assert all(key[0] in ids for key in backend._AREA_VIEWS), label
 
 
 @requires_device
