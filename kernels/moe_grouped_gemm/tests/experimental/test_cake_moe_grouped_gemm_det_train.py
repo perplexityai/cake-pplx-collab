@@ -408,7 +408,9 @@ def test_stage_bindings_are_unique_per_architecture():
 def test_program_choice_follows_the_host_plan_constants():
     """``wide_fwd_archs`` / ``wide_dgrad_archs`` select the 512-column tile of
     ``fwd`` / ``dgrad`` when the output columns are a multiple of
-    ``wide_block_n``; ``dgrad_evict_first_archs`` the evict-first twin of the
+    ``wide_block_n``; ``wide_ts22_regions`` the 2 / 2 head / tail twin of either wide
+    tile (``main_wide_ts22``) where ``wide_ts22`` holds and the route serves it, ahead of
+    the other twins; ``dgrad_evict_first_archs`` the evict-first twin of the
     ``dgrad`` wide tile (``main_wide_ef``) where ``dgrad_evict_first`` holds, and
     ``fwd_lwh_ef_archs`` / ``fwd_evict_first_archs`` that of the ``fwd`` wide tile
     where ``fwd_lwh_ef`` / ``fwd_evict_first`` holds;
@@ -474,6 +476,7 @@ def test_program_choice_follows_the_host_plan_constants():
             served_ts33 = cake_jit.stage_served(name, "main_wide_ts33", arch)
             if arch in c[f"{op}_wide_ts33_archs"]:
                 assert served_ts33, (name, arch)
+            served_ts22 = cake_jit.stage_served(name, "main_wide_ts22", arch)
             for cols, red in (
                 (4096, 512),
                 (4096 - block_n, 512),
@@ -487,19 +490,28 @@ def test_program_choice_follows_the_host_plan_constants():
                         name, op, n, k, arch, c, sum_m=sum_m, num_groups=groups
                     )
                     wide = cols % wide_n == 0 and arch in wide_archs and served
+                    ts22 = (
+                        wide
+                        and served_ts22
+                        and cb.wide_ts22(op, n, k, arch, sum_m, groups, c)
+                    )
                     ef = (
                         wide
+                        and not ts22
                         and served_ef
                         and _evict_first(op, k, arch, sum_m, groups, c, n=n)
                     )
                     ts33 = (
                         wide
+                        and not ts22
                         and not ef
                         and served_ts33
                         and _wide_ts33(op, k, arch, sum_m, groups, c, n=n)
                     )
                     expected = (
-                        "main_wide_ef"
+                        "main_wide_ts22"
+                        if ts22
+                        else "main_wide_ef"
                         if ef
                         else "main_wide_ts33"
                         if ts33
@@ -566,9 +578,9 @@ def test_program_choice_follows_the_host_plan_constants():
 def test_expert_rows_take_the_measured_dgrad_stage_and_k_tile(arch):
     """Over ``EXPERT_ROWS`` routed rows: the data gradient of the gate/up projection
     (``K`` 6144) takes the evict-first wide tile on sm_100a at 4 to 32 groups and on
-    sm_107a at 4 and 8 groups, and the 3 / 3 head / tail wide tile on sm_103a at 4, 8
-    and 16 groups, else the plain wide tile; the down projection (``K`` 2048) takes
-    the plain wide tile.
+    sm_107a at 4, 8 and 16 groups (16 by the band of ``dgrad_evict_first_band``), and
+    the 3 / 3 head / tail wide tile on sm_103a at 4, 8 and 16 groups, else the plain
+    wide tile; the down projection (``K`` 2048) takes the plain wide tile.
     The weight gradient's 512-wide k tile starts at the architecture's
     ``k512_min_rows_per_group`` (3072 rows per group on sm_100a and sm_103a, 4096 on
     sm_107a): at 32 groups on every architecture, and at the measured E32 row of
@@ -578,7 +590,7 @@ def test_expert_rows_take_the_measured_dgrad_stage_and_k_tile(arch):
     for groups in EXPERT_GROUPS:
         for n, k in ((4096, 6144), (6144, 2048)):
             ef = k == 6144 and (
-                arch == "sm_100a" or (arch == "sm_107a" and groups in (4, 8))
+                arch == "sm_100a" or (arch == "sm_107a" and groups in (4, 8, 16))
             )
             ts33 = k == 6144 and arch == "sm_103a" and groups in (4, 8, 16)
             assert cb.dgrad_evict_first(k, arch, EXPERT_ROWS, groups, c, n=n) == ef
@@ -643,7 +655,8 @@ def test_bench_rows_take_the_measured_evict_first_stage(arch):
     wide tile's L2 evict-first twin (``main_wide_ef``) serves the gate/up forward pass
     (``K`` 6144) on sm_100a and sm_103a at every group count, the gate/up data
     gradient on sm_100a at every group count (``sum_m // E >= 4096``) and on sm_107a
-    at E4 and E8 (``sum_m // E >= 16384``), and the down forward pass (``K`` 2048) on
+    at E4 and E8 (``sum_m // E >= 16384``) and E16 (the band of
+    ``dgrad_evict_first_band``), and the down forward pass (``K`` 2048) on
     sm_107a; no down data gradient, and no sm_103a data gradient (the 3 / 3 head /
     tail rule keeps its rows).  Every row takes the stage its rules select."""
     c = HOST_PLAN_CONSTANTS
@@ -669,12 +682,15 @@ def test_bench_rows_take_the_measured_evict_first_stage(arch):
         | {("dgrad", "gate_up", label) for label in labels},
         "sm_103a": {("fwd", "gate_up", label) for label in labels},
         "sm_107a": {("fwd", "down", label) for label in labels}
-        | {("dgrad", "gate_up", label) for label in ("E4_m112576", "E4_m136064", "E8")},
+        | {
+            ("dgrad", "gate_up", label)
+            for label in ("E4_m112576", "E4_m136064", "E8", "E16")
+        },
     }[arch]
     assert taken == expected, (arch, sorted(taken ^ expected))
     variants = {label: v for label, _sum_m, _groups, v in BENCH_ROWS}
     rows = sum(variants[label] for _op, _proj, label in taken)
-    assert rows == {"sm_100a": 18, "sm_103a": 9, "sm_107a": 16}[arch]
+    assert rows == {"sm_100a": 18, "sm_103a": 9, "sm_107a": 17}[arch]
 
 
 # The short-reduction rules (``dgrad_evict_first_skip_max_n``,
@@ -728,8 +744,15 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
     (``SHORT_REDUCTION_EDGES``: 448 / 512 and 1024 / 1025, 1023 / 1024 rows per group)
     take the listed stages, sm_107a has none of the rules, and over a grid of shapes
     every stage the rules change is one of those three swaps, at a reduction of at
-    most 1024 (sm_100a) or of 512 to 1024 (sm_103a)."""
-    c = HOST_PLAN_CONSTANTS
+    most 1024 (sm_100a) or of 512 to 1024 (sm_103a).  The 2 / 2 head / tail rule, the
+    sm_107a evict-first band and the reduction floors are left out (``cake_moe_row_rules``
+    checks them)."""
+    c = dict(
+        HOST_PLAN_CONSTANTS,
+        wide_ts22_regions={},
+        dgrad_evict_first_band={},
+        wide_min_reduction={},
+    )
     assert set(c["dgrad_evict_first_skip_max_n"]) <= set(c["dgrad_evict_first_archs"])
     assert set(c["dgrad_wide_ts33_short_n"]) <= set(c["dgrad_wide_ts33_archs"])
     assert set(c["dgrad_wide_ts33_short_n_min_rows"]) == set(
@@ -993,9 +1016,10 @@ def test_queue_stages_have_lead_twins():
 
 # Shapes of the queue walk's rule checks (``wgrad_queue_walk``'s keywords): none given (every
 # optional bound fails), and weight gradients at the ends of the deterministic package's
-# bounds and one past them: 65536, 262144 and 327680 rows; 4096 rows per group at 4, 16 and
-# 32 groups (16384 to 131072 rows) and 16384 at 4, 8, 16 and 32 groups (65536 to 524288
-# rows); N of 2048, 4095 / 4096 and 6143 / 6144; K of 6143 / 6144.
+# bounds and one past them: 65536, 163840, 196608, 229376, 262144, 327680 and 655360 rows;
+# 4096 rows per group at 4, 16 and 32 groups (16384 to 131072 rows) and 16384 at 4, 8, 16
+# and 32 groups (65536 to 524288 rows); N of 2048 / 2049, 3072 / 3073, 4095 / 4096 and
+# 6143 / 6144; K of 5631 / 5632 / 5633 and 6143 / 6144 / 6145.
 QUEUE_WALK_SHAPES = (
     {},
     {"total_rows": 16384, "n": 4096, "k": 6144},
@@ -1029,6 +1053,26 @@ QUEUE_WALK_SHAPES = (
     {"total_rows": 655360, "n": 4096, "k": 6144},
     {"total_rows": 655360, "n": 6144, "k": 2048},
     {"total_rows": 655360, "n": 6143, "k": 2048},
+    {"total_rows": 229376, "n": 4096, "k": 7168},
+    {"total_rows": 229377, "n": 4096, "k": 7168},
+    {"total_rows": 262144, "n": 4096, "k": 6144},
+    {"total_rows": 262145, "n": 4096, "k": 6144},
+    {"total_rows": 262144, "n": 4096, "k": 6145},
+    {"total_rows": 262144, "n": 4096, "k": 5632},
+    {"total_rows": 262144, "n": 4096, "k": 5631},
+    {"total_rows": 196608, "n": 4096, "k": 5631},
+    {"total_rows": 196609, "n": 4096, "k": 5631},
+    {"total_rows": 327680, "n": 2049, "k": 6144},
+    {"total_rows": 327680, "n": 3072, "k": 6144},
+    {"total_rows": 327680, "n": 3073, "k": 6144},
+    {"total_rows": 327681, "n": 3072, "k": 6144},
+    {"total_rows": 327680, "n": 3072, "k": 6143},
+    {"total_rows": 163840, "n": 2048, "k": 4096},
+    {"total_rows": 163841, "n": 2048, "k": 4096},
+    {"total_rows": 655360, "n": 2048, "k": 5632},
+    {"total_rows": 655361, "n": 2048, "k": 5632},
+    {"total_rows": 655360, "n": 2048, "k": 5633},
+    {"total_rows": 655360, "n": 2049, "k": 5632},
 )
 # The group counts of the rule checks: each end of the shipped group ranges and one past it.
 QUEUE_WALK_GROUPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33, 64)
@@ -1929,8 +1973,10 @@ def test_wide_ts33_gives_the_wide_tile_bits(op, monkeypatch, record_property):
     device = _require_program(op)
     c = HOST_PLAN_CONSTANTS
     arch = SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
-    if op == "dgrad":  # the gate/up data gradient over few groups
-        n, k, sizes = 64, int(c["dgrad_wide_ts33_min_k"]), EVICT_FIRST_E2
+    if op == "dgrad":  # the gate/up data gradient over few groups, at a reduction
+        # N of one wide tile, above the floor of every wide stage (wide_min_reduction)
+        n, k = int(c["wide_block_n"]), int(c["dgrad_wide_ts33_min_k"])
+        sizes = EVICT_FIRST_E2
     else:  # the down projection over many small groups
         n, k = 2 * int(c["wide_block_n"]), int(c["fwd_wide_ts33_max_k"])
         sizes = RAGGED_E6
@@ -2041,6 +2087,10 @@ def test_probed_queue_split_gives_the_even_split_bits(op, monkeypatch, record_pr
         assert torch.equal(launch.out, outs[0])
         if not probed:
             assert splits == [None] * len(splits)
+            if op not in c["domain_split_ops"]:
+                # An op outside ``domain_split_ops`` probes on no architecture:
+                # its launches, verdicts and bits and the absent probe are checked.
+                return
             pytest.skip(f"no probed queue split for {op} on this device")
         # The first launch on each stream enqueues the probe and passes the even split;
         # the stream is synchronized after it, so the next launches pass the probe's split.

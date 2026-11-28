@@ -154,7 +154,9 @@ tile's, on sm_107a the A-collector one's) when the groups average at least the
 architecture's ``dgrad_evict_first_min_rows`` rows (``sum_m // E``) and dX has at least
 ``dgrad_evict_first_min_k`` columns (``K``), unless its reduction ``N`` is at
 most the architecture's ``dgrad_evict_first_skip_max_n`` (it keeps
-``main_wide``).  On the architectures of
+``main_wide``); on the architectures of ``dgrad_evict_first_band`` it also
+launches that twin in the band's range of rows per group, ``N``, ``K`` and
+group counts.  On the architectures of
 ``dgrad_wide_ts33_archs`` the data gradient launches the twin of its wide tile
 that splits three head and three tail k steps of an item around the release
 of the accumulator's halves instead of four and three (``main_wide_ts33``)
@@ -167,8 +169,16 @@ forward pass launches its twin when its reduction ``K`` is at most
 ``fwd_wide_ts33_max_k`` and the groups average at most
 ``fwd_wide_ts33_max_rows`` rows, or ``K`` is from the architecture's
 ``fwd_wide_ts33_short_k_min`` to its ``fwd_wide_ts33_short_k`` (any rows per
-group).  On the
-architectures of
+group).  Ahead of those twins, ``fwd`` and ``dgrad`` launch the twin of their
+wide tile that splits two head and two tail k steps of an item around that
+release (``main_wide_ts22``) where ``wide_ts22`` holds: a rectangle of
+``wide_ts22_regions`` for the architecture and op holds the reduction (``K``
+of ``fwd``, ``N`` of ``dgrad``) and the output width (``N`` of ``fwd``, ``K``
+of ``dgrad``), and the call lies in ``wide_ts22_envelope`` (group count, rows
+per group, output elements, one launch: :func:`row_chunked` does not hold).  A wide
+program needs a reduction of at least its head and tail k steps
+(``wide_min_reduction`` of the architecture and stage, ``wide_takes_reduction``); a
+shorter one takes the 256-column tile.  On the architectures of
 ``fwd_lwh_ef_archs`` the forward pass launches the twin of its wide tile that
 releases the last wave of tiles in halves and stores Y with the L2 evict-first
 policy (``main_wide_ef``) when its reduction ``K`` (the columns of x) is at most
@@ -859,6 +869,14 @@ def row_chunks(sum_m: int, ldc: int, span_elems: int) -> tuple[tuple[int, int], 
     return tuple((start, min(rows, sum_m - start)) for start in range(0, sum_m, rows))
 
 
+def row_chunked(sum_m: int, ldc: int, constants: dict[str, Any] | None = None) -> bool:
+    """Whether a ``fwd`` / ``dgrad`` output of ``sum_m`` rows at the row pitch ``ldc``
+    (``out.stride(0)``) launches in row chunks (module docstring, wide outputs): its span
+    ``sum_m * ldc`` passes ``int32_elems``."""
+    c = constants or host_plan_constants()
+    return sum_m * ldc > int(c["int32_elems"])
+
+
 def plan_wgrad(
     *,
     sum_m: int,
@@ -999,14 +1017,31 @@ def dgrad_evict_first(
     ``dgrad_evict_first_min_k / wide_block_n`` column tiles (the gate/up projection).
     A short reduction (``n``, the dgrad ``N``, at most the architecture's
     ``dgrad_evict_first_skip_max_n``) keeps the plain wide tile.  ``n=None`` leaves
-    that bound out."""
+    that bound out.  On an architecture of ``dgrad_evict_first_band`` the twin also
+    serves a band below ``dgrad_evict_first_min_rows``: the groups average from the
+    band's ``min_rows`` to its ``max_rows`` rows, ``n`` is from its ``min_n`` to its
+    ``max_n``, ``k`` from its ``min_k`` to its ``max_k`` and the group count from its
+    ``min_groups`` to its ``max_groups`` (every end included); ``n=None`` leaves the
+    band out."""
     c = constants or host_plan_constants()
+    if arch not in c["dgrad_evict_first_archs"]:
+        return False
     skip = c["dgrad_evict_first_skip_max_n"].get(arch)
-    return (
-        arch in c["dgrad_evict_first_archs"]
-        and sum_m // max(num_groups, 1) >= int(c["dgrad_evict_first_min_rows"][arch])
+    rows = sum_m // max(num_groups, 1)
+    if (
+        rows >= int(c["dgrad_evict_first_min_rows"][arch])
         and k >= int(c["dgrad_evict_first_min_k"])
         and not (n is not None and skip is not None and n <= int(skip))
+    ):
+        return True
+    band = c["dgrad_evict_first_band"].get(arch)
+    return (
+        band is not None
+        and n is not None
+        and int(band["min_rows"]) <= rows <= int(band["max_rows"])
+        and int(band["min_n"]) <= n <= int(band["max_n"])
+        and int(band["min_k"]) <= k <= int(band["max_k"])
+        and int(band["min_groups"]) <= num_groups <= int(band["max_groups"])
     )
 
 
@@ -1106,6 +1141,69 @@ def fwd_evict_first(
     return arch in c["fwd_evict_first_archs"] and k >= int(c["fwd_evict_first_min_k"])
 
 
+def wide_ts22(
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    ldc: int | None = None,
+) -> bool:
+    """Whether the forward pass's or data gradient's wide tile takes its twin with two
+    head and two tail k steps around the release of the accumulator's halves
+    (``main_wide_ts22``).
+
+    The reduction is ``k`` for ``fwd`` (the forward ``K``) and ``n`` for ``dgrad`` (the
+    dgrad ``N``, ``w.shape[1]``); the output width is ``n`` for ``fwd`` and ``k`` for
+    ``dgrad`` (the columns of ``dX``).  The call takes the twin when one rectangle
+    ``[min reduction, max reduction, min width, max width]`` of the architecture's
+    ``wide_ts22_regions`` for ``op`` holds its reduction and output width (every end
+    included) and the call lies in ``wide_ts22_envelope`` (:func:`wide_ts22_fits`; ``ldc``
+    the row pitch of ``out``, None for a dense ``out``).  Every element accumulates its k
+    steps in the same order, so the twin gives the bits of ``main_wide``."""
+    c = constants or host_plan_constants()
+    regions = c["wide_ts22_regions"].get(arch, {}).get(op, ())
+    red, width = (k, n) if op == "fwd" else (n, k)
+    if not any(
+        int(r_lo) <= red <= int(r_hi) and int(w_lo) <= width <= int(w_hi)
+        for r_lo, r_hi, w_lo, w_hi in regions
+    ):
+        return False
+    return wide_ts22_fits(width, sum_m, num_groups, c, ldc=ldc)
+
+
+def wide_ts22_fits(
+    width: int,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    ldc: int | None = None,
+) -> bool:
+    """Whether a forward pass or data gradient with ``width`` output columns over ``sum_m``
+    rows in ``num_groups`` groups lies in ``wide_ts22_envelope``: its ``groups`` range holds
+    ``num_groups``, its ``rows_per_group`` range holds ``sum_m // num_groups``, the output
+    has at most ``max_out_elems`` elements (``sum_m`` times ``width``) and, with
+    ``one_launch``, the call launches in one piece: :func:`row_chunked` does not hold for
+    ``sum_m`` and the row pitch ``ldc`` of ``out`` (``width`` when ``ldc`` is None, a dense
+    ``out``), so a row-padded ``out`` whose span passes ``int32_elems`` keeps the stage
+    it takes without the rule."""
+    c = constants or host_plan_constants()
+    env = c["wide_ts22_envelope"]
+    g_lo, g_hi = (int(v) for v in env["groups"])
+    rows_lo, rows_hi = (int(v) for v in env["rows_per_group"])
+    pitch = width if ldc is None else int(ldc)
+    return (
+        g_lo <= num_groups <= g_hi
+        and rows_lo <= sum_m // max(num_groups, 1) <= rows_hi
+        and sum_m * width <= int(env["max_out_elems"])
+        and not (env["one_launch"] and row_chunked(sum_m, pitch, c))
+    )
+
+
 def wgrad_k256_tail(
     k: int,
     arch: str,
@@ -1143,29 +1241,60 @@ def select_row_stage(
     *,
     sum_m: int,
     num_groups: int,
+    ldc: int | None = None,
 ) -> tuple[str, int]:
     """``(stage, tile_n)`` of route ``name`` for ``fwd`` / ``dgrad``: ``main_wide`` with the wide
     tile (``fwd_dgrad_tile_n``) where the route serves it on ``arch``, else ``main`` with
-    ``block_n``; a data gradient takes ``main_wide_ef`` in place of ``main_wide`` where
-    ``dgrad_evict_first`` holds, and a forward pass where ``fwd_lwh_ef`` or
+    ``block_n``; in place of ``main_wide``, first ``main_wide_ts22`` where ``wide_ts22``
+    holds (``ldc``: the row pitch of ``out``, None for a dense ``out``) and the route
+    serves it on ``arch``; else a data gradient takes ``main_wide_ef``
+    where ``dgrad_evict_first`` holds, and a forward pass where ``fwd_lwh_ef`` or
     ``fwd_evict_first`` holds, when the route serves that stage on ``arch``; else
     ``main_wide_ts33`` where ``dgrad_wide_ts33`` (a data gradient) or ``fwd_wide_ts33``
-    (a forward pass) holds and the route serves it on ``arch``."""
+    (a forward pass) holds and the route serves it on ``arch``.  A wide stage whose
+    floor (``wide_min_reduction``) passes the reduction gives way to ``main``."""
     c = constants or host_plan_constants()
     tile_n = fwd_dgrad_tile_n(op, n, k, arch, c)
     if tile_n != int(c["block_n"]) and stage_served(name, "main_wide", arch):
-        if (
+        stage = "main_wide"
+        if wide_ts22(op, n, k, arch, sum_m, num_groups, c, ldc=ldc) and stage_served(
+            name, "main_wide_ts22", arch
+        ):
+            stage = "main_wide_ts22"
+        elif (
             (op == "dgrad" and dgrad_evict_first(k, arch, sum_m, num_groups, c, n=n))
             or (op == "fwd" and (fwd_lwh_ef(k, arch, c) or fwd_evict_first(k, arch, c)))
         ) and stage_served(name, "main_wide_ef", arch):
-            return "main_wide_ef", tile_n
-        if (
+            stage = "main_wide_ef"
+        elif (
             (op == "dgrad" and dgrad_wide_ts33(k, arch, sum_m, num_groups, c, n=n))
             or (op == "fwd" and fwd_wide_ts33(k, arch, sum_m, num_groups, c))
         ) and stage_served(name, "main_wide_ts33", arch):
-            return "main_wide_ts33", tile_n
-        return "main_wide", tile_n
+            stage = "main_wide_ts33"
+        if wide_takes_reduction(op, n, k, arch, stage, c):
+            return stage, tile_n
     return "main", int(c["block_n"])
+
+
+def wide_takes_reduction(
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    stage: str,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether the wide-tile program of ``stage`` takes the reduction of ``op`` on ``arch``.
+
+    A wide program issues its first head steps and last tail steps of 64 around the
+    release of the accumulator's halves and requires at least that many k steps: the
+    reduction (the forward ``K``, the data gradient's ``N``) is at least the
+    architecture's ``wide_min_reduction`` of the stage.  A shorter reduction takes the
+    256-column tile (``main``)."""
+    c = constants or host_plan_constants()
+    floor = c["wide_min_reduction"].get(arch, {}).get(stage)
+    reduction = k if op == "fwd" else n
+    return floor is None or reduction >= int(floor)
 
 
 def wgrad_unordered_tail(
@@ -2203,7 +2332,8 @@ def _prepare_row_op(
     arch = arch_for(device)
     # A span past the kernels' 32-bit element addressing launches in row chunks (module docstring,
     # wide outputs) on the architectures of ``wide_rows_archs``.
-    wide = sum_m * out.stride(0) > int(c["int32_elems"])
+    ldc = int(out.stride(0))
+    wide = row_chunked(sum_m, ldc, c)
     if wide and arch not in c["wide_rows_archs"]:
         raise ValueError(
             "the output span exceeds the 32-bit element addressing of the kernel; its row "
@@ -2213,7 +2343,7 @@ def _prepare_row_op(
     # The stage and the plan are the route's; an m_indptr row table binds its lead twin.
     bound = _bound_route(name, m_begin, arch)
     stage, tile_n = select_row_stage(
-        name, op, n, k, arch, c, sum_m=sum_m, num_groups=num_groups
+        name, op, n, k, arch, c, sum_m=sum_m, num_groups=num_groups, ldc=ldc
     )
     plan = plan_fwd_dgrad(
         op,
@@ -2357,7 +2487,8 @@ def cake_moe_grouped_gemm_nondet_train_prepare_forward(
     512-column tile when ``N % 512 == 0`` on the architectures of
     ``wide_fwd_archs``, its L2 evict-first twin where ``fwd_lwh_ef`` or
     ``fwd_evict_first`` holds for ``K``, its 3 / 3 head / tail twin where
-    ``fwd_wide_ts33`` holds).
+    ``fwd_wide_ts33`` holds; a reduction below the stage's
+    ``wide_min_reduction`` takes the 256-column tile).
     ``out`` may be row-padded (any row stride, unit column
     stride).  The programs are copies of the deterministic package's and give
     its bits.
@@ -2379,7 +2510,10 @@ def cake_moe_grouped_gemm_nondet_train_prepare_dgrad(
     512-column tile when ``K % 512 == 0`` on the architectures of
     ``wide_dgrad_archs``, its L2 evict-first twin where ``dgrad_evict_first``
     holds for ``N``, ``K``, ``sum_m`` and ``E``, its 3 / 3 head / tail twin where
-    ``dgrad_wide_ts33`` holds).  The programs are copies of the deterministic
+    ``dgrad_wide_ts33`` holds; ahead of these, its
+    2 / 2 head / tail twin where ``wide_ts22`` holds for ``N``, ``K``, ``sum_m``,
+    ``E`` and the row stride of ``out``; a reduction below the stage's
+    ``wide_min_reduction`` takes the 256-column tile).  The programs are copies of the deterministic
     package's and give its bits.
     """
     return _prepare_row_op("dgrad", g, w, offs, out)

@@ -200,6 +200,8 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, int6
   check_same_device(a_offs, a_A, "offs", "A");
   check_contiguous(a_sched, "sched");
   check_same_device(a_sched, a_A, "sched", "A");
+  TVM_FFI_CHECK((CMod(a_N, 256LL) == 0LL), ValueError)
+      << KERNEL_NAME << ": requires (CMod(N, 256) == 0)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)

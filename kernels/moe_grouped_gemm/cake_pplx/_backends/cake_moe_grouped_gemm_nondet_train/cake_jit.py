@@ -53,12 +53,14 @@ from . import cake_build
 # (``cake_pplx._backends.cake_moe_grouped_gemm_det_train``: the same builds of the
 # same kernels, so the same output bits) with the same stages: ``main``,
 # ``main_wide``, ``main_wide_ef`` and ``main_wide_ts33`` of ``fwd`` / ``dgrad``,
-# and ``main``, ``main_wave`` and the ordered fp32 ``tail_reduce`` of the
-# 256-wide k tile.  The ``main_wide_ef`` programs are the deterministic
-# package's L2 evict-first twins of the wide tile: on sm_107a the A-collector
-# programs of ``fwd`` and ``dgrad``; on sm_100a and sm_103a the forward pass's
-# domain-scheduled program with the X loads and Y stores evict-first, and on
-# sm_100a the data gradient's with the G loads and dX stores evict-first.  The
+# ``main_wide_ts22`` of ``dgrad`` (sm_103a), and ``main``, ``main_wave`` and
+# the ordered fp32 ``tail_reduce`` of the 256-wide k tile.  The
+# ``main_wide_ef`` programs are
+# the deterministic package's L2 evict-first twins of the wide tile: on
+# sm_107a the A-collector programs of ``fwd`` and ``dgrad``; on sm_100a and
+# sm_103a the forward pass's domain-scheduled program with the X loads and Y
+# stores evict-first, and on sm_100a the data gradient's with the G loads and
+# dX stores evict-first.  The
 # 512-wide k tile's weight-gradient routes bind the
 # builds of the deterministic package's k512 forms -- ``main``, ``main_wave``,
 # ``main_halves`` (with the planned tile walk and the slack tail placement),
@@ -82,7 +84,8 @@ from . import cake_build
 # strided walk).  It takes one more workspace, ``sched``: two u32 words, the
 # counter and the retired-cluster count, at zero before and after a launch
 # (the last cluster to retire sets them back to zero).  The deterministic
-# package has no such stage; the host binds it in place of ``main_halves`` /
+# package has its own queue-walk builds and rules; here the host binds this
+# package's in place of ``main_halves`` /
 # ``main_wave_halves`` (and their accumulate stages) where ``queue_walk``
 # names the call.
 # Every whole tile is reduced in a fixed order by one CTA pair, as in the
@@ -687,6 +690,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_107a"],
         "twin_of": "cake_moe_grouped_gemm_5064b19de3716266ed03",
+    },
+    "cake_moe_grouped_gemm_555ff41378e1c40e194e": {
+        "library": "cake_moe_grouped_gemm_555ff41378e1c40e194e",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_103a"],
+    },
+    "cake_moe_grouped_gemm_555ff41378e1c40e194e_lead": {
+        "library": "cake_moe_grouped_gemm_555ff41378e1c40e194e_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_103a"],
+        "twin_of": "cake_moe_grouped_gemm_555ff41378e1c40e194e",
     },
     "cake_moe_grouped_gemm_55833be10c8515562245": {
         "library": "cake_moe_grouped_gemm_55833be10c8515562245",
@@ -1604,6 +1655,11 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "specializations": {},
             },
             {
+                "name": "main_wide_ts22",
+                "program": "cake_moe_grouped_gemm_555ff41378e1c40e194e",
+                "specializations": {},
+            },
+            {
                 "name": "main_wide_ef",
                 "program": "cake_moe_grouped_gemm_932cb8a0d39a950ac28f",
                 "specializations": {},
@@ -1642,6 +1698,11 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "main_wide_ts33",
                 "program": "cake_moe_grouped_gemm_994f65a456ae68a92e84_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_wide_ts22",
+                "program": "cake_moe_grouped_gemm_555ff41378e1c40e194e_lead",
                 "specializations": {},
             },
             {
@@ -2036,6 +2097,27 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # sm_100a at N 64 to 1024, dX 4096 to 8192 columns and 4096 to 131072 rows per
     # group: main_wide was faster or level on every row.
     "dgrad_evict_first_skip_max_n": {"sm_100a": 1024},
+    # A data gradient on sm_107a also takes main_wide_ef in place of main_wide in a band
+    # of fewer rows per group (sum_m // E from min_rows to max_rows) at a reduction N
+    # from min_n to max_n, dX columns K from min_k to max_k and min_groups to
+    # max_groups groups, every end included.  Timed against main_wide on 212-SM
+    # sm_107a GPUs (four GPUs of each of two hosts per shape) at 5120 to 16383 rows per
+    # group, N 1024 to 4096, K 4096 and 7168 and 8 to 64 groups (balanced and skewed
+    # rows, 43 shapes): main_wide_ef was faster than or level with main_wide in every
+    # timed call at N 1536 to 4096; at N 1024 it was slower on some calls (5120 and
+    # 10240 rows per group), so the band starts at N 1536.
+    "dgrad_evict_first_band": {
+        "sm_107a": {
+            "min_rows": 5120,
+            "max_rows": 16383,
+            "min_n": 1536,
+            "max_n": 4096,
+            "min_k": 4096,
+            "max_k": 7168,
+            "min_groups": 8,
+            "max_groups": 64,
+        },
+    },
     "fwd_lwh_ef_archs": ["sm_107a"],
     "fwd_lwh_ef_max_k": 2048,
     "fwd_evict_first_archs": ["sm_100a", "sm_103a"],
@@ -2061,6 +2143,52 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # 4097 to 131071 rows per group); slower at K 256, so the rule starts at K 512.
     "fwd_wide_ts33_short_k": {"sm_103a": 1024},
     "fwd_wide_ts33_short_k_min": {"sm_103a": 512},
+    # The 2 / 2 head / tail twin of the domain-scheduled wide tile (main_wide_ts22),
+    # checked before the other wide twins: a forward pass or data gradient takes it
+    # where one rectangle [min reduction, max reduction, min width, max width] of its
+    # architecture and op (every end included) holds its reduction (fwd K, dgrad N)
+    # and its output width (fwd N, dgrad K), and the call lies in wide_ts22_envelope:
+    # a group count in "groups", sum_m // E in "rows_per_group", at most
+    # "max_out_elems" output elements (sum_m times the output width) and, with
+    # "one_launch", one launch: sum_m times the row stride of out at most int32_elems
+    # (cake_backend.row_chunked; past it the call launches in row chunks, which a
+    # row-padded out can reach below "max_out_elems").  Timed against the stage of
+    # 0.3.5 on 152-SM sm_103a at reductions 512 to 4096, output widths 1024 to 7168,
+    # 4 to 64 groups and 1024 to 65536 rows per group (balanced and skewed rows): the
+    # rectangle spans timed reductions and widths where no timed call was slower
+    # beyond the A/A noise of the GPU; a reduction or width between two timed ones
+    # takes their rule.  The sm_103a forward pass was faster at one timed shape only,
+    # so it keeps its stage.  On 148-SM sm_100a the release timing found calls slower
+    # than the 0.3.5 stage inside every forward and data-gradient rectangle the
+    # earlier timing had given it, so sm_100a keeps the 0.3.5 stages of both ops;
+    # sm_107a has no such twin.
+    "wide_ts22_regions": {
+        "sm_103a": {
+            "dgrad": [[1024, 2048, 1024, 2048]],
+        },
+    },
+    "wide_ts22_envelope": {
+        "groups": [4, 64],
+        "rows_per_group": [1024, 65536],
+        "max_out_elems": 2147483647,
+        "one_launch": True,
+    },
+    # A wide program issues its first head and last tail k steps (64 each) around the
+    # release of the accumulator's halves and requires a reduction (the forward K, the
+    # data gradient's N) of at least (head_steps + tail_steps) * 64: 4 + 3 steps for
+    # main_wide and the sm_100a / sm_103a main_wide_ef, 3 + 3 for main_wide_ts33, 2 + 2
+    # for main_wide_ts22 and the sm_107a main_wide_ef.  A shorter reduction takes the
+    # 256-column tile (wide_takes_reduction).
+    "wide_min_reduction": {
+        "sm_100a": {"main_wide": 448, "main_wide_ef": 448, "main_wide_ts22": 256},
+        "sm_103a": {
+            "main_wide": 448,
+            "main_wide_ef": 448,
+            "main_wide_ts33": 384,
+            "main_wide_ts22": 256,
+        },
+        "sm_107a": {"main_wide": 448, "main_wide_ef": 256},
+    },
     "block_k": 64,
     "cta_group": 2,
     "cluster_m": 256,
@@ -2125,8 +2253,48 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # rows ``sum_m`` (every row of ``g`` and ``x``, for an ``m_indptr`` row
     # table too), ``"rows_per_group"`` on ``sum_m / E`` (exactly:
     # ``min * E <= sum_m <= max * E``), ``"n"`` on ``N`` and ``"k"`` on ``K``
-    # of ``dW[e]``; every other call keeps its stage.  No rule here has an
-    # optional bound.
+    # of ``dW[e]``; every other call keeps its stage.  The sm_100a rules have
+    # no optional bound.  The 152-SM sm_103a rules were timed against the
+    # stage they replace on GB300 GPUs (nine GPUs of three host sets), at N of
+    # 2048 to 4096 with K of 4096 to 7168 (``main_wave_halves``) and N of 4096
+    # to 7168 with K of 1024 and 2048 (``main_halves``), 4 to 32 groups and
+    # 65536 to 655360 rows (balanced, skewed and one empty group), eager and
+    # graph, ``[E]`` and ``m_indptr`` row tables:
+    #
+    # - ``main_wave_halves``, bfloat16 and the fused accumulate at 4 to 32
+    #   groups: N <= 2048 with K >= 4097 at any row count, and N >= 2049 up to
+    #   196608 rows; at 32 groups also N of 4096 with K of 4096 to 7168 up to
+    #   327680 rows, and bfloat16 at N of 2048 and K of 4096 up to 327680 rows;
+    #   at 8 groups also the fused accumulate at N of 3072 to 4096 with K of
+    #   6144 to 7168 up to 327680 rows, and bfloat16 at N of 4096 with K of
+    #   5120 to 6144 up to 262144 rows.  The 0.3.5 rule (every such call) named
+    #   49 timed calls that were slower than ``main_wave_halves``, mostly at
+    #   large row counts.  The rules fitted to that timing name three of them,
+    #   all at 32 groups and 327680 balanced rows (bfloat16 and the fused
+    #   accumulate at N of 4096 and K of 4096; bfloat16 at N of 2048 and K of
+    #   4096): with skewed rows the same shapes were faster, and the host does
+    #   not see how the rows split, so these shapes keep their 0.3.5 binding.
+    #   N of 2048 was timed at K of 4096, where the queue walk was level or
+    #   slower on most calls, and at K of 7168, where it was faster on every
+    #   call; K between them was not timed.  The 8-group rules and the fused
+    #   accumulate at 32 groups with K above 6144 keep the 0.3.5 binding where
+    #   the release timing on GB300 (three hosts) found calls that the fitted
+    #   rules moved off the queue walk slower than 0.3.5: the fused accumulate
+    #   at 8 groups (N of 3072 with K of 7168 and 327680 balanced rows, N of
+    #   4096 with K of 6144 and 262144 skewed rows) and at 32 groups (N of 4096
+    #   with K of 7168, 327680 skewed rows), and bfloat16 at 8 groups (N of
+    #   4096 with K of 5120 and of 6144, 262144 rows).
+    # - ``main_halves``, the fused accumulate at 8 to 16 groups, except at 8
+    #   groups with N of 4096 and K of 1024, where a call with one empty group
+    #   was slower.
+    # - ``main_wave_halves``, float32, at 4 to 32 groups: N of 2048 to 4096
+    #   with K of 5632 to 7168, 65536 to 196608 rows and at least 4096 rows per
+    #   group.  ``main_halves``, float32, at 8 to 16 groups: N of 6144 to 7168
+    #   with K of 2048 and 8192 to 40960 rows per group.  No timed call in
+    #   these bounds was slower, with balanced, skewed and one-empty rows; the
+    #   bounds are the edges of the timed calls.  At 4 groups ``main_halves``
+    #   was slower with skewed and one-empty rows.  A composed float32
+    #   accumulate binds the float32 rules (its overwrite programs).
     "queue_walk": [
         {
             "arch": "sm_100a",
@@ -2162,6 +2330,57 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "stage": "main_wave_halves",
             "outputs": ["bfloat16", "accumulate"],
             "groups": [4, 32],
+            "n": [None, 2048],
+            "k": [4097, None],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["bfloat16", "accumulate"],
+            "groups": [4, 32],
+            "n": [2049, None],
+            "rows": [None, 196608],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["bfloat16", "accumulate"],
+            "groups": [32, 32],
+            "n": [4096, 4096],
+            "k": [4096, 7168],
+            "rows": [None, 327680],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["accumulate"],
+            "groups": [8, 8],
+            "n": [3072, 4096],
+            "k": [6144, 7168],
+            "rows": [None, 327680],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["bfloat16"],
+            "groups": [8, 8],
+            "n": [4096, 4096],
+            "k": [5120, 6144],
+            "rows": [None, 262144],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["bfloat16"],
+            "groups": [32, 32],
+            "n": [2048, 2048],
+            "k": [4096, 4096],
+            "rows": [None, 327680],
         },
         {
             "arch": "sm_103a",
@@ -2169,6 +2388,63 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "stage": "main_halves",
             "outputs": ["accumulate"],
             "groups": [8, 16],
+            "n": [None, 4095],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["accumulate"],
+            "groups": [8, 16],
+            "n": [4097, None],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["accumulate"],
+            "groups": [8, 16],
+            "n": [4096, 4096],
+            "k": [None, 1023],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["accumulate"],
+            "groups": [8, 16],
+            "n": [4096, 4096],
+            "k": [1025, None],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["accumulate"],
+            "groups": [9, 16],
+            "n": [4096, 4096],
+            "k": [1024, 1024],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["float32"],
+            "groups": [4, 32],
+            "n": [2048, 4096],
+            "k": [5632, 7168],
+            "rows": [65536, 196608],
+            "rows_per_group": [4096, None],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [8, 16],
+            "n": [6144, 7168],
+            "k": [2048, 2048],
+            "rows_per_group": [8192, 40960],
         },
     ],
     # The u32 words of the queue walk's tile counters (``queue_sched``).

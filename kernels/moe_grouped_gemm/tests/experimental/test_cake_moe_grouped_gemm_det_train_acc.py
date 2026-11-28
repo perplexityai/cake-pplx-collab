@@ -865,52 +865,75 @@ def test_queue_walk_binds_where_its_rules_name_the_call(arch, sm_count, monkeypa
 # fp32 accumulate, ``"bf16c"`` / ``"f32c"`` a composed accumulate (the overwrite's programs).
 # Each bound just inside and one step past it: rows by one, N by one 256-column block, K by one
 # 512-wide k tile, groups by one; an open end well past the bound.  A step past one rule's
-# bound binds where another rule names the call (the K bound of the N < 4096 rules), else the
-# call keeps its stage.  K of at least ``wave_sync_min_k`` selects ``main_wave_halves``, a
-# smaller K ``main_halves``; every call averages at least the ``k512_min_rows_per_group`` rows
-# of the 512-wide k tile.
+# bound binds where another rule names the call (labels ending in ``_other``), else the call
+# keeps its stage.  K of at least ``wave_sync_min_k`` selects ``main_wave_halves``, a smaller K
+# ``main_halves``; every call averages at least the ``k512_min_rows_per_group`` rows of the
+# 512-wide k tile.
 SM103_QUEUE_EDGES = (
-    # main_wave_halves, the fused accumulate: N >= 4096 and at most 262144 rows.
-    ("acc_n4096_in", "acc", 8, 262144, 4096, 4096, True),
-    ("acc_n4096_rows_past", "acc", 8, 262145, 4096, 4096, False),
+    # main_wave_halves, the fused accumulate: N >= 4096 and at most 229376 rows ...
+    ("acc_n4096_in", "acc", 8, 229376, 4096, 7168, True),
+    ("acc_n4096_rows_past", "acc", 8, 229377, 4096, 7168, False),
     ("acc_n4096_n_open", "acc", 8, 131072, 8192, 4096, True),
-    ("acc_n4096_n_below", "acc", 8, 262144, 3840, 4096, False),
-    ("acc_n4096_e3", "acc", 3, 98304, 4096, 6144, False),
-    ("acc_n4096_e4", "acc", 4, 262144, 4096, 6144, True),
-    ("acc_n4096_e32", "acc", 32, 262144, 4096, 6144, True),
-    ("acc_n4096_e33", "acc", 33, 262144, 4096, 6144, False),
-    ("acc_at_bf16_rows", "acc", 8, 327680, 4096, 7168, False),
-    # main_wave_halves, bfloat16: N >= 4096 and at most 327680 rows.
+    ("acc_n4096_n_below", "acc", 8, 229376, 3840, 7168, False),
+    ("acc_n4096_e3", "acc", 3, 98304, 4096, 7168, False),
+    ("acc_n4096_e4", "acc", 4, 229376, 4096, 7168, True),
+    ("acc_n4096_e32", "acc", 32, 229376, 4096, 7168, True),
+    ("acc_n4096_e33", "acc", 33, 229376, 4096, 7168, False),
+    # ... and at N of 4096 with K of 6144 at most 262144 rows.
+    ("acc_n4096_k6144_in", "acc", 8, 262144, 4096, 6144, True),
+    ("acc_n4096_k6144_rows_past", "acc", 8, 262145, 4096, 6144, False),
+    ("acc_n4096_k6144_n_above", "acc", 8, 262144, 4352, 6144, False),
+    ("acc_n4096_k6144_k_above", "acc", 8, 262144, 4096, 6656, False),
+    ("acc_n4096_k6144_k_below", "acc", 8, 262144, 4096, 5632, False),
+    ("acc_n4096_k6144_e4", "acc", 4, 262144, 4096, 6144, True),
+    ("acc_n4096_k6144_e32", "acc", 32, 262144, 4096, 6144, True),
+    ("acc_n4096_k6144_e33", "acc", 33, 262144, 4096, 6144, False),
+    ("acc_at_bf16_rows", "acc", 8, 262144, 4096, 7168, False),
+    # main_wave_halves, bfloat16: N >= 4096 and at most 327680 rows (the 0.3.5 rule).
     ("bf16_n4096_in", "bf16", 8, 327680, 4096, 4096, True),
     ("bf16_n4096_rows_past", "bf16", 8, 327681, 4096, 4096, False),
+    ("bf16_n4096_k_open", "bf16", 8, 327680, 4096, 8192, True),
     ("bf16_n4096_n_open", "bf16", 8, 131072, 8192, 4096, True),
     ("bf16_n4096_n_below", "bf16", 8, 327680, 3840, 4096, False),
     ("bf16_n4096_e3", "bf16", 3, 98304, 4096, 6144, False),
     ("bf16_n4096_e4", "bf16", 4, 327680, 4096, 6144, True),
     ("bf16_n4096_e32", "bf16", 32, 327680, 4096, 6144, True),
     ("bf16_n4096_e33", "bf16", 33, 327680, 4096, 6144, False),
-    ("bf16_at_acc_rows_past", "bf16", 8, 262145, 4096, 7168, True),
+    ("bf16_at_acc_rows_past", "bf16", 8, 229377, 4096, 7168, True),
     ("bf16c_n4096_in", "bf16c", 8, 327680, 4096, 4096, True),
     ("bf16c_n4096_rows_past", "bf16c", 8, 327681, 4096, 4096, False),
+    ("acc_n4096_k5120_rows", "acc", 8, 229376, 4096, 5120, True),
     ("f32_at_n4096_bounds", "f32", 8, 131072, 4096, 6144, False),
-    # main_wave_halves, bfloat16 and the fused accumulate: N < 4096 and K >= 6144, any rows.
+    # main_wave_halves, bfloat16: N < 4096 and K >= 6144, any rows (the 0.3.5 rule) ...
     ("bf16_k6144_in", "bf16", 8, 655360, 2048, 6144, True),
     ("bf16_k6144_k_open", "bf16", 8, 655360, 2048, 8192, True),
-    ("bf16_k6144_k_below", "bf16", 8, 655360, 2048, 5632, False),
+    ("bf16_k6144_k_below", "bf16", 8, 655360, 2048, 5120, False),
     ("bf16_k6144_n_edge", "bf16", 8, 655360, 3840, 6144, True),
     ("bf16_k6144_n_past", "bf16", 8, 655360, 4096, 6144, False),
     ("bf16_k6144_e3", "bf16", 3, 655360, 2048, 6144, False),
     ("bf16_k6144_e4", "bf16", 4, 655360, 2048, 6144, True),
     ("bf16_k6144_e32", "bf16", 32, 655360, 2048, 6144, True),
     ("bf16_k6144_e33", "bf16", 33, 655360, 2048, 6144, False),
+    ("bf16_k6144_n3072_rows", "bf16", 8, 655360, 3072, 6144, True),
+    ("bf16_k6144_n3840_k7168", "bf16", 32, 655360, 3840, 7168, True),
     ("bf16c_k6144_in", "bf16c", 8, 655360, 2048, 6144, True),
+    # ... the fused accumulate: N <= 2048 and K >= 6144, any rows ...
     ("acc_k6144_in", "acc", 8, 655360, 2048, 6144, True),
-    ("acc_k6144_k_below", "acc", 8, 655360, 2048, 5632, False),
-    ("acc_k6144_n_edge", "acc", 8, 655360, 3840, 6144, True),
-    ("acc_k6144_n_past", "acc", 8, 655360, 4096, 6144, False),
-    ("f32_at_k6144_bounds", "f32", 8, 655360, 3840, 6144, False),
-    # main_wave_halves, bfloat16 and the fused accumulate: N < 4096, K < 6144 and at most
-    # 16384 rows per group.  One step past the K bound is the rule above, which binds.
+    ("acc_k6144_k_below", "acc", 8, 655360, 2048, 5120, False),
+    ("acc_k6144_n_past", "acc", 8, 655360, 2304, 6144, False),
+    ("f32_at_k6144_bounds", "f32", 8, 327680, 3072, 6144, False),
+    # ... and N of 2049 to 3072 and K >= 6144 up to 327680 rows.
+    ("acc_n3072_in", "acc", 8, 327680, 3072, 7168, True),
+    ("acc_n3072_n_low", "acc", 8, 327680, 2304, 7168, True),
+    ("acc_n3072_rows_past", "acc", 8, 327681, 3072, 7168, False),
+    ("acc_n3072_n_past", "acc", 8, 327680, 3328, 6144, False),
+    ("acc_n3072_k_below", "acc", 8, 327680, 3072, 5632, False),
+    ("acc_n3072_e3", "acc", 3, 98304, 3072, 6144, False),
+    ("acc_n3072_e33", "acc", 33, 327680, 3072, 6144, False),
+    ("acc_n3840_k7168", "acc", 32, 655360, 3840, 7168, False),
+    ("bf16_at_acc_n3072_rows_past", "bf16", 8, 327681, 3072, 7168, True),
+    # main_wave_halves, bfloat16: N < 4096, K < 6144 and at most 16384 rows per group (the
+    # 0.3.5 rule).  One step past the K bound is the rule above, which binds.
     ("bf16_rpg_in", "bf16", 8, 131072, 2048, 4096, True),
     ("bf16_rpg_past", "bf16", 8, 131073, 2048, 4096, False),
     ("bf16_rpg_e4_in", "bf16", 4, 65536, 2048, 4096, True),
@@ -918,18 +941,38 @@ SM103_QUEUE_EDGES = (
     ("bf16_rpg_e32_in", "bf16", 32, 524288, 2048, 4096, True),
     ("bf16_rpg_e32_past", "bf16", 32, 524289, 2048, 4096, False),
     ("bf16_rpg_k_edge", "bf16", 8, 131072, 2048, 5632, True),
-    ("bf16_rpg_k_past", "bf16", 8, 131073, 2048, 6144, True),
+    ("bf16_rpg_k_past_other", "bf16", 8, 131073, 2048, 6144, True),
     ("bf16_rpg_n_edge", "bf16", 32, 524288, 3840, 4096, True),
     ("bf16_rpg_n_past", "bf16", 32, 524288, 4096, 4096, False),
     ("bf16_rpg_e3", "bf16", 3, 49152, 2048, 4096, False),
     ("bf16_rpg_e33", "bf16", 33, 540672, 2048, 4096, False),
+    ("bf16_at_acc_rpg_rows_past", "bf16", 16, 163841, 3840, 4096, True),
     ("bf16c_rpg_in", "bf16c", 8, 131072, 2048, 4096, True),
     ("bf16c_rpg_past", "bf16c", 8, 131073, 2048, 4096, False),
+    # ... the fused accumulate: N < 4096, K < 6144, at most 163840 rows and 16384 rows per
+    # group.
     ("acc_rpg_in", "acc", 8, 131072, 2048, 4096, True),
     ("acc_rpg_past", "acc", 8, 131073, 2048, 4096, False),
-    ("acc_rpg_n_edge", "acc", 32, 524288, 3840, 4096, True),
-    ("acc_rpg_n_past", "acc", 32, 524288, 4096, 4096, False),
+    ("acc_rows_in", "acc", 16, 163840, 2048, 4096, True),
+    ("acc_rows_past", "acc", 16, 163841, 3840, 4096, False),
+    ("acc_rows_e32_in", "acc", 32, 163840, 3840, 4096, True),
+    ("acc_rows_e32_past", "acc", 32, 163841, 3840, 4096, False),
+    ("acc_rpg_k_past_other", "acc", 8, 131072, 2048, 6144, True),
+    ("acc_rpg_n_past_other", "acc", 32, 163840, 4096, 4096, True),
     ("f32_at_rpg_bounds", "f32", 8, 131072, 2048, 4096, False),
+    # main_wave_halves, bfloat16 and the fused accumulate: N of 2048 and K of 5632, up to 655360
+    # rows.
+    ("bf16_n2048_k5632_in", "bf16", 8, 655360, 2048, 5632, True),
+    ("bf16_n2048_k5632_rows_past", "bf16", 8, 655361, 2048, 5632, False),
+    ("bf16_n2048_k5632_n_below", "bf16", 8, 655360, 1792, 5632, False),
+    ("bf16_n2048_k5632_n_above", "bf16", 8, 655360, 2304, 5632, False),
+    ("bf16_n2048_k5632_k_below", "bf16", 8, 655360, 2048, 5120, False),
+    ("bf16_n2048_k5632_e3", "bf16", 3, 655360, 2048, 5632, False),
+    ("bf16_n2048_k5632_e32", "bf16", 32, 655360, 2048, 5632, True),
+    ("bf16_n2048_k5632_e33", "bf16", 33, 655360, 2048, 5632, False),
+    ("acc_n2048_k5632_in", "acc", 8, 196608, 2048, 5632, True),
+    ("bf16c_n2048_k5632_in", "bf16c", 8, 196608, 2048, 5632, True),
+    ("f32_at_n2048_k5632", "f32", 8, 196608, 2048, 5632, False),
     # main_wave_halves, float32: N of 2048 and K >= 6144.
     ("f32_n2048_in", "f32", 8, 655360, 2048, 6144, True),
     ("f32_n2048_k_open", "f32", 8, 655360, 2048, 8192, True),
@@ -968,6 +1011,7 @@ SM103_QUEUE_EDGES = (
     ("acc_halves_e8", "acc", 8, 131072, 6144, 2048, True),
     ("acc_halves_e6", "acc", 6, 131072, 6144, 2048, False),
     ("acc_halves_e17", "acc", 17, 131072, 6144, 2048, False),
+    ("acc_halves_n4096_k1024_e8", "acc", 8, 131072, 4096, 1024, True),
 )
 
 

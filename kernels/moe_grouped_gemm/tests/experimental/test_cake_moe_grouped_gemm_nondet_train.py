@@ -851,9 +851,10 @@ def test_bench_and_expert_rows_take_the_measured_dgrad_stage(arch):
     ``EXPERT_ROWS`` routed rows split into each of ``EXPERT_GROUPS``, for both
     projections of ``BENCH_PROJ``: the gate/up projection (``K`` 6144) takes the
     evict-first wide tile on sm_100a at every group count (at least 4096 rows per
-    group) and on sm_107a at 4 and 8 groups, the 3 / 3 head / tail wide tile at 4, 8
-    and 16 groups on sm_103a, else the plain wide tile; the down projection (``K``
-    2048) takes the plain wide tile."""
+    group) and on sm_107a at 4, 8 and 16 groups (16 by the band of
+    ``dgrad_evict_first_band``), the 3 / 3 head / tail wide tile at 4, 8 and 16 groups
+    on sm_103a, else the plain wide tile; the down projection (``K`` 2048) takes the
+    plain wide tile."""
     c = HOST_PLAN_CONSTANTS
     name = cake_jit.record_name("dgrad")
     rows = [(label, sum(sizes), len(sizes)) for label, sizes in BENCH_WGRAD_ROWS]
@@ -863,7 +864,7 @@ def test_bench_and_expert_rows_take_the_measured_dgrad_stage(arch):
         for label, sum_m, groups in rows:
             gate_up = proj == "gate_up"
             ef = gate_up and (
-                arch == "sm_100a" or (arch == "sm_107a" and groups in (4, 8))
+                arch == "sm_100a" or (arch == "sm_107a" and groups in (4, 8, 16))
             )
             ts33 = arch == "sm_103a" and gate_up and groups in (4, 8, 16)
             rule = cb.dgrad_evict_first(k, arch, sum_m, groups, c, n=n)
@@ -877,9 +878,9 @@ def test_bench_and_expert_rows_take_the_measured_dgrad_stage(arch):
             )
             assert stage == expected, (proj, label, stage)
             taken[stage] += 1
-    # sm_100a: every gate/up row; sm_107a: the six E4 rows and E8 of the benchmark,
-    # and E4 and E8 of the expert rows.
-    assert taken["main_wide_ef"] == {"sm_100a": 13, "sm_103a": 0, "sm_107a": 9}[arch]
+    # sm_100a: every gate/up row; sm_107a: the six E4 rows, E8 and E16 of the benchmark,
+    # and E4, E8 and E16 of the expert rows.
+    assert taken["main_wide_ef"] == {"sm_100a": 13, "sm_103a": 0, "sm_107a": 11}[arch]
     assert taken["main_wide_ts33"] == {"sm_100a": 0, "sm_103a": 11, "sm_107a": 0}[arch]
 
 
@@ -967,8 +968,15 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
     (``SHORT_REDUCTION_EDGES``: 448 / 512 and 1024 / 1025, 1023 / 1024 rows per group)
     take the listed stages, sm_107a has none of the rules, and over a grid of shapes
     every stage the rules change is one of those three swaps, at a reduction of at
-    most 1024 (sm_100a) or of 512 to 1024 (sm_103a)."""
-    c = HOST_PLAN_CONSTANTS
+    most 1024 (sm_100a) or of 512 to 1024 (sm_103a).  The 2 / 2 head / tail rule, the
+    sm_107a evict-first band and the reduction floors are left out (``cake_moe_row_rules``
+    checks them)."""
+    c = dict(
+        HOST_PLAN_CONSTANTS,
+        wide_ts22_regions={},
+        dgrad_evict_first_band={},
+        wide_min_reduction={},
+    )
     assert set(c["dgrad_evict_first_skip_max_n"]) <= set(c["dgrad_evict_first_archs"])
     assert set(c["dgrad_wide_ts33_short_n"]) <= set(c["dgrad_wide_ts33_archs"])
     assert set(c["dgrad_wide_ts33_short_n_min_rows"]) == set(
@@ -1024,8 +1032,11 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
 
 
 # Shapes of the queue walk's rule checks (``wgrad_queue_walk``'s keywords): none given (every
-# optional bound fails), and weight gradients on both sides of edges in rows, rows per group
-# (at 4, 16 and 32 groups), N and K.
+# optional bound fails), and weight gradients on both sides of the bounds of this package's
+# rules: 65536, 196608 and 327680 rows; 4096, 8192 and 40960 rows per group (at the group
+# counts of ``QUEUE_WALK_GROUPS``); N of 2048 / 2049, 4095 / 4096 / 4097 and 6144 / 7168 and
+# one past them; K of 1023 / 1024 / 1025, 2048, 4096 / 4097, 5631 / 5632, 6144 / 6145 and
+# 7168 / 7169.
 QUEUE_WALK_SHAPES = (
     {},
     {"total_rows": 16384, "n": 4096, "k": 6144},
@@ -1042,9 +1053,42 @@ QUEUE_WALK_SHAPES = (
     {"total_rows": 655360, "n": 2049, "k": 7168},
     {"total_rows": 655360, "n": 6144, "k": 2048},
     {"total_rows": 655360, "n": 6143, "k": 2048},
+    {"total_rows": 655360, "n": 2048, "k": 4096},
+    {"total_rows": 655360, "n": 2048, "k": 4097},
+    {"total_rows": 196608, "n": 2049, "k": 4096},
+    {"total_rows": 196609, "n": 2049, "k": 4096},
+    {"total_rows": 196608, "n": 2048, "k": 4096},
+    {"total_rows": 327680, "n": 4096, "k": 4096},
+    {"total_rows": 327681, "n": 4096, "k": 4096},
+    {"total_rows": 327680, "n": 4096, "k": 4095},
+    {"total_rows": 327680, "n": 4096, "k": 6145},
+    {"total_rows": 327680, "n": 4096, "k": 7168},
+    {"total_rows": 327680, "n": 4096, "k": 7169},
+    {"total_rows": 327680, "n": 2048, "k": 4096},
+    {"total_rows": 327681, "n": 2048, "k": 4096},
+    {"total_rows": 131072, "n": 4096, "k": 1023},
+    {"total_rows": 131072, "n": 4096, "k": 1024},
+    {"total_rows": 131072, "n": 4096, "k": 1025},
+    {"total_rows": 131072, "n": 4095, "k": 1024},
+    {"total_rows": 131072, "n": 4097, "k": 1024},
+    {"total_rows": 65535, "n": 2048, "k": 5632},
+    {"total_rows": 65536, "n": 2047, "k": 5632},
+    {"total_rows": 65536, "n": 2048, "k": 5631},
+    {"total_rows": 65536, "n": 4096, "k": 5632},
+    {"total_rows": 196608, "n": 4097, "k": 7168},
+    {"total_rows": 196609, "n": 4096, "k": 7168},
+    {"total_rows": 131072, "n": 4096, "k": 7168},
+    {"total_rows": 131071, "n": 4096, "k": 7168},
+    {"total_rows": 65536, "n": 6144, "k": 2048},
+    {"total_rows": 65535, "n": 6144, "k": 2048},
+    {"total_rows": 327680, "n": 7168, "k": 2048},
+    {"total_rows": 327681, "n": 7168, "k": 2048},
+    {"total_rows": 327680, "n": 7169, "k": 2048},
+    {"total_rows": 327680, "n": 6144, "k": 2047},
+    {"total_rows": 327680, "n": 6144, "k": 2049},
 )
 # The group counts of the rule checks: each end of the shipped group ranges and one past it.
-QUEUE_WALK_GROUPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33, 64)
+QUEUE_WALK_GROUPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 31, 32, 33, 64)
 
 
 def _queue_bounds_hold(rule, groups, shape):

@@ -342,12 +342,11 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                         next_cum_m = cum_tiles_m + cur_mblocks_m * grid_c_m;
                     }
                     mbarrier_wait(epi_free0_addr, _phase_epi_free0);
-                    if (0 < num_iters_m) {
-                        mbarrier_wait(tma_full_addr + (mma_tma_stage) * 8, _phase_tma_full);
-                        asm volatile("tcgen05.fence::after_thread_sync;");
-                        int _smem_desc_lo_0 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
-                        int _smem_desc_lo_1 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
-                        asm volatile(
+                    mbarrier_wait(tma_full_addr + (mma_tma_stage) * 8, _phase_tma_full);
+                    asm volatile("tcgen05.fence::after_thread_sync;");
+                    int _smem_desc_lo_0 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
+                    int _smem_desc_lo_1 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -381,13 +380,11 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_0), "r"(_smem_desc_lo_1), "r"(tmem_accum), "r"(0) : "memory");
-                    }
-                    if (1 < num_iters_m) {
-                        mbarrier_wait(tma_full_addr + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 8, ((mma_tma_stage + 1 < 4) ? _phase_tma_full : _phase_tma_full ^ 1));
-                        asm volatile("tcgen05.fence::after_thread_sync;");
-                        int _smem_desc_lo_2 = (((smem_a_addr) >> 4) & 0x7FFF) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
-                        int _smem_desc_lo_3 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
-                        asm volatile(
+                    mbarrier_wait(tma_full_addr + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 8, ((mma_tma_stage + 1 < 4) ? _phase_tma_full : _phase_tma_full ^ 1));
+                    asm volatile("tcgen05.fence::after_thread_sync;");
+                    int _smem_desc_lo_2 = (((smem_a_addr) >> 4) & 0x7FFF) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
+                    int _smem_desc_lo_3 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -421,13 +418,11 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_2), "r"(_smem_desc_lo_3), "r"(tmem_accum), "r"(1) : "memory");
-                    }
                     mbarrier_wait(epilogue_done_addr, _phase_epi_free0);
                     asm volatile("tcgen05.fence::after_thread_sync;");
-                    if (0 < num_iters_m) {
-                        int _smem_desc_lo_4 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
-                        int _smem_desc_lo_5 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
-                        asm volatile(
+                    int _smem_desc_lo_4 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
+                    int _smem_desc_lo_5 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -461,14 +456,12 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_4), "r"(_smem_desc_lo_5), "r"((tmem_accum + (256))), "r"(0) : "memory");
-                        elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
-                        mma_tma_stage += 1;
-                        if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
-                    }
-                    if (1 < num_iters_m) {
-                        int _smem_desc_lo_6 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
-                        int _smem_desc_lo_7 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
-                        asm volatile(
+                    elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
+                    mma_tma_stage += 1;
+                    if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
+                    int _smem_desc_lo_6 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
+                    int _smem_desc_lo_7 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -502,10 +495,9 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_6), "r"(_smem_desc_lo_7), "r"((tmem_accum + (256))), "r"(1) : "memory");
-                        elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
-                        mma_tma_stage += 1;
-                        if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
-                    }
+                    elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
+                    mma_tma_stage += 1;
+                    if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
                     #pragma unroll 1
                     for (int iter_k_m = 2; iter_k_m < num_iters_m - 2; iter_k_m++) {
                         mbarrier_wait(tma_full_addr + (mma_tma_stage) * 8, _phase_tma_full);
@@ -673,12 +665,11 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                         mma_tma_stage += 1;
                         if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
                     }
-                    if (2 < num_iters_m) {
-                        mbarrier_wait(tma_full_addr + (mma_tma_stage) * 8, _phase_tma_full);
-                        asm volatile("tcgen05.fence::after_thread_sync;");
-                        int _smem_desc_lo_12 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
-                        int _smem_desc_lo_13 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
-                        asm volatile(
+                    mbarrier_wait(tma_full_addr + (mma_tma_stage) * 8, _phase_tma_full);
+                    asm volatile("tcgen05.fence::after_thread_sync;");
+                    int _smem_desc_lo_12 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
+                    int _smem_desc_lo_13 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -712,13 +703,11 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_12), "r"(_smem_desc_lo_13), "r"(tmem_accum), "r"(1) : "memory");
-                    }
-                    if (3 < num_iters_m) {
-                        mbarrier_wait(tma_full_addr + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 8, ((mma_tma_stage + 1 < 4) ? _phase_tma_full : _phase_tma_full ^ 1));
-                        asm volatile("tcgen05.fence::after_thread_sync;");
-                        int _smem_desc_lo_14 = (((smem_a_addr) >> 4) & 0x7FFF) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
-                        int _smem_desc_lo_15 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
-                        asm volatile(
+                    mbarrier_wait(tma_full_addr + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 8, ((mma_tma_stage + 1 < 4) ? _phase_tma_full : _phase_tma_full ^ 1));
+                    asm volatile("tcgen05.fence::after_thread_sync;");
+                    int _smem_desc_lo_14 = (((smem_a_addr) >> 4) & 0x7FFF) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
+                    int _smem_desc_lo_15 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (((mma_tma_stage + 1 < 4) ? mma_tma_stage + 1 : (unsigned int)0)) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -752,12 +741,10 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_14), "r"(_smem_desc_lo_15), "r"(tmem_accum), "r"(1) : "memory");
-                    }
                     elect_commit_cg2_multicast(acc_full0_addr, (uint16_t)(3));
-                    if (2 < num_iters_m) {
-                        int _smem_desc_lo_16 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
-                        int _smem_desc_lo_17 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
-                        asm volatile(
+                    int _smem_desc_lo_16 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
+                    int _smem_desc_lo_17 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -791,14 +778,12 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_16), "r"(_smem_desc_lo_17), "r"((tmem_accum + (256))), "r"(1) : "memory");
-                        elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
-                        mma_tma_stage += 1;
-                        if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
-                    }
-                    if (3 < num_iters_m) {
-                        int _smem_desc_lo_18 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
-                        int _smem_desc_lo_19 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
-                        asm volatile(
+                    elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
+                    mma_tma_stage += 1;
+                    if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
+                    int _smem_desc_lo_18 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 3072;
+                    int _smem_desc_lo_19 = ((((smem_b1_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 3072;
+                    asm volatile(
                     "{\n\t"
                     ".reg .pred leader, p0, p1;\n\t"
                     ".reg .b32 adhi, bdhi, alo, blo, id, m0, m1, m2, m3, m4, m5, m6, m7;\n\t"
@@ -832,10 +817,9 @@ kernel_cake_moe_grouped_gemm_5064b19de3716266ed03(const __grid_constant__ CUtens
                     "@leader tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
                     "}\n"
                     :: "r"(_smem_desc_lo_18), "r"(_smem_desc_lo_19), "r"((tmem_accum + (256))), "r"(1) : "memory");
-                        elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
-                        mma_tma_stage += 1;
-                        if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
-                    }
+                    elect_commit_cg2_multicast(mma_done_addr + (mma_tma_stage) * 8, (uint16_t)(3));
+                    mma_tma_stage += 1;
+                    if (mma_tma_stage == 4) { mma_tma_stage = 0; _phase_tma_full ^= 1; }
                     elect_commit_cg2_multicast(mainloop_done_addr, (uint16_t)(3));
                     _phase_epi_free0 ^= 1;
                 }

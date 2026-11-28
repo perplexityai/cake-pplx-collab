@@ -224,6 +224,10 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, Tens
   check_same_device(a_tensormap_workspace, a_A, "tensormap_workspace", "A");
   check_contiguous(a_partials, "partials");
   check_same_device(a_partials, a_A, "partials", "A");
+  TVM_FFI_CHECK((CMod(a_N, 256LL) == 0LL), ValueError)
+      << KERNEL_NAME << ": requires (CMod(N, 256) == 0)";
+  TVM_FFI_CHECK((CMod(a_K, 512LL) == 0LL), ValueError)
+      << KERNEL_NAME << ": requires (CMod(K, 512) == 0)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)

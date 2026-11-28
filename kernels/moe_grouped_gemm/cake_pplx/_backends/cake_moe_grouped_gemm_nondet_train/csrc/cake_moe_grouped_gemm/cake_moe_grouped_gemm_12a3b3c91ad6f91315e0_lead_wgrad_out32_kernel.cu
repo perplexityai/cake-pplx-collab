@@ -276,7 +276,7 @@ kernel_cake_moe_grouped_gemm_12a3b3c91ad6f91315e0_lead_wgrad_out32(const __grid_
             int slot_group = -1;
             unsigned int _phase_mma_done = 1;
             if (elect_sync()) {
-                #pragma unroll
+                #pragma unroll 1
                 for (int pair = 0; pair < 9; pair++) {
                     {
                 const uint64_t* __tm_src = reinterpret_cast<const uint64_t*>((&A));
@@ -296,7 +296,7 @@ kernel_cake_moe_grouped_gemm_12a3b3c91ad6f91315e0_lead_wgrad_out32(const __grid_
             }
                 }
                 asm volatile("fence.proxy.tensormap::generic.release.gpu;" ::: "memory");
-                #pragma unroll
+                #pragma unroll 1
                 for (int pair_1 = 0; pair_1 < 9; pair_1++) {
                     asm volatile("fence.proxy.tensormap::generic.acquire.gpu [%0], 128;" :: "l"((uint64_t)(tensormap_workspace + (cta_base + (unsigned int)(pair_1 * 256)))) : "memory");
                     asm volatile("fence.proxy.tensormap::generic.acquire.gpu [%0], 128;" :: "l"((uint64_t)(tensormap_workspace + (cta_base + (unsigned int)(pair_1 * 256) + 128))) : "memory");
@@ -7703,620 +7703,84 @@ kernel_cake_moe_grouped_gemm_12a3b3c91ad6f91315e0_lead_wgrad_out32(const __grid_
                         int er_col_a = epi_half * 128;
                         int er_col_b = epi_half * 128 + 256;
                         int er_at_t = er_out_t + (lane & 1) * (4 - ldc);
-                        tmem_ld_x16(&_er_tload[0], er_rowt + er_col_a);
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd = lane & 1;
-                                float ar_lo_0 = _er_tload[0];
-                                float ar_hi_0 = _er_tload[4];
-                                float ar_send_384 = ((ar_odd == 0) ? ar_hi_0 : ar_lo_0);
-                                float ar_got_384 = __shfl_xor_sync(0xFFFFFFFF, ar_send_384, 1);
-                                _er_tload[0] = ((ar_odd == 0) ? ar_lo_0 : ar_got_384);
-                                _er_tload[4] = ((ar_odd == 0) ? ar_got_384 : ar_hi_0);
-                                float ar_lo_1 = _er_tload[1];
-                                float ar_hi_1 = _er_tload[5];
-                                float ar_send_385 = ((ar_odd == 0) ? ar_hi_1 : ar_lo_1);
-                                float ar_got_385 = __shfl_xor_sync(0xFFFFFFFF, ar_send_385, 1);
-                                _er_tload[1] = ((ar_odd == 0) ? ar_lo_1 : ar_got_385);
-                                _er_tload[5] = ((ar_odd == 0) ? ar_got_385 : ar_hi_1);
-                                float ar_lo_2 = _er_tload[2];
-                                float ar_hi_2 = _er_tload[6];
-                                float ar_send_386 = ((ar_odd == 0) ? ar_hi_2 : ar_lo_2);
-                                float ar_got_386 = __shfl_xor_sync(0xFFFFFFFF, ar_send_386, 1);
-                                _er_tload[2] = ((ar_odd == 0) ? ar_lo_2 : ar_got_386);
-                                _er_tload[6] = ((ar_odd == 0) ? ar_got_386 : ar_hi_2);
-                                float ar_lo_3 = _er_tload[3];
-                                float ar_hi_3 = _er_tload[7];
-                                float ar_send_387 = ((ar_odd == 0) ? ar_hi_3 : ar_lo_3);
-                                float ar_got_387 = __shfl_xor_sync(0xFFFFFFFF, ar_send_387, 1);
-                                _er_tload[3] = ((ar_odd == 0) ? ar_lo_3 : ar_got_387);
-                                _er_tload[7] = ((ar_odd == 0) ? ar_got_387 : ar_hi_3);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_a])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_a + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_4 = _er_tload[8];
-                                float ar_hi_4 = _er_tload[12];
-                                float ar_send_388 = ((ar_odd == 0) ? ar_hi_4 : ar_lo_4);
-                                float ar_got_388 = __shfl_xor_sync(0xFFFFFFFF, ar_send_388, 1);
-                                _er_tload[8] = ((ar_odd == 0) ? ar_lo_4 : ar_got_388);
-                                _er_tload[12] = ((ar_odd == 0) ? ar_got_388 : ar_hi_4);
-                                float ar_lo_5 = _er_tload[9];
-                                float ar_hi_5 = _er_tload[13];
-                                float ar_send_389 = ((ar_odd == 0) ? ar_hi_5 : ar_lo_5);
-                                float ar_got_389 = __shfl_xor_sync(0xFFFFFFFF, ar_send_389, 1);
-                                _er_tload[9] = ((ar_odd == 0) ? ar_lo_5 : ar_got_389);
-                                _er_tload[13] = ((ar_odd == 0) ? ar_got_389 : ar_hi_5);
-                                float ar_lo_6 = _er_tload[10];
-                                float ar_hi_6 = _er_tload[14];
-                                float ar_send_390 = ((ar_odd == 0) ? ar_hi_6 : ar_lo_6);
-                                float ar_got_390 = __shfl_xor_sync(0xFFFFFFFF, ar_send_390, 1);
-                                _er_tload[10] = ((ar_odd == 0) ? ar_lo_6 : ar_got_390);
-                                _er_tload[14] = ((ar_odd == 0) ? ar_got_390 : ar_hi_6);
-                                float ar_lo_7 = _er_tload[11];
-                                float ar_hi_7 = _er_tload[15];
-                                float ar_send_391 = ((ar_odd == 0) ? ar_hi_7 : ar_lo_7);
-                                float ar_got_391 = __shfl_xor_sync(0xFFFFFFFF, ar_send_391, 1);
-                                _er_tload[11] = ((ar_odd == 0) ? ar_lo_7 : ar_got_391);
-                                _er_tload[15] = ((ar_odd == 0) ? ar_got_391 : ar_hi_7);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_a + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_a + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
+                        #pragma unroll 2
+                        for (int tc_c = 0; tc_c < 8; tc_c++) {
+                            tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + tc_c * 16));
+                            asm volatile("tcgen05.wait::ld.sync.aligned;");
+                            if (whole_te == 1) {
+                                if (ac_live_t == 1) {
+                                    int ar_odd = lane & 1;
+                                    float ar_lo_0 = _er_tload[0];
+                                    float ar_hi_0 = _er_tload[4];
+                                    float ar_send_384 = ((ar_odd == 0) ? ar_hi_0 : ar_lo_0);
+                                    float ar_got_384 = __shfl_xor_sync(0xFFFFFFFF, ar_send_384, 1);
+                                    _er_tload[0] = ((ar_odd == 0) ? ar_lo_0 : ar_got_384);
+                                    _er_tload[4] = ((ar_odd == 0) ? ar_got_384 : ar_hi_0);
+                                    float ar_lo_1 = _er_tload[1];
+                                    float ar_hi_1 = _er_tload[5];
+                                    float ar_send_385 = ((ar_odd == 0) ? ar_hi_1 : ar_lo_1);
+                                    float ar_got_385 = __shfl_xor_sync(0xFFFFFFFF, ar_send_385, 1);
+                                    _er_tload[1] = ((ar_odd == 0) ? ar_lo_1 : ar_got_385);
+                                    _er_tload[5] = ((ar_odd == 0) ? ar_got_385 : ar_hi_1);
+                                    float ar_lo_2 = _er_tload[2];
+                                    float ar_hi_2 = _er_tload[6];
+                                    float ar_send_386 = ((ar_odd == 0) ? ar_hi_2 : ar_lo_2);
+                                    float ar_got_386 = __shfl_xor_sync(0xFFFFFFFF, ar_send_386, 1);
+                                    _er_tload[2] = ((ar_odd == 0) ? ar_lo_2 : ar_got_386);
+                                    _er_tload[6] = ((ar_odd == 0) ? ar_got_386 : ar_hi_2);
+                                    float ar_lo_3 = _er_tload[3];
+                                    float ar_hi_3 = _er_tload[7];
+                                    float ar_send_387 = ((ar_odd == 0) ? ar_hi_3 : ar_lo_3);
+                                    float ar_got_387 = __shfl_xor_sync(0xFFFFFFFF, ar_send_387, 1);
+                                    _er_tload[3] = ((ar_odd == 0) ? ar_lo_3 : ar_got_387);
+                                    _er_tload[7] = ((ar_odd == 0) ? ar_got_387 : ar_hi_3);
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + tc_c * 16)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + tc_c * 16) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
+                                    float ar_lo_4 = _er_tload[8];
+                                    float ar_hi_4 = _er_tload[12];
+                                    float ar_send_388 = ((ar_odd == 0) ? ar_hi_4 : ar_lo_4);
+                                    float ar_got_388 = __shfl_xor_sync(0xFFFFFFFF, ar_send_388, 1);
+                                    _er_tload[8] = ((ar_odd == 0) ? ar_lo_4 : ar_got_388);
+                                    _er_tload[12] = ((ar_odd == 0) ? ar_got_388 : ar_hi_4);
+                                    float ar_lo_5 = _er_tload[9];
+                                    float ar_hi_5 = _er_tload[13];
+                                    float ar_send_389 = ((ar_odd == 0) ? ar_hi_5 : ar_lo_5);
+                                    float ar_got_389 = __shfl_xor_sync(0xFFFFFFFF, ar_send_389, 1);
+                                    _er_tload[9] = ((ar_odd == 0) ? ar_lo_5 : ar_got_389);
+                                    _er_tload[13] = ((ar_odd == 0) ? ar_got_389 : ar_hi_5);
+                                    float ar_lo_6 = _er_tload[10];
+                                    float ar_hi_6 = _er_tload[14];
+                                    float ar_send_390 = ((ar_odd == 0) ? ar_hi_6 : ar_lo_6);
+                                    float ar_got_390 = __shfl_xor_sync(0xFFFFFFFF, ar_send_390, 1);
+                                    _er_tload[10] = ((ar_odd == 0) ? ar_lo_6 : ar_got_390);
+                                    _er_tload[14] = ((ar_odd == 0) ? ar_got_390 : ar_hi_6);
+                                    float ar_lo_7 = _er_tload[11];
+                                    float ar_hi_7 = _er_tload[15];
+                                    float ar_send_391 = ((ar_odd == 0) ? ar_hi_7 : ar_lo_7);
+                                    float ar_got_391 = __shfl_xor_sync(0xFFFFFFFF, ar_send_391, 1);
+                                    _er_tload[11] = ((ar_odd == 0) ? ar_lo_7 : ar_got_391);
+                                    _er_tload[15] = ((ar_odd == 0) ? ar_got_391 : ar_hi_7);
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + tc_c * 16) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + tc_c * 16) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
+                                }
                             }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_a)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_a + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_a + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_a + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + 16));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_1 = lane & 1;
-                                float ar_lo_8 = _er_tload[0];
-                                float ar_hi_8 = _er_tload[4];
-                                float ar_send_392 = ((ar_odd_1 == 0) ? ar_hi_8 : ar_lo_8);
-                                float ar_got_392 = __shfl_xor_sync(0xFFFFFFFF, ar_send_392, 1);
-                                _er_tload[0] = ((ar_odd_1 == 0) ? ar_lo_8 : ar_got_392);
-                                _er_tload[4] = ((ar_odd_1 == 0) ? ar_got_392 : ar_hi_8);
-                                float ar_lo_9 = _er_tload[1];
-                                float ar_hi_9 = _er_tload[5];
-                                float ar_send_393 = ((ar_odd_1 == 0) ? ar_hi_9 : ar_lo_9);
-                                float ar_got_393 = __shfl_xor_sync(0xFFFFFFFF, ar_send_393, 1);
-                                _er_tload[1] = ((ar_odd_1 == 0) ? ar_lo_9 : ar_got_393);
-                                _er_tload[5] = ((ar_odd_1 == 0) ? ar_got_393 : ar_hi_9);
-                                float ar_lo_10 = _er_tload[2];
-                                float ar_hi_10 = _er_tload[6];
-                                float ar_send_394 = ((ar_odd_1 == 0) ? ar_hi_10 : ar_lo_10);
-                                float ar_got_394 = __shfl_xor_sync(0xFFFFFFFF, ar_send_394, 1);
-                                _er_tload[2] = ((ar_odd_1 == 0) ? ar_lo_10 : ar_got_394);
-                                _er_tload[6] = ((ar_odd_1 == 0) ? ar_got_394 : ar_hi_10);
-                                float ar_lo_11 = _er_tload[3];
-                                float ar_hi_11 = _er_tload[7];
-                                float ar_send_395 = ((ar_odd_1 == 0) ? ar_hi_11 : ar_lo_11);
-                                float ar_got_395 = __shfl_xor_sync(0xFFFFFFFF, ar_send_395, 1);
-                                _er_tload[3] = ((ar_odd_1 == 0) ? ar_lo_11 : ar_got_395);
-                                _er_tload[7] = ((ar_odd_1 == 0) ? ar_got_395 : ar_hi_11);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 16)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 16) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_12 = _er_tload[8];
-                                float ar_hi_12 = _er_tload[12];
-                                float ar_send_396 = ((ar_odd_1 == 0) ? ar_hi_12 : ar_lo_12);
-                                float ar_got_396 = __shfl_xor_sync(0xFFFFFFFF, ar_send_396, 1);
-                                _er_tload[8] = ((ar_odd_1 == 0) ? ar_lo_12 : ar_got_396);
-                                _er_tload[12] = ((ar_odd_1 == 0) ? ar_got_396 : ar_hi_12);
-                                float ar_lo_13 = _er_tload[9];
-                                float ar_hi_13 = _er_tload[13];
-                                float ar_send_397 = ((ar_odd_1 == 0) ? ar_hi_13 : ar_lo_13);
-                                float ar_got_397 = __shfl_xor_sync(0xFFFFFFFF, ar_send_397, 1);
-                                _er_tload[9] = ((ar_odd_1 == 0) ? ar_lo_13 : ar_got_397);
-                                _er_tload[13] = ((ar_odd_1 == 0) ? ar_got_397 : ar_hi_13);
-                                float ar_lo_14 = _er_tload[10];
-                                float ar_hi_14 = _er_tload[14];
-                                float ar_send_398 = ((ar_odd_1 == 0) ? ar_hi_14 : ar_lo_14);
-                                float ar_got_398 = __shfl_xor_sync(0xFFFFFFFF, ar_send_398, 1);
-                                _er_tload[10] = ((ar_odd_1 == 0) ? ar_lo_14 : ar_got_398);
-                                _er_tload[14] = ((ar_odd_1 == 0) ? ar_got_398 : ar_hi_14);
-                                float ar_lo_15 = _er_tload[11];
-                                float ar_hi_15 = _er_tload[15];
-                                float ar_send_399 = ((ar_odd_1 == 0) ? ar_hi_15 : ar_lo_15);
-                                float ar_got_399 = __shfl_xor_sync(0xFFFFFFFF, ar_send_399, 1);
-                                _er_tload[11] = ((ar_odd_1 == 0) ? ar_lo_15 : ar_got_399);
-                                _er_tload[15] = ((ar_odd_1 == 0) ? ar_got_399 : ar_hi_15);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 16) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 16) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 16))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 16) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 16) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 16) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + 32));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_2 = lane & 1;
-                                float ar_lo_16 = _er_tload[0];
-                                float ar_hi_16 = _er_tload[4];
-                                float ar_send_400 = ((ar_odd_2 == 0) ? ar_hi_16 : ar_lo_16);
-                                float ar_got_400 = __shfl_xor_sync(0xFFFFFFFF, ar_send_400, 1);
-                                _er_tload[0] = ((ar_odd_2 == 0) ? ar_lo_16 : ar_got_400);
-                                _er_tload[4] = ((ar_odd_2 == 0) ? ar_got_400 : ar_hi_16);
-                                float ar_lo_17 = _er_tload[1];
-                                float ar_hi_17 = _er_tload[5];
-                                float ar_send_401 = ((ar_odd_2 == 0) ? ar_hi_17 : ar_lo_17);
-                                float ar_got_401 = __shfl_xor_sync(0xFFFFFFFF, ar_send_401, 1);
-                                _er_tload[1] = ((ar_odd_2 == 0) ? ar_lo_17 : ar_got_401);
-                                _er_tload[5] = ((ar_odd_2 == 0) ? ar_got_401 : ar_hi_17);
-                                float ar_lo_18 = _er_tload[2];
-                                float ar_hi_18 = _er_tload[6];
-                                float ar_send_402 = ((ar_odd_2 == 0) ? ar_hi_18 : ar_lo_18);
-                                float ar_got_402 = __shfl_xor_sync(0xFFFFFFFF, ar_send_402, 1);
-                                _er_tload[2] = ((ar_odd_2 == 0) ? ar_lo_18 : ar_got_402);
-                                _er_tload[6] = ((ar_odd_2 == 0) ? ar_got_402 : ar_hi_18);
-                                float ar_lo_19 = _er_tload[3];
-                                float ar_hi_19 = _er_tload[7];
-                                float ar_send_403 = ((ar_odd_2 == 0) ? ar_hi_19 : ar_lo_19);
-                                float ar_got_403 = __shfl_xor_sync(0xFFFFFFFF, ar_send_403, 1);
-                                _er_tload[3] = ((ar_odd_2 == 0) ? ar_lo_19 : ar_got_403);
-                                _er_tload[7] = ((ar_odd_2 == 0) ? ar_got_403 : ar_hi_19);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 32)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 32) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_20 = _er_tload[8];
-                                float ar_hi_20 = _er_tload[12];
-                                float ar_send_404 = ((ar_odd_2 == 0) ? ar_hi_20 : ar_lo_20);
-                                float ar_got_404 = __shfl_xor_sync(0xFFFFFFFF, ar_send_404, 1);
-                                _er_tload[8] = ((ar_odd_2 == 0) ? ar_lo_20 : ar_got_404);
-                                _er_tload[12] = ((ar_odd_2 == 0) ? ar_got_404 : ar_hi_20);
-                                float ar_lo_21 = _er_tload[9];
-                                float ar_hi_21 = _er_tload[13];
-                                float ar_send_405 = ((ar_odd_2 == 0) ? ar_hi_21 : ar_lo_21);
-                                float ar_got_405 = __shfl_xor_sync(0xFFFFFFFF, ar_send_405, 1);
-                                _er_tload[9] = ((ar_odd_2 == 0) ? ar_lo_21 : ar_got_405);
-                                _er_tload[13] = ((ar_odd_2 == 0) ? ar_got_405 : ar_hi_21);
-                                float ar_lo_22 = _er_tload[10];
-                                float ar_hi_22 = _er_tload[14];
-                                float ar_send_406 = ((ar_odd_2 == 0) ? ar_hi_22 : ar_lo_22);
-                                float ar_got_406 = __shfl_xor_sync(0xFFFFFFFF, ar_send_406, 1);
-                                _er_tload[10] = ((ar_odd_2 == 0) ? ar_lo_22 : ar_got_406);
-                                _er_tload[14] = ((ar_odd_2 == 0) ? ar_got_406 : ar_hi_22);
-                                float ar_lo_23 = _er_tload[11];
-                                float ar_hi_23 = _er_tload[15];
-                                float ar_send_407 = ((ar_odd_2 == 0) ? ar_hi_23 : ar_lo_23);
-                                float ar_got_407 = __shfl_xor_sync(0xFFFFFFFF, ar_send_407, 1);
-                                _er_tload[11] = ((ar_odd_2 == 0) ? ar_lo_23 : ar_got_407);
-                                _er_tload[15] = ((ar_odd_2 == 0) ? ar_got_407 : ar_hi_23);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 32) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 32) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 32))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 32) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 32) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 32) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + 48));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_3 = lane & 1;
-                                float ar_lo_24 = _er_tload[0];
-                                float ar_hi_24 = _er_tload[4];
-                                float ar_send_408 = ((ar_odd_3 == 0) ? ar_hi_24 : ar_lo_24);
-                                float ar_got_408 = __shfl_xor_sync(0xFFFFFFFF, ar_send_408, 1);
-                                _er_tload[0] = ((ar_odd_3 == 0) ? ar_lo_24 : ar_got_408);
-                                _er_tload[4] = ((ar_odd_3 == 0) ? ar_got_408 : ar_hi_24);
-                                float ar_lo_25 = _er_tload[1];
-                                float ar_hi_25 = _er_tload[5];
-                                float ar_send_409 = ((ar_odd_3 == 0) ? ar_hi_25 : ar_lo_25);
-                                float ar_got_409 = __shfl_xor_sync(0xFFFFFFFF, ar_send_409, 1);
-                                _er_tload[1] = ((ar_odd_3 == 0) ? ar_lo_25 : ar_got_409);
-                                _er_tload[5] = ((ar_odd_3 == 0) ? ar_got_409 : ar_hi_25);
-                                float ar_lo_26 = _er_tload[2];
-                                float ar_hi_26 = _er_tload[6];
-                                float ar_send_410 = ((ar_odd_3 == 0) ? ar_hi_26 : ar_lo_26);
-                                float ar_got_410 = __shfl_xor_sync(0xFFFFFFFF, ar_send_410, 1);
-                                _er_tload[2] = ((ar_odd_3 == 0) ? ar_lo_26 : ar_got_410);
-                                _er_tload[6] = ((ar_odd_3 == 0) ? ar_got_410 : ar_hi_26);
-                                float ar_lo_27 = _er_tload[3];
-                                float ar_hi_27 = _er_tload[7];
-                                float ar_send_411 = ((ar_odd_3 == 0) ? ar_hi_27 : ar_lo_27);
-                                float ar_got_411 = __shfl_xor_sync(0xFFFFFFFF, ar_send_411, 1);
-                                _er_tload[3] = ((ar_odd_3 == 0) ? ar_lo_27 : ar_got_411);
-                                _er_tload[7] = ((ar_odd_3 == 0) ? ar_got_411 : ar_hi_27);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 48)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 48) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_28 = _er_tload[8];
-                                float ar_hi_28 = _er_tload[12];
-                                float ar_send_412 = ((ar_odd_3 == 0) ? ar_hi_28 : ar_lo_28);
-                                float ar_got_412 = __shfl_xor_sync(0xFFFFFFFF, ar_send_412, 1);
-                                _er_tload[8] = ((ar_odd_3 == 0) ? ar_lo_28 : ar_got_412);
-                                _er_tload[12] = ((ar_odd_3 == 0) ? ar_got_412 : ar_hi_28);
-                                float ar_lo_29 = _er_tload[9];
-                                float ar_hi_29 = _er_tload[13];
-                                float ar_send_413 = ((ar_odd_3 == 0) ? ar_hi_29 : ar_lo_29);
-                                float ar_got_413 = __shfl_xor_sync(0xFFFFFFFF, ar_send_413, 1);
-                                _er_tload[9] = ((ar_odd_3 == 0) ? ar_lo_29 : ar_got_413);
-                                _er_tload[13] = ((ar_odd_3 == 0) ? ar_got_413 : ar_hi_29);
-                                float ar_lo_30 = _er_tload[10];
-                                float ar_hi_30 = _er_tload[14];
-                                float ar_send_414 = ((ar_odd_3 == 0) ? ar_hi_30 : ar_lo_30);
-                                float ar_got_414 = __shfl_xor_sync(0xFFFFFFFF, ar_send_414, 1);
-                                _er_tload[10] = ((ar_odd_3 == 0) ? ar_lo_30 : ar_got_414);
-                                _er_tload[14] = ((ar_odd_3 == 0) ? ar_got_414 : ar_hi_30);
-                                float ar_lo_31 = _er_tload[11];
-                                float ar_hi_31 = _er_tload[15];
-                                float ar_send_415 = ((ar_odd_3 == 0) ? ar_hi_31 : ar_lo_31);
-                                float ar_got_415 = __shfl_xor_sync(0xFFFFFFFF, ar_send_415, 1);
-                                _er_tload[11] = ((ar_odd_3 == 0) ? ar_lo_31 : ar_got_415);
-                                _er_tload[15] = ((ar_odd_3 == 0) ? ar_got_415 : ar_hi_31);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 48) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 48) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 48))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 48) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 48) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 48) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + 64));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_4 = lane & 1;
-                                float ar_lo_32 = _er_tload[0];
-                                float ar_hi_32 = _er_tload[4];
-                                float ar_send_416 = ((ar_odd_4 == 0) ? ar_hi_32 : ar_lo_32);
-                                float ar_got_416 = __shfl_xor_sync(0xFFFFFFFF, ar_send_416, 1);
-                                _er_tload[0] = ((ar_odd_4 == 0) ? ar_lo_32 : ar_got_416);
-                                _er_tload[4] = ((ar_odd_4 == 0) ? ar_got_416 : ar_hi_32);
-                                float ar_lo_33 = _er_tload[1];
-                                float ar_hi_33 = _er_tload[5];
-                                float ar_send_417 = ((ar_odd_4 == 0) ? ar_hi_33 : ar_lo_33);
-                                float ar_got_417 = __shfl_xor_sync(0xFFFFFFFF, ar_send_417, 1);
-                                _er_tload[1] = ((ar_odd_4 == 0) ? ar_lo_33 : ar_got_417);
-                                _er_tload[5] = ((ar_odd_4 == 0) ? ar_got_417 : ar_hi_33);
-                                float ar_lo_34 = _er_tload[2];
-                                float ar_hi_34 = _er_tload[6];
-                                float ar_send_418 = ((ar_odd_4 == 0) ? ar_hi_34 : ar_lo_34);
-                                float ar_got_418 = __shfl_xor_sync(0xFFFFFFFF, ar_send_418, 1);
-                                _er_tload[2] = ((ar_odd_4 == 0) ? ar_lo_34 : ar_got_418);
-                                _er_tload[6] = ((ar_odd_4 == 0) ? ar_got_418 : ar_hi_34);
-                                float ar_lo_35 = _er_tload[3];
-                                float ar_hi_35 = _er_tload[7];
-                                float ar_send_419 = ((ar_odd_4 == 0) ? ar_hi_35 : ar_lo_35);
-                                float ar_got_419 = __shfl_xor_sync(0xFFFFFFFF, ar_send_419, 1);
-                                _er_tload[3] = ((ar_odd_4 == 0) ? ar_lo_35 : ar_got_419);
-                                _er_tload[7] = ((ar_odd_4 == 0) ? ar_got_419 : ar_hi_35);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 64)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 64) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_36 = _er_tload[8];
-                                float ar_hi_36 = _er_tload[12];
-                                float ar_send_420 = ((ar_odd_4 == 0) ? ar_hi_36 : ar_lo_36);
-                                float ar_got_420 = __shfl_xor_sync(0xFFFFFFFF, ar_send_420, 1);
-                                _er_tload[8] = ((ar_odd_4 == 0) ? ar_lo_36 : ar_got_420);
-                                _er_tload[12] = ((ar_odd_4 == 0) ? ar_got_420 : ar_hi_36);
-                                float ar_lo_37 = _er_tload[9];
-                                float ar_hi_37 = _er_tload[13];
-                                float ar_send_421 = ((ar_odd_4 == 0) ? ar_hi_37 : ar_lo_37);
-                                float ar_got_421 = __shfl_xor_sync(0xFFFFFFFF, ar_send_421, 1);
-                                _er_tload[9] = ((ar_odd_4 == 0) ? ar_lo_37 : ar_got_421);
-                                _er_tload[13] = ((ar_odd_4 == 0) ? ar_got_421 : ar_hi_37);
-                                float ar_lo_38 = _er_tload[10];
-                                float ar_hi_38 = _er_tload[14];
-                                float ar_send_422 = ((ar_odd_4 == 0) ? ar_hi_38 : ar_lo_38);
-                                float ar_got_422 = __shfl_xor_sync(0xFFFFFFFF, ar_send_422, 1);
-                                _er_tload[10] = ((ar_odd_4 == 0) ? ar_lo_38 : ar_got_422);
-                                _er_tload[14] = ((ar_odd_4 == 0) ? ar_got_422 : ar_hi_38);
-                                float ar_lo_39 = _er_tload[11];
-                                float ar_hi_39 = _er_tload[15];
-                                float ar_send_423 = ((ar_odd_4 == 0) ? ar_hi_39 : ar_lo_39);
-                                float ar_got_423 = __shfl_xor_sync(0xFFFFFFFF, ar_send_423, 1);
-                                _er_tload[11] = ((ar_odd_4 == 0) ? ar_lo_39 : ar_got_423);
-                                _er_tload[15] = ((ar_odd_4 == 0) ? ar_got_423 : ar_hi_39);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 64) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 64) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 64))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 64) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 64) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 64) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + 80));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_5 = lane & 1;
-                                float ar_lo_40 = _er_tload[0];
-                                float ar_hi_40 = _er_tload[4];
-                                float ar_send_424 = ((ar_odd_5 == 0) ? ar_hi_40 : ar_lo_40);
-                                float ar_got_424 = __shfl_xor_sync(0xFFFFFFFF, ar_send_424, 1);
-                                _er_tload[0] = ((ar_odd_5 == 0) ? ar_lo_40 : ar_got_424);
-                                _er_tload[4] = ((ar_odd_5 == 0) ? ar_got_424 : ar_hi_40);
-                                float ar_lo_41 = _er_tload[1];
-                                float ar_hi_41 = _er_tload[5];
-                                float ar_send_425 = ((ar_odd_5 == 0) ? ar_hi_41 : ar_lo_41);
-                                float ar_got_425 = __shfl_xor_sync(0xFFFFFFFF, ar_send_425, 1);
-                                _er_tload[1] = ((ar_odd_5 == 0) ? ar_lo_41 : ar_got_425);
-                                _er_tload[5] = ((ar_odd_5 == 0) ? ar_got_425 : ar_hi_41);
-                                float ar_lo_42 = _er_tload[2];
-                                float ar_hi_42 = _er_tload[6];
-                                float ar_send_426 = ((ar_odd_5 == 0) ? ar_hi_42 : ar_lo_42);
-                                float ar_got_426 = __shfl_xor_sync(0xFFFFFFFF, ar_send_426, 1);
-                                _er_tload[2] = ((ar_odd_5 == 0) ? ar_lo_42 : ar_got_426);
-                                _er_tload[6] = ((ar_odd_5 == 0) ? ar_got_426 : ar_hi_42);
-                                float ar_lo_43 = _er_tload[3];
-                                float ar_hi_43 = _er_tload[7];
-                                float ar_send_427 = ((ar_odd_5 == 0) ? ar_hi_43 : ar_lo_43);
-                                float ar_got_427 = __shfl_xor_sync(0xFFFFFFFF, ar_send_427, 1);
-                                _er_tload[3] = ((ar_odd_5 == 0) ? ar_lo_43 : ar_got_427);
-                                _er_tload[7] = ((ar_odd_5 == 0) ? ar_got_427 : ar_hi_43);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 80)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 80) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_44 = _er_tload[8];
-                                float ar_hi_44 = _er_tload[12];
-                                float ar_send_428 = ((ar_odd_5 == 0) ? ar_hi_44 : ar_lo_44);
-                                float ar_got_428 = __shfl_xor_sync(0xFFFFFFFF, ar_send_428, 1);
-                                _er_tload[8] = ((ar_odd_5 == 0) ? ar_lo_44 : ar_got_428);
-                                _er_tload[12] = ((ar_odd_5 == 0) ? ar_got_428 : ar_hi_44);
-                                float ar_lo_45 = _er_tload[9];
-                                float ar_hi_45 = _er_tload[13];
-                                float ar_send_429 = ((ar_odd_5 == 0) ? ar_hi_45 : ar_lo_45);
-                                float ar_got_429 = __shfl_xor_sync(0xFFFFFFFF, ar_send_429, 1);
-                                _er_tload[9] = ((ar_odd_5 == 0) ? ar_lo_45 : ar_got_429);
-                                _er_tload[13] = ((ar_odd_5 == 0) ? ar_got_429 : ar_hi_45);
-                                float ar_lo_46 = _er_tload[10];
-                                float ar_hi_46 = _er_tload[14];
-                                float ar_send_430 = ((ar_odd_5 == 0) ? ar_hi_46 : ar_lo_46);
-                                float ar_got_430 = __shfl_xor_sync(0xFFFFFFFF, ar_send_430, 1);
-                                _er_tload[10] = ((ar_odd_5 == 0) ? ar_lo_46 : ar_got_430);
-                                _er_tload[14] = ((ar_odd_5 == 0) ? ar_got_430 : ar_hi_46);
-                                float ar_lo_47 = _er_tload[11];
-                                float ar_hi_47 = _er_tload[15];
-                                float ar_send_431 = ((ar_odd_5 == 0) ? ar_hi_47 : ar_lo_47);
-                                float ar_got_431 = __shfl_xor_sync(0xFFFFFFFF, ar_send_431, 1);
-                                _er_tload[11] = ((ar_odd_5 == 0) ? ar_lo_47 : ar_got_431);
-                                _er_tload[15] = ((ar_odd_5 == 0) ? ar_got_431 : ar_hi_47);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 80) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 80) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 80))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 80) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 80) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 80) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + 96));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_6 = lane & 1;
-                                float ar_lo_48 = _er_tload[0];
-                                float ar_hi_48 = _er_tload[4];
-                                float ar_send_432 = ((ar_odd_6 == 0) ? ar_hi_48 : ar_lo_48);
-                                float ar_got_432 = __shfl_xor_sync(0xFFFFFFFF, ar_send_432, 1);
-                                _er_tload[0] = ((ar_odd_6 == 0) ? ar_lo_48 : ar_got_432);
-                                _er_tload[4] = ((ar_odd_6 == 0) ? ar_got_432 : ar_hi_48);
-                                float ar_lo_49 = _er_tload[1];
-                                float ar_hi_49 = _er_tload[5];
-                                float ar_send_433 = ((ar_odd_6 == 0) ? ar_hi_49 : ar_lo_49);
-                                float ar_got_433 = __shfl_xor_sync(0xFFFFFFFF, ar_send_433, 1);
-                                _er_tload[1] = ((ar_odd_6 == 0) ? ar_lo_49 : ar_got_433);
-                                _er_tload[5] = ((ar_odd_6 == 0) ? ar_got_433 : ar_hi_49);
-                                float ar_lo_50 = _er_tload[2];
-                                float ar_hi_50 = _er_tload[6];
-                                float ar_send_434 = ((ar_odd_6 == 0) ? ar_hi_50 : ar_lo_50);
-                                float ar_got_434 = __shfl_xor_sync(0xFFFFFFFF, ar_send_434, 1);
-                                _er_tload[2] = ((ar_odd_6 == 0) ? ar_lo_50 : ar_got_434);
-                                _er_tload[6] = ((ar_odd_6 == 0) ? ar_got_434 : ar_hi_50);
-                                float ar_lo_51 = _er_tload[3];
-                                float ar_hi_51 = _er_tload[7];
-                                float ar_send_435 = ((ar_odd_6 == 0) ? ar_hi_51 : ar_lo_51);
-                                float ar_got_435 = __shfl_xor_sync(0xFFFFFFFF, ar_send_435, 1);
-                                _er_tload[3] = ((ar_odd_6 == 0) ? ar_lo_51 : ar_got_435);
-                                _er_tload[7] = ((ar_odd_6 == 0) ? ar_got_435 : ar_hi_51);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 96)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 96) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_52 = _er_tload[8];
-                                float ar_hi_52 = _er_tload[12];
-                                float ar_send_436 = ((ar_odd_6 == 0) ? ar_hi_52 : ar_lo_52);
-                                float ar_got_436 = __shfl_xor_sync(0xFFFFFFFF, ar_send_436, 1);
-                                _er_tload[8] = ((ar_odd_6 == 0) ? ar_lo_52 : ar_got_436);
-                                _er_tload[12] = ((ar_odd_6 == 0) ? ar_got_436 : ar_hi_52);
-                                float ar_lo_53 = _er_tload[9];
-                                float ar_hi_53 = _er_tload[13];
-                                float ar_send_437 = ((ar_odd_6 == 0) ? ar_hi_53 : ar_lo_53);
-                                float ar_got_437 = __shfl_xor_sync(0xFFFFFFFF, ar_send_437, 1);
-                                _er_tload[9] = ((ar_odd_6 == 0) ? ar_lo_53 : ar_got_437);
-                                _er_tload[13] = ((ar_odd_6 == 0) ? ar_got_437 : ar_hi_53);
-                                float ar_lo_54 = _er_tload[10];
-                                float ar_hi_54 = _er_tload[14];
-                                float ar_send_438 = ((ar_odd_6 == 0) ? ar_hi_54 : ar_lo_54);
-                                float ar_got_438 = __shfl_xor_sync(0xFFFFFFFF, ar_send_438, 1);
-                                _er_tload[10] = ((ar_odd_6 == 0) ? ar_lo_54 : ar_got_438);
-                                _er_tload[14] = ((ar_odd_6 == 0) ? ar_got_438 : ar_hi_54);
-                                float ar_lo_55 = _er_tload[11];
-                                float ar_hi_55 = _er_tload[15];
-                                float ar_send_439 = ((ar_odd_6 == 0) ? ar_hi_55 : ar_lo_55);
-                                float ar_got_439 = __shfl_xor_sync(0xFFFFFFFF, ar_send_439, 1);
-                                _er_tload[11] = ((ar_odd_6 == 0) ? ar_lo_55 : ar_got_439);
-                                _er_tload[15] = ((ar_odd_6 == 0) ? ar_got_439 : ar_hi_55);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 96) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 96) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 96))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 96) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 96) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 96) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_a + 112));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_7 = lane & 1;
-                                float ar_lo_56 = _er_tload[0];
-                                float ar_hi_56 = _er_tload[4];
-                                float ar_send_440 = ((ar_odd_7 == 0) ? ar_hi_56 : ar_lo_56);
-                                float ar_got_440 = __shfl_xor_sync(0xFFFFFFFF, ar_send_440, 1);
-                                _er_tload[0] = ((ar_odd_7 == 0) ? ar_lo_56 : ar_got_440);
-                                _er_tload[4] = ((ar_odd_7 == 0) ? ar_got_440 : ar_hi_56);
-                                float ar_lo_57 = _er_tload[1];
-                                float ar_hi_57 = _er_tload[5];
-                                float ar_send_441 = ((ar_odd_7 == 0) ? ar_hi_57 : ar_lo_57);
-                                float ar_got_441 = __shfl_xor_sync(0xFFFFFFFF, ar_send_441, 1);
-                                _er_tload[1] = ((ar_odd_7 == 0) ? ar_lo_57 : ar_got_441);
-                                _er_tload[5] = ((ar_odd_7 == 0) ? ar_got_441 : ar_hi_57);
-                                float ar_lo_58 = _er_tload[2];
-                                float ar_hi_58 = _er_tload[6];
-                                float ar_send_442 = ((ar_odd_7 == 0) ? ar_hi_58 : ar_lo_58);
-                                float ar_got_442 = __shfl_xor_sync(0xFFFFFFFF, ar_send_442, 1);
-                                _er_tload[2] = ((ar_odd_7 == 0) ? ar_lo_58 : ar_got_442);
-                                _er_tload[6] = ((ar_odd_7 == 0) ? ar_got_442 : ar_hi_58);
-                                float ar_lo_59 = _er_tload[3];
-                                float ar_hi_59 = _er_tload[7];
-                                float ar_send_443 = ((ar_odd_7 == 0) ? ar_hi_59 : ar_lo_59);
-                                float ar_got_443 = __shfl_xor_sync(0xFFFFFFFF, ar_send_443, 1);
-                                _er_tload[3] = ((ar_odd_7 == 0) ? ar_lo_59 : ar_got_443);
-                                _er_tload[7] = ((ar_odd_7 == 0) ? ar_got_443 : ar_hi_59);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 112)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 112) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_60 = _er_tload[8];
-                                float ar_hi_60 = _er_tload[12];
-                                float ar_send_444 = ((ar_odd_7 == 0) ? ar_hi_60 : ar_lo_60);
-                                float ar_got_444 = __shfl_xor_sync(0xFFFFFFFF, ar_send_444, 1);
-                                _er_tload[8] = ((ar_odd_7 == 0) ? ar_lo_60 : ar_got_444);
-                                _er_tload[12] = ((ar_odd_7 == 0) ? ar_got_444 : ar_hi_60);
-                                float ar_lo_61 = _er_tload[9];
-                                float ar_hi_61 = _er_tload[13];
-                                float ar_send_445 = ((ar_odd_7 == 0) ? ar_hi_61 : ar_lo_61);
-                                float ar_got_445 = __shfl_xor_sync(0xFFFFFFFF, ar_send_445, 1);
-                                _er_tload[9] = ((ar_odd_7 == 0) ? ar_lo_61 : ar_got_445);
-                                _er_tload[13] = ((ar_odd_7 == 0) ? ar_got_445 : ar_hi_61);
-                                float ar_lo_62 = _er_tload[10];
-                                float ar_hi_62 = _er_tload[14];
-                                float ar_send_446 = ((ar_odd_7 == 0) ? ar_hi_62 : ar_lo_62);
-                                float ar_got_446 = __shfl_xor_sync(0xFFFFFFFF, ar_send_446, 1);
-                                _er_tload[10] = ((ar_odd_7 == 0) ? ar_lo_62 : ar_got_446);
-                                _er_tload[14] = ((ar_odd_7 == 0) ? ar_got_446 : ar_hi_62);
-                                float ar_lo_63 = _er_tload[11];
-                                float ar_hi_63 = _er_tload[15];
-                                float ar_send_447 = ((ar_odd_7 == 0) ? ar_hi_63 : ar_lo_63);
-                                float ar_got_447 = __shfl_xor_sync(0xFFFFFFFF, ar_send_447, 1);
-                                _er_tload[11] = ((ar_odd_7 == 0) ? ar_lo_63 : ar_got_447);
-                                _er_tload[15] = ((ar_odd_7 == 0) ? ar_got_447 : ar_hi_63);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 112) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 112) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 112))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 112) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 112) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + 112) + 12)) + 0) = _v4;
+                            if (whole_te == 0) {
+                                {
+                                    float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + tc_c * 16))) + 0) = _v4;
+                                }
+                                {
+                                    float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + tc_c * 16) + 4)) + 0) = _v4;
+                                }
+                                {
+                                    float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + tc_c * 16) + 8)) + 0) = _v4;
+                                }
+                                {
+                                    float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_a + tc_c * 16) + 12)) + 0) = _v4;
+                                }
                             }
                         }
                         if (elect_sync()) {
@@ -8325,620 +7789,84 @@ kernel_cake_moe_grouped_gemm_12a3b3c91ad6f91315e0_lead_wgrad_out32(const __grid_
                                 "mbarrier.arrive.release.cta.shared::cluster.b64 _, [%0];"
                                 :: "r"((epi_free0_addr) & 0xFEFFFFFF) : "memory");
                         }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + er_col_b);
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_8 = lane & 1;
-                                float ar_lo_64 = _er_tload[0];
-                                float ar_hi_64 = _er_tload[4];
-                                float ar_send_448 = ((ar_odd_8 == 0) ? ar_hi_64 : ar_lo_64);
-                                float ar_got_448 = __shfl_xor_sync(0xFFFFFFFF, ar_send_448, 1);
-                                _er_tload[0] = ((ar_odd_8 == 0) ? ar_lo_64 : ar_got_448);
-                                _er_tload[4] = ((ar_odd_8 == 0) ? ar_got_448 : ar_hi_64);
-                                float ar_lo_65 = _er_tload[1];
-                                float ar_hi_65 = _er_tload[5];
-                                float ar_send_449 = ((ar_odd_8 == 0) ? ar_hi_65 : ar_lo_65);
-                                float ar_got_449 = __shfl_xor_sync(0xFFFFFFFF, ar_send_449, 1);
-                                _er_tload[1] = ((ar_odd_8 == 0) ? ar_lo_65 : ar_got_449);
-                                _er_tload[5] = ((ar_odd_8 == 0) ? ar_got_449 : ar_hi_65);
-                                float ar_lo_66 = _er_tload[2];
-                                float ar_hi_66 = _er_tload[6];
-                                float ar_send_450 = ((ar_odd_8 == 0) ? ar_hi_66 : ar_lo_66);
-                                float ar_got_450 = __shfl_xor_sync(0xFFFFFFFF, ar_send_450, 1);
-                                _er_tload[2] = ((ar_odd_8 == 0) ? ar_lo_66 : ar_got_450);
-                                _er_tload[6] = ((ar_odd_8 == 0) ? ar_got_450 : ar_hi_66);
-                                float ar_lo_67 = _er_tload[3];
-                                float ar_hi_67 = _er_tload[7];
-                                float ar_send_451 = ((ar_odd_8 == 0) ? ar_hi_67 : ar_lo_67);
-                                float ar_got_451 = __shfl_xor_sync(0xFFFFFFFF, ar_send_451, 1);
-                                _er_tload[3] = ((ar_odd_8 == 0) ? ar_lo_67 : ar_got_451);
-                                _er_tload[7] = ((ar_odd_8 == 0) ? ar_got_451 : ar_hi_67);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_b])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_b + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_68 = _er_tload[8];
-                                float ar_hi_68 = _er_tload[12];
-                                float ar_send_452 = ((ar_odd_8 == 0) ? ar_hi_68 : ar_lo_68);
-                                float ar_got_452 = __shfl_xor_sync(0xFFFFFFFF, ar_send_452, 1);
-                                _er_tload[8] = ((ar_odd_8 == 0) ? ar_lo_68 : ar_got_452);
-                                _er_tload[12] = ((ar_odd_8 == 0) ? ar_got_452 : ar_hi_68);
-                                float ar_lo_69 = _er_tload[9];
-                                float ar_hi_69 = _er_tload[13];
-                                float ar_send_453 = ((ar_odd_8 == 0) ? ar_hi_69 : ar_lo_69);
-                                float ar_got_453 = __shfl_xor_sync(0xFFFFFFFF, ar_send_453, 1);
-                                _er_tload[9] = ((ar_odd_8 == 0) ? ar_lo_69 : ar_got_453);
-                                _er_tload[13] = ((ar_odd_8 == 0) ? ar_got_453 : ar_hi_69);
-                                float ar_lo_70 = _er_tload[10];
-                                float ar_hi_70 = _er_tload[14];
-                                float ar_send_454 = ((ar_odd_8 == 0) ? ar_hi_70 : ar_lo_70);
-                                float ar_got_454 = __shfl_xor_sync(0xFFFFFFFF, ar_send_454, 1);
-                                _er_tload[10] = ((ar_odd_8 == 0) ? ar_lo_70 : ar_got_454);
-                                _er_tload[14] = ((ar_odd_8 == 0) ? ar_got_454 : ar_hi_70);
-                                float ar_lo_71 = _er_tload[11];
-                                float ar_hi_71 = _er_tload[15];
-                                float ar_send_455 = ((ar_odd_8 == 0) ? ar_hi_71 : ar_lo_71);
-                                float ar_got_455 = __shfl_xor_sync(0xFFFFFFFF, ar_send_455, 1);
-                                _er_tload[11] = ((ar_odd_8 == 0) ? ar_lo_71 : ar_got_455);
-                                _er_tload[15] = ((ar_odd_8 == 0) ? ar_got_455 : ar_hi_71);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_b + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_b + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
+                        #pragma unroll 2
+                        for (int tc_c_1 = 0; tc_c_1 < 8; tc_c_1++) {
+                            tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + tc_c_1 * 16));
+                            asm volatile("tcgen05.wait::ld.sync.aligned;");
+                            if (whole_te == 1) {
+                                if (ac_live_t == 1) {
+                                    int ar_odd_1 = lane & 1;
+                                    float ar_lo_8 = _er_tload[0];
+                                    float ar_hi_8 = _er_tload[4];
+                                    float ar_send_392 = ((ar_odd_1 == 0) ? ar_hi_8 : ar_lo_8);
+                                    float ar_got_392 = __shfl_xor_sync(0xFFFFFFFF, ar_send_392, 1);
+                                    _er_tload[0] = ((ar_odd_1 == 0) ? ar_lo_8 : ar_got_392);
+                                    _er_tload[4] = ((ar_odd_1 == 0) ? ar_got_392 : ar_hi_8);
+                                    float ar_lo_9 = _er_tload[1];
+                                    float ar_hi_9 = _er_tload[5];
+                                    float ar_send_393 = ((ar_odd_1 == 0) ? ar_hi_9 : ar_lo_9);
+                                    float ar_got_393 = __shfl_xor_sync(0xFFFFFFFF, ar_send_393, 1);
+                                    _er_tload[1] = ((ar_odd_1 == 0) ? ar_lo_9 : ar_got_393);
+                                    _er_tload[5] = ((ar_odd_1 == 0) ? ar_got_393 : ar_hi_9);
+                                    float ar_lo_10 = _er_tload[2];
+                                    float ar_hi_10 = _er_tload[6];
+                                    float ar_send_394 = ((ar_odd_1 == 0) ? ar_hi_10 : ar_lo_10);
+                                    float ar_got_394 = __shfl_xor_sync(0xFFFFFFFF, ar_send_394, 1);
+                                    _er_tload[2] = ((ar_odd_1 == 0) ? ar_lo_10 : ar_got_394);
+                                    _er_tload[6] = ((ar_odd_1 == 0) ? ar_got_394 : ar_hi_10);
+                                    float ar_lo_11 = _er_tload[3];
+                                    float ar_hi_11 = _er_tload[7];
+                                    float ar_send_395 = ((ar_odd_1 == 0) ? ar_hi_11 : ar_lo_11);
+                                    float ar_got_395 = __shfl_xor_sync(0xFFFFFFFF, ar_send_395, 1);
+                                    _er_tload[3] = ((ar_odd_1 == 0) ? ar_lo_11 : ar_got_395);
+                                    _er_tload[7] = ((ar_odd_1 == 0) ? ar_got_395 : ar_hi_11);
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + tc_c_1 * 16)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + tc_c_1 * 16) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
+                                    float ar_lo_12 = _er_tload[8];
+                                    float ar_hi_12 = _er_tload[12];
+                                    float ar_send_396 = ((ar_odd_1 == 0) ? ar_hi_12 : ar_lo_12);
+                                    float ar_got_396 = __shfl_xor_sync(0xFFFFFFFF, ar_send_396, 1);
+                                    _er_tload[8] = ((ar_odd_1 == 0) ? ar_lo_12 : ar_got_396);
+                                    _er_tload[12] = ((ar_odd_1 == 0) ? ar_got_396 : ar_hi_12);
+                                    float ar_lo_13 = _er_tload[9];
+                                    float ar_hi_13 = _er_tload[13];
+                                    float ar_send_397 = ((ar_odd_1 == 0) ? ar_hi_13 : ar_lo_13);
+                                    float ar_got_397 = __shfl_xor_sync(0xFFFFFFFF, ar_send_397, 1);
+                                    _er_tload[9] = ((ar_odd_1 == 0) ? ar_lo_13 : ar_got_397);
+                                    _er_tload[13] = ((ar_odd_1 == 0) ? ar_got_397 : ar_hi_13);
+                                    float ar_lo_14 = _er_tload[10];
+                                    float ar_hi_14 = _er_tload[14];
+                                    float ar_send_398 = ((ar_odd_1 == 0) ? ar_hi_14 : ar_lo_14);
+                                    float ar_got_398 = __shfl_xor_sync(0xFFFFFFFF, ar_send_398, 1);
+                                    _er_tload[10] = ((ar_odd_1 == 0) ? ar_lo_14 : ar_got_398);
+                                    _er_tload[14] = ((ar_odd_1 == 0) ? ar_got_398 : ar_hi_14);
+                                    float ar_lo_15 = _er_tload[11];
+                                    float ar_hi_15 = _er_tload[15];
+                                    float ar_send_399 = ((ar_odd_1 == 0) ? ar_hi_15 : ar_lo_15);
+                                    float ar_got_399 = __shfl_xor_sync(0xFFFFFFFF, ar_send_399, 1);
+                                    _er_tload[11] = ((ar_odd_1 == 0) ? ar_lo_15 : ar_got_399);
+                                    _er_tload[15] = ((ar_odd_1 == 0) ? ar_got_399 : ar_hi_15);
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + tc_c_1 * 16) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
+                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + tc_c_1 * 16) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
+                                }
                             }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_b)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_b + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_b + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + er_col_b + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + 16));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_9 = lane & 1;
-                                float ar_lo_72 = _er_tload[0];
-                                float ar_hi_72 = _er_tload[4];
-                                float ar_send_456 = ((ar_odd_9 == 0) ? ar_hi_72 : ar_lo_72);
-                                float ar_got_456 = __shfl_xor_sync(0xFFFFFFFF, ar_send_456, 1);
-                                _er_tload[0] = ((ar_odd_9 == 0) ? ar_lo_72 : ar_got_456);
-                                _er_tload[4] = ((ar_odd_9 == 0) ? ar_got_456 : ar_hi_72);
-                                float ar_lo_73 = _er_tload[1];
-                                float ar_hi_73 = _er_tload[5];
-                                float ar_send_457 = ((ar_odd_9 == 0) ? ar_hi_73 : ar_lo_73);
-                                float ar_got_457 = __shfl_xor_sync(0xFFFFFFFF, ar_send_457, 1);
-                                _er_tload[1] = ((ar_odd_9 == 0) ? ar_lo_73 : ar_got_457);
-                                _er_tload[5] = ((ar_odd_9 == 0) ? ar_got_457 : ar_hi_73);
-                                float ar_lo_74 = _er_tload[2];
-                                float ar_hi_74 = _er_tload[6];
-                                float ar_send_458 = ((ar_odd_9 == 0) ? ar_hi_74 : ar_lo_74);
-                                float ar_got_458 = __shfl_xor_sync(0xFFFFFFFF, ar_send_458, 1);
-                                _er_tload[2] = ((ar_odd_9 == 0) ? ar_lo_74 : ar_got_458);
-                                _er_tload[6] = ((ar_odd_9 == 0) ? ar_got_458 : ar_hi_74);
-                                float ar_lo_75 = _er_tload[3];
-                                float ar_hi_75 = _er_tload[7];
-                                float ar_send_459 = ((ar_odd_9 == 0) ? ar_hi_75 : ar_lo_75);
-                                float ar_got_459 = __shfl_xor_sync(0xFFFFFFFF, ar_send_459, 1);
-                                _er_tload[3] = ((ar_odd_9 == 0) ? ar_lo_75 : ar_got_459);
-                                _er_tload[7] = ((ar_odd_9 == 0) ? ar_got_459 : ar_hi_75);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 16)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 16) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_76 = _er_tload[8];
-                                float ar_hi_76 = _er_tload[12];
-                                float ar_send_460 = ((ar_odd_9 == 0) ? ar_hi_76 : ar_lo_76);
-                                float ar_got_460 = __shfl_xor_sync(0xFFFFFFFF, ar_send_460, 1);
-                                _er_tload[8] = ((ar_odd_9 == 0) ? ar_lo_76 : ar_got_460);
-                                _er_tload[12] = ((ar_odd_9 == 0) ? ar_got_460 : ar_hi_76);
-                                float ar_lo_77 = _er_tload[9];
-                                float ar_hi_77 = _er_tload[13];
-                                float ar_send_461 = ((ar_odd_9 == 0) ? ar_hi_77 : ar_lo_77);
-                                float ar_got_461 = __shfl_xor_sync(0xFFFFFFFF, ar_send_461, 1);
-                                _er_tload[9] = ((ar_odd_9 == 0) ? ar_lo_77 : ar_got_461);
-                                _er_tload[13] = ((ar_odd_9 == 0) ? ar_got_461 : ar_hi_77);
-                                float ar_lo_78 = _er_tload[10];
-                                float ar_hi_78 = _er_tload[14];
-                                float ar_send_462 = ((ar_odd_9 == 0) ? ar_hi_78 : ar_lo_78);
-                                float ar_got_462 = __shfl_xor_sync(0xFFFFFFFF, ar_send_462, 1);
-                                _er_tload[10] = ((ar_odd_9 == 0) ? ar_lo_78 : ar_got_462);
-                                _er_tload[14] = ((ar_odd_9 == 0) ? ar_got_462 : ar_hi_78);
-                                float ar_lo_79 = _er_tload[11];
-                                float ar_hi_79 = _er_tload[15];
-                                float ar_send_463 = ((ar_odd_9 == 0) ? ar_hi_79 : ar_lo_79);
-                                float ar_got_463 = __shfl_xor_sync(0xFFFFFFFF, ar_send_463, 1);
-                                _er_tload[11] = ((ar_odd_9 == 0) ? ar_lo_79 : ar_got_463);
-                                _er_tload[15] = ((ar_odd_9 == 0) ? ar_got_463 : ar_hi_79);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 16) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 16) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 16))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 16) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 16) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 16) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + 32));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_10 = lane & 1;
-                                float ar_lo_80 = _er_tload[0];
-                                float ar_hi_80 = _er_tload[4];
-                                float ar_send_464 = ((ar_odd_10 == 0) ? ar_hi_80 : ar_lo_80);
-                                float ar_got_464 = __shfl_xor_sync(0xFFFFFFFF, ar_send_464, 1);
-                                _er_tload[0] = ((ar_odd_10 == 0) ? ar_lo_80 : ar_got_464);
-                                _er_tload[4] = ((ar_odd_10 == 0) ? ar_got_464 : ar_hi_80);
-                                float ar_lo_81 = _er_tload[1];
-                                float ar_hi_81 = _er_tload[5];
-                                float ar_send_465 = ((ar_odd_10 == 0) ? ar_hi_81 : ar_lo_81);
-                                float ar_got_465 = __shfl_xor_sync(0xFFFFFFFF, ar_send_465, 1);
-                                _er_tload[1] = ((ar_odd_10 == 0) ? ar_lo_81 : ar_got_465);
-                                _er_tload[5] = ((ar_odd_10 == 0) ? ar_got_465 : ar_hi_81);
-                                float ar_lo_82 = _er_tload[2];
-                                float ar_hi_82 = _er_tload[6];
-                                float ar_send_466 = ((ar_odd_10 == 0) ? ar_hi_82 : ar_lo_82);
-                                float ar_got_466 = __shfl_xor_sync(0xFFFFFFFF, ar_send_466, 1);
-                                _er_tload[2] = ((ar_odd_10 == 0) ? ar_lo_82 : ar_got_466);
-                                _er_tload[6] = ((ar_odd_10 == 0) ? ar_got_466 : ar_hi_82);
-                                float ar_lo_83 = _er_tload[3];
-                                float ar_hi_83 = _er_tload[7];
-                                float ar_send_467 = ((ar_odd_10 == 0) ? ar_hi_83 : ar_lo_83);
-                                float ar_got_467 = __shfl_xor_sync(0xFFFFFFFF, ar_send_467, 1);
-                                _er_tload[3] = ((ar_odd_10 == 0) ? ar_lo_83 : ar_got_467);
-                                _er_tload[7] = ((ar_odd_10 == 0) ? ar_got_467 : ar_hi_83);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 32)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 32) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_84 = _er_tload[8];
-                                float ar_hi_84 = _er_tload[12];
-                                float ar_send_468 = ((ar_odd_10 == 0) ? ar_hi_84 : ar_lo_84);
-                                float ar_got_468 = __shfl_xor_sync(0xFFFFFFFF, ar_send_468, 1);
-                                _er_tload[8] = ((ar_odd_10 == 0) ? ar_lo_84 : ar_got_468);
-                                _er_tload[12] = ((ar_odd_10 == 0) ? ar_got_468 : ar_hi_84);
-                                float ar_lo_85 = _er_tload[9];
-                                float ar_hi_85 = _er_tload[13];
-                                float ar_send_469 = ((ar_odd_10 == 0) ? ar_hi_85 : ar_lo_85);
-                                float ar_got_469 = __shfl_xor_sync(0xFFFFFFFF, ar_send_469, 1);
-                                _er_tload[9] = ((ar_odd_10 == 0) ? ar_lo_85 : ar_got_469);
-                                _er_tload[13] = ((ar_odd_10 == 0) ? ar_got_469 : ar_hi_85);
-                                float ar_lo_86 = _er_tload[10];
-                                float ar_hi_86 = _er_tload[14];
-                                float ar_send_470 = ((ar_odd_10 == 0) ? ar_hi_86 : ar_lo_86);
-                                float ar_got_470 = __shfl_xor_sync(0xFFFFFFFF, ar_send_470, 1);
-                                _er_tload[10] = ((ar_odd_10 == 0) ? ar_lo_86 : ar_got_470);
-                                _er_tload[14] = ((ar_odd_10 == 0) ? ar_got_470 : ar_hi_86);
-                                float ar_lo_87 = _er_tload[11];
-                                float ar_hi_87 = _er_tload[15];
-                                float ar_send_471 = ((ar_odd_10 == 0) ? ar_hi_87 : ar_lo_87);
-                                float ar_got_471 = __shfl_xor_sync(0xFFFFFFFF, ar_send_471, 1);
-                                _er_tload[11] = ((ar_odd_10 == 0) ? ar_lo_87 : ar_got_471);
-                                _er_tload[15] = ((ar_odd_10 == 0) ? ar_got_471 : ar_hi_87);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 32) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 32) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 32))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 32) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 32) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 32) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + 48));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_11 = lane & 1;
-                                float ar_lo_88 = _er_tload[0];
-                                float ar_hi_88 = _er_tload[4];
-                                float ar_send_472 = ((ar_odd_11 == 0) ? ar_hi_88 : ar_lo_88);
-                                float ar_got_472 = __shfl_xor_sync(0xFFFFFFFF, ar_send_472, 1);
-                                _er_tload[0] = ((ar_odd_11 == 0) ? ar_lo_88 : ar_got_472);
-                                _er_tload[4] = ((ar_odd_11 == 0) ? ar_got_472 : ar_hi_88);
-                                float ar_lo_89 = _er_tload[1];
-                                float ar_hi_89 = _er_tload[5];
-                                float ar_send_473 = ((ar_odd_11 == 0) ? ar_hi_89 : ar_lo_89);
-                                float ar_got_473 = __shfl_xor_sync(0xFFFFFFFF, ar_send_473, 1);
-                                _er_tload[1] = ((ar_odd_11 == 0) ? ar_lo_89 : ar_got_473);
-                                _er_tload[5] = ((ar_odd_11 == 0) ? ar_got_473 : ar_hi_89);
-                                float ar_lo_90 = _er_tload[2];
-                                float ar_hi_90 = _er_tload[6];
-                                float ar_send_474 = ((ar_odd_11 == 0) ? ar_hi_90 : ar_lo_90);
-                                float ar_got_474 = __shfl_xor_sync(0xFFFFFFFF, ar_send_474, 1);
-                                _er_tload[2] = ((ar_odd_11 == 0) ? ar_lo_90 : ar_got_474);
-                                _er_tload[6] = ((ar_odd_11 == 0) ? ar_got_474 : ar_hi_90);
-                                float ar_lo_91 = _er_tload[3];
-                                float ar_hi_91 = _er_tload[7];
-                                float ar_send_475 = ((ar_odd_11 == 0) ? ar_hi_91 : ar_lo_91);
-                                float ar_got_475 = __shfl_xor_sync(0xFFFFFFFF, ar_send_475, 1);
-                                _er_tload[3] = ((ar_odd_11 == 0) ? ar_lo_91 : ar_got_475);
-                                _er_tload[7] = ((ar_odd_11 == 0) ? ar_got_475 : ar_hi_91);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 48)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 48) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_92 = _er_tload[8];
-                                float ar_hi_92 = _er_tload[12];
-                                float ar_send_476 = ((ar_odd_11 == 0) ? ar_hi_92 : ar_lo_92);
-                                float ar_got_476 = __shfl_xor_sync(0xFFFFFFFF, ar_send_476, 1);
-                                _er_tload[8] = ((ar_odd_11 == 0) ? ar_lo_92 : ar_got_476);
-                                _er_tload[12] = ((ar_odd_11 == 0) ? ar_got_476 : ar_hi_92);
-                                float ar_lo_93 = _er_tload[9];
-                                float ar_hi_93 = _er_tload[13];
-                                float ar_send_477 = ((ar_odd_11 == 0) ? ar_hi_93 : ar_lo_93);
-                                float ar_got_477 = __shfl_xor_sync(0xFFFFFFFF, ar_send_477, 1);
-                                _er_tload[9] = ((ar_odd_11 == 0) ? ar_lo_93 : ar_got_477);
-                                _er_tload[13] = ((ar_odd_11 == 0) ? ar_got_477 : ar_hi_93);
-                                float ar_lo_94 = _er_tload[10];
-                                float ar_hi_94 = _er_tload[14];
-                                float ar_send_478 = ((ar_odd_11 == 0) ? ar_hi_94 : ar_lo_94);
-                                float ar_got_478 = __shfl_xor_sync(0xFFFFFFFF, ar_send_478, 1);
-                                _er_tload[10] = ((ar_odd_11 == 0) ? ar_lo_94 : ar_got_478);
-                                _er_tload[14] = ((ar_odd_11 == 0) ? ar_got_478 : ar_hi_94);
-                                float ar_lo_95 = _er_tload[11];
-                                float ar_hi_95 = _er_tload[15];
-                                float ar_send_479 = ((ar_odd_11 == 0) ? ar_hi_95 : ar_lo_95);
-                                float ar_got_479 = __shfl_xor_sync(0xFFFFFFFF, ar_send_479, 1);
-                                _er_tload[11] = ((ar_odd_11 == 0) ? ar_lo_95 : ar_got_479);
-                                _er_tload[15] = ((ar_odd_11 == 0) ? ar_got_479 : ar_hi_95);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 48) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 48) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 48))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 48) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 48) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 48) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + 64));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_12 = lane & 1;
-                                float ar_lo_96 = _er_tload[0];
-                                float ar_hi_96 = _er_tload[4];
-                                float ar_send_480 = ((ar_odd_12 == 0) ? ar_hi_96 : ar_lo_96);
-                                float ar_got_480 = __shfl_xor_sync(0xFFFFFFFF, ar_send_480, 1);
-                                _er_tload[0] = ((ar_odd_12 == 0) ? ar_lo_96 : ar_got_480);
-                                _er_tload[4] = ((ar_odd_12 == 0) ? ar_got_480 : ar_hi_96);
-                                float ar_lo_97 = _er_tload[1];
-                                float ar_hi_97 = _er_tload[5];
-                                float ar_send_481 = ((ar_odd_12 == 0) ? ar_hi_97 : ar_lo_97);
-                                float ar_got_481 = __shfl_xor_sync(0xFFFFFFFF, ar_send_481, 1);
-                                _er_tload[1] = ((ar_odd_12 == 0) ? ar_lo_97 : ar_got_481);
-                                _er_tload[5] = ((ar_odd_12 == 0) ? ar_got_481 : ar_hi_97);
-                                float ar_lo_98 = _er_tload[2];
-                                float ar_hi_98 = _er_tload[6];
-                                float ar_send_482 = ((ar_odd_12 == 0) ? ar_hi_98 : ar_lo_98);
-                                float ar_got_482 = __shfl_xor_sync(0xFFFFFFFF, ar_send_482, 1);
-                                _er_tload[2] = ((ar_odd_12 == 0) ? ar_lo_98 : ar_got_482);
-                                _er_tload[6] = ((ar_odd_12 == 0) ? ar_got_482 : ar_hi_98);
-                                float ar_lo_99 = _er_tload[3];
-                                float ar_hi_99 = _er_tload[7];
-                                float ar_send_483 = ((ar_odd_12 == 0) ? ar_hi_99 : ar_lo_99);
-                                float ar_got_483 = __shfl_xor_sync(0xFFFFFFFF, ar_send_483, 1);
-                                _er_tload[3] = ((ar_odd_12 == 0) ? ar_lo_99 : ar_got_483);
-                                _er_tload[7] = ((ar_odd_12 == 0) ? ar_got_483 : ar_hi_99);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 64)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 64) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_100 = _er_tload[8];
-                                float ar_hi_100 = _er_tload[12];
-                                float ar_send_484 = ((ar_odd_12 == 0) ? ar_hi_100 : ar_lo_100);
-                                float ar_got_484 = __shfl_xor_sync(0xFFFFFFFF, ar_send_484, 1);
-                                _er_tload[8] = ((ar_odd_12 == 0) ? ar_lo_100 : ar_got_484);
-                                _er_tload[12] = ((ar_odd_12 == 0) ? ar_got_484 : ar_hi_100);
-                                float ar_lo_101 = _er_tload[9];
-                                float ar_hi_101 = _er_tload[13];
-                                float ar_send_485 = ((ar_odd_12 == 0) ? ar_hi_101 : ar_lo_101);
-                                float ar_got_485 = __shfl_xor_sync(0xFFFFFFFF, ar_send_485, 1);
-                                _er_tload[9] = ((ar_odd_12 == 0) ? ar_lo_101 : ar_got_485);
-                                _er_tload[13] = ((ar_odd_12 == 0) ? ar_got_485 : ar_hi_101);
-                                float ar_lo_102 = _er_tload[10];
-                                float ar_hi_102 = _er_tload[14];
-                                float ar_send_486 = ((ar_odd_12 == 0) ? ar_hi_102 : ar_lo_102);
-                                float ar_got_486 = __shfl_xor_sync(0xFFFFFFFF, ar_send_486, 1);
-                                _er_tload[10] = ((ar_odd_12 == 0) ? ar_lo_102 : ar_got_486);
-                                _er_tload[14] = ((ar_odd_12 == 0) ? ar_got_486 : ar_hi_102);
-                                float ar_lo_103 = _er_tload[11];
-                                float ar_hi_103 = _er_tload[15];
-                                float ar_send_487 = ((ar_odd_12 == 0) ? ar_hi_103 : ar_lo_103);
-                                float ar_got_487 = __shfl_xor_sync(0xFFFFFFFF, ar_send_487, 1);
-                                _er_tload[11] = ((ar_odd_12 == 0) ? ar_lo_103 : ar_got_487);
-                                _er_tload[15] = ((ar_odd_12 == 0) ? ar_got_487 : ar_hi_103);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 64) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 64) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 64))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 64) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 64) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 64) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + 80));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_13 = lane & 1;
-                                float ar_lo_104 = _er_tload[0];
-                                float ar_hi_104 = _er_tload[4];
-                                float ar_send_488 = ((ar_odd_13 == 0) ? ar_hi_104 : ar_lo_104);
-                                float ar_got_488 = __shfl_xor_sync(0xFFFFFFFF, ar_send_488, 1);
-                                _er_tload[0] = ((ar_odd_13 == 0) ? ar_lo_104 : ar_got_488);
-                                _er_tload[4] = ((ar_odd_13 == 0) ? ar_got_488 : ar_hi_104);
-                                float ar_lo_105 = _er_tload[1];
-                                float ar_hi_105 = _er_tload[5];
-                                float ar_send_489 = ((ar_odd_13 == 0) ? ar_hi_105 : ar_lo_105);
-                                float ar_got_489 = __shfl_xor_sync(0xFFFFFFFF, ar_send_489, 1);
-                                _er_tload[1] = ((ar_odd_13 == 0) ? ar_lo_105 : ar_got_489);
-                                _er_tload[5] = ((ar_odd_13 == 0) ? ar_got_489 : ar_hi_105);
-                                float ar_lo_106 = _er_tload[2];
-                                float ar_hi_106 = _er_tload[6];
-                                float ar_send_490 = ((ar_odd_13 == 0) ? ar_hi_106 : ar_lo_106);
-                                float ar_got_490 = __shfl_xor_sync(0xFFFFFFFF, ar_send_490, 1);
-                                _er_tload[2] = ((ar_odd_13 == 0) ? ar_lo_106 : ar_got_490);
-                                _er_tload[6] = ((ar_odd_13 == 0) ? ar_got_490 : ar_hi_106);
-                                float ar_lo_107 = _er_tload[3];
-                                float ar_hi_107 = _er_tload[7];
-                                float ar_send_491 = ((ar_odd_13 == 0) ? ar_hi_107 : ar_lo_107);
-                                float ar_got_491 = __shfl_xor_sync(0xFFFFFFFF, ar_send_491, 1);
-                                _er_tload[3] = ((ar_odd_13 == 0) ? ar_lo_107 : ar_got_491);
-                                _er_tload[7] = ((ar_odd_13 == 0) ? ar_got_491 : ar_hi_107);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 80)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 80) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_108 = _er_tload[8];
-                                float ar_hi_108 = _er_tload[12];
-                                float ar_send_492 = ((ar_odd_13 == 0) ? ar_hi_108 : ar_lo_108);
-                                float ar_got_492 = __shfl_xor_sync(0xFFFFFFFF, ar_send_492, 1);
-                                _er_tload[8] = ((ar_odd_13 == 0) ? ar_lo_108 : ar_got_492);
-                                _er_tload[12] = ((ar_odd_13 == 0) ? ar_got_492 : ar_hi_108);
-                                float ar_lo_109 = _er_tload[9];
-                                float ar_hi_109 = _er_tload[13];
-                                float ar_send_493 = ((ar_odd_13 == 0) ? ar_hi_109 : ar_lo_109);
-                                float ar_got_493 = __shfl_xor_sync(0xFFFFFFFF, ar_send_493, 1);
-                                _er_tload[9] = ((ar_odd_13 == 0) ? ar_lo_109 : ar_got_493);
-                                _er_tload[13] = ((ar_odd_13 == 0) ? ar_got_493 : ar_hi_109);
-                                float ar_lo_110 = _er_tload[10];
-                                float ar_hi_110 = _er_tload[14];
-                                float ar_send_494 = ((ar_odd_13 == 0) ? ar_hi_110 : ar_lo_110);
-                                float ar_got_494 = __shfl_xor_sync(0xFFFFFFFF, ar_send_494, 1);
-                                _er_tload[10] = ((ar_odd_13 == 0) ? ar_lo_110 : ar_got_494);
-                                _er_tload[14] = ((ar_odd_13 == 0) ? ar_got_494 : ar_hi_110);
-                                float ar_lo_111 = _er_tload[11];
-                                float ar_hi_111 = _er_tload[15];
-                                float ar_send_495 = ((ar_odd_13 == 0) ? ar_hi_111 : ar_lo_111);
-                                float ar_got_495 = __shfl_xor_sync(0xFFFFFFFF, ar_send_495, 1);
-                                _er_tload[11] = ((ar_odd_13 == 0) ? ar_lo_111 : ar_got_495);
-                                _er_tload[15] = ((ar_odd_13 == 0) ? ar_got_495 : ar_hi_111);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 80) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 80) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 80))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 80) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 80) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 80) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + 96));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_14 = lane & 1;
-                                float ar_lo_112 = _er_tload[0];
-                                float ar_hi_112 = _er_tload[4];
-                                float ar_send_496 = ((ar_odd_14 == 0) ? ar_hi_112 : ar_lo_112);
-                                float ar_got_496 = __shfl_xor_sync(0xFFFFFFFF, ar_send_496, 1);
-                                _er_tload[0] = ((ar_odd_14 == 0) ? ar_lo_112 : ar_got_496);
-                                _er_tload[4] = ((ar_odd_14 == 0) ? ar_got_496 : ar_hi_112);
-                                float ar_lo_113 = _er_tload[1];
-                                float ar_hi_113 = _er_tload[5];
-                                float ar_send_497 = ((ar_odd_14 == 0) ? ar_hi_113 : ar_lo_113);
-                                float ar_got_497 = __shfl_xor_sync(0xFFFFFFFF, ar_send_497, 1);
-                                _er_tload[1] = ((ar_odd_14 == 0) ? ar_lo_113 : ar_got_497);
-                                _er_tload[5] = ((ar_odd_14 == 0) ? ar_got_497 : ar_hi_113);
-                                float ar_lo_114 = _er_tload[2];
-                                float ar_hi_114 = _er_tload[6];
-                                float ar_send_498 = ((ar_odd_14 == 0) ? ar_hi_114 : ar_lo_114);
-                                float ar_got_498 = __shfl_xor_sync(0xFFFFFFFF, ar_send_498, 1);
-                                _er_tload[2] = ((ar_odd_14 == 0) ? ar_lo_114 : ar_got_498);
-                                _er_tload[6] = ((ar_odd_14 == 0) ? ar_got_498 : ar_hi_114);
-                                float ar_lo_115 = _er_tload[3];
-                                float ar_hi_115 = _er_tload[7];
-                                float ar_send_499 = ((ar_odd_14 == 0) ? ar_hi_115 : ar_lo_115);
-                                float ar_got_499 = __shfl_xor_sync(0xFFFFFFFF, ar_send_499, 1);
-                                _er_tload[3] = ((ar_odd_14 == 0) ? ar_lo_115 : ar_got_499);
-                                _er_tload[7] = ((ar_odd_14 == 0) ? ar_got_499 : ar_hi_115);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 96)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 96) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_116 = _er_tload[8];
-                                float ar_hi_116 = _er_tload[12];
-                                float ar_send_500 = ((ar_odd_14 == 0) ? ar_hi_116 : ar_lo_116);
-                                float ar_got_500 = __shfl_xor_sync(0xFFFFFFFF, ar_send_500, 1);
-                                _er_tload[8] = ((ar_odd_14 == 0) ? ar_lo_116 : ar_got_500);
-                                _er_tload[12] = ((ar_odd_14 == 0) ? ar_got_500 : ar_hi_116);
-                                float ar_lo_117 = _er_tload[9];
-                                float ar_hi_117 = _er_tload[13];
-                                float ar_send_501 = ((ar_odd_14 == 0) ? ar_hi_117 : ar_lo_117);
-                                float ar_got_501 = __shfl_xor_sync(0xFFFFFFFF, ar_send_501, 1);
-                                _er_tload[9] = ((ar_odd_14 == 0) ? ar_lo_117 : ar_got_501);
-                                _er_tload[13] = ((ar_odd_14 == 0) ? ar_got_501 : ar_hi_117);
-                                float ar_lo_118 = _er_tload[10];
-                                float ar_hi_118 = _er_tload[14];
-                                float ar_send_502 = ((ar_odd_14 == 0) ? ar_hi_118 : ar_lo_118);
-                                float ar_got_502 = __shfl_xor_sync(0xFFFFFFFF, ar_send_502, 1);
-                                _er_tload[10] = ((ar_odd_14 == 0) ? ar_lo_118 : ar_got_502);
-                                _er_tload[14] = ((ar_odd_14 == 0) ? ar_got_502 : ar_hi_118);
-                                float ar_lo_119 = _er_tload[11];
-                                float ar_hi_119 = _er_tload[15];
-                                float ar_send_503 = ((ar_odd_14 == 0) ? ar_hi_119 : ar_lo_119);
-                                float ar_got_503 = __shfl_xor_sync(0xFFFFFFFF, ar_send_503, 1);
-                                _er_tload[11] = ((ar_odd_14 == 0) ? ar_lo_119 : ar_got_503);
-                                _er_tload[15] = ((ar_odd_14 == 0) ? ar_got_503 : ar_hi_119);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 96) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 96) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 96))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 96) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 96) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 96) + 12)) + 0) = _v4;
-                            }
-                        }
-                        tmem_ld_x16(&_er_tload[0], er_rowt + (er_col_b + 112));
-                        asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        if (whole_te == 1) {
-                            if (ac_live_t == 1) {
-                                int ar_odd_15 = lane & 1;
-                                float ar_lo_120 = _er_tload[0];
-                                float ar_hi_120 = _er_tload[4];
-                                float ar_send_504 = ((ar_odd_15 == 0) ? ar_hi_120 : ar_lo_120);
-                                float ar_got_504 = __shfl_xor_sync(0xFFFFFFFF, ar_send_504, 1);
-                                _er_tload[0] = ((ar_odd_15 == 0) ? ar_lo_120 : ar_got_504);
-                                _er_tload[4] = ((ar_odd_15 == 0) ? ar_got_504 : ar_hi_120);
-                                float ar_lo_121 = _er_tload[1];
-                                float ar_hi_121 = _er_tload[5];
-                                float ar_send_505 = ((ar_odd_15 == 0) ? ar_hi_121 : ar_lo_121);
-                                float ar_got_505 = __shfl_xor_sync(0xFFFFFFFF, ar_send_505, 1);
-                                _er_tload[1] = ((ar_odd_15 == 0) ? ar_lo_121 : ar_got_505);
-                                _er_tload[5] = ((ar_odd_15 == 0) ? ar_got_505 : ar_hi_121);
-                                float ar_lo_122 = _er_tload[2];
-                                float ar_hi_122 = _er_tload[6];
-                                float ar_send_506 = ((ar_odd_15 == 0) ? ar_hi_122 : ar_lo_122);
-                                float ar_got_506 = __shfl_xor_sync(0xFFFFFFFF, ar_send_506, 1);
-                                _er_tload[2] = ((ar_odd_15 == 0) ? ar_lo_122 : ar_got_506);
-                                _er_tload[6] = ((ar_odd_15 == 0) ? ar_got_506 : ar_hi_122);
-                                float ar_lo_123 = _er_tload[3];
-                                float ar_hi_123 = _er_tload[7];
-                                float ar_send_507 = ((ar_odd_15 == 0) ? ar_hi_123 : ar_lo_123);
-                                float ar_got_507 = __shfl_xor_sync(0xFFFFFFFF, ar_send_507, 1);
-                                _er_tload[3] = ((ar_odd_15 == 0) ? ar_lo_123 : ar_got_507);
-                                _er_tload[7] = ((ar_odd_15 == 0) ? ar_got_507 : ar_hi_123);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 112)])), "f"(_er_tload[0]), "f"(_er_tload[1]), "f"(_er_tload[2]), "f"(_er_tload[3]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 112) + ldc])), "f"(_er_tload[4]), "f"(_er_tload[5]), "f"(_er_tload[6]), "f"(_er_tload[7]) : "memory");
-                                float ar_lo_124 = _er_tload[8];
-                                float ar_hi_124 = _er_tload[12];
-                                float ar_send_508 = ((ar_odd_15 == 0) ? ar_hi_124 : ar_lo_124);
-                                float ar_got_508 = __shfl_xor_sync(0xFFFFFFFF, ar_send_508, 1);
-                                _er_tload[8] = ((ar_odd_15 == 0) ? ar_lo_124 : ar_got_508);
-                                _er_tload[12] = ((ar_odd_15 == 0) ? ar_got_508 : ar_hi_124);
-                                float ar_lo_125 = _er_tload[9];
-                                float ar_hi_125 = _er_tload[13];
-                                float ar_send_509 = ((ar_odd_15 == 0) ? ar_hi_125 : ar_lo_125);
-                                float ar_got_509 = __shfl_xor_sync(0xFFFFFFFF, ar_send_509, 1);
-                                _er_tload[9] = ((ar_odd_15 == 0) ? ar_lo_125 : ar_got_509);
-                                _er_tload[13] = ((ar_odd_15 == 0) ? ar_got_509 : ar_hi_125);
-                                float ar_lo_126 = _er_tload[10];
-                                float ar_hi_126 = _er_tload[14];
-                                float ar_send_510 = ((ar_odd_15 == 0) ? ar_hi_126 : ar_lo_126);
-                                float ar_got_510 = __shfl_xor_sync(0xFFFFFFFF, ar_send_510, 1);
-                                _er_tload[10] = ((ar_odd_15 == 0) ? ar_lo_126 : ar_got_510);
-                                _er_tload[14] = ((ar_odd_15 == 0) ? ar_got_510 : ar_hi_126);
-                                float ar_lo_127 = _er_tload[11];
-                                float ar_hi_127 = _er_tload[15];
-                                float ar_send_511 = ((ar_odd_15 == 0) ? ar_hi_127 : ar_lo_127);
-                                float ar_got_511 = __shfl_xor_sync(0xFFFFFFFF, ar_send_511, 1);
-                                _er_tload[11] = ((ar_odd_15 == 0) ? ar_lo_127 : ar_got_511);
-                                _er_tload[15] = ((ar_odd_15 == 0) ? ar_got_511 : ar_hi_127);
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 112) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
-                                asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 112) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
-                            }
-                        }
-                        if (whole_te == 0) {
-                            {
-                                float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 112))) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 112) + 4)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 112) + 8)) + 0) = _v4;
-                            }
-                            {
-                                float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
-                                *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + 112) + 12)) + 0) = _v4;
+                            if (whole_te == 0) {
+                                {
+                                    float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + tc_c_1 * 16))) + 0) = _v4;
+                                }
+                                {
+                                    float4 _v4 = make_float4(_er_tload[4 + 0], _er_tload[4 + 1], _er_tload[4 + 2], _er_tload[4 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + tc_c_1 * 16) + 4)) + 0) = _v4;
+                                }
+                                {
+                                    float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + tc_c_1 * 16) + 8)) + 0) = _v4;
+                                }
+                                {
+                                    float4 _v4 = make_float4(_er_tload[12 + 0], _er_tload[12 + 1], _er_tload[12 + 2], _er_tload[12 + 3]);
+                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t + (er_col_b + tc_c_1 * 16) + 12)) + 0) = _v4;
+                                }
                             }
                         }
                         if (elect_sync()) {
@@ -9937,620 +8865,84 @@ kernel_cake_moe_grouped_gemm_12a3b3c91ad6f91315e0_lead_wgrad_out32(const __grid_
                         int er_col_b_1 = epi_half * 128 + 256;
                         int er_at_t_1 = er_out_t_1 + (lane & 1) * (4 - ldc);
                         if (hh_te == 0) {
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + er_col_a_1);
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_16 = lane & 1;
-                                    float ar_lo_128 = _er_tload_1[0];
-                                    float ar_hi_128 = _er_tload_1[4];
-                                    float ar_send_512 = ((ar_odd_16 == 0) ? ar_hi_128 : ar_lo_128);
-                                    float ar_got_512 = __shfl_xor_sync(0xFFFFFFFF, ar_send_512, 1);
-                                    _er_tload_1[0] = ((ar_odd_16 == 0) ? ar_lo_128 : ar_got_512);
-                                    _er_tload_1[4] = ((ar_odd_16 == 0) ? ar_got_512 : ar_hi_128);
-                                    float ar_lo_129 = _er_tload_1[1];
-                                    float ar_hi_129 = _er_tload_1[5];
-                                    float ar_send_513 = ((ar_odd_16 == 0) ? ar_hi_129 : ar_lo_129);
-                                    float ar_got_513 = __shfl_xor_sync(0xFFFFFFFF, ar_send_513, 1);
-                                    _er_tload_1[1] = ((ar_odd_16 == 0) ? ar_lo_129 : ar_got_513);
-                                    _er_tload_1[5] = ((ar_odd_16 == 0) ? ar_got_513 : ar_hi_129);
-                                    float ar_lo_130 = _er_tload_1[2];
-                                    float ar_hi_130 = _er_tload_1[6];
-                                    float ar_send_514 = ((ar_odd_16 == 0) ? ar_hi_130 : ar_lo_130);
-                                    float ar_got_514 = __shfl_xor_sync(0xFFFFFFFF, ar_send_514, 1);
-                                    _er_tload_1[2] = ((ar_odd_16 == 0) ? ar_lo_130 : ar_got_514);
-                                    _er_tload_1[6] = ((ar_odd_16 == 0) ? ar_got_514 : ar_hi_130);
-                                    float ar_lo_131 = _er_tload_1[3];
-                                    float ar_hi_131 = _er_tload_1[7];
-                                    float ar_send_515 = ((ar_odd_16 == 0) ? ar_hi_131 : ar_lo_131);
-                                    float ar_got_515 = __shfl_xor_sync(0xFFFFFFFF, ar_send_515, 1);
-                                    _er_tload_1[3] = ((ar_odd_16 == 0) ? ar_lo_131 : ar_got_515);
-                                    _er_tload_1[7] = ((ar_odd_16 == 0) ? ar_got_515 : ar_hi_131);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_a_1])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_a_1 + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_132 = _er_tload_1[8];
-                                    float ar_hi_132 = _er_tload_1[12];
-                                    float ar_send_516 = ((ar_odd_16 == 0) ? ar_hi_132 : ar_lo_132);
-                                    float ar_got_516 = __shfl_xor_sync(0xFFFFFFFF, ar_send_516, 1);
-                                    _er_tload_1[8] = ((ar_odd_16 == 0) ? ar_lo_132 : ar_got_516);
-                                    _er_tload_1[12] = ((ar_odd_16 == 0) ? ar_got_516 : ar_hi_132);
-                                    float ar_lo_133 = _er_tload_1[9];
-                                    float ar_hi_133 = _er_tload_1[13];
-                                    float ar_send_517 = ((ar_odd_16 == 0) ? ar_hi_133 : ar_lo_133);
-                                    float ar_got_517 = __shfl_xor_sync(0xFFFFFFFF, ar_send_517, 1);
-                                    _er_tload_1[9] = ((ar_odd_16 == 0) ? ar_lo_133 : ar_got_517);
-                                    _er_tload_1[13] = ((ar_odd_16 == 0) ? ar_got_517 : ar_hi_133);
-                                    float ar_lo_134 = _er_tload_1[10];
-                                    float ar_hi_134 = _er_tload_1[14];
-                                    float ar_send_518 = ((ar_odd_16 == 0) ? ar_hi_134 : ar_lo_134);
-                                    float ar_got_518 = __shfl_xor_sync(0xFFFFFFFF, ar_send_518, 1);
-                                    _er_tload_1[10] = ((ar_odd_16 == 0) ? ar_lo_134 : ar_got_518);
-                                    _er_tload_1[14] = ((ar_odd_16 == 0) ? ar_got_518 : ar_hi_134);
-                                    float ar_lo_135 = _er_tload_1[11];
-                                    float ar_hi_135 = _er_tload_1[15];
-                                    float ar_send_519 = ((ar_odd_16 == 0) ? ar_hi_135 : ar_lo_135);
-                                    float ar_got_519 = __shfl_xor_sync(0xFFFFFFFF, ar_send_519, 1);
-                                    _er_tload_1[11] = ((ar_odd_16 == 0) ? ar_lo_135 : ar_got_519);
-                                    _er_tload_1[15] = ((ar_odd_16 == 0) ? ar_got_519 : ar_hi_135);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_a_1 + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_a_1 + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
+                            #pragma unroll 2
+                            for (int tc_c_2 = 0; tc_c_2 < 8; tc_c_2++) {
+                                tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + tc_c_2 * 16));
+                                asm volatile("tcgen05.wait::ld.sync.aligned;");
+                                if (whole_te_1 == 1) {
+                                    if (ac_live_t_1 == 1) {
+                                        int ar_odd_2 = lane & 1;
+                                        float ar_lo_16 = _er_tload_1[0];
+                                        float ar_hi_16 = _er_tload_1[4];
+                                        float ar_send_400 = ((ar_odd_2 == 0) ? ar_hi_16 : ar_lo_16);
+                                        float ar_got_400 = __shfl_xor_sync(0xFFFFFFFF, ar_send_400, 1);
+                                        _er_tload_1[0] = ((ar_odd_2 == 0) ? ar_lo_16 : ar_got_400);
+                                        _er_tload_1[4] = ((ar_odd_2 == 0) ? ar_got_400 : ar_hi_16);
+                                        float ar_lo_17 = _er_tload_1[1];
+                                        float ar_hi_17 = _er_tload_1[5];
+                                        float ar_send_401 = ((ar_odd_2 == 0) ? ar_hi_17 : ar_lo_17);
+                                        float ar_got_401 = __shfl_xor_sync(0xFFFFFFFF, ar_send_401, 1);
+                                        _er_tload_1[1] = ((ar_odd_2 == 0) ? ar_lo_17 : ar_got_401);
+                                        _er_tload_1[5] = ((ar_odd_2 == 0) ? ar_got_401 : ar_hi_17);
+                                        float ar_lo_18 = _er_tload_1[2];
+                                        float ar_hi_18 = _er_tload_1[6];
+                                        float ar_send_402 = ((ar_odd_2 == 0) ? ar_hi_18 : ar_lo_18);
+                                        float ar_got_402 = __shfl_xor_sync(0xFFFFFFFF, ar_send_402, 1);
+                                        _er_tload_1[2] = ((ar_odd_2 == 0) ? ar_lo_18 : ar_got_402);
+                                        _er_tload_1[6] = ((ar_odd_2 == 0) ? ar_got_402 : ar_hi_18);
+                                        float ar_lo_19 = _er_tload_1[3];
+                                        float ar_hi_19 = _er_tload_1[7];
+                                        float ar_send_403 = ((ar_odd_2 == 0) ? ar_hi_19 : ar_lo_19);
+                                        float ar_got_403 = __shfl_xor_sync(0xFFFFFFFF, ar_send_403, 1);
+                                        _er_tload_1[3] = ((ar_odd_2 == 0) ? ar_lo_19 : ar_got_403);
+                                        _er_tload_1[7] = ((ar_odd_2 == 0) ? ar_got_403 : ar_hi_19);
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + tc_c_2 * 16)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + tc_c_2 * 16) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
+                                        float ar_lo_20 = _er_tload_1[8];
+                                        float ar_hi_20 = _er_tload_1[12];
+                                        float ar_send_404 = ((ar_odd_2 == 0) ? ar_hi_20 : ar_lo_20);
+                                        float ar_got_404 = __shfl_xor_sync(0xFFFFFFFF, ar_send_404, 1);
+                                        _er_tload_1[8] = ((ar_odd_2 == 0) ? ar_lo_20 : ar_got_404);
+                                        _er_tload_1[12] = ((ar_odd_2 == 0) ? ar_got_404 : ar_hi_20);
+                                        float ar_lo_21 = _er_tload_1[9];
+                                        float ar_hi_21 = _er_tload_1[13];
+                                        float ar_send_405 = ((ar_odd_2 == 0) ? ar_hi_21 : ar_lo_21);
+                                        float ar_got_405 = __shfl_xor_sync(0xFFFFFFFF, ar_send_405, 1);
+                                        _er_tload_1[9] = ((ar_odd_2 == 0) ? ar_lo_21 : ar_got_405);
+                                        _er_tload_1[13] = ((ar_odd_2 == 0) ? ar_got_405 : ar_hi_21);
+                                        float ar_lo_22 = _er_tload_1[10];
+                                        float ar_hi_22 = _er_tload_1[14];
+                                        float ar_send_406 = ((ar_odd_2 == 0) ? ar_hi_22 : ar_lo_22);
+                                        float ar_got_406 = __shfl_xor_sync(0xFFFFFFFF, ar_send_406, 1);
+                                        _er_tload_1[10] = ((ar_odd_2 == 0) ? ar_lo_22 : ar_got_406);
+                                        _er_tload_1[14] = ((ar_odd_2 == 0) ? ar_got_406 : ar_hi_22);
+                                        float ar_lo_23 = _er_tload_1[11];
+                                        float ar_hi_23 = _er_tload_1[15];
+                                        float ar_send_407 = ((ar_odd_2 == 0) ? ar_hi_23 : ar_lo_23);
+                                        float ar_got_407 = __shfl_xor_sync(0xFFFFFFFF, ar_send_407, 1);
+                                        _er_tload_1[11] = ((ar_odd_2 == 0) ? ar_lo_23 : ar_got_407);
+                                        _er_tload_1[15] = ((ar_odd_2 == 0) ? ar_got_407 : ar_hi_23);
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + tc_c_2 * 16) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + tc_c_2 * 16) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
+                                    }
                                 }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_a_1)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_a_1 + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_a_1 + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_a_1 + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + 16));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_17 = lane & 1;
-                                    float ar_lo_136 = _er_tload_1[0];
-                                    float ar_hi_136 = _er_tload_1[4];
-                                    float ar_send_520 = ((ar_odd_17 == 0) ? ar_hi_136 : ar_lo_136);
-                                    float ar_got_520 = __shfl_xor_sync(0xFFFFFFFF, ar_send_520, 1);
-                                    _er_tload_1[0] = ((ar_odd_17 == 0) ? ar_lo_136 : ar_got_520);
-                                    _er_tload_1[4] = ((ar_odd_17 == 0) ? ar_got_520 : ar_hi_136);
-                                    float ar_lo_137 = _er_tload_1[1];
-                                    float ar_hi_137 = _er_tload_1[5];
-                                    float ar_send_521 = ((ar_odd_17 == 0) ? ar_hi_137 : ar_lo_137);
-                                    float ar_got_521 = __shfl_xor_sync(0xFFFFFFFF, ar_send_521, 1);
-                                    _er_tload_1[1] = ((ar_odd_17 == 0) ? ar_lo_137 : ar_got_521);
-                                    _er_tload_1[5] = ((ar_odd_17 == 0) ? ar_got_521 : ar_hi_137);
-                                    float ar_lo_138 = _er_tload_1[2];
-                                    float ar_hi_138 = _er_tload_1[6];
-                                    float ar_send_522 = ((ar_odd_17 == 0) ? ar_hi_138 : ar_lo_138);
-                                    float ar_got_522 = __shfl_xor_sync(0xFFFFFFFF, ar_send_522, 1);
-                                    _er_tload_1[2] = ((ar_odd_17 == 0) ? ar_lo_138 : ar_got_522);
-                                    _er_tload_1[6] = ((ar_odd_17 == 0) ? ar_got_522 : ar_hi_138);
-                                    float ar_lo_139 = _er_tload_1[3];
-                                    float ar_hi_139 = _er_tload_1[7];
-                                    float ar_send_523 = ((ar_odd_17 == 0) ? ar_hi_139 : ar_lo_139);
-                                    float ar_got_523 = __shfl_xor_sync(0xFFFFFFFF, ar_send_523, 1);
-                                    _er_tload_1[3] = ((ar_odd_17 == 0) ? ar_lo_139 : ar_got_523);
-                                    _er_tload_1[7] = ((ar_odd_17 == 0) ? ar_got_523 : ar_hi_139);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 16)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 16) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_140 = _er_tload_1[8];
-                                    float ar_hi_140 = _er_tload_1[12];
-                                    float ar_send_524 = ((ar_odd_17 == 0) ? ar_hi_140 : ar_lo_140);
-                                    float ar_got_524 = __shfl_xor_sync(0xFFFFFFFF, ar_send_524, 1);
-                                    _er_tload_1[8] = ((ar_odd_17 == 0) ? ar_lo_140 : ar_got_524);
-                                    _er_tload_1[12] = ((ar_odd_17 == 0) ? ar_got_524 : ar_hi_140);
-                                    float ar_lo_141 = _er_tload_1[9];
-                                    float ar_hi_141 = _er_tload_1[13];
-                                    float ar_send_525 = ((ar_odd_17 == 0) ? ar_hi_141 : ar_lo_141);
-                                    float ar_got_525 = __shfl_xor_sync(0xFFFFFFFF, ar_send_525, 1);
-                                    _er_tload_1[9] = ((ar_odd_17 == 0) ? ar_lo_141 : ar_got_525);
-                                    _er_tload_1[13] = ((ar_odd_17 == 0) ? ar_got_525 : ar_hi_141);
-                                    float ar_lo_142 = _er_tload_1[10];
-                                    float ar_hi_142 = _er_tload_1[14];
-                                    float ar_send_526 = ((ar_odd_17 == 0) ? ar_hi_142 : ar_lo_142);
-                                    float ar_got_526 = __shfl_xor_sync(0xFFFFFFFF, ar_send_526, 1);
-                                    _er_tload_1[10] = ((ar_odd_17 == 0) ? ar_lo_142 : ar_got_526);
-                                    _er_tload_1[14] = ((ar_odd_17 == 0) ? ar_got_526 : ar_hi_142);
-                                    float ar_lo_143 = _er_tload_1[11];
-                                    float ar_hi_143 = _er_tload_1[15];
-                                    float ar_send_527 = ((ar_odd_17 == 0) ? ar_hi_143 : ar_lo_143);
-                                    float ar_got_527 = __shfl_xor_sync(0xFFFFFFFF, ar_send_527, 1);
-                                    _er_tload_1[11] = ((ar_odd_17 == 0) ? ar_lo_143 : ar_got_527);
-                                    _er_tload_1[15] = ((ar_odd_17 == 0) ? ar_got_527 : ar_hi_143);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 16) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 16) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 16))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 16) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 16) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 16) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + 32));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_18 = lane & 1;
-                                    float ar_lo_144 = _er_tload_1[0];
-                                    float ar_hi_144 = _er_tload_1[4];
-                                    float ar_send_528 = ((ar_odd_18 == 0) ? ar_hi_144 : ar_lo_144);
-                                    float ar_got_528 = __shfl_xor_sync(0xFFFFFFFF, ar_send_528, 1);
-                                    _er_tload_1[0] = ((ar_odd_18 == 0) ? ar_lo_144 : ar_got_528);
-                                    _er_tload_1[4] = ((ar_odd_18 == 0) ? ar_got_528 : ar_hi_144);
-                                    float ar_lo_145 = _er_tload_1[1];
-                                    float ar_hi_145 = _er_tload_1[5];
-                                    float ar_send_529 = ((ar_odd_18 == 0) ? ar_hi_145 : ar_lo_145);
-                                    float ar_got_529 = __shfl_xor_sync(0xFFFFFFFF, ar_send_529, 1);
-                                    _er_tload_1[1] = ((ar_odd_18 == 0) ? ar_lo_145 : ar_got_529);
-                                    _er_tload_1[5] = ((ar_odd_18 == 0) ? ar_got_529 : ar_hi_145);
-                                    float ar_lo_146 = _er_tload_1[2];
-                                    float ar_hi_146 = _er_tload_1[6];
-                                    float ar_send_530 = ((ar_odd_18 == 0) ? ar_hi_146 : ar_lo_146);
-                                    float ar_got_530 = __shfl_xor_sync(0xFFFFFFFF, ar_send_530, 1);
-                                    _er_tload_1[2] = ((ar_odd_18 == 0) ? ar_lo_146 : ar_got_530);
-                                    _er_tload_1[6] = ((ar_odd_18 == 0) ? ar_got_530 : ar_hi_146);
-                                    float ar_lo_147 = _er_tload_1[3];
-                                    float ar_hi_147 = _er_tload_1[7];
-                                    float ar_send_531 = ((ar_odd_18 == 0) ? ar_hi_147 : ar_lo_147);
-                                    float ar_got_531 = __shfl_xor_sync(0xFFFFFFFF, ar_send_531, 1);
-                                    _er_tload_1[3] = ((ar_odd_18 == 0) ? ar_lo_147 : ar_got_531);
-                                    _er_tload_1[7] = ((ar_odd_18 == 0) ? ar_got_531 : ar_hi_147);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 32)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 32) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_148 = _er_tload_1[8];
-                                    float ar_hi_148 = _er_tload_1[12];
-                                    float ar_send_532 = ((ar_odd_18 == 0) ? ar_hi_148 : ar_lo_148);
-                                    float ar_got_532 = __shfl_xor_sync(0xFFFFFFFF, ar_send_532, 1);
-                                    _er_tload_1[8] = ((ar_odd_18 == 0) ? ar_lo_148 : ar_got_532);
-                                    _er_tload_1[12] = ((ar_odd_18 == 0) ? ar_got_532 : ar_hi_148);
-                                    float ar_lo_149 = _er_tload_1[9];
-                                    float ar_hi_149 = _er_tload_1[13];
-                                    float ar_send_533 = ((ar_odd_18 == 0) ? ar_hi_149 : ar_lo_149);
-                                    float ar_got_533 = __shfl_xor_sync(0xFFFFFFFF, ar_send_533, 1);
-                                    _er_tload_1[9] = ((ar_odd_18 == 0) ? ar_lo_149 : ar_got_533);
-                                    _er_tload_1[13] = ((ar_odd_18 == 0) ? ar_got_533 : ar_hi_149);
-                                    float ar_lo_150 = _er_tload_1[10];
-                                    float ar_hi_150 = _er_tload_1[14];
-                                    float ar_send_534 = ((ar_odd_18 == 0) ? ar_hi_150 : ar_lo_150);
-                                    float ar_got_534 = __shfl_xor_sync(0xFFFFFFFF, ar_send_534, 1);
-                                    _er_tload_1[10] = ((ar_odd_18 == 0) ? ar_lo_150 : ar_got_534);
-                                    _er_tload_1[14] = ((ar_odd_18 == 0) ? ar_got_534 : ar_hi_150);
-                                    float ar_lo_151 = _er_tload_1[11];
-                                    float ar_hi_151 = _er_tload_1[15];
-                                    float ar_send_535 = ((ar_odd_18 == 0) ? ar_hi_151 : ar_lo_151);
-                                    float ar_got_535 = __shfl_xor_sync(0xFFFFFFFF, ar_send_535, 1);
-                                    _er_tload_1[11] = ((ar_odd_18 == 0) ? ar_lo_151 : ar_got_535);
-                                    _er_tload_1[15] = ((ar_odd_18 == 0) ? ar_got_535 : ar_hi_151);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 32) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 32) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 32))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 32) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 32) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 32) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + 48));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_19 = lane & 1;
-                                    float ar_lo_152 = _er_tload_1[0];
-                                    float ar_hi_152 = _er_tload_1[4];
-                                    float ar_send_536 = ((ar_odd_19 == 0) ? ar_hi_152 : ar_lo_152);
-                                    float ar_got_536 = __shfl_xor_sync(0xFFFFFFFF, ar_send_536, 1);
-                                    _er_tload_1[0] = ((ar_odd_19 == 0) ? ar_lo_152 : ar_got_536);
-                                    _er_tload_1[4] = ((ar_odd_19 == 0) ? ar_got_536 : ar_hi_152);
-                                    float ar_lo_153 = _er_tload_1[1];
-                                    float ar_hi_153 = _er_tload_1[5];
-                                    float ar_send_537 = ((ar_odd_19 == 0) ? ar_hi_153 : ar_lo_153);
-                                    float ar_got_537 = __shfl_xor_sync(0xFFFFFFFF, ar_send_537, 1);
-                                    _er_tload_1[1] = ((ar_odd_19 == 0) ? ar_lo_153 : ar_got_537);
-                                    _er_tload_1[5] = ((ar_odd_19 == 0) ? ar_got_537 : ar_hi_153);
-                                    float ar_lo_154 = _er_tload_1[2];
-                                    float ar_hi_154 = _er_tload_1[6];
-                                    float ar_send_538 = ((ar_odd_19 == 0) ? ar_hi_154 : ar_lo_154);
-                                    float ar_got_538 = __shfl_xor_sync(0xFFFFFFFF, ar_send_538, 1);
-                                    _er_tload_1[2] = ((ar_odd_19 == 0) ? ar_lo_154 : ar_got_538);
-                                    _er_tload_1[6] = ((ar_odd_19 == 0) ? ar_got_538 : ar_hi_154);
-                                    float ar_lo_155 = _er_tload_1[3];
-                                    float ar_hi_155 = _er_tload_1[7];
-                                    float ar_send_539 = ((ar_odd_19 == 0) ? ar_hi_155 : ar_lo_155);
-                                    float ar_got_539 = __shfl_xor_sync(0xFFFFFFFF, ar_send_539, 1);
-                                    _er_tload_1[3] = ((ar_odd_19 == 0) ? ar_lo_155 : ar_got_539);
-                                    _er_tload_1[7] = ((ar_odd_19 == 0) ? ar_got_539 : ar_hi_155);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 48)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 48) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_156 = _er_tload_1[8];
-                                    float ar_hi_156 = _er_tload_1[12];
-                                    float ar_send_540 = ((ar_odd_19 == 0) ? ar_hi_156 : ar_lo_156);
-                                    float ar_got_540 = __shfl_xor_sync(0xFFFFFFFF, ar_send_540, 1);
-                                    _er_tload_1[8] = ((ar_odd_19 == 0) ? ar_lo_156 : ar_got_540);
-                                    _er_tload_1[12] = ((ar_odd_19 == 0) ? ar_got_540 : ar_hi_156);
-                                    float ar_lo_157 = _er_tload_1[9];
-                                    float ar_hi_157 = _er_tload_1[13];
-                                    float ar_send_541 = ((ar_odd_19 == 0) ? ar_hi_157 : ar_lo_157);
-                                    float ar_got_541 = __shfl_xor_sync(0xFFFFFFFF, ar_send_541, 1);
-                                    _er_tload_1[9] = ((ar_odd_19 == 0) ? ar_lo_157 : ar_got_541);
-                                    _er_tload_1[13] = ((ar_odd_19 == 0) ? ar_got_541 : ar_hi_157);
-                                    float ar_lo_158 = _er_tload_1[10];
-                                    float ar_hi_158 = _er_tload_1[14];
-                                    float ar_send_542 = ((ar_odd_19 == 0) ? ar_hi_158 : ar_lo_158);
-                                    float ar_got_542 = __shfl_xor_sync(0xFFFFFFFF, ar_send_542, 1);
-                                    _er_tload_1[10] = ((ar_odd_19 == 0) ? ar_lo_158 : ar_got_542);
-                                    _er_tload_1[14] = ((ar_odd_19 == 0) ? ar_got_542 : ar_hi_158);
-                                    float ar_lo_159 = _er_tload_1[11];
-                                    float ar_hi_159 = _er_tload_1[15];
-                                    float ar_send_543 = ((ar_odd_19 == 0) ? ar_hi_159 : ar_lo_159);
-                                    float ar_got_543 = __shfl_xor_sync(0xFFFFFFFF, ar_send_543, 1);
-                                    _er_tload_1[11] = ((ar_odd_19 == 0) ? ar_lo_159 : ar_got_543);
-                                    _er_tload_1[15] = ((ar_odd_19 == 0) ? ar_got_543 : ar_hi_159);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 48) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 48) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 48))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 48) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 48) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 48) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + 64));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_20 = lane & 1;
-                                    float ar_lo_160 = _er_tload_1[0];
-                                    float ar_hi_160 = _er_tload_1[4];
-                                    float ar_send_544 = ((ar_odd_20 == 0) ? ar_hi_160 : ar_lo_160);
-                                    float ar_got_544 = __shfl_xor_sync(0xFFFFFFFF, ar_send_544, 1);
-                                    _er_tload_1[0] = ((ar_odd_20 == 0) ? ar_lo_160 : ar_got_544);
-                                    _er_tload_1[4] = ((ar_odd_20 == 0) ? ar_got_544 : ar_hi_160);
-                                    float ar_lo_161 = _er_tload_1[1];
-                                    float ar_hi_161 = _er_tload_1[5];
-                                    float ar_send_545 = ((ar_odd_20 == 0) ? ar_hi_161 : ar_lo_161);
-                                    float ar_got_545 = __shfl_xor_sync(0xFFFFFFFF, ar_send_545, 1);
-                                    _er_tload_1[1] = ((ar_odd_20 == 0) ? ar_lo_161 : ar_got_545);
-                                    _er_tload_1[5] = ((ar_odd_20 == 0) ? ar_got_545 : ar_hi_161);
-                                    float ar_lo_162 = _er_tload_1[2];
-                                    float ar_hi_162 = _er_tload_1[6];
-                                    float ar_send_546 = ((ar_odd_20 == 0) ? ar_hi_162 : ar_lo_162);
-                                    float ar_got_546 = __shfl_xor_sync(0xFFFFFFFF, ar_send_546, 1);
-                                    _er_tload_1[2] = ((ar_odd_20 == 0) ? ar_lo_162 : ar_got_546);
-                                    _er_tload_1[6] = ((ar_odd_20 == 0) ? ar_got_546 : ar_hi_162);
-                                    float ar_lo_163 = _er_tload_1[3];
-                                    float ar_hi_163 = _er_tload_1[7];
-                                    float ar_send_547 = ((ar_odd_20 == 0) ? ar_hi_163 : ar_lo_163);
-                                    float ar_got_547 = __shfl_xor_sync(0xFFFFFFFF, ar_send_547, 1);
-                                    _er_tload_1[3] = ((ar_odd_20 == 0) ? ar_lo_163 : ar_got_547);
-                                    _er_tload_1[7] = ((ar_odd_20 == 0) ? ar_got_547 : ar_hi_163);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 64)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 64) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_164 = _er_tload_1[8];
-                                    float ar_hi_164 = _er_tload_1[12];
-                                    float ar_send_548 = ((ar_odd_20 == 0) ? ar_hi_164 : ar_lo_164);
-                                    float ar_got_548 = __shfl_xor_sync(0xFFFFFFFF, ar_send_548, 1);
-                                    _er_tload_1[8] = ((ar_odd_20 == 0) ? ar_lo_164 : ar_got_548);
-                                    _er_tload_1[12] = ((ar_odd_20 == 0) ? ar_got_548 : ar_hi_164);
-                                    float ar_lo_165 = _er_tload_1[9];
-                                    float ar_hi_165 = _er_tload_1[13];
-                                    float ar_send_549 = ((ar_odd_20 == 0) ? ar_hi_165 : ar_lo_165);
-                                    float ar_got_549 = __shfl_xor_sync(0xFFFFFFFF, ar_send_549, 1);
-                                    _er_tload_1[9] = ((ar_odd_20 == 0) ? ar_lo_165 : ar_got_549);
-                                    _er_tload_1[13] = ((ar_odd_20 == 0) ? ar_got_549 : ar_hi_165);
-                                    float ar_lo_166 = _er_tload_1[10];
-                                    float ar_hi_166 = _er_tload_1[14];
-                                    float ar_send_550 = ((ar_odd_20 == 0) ? ar_hi_166 : ar_lo_166);
-                                    float ar_got_550 = __shfl_xor_sync(0xFFFFFFFF, ar_send_550, 1);
-                                    _er_tload_1[10] = ((ar_odd_20 == 0) ? ar_lo_166 : ar_got_550);
-                                    _er_tload_1[14] = ((ar_odd_20 == 0) ? ar_got_550 : ar_hi_166);
-                                    float ar_lo_167 = _er_tload_1[11];
-                                    float ar_hi_167 = _er_tload_1[15];
-                                    float ar_send_551 = ((ar_odd_20 == 0) ? ar_hi_167 : ar_lo_167);
-                                    float ar_got_551 = __shfl_xor_sync(0xFFFFFFFF, ar_send_551, 1);
-                                    _er_tload_1[11] = ((ar_odd_20 == 0) ? ar_lo_167 : ar_got_551);
-                                    _er_tload_1[15] = ((ar_odd_20 == 0) ? ar_got_551 : ar_hi_167);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 64) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 64) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 64))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 64) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 64) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 64) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + 80));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_21 = lane & 1;
-                                    float ar_lo_168 = _er_tload_1[0];
-                                    float ar_hi_168 = _er_tload_1[4];
-                                    float ar_send_552 = ((ar_odd_21 == 0) ? ar_hi_168 : ar_lo_168);
-                                    float ar_got_552 = __shfl_xor_sync(0xFFFFFFFF, ar_send_552, 1);
-                                    _er_tload_1[0] = ((ar_odd_21 == 0) ? ar_lo_168 : ar_got_552);
-                                    _er_tload_1[4] = ((ar_odd_21 == 0) ? ar_got_552 : ar_hi_168);
-                                    float ar_lo_169 = _er_tload_1[1];
-                                    float ar_hi_169 = _er_tload_1[5];
-                                    float ar_send_553 = ((ar_odd_21 == 0) ? ar_hi_169 : ar_lo_169);
-                                    float ar_got_553 = __shfl_xor_sync(0xFFFFFFFF, ar_send_553, 1);
-                                    _er_tload_1[1] = ((ar_odd_21 == 0) ? ar_lo_169 : ar_got_553);
-                                    _er_tload_1[5] = ((ar_odd_21 == 0) ? ar_got_553 : ar_hi_169);
-                                    float ar_lo_170 = _er_tload_1[2];
-                                    float ar_hi_170 = _er_tload_1[6];
-                                    float ar_send_554 = ((ar_odd_21 == 0) ? ar_hi_170 : ar_lo_170);
-                                    float ar_got_554 = __shfl_xor_sync(0xFFFFFFFF, ar_send_554, 1);
-                                    _er_tload_1[2] = ((ar_odd_21 == 0) ? ar_lo_170 : ar_got_554);
-                                    _er_tload_1[6] = ((ar_odd_21 == 0) ? ar_got_554 : ar_hi_170);
-                                    float ar_lo_171 = _er_tload_1[3];
-                                    float ar_hi_171 = _er_tload_1[7];
-                                    float ar_send_555 = ((ar_odd_21 == 0) ? ar_hi_171 : ar_lo_171);
-                                    float ar_got_555 = __shfl_xor_sync(0xFFFFFFFF, ar_send_555, 1);
-                                    _er_tload_1[3] = ((ar_odd_21 == 0) ? ar_lo_171 : ar_got_555);
-                                    _er_tload_1[7] = ((ar_odd_21 == 0) ? ar_got_555 : ar_hi_171);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 80)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 80) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_172 = _er_tload_1[8];
-                                    float ar_hi_172 = _er_tload_1[12];
-                                    float ar_send_556 = ((ar_odd_21 == 0) ? ar_hi_172 : ar_lo_172);
-                                    float ar_got_556 = __shfl_xor_sync(0xFFFFFFFF, ar_send_556, 1);
-                                    _er_tload_1[8] = ((ar_odd_21 == 0) ? ar_lo_172 : ar_got_556);
-                                    _er_tload_1[12] = ((ar_odd_21 == 0) ? ar_got_556 : ar_hi_172);
-                                    float ar_lo_173 = _er_tload_1[9];
-                                    float ar_hi_173 = _er_tload_1[13];
-                                    float ar_send_557 = ((ar_odd_21 == 0) ? ar_hi_173 : ar_lo_173);
-                                    float ar_got_557 = __shfl_xor_sync(0xFFFFFFFF, ar_send_557, 1);
-                                    _er_tload_1[9] = ((ar_odd_21 == 0) ? ar_lo_173 : ar_got_557);
-                                    _er_tload_1[13] = ((ar_odd_21 == 0) ? ar_got_557 : ar_hi_173);
-                                    float ar_lo_174 = _er_tload_1[10];
-                                    float ar_hi_174 = _er_tload_1[14];
-                                    float ar_send_558 = ((ar_odd_21 == 0) ? ar_hi_174 : ar_lo_174);
-                                    float ar_got_558 = __shfl_xor_sync(0xFFFFFFFF, ar_send_558, 1);
-                                    _er_tload_1[10] = ((ar_odd_21 == 0) ? ar_lo_174 : ar_got_558);
-                                    _er_tload_1[14] = ((ar_odd_21 == 0) ? ar_got_558 : ar_hi_174);
-                                    float ar_lo_175 = _er_tload_1[11];
-                                    float ar_hi_175 = _er_tload_1[15];
-                                    float ar_send_559 = ((ar_odd_21 == 0) ? ar_hi_175 : ar_lo_175);
-                                    float ar_got_559 = __shfl_xor_sync(0xFFFFFFFF, ar_send_559, 1);
-                                    _er_tload_1[11] = ((ar_odd_21 == 0) ? ar_lo_175 : ar_got_559);
-                                    _er_tload_1[15] = ((ar_odd_21 == 0) ? ar_got_559 : ar_hi_175);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 80) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 80) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 80))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 80) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 80) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 80) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + 96));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_22 = lane & 1;
-                                    float ar_lo_176 = _er_tload_1[0];
-                                    float ar_hi_176 = _er_tload_1[4];
-                                    float ar_send_560 = ((ar_odd_22 == 0) ? ar_hi_176 : ar_lo_176);
-                                    float ar_got_560 = __shfl_xor_sync(0xFFFFFFFF, ar_send_560, 1);
-                                    _er_tload_1[0] = ((ar_odd_22 == 0) ? ar_lo_176 : ar_got_560);
-                                    _er_tload_1[4] = ((ar_odd_22 == 0) ? ar_got_560 : ar_hi_176);
-                                    float ar_lo_177 = _er_tload_1[1];
-                                    float ar_hi_177 = _er_tload_1[5];
-                                    float ar_send_561 = ((ar_odd_22 == 0) ? ar_hi_177 : ar_lo_177);
-                                    float ar_got_561 = __shfl_xor_sync(0xFFFFFFFF, ar_send_561, 1);
-                                    _er_tload_1[1] = ((ar_odd_22 == 0) ? ar_lo_177 : ar_got_561);
-                                    _er_tload_1[5] = ((ar_odd_22 == 0) ? ar_got_561 : ar_hi_177);
-                                    float ar_lo_178 = _er_tload_1[2];
-                                    float ar_hi_178 = _er_tload_1[6];
-                                    float ar_send_562 = ((ar_odd_22 == 0) ? ar_hi_178 : ar_lo_178);
-                                    float ar_got_562 = __shfl_xor_sync(0xFFFFFFFF, ar_send_562, 1);
-                                    _er_tload_1[2] = ((ar_odd_22 == 0) ? ar_lo_178 : ar_got_562);
-                                    _er_tload_1[6] = ((ar_odd_22 == 0) ? ar_got_562 : ar_hi_178);
-                                    float ar_lo_179 = _er_tload_1[3];
-                                    float ar_hi_179 = _er_tload_1[7];
-                                    float ar_send_563 = ((ar_odd_22 == 0) ? ar_hi_179 : ar_lo_179);
-                                    float ar_got_563 = __shfl_xor_sync(0xFFFFFFFF, ar_send_563, 1);
-                                    _er_tload_1[3] = ((ar_odd_22 == 0) ? ar_lo_179 : ar_got_563);
-                                    _er_tload_1[7] = ((ar_odd_22 == 0) ? ar_got_563 : ar_hi_179);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 96)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 96) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_180 = _er_tload_1[8];
-                                    float ar_hi_180 = _er_tload_1[12];
-                                    float ar_send_564 = ((ar_odd_22 == 0) ? ar_hi_180 : ar_lo_180);
-                                    float ar_got_564 = __shfl_xor_sync(0xFFFFFFFF, ar_send_564, 1);
-                                    _er_tload_1[8] = ((ar_odd_22 == 0) ? ar_lo_180 : ar_got_564);
-                                    _er_tload_1[12] = ((ar_odd_22 == 0) ? ar_got_564 : ar_hi_180);
-                                    float ar_lo_181 = _er_tload_1[9];
-                                    float ar_hi_181 = _er_tload_1[13];
-                                    float ar_send_565 = ((ar_odd_22 == 0) ? ar_hi_181 : ar_lo_181);
-                                    float ar_got_565 = __shfl_xor_sync(0xFFFFFFFF, ar_send_565, 1);
-                                    _er_tload_1[9] = ((ar_odd_22 == 0) ? ar_lo_181 : ar_got_565);
-                                    _er_tload_1[13] = ((ar_odd_22 == 0) ? ar_got_565 : ar_hi_181);
-                                    float ar_lo_182 = _er_tload_1[10];
-                                    float ar_hi_182 = _er_tload_1[14];
-                                    float ar_send_566 = ((ar_odd_22 == 0) ? ar_hi_182 : ar_lo_182);
-                                    float ar_got_566 = __shfl_xor_sync(0xFFFFFFFF, ar_send_566, 1);
-                                    _er_tload_1[10] = ((ar_odd_22 == 0) ? ar_lo_182 : ar_got_566);
-                                    _er_tload_1[14] = ((ar_odd_22 == 0) ? ar_got_566 : ar_hi_182);
-                                    float ar_lo_183 = _er_tload_1[11];
-                                    float ar_hi_183 = _er_tload_1[15];
-                                    float ar_send_567 = ((ar_odd_22 == 0) ? ar_hi_183 : ar_lo_183);
-                                    float ar_got_567 = __shfl_xor_sync(0xFFFFFFFF, ar_send_567, 1);
-                                    _er_tload_1[11] = ((ar_odd_22 == 0) ? ar_lo_183 : ar_got_567);
-                                    _er_tload_1[15] = ((ar_odd_22 == 0) ? ar_got_567 : ar_hi_183);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 96) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 96) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 96))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 96) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 96) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 96) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_a_1 + 112));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_23 = lane & 1;
-                                    float ar_lo_184 = _er_tload_1[0];
-                                    float ar_hi_184 = _er_tload_1[4];
-                                    float ar_send_568 = ((ar_odd_23 == 0) ? ar_hi_184 : ar_lo_184);
-                                    float ar_got_568 = __shfl_xor_sync(0xFFFFFFFF, ar_send_568, 1);
-                                    _er_tload_1[0] = ((ar_odd_23 == 0) ? ar_lo_184 : ar_got_568);
-                                    _er_tload_1[4] = ((ar_odd_23 == 0) ? ar_got_568 : ar_hi_184);
-                                    float ar_lo_185 = _er_tload_1[1];
-                                    float ar_hi_185 = _er_tload_1[5];
-                                    float ar_send_569 = ((ar_odd_23 == 0) ? ar_hi_185 : ar_lo_185);
-                                    float ar_got_569 = __shfl_xor_sync(0xFFFFFFFF, ar_send_569, 1);
-                                    _er_tload_1[1] = ((ar_odd_23 == 0) ? ar_lo_185 : ar_got_569);
-                                    _er_tload_1[5] = ((ar_odd_23 == 0) ? ar_got_569 : ar_hi_185);
-                                    float ar_lo_186 = _er_tload_1[2];
-                                    float ar_hi_186 = _er_tload_1[6];
-                                    float ar_send_570 = ((ar_odd_23 == 0) ? ar_hi_186 : ar_lo_186);
-                                    float ar_got_570 = __shfl_xor_sync(0xFFFFFFFF, ar_send_570, 1);
-                                    _er_tload_1[2] = ((ar_odd_23 == 0) ? ar_lo_186 : ar_got_570);
-                                    _er_tload_1[6] = ((ar_odd_23 == 0) ? ar_got_570 : ar_hi_186);
-                                    float ar_lo_187 = _er_tload_1[3];
-                                    float ar_hi_187 = _er_tload_1[7];
-                                    float ar_send_571 = ((ar_odd_23 == 0) ? ar_hi_187 : ar_lo_187);
-                                    float ar_got_571 = __shfl_xor_sync(0xFFFFFFFF, ar_send_571, 1);
-                                    _er_tload_1[3] = ((ar_odd_23 == 0) ? ar_lo_187 : ar_got_571);
-                                    _er_tload_1[7] = ((ar_odd_23 == 0) ? ar_got_571 : ar_hi_187);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 112)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 112) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_188 = _er_tload_1[8];
-                                    float ar_hi_188 = _er_tload_1[12];
-                                    float ar_send_572 = ((ar_odd_23 == 0) ? ar_hi_188 : ar_lo_188);
-                                    float ar_got_572 = __shfl_xor_sync(0xFFFFFFFF, ar_send_572, 1);
-                                    _er_tload_1[8] = ((ar_odd_23 == 0) ? ar_lo_188 : ar_got_572);
-                                    _er_tload_1[12] = ((ar_odd_23 == 0) ? ar_got_572 : ar_hi_188);
-                                    float ar_lo_189 = _er_tload_1[9];
-                                    float ar_hi_189 = _er_tload_1[13];
-                                    float ar_send_573 = ((ar_odd_23 == 0) ? ar_hi_189 : ar_lo_189);
-                                    float ar_got_573 = __shfl_xor_sync(0xFFFFFFFF, ar_send_573, 1);
-                                    _er_tload_1[9] = ((ar_odd_23 == 0) ? ar_lo_189 : ar_got_573);
-                                    _er_tload_1[13] = ((ar_odd_23 == 0) ? ar_got_573 : ar_hi_189);
-                                    float ar_lo_190 = _er_tload_1[10];
-                                    float ar_hi_190 = _er_tload_1[14];
-                                    float ar_send_574 = ((ar_odd_23 == 0) ? ar_hi_190 : ar_lo_190);
-                                    float ar_got_574 = __shfl_xor_sync(0xFFFFFFFF, ar_send_574, 1);
-                                    _er_tload_1[10] = ((ar_odd_23 == 0) ? ar_lo_190 : ar_got_574);
-                                    _er_tload_1[14] = ((ar_odd_23 == 0) ? ar_got_574 : ar_hi_190);
-                                    float ar_lo_191 = _er_tload_1[11];
-                                    float ar_hi_191 = _er_tload_1[15];
-                                    float ar_send_575 = ((ar_odd_23 == 0) ? ar_hi_191 : ar_lo_191);
-                                    float ar_got_575 = __shfl_xor_sync(0xFFFFFFFF, ar_send_575, 1);
-                                    _er_tload_1[11] = ((ar_odd_23 == 0) ? ar_lo_191 : ar_got_575);
-                                    _er_tload_1[15] = ((ar_odd_23 == 0) ? ar_got_575 : ar_hi_191);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 112) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_a_1 + 112) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 112))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 112) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 112) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + 112) + 12)) + 0) = _v4;
+                                if (whole_te_1 == 0) {
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + tc_c_2 * 16))) + 0) = _v4;
+                                    }
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + tc_c_2 * 16) + 4)) + 0) = _v4;
+                                    }
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + tc_c_2 * 16) + 8)) + 0) = _v4;
+                                    }
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_a_1 + tc_c_2 * 16) + 12)) + 0) = _v4;
+                                    }
                                 }
                             }
                         }
@@ -10561,620 +8953,84 @@ kernel_cake_moe_grouped_gemm_12a3b3c91ad6f91315e0_lead_wgrad_out32(const __grid_
                                 :: "r"((epi_free0_addr) & 0xFEFFFFFF) : "memory");
                         }
                         if (hh_te == 1) {
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + er_col_b_1);
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_24 = lane & 1;
-                                    float ar_lo_192 = _er_tload_1[0];
-                                    float ar_hi_192 = _er_tload_1[4];
-                                    float ar_send_576 = ((ar_odd_24 == 0) ? ar_hi_192 : ar_lo_192);
-                                    float ar_got_576 = __shfl_xor_sync(0xFFFFFFFF, ar_send_576, 1);
-                                    _er_tload_1[0] = ((ar_odd_24 == 0) ? ar_lo_192 : ar_got_576);
-                                    _er_tload_1[4] = ((ar_odd_24 == 0) ? ar_got_576 : ar_hi_192);
-                                    float ar_lo_193 = _er_tload_1[1];
-                                    float ar_hi_193 = _er_tload_1[5];
-                                    float ar_send_577 = ((ar_odd_24 == 0) ? ar_hi_193 : ar_lo_193);
-                                    float ar_got_577 = __shfl_xor_sync(0xFFFFFFFF, ar_send_577, 1);
-                                    _er_tload_1[1] = ((ar_odd_24 == 0) ? ar_lo_193 : ar_got_577);
-                                    _er_tload_1[5] = ((ar_odd_24 == 0) ? ar_got_577 : ar_hi_193);
-                                    float ar_lo_194 = _er_tload_1[2];
-                                    float ar_hi_194 = _er_tload_1[6];
-                                    float ar_send_578 = ((ar_odd_24 == 0) ? ar_hi_194 : ar_lo_194);
-                                    float ar_got_578 = __shfl_xor_sync(0xFFFFFFFF, ar_send_578, 1);
-                                    _er_tload_1[2] = ((ar_odd_24 == 0) ? ar_lo_194 : ar_got_578);
-                                    _er_tload_1[6] = ((ar_odd_24 == 0) ? ar_got_578 : ar_hi_194);
-                                    float ar_lo_195 = _er_tload_1[3];
-                                    float ar_hi_195 = _er_tload_1[7];
-                                    float ar_send_579 = ((ar_odd_24 == 0) ? ar_hi_195 : ar_lo_195);
-                                    float ar_got_579 = __shfl_xor_sync(0xFFFFFFFF, ar_send_579, 1);
-                                    _er_tload_1[3] = ((ar_odd_24 == 0) ? ar_lo_195 : ar_got_579);
-                                    _er_tload_1[7] = ((ar_odd_24 == 0) ? ar_got_579 : ar_hi_195);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_b_1])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_b_1 + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_196 = _er_tload_1[8];
-                                    float ar_hi_196 = _er_tload_1[12];
-                                    float ar_send_580 = ((ar_odd_24 == 0) ? ar_hi_196 : ar_lo_196);
-                                    float ar_got_580 = __shfl_xor_sync(0xFFFFFFFF, ar_send_580, 1);
-                                    _er_tload_1[8] = ((ar_odd_24 == 0) ? ar_lo_196 : ar_got_580);
-                                    _er_tload_1[12] = ((ar_odd_24 == 0) ? ar_got_580 : ar_hi_196);
-                                    float ar_lo_197 = _er_tload_1[9];
-                                    float ar_hi_197 = _er_tload_1[13];
-                                    float ar_send_581 = ((ar_odd_24 == 0) ? ar_hi_197 : ar_lo_197);
-                                    float ar_got_581 = __shfl_xor_sync(0xFFFFFFFF, ar_send_581, 1);
-                                    _er_tload_1[9] = ((ar_odd_24 == 0) ? ar_lo_197 : ar_got_581);
-                                    _er_tload_1[13] = ((ar_odd_24 == 0) ? ar_got_581 : ar_hi_197);
-                                    float ar_lo_198 = _er_tload_1[10];
-                                    float ar_hi_198 = _er_tload_1[14];
-                                    float ar_send_582 = ((ar_odd_24 == 0) ? ar_hi_198 : ar_lo_198);
-                                    float ar_got_582 = __shfl_xor_sync(0xFFFFFFFF, ar_send_582, 1);
-                                    _er_tload_1[10] = ((ar_odd_24 == 0) ? ar_lo_198 : ar_got_582);
-                                    _er_tload_1[14] = ((ar_odd_24 == 0) ? ar_got_582 : ar_hi_198);
-                                    float ar_lo_199 = _er_tload_1[11];
-                                    float ar_hi_199 = _er_tload_1[15];
-                                    float ar_send_583 = ((ar_odd_24 == 0) ? ar_hi_199 : ar_lo_199);
-                                    float ar_got_583 = __shfl_xor_sync(0xFFFFFFFF, ar_send_583, 1);
-                                    _er_tload_1[11] = ((ar_odd_24 == 0) ? ar_lo_199 : ar_got_583);
-                                    _er_tload_1[15] = ((ar_odd_24 == 0) ? ar_got_583 : ar_hi_199);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_b_1 + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + er_col_b_1 + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
+                            #pragma unroll 2
+                            for (int tc_c_3 = 0; tc_c_3 < 8; tc_c_3++) {
+                                tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + tc_c_3 * 16));
+                                asm volatile("tcgen05.wait::ld.sync.aligned;");
+                                if (whole_te_1 == 1) {
+                                    if (ac_live_t_1 == 1) {
+                                        int ar_odd_3 = lane & 1;
+                                        float ar_lo_24 = _er_tload_1[0];
+                                        float ar_hi_24 = _er_tload_1[4];
+                                        float ar_send_408 = ((ar_odd_3 == 0) ? ar_hi_24 : ar_lo_24);
+                                        float ar_got_408 = __shfl_xor_sync(0xFFFFFFFF, ar_send_408, 1);
+                                        _er_tload_1[0] = ((ar_odd_3 == 0) ? ar_lo_24 : ar_got_408);
+                                        _er_tload_1[4] = ((ar_odd_3 == 0) ? ar_got_408 : ar_hi_24);
+                                        float ar_lo_25 = _er_tload_1[1];
+                                        float ar_hi_25 = _er_tload_1[5];
+                                        float ar_send_409 = ((ar_odd_3 == 0) ? ar_hi_25 : ar_lo_25);
+                                        float ar_got_409 = __shfl_xor_sync(0xFFFFFFFF, ar_send_409, 1);
+                                        _er_tload_1[1] = ((ar_odd_3 == 0) ? ar_lo_25 : ar_got_409);
+                                        _er_tload_1[5] = ((ar_odd_3 == 0) ? ar_got_409 : ar_hi_25);
+                                        float ar_lo_26 = _er_tload_1[2];
+                                        float ar_hi_26 = _er_tload_1[6];
+                                        float ar_send_410 = ((ar_odd_3 == 0) ? ar_hi_26 : ar_lo_26);
+                                        float ar_got_410 = __shfl_xor_sync(0xFFFFFFFF, ar_send_410, 1);
+                                        _er_tload_1[2] = ((ar_odd_3 == 0) ? ar_lo_26 : ar_got_410);
+                                        _er_tload_1[6] = ((ar_odd_3 == 0) ? ar_got_410 : ar_hi_26);
+                                        float ar_lo_27 = _er_tload_1[3];
+                                        float ar_hi_27 = _er_tload_1[7];
+                                        float ar_send_411 = ((ar_odd_3 == 0) ? ar_hi_27 : ar_lo_27);
+                                        float ar_got_411 = __shfl_xor_sync(0xFFFFFFFF, ar_send_411, 1);
+                                        _er_tload_1[3] = ((ar_odd_3 == 0) ? ar_lo_27 : ar_got_411);
+                                        _er_tload_1[7] = ((ar_odd_3 == 0) ? ar_got_411 : ar_hi_27);
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + tc_c_3 * 16)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + tc_c_3 * 16) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
+                                        float ar_lo_28 = _er_tload_1[8];
+                                        float ar_hi_28 = _er_tload_1[12];
+                                        float ar_send_412 = ((ar_odd_3 == 0) ? ar_hi_28 : ar_lo_28);
+                                        float ar_got_412 = __shfl_xor_sync(0xFFFFFFFF, ar_send_412, 1);
+                                        _er_tload_1[8] = ((ar_odd_3 == 0) ? ar_lo_28 : ar_got_412);
+                                        _er_tload_1[12] = ((ar_odd_3 == 0) ? ar_got_412 : ar_hi_28);
+                                        float ar_lo_29 = _er_tload_1[9];
+                                        float ar_hi_29 = _er_tload_1[13];
+                                        float ar_send_413 = ((ar_odd_3 == 0) ? ar_hi_29 : ar_lo_29);
+                                        float ar_got_413 = __shfl_xor_sync(0xFFFFFFFF, ar_send_413, 1);
+                                        _er_tload_1[9] = ((ar_odd_3 == 0) ? ar_lo_29 : ar_got_413);
+                                        _er_tload_1[13] = ((ar_odd_3 == 0) ? ar_got_413 : ar_hi_29);
+                                        float ar_lo_30 = _er_tload_1[10];
+                                        float ar_hi_30 = _er_tload_1[14];
+                                        float ar_send_414 = ((ar_odd_3 == 0) ? ar_hi_30 : ar_lo_30);
+                                        float ar_got_414 = __shfl_xor_sync(0xFFFFFFFF, ar_send_414, 1);
+                                        _er_tload_1[10] = ((ar_odd_3 == 0) ? ar_lo_30 : ar_got_414);
+                                        _er_tload_1[14] = ((ar_odd_3 == 0) ? ar_got_414 : ar_hi_30);
+                                        float ar_lo_31 = _er_tload_1[11];
+                                        float ar_hi_31 = _er_tload_1[15];
+                                        float ar_send_415 = ((ar_odd_3 == 0) ? ar_hi_31 : ar_lo_31);
+                                        float ar_got_415 = __shfl_xor_sync(0xFFFFFFFF, ar_send_415, 1);
+                                        _er_tload_1[11] = ((ar_odd_3 == 0) ? ar_lo_31 : ar_got_415);
+                                        _er_tload_1[15] = ((ar_odd_3 == 0) ? ar_got_415 : ar_hi_31);
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + tc_c_3 * 16) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
+                                        asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + tc_c_3 * 16) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
+                                    }
                                 }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_b_1)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_b_1 + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_b_1 + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + er_col_b_1 + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + 16));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_25 = lane & 1;
-                                    float ar_lo_200 = _er_tload_1[0];
-                                    float ar_hi_200 = _er_tload_1[4];
-                                    float ar_send_584 = ((ar_odd_25 == 0) ? ar_hi_200 : ar_lo_200);
-                                    float ar_got_584 = __shfl_xor_sync(0xFFFFFFFF, ar_send_584, 1);
-                                    _er_tload_1[0] = ((ar_odd_25 == 0) ? ar_lo_200 : ar_got_584);
-                                    _er_tload_1[4] = ((ar_odd_25 == 0) ? ar_got_584 : ar_hi_200);
-                                    float ar_lo_201 = _er_tload_1[1];
-                                    float ar_hi_201 = _er_tload_1[5];
-                                    float ar_send_585 = ((ar_odd_25 == 0) ? ar_hi_201 : ar_lo_201);
-                                    float ar_got_585 = __shfl_xor_sync(0xFFFFFFFF, ar_send_585, 1);
-                                    _er_tload_1[1] = ((ar_odd_25 == 0) ? ar_lo_201 : ar_got_585);
-                                    _er_tload_1[5] = ((ar_odd_25 == 0) ? ar_got_585 : ar_hi_201);
-                                    float ar_lo_202 = _er_tload_1[2];
-                                    float ar_hi_202 = _er_tload_1[6];
-                                    float ar_send_586 = ((ar_odd_25 == 0) ? ar_hi_202 : ar_lo_202);
-                                    float ar_got_586 = __shfl_xor_sync(0xFFFFFFFF, ar_send_586, 1);
-                                    _er_tload_1[2] = ((ar_odd_25 == 0) ? ar_lo_202 : ar_got_586);
-                                    _er_tload_1[6] = ((ar_odd_25 == 0) ? ar_got_586 : ar_hi_202);
-                                    float ar_lo_203 = _er_tload_1[3];
-                                    float ar_hi_203 = _er_tload_1[7];
-                                    float ar_send_587 = ((ar_odd_25 == 0) ? ar_hi_203 : ar_lo_203);
-                                    float ar_got_587 = __shfl_xor_sync(0xFFFFFFFF, ar_send_587, 1);
-                                    _er_tload_1[3] = ((ar_odd_25 == 0) ? ar_lo_203 : ar_got_587);
-                                    _er_tload_1[7] = ((ar_odd_25 == 0) ? ar_got_587 : ar_hi_203);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 16)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 16) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_204 = _er_tload_1[8];
-                                    float ar_hi_204 = _er_tload_1[12];
-                                    float ar_send_588 = ((ar_odd_25 == 0) ? ar_hi_204 : ar_lo_204);
-                                    float ar_got_588 = __shfl_xor_sync(0xFFFFFFFF, ar_send_588, 1);
-                                    _er_tload_1[8] = ((ar_odd_25 == 0) ? ar_lo_204 : ar_got_588);
-                                    _er_tload_1[12] = ((ar_odd_25 == 0) ? ar_got_588 : ar_hi_204);
-                                    float ar_lo_205 = _er_tload_1[9];
-                                    float ar_hi_205 = _er_tload_1[13];
-                                    float ar_send_589 = ((ar_odd_25 == 0) ? ar_hi_205 : ar_lo_205);
-                                    float ar_got_589 = __shfl_xor_sync(0xFFFFFFFF, ar_send_589, 1);
-                                    _er_tload_1[9] = ((ar_odd_25 == 0) ? ar_lo_205 : ar_got_589);
-                                    _er_tload_1[13] = ((ar_odd_25 == 0) ? ar_got_589 : ar_hi_205);
-                                    float ar_lo_206 = _er_tload_1[10];
-                                    float ar_hi_206 = _er_tload_1[14];
-                                    float ar_send_590 = ((ar_odd_25 == 0) ? ar_hi_206 : ar_lo_206);
-                                    float ar_got_590 = __shfl_xor_sync(0xFFFFFFFF, ar_send_590, 1);
-                                    _er_tload_1[10] = ((ar_odd_25 == 0) ? ar_lo_206 : ar_got_590);
-                                    _er_tload_1[14] = ((ar_odd_25 == 0) ? ar_got_590 : ar_hi_206);
-                                    float ar_lo_207 = _er_tload_1[11];
-                                    float ar_hi_207 = _er_tload_1[15];
-                                    float ar_send_591 = ((ar_odd_25 == 0) ? ar_hi_207 : ar_lo_207);
-                                    float ar_got_591 = __shfl_xor_sync(0xFFFFFFFF, ar_send_591, 1);
-                                    _er_tload_1[11] = ((ar_odd_25 == 0) ? ar_lo_207 : ar_got_591);
-                                    _er_tload_1[15] = ((ar_odd_25 == 0) ? ar_got_591 : ar_hi_207);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 16) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 16) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 16))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 16) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 16) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 16) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + 32));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_26 = lane & 1;
-                                    float ar_lo_208 = _er_tload_1[0];
-                                    float ar_hi_208 = _er_tload_1[4];
-                                    float ar_send_592 = ((ar_odd_26 == 0) ? ar_hi_208 : ar_lo_208);
-                                    float ar_got_592 = __shfl_xor_sync(0xFFFFFFFF, ar_send_592, 1);
-                                    _er_tload_1[0] = ((ar_odd_26 == 0) ? ar_lo_208 : ar_got_592);
-                                    _er_tload_1[4] = ((ar_odd_26 == 0) ? ar_got_592 : ar_hi_208);
-                                    float ar_lo_209 = _er_tload_1[1];
-                                    float ar_hi_209 = _er_tload_1[5];
-                                    float ar_send_593 = ((ar_odd_26 == 0) ? ar_hi_209 : ar_lo_209);
-                                    float ar_got_593 = __shfl_xor_sync(0xFFFFFFFF, ar_send_593, 1);
-                                    _er_tload_1[1] = ((ar_odd_26 == 0) ? ar_lo_209 : ar_got_593);
-                                    _er_tload_1[5] = ((ar_odd_26 == 0) ? ar_got_593 : ar_hi_209);
-                                    float ar_lo_210 = _er_tload_1[2];
-                                    float ar_hi_210 = _er_tload_1[6];
-                                    float ar_send_594 = ((ar_odd_26 == 0) ? ar_hi_210 : ar_lo_210);
-                                    float ar_got_594 = __shfl_xor_sync(0xFFFFFFFF, ar_send_594, 1);
-                                    _er_tload_1[2] = ((ar_odd_26 == 0) ? ar_lo_210 : ar_got_594);
-                                    _er_tload_1[6] = ((ar_odd_26 == 0) ? ar_got_594 : ar_hi_210);
-                                    float ar_lo_211 = _er_tload_1[3];
-                                    float ar_hi_211 = _er_tload_1[7];
-                                    float ar_send_595 = ((ar_odd_26 == 0) ? ar_hi_211 : ar_lo_211);
-                                    float ar_got_595 = __shfl_xor_sync(0xFFFFFFFF, ar_send_595, 1);
-                                    _er_tload_1[3] = ((ar_odd_26 == 0) ? ar_lo_211 : ar_got_595);
-                                    _er_tload_1[7] = ((ar_odd_26 == 0) ? ar_got_595 : ar_hi_211);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 32)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 32) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_212 = _er_tload_1[8];
-                                    float ar_hi_212 = _er_tload_1[12];
-                                    float ar_send_596 = ((ar_odd_26 == 0) ? ar_hi_212 : ar_lo_212);
-                                    float ar_got_596 = __shfl_xor_sync(0xFFFFFFFF, ar_send_596, 1);
-                                    _er_tload_1[8] = ((ar_odd_26 == 0) ? ar_lo_212 : ar_got_596);
-                                    _er_tload_1[12] = ((ar_odd_26 == 0) ? ar_got_596 : ar_hi_212);
-                                    float ar_lo_213 = _er_tload_1[9];
-                                    float ar_hi_213 = _er_tload_1[13];
-                                    float ar_send_597 = ((ar_odd_26 == 0) ? ar_hi_213 : ar_lo_213);
-                                    float ar_got_597 = __shfl_xor_sync(0xFFFFFFFF, ar_send_597, 1);
-                                    _er_tload_1[9] = ((ar_odd_26 == 0) ? ar_lo_213 : ar_got_597);
-                                    _er_tload_1[13] = ((ar_odd_26 == 0) ? ar_got_597 : ar_hi_213);
-                                    float ar_lo_214 = _er_tload_1[10];
-                                    float ar_hi_214 = _er_tload_1[14];
-                                    float ar_send_598 = ((ar_odd_26 == 0) ? ar_hi_214 : ar_lo_214);
-                                    float ar_got_598 = __shfl_xor_sync(0xFFFFFFFF, ar_send_598, 1);
-                                    _er_tload_1[10] = ((ar_odd_26 == 0) ? ar_lo_214 : ar_got_598);
-                                    _er_tload_1[14] = ((ar_odd_26 == 0) ? ar_got_598 : ar_hi_214);
-                                    float ar_lo_215 = _er_tload_1[11];
-                                    float ar_hi_215 = _er_tload_1[15];
-                                    float ar_send_599 = ((ar_odd_26 == 0) ? ar_hi_215 : ar_lo_215);
-                                    float ar_got_599 = __shfl_xor_sync(0xFFFFFFFF, ar_send_599, 1);
-                                    _er_tload_1[11] = ((ar_odd_26 == 0) ? ar_lo_215 : ar_got_599);
-                                    _er_tload_1[15] = ((ar_odd_26 == 0) ? ar_got_599 : ar_hi_215);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 32) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 32) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 32))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 32) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 32) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 32) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + 48));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_27 = lane & 1;
-                                    float ar_lo_216 = _er_tload_1[0];
-                                    float ar_hi_216 = _er_tload_1[4];
-                                    float ar_send_600 = ((ar_odd_27 == 0) ? ar_hi_216 : ar_lo_216);
-                                    float ar_got_600 = __shfl_xor_sync(0xFFFFFFFF, ar_send_600, 1);
-                                    _er_tload_1[0] = ((ar_odd_27 == 0) ? ar_lo_216 : ar_got_600);
-                                    _er_tload_1[4] = ((ar_odd_27 == 0) ? ar_got_600 : ar_hi_216);
-                                    float ar_lo_217 = _er_tload_1[1];
-                                    float ar_hi_217 = _er_tload_1[5];
-                                    float ar_send_601 = ((ar_odd_27 == 0) ? ar_hi_217 : ar_lo_217);
-                                    float ar_got_601 = __shfl_xor_sync(0xFFFFFFFF, ar_send_601, 1);
-                                    _er_tload_1[1] = ((ar_odd_27 == 0) ? ar_lo_217 : ar_got_601);
-                                    _er_tload_1[5] = ((ar_odd_27 == 0) ? ar_got_601 : ar_hi_217);
-                                    float ar_lo_218 = _er_tload_1[2];
-                                    float ar_hi_218 = _er_tload_1[6];
-                                    float ar_send_602 = ((ar_odd_27 == 0) ? ar_hi_218 : ar_lo_218);
-                                    float ar_got_602 = __shfl_xor_sync(0xFFFFFFFF, ar_send_602, 1);
-                                    _er_tload_1[2] = ((ar_odd_27 == 0) ? ar_lo_218 : ar_got_602);
-                                    _er_tload_1[6] = ((ar_odd_27 == 0) ? ar_got_602 : ar_hi_218);
-                                    float ar_lo_219 = _er_tload_1[3];
-                                    float ar_hi_219 = _er_tload_1[7];
-                                    float ar_send_603 = ((ar_odd_27 == 0) ? ar_hi_219 : ar_lo_219);
-                                    float ar_got_603 = __shfl_xor_sync(0xFFFFFFFF, ar_send_603, 1);
-                                    _er_tload_1[3] = ((ar_odd_27 == 0) ? ar_lo_219 : ar_got_603);
-                                    _er_tload_1[7] = ((ar_odd_27 == 0) ? ar_got_603 : ar_hi_219);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 48)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 48) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_220 = _er_tload_1[8];
-                                    float ar_hi_220 = _er_tload_1[12];
-                                    float ar_send_604 = ((ar_odd_27 == 0) ? ar_hi_220 : ar_lo_220);
-                                    float ar_got_604 = __shfl_xor_sync(0xFFFFFFFF, ar_send_604, 1);
-                                    _er_tload_1[8] = ((ar_odd_27 == 0) ? ar_lo_220 : ar_got_604);
-                                    _er_tload_1[12] = ((ar_odd_27 == 0) ? ar_got_604 : ar_hi_220);
-                                    float ar_lo_221 = _er_tload_1[9];
-                                    float ar_hi_221 = _er_tload_1[13];
-                                    float ar_send_605 = ((ar_odd_27 == 0) ? ar_hi_221 : ar_lo_221);
-                                    float ar_got_605 = __shfl_xor_sync(0xFFFFFFFF, ar_send_605, 1);
-                                    _er_tload_1[9] = ((ar_odd_27 == 0) ? ar_lo_221 : ar_got_605);
-                                    _er_tload_1[13] = ((ar_odd_27 == 0) ? ar_got_605 : ar_hi_221);
-                                    float ar_lo_222 = _er_tload_1[10];
-                                    float ar_hi_222 = _er_tload_1[14];
-                                    float ar_send_606 = ((ar_odd_27 == 0) ? ar_hi_222 : ar_lo_222);
-                                    float ar_got_606 = __shfl_xor_sync(0xFFFFFFFF, ar_send_606, 1);
-                                    _er_tload_1[10] = ((ar_odd_27 == 0) ? ar_lo_222 : ar_got_606);
-                                    _er_tload_1[14] = ((ar_odd_27 == 0) ? ar_got_606 : ar_hi_222);
-                                    float ar_lo_223 = _er_tload_1[11];
-                                    float ar_hi_223 = _er_tload_1[15];
-                                    float ar_send_607 = ((ar_odd_27 == 0) ? ar_hi_223 : ar_lo_223);
-                                    float ar_got_607 = __shfl_xor_sync(0xFFFFFFFF, ar_send_607, 1);
-                                    _er_tload_1[11] = ((ar_odd_27 == 0) ? ar_lo_223 : ar_got_607);
-                                    _er_tload_1[15] = ((ar_odd_27 == 0) ? ar_got_607 : ar_hi_223);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 48) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 48) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 48))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 48) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 48) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 48) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + 64));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_28 = lane & 1;
-                                    float ar_lo_224 = _er_tload_1[0];
-                                    float ar_hi_224 = _er_tload_1[4];
-                                    float ar_send_608 = ((ar_odd_28 == 0) ? ar_hi_224 : ar_lo_224);
-                                    float ar_got_608 = __shfl_xor_sync(0xFFFFFFFF, ar_send_608, 1);
-                                    _er_tload_1[0] = ((ar_odd_28 == 0) ? ar_lo_224 : ar_got_608);
-                                    _er_tload_1[4] = ((ar_odd_28 == 0) ? ar_got_608 : ar_hi_224);
-                                    float ar_lo_225 = _er_tload_1[1];
-                                    float ar_hi_225 = _er_tload_1[5];
-                                    float ar_send_609 = ((ar_odd_28 == 0) ? ar_hi_225 : ar_lo_225);
-                                    float ar_got_609 = __shfl_xor_sync(0xFFFFFFFF, ar_send_609, 1);
-                                    _er_tload_1[1] = ((ar_odd_28 == 0) ? ar_lo_225 : ar_got_609);
-                                    _er_tload_1[5] = ((ar_odd_28 == 0) ? ar_got_609 : ar_hi_225);
-                                    float ar_lo_226 = _er_tload_1[2];
-                                    float ar_hi_226 = _er_tload_1[6];
-                                    float ar_send_610 = ((ar_odd_28 == 0) ? ar_hi_226 : ar_lo_226);
-                                    float ar_got_610 = __shfl_xor_sync(0xFFFFFFFF, ar_send_610, 1);
-                                    _er_tload_1[2] = ((ar_odd_28 == 0) ? ar_lo_226 : ar_got_610);
-                                    _er_tload_1[6] = ((ar_odd_28 == 0) ? ar_got_610 : ar_hi_226);
-                                    float ar_lo_227 = _er_tload_1[3];
-                                    float ar_hi_227 = _er_tload_1[7];
-                                    float ar_send_611 = ((ar_odd_28 == 0) ? ar_hi_227 : ar_lo_227);
-                                    float ar_got_611 = __shfl_xor_sync(0xFFFFFFFF, ar_send_611, 1);
-                                    _er_tload_1[3] = ((ar_odd_28 == 0) ? ar_lo_227 : ar_got_611);
-                                    _er_tload_1[7] = ((ar_odd_28 == 0) ? ar_got_611 : ar_hi_227);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 64)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 64) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_228 = _er_tload_1[8];
-                                    float ar_hi_228 = _er_tload_1[12];
-                                    float ar_send_612 = ((ar_odd_28 == 0) ? ar_hi_228 : ar_lo_228);
-                                    float ar_got_612 = __shfl_xor_sync(0xFFFFFFFF, ar_send_612, 1);
-                                    _er_tload_1[8] = ((ar_odd_28 == 0) ? ar_lo_228 : ar_got_612);
-                                    _er_tload_1[12] = ((ar_odd_28 == 0) ? ar_got_612 : ar_hi_228);
-                                    float ar_lo_229 = _er_tload_1[9];
-                                    float ar_hi_229 = _er_tload_1[13];
-                                    float ar_send_613 = ((ar_odd_28 == 0) ? ar_hi_229 : ar_lo_229);
-                                    float ar_got_613 = __shfl_xor_sync(0xFFFFFFFF, ar_send_613, 1);
-                                    _er_tload_1[9] = ((ar_odd_28 == 0) ? ar_lo_229 : ar_got_613);
-                                    _er_tload_1[13] = ((ar_odd_28 == 0) ? ar_got_613 : ar_hi_229);
-                                    float ar_lo_230 = _er_tload_1[10];
-                                    float ar_hi_230 = _er_tload_1[14];
-                                    float ar_send_614 = ((ar_odd_28 == 0) ? ar_hi_230 : ar_lo_230);
-                                    float ar_got_614 = __shfl_xor_sync(0xFFFFFFFF, ar_send_614, 1);
-                                    _er_tload_1[10] = ((ar_odd_28 == 0) ? ar_lo_230 : ar_got_614);
-                                    _er_tload_1[14] = ((ar_odd_28 == 0) ? ar_got_614 : ar_hi_230);
-                                    float ar_lo_231 = _er_tload_1[11];
-                                    float ar_hi_231 = _er_tload_1[15];
-                                    float ar_send_615 = ((ar_odd_28 == 0) ? ar_hi_231 : ar_lo_231);
-                                    float ar_got_615 = __shfl_xor_sync(0xFFFFFFFF, ar_send_615, 1);
-                                    _er_tload_1[11] = ((ar_odd_28 == 0) ? ar_lo_231 : ar_got_615);
-                                    _er_tload_1[15] = ((ar_odd_28 == 0) ? ar_got_615 : ar_hi_231);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 64) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 64) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 64))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 64) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 64) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 64) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + 80));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_29 = lane & 1;
-                                    float ar_lo_232 = _er_tload_1[0];
-                                    float ar_hi_232 = _er_tload_1[4];
-                                    float ar_send_616 = ((ar_odd_29 == 0) ? ar_hi_232 : ar_lo_232);
-                                    float ar_got_616 = __shfl_xor_sync(0xFFFFFFFF, ar_send_616, 1);
-                                    _er_tload_1[0] = ((ar_odd_29 == 0) ? ar_lo_232 : ar_got_616);
-                                    _er_tload_1[4] = ((ar_odd_29 == 0) ? ar_got_616 : ar_hi_232);
-                                    float ar_lo_233 = _er_tload_1[1];
-                                    float ar_hi_233 = _er_tload_1[5];
-                                    float ar_send_617 = ((ar_odd_29 == 0) ? ar_hi_233 : ar_lo_233);
-                                    float ar_got_617 = __shfl_xor_sync(0xFFFFFFFF, ar_send_617, 1);
-                                    _er_tload_1[1] = ((ar_odd_29 == 0) ? ar_lo_233 : ar_got_617);
-                                    _er_tload_1[5] = ((ar_odd_29 == 0) ? ar_got_617 : ar_hi_233);
-                                    float ar_lo_234 = _er_tload_1[2];
-                                    float ar_hi_234 = _er_tload_1[6];
-                                    float ar_send_618 = ((ar_odd_29 == 0) ? ar_hi_234 : ar_lo_234);
-                                    float ar_got_618 = __shfl_xor_sync(0xFFFFFFFF, ar_send_618, 1);
-                                    _er_tload_1[2] = ((ar_odd_29 == 0) ? ar_lo_234 : ar_got_618);
-                                    _er_tload_1[6] = ((ar_odd_29 == 0) ? ar_got_618 : ar_hi_234);
-                                    float ar_lo_235 = _er_tload_1[3];
-                                    float ar_hi_235 = _er_tload_1[7];
-                                    float ar_send_619 = ((ar_odd_29 == 0) ? ar_hi_235 : ar_lo_235);
-                                    float ar_got_619 = __shfl_xor_sync(0xFFFFFFFF, ar_send_619, 1);
-                                    _er_tload_1[3] = ((ar_odd_29 == 0) ? ar_lo_235 : ar_got_619);
-                                    _er_tload_1[7] = ((ar_odd_29 == 0) ? ar_got_619 : ar_hi_235);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 80)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 80) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_236 = _er_tload_1[8];
-                                    float ar_hi_236 = _er_tload_1[12];
-                                    float ar_send_620 = ((ar_odd_29 == 0) ? ar_hi_236 : ar_lo_236);
-                                    float ar_got_620 = __shfl_xor_sync(0xFFFFFFFF, ar_send_620, 1);
-                                    _er_tload_1[8] = ((ar_odd_29 == 0) ? ar_lo_236 : ar_got_620);
-                                    _er_tload_1[12] = ((ar_odd_29 == 0) ? ar_got_620 : ar_hi_236);
-                                    float ar_lo_237 = _er_tload_1[9];
-                                    float ar_hi_237 = _er_tload_1[13];
-                                    float ar_send_621 = ((ar_odd_29 == 0) ? ar_hi_237 : ar_lo_237);
-                                    float ar_got_621 = __shfl_xor_sync(0xFFFFFFFF, ar_send_621, 1);
-                                    _er_tload_1[9] = ((ar_odd_29 == 0) ? ar_lo_237 : ar_got_621);
-                                    _er_tload_1[13] = ((ar_odd_29 == 0) ? ar_got_621 : ar_hi_237);
-                                    float ar_lo_238 = _er_tload_1[10];
-                                    float ar_hi_238 = _er_tload_1[14];
-                                    float ar_send_622 = ((ar_odd_29 == 0) ? ar_hi_238 : ar_lo_238);
-                                    float ar_got_622 = __shfl_xor_sync(0xFFFFFFFF, ar_send_622, 1);
-                                    _er_tload_1[10] = ((ar_odd_29 == 0) ? ar_lo_238 : ar_got_622);
-                                    _er_tload_1[14] = ((ar_odd_29 == 0) ? ar_got_622 : ar_hi_238);
-                                    float ar_lo_239 = _er_tload_1[11];
-                                    float ar_hi_239 = _er_tload_1[15];
-                                    float ar_send_623 = ((ar_odd_29 == 0) ? ar_hi_239 : ar_lo_239);
-                                    float ar_got_623 = __shfl_xor_sync(0xFFFFFFFF, ar_send_623, 1);
-                                    _er_tload_1[11] = ((ar_odd_29 == 0) ? ar_lo_239 : ar_got_623);
-                                    _er_tload_1[15] = ((ar_odd_29 == 0) ? ar_got_623 : ar_hi_239);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 80) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 80) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 80))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 80) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 80) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 80) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + 96));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_30 = lane & 1;
-                                    float ar_lo_240 = _er_tload_1[0];
-                                    float ar_hi_240 = _er_tload_1[4];
-                                    float ar_send_624 = ((ar_odd_30 == 0) ? ar_hi_240 : ar_lo_240);
-                                    float ar_got_624 = __shfl_xor_sync(0xFFFFFFFF, ar_send_624, 1);
-                                    _er_tload_1[0] = ((ar_odd_30 == 0) ? ar_lo_240 : ar_got_624);
-                                    _er_tload_1[4] = ((ar_odd_30 == 0) ? ar_got_624 : ar_hi_240);
-                                    float ar_lo_241 = _er_tload_1[1];
-                                    float ar_hi_241 = _er_tload_1[5];
-                                    float ar_send_625 = ((ar_odd_30 == 0) ? ar_hi_241 : ar_lo_241);
-                                    float ar_got_625 = __shfl_xor_sync(0xFFFFFFFF, ar_send_625, 1);
-                                    _er_tload_1[1] = ((ar_odd_30 == 0) ? ar_lo_241 : ar_got_625);
-                                    _er_tload_1[5] = ((ar_odd_30 == 0) ? ar_got_625 : ar_hi_241);
-                                    float ar_lo_242 = _er_tload_1[2];
-                                    float ar_hi_242 = _er_tload_1[6];
-                                    float ar_send_626 = ((ar_odd_30 == 0) ? ar_hi_242 : ar_lo_242);
-                                    float ar_got_626 = __shfl_xor_sync(0xFFFFFFFF, ar_send_626, 1);
-                                    _er_tload_1[2] = ((ar_odd_30 == 0) ? ar_lo_242 : ar_got_626);
-                                    _er_tload_1[6] = ((ar_odd_30 == 0) ? ar_got_626 : ar_hi_242);
-                                    float ar_lo_243 = _er_tload_1[3];
-                                    float ar_hi_243 = _er_tload_1[7];
-                                    float ar_send_627 = ((ar_odd_30 == 0) ? ar_hi_243 : ar_lo_243);
-                                    float ar_got_627 = __shfl_xor_sync(0xFFFFFFFF, ar_send_627, 1);
-                                    _er_tload_1[3] = ((ar_odd_30 == 0) ? ar_lo_243 : ar_got_627);
-                                    _er_tload_1[7] = ((ar_odd_30 == 0) ? ar_got_627 : ar_hi_243);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 96)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 96) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_244 = _er_tload_1[8];
-                                    float ar_hi_244 = _er_tload_1[12];
-                                    float ar_send_628 = ((ar_odd_30 == 0) ? ar_hi_244 : ar_lo_244);
-                                    float ar_got_628 = __shfl_xor_sync(0xFFFFFFFF, ar_send_628, 1);
-                                    _er_tload_1[8] = ((ar_odd_30 == 0) ? ar_lo_244 : ar_got_628);
-                                    _er_tload_1[12] = ((ar_odd_30 == 0) ? ar_got_628 : ar_hi_244);
-                                    float ar_lo_245 = _er_tload_1[9];
-                                    float ar_hi_245 = _er_tload_1[13];
-                                    float ar_send_629 = ((ar_odd_30 == 0) ? ar_hi_245 : ar_lo_245);
-                                    float ar_got_629 = __shfl_xor_sync(0xFFFFFFFF, ar_send_629, 1);
-                                    _er_tload_1[9] = ((ar_odd_30 == 0) ? ar_lo_245 : ar_got_629);
-                                    _er_tload_1[13] = ((ar_odd_30 == 0) ? ar_got_629 : ar_hi_245);
-                                    float ar_lo_246 = _er_tload_1[10];
-                                    float ar_hi_246 = _er_tload_1[14];
-                                    float ar_send_630 = ((ar_odd_30 == 0) ? ar_hi_246 : ar_lo_246);
-                                    float ar_got_630 = __shfl_xor_sync(0xFFFFFFFF, ar_send_630, 1);
-                                    _er_tload_1[10] = ((ar_odd_30 == 0) ? ar_lo_246 : ar_got_630);
-                                    _er_tload_1[14] = ((ar_odd_30 == 0) ? ar_got_630 : ar_hi_246);
-                                    float ar_lo_247 = _er_tload_1[11];
-                                    float ar_hi_247 = _er_tload_1[15];
-                                    float ar_send_631 = ((ar_odd_30 == 0) ? ar_hi_247 : ar_lo_247);
-                                    float ar_got_631 = __shfl_xor_sync(0xFFFFFFFF, ar_send_631, 1);
-                                    _er_tload_1[11] = ((ar_odd_30 == 0) ? ar_lo_247 : ar_got_631);
-                                    _er_tload_1[15] = ((ar_odd_30 == 0) ? ar_got_631 : ar_hi_247);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 96) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 96) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 96))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 96) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 96) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 96) + 12)) + 0) = _v4;
-                                }
-                            }
-                            tmem_ld_x16(&_er_tload_1[0], er_rowt_1 + (er_col_b_1 + 112));
-                            asm volatile("tcgen05.wait::ld.sync.aligned;");
-                            if (whole_te_1 == 1) {
-                                if (ac_live_t_1 == 1) {
-                                    int ar_odd_31 = lane & 1;
-                                    float ar_lo_248 = _er_tload_1[0];
-                                    float ar_hi_248 = _er_tload_1[4];
-                                    float ar_send_632 = ((ar_odd_31 == 0) ? ar_hi_248 : ar_lo_248);
-                                    float ar_got_632 = __shfl_xor_sync(0xFFFFFFFF, ar_send_632, 1);
-                                    _er_tload_1[0] = ((ar_odd_31 == 0) ? ar_lo_248 : ar_got_632);
-                                    _er_tload_1[4] = ((ar_odd_31 == 0) ? ar_got_632 : ar_hi_248);
-                                    float ar_lo_249 = _er_tload_1[1];
-                                    float ar_hi_249 = _er_tload_1[5];
-                                    float ar_send_633 = ((ar_odd_31 == 0) ? ar_hi_249 : ar_lo_249);
-                                    float ar_got_633 = __shfl_xor_sync(0xFFFFFFFF, ar_send_633, 1);
-                                    _er_tload_1[1] = ((ar_odd_31 == 0) ? ar_lo_249 : ar_got_633);
-                                    _er_tload_1[5] = ((ar_odd_31 == 0) ? ar_got_633 : ar_hi_249);
-                                    float ar_lo_250 = _er_tload_1[2];
-                                    float ar_hi_250 = _er_tload_1[6];
-                                    float ar_send_634 = ((ar_odd_31 == 0) ? ar_hi_250 : ar_lo_250);
-                                    float ar_got_634 = __shfl_xor_sync(0xFFFFFFFF, ar_send_634, 1);
-                                    _er_tload_1[2] = ((ar_odd_31 == 0) ? ar_lo_250 : ar_got_634);
-                                    _er_tload_1[6] = ((ar_odd_31 == 0) ? ar_got_634 : ar_hi_250);
-                                    float ar_lo_251 = _er_tload_1[3];
-                                    float ar_hi_251 = _er_tload_1[7];
-                                    float ar_send_635 = ((ar_odd_31 == 0) ? ar_hi_251 : ar_lo_251);
-                                    float ar_got_635 = __shfl_xor_sync(0xFFFFFFFF, ar_send_635, 1);
-                                    _er_tload_1[3] = ((ar_odd_31 == 0) ? ar_lo_251 : ar_got_635);
-                                    _er_tload_1[7] = ((ar_odd_31 == 0) ? ar_got_635 : ar_hi_251);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 112)])), "f"(_er_tload_1[0]), "f"(_er_tload_1[1]), "f"(_er_tload_1[2]), "f"(_er_tload_1[3]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 112) + ldc])), "f"(_er_tload_1[4]), "f"(_er_tload_1[5]), "f"(_er_tload_1[6]), "f"(_er_tload_1[7]) : "memory");
-                                    float ar_lo_252 = _er_tload_1[8];
-                                    float ar_hi_252 = _er_tload_1[12];
-                                    float ar_send_636 = ((ar_odd_31 == 0) ? ar_hi_252 : ar_lo_252);
-                                    float ar_got_636 = __shfl_xor_sync(0xFFFFFFFF, ar_send_636, 1);
-                                    _er_tload_1[8] = ((ar_odd_31 == 0) ? ar_lo_252 : ar_got_636);
-                                    _er_tload_1[12] = ((ar_odd_31 == 0) ? ar_got_636 : ar_hi_252);
-                                    float ar_lo_253 = _er_tload_1[9];
-                                    float ar_hi_253 = _er_tload_1[13];
-                                    float ar_send_637 = ((ar_odd_31 == 0) ? ar_hi_253 : ar_lo_253);
-                                    float ar_got_637 = __shfl_xor_sync(0xFFFFFFFF, ar_send_637, 1);
-                                    _er_tload_1[9] = ((ar_odd_31 == 0) ? ar_lo_253 : ar_got_637);
-                                    _er_tload_1[13] = ((ar_odd_31 == 0) ? ar_got_637 : ar_hi_253);
-                                    float ar_lo_254 = _er_tload_1[10];
-                                    float ar_hi_254 = _er_tload_1[14];
-                                    float ar_send_638 = ((ar_odd_31 == 0) ? ar_hi_254 : ar_lo_254);
-                                    float ar_got_638 = __shfl_xor_sync(0xFFFFFFFF, ar_send_638, 1);
-                                    _er_tload_1[10] = ((ar_odd_31 == 0) ? ar_lo_254 : ar_got_638);
-                                    _er_tload_1[14] = ((ar_odd_31 == 0) ? ar_got_638 : ar_hi_254);
-                                    float ar_lo_255 = _er_tload_1[11];
-                                    float ar_hi_255 = _er_tload_1[15];
-                                    float ar_send_639 = ((ar_odd_31 == 0) ? ar_hi_255 : ar_lo_255);
-                                    float ar_got_639 = __shfl_xor_sync(0xFFFFFFFF, ar_send_639, 1);
-                                    _er_tload_1[11] = ((ar_odd_31 == 0) ? ar_lo_255 : ar_got_639);
-                                    _er_tload_1[15] = ((ar_odd_31 == 0) ? ar_got_639 : ar_hi_255);
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 112) + 8])), "f"(_er_tload_1[8]), "f"(_er_tload_1[9]), "f"(_er_tload_1[10]), "f"(_er_tload_1[11]) : "memory");
-                                    asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t_1 + (er_col_b_1 + 112) + (8 + ldc)])), "f"(_er_tload_1[12]), "f"(_er_tload_1[13]), "f"(_er_tload_1[14]), "f"(_er_tload_1[15]) : "memory");
-                                }
-                            }
-                            if (whole_te_1 == 0) {
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 112))) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 112) + 4)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 112) + 8)) + 0) = _v4;
-                                }
-                                {
-                                    float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
-                                    *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + 112) + 12)) + 0) = _v4;
+                                if (whole_te_1 == 0) {
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + tc_c_3 * 16))) + 0) = _v4;
+                                    }
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[4 + 0], _er_tload_1[4 + 1], _er_tload_1[4 + 2], _er_tload_1[4 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + tc_c_3 * 16) + 4)) + 0) = _v4;
+                                    }
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + tc_c_3 * 16) + 8)) + 0) = _v4;
+                                    }
+                                    {
+                                        float4 _v4 = make_float4(_er_tload_1[12 + 0], _er_tload_1[12 + 1], _er_tload_1[12 + 2], _er_tload_1[12 + 3]);
+                                        *reinterpret_cast<float4*>((tail_sums + (er_part_t_1 + (er_col_b_1 + tc_c_3 * 16) + 12)) + 0) = _v4;
+                                    }
                                 }
                             }
                         }

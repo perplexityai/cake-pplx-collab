@@ -211,6 +211,8 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, int6
       << KERNEL_NAME << ": requires ((c0 + c1) >= 1)";
   TVM_FFI_CHECK((CMod(a_K, 512LL) == 0LL), ValueError)
       << KERNEL_NAME << ": requires (CMod(K, 512) == 0)";
+  TVM_FFI_CHECK((a_N >= 448LL), ValueError)
+      << KERNEL_NAME << ": requires (N >= 448)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)
