@@ -45,9 +45,10 @@ every ``dv_j`` from ``dout``, the values, ``w`` and that state (no forward sum i
 in full); ``dw_reduce`` adds the ``G`` rows in one fixed order into ``dw``.  The kernels take the values as nine
 pointers (this module passes the first value in the slots past ``n``, which the kernels never read) and ``n``, the
 token count and ``eps`` as run-time scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to
-9 (``fwd`` holds the ``nmax`` values in registers, ``bwd`` streams them through a ring of shared-memory rows); a call
-of ``n`` values runs the program of the smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).  Every program serves every token count, so the libraries are a fixed set: no shape
-compiles a new one.
+9 (``fwd`` holds the ``nmax`` values in registers; ``bwd`` streams them through a ring of shared-memory rows, and
+``bwd_n5`` and ``bwd_n7`` also hold 5 and 6 of them in registers); a call of ``n`` values runs the program of the
+smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).  Every program serves every token count, so the libraries
+are a fixed set: no shape compiles a new one.
 
 ``fwd`` and ``bwd`` run a persistent grid: as many launch groups as the token count and as the device holds at once,
 or fewer where a measured cap is lower (``fwd_n4`` takes at most 64 groups on B200, GB200 and GB300)

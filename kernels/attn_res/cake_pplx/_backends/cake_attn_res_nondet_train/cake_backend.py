@@ -52,8 +52,9 @@ grid into a workspace ``dw_rows [G, 7168]`` (every row written in full;
 ``dw``.  The kernels take the values as nine pointers (this module passes the
 first value in the slots past ``n``, which the kernels never read) and ``n``, the token count and ``eps`` as run-time
 scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to 9 (``fwd`` holds the ``nmax``
-values in registers, ``bwd`` streams them through a ring of shared-memory rows); a call of ``n`` values runs the
-program of the smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).
+values in registers; ``bwd`` streams them through a ring of shared-memory rows, and ``bwd_n5`` also holds its 5 values
+in registers); a call of ``n`` values runs the program of the smallest bound at least ``n``
+(:func:`.cake_jit.nmax_for`).
 Every program serves every token count, so the libraries are a fixed set: no shape compiles a new one.
 
 ``fwd`` and ``bwd`` run a persistent grid: as many launch groups as the token count and as the device holds at once,

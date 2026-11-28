@@ -40,9 +40,10 @@ Every sum has one fixed order.  The kernels take the values as nine pointers (th
 passes the first value for the slots past ``n``) and ``n`` and the token count
 as run-time scalars.  The ``fwd`` and ``bwd`` stages ship one program per value
 bound ``nmax`` (2 to 9, :data:`NMAX`): program ``nmax`` serves every
-``n <= nmax`` (a ``fwd`` program keeps its ``nmax`` values in registers, a ``bwd``
-program streams them through a ring of shared-memory rows); a call of ``n``
-values runs the program of the smallest bound at least ``n`` (:func:`nmax_for`,
+``n <= nmax`` (a ``fwd`` program keeps its ``nmax`` values in registers; a ``bwd``
+program streams them through a ring of shared-memory rows, and ``bwd_n5`` and
+``bwd_n7`` also hold 5 and 6 of them in registers); a call of ``n`` values runs
+the program of the smallest bound at least ``n`` (:func:`nmax_for`,
 :func:`record`).
 Every program serves every token count, so the set of libraries is fixed: no
 shape compiles a new one.
