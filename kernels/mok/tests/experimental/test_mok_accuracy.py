@@ -31,7 +31,8 @@ over changing source counts on one workspace (padded and unpadded staging; also 
 512-expert top-10 group (``router_weight_gradient="direct"``, ``shared_expert="scaled"``) on SM100a, SM103a and SM107a,
 on inputs drawn on the CPU: the shared scale's dot helper, the scaled forward epilogue (``s`` in {0, 1, U}) and the
 adapter's step at EP8 ``(8, 64)`` emulated on one GPU (``y``, ``dx``, the router-weight gradients and those at zero
-weights alone, ``d_shared_scale`` and the shared weight gradients).
+weights alone, ``d_shared_scale`` and the shared weight gradients), also with one source token and a saturated shared
+expert (the shared weight gradients).
 
 An FP32 weight-gradient accumulator is judged by its increment, ``accumulator - start`` in float64 (exact for these
 values), against the oracle's weight gradient: the same error as the accumulator's against ``start`` plus the exact
@@ -1238,6 +1239,102 @@ def test_scaled_group_adapter_accuracy(record_property):
         record_property,
         gaps.OUTPUTS,
         gaps.judged(("scaled_group_adapter",), _scaled_group_adapter_case),
+    )
+
+
+def _scaled_group_one_token_case(*, hidden=512, intermediate=256, seed=8468):
+    """The group's adapter step at EP8 ``(8, 64)`` (``build_schedule``, ``forward``, ``backward``) as rank 0 of its EP
+    group emulated on one GPU with one source token (the shared expert's 256-row tile holds it and 255 padding rows),
+    on inputs drawn on the CPU: ``x`` and ``dY`` are ``randn * 0.125`` with ``x``'s first feature 1, ``s`` is
+    ``U[0, 2)``, the shared gate and up weights are of the ``saturated`` data kind (:data:`SITU_DATA` as SwiGLU
+    weights: ``|gate|`` about 190 and ``|up|`` about 950), the routed weights ``randn / sqrt(fan-in)`` and the ten
+    routes ten distinct experts of this rank.  A rank's shared weight gradients over one token are one outer product
+    whose largest column is ``x``'s first feature, where the naive implementation's gate and up weight gradients are
+    exact multiples of its BF16 ``d_gate`` and ``d_up``: so a per-token rounding of the operand ``s * x`` (the
+    adapter's ``BF16(s * x)`` alone) shows in the max norm; and ``d_shared_scale`` is one dot per draw, so a rounding
+    of its operands (a dot of the BF16 ``dh_shared`` and ``hidden_shared``) shows whole.  Judged per draw against the
+    oracle beside the naive implementation (:func:`tests.experimental._mok_naive.shared` with the scale, and
+    ``d_shared_scale = (dY * S(x)).sum(-1)`` as :func:`tests.experimental._mok_naive.layer` takes it): the three shared
+    weight gradients and ``d_shared_scale``.  At seed 8468, on SM100a and SM103a, the gate and the up weight gradient
+    miss the tier without the low word, and ``d_shared_scale`` misses it as the dot of the BF16 ``dh_shared`` and
+    ``hidden_shared``."""
+    ep, experts = GROUP.layouts[0]
+    topk = GROUP.topk
+    device = torch.device("cuda", torch.cuda.current_device())
+    functional = backend.MoKFunctional(
+        ep,
+        experts,
+        topk,
+        fp32_wgrad=True,
+        router_weight_gradient="direct",
+        shared_expert="scaled",
+    )
+    functional.communication = OneGpuGroup()
+    workspace, multiplier = one_gpu_source_workspace(ep, experts, (1,), hidden, topk, device)
+    config = workspace_module.MoKConfig(
+        fwd_num_comm_sms=8,
+        bwd_num_comm_sms=8,
+        minibatch_size=256,
+        macrobatch_size=1536,
+        schedule_capacity_multiplier=multiplier,
+    )
+    naive_values = {}
+
+    def run(j, _draw):
+        x = randn(1, hidden) * 0.125
+        x[:, 0] = 1.0
+        x = x.bfloat16()
+        dy = (randn(1, hidden) * 0.125).bfloat16()
+        gate, up, down = _situ_weights("saturated", 1, hidden, intermediate)
+        shared = [gate[0], up[0], down[0]]
+        routed = [
+            (randn(experts, intermediate, hidden) / hidden**0.5).bfloat16(),
+            (randn(experts, intermediate, hidden) / hidden**0.5).bfloat16(),
+            (randn(experts, hidden, intermediate) / intermediate**0.5).bfloat16(),
+        ]
+        scores = rand(1, topk) * 1.5
+        scale = rand(1) * 2.0
+        ids = rand(1, experts).argsort(-1)[:, :topk].contiguous()
+        x, dy, scores, scale, ids = (
+            value.to(device) for value in (x, dy, scores, scale, ids)
+        )
+        shared, routed = [w.to(device) for w in shared], [w.to(device) for w in routed]
+        weights = (*shared, *routed)
+        accumulators = [torch.zeros(w.shape, device=device) for w in weights]
+        schedule = functional.build_schedule(
+            workspace, config, ids, num_local_experts=experts
+        )
+        _, context = functional.forward(
+            config, workspace, schedule, x, scores, *weights, shared_scale=scale
+        )
+        gradients = functional.backward(
+            config, workspace, schedule, context, dy, x, scores, *weights, weight_grad_accumulators=accumulators,
+            shared_scale=scale,
+        )  # fmt: skip
+        torch.cuda.synchronize()
+        outputs = {name: gradients[index].clone() for name, _, index in SHARED_DW}
+        outputs["d_shared_scale"] = gradients[8].clone()
+        values = {}
+        for dtype in (naive.ORACLE, naive.NAIVE):
+            r = naive.shared(x, dy, shared, None, dtype, scale)
+            values[dtype] = dict(zip((name for name, _, _ in SHARED_DW), r["dw"], strict=True))
+            values[dtype]["d_shared_scale"] = (dy.to(dtype) * r["y"].to(dtype)).sum(-1)
+        naive_values[j] = values[naive.NAIVE]
+        return outputs, values[naive.ORACLE]
+
+    judge, failures = judge_case(run, lambda j, tier: naive_values.pop(j), seed=seed)
+    return judge, TierJudge(), failures
+
+
+def test_scaled_group_one_token_accuracy(record_property):
+    """The adapter's step of the 512-expert top-10 group at EP8 ``(8, 64)``, emulated on one GPU as rank 0 of the
+    group with one source token and a saturated shared expert: the shared weight gradients (one outer product each)
+    and ``d_shared_scale`` (one dot)."""
+    _require_group()
+    _check(
+        record_property,
+        gaps.OUTPUTS,
+        gaps.judged(("scaled_group_one_token",), _scaled_group_one_token_case),
     )
 
 
