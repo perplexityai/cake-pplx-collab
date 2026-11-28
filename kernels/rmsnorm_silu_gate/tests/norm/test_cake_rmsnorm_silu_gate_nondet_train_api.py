@@ -676,21 +676,26 @@ def test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled(
     arch = loader.device_arch(torch.cuda.current_device())
     q = f"{backend.__name__}.CakeRMSNormSiLUGateNondetFunction.backward"
     d = f"{deterministic_facade.__name__}.CakeRMSNormSiLUGateDetFunction"
-    alerting = suite._band_shape("bwd_bf16_fused")
+    alerting = suite._band_case("bwd_bf16_fused")
     # every architecture runs the fused backward in a band of its own
     assert alerting is not None, arch
-    bands = suite._device_packed_bands("bwd_bf16")
-    quiet_bands = [
-        band
-        for band, _, _ in bands
-        if not suite._varies(loader.route_module(arch, band))
-    ]
-    quiet = [suite._band_shape(band) for band in quiet_bands]
-    assert None not in quiet, (arch, quiet_bands, quiet)
+    # (T, H, layout) of the first rows of each quiet band: packed rows, and
+    # rows that are not packed of a band without packed rows of its own
+    quiet_bands = []
+    quiet = []
+    for bands, layout in (
+        (suite._device_packed_bands("bwd_bf16"), "contiguous"),
+        (suite._device_other_rows_bands("bwd_bf16"), "projection"),
+    ):
+        for band, first, last in bands:
+            if not suite._varies(loader.route_module(arch, band)):
+                quiet_bands.append(band)
+                quiet.append((*suite._range_shape(first, last), layout))
     assert any(band in loader.BAND_ROLES for band in quiet_bands), quiet_bands
 
     def node(shape, weight_grad=True):
-        x, z, w, _ = _inputs(*shape, 21)
+        T, H, layout = shape
+        x, z, w, _ = suite.make(T, H, layout=layout, seed=21)
         y = cake_rmsnorm_silu_gate_nondet(
             x.requires_grad_(True),
             z.requires_grad_(True),
@@ -701,8 +706,10 @@ def test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled(
         return y
 
     def module(shape):
+        T, H, layout = shape
+        packed = suite._backward_packed(T, H, layout)
         return loader.module_for_rows(
-            arch, "bwd_bf16", shape[0] * shape[1], _sm_count()
+            arch, "bwd_bf16", T * H, _sm_count(), packed=packed
         )
 
     for band, shape in zip(quiet_bands, quiet, strict=True):
@@ -764,12 +771,15 @@ def test_no_call_alerts_under_deterministic_algorithms(
     ``BACKWARD_BANDS`` band of packed rows and of each long role's packed rows of this
     device (``_packed_band_modules``, ``_long_band_modules``; for a BF16
     weight gradient every band but the fused band, whose backward alerts:
-    :func:`test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled`),
+    :func:`test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled`)
+    and at the first rows that are not packed of each band without packed
+    rows of its own (``suite._other_rows_bands``: one head, ``dy`` and ``z``
+    the gate columns of wider projections),
     and the autograd backward, with the weight gradient, of
     :func:`cake_rmsnorm_silu_gate_nondet`, of
     :class:`CakeRMSNormSiLUGateNondetFunction` and of a non-reentrant
-    checkpoint at the most rows of those BF16 calls.  The functional calls
-    launch ``module_for_rows``' modules."""
+    checkpoint at the most rows of those BF16 calls of packed rows.  The
+    functional calls launch ``module_for_rows``' modules."""
     arch = loader.device_arch(torch.cuda.current_device())
     sms = _sm_count()
     calls = []
@@ -782,21 +792,36 @@ def test_no_call_alerts_under_deterministic_algorithms(
                 varying.add(name)
                 continue
             assert loader.module_for_rows(arch, role, first, sms) == name, (role, band)
-            calls.append((first, dtype, name))
+            calls.append((first, dtype, name, "flat"))
+        for band, first, _ in suite._other_rows_bands(arch, role, sms):
+            name = loader.route_module(arch, band)
+            if suite._varies(name):
+                varying.add(name)
+                continue
+            got = loader.module_for_rows(arch, role, first, sms, packed=False)
+            assert got == name, (role, band)
+            calls.append((first, dtype, name, "projection"))
     # the fused band of this device (a BF16 weight gradient on every
     # architecture; an FP32 weight gradient runs none) alerts
     routed = {loader.ROUTES[arch][role] for role in suite.FUSED_ROLES[arch]}
     assert routed <= varying, (arch, varying, routed)
-    autograd_rows = max(rows for rows, dtype, _ in calls if dtype == torch.bfloat16)
-    inputs = {rows: suite.make(rows, 1, layout="flat", seed=21) for rows, _, _ in calls}
-    x, z, w, dy = inputs[autograd_rows]
+    autograd_rows = max(
+        rows
+        for rows, dtype, _, layout in calls
+        if dtype == torch.bfloat16 and layout == "flat"
+    )
+    inputs = {
+        (rows, layout): suite.make(rows, 1, layout=layout, seed=21)
+        for rows, _, _, layout in calls
+    }
+    x, z, w, dy = inputs[autograd_rows, "flat"]
     leaves = [[t.clone().requires_grad_(True) for t in (x, z, w)] for _ in range(3)]
     launched = _spy_launches(monkeypatch)
     torch.use_deterministic_algorithms(True, warn_only=warn_only)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        for rows, dtype, _ in calls:
-            xr, zr, wr, dyr = inputs[rows]
+        for rows, dtype, _, layout in calls:
+            xr, zr, wr, dyr = inputs[rows, layout]
             nd_forward(xr, zr, wr, EPS)
             nd_backward(
                 dyr,
@@ -816,8 +841,12 @@ def test_no_call_alerts_under_deterministic_algorithms(
     for leaf_set in leaves:
         assert all(t.grad is not None for t in leaf_set)
     want = []
-    for rows, _, name in calls:
-        want += [loader.module_for_rows(arch, "fwd", rows, sms), name]
+    for rows, _, name, layout in calls:
+        if layout == "flat":
+            fwd = loader.module_for_rows(arch, "fwd", rows, sms)
+        else:
+            fwd = suite._made_forward_module(rows, 1, layout)
+        want += [fwd, name]
     assert launched[: len(want)] == want, launched
 
 
@@ -1022,9 +1051,10 @@ def test_accumulation_meets_the_naive_tier(
     ``band`` the fewest whole tokens of 48 heads in that band, of a BF16
     weight gradient the fused, the repeatable or the long role's packed
     rows, of an FP32 one the static (sm_100a and sm_103a; skipped elsewhere),
-    the repeatable or the long role's packed rows, ``suite._band_shape``, which
-    skips where no band's packed rows run its module: since version 0.2.20
-    the BF16 repeatable band's on sm_100a and sm_103a; on
+    the repeatable or the long role's packed rows, ``suite._band_case``: a
+    band without packed rows of its own, since version 0.2.20 the BF16
+    repeatable band on sm_100a and sm_103a, on its rows that are not packed,
+    ``dy`` and ``z`` the gate columns of wider projections; on
     every architecture; the weight gradient of the other dtype runs its own
     band there) accumulated into an FP32 and a BF16
     buffer starting at 0.25: the same starting buffer gives the same bits (a
@@ -1037,19 +1067,20 @@ def test_accumulation_meets_the_naive_tier(
     BF16 sum of the starting value and the two gradients), every node's
     weight gradient and ``x.grad`` and ``z.grad`` (against the naive
     implementation's BF16 sums of two gradients) are judged."""
-    shape = (1031, 48) if band is None else suite._band_shape(band)
-    if shape is None:
-        pytest.skip(f"this device routes no {band} band of packed rows")
-    T, H = shape
+    case = (1031, 48, "contiguous") if band is None else suite._band_case(band)
+    if case is None:
+        pytest.skip(f"this device routes no {band} band")
+    T, H, layout = case
     rows = T * H
+    packed = suite._backward_packed(T, H, layout)
 
     def run(j, s):
-        x, z, w, dy = suite.make(T, H, seed=s)
-        x2, z2, _, dy2 = suite.make(T, H, seed=s + 1)
+        x, z, w, dy = suite.make(T, H, layout=layout, seed=s)
+        x2, z2, _, dy2 = suite.make(T, H, layout=layout, seed=s + 1)
         launches = []
         for dtype in (torch.float32, torch.bfloat16):
             name = f"accumulated {str(dtype).removeprefix('torch.')} dw"
-            varies = suite._dw_varies(rows, dtype)
+            varies = suite._dw_varies(rows, dtype, packed=packed)
             mains = []
             for _ in range(2):
                 main = torch.full((D,), 0.25, dtype=dtype, device="cuda")
@@ -1072,10 +1103,9 @@ def test_accumulation_meets_the_naive_tier(
         assert_same_bits("x.grad", xa.grad, dx + dx)
         assert_same_bits("z.grad", za.grad, dz + dz)
         assert_same_bits("w.grad", wa.grad, node_dws[0] + node_dws[1])
+        varies = suite._dw_varies(rows, packed=packed)
         for k, node_dw in enumerate(node_dws):
-            suite.assert_dw_repeats(
-                node_dw, dw, varies=suite._dw_varies(rows), what=f"node {k}: dw"
-            )
+            suite.assert_dw_repeats(node_dw, dw, varies=varies, what=f"node {k}: dw")
         launches += [{"node dw": node_dw} for node_dw in node_dws]
         launches.append({"x.grad": xa.grad, "z.grad": za.grad})
         first = silu_draw(x, z, w, dy, EPS, [], {"dx": "dx", "dz": "dz", "dw": "dw"})
@@ -1124,23 +1154,27 @@ def test_compute_grad_weight_false_meets_the_naive_tier(
     at 257 tokens
     of 48 heads and, for ``band``, at the fewest whole tokens of 48 heads in
     that BF16 band, the fused, the repeatable or the long role's packed rows
-    (``suite._band_shape``, which skips where no band's packed rows run its
-    module: since version 0.2.20 the repeatable band's on sm_100a and sm_103a;
-    a call without the weight gradient takes the
+    (``suite._band_case``: a band without packed rows of its own, since
+    version 0.2.20 the repeatable band on sm_100a and sm_103a, on its rows
+    that are not packed, ``dy`` and ``z`` the gate columns of wider
+    projections; a call without the weight gradient takes the
     BF16 bands, so no band of an FP32 weight gradient is a case; every
     architecture); on the inputs of every draw of ``judge`` they are judged
     against the naive implementation."""
-    shape = (257, 48) if band is None else suite._band_shape(band)
-    if shape is None:
-        pytest.skip(f"this device routes no {band} band of packed rows")
-    T, H = shape
+    case = (257, 48, "contiguous") if band is None else suite._band_case(band)
+    if case is None:
+        pytest.skip(f"this device routes no {band} band")
+    T, H, layout = case
     rows = T * H
+    packed = suite._backward_packed(T, H, layout)
     nodw = suite._nodw_module(
-        suite._backward_module(rows), rows, packed=suite._nodw_packed(T, H)
+        suite._backward_module(rows, packed=packed),
+        rows,
+        packed=suite._nodw_packed(T, H, layout),
     )
 
     def run(j, s):
-        x, z, w, dy = suite.make(T, H, seed=s)
+        x, z, w, dy = suite.make(T, H, layout=layout, seed=s)
         want_dx, want_dz = suite._nodw_bits(nodw, dy, x, z, w)
         ws = nd_workspace(T * H, x.device)
         launches = [{"dx": want_dx, "dz": want_dz}]
@@ -1177,7 +1211,10 @@ def test_reset_workspace_then_reuse_across_shapes(
     (:func:`_packed_band_modules`) and of each long role's packed rows of this
     device none of them runs (``suite._range_shape``; so every banded backward
     program of the architecture that runs packed rows among them, the fused
-    backward and the repeatable backward's long role too), weight-gradient
+    backward and the repeatable backward's long role too) and the first rows
+    that are not packed of each band without packed rows of its own
+    (``suite._other_rows_bands``: ``dy`` and ``z`` the gate columns of wider
+    projections), weight-gradient
     dtypes and accumulation: every output repeats bit for bit (an
     accumulated ``dw`` from the same starting value too; a BF16 ``dw`` in the
     fused and the row-claims bands is judged on each call instead), and the
@@ -1192,18 +1229,18 @@ def test_reset_workspace_then_reuse_across_shapes(
     arch = loader.device_arch(torch.cuda.current_device())
     assert ws.numel() == suite.WORKSPACE_BYTES[arch], (arch, ws.numel())
     cases = [
-        (1031, 48, torch.bfloat16, False),
-        (7, 48, torch.float32, False),
-        (4097, 16, torch.bfloat16, False),
-        (1, 1, torch.float32, True),
-        (30193, 48, torch.bfloat16, False),
-        (33, 7, torch.float32, True),
-        (129, 48, torch.float32, False),
+        (1031, 48, torch.bfloat16, False, "contiguous"),
+        (7, 48, torch.float32, False, "contiguous"),
+        (4097, 16, torch.bfloat16, False, "contiguous"),
+        (1, 1, torch.float32, True, "contiguous"),
+        (30193, 48, torch.bfloat16, False, "contiguous"),
+        (33, 7, torch.float32, True, "contiguous"),
+        (129, 48, torch.float32, False, "contiguous"),
     ]
     sms = _sm_count()
     ran = {
         (_role_of(dtype), _band_of(arch, _role_of(dtype), T * H, sms))
-        for T, H, dtype, _ in cases
+        for T, H, dtype, _, _ in cases
     }
     for dtype in (torch.bfloat16, torch.float32):
         role = _role_of(dtype)
@@ -1212,7 +1249,12 @@ def test_reset_workspace_then_reuse_across_shapes(
         for band, _, first, last in bands:
             if (role, (band, first)) not in ran:
                 T, H = suite._range_shape(first, last)
-                cases.append((T, H, dtype, False))
+                cases.append((T, H, dtype, False, "contiguous"))
+        # a band without packed rows of its own: its first rows that are not
+        # packed (dy and z the gate columns of wider projections)
+        for _, first, last in suite._other_rows_bands(arch, role, sms):
+            T, H = suite._range_shape(first, last)
+            cases.append((T, H, dtype, False, "projection"))
 
     def run(j, s):
         generator = torch.Generator(device="cuda").manual_seed(s)
@@ -1226,11 +1268,12 @@ def test_reset_workspace_then_reuse_across_shapes(
         torch.cuda.synchronize()
         assert not bool(ws.any())
         draws = []
-        for i, (T, H, dtype, accumulate) in enumerate(cases):
-            x, z, w, dy = suite.make(T, H, seed=s + 1 + i)
+        for i, (T, H, dtype, accumulate, layout) in enumerate(cases):
+            x, z, w, dy = suite.make(T, H, layout=layout, seed=s + 1 + i)
             start = 0.5 if accumulate else 0.0
-            case = f"T={T} H={H} {dtype}"
-            varies = suite._dw_varies(T * H, dtype)
+            case = f"T={T} H={H} {layout} {dtype}"
+            packed = suite._backward_packed(T, H, layout)
+            varies = suite._dw_varies(T * H, dtype, packed=packed)
 
             def gw(start=start, dtype=dtype, accumulate=accumulate):
                 if accumulate or dtype != torch.bfloat16:
@@ -2286,6 +2329,53 @@ def test_backward_plan_differs_from_0_2_19_only_in_the_fused_band(
     assert moved == want, sorted(moved ^ want)
 
 
+@pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
+def test_rows_that_are_not_packed_run_the_band_without_packed_rows(
+    sm_count: int,
+) -> None:
+    """Host plan only, no device: the rows the GPU tests take for a band
+    without packed rows of its own (``suite._other_rows_bands``) are, on
+    every architecture, the BF16 repeatable band past the fused band
+    (``suite.BF16_BANDS``, which mirrors ``BACKWARD_BANDS``) from its first
+    row up to one row below its ``LONG_BACKWARD_STRIDED_ROWS_PER_SM`` cut, and
+    no FP32 rows.  There ``module_for_rows`` names the repeatable module for
+    rows that are not packed (and :func:`nodw_module` a program whose twin it
+    is for a call without the weight gradient), the long role for packed rows
+    from the band's first row and for rows that are not packed at the cut,
+    and the fused module one row below the band."""
+    assert set(suite.BF16_BANDS) == set(loader.ARCHES)
+
+    def plan(arch: str, rows: int, packed: bool, dw: bool = True) -> str:
+        return loader.module_for_rows(
+            arch, "bwd_bf16", rows, sm_count, packed=packed, compute_grad_weight=dw
+        )
+
+    for arch in loader.ARCHES:
+        assert loader.BACKWARD_BANDS[arch]["bwd_bf16"] == suite.BF16_BANDS[arch]
+        assert suite._other_rows_bands(arch, "bwd_f32", sm_count) == [], arch
+        fused = next(
+            last for last, band in suite.BF16_BANDS[arch] if band == "bwd_bf16_fused"
+        )
+        cut = loader.LONG_BACKWARD_STRIDED_ROWS_PER_SM[arch]["bwd_bf16_rep"]
+        first, last = fused * sm_count + 1, cut * sm_count - 1
+        found = suite._other_rows_bands(arch, "bwd_bf16", sm_count)
+        assert found == [("bwd_bf16_rep", first, last)], (arch, found)
+        rep = loader.route_module(arch, "bwd_bf16_rep")
+        rep_long = loader.route_module(arch, "bwd_bf16_rep" + loader.LONG)
+        assert rep != rep_long, arch
+        for rows in (first, last):
+            assert plan(arch, rows, packed=False) == rep, (arch, rows)
+            assert plan(arch, rows, packed=True) == rep_long, (arch, rows)
+            name = plan(arch, rows, packed=False, dw=False)
+            assert name == rep, (arch, rows)
+            nodw = loader.nodw_module(arch, name, rows, sm_count, packed=False)
+            role = loader.MODULES[nodw]["role"]
+            assert suite.NODW_TWINS.get(role, role) == "bwd_bf16_rep", (arch, nodw)
+        assert plan(arch, last + 1, packed=False) == rep_long, arch
+        fused_module = loader.route_module(arch, "bwd_bf16_fused")
+        assert plan(arch, first - 1, packed=False) == fused_module, arch
+
+
 # Forward inputs around and past the ends of the forward's bands: (tokens,
 # heads, layout); ``heads=None`` takes, with ``end`` the last row of band ``i``
 # of a ``FORWARD_KINDS`` kind (``last * SMs``), ``end // h + tokens`` tokens of
@@ -3128,18 +3218,31 @@ LONG_BACKWARD_CASES = [
 
 def _case_occurrence(
     arch: str, role: str, sms: int, band: str, nth: int
-) -> tuple[str, int, int | None] | None:
-    """``(module, first rows, last rows or None)`` of the case ``(band,
-    nth)`` of ``BACKWARD_BAND_CASES`` or ``LONG_BACKWARD_CASES`` on ``arch``
-    with ``sms`` SMs: the ``nth`` band of packed rows of a band role
-    (:func:`_band_occurrence`, ``packed``: since version 0.2.20 the repeatable
-    band of a BF16 weight gradient past the fused band holds none)
-    or the long role ``band``'s packed rows (:func:`_long_band_modules`), or
+) -> tuple[str, int, int | None, bool] | None:
+    """``(module, first rows, last rows or None, packed)`` of the case
+    ``(band, nth)`` of ``BACKWARD_BAND_CASES`` or ``LONG_BACKWARD_CASES`` on
+    ``arch`` with ``sms`` SMs: the ``nth`` band of a band role
+    (:func:`_band_occurrence`) over its packed rows that run its module
+    (``packed``, :func:`_packed_band_modules`), or for a band without packed
+    rows of its own (since version 0.2.20 the repeatable band of a BF16
+    weight gradient past the fused band) over its rows that are not packed
+    and run its module (not ``packed``, ``suite._other_rows_bands``), or the
+    long role ``band``'s packed rows (:func:`_long_band_modules`), or
     ``None`` where ``arch`` with ``sms`` SMs has no such band."""
     if not band.endswith(loader.LONG):
-        return _band_occurrence(arch, role, sms, band, nth, packed=True)
+        found = _band_occurrence(arch, role, sms, band, nth)
+        if found is None:
+            return None
+        module, first, _ = found
+        for name, _, own_first, own_last in _packed_band_modules(arch, role, sms):
+            if name == band and own_first == first:
+                return module, first, own_last, True
+        for name, own_first, own_last in suite._other_rows_bands(arch, role, sms):
+            if name == band and own_first == first:
+                return module, first, own_last, False
+        return None
     found = [
-        (module, first, last)
+        (module, first, last, True)
         for name, module, first, last in _long_band_modules(arch, role, sms)
         if name == band
     ]
@@ -3366,7 +3469,10 @@ def test_backward_with_infinite_grad_out_keeps_the_fp64_classes(
     """Infinite ``grad_out`` in rows that are not the last, in each
     ``BACKWARD_BANDS`` band of packed rows of this device
     (:func:`_packed_band_modules`, the packed rows that run its module: a
-    band's last rows, 4097 rows past the first of a band without an end)
+    band's last rows, 4097 rows past the first of a band without an end; a
+    band without packed rows of its own on its last rows that are not packed,
+    ``dy`` and ``z`` the gate columns of wider projections:
+    :func:`_case_occurrence`)
     and in each long role's packed rows (:func:`_long_band_modules`: its last
     rows, 4097 rows past the first of one without an end), into the band's
     weight-gradient dtype: the weight
@@ -3383,10 +3489,11 @@ def test_backward_with_infinite_grad_out_keeps_the_fp64_classes(
     found = _case_occurrence(arch, role, sms, band, nth)
     if found is None:
         pytest.skip(f"{arch} routes no {_band_id(band, nth)} band on {sms} SMs")
-    name, first, last = found
+    name, first, last, packed = found
+    layout = "flat" if packed else "projection"
     rows = first + 4097 if last is None else last
-    assert loader.module_for_rows(arch, role, rows, sms) == name
-    x, z, w, dy = suite.make(rows, 1, layout="flat", seed=27)
+    assert loader.module_for_rows(arch, role, rows, sms, packed=packed) == name
+    x, z, w, dy = suite.make(rows, 1, layout=layout, seed=27)
     # (row, column, sign): +inf twice in column 3, -inf in column 40 (row 17,
     # or two rows before the last of the solo band's 16), +inf and -inf in
     # column 77; no infinite term in the last row
@@ -3397,7 +3504,7 @@ def test_backward_with_infinite_grad_out_keeps_the_fp64_classes(
         (rows // 3, 77, 1.0),
         (rows // 3 + 5, 77, -1.0),
     ):
-        dy[r, c] = sign * float("inf")
+        dy.view(rows, D)[r, c] = sign * float("inf")
     cols = torch.zeros(D, dtype=torch.bool, device=x.device)
     cols[[3, 40, 77]] = True
     ref = oracle(x, z, w, dy, EPS, ("dx", "dz", "dw"))
@@ -3478,7 +3585,9 @@ def test_backward_with_infinite_grad_out_in_the_last_row_keeps_the_fp64_classes(
     multiple of the program's row block (``_last_block_rows``: one row, half
     a block and one row short of a whole block in the last block), in each
     ``BACKWARD_BANDS`` band of packed rows of this device
-    (:func:`_packed_band_modules`) and each
+    (:func:`_packed_band_modules`; a band without packed rows of its own on
+    its rows that are not packed, ``dy`` and ``z`` the gate columns of wider
+    projections: :func:`_case_occurrence`) and each
     long role's packed rows (:func:`_long_band_modules`) into the band's
     weight-gradient dtype: ``+inf`` in column 3, ``-inf`` in
     column 40, and ``+inf`` in column 77 beside ``-inf`` in the row before.
@@ -3495,14 +3604,17 @@ def test_backward_with_infinite_grad_out_in_the_last_row_keeps_the_fp64_classes(
     found = _case_occurrence(arch, role, sms, band, nth)
     if found is None:
         pytest.skip(f"{arch} routes no {_band_id(band, nth)} band on {sms} SMs")
-    name, first, last = found
+    name, first, last, packed = found
+    layout = "flat" if packed else "projection"
     block = _block_rows(name)
     rows = _last_block_rows(block, first, last)[count]
     if not first <= rows <= (last if last is not None else rows):
         pytest.skip(f"{band} ({first}-{last} rows) has no such row count")
     assert rows % block != 0, rows
-    assert loader.module_for_rows(arch, role, rows, sms) == name, (rows, sms)
-    x, z, w, dy = suite.make(rows, 1, layout="flat", seed=28)
+    got = loader.module_for_rows(arch, role, rows, sms, packed=packed)
+    assert got == name, (rows, sms)
+    x, z, w, dy = suite.make(rows, 1, layout=layout, seed=28)
+    xv, zv, dyv = (t.view(rows, D) for t in (x, z, dy))
     # (row, column, sign of the weight-gradient term): a term dy * silu(z) * x
     # * rstd has dy's sign times that of z * x, so dy takes the product
     for r, c, sign in (
@@ -3511,9 +3623,9 @@ def test_backward_with_infinite_grad_out_in_the_last_row_keeps_the_fp64_classes(
         (rows - 1, 77, 1.0),
         (rows - 2, 77, -1.0),
     ):
-        zx = float(z[r, c]) * float(x[r, c])
+        zx = float(zv[r, c]) * float(xv[r, c])
         assert zx != 0.0, (r, c)
-        dy[r, c] = math.copysign(float("inf"), sign * zx)
+        dyv[r, c] = math.copysign(float("inf"), sign * zx)
     cols = torch.zeros(D, dtype=torch.bool, device=x.device)
     cols[[3, 40, 77]] = True
     ref = oracle(x, z, w, dy, EPS, ("dx", "dz", "dw"))

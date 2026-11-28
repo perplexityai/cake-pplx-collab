@@ -760,6 +760,33 @@ def _packed_bands(
     return found
 
 
+def _other_rows_bands(
+    arch: str, role: str, sm_count: int
+) -> list[tuple[str, int, int | None]]:
+    """``(band role, first rows, last rows or None)`` of each band of
+    :func:`_backward_bands` that :func:`_packed_bands` leaves out (every
+    packed row of it runs a long role: since version 0.2.20 the repeatable
+    band of a BF16 weight gradient past the fused band), over its rows that
+    are not packed and run its own module in a call that computes the weight
+    gradient: below its ``LONG_BACKWARD_STRIDED_ROWS_PER_SM`` cut, where it
+    has one (a call without the weight gradient runs the band's program
+    without it on all of its rows that are not packed)."""
+    own = {(band, first) for band, first, _ in _packed_bands(arch, role, sm_count)}
+    cuts = loader.LONG_BACKWARD_STRIDED_ROWS_PER_SM.get(arch, {})
+    found = []
+    for band, first, last in _backward_bands(arch, role, sm_count):
+        if (band, first) in own:
+            continue
+        cut = cuts.get(band)
+        if cut is not None:
+            if cut * sm_count <= first:
+                continue
+            if last is None or cut * sm_count <= last:
+                last = cut * sm_count - 1
+        found.append((band, first, last))
+    return found
+
+
 def _device_bands(role: str) -> list[tuple[str, int, int | None]]:
     """:func:`_backward_bands` of the backward ``role`` on this device."""
     device_index = torch.cuda.current_device()
@@ -773,6 +800,16 @@ def _device_packed_bands(role: str) -> list[tuple[str, int, int | None]]:
     bands whose own module runs packed rows, over those rows."""
     device_index = torch.cuda.current_device()
     return _packed_bands(
+        loader.device_arch(device_index), role, loader.device_sm_count(device_index)
+    )
+
+
+def _device_other_rows_bands(role: str) -> list[tuple[str, int, int | None]]:
+    """:func:`_other_rows_bands` of the backward ``role`` on this device: the
+    bands without packed rows of their own, over their rows that are not
+    packed."""
+    device_index = torch.cuda.current_device()
+    return _other_rows_bands(
         loader.device_arch(device_index), role, loader.device_sm_count(device_index)
     )
 
@@ -835,6 +872,24 @@ def _band_shape(band: str) -> tuple[int, int] | None:
     return None if tokens is None else (tokens, 1)
 
 
+def _band_case(band: str) -> tuple[int, int, str] | None:
+    """``(T, H, make's layout)`` of the fewest rows of the ``BACKWARD_BANDS``
+    band of the backward role ``band`` on this device that run its own
+    module: its packed rows (:func:`_band_shape`, contiguous), else, for a
+    band without packed rows of its own, its rows that are not packed
+    (:func:`_device_other_rows_bands`: :func:`_range_shape` tokens with
+    ``dy`` and ``z`` the gate columns of wider projections); ``None`` where
+    this device routes no such band."""
+    shape = _band_shape(band)
+    if shape is not None:
+        return (*shape, "contiguous")
+    role = "bwd_f32" if band.startswith("bwd_f32") else "bwd_bf16"
+    for name, first, last in _device_other_rows_bands(role):
+        if name == band:
+            return (*_range_shape(first, last), "projection")
+    return None
+
+
 def _range_shape(first: int, last: int | None) -> tuple[int, int]:
     """``(T, H)`` of the fewest rows from ``first`` to ``last`` (``None``: no
     end) as tokens of 48 heads, else (a range narrower than that) ``first``
@@ -880,11 +935,14 @@ def _rep(name: str) -> bool:
     return loader.MODULES[name]["grid_rule"]["kind"] == "claimed_row_blocks"
 
 
-def _dw_varies(rows: int, dw_dtype: torch.dtype = torch.bfloat16) -> bool:
+def _dw_varies(
+    rows: int, dw_dtype: torch.dtype = torch.bfloat16, *, packed: bool = True
+) -> bool:
     """Whether the ``dw_dtype`` weight gradient of ``rows`` rows on this
-    device may vary in its last bits from run to run (:func:`_varies` of the
-    module ``module_for_rows`` runs; never for an FP32 weight gradient)."""
-    return _varies(_backward_module(rows, dw_dtype))
+    device (``packed``: the backward's test, :func:`_backward_packed`) may
+    vary in its last bits from run to run (:func:`_varies` of the module
+    ``module_for_rows`` runs; never for an FP32 weight gradient)."""
+    return _varies(_backward_module(rows, dw_dtype, packed=packed))
 
 
 def _expected_layout(arch: str, role: str) -> tuple:
@@ -1807,10 +1865,11 @@ def test_backward_at_grids_smaller_than_the_chunks(
 ):
     """The host's grid forced to ``ctas`` CTAs for the fewest rows of the
     ``BACKWARD_BANDS`` band of ``band`` (or of its long role, packed rows) on
-    this device (:func:`_band_shape`; skipped where this device routes no
-    such band of packed rows: since version 0.2.20 on sm_100a and sm_103a
-    the repeatable band of a BF16 weight gradient, whose packed rows run its
-    long role), so every CTA runs many
+    this device that run its module (:func:`_band_case`: packed rows, or for
+    a band without packed rows of its own, since version 0.2.20 on sm_100a
+    and sm_103a the repeatable band of a BF16 weight gradient, rows that are
+    not packed: ``dy`` and ``z`` the gate columns of wider projections), so
+    every CTA runs many
     chunks or row blocks: ``dx`` and ``dz`` the bits of the host's grid; the
     weight gradient of the band's dtype, alone and accumulated, the bits of
     the host's grid where the band repeats them (:func:`assert_dw_repeats`;
@@ -1822,16 +1881,17 @@ def test_backward_at_grids_smaller_than_the_chunks(
     leaves ``grad_weight`` as it is, ``dx`` and ``dz`` the bits of the BF16
     bands' module at the host's grid; the workspace is zero after every
     launch."""
-    shape = _band_shape(band)
-    if shape is None:
-        pytest.skip(f"this device routes no {band} band of packed rows")
-    T, H = shape
+    case = _band_case(band)
+    if case is None:
+        pytest.skip(f"this device routes no {band} band")
+    T, H, layout = case
     rows = T * H
+    packed = _backward_packed(T, H, layout)
     dtype = torch.float32 if band.startswith("bwd_f32") else torch.bfloat16
-    name = _backward_module(rows, dtype)
+    name = _backward_module(rows, dtype, packed=packed)
     assert name == _routes()[band], (rows, name)
     varies = _varies(name)
-    x, z, w, dy = make(T, H, seed=12)
+    x, z, w, dy = make(T, H, layout=layout, seed=12)
     dw_d = torch.empty(D, dtype=dtype, device="cuda")
     dx_d, dz_d, _ = backward(dy, x, z, w, EPS, grad_weight=dw_d)
     main_d = torch.full((D,), 0.25, dtype=dtype, device="cuda")
@@ -1841,8 +1901,8 @@ def test_backward_at_grids_smaller_than_the_chunks(
     # that is not the band's module (an FP32 band's rows in the fused band)
     # or where it is the build of packed rows only (the repeatable
     # backward's): the bits of its call at the host's grid
-    bf16 = _backward_module(rows, compute_grad_weight=False)
-    nodw = _nodw_module(bf16, rows)
+    bf16 = _backward_module(rows, packed=packed, compute_grad_weight=False)
+    nodw = _nodw_module(bf16, rows, packed=_nodw_packed(T, H, layout))
     dx_n, dz_n = dx_d, dz_d
     if bf16 != name or _is_small(nodw):
         dx_n, dz_n, _ = backward(dy, x, z, w, EPS, compute_grad_weight=False)
@@ -1893,7 +1953,7 @@ def test_backward_at_grids_smaller_than_the_chunks(
     # the weight gradient at the forced grid, alone and accumulated, on the
     # inputs of each draw
     def run(j, s):
-        xj, zj, wj, dyj = make(T, H, seed=s)
+        xj, zj, wj, dyj = make(T, H, layout=layout, seed=s)
         dwj = torch.empty(D, dtype=dtype, device="cuda")
         backward(dyj, xj, zj, wj, EPS, grad_weight=dwj, workspace=ws)
         mainj = torch.full((D,), 0.25, dtype=dtype, device="cuda")
@@ -1961,7 +2021,9 @@ def test_workspace_reused_across_shapes_without_reset(record_property):
     runs packed rows (:func:`_device_packed_bands`)
     and every long role's packed rows (the fewest rows of each band no
     listed shape runs, :func:`_range_shape`), the small-row backwards among
-    them."""
+    them, and every band without packed rows of its own on its first rows
+    that are not packed (:func:`_device_other_rows_bands`: ``dy`` and ``z``
+    the gate columns of wider projections)."""
     device = torch.device("cuda")
     ws = workspace_for(1, device)
     assert ws.dtype == torch.uint8 and ws.is_contiguous() and not bool(ws.any())
@@ -1994,33 +2056,42 @@ def test_workspace_reused_across_shapes_without_reset(record_property):
         largest = max(largest, module_bytes)
     assert largest == nbytes, (arch, largest, nbytes)
     cases = [
-        (1031, 48, torch.bfloat16, False),
-        (7, 48, torch.float32, False),
-        (4097, 16, torch.bfloat16, False),
-        (1, 1, torch.float32, True),
-        (30193, 48, torch.bfloat16, False),
-        (33, 7, torch.float32, True),
-        (129, 48, torch.float32, False),
+        (1031, 48, torch.bfloat16, False, "contiguous"),
+        (7, 48, torch.float32, False, "contiguous"),
+        (4097, 16, torch.bfloat16, False, "contiguous"),
+        (1, 1, torch.float32, True, "contiguous"),
+        (30193, 48, torch.bfloat16, False, "contiguous"),
+        (33, 7, torch.float32, True, "contiguous"),
+        (129, 48, torch.float32, False, "contiguous"),
     ]
     bands = {
         band
         for role in ("bwd_bf16", "bwd_f32")
         for band, _, _ in _device_packed_bands(role) + _device_long_bands(role)
     }
-    listed = {_device_band_first(T * H, dtype) for T, H, dtype, _ in cases}
+    bands |= {
+        band
+        for role in ("bwd_bf16", "bwd_f32")
+        for band, _, _ in _device_other_rows_bands(role)
+    }
+    listed = {_device_band_first(T * H, dtype) for T, H, dtype, _, _ in cases}
     for role, dtype in (("bwd_bf16", torch.bfloat16), ("bwd_f32", torch.float32)):
         for _band, first, last in _device_packed_bands(role) + _device_long_bands(role):
             if (role, first) not in listed:
                 T, H = _range_shape(first, last)
-                cases.append((T, H, dtype, False))
+                cases.append((T, H, dtype, False, "contiguous"))
+        for _band, first, last in _device_other_rows_bands(role):
+            T, H = _range_shape(first, last)
+            cases.append((T, H, dtype, False, "projection"))
     ran = set()
 
     def run(j, s):
         draws = []
-        for i, (T, H, dtype, accumulate) in enumerate(cases):
-            name = _backward_module(T * H, dtype)
+        for i, (T, H, dtype, accumulate, layout) in enumerate(cases):
+            packed = _backward_packed(T, H, layout)
+            name = _backward_module(T * H, dtype, packed=packed)
             ran.add(loader.MODULES[name]["role"])
-            x, z, w, dy = make(T, H, seed=s + i)
+            x, z, w, dy = make(T, H, layout=layout, seed=s + i)
             start = 0.5 if accumulate else 0.0
             gw = (
                 torch.full((D,), start, dtype=dtype, device=device)
@@ -2155,8 +2226,10 @@ def test_workspace_errors_in_every_band(role, launches):
     """In every ``BACKWARD_BANDS`` band of ``role`` on this device that runs
     packed rows (:func:`_device_packed_bands`: the small-row, the static, the
     fused and the repeatable backwards, whatever part of the workspace the
-    band's module uses) and on the packed rows of
-    its long roles (:func:`_device_long_bands`), a caller workspace that is
+    band's module uses), on the packed rows of
+    its long roles (:func:`_device_long_bands`) and on the rows that are not
+    packed of a band without packed rows of its own
+    (:func:`_device_other_rows_bands`), a caller workspace that is
     not a contiguous ``torch.uint8`` buffer of at least ``workspace_bytes``
     bytes (one byte short, strided, misaligned, of another dtype:
     :func:`_unfit_workspaces`) raises ``ValueError`` naming ``uint8``,
@@ -2165,10 +2238,19 @@ def test_workspace_errors_in_every_band(role, launches):
     nbytes = workspace_for(1, torch.device("cuda")).numel()
     bands = _device_packed_bands(role)
     assert bands, role
-    for band, first, last in bands + _device_long_bands(role):
-        shape = _range_shape(first, last)
-        x, z, w, dy = make(*shape, seed=17)
-        assert _backward_module(shape[0] * shape[1], dw_dtype) == _routes()[band]
+    cases = [
+        (band, first, last, "contiguous")
+        for band, first, last in bands + _device_long_bands(role)
+    ]
+    cases += [
+        (band, first, last, "projection")
+        for band, first, last in _device_other_rows_bands(role)
+    ]
+    for band, first, last, layout in cases:
+        T, H = _range_shape(first, last)
+        x, z, w, dy = make(T, H, layout=layout, seed=17)
+        name = _backward_module(T * H, dw_dtype, packed=_backward_packed(T, H, layout))
+        assert name == _routes()[band], (band, T, H, layout)
         for bad in _unfit_workspaces(nbytes):
             gw = torch.empty(D, dtype=dw_dtype, device="cuda")
             with pytest.raises(ValueError, match="uint8"):
@@ -5148,7 +5230,10 @@ def test_backward_bands_run_their_modules_on_this_device(launches, record_proper
     rows: a band's rows below its long role's first rows,
     :func:`_device_packed_bands`; a band without an end at its first rows)
     and of the first and the last rows of every long role
-    (:func:`_device_long_bands`; one without an end at its first rows)
+    (:func:`_device_long_bands`; one without an end at its first rows), and
+    of the first and the last rows that are not packed of every band without
+    packed rows of its own (:func:`_device_other_rows_bands`: ``T`` tokens of
+    one head, ``dy`` and ``z`` the gate columns of wider projections)
     launches the band's module;
     on the inputs of every draw of ``judge``, ``dx``, ``dz`` and the weight
     gradient of the band's dtype of each judged against the naive
@@ -5161,15 +5246,21 @@ def test_backward_bands_run_their_modules_on_this_device(launches, record_proper
     for role, dtype in (("bwd_bf16", torch.bfloat16), ("bwd_f32", torch.float32)):
         assert _device_packed_bands(role) == _packed_bands(arch, role, sm_count)
         assert _device_long_bands(role) == _long_bands(arch, role, sm_count)
+        others = _device_other_rows_bands(role)
+        assert others == _other_rows_bands(arch, role, sm_count)
         for band, first, last in _device_packed_bands(role) + _device_long_bands(role):
             name = loader.ROUTES[arch][band]
             for rows in sorted({first} | ({last} if last is not None else set())):
-                cases.append((band, name, rows, dtype))
+                cases.append((band, name, rows, dtype, "contiguous"))
+        for band, first, last in others:
+            name = loader.ROUTES[arch][band]
+            for rows in sorted({first} | ({last} if last is not None else set())):
+                cases.append((band, name, rows, dtype, "projection"))
 
     def run(j, s):
         draws = []
-        for band, name, rows, dtype in cases:
-            x, z, w, dy = make(rows, 1, seed=s)
+        for band, name, rows, dtype, layout in cases:
+            x, z, w, dy = make(rows, 1, layout=layout, seed=s)
             launches.clear()
             gw = torch.empty(D, dtype=dtype, device="cuda")
             dx, dz, dw = backward(dy, x, z, w, EPS, grad_weight=gw)
@@ -5532,8 +5623,11 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
     repeatable backward or its long role: ``dx``, ``dz``, the weight
     gradient, accumulated or not, and for a BF16 weight gradient
     ``compute_grad_weight=False`` (:func:`_rep_calls`; the programs without
-    the weight gradient of the two, :func:`_rep_launches`); the workspace is
-    zero after the calls."""
+    the weight gradient of the two, :func:`_rep_launches`); where the host
+    runs the fused backward (a BF16 weight gradient a row below the cut) a
+    second host call gives the same ``dx`` and ``dz`` bits and weight
+    gradients of the same dtype and shape, finite (:func:`assert_dw_repeats`:
+    they may vary); the workspace is zero after the calls."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     routes = loader.ROUTES[arch]
@@ -5541,8 +5635,9 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
     band = role + "_rep"
     rep, long = routes[band], routes[band + loader.LONG]
     # a row below the cut: the repeatable backward of an FP32 weight gradient,
-    # the fused backward of a BF16 one (its bits are not the repeatable
-    # backward's: only its launches are checked)
+    # the fused backward of a BF16 one (its bits need not be the repeatable
+    # backward's: its launches are checked, and its outputs against a second
+    # host call)
     fewer = routes["bwd_bf16_fused"] if role == "bwd_bf16" else rep
     calls = 3 if dw_dtype == torch.bfloat16 else 2
     for sm_count in (loader.device_sm_count(device_index), *LONG_BIT_SM_COUNTS):
@@ -5565,6 +5660,11 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
             host = _rep_calls(dy, x, z, w, ws, dw_dtype)
             want = _rep_launches(arch, host_module, rows, sm_count, calls)
             assert launches == want, (shape, sm_count, launches)
+            if host_module not in (rep, long):
+                # the fused backward: a second host call, the same programs
+                launches.clear()
+                again = _rep_calls(dy, x, z, w, ws, dw_dtype)
+                assert launches == want, (shape, sm_count, launches)
             for forced in (band, band + loader.LONG):
                 patch.setattr(pkg, "module_for_rows", _forcing(forced, role))
                 launches.clear()
@@ -5578,6 +5678,11 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
             assert torch.equal(a, b), f"{what}: output {i} of the long role"
             if host_module in (rep, long):
                 assert torch.equal(c, b), f"{what}: output {i} of the host's module"
+            elif c.dim() == 1:
+                # a weight gradient of the fused backward
+                assert_dw_repeats(again[i], c, varies=True, what=f"{what}: dw {i}")
+            else:
+                assert torch.equal(again[i], c), f"{what}: output {i}, host twice"
 
 
 # Layouts the kernels do not read as packed rows around this device's first
@@ -8357,18 +8462,34 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     workspace entry points, the reset and the support query.  Every band's
     module of this device that runs packed rows (:func:`_device_packed_bands`)
     and every long role's, or its program without the weight gradient, is
-    among the launches."""
+    among the launches, and so is the module of a band without packed rows
+    of its own, run on its first rows that are not packed
+    (:func:`_device_other_rows_bands`: ``dy`` and ``z`` the gate columns of
+    wider projections)."""
     forward_rows = _forward_rows()
     assert len(forward_rows) >= 3, forward_rows
     ranges = [
-        (band, first, last)
+        (band, first, last, "contiguous")
         for role in ("bwd_bf16", "bwd_f32")
         for band, first, last in _device_packed_bands(role) + _device_long_bands(role)
     ]
-    bands = [band for band, _, _ in ranges]
-    shapes = list(dict.fromkeys(_range_shape(first, last) for _, first, last in ranges))
-    cases = [make(T, H, seed=69 + i) for i, (T, H) in enumerate(shapes)]
-    repeats = [not _dw_varies(T * H) for T, H in shapes]
+    ranges += [
+        (band, first, last, "projection")
+        for role in ("bwd_bf16", "bwd_f32")
+        for band, first, last in _device_other_rows_bands(role)
+    ]
+    bands = [band for band, _, _, _ in ranges]
+    shapes = []
+    for _, first, last, layout in ranges:
+        shape = (*_range_shape(first, last), layout)
+        if shape not in shapes:
+            shapes.append(shape)
+    cases = []
+    repeats = []
+    for i, (T, H, layout) in enumerate(shapes):
+        cases.append(make(T, H, layout=layout, seed=69 + i))
+        name = _backward_module(T * H, packed=_backward_packed(T, H, layout))
+        repeats.append(not _varies(name))
     assert any(repeats), shapes
     # where the build of packed rows only runs these packed rows and no BF16
     # call launches the band's module (its weight gradient may vary), the
@@ -8376,11 +8497,12 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     # without the weight gradient (several tokens: one token of head stride
     # 128 is passed as packed rows)
     gates = []
-    for (T, H), bf16 in zip(shapes, repeats, strict=True):
-        base = _backward_module(T * H, compute_grad_weight=False)
-        nodw = _nodw_module(base, T * H, packed=_nodw_packed(T, H))
+    for (T, H, layout), bf16 in zip(shapes, repeats, strict=True):
+        packed = _backward_packed(T, H, layout)
+        base = _backward_module(T * H, packed=packed, compute_grad_weight=False)
+        nodw = _nodw_module(base, T * H, packed=_nodw_packed(T, H, layout))
         gates.append(not bf16 and _is_small(nodw))
-    assert all(T > 1 for (T, _), gate in zip(shapes, gates, strict=True) if gate)
+    assert all(T > 1 for (T, _, _), gate in zip(shapes, gates, strict=True) if gate)
     empty = torch.empty(0, 48, D, dtype=torch.bfloat16, device="cuda")
     inputs = [
         make(T, H, layout=layout, seed=72) for T, H, layout in forward_rows.values()
@@ -8462,10 +8584,12 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     assert launches == want_launches, launches
     modules = set(launches)
     assert set(forward_rows) <= modules, forward_rows
-    for (T, H), gate in zip(shapes, gates, strict=True):
-        base = _backward_module(T * H, compute_grad_weight=False)
-        nodw = _nodw_module(base, T * H, packed=_nodw_packed(T, H))
-        assert {nodw, _backward_module(T * H, torch.float32)} <= modules, (T, H)
+    for (T, H, layout), gate in zip(shapes, gates, strict=True):
+        packed = _backward_packed(T, H, layout)
+        base = _backward_module(T * H, packed=packed, compute_grad_weight=False)
+        nodw = _nodw_module(base, T * H, packed=_nodw_packed(T, H, layout))
+        f32 = _backward_module(T * H, torch.float32, packed=packed)
+        assert {nodw, f32} <= modules, (T, H, layout)
         if gate:
             base = _backward_module(T * H, packed=False, compute_grad_weight=False)
             own = _nodw_module(base, T * H, packed=False)
