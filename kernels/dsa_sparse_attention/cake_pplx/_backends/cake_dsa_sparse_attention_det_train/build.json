@@ -55,9 +55,9 @@
     }
   },
   "generator": {
-    "cake_revision": "07654a48462a1676579f0c336ffa17b72a2c1099",
+    "cake_revision": "5c6d61937eb20592637af1d202920d0942fa70cb",
     "cuda": "13.5.37",
-    "rendered_at": "2026-11-27T20:42:48Z"
+    "rendered_at": "2026-11-28T19:25:48Z"
   },
   "libraries": [
     {
@@ -1155,7 +1155,7 @@
     },
     {
       "arch": "sm_100a",
-      "closure_sha256": "cbf5b3da0c8fca28c94028278982a1b7b441924ae960f0d2691a7014cd42668d",
+      "closure_sha256": "81c2fe37e23daa7fd7a7ae858ee9e5e967f0c5d307579f50c935c30eef5cc10b",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
       "min_cuda": "12.9",
@@ -1167,7 +1167,7 @@
       "path": "aot/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_sm_100a.so",
       "sha256": {
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_binding.cu": "4954bb46a3a782ad32cf79f0aef124a3ddab09b3bd1ca9a20b00aec121953ce4",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu": "e955a577f2a34452aadf1f6dd967a3649e11805f515d9aa994211ecc3f883811"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu": "0482de498cfd9f0285b9487a44cc98f411024e510efbfc9074f1f2bdd04a9770"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu",
@@ -1176,7 +1176,7 @@
     },
     {
       "arch": "sm_103a",
-      "closure_sha256": "51a3e2ec8341dbd8a7a0579c81d26cbe795dedebec024ed067d58a0ce360172e",
+      "closure_sha256": "93d74f207907082037f94e489f283de6b9f71fe14f7ac849af7759b2ccdbf1bd",
       "entry": "run",
       "gencode": "-gencode=arch=compute_103a,code=sm_103a",
       "min_cuda": "12.9",
@@ -1186,7 +1186,7 @@
       "path": "aot/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_sm_103a.so",
       "sha256": {
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_binding.cu": "4954bb46a3a782ad32cf79f0aef124a3ddab09b3bd1ca9a20b00aec121953ce4",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu": "e955a577f2a34452aadf1f6dd967a3649e11805f515d9aa994211ecc3f883811"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu": "0482de498cfd9f0285b9487a44cc98f411024e510efbfc9074f1f2bdd04a9770"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu",
@@ -1195,7 +1195,7 @@
     },
     {
       "arch": "sm_107a",
-      "closure_sha256": "15d4bd695a30e81bcbbd62180beeadb8ba11ac987c5c99ebc8b824f98050224e",
+      "closure_sha256": "1810394ebeeca87204d78ca554a6f454a4ae52a1951aeff32ae7d5ceaee5927a",
       "entry": "run",
       "gencode": "-gencode=arch=compute_107a,code=sm_107a",
       "min_cuda": "13.5",
@@ -1205,7 +1205,7 @@
       "path": "aot/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_sm_107a.so",
       "sha256": {
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_binding.cu": "4954bb46a3a782ad32cf79f0aef124a3ddab09b3bd1ca9a20b00aec121953ce4",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu": "e955a577f2a34452aadf1f6dd967a3649e11805f515d9aa994211ecc3f883811"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu": "0482de498cfd9f0285b9487a44cc98f411024e510efbfc9074f1f2bdd04a9770"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_1893ca02d59bc5e3383a_kernel.cu",
@@ -1585,7 +1585,7 @@
     },
     {
       "arch": "sm_100a",
-      "closure_sha256": "40251b36b2af1aa47168bb1e943acc9efe5465b063aa10326e54a5aac7889bb0",
+      "closure_sha256": "6b97a796b08c52b4959db63d587d43d3d28caa500246565fdb001d41522fb15c",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
       "min_cuda": "12.9",
@@ -1597,7 +1597,7 @@
       "path": "aot/cake_dsa_h64_det_train_91a238d5123ae4182d1c_sm_100a.so",
       "sha256": {
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_binding.cu": "d998f5e7bc7cdbb6abfa527e67ed17976221f2d5ac9826d3b1266a96b3c24323",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu": "90afdc4b162a5ed8779c2e6c926c85b8de112897c6b90105bd9bd618c2741724"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu": "7c4fa3edcc3ee88e14fff76c88c0f7a52dbdc9a25a108e5d210e128050734a18"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu",
@@ -1606,7 +1606,7 @@
     },
     {
       "arch": "sm_103a",
-      "closure_sha256": "05b55b4c8d4216e9a7ed6c83f1e49271949c9f6325d70b211eceb302f203f88d",
+      "closure_sha256": "83dc4645e6ed4577f1513e1441721f361f1bb6ba32c136e76cd7fecb2c1f66be",
       "entry": "run",
       "gencode": "-gencode=arch=compute_103a,code=sm_103a",
       "min_cuda": "12.9",
@@ -1616,7 +1616,7 @@
       "path": "aot/cake_dsa_h64_det_train_91a238d5123ae4182d1c_sm_103a.so",
       "sha256": {
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_binding.cu": "d998f5e7bc7cdbb6abfa527e67ed17976221f2d5ac9826d3b1266a96b3c24323",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu": "90afdc4b162a5ed8779c2e6c926c85b8de112897c6b90105bd9bd618c2741724"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu": "7c4fa3edcc3ee88e14fff76c88c0f7a52dbdc9a25a108e5d210e128050734a18"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu",
@@ -1625,7 +1625,7 @@
     },
     {
       "arch": "sm_107a",
-      "closure_sha256": "3fdcbacb0fca57acbb0599d33220345961723bdfcd00bab5ef2fcf59c392398f",
+      "closure_sha256": "3c4d31e5dd49e30521804dbaf3c5812c16cfcd798446733477230c1f9f3674e1",
       "entry": "run",
       "gencode": "-gencode=arch=compute_107a,code=sm_107a",
       "min_cuda": "13.5",
@@ -1635,7 +1635,7 @@
       "path": "aot/cake_dsa_h64_det_train_91a238d5123ae4182d1c_sm_107a.so",
       "sha256": {
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_binding.cu": "d998f5e7bc7cdbb6abfa527e67ed17976221f2d5ac9826d3b1266a96b3c24323",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu": "90afdc4b162a5ed8779c2e6c926c85b8de112897c6b90105bd9bd618c2741724"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu": "7c4fa3edcc3ee88e14fff76c88c0f7a52dbdc9a25a108e5d210e128050734a18"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_91a238d5123ae4182d1c_kernel.cu",
