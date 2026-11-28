@@ -23,7 +23,8 @@ rows' ``dx`` before the one BF16 rounding.
 ``cake_causal_conv1d_nondet_kcp(x_local, weight, ctx)`` is the autograd entry;
 its stable entry points are the non-deterministic package's KCP facade
 :mod:`cake_pplx.cake_causal_conv1d_nondet_train_kcp`.  This module imports
-only ``hashlib``, ``weakref``, torch, torch.distributed, tvm_ffi and its own package.
+only the standard library (``hashlib``, ``threading``, ``typing``, ``weakref``), torch,
+torch.distributed, tvm_ffi and its own package.
 
 The host flow mirrors the deterministic package's
 (``cake_pplx.cake_causal_conv1d_det_train_kcp``): the same context
@@ -34,7 +35,9 @@ never stored in the context), FP32 taps only, no bias, the legacy channel tile
 rule ``cake_jit.plan(..., legacy=True)``, the same forward and head programs
 (this package's copies of the det programs: the KCP forward, its history-row
 program and the head program), the same two-launch forward (below) and the
-same exchanges, recompute handle, graph replay and multi-tensor calls.  The
+same exchanges, recompute handle, graph replay keys and multi-tensor calls
+(unlike det, this package never builds or caches its host state inside a
+capture: see the CUDA-graph replay section comment).  The
 difference is the backward after the head program, which overlaps the halo
 exchange (:func:`_bwd_overlap`):
 
@@ -79,16 +82,19 @@ changes.
 
 The plan of the main program is :func:`kcp_jit.dyn_plan` with the call's
 world size and the device's architecture (units of ``M`` tokens, ``P`` lanes per
-2048-channel tile, one CTA per SM).  A call that reserves SMs
-(``bwd_reserve_sms >= 1``), has more than
-:data:`kcp_jit.DYN_MAX_CHANNELS` channels or no token runs the one-program
+2048-channel tile, one CTA per SM).  A rank without tokens launches no main
+program: it joins the exchange and zeroes its ``dweight``.  A call that reserves
+SMs (``bwd_reserve_sms >= 1``) or has more than
+:data:`kcp_jit.DYN_MAX_CHANNELS` channels runs the one-program
 backward (kind ``kcp_bwd``) after the wait instead: one ordinary launch whose
 CTAs add their FP32 ``dweight`` CTA rows into the zeroed FP32 accumulators
 ``acc`` (``[C, 4]``) with unordered global reductions; the last CTA of each
 channel tile (a ticket on its ``work`` counter) stores the rank-local FP32
 ``dweight`` partial and zeroes the tile's accumulators and counter.  On the
 keys of the L1o route table (:func:`kcp_jit.l1o_route`: measured devices, world
-sizes, channels and tokens on the rank; never ``dweight_sum="fp32_pair"``) the
+sizes, channels and tokens on the rank, and for a key of
+:data:`kcp_jit.L1O_ROUTE_FORMS` the call form: single or multi call and the
+partition layout; never ``dweight_sum="fp32_pair"``) the
 overlapped backward launches that one-program backward in place of
 ``kcp_bwd_dyn``, before the wait, with every ``tail_row_off`` entry ``-1`` and
 :data:`kcp_jit.L1O_RESERVE_SMS` SMs left free; its tail-row program then waits
@@ -163,7 +169,7 @@ with their positional argument plans -- is computed once per context and
 reused, and the kernels launch through a raw-stream FFI context of the current
 stream (no ``torch.cuda.Stream`` object per launch).  ``_HOST_CACHE`` is keyed
 on the context object's identity (the entry pins the context) and, inside it,
-on ``(kind, S, C, device, cu_seqlens_local_cpu)`` -- host integers of the
+on ``(kind, S, C, device, cu_seqlens_local_cpu)`` (the backward's also on its call form) -- host integers of the
 context and the shapes of the call, never a tensor's contents; it holds at most
 ``HOST_CACHE_MAX = 64`` contexts (the oldest dropped) and
 :func:`cake_causal_conv1d_nondet_train_kcp_host_cache_clear` empties it; ``_FFI_DEVICES`` caches the FFI device per
@@ -186,7 +192,7 @@ CTAs, each carrying a whole token stream, then run in a second wave.  The
 program derives its token streams and ticket count from ``gridDim``, so ``dx``
 keeps its bits and ``dweight`` sums the same terms in other partial sums.  By
 default this grid serves the calls the overlapped backward does not run (more
-than ``DYN_MAX_CHANNELS`` channels, no tokens).  On a key of the L1o route
+than ``DYN_MAX_CHANNELS`` channels).  On a key of the L1o route
 table the default call launches ``kcp_bwd`` before the wait with the reserve
 ``kcp_jit.L1O_RESERVE_SMS[arch]`` (3 on sm_100a, 10 on sm_103a; 0 on sm_107a,
 where the grid is the full one).
@@ -235,8 +241,12 @@ direction instead of ``n``: the tensors' send rows travel side by side in one ``
 when the backward runs the overlapped pair with more than one rank and all the tensors share one width, the tail-row
 programs read their rows in place in the received pool, and otherwise each tensor's rows are copied out into its own
 contiguous pool; each tensor then runs the single call's kernels with the single call's
-arguments (the tail-row program with its rows' offsets in the pool), so outputs and ``dx`` are bitwise one single
-call per tensor (``dweight`` is each tensor's own unordered partial).
+arguments (the tail-row program with its rows' offsets in the pool), except on a key of
+``kcp_jit.L1O_ROUTE_FORMS``, where the call form (single or multi, partition layout) selects the backward's main
+program (at the VR200 keys a contiguous multi call of two or more tensors runs the one-program ``kcp_bwd`` and the
+single call of the same tensor ``kcp_bwd_dyn``; a multi call of one tensor takes the single form); outputs and ``dx``
+are bitwise one single call per tensor either way (``dweight`` is each
+tensor's own unordered partial).
 One recompute handle serves the whole call (its ``"conv"`` entry holds the ``n`` pools).  The multi path always
 uses the trimmed host path's per-context cache (the ``host_trim`` test knob selects the single call's path only).
 """
@@ -244,6 +254,7 @@ uses the trimmed host path's per-context cache (the ``host_trim`` test knob sele
 from __future__ import annotations
 
 import hashlib
+import threading
 import weakref
 from typing import Any, Optional
 
@@ -778,11 +789,17 @@ def _handle_hist(
 # once) and replay the graph on every later call of the key: the send rows (gathered, or the slice of ``x``), the ``all_to_all_single``,
 # its wait and the kernels with the same arguments in the same order (``y`` / ``hist`` / ``dx`` bitwise the eager result; ``dweight``
 # summed in plain FP32 words, as the eager call, in an unordered cross-CTA order) and no host work between them.  Any other key
-# runs eagerly (silent fallback); a rank without tokens is never captured.  A replayed call returns the graph's static
-# tensors (detached): the next replay of the key overwrites them, so a framework must keep its inputs pointer-stable and
-# consume the outputs before the next call of the same layer.  This module keeps its own cache (no import of the KDA
-# host module); ``GRAPH_STATS`` counts the events and ``LAST_CALL[kind]`` says how the last forward / backward ran
-# (keyword or knob).  Every captured graph keeps its fresh tensors in a private pool (one per cached key; at most
+# runs eagerly (silent fallback); a rank without tokens is never captured.  The host state of the trimmed path (its
+# host-cache entry and all ``-1`` tables) is never built inside these captures: a call that would build it (after a
+# host-cache clear or eviction) runs eagerly instead, and the key's next call is captured if its host state is still
+# cached then (a key whose state is evicted again before each call keeps running eagerly; each such call also pays
+# the capture's setup, a device synchronize and an empty capture).  Inside a capture by the caller (its own
+# ``torch.cuda.graph`` around a call) a call without cached host state builds that state for itself only, as nodes of
+# the caller's graph, and caches nothing (:func:`_host_cache_entry`).  A replayed call returns the
+# graph's static tensors (detached): the next replay of the key overwrites them, so a framework must keep its inputs
+# pointer-stable and consume the outputs before the next call of the same layer.  This module keeps its own cache (no
+# import of the KDA host module); ``GRAPH_STATS`` counts the events and ``LAST_CALL[kind]`` says how the last forward
+# / backward ran (keyword or knob).  Every captured graph keeps its fresh tensors in a private pool (one per cached key; at most
 # GRAPH_CACHE_MAX keys, the oldest dropped first); ``cake_causal_conv1d_nondet_train_kcp_graph_cache_clear()`` releases them and must run before
 # ``torch.distributed.destroy_process_group()`` (a graph holding the NCCL collective blocks ``ncclCommDestroy``).
 
@@ -831,10 +848,12 @@ LAST_CALL: dict[str, dict[str, Any]] = {}
 
 # -- the trimmed host path (host_trim=1): the per-context host state of the eager halo calls.  ``_HOST_CACHE[id(ctx)]`` holds the
 # context (pinned, so its id cannot be reused) and one entry per ``(kind, S, C, device, cu_seqlens_local_cpu)`` (the
-# forward's also per effective ``(sr, overlap)`` of :func:`_fwd_form`): the
+# forward's also per effective ``(sr, overlap)`` of :func:`_fwd_form`; the backward's also per call form of
+# :func:`_bwd_form`, reserve, ``dweight_sum="fp32_pair"`` and ``bwd_route`` knob, :func:`_bwd_host`): the
 # validated context tables and tensors (``cu``, ``hist_row_off``, ...), the plan scalars, the record names, the loaded
 # modules with their positional argument plans and grids.  Everything in an entry derives from host integers of the
 # context and the shapes of the call; no tensor content is read.  At most HOST_CACHE_MAX contexts (the oldest dropped).
+# Entries are built and cached outside CUDA Graph captures only (:func:`_host_cache_entry`).
 HOST_CACHE_MAX = 64
 _HOST_CACHE: dict[int, tuple[Any, dict[tuple, dict[str, Any]]]] = {}
 _FFI_DEVICES: dict[int, Any] = {}
@@ -846,21 +865,66 @@ _BWD_STREAMS = True
 _STREAMS: dict[tuple[int, int], torch.cuda.Stream] = {}
 
 
+class _HostCacheMiss(RuntimeError):
+    """Host state missing inside :func:`_graph_run`'s capture (:func:`_capture_miss`): :func:`_graph_run` drops that
+    capture and runs the call eagerly, which builds the state; the key's next call with its host state cached is
+    captured."""
+
+
+# ``active`` while :func:`_graph_run` captures a call on this thread
+_GRAPH_CAPTURE = threading.local()
+
+
+def _capturing() -> bool:
+    """Whether the current CUDA stream is capturing a CUDA Graph (the caller's own ``torch.cuda.graph`` or
+    :func:`_graph_run`'s capture); ``False`` without CUDA."""
+    return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+
+
+def _capture_miss() -> None:
+    """Raise :class:`_HostCacheMiss` when :func:`_graph_run` is capturing a call on this thread and the call is about
+    to build host state (a host-cache entry and its all ``-1`` device tables): :func:`_graph_run` then drops the
+    capture and runs the call eagerly.  A capture by the caller is never raised into (:func:`_host_cache_entry`)."""
+    if getattr(_GRAPH_CAPTURE, "active", False) and _capturing():
+        raise _HostCacheMiss("the call's host state is not cached; it is built outside the capture")
+
+
 def _host_cache_entry(ctx: Any, key: tuple) -> dict[str, Any]:
-    """The (possibly empty, to be filled) host-cache entry of ``ctx`` under ``key``."""
+    """The host-cache entry of ``ctx`` under ``key``: a filled entry when cached, else an empty one for the caller to
+    fill.  Host state (an entry and its all ``-1`` device tables) is cached only when built outside a CUDA Graph
+    capture: built inside one, a table holds its values only after a replay, so a capture that failed or was never
+    replayed would leave a cached table whose fill never ran.  So a missing or empty entry inside :func:`_graph_run`'s
+    capture raises :class:`_HostCacheMiss` (:func:`_capture_miss`: the call runs eagerly instead), and inside a capture
+    by the caller it is an empty entry of this call only, never cached: the call builds its state inside the caller's
+    capture (its tables are filled by nodes of the caller's graph, before the launches that read them) and the next
+    call outside a capture builds and caches its own.  Every call of the trimmed path asks here before any exchange,
+    fork or launch, so no miss is raised between a fork and its join."""
     hit = _HOST_CACHE.get(id(ctx))
-    if hit is None or hit[0] is not ctx:
+    cached = hit is not None and hit[0] is ctx
+    entry = hit[1].get(key) if cached else None
+    if entry:
+        return entry
+    _capture_miss()
+    if _capturing():
+        return {}
+    if not cached:
         if len(_HOST_CACHE) >= HOST_CACHE_MAX:
             del _HOST_CACHE[next(iter(_HOST_CACHE))]
         hit = _HOST_CACHE[id(ctx)] = (ctx, {})
-    entry = hit[1].get(key)
     if entry is None:
         entry = hit[1][key] = {}
     return entry
 
 
 def cake_causal_conv1d_nondet_train_kcp_host_cache_clear() -> int:
-    """Drop the trimmed host path's per-context cache; returns the number of contexts dropped."""
+    """Drop the trimmed host path's per-context cache; returns the number of contexts dropped.
+
+    A graph that the caller captured (``torch.cuda.graph`` around a call) while the call's host state was cached
+    reads the cached all ``-1`` tables, and only this cache keeps them alive: do not replay such a graph after this
+    clear, or after the cache dropped the context (it keeps the ``HOST_CACHE_MAX`` = 64 most recently added contexts;
+    a call on a cached context does not refresh it).  The cached tables are filled on the stream of the eager call
+    that built them, and a call on another stream reads them without waiting for that fill: using one context from
+    several streams at once is not supported yet."""
     n = len(_HOST_CACHE)
     _HOST_CACHE.clear()
     return n
@@ -1052,6 +1116,7 @@ def _dyn_host(
     device_index: int,
     pair: bool = False,
     world_size: Optional[int] = None,
+    form: Optional[tuple[str, str]] = None,
 ) -> dict[str, Any]:
     """The overlapped backward's host state of a call: the main program's launch plan over :func:`dyn_plan`'s
     ``n_ctas`` CTAs, its work-plan scalars, accumulator layout and tile-word count, the all ``-1`` table it runs with as
@@ -1059,10 +1124,13 @@ def _dyn_host(
     :func:`head_grid` (``None`` when the rank receives no tail row: the main program then writes every row as the
     single program does).  ``pair``: the main program is the ``kcp_bwd_dyn_pair`` route's (same plan and workspace).
     ``world_size``: the call's context-parallel world size (:func:`dyn_plan`'s context-parallel unit table, and with
-    ``arch`` its measured parts).  A call on a key of the L1o route table (:func:`kcp_jit.l1o_route`; never a ``pair``
-    call) gets the one-program backward's state instead (:func:`_l1o_host`, ``"l1o": True``)."""
+    ``arch`` its measured parts).  ``form``: the call's ``(entry, layout)`` (:func:`_bwd_form`; ``None`` takes no
+    per-form key).  A call on a key of the L1o route table (:func:`kcp_jit.l1o_route`, with ``form`` for its per-form
+    keys; never a ``pair`` call) gets the one-program backward's state instead (:func:`_l1o_host`, ``"l1o": True``)."""
     if not pair:
-        reserve = l1o_route(arch, _loader.sm_count(device_index), world_size, S, C)
+        reserve = l1o_route(
+            arch, _loader.sm_count(device_index), world_size, S, C, form=form
+        )
         if reserve is not None:
             return _l1o_host(
                 arch,
@@ -1102,10 +1170,11 @@ def _l1o_host(
     device_index: int,
     reserve: int,
 ) -> dict[str, Any]:
-    """The L1o route's host state of a call (:data:`kcp_jit.L1O_ROUTE`): the one-program backward's (kind ``kcp_bwd``)
-    launch plans over :func:`_bwd_grid` with ``reserve`` SMs left free, its plan scalars and accumulator layout, the
-    all ``-1`` table it runs with as ``tail_row_off`` (it writes every row, as at a document end), and the tail-row
-    program's launch plan as in :func:`_dyn_host` (``None`` when the rank receives no tail row)."""
+    """The L1o route's host state of a call (a key of :data:`kcp_jit.L1O_ROUTE`, or of :data:`kcp_jit.L1O_ROUTE_FORMS`
+    in a listed call form): the one-program backward's (kind ``kcp_bwd``) launch plans over :func:`_bwd_grid` with
+    ``reserve`` SMs left free, its plan scalars and accumulator layout, the all ``-1`` table it runs with as
+    ``tail_row_off`` (it writes every row, as at a document end), and the tail-row program's launch plan as in
+    :func:`_dyn_host` (``None`` when the rank receives no tail row)."""
     names = selected_modules(arch, KCP_BWD, C=C, S=S)
     record = _loader.MODULES[names[0]]
     scalars = plan(S, C, n_frag, geometry=record["grid_rule"]["geometry"], legacy=True)
@@ -1519,8 +1588,13 @@ def _graph_run(
 ) -> tuple:
     """Run ``body()`` under the graph mode (keyword or knob): replay the key's graph, or capture this call (the key's second), or run eagerly
     (the key's first call, a key whose capture failed, or a call that is never captured).  Returns the results.
-    ``LAST_CALL[kind]`` holds what the body recorded (the forward's launch form; a replay repeats the captured call's)
-    and the graph event."""
+    A capture whose call finds its host state missing (:class:`_HostCacheMiss`: a host-cache clear or eviction since
+    the key's eager call) is dropped without disabling the key: the call runs eagerly, which rebuilds that state, and
+    the key's next call is captured if its host state is still cached then.  A dropped capture costs the capture's
+    setup (``torch.cuda.graph`` synchronizes the device, collects garbage and empties the allocator cache) and ends an
+    empty capture (a torch build may warn that the graph is empty; with warnings raised as errors that warning disables
+    the key).  ``LAST_CALL[kind]`` holds what the body recorded (the forward's launch form; a replay repeats the
+    captured call's) and the graph event."""
     if entry is not None and entry.graph is not None:
         entry.graph.replay()
         GRAPH_STATS["replay"] += 1
@@ -1536,8 +1610,14 @@ def _graph_run(
     if entry is not None and entry.seen > 0 and entry.disabled is None:
         g = torch.cuda.CUDAGraph()
         try:
-            with torch.cuda.graph(g, capture_error_mode="thread_local"):
-                result = body()
+            _GRAPH_CAPTURE.active = True
+            try:
+                with torch.cuda.graph(g, capture_error_mode="thread_local"):
+                    result = body()
+            finally:
+                _GRAPH_CAPTURE.active = False
+        except _HostCacheMiss:
+            pass  # the eager call below builds the host state; a later call of the key captures
         except Exception as exc:  # noqa: BLE001 - the failure is recorded; the call runs eagerly below
             entry.disabled = f"{type(exc).__name__}: {str(exc)[:200]}"
             GRAPH_STATS["fallback"] += 1
@@ -1815,7 +1895,9 @@ def _fwd_host(
     is cached per ``(ctx, S, C, device, cu_seqlens_local_cpu, sr, overlap)`` (:func:`_fwd_form` of the device's
     architecture, of the multi entry's sets with ``multi``; both kept in the entry): the validated ``cu`` /
     ``hist_index`` / ``hist_row_off`` tables, the halo splits, the send slice (:func:`_send_slice`), the main
-    program's record, its plan scalars, grid and counter words, the loaded module with its argument plan."""
+    program's record, its plan scalars, grid and counter words, the loaded module with its argument plan, and for the
+    overlapped ``kcp_fwd`` form the main program's all ``-1`` ``no_hist`` table (:func:`_fwd_main` ``deferred``; made
+    at any world size, since the call takes the deferred launch whenever its exchange returns work)."""
 
     S, C, x_flat = _tokens(x, "x_local", device=device)
     w = _weight(weight, C, device=device)
@@ -1882,6 +1964,13 @@ def _fwd_host(
                 )
                 fresh["words"] = 0
                 fresh["launch"] = _launch_plan(name, grid, device_index)
+                if overlap:
+                    # the overlapped kcp_fwd main program's all -1 hist_row_off (:func:`_fwd_main` ``deferred``),
+                    # made with the entry, so that the call builds no host state between its exchange and the wait;
+                    # at any world size: the deferred launch follows the exchange's work, not the context's ranks
+                    fresh["no_hist"] = torch.full(
+                        (n_frag, HALO), -1, dtype=torch.int32, device=device
+                    )
             fresh["scalars"] = _scalars(scalars)
             fresh["device_index"] = device_index
         e.update(fresh)
@@ -1953,18 +2042,6 @@ def _zero_history_plan(
     return module, record["ffi_entry"], tuple(plan_)
 
 
-def _no_hist(e: dict[str, Any], device: torch.device) -> torch.Tensor:
-    """The overlapped forward's all ``-1`` ``hist_row_off`` of the ``kcp_fwd`` main program (int32 ``[n_frag, 3]``),
-    made at the host-cache entry's first overlapped ``kcp_fwd`` call, then reused (a captured graph pins the entry, so
-    the table outlives a host-cache clear)."""
-    table = e.get("no_hist")
-    if table is None:
-        table = e["no_hist"] = torch.full(
-            (e["n_frag"], HALO), -1, dtype=torch.int32, device=device
-        )
-    return table
-
-
 def _fwd_main(
     e: dict[str, Any],
     x_flat: torch.Tensor,
@@ -1981,9 +2058,10 @@ def _fwd_main(
     """Launch the main forward program of a call with ``S > 0`` (no wait).  The single-rank ``fwd`` route program
     (``e["sr"]``) reads no history row: it writes every fragment as a document of its own, taking its token chunks
     from ``counters``.  The ``kcp_fwd`` program reads ``hist`` through the context's ``hist_row_off``; ``deferred``
-    (the overlapped forward's main launch, before the exchange's wait): every ``hist_row_off`` entry ``-1`` and ``x``
-    as the (unread) pool, so it reads no received row and writes a continuing fragment's first rows as at a document
-    start (:func:`_fwd_repair` writes them again after the wait); ``hist`` is then not used."""
+    (the overlapped forward's main launch, before the exchange's wait): the entry's all ``-1`` ``no_hist`` table (made
+    by :func:`_fwd_host` with the entry) as ``hist_row_off`` and ``x`` as the (unread) pool, so it reads no received
+    row and writes a continuing fragment's first rows as at a document start (:func:`_fwd_repair` writes them again
+    after the wait); ``hist`` is then not used."""
     values: dict[str, Any] = {
         "x": x_flat,
         "w": w,
@@ -1998,7 +2076,7 @@ def _fwd_main(
         values["enable_pdl"] = 0
     elif deferred:
         values["hist"] = x_flat
-        values["hist_row_off"] = _no_hist(e, device)
+        values["hist_row_off"] = e["no_hist"]
     else:
         values["hist"] = (
             hist if hist.shape[0] else _pool(0, C, dtype=torch.bfloat16, device=device)
@@ -2366,6 +2444,7 @@ def _kcp_backward(
             device_index=device_index,
             pair=pair,
             world_size=int(ctx.world_size),
+            form=_bwd_form(ctx, 1),
         )
         dx2 = dx_out.view(S, C)
         common = {
@@ -2439,6 +2518,15 @@ def _kcp_backward(
     return dx_out, dw_out
 
 
+def _bwd_form(ctx: Any, n_tensors: int) -> tuple[str, Optional[str]]:
+    """A backward call's form for the L1o route's per-form keys (:data:`kcp_jit.L1O_ROUTE_FORMS`): ``("multi",
+    layout)`` for a multi call of two or more tensors, else ``("single", layout)``, with the layout of the context's
+    partition (``None`` without one).  Host values only."""
+
+    layout = getattr(getattr(ctx, "partition", None), "layout", None)
+    return ("multi" if int(n_tensors) > 1 else "single", None if layout is None else str(layout))
+
+
 def _bwd_host(
     x: torch.Tensor,
     weight: torch.Tensor,
@@ -2451,9 +2539,11 @@ def _bwd_host(
     device: torch.device,
     reserve: int = RESERVE_DEFAULT,
     pair: bool = False,
+    n_tensors: int = 1,
 ) -> tuple[Any, ...]:
     """The trimmed backward's operand checks, outputs and host-cache entry: ``(S, C, x_flat, w, dy_flat, hist_t,
-    dx_out, dw_out, entry)``.  The entry is cached per ``(ctx, S, C, device, cu_seqlens_local_cpu, reserve)`` (and
+    dx_out, dw_out, entry)``.  The entry is cached per ``(ctx, S, C, device, cu_seqlens_local_cpu, form, reserve)``
+    (``form`` = :func:`_bwd_form` of the call's ``n_tensors``; and
     ``pair``, the ``dweight_sum="fp32_pair"`` main program, when set; and
     the ``bwd_route`` test knob when not the default): the tables, the head grid, and either the overlapped
     backward's state (``entry["dyn"]``, :func:`_dyn_host`) or the backward records, plan scalars, the accumulator
@@ -2477,7 +2567,8 @@ def _bwd_host(
             dweight, "dweight", shape=(C, WIDTH), dtype=torch.float32, device=device
         )
     )
-    key: tuple = ("bwd", S, C, str(device), tuple(ctx.cu_seqlens_local_cpu))
+    form = _bwd_form(ctx, n_tensors)
+    key: tuple = ("bwd", S, C, str(device), tuple(ctx.cu_seqlens_local_cpu), form)
     if reserve:
         key += (reserve,)
     if pair:
@@ -2552,6 +2643,7 @@ def _bwd_host(
                 device_index=device_index,
                 pair=pair,
                 world_size=int(ctx.world_size),
+                form=form,
             )
         elif S != 0:
             names = selected_modules(arch, KCP_BWD, C=C, S=S)
@@ -2974,7 +3066,9 @@ def cake_causal_conv1d_nondet_kcp(
         ``None`` (the shipped default ``GRAPH_DEFAULT`` = ``"off"``, the eager path) or ``"replay"``: keyed CUDA-graph
         capture / replay of this call.  The first call of a validity key (this
         context, its world size, and the shape / stride / dtype / data pointer of ``x_local`` and ``weight``) runs
-        eagerly, the second is captured, every later one replays the graph (bitwise the eager result).  Requirements:
+        eagerly, the second is captured if the call's host state is still cached then (else it runs eagerly and the
+        key's next call is captured; see the CUDA-graph replay section comment), every later one replays the graph
+        (bitwise the eager result).  Requirements:
         pointer-stable operands and the same ``CakeKDADetKcpContext`` per layer, outputs consumed before the next call of the
         same layer (a replay overwrites the graph's static tensors); any other key runs eagerly (``GRAPH_STATS``,
         ``LAST_CALL``).  Each cached key pins a private memory pool (at most ``GRAPH_CACHE_MAX`` keys); call
@@ -2998,7 +3092,7 @@ def cake_causal_conv1d_nondet_kcp(
     bwd_reserve_sms : int, optional
         ``None`` (default) = ``RESERVE_DEFAULT`` = 0: the default route (the overlapped pair; on a key of the L1o
         route table the one-program backward before the wait with ``kcp_jit.L1O_RESERVE_SMS`` SMs free: 3 on B200,
-        10 on GB300, 0 on VR200; above ``DYN_MAX_CHANNELS`` channels or without tokens the one-program backward
+        10 on GB300, 0 on VR200; above ``DYN_MAX_CHANNELS`` channels the one-program backward
         after the wait on the grid of :func:`_bwd_grid`).  ``K >= 1``: the one-program backward runs after the wait
         and launches its single-wave grid less ``K x ctas_per_sm`` CTAs, so it stays one wave while kernels of other
         streams hold up to ``K`` SMs; it costs the unloaded backward the work of ``K`` SMs.  On a B200 / GB300 key
@@ -3462,7 +3556,19 @@ def _kcp_backward_multi(
     device = _require_tensor(xs[0], "xs[0]").device
     _wait_ready(ctx)
     calls = [
-        _bwd_host(x, w, ctx, dy, h, dx=dx, dweight=dw, device=device, reserve=reserve, pair=pair)
+        _bwd_host(
+            x,
+            w,
+            ctx,
+            dy,
+            h,
+            dx=dx,
+            dweight=dw,
+            device=device,
+            reserve=reserve,
+            pair=pair,
+            n_tensors=len(xs),
+        )
         for x, w, dy, h, dx, dw in zip(
             xs, weights, dys, hists, dxs, dweights, strict=True
         )

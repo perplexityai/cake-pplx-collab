@@ -29,7 +29,13 @@ every ``tail_row_off`` entry ``-1``, and the tail-row program on the side stream
 - key rows (a measured part only: the device's (architecture, SM count) is a key of ``kcp_jit.L1O_ROUTE``): the
   shipped route on a real key (C 512 at the smallest listed token count of the world size; W 2 and 4, and 8 on
   B200), the single forms of the first tensor and the multi forms of all tensors (one width at W 2, a key tensor
-  beside a non-key tensor at W 4), against the same calls with the route off (``kcp.l1o_route`` returning ``None``).
+  beside a non-key tensor at W 4), against the same calls with the route off (``kcp.l1o_route`` returning ``None``);
+- per-form rows (from 0.2.27): forced, the route applies to the forced channel counts in the listed call forms only
+  (``kcp._bwd_form``: single or multi call and the partition layout), so one process routes the multi calls of a
+  ``(W, C, S)`` and not its single calls, or the reverse; and on a measured part with a key of
+  ``kcp_jit.L1O_ROUTE_FORMS`` that lists contiguous multi calls at W 2, the shipped route on that key with two tensors
+  (the multi forms take the L1o state, the first tensor's single forms keep the overlapped pair).  Both run the single
+  forms of the first tensor and the multi forms of all tensors, against the route off.
 
 Every draw runs each form with the route and without it.  ``y``, ``dx`` and the checkpointed ``dx`` of every form
 with the route must equal the call without it bit for bit (``dx`` does not depend on the route); ``dweight`` is
@@ -53,6 +59,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from typing import Optional
 
 import pytest
 import torch
@@ -92,6 +99,17 @@ KEY_ROWS = {
     "w4": (4, "zigzag", (512, 256)),
     "w8": (8, "contiguous", (512,)),
 }
+# Forced per-form rows: (row, the channel counts the route is forced on, the call forms it is forced in).  The first
+# routes its three-tensor calls and not its single calls; the second its single zigzag calls and not its multi calls
+# (the listed multi form is contiguous).
+FORCED_FORM_ROWS = [
+    (((1500, 2600, 900), 2, "contiguous", (512, 512, 512)), (512,), frozenset({("multi", "contiguous")})),
+    (((6000,), 2, "zigzag", (256, 256)), (256,), frozenset({("single", "zigzag"), ("multi", "contiguous")})),
+]
+# Per-form key rows: (W, layout, tensor count, the call form the key must list); C and S from the key.
+KEY_FORM_ROWS = {
+    "w2_multi": (2, "contiguous", 2, ("multi", "contiguous")),
+}
 # The forms of ``dweight_sum="fp32_pair"`` calls (never routed).
 PAIR_FORMS = ("pair", "multi_pair")
 
@@ -102,8 +120,22 @@ class _Route:
     channel counts) and drops the host and graph caches, whose keys do not name the route.  The spy records
     ``(form, C, S, l1o)`` per ``kcp._launch_dyn`` call and delays each L1o launch on the caller's stream."""
 
-    def __init__(self, conv_kcp, kcp_jit, device, W: int, forced: tuple[int, ...]) -> None:
+    def __init__(
+        self,
+        conv_kcp,
+        kcp_jit,
+        device,
+        W: int,
+        forced: tuple[int, ...],
+        *,
+        layout: str = "contiguous",
+        n_tensors: int = 1,
+        forced_forms: frozenset = frozenset(),
+        real_forms: Optional[frozenset] = None,
+    ) -> None:
         self.kcp, self.jit, self.W, self.forced = conv_kcp, kcp_jit, W, forced
+        self.layout, self.n_tensors = layout, n_tensors
+        self.forced_forms, self.real_forms = frozenset(forced_forms), real_forms
         self.arch = conv_kcp._device_arch(device)
         self.sms = int(kcp_jit.sm_count(device.index))
         self.real_route, self.real_dyn = conv_kcp.l1o_route, conv_kcp._launch_dyn
@@ -132,42 +164,65 @@ class _Route:
 
     def use(self, mode: str) -> None:
         reserve = self.jit.L1O_RESERVE_SMS[self.arch]
-        forced = set(self.forced)
+        forced, forms = set(self.forced), self.forced_forms
 
-        def off(arch, sms, world_size, S, C):
+        def off(arch, sms, world_size, S, C, form=None):
             return None
 
-        def force(arch, sms, world_size, S, C):
+        def force(arch, sms, world_size, S, C, form=None):
             ok = arch is not None and world_size is not None and int(C) in forced
             return reserve if ok else None
 
-        self.kcp.l1o_route = {"off": off, "real": self.real_route, "forced": force}[mode]
+        def force_forms(arch, sms, world_size, S, C, form=None):
+            ok = form is not None and tuple(form) in forms
+            return force(arch, sms, world_size, S, C) if ok else None
+
+        self.kcp.l1o_route = {"off": off, "real": self.real_route, "forced": force, "forced_forms": force_forms}[mode]
         self.kcp.cake_causal_conv1d_nondet_train_kcp_host_cache_clear()
         self.kcp.cake_causal_conv1d_nondet_train_kcp_graph_cache_clear()
         self.mode, self._form = mode, ""
         self.seen.clear()
         self.forms_run.clear()
 
+    def call_form(self, form: str) -> tuple[str, str]:
+        """The backward call form (``kcp._bwd_form``) of a form run: ``("multi", layout)`` for a multi call of two or
+        more tensors, else ``("single", layout)``."""
+
+        multi = form.startswith("multi") and self.n_tensors > 1
+        return ("multi" if multi else "single", self.layout)
+
+    def listed(self, form: str) -> bool:
+        """Whether the current mode routes the call form of ``form`` at all (forced and all-form key rows: every
+        form; per-form rows: the listed call forms)."""
+
+        if self.mode == "forced_forms":
+            return self.call_form(form) in self.forced_forms
+        if self.mode == "real" and self.real_forms is not None:
+            return self.call_form(form) in self.real_forms
+        return self.mode != "off"
+
     def expected(self, form: str, C: int, S: int) -> bool:
         """Whether a main-program launch of ``form`` takes the L1o state in the current mode."""
 
         if form in PAIR_FORMS or self.mode == "off":
             return False
-        if self.mode == "forced":
-            return C in self.forced
-        return self.real_route(self.arch, self.sms, self.W, S, C) is not None
+        if self.mode in ("forced", "forced_forms"):
+            return C in self.forced and self.listed(form)
+        return self.real_route(self.arch, self.sms, self.W, S, C, form=self.call_form(form)) is not None
 
     def check(self) -> tuple[bool, list]:
         """Every recorded launch took the expected state, and every form run launched a main program (every rank of
-        these rows has tokens): with the route, at least one in the L1o state in each form but the ``fp32_pair``
-        ones."""
+        these rows has tokens): with the route, at least one in the L1o state in each form the mode routes but the
+        ``fp32_pair`` ones (none in the call forms a per-form row does not list)."""
 
         bad = [s for s in self.seen if s[3] != self.expected(s[0], s[1], s[2])]
         launched = {s[0] for s in self.seen}
         routed = {s[0] for s in self.seen if s[3]}
         missing = [f for f in self.forms_run if f not in launched]
         if self.mode != "off":
-            missing += [f"{f}:no-l1o" for f in self.forms_run if f not in PAIR_FORMS and f not in routed]
+            missing += [
+                f"{f}:no-l1o" for f in self.forms_run if f not in PAIR_FORMS and self.listed(f) and f not in routed
+            ]
         return not bad and not missing, bad[:4] + missing[:4]
 
     def restore(self) -> None:
@@ -321,10 +376,14 @@ def _listed(value) -> list:
     return list(value) if isinstance(value, list) else [value]
 
 
-def _run_rank(rank: int, W: int, row, forced, kind: str, port: int, result_dir, local_id: int) -> dict:
-    """One rank of a forced row (``kind`` ``"single"`` / ``"multi"``: the route ``"forced"`` against ``"off"``) or a
-    key row (``kind`` ``"key"``: ``"real"`` against ``"off"``, the single forms of the first tensor and the multi
-    forms of all tensors)."""
+def _run_rank(
+    rank: int, W: int, row, forced, kind: str, port: int, result_dir, local_id: int, forms=None
+) -> dict:
+    """One rank of a forced row (``kind`` ``"single"`` / ``"multi"``: the route ``"forced"`` against ``"off"``), a
+    forced per-form row (``kind`` ``"forms"``: ``"forced_forms"`` on the call forms ``forms`` against ``"off"``) or a
+    key row (``kind`` ``"key"``: ``"real"`` against ``"off"``; ``forms`` the listed call forms of a per-form key, else
+    ``None``).  The per-form and key rows run the single forms of the first tensor and the multi forms of all
+    tensors."""
 
     import cake_pplx.cake_causal_conv1d_nondet_train_kcp as kcp_api
     from cake_pplx._backends.cake_causal_conv1d_nondet_train import (
@@ -338,8 +397,18 @@ def _run_rank(rank: int, W: int, row, forced, kind: str, port: int, result_dir, 
     flags: dict[str, bool] = {}
     info: dict[str, object] = {"T_r": int(ctx.T_r), "tail_rows": int(ctx.halo.n_tail_rows)}
     world = _WorldJudge(W, row, rank, part, cu, device, flags, info)
-    route = _Route(conv_kcp, kcp_jit, device, W, tuple(forced))
-    on = "real" if kind == "key" else "forced"
+    route = _Route(
+        conv_kcp,
+        kcp_jit,
+        device,
+        W,
+        tuple(forced),
+        layout=row[2],
+        n_tensors=len(row[3]),
+        forced_forms=frozenset(forms or ()) if kind == "forms" else frozenset(),
+        real_forms=frozenset(forms) if kind == "key" and forms is not None else None,
+    )
+    on = {"key": "real", "forms": "forced_forms"}.get(kind, "forced")
     info.update(arch=route.arch, sms=route.sms, mode=on)
     state = {"bits": True, "route_on": True, "route_off": True, "replayed": True}
     detail: dict[str, list] = {"bits": [], "route": [], "graph": []}
@@ -347,9 +416,9 @@ def _run_rank(rank: int, W: int, row, forced, kind: str, port: int, result_dir, 
     def forms(p, mode):
         route.use(mode)
         found = []
-        if kind in ("single", "key"):
+        if kind in ("single", "key", "forms"):
             found.append(_single_forms(conv_kcp, kcp_api, ctx, device, route, p.xs[0], p.ws[0], p.dys[0]))
-        if kind in ("multi", "key"):
+        if kind in ("multi", "key", "forms"):
             found.extend(_multi_forms(conv_kcp, kcp_api, ctx, device, route, p.xs, p.ws, p.dys))
         ok, why = route.check()
         key = "route_on" if mode == on else "route_off"
@@ -383,7 +452,7 @@ def _run_rank(rank: int, W: int, row, forced, kind: str, port: int, result_dir, 
             judged.append(
                 {out: [v for name in names if name in a for v in _listed(a[name])] for out, names in _JUDGED.items()}
             )
-        if kind == "key":
+        if kind in ("key", "forms"):
             # the single forms of tensor 0 and the multi forms of every tensor: one entry per tensor
             first = {k: judged[0][k] + judged[1][k] for k in judged[0]}
             judged = [first, *judged[2:]]
@@ -404,9 +473,9 @@ def _run_rank(rank: int, W: int, row, forced, kind: str, port: int, result_dir, 
     return _report(W, row, flags, info, result_dir, rank, f"l1o-{kind}")
 
 
-def _spawn_entry(rank: int, W: int, row, forced, kind: str, port: int, result_dir: str) -> None:
+def _spawn_entry(rank: int, W: int, row, forced, kind: str, port: int, result_dir: str, forms=None) -> None:
     try:
-        report = _run_rank(rank, W, row, forced, kind, port, result_dir, rank)
+        report = _run_rank(rank, W, row, forced, kind, port, result_dir, rank, forms)
         if not report["pass"]:
             raise AssertionError(f"rank {rank}: {report}")
     finally:
@@ -424,15 +493,24 @@ def _supported() -> bool:
     return is_cake_causal_conv1d_nondet_train_supported(torch.device("cuda"))
 
 
-def _launch(row, forced, kind: str) -> None:
-    import json
-
-    W = row[1]
-    tag = f"l1o-{kind}"
+def _skip_without_ranks(W: int) -> None:
+    """The skips of a ``W``-rank row before it looks at the running device's keys or launches: a Slurm step of another
+    task count, or (one process spawning the ranks) fewer than ``W`` visible devices."""
     ntasks = int(os.environ.get("SLURM_NTASKS", "1"))
     if os.environ.get("SLURM_PROCID") is not None and ntasks > 1:
         if ntasks != W:
             pytest.skip(f"a {ntasks}-task Slurm step runs the W={ntasks} rows only")
+    elif torch.cuda.device_count() < W:
+        pytest.skip(f"{W} CUDA devices required, {torch.cuda.device_count()} visible")
+
+
+def _launch(row, forced, kind: str, forms=None) -> None:
+    import json
+
+    W = row[1]
+    tag = f"l1o-{kind}"
+    _skip_without_ranks(W)
+    if os.environ.get("SLURM_PROCID") is not None and int(os.environ.get("SLURM_NTASKS", "1")) > 1:
         report = _run_rank(
             int(os.environ["SLURM_PROCID"]),
             W,
@@ -442,16 +520,15 @@ def _launch(row, forced, kind: str) -> None:
             int(os.environ.get("MASTER_PORT", "29500")),
             os.environ.get("KCP_TEST_RESULT_DIR"),
             int(os.environ.get("SLURM_LOCALID", "0")),
+            forms,
         )
         assert report["pass"], report
         return
-    if torch.cuda.device_count() < W:
-        pytest.skip(f"{W} CUDA devices required, {torch.cuda.device_count()} visible")
     with tempfile.TemporaryDirectory(prefix="cake_conv_kcp_nondet_l1o_dist_") as tmp:
         result_dir = os.environ.get("KCP_TEST_RESULT_DIR") or tmp
         mp.start_processes(
             _spawn_entry,
-            args=(W, row, forced, kind, _free_port(), result_dir),
+            args=(W, row, forced, kind, _free_port(), result_dir, forms),
             nprocs=W,
             join=True,
             start_method="spawn",
@@ -503,7 +580,53 @@ def test_l1o_route_forced_multi_call(case) -> None:
 def test_l1o_route_on_a_measured_key(name) -> None:
     if not _supported():
         pytest.skip("the non-deterministic conv package is not rendered or does not support this device")
+    _skip_without_ranks(KEY_ROWS[name][0])
     row = _key_row(name)
     if row is None:
         pytest.skip("the running device has no L1o key at this world size and C 512 (an unmeasured part or world size)")
     _launch(row, (), "key")
+
+
+def _form_key_row(name: str):
+    """The per-form key row ``name`` on the running device: the key of ``kcp_jit.L1O_ROUTE_FORMS`` at the row's world
+    size that lists the row's call form (the smallest ``C x S``), three documents over its ``W x S`` tokens and the
+    row's tensor count at its ``C``; with the key's listed forms (``None`` off the measured parts or without such a
+    key)."""
+
+    from cake_pplx._backends.cake_causal_conv1d_nondet_train import (
+        kcp as conv_kcp,
+    )
+    from cake_pplx._backends.cake_causal_conv1d_nondet_train import (
+        kcp_jit,
+    )
+
+    W, layout, n, form = KEY_FORM_ROWS[name]
+    device = torch.device("cuda", 0)
+    keys = kcp_jit.L1O_ROUTE_FORMS.get((conv_kcp._device_arch(device), int(kcp_jit.sm_count(0))), {})
+    found = sorted((C * S, C, S) for (w, C, S), listed in keys.items() if w == W and form in listed)
+    if not found:
+        return None
+    _, C, S = found[0]
+    T = W * S
+    lengths = (T * 3 // 10, T * 45 // 100, T - T * 3 // 10 - T * 45 // 100)
+    return (lengths, W, layout, (C,) * n), keys[(W, C, S)]
+
+
+@pytest.mark.parametrize("case", FORCED_FORM_ROWS, ids=lambda case: _row_id(case[0]))
+def test_l1o_route_forced_call_forms(case) -> None:
+    if not _supported():
+        pytest.skip("the non-deterministic conv package is not rendered or does not support this device")
+    row, forced, forms = case
+    _launch(row, forced, "forms", forms)
+
+
+@pytest.mark.parametrize("name", sorted(KEY_FORM_ROWS))
+def test_l1o_route_on_a_measured_form_key(name) -> None:
+    if not _supported():
+        pytest.skip("the non-deterministic conv package is not rendered or does not support this device")
+    _skip_without_ranks(KEY_FORM_ROWS[name][0])
+    found = _form_key_row(name)
+    if found is None:
+        pytest.skip("the running device has no per-form L1o key at this world size and call form")
+    row, forms = found
+    _launch(row, (), "key", forms)

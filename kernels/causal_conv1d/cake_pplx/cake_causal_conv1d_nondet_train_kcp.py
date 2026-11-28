@@ -44,7 +44,8 @@ and adds the FP32 ``dweight`` runs into zeroed accumulators with unordered globa
 writes ``dx`` of the fragments' last rows from the received rows.  Off the keys of the L1o route table (below) the main
 program's CTAs claim their tokens at run time, so a kernel resident on another stream slows it about in proportion to
 the SMs it holds.  On a key (``kcp_jit.L1O_ROUTE``: a measured device, world size, channel count and token count on
-the rank; never with ``dweight_sum="fp32_pair"``) the main program is the one-program backward instead: a fixed grid
+the rank; never with ``dweight_sum="fp32_pair"``; a key of ``kcp_jit.L1O_ROUTE_FORMS`` only in its listed call forms:
+single or multi call and the partition layout) the main program is the one-program backward instead: a fixed grid
 of one wave with a static share of tokens per CTA, ``kcp_jit.L1O_RESERVE_SMS`` SMs short (B200 3, GB300 10, VR200
 none).  A kernel on another stream that holds more SMs than that makes the CTAs that do not fit wait for an SM to free
 up and run as a second wave, so the backward takes longer; it does not deadlock (no grid barrier, no cooperative
@@ -148,8 +149,9 @@ def cake_causal_conv1d_nondet_kcp(
         instead of the overlapped one and launches its single-wave grid ``K x ctas_per_sm`` CTAs short, so a kernel of another stream that holds up to ``K`` SMs (for example a communication kernel) does
         not push the top CTAs into a second wave; the unloaded backward gives up the work of those ``K`` SMs.
         The forward and the exchanges are the same and ``dweight`` is summed the same way.  Off the keys of the
-        L1o route table (``kcp_jit.L1O_ROUTE``) the default call runs the one-program backward only above the
-        overlapped backward's channel limit or without tokens; with ``K = 0`` (or ``None``) that program launches
+        L1o route tables (``kcp_jit.L1O_ROUTE``, and ``kcp_jit.L1O_ROUTE_FORMS`` in its listed call forms) the
+        default call runs the one-program backward only above the overlapped backward's channel limit (a rank without tokens launches no main program: it joins the exchange
+        and zeroes its ``dweight``); with ``K = 0`` (or ``None``) that program launches
         one SM's CTAs short wherever the last channel-tile rank of the full grid holds at least ``ctas_per_sm``
         CTAs, so ``K = 1`` leaves its grid unchanged at those widths (for example ``C`` = 10240, 6144 and 5120 on a
         152-SM GB200 / GB300, ``C`` = 10240, 6144 and 3072 on a 148-SM B200) and launches one SM's CTAs fewer at
@@ -206,8 +208,12 @@ def cake_causal_conv1d_nondet_kcp_multi(
     """Autograd-enabled context-parallel convolutions of several tensors of one layer (for example its q, k and v)
     with one halo exchange per direction, non-deterministic backward.
 
-    Each tensor runs the programs of :func:`cake_causal_conv1d_nondet_kcp`; each ``dweight`` is that tensor's own
-    unordered FP32 partial.  When one tensor of a call with more than one rank is on a key of the L1o route table,
+    Each tensor runs the programs of :func:`cake_causal_conv1d_nondet_kcp`, except on a key of
+    ``kcp_jit.L1O_ROUTE_FORMS``, where the call form (single or multi call, partition layout) selects the backward's
+    main program: at the VR200 keys a contiguous multi call of two or more tensors runs the one-program backward and
+    the single call of the same tensor the overlapped one (a multi call of one tensor takes the single form; ``dx`` is
+    the same); each ``dweight`` is that tensor's own unordered FP32
+    partial.  When one tensor of a call with more than one rank is on a key of the L1o route tables,
     every tensor's tail-row program waits for every main program on the caller's stream, the non-key tensors' too
     (the same results; their tail rows lose the overlap).  Under torch's deterministic mode the
     backward alerts like the single call's.
