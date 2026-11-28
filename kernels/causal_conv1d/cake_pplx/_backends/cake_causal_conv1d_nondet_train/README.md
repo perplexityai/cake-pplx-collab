@@ -28,7 +28,7 @@ The following parts are the deterministic KCP package's:
 - the forward, history-row and head programs (this package's copies of the deterministic programs)
 - the halo exchanges
 - the recompute handle
-- graph replay
+- graph replay (keys and replay; unlike det, this package never builds or caches its host work inside a capture, see Entry points)
 - the multi-tensor calls
 
 Of the programs, only the backward after the head program differs: it overlaps the halo exchange, and its `dweight`
@@ -86,6 +86,28 @@ The explicit calls take the keyword `graph="replay"`. It captures each call in a
 context-derived host work once per context and reuses it. The cache holds at most 64
 contexts, and each entry keeps its context alive.
 `cake_causal_conv1d_nondet_train_kcp_host_cache_clear()` empties that cache.
+With `graph="replay"` the package never builds this host work inside its own
+capture: a call that would capture after the cache dropped its context (a clear,
+or a 65th context) runs eagerly and rebuilds it. The next call of the key is
+captured if its context is still cached then; a key whose context is dropped
+again before each call keeps running eagerly. Each such dropped capture still
+pays for the capture's setup (a device synchronize) and ends an empty capture.
+Inside your own CUDA graph capture (`torch.cuda.graph` around a call), a call
+whose host work is not cached builds that work for itself only: its tables are
+filled by nodes of your graph, and nothing is cached. So a capture that fails
+or is never replayed leaves no cached table behind. The next call outside a
+capture builds and caches the host work.
+
+Two limits:
+
+- A graph that you capture around a call whose host work is cached reads the
+  cached all -1 tables, and only the cache keeps them alive. Do not replay such
+  a graph after `cake_causal_conv1d_nondet_train_kcp_host_cache_clear()` or
+  after the cache dropped its context. The cache keeps the 64 most recently
+  added contexts; a call on a cached context does not refresh it.
+- The cached all -1 tables are filled on the stream of the eager call that
+  built them, and a call on another stream reads them without waiting for that
+  fill. Using one context from several streams at once is not supported yet.
 
 ### Mode rules
 
@@ -248,12 +270,13 @@ A call there without a table unit takes 56-token units for idle lanes only
 when their runs are no longer than with 64-token units: before, the idle-unit
 rule took back the 56-token plan the lane-run check had refused (for example
 18432 tokens on B200 and GB300 and 24576 tokens on VR200 at world size 2:
-runs of 168 tokens instead of 128). Measured against the 0.2.23 plan on these
-parts (backward and checkpointed backward; contiguous, zigzag, three-tensor
-and CUDA Graph replay calls; 8 groups each, 10 for replay), no changed row was
-slower and the faster backward rows ran at 0.86-0.95 of the time (idle-unit
-check), 0.80-0.90 (40-token units), 0.92-0.97 (56-token units from 8192
-tokens) and 0.92-0.95 (GB300, world size 4). Every other device, world size,
+runs of 168 tokens instead of 128). Measured against the 0.2.23 plan in the
+0.2.24 release gate (backward and checkpointed backward; contiguous, zigzag,
+three-tensor and CUDA Graph replay calls; 8 groups each, 10 for replay), no
+cell was slower. Of the cells whose plan changes, 19 of 42 (B200), 30 of 46
+(GB300) and 28 of 38 (VR200) ran faster: backward 1.03-1.15x (B200),
+1.04-1.16x (GB300) and 1.03-1.25x (VR200), checkpointed backward 1.02-1.11x.
+The others were equal within the noise band. Every other device, world size,
 channel count or sequence length keeps the plan above.
 
 On the keys of the L1o route table (`kcp_jit.L1O_ROUTE`, from 0.2.25) the
@@ -273,31 +296,57 @@ count on the rank:
 | GB300 (152 SMs) | 2 | 256: 32768; 512: 4096, 6144, 8192, 12288, 16384, 18432, 20480, 24576, 28672, 32768; 768: 16384, 32768; 1024: 32768 |
 | GB300 (152 SMs) | 4 | 512: 4096, 16384, 18432, 24576, 32768 |
 | VR200 (212 SMs) | 2 | 512: 14336, 16384, 18432, 20480, 28672, 32768; 768: 16384, 32768 |
-| VR200 (212 SMs) | 4 | 512: 4096, 16384, 32768 |
+| VR200 (212 SMs) | 4 | 512: 16384, 32768 |
+
+From 0.2.27 a key can also take the route in some call forms only
+(`kcp_jit.L1O_ROUTE_FORMS`). A call form is a single-tensor or multi-tensor
+call (two or more tensors) and the layout of the context's partition. A listed
+form covers every call of that form, eager or replayed: a listed multi form
+covers every multi call of two or more tensors in that layout. The other forms
+of such a key keep the overlapped pair:
+
+| Device | World size | Channels: tokens on the rank | Call forms |
+| --- | --- | --- | --- |
+| VR200 (212 SMs) | 2 | 256: 32768; 512: 24576 | contiguous multi-tensor calls |
+| VR200 (212 SMs) | 4 | 512: 4096 | contiguous multi-tensor calls |
 
 Two runs on different nodes timed the candidate keys: a probe and a
-confirmation run. A key is listed when every call form timed on it in both
-runs (contiguous and zigzag single-tensor, three-tensor and CUDA Graph replay
-calls) met three conditions: its backward ran faster than the better of the
-0.2.23 and 0.2.24 plans beyond the noise band, its checkpointed backward ran
-no slower than the better of the two plans, and neither its backward nor its
-checkpointed backward ran slower than det. A form timed in one run only did not
-count. The route takes every call form at a key, also the forms that were not
-timed there. The probe alone timed four such cases at listed keys (two forms at
-the VR200 key, one form at each of the B200 and GB300 keys):
+confirmation run. A key of the first table is listed when every timed set on
+it in both runs (contiguous and zigzag single-tensor, three-tensor and CUDA
+Graph replay calls) met three conditions: its backward ran faster than the
+better of the 0.2.23 and 0.2.24 plans beyond the noise band, its checkpointed
+backward ran no slower than the better of the two plans, and neither its
+backward nor its checkpointed backward ran slower than det. A set timed in one
+run only did not count. The route takes every call form at a key of the first
+table, also the forms that were not timed there. The per-form keys were not
+taken from every row that meets these conditions in some set: they come from
+the VR200 rows where det ran faster than the 0.2.25 backward. At two of those
+rows, 256: 32768 and 512: 24576 at world size 2, the three-tensor contiguous
+set met the conditions in both runs, and that set's form is listed. The third
+per-form key is the re-timed 0.2.25 key below. The timed multi form was the
+three-tensor eager call. Two later runs on different VR200 nodes timed the
+three per-form keys in two more multi forms, two-tensor eager calls and
+three-tensor CUDA Graph replay, against the same calls with the route off and
+against det. In both runs and at every key, the backward with the route ran
+faster than with the route off (0.65 to 0.95 of its time), and so did the
+checkpointed backward (0.81 to 0.97); neither ran slower than det. In 0.2.25 the probe alone timed four cases at keys of
+the first table (two forms at the VR200 key, one form at each of the B200 and
+GB300 keys). In 0.2.27 two more runs on different nodes timed them (8 groups
+each), against the 0.2.24 plan and det only. Each value is the median of the
+per-group ratios of the time with the route to the time of the 0.2.24 plan or
+of det, run 1 then run 2, with the banded verdict:
 
-- VR200, world size 4, 512 channels, 4096 tokens (listed from its three-tensor
-  form): the contiguous and zigzag single-tensor forms. With the route, all four
-  readings (backward and checkpointed backward of each form) were equal to the
-  0.2.24 plan within the noise band. Against det, the contiguous backward was
-  slower: 1.09 times det's time (median of 8 groups, 1.01-1.14), where the
-  0.2.24 plan was equal to det. The other three readings were equal to det.
-- B200 and GB300, world size 2, 512 channels, 8192 tokens: the zigzag
-  single-tensor form. With the route its backward was equal to the 0.2.24 plan
-  within the noise band (0.90 and 0.92 of its time) and faster than det (0.79
-  and 0.74 of det's time); its checkpointed backward was faster than both.
+| Device | World size, channels: tokens | Form | Backward / 0.2.24 plan | Backward / det | Checkpointed / 0.2.24 plan | Checkpointed / det |
+| --- | --- | --- | --- | --- | --- | --- |
+| B200 | 2, 512: 8192 | zigzag single-tensor | 0.893, 0.896 faster | 0.793, 0.799 faster | 0.929, 0.932 faster | 0.906, 0.911 faster |
+| GB300 | 2, 512: 8192 | zigzag single-tensor | 0.891, 0.891 faster | 0.709, 0.728 faster | 0.943, 0.951 faster | 0.920, 0.922 faster |
+| VR200 | 4, 512: 4096 | contiguous single-tensor | 1.083, 1.081 slower | 1.133, 1.137 slower | 0.992, 0.988 equal | 1.035, 1.032 equal |
+| VR200 | 4, 512: 4096 | zigzag single-tensor | 1.045, 1.053 equal | 1.089, 1.089 slower | 0.994, 0.996 equal | 1.013, 1.010 equal |
 
-These readings come from one run, and no release gate times these forms.
+The B200 and GB300 keys stay. The VR200 key (listed in 0.2.25 from its
+three-tensor contiguous form) takes the route only in contiguous multi calls
+(two or more tensors) from 0.2.27 (the per-form table above); its single-tensor
+calls and its multi calls with other layouts keep the overlapped pair.
 Every other call keeps the overlapped pair, including
 `dweight_sum="fp32_pair"` calls, the 216-SM VR200 and shapes between the keys.
 
@@ -305,10 +354,12 @@ Under any of these conditions, the one-program backward (`kcp_bwd`) runs after t
 
 - `bwd_reserve_sms >= 1`
 - `C > 65536` (`kcp_jit.DYN_MAX_CHANNELS`, 32 x 2048)
-- the call has no tokens
 
 It is one ordinary launch. Its CTAs add their FP32 `dweight` rows into zeroed FP32 accumulators with unordered global reductions. The last CTA of each channel tile stores the rank-local partial and zeroes the tile's accumulators. Neither form uses a cooperative launch or a grid
 barrier.
+
+A rank with no tokens launches no main program: it takes part in the exchanges and zeroes its
+`dweight`.
 
 Both programs use the package's cached backward workspace for the device and
 current stream. The workspace is zero before and after every launch. Inside a CUDA Graph capture the
@@ -380,11 +431,12 @@ There are no environment variables. Every setting is a keyword argument.
 
 ### Sharing the GPU with other streams
 
-Off the keys of the L1o route table, the overlapped backward is the default and
-needs no setting. Its CTAs claim their tokens at run time.
+Off the keys of the L1o route tables, the overlapped backward is the default
+and needs no setting. Its CTAs claim their tokens at run time.
 
-On a key (`kcp_jit.L1O_ROUTE`), the main program is the one-program backward
-(`kcp_bwd`). Its grid is one wave, and each CTA has a fixed share of the
+On a key of `kcp_jit.L1O_ROUTE`, or of `kcp_jit.L1O_ROUTE_FORMS` in a listed
+call form (VR200: contiguous multi calls of two or more tensors at three keys),
+the main program is the one-program backward (`kcp_bwd`). Its grid is one wave, and each CTA has a fixed share of the
 tokens. The grid leaves `kcp_jit.L1O_RESERVE_SMS` SMs free: 3 on B200, 10 on
 GB300 and none on VR200. A kernel on another stream that holds more SMs than
 that leaves some CTAs without an SM. Those CTAs wait until an SM is free and
@@ -468,5 +520,5 @@ direction instead of `n`.
 
 - Inputs: each `xs[i]` is BF16 `[T_r, C_i]` and each `weights[i]` is FP32 `[C_i, 4]`. Each `C_i` is a multiple of 8, and they may differ.
 - Exchange: the tensors' send rows travel side by side in one `all_to_all_single`. After the wait, when the call uses the side stream (more than one rank, every tensor on the overlapped backward: the overlapped pair or the L1o route) and every tensor has the same width, each tensor's tail-row program reads its rows in place in the received pool, and the programs run concurrently on the side stream and streams forked from it. Otherwise the rows are copied into each tensor's own pool. When at least one tensor is on an L1o key, the side stream first waits for every main program on the caller's stream, so the other tensors' tail-row programs also run after them (the same results, less overlap).
-- Programs: each tensor then runs the single call's programs. In the forward on sm_107a, the first tensor's main program runs before the wait (see The forward). Each `dweight` is that tensor's own unordered partial.
+- Programs: each tensor then runs the single call's programs, except on a key of `kcp_jit.L1O_ROUTE_FORMS`, where the call form selects the backward's main program: at the VR200 keys a contiguous multi call of two or more tensors runs the one-program `kcp_bwd` and the single call of the same tensor runs `kcp_bwd_dyn` (a multi call of one tensor takes the single form). `dx` is the same either way. In the forward on sm_107a, the first tensor's main program runs before the wait (see The forward). Each `dweight` is that tensor's own unordered partial.
 - Keywords: one `bwd_reserve_sms` value and one `dweight_sum` value apply to every tensor. One recompute handle covers the whole call; its `"conv"` entry holds the `n` history pools.

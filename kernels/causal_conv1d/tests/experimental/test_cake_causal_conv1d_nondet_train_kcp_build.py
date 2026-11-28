@@ -841,25 +841,40 @@ L1O_KEYS = {
             (2, 512, 32768),
             (2, 768, 16384),
             (2, 768, 32768),
-            (4, 512, 4096),
             (4, 512, 16384),
             (4, 512, 32768),
         }
     ),
 }
+# The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``, from 0.2.27), written out as in the backend README.
+L1O_FORM_KEYS = {
+    ("sm_107a", 212): {
+        (2, 256, 32768): frozenset({("multi", "contiguous")}),
+        (2, 512, 24576): frozenset({("multi", "contiguous")}),
+        (4, 512, 4096): frozenset({("multi", "contiguous")}),
+    },
+}
+# Every call form: entry (one tensor / a multi call of two or more) and partition layout (the KCP plan's layouts and
+# a caller-given fragment table's).
+CALL_FORMS = tuple(
+    (entry, layout)
+    for entry in ("single", "multi")
+    for layout in ("contiguous", "zigzag", "zigzag_per_document", "explicit")
+)
 
 
 @pytest.mark.cpu_only
 def test_l1o_route_table() -> None:
-    """The L1o route (``kcp_jit.l1o_route``) applies exactly on the keys of ``kcp_jit.L1O_ROUTE`` (a measured
-    (architecture, SM count) device and a listed (world size, channels, tokens on the rank)) and returns the SMs its
-    one-program grid leaves free on that architecture; every other call (no architecture or world size, another SM
-    count, world size, channel count or token count) keeps the overlapped pair (``None``)."""
+    """The L1o route (``kcp_jit.l1o_route``) on the keys of ``kcp_jit.L1O_ROUTE`` (a measured (architecture, SM count)
+    device and a listed (world size, channels, tokens on the rank)): it returns the SMs its one-program grid leaves
+    free on that architecture in every call form and without a form; a call with no architecture or world size, or
+    another SM count, world size, channel count or token count, keeps the overlapped pair (``None``) unless it is a key
+    of ``kcp_jit.L1O_ROUTE_FORMS`` in a listed form (``test_l1o_route_forms_table``)."""
 
     route = kcp_jit.l1o_route
     table = kcp_jit.L1O_ROUTE
     reserve = kcp_jit.L1O_RESERVE_SMS
-    assert {k: len(v) for k, v in table.items()} == {("sm_100a", 148): 22, ("sm_103a", 152): 19, ("sm_107a", 212): 11}
+    assert {k: len(v) for k, v in table.items()} == {("sm_100a", 148): 22, ("sm_103a", 152): 19, ("sm_107a", 212): 10}
     # the key set of each device, written out (the backend README's table): any moved, added or dropped key fails
     assert table == L1O_KEYS
     assert reserve == {"sm_100a": 3, "sm_103a": 10, "sm_107a": 0}
@@ -885,17 +900,89 @@ def test_l1o_route_table() -> None:
         for other_arch in ("sm_100a", "sm_103a", "sm_107a"):
             if (other_arch, sms) not in table:
                 assert all(route(other_arch, sms, W, S, C) is None for W, C, S in keys), (other_arch, sms)
+        # a key of the table takes every call form, and no form
+        for W, C, S in keys:
+            assert all(route(arch, sms, W, S, C, form=f) == reserve[arch] for f in CALL_FORMS), (arch, W, C, S)
+
+
+@pytest.mark.cpu_only
+def test_l1o_route_forms_table() -> None:
+    """The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``): a listed (world size, channels, tokens on the rank)
+    of a measured device takes the route exactly in its listed call forms (entry and partition layout), with the
+    architecture's reserve; its other forms, a call without a form, another device, world size, channel or token
+    count keep the overlapped pair.  No per-form key is also a key of ``kcp_jit.L1O_ROUTE``."""
+
+    route = kcp_jit.l1o_route
+    forms_table = kcp_jit.L1O_ROUTE_FORMS
+    reserve = kcp_jit.L1O_RESERVE_SMS
+    assert forms_table == L1O_FORM_KEYS
+    for (arch, sms), keys in forms_table.items():
+        assert not set(keys) & set(kcp_jit.L1O_ROUTE.get((arch, sms), frozenset())), (arch, sms)
+        for (W, C, S), listed in keys.items():
+            label = (arch, sms, W, C, S)
+            assert listed and listed <= set(CALL_FORMS), label
+            for f in CALL_FORMS:
+                want = reserve[arch] if f in listed else None
+                assert route(arch, sms, W, S, C, form=f) == want, (label, f)
+                assert route(arch, sms, W, S, C, form=list(f)) == want, (label, f, "list")
+            assert route(arch, sms, W, S, C) is None, label
+            assert route(arch, sms, W, S, C, form=None) is None, label
+            for f in listed:
+                assert route(None, sms, W, S, C, form=f) is None, label
+                assert route(arch, sms, None, S, C, form=f) is None, label
+                assert route(arch, sms + 4, W, S, C, form=f) is None, label
+                assert route(arch, sms, W + 1, S, C, form=f) is None, label
+                assert route(arch, sms, W, S + 8, C, form=f) is None, label
+                assert route(arch, sms, W, S, C + 1, form=f) is None, label
+                for other_arch in ("sm_100a", "sm_103a", "sm_107a"):
+                    if (other_arch, sms) not in forms_table:
+                        assert route(other_arch, sms, W, S, C, form=f) is None, (label, other_arch)
+
+
+@pytest.mark.cpu_only
+def test_kcp_jit_all_lists_every_table_name() -> None:
+    """``kcp_jit.__all__`` names each public name once, every name resolves, and it lists every module-level table
+    and constant of the overlapped backward's plans and the L1o route (``DYN_*``, ``L1O_*``)."""
+
+    names = list(kcp_jit.__all__)
+    assert len(names) == len(set(names)), sorted({n for n in names if names.count(n) > 1})
+    missing = [n for n in names if not hasattr(kcp_jit, n)]
+    assert not missing, missing
+    tables = {n for n in vars(kcp_jit) if re.fullmatch(r"(DYN|L1O)_[A-Z0-9_]+", n)}
+    assert tables, "no DYN_* / L1O_* names found"
+    assert tables <= set(names), sorted(tables - set(names))
+    for n in ("DYN_CP_V2_PARTS", "DYN_CP_V2_MAX_TOKENS", "DYN_CP_V2_LONG4_WORLD", "L1O_ROUTE", "L1O_ROUTE_FORMS"):
+        assert n in names, n
+
+
+@pytest.mark.cpu_only
+def test_bwd_form() -> None:
+    """``kcp._bwd_form``: ``("multi", layout)`` for two or more tensors, else ``("single", layout)``, with the layout
+    of the context's partition (``None`` without a partition or a layout)."""
+
+    from types import SimpleNamespace
+
+    kcp = cake_package(KEY, "kcp")
+    for layout in ("contiguous", "zigzag", "zigzag_per_document", "explicit"):
+        ctx = SimpleNamespace(partition=SimpleNamespace(layout=layout))
+        assert kcp._bwd_form(ctx, 1) == ("single", layout)
+        assert kcp._bwd_form(ctx, 2) == ("multi", layout)
+        assert kcp._bwd_form(ctx, 3) == ("multi", layout)
+    assert kcp._bwd_form(SimpleNamespace(), 1) == ("single", None)
+    assert kcp._bwd_form(SimpleNamespace(partition=None), 3) == ("multi", None)
+    assert kcp._bwd_form(SimpleNamespace(partition=SimpleNamespace()), 2) == ("multi", None)
 
 
 @pytest.mark.cpu_only
 def test_dyn_host_route_state(monkeypatch) -> None:
     """``kcp._dyn_host`` passes the architecture, the device's SM count and the call's world size to
-    ``kcp_jit.l1o_route`` and ``kcp_jit.dyn_plan``.  On every key of ``kcp_jit.L1O_ROUTE`` (sm_107a with its reserve
-    0 included) it returns the L1o state (``kcp._l1o_host``): ``"l1o"``, the ``kcp_bwd`` records the call selects,
-    each launched over ``kcp._bwd_grid`` with the architecture's reserve (a single-wave grid less ``reserve x
-    ctas_per_sm`` CTAs), an all ``-1`` ``no_tail`` table and the tail-row plan only when the rank receives tail rows;
-    no work plan is made.  A ``pair`` call, a call without a world size, another SM count or a shape off the keys gets
-    the overlapped pair's state (``"main"``, no ``"l1o"``) from ``dyn_plan`` with the architecture.  The device side
+    ``kcp_jit.l1o_route`` (with the call form) and ``kcp_jit.dyn_plan``.  On every key of ``kcp_jit.L1O_ROUTE``
+    (sm_107a with its reserve 0 included) it returns the L1o state (``kcp._l1o_host``): ``"l1o"``, the ``kcp_bwd``
+    records the call selects, each launched over ``kcp._bwd_grid`` with the architecture's reserve (a single-wave
+    grid less ``reserve x ctas_per_sm`` CTAs), an all ``-1`` ``no_tail`` table and the tail-row plan only when the
+    rank receives tail rows; no work plan is made.  A ``pair`` call, a call without a world size, another SM count or
+    a shape off the keys gets the overlapped pair's state (``"main"``, no ``"l1o"``) from ``dyn_plan`` with the
+    architecture.  A key of ``kcp_jit.L1O_ROUTE_FORMS`` gets the L1o state in its listed forms only.  The device side
     (SM count, architecture, launch grid, module loads) is stubbed."""
 
     kcp = cake_package(KEY, "kcp")
@@ -909,9 +996,9 @@ def test_dyn_host_route_state(monkeypatch) -> None:
         n = int(rule["ctas_per_sm"]) * int(rule["grid_mult"][device["arch"]]) * device["sms"]
         return (n, 1, 1)
 
-    def route(*args):
-        routed.append(args)
-        return real_route(*args)
+    def route(*args, **kwargs):
+        routed.append((*args, kwargs.get("form")))
+        return real_route(*args, **kwargs)
 
     def dyn_plan(*args, **kwargs):
         planned.append(dict(kwargs, args=args))
@@ -925,11 +1012,20 @@ def test_dyn_host_route_state(monkeypatch) -> None:
     monkeypatch.setattr(kcp, "dyn_plan", dyn_plan)
     cpu = torch.device("cpu")
 
-    def host(arch, W, C, S, *, tail_rows=3, pair=False):
+    def host(arch, W, C, S, *, tail_rows=3, pair=False, form=None):
         routed.clear()
         planned.clear()
         return kcp._dyn_host(
-            arch, S=S, C=C, n_frag=3, tail_rows=tail_rows, device=cpu, device_index=0, pair=pair, world_size=W
+            arch,
+            S=S,
+            C=C,
+            n_frag=3,
+            tail_rows=tail_rows,
+            device=cpu,
+            device_index=0,
+            pair=pair,
+            world_size=W,
+            form=form,
         )
 
     def overlapped_pair(state, arch, W, S, label):
@@ -945,7 +1041,7 @@ def test_dyn_host_route_state(monkeypatch) -> None:
             label = (arch, sms, W, C, S)
             for tail_rows in (3, 0):
                 state = host(arch, W, C, S, tail_rows=tail_rows)
-                assert routed == [(arch, sms, W, S, C)] and not planned, label
+                assert routed == [(arch, sms, W, S, C, None)] and not planned, label
                 assert state["l1o"] is True, label
                 names = kcp_jit.selected_modules(arch, kcp.KCP_BWD, C=C, S=S)
                 assert tuple(name for name, _ in state["launches"]) == names, label
@@ -968,15 +1064,36 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 assert bool((state["no_tail"] == -1).all()), label
                 assert (state["halo"] is None) == (tail_rows == 0), label
             n_keys += 1
-    assert n_keys == 52
+    assert n_keys == 51
+    # a per-form key (kcp_jit.L1O_ROUTE_FORMS): the L1o state in its listed call forms only; every other form and a
+    # call without a form get the overlapped pair's state
+    n_form_keys = 0
+    for (arch, sms), form_keys in kcp_jit.L1O_ROUTE_FORMS.items():
+        device.update(arch=arch, sms=sms)
+        for (W, C, S), listed in sorted(form_keys.items()):
+            label = (arch, sms, W, C, S)
+            for f in sorted(listed):
+                state = host(arch, W, C, S, form=f)
+                assert routed == [(arch, sms, W, S, C, f)] and not planned, (label, f)
+                assert state["l1o"] is True, (label, f)
+                assert bool((state["no_tail"] == -1).all()), (label, f)
+            for f in [g for g in CALL_FORMS if g not in listed] + [None]:
+                state = host(arch, W, C, S, form=f)
+                assert routed == [(arch, sms, W, S, C, f)], (label, f)
+                assert "l1o" not in state and "main" in state, (label, f)
+                (seen,) = planned
+                assert seen["arch"] == arch and seen["world_size"] == W, (label, f)
+                assert seen["args"][:3] == (S, C, sms), (label, f)
+            n_form_keys += 1
+    assert n_form_keys == 3
     # every other call keeps the overlapped pair, with the architecture in its work plan
-    for arch, sms, W, S in (("sm_100a", 148, 2, 4096), ("sm_103a", 152, 4, 4096), ("sm_107a", 212, 4, 4096)):
+    for arch, sms, W, S in (("sm_100a", 148, 2, 4096), ("sm_103a", 152, 4, 4096), ("sm_107a", 212, 4, 16384)):
         device.update(arch=arch, sms=sms)
         assert host(arch, W, 512, S)["l1o"] is True, arch
         overlapped_pair(host(arch, W, 512, S, pair=True), arch, W, S, (arch, "pair"))
         assert not routed, arch  # a pair call never asks the route
         overlapped_pair(host(arch, None, 512, S), arch, None, S, (arch, "no world size"))
-        assert routed == [(arch, sms, None, S, 512)], arch
+        assert routed == [(arch, sms, None, S, 512, None)], arch
         overlapped_pair(host(arch, W, 512, S + 8), arch, W, S + 8, (arch, "off the keys"))
         overlapped_pair(host(arch, 3, 512, S), arch, 3, S, (arch, "world size 3"))
         device.update(sms=sms + 4)

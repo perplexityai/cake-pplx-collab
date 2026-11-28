@@ -1078,8 +1078,10 @@ DYN_CP_V2_LONG4_WORLD = 4
 # different nodes, its backward ran faster than the better of the 0.2.23 and 0.2.24 plans beyond the noise band, its
 # checkpointed step ran no slower than the better of the two plans, and neither its backward nor its checkpointed
 # step ran slower than det (a form timed in one run only did not count; the
-# route takes every call form at a key; the nondet backend README names the forms the first run alone timed).  Every
-# other call (other devices, world sizes or shapes, and ``dweight_sum="fp32_pair"``) keeps the overlapped pair.  The
+# route takes every call form at a key; the nondet backend README gives the two-run re-time (0.2.27) of the forms the
+# first run alone timed).  Every
+# other call (other devices, world sizes or shapes, the forms a key of :data:`L1O_ROUTE_FORMS` does not list, and
+# ``dweight_sum="fp32_pair"``) keeps the overlapped pair.  The
 # one-program grid is one wave with a static share of tokens per CTA: beside a kernel on another stream that holds
 # more than ``L1O_RESERVE_SMS[arch]`` SMs, the CTAs that do not fit wait for a free SM (a second wave).
 L1O_ROUTE: dict[tuple[str, int], frozenset[tuple[int, int, int]]] = {
@@ -1099,12 +1101,29 @@ L1O_ROUTE: dict[tuple[str, int], frozenset[tuple[int, int, int]]] = {
     ("sm_107a", 212): frozenset(
         {(2, 512, s) for s in (14336, 16384, 18432, 20480, 28672, 32768)}
         | {(2, 768, 16384), (2, 768, 32768)}
-        | {(4, 512, s) for s in (4096, 16384, 32768)}
+        | {(4, 512, s) for s in (16384, 32768)}
     ),
 }
 # SMs the L1o route's one-program grid leaves free per architecture (the measured sub-arms: B200 3, GB300 10; VR200
 # none, i.e. the grid of :func:`kcp._bwd_grid` without a reserve)
 L1O_RESERVE_SMS = {"sm_100a": 3, "sm_103a": 10, "sm_107a": 0}
+# The L1o route's per-form keys (0.2.27): a backward call on one of these devices whose (world size, channels, tokens
+# on the rank) is a key here runs the one-program backward (as for an :data:`L1O_ROUTE` key) only in the listed call
+# forms ``(entry, layout)``: entry ``"single"`` (one tensor, also a multi call of one tensor) or ``"multi"`` (a multi
+# call of two or more tensors), and the context's partition layout.  The keys were not taken from every row that meets
+# the :data:`L1O_ROUTE` rule: they come from the VR200 rows where det ran faster than the 0.2.25 backward, plus the
+# re-timed 0.2.25 key below.  At the world size 2 keys, the listed form is the one that met the rule there in both of
+# two runs on different nodes.  Every other form of a key keeps the overlapped pair.  VR200 world size 4, 512
+# channels, 4096 tokens was an :data:`L1O_ROUTE` key (0.2.25, listed from its three-tensor contiguous form); a re-time
+# of its single-tensor forms in two runs found their backward slower than the 0.2.24 plan (contiguous) or than det
+# (zigzag), so from 0.2.27 it takes the route in the listed form only.
+L1O_ROUTE_FORMS: dict[tuple[str, int], dict[tuple[int, int, int], frozenset[tuple[str, str]]]] = {
+    ("sm_107a", 212): {
+        (2, 256, 32768): frozenset({("multi", "contiguous")}),
+        (2, 512, 24576): frozenset({("multi", "contiguous")}),
+        (4, 512, 4096): frozenset({("multi", "contiguous")}),
+    },
+}
 
 
 def route_applies(*, device_capability: Sequence[int], kind: str) -> bool:
@@ -1263,7 +1282,8 @@ def workspace_bytes(arch: str, C: int) -> int:
 
 def dyn_applies(C: int, S: int) -> bool:
     """Whether the overlapped backward runs a call of ``C`` channels and ``S`` tokens (at least one token and at most
-    :data:`DYN_MAX_CHANNELS` channels); the ``kcp_bwd`` route runs the others."""
+    :data:`DYN_MAX_CHANNELS` channels); the ``kcp_bwd`` route runs the calls with tokens above that channel count, and
+    a rank without tokens launches no main program."""
 
     return int(S) >= 1 and int(C) <= DYN_MAX_CHANNELS
 
@@ -1304,17 +1324,27 @@ def dyn_cp_v2_applies(
     )
 
 
-def l1o_route(arch: str | None, sms: int, world_size: int | None, S: int, C: int) -> int | None:
+def l1o_route(
+    arch: str | None,
+    sms: int,
+    world_size: int | None,
+    S: int,
+    C: int,
+    form: tuple[str, str] | None = None,
+) -> int | None:
     """The SMs the L1o route's one-program backward leaves free (:data:`L1O_RESERVE_SMS`) when a call's (architecture,
-    SM count) device and (world size, channels, tokens on the rank) are a key of :data:`L1O_ROUTE`; ``None`` (the
-    overlapped pair) for every other call, and without an architecture or a world size."""
+    SM count) device and (world size, channels, tokens on the rank) are a key of :data:`L1O_ROUTE`, or a key of
+    :data:`L1O_ROUTE_FORMS` listing the call's ``form`` (``(entry, layout)``; ``None`` matches no per-form key);
+    ``None`` (the overlapped pair) for every other call, and without an architecture or a world size."""
 
     if arch is None or world_size is None:
         return None
-    keys = L1O_ROUTE.get((arch, int(sms)))
-    if keys is None or (int(world_size), int(C), int(S)) not in keys:
-        return None
-    return L1O_RESERVE_SMS[arch]
+    key = (int(world_size), int(C), int(S))
+    if key in L1O_ROUTE.get((arch, int(sms)), frozenset()):
+        return L1O_RESERVE_SMS[arch]
+    if form is not None and tuple(form) in L1O_ROUTE_FORMS.get((arch, int(sms)), {}).get(key, frozenset()):
+        return L1O_RESERVE_SMS[arch]
+    return None
 
 
 def dyn_cp_units(
@@ -1559,6 +1589,16 @@ __all__ = [
     "DYN_CP_MAX_CHANNELS",
     "DYN_CP_SHORT_TOKENS",
     "DYN_CP_SHORT_UNIT",
+    "DYN_CP_V2_PARTS",
+    "DYN_CP_V2_MAX_TOKENS",
+    "DYN_CP_V2_UNIT",
+    "DYN_CP_V2_UNIT_ARCHES",
+    "DYN_CP_V2_UNIT_WORLDS",
+    "DYN_CP_V2_UNIT_TOKENS",
+    "DYN_CP_V2_UNIT_MAX_NL",
+    "DYN_CP_V2_LONG_TOKENS",
+    "DYN_CP_V2_LONG4_ARCHES",
+    "DYN_CP_V2_LONG4_WORLD",
     "DYN_KIND",
     "DYN_PAIR_KIND",
     "DYN_MAX_CHANNELS",
@@ -1593,6 +1633,7 @@ __all__ = [
     "dyn_workspace_layout",
     "L1O_RESERVE_SMS",
     "L1O_ROUTE",
+    "L1O_ROUTE_FORMS",
     "l1o_route",
     "head_grid",
     "launch_grid",
