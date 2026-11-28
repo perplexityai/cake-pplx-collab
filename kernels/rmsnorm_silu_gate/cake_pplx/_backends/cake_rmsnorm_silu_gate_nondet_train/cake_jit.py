@@ -74,8 +74,9 @@ hold row ``n`` at element ``128 n``, fewer than ``PACKED_ROWS`` rows) by
 one head, by ``PROJECTION_FORWARD_BANDS``, head-major rows by
 ``HEAD_MAJOR_FORWARD_BANDS``, whole-token rows of wider tensors by
 ``SLICED_FORWARD_BANDS`` (one head) and ``SLICED_HEADS_FORWARD_BANDS`` (more
-heads), ``x`` and ``z`` both sliced of 2 or 3 heads by
-``SLICED_FEW_FORWARD_BANDS``, ``x`` of one head broadcast over the heads by
+heads), ``x`` and ``z`` both sliced of 2 heads by
+``SLICED_FEW_FORWARD_BANDS`` and of 3 heads by ``SLICED_FEW3_FORWARD_BANDS``,
+``x`` of one head broadcast over the heads by
 ``BCASTH_FORWARD_BANDS``, head-major ``x`` beside a sliced ``z`` by
 ``MIXED_FORWARD_BANDS`` and padded heads by ``PADH_FORWARD_BANDS``, each where
 an architecture has one, other layouts by
@@ -94,9 +95,11 @@ gradient past its small-row band but in the band of its call role on sm_100a
 and sm_103a; on packed rows from ``LONG_BACKWARD_ROWS_PER_SM`` rows per SM, and
 for a BF16 weight gradient on other rows from
 ``LONG_BACKWARD_STRIDED_ROWS_PER_SM``, its long role ``_rep_long`` in its
-place), its call role (the static backward, where an architecture routes one
-for the role: an FP32 weight gradient on sm_100a and sm_103a, in a band of rows
-per SM; a BF16 one on sm_107a, which no band runs), for a BF16 weight gradient
+place, and on such packed rows of a BF16 weight gradient also in the fused
+band's place, ``PACKED_LONG_BANDS``), its call role (the static backward,
+where an architecture routes one for the role: an FP32 weight gradient on
+sm_100a and sm_103a, in a band of rows per SM; a BF16 one on sm_107a, which
+no band runs), for a BF16 weight gradient
 its row-claims roles (``_rc``, ``_rc_mid``) and its mid role (the claimed
 backward), which no band runs.
 The forward's programs: the tiny forward (16 threads to a row, one 8-row
@@ -231,7 +234,9 @@ runs in the repeatable backward's place on packed rows (``dy``, ``x`` and
 ``z`` with head stride 128 and token stride ``H * 128``) from
 ``LONG_BACKWARD_ROWS_PER_SM`` rows per SM and, in a call that computes the
 weight gradient, on other rows from ``LONG_BACKWARD_STRIDED_ROWS_PER_SM``,
-where it is faster.
+where it is faster, and since version 0.2.20 in the fused backward's place
+on packed rows from the same ``LONG_BACKWARD_ROWS_PER_SM`` cut
+(``PACKED_LONG_BANDS``), where the fused backward was slower.
 The repeatable backward of an FP32 weight gradient (``bwd_f32_rep``, every
 architecture; build ``{"math": "ax", "min_blocks": 4, "out": "f32",
 "prefetch_share": None, "threads": 256}``) and its long program
@@ -245,11 +250,14 @@ deterministic package's FP32 backward's bits, the same for the rows and the
 SM count (the chunks follow the grid).  In either repeatable backward a
 column whose terms are finite but whose FP32 run, fold or chunk word
 overflows gets an infinity (or a NaN) where the exact sum stays finite.
-A BF16 weight gradient runs the fused backward only where the
-band-selection measurement found its varying weight gradient making the
-checkpointed training step (2 x forward + backward) about 3 % or more
-faster than with the repeatable backward (near a band's edges the gain can
-be smaller), and the repeatable backward past that; an FP32 weight gradient
+A BF16 weight gradient runs the fused backward where it measured faster
+than the repeatable backward, and the repeatable backward past that: until
+version 0.2.19 only where the band-selection measurement found its varying
+weight gradient making the checkpointed training step (2 x forward +
+backward) about 3 % or more faster (near a band's edges the gain can be
+smaller), and since version 0.2.20 also where its measurement against
+0.2.19 found the backward and the step faster than with 0.2.19's programs
+(the comment of ``BACKWARD_BANDS``); an FP32 weight gradient
 runs the repeatable backward past its small-row band (512 rows), but on
 sm_100a and sm_103a the static backward past one and up to two of the
 repeatable backward's waves of 64 rows per SM, where the band-selection
@@ -276,8 +284,9 @@ claimed program, the fused and the repeatable band run their strided
 programs at every row count, the repeatable band's on packed rows in its
 128-thread build (``<band>_nodw_strided_packed``: 8-row blocks, a row to
 each 16 lanes, as in the 256-thread programs) and on other layouts in
-256-thread CTAs of 16-row blocks.  The repeatable band's long role, which
-such a call runs on packed rows only, runs its long program built so
+256-thread CTAs of 16-row blocks.  The repeatable band's long role (on
+packed rows from its cut also the fused band's, ``PACKED_LONG_BANDS``),
+which such a call runs on packed rows only, runs its long program built so
 (``bwd_bf16_rep_nodw_long``), or, where none is routed, the long role with
 ``weight_grad`` 0.  A band whose architecture
 routes no such program runs its own module with ``weight_grad`` 0, the
@@ -927,8 +936,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # "split_layout_prefetch": 1, "store_width": 128, "sum_pairs": 0,
     # "threads": 128, "w_late": 0}); fwd_pipe's grid rule;
     # PROJECTION_FORWARD_BANDS, SLICED_FORWARD_BANDS, SLICED_HEADS_FORWARD_BANDS,
-    # SLICED_FEW_FORWARD_BANDS, BCASTH_FORWARD_BANDS, MIXED_FORWARD_BANDS and
-    # PADH_FORWARD_BANDS give it its rows.
+    # SLICED_FEW_FORWARD_BANDS, SLICED_FEW3_FORWARD_BANDS, BCASTH_FORWARD_BANDS,
+    # MIXED_FORWARD_BANDS and PADH_FORWARD_BANDS give it its rows.
     "cake_rmsnorm_silu_gate_train_f99efa1083ef8ff2189a": {
         "arches": [
             "sm_100a",
@@ -2242,7 +2251,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # FP32 operations in the same order, so dx, dz and dw are the repeatable
     # backward's bits at every row count and grid; it runs in the repeatable
     # backward's place on packed rows from LONG_BACKWARD_ROWS_PER_SM rows per
-    # SM and, in a call that computes the weight gradient, on other rows from
+    # SM (there also in the fused backward's place, PACKED_LONG_BANDS) and, in
+    # a call that computes the weight gradient, on other rows from
     # LONG_BACKWARD_STRIDED_ROWS_PER_SM rows per SM.
     "cake_rmsnorm_silu_gate_train_fef9d1cc2cc267219992": {
         "arches": [
@@ -3523,10 +3533,11 @@ FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # row of one head, or of 2 or 3 heads with a token stride below twice the row,
 # as padded rows; or a class without a table for the architecture:
 # ``HEAD_MAJOR_LAYOUT`` on sm_100a and sm_103a, ``SLICED_LAYOUT`` on sm_107a,
-# ``SLICED_FEW_LAYOUT`` on sm_100a and sm_107a, ``MIXED_LAYOUT`` and
-# ``PADH_LAYOUT`` on sm_100a and sm_107a; a broadcast over tokens that its band
-# of packed rows does not run, below), or of packed rows from ``PACKED_ROWS``
-# on, as ``FORWARD_BANDS`` (the tiny forwards read packed rows only).  The cuts
+# ``SLICED_FEW_LAYOUT`` on sm_100a and sm_107a, ``SLICED_FEW3_LAYOUT`` on
+# sm_107a, ``MIXED_LAYOUT`` and ``PADH_LAYOUT`` on sm_100a and sm_107a; a
+# broadcast over tokens that its band of packed rows does not run, below), or
+# of packed rows from ``PACKED_ROWS`` on, as ``FORWARD_BANDS`` (the tiny
+# forwards read packed rows only).  The cuts
 # follow the checkpointed training step as ``FORWARD_BANDS`` do, except the
 # short forward's end: 12 rows per SM on sm_100a and sm_103a, where its grid of
 # one 16-row block a CTA has at most as many CTAs as the SMs less 16 (from 64
@@ -3636,13 +3647,19 @@ STRIDED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # on GB300 (the comment of ``SLICED_FORWARD_BANDS``; the same forms) found
 # every form passing from 619.05 to 628.95 rows per SM, and a second release
 # measurement (the same protocol, with ``fwd_layout_pipe`` above 619 rows per SM
-# here and every other table as it is now) found the checkpointed step of 64
+# here and every other table as in 0.2.19) found the checkpointed step of 64
 # heads at 619.79 rows per SM 1.0049 of 0.2.18's time with a BF16 weight
 # gradient; both found every form passing from 624.84 (64 heads) and 624.95 (16
 # and 48 heads) to 628.95 rows per SM, so the cut lies just below 624.84, the
 # first point of 64 heads past 619.79 (all other points from 619.05 passed in
-# both).  Past the last pipelined band the plain forward runs.  Host plan only,
-# as the other tables.
+# both).  Version 0.2.20 ends it at 623 rows per SM: its measurement against
+# 0.2.19 (the comment of ``SLICED_FORWARD_BANDS``) passed every form at 624.00
+# rows per SM (16, 48 and 64 heads, and 48 heads of ``z`` sliced from a tensor
+# four times the row width; the forward 0.8971 to 0.9134 of 0.2.19's time),
+# and passed them at 619.68 to 620.00 too, but the cut stays above 619.79,
+# where the release measurement of 0.2.19 found 64 heads slower.  Past the
+# last pipelined band the plain forward runs.  Host plan only, as the other
+# tables.
 PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -3656,7 +3673,7 @@ PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (624, "fwd_xlong"),
+        (623, "fwd_xlong"),
         (2000, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3734,8 +3751,16 @@ HEAD_MAJOR_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # to 1.0335 of 0.2.18's time with a BF16 weight gradient and 1.0057 to 1.0263
 # with an FP32 one, on GB300 1.0057 to 1.0375 with a BF16 weight gradient and
 # 1.0174 to 1.0244 with an FP32 one (at 599.01, 600 and 650), so the extra-long
-# forward still runs up to 700 rows per SM.  Host plan only, as the other
-# tables.
+# forward still runs up to 700 rows per SM.  Version 0.2.20 keeps these bands
+# too.  It moved the cuts of other class tables (their comments) by a
+# measurement against 0.2.19 on the same GPU (CUDA Graph replays, CUPTI, cold
+# L2, two runs on each GPU), which passes a point where in both runs the
+# forward is faster than 0.2.19's beyond noise and no op whose programs differ
+# from 0.2.19's (the forward, the backward and the checkpointed step of either
+# weight gradient) is slower than 0.2.19's beyond noise; a band also takes a
+# point where every op passes so but the forward of a form stays slower than
+# the deterministic package's in a run (those rows are named in the notes of
+# 0.2.20).  Host plan only, as the other tables.
 SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -3768,7 +3793,8 @@ SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # with ``fwd_layout_pipe`` was slower for ``x`` and ``z`` both sliced of one
 # head and for padded rows of one and of two heads, and neither was slower for
 # either form of 4, 8 and 16 heads (2 and 3 heads sliced from projections:
-# ``SLICED_FEW_LAYOUT``).  Version 0.2.19 moves the cuts of ``fwd_layout_pipe``
+# ``SLICED_FEW_LAYOUT``, and since version 0.2.20 ``SLICED_FEW3_LAYOUT`` of 3
+# heads).  Version 0.2.19 moves the cuts of ``fwd_layout_pipe``
 # by its two measurements against 0.2.18 (the comment of
 # ``SLICED_FORWARD_BANDS``; in the first ``x`` and ``z`` both sliced of 16 and
 # 48 heads, padded rows of 16 heads and ``x`` sliced beside packed ``z`` of 16
@@ -3791,53 +3817,110 @@ SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # sliced of 4 heads, padded rows of 4 heads and ``x`` sliced of 2 heads failed
 # on at least one, so it runs from 650 to 1000; the release measurement found
 # every form passing from 649.01 to 1000 on both; rows per SM from 481 to 649
-# were not measured and run the plain forward, as in 0.2.18.  Host plan only, as
-# the other tables.
+# were not measured and ran the plain forward in 0.2.19, as in 0.2.18.  Version
+# 0.2.20 (the comment of ``SLICED_FORWARD_BANDS``; ``x`` and ``z`` both sliced
+# and padded rows of 4, 16 and 48 heads, and ``x`` sliced beside packed ``z`` of
+# 2, 4, 16 and 48 heads) moves both ends of the band on sm_103a and its end on
+# sm_100a and sm_107a, where it also starts at 481.  On sm_100a every form
+# passed at 2000.01 to 2000.11 rows per SM (the forward 0.9359 to 0.9640 of
+# 0.2.19's time), and at 2100 ``x`` and ``z`` both sliced of 4 heads, ``x``
+# sliced of 2 heads and padded rows of 4 heads failed, so it ends at 2001.  On
+# sm_103a every form passed from 619.89 to 649.00 (the forward 0.8853 to
+# 0.9235) and padded rows of 4, 16 and 48 heads failed at 610, so it starts at
+# 620; every form passed from 1750.01 to 1850.00 (the forward 0.9433 to 0.9669),
+# and at 2000 ``x`` and ``z`` both sliced of 4, 16 and 48 heads and padded rows
+# of 4 heads failed, so it ends at 1850.  On sm_107a every form passed from
+# 480.91 to 649.00 (the forward 0.9184 to 0.9746) and at 1000.01 to 1000.08
+# (0.9222 to 0.9779), and at 1100 ``x`` and ``z`` both sliced of 4 heads
+# failed, so it runs from 481 to 1001.  At three points the forward of one form
+# stayed slower than the deterministic package's in one run (``x`` sliced of 2
+# heads at 620 and ``x`` and ``z`` both sliced of 4 heads at 1750.03 on sm_103a,
+# padded rows of 4 heads at 600 on sm_107a).  Host plan only, as the other
+# tables.
 SLICED_HEADS_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (600, "fwd_xlong"),
-        (2000, "fwd_layout_pipe"),
+        (2001, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (649, "fwd_xlong"),
-        (1750, "fwd_layout_pipe"),
+        (619, "fwd_xlong"),
+        (1850, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
         (59, "fwd_short"),
         (480, "fwd_mid"),
-        (649, "fwd"),
-        (1000, "fwd_layout_pipe"),
+        (1001, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
 
 # The forward bands of a call of ``x`` and ``z`` both sliced from wider
-# tensors, of 2 or 3 heads (``forward_layout`` gives ``SLICED_FEW_LAYOUT``:
-# head strides 128, both token strides at least twice ``H * 128``; padded rows
-# of 2 or 3 heads, token strides ``H * 128 + 16``, take no class), by
-# architecture, by rows per SM as ``FORWARD_BANDS``; an architecture without a
-# table here (sm_100a, sm_107a) runs ``STRIDED_FORWARD_BANDS``, as 0.2.18 ran
-# these rows everywhere.  Measured against 0.2.18 (the comment of
-# ``SLICED_FORWARD_BANDS``; ``x`` and ``z`` both sliced from projections
-# ``2 * H * 128 + 16`` elements wide, 2 and 3 heads) at 701, 1000 and 1500 rows
+# tensors, of 2 heads (``forward_layout`` gives ``SLICED_FEW_LAYOUT``: head
+# strides 128, both token strides at least twice ``H * 128``; such rows of 3
+# heads are ``SLICED_FEW3_LAYOUT``, below, and padded rows of 2 or 3 heads,
+# token strides ``H * 128 + 16``, take no class), by architecture, by rows per
+# SM as ``FORWARD_BANDS``; an architecture without a table here (sm_100a,
+# sm_107a) runs ``STRIDED_FORWARD_BANDS``, as 0.2.18 ran these rows everywhere.
+# Measured against 0.2.18 (the comment of ``SLICED_FORWARD_BANDS``; ``x`` and
+# ``z`` both sliced from projections ``2 * H * 128 + 16`` elements wide, 2 and 3
+# heads, both of this class until version 0.2.19) at 701, 1000 and 1500 rows
 # per SM, ``fwd_layout_pipe`` passed for both head counts on GB300, so sm_103a
-# runs it from 701 to 1500, and the release measurement found both passing from
-# 700.01 to 1500; on B200 2 heads failed at 1000 and 1500, so sm_100a keeps
-# 0.2.18's programs; sm_107a was not measured.  Host plan only, as the other
-# tables.
+# ran it from 701 to 1500 in 0.2.19, and the release measurement of 0.2.19
+# found both passing from 700.01 to 1500; on B200 2 heads failed at 1000 and
+# 1500, so sm_100a keeps 0.2.18's programs; sm_107a was not measured.  Version
+# 0.2.20 (the comment of ``SLICED_FORWARD_BANDS``; 2 heads) starts the sm_103a
+# band at 640: ``fwd_layout_pipe`` passed from 640.00 to 700.00 rows per SM
+# (the forward 0.9287 to 0.9484 of 0.2.19's time; no point below 640 was
+# measured), and past the band, at 1500.01, the forward was not faster than
+# 0.2.19's beyond noise in a run, so the band still ends at 1500.  Host plan
+# only, as the other tables.
 SLICED_FEW_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
+        (639, "fwd_xlong"),
+        (1500, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+
+# The forward bands of a call of ``x`` and ``z`` both sliced from wider
+# tensors, of 3 heads (``forward_layout`` gives ``SLICED_FEW3_LAYOUT``: the
+# conditions of ``SLICED_FEW_LAYOUT`` with 3 heads; version 0.2.19 ran these
+# rows by ``SLICED_FEW_FORWARD_BANDS``), by architecture, by rows per SM as
+# ``FORWARD_BANDS``; an architecture without a table here (sm_107a) runs
+# ``STRIDED_FORWARD_BANDS``, as 0.2.19 ran these rows there.  Version 0.2.20
+# (the comment of ``SLICED_FORWARD_BANDS``; ``x`` and ``z`` both sliced from
+# projections ``2 * H * 128 + 16`` elements wide, 3 heads): on sm_100a
+# ``fwd_layout_pipe`` passed at 700.99, 999.99 and 1500.00 rows per SM (the
+# forward 0.9750 to 0.9839 of 0.2.19's time), so it runs from 701 to 1500 where
+# 0.2.19 ran the plain forward (2 heads failed at 1000 and 1500 in 0.2.19's
+# measurement and keep ``STRIDED_FORWARD_BANDS``); on sm_103a it passed from
+# 640.01 to 699.99 (the forward 0.9248 to 0.9395) and at 1500.02 and 1599.99
+# (0.9717 to 0.9735), and at 1749.99 the checkpointed step took 1.0051 to
+# 1.0060 of 0.2.19's time, so it runs from 640 to 1600 (2 heads: to 1500).
+# Host plan only, as the other tables.
+SLICED_FEW3_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
         (700, "fwd_xlong"),
         (1500, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (639, "fwd_xlong"),
+        (1600, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3855,36 +3938,49 @@ SLICED_FEW_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # at 999.03 and 1000 rows per SM 1.0083 and 1.0048 of 0.2.18's time with a BF16
 # weight gradient and 1.0058 and 1.0036 with an FP32 one, and every form passing
 # at each point from 1249.95 (16 and 48 heads) or 1250 (2 heads) up to 1500, so
-# it runs from 1250 to 1500 and the plain forward runs from 701 to 1249, as in
-# 0.2.18; on sm_103a it passed in the first at 701, 850, 1000, 1250 and 1500,
-# and in the release measurement from 700.01 to 1500, so it runs from 701 to
-# 1500; on sm_107a (two VR200 nodes, drivers 620.70.06 and 620.43) it passed in
-# the first at 650, 1000 and 1500 on both, and in the release measurement from
-# 649.01 to 1500 on both, so it runs from 650 to 1500 (rows per SM from 481 to
-# 649 were not measured and run the plain forward, as in 0.2.18).  Host plan
-# only, as the other tables.
+# 0.2.19 ran it from 1250 to 1500 and the plain forward from 701 to 1249, as
+# 0.2.18 did; on sm_103a it passed in the first at 701, 850, 1000, 1250 and
+# 1500, and in the release measurement from 700.01 to 1500, so 0.2.19 ran it
+# from 701 to 1500; on sm_107a (two VR200 nodes, drivers 620.70.06 and 620.43)
+# it passed in the first at 650, 1000 and 1500 on both, and in the release
+# measurement from 649.01 to 1500 on both, so 0.2.19 ran it from 650 to 1500
+# (rows per SM from 481 to 649 were not measured and ran the plain forward, as
+# in 0.2.18).  Version 0.2.20 (the comment of ``SLICED_FORWARD_BANDS``; 2, 16
+# and 48 heads, and 4 and 8 heads on sm_100a below 1250) moves both ends of the
+# band on sm_100a and sm_107a and its end on sm_103a.  On sm_100a every form
+# passed at 1200.00 and from 1248.97 to 1249.00 rows per SM (the forward 0.9599
+# to 0.9920 of 0.2.19's time), and at 1150 the forward of 2 heads was not faster
+# than 0.2.19's beyond noise in a run, so the band starts at 1200; every form
+# passed from 1500.01 to 1600.00 (the forward 0.9504 to 0.9893), and at 1750
+# the checkpointed step of 2 heads took 1.0020 to 1.0025 of 0.2.19's time, so it
+# ends at 1600.  On sm_103a every form passed from 1500.01 to 1750.00 (the
+# forward 0.9011 to 0.9203), so it ends at 1750 (no point past it was measured;
+# below 701, from 640 to 700, 16 and 48 heads failed, so it still starts at
+# 701).  On sm_107a every form passed from 480.91 to 649.00 (the forward 0.8079
+# to 0.8780) and from 1500.01 to 2000.00 (0.8130 to 0.9034), so it runs from 481
+# to 2000 (no point past 2000 was measured).  Host plan only, as the other
+# tables.
 BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (700, "fwd_xlong"),
-        (1249, "fwd"),
-        (1500, "fwd_layout_pipe"),
+        (1199, "fwd"),
+        (1600, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (700, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (1750, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
         (59, "fwd_short"),
         (480, "fwd_mid"),
-        (649, "fwd"),
-        (1500, "fwd_layout_pipe"),
+        (2000, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3902,23 +3998,29 @@ BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # 1500 rows per SM, and the release measurement found the checkpointed step of 2
 # heads at 1500 rows per SM 1.0038 of 0.2.18's time with a BF16 weight gradient
 # and 1.0038 with an FP32 one, and every form passing at each point from 700.01
-# up to 1249.89 (48 heads) or 1250 (2 and 16 heads), so it runs from 701 to
-# 1250; on sm_107a (two VR200 nodes, drivers 620.70.06 and 620.43) it passed in
-# the first at 650 and 1000 on both, and at 1500 an op was slower than 0.2.18's
-# on the 620.70.06 node, but the release measurement on that node found 2 heads
-# slower than 0.2.18 at every point it measured (649.01, 650 and 1000 rows per
-# SM: the forward 1.0145 to 1.0317 of 0.2.18's time, the checkpointed step
-# 1.0077 to 1.0238 with a BF16 weight gradient and 1.0062 to 1.0233 with an FP32
-# one), where 16 and 48 heads passed (on the 620.43 node every point passed), so
-# sm_107a runs ``STRIDED_FORWARD_BANDS``, as in 0.2.18; on sm_100a 0.2.18's
-# measurement found the forward or the step with it slower.  Host plan only, as
-# the other tables.
+# up to 1249.89 (48 heads) or 1250 (2 and 16 heads), so 0.2.19 ran it from 701
+# to 1250; on sm_107a (two VR200 nodes, drivers 620.70.06 and 620.43) it passed
+# in the first at 650 and 1000 on both, and at 1500 an op was slower than
+# 0.2.18's on the 620.70.06 node, but the release measurement on that node found
+# 2 heads slower than 0.2.18 at every point it measured (649.01, 650 and 1000
+# rows per SM: the forward 1.0145 to 1.0317 of 0.2.18's time, the checkpointed
+# step 1.0077 to 1.0238 with a BF16 weight gradient and 1.0062 to 1.0233 with an
+# FP32 one), where 16 and 48 heads passed (on the 620.43 node every point
+# passed), so sm_107a runs ``STRIDED_FORWARD_BANDS``, as in 0.2.18; on sm_100a
+# 0.2.18's measurement found the forward or the step with it slower.  Version
+# 0.2.20 (the comment of ``SLICED_FORWARD_BANDS``; 2, 16 and 48 heads, and 3, 4
+# and 8 heads from 1300) moves both ends of the sm_103a band: every form passed
+# from 640.00 to 700.00 rows per SM (the forward 0.8945 to 0.9514 of 0.2.19's
+# time; no point below 640 was measured) and from 1250.01 to 1400.00 (0.9339 to
+# 0.9920), and at 1500 the checkpointed step of 2 heads took 1.0046 to 1.0047
+# of 0.2.19's time, so it runs from 640 to 1400.  Host plan only, as the other
+# tables.
 MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (700, "fwd_xlong"),
-        (1250, "fwd_layout_pipe"),
+        (639, "fwd_xlong"),
+        (1400, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3933,14 +4035,20 @@ MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # against 0.2.18 (the comment of ``SLICED_FORWARD_BANDS``; 16 heads of head
 # stride 144): on sm_103a ``fwd_layout_pipe`` passed at 701, 850, 1000, 1250
 # and 1500 rows per SM, and the release measurement (2, 16 and 48 heads) found
-# every form passing from 700.01 to 1500, so it runs from 701 to 1500; on
+# every form passing from 700.01 to 1500, so 0.2.19 ran it from 701 to 1500; on
 # sm_100a 0.2.18's measurement found the forward or the step with it slower;
-# sm_107a was not measured.  Host plan only, as the other tables.
+# sm_107a was not measured.  Version 0.2.20 (the comment of
+# ``SLICED_FORWARD_BANDS``; 2, 16 and 48 heads) starts the sm_103a band at 640:
+# every form passed from 640.00 to 700.00 rows per SM (the forward 0.9141 to
+# 0.9388 of 0.2.19's time; no point below 640 was measured), and past the band,
+# at 1500.32, the forward of 48 heads was not faster than 0.2.19's beyond noise
+# in a run, so the band still ends at 1500.  Host plan only, as the other
+# tables.
 PADH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (700, "fwd_xlong"),
+        (639, "fwd_xlong"),
         (1500, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3954,6 +4062,7 @@ HEAD_MAJOR_LAYOUT = "head_major"
 SLICED_LAYOUT = "sliced"
 SLICED_HEADS_LAYOUT = "sliced_heads"
 SLICED_FEW_LAYOUT = "sliced_few"
+SLICED_FEW3_LAYOUT = "sliced_few3"
 BCASTH_LAYOUT = "bcasth"
 MIXED_LAYOUT = "mixed"
 PADH_LAYOUT = "padh"
@@ -3963,12 +4072,14 @@ LAYOUT_FORWARD_BANDS: dict[str, dict[str, tuple[tuple[int | None, str], ...]]] =
     SLICED_LAYOUT: SLICED_FORWARD_BANDS,
     SLICED_HEADS_LAYOUT: SLICED_HEADS_FORWARD_BANDS,
     SLICED_FEW_LAYOUT: SLICED_FEW_FORWARD_BANDS,
+    SLICED_FEW3_LAYOUT: SLICED_FEW3_FORWARD_BANDS,
     BCASTH_LAYOUT: BCASTH_FORWARD_BANDS,
     MIXED_LAYOUT: MIXED_FORWARD_BANDS,
     PADH_LAYOUT: PADH_FORWARD_BANDS,
 }
 # x, z both past the row: SLICED_HEADS_LAYOUT from 4 heads (measured slower at
-# 1, 2; 2 and 3 heads sliced from projections: SLICED_FEW_LAYOUT).
+# 1, 2; 2 heads sliced from projections: SLICED_FEW_LAYOUT, 3 heads:
+# SLICED_FEW3_LAYOUT).
 SLICED_MIN_HEADS = 4
 # Packed rows ``lo < rows <= hi`` (a count of rows, whatever the SMs) that
 # run the module of ``role`` in the place of their ``FORWARD_BANDS`` band, by
@@ -4025,17 +4136,30 @@ FORWARD_TINY_GAP: dict[str, tuple[int, int, str]] = {"sm_107a": (16, 32, "fwd_sh
 # blocks) and the repeatable backward (``_rep``, the same schedule with the
 # deterministic package's exact weight-gradient sum): the fused backward's
 # weight gradient may vary in its last bits from run to run (and so may the
-# row-claims backwards', ``_rc``, ``_rc_mid``, which no band runs), so it
-# runs only where the band-selection measurement found the checkpointed
-# training step about 3 % or more faster than with the repeatable backward
-# (near a band's edges the gain can be smaller); every other band repeats
-# its bits.  On sm_100a and sm_103a the fused backward runs up to 1000 rows per
-# SM and the repeatable backward past it.  On sm_107a the fused backward
-# saved about 3 % or more of the step only past 64 and up to 256 rows per SM (both
-# cuts on the repeatable backward's waves of 64 rows per SM), so the
-# repeatable backward runs up to ``SM107A_BF16_REP_LAST`` rows per SM, the
-# fused backward up to ``SM107A_BF16_FUSED_LAST`` and the repeatable backward
-# again past it.
+# row-claims backwards', ``_rc``, ``_rc_mid``, which no band runs); every
+# other band repeats its bits.  Until version 0.2.19 the fused backward ran
+# only where the band-selection measurement found the checkpointed training
+# step about 3 % or more faster than with the repeatable backward (near a
+# band's edges the gain can be smaller): up to 1000 rows per SM on sm_100a and
+# sm_103a, and on sm_107a past 64 and up to 256 rows per SM (both cuts on the
+# repeatable backward's waves of 64 rows per SM).  Version 0.2.20 runs it up to
+# 6000 rows per SM on sm_100a and sm_103a and up to 2000
+# (``SM107A_BF16_FUSED_LAST``) on sm_107a, where the repeatable backward still
+# runs up to ``SM107A_BF16_REP_LAST`` rows per SM; the repeatable backward runs
+# past the fused band, and on packed rows from the repeatable backward's long
+# cut the fused band runs its long role (``PACKED_LONG_BANDS``).  Measured
+# against 0.2.19 on the same GPU (CUDA Graph replays, CUPTI, cold L2, two runs
+# on each GPU; 15 layouts of rows that are not packed and packed rows, 1 to 48
+# heads), the fused backward was faster than 0.2.19's programs at every point
+# of these rows:
+# on rows that are not packed from 1100.00 to 6000.00 rows per SM on B200 the
+# backward took 0.9437 to 0.9931 of 0.2.19's time and the checkpointed step
+# 0.9720 to 0.9976, from 1099.89 to 6000.00 on GB300 0.9382 to 0.9928 and
+# 0.9655 to 0.9974, from 300.00 to 2000.00 on VR200 0.8277 to 0.9778 and
+# 0.9033 to 0.9880; on packed rows below the long cut (up to 2000.11 rows per
+# SM on B200 and 2000.00 on GB300, 1500.00 on VR200) the backward 0.9564 to
+# 0.9739, 0.9587 to 0.9753 and 0.8250 to 0.9403 and the step 0.9766 to 0.9885,
+# 0.9777 to 0.9888 and 0.8997 to 0.9716.
 ROWS = "rows"
 # The suffix of a backward role's solo role (``role + SOLO``: the role's
 # backward in one CTA of at most 16 rows, the deterministic package's solo
@@ -4048,7 +4172,7 @@ SOLO = "_solo"
 # The sm_107a BF16 cuts in rows per SM: the end of the first repeatable band
 # and the end of the fused band.
 SM107A_BF16_REP_LAST = 64
-SM107A_BF16_FUSED_LAST = 256
+SM107A_BF16_FUSED_LAST = 2000
 # The sm_100a and sm_103a FP32 cuts in rows per SM: the end of the first
 # repeatable band and the end of the static band.
 F32_REP_LAST = 64
@@ -4061,7 +4185,7 @@ BACKWARD_BANDS: dict[
             ((ROWS, 16), "bwd_bf16_solo"),
             ((ROWS, 256), "bwd_bf16_short"),
             ((ROWS, 512), "bwd_bf16_t512"),
-            (1000, "bwd_bf16_fused"),
+            (6000, "bwd_bf16_fused"),
             (None, "bwd_bf16_rep"),
         ),
         "bwd_f32": (
@@ -4075,7 +4199,7 @@ BACKWARD_BANDS: dict[
         "bwd_bf16": (
             ((ROWS, 16), "bwd_bf16_solo"),
             ((ROWS, 256), "bwd_bf16_short"),
-            (1000, "bwd_bf16_fused"),
+            (6000, "bwd_bf16_fused"),
             (None, "bwd_bf16_rep"),
         ),
         "bwd_f32": (
@@ -4108,18 +4232,38 @@ BACKWARD_BANDS: dict[
 # look-ahead loop, the same bits) is faster there.  The cuts are the
 # deterministic package's for the same pairs of programs (its BF16 and its
 # FP32 backward), the same for both weight-gradient dtypes: 2560 rows per SM
-# on sm_100a and sm_103a and 1536 on sm_107a; of a role with two repeatable
-# bands only the last reaches it (of a BF16 weight gradient on sm_107a past
-# ``SM107A_BF16_FUSED_LAST``, of an FP32 one on sm_100a and sm_103a past
-# ``F32_STATIC_LAST``).  Other layouts run the band's module, except a BF16
-# weight gradient from ``LONG_BACKWARD_STRIDED_ROWS_PER_SM`` (below); fewer
-# rows always.  Host plan only, as the bands.
+# on sm_100a and sm_103a and 1536 on sm_107a; of an FP32 weight gradient only
+# its last repeatable band reaches it (on sm_100a and sm_103a past
+# ``F32_STATIC_LAST``), and of a BF16 one, since version 0.2.20, the fused band
+# (``PACKED_LONG_BANDS``, below; the repeatable band past it starts past the
+# cut).  Other layouts run the band's module, except a BF16 weight gradient
+# from ``LONG_BACKWARD_STRIDED_ROWS_PER_SM`` (below); fewer rows always.  Host
+# plan only, as the bands.
 LONG = "_long"
 LONG_BACKWARD_ROWS_PER_SM: dict[str, dict[str, int]] = {
     "sm_100a": {"bwd_bf16_rep": 2560, "bwd_f32_rep": 2560},
     "sm_103a": {"bwd_bf16_rep": 2560, "bwd_f32_rep": 2560},
     "sm_107a": {"bwd_bf16_rep": 1536, "bwd_f32_rep": 1536},
 }
+# The band whose long role and ``LONG_BACKWARD_ROWS_PER_SM`` cut a band role
+# without a long role of its own takes on packed rows, by band role: the fused
+# band of a BF16 weight gradient runs the repeatable backward's long role
+# (``bwd_bf16_rep_long``, the repeatable backward's bits; a call without the
+# weight gradient its long program without it, :func:`nodw_module`) on packed
+# rows from the repeatable band's cut, the programs version 0.2.19 ran there.
+# Version 0.2.20 moved the end of the fused band past that cut (6000 rows per
+# SM on sm_100a and sm_103a, 2000 on sm_107a; ``BACKWARD_BANDS``), and its
+# measurement against 0.2.19 (the comment of ``BACKWARD_BANDS``) found the
+# fused backward on packed rows slower than the long role from the cut: at
+# 2560.86 to 2561.00 rows per SM the backward took 1.0152 to 1.0180 of 0.2.19's
+# time on B200 and the checkpointed step 1.0076 to 1.0096, at 2560.74 to
+# 2561.00 on GB300 1.0092 to 1.0140 and 1.0054 to 1.0078, and up to 6000 rows
+# per SM it was faster at no point measured; on VR200 at 1536.91 to 1537.00
+# rows per SM the backward took 0.9999 to 1.0051 and the checkpointed step
+# 1.0013 to 1.0024 (no faster, so the packed rows of the band end below the
+# cut, though at 2000 the fused backward took 0.9755 to 0.9805).  Host plan
+# only, as the bands.
+PACKED_LONG_BANDS: dict[str, str] = {"bwd_bf16_fused": "bwd_bf16_rep"}
 # The rows per SM from which a band role's long role runs in its place on
 # rows that are not packed, for a call that computes the weight gradient, by
 # architecture and band role: the repeatable band of a BF16 weight gradient
@@ -4221,7 +4365,8 @@ ARCH_BY_CAPABILITY: dict[tuple[int, int], str] = {
 # and ``bwd_f32_rep``, every architecture) and the repeatable roles' long
 # roles (``bwd_bf16_rep_long`` and ``bwd_f32_rep_long``, every
 # architecture, on packed rows from ``LONG_BACKWARD_ROWS_PER_SM`` rows per
-# SM, ``bwd_bf16_rep_long`` also on other rows from
+# SM, ``bwd_bf16_rep_long`` there also in the fused band's place,
+# ``PACKED_LONG_BANDS``, and on other rows from
 # ``LONG_BACKWARD_STRIDED_ROWS_PER_SM``) in the rows of their
 # ``BACKWARD_BANDS`` bands, which cover every row
 # count; for a BF16 weight gradient its row-claims roles (``<role>_rc``,
@@ -4328,7 +4473,8 @@ def routes_every_call(arch: str) -> bool:
     the class tables of ``LAYOUT_FORWARD_BANDS`` (``PROJECTION_FORWARD_BANDS``,
     ``HEAD_MAJOR_FORWARD_BANDS``, ``SLICED_FORWARD_BANDS``,
     ``SLICED_HEADS_FORWARD_BANDS``, ``SLICED_FEW_FORWARD_BANDS``,
-    ``BCASTH_FORWARD_BANDS``, ``MIXED_FORWARD_BANDS``,
+    ``SLICED_FEW3_FORWARD_BANDS``, ``BCASTH_FORWARD_BANDS``,
+    ``MIXED_FORWARD_BANDS``,
     ``PADH_FORWARD_BANDS``) and of each
     backward role's ``BACKWARD_BANDS`` names a role ``ROUTES[arch]``
     routes, a role whose bands do not end with a ``None`` band routes its
@@ -4401,8 +4547,10 @@ def module_for_rows(
     and in its place the band's long role (``band + LONG``, the same bits) when
     the rows reach the band's cut, ``rows >= cut * sm_count``: where ``packed``
     holds (``dy``, ``x`` and ``z`` hold packed rows: the caller's test) its
-    ``LONG_BACKWARD_ROWS_PER_SM[arch]`` cut, else, where
-    ``compute_grad_weight`` holds (the call computes the weight gradient), its
+    ``LONG_BACKWARD_ROWS_PER_SM[arch]`` cut (for a band of
+    ``PACKED_LONG_BANDS`` the long role and the cut of the band it names,
+    whose bits that long role gives), else, where ``compute_grad_weight``
+    holds (the call computes the weight gradient), its
     ``LONG_BACKWARD_STRIDED_ROWS_PER_SM[arch]`` cut (a call without the weight
     gradient runs the long role on packed rows only); else
     :func:`route_module`.  ``packed`` defaults to true, the forward's packed
@@ -4432,14 +4580,16 @@ def module_for_rows(
         else:
             runs = bound is None or int(rows) <= bound * int(sm_count)
         if runs:
+            long_band = band
             if packed:
-                cut = LONG_BACKWARD_ROWS_PER_SM.get(arch, {}).get(band)
+                long_band = PACKED_LONG_BANDS.get(band, band)
+                cut = LONG_BACKWARD_ROWS_PER_SM.get(arch, {}).get(long_band)
             elif compute_grad_weight:
                 cut = LONG_BACKWARD_STRIDED_ROWS_PER_SM.get(arch, {}).get(band)
             else:
                 cut = None
             if cut is not None and int(rows) >= cut * int(sm_count):
-                return route_module(arch, band + LONG)
+                return route_module(arch, long_band + LONG)
             return name
     return route_module(arch, role)
 
@@ -4643,10 +4793,11 @@ def forward_layout(
     ``z``, such a gate of one head) or there are at least
     ``SLICED_MIN_HEADS`` heads (``x`` and ``z`` both sliced, padded rows),
     ``SLICED_LAYOUT`` of one head and ``SLICED_HEADS_LAYOUT`` of more;
-    ``SLICED_FEW_LAYOUT`` where such rows of 2 or 3 heads have both token
-    strides past the row, each at least twice it (``x`` and ``z`` both
-    sliced from wider projections; padded rows of 2 or 3 heads take no
-    class); and, of more than one head, ``BCASTH_LAYOUT`` where ``x`` of one
+    ``SLICED_FEW_LAYOUT`` (2 heads) and ``SLICED_FEW3_LAYOUT`` (3 heads)
+    where such rows of 2 or 3 heads have both token strides past the row,
+    each at least twice it (``x`` and ``z`` both sliced from wider
+    projections; padded rows of 2 or 3 heads take no class); and, of more
+    than one head, ``BCASTH_LAYOUT`` where ``x`` of one
     head is broadcast over the heads (head stride 0, token stride 128)
     beside packed ``z``, ``MIXED_LAYOUT`` where ``x`` is head-major (token
     stride 128, head stride ``tokens * 128``) beside ``z`` of head stride 128
@@ -4684,9 +4835,9 @@ def forward_layout(
             return SLICED_HEADS_LAYOUT if heads > 1 else SLICED_LAYOUT
         if heads > 1 and x_tok >= 2 * row and z_tok >= 2 * row:
             # x and z both sliced from tensors at least twice the row wide, 2
-            # or 3 heads (padded rows of 2 or 3 heads, token stride row + 16,
-            # take no class)
-            return SLICED_FEW_LAYOUT
+            # or 3 heads, each count its own table (padded rows of 2 or 3
+            # heads, token stride row + 16, take no class)
+            return SLICED_FEW3_LAYOUT if heads == 3 else SLICED_FEW_LAYOUT
         return None
     if heads > 1:
         if x_head == 0 and x_tok == HEAD_DIM and z_head == HEAD_DIM and z_tok == row:
@@ -5048,6 +5199,7 @@ __all__ = [
     "NODW_ROLES",
     "NODW_STRIDED_ROWS_PER_SM",
     "PACKED",
+    "PACKED_LONG_BANDS",
     "PACKED_ROWS",
     "PACKED_SMALL_ROLE",
     "PACKED_SMALL_ROWS_PER_SM",
@@ -5057,6 +5209,8 @@ __all__ = [
     "PROJECTION_LAYOUT",
     "ROLES",
     "ROUTES",
+    "SLICED_FEW3_FORWARD_BANDS",
+    "SLICED_FEW3_LAYOUT",
     "SLICED_FEW_FORWARD_BANDS",
     "SLICED_FEW_LAYOUT",
     "SLICED_FORWARD_BANDS",
