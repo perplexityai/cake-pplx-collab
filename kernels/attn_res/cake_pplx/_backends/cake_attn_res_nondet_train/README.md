@@ -16,9 +16,9 @@ first on ties): the same value, without the cancellation of `dp_c - sum_i p_i dp
 The facade `cake_pplx.cake_attn_res_nondet_train` is a stable API; this backend package is experimental (no
 compatibility guarantee for its internal names). SM100 (B200 / GB200), SM103 (B300 / GB300) and SM107 (Rubin) are the
 supported architectures; another device raises `RuntimeError`. The `sm_107a` libraries pass the package tests on VR200
-and R200. At 0.1.2, compute-sanitizer passes on VR200 for the new forwards of 5 to 9 values (on kernel-level builds of
-the same sources); the other programs passed there and on R200 at 0.1.0, before 0.1.1 added the `dw` memset to the
-backward bindings. Its libraries are loaded prebuilt from `aot/` when a builder compiled them and JIT-built from the
+and R200. At 0.1.3, compute-sanitizer passes on GB300 for every backward program (on kernel-level builds of the same
+sources); the forwards of 5 to 9 values passed on VR200 at 0.1.2, the other forwards there and on R200 at 0.1.0. Its
+libraries are loaded prebuilt from `aot/` when a builder compiled them and JIT-built from the
 sources and flags `build.json` records otherwise. Kernel selection and launches read no environment variable; the JIT
 build shim (`_cake_pplx_jit.py`) reads `CUDA_HOME` / `CUDA_PATH`, `CXX` and the `CAKE_PPLX_*` build settings of the root
 README.
@@ -51,23 +51,29 @@ must share no byte with an operand or another output (`ValueError`).
 | Stage | Record | Grid | Work |
 | --- | --- | --- | --- |
 | `fwd` | `fwd_n2` .. `fwd_n9` | `(cluster CTAs * groups, 1, 1)`, persistent | per token: `r`, `d`, the softmax `p` and `out`; writes `p`, `r`, `d`. `fwd_n2` .. `fwd_n4`: each CTA of a four-CTA cluster serves whole tokens (no exchange); `fwd_n5` .. `fwd_n9`: one 448-thread CTA serves each token, all 7168 columns, no cluster |
-| `bwd` | `bwd_n2` .. `bwd_n9` | `(cluster CTAs * groups, 1, 1)`, persistent | per token: every `dv_j`. Each CTA keeps its tokens' `dw` sums in registers and adds them into the zeroed `dw` once, after its token loop, with `red.global.add.v4.f32` (four columns per instruction) |
+| `bwd` | `bwd_n2` .. `bwd_n9` | `(groups, 1, 1)`, persistent, one CTA per group | per token: every `dv_j`; one CTA serves each token, all 7168 columns, no cluster, the values streamed through a ring of shared-memory rows (`bwd_n2`: 224 threads, two CTAs per SM; the others 448 threads, one CTA per SM). `bwd_n3` .. `bwd_n9`: each thread adds its `dw` sums of its CTA's tokens into the zeroed `dw` with `red.global.add.v4.f32` (four columns per instruction), after the CTA's last token or at the end of each block of its tokens. `bwd_n2` (one or two values), the deterministic package's program of two values: each CTA writes its own FP32 row of `dw` partial sums into `dw_rows [groups, 7168]` |
+| `dw_reduce` | `dw_reduce` | `(7168 / columns per CTA, 1, 1)` | after `bwd_n2` only: `dw` = the rows of `dw_rows` summed in one fixed order |
 
 `T = 0` launches no Cake kernel: the backward returns a zero `dw` (a `torch.zeros` fill).
 
-`groups = min(T, resident groups)`, the groups the device holds at once (`cake_jit.resident_groups`). `fwd_n5` .. `fwd_n9` hold one CTA per SM and launch no cluster, so they take one group per SM on every device. The four-CTA programs take counts measured per launch bound on B200, GB200, GB300, VR200 and R200; on another device a fallback under every measured count. `fwd_n4` takes at most 64 groups on B200, GB200 and GB300 (`cake_jit.GROUP_CAPS`): it runs up to 7 % faster there than at all 71 or 74 resident groups. The kernels take nine value pointers; the host passes the first value in the slots
+`groups = min(T, resident groups)`, the groups the device holds at once (`cake_jit.resident_groups`). `fwd_n5` .. `fwd_n9` and every `bwd` launch no cluster, so they take their CTAs per SM times the SMs on every device: one group per SM, two for `bwd_n2`. The four-CTA programs take counts measured per launch bound on B200, GB200, GB300, VR200 and R200; on another device a fallback under every measured count. `fwd_n4` takes at most 64 groups on B200, GB200 and GB300 (`cake_jit.GROUP_CAPS`): it runs up to 7 % faster there than at all 71 or 74 resident groups. The kernels take nine value pointers; the host passes the first value in the slots
 past `n`, which the kernels never read.
 
-The zeroing of `dw` is part of the backward launch: `run` takes `dw` again as its `zero_region` argument and zeroes it
-with a memset on the launch stream right before the kernel, so no host work sits between the zeroing and the kernel.
+The zeroing of `dw` is part of the launch of `bwd_n3` .. `bwd_n9`: `run` takes `dw` again as its `zero_region` argument
+and zeroes it with a memset on the launch stream right before the kernel, so no host work sits between the zeroing and
+the kernel. `bwd_n2` writes every row it owns in full and zeroes nothing.
 
 ## Determinism
 
-`out`, `p`, `r`, `d` and every `dv_j` have one fixed order. The CTAs add their `dw` sums in the order they finish, so
-`dw` promises no bits run to run. Under `torch.use_deterministic_algorithms(True)` a backward of `T > 0` (explicit or
-autograd) raises `RuntimeError` before the `bwd` launch, or warns (`UserWarning`) and runs under `warn_only=True`. The
+`out`, `p`, `r`, `d` and every `dv_j` have one fixed order. From three values on the CTAs add their `dw` sums in the
+order they finish, so `dw` promises no bits run to run; one or two values sum `dw` in one fixed order, but the package
+promises no bits of `dw` for any `n`. Under `torch.use_deterministic_algorithms(True)` a backward of `T > 0` (explicit
+or autograd, any `n`) raises `RuntimeError` before its launches, or warns (`UserWarning`) and runs under
+`warn_only=True`. The
 forward and `T = 0` never alert. A launch captured into a CUDA graph alerts at capture; a replay does not.
 
 ## Memory
 
-Retained for the backward: references to the inputs and `p`, `r`, `d` (`12 * T * n` bytes). Backward workspace: none.
+Retained for the backward: references to the inputs and `p`, `r`, `d` (`12 * T * n` bytes). Backward workspace: none
+from three values on; for one or two values the `dw_rows` partial rows of `bwd_n2`, 28 KiB each, one per CTA
+(`cake_attn_res_nondet_train_workspace_bytes`): on B200 (148 SMs), `min(T, 296)` rows.
