@@ -76,7 +76,16 @@ The roles, in launch order:
   128 lanes a row); ``fwd_sm_107a`` and ``fwd_unfused_sm_107a`` on
   ``sm_107a`` read them in 256-bit lanes (8 channels, 64 lanes a row), with
   the same FP32 operations per element.
-* ``bwd``, ``bwd_small`` and ``bwd_warp``: the backward.
+* ``fwd_wide``: the program of ``fwd_unfused_sm_107a`` (256-bit lanes, two
+  warps a row, so two searches a row where the 128-bit lanes run four) on
+  ``sm_100a`` (``fwd_wide``).  A forward of more than ``fuse_docs``
+  documents runs it in place of ``fwd_unfused`` for the packs of its
+  record's capped range, its ``capped_min_docs`` to ``capped_max_docs``
+  documents and at least its ``capped_min_rows`` rows
+  (:func:`fwd_wide_region`: 1048577 to 16777216 documents at any ``G``),
+  on its own capped grid (5 CTAs a multiprocessor); it writes the bytes of
+  ``fwd_unfused``.
+* ``bwd``, ``bwd_small``, ``bwd_warp`` and ``bwd_tail``: the backward.
   Virtual rows ``v < G + S``.  Row ``v < G`` is pair ``v``: it writes the
   ``dC`` and ``dZ`` rows of ``t0`` and ``t1`` (nothing for a pair
   ``v >= cu_pairs[S]``), its document ``s`` by a binary search of
@@ -106,7 +115,13 @@ The roles, in launch order:
   ``sm_107a``; :func:`bwd_max_docs`: 16384 on ``sm_107a``, no bound on
   ``sm_100a`` and ``sm_103a``; the leaves of the records serving the roles
   on the architecture).  Every search finds the same document for every
-  row, so every backward writes the same bytes.
+  row, so every backward writes the same bytes.  ``bwd_tail`` is the warp
+  search with the document rows in units of 256 documents of their own,
+  the pair units and the document units in turn (``bwd_tail`` on
+  ``sm_100a`` and ``bwd_tail_sm_107a`` on ``sm_107a``, one program; no
+  record on ``sm_103a``): of the launches of ``bwd_warp`` it runs those of
+  ``lo <= S <= hi`` (:func:`bwd_tail_range`: 65537 to 16777216), on the
+  ``rows_docs`` grid; ``bwd_warp`` keeps 16385 to 65536 documents there.
 * the large-pack pair tables, the bytes of ``pair_table`` by other programs,
   each the role of its range of packs (:func:`pair_table_routes`, the
   ``table_min_docs`` and ``table_max_docs`` leaves of its record):
@@ -115,11 +130,14 @@ The roles, in launch order:
   kernel) for 8193 to 131071 documents on ``sm_100a`` and ``sm_103a`` and
   8193 to 65536 on ``sm_107a``; ``pair_table_totals8`` then
   ``pair_table_scan8`` (chunks of 8192 documents, 1024 threads of 8) from
-  131072 documents on ``sm_100a`` and ``sm_103a``, and
-  ``pair_table_totals1`` then ``pair_table_scan1`` (chunks of 1024) from
-  65537 on ``sm_107a``, up to 16777216: two kernels on one stream, each
-  chunk's pair count into a ``workspace`` of ``ceil(S / chunk)`` int32 words
-  (:func:`pair_table_workspace`), then each chunk's scan.  A pair-table
+  131072 documents on ``sm_100a`` and ``sm_103a`` and from 4194305 on
+  ``sm_107a``, up to 16777216, and ``pair_table_totals1`` then
+  ``pair_table_scan1`` (chunks of 1024) for 65537 to 4194304 on ``sm_107a``:
+  two kernels on one stream, each chunk's pair count into a ``workspace`` of
+  ``ceil(S / chunk)`` int32 words, then each chunk's scan.  On ``sm_107a``
+  the workspace of either chunk is ``ceil(S / 1024)`` words
+  (:data:`WORKSPACE_CHUNK`), of which the chunks of 8192 use the first
+  ``ceil(S / 8192)`` (:func:`pair_table_workspace`).  A pair-table
   launch of ``S`` documents runs :func:`pair_table_roles`:
   ``pair_table_small`` for ``S <= small_docs``, the roles of the route of
   ``S`` where one holds it, else ``pair_table``.  A pair table of chunks has
@@ -134,14 +152,22 @@ multiprocessor count: the host never reads ``cu_seqlens`` or ``cu_pairs``.
 block: ``one_cta`` is ``(1, 1, 1)``; ``rows`` covers ``rows`` rows with
 ``block_x // lanes_per_row * rows_per_lane_group`` rows per CTA
 (``lanes_per_row`` threads share one 512-wide row, ``rows_per_lane_group``
-rows per group of them); ``rows_capped`` (the ``fwd_unfused`` record of
-``sm_100a``: 2048 to 16777216 documents, 6 CTAs a multiprocessor) is
-``rows`` but for a launch of ``capped_min_docs <= S <= capped_max_docs``
-documents (:func:`capped_leaves`), whose grid is at most ``ctas_per_sm``
-CTAs a multiprocessor (:func:`sm_count`): its CTAs stride over the row
-blocks, so every grid writes the same bytes.  ``fwd_unfused_sm_103a`` (its
-confirming run did not pass the capped grid) and ``fwd_unfused_sm_107a``
-keep the ``rows`` grid.
+rows per group of them); ``rows_capped`` (the ``fwd_unfused`` records:
+2048 to 16777216 documents, any number of rows and 6 CTAs a multiprocessor
+on ``sm_100a``; 4097 to 16777216 documents, at least 6802 rows and 6 on
+``sm_103a``; 12289 to 16777216 documents, at least 9364 rows and 4 on
+``sm_107a``) is ``rows`` but for a launch of
+``capped_min_docs <= S <= capped_max_docs`` documents and at least
+``capped_min_rows`` rows (0 for a record without that leaf)
+(:func:`capped_leaves`), whose grid is at most ``ctas_per_sm`` CTAs a
+multiprocessor (:func:`sm_count`): its CTAs stride over the row blocks, so
+every grid writes the same bytes; the ``fwd_wide`` record is capped at 5
+CTAs a multiprocessor in its range (1048577 to 16777216 documents, any
+number of rows).
+``rows_docs`` (the ``bwd_tail`` records) covers the ``G``
+pair rows of ``rows = G + S`` as ``rows`` does and the ``S`` documents in
+units of ``docs_per_cta``: ``ceil(G / rows_per_cta) + ceil(S / docs_per_cta)``
+CTAs.
 """
 
 from __future__ import annotations
@@ -159,9 +185,11 @@ MANIFEST = "build.json"
 
 # The roles of the package's programs, in launch order (a pair table first, ``pair_table_small`` for at most
 # ``small_docs`` documents and ``pair_table`` for more, then the forward, ``fwd`` for at most ``fuse_docs`` documents
-# and ``fwd_unfused`` for more, or the backward, ``bwd_warp`` for more than ``bwd_warp_docs`` documents and for the
-# ``bwd_warp_min_docs`` to ``bwd_warp_max_docs`` documents of its record where it has them, else ``bwd`` for more
-# than ``bwd_small_docs`` and at most ``bwd_max_docs`` documents and ``bwd_small`` for the others), then the
+# and ``fwd_unfused`` for more (``fwd_wide`` in its place for the packs of its capped range), or the backward,
+# ``bwd_warp`` for more than ``bwd_warp_docs`` documents and for the ``bwd_warp_min_docs`` to ``bwd_warp_max_docs``
+# documents of its record where it has them (``bwd_tail`` in its place for the ``bwd_tail_min_docs`` to
+# ``bwd_tail_max_docs`` documents of its record), else ``bwd`` for more than ``bwd_small_docs`` and at most
+# ``bwd_max_docs`` documents and ``bwd_small`` for the others), then the
 # large-pack pair tables, each launched in place of ``pair_table`` for its range of packs (``pair_table_routes``).
 # Every role is served on every architecture of ROLE_ARCHES (of ARCHES for a role it does not name) by exactly one
 # record of MODULES (``role_record``).
@@ -170,28 +198,36 @@ ROLES = (
     "pair_table_small",
     "fwd",
     "fwd_unfused",
+    "fwd_wide",
     "bwd",
     "bwd_small",
     "bwd_warp",
+    "bwd_tail",
     "pair_table_chunks1",
     "pair_table_totals8",
     "pair_table_scan8",
     "pair_table_totals1",
     "pair_table_scan1",
 )
-# Role -> the architectures it is served on, for a role not served on every architecture: the two-phase pair table of
-# chunks of 8192 documents on sm_100a and sm_103a, of chunks of 1024 on sm_107a.  Every other role is served on the
-# three.
+# Role -> the architectures it is served on, for a role not served on every architecture: the forward's 8-channel warp
+# search on sm_100a (sm_107a's ``fwd_unfused`` is that program), the backward with document units of its
+# own on sm_100a and sm_107a, and the two-phase pair table of chunks of 1024 documents on sm_107a, below its chunks of
+# 8192.  Every other role is served on the three, the two-phase pair table of chunks of 8192 documents among them.
 ROLE_ARCHES: dict[str, tuple[str, ...]] = {
-    "pair_table_totals8": ("sm_100a", "sm_103a"),
-    "pair_table_scan8": ("sm_100a", "sm_103a"),
+    "fwd_wide": ("sm_100a",),
+    "bwd_tail": ("sm_100a", "sm_107a"),
     "pair_table_totals1": ("sm_107a",),
     "pair_table_scan1": ("sm_107a",),
 }
+# Architecture -> the documents a word of a two-phase pair table's workspace covers there, when its routes' chunks are
+# larger: on sm_107a every two-phase route takes ``ceil(S / 1024)`` words (the workspace of its chunks of 1024, from
+# 65537 documents up), so the chunks of 8192 use the first ``ceil(S / 8192)`` of them and the memory report and the
+# buffer a call allocates are those of chunks of 1024 at every pack.  Elsewhere a route's workspace is its own chunk's.
+WORKSPACE_CHUNK: dict[str, int] = {"sm_107a": 1024}
 # The large-pack pair-table roles that open a route: a one-kernel table, or the totals phase of a two-phase table,
 # whose scan phase is the role of the same name with ``scan`` for ``totals``.
 _TABLE_ROUTE_ROLES = ("pair_table_chunks1", "pair_table_totals8", "pair_table_totals1")
-GRID_KINDS = ("one_cta", "rows", "rows_capped")
+GRID_KINDS = ("one_cta", "rows", "rows_capped", "rows_docs")
 
 # Columns of C, Z, dC, dZ, out and dout; ``cz`` holds C in columns [0, 512) and Z in [512, 1024).
 WIDTH = 512
@@ -231,10 +267,13 @@ MAX_TOKENS = INT32_MAX
 # the ``bwd_sm_107a`` record (the most documents a backward launch runs ``bwd`` for there), the ``bwd_warp_docs`` of
 # the ``bwd_warp`` records (the most documents a backward launch runs ``bwd`` or ``bwd_small`` for), the
 # ``bwd_warp_min_docs`` and ``bwd_warp_max_docs`` of the ``bwd_warp_sm_103a`` record (the documents below that a
-# backward launch also runs ``bwd_warp`` for) and the ``capped_min_docs``, ``capped_max_docs`` and ``ctas_per_sm`` of
-# a ``rows_capped`` record (the documents a forward launch caps its grid for, and the CTAs a multiprocessor it keeps)
-# and the ``table_min_docs`` and ``table_max_docs`` of the large-pack pair tables (the documents a pair-table launch
-# runs them for) are rewritten by the generator; every other field is host plan.
+# backward launch also runs ``bwd_warp`` for), the ``bwd_tail_min_docs`` and ``bwd_tail_max_docs`` of the
+# ``bwd_tail`` records (the documents of ``bwd_warp`` a backward launch runs ``bwd_tail`` for), the
+# ``capped_min_docs``, ``capped_max_docs``, ``ctas_per_sm`` and ``capped_min_rows`` of a ``rows_capped`` record (the
+# documents and rows a forward launch caps its grid for, and the CTAs a multiprocessor it keeps; of a ``fwd_wide``
+# record also the packs a forward launch runs it for) and the ``table_min_docs`` and ``table_max_docs`` of the
+# large-pack pair tables (the documents a pair-table launch runs them for) are rewritten by the generator; every other
+# field is host plan.
 MODULES: dict[str, dict[str, Any]] = {
     "pair_table": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
@@ -366,6 +405,7 @@ MODULES: dict[str, dict[str, Any]] = {
         ],
         "capped_max_docs": 16777216,
         "capped_min_docs": 2048,
+        "capped_min_rows": 0,
         "ctas_per_sm": 6,
         "ffi_entry": "run",
         "grid_rule": {"kind": "rows_capped", "lanes_per_row": 128, "rows_per_lane_group": 1},
@@ -397,8 +437,12 @@ MODULES: dict[str, dict[str, Any]] = {
             ["grid", "grid_y"],
             ["grid", "grid_z"],
         ],
+        "capped_max_docs": 16777216,
+        "capped_min_docs": 4097,
+        "capped_min_rows": 6802,
+        "ctas_per_sm": 6,
         "ffi_entry": "run",
-        "grid_rule": {"kind": "rows", "lanes_per_row": 128, "rows_per_lane_group": 1},
+        "grid_rule": {"kind": "rows_capped", "lanes_per_row": 128, "rows_per_lane_group": 1},
         "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_2ac79e6766ca09bf2903",
         "launch": {
             "block": (256, 1, 1),
@@ -427,8 +471,12 @@ MODULES: dict[str, dict[str, Any]] = {
             ["grid", "grid_y"],
             ["grid", "grid_z"],
         ],
+        "capped_max_docs": 16777216,
+        "capped_min_docs": 12289,
+        "capped_min_rows": 9364,
+        "ctas_per_sm": 4,
         "ffi_entry": "run",
-        "grid_rule": {"kind": "rows", "lanes_per_row": 64, "rows_per_lane_group": 1},
+        "grid_rule": {"kind": "rows_capped", "lanes_per_row": 64, "rows_per_lane_group": 1},
         "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
         "launch": {
             "block": (256, 1, 1),
@@ -439,6 +487,40 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "library": "cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
         "role": "fwd_unfused",
+    },
+    "fwd_wide": {
+        "arches": ["sm_100a"],
+        "arg_plan": [
+            ["buffer", "c"],
+            ["buffer", "z"],
+            ["buffer", "cu_seqlens"],
+            ["buffer", "cu_pairs"],
+            ["buffer", "out"],
+            ["parameter", "num_docs"],
+            ["parameter", "G"],
+            ["parameter", "c_ld"],
+            ["parameter", "z_ld"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "capped_max_docs": 16777216,
+        "capped_min_docs": 1048577,
+        "capped_min_rows": 0,
+        "ctas_per_sm": 5,
+        "ffi_entry": "run",
+        "grid_rule": {"kind": "rows_capped", "lanes_per_row": 64, "rows_per_lane_group": 1},
+        "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
+        "role": "fwd_wide",
     },
     "bwd": {
         "arches": ["sm_100a", "sm_103a"],
@@ -686,6 +768,78 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_gated_kv_compression_det_train_aa24263114554decff8e",
         "role": "bwd_warp",
     },
+    "bwd_tail": {
+        "arches": ["sm_100a"],
+        "arg_plan": [
+            ["buffer", "dout"],
+            ["buffer", "c"],
+            ["buffer", "z"],
+            ["buffer", "cu_seqlens"],
+            ["buffer", "cu_pairs"],
+            ["buffer", "dc"],
+            ["buffer", "dz"],
+            ["parameter", "num_docs"],
+            ["parameter", "G"],
+            ["parameter", "c_ld"],
+            ["parameter", "z_ld"],
+            ["parameter", "dc_ld"],
+            ["parameter", "dz_ld"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "bwd_tail_max_docs": 16777216,
+        "bwd_tail_min_docs": 65537,
+        "ffi_entry": "run",
+        "grid_rule": {"kind": "rows_docs", "lanes_per_row": 64, "rows_per_lane_group": 1, "docs_per_cta": 256},
+        "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_ecede2f6fb27a9d6eac9",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_gated_kv_compression_det_train_ecede2f6fb27a9d6eac9",
+        "role": "bwd_tail",
+    },
+    "bwd_tail_sm_107a": {
+        "arches": ["sm_107a"],
+        "arg_plan": [
+            ["buffer", "dout"],
+            ["buffer", "c"],
+            ["buffer", "z"],
+            ["buffer", "cu_seqlens"],
+            ["buffer", "cu_pairs"],
+            ["buffer", "dc"],
+            ["buffer", "dz"],
+            ["parameter", "num_docs"],
+            ["parameter", "G"],
+            ["parameter", "c_ld"],
+            ["parameter", "z_ld"],
+            ["parameter", "dc_ld"],
+            ["parameter", "dz_ld"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "bwd_tail_max_docs": 16777216,
+        "bwd_tail_min_docs": 65537,
+        "ffi_entry": "run",
+        "grid_rule": {"kind": "rows_docs", "lanes_per_row": 64, "rows_per_lane_group": 1, "docs_per_cta": 256},
+        "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_ecede2f6fb27a9d6eac9",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_gated_kv_compression_det_train_ecede2f6fb27a9d6eac9",
+        "role": "bwd_tail",
+    },
     "pair_table_chunks1": {
         "arches": ["sm_100a"],
         "arg_plan": [
@@ -816,6 +970,32 @@ MODULES: dict[str, dict[str, Any]] = {
         "table_max_docs": 16777216,
         "table_min_docs": 131072,
     },
+    "pair_table_totals8_sm_107a": {
+        "arches": ["sm_107a"],
+        "arg_plan": [
+            ["buffer", "cu_seqlens"],
+            ["buffer", "workspace"],
+            ["parameter", "num_docs"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {"kind": "rows", "lanes_per_row": 1, "rows_per_lane_group": 8},
+        "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_7f1086e2d261582c7740",
+        "launch": {
+            "block": (1024, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 128,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_gated_kv_compression_det_train_7f1086e2d261582c7740",
+        "role": "pair_table_totals8",
+        "table_max_docs": 16777216,
+        "table_min_docs": 4194305,
+    },
     "pair_table_scan8": {
         "arches": ["sm_100a"],
         "arg_plan": [
@@ -870,6 +1050,33 @@ MODULES: dict[str, dict[str, Any]] = {
         "table_max_docs": 16777216,
         "table_min_docs": 131072,
     },
+    "pair_table_scan8_sm_107a": {
+        "arches": ["sm_107a"],
+        "arg_plan": [
+            ["buffer", "cu_seqlens"],
+            ["buffer", "cu_pairs"],
+            ["buffer", "workspace"],
+            ["parameter", "num_docs"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {"kind": "rows", "lanes_per_row": 1, "rows_per_lane_group": 8},
+        "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_b2e8112209b0598a0643",
+        "launch": {
+            "block": (1024, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 256,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_gated_kv_compression_det_train_b2e8112209b0598a0643",
+        "role": "pair_table_scan8",
+        "table_max_docs": 16777216,
+        "table_min_docs": 4194305,
+    },
     "pair_table_totals1_sm_107a": {
         "arches": ["sm_107a"],
         "arg_plan": [
@@ -893,7 +1100,7 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "library": "cake_gated_kv_compression_det_train_226d77a045d657b1ed90",
         "role": "pair_table_totals1",
-        "table_max_docs": 16777216,
+        "table_max_docs": 4194304,
         "table_min_docs": 65537,
     },
     "pair_table_scan1_sm_107a": {
@@ -920,7 +1127,7 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "library": "cake_gated_kv_compression_det_train_c82665f54344c397fa6e",
         "role": "pair_table_scan1",
-        "table_max_docs": 16777216,
+        "table_max_docs": 4194304,
         "table_min_docs": 65537,
     },
 }
@@ -1001,14 +1208,46 @@ def bwd_warp_region(arch: str) -> tuple[int | None, int | None, int] | None:
 
 
 @functools.cache
-def capped_leaves(name: str) -> tuple[int, int, int] | None:
-    """The capped grid of record ``name``: ``(lo, hi, ctas_per_sm)``, its ``capped_min_docs``, ``capped_max_docs`` and
-    ``ctas_per_sm`` leaves, for a ``rows_capped`` grid rule (a launch of ``lo <= S <= hi`` documents runs at most
-    ``ctas_per_sm`` CTAs a multiprocessor); ``None`` for another rule.  Cached per record."""
+def bwd_tail_range(arch: str) -> tuple[int, int] | None:
+    """The documents of the launches of ``bwd_warp`` on ``arch`` that run ``bwd_tail`` in its place: ``(lo, hi)``, the
+    ``bwd_tail_min_docs`` and ``bwd_tail_max_docs`` leaves of the record serving ``bwd_tail`` on ``arch``, a launch of
+    ``lo <= S <= hi`` documents.  ``None`` when no record serves ``bwd_tail`` on ``arch`` (``sm_103a``, whose
+    ``bwd_warp`` keeps its launches).  Cached per architecture."""
+    if arch not in ROLE_ARCHES.get("bwd_tail", ARCHES):
+        return None
+    found = record(role_record("bwd_tail", arch))
+    return int(found["bwd_tail_min_docs"]), int(found["bwd_tail_max_docs"])
+
+
+@functools.cache
+def fwd_wide_region(arch: str) -> tuple[int, int, int, int] | None:
+    """The forwards of more than :func:`fuse_docs` documents on ``arch`` that run ``fwd_wide`` in place of
+    ``fwd_unfused``: ``(lo, hi, ctas_per_sm, min_rows)``, the :func:`capped_leaves` of the record serving ``fwd_wide``
+    on ``arch``, a launch of ``lo <= S <= hi`` documents and at least ``min_rows`` rows ``G`` (on its capped grid).
+    ``None`` when no record serves ``fwd_wide`` on ``arch`` (``sm_103a``, and ``sm_107a``, whose ``fwd_unfused`` is
+    that program).
+    Cached per architecture."""
+    if arch not in ROLE_ARCHES.get("fwd_wide", ARCHES):
+        return None
+    return capped_leaves(role_record("fwd_wide", arch))
+
+
+@functools.cache
+def capped_leaves(name: str) -> tuple[int, int, int, int] | None:
+    """The capped grid of record ``name``: ``(lo, hi, ctas_per_sm, min_rows)``, its ``capped_min_docs``,
+    ``capped_max_docs``, ``ctas_per_sm`` and ``capped_min_rows`` leaves (``min_rows`` 0, no row bound, for a record
+    without the last), for a ``rows_capped`` grid rule (a launch of ``lo <= S <= hi`` documents and at least
+    ``min_rows`` rows runs at most ``ctas_per_sm`` CTAs a multiprocessor); ``None`` for another rule.  Cached per
+    record."""
     found = record(name)
     if found["grid_rule"]["kind"] != "rows_capped":
         return None
-    return (int(found["capped_min_docs"]), int(found["capped_max_docs"]), int(found["ctas_per_sm"]))
+    return (
+        int(found["capped_min_docs"]),
+        int(found["capped_max_docs"]),
+        int(found["ctas_per_sm"]),
+        int(found.get("capped_min_rows", 0)),
+    )
 
 
 @functools.cache
@@ -1067,11 +1306,13 @@ def pair_table_roles(S: int, arch: str) -> tuple[str, ...]:
 
 
 def pair_table_workspace(S: int, arch: str) -> int:
-    """The int32 words of workspace a pair-table launch of ``S`` documents on ``arch`` takes: ``ceil(S / chunk)`` for
-    a two-phase route of :func:`pair_table_routes`, 0 for every other launch (every route is past ``small_docs``)."""
+    """The int32 words of workspace a pair-table launch of ``S`` documents on ``arch`` takes: ``ceil(S / unit)`` for
+    a two-phase route of :func:`pair_table_routes`, ``unit`` its chunk or, where smaller, the
+    :data:`WORKSPACE_CHUNK` entry of ``arch`` (the totals phase writes and the scan phase reads only the first
+    ``ceil(S / chunk)`` words); 0 for every other launch (every route is past ``small_docs``)."""
     for lo, hi, _, chunk in pair_table_routes(arch):
         if lo <= S <= hi:
-            return -(-S // chunk) if chunk else 0
+            return -(-S // min(chunk, WORKSPACE_CHUNK.get(arch, chunk))) if chunk else 0
     return 0
 
 
@@ -1141,12 +1382,12 @@ def parameters(name: str) -> tuple[str, ...]:
 
 
 def rows_per_cta(name: str) -> int:
-    """Rows one CTA of record ``name`` covers (a ``rows`` or ``rows_capped`` grid rule): ``block_x // lanes_per_row *
-    rows_per_lane_group``."""
+    """Rows one CTA of record ``name`` covers (a ``rows``, ``rows_capped`` or ``rows_docs`` grid rule, of the last the
+    pair rows of a pair unit): ``block_x // lanes_per_row * rows_per_lane_group``."""
     found = record(name)
     rule = found["grid_rule"]
-    if rule["kind"] not in ("rows", "rows_capped"):
-        raise ValueError(f"record {name} has a {rule['kind']!r} grid rule, not 'rows' or 'rows_capped'")
+    if rule["kind"] not in ("rows", "rows_capped", "rows_docs"):
+        raise ValueError(f"record {name} has a {rule['kind']!r} grid rule, not 'rows', 'rows_capped' or 'rows_docs'")
     rows = int(found["launch"]["block"][0]) // int(rule["lanes_per_row"]) * int(rule["rows_per_lane_group"])
     if rows < 1:
         raise ValueError(f"record {name}: its block {found['launch']['block']} covers no row ({rule})")
@@ -1156,18 +1397,27 @@ def rows_per_cta(name: str) -> int:
 def launch_grid(name: str, rows: int, num_docs: int | None = None, sms: int | None = None) -> tuple[int, int, int]:
     """The grid of record ``name``: ``(1, 1, 1)`` for a ``one_cta`` rule; for a ``rows`` rule, one CTA per
     :func:`rows_per_cta` rows of ``rows`` (``G`` for the forward, ``G + S`` for the backward), at least one; for a
-    ``rows_capped`` rule the same, but at most ``ctas_per_sm * sms`` CTAs for ``lo <= num_docs <= hi``
-    (:func:`capped_leaves`; ``sms``, the device's multiprocessor count, is needed only then)."""
+    ``rows_capped`` rule the same, but at most ``ctas_per_sm * sms`` CTAs for ``lo <= num_docs <= hi`` and
+    ``rows >= min_rows`` (:func:`capped_leaves`; ``sms``, the device's multiprocessor count, is needed only then); for
+    a ``rows_docs`` rule, of the backward's ``rows = G + num_docs`` virtual rows, one pair unit per
+    :func:`rows_per_cta` rows of ``G`` and one document unit per ``docs_per_cta`` documents, at least one CTA
+    (``num_docs`` is needed: ``ValueError`` without it, or for ``rows < num_docs``)."""
     rule = record(name)["grid_rule"]
     kind = rule["kind"]
     if kind == "one_cta":
         return (1, 1, 1)
+    if kind == "rows_docs":
+        if num_docs is None or int(rows) < int(num_docs):
+            raise ValueError(f"record {name}: the rows_docs grid of {rows} rows needs num_docs, at most the rows")
+        docs = int(num_docs)
+        pairs = -(-(int(rows) - docs) // rows_per_cta(name))
+        return (max(1, pairs + -(-docs // int(rule["docs_per_cta"]))), 1, 1)
     if kind in ("rows", "rows_capped"):
         blocks = max(1, -(-int(rows) // rows_per_cta(name)))
         leaves = capped_leaves(name) if kind == "rows_capped" else None
         if leaves is not None and num_docs is not None:
-            lo, hi, ctas = leaves
-            if blocks > ctas and lo <= int(num_docs) <= hi:
+            lo, hi, ctas, min_rows = leaves
+            if blocks > ctas and lo <= int(num_docs) <= hi and int(rows) >= min_rows:
                 if sms is None:
                     raise ValueError(f"record {name}: the capped grid of {num_docs} documents needs the SM count")
                 blocks = min(blocks, ctas * int(sms))
@@ -1213,10 +1463,11 @@ _GRID_AXES = ("grid_x", "grid_y", "grid_z")
 
 
 @functools.cache
-def _launch_plan(name: str) -> tuple[int, bool, tuple[tuple[int, Any, str], ...]]:
-    """``(per, capped, slots)`` of record ``name``, made once per process (the records are constant).  ``per`` is
-    :func:`rows_per_cta` for a ``rows`` or ``rows_capped`` grid rule and 0 for a ``one_cta`` rule, and ``capped`` is
-    whether the rule is ``rows_capped``, so the grid of ``rows`` rows is :func:`launch_grid`'s.  ``slots`` is the
+def _launch_plan(name: str) -> tuple[int, bool, int, tuple[tuple[int, Any, str], ...]]:
+    """``(per, capped, docs_per_cta, slots)`` of record ``name``, made once per process (the records are constant).
+    ``per`` is :func:`rows_per_cta` for a ``rows``, ``rows_capped`` or ``rows_docs`` grid rule and 0 for a ``one_cta``
+    rule, ``capped`` is whether the rule is ``rows_capped`` and ``docs_per_cta`` the documents of a document unit of a
+    ``rows_docs`` rule (0 for the others), so the grid of ``rows`` rows is :func:`launch_grid`'s.  ``slots`` is the
     argument plan in ``run`` order: ``(0, axis, key)`` for a grid dimension (``axis`` 0, 1 or 2), ``(1, key, key)``
     for a launch option and ``(2, name in values, key)`` for a kernel parameter (through the record's ``logical``
     map)."""
@@ -1224,11 +1475,12 @@ def _launch_plan(name: str) -> tuple[int, bool, tuple[tuple[int, Any, str], ...]
     kind = found["grid_rule"]["kind"]
     if kind == "one_cta":
         per = 0
-    elif kind in ("rows", "rows_capped"):
+    elif kind in ("rows", "rows_capped", "rows_docs"):
         per = rows_per_cta(name)
     else:
         raise ValueError(f"unknown Cake gated KV compression grid rule {kind!r} (known: {GRID_KINDS})")
     capped = kind == "rows_capped"
+    docs_per_cta = int(found["grid_rule"]["docs_per_cta"]) if kind == "rows_docs" else 0
     logical = found.get("logical", {})
     slots: list[tuple[int, Any, str]] = []
     for kind, key in found["arg_plan"]:
@@ -1238,16 +1490,16 @@ def _launch_plan(name: str) -> tuple[int, bool, tuple[tuple[int, Any, str], ...]
             slots.append((1, key, key))
         else:
             slots.append((2, logical.get(key, key), key))
-    return per, capped, tuple(slots)
+    return per, capped, docs_per_cta, tuple(slots)
 
 
 @functools.cache
 def _libraries(arch: str) -> None:
     """Load the library of every role of :data:`ROLES` served on ``arch`` (:data:`ROLE_ARCHES`), once per process.
     The pair table, the forward and the backward of a launch depend on its document count, so loading only the records
-    a first call launched would leave ``pair_table``, a large-pack pair table, ``fwd_unfused``, ``bwd``, ``bwd_small``
-    or ``bwd_warp`` to load (or build) at the first pack of another document count, possibly inside a CUDA graph
-    capture."""
+    a first call launched would leave ``pair_table``, a large-pack pair table, ``fwd_unfused``, ``fwd_wide``, ``bwd``,
+    ``bwd_small``, ``bwd_warp`` or ``bwd_tail`` to load (or build) at the first pack of another document count, possibly
+    inside a CUDA graph capture."""
     for role in ROLES:
         if arch in ROLE_ARCHES.get(role, ARCHES):
             load(role_record(role, arch), arch)
@@ -1265,7 +1517,8 @@ def run_module(role: str, values: Mapping[str, Any], *, rows: int, device_index:
     """Launch the record serving ``role`` on the architecture of device ``device_index`` (:func:`role_record`) with
     its kernel arguments named in ``values`` on the grid :func:`launch_grid` gives ``rows`` (and, for a
     ``rows_capped`` record, ``values["num_docs"]`` and the device's :func:`sm_count`, read only when the grid has
-    more CTAs than ``ctas_per_sm``), on the current torch stream of that device.  ``arch``: that architecture when
+    more CTAs than ``ctas_per_sm`` in the capped range of documents and rows; for a ``rows_docs`` record,
+    ``values["num_docs"]``), on the current torch stream of that device.  ``arch``: that architecture when
     the caller has looked it up (``device_arch(device_index)``); ``None`` looks it up here.
 
     ``values`` maps the kernel parameter names of the record (through its ``logical`` map when the record has one) to
@@ -1275,12 +1528,25 @@ def run_module(role: str, values: Mapping[str, Any], *, rows: int, device_index:
     if arch is None:
         arch = device_arch(device_index)
     name = role_record(role, arch)
-    per, capped, slots = _launch_plan(name)
-    blocks = max(1, -(-int(rows) // per)) if per else 1
+    per, capped, docs_per_cta, slots = _launch_plan(name)
+    if docs_per_cta:
+        docs = values.get("num_docs")
+        if docs is None:
+            raise ValueError(f"record {name} needs 'num_docs' (the documents of its rows_docs grid)")
+        docs = int(docs)
+        blocks = max(1, -(-(int(rows) - docs) // per) + -(-docs // docs_per_cta))
+    else:
+        blocks = max(1, -(-int(rows) // per)) if per else 1
     if capped:
         leaves = capped_leaves(name)
         docs = values.get("num_docs")
-        if leaves is not None and docs is not None and blocks > leaves[2] and leaves[0] <= int(docs) <= leaves[1]:
+        if (
+            leaves is not None
+            and docs is not None
+            and blocks > leaves[2]
+            and leaves[0] <= int(docs) <= leaves[1]
+            and int(rows) >= leaves[3]
+        ):
             blocks = min(blocks, leaves[2] * sm_count(device_index))
     grid = (blocks, 1, 1)
     try:
@@ -1316,13 +1582,16 @@ __all__ = [
     "ROLE_ARCHES",
     "ROW_STRIDE_MULTIPLE",
     "WIDTH",
+    "WORKSPACE_CHUNK",
     "arch_for_capability",
     "bwd_max_docs",
     "bwd_small_docs",
+    "bwd_tail_range",
     "bwd_warp_region",
     "capped_leaves",
     "device_arch",
     "fuse_docs",
+    "fwd_wide_region",
     "launch_grid",
     "library_name",
     "load",

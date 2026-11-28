@@ -27,13 +27,18 @@ architecture), the backward by ``bwd`` /
 ``bwd_sm_107a`` (two-level search), ``bwd_small`` / ``bwd_small_sm_107a`` (one-level search) and ``bwd_warp`` /
 ``bwd_warp_sm_103a`` / ``bwd_warp_sm_107a`` (the warp row search, one program), and the large-pack pair tables (the
 one-kernel table of chunks on the three architectures, the two-phase tables of chunks of 8192 on sm_100a / sm_103a and
-of 1024 on sm_107a, a record an architecture, each with its range of documents); the launch facts,
+of 1024 on sm_107a, a record an architecture, each with its range of documents), the 8-channel forward ``fwd_wide``
+(on sm_100a, the program of ``fwd_unfused_sm_107a``, for its capped range of documents and rows) and the tail
+backward ``bwd_tail`` / ``bwd_tail_sm_107a`` (the warp search with units of 256 documents, on the ``rows_docs`` grid,
+for its range of the warp search's documents on sm_100a and sm_107a); the launch facts,
 the kernel parameters each record takes), the record each role launches on each architecture, the pair-table roles of
 512 and 513 documents and at every route bound and one either side (with the two-phase workspace: the caller's for the
 internal launcher, refused when missing or malformed, and a separate one the calls allocate), the forward role of
-256, 257, 512, 513 and more documents, the backward role on either side of each architecture's bounds of documents, the
-launch grids (every row covered, the one-pass pair tables on one CTA, the large-pack ones a chunk a CTA, the unfused
-forward's grid capped at its CTAs a multiprocessor in its range of documents, as the binding entry receives it), the
+256, 257, 512, 513 and more documents and on either side of the 8-channel forward's bounds of documents and rows, the
+backward role on either side of each architecture's bounds of documents, the launch grids (every row covered, the
+one-pass pair tables on one CTA, the large-pack ones a chunk a CTA, the unfused and 8-channel forwards' grids capped at
+their CTAs a multiprocessor in their range of documents, the tail backward's pair and document units, as the binding
+entry receives it), the
 launchers' keywords and the kernel arguments they pass, the exact overlap rule of two row-strided views
 (the two column halves of one buffer share no element), the operand checks' fast path (for every well-formed and
 malformed operand variant it gives the full checks' result or exception type and message, or defers to them; an output
@@ -54,7 +59,8 @@ giving the first ``G`` rows.  Then the documented invariances, bit for bit: repe
 with four different row strides (judged too), a ``G`` past the pair count in the explicit and autograd backward, each
 document alone against the pack, the tail tokens' values, and the records each call launches (no pair table before a
 forward of at most 256 documents, which runs ``fwd``; ``fwd_unfused`` after the pair table for more; the small pair
-table for at most 512 and the default one for 513).
+table for at most 512 and the default one for 513), and the bits of ``fwd_wide`` and ``bwd_tail`` equal to those of the
+roles they replace at their bounds of documents and rows.
 
 The suite names its package once, through the shared alias helper, and imports nothing else from ``cake_pplx``.
 """
@@ -108,26 +114,31 @@ ROLES = (
     "pair_table_small",
     "fwd",
     "fwd_unfused",
+    "fwd_wide",
     "bwd",
     "bwd_small",
     "bwd_warp",
+    "bwd_tail",
     "pair_table_chunks1",
     "pair_table_totals8",
     "pair_table_scan8",
     "pair_table_totals1",
     "pair_table_scan1",
 )
-# The architectures of a role not served on all three: the two-phase pair table of chunks of 8192 documents on sm_100a
-# and sm_103a, of chunks of 1024 on sm_107a.
+# The architectures of a role not served on all three: the 8-channel forward on sm_100a (sm_107a's unfused
+# forward is that program), the tail backward on sm_100a and sm_107a (sm_103a's warp backward keeps its packs), and the
+# two-phase pair table of chunks of 1024 documents on sm_107a, below its chunks of 8192 (the two-phase table of chunks
+# of 8192 is served on the three).
 ROLE_ARCHES: dict[str, tuple[str, ...]] = {
-    "pair_table_totals8": ("sm_100a", "sm_103a"),
-    "pair_table_scan8": ("sm_100a", "sm_103a"),
+    "fwd_wide": ("sm_100a",),
+    "bwd_tail": ("sm_100a", "sm_107a"),
     "pair_table_totals1": ("sm_107a",),
     "pair_table_scan1": ("sm_107a",),
 }
 # Record -> (its role, the architectures it serves, the lanes of a 512-wide row): both forwards ship 128-bit lanes
-# (4 FP32 channels) on sm_100a / sm_103a and 256-bit lanes (8 channels) on sm_107a; the backward 256-bit lanes, with
-# the two-level search in ``bwd``, the one-level search in ``bwd_small`` and the warp search in ``bwd_warp``.
+# (4 FP32 channels) on sm_100a / sm_103a and 256-bit lanes (8 channels) on sm_107a, and the 8-channel forward
+# 256-bit lanes on sm_100a; the backward 256-bit lanes, with the two-level search in ``bwd``, the one-level
+# search in ``bwd_small``, the warp search in ``bwd_warp`` and the warp search with document units in ``bwd_tail``.
 RECORDS = {
     "pair_table": ("pair_table", ARCHES, None),
     "pair_table_small": ("pair_table_small", ARCHES, None),
@@ -136,6 +147,7 @@ RECORDS = {
     "fwd_unfused": ("fwd_unfused", ("sm_100a",), 128),
     "fwd_unfused_sm_103a": ("fwd_unfused", ("sm_103a",), 128),
     "fwd_unfused_sm_107a": ("fwd_unfused", ("sm_107a",), 64),
+    "fwd_wide": ("fwd_wide", ("sm_100a",), 64),
     "bwd": ("bwd", ("sm_100a", "sm_103a"), 64),
     "bwd_sm_107a": ("bwd", ("sm_107a",), 64),
     "bwd_small": ("bwd_small", ("sm_100a", "sm_103a"), 64),
@@ -143,21 +155,29 @@ RECORDS = {
     "bwd_warp": ("bwd_warp", ("sm_100a",), 64),
     "bwd_warp_sm_103a": ("bwd_warp", ("sm_103a",), 64),
     "bwd_warp_sm_107a": ("bwd_warp", ("sm_107a",), 64),
+    "bwd_tail": ("bwd_tail", ("sm_100a",), 64),
+    "bwd_tail_sm_107a": ("bwd_tail", ("sm_107a",), 64),
     "pair_table_chunks1": ("pair_table_chunks1", ("sm_100a",), None),
     "pair_table_chunks1_sm_103a": ("pair_table_chunks1", ("sm_103a",), None),
     "pair_table_chunks1_sm_107a": ("pair_table_chunks1", ("sm_107a",), None),
     "pair_table_totals8": ("pair_table_totals8", ("sm_100a",), None),
     "pair_table_totals8_sm_103a": ("pair_table_totals8", ("sm_103a",), None),
+    "pair_table_totals8_sm_107a": ("pair_table_totals8", ("sm_107a",), None),
     "pair_table_scan8": ("pair_table_scan8", ("sm_100a",), None),
     "pair_table_scan8_sm_103a": ("pair_table_scan8", ("sm_103a",), None),
+    "pair_table_scan8_sm_107a": ("pair_table_scan8", ("sm_107a",), None),
     "pair_table_totals1_sm_107a": ("pair_table_totals1", ("sm_107a",), None),
     "pair_table_scan1_sm_107a": ("pair_table_scan1", ("sm_107a",), None),
 }
+# The first pack of the two phases of chunks of 8192 documents on sm_107a (the rendered ``table_min_docs`` of
+# ``pair_table_totals8_sm_107a``); the two phases of chunks of 1024 take the packs from 65537 below it.
+PT8_MIN_DOCS_SM_107A = 4194305
 # The large-pack pair tables' routes on each architecture (the rendered ``table_min_docs`` and ``table_max_docs`` of
 # the records serving the roles, what :func:`cake_jit.pair_table_routes` reads): ``(lo, hi, roles, chunk)``, the one-
 # kernel table of chunks of 1024 documents for 8193 to 131071 documents on sm_100a / sm_103a and 8193 to 65536 on
-# sm_107a (no workspace: chunk 0), then the two phases of chunks of 8192 documents from 131072 on sm_100a / sm_103a and
-# of 1024 from 65537 on sm_107a, up to the module's documents bound, 16777216 (``MAX_DOCS``).
+# sm_107a (no workspace: chunk 0), then on sm_107a the two phases of chunks of 1024 from 65537, then the two phases of
+# chunks of 8192 documents from 131072 on sm_100a / sm_103a and from ``PT8_MIN_DOCS_SM_107A`` on sm_107a, up to the
+# module's documents bound, 16777216 (``MAX_DOCS``).
 TABLE_ROUTES = {
     "sm_100a": (
         (8193, 131071, ("pair_table_chunks1",), 0),
@@ -169,11 +189,17 @@ TABLE_ROUTES = {
     ),
     "sm_107a": (
         (8193, 65536, ("pair_table_chunks1",), 0),
-        (65537, 16777216, ("pair_table_totals1", "pair_table_scan1"), 1024),
+        (65537, PT8_MIN_DOCS_SM_107A - 1, ("pair_table_totals1", "pair_table_scan1"), 1024),
+        (PT8_MIN_DOCS_SM_107A, 16777216, ("pair_table_totals8", "pair_table_scan8"), 8192),
     ),
 }
-# Every bound of the pair-table routes and one either side, the former top of the two phases (1048577) and one past it,
-# and the documents bounds of the module (1 and ``MAX_DOCS``, the top of the two phases).
+# Architecture -> the documents a word of a two-phase route's workspace covers where that is less than the route's
+# chunk (what :data:`cake_jit.WORKSPACE_CHUNK` holds): on sm_107a both two-phase routes take ``ceil(S / 1024)`` words,
+# the workspace of 0.1.4 at every pack, of which the chunks of 8192 use the first ``ceil(S / 8192)``.
+WORKSPACE_CHUNK = {"sm_107a": 1024}
+# Every bound of the pair-table routes and one either side (on sm_107a ``PT8_MIN_DOCS_SM_107A``, 4194305, and one
+# either side), 1048576 to 1048578, and the documents bounds of the module (1 and ``MAX_DOCS``, the top of the two
+# phases).
 TABLE_BOUND_DOCS = (
     1,
     512,
@@ -187,8 +213,12 @@ TABLE_BOUND_DOCS = (
     131071,
     131072,
     131073,
+    1048576,
     1048577,
     1048578,
+    4194304,
+    4194305,
+    4194306,
     16777215,
     16777216,
 )
@@ -196,12 +226,14 @@ TABLE_BOUND_DOCS = (
 
 def _table_route(arch: str, docs: int) -> tuple[tuple[str, ...], int]:
     """The pair-table roles of a launch of ``docs`` documents on ``arch`` and its workspace words: ``pair_table_small``
-    for at most ``SMALL_DOCS``, the roles of the route of ``TABLE_ROUTES`` holding ``docs``, else ``pair_table``."""
+    for at most ``SMALL_DOCS``, the roles of the route of ``TABLE_ROUTES`` holding ``docs`` (its workspace
+    ``ceil(docs / chunk)`` words, of ``WORKSPACE_CHUNK`` documents a word where that is the smaller), else
+    ``pair_table``."""
     if docs <= SMALL_DOCS:
         return ("pair_table_small",), 0
     for lo, hi, roles, chunk in TABLE_ROUTES[arch]:
         if lo <= docs <= hi:
-            return roles, (-(-docs // chunk) if chunk else 0)
+            return roles, (-(-docs // min(chunk, WORKSPACE_CHUNK.get(arch, chunk))) if chunk else 0)
     return ("pair_table",), 0
 
 
@@ -225,38 +257,64 @@ BWD_WARP_DOCS = dict.fromkeys(ARCHES, 16384)
 BWD_WARP_RANGES = {"sm_100a": None, "sm_103a": (15, 32), "sm_107a": None}
 # What :func:`cake_jit.bwd_warp_region` reads on each architecture: ``(lo, hi, above)``.
 BWD_WARP_REGIONS = {arch: (*(BWD_WARP_RANGES[arch] or (None, None)), BWD_WARP_DOCS[arch]) for arch in ARCHES}
-# Record -> its capped grid (the rendered ``capped_min_docs``, ``capped_max_docs`` and ``ctas_per_sm``, what
-# :func:`cake_jit.capped_leaves` reads): a forward of 2048 to 16777216 documents on sm_100a runs the unfused forward on
-# at most 6 CTAs a multiprocessor; no other record has one (sm_103a, whose confirming run did not pass the capped
-# grid, and sm_107a keep the rows grid).
-CAPPED = {"fwd_unfused": (2048, 16777216, 6)}
+# The documents of the launches of ``bwd_warp`` that run ``bwd_tail`` in its place (the rendered ``bwd_tail_min_docs``
+# and ``bwd_tail_max_docs`` of the record serving ``bwd_tail``, what :func:`cake_jit.bwd_tail_range` reads): 65537 to
+# 16777216 documents on sm_100a and sm_107a, so ``bwd_warp`` keeps 16385 to 65536 there; none on sm_103a, where no
+# record serves the role.
+BWD_TAIL_RANGES = {"sm_100a": (65537, 16777216), "sm_103a": None, "sm_107a": (65537, 16777216)}
+# The documents of a ``bwd_tail`` document unit (its ``docs_per_cta``).
+TAIL_DOCS = 256
+# The forwards of more than ``FUSE_DOCS`` documents that run ``fwd_wide`` in place of ``fwd_unfused`` (the capped
+# leaves of the record serving ``fwd_wide``, what :func:`cake_jit.fwd_wide_region` reads): ``(lo, hi, ctas_per_sm,
+# min_rows)``, 1048577 to 16777216 documents at any number of rows on sm_100a; none on sm_103a and sm_107a.
+FWD_WIDE = {"sm_100a": (1048577, 16777216, 5, 0), "sm_103a": None, "sm_107a": None}
+# Record -> its capped grid (the rendered ``capped_min_docs``, ``capped_max_docs``, ``ctas_per_sm`` and
+# ``capped_min_rows``, 0 for a record without the last, what :func:`cake_jit.capped_leaves` reads): a forward of 2048
+# to 16777216 documents on sm_100a at any number of rows, of 4097 to 16777216 documents and at least 6802 rows on
+# sm_103a and of 12289 to 16777216 documents and at least 9364 rows on sm_107a runs the unfused forward on at most 6,
+# 6 and 4 CTAs a multiprocessor, and the 8-channel forward runs on at most 5 in its range (``FWD_WIDE``); no other
+# record has one.
+CAPPED = {
+    "fwd_unfused": (2048, 16777216, 6, 0),
+    "fwd_unfused_sm_103a": (4097, 16777216, 6, 6802),
+    "fwd_unfused_sm_107a": (12289, 16777216, 4, 9364),
+    "fwd_wide": FWD_WIDE["sm_100a"],
+}
 # Multiprocessors of a B200 (sm_100a), a GB300 (sm_103a) and a VR200 (sm_107a), as the capped-grid tests stub them.
 SMS = {"sm_100a": 148, "sm_103a": 152, "sm_107a": 212}
 # Backward packs on either side of the documents bounds and of the forward's fused bound (``FUSE_DOCS``, 256).
 BWD_BOUND_DOCS = (1, 14, 15, 16, 26, 27, 32, 33, 40, 41, 124, 125, 126, 256, 257, 1024, 1025, 16384, 16385)
-# The backward's role at each of these documents, the same on every architecture, a letter a document count: ``s``
-# ``bwd_small``, ``b`` ``bwd``, ``w`` ``bwd_warp``.  The role does not depend on the tokens: each count is checked at
-# every token count of ``ROUTING_TOKENS``.
+# The backward's role at each of these documents, a letter a document count: ``s`` ``bwd_small``, ``b`` ``bwd``,
+# ``w`` ``bwd_warp``, ``t`` ``bwd_tail`` (65536 documents ``bwd_warp`` and 65537 ``bwd_tail`` on sm_100a and sm_107a, at
+# the tail backward's lower bound).  The role does not depend on the tokens: each count is checked at every token count
+# of ``ROUTING_TOKENS``.
 ROUTING_TOKENS = (16384, 32768, 65536)
-ROUTING_DOCS = (14, 15, 26, 27, 32, 33, 40, 41, 124, 125, 126, 1024, 1025, 16383, 16384, 16385, 32769)
+ROUTING_DOCS = (14, 15, 26, 27, 32, 33, 40, 41, 124, 125, 126, 1024, 1025, 16383, 16384, 16385, 32769, 65536, 65537)
 ROUTING = {
-    "sm_100a": "sssbbbbbbbbbbbbww",
-    "sm_103a": "swwwwbbbbbbbbbbww",
-    "sm_107a": "ssssssssssbbbbbww",
+    "sm_100a": "sssbbbbbbbbbbbbwwwt",
+    "sm_103a": "swwwwbbbbbbbbbbwwww",
+    "sm_107a": "ssssssssssbbbbbwwwt",
 }
-ROUTING_ROLES = {"s": "bwd_small", "b": "bwd", "w": "bwd_warp"}
+ROUTING_ROLES = {"s": "bwd_small", "b": "bwd", "w": "bwd_warp", "t": "bwd_tail"}
 # The record serving each backward role on each architecture.
 BACKWARD_RECORDS = {
-    "sm_100a": {"bwd": "bwd", "bwd_small": "bwd_small", "bwd_warp": "bwd_warp"},
+    "sm_100a": {"bwd": "bwd", "bwd_small": "bwd_small", "bwd_warp": "bwd_warp", "bwd_tail": "bwd_tail"},
     "sm_103a": {"bwd": "bwd", "bwd_small": "bwd_small", "bwd_warp": "bwd_warp_sm_103a"},
-    "sm_107a": {"bwd": "bwd_sm_107a", "bwd_small": "bwd_small_sm_107a", "bwd_warp": "bwd_warp_sm_107a"},
+    "sm_107a": {
+        "bwd": "bwd_sm_107a",
+        "bwd_small": "bwd_small_sm_107a",
+        "bwd_warp": "bwd_warp_sm_107a",
+        "bwd_tail": "bwd_tail_sm_107a",
+    },
 }
 # The backward programs: the two-level search (``bwd``, ``bwd_sm_107a``) and the one-level search of 0.1.0
 # (``bwd_small``, ``bwd_small_sm_107a``), each one program on disjoint architectures, and the warp search (``bwd_warp``,
-# ``bwd_warp_sm_103a``, ``bwd_warp_sm_107a``), one program on the three.
+# ``bwd_warp_sm_103a``, ``bwd_warp_sm_107a``), one program on the three, and the warp search with document units in
+# the mixed order (``bwd_tail``, ``bwd_tail_sm_107a``), one program on sm_100a and sm_107a.
 TWO_LEVEL_LIBRARY = "cake_gated_kv_compression_det_train_857e5499b5edd675ffd3"
 ONE_LEVEL_LIBRARY = "cake_gated_kv_compression_det_train_0a0e2df45d6eb8316daf"
 WARP_LIBRARY = "cake_gated_kv_compression_det_train_aa24263114554decff8e"
+TAIL_LIBRARY = "cake_gated_kv_compression_det_train_ecede2f6fb27a9d6eac9"
 BACKWARD_LIBRARIES = {
     "bwd": TWO_LEVEL_LIBRARY,
     "bwd_sm_107a": TWO_LEVEL_LIBRARY,
@@ -265,15 +323,19 @@ BACKWARD_LIBRARIES = {
     "bwd_warp": WARP_LIBRARY,
     "bwd_warp_sm_103a": WARP_LIBRARY,
     "bwd_warp_sm_107a": WARP_LIBRARY,
+    "bwd_tail": TAIL_LIBRARY,
+    "bwd_tail_sm_107a": TAIL_LIBRARY,
 }
 
 
 def _bwd_role(arch: str, docs: int) -> str:
     """The backward role of ``docs`` documents on ``arch``: ``bwd_warp`` for ``docs > BWD_WARP_DOCS`` or ``docs`` in
-    ``BWD_WARP_RANGES``, else ``bwd`` for ``BWD_SMALL_DOCS < docs <= BWD_MAX_DOCS``, ``bwd_small`` for the others."""
+    ``BWD_WARP_RANGES`` (``bwd_tail`` for those in ``BWD_TAIL_RANGES``, none on sm_103a), else ``bwd`` for
+    ``BWD_SMALL_DOCS < docs <= BWD_MAX_DOCS``, ``bwd_small`` for the others."""
     span = BWD_WARP_RANGES[arch]
     if docs > BWD_WARP_DOCS[arch] or (span is not None and span[0] <= docs <= span[1]):
-        return "bwd_warp"
+        tail = BWD_TAIL_RANGES[arch]
+        return "bwd_tail" if tail is not None and tail[0] <= docs <= tail[1] else "bwd_warp"
     high = BWD_MAX_DOCS[arch]
     return "bwd" if BWD_SMALL_DOCS[arch] < docs and (high is None or docs <= high) else "bwd_small"
 
@@ -285,14 +347,40 @@ UNFUSED_LIBRARIES = {
     "fwd_unfused_sm_103a": "cake_gated_kv_compression_det_train_2ac79e6766ca09bf2903",
     "fwd_unfused_sm_107a": "cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
 }
-# The record serving ``fwd`` and ``fwd_unfused`` on each architecture.
+# The record serving ``fwd``, ``fwd_unfused`` and ``fwd_wide`` on each architecture (none serves ``fwd_wide`` on
+# sm_103a and sm_107a), and the program of ``fwd_wide``, the sm_107a unfused forward's.
 FORWARD_RECORDS = {"sm_100a": "fwd", "sm_103a": "fwd", "sm_107a": "fwd_sm_107a"}
 UNFUSED_RECORDS = {"sm_100a": "fwd_unfused", "sm_103a": "fwd_unfused_sm_103a", "sm_107a": "fwd_unfused_sm_107a"}
-# The records of each grid kind: one CTA for the two pair tables of one pass after another, rows for the others (the
-# large-pack pair tables a chunk a CTA).
-ROW_RECORDS = tuple(name for name in RECORDS if name not in ("pair_table", "pair_table_small"))
+WIDE_RECORDS = {"sm_100a": "fwd_wide"}
+WIDE_LIBRARY = UNFUSED_LIBRARIES["fwd_unfused_sm_107a"]
+
+
+def _fwd_role(arch: str, docs: int, rows: int, capped: dict | None = None) -> str:
+    """The forward role of ``docs`` documents and ``rows`` rows on ``arch``: ``fwd`` for ``docs <= FUSE_DOCS``, else
+    ``fwd_wide`` in the documents and rows of its record's capped leaves (``capped``, default ``CAPPED``: those of
+    ``FWD_WIDE``), else ``fwd_unfused``."""
+    if docs <= FUSE_DOCS:
+        return "fwd"
+    if arch in WIDE_RECORDS:
+        lo, hi, _, min_rows = (CAPPED if capped is None else capped)[WIDE_RECORDS[arch]]
+        if lo <= docs <= hi and rows >= min_rows:
+            return "fwd_wide"
+    return "fwd_unfused"
+
+
+def _fwd_record(arch: str, docs: int, rows: int, capped: dict | None = None) -> str:
+    """The record of :func:`_fwd_role` on ``arch``."""
+    role = _fwd_role(arch, docs, rows, capped)
+    return {"fwd": FORWARD_RECORDS, "fwd_unfused": UNFUSED_RECORDS, "fwd_wide": WIDE_RECORDS}[role][arch]
+
+
+# The records of each grid kind: one CTA for the two pair tables of one pass after another, pair rows and document
+# units for the tail backwards (``rows_docs``), rows for the others (the large-pack pair tables a chunk a CTA).
+TAIL_RECORDS = tuple(name for name in RECORDS if RECORDS[name][0] == "bwd_tail")
+ROW_RECORDS = tuple(name for name in RECORDS if name not in ("pair_table", "pair_table_small", *TAIL_RECORDS))
 # The large-pack pair-table records and the documents a thread of each (``rows_per_lane_group``; one lane a row).
-TABLE_ITEMS = {name: 8 if "8" in RECORDS[name][0] else 1 for name in RECORDS if RECORDS[name][0] in ROLES[7:]}
+TABLE_ROLES = ROLES[ROLES.index("pair_table_chunks1") :]
+TABLE_ITEMS = {name: 8 if "8" in RECORDS[name][0] else 1 for name in RECORDS if RECORDS[name][0] in TABLE_ROLES}
 # The kernel parameters of each role (the argument plan without the grid), in any order: the host passes them by name.
 PARAMETERS = {
     "pair_table": {"cu_seqlens", "cu_pairs", "num_docs"},
@@ -315,7 +403,8 @@ PARAMETERS = {
         "dz_ld",
     },
 }
-PARAMETERS["bwd_small"] = PARAMETERS["bwd_warp"] = PARAMETERS["bwd"]
+PARAMETERS["bwd_small"] = PARAMETERS["bwd_warp"] = PARAMETERS["bwd_tail"] = PARAMETERS["bwd"]
+PARAMETERS["fwd_wide"] = PARAMETERS["fwd_unfused"]
 PARAMETERS["pair_table_chunks1"] = PARAMETERS["pair_table"]
 PARAMETERS["pair_table_totals8"] = PARAMETERS["pair_table_totals1"] = {"cu_seqlens", "workspace", "num_docs"}
 PARAMETERS["pair_table_scan8"] = PARAMETERS["pair_table_scan1"] = {"cu_seqlens", "cu_pairs", "workspace", "num_docs"}
@@ -435,11 +524,14 @@ def test_registry_records_are_well_formed() -> None:
         assert cake_jit.MODULES[name]["grid_rule"]["kind"] == "one_cta", name
     for name in ROW_RECORDS:
         assert cake_jit.MODULES[name]["grid_rule"]["kind"] == ("rows_capped" if name in CAPPED else "rows"), name
+    for name in TAIL_RECORDS:
+        assert cake_jit.MODULES[name]["grid_rule"]["kind"] == "rows_docs", name
     if rendered:
         # one program a record, but the three backward programs, two each the program of two records and the warp
-        # search the program of three, the sm_100a / sm_103a unfused forward of two, the one-kernel pair table of chunks
-        # of three and each two-phase table of chunks of 8192 of two, on disjoint architectures
-        assert len(libraries) == len(cake_jit.MODULES) - 9
+        # search the program of three, the mixed-order tail backward of two, the sm_100a / sm_103a unfused forward of
+        # two, the sm_107a unfused forward and the 8-channel forward of two, the one-kernel pair table of chunks of
+        # three and each two-phase table of chunks of 8192 of three, on disjoint architectures
+        assert len(libraries) == len(cake_jit.MODULES) - 13
         for name, library in BACKWARD_LIBRARIES.items():
             assert cake_jit.MODULES[name]["library"] == library, name
 
@@ -451,8 +543,10 @@ def test_the_backward_records_carry_their_bounds() -> None:
     bound) on sm_100a / sm_103a, whose ``bwd`` record has no such leaf; the ``bwd_warp`` records carry
     ``bwd_warp_docs`` (16384), ``bwd_warp_sm_103a`` also ``bwd_warp_min_docs`` and
     ``bwd_warp_max_docs`` (15 and 32), and :func:`cake_jit.bwd_warp_region` reads them on the three
-    architectures.  No other record carries these leaves.  The records of each backward program have its library,
-    kernel symbol and launch, and every backward record has the arguments of ``bwd`` and rows of 64 lanes."""
+    architectures; the ``bwd_tail`` records carry ``bwd_tail_min_docs`` and ``bwd_tail_max_docs`` (65537 and
+    16777216), and :func:`cake_jit.bwd_tail_range` reads them on sm_100a and sm_107a, ``None`` on sm_103a, where no
+    record serves the role.  No other record carries these leaves.  The records of each backward program have its
+    library, kernel symbol and launch, and every backward record has the arguments of ``bwd`` and rows of 64 lanes."""
     for name, rec in cake_jit.MODULES.items():
         docs = BWD_SMALL_DOCS[rec["arches"][0]] if rec["role"] == "bwd_small" else None
         assert rec.get("bwd_small_docs") == docs, name
@@ -462,22 +556,35 @@ def test_the_backward_records_carry_their_bounds() -> None:
         assert rec.get("bwd_warp_docs") == warp, name
         span = BWD_WARP_RANGES[rec["arches"][0]] if rec["role"] == "bwd_warp" else None
         assert (rec.get("bwd_warp_min_docs"), rec.get("bwd_warp_max_docs")) == (span or (None, None)), name
+        tail = BWD_TAIL_RANGES[rec["arches"][0]] if rec["role"] == "bwd_tail" else None
+        assert (rec.get("bwd_tail_min_docs"), rec.get("bwd_tail_max_docs")) == (tail or (None, None)), name
     assert {arch: cake_jit.bwd_small_docs(arch) for arch in ARCHES} == BWD_SMALL_DOCS
     assert {arch: cake_jit.bwd_max_docs(arch) for arch in ARCHES} == BWD_MAX_DOCS
     assert {arch: cake_jit.bwd_warp_region(arch) for arch in ARCHES} == BWD_WARP_REGIONS
+    assert {arch: cake_jit.bwd_tail_range(arch) for arch in ARCHES} == BWD_TAIL_RANGES
     assert "bwd_max_docs" not in cake_jit.MODULES["bwd"]
     # the warp search takes the packs past the other backwards' bounds, and a range of packs at most that bound
     for arch in ARCHES:
         assert BWD_WARP_DOCS[arch] > BWD_SMALL_DOCS[arch] and BWD_WARP_DOCS[arch] >= (BWD_MAX_DOCS[arch] or 0), arch
         lo, hi = BWD_WARP_RANGES[arch] or (1, 1)
         assert 1 <= lo <= hi <= BWD_WARP_DOCS[arch], arch
+        # the tail backward's range, where a record serves it, starts at a pack of the warp search: past its bound, or
+        # in its range
+        if arch in ROLE_ARCHES["bwd_tail"]:
+            low, high = BWD_TAIL_RANGES[arch]
+            assert low > BWD_WARP_DOCS[arch] or lo <= low <= hi, arch
+            assert low <= high <= cake_jit.MAX_DOCS, arch
+        else:
+            assert BWD_TAIL_RANGES[arch] is None, arch
     two_level = cake_jit.MODULES["bwd"]
+    rows = {"kind": "rows", "lanes_per_row": 64, "rows_per_lane_group": 1}
     for name, library in BACKWARD_LIBRARIES.items():
         rec = cake_jit.MODULES[name]
         assert rec["arg_plan"] == two_level["arg_plan"], name
-        assert rec["grid_rule"] == {"kind": "rows", "lanes_per_row": 64, "rows_per_lane_group": 1}, name
+        tail = {"kind": "rows_docs", "docs_per_cta": TAIL_DOCS} if name in TAIL_RECORDS else {}
+        assert rec["grid_rule"] == {**rows, **tail}, name
         assert rec["library"] == library, name
-    for name in ("bwd_warp", "bwd_warp_sm_103a", "bwd_warp_sm_107a"):
+    for name in ("bwd_warp", "bwd_warp_sm_103a", "bwd_warp_sm_107a", *TAIL_RECORDS):
         assert cake_jit.MODULES[name]["launch"]["dynamic_smem_bytes"] == 0, name
     if (PACKAGE_DIR / "build.json").is_file():
         pairs = (
@@ -485,6 +592,7 @@ def test_the_backward_records_carry_their_bounds() -> None:
             ("bwd_small", "bwd_small_sm_107a"),
             ("bwd_warp", "bwd_warp_sm_103a"),
             ("bwd_warp", "bwd_warp_sm_107a"),
+            ("bwd_tail", "bwd_tail_sm_107a"),
         )
         for first, second in pairs:
             one, other = cake_jit.MODULES[first], cake_jit.MODULES[second]
@@ -506,7 +614,7 @@ def test_the_unfused_forward_records_are_the_warp_search_programs() -> None:
     """``fwd_unfused`` (sm_100a), ``fwd_unfused_sm_103a`` (sm_103a, the same program) and ``fwd_unfused_sm_107a``
     (sm_107a) are the forward programs with the warp row search, with the lanes and arguments of the ``fwd`` record of
     the same architecture, and no dynamic shared memory (they build no table); their grid rule is the forward's, capped
-    (``rows_capped``) for a record of ``CAPPED`` (``fwd_unfused`` on sm_100a)."""
+    (``rows_capped``) for a record of ``CAPPED`` (the three)."""
     for name, library in UNFUSED_LIBRARIES.items():
         rec = cake_jit.MODULES[name]
         (arch,) = rec["arches"]
@@ -517,6 +625,32 @@ def test_the_unfused_forward_records_are_the_warp_search_programs() -> None:
         assert rec["arg_plan"] == fused["arg_plan"], name
         assert rec["launch"]["dynamic_smem_bytes"] == 0, name
         assert rec["library"] != fused["library"], name
+
+
+def test_the_8_channel_forward_records_are_the_sm_107a_unfused_program() -> None:
+    """``fwd_wide`` (sm_100a) is the program, the kernel symbol, the launch and the argument plan of
+    ``fwd_unfused_sm_107a`` (256-bit lanes, 64 lanes a row), on the capped grid of its own leaves (``CAPPED``: 5 CTAs a
+    multiprocessor), which :func:`cake_jit.fwd_wide_region` reads on each architecture (``None`` on sm_103a and
+    sm_107a, where no record serves the role); no other record serves ``fwd_wide``."""
+    wide = cake_jit.MODULES["fwd_unfused_sm_107a"]
+    for arch, name in WIDE_RECORDS.items():
+        rec = cake_jit.MODULES[name]
+        assert rec["role"] == "fwd_wide" and tuple(rec["arches"]) == (arch,), name
+        assert rec["library"] == wide["library"] == WIDE_LIBRARY, name
+        assert rec["kernel_symbol"] == wide["kernel_symbol"] == f"kernel_{WIDE_LIBRARY}", name
+        assert rec["arg_plan"] == wide["arg_plan"] == cake_jit.MODULES[UNFUSED_RECORDS[arch]]["arg_plan"], name
+        assert rec["launch"] == wide["launch"] and rec["launch"]["dynamic_smem_bytes"] == 0, name
+        assert rec["grid_rule"] == {"kind": "rows_capped", "lanes_per_row": 64, "rows_per_lane_group": 1}, name
+        assert cake_jit.capped_leaves(name) == CAPPED[name] == FWD_WIDE[arch], name
+        assert "fuse_docs" not in rec, name
+    assert {arch: cake_jit.fwd_wide_region(arch) for arch in ARCHES} == FWD_WIDE
+    serving = sorted(name for name, rec in cake_jit.MODULES.items() if rec["role"] == "fwd_wide")
+    assert serving == sorted(WIDE_RECORDS.values())
+    # each range lies past the fused forward's documents and inside the unfused forward's capped range
+    for arch, name in WIDE_RECORDS.items():
+        lo, hi, _, rows = FWD_WIDE[arch]
+        unfused = CAPPED[UNFUSED_RECORDS[arch]]
+        assert FUSE_DOCS < unfused[0] <= lo <= hi <= unfused[1] == cake_jit.MAX_DOCS and rows >= unfused[3], name
 
 
 def test_the_small_pair_table_serves_at_most_512_documents() -> None:
@@ -539,7 +673,9 @@ def test_each_role_has_one_record_per_architecture() -> None:
     ``fwd_unfused_sm_107a`` on sm_107a, the backward by ``bwd`` (two-level search)
     on sm_100a and sm_103a and by ``bwd_sm_107a`` on sm_107a, the small backward by ``bwd_small`` (one-level search)
     on sm_100a and sm_103a and by ``bwd_small_sm_107a`` on sm_107a, the warp backward by ``bwd_warp`` on sm_100a,
-    ``bwd_warp_sm_103a`` on sm_103a and ``bwd_warp_sm_107a`` on sm_107a; no record serves another architecture."""
+    ``bwd_warp_sm_103a`` on sm_103a and ``bwd_warp_sm_107a`` on sm_107a, the tail backward by ``bwd_tail`` on
+    sm_100a and ``bwd_tail_sm_107a`` on sm_107a, and the 8-channel forward by ``fwd_wide`` on sm_100a; no record
+    serves another architecture."""
     for role in ROLES:
         for arch in ARCHES:
             serving = [name for name, rec in cake_jit.MODULES.items() if rec["role"] == role and arch in rec["arches"]]
@@ -566,6 +702,16 @@ def test_each_role_has_one_record_per_architecture() -> None:
         "bwd_warp_sm_103a",
         "bwd_warp_sm_107a",
     ]
+    assert [cake_jit.role_record("bwd_tail", arch) for arch in ("sm_100a", "sm_107a")] == [
+        "bwd_tail",
+        "bwd_tail_sm_107a",
+    ]
+    with pytest.raises(KeyError):
+        cake_jit.role_record("bwd_tail", "sm_103a")
+    assert cake_jit.role_record("fwd_wide", "sm_100a") == "fwd_wide"
+    for arch in ("sm_103a", "sm_107a"):
+        with pytest.raises(KeyError):
+            cake_jit.role_record("fwd_wide", arch)
     for arch in ARCHES:
         for role, name in BACKWARD_RECORDS[arch].items():
             assert cake_jit.role_record(role, arch) == name, (role, arch)
@@ -622,21 +768,23 @@ def test_grids_cover_every_row() -> None:
 
 
 def test_the_unfused_forward_grid_is_capped_in_its_range() -> None:
-    """A ``rows_capped`` record's grid is its ``rows`` grid but for ``lo <= num_docs <= hi`` documents
-    (:func:`cake_jit.capped_leaves`), where it is at most ``ctas_per_sm`` CTAs a multiprocessor: at each bound and
-    one past it, for a grid above, at and below the cap; the multiprocessor count is needed only when the cap can bind.
-    Every other record has no capped grid."""
-    assert cake_jit.GRID_KINDS == ("one_cta", "rows", "rows_capped")
+    """A ``rows_capped`` record's grid is its ``rows`` grid but for ``lo <= num_docs <= hi`` documents and at least
+    ``min_rows`` rows (:func:`cake_jit.capped_leaves`), where it is at most ``ctas_per_sm`` CTAs a multiprocessor: at
+    each bound and one past it, for a grid above, at and below the cap, and at the row bound and one either side; the
+    multiprocessor count is needed only when the cap can bind.  Every other record has no capped grid."""
+    assert cake_jit.GRID_KINDS == ("one_cta", "rows", "rows_capped", "rows_docs")
     assert {name: cake_jit.capped_leaves(name) for name in RECORDS} == {name: CAPPED.get(name) for name in RECORDS}
-    for name, (lo, hi, ctas) in CAPPED.items():
+    for name, (lo, hi, ctas, min_rows) in CAPPED.items():
         per = cake_jit.rows_per_cta(name)
         for arch in cake_jit.MODULES[name]["arches"]:
             cap = ctas * SMS[arch]
-            for rows in (1, per * ctas, per * ctas + 1, per * cap - 1, per * cap, per * cap + 1, per * cap * 3 + 5):
+            edge = (min_rows - 1, min_rows, min_rows + 1) if min_rows else ()
+            low = (1, per * ctas, per * ctas + 1, per * cap - 1, per * cap, per * cap + 1)
+            for rows in (*low, per * cap * 3 + 5, *edge, per * cap * 8):
                 full = cake_jit.launch_grid(name, rows)
                 assert full == (max(1, -(-rows // per)), 1, 1), (name, rows)
                 for docs in (1, lo - 1, lo, 1048577, 1048578, hi, hi + 1, cake_jit.MAX_DOCS):
-                    inside = lo <= docs <= hi
+                    inside = lo <= docs <= hi and rows >= min_rows
                     grid = cake_jit.launch_grid(name, rows, docs, SMS[arch])
                     assert grid == ((min(full[0], cap), 1, 1) if inside else full), (name, arch, rows, docs, grid)
                     if not inside or full[0] <= ctas:
@@ -645,9 +793,47 @@ def test_the_unfused_forward_grid_is_capped_in_its_range() -> None:
                         with pytest.raises(ValueError, match=rf"record {name}: the capped grid of {docs} documents"):
                             cake_jit.launch_grid(name, rows, docs)
     for name in RECORDS:
-        if name not in CAPPED:
+        if name not in CAPPED and name not in TAIL_RECORDS:
             for rows in (1, 10**6):
                 assert cake_jit.launch_grid(name, rows, 8193, 148) == cake_jit.launch_grid(name, rows), name
+
+
+def test_the_tail_backward_grid_covers_the_pairs_and_the_documents(monkeypatch) -> None:
+    """A ``rows_docs`` record's grid of the backward's ``rows = G + S`` virtual rows is ``ceil(G / rows_per_cta)``
+    pair units and ``ceil(S / docs_per_cta)`` document units (4 rows and 256 documents a unit), at least one CTA, with
+    no multiprocessor count and no cap; it needs ``num_docs`` (``ValueError`` without it, or for fewer rows than
+    documents), and ``run_module`` gives the binding entry that grid (no device: the binding entry is a recorder)."""
+    launched = []
+    for name in TAIL_RECORDS:
+        assert cake_jit.rows_per_cta(name) == 4, name
+        assert cake_jit.capped_leaves(name) is None, name
+        for G, S in ((0, 1), (1, 1), (4, 256), (5, 257), (9, 15), (9, 65536), (9, 65537), (6802, 1 << 24)):
+            want = (max(1, -(-G // 4) + -(-S // TAIL_DOCS)), 1, 1)
+            assert cake_jit.launch_grid(name, G + S, S) == want, (name, G, S)
+            assert cake_jit.launch_grid(name, G + S, S, 148) == want, (name, G, S)
+        with pytest.raises(ValueError, match=rf"record {name}: the rows_docs grid of 9 rows needs num_docs"):
+            cake_jit.launch_grid(name, 9)
+        with pytest.raises(ValueError, match=rf"record {name}: the rows_docs grid of 9 rows needs num_docs"):
+            cake_jit.launch_grid(name, 9, 10)
+    assert cake_jit.launch_grid("bwd_tail", 9 + 65537, 65537) == (3 + 257, 1, 1)
+    assert cake_jit.launch_grid("bwd_tail_sm_107a", 9 + 27, 27) == (4, 1, 1)
+    monkeypatch.setattr(cake_jit, "_entry", lambda name, arch: lambda *args: launched.append((name, tuple(args[-3:]))))
+    streams = types.SimpleNamespace(use_raw_stream=lambda device, stream: contextlib.nullcontext())
+    monkeypatch.setattr(cake_jit, "_tvm_ffi", lambda: streams)
+    monkeypatch.setattr(cake_jit, "_tvm_device", lambda index: ("device", index))
+    monkeypatch.setattr(cake_jit, "_raw_stream", lambda index: ("stream", index))
+    monkeypatch.setattr(cake_jit, "sm_count", lambda index: pytest.fail("read the SM count for a rows_docs record"))
+    for arch in ROLE_ARCHES["bwd_tail"]:
+        name = cake_jit.role_record("bwd_tail", arch)
+        for G, S in ((9, 15), (9, 65537), (6802, 1 << 24)):
+            values = dict.fromkeys(PARAMETERS["bwd_tail"], 0)
+            values["num_docs"] = S
+            launched.clear()
+            cake_jit.run_module("bwd_tail", values, rows=G + S, device_index=7, arch=arch)
+            assert launched == [(name, cake_jit.launch_grid(name, G + S, S))], (arch, G, S)
+        values = dict.fromkeys(PARAMETERS["bwd_tail"] - {"num_docs"}, 0)
+        with pytest.raises(ValueError, match=rf"record {name} needs 'num_docs'"):
+            cake_jit.run_module("bwd_tail", values, rows=9, device_index=7, arch=arch)
 
 
 def test_the_large_pack_pair_tables_are_tables_of_chunks() -> None:
@@ -669,8 +855,8 @@ def test_the_large_pack_pair_tables_are_tables_of_chunks() -> None:
             assert "table_min_docs" not in rec and "table_max_docs" not in rec, name
     for group in (
         ("pair_table_chunks1", "pair_table_chunks1_sm_103a", "pair_table_chunks1_sm_107a"),
-        ("pair_table_totals8", "pair_table_totals8_sm_103a"),
-        ("pair_table_scan8", "pair_table_scan8_sm_103a"),
+        ("pair_table_totals8", "pair_table_totals8_sm_103a", "pair_table_totals8_sm_107a"),
+        ("pair_table_scan8", "pair_table_scan8_sm_103a", "pair_table_scan8_sm_107a"),
     ):
         assert len({cake_jit.MODULES[name]["library"] for name in group}) == 1, group
     assert len({cake_jit.MODULES[name]["library"] for name in TABLE_ITEMS}) == 5
@@ -680,8 +866,9 @@ def test_the_pair_table_routes_follow_the_table_leaves() -> None:
     """:func:`cake_jit.pair_table_routes` reads each architecture's routes from the leaves of the records serving the
     large-pack roles there; :func:`cake_jit.pair_table_roles` gives ``pair_table_small`` for at most ``small_docs``
     documents, the roles of the route holding the documents, else ``pair_table``, and
-    :func:`cake_jit.pair_table_workspace` the int32 words of a two-phase route (``ceil(S / chunk)``), 0 otherwise: at
-    every route bound and one either side."""
+    :func:`cake_jit.pair_table_workspace` the int32 words of a two-phase route (``ceil(S / chunk)``, on sm_107a
+    ``ceil(S / 1024)`` for both chunks: ``WORKSPACE_CHUNK``), 0 otherwise: at every route bound and one either side.
+    Every two-phase route's workspace holds a word for each CTA of its totals phase."""
     for arch in ARCHES:
         assert cake_jit.pair_table_routes(arch) == TABLE_ROUTES[arch], arch
         for docs in TABLE_BOUND_DOCS:
@@ -691,11 +878,38 @@ def test_the_pair_table_routes_follow_the_table_leaves() -> None:
         # every route is past the small pair table's packs and below the module's documents bound
         assert all(SMALL_DOCS < lo <= hi <= cake_jit.MAX_DOCS for lo, hi, _, _ in TABLE_ROUTES[arch]), arch
     # the routes' words at their ends: 16 and 2048 words of chunks of 8192 on sm_100a, 65 and 16384 of 1024 on sm_107a;
-    # 128 / 129 / 129 and 1024 / 1025 / 1025 at 1048576, 1048577 (the former top) and 1048578
+    # 128 / 129 / 129 and 1024 / 1025 / 1025 at 1048576, 1048577 and 1048578, and 4096 / 4097 / 4097 on sm_107a at
+    # 4194304, 4194305 and 4194306: on sm_107a the words of 0.1.4 at every pack, the chunks of 8192 from 4194305
+    # included
     ends = (131072, 131073, 1048576, 1048577, 1048578, 16777215, 16777216)
     assert [cake_jit.pair_table_workspace(docs, "sm_100a") for docs in ends] == [16, 17, 128, 129, 129, 2048, 2048]
-    ends = (65536, 65537, 1048576, 1048577, 1048578, 16777215, 16777216)
-    assert [cake_jit.pair_table_workspace(docs, "sm_107a") for docs in ends] == [0, 65, 1024, 1025, 1025, 16384, 16384]
+    ends = (65536, 65537, 1048576, 1048577, 1048578, 4194304, 4194305, 4194306, 16777215, 16777216)
+    words = [0, 65, 1024, 1025, 1025, 4096, 4097, 4097, 16384, 16384]
+    assert [cake_jit.pair_table_workspace(docs, "sm_107a") for docs in ends] == words
+    # the coupled range leaves of sm_107a: the chunks of 1024 up to one below the first pack of the chunks of 8192
+    assert {
+        name: (cake_jit.MODULES[name]["table_min_docs"], cake_jit.MODULES[name]["table_max_docs"])
+        for name in (
+            "pair_table_totals1_sm_107a",
+            "pair_table_scan1_sm_107a",
+            "pair_table_totals8_sm_107a",
+            "pair_table_scan8_sm_107a",
+        )
+    } == {
+        "pair_table_totals1_sm_107a": (65537, 4194304),
+        "pair_table_scan1_sm_107a": (65537, 4194304),
+        "pair_table_totals8_sm_107a": (4194305, 16777216),
+        "pair_table_scan8_sm_107a": (4194305, 16777216),
+    }
+    assert dict(cake_jit.WORKSPACE_CHUNK) == WORKSPACE_CHUNK
+    # a two-phase route's workspace covers every chunk its totals phase writes: one word a CTA of its grid
+    for arch in ARCHES:
+        for lo, hi, roles, chunk in TABLE_ROUTES[arch]:
+            if not chunk:
+                continue
+            for docs in (lo, lo + 1, hi - 1, hi):
+                (blocks, _, _) = cake_jit.launch_grid(cake_jit.role_record(roles[0], arch), docs)
+                assert blocks == -(-docs // chunk) <= cake_jit.pair_table_workspace(docs, arch), (arch, docs)
 
 
 def test_the_pair_table_launch_takes_the_route_of_its_documents(monkeypatch) -> None:
@@ -740,9 +954,9 @@ def test_the_pair_table_launch_takes_the_route_of_its_documents(monkeypatch) -> 
 
 def test_a_two_phase_pair_table_needs_the_callers_workspace(monkeypatch) -> None:
     """The internal launcher allocates nothing: for a two-phase route it refuses a missing workspace, and one that is
-    not a contiguous int32 tensor of at least ``ceil(S / chunk)`` elements on the device of ``cu_seqlens``, with a
-    ``ValueError`` before any launch; one past each route's top, and below its bottom, no workspace is needed (no
-    device: the launch fails the test)."""
+    not a contiguous int32 tensor of at least its workspace words (``_table_route``) on the device of ``cu_seqlens``,
+    with a ``ValueError`` before any launch; one past each route's top, and below its bottom, no workspace is needed
+    (no device: the launch fails the test)."""
     monkeypatch.setattr(cake_jit, "run_module", lambda *args, **kwargs: pytest.fail("launched"))
     for arch, docs, words in (
         ("sm_100a", 131072, 16),
@@ -751,6 +965,8 @@ def test_a_two_phase_pair_table_needs_the_callers_workspace(monkeypatch) -> None
         ("sm_103a", 1048578, 129),
         ("sm_107a", 65537, 65),
         ("sm_107a", 1048577, 1025),
+        ("sm_107a", 4194304, 4096),
+        ("sm_107a", 4194305, 4097),
         ("sm_107a", 16777216, 16384),
     ):
         roles = " then ".join(_table_route(arch, docs)[0])
@@ -770,7 +986,7 @@ def test_a_two_phase_pair_table_needs_the_callers_workspace(monkeypatch) -> None
     calls = []
     monkeypatch.setattr(cake_jit, "run_module", lambda name, values, **kwargs: calls.append(name))
     for arch in ARCHES:
-        (lo, hi, _, _), (_, top, _, _) = TABLE_ROUTES[arch]
+        (lo, hi, _, _), *_, (_, top, _, _) = TABLE_ROUTES[arch]
         # below the first route, the one-kernel route's ends, and past the last route: no workspace
         for docs in (lo - 1, lo, hi, top + 1):
             calls.clear()
@@ -781,7 +997,7 @@ def test_a_two_phase_pair_table_needs_the_callers_workspace(monkeypatch) -> None
 
 def test_the_calls_allocate_the_two_phase_workspace_on_their_own(monkeypatch) -> None:
     """A forward or a backward call's pair table (:func:`cake_backend._launch_table` without a workspace) allocates
-    the two-phase workspace itself: a separate int32 tensor of ``ceil(S / chunk)`` elements on the device of
+    the two-phase workspace itself: a separate int32 tensor of its workspace words (``_table_route``) on the device of
     ``cu_seqlens``, never part of ``cu_pairs``' storage, the same tensor to both phases; the other routes allocate
     none (no device: the launch is a recorder)."""
     seen = []
@@ -814,7 +1030,8 @@ def test_mismatched_or_overlapping_pair_table_leaves_are_refused(monkeypatch) ->
     host's own check)."""
     for name, leaf, value, message in (
         ("pair_table_scan8", "table_min_docs", 131073, r"record pair_table_scan8: its range is not the range"),
-        ("pair_table_scan1_sm_107a", "table_max_docs", 1048576, r"record pair_table_scan1_sm_107a: its range"),
+        ("pair_table_scan1_sm_107a", "table_max_docs", 4194303, r"record pair_table_scan1_sm_107a: its range"),
+        ("pair_table_scan8_sm_107a", "table_min_docs", 4194306, r"record pair_table_scan8_sm_107a: its range"),
         ("pair_table_chunks1_sm_103a", "table_max_docs", 131072, r"the pair-table routes .* overlap on sm_103a"),
         ("pair_table_totals1_sm_107a", "table_min_docs", 65536, r"its range is not the range|overlap on sm_107a"),
     ):
@@ -869,10 +1086,13 @@ def test_launchers_pass_every_kernel_argument(monkeypatch) -> None:
     rows of ``out`` / ``dout`` as ``G``, the strides it was given and the rows of its grid (``S`` for the pair table,
     ``G`` for the forward, ``G + S`` for the backward); the pair table of at most
     512 documents is the ``pair_table_small`` role, of more the ``pair_table`` role; the forward of at most 256
-    documents is the ``fwd`` role, of more (257, 512, 513, 8193 and 2^20) the ``fwd_unfused`` role; the backward of 23
+    documents is the ``fwd`` role, of more (257, 512, 513, 8193, 2^20 and 2^20 + 1) the ``fwd_unfused`` role, but
+    the ``fwd_wide`` role in its documents and rows (2^20 + 1 on sm_100a); the backward of 23
     tokens and at most ``bwd_small_docs`` documents (26 on sm_100a / sm_103a, 125 on sm_107a) is the ``bwd_small``
     role, of more the ``bwd`` role, of more than ``bwd_warp_docs`` (16384) and of ``bwd_warp_min_docs`` to
-    ``bwd_warp_max_docs`` (15 to 32 on sm_103a) the ``bwd_warp`` role, and of the documents of
+    ``bwd_warp_max_docs`` (15 to 32 on sm_103a) the ``bwd_warp`` role, but the ``bwd_tail`` role for the documents of
+    ``bwd_tail_range`` (65536 documents ``bwd_warp`` and 65537 ``bwd_tail`` on sm_100a and sm_107a), and of the
+    documents of
     ``ROUTING``, at each token count of ``ROUTING_TOKENS``, its role there; every launcher passes the architecture it
     looked up to ``run_module``, and a device index, an architecture (and a forward or backward role) a caller gives as
     given, with no lookup (no device: the architecture is given and the launch is a recorder)."""
@@ -916,14 +1136,17 @@ def test_launchers_pass_every_kernel_argument(monkeypatch) -> None:
         assert set(calls[0][1]) == PARAMETERS[role]
     for arch in ARCHES:
         monkeypatch.setattr(cake_jit, "device_arch", lambda index, arch=arch: arch)
-        for docs in (1, FUSE_DOCS - 1, FUSE_DOCS, FUSE_DOCS + 1, SMALL_DOCS, SMALL_DOCS + 1, 8193, 1 << 20):
-            role = "fwd" if docs <= FUSE_DOCS else "fwd_unfused"
+        forward_docs = (1, FUSE_DOCS - 1, FUSE_DOCS, FUSE_DOCS + 1, SMALL_DOCS, SMALL_DOCS + 1, 8193, 1 << 20)
+        for docs in (*forward_docs, (1 << 20) + 1):
+            role = _fwd_role(arch, docs, G)
+            wide = arch == "sm_100a" and docs >= 1048577
+            assert role == ("fwd" if docs <= FUSE_DOCS else "fwd_wide" if wide else "fwd_unfused"), (arch, docs)
             calls.clear()
             bound = torch.zeros(docs + 1, dtype=torch.int32)
             cake_backend.launch_fwd(c=c, z=z, cu_seqlens=bound, cu_pairs=bound, out=out, c_ld=1024, z_ld=1024)
             assert [(name, values["num_docs"], rows) for name, values, rows in calls] == [(role, docs, G)], (arch, docs)
             assert set(calls[0][1]) == PARAMETERS[role]
-        for docs in (*BWD_BOUND_DOCS, 8193):
+        for docs in (*BWD_BOUND_DOCS, 8193, 65536, 65537):
             role = _bwd_role(arch, docs)
             calls.clear()
             bound = torch.zeros(docs + 1, dtype=torch.int32)
@@ -974,7 +1197,8 @@ def test_launchers_pass_every_kernel_argument(monkeypatch) -> None:
         bound = torch.zeros(SMALL_DOCS + 2, dtype=torch.int32)
         cake_backend.launch_pair_table(cu_seqlens=cu, cu_pairs=table, device_index=3, arch=arch)
         cake_backend.launch_pair_table(cu_seqlens=bound, cu_pairs=bound, device_index=3, arch=arch)
-        for role in ("fwd", "fwd_unfused"):
+        forwards = [role for role in ("fwd", "fwd_unfused", "fwd_wide") if arch in ROLE_ARCHES.get(role, ARCHES)]
+        for role in forwards:
             cake_backend.launch_fwd(
                 c=c,
                 z=z,
@@ -987,7 +1211,9 @@ def test_launchers_pass_every_kernel_argument(monkeypatch) -> None:
                 device_index=3,
                 arch=arch,
             )
-        served = [role for role in ("bwd", "bwd_small", "bwd_warp") if arch in ROLE_ARCHES.get(role, ARCHES)]
+        served = [
+            role for role in ("bwd", "bwd_small", "bwd_warp", "bwd_tail") if arch in ROLE_ARCHES.get(role, ARCHES)
+        ]
         for role in (None, *served):
             cake_backend.launch_bwd(
                 dout=out,
@@ -1007,15 +1233,16 @@ def test_launchers_pass_every_kernel_argument(monkeypatch) -> None:
             )
         # five documents of 23 tokens: the backward's own choice is bwd_small
         backward = ["bwd_small", *served]
-        assert [name for name, _, _ in calls] == ["pair_table_small", "pair_table", "fwd", "fwd_unfused", *backward]
-        assert options == [(3, arch)] * (4 + len(backward)), arch
+        assert [name for name, _, _ in calls] == ["pair_table_small", "pair_table", *forwards, *backward]
+        assert options == [(3, arch)] * (2 + len(forwards) + len(backward)), arch
 
 
 def test_the_backward_of_the_calls_takes_the_role_of_its_documents(monkeypatch) -> None:
     """The backward of the explicit call and of the autograd nodes (``_backward``, on the ``S`` of their checks or of
     the forward's plan) launches the role of ``ROUTING`` at each of its documents, at every token count of
     ``ROUTING_TOKENS``, on each architecture, the role ``launch_bwd`` chooses there: ``bwd_warp`` for the documents
-    of ``bwd_warp_region``, else ``bwd`` for more than ``bwd_small_docs`` and at most ``bwd_max_docs`` documents, else
+    of ``bwd_warp_region`` (``bwd_tail`` for those of ``bwd_tail_range``, 65537 documents and more on sm_100a and
+    sm_107a), else ``bwd`` for more than ``bwd_small_docs`` and at most ``bwd_max_docs`` documents, else
     ``bwd_small``; each role resolves to the record of
     ``BACKWARD_RECORDS`` (no device: the table is given, so no pair table is launched, and the launch is a
     recorder)."""
@@ -1050,10 +1277,12 @@ def test_each_role_launches_the_record_of_the_device_architecture(monkeypatch) -
     513 and 8193 ``fwd_unfused`` / ``fwd_unfused_sm_103a`` / ``fwd_unfused_sm_107a``; the backward of 23 tokens in 5,
     26, 27, 124, 125, 126,
     16384, 16385 and 32769 documents runs the record of its role on the architecture (``_bwd_role``): on sm_100a
-    ``bwd_small`` for 5 and 26, ``bwd`` for 27 to 16384, ``bwd_warp`` for more; on sm_103a ``bwd_small`` for 5,
-    ``bwd_warp_sm_103a`` for 26 and 27, ``bwd`` for 124 to 16384, ``bwd_warp_sm_103a`` for more; on sm_107a
-    ``bwd_small_sm_107a`` for 5 to 125, ``bwd_sm_107a`` for 126 and 16384,
-    ``bwd_warp_sm_107a`` for more (no device: the architecture is given and the binding entry is a recorder)."""
+    ``bwd_small`` for 5 and 26, ``bwd`` for 27 to 16384, ``bwd_warp`` for 16385 and 32769; on sm_103a ``bwd_small``
+    for 5, ``bwd_warp_sm_103a`` for 26 and 27, ``bwd`` for 124 to 16384, ``bwd_warp_sm_103a`` for more; on sm_107a
+    ``bwd_small_sm_107a`` for 5 to 125, ``bwd_sm_107a`` for 126 and 16384, ``bwd_warp_sm_107a`` for 16385 and
+    32769; the backward of 65536 documents runs ``bwd_warp`` / ``bwd_warp_sm_103a`` / ``bwd_warp_sm_107a``, of 65537
+    ``bwd_tail`` / ``bwd_warp_sm_103a`` / ``bwd_tail_sm_107a``, the tail backward on its pair and document units (no
+    device: the architecture is given and the binding entry is a recorder)."""
     if not all(rec["arg_plan"] for rec in cake_jit.MODULES.values()):
         pytest.skip("the records' argument plans are not rendered yet")
     launched = []
@@ -1082,7 +1311,9 @@ def test_each_role_launches_the_record_of_the_device_architecture(monkeypatch) -
     fused_edge = torch.zeros(FUSE_DOCS + 1, dtype=torch.int32)
     fused_past = torch.zeros(FUSE_DOCS + 2, dtype=torch.int32)
     tiny = torch.zeros(8193 + 1, dtype=torch.int32)
-    backward_docs = [torch.zeros(docs + 1, dtype=torch.int32) for docs in (26, 27, 124, 125, 126, 16384, 16385, 32769)]
+    backward_docs = [
+        torch.zeros(docs + 1, dtype=torch.int32) for docs in (26, 27, 124, 125, 126, 16384, 16385, 32769, 65536, 65537)
+    ]
     for arch in ARCHES:
         monkeypatch.setattr(cake_jit, "device_arch", lambda index, arch=arch: arch)
         cake_backend.launch_pair_table(cu_seqlens=cu, cu_pairs=table)
@@ -1109,14 +1340,21 @@ def test_each_role_launches_the_record_of_the_device_architecture(monkeypatch) -
     for arch in ARCHES:
         forward = FORWARD_RECORDS[arch]
         unfused = UNFUSED_RECORDS[arch]
-        tables = (("pair_table_small", 1), ("pair_table_small", 1), ("pair_table", 1))
-        forwards = ((forward, G), (forward, G), (unfused, G), (unfused, G), (unfused, G), (unfused, G))
-        backwards = tuple(
-            (BACKWARD_RECORDS[arch][_bwd_role(arch, docs)], G + docs)
-            for docs in (S, 26, 27, 124, 125, 126, 16384, 16385, 32769)
+        tables = (("pair_table_small", 1, S), ("pair_table_small", 1, SMALL_DOCS), ("pair_table", 1, SMALL_DOCS + 1))
+        forwards = (
+            (forward, G, S),
+            (forward, G, FUSE_DOCS),
+            (unfused, G, FUSE_DOCS + 1),
+            (unfused, G, SMALL_DOCS),
+            (unfused, G, SMALL_DOCS + 1),
+            (unfused, G, 8193),
         )
-        for name, rows in (*tables, *forwards, *backwards):
-            grid = cake_jit.launch_grid(name, rows)
+        backwards = tuple(
+            (BACKWARD_RECORDS[arch][_bwd_role(arch, docs)], G + docs, docs)
+            for docs in (S, 26, 27, 124, 125, 126, 16384, 16385, 32769, 65536, 65537)
+        )
+        for name, rows, docs in (*tables, *forwards, *backwards):
+            grid = cake_jit.launch_grid(name, rows, docs)
             expected.append((name, arch, len(cake_jit.MODULES[name]["arg_plan"]), grid))
     assert launched == expected
     # every launch on the stream handle and tvm-ffi device of its operands' device (CPU tensors here: index None)
@@ -1125,90 +1363,279 @@ def test_each_role_launches_the_record_of_the_device_architecture(monkeypatch) -
     assert [grid for name, _, _, grid in launched if name.startswith("fwd")] == [(5, 1, 1)] * 12 + [(3, 1, 1)] * 6
 
 
-def test_the_unfused_forward_launch_takes_the_capped_grid(monkeypatch) -> None:
-    """The forward launcher's ``fwd_unfused`` launch passes the binding entry the grid :func:`cake_jit.launch_grid`
-    gives its rows, documents and the device's multiprocessor count: for a record of ``CAPPED`` at most
-    ``ctas_per_sm`` CTAs a multiprocessor for ``capped_min_docs <= S <= capped_max_docs`` (at each bound and one past
-    it, for a grid at, just above and past the cap), one CTA a block otherwise, and for a ``rows`` record one CTA a
-    block for every pack; :func:`cake_jit.sm_count` is read once a launch, of the launch's device,
-    only when the cap can bind, and never for the backward (no device: the binding entry and the multiprocessor count
-    are recorders)."""
-    if not all(rec["arg_plan"] for rec in cake_jit.MODULES.values()):
-        pytest.skip("the records' argument plans are not rendered yet")
-    launched = []
+def _recorded_launches(monkeypatch) -> list:
+    """Stub the binding entry and the tvm-ffi stream and device ``run_module`` takes: each launch appends ``(record,
+    grid)`` to the list this returns (no device)."""
+    launched: list = []
     monkeypatch.setattr(cake_jit, "_entry", lambda name, arch: lambda *args: launched.append((name, tuple(args[-3:]))))
     streams = types.SimpleNamespace(use_raw_stream=lambda device, stream: contextlib.nullcontext())
     monkeypatch.setattr(cake_jit, "_tvm_ffi", lambda: streams)
     monkeypatch.setattr(cake_jit, "_tvm_device", lambda index: ("device", index))
     monkeypatch.setattr(cake_jit, "_raw_stream", lambda index: ("stream", index))
+    return launched
+
+
+def _capped_grid(
+    name: str, rows: int, docs: int, sms: int, leaves: tuple[int, int, int, int] | None = None
+) -> tuple[tuple[int, int, int], bool]:
+    """The grid of the ``rows_capped`` record ``name`` (its ``CAPPED`` leaves, or ``leaves``) for ``rows`` rows of
+    ``docs`` documents on ``sms`` multiprocessors, and whether the cap binds there (so the launch reads the
+    multiprocessor count)."""
+    lo, hi, ctas, min_rows = CAPPED[name] if leaves is None else leaves
+    full = max(1, -(-rows // cake_jit.rows_per_cta(name)))
+    binds = lo <= docs <= hi and rows >= min_rows and full > ctas
+    return (min(full, ctas * sms) if binds else full, 1, 1), binds
+
+
+def test_the_unfused_forward_launch_takes_the_capped_grid(monkeypatch) -> None:
+    """The forward launcher's launch of more than ``fuse_docs`` documents passes the binding entry the grid
+    :func:`cake_jit.launch_grid` gives the record of its role (``fwd_unfused``, or ``fwd_wide`` for the documents and
+    rows of ``FWD_WIDE``) for its rows, documents and the device's multiprocessor count: for a record of ``CAPPED`` at
+    most ``ctas_per_sm`` CTAs a multiprocessor for ``capped_min_docs <= S <= capped_max_docs`` and at least
+    ``capped_min_rows`` rows (at each bound of each record of the two roles and one past it, for a grid at, just above
+    and past the cap, and one row below and at the row bound), one CTA a block otherwise; :func:`cake_jit.sm_count` is
+    read once a launch, of the launch's device, only when the cap can bind, and never for the backward (no device: the
+    binding entry and the multiprocessor count are recorders)."""
+    launched = _recorded_launches(monkeypatch)
     T = 23
     cz = torch.zeros(T, 2 * WIDTH)
     c, z = cz[:, :WIDTH], cz[:, WIDTH:]
     dc, dz = torch.zeros(T, WIDTH), torch.zeros(T, WIDTH)
+    tables: dict[int, torch.Tensor] = {}
+
+    def table_of(docs: int) -> torch.Tensor:
+        found = tables.get(docs)
+        if found is None:
+            found = tables[docs] = torch.zeros(docs + 1, dtype=torch.int32)
+        return found
+
     for arch in ARCHES:
-        name = cake_jit.role_record("fwd_unfused", arch)
-        per = cake_jit.rows_per_cta(name)
-        if name not in CAPPED:
-            # a rows record: one CTA a block for every pack, the SM count never read
-            monkeypatch.setattr(cake_jit, "sm_count", lambda index: pytest.fail("read the SM count for a rows record"))
-            G = per * 6 * SMS[arch] * 3 + 5
-            out = torch.zeros(1, WIDTH, dtype=torch.bfloat16).expand(G, WIDTH)
-            for docs in (2047, 2048, 8193, 16384, 16385, 1048577, 1048578, 16777216):
-                launched.clear()
-                bound = torch.zeros(docs + 1, dtype=torch.int32)
-                cake_backend.launch_fwd(
-                    c=c, z=z, cu_seqlens=bound, cu_pairs=bound, out=out, c_ld=1024, z_ld=1024, device_index=7, arch=arch
-                )
-                assert launched == [(name, (-(-G // per), 1, 1))], (arch, docs, launched)
-            continue
-        lo, hi, ctas = CAPPED[name]
-        cap = ctas * SMS[arch]
-        asked = []
+        asked: list[int] = []
 
         def sm_count(index, arch=arch, asked=asked):
             asked.append(index)
             return SMS[arch]
 
-        monkeypatch.setattr(cake_jit, "sm_count", sm_count)
-        for G in (per * ctas, per * ctas + 1, per * cap, per * cap + 1, per * cap * 3 + 5):
-            # G output rows: an expanded view (the launcher reads its shape only)
+        for role in ("fwd_unfused", "fwd_wide"):
+            if arch not in ROLE_ARCHES.get(role, ARCHES):
+                continue
+            name = cake_jit.role_record(role, arch)
+            lo, hi, ctas, min_rows = CAPPED[name]
+            per = cake_jit.rows_per_cta(name)
+            cap = ctas * SMS[arch]
+            monkeypatch.setattr(cake_jit, "sm_count", sm_count)
+            edge = (min_rows - 1, min_rows) if min_rows else ()
+            rows = (per * ctas, per * ctas + 1, per * cap, per * cap + 1, per * cap * 3 + 5, *edge, per * cap * 8 + 5)
+            for G in rows:
+                # G output rows: an expanded view (the launcher reads its shape only)
+                out = torch.zeros(1, WIDTH, dtype=torch.bfloat16).expand(G, WIDTH)
+                for docs in (lo - 1, lo, hi, hi + 1):
+                    launched.clear()
+                    asked.clear()
+                    bound = table_of(docs)
+                    cake_backend.launch_fwd(
+                        c=c,
+                        z=z,
+                        cu_seqlens=bound,
+                        cu_pairs=bound,
+                        out=out,
+                        c_ld=1024,
+                        z_ld=1024,
+                        device_index=7,
+                        arch=arch,
+                    )
+                    chosen = _fwd_record(arch, docs, G)
+                    want, binds = _capped_grid(chosen, G, docs, SMS[arch])
+                    assert launched == [(chosen, want)], (arch, role, G, docs, launched)
+                    assert want == cake_jit.launch_grid(chosen, G, docs, SMS[arch]), (arch, role, G, docs)
+                    assert asked == ([7] if binds else []), (arch, role, G, docs, asked)
+            monkeypatch.setattr(cake_jit, "sm_count", lambda index: pytest.fail("read the SM count for a backward"))
+            G = per * cap * 3 + 5
             out = torch.zeros(1, WIDTH, dtype=torch.bfloat16).expand(G, WIDTH)
-            full = -(-G // per)
-            for docs in (lo - 1, lo, hi, hi + 1):
+            for docs in (lo, hi):
                 launched.clear()
-                asked.clear()
-                bound = torch.zeros(docs + 1, dtype=torch.int32)
-                cake_backend.launch_fwd(
-                    c=c, z=z, cu_seqlens=bound, cu_pairs=bound, out=out, c_ld=1024, z_ld=1024, device_index=7, arch=arch
+                bound = table_of(docs)
+                cake_backend.launch_bwd(
+                    dout=out,
+                    c=c,
+                    z=z,
+                    cu_seqlens=bound,
+                    cu_pairs=bound,
+                    dc=dc,
+                    dz=dz,
+                    c_ld=1024,
+                    z_ld=1024,
+                    dc_ld=512,
+                    dz_ld=512,
+                    device_index=7,
+                    arch=arch,
                 )
-                inside = lo <= docs <= hi
-                want = (min(full, cap) if inside else full, 1, 1)
-                assert launched == [(name, want)], (arch, G, docs, launched)
-                assert want == cake_jit.launch_grid(name, G, docs, SMS[arch]), (arch, G, docs)
-                assert asked == ([7] if inside and full > ctas else []), (arch, G, docs, asked)
-        monkeypatch.setattr(cake_jit, "sm_count", lambda index: pytest.fail("read the SM count for a rows record"))
-        G = per * cap * 3 + 5
-        out = torch.zeros(1, WIDTH, dtype=torch.bfloat16).expand(G, WIDTH)
-        for docs in (lo, hi):
-            launched.clear()
-            bound = torch.zeros(docs + 1, dtype=torch.int32)
-            cake_backend.launch_bwd(
-                dout=out,
-                c=c,
-                z=z,
-                cu_seqlens=bound,
-                cu_pairs=bound,
-                dc=dc,
-                dz=dz,
-                c_ld=1024,
-                z_ld=1024,
-                dc_ld=512,
-                dz_ld=512,
-                device_index=7,
-                arch=arch,
-            )
-            role = cake_jit.role_record(_bwd_role(arch, docs), arch)
-            assert launched == [(role, cake_jit.launch_grid(role, G + docs))], (arch, docs)
+                record = cake_jit.role_record(_bwd_role(arch, docs), arch)
+                assert launched == [(record, cake_jit.launch_grid(record, G + docs, docs))], (arch, docs)
+
+
+# The forwards at the bounds of the 8-channel forward: (architecture, documents, rows, the record the launcher runs,
+# its grid's CTAs on the stubbed multiprocessors).  sm_100a: 65537 documents (the unfused forward's capped grid there),
+# 1048576 and 1048577 documents (its lower bound) at 9 and 6802 rows and 2^24 documents; sm_103a: 1048576 and 1048577
+# documents and 2^24 documents at 6801 and 6802 rows (the unfused forward's row bound), where no record serves the role;
+# sm_107a, where no record serves the role: 2^24 documents.
+WIDE_CASES = (
+    ("sm_100a", 65537, 9, "fwd_unfused", 5),
+    ("sm_100a", 65537, 6802, "fwd_unfused", 888),
+    ("sm_100a", 1048576, 9, "fwd_unfused", 5),
+    ("sm_100a", 1048576, 6802, "fwd_unfused", 888),
+    ("sm_100a", 1048577, 9, "fwd_wide", 3),
+    ("sm_100a", 1048577, 6802, "fwd_wide", 740),
+    ("sm_100a", 1 << 24, 6802, "fwd_wide", 740),
+    ("sm_103a", 1048576, 6801, "fwd_unfused_sm_103a", 3401),
+    ("sm_103a", 1048576, 6802, "fwd_unfused_sm_103a", 912),
+    ("sm_103a", 1048577, 6801, "fwd_unfused_sm_103a", 3401),
+    ("sm_103a", 1048577, 6802, "fwd_unfused_sm_103a", 912),
+    ("sm_103a", 1 << 24, 6801, "fwd_unfused_sm_103a", 3401),
+    ("sm_103a", 1 << 24, 6802, "fwd_unfused_sm_103a", 912),
+    ("sm_107a", 1 << 24, 9364, "fwd_unfused_sm_107a", 848),
+)
+
+
+@pytest.mark.parametrize(("arch", "docs", "rows", "record", "blocks"), WIDE_CASES)
+def test_the_8_channel_forward_takes_its_documents_and_rows(monkeypatch, arch, docs, rows, record, blocks) -> None:
+    """``fwd_wide`` runs in place of ``fwd_unfused`` only for the documents and rows of
+    :func:`cake_jit.fwd_wide_region`, on its own capped grid (``WIDE_CASES``: either side of each lower bound of
+    documents, and of the sm_103a row bound at 1048577 and 2^24 documents); the launcher, the backend's rule
+    (``_fwd_role``) and the suite's agree (no device: the binding entry and the multiprocessor count are
+    recorders)."""
+    launched = _recorded_launches(monkeypatch)
+    monkeypatch.setattr(cake_jit, "sm_count", lambda index: SMS[arch])
+    assert _fwd_record(arch, docs, rows) == record
+    assert cake_jit.role_record(cake_backend._fwd_role(docs, rows, arch), arch) == record
+    cz = torch.zeros(23, 2 * WIDTH)
+    out = torch.zeros(1, WIDTH, dtype=torch.bfloat16).expand(rows, WIDTH)
+    bound = torch.zeros(docs + 1, dtype=torch.int32)
+    cake_backend.launch_fwd(
+        c=cz[:, :WIDTH],
+        z=cz[:, WIDTH:],
+        cu_seqlens=bound,
+        cu_pairs=bound,
+        out=out,
+        c_ld=1024,
+        z_ld=1024,
+        device_index=7,
+        arch=arch,
+    )
+    assert launched == [(record, (blocks, 1, 1))], launched
+    assert cake_jit.launch_grid(record, rows, docs, SMS[arch]) == (blocks, 1, 1)
+    # a forward of at most fuse_docs documents is fwd at any number of rows
+    assert cake_backend._fwd_role(FUSE_DOCS, rows, arch) == "fwd"
+
+
+def test_a_row_bound_keeps_the_rows_grid_below_it(monkeypatch) -> None:
+    """Under the row-bound form of the capped grid each capped record carries a ``capped_min_rows`` leaf: its grid is
+    capped only for a launch of at least that many rows, in its range of documents, and a ``fwd_wide`` record's bound
+    also bounds the forwards its role takes.  With the leaf on every capped record (a copy of the registry),
+    :func:`cake_jit.capped_leaves` reads it, :func:`cake_jit.launch_grid` gives the rows grid one row below the bound
+    and the capped grid from the bound on (twice the cap there, so the bound alone decides), and the forward launcher
+    runs the record of its role on that record's grid, reading the multiprocessor count only when that grid is capped;
+    a leaf of 0 caps at every number of rows (no device: the binding entry and the multiprocessor count are
+    recorders)."""
+    records = {key: dict(rec) for key, rec in cake_jit.MODULES.items()}
+    leaves = {}
+    for name, (lo, hi, ctas, _) in CAPPED.items():
+        (arch,) = records[name]["arches"]
+        bound_rows = cake_jit.rows_per_cta(name) * ctas * SMS[arch] * 2
+        records[name]["capped_min_rows"] = bound_rows
+        leaves[name] = (lo, hi, ctas, bound_rows)
+    monkeypatch.setattr(cake_jit, "MODULES", records)
+    launched = _recorded_launches(monkeypatch)
+    cached = (cake_jit.capped_leaves, cake_jit.fwd_wide_region, cake_jit._launch_plan)
+    for function in cached:
+        function.cache_clear()
+    cz = torch.zeros(23, 2 * WIDTH)
+    c, z = cz[:, :WIDTH], cz[:, WIDTH:]
+    try:
+        for name, (lo, hi, ctas, bound_rows) in leaves.items():
+            (arch,) = records[name]["arches"]
+            assert cake_jit.capped_leaves(name) == (lo, hi, ctas, bound_rows), name
+            per = cake_jit.rows_per_cta(name)
+            cap = ctas * SMS[arch]
+            asked: list[int] = []
+
+            def sm_count(index, arch=arch, asked=asked):
+                asked.append(index)
+                return SMS[arch]
+
+            monkeypatch.setattr(cake_jit, "sm_count", sm_count)
+            for G in (bound_rows - 1, bound_rows, bound_rows + per):
+                full = -(-G // per)
+                assert full > cap, (name, G)
+                out = torch.zeros(1, WIDTH, dtype=torch.bfloat16).expand(G, WIDTH)
+                for docs in (lo - 1, lo, hi):
+                    capped = lo <= docs <= hi and G >= bound_rows
+                    want = (cap if capped else full, 1, 1)
+                    assert cake_jit.launch_grid(name, G, docs, SMS[arch]) == want, (name, G, docs)
+                    launched.clear()
+                    asked.clear()
+                    bound = torch.zeros(docs + 1, dtype=torch.int32)
+                    cake_backend.launch_fwd(
+                        c=c,
+                        z=z,
+                        cu_seqlens=bound,
+                        cu_pairs=bound,
+                        out=out,
+                        c_ld=1024,
+                        z_ld=1024,
+                        device_index=7,
+                        arch=arch,
+                    )
+                    chosen = _fwd_record(arch, docs, G, leaves)
+                    grid, binds = _capped_grid(chosen, G, docs, SMS[arch], leaves[chosen])
+                    assert launched == [(chosen, grid)], (name, G, docs, launched)
+                    assert asked == ([7] if binds else []), (name, G, docs, asked)
+            records[name]["capped_min_rows"] = 0
+            cake_jit.capped_leaves.cache_clear()
+            assert cake_jit.capped_leaves(name) == (lo, hi, ctas, 0), name
+            assert cake_jit.launch_grid(name, per * cap + 1, lo, SMS[arch]) == (cap, 1, 1), name
+            assert cake_jit.launch_grid(name, per * ctas, lo, SMS[arch]) == (ctas, 1, 1), name
+            # back to the test's bound, which the routing of the later records reads
+            records[name]["capped_min_rows"] = bound_rows
+            for function in cached:
+                function.cache_clear()
+    finally:
+        monkeypatch.undo()
+        for function in cached:
+            function.cache_clear()
+    assert {name: cake_jit.capped_leaves(name) for name in CAPPED} == CAPPED
+
+
+def test_the_rendered_row_bounds_split_the_grid_at_their_rows() -> None:
+    """The registry's row bounds: on sm_103a a forward of 6801 rows runs the rows grid and one of 6802 rows the capped
+    grid (912 CTAs on 152 multiprocessors), for 4097 documents and more; on sm_107a 9363 and 9364 rows, for 12289
+    documents and more (848 CTAs on 212); one document below the range, the rows grid at both.  The sm_100a record has
+    no row bound (0): its grid is capped at any number of rows, for 2048 documents and more.  The 8-channel forward's
+    record, on sm_100a: no row bound, for 1048577 documents and more (740 CTAs on 148)."""
+    for name, rows, docs_lo in (
+        ("fwd_unfused_sm_103a", 6802, 4097),
+        ("fwd_unfused_sm_107a", 9364, 12289),
+    ):
+        (arch,) = cake_jit.MODULES[name]["arches"]
+        lo, hi, ctas, min_rows = cake_jit.capped_leaves(name)
+        assert (lo, hi, min_rows) == (docs_lo, cake_jit.MAX_DOCS, rows), name
+        per = cake_jit.rows_per_cta(name)
+        cap = ctas * SMS[arch]
+        for docs in (lo, lo + 1, 1048577, hi):
+            below = cake_jit.launch_grid(name, rows - 1, docs, SMS[arch])
+            assert below == (-(-(rows - 1) // per), 1, 1) and below[0] > cap, (name, docs, below)
+            assert cake_jit.launch_grid(name, rows, docs, SMS[arch]) == (cap, 1, 1), (name, docs)
+        for G in (rows - 1, rows):
+            assert cake_jit.launch_grid(name, G, lo - 1, SMS[arch]) == (-(-G // per), 1, 1), (name, G)
+    assert cake_jit.launch_grid("fwd_unfused_sm_103a", 6801, 4097, 152) == (3401, 1, 1)
+    assert cake_jit.launch_grid("fwd_unfused_sm_103a", 6802, 4097, 152) == (912, 1, 1)
+    assert cake_jit.launch_grid("fwd_unfused_sm_107a", 9363, 12289, 212) == (2341, 1, 1)
+    assert cake_jit.launch_grid("fwd_unfused_sm_107a", 9364, 12289, 212) == (848, 1, 1)
+    assert cake_jit.capped_leaves("fwd_unfused") == (2048, 16777216, 6, 0)
+    assert cake_jit.launch_grid("fwd_unfused", 2 * 888 + 1, 2048, 148) == (888, 1, 1)
+    assert cake_jit.capped_leaves("fwd_wide") == (1048577, 16777216, 5, 0)
+    assert cake_jit.launch_grid("fwd_wide", 4 * 740 + 1, 1048577, 148) == (740, 1, 1)
+    assert cake_jit.launch_grid("fwd_wide", 4 * 740 + 1, 1048576, 148) == (741, 1, 1)
 
 
 def test_a_launch_without_a_kernel_argument_is_refused(monkeypatch) -> None:
@@ -1228,8 +1655,9 @@ def test_a_launch_without_a_kernel_argument_is_refused(monkeypatch) -> None:
 def test_the_first_lookup_on_an_architecture_loads_every_role(monkeypatch) -> None:
     """The first FFI lookup on an architecture loads the library of every role served there, in role order, and later
     lookups of any record load nothing new: a pack of more than ``fuse_docs``, ``small_docs`` or ``bwd_small_docs``
-    documents, or of the documents of ``bwd_warp_region``, after smaller ones finds ``fwd_unfused``, ``pair_table``,
-    ``bwd`` and ``bwd_warp`` loaded (no device: ``load`` is a recorder)."""
+    documents, of the documents of ``bwd_warp_region`` or ``bwd_tail_range``, or of ``fwd_wide_region``, after smaller
+    ones finds ``fwd_unfused``, ``fwd_wide``, ``pair_table``, ``bwd``, ``bwd_warp`` and ``bwd_tail`` loaded where
+    they are served (12 roles on sm_100a, 10 on sm_103a, 13 on sm_107a; no device: ``load`` is a recorder)."""
     loaded = []
 
     def load(name, arch):
@@ -1244,7 +1672,7 @@ def test_the_first_lookup_on_an_architecture_loads_every_role(monkeypatch) -> No
             loaded.clear()
             cake_jit._entry(cake_jit.role_record("pair_table_small", arch), arch)
             served = [role for role in ROLES if arch in ROLE_ARCHES.get(role, ARCHES)]
-            assert len(served) == 10, arch
+            assert len(served) == {"sm_100a": 12, "sm_103a": 10, "sm_107a": 13}[arch], arch
             every = [(cake_jit.role_record(role, arch), arch) for role in served]
             assert loaded[: len(every)] == every, arch
             seen = set(loaded)
@@ -1502,9 +1930,9 @@ def test_the_fast_backward_checks_give_the_checks_result_or_defer() -> None:
 
 def test_the_memory_report_separates_workspace_and_retained_state(monkeypatch) -> None:
     """The report: the pair table (``4 (S + 1)``) as each explicit call's workspace, plus the two-phase pair table's
-    chunk totals (``4 ceil(S / chunk)``) on the route of ``S``: of the device's architecture, or with no device the
-    most of the three; the retained state is the pair table and the inputs (no device: the architecture of a CUDA
-    device is a stub)."""
+    chunk totals (``4`` times the workspace words of ``_table_route``) on the route of ``S``: of the device's
+    architecture, or with no device the most of the three; the retained state is the pair table and the inputs (no
+    device: the architecture of a CUDA device is a stub)."""
     report_of = pkg.cake_gated_kv_compression_det_train_memory_bytes
     monkeypatch.setattr(cake_backend, "device_arch", lambda index: ARCHES[index])
     for T, S in ((0, 0), (16384, 27), (65536, 68), (7, 1), *((65536, docs) for docs in TABLE_BOUND_DOCS)):
@@ -1988,12 +2416,16 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
     ``pair_offsets``; the backward of 16384 tokens in 27 documents a pair table then ``bwd`` on sm_100a (more than 26
     documents), ``bwd_warp_sm_103a`` on sm_103a (15 to 32) and ``bwd_small_sm_107a`` on sm_107a (at most 125); the
     backward of 16385 documents (more than ``bwd_warp_docs``) a pair table then ``bwd_warp`` (``bwd_warp``,
-    ``bwd_warp_sm_103a``, ``bwd_warp_sm_107a``); a call of the ``bwd_warp`` role looks up no other backward bound; the
-    autograd entries launch no pair table in the backward and the same backward role.  The pair table of at most
+    ``bwd_warp_sm_103a``, ``bwd_warp_sm_107a``); the backward of 65537 documents with ``pair_offsets`` (the tail
+    backward's lower bound) ``bwd_tail`` on sm_100a, ``bwd_warp_sm_103a`` on sm_103a and ``bwd_tail_sm_107a`` on
+    sm_107a; a call of the ``bwd_warp`` or ``bwd_tail`` role looks up no other backward bound than ``bwd_warp_region``
+    and ``bwd_tail_range``; the autograd entries launch no pair table in the backward and the same backward role.  The
+    pair table of at most
     ``small_docs`` (512) documents is ``pair_table_small``, of 513 and 8192 ``pair_table``, of 8193 the one-kernel table
     of chunks (``pair_table_chunks1`` and its records of sm_103a and sm_107a), in the forward and in the backward.
-    A call looks up the device's architecture, ``fuse_docs``, ``small_docs``, ``bwd_warp_region``, ``bwd_max_docs`` and
-    ``bwd_small_docs`` at most once each and passes the device index and the architecture to its launches.  No call
+    A call looks up the device's architecture, ``fuse_docs``, ``fwd_wide_region``, ``small_docs``,
+    ``bwd_warp_region``, ``bwd_tail_range``, ``bwd_max_docs`` and ``bwd_small_docs`` at most once each and passes the
+    device index and the architecture to its launches.  No call
     writes its inputs."""
     launched = []
     entries = []
@@ -2024,7 +2456,15 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
     lookup_arch = counted("device_arch", cake_jit.device_arch)
     for module in (cake_jit, cake_backend):
         monkeypatch.setattr(module, "device_arch", lookup_arch)
-    for name in ("fuse_docs", "small_docs", "bwd_small_docs", "bwd_max_docs", "bwd_warp_region"):
+    for name in (
+        "fuse_docs",
+        "fwd_wide_region",
+        "small_docs",
+        "bwd_small_docs",
+        "bwd_max_docs",
+        "bwd_warp_region",
+        "bwd_tail_range",
+    ):
         monkeypatch.setattr(cake_jit, name, counted(name, getattr(cake_jit, name)))
     forward = FORWARD_RECORDS[arch]
     unfused = UNFUSED_RECORDS[arch]
@@ -2038,9 +2478,9 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
     roles = ["device_arch", "bwd_warp_region", "bwd_max_docs", "bwd_small_docs"]
 
     def lookups_of(role: str) -> list[str]:
-        """The lookups of a backward call of ``role``: a ``bwd_warp`` call needs the architecture and the warp
-        region only."""
-        return roles[:2] if role == "bwd_warp" else roles
+        """The lookups of a backward call of ``role``: a ``bwd_warp`` or ``bwd_tail`` call needs the architecture,
+        the warp region and the tail range only."""
+        return [*roles[:2], "bwd_tail_range"] if role in ("bwd_warp", "bwd_tail") else roles
 
     # 256 documents: the forward's fused bound (no pair table before it)
     many = make_inputs(Pack((1, 3, 5, 7) * 64), seed=41, device=device, layout="halves")
@@ -2070,7 +2510,7 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
         pkg.cake_gated_kv_compression_det_train_forward(many.c, many.z, many.cu, many.G)
         assert launched == [table, "fwd_unfused"], many.S
         assert entries == [(cake_jit.role_record(table, arch), arch), (unfused, arch)], many.S
-        assert lookups == ["device_arch", "fuse_docs", "small_docs"], many.S
+        assert lookups == ["device_arch", "fuse_docs", "fwd_wide_region", "small_docs"], many.S
         assert passed == [(device.index, arch)] * 2, many.S
         launched.clear()
         entries.clear()
@@ -2141,8 +2581,8 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
         entry(*args(cz)).backward(issue.dout)
         assert launched == ["fwd", issue_role], entry.__name__
         assert entries == [(forward, arch), (issue_record, arch)], entry.__name__
-    # 16385 documents of 32770 tokens: past bwd_warp_docs, bwd_warp on the three architectures; the backward's role
-    # needs the architecture and bwd_warp_region only
+    # 16385 documents of 32770 tokens: past bwd_warp_docs, bwd_warp on the three architectures (below the tail
+    # backward's documents); the backward's role needs the architecture, bwd_warp_region and bwd_tail_range only
     warp = BACKWARD_RECORDS[arch]["bwd_warp"]
     past_pack = Pack((1, 3) * 8192 + (2,))
     past = make_inputs(past_pack, seed=47, device=device, layout="halves")
@@ -2154,7 +2594,7 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
     lookups.clear()
     pkg.cake_gated_kv_compression_det_train_backward(past.dout, past.c, past.z, past.cu, pair_offsets=past_table)
     assert launched == ["bwd_warp"] and entries == [(warp, arch)]
-    assert lookups == ["device_arch", "bwd_warp_region"] and passed == [(device.index, arch)]
+    assert lookups == ["device_arch", "bwd_warp_region", "bwd_tail_range"] and passed == [(device.index, arch)]
     launched.clear()
     entries.clear()
     passed.clear()
@@ -2164,7 +2604,7 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
     chunks = cake_jit.role_record("pair_table_chunks1", arch)
     assert launched == ["pair_table_chunks1", "bwd_warp"]
     assert entries == [(chunks, arch), (warp, arch)]
-    assert lookups == ["device_arch", "bwd_warp_region", "small_docs"]
+    assert lookups == ["device_arch", "bwd_warp_region", "bwd_tail_range", "small_docs"]
     assert passed == [(device.index, arch)] * 2
     for entry, args in (
         (pkg.cake_gated_kv_compression_det_cz, lambda cz: (cz, past.cu, past.G)),
@@ -2176,3 +2616,95 @@ def test_the_calls_launch_their_records_in_order(device, monkeypatch) -> None:
         entry(*args(cz)).backward(past.dout)
         assert launched == ["pair_table_chunks1", "fwd_unfused", "bwd_warp"], entry.__name__
         assert entries == [(chunks, arch), (unfused, arch), (warp, arch)], entry.__name__
+    # 65537 documents (nine pairs spread over them, the others empty), with their pair table: the tail backward's lower
+    # bound, bwd_tail on sm_100a / sm_107a and bwd_warp on sm_103a, where no record serves bwd_tail
+    edge_cu, edge_table, edge_tokens = _spread_pack(65537, 9, device)
+    edge_cz = torch.zeros(edge_tokens, 2 * WIDTH, device=device)
+    edge_dout = torch.zeros(9, WIDTH, dtype=torch.bfloat16, device=device)
+    edge_role = _bwd_role(arch, 65537)
+    assert edge_role == ("bwd_tail" if arch in ROLE_ARCHES["bwd_tail"] else "bwd_warp")
+    launched.clear()
+    entries.clear()
+    passed.clear()
+    lookups.clear()
+    pkg.cake_gated_kv_compression_det_train_backward(
+        edge_dout, edge_cz[:, :WIDTH], edge_cz[:, WIDTH:], edge_cu, pair_offsets=edge_table
+    )
+    assert launched == [edge_role] and entries == [(BACKWARD_RECORDS[arch][edge_role], arch)]
+    assert lookups == ["device_arch", "bwd_warp_region", "bwd_tail_range"] and passed == [(device.index, arch)]
+
+
+def _spread_pack(docs: int, pairs: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, int]:
+    """``(cu_seqlens, cu_pairs, T)`` of ``pairs`` pairs of two tokens spread over ``docs`` documents (the others
+    empty, the last document's extra pairs on it when ``pairs > docs``), built with tensor operations (no Python list
+    of ``docs`` entries)."""
+    lengths = torch.zeros(docs, dtype=torch.int32)
+    count = min(docs, pairs)
+    spots = torch.arange(count, dtype=torch.int64) * docs // count
+    lengths[spots] = 2
+    lengths[spots[-1]] += 2 * (pairs - count)
+    cu = torch.zeros(docs + 1, dtype=torch.int32)
+    cu[1:] = torch.cumsum(lengths, 0)
+    table = torch.zeros(docs + 1, dtype=torch.int32)
+    table[1:] = torch.cumsum(lengths // 2, 0)
+    return cu.to(device), table.to(device), 2 * pairs
+
+
+# The packs of the bounds of the 8-channel forward and the tail backward: (documents, pairs), the pairs of two tokens
+# spread over the documents: either side of the 8-channel forward's lower bound (1048576, 1048577 documents) and of the
+# sm_103a row bound (6801, 6802 rows) at 1048577 and 2^24 documents, and either side of the tail backward's lower bound
+# on sm_100a / sm_107a (65536, 65537 documents) at 9 and 6802 rows.
+NEW_ROLE_PACKS = (
+    (1048576, 6802),
+    (1048577, 6801),
+    (1048577, 6802),
+    (1 << 24, 6802),
+    (65536, 9),
+    (65537, 9),
+    (65537, 6802),
+)
+
+
+@pytest.mark.parametrize(("docs", "pairs"), NEW_ROLE_PACKS, ids=[f"S{d}-G{g}" for d, g in NEW_ROLE_PACKS])
+def test_the_new_roles_write_the_bytes_of_the_roles_they_replace(docs, pairs, device) -> None:
+    """``fwd_wide`` (sm_100a) writes the ``out`` bits of ``fwd_unfused``, and ``bwd_tail`` (sm_100a,
+    sm_107a) the ``dC`` and ``dZ`` bits of ``bwd_warp``, every element written (the buffers filled with NaN before the
+    launch), at the packs of ``NEW_ROLE_PACKS``; the launchers' own choice of role gives the same bits."""
+    arch = cake_jit.device_arch(device.index)
+    cu, table, T = _spread_pack(docs, pairs, device)
+    generator = torch.Generator().manual_seed(61)
+    cz = torch.randn(T, 2 * WIDTH, generator=generator, dtype=torch.float32).to(device)
+    c, z = cz[:, :WIDTH], cz[:, WIDTH:]
+    dout = torch.randn(pairs, WIDTH, generator=generator, dtype=torch.float32).to(torch.bfloat16).to(device)
+    lds = {"c_ld": cz.stride(0), "z_ld": cz.stride(0)}
+    forwards = [role for role in ("fwd_unfused", "fwd_wide") if arch in ROLE_ARCHES.get(role, ARCHES)]
+    outs = {}
+    for role in (*forwards, None):
+        out = nan_like_rows(pairs, torch.bfloat16, device)
+        cake_backend.launch_fwd(c=c, z=z, cu_seqlens=cu, cu_pairs=table, out=out, role=role, **lds)
+        outs[role] = out
+    for role in (*forwards[1:], None):
+        assert_bitwise(outs[role], outs["fwd_unfused"], f"S{docs} G{pairs}: out of {role or 'the chosen role'}")
+    backwards = [role for role in ("bwd_warp", "bwd_tail") if arch in ROLE_ARCHES.get(role, ARCHES)]
+    grads = {}
+    for role in (*backwards, None):
+        _, dc, dz = nan_halves(T, device)
+        cake_backend.launch_bwd(
+            dout=dout,
+            c=c,
+            z=z,
+            cu_seqlens=cu,
+            cu_pairs=table,
+            dc=dc,
+            dz=dz,
+            dc_ld=dc.stride(0),
+            dz_ld=dz.stride(0),
+            role=role,
+            **lds,
+        )
+        grads[role] = (dc, dz)
+    for role in (*backwards[1:], None):
+        for index, grad in enumerate(("dc", "dz")):
+            want = grads["bwd_warp"][index]
+            assert_bitwise(grads[role][index], want, f"S{docs} G{pairs}: {grad} of {role or 'the chosen role'}")
+    torch.cuda.synchronize(device)
