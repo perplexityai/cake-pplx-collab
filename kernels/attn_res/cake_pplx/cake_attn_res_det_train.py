@@ -61,9 +61,10 @@ imported on first use; this module forwards every keyword.  Every switch is a
 keyword argument: kernel selection and launches read no environment variable
 (the JIT build shim reads ``CUDA_HOME`` / ``CUDA_PATH``, ``CXX`` and the
 ``CAKE_PPLX_*`` build settings of the root README).  The token count, ``n``
-and ``eps`` are run-time values: each stage ships one program per value bound
-from 2 to 9 and a call runs the one of the smallest bound at least ``n``, so
-the libraries are a fixed set and no shape compiles a new one; no call reads
+and ``eps`` are run-time values: the forward and backward stages each ship
+one program per value bound from 2 to 9 (``dw_reduce`` one program) and a call
+runs the one of the smallest bound at least ``n``, so the libraries are a fixed
+set and no shape compiles a new one; no call reads
 device memory to the host or synchronizes; the calls are CUDA-graph
 capturable after one eager call of the same ``n``.
 

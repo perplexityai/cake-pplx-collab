@@ -44,9 +44,9 @@ every ``dv_j`` from ``dout``, the values, ``w`` and that state (no forward sum i
 ``dw`` partial sums per launch group (one CTA) of its grid into a workspace ``dw_rows [G, 7168]`` (every row written
 in full); ``dw_reduce`` adds the ``G`` rows in one fixed order into ``dw``.  The kernels take the values as nine
 pointers (this module passes the first value in the slots past ``n``, which the kernels never read) and ``n``, the
-token count and ``eps`` as run-time scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to 9 (``nmax`` values
-held in registers); a call of ``n`` values runs the program of the smallest bound at least ``n``
-(:func:`.cake_jit.nmax_for`).  Every program serves every token count, so the libraries are a fixed set: no shape
+token count and ``eps`` as run-time scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to
+9 (``fwd`` holds the ``nmax`` values in registers, ``bwd`` streams them through a ring of shared-memory rows); a call
+of ``n`` values runs the program of the smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).  Every program serves every token count, so the libraries are a fixed set: no shape
 compiles a new one.
 
 ``fwd`` and ``bwd`` run a persistent grid: as many launch groups as the token count and as the device holds at once,
@@ -592,8 +592,8 @@ def _launch_backward(
     T: int,
     dv: Optional[list[torch.Tensor]],
 ) -> tuple[list[torch.Tensor], torch.Tensor]:
-    """The backward of checked operands over ``T`` tokens: ``(dv, dw)``.  Every buffer is allocated and both argument
-    tuples are built before the first launch, so the launches go out back to back."""
+    """The backward of checked operands over ``T`` tokens: ``(dv, dw)``.  Every buffer is allocated before the first
+    launch, so no allocation runs between the two launches."""
     device = dout.device
     n = len(values)
     if dv is None:

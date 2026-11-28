@@ -578,13 +578,14 @@ def test_a_device_outside_the_architectures_is_refused(monkeypatch) -> None:
 # On SM100 / SM103 / SM107: determinism, streams, graphs, checkpoint, memory
 
 
-def test_the_backward_alerts_under_torch_deterministic_mode() -> None:
+@pytest.mark.parametrize("n", (2, 5))
+def test_the_backward_alerts_under_torch_deterministic_mode(n) -> None:
     """Under ``torch.use_deterministic_algorithms(True)`` the backward, explicit and through autograd, raises PyTorch's
     ``RuntimeError`` (``... does not have a deterministic implementation ...``); with ``warn_only=True`` it warns (a
     ``UserWarning``) and runs: ``out`` and the value gradients are the bits of a call outside the mode, and ``dw`` is
-    a finite FP32 ``[7168]``.  The forward never alerts or warns."""
+    a finite FP32 ``[7168]``.  The forward never alerts or warns.  Both backwards alert: the rows path of 2 values
+    (``bwd_n2`` and ``dw_reduce``) and the atomic path of 5."""
     device = _device_or_skip()
-    n = 5
     ns = make_inputs(1031, n, seed=19, device=device, data="zero_rows")
     first = _autograd(ns)
     fwd, bwd = api.cake_attn_res_nondet_train_forward, api.cake_attn_res_nondet_train_backward
@@ -639,15 +640,17 @@ def test_runs_on_the_current_stream_without_synchronizing() -> None:
         assert torch.isfinite(t.float()).all()
 
 
+@pytest.mark.parametrize("n", (2, 5))
 @pytest.mark.parametrize("T", (1, 129, 4097))
-def test_a_call_captured_in_a_cuda_graph_replays(T) -> None:
+def test_a_call_captured_in_a_cuda_graph_replays(T, n) -> None:
     """The forward and the backward captured in one CUDA graph: after the outputs are filled with NaN, the replay
-    writes every element; ``out``, the state and the value gradients equal the eager call's bits."""
+    writes every element; ``out``, the state and the value gradients equal the eager call's bits, and so does ``dw``
+    at 2 values (the rows path: ``bwd_n2``, its workspace and ``dw_reduce``, in one fixed order)."""
     device = _device_or_skip()
-    ns = make_inputs(T, 5, seed=37, device=device, data="peaked")
+    ns = make_inputs(T, n, seed=37, device=device, data="peaked")
     fwd, bwd = api.cake_attn_res_nondet_train_forward, api.cake_attn_res_nondet_train_backward
     eager_state = fwd(ns.values, ns.w)
-    eager_dv, _ = bwd(ns.dout, ns.values, ns.w, *eager_state[1:])
+    eager_dv, eager_dw = bwd(ns.dout, ns.values, ns.w, *eager_state[1:])
     side = torch.cuda.Stream(device)
     side.wait_stream(torch.cuda.current_stream(device))
     with torch.cuda.stream(side):
@@ -667,6 +670,8 @@ def test_a_call_captured_in_a_cuda_graph_replays(T) -> None:
     for a, b in zip(dv, eager_dv, strict=True):
         assert _same_bits(a, b)
     assert torch.isfinite(dw).all()
+    if n == 2:
+        assert _same_bits(dw, eager_dw)
 
 
 def test_checkpoint_gives_the_plain_output_and_value_gradients() -> None:

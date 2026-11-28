@@ -51,8 +51,9 @@ grid into a workspace ``dw_rows [G, 7168]`` (every row written in full;
 :func:`cake_attn_res_nondet_train_workspace_bytes`), and ``dw_reduce`` adds the ``G`` rows in one fixed order into
 ``dw``.  The kernels take the values as nine pointers (this module passes the
 first value in the slots past ``n``, which the kernels never read) and ``n``, the token count and ``eps`` as run-time
-scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to 9 (``nmax`` values held in
-registers); a call of ``n`` values runs the program of the smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).
+scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to 9 (``fwd`` holds the ``nmax``
+values in registers, ``bwd`` streams them through a ring of shared-memory rows); a call of ``n`` values runs the
+program of the smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).
 Every program serves every token count, so the libraries are a fixed set: no shape compiles a new one.
 
 ``fwd`` and ``bwd`` run a persistent grid: as many launch groups as the token count and as the device holds at once,
@@ -696,8 +697,7 @@ def _launch_backward(
     and as the binding's ``zero_region``: the binding zeroes it on the launch stream right before the launch, inside the
     one host call (after it has read every argument), so the device does not wait on host work between the zeroing and
     the kernel.  For one or two values ``bwd_n2`` writes the rows of ``dw`` partial sums and ``dw_reduce`` adds them;
-    every buffer is allocated and both argument tuples are built before the first launch, so the launches go out back
-    to back."""
+    every buffer is allocated before the first launch, so no allocation runs between the two launches."""
     device = dout.device
     n = len(values)
     if dv is None:

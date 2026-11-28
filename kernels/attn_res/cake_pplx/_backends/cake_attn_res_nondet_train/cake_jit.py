@@ -44,9 +44,11 @@ FP32 row of ``dw`` partial sums per launch group (one CTA) into
 fixed order into ``dw`` (:data:`ROWS_NMAX`).  The kernels take the values as nine pointers (the host
 passes the first value for the slots past ``n``) and ``n`` and the token count
 as run-time scalars.  The ``fwd`` and ``bwd`` stages ship one program per value
-bound ``nmax`` (2 to 9, :data:`NMAX`): program ``nmax`` keeps ``nmax`` values in
-registers and serves every ``n <= nmax``; a call of ``n`` values runs the
-program of the smallest bound at least ``n`` (:func:`nmax_for`, :func:`record`).
+bound ``nmax`` (2 to 9, :data:`NMAX`): program ``nmax`` serves every
+``n <= nmax`` (a ``fwd`` program keeps its ``nmax`` values in registers, a ``bwd``
+program streams them through a ring of shared-memory rows); a call of ``n``
+values runs the program of the smallest bound at least ``n`` (:func:`nmax_for`,
+:func:`record`).
 Every program serves every token count, so the set of libraries is fixed: no
 shape compiles a new one.
 
@@ -372,21 +374,22 @@ CTAS_PER_SM = {
     "bwd_n8": 1,
     "bwd_n9": 1,
 }
-# Launch groups one device holds at once of the programs that launch in four-CTA clusters (``fwd_n2`` .. ``fwd_n4``,
-# two CTAs per SM), by the CTAs per SM of a program: (architecture, SM count) -> {CTAs per SM: clusters}, as
+# Launch groups one device holds at once of the programs that launch in four-CTA clusters (``fwd_n2`` .. ``fwd_n4``, two
+# CTAs per SM), by the CTAs per SM of a program: (architecture, SM count) -> {CTAs per SM: clusters}, as
 # ``cudaOccupancyMaxActiveClusters`` reports them (spread cluster scheduling, as the programs launch).  The count
 # follows the CTAs per SM, not the program; every entry of GB300, GB200, B200, VR200 and R200 was measured on the
 # four-CTA programs of 0.1.1 (all of them on GB300 and GB200), and the four-CTA programs of this version are those
-# programs unchanged.  The entries at 3 to 5 CTAs per SM are those of 0.1.1's four-CTA backwards, which this version
-# replaces: no program of this version takes them.  Boards of one SM count can differ by a cluster (one R200 board of
-# 208 SMs holds 154 at 3 CTAs per SM, another 153): an entry holds the least count measured on the boards of its SM
-# count.  The four CTAs of a cluster share one GPC, so a device holds at most CTAs per SM * SMs / 4 clusters (R200
-# exactly that many at 2 and 4 CTAs per SM, the other devices fewer), and on VR200 and R200 no more at 5 CTAs per SM
-# than at 4.  GB200 and GB300 (both 152 SMs) hold the same counts at 2, 3 and 4 CTAs per SM.  A program whose group is
-# one CTA (``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` program) needs no entry: a lone CTA shares no GPC with another, so
-# every device holds CTAs per SM * SMs of its groups (:func:`resident_groups`).  The GPU tests check that every
-# program's entry, and the grid the host takes, do not exceed the driver's count (``cuOccupancyMaxActiveClusters``,
-# with a cluster of one CTA for the one-CTA programs) on the device they run on.
+# programs unchanged.  No program of this version takes the entries at 3 to 5 CTAs per SM: those at 3 and 4 served the
+# four-CTA backwards of 0.1.0 to 0.1.2 and the four-CTA forwards of 5 to 9 values of 0.1.0 and 0.1.1; no released
+# program ran at 5.  Boards of one SM count can differ by a cluster (one R200 board of 208 SMs holds 154 at 3 CTAs per
+# SM, another 153): an entry holds the least count measured on the boards of its SM count.  The four CTAs of a cluster
+# share one GPC, so a device holds at most CTAs per SM * SMs / 4 clusters (R200 exactly that many at 2 and 4 CTAs per
+# SM, the other devices fewer), and on VR200 and R200 no more at 5 CTAs per SM than at 4.  GB200 and GB300 (both 152
+# SMs) hold the same counts at 2, 3 and 4 CTAs per SM.  A program whose group is one CTA (``fwd_n5`` .. ``fwd_n9`` and
+# every ``bwd`` program) needs no entry: a lone CTA shares no GPC with another, so every device holds CTAs per SM * SMs
+# of its groups (:func:`resident_groups`).  The GPU tests check that every program's entry, and the grid the host takes,
+# do not exceed the driver's count (``cuOccupancyMaxActiveClusters``, with a cluster of one CTA for the one-CTA
+# programs) on the device they run on.
 RESIDENT_GROUPS: dict[tuple[str, int], dict[int, int]] = {
     ("sm_100a", 148): {2: 71, 3: 104, 4: 142, 5: 175},
     ("sm_100a", 152): {2: 74, 3: 110, 4: 148},

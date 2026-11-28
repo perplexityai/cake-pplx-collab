@@ -24,8 +24,9 @@ The GPU suites and the benchmark ran on B200 and GB200 (`sm_100a`), GB300 (`sm_1
 kernel-level builds of the same sources); the forwards are 0.1.2's, which passed on GB300 and, for those of 5 to 9
 values, on VR200. 0.1.3 replaces the backwards: one CTA serves each token, all 7168 columns, with no cluster, its values
 streamed through a ring of shared-memory rows (224 threads at two CTAs per SM for 1 or 2 values; 448 threads, or 896 for
-the det backward of 6 values, at one CTA per SM for 3 to 9). The value gradients keep 0.1.2's accuracy; `dw` is summed
-in another order, so its last bits differ from 0.1.2; within 0.1.3 the det outputs repeat bit for bit as before (the
+the det backward of 6 values, at one CTA per SM for 3 to 9). At 2 to 9 values the value gradients and `dw` differ
+slightly from 0.1.2, because the new backwards sum in another order (at 1 value the value gradients are unchanged); the
+value gradients keep 0.1.2's max error against FP64; within 0.1.3 the det outputs repeat bit for bit as before (the
 nondet `dw` makes no bit promise).
 
 Install this family alone, pinned to a commit:

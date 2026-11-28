@@ -145,6 +145,8 @@ def test_registry_records_are_well_formed() -> None:
         cake_backend._plan(name, rec["stage"])
     assert cake_jit.ROWS_NMAX == 2 and cake_jit.record("bwd", cake_jit.ROWS_NMAX) == ROWS_RECORD
     assert cake_backend.parameters("dw_reduce") == ("dw_rows", "dw", "G")
+    with pytest.raises(ValueError):
+        cake_jit.record("main")
 
 
 def test_each_value_count_runs_the_program_of_the_smallest_bound() -> None:
