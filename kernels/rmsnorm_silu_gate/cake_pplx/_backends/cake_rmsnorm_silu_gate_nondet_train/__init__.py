@@ -29,7 +29,9 @@ bit for bit: the same inputs on the same device give the same bits on every
 call, whatever the order in which CTAs run and the work beside the call on
 other streams.  A BF16 weight gradient repeats bit for bit too, except in
 the fused band of ``cake_jit.BACKWARD_BANDS`` (the role ``bwd_bf16_fused``,
-on every architecture), where its last bits may vary from run to run (as
+on every architecture; not on its packed rows from the repeatable band's long
+cut, ``cake_jit.PACKED_LONG_BANDS``), where its last bits may vary from run
+to run (as
 would those of the row-claims backwards ``bwd_bf16_rc`` and
 ``bwd_bf16_rc_mid``, sm_100a and sm_103a, which no band runs).  ``y``,
 ``dx`` and ``dz`` are the same bits whatever the grid, and so is the weight
@@ -231,23 +233,23 @@ sliced), neither the forward nor the
 checkpointed training step was slower beyond noise in the moved bands (the
 comments of ``cake_jit.PROJECTION_FORWARD_BANDS`` and
 ``cake_jit.SLICED_FORWARD_BANDS`` give the measurement).
-Version 0.2.19 changes no program, only forward tables and the classes of
+Version 0.2.19 changed no program, only forward tables and the classes of
 rows that are not packed (the bands of packed rows, of head-major rows, of
 whole-token rows of one head, of ``cake_jit.STRIDED_FORWARD_BANDS`` and the
-backward's are those of 0.2.18).
-``cake_jit.forward_layout`` gives whole-token rows of more than one head a
+backward's were those of 0.2.18).
+``cake_jit.forward_layout`` gave whole-token rows of more than one head a
 class of their own (``cake_jit.SLICED_HEADS_LAYOUT``;
 ``cake_jit.SLICED_LAYOUT`` keeps the rows of one head) and four layouts of
 no class in 0.2.18 classes of their own: ``x`` and ``z`` both sliced from
-wider tensors of 2 or 3 heads (``cake_jit.SLICED_FEW_LAYOUT``: both token
-strides at least twice ``H * 128``; padded rows of 2 or 3 heads keep no
+wider tensors of 2 or 3 heads (``cake_jit.SLICED_FEW_LAYOUT`` in 0.2.19: both
+token strides at least twice ``H * 128``; padded rows of 2 or 3 heads keep no
 class), ``x`` of one head broadcast over the heads beside packed ``z``
 (``cake_jit.BCASTH_LAYOUT``), head-major ``x`` beside ``z`` sliced from a
 wider tensor (``cake_jit.MIXED_LAYOUT``) and ``x`` and ``z`` of one padded
 head stride with the heads of a token adjacent (``cake_jit.PADH_LAYOUT``).
 Each class runs its table of ``cake_jit.LAYOUT_FORWARD_BANDS`` where it has
 one for the architecture, else ``cake_jit.STRIDED_FORWARD_BANDS``.
-``fwd_layout_pipe`` now runs, in rows per SM: on sm_100a whole-token rows of
+``fwd_layout_pipe`` ran in 0.2.19, in rows per SM: on sm_100a whole-token rows of
 more than one head from 601 to 2000 and ``x`` broadcast over the heads from
 1250 to 1500; on sm_103a a gate of more than one head sliced from a
 projection from 625 (0.2.18: from 630), whole-token rows of more than one
@@ -259,7 +261,7 @@ more than one head from 650 to 1000 and ``x`` broadcast over the heads from
 forward (up to 700 rows per SM on sm_100a and sm_103a, up to 629 for the
 sm_103a gate) or the plain forward (the rest); whole-token rows from 701 to
 1500 rows per SM on sm_100a and sm_103a and the sm_103a gate from 630
-already ran ``fwd_layout_pipe`` in 0.2.18.  Every other call runs the
+already ran ``fwd_layout_pipe`` in 0.2.18.  Every other call ran the
 program of 0.2.18, whole-token rows of one head and, on sm_100a and sm_107a,
 head-major ``x`` beside a sliced ``z`` among them.
 A first measurement against 0.2.18 on the same GPU (B200, GB300, and VR200
@@ -271,7 +273,7 @@ gradient) was slower beyond noise and the forward was no slower than the
 deterministic package's.  The release measurement against 0.2.18 on the same
 GPUs (more forms and head counts; CUDA Graph replays, CUPTI, cold L2, four
 processes) then found an op whose programs differ from 0.2.18's slower than
-0.2.18's beyond noise at some points of the moved bands, and 0.2.19 runs
+0.2.18's beyond noise at some points of the moved bands, and 0.2.19 ran
 0.2.18's programs there for every form of the class: whole-token rows of one
 head with ``z`` and ``dy`` sliced from a tensor four times the row width and
 packed ``x`` at 599.01, 600, 650 and 700 rows per SM on B200 and GB300,
@@ -280,13 +282,13 @@ padded rows of 4 heads at 599.03 on B200, ``x`` broadcast over 16 heads at
 heads at 1500 on GB300 and at 649.01, 650 and 1000 on the VR200 node with
 driver 620.70.06 (the comments of the tables of ``cake_jit`` give the
 points, the forms and the times).  A second release measurement (the same
-protocol, with every band as now but ``fwd_layout_pipe`` above 619 rows per
-SM for a gate of more than one head sliced from a projection on sm_103a)
-found the checkpointed step of such a gate of 64 heads at 619.79 rows per SM
-on GB300 1.0049 of 0.2.18's time with a BF16 weight gradient, so that gate
-runs ``fwd_layout_pipe`` above 624 rows per SM; every form passed from 624.84
-(64 heads) and 624.95 (16 and 48 heads) to 628.95 in both release
-measurements.  Where ``fwd_layout_pipe`` runs in the
+protocol, with every band as in 0.2.19 but ``fwd_layout_pipe`` above 619
+rows per SM for a gate of more than one head sliced from a projection on
+sm_103a) found the checkpointed step of such a gate of 64 heads at 619.79
+rows per SM on GB300 1.0049 of 0.2.18's time with a BF16 weight gradient, so
+that gate ran ``fwd_layout_pipe`` above 624 rows per SM in 0.2.19; every form
+passed from 624.84 (64 heads) and 624.95 (16 and 48 heads) to 628.95 in both
+release measurements.  Where ``fwd_layout_pipe`` runs in the
 place of the plain forward on sm_100a and sm_103a, ``y`` was the same bits
 where compared; in the place of the extra-long forward ``y`` can differ in
 the last bits of a few elements (the programs associate a row's sum of
@@ -294,12 +296,71 @@ squares differently); on sm_107a, where ``fwd_layout_pipe`` runs in the
 place of the plain forward, ``y`` differed from the plain forward's bits in
 every compared case, its accuracy against a float64 reference passed, and
 ``dx``, ``dz`` and the weight gradient were the same bits.  ``dx``, ``dz``
-and the weight gradient do not change.
-A band runs a
-backward whose weight gradient may vary only where the band-selection
+and the weight gradient did not change.
+Version 0.2.20 changes no program, only host tables, one class of rows that
+are not packed and one rule of the backward's plan (the forward bands of
+packed rows, of head-major rows, of whole-token rows of one head and of
+``cake_jit.STRIDED_FORWARD_BANDS``, and the bands of an FP32 weight
+gradient, are those of 0.2.19).  A BF16 weight gradient runs the fused
+backward (``bwd_bf16_fused``) up to 6000 rows per SM on sm_100a and sm_103a
+(0.2.19: up to 1000) and up to 2000 on sm_107a
+(``cake_jit.SM107A_BF16_FUSED_LAST``; 0.2.19: up to 256), where 0.2.19 ran
+the repeatable backward; on packed rows from the repeatable backward's long
+cut (``cake_jit.LONG_BACKWARD_ROWS_PER_SM``: 2560 rows per SM on sm_100a and
+sm_103a, 1536 on sm_107a) the fused band runs the repeatable backward's long
+role ``bwd_bf16_rep_long``, as 0.2.19 did there
+(``cake_jit.PACKED_LONG_BANDS``).  A call with ``compute_grad_weight=False``
+follows the band through ``cake_jit.nodw_module`` with the cuts of 0.2.19.
+``cake_jit.forward_layout`` gives ``x`` and ``z`` both sliced from wider
+tensors of 3 heads a class of their own (``cake_jit.SLICED_FEW3_LAYOUT``,
+whose table is ``cake_jit.SLICED_FEW3_FORWARD_BANDS``;
+``cake_jit.SLICED_FEW_LAYOUT`` keeps 2 heads).  ``fwd_layout_pipe`` now
+runs, in rows per SM: on sm_100a whole-token rows of more than one head from
+601 to 2001 (0.2.19: to 2000), ``x`` broadcast over the heads from 1200 to
+1600 (0.2.19: from 1250 to 1500) and ``x`` and ``z`` both sliced of 3 heads
+from 701 to 1500 (0.2.19: the plain forward); on sm_103a a gate of more than
+one head sliced from a projection from 624 (0.2.19: from 625), whole-token
+rows of more than one head from 620 to 1850 (0.2.19: from 650 to 1750),
+``x`` and ``z`` both sliced of 2 heads and padded heads from 640 to 1500
+(0.2.19: from 701), of 3 heads from 640 to 1600 (0.2.19: from 701 to 1500),
+``x`` broadcast over the heads from 701 to 1750 (0.2.19: to 1500) and
+head-major ``x`` beside a sliced ``z`` from 640 to 1400 (0.2.19: from 701 to
+1250); on sm_107a whole-token rows of more than one head from 481 to 1001
+(0.2.19: from 650 to 1000) and ``x`` broadcast over the heads from 481 to
+2000 (0.2.19: from 650 to 1500).  Every other call runs the program of
+0.2.19.  A measurement against 0.2.19 on the same GPU (B200, GB300 and
+VR200; CUDA Graph replays, CUPTI, cold L2, two runs on each GPU) chose the
+bands: a band moved only over points where, in both runs, the changed op
+(the forward, or the backward for the fused band) was faster than 0.2.19's
+beyond noise and no op whose programs differ from 0.2.19's (the forward, the
+backward and the checkpointed step of either weight gradient) was slower
+than 0.2.19's beyond noise.  A forward band also keeps a point where every
+op passed so but the forward of one form stayed slower than the
+deterministic package's in a run (partial rows: ``x`` sliced of 2 heads at
+620 rows per SM and ``x`` and ``z`` both sliced of 4 heads at 1750.03 on
+GB300, padded rows of 4 heads at 600 on VR200).  On packed rows from the
+long cut the fused backward was slower than the long role at the cut on
+B200 and GB300 (and faster at no point measured past it) and no faster at
+the cut on VR200, so those rows keep the long role.  The comments of
+``cake_jit.BACKWARD_BANDS``, ``cake_jit.PACKED_LONG_BANDS`` and the forward
+tables give the points, the forms and the times.
+[PLACEHOLDER-RELEASE-AB: the release measurement against 0.2.19 and any
+band it shrank.]  Where ``fwd_layout_pipe`` runs in the place of the plain
+or the extra-long forward, ``y`` can differ from 0.2.19's in its last bits
+[PLACEHOLDER-BITS-Y].  Where the fused backward runs in the place of the
+repeatable backward, the weight gradient is no longer the deterministic
+package's bits (its last bits may vary from run to run, and the call alerts
+under ``torch.use_deterministic_algorithms(True)``), and ``dx`` and ``dz``
+are the fused backward's bits, whose last bits can differ from the
+repeatable backward's [PLACEHOLDER-BITS-DXDZ] [PLACEHOLDER-BITS-DW].  Every
+other call keeps 0.2.19's bits.
+A band runs a backward whose weight gradient may vary only where a
+measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)
 about 3 % or more faster than with the repeatable backward (near a band's
-edges the gain can be smaller).
+edges the gain can be smaller), and from 0.2.20 also where the measurement
+against 0.2.19 (above) found the backward faster than with 0.2.19's
+programs and no op slower.
 The forward computes ``rstd`` with ``rsqrt.approx`` and the SiLU gate with
 ``ex2.approx`` and ``rcp.approx`` (the deterministic forward's split gate:
 the reciprocal of a scaled ``1 + e``, a nonzero sigmoid down to where
@@ -342,8 +403,9 @@ of a BF16 weight gradient (256-thread CTAs) has each
 CTA finish 8 columns from every CTA's FP32 partials in rank order in FP32.
 Past its small-row bands, in a band of rows per SM, a call with a BF16
 weight gradient runs the fused backward (``bwd_bf16_fused``, on every
-architecture: up to 1000 rows per SM on sm_100a and sm_103a, past 64 up to
-256 rows per SM on sm_107a; an FP32 weight gradient runs no fused backward): the
+architecture: up to 6000 rows per SM on sm_100a and sm_103a, past 64 up to
+2000 rows per SM on sm_107a, but not on packed rows from the repeatable
+band's long cut; an FP32 weight gradient runs no fused backward): the
 deterministic package's fused backward's schedule and row arithmetic,
 256-thread CTAs of 16-row blocks, 16 lanes a row, at most 4 CTAs per SM,
 which claim the blocks from the workspace's claim counter in chunks, with
@@ -357,7 +419,8 @@ last sums the replicas in FP32 and rounds the sum to BF16 (no FP64), so the
 sum's order, and the last bits of ``dw``, depend on scheduling.  Past the
 fused band (on sm_107a also before it,
 up to 64 rows per SM) a call with a BF16 weight gradient runs the
-repeatable backward (``bwd_bf16_rep``, on every architecture), this
+repeatable backward (``bwd_bf16_rep``, on every architecture; its long role
+on packed rows from the long cut, also in the fused band), this
 package's copy of the deterministic package's BF16
 backward: the fused backward's schedule and row arithmetic, the CTAs
 claiming the blocks in chunks whose rows are fixed by the row count and the
@@ -404,8 +467,8 @@ program, the strided program at every row count of the fused and the
 repeatable bands (the repeatable band's on packed rows its 128-thread
 build, CTAs walking 8-row blocks, a row to each 16 lanes as in the
 repeatable backward); a strided program reads packed rows at their linear
-offsets; on packed rows where the repeatable
-band runs its long role, the long
+offsets; on packed rows where the repeatable or the fused
+band runs the repeatable band's long role, the long
 program without the weight gradient (or, where none is routed, the long
 role with ``weight_grad`` 0; such a call runs the long role on packed rows
 only).  On sm_100a and sm_103a, on packed rows (and
@@ -530,8 +593,10 @@ Host design (the input layout rules are the deterministic package's):
   tensors of one head (packed ``z`` or packed ``x``; sm_100a, sm_103a),
   ``cake_jit.SLICED_HEADS_FORWARD_BANDS`` where they are of more heads
   (packed ``z``, or both past the row from 4 heads; every architecture),
-  ``cake_jit.SLICED_FEW_FORWARD_BANDS`` where ``x`` and ``z`` of 2 or 3 heads
+  ``cake_jit.SLICED_FEW_FORWARD_BANDS`` where ``x`` and ``z`` of 2 heads
   are both sliced from tensors at least twice the row wide (sm_103a),
+  ``cake_jit.SLICED_FEW3_FORWARD_BANDS`` where they are of 3 heads (sm_100a,
+  sm_103a),
   ``cake_jit.BCASTH_FORWARD_BANDS`` where ``x`` of one head is broadcast over
   the heads beside packed ``z`` (every architecture),
   ``cake_jit.MIXED_FORWARD_BANDS`` where head-major ``x`` lies beside ``z``
@@ -594,7 +659,7 @@ Host design (the input layout rules are the deterministic package's):
   mid forward up to 140, the long forward up to 400, the extra-long forward up
   to 599, ``fwd_layout_pipe`` up to 2000, ``fwd_layout_keep_pipe`` up to 3000
   and the plain forward past it; on sm_103a the mid forward up to 250, the
-  extra-long forward up to 624, ``fwd_layout_pipe`` up to 2000 and the plain
+  extra-long forward up to 623, ``fwd_layout_pipe`` up to 2000 and the plain
   forward past it; on sm_107a ``fwd_layout_keep_pipe`` up to 300, the mid
   forward up to 442, ``fwd_layout_pipe`` up to 2999 and
   ``fwd_layout_keep_pipe`` past it.  For head-major rows on sm_107a:
@@ -605,19 +670,23 @@ Host design (the input layout rules are the deterministic package's):
   forward past it; on sm_103a the mid forward up to 250, the extra-long
   forward up to 700, ``fwd_layout_pipe`` up to 1500 and the plain forward past
   it.  For whole-token rows of more heads: on sm_100a the bands of one head
-  but the extra-long forward up to 600 and ``fwd_layout_pipe`` up to 2000; on
-  sm_103a the mid forward up to 250, the extra-long forward up to 649,
-  ``fwd_layout_pipe`` up to 1750 and the plain forward past it; on sm_107a the
-  mid forward up to 480, the plain forward up to 649, ``fwd_layout_pipe`` up
-  to 1000 and the plain forward past it.  For ``x`` of one head broadcast over
-  the heads: on sm_100a the bands of other layouts but ``fwd_layout_pipe``
-  from 1250 to 1500; on sm_103a the bands of other layouts but
-  ``fwd_layout_pipe`` from 701 to 1500; on sm_107a the mid forward up to 480,
-  the plain forward up to 649, ``fwd_layout_pipe`` up to 1500 and the plain
-  forward past it.  For ``x`` and ``z`` both sliced of 2 or 3 heads and padded
-  heads on sm_103a: the bands of other layouts but ``fwd_layout_pipe`` from
-  701 to 1500; for head-major ``x`` beside a sliced ``z`` on sm_103a: the
-  bands of other layouts but ``fwd_layout_pipe`` from 701 to 1250.  For
+  but the extra-long forward up to 600 and ``fwd_layout_pipe`` up to 2001; on
+  sm_103a the mid forward up to 250, the extra-long forward up to 619,
+  ``fwd_layout_pipe`` up to 1850 and the plain forward past it; on sm_107a the
+  mid forward up to 480, ``fwd_layout_pipe`` up to 1001 and the plain forward
+  past it.  For ``x`` of one head broadcast over the heads: on sm_100a the
+  bands of other layouts but ``fwd_layout_pipe`` from 1200 to 1600; on
+  sm_103a the bands of other
+  layouts but ``fwd_layout_pipe`` from 701 to 1750; on sm_107a the mid
+  forward up to 480, ``fwd_layout_pipe`` up to 2000 and the plain forward past
+  it.  For ``x`` and ``z`` both sliced of 2 heads and padded heads on sm_103a:
+  the bands of other layouts but the extra-long forward up to 639 and
+  ``fwd_layout_pipe`` from 640 to 1500; for such rows of 3 heads: on sm_100a
+  the bands of other layouts but ``fwd_layout_pipe`` from 701 to 1500, on
+  sm_103a the bands of other layouts but the extra-long forward up to 639 and
+  ``fwd_layout_pipe`` from 640 to 1600; for head-major ``x`` beside a sliced
+  ``z`` on sm_103a: the bands of other layouts but the extra-long forward up
+  to 639 and ``fwd_layout_pipe`` from 640 to 1400.  For
   other layouts (and a class on an architecture its table has no entry for:
   head-major rows on sm_100a and sm_103a, whole-token rows of one head on
   sm_107a, the last three classes above where none is listed): on sm_100a
@@ -665,8 +734,10 @@ Host design (the input layout rules are the deterministic package's):
   small-row backwards, then for a BF16 weight gradient the fused backward
   past them up to a count of rows per SM and the repeatable backward past
   it (on sm_107a the repeatable backward up to 64 rows per SM, the fused
-  backward up to 256 and the repeatable backward past it), and in the
-  repeatable backward's place, where ``grad_out``, ``x`` and ``z`` hold
+  backward up to 2000 and the repeatable backward past it), and in the
+  repeatable backward's place (and, on packed rows from the same cut, in the
+  fused backward's, ``cake_jit.PACKED_LONG_BANDS``), where ``grad_out``,
+  ``x`` and ``z`` hold
   packed rows (all three head strides 128 and token strides ``H * 128``,
   the kernels' own test; a single token's stride, passed as 0, is not) from
   ``cake_jit.LONG_BACKWARD_ROWS_PER_SM`` rows per SM (2560 on sm_100a and
@@ -1827,8 +1898,11 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     count (a column whose terms are finite but whose FP32 run or chunk word
     overflows gets an infinity or a ``NaN``).  The BF16 bands past the
     small-row ones run the fused backward
-    (``bwd_bf16_fused``) in a band of rows per SM (on sm_107a past 64 up to
-    256; the repeatable backward runs below it there): ``dx`` and ``dz`` the
+    (``bwd_bf16_fused``) in a band of rows per SM (up to 6000 on sm_100a and
+    sm_103a; on sm_107a past 64 up to 2000, the repeatable backward runs
+    below it there; on packed rows from the repeatable backward's long cut,
+    ``cake_jit.PACKED_LONG_BANDS``, the repeatable backward's long program
+    runs instead): ``dx`` and ``dz`` the
     same bits at any grid, its
     weight gradient FP32 runs of rows added into FP32 words and the CTAs'
     FP32 column sums added into FP32 replicas with FP32 atomic adds, so the
@@ -1868,7 +1942,7 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     buffer of the current device and stream; during CUDA Graph capture, a
     zero-filled buffer of the capture and capture stream).  Under
     ``torch.use_deterministic_algorithms(True)`` a call that computes the
-    BF16 weight gradient in the fused band raises PyTorch's alert
+    BF16 weight gradient where the fused backward runs raises PyTorch's alert
     (``RuntimeError``; a ``UserWarning`` under ``warn_only=True``, then it
     runs) after the argument checks, immediately before the launch; no other
     call alerts.
@@ -1897,8 +1971,8 @@ class CakeRMSNormSiLUGateNondetFunction(torch.autograd.Function):
     the inputs as saved state.
 
     ``forward(x, z, weight, eps)``: both directions run this package's
-    kernels; every output repeats bit for bit but a BF16 weight gradient in
-    the fused band (whose backward alerts under
+    kernels; every output repeats bit for bit but a BF16 weight gradient
+    where the fused backward runs (whose backward alerts under
     ``torch.use_deterministic_algorithms(True)``); a checkpoint replay reruns
     the forward (the same ``y``).
     """
