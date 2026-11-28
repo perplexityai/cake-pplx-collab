@@ -393,6 +393,18 @@ past the FP32 range. It is 0 for an `s` above `2.88539 * 2^126` (about
 `2.45e38`), which makes every hidden value 0. The adapter refuses both with
 `ValueError` (`SITU_FP32_MIN_NORMAL`, `2^-126`).
 
+Since 0.4.9 the SiTU-GLU backward forms the router-weight gradient's hidden
+factor `h` of a replayed macrobatch from the gate and up values before their
+BF16 rounding. The replay's gate and up GEMMs store each element's lo word,
+`BF16(v - BF16(v))` of its FP32 value `v`, into two per-call rings, and the
+SwiGLU backward takes `h` of `BF16(v) + lo`, within about `2^-16` of `v`.
+In macrobatch 0 `h` stays the forward's stored BF16 hidden. `d_gate`, `d_up`,
+`dx`, `y` and the weight gradients read the BF16 words only and keep their
+bits; only `d_scores` of the routes in replayed macrobatches changes. Before
+0.4.9 `h` was formed from the BF16 gate and up there, and on gates of
+magnitude 64 to 128 (BF16 spacing 0.5) that rounding was most of the
+zero-weight router-weight gradient's error.
+
 The locality-domain (`_domain`) builds of the MoK kernels, which split work
 over the two dies of an SM107a GPU, are not shipped: this package has no such
 library, and no entry point selects one.
@@ -568,7 +580,9 @@ across communication-SM splits and under CUDA Graph replay.
   `s * x` is added after its launch (in the buffer of `BF16(s * dy)`), with
   the shared `d_gate` and `d_up` (`source rows x intermediate` BF16 each), and
   for `d_shared_scale` the FP32 `dh`, gate and up (`source rows x
-  intermediate` FP32 each).
+  intermediate` FP32 each). The SiTU-GLU group's backward holds two lo rings
+  (`macro_size x intermediate` BF16 each; one row each when the routed rows
+  fit one macrobatch) until its launch ends.
 
 - BF16 inputs, shared weights and outputs; FP32 router scores (positive with
   `"after_down"` and the default `"quotient"` gradient; nonnegative with

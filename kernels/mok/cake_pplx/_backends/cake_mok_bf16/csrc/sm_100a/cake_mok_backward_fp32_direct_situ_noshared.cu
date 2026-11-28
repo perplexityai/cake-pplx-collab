@@ -245,7 +245,7 @@ __device__ __forceinline__ float mul_f32_rn_noftz(float a, float b) {
 extern "C" {
 
 __global__ __launch_bounds__(256, LAUNCH_MIN_BLOCKS) __cluster_dims__(2,1,1) void
-kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUtensorMap dy_r, const __grid_constant__ CUtensorMap dg_r, const __grid_constant__ CUtensorMap du_r, const __grid_constant__ CUtensorMap x_nt_r, const __grid_constant__ CUtensorMap dy_atb_r, const __grid_constant__ CUtensorMap dg_atb_r, const __grid_constant__ CUtensorMap du_atb_r, const __grid_constant__ CUtensorMap x_atb_r, const __grid_constant__ CUtensorMap h_atb_r, const __grid_constant__ CUtensorMap wg_r, const __grid_constant__ CUtensorMap wu_r, const __grid_constant__ CUtensorMap wd_r, const __grid_constant__ CUtensorMap wg_nt_r, const __grid_constant__ CUtensorMap wu_nt_r, const __grid_constant__ CUtensorMap dh_r, const __grid_constant__ CUtensorMap dx_r, const __grid_constant__ CUtensorMap gate_out_r, const __grid_constant__ CUtensorMap up_out_r, const __grid_constant__ CUtensorMap dwg_r, const __grid_constant__ CUtensorMap dwu_r, const __grid_constant__ CUtensorMap dwd_r, const __grid_constant__ CUtensorMap dh_sw_r, const __grid_constant__ CUtensorMap gate_sw_r, const __grid_constant__ CUtensorMap up_sw_r, const __grid_constant__ CUtensorMap dg_sw_r, const __grid_constant__ CUtensorMap du_sw_r, const __grid_constant__ CUtensorMap h_sw_r, __nv_bfloat16* __restrict__ x_routed_ptr, __nv_bfloat16* __restrict__ dy_routed_ptr, __nv_bfloat16* __restrict__ dy_scaled_ptr, __nv_bfloat16* __restrict__ dx_routed_ptr, float* __restrict__ weights, float* __restrict__ partials, unsigned long long* __restrict__ x_peers, unsigned long long* __restrict__ dy_peers, unsigned long long* __restrict__ dx_peers, unsigned long long* __restrict__ weight_peers, unsigned long long* __restrict__ dweight_peers, int* __restrict__ schedule_rank, int* __restrict__ schedule_token, int* __restrict__ num_tokens, int* __restrict__ counts, int* __restrict__ dh_ready, int* __restrict__ dg_ready, int* __restrict__ dy_ready, int* __restrict__ dx_ready, int* __restrict__ replay_x, int* __restrict__ replay_gu, int* __restrict__ replay_h, int* __restrict__ buffers_done, int* __restrict__ weight_ready, int hidden, int intermediate, int experts, int topk, int comm_sms, int macro_size, int mini_size, float situ_beta, float situ_lb, CakeFastDivmod mini_size_div, CakeFastDivmod mini_bwd_div, CakeFastDivmod mini_replay_div, CakeFastDivmod replay_macro_tasks_div, CakeFastDivmod weight_tasks_div, CakeFastDivmod shared_wgrad_div, CakeFastDivmod dh_col_blocks_div, CakeFastDivmod dx_col_blocks_div, CakeFastDivmod replay_col_blocks_div)
+kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUtensorMap dy_r, const __grid_constant__ CUtensorMap dg_r, const __grid_constant__ CUtensorMap du_r, const __grid_constant__ CUtensorMap x_nt_r, const __grid_constant__ CUtensorMap dy_atb_r, const __grid_constant__ CUtensorMap dg_atb_r, const __grid_constant__ CUtensorMap du_atb_r, const __grid_constant__ CUtensorMap x_atb_r, const __grid_constant__ CUtensorMap h_atb_r, const __grid_constant__ CUtensorMap wg_r, const __grid_constant__ CUtensorMap wu_r, const __grid_constant__ CUtensorMap wd_r, const __grid_constant__ CUtensorMap wg_nt_r, const __grid_constant__ CUtensorMap wu_nt_r, const __grid_constant__ CUtensorMap dh_r, const __grid_constant__ CUtensorMap dx_r, const __grid_constant__ CUtensorMap gate_out_r, const __grid_constant__ CUtensorMap up_out_r, const __grid_constant__ CUtensorMap dwg_r, const __grid_constant__ CUtensorMap dwu_r, const __grid_constant__ CUtensorMap dwd_r, const __grid_constant__ CUtensorMap dh_sw_r, const __grid_constant__ CUtensorMap gate_sw_r, const __grid_constant__ CUtensorMap up_sw_r, const __grid_constant__ CUtensorMap dg_sw_r, const __grid_constant__ CUtensorMap du_sw_r, const __grid_constant__ CUtensorMap h_sw_r, __nv_bfloat16* __restrict__ x_routed_ptr, __nv_bfloat16* __restrict__ dy_routed_ptr, __nv_bfloat16* __restrict__ dy_scaled_ptr, __nv_bfloat16* __restrict__ dx_routed_ptr, __nv_bfloat16* __restrict__ gate_lo_ptr, __nv_bfloat16* __restrict__ up_lo_ptr, float* __restrict__ weights, float* __restrict__ partials, unsigned long long* __restrict__ x_peers, unsigned long long* __restrict__ dy_peers, unsigned long long* __restrict__ dx_peers, unsigned long long* __restrict__ weight_peers, unsigned long long* __restrict__ dweight_peers, int* __restrict__ schedule_rank, int* __restrict__ schedule_token, int* __restrict__ num_tokens, int* __restrict__ counts, int* __restrict__ dh_ready, int* __restrict__ dg_ready, int* __restrict__ dy_ready, int* __restrict__ dx_ready, int* __restrict__ replay_x, int* __restrict__ replay_gu, int* __restrict__ replay_h, int* __restrict__ buffers_done, int* __restrict__ weight_ready, int hidden, int intermediate, int experts, int topk, int comm_sms, int macro_size, int mini_size, float situ_beta, float situ_lb, CakeFastDivmod mini_size_div, CakeFastDivmod mini_bwd_div, CakeFastDivmod mini_replay_div, CakeFastDivmod replay_macro_tasks_div, CakeFastDivmod weight_tasks_div, CakeFastDivmod shared_wgrad_div, CakeFastDivmod dh_col_blocks_div, CakeFastDivmod dx_col_blocks_div, CakeFastDivmod replay_col_blocks_div)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);
@@ -1609,12 +1609,182 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                     } else if (tid < 128) {
                         int _parity_output_arrived = (int)((unsigned int)gemm_out0 % 2);
                         mbarrier_wait(output_arrived_addr, _parity_output_arrived);
+                        unsigned int lane_rows = taddr_1 + (unsigned int)(tid / 32 * 32 << 16) + 0;
+                        float lo_a[16];
+                        float lo_a_1[16];
+                        asm volatile(
+                            "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                            " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                            : "=r"(*reinterpret_cast<uint32_t*>(&lo_a[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[15]))
+                            : "r"(lane_rows));
+                        asm volatile(
+                            "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                            " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                            : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[15]))
+                            : "r"(lane_rows + (unsigned int)(16 << 16)));
+                        asm volatile("tcgen05.wait::ld.sync.aligned;");
+                        #pragma unroll 1
+                        for (int chunk = 0; chunk < 8; chunk += 2) {
+                            float lo_b[16];
+                            float lo_b_1[16];
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_b[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b[15]))
+                                : "r"(lane_rows + (unsigned int)(chunk * 32 + 32)));
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1[15]))
+                                : "r"(lane_rows + (unsigned int)(16 << 16) + (unsigned int)(chunk * 32 + 32)));
+                            int quad = tid % 4;
+                            int odd = quad & 1;
+                            int high = quad & 2;
+                            int row_6 = x * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                            #pragma unroll
+                            for (int rh = 0; rh < 2; rh++) {
+                                unsigned int words[4];
+                                #pragma unroll
+                                for (int block_3_1 = 0; block_3_1 < 4; block_3_1++) {
+                                    float2 hi = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a[(block_3_1 * 2 + rh) * 2], lo_a[(block_3_1 * 2 + rh) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a[(block_3_1 * 2 + rh) * 2], lo_a[(block_3_1 * 2 + rh) * 2 + 1]))) & 4294901760u));
+                                    float2 rest = make_float2(lo_a[(block_3_1 * 2 + rh) * 2] - hi.x, lo_a[(block_3_1 * 2 + rh) * 2 + 1] - hi.y);
+                                    words[block_3_1] = __as_u32(__float22bfloat162_rn(rest));
+                                }
+                                unsigned int sent = ((odd != 0) ? words[0] : words[1]);
+                                unsigned int sent_1 = ((odd != 0) ? words[2] : words[3]);
+                                unsigned int got = __shfl_xor_sync(0xFFFFFFFF, sent, 1);
+                                unsigned int got_1 = __shfl_xor_sync(0xFFFFFFFF, sent_1, 1);
+                                words[0] = ((odd != 0) ? got : words[0]);
+                                words[1] = ((odd != 0) ? words[1] : got);
+                                words[2] = ((odd != 0) ? got_1 : words[2]);
+                                words[3] = ((odd != 0) ? words[3] : got_1);
+                                unsigned int sent_2 = ((high != 0) ? words[0] : words[2]);
+                                unsigned int sent_3 = ((high != 0) ? words[1] : words[3]);
+                                unsigned int got_2 = __shfl_xor_sync(0xFFFFFFFF, sent_2, 2);
+                                unsigned int got_3 = __shfl_xor_sync(0xFFFFFFFF, sent_3, 2);
+                                words[0] = ((high != 0) ? got_2 : words[0]);
+                                words[1] = ((high != 0) ? got_3 : words[1]);
+                                words[2] = ((high != 0) ? words[2] : got_2);
+                                words[3] = ((high != 0) ? words[3] : got_3);
+                                unsigned long long at = (unsigned long long)(row_6 + rh * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + chunk * 32 + quad * 8);
+                                reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at))[0] = reinterpret_cast<int4*>(words)[0];
+                            }
+                            int quad_0 = tid % 4;
+                            int odd_0 = quad_0 & 1;
+                            int high_0 = quad_0 & 2;
+                            int row_0 = x * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                            #pragma unroll
+                            for (int rh_1 = 0; rh_1 < 2; rh_1++) {
+                                unsigned int words_1[4];
+                                #pragma unroll
+                                for (int block_4_1 = 0; block_4_1 < 4; block_4_1++) {
+                                    float2 hi_1 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1[(block_4_1 * 2 + rh_1) * 2], lo_a_1[(block_4_1 * 2 + rh_1) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1[(block_4_1 * 2 + rh_1) * 2], lo_a_1[(block_4_1 * 2 + rh_1) * 2 + 1]))) & 4294901760u));
+                                    float2 rest_1 = make_float2(lo_a_1[(block_4_1 * 2 + rh_1) * 2] - hi_1.x, lo_a_1[(block_4_1 * 2 + rh_1) * 2 + 1] - hi_1.y);
+                                    words_1[block_4_1] = __as_u32(__float22bfloat162_rn(rest_1));
+                                }
+                                unsigned int sent_4 = ((odd_0 != 0) ? words_1[0] : words_1[1]);
+                                unsigned int sent_1_1 = ((odd_0 != 0) ? words_1[2] : words_1[3]);
+                                unsigned int got_4 = __shfl_xor_sync(0xFFFFFFFF, sent_4, 1);
+                                unsigned int got_1_1 = __shfl_xor_sync(0xFFFFFFFF, sent_1_1, 1);
+                                words_1[0] = ((odd_0 != 0) ? got_4 : words_1[0]);
+                                words_1[1] = ((odd_0 != 0) ? words_1[1] : got_4);
+                                words_1[2] = ((odd_0 != 0) ? got_1_1 : words_1[2]);
+                                words_1[3] = ((odd_0 != 0) ? words_1[3] : got_1_1);
+                                unsigned int sent_2_1 = ((high_0 != 0) ? words_1[0] : words_1[2]);
+                                unsigned int sent_3_1 = ((high_0 != 0) ? words_1[1] : words_1[3]);
+                                unsigned int got_2_1 = __shfl_xor_sync(0xFFFFFFFF, sent_2_1, 2);
+                                unsigned int got_3_1 = __shfl_xor_sync(0xFFFFFFFF, sent_3_1, 2);
+                                words_1[0] = ((high_0 != 0) ? got_2_1 : words_1[0]);
+                                words_1[1] = ((high_0 != 0) ? got_3_1 : words_1[1]);
+                                words_1[2] = ((high_0 != 0) ? words_1[2] : got_2_1);
+                                words_1[3] = ((high_0 != 0) ? words_1[3] : got_3_1);
+                                unsigned long long at_1 = (unsigned long long)(row_0 + rh_1 * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + chunk * 32 + quad_0 * 8);
+                                reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at_1))[0] = reinterpret_cast<int4*>(words_1)[0];
+                            }
+                            asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                            unsigned int next_column = (unsigned int)((chunk + 2) % 8 * 32);
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_a[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a[15]))
+                                : "r"(lane_rows + next_column));
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1[15]))
+                                : "r"(lane_rows + (unsigned int)(16 << 16) + next_column));
+                            int quad_1 = tid % 4;
+                            int odd_1 = quad_1 & 1;
+                            int high_1 = quad_1 & 2;
+                            int row_1_1 = x * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                            #pragma unroll
+                            for (int rh_2 = 0; rh_2 < 2; rh_2++) {
+                                unsigned int words_2[4];
+                                #pragma unroll
+                                for (int block_5_1 = 0; block_5_1 < 4; block_5_1++) {
+                                    float2 hi_2 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b[(block_5_1 * 2 + rh_2) * 2], lo_b[(block_5_1 * 2 + rh_2) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b[(block_5_1 * 2 + rh_2) * 2], lo_b[(block_5_1 * 2 + rh_2) * 2 + 1]))) & 4294901760u));
+                                    float2 rest_2 = make_float2(lo_b[(block_5_1 * 2 + rh_2) * 2] - hi_2.x, lo_b[(block_5_1 * 2 + rh_2) * 2 + 1] - hi_2.y);
+                                    words_2[block_5_1] = __as_u32(__float22bfloat162_rn(rest_2));
+                                }
+                                unsigned int sent_5 = ((odd_1 != 0) ? words_2[0] : words_2[1]);
+                                unsigned int sent_1_2 = ((odd_1 != 0) ? words_2[2] : words_2[3]);
+                                unsigned int got_5 = __shfl_xor_sync(0xFFFFFFFF, sent_5, 1);
+                                unsigned int got_1_2 = __shfl_xor_sync(0xFFFFFFFF, sent_1_2, 1);
+                                words_2[0] = ((odd_1 != 0) ? got_5 : words_2[0]);
+                                words_2[1] = ((odd_1 != 0) ? words_2[1] : got_5);
+                                words_2[2] = ((odd_1 != 0) ? got_1_2 : words_2[2]);
+                                words_2[3] = ((odd_1 != 0) ? words_2[3] : got_1_2);
+                                unsigned int sent_2_2 = ((high_1 != 0) ? words_2[0] : words_2[2]);
+                                unsigned int sent_3_2 = ((high_1 != 0) ? words_2[1] : words_2[3]);
+                                unsigned int got_2_2 = __shfl_xor_sync(0xFFFFFFFF, sent_2_2, 2);
+                                unsigned int got_3_2 = __shfl_xor_sync(0xFFFFFFFF, sent_3_2, 2);
+                                words_2[0] = ((high_1 != 0) ? got_2_2 : words_2[0]);
+                                words_2[1] = ((high_1 != 0) ? got_3_2 : words_2[1]);
+                                words_2[2] = ((high_1 != 0) ? words_2[2] : got_2_2);
+                                words_2[3] = ((high_1 != 0) ? words_2[3] : got_3_2);
+                                unsigned long long at_2 = (unsigned long long)(row_1_1 + rh_2 * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + chunk * 32 + 32 + quad_1 * 8);
+                                reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at_2))[0] = reinterpret_cast<int4*>(words_2)[0];
+                            }
+                            int quad_2 = tid % 4;
+                            int odd_2 = quad_2 & 1;
+                            int high_2 = quad_2 & 2;
+                            int row_2_1 = x * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                            #pragma unroll
+                            for (int rh_3 = 0; rh_3 < 2; rh_3++) {
+                                unsigned int words_3[4];
+                                #pragma unroll
+                                for (int block_6 = 0; block_6 < 4; block_6++) {
+                                    float2 hi_3 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1[(block_6 * 2 + rh_3) * 2], lo_b_1[(block_6 * 2 + rh_3) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1[(block_6 * 2 + rh_3) * 2], lo_b_1[(block_6 * 2 + rh_3) * 2 + 1]))) & 4294901760u));
+                                    float2 rest_3 = make_float2(lo_b_1[(block_6 * 2 + rh_3) * 2] - hi_3.x, lo_b_1[(block_6 * 2 + rh_3) * 2 + 1] - hi_3.y);
+                                    words_3[block_6] = __as_u32(__float22bfloat162_rn(rest_3));
+                                }
+                                unsigned int sent_6 = ((odd_2 != 0) ? words_3[0] : words_3[1]);
+                                unsigned int sent_1_3 = ((odd_2 != 0) ? words_3[2] : words_3[3]);
+                                unsigned int got_6 = __shfl_xor_sync(0xFFFFFFFF, sent_6, 1);
+                                unsigned int got_1_3 = __shfl_xor_sync(0xFFFFFFFF, sent_1_3, 1);
+                                words_3[0] = ((odd_2 != 0) ? got_6 : words_3[0]);
+                                words_3[1] = ((odd_2 != 0) ? words_3[1] : got_6);
+                                words_3[2] = ((odd_2 != 0) ? got_1_3 : words_3[2]);
+                                words_3[3] = ((odd_2 != 0) ? words_3[3] : got_1_3);
+                                unsigned int sent_2_3 = ((high_2 != 0) ? words_3[0] : words_3[2]);
+                                unsigned int sent_3_3 = ((high_2 != 0) ? words_3[1] : words_3[3]);
+                                unsigned int got_2_3 = __shfl_xor_sync(0xFFFFFFFF, sent_2_3, 2);
+                                unsigned int got_3_3 = __shfl_xor_sync(0xFFFFFFFF, sent_3_3, 2);
+                                words_3[0] = ((high_2 != 0) ? got_2_3 : words_3[0]);
+                                words_3[1] = ((high_2 != 0) ? got_3_3 : words_3[1]);
+                                words_3[2] = ((high_2 != 0) ? words_3[2] : got_2_3);
+                                words_3[3] = ((high_2 != 0) ? words_3[3] : got_3_3);
+                                unsigned long long at_3 = (unsigned long long)(row_2_1 + rh_3 * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + chunk * 32 + 32 + quad_2 * 8);
+                                reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at_3))[0] = reinterpret_cast<int4*>(words_3)[0];
+                            }
+                            asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                        }
                         unsigned int packed[128];
                         #pragma unroll
-                        for (int chunk = 0; chunk < 8; chunk++) {
+                        for (int chunk_1 = 0; chunk_1 < 8; chunk_1++) {
                             #pragma unroll
                             for (int sub = 0; sub < 2; sub++) {
-                                unsigned int address = taddr_1 + (unsigned int)(tid / 32 * 32 + sub * 16 << 16) + (unsigned int)(chunk * 32);
+                                unsigned int address = taddr_1 + (unsigned int)(tid / 32 * 32 + sub * 16 << 16) + (unsigned int)(chunk_1 * 32);
                                 float tmem_load[16];
                                 asm volatile(
                                     "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -1623,7 +1793,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     : "r"(address));
                                 #pragma unroll
                                 for (int pair_3 = 0; pair_3 < 8; pair_3++) {
-                                    packed[chunk * 16 + sub * 8 + pair_3] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load[pair_3 * 2], tmem_load[pair_3 * 2 + 1])));
+                                    packed[chunk_1 * 16 + sub * 8 + pair_3] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load[pair_3 * 2], tmem_load[pair_3 * 2 + 1])));
                                 }
                             }
                         }
@@ -1645,7 +1815,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             }
                         }
                         #pragma unroll
-                        for (int chunk_1 = 0; chunk_1 < 8; chunk_1++) {
+                        for (int chunk_2 = 0; chunk_2 < 8; chunk_2++) {
                             if (tid == 0) {
                                 asm volatile("cp.async.bulk.wait_group.read 2;");
                             }
@@ -1656,11 +1826,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             for (int half = 0; half < 2; half++) {
                                 #pragma unroll
                                 for (int col_tile = 0; col_tile < 2; col_tile++) {
-                                    int row_6 = warp_0 * 32 + half * 16 + lane_1 % 16;
+                                    int row_7 = warp_0 * 32 + half * 16 + lane_1 % 16;
                                     int col_2 = col_tile * 16 + lane_1 / 16 * 8;
-                                    unsigned int address_1 = d_smem_addr + (unsigned int)(chunk_1 % 3 * 8192) + (unsigned int)((row_6 * 32 + col_2) * 2);
+                                    unsigned int address_1 = d_smem_addr + (unsigned int)(chunk_2 % 3 * 8192) + (unsigned int)((row_7 * 32 + col_2) * 2);
                                     address_1 = address_1 ^ (address_1 & 511) >> 7 << 4;
-                                    int offset_3 = chunk_1 * 16 + half * 8 + col_tile * 4;
+                                    int offset_3 = chunk_2 * 16 + half * 8 + col_tile * 4;
                                     uint32_t _stmatrix_addr_34 = static_cast<uint32_t>(address_1);
                                     asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
                                         :: "r"(_stmatrix_addr_34), "r"(*reinterpret_cast<const uint32_t*>(&packed[offset_3])), "r"(*reinterpret_cast<const uint32_t*>(&packed[offset_3 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed[offset_3 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed[offset_3 + 3]))
@@ -1670,19 +1840,189 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             asm volatile("barrier.sync 1, 128;" ::: "memory");
                             if (tid == 0) {
                                 asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                tma_store_5d((&gate_out_r), 0, x * 256 + cta_rank_0 * 128, y * 2 * 8 + chunk_1, 0, 0, d_smem_addr + (unsigned int)(chunk_1 % 3 * 8192));
+                                tma_store_5d((&gate_out_r), 0, x * 256 + cta_rank_0 * 128, y * 2 * 8 + chunk_2, 0, 0, d_smem_addr + (unsigned int)(chunk_2 % 3 * 8192));
                                 asm volatile("cp.async.bulk.commit_group;");
                             }
                         }
                         int _parity_output_arrived_1 = (int)((unsigned int)gemm_out1 % 2);
                         mbarrier_wait(output_arrived_addr + 8, _parity_output_arrived_1);
                         if (has_hi != 0) {
+                            unsigned int lane_rows_0 = taddr_1 + (unsigned int)(tid / 32 * 32 << 16) + 256;
+                            float lo_a_0[16];
+                            float lo_a_1_0[16];
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[15]))
+                                : "r"(lane_rows_0));
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[15]))
+                                : "r"(lane_rows_0 + (unsigned int)(16 << 16)));
+                            asm volatile("tcgen05.wait::ld.sync.aligned;");
+                            #pragma unroll 1
+                            for (int chunk_3 = 0; chunk_3 < 8; chunk_3 += 2) {
+                                float lo_b_2[16];
+                                float lo_b_1_1[16];
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_2[15]))
+                                    : "r"(lane_rows_0 + (unsigned int)(chunk_3 * 32 + 32)));
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_1[15]))
+                                    : "r"(lane_rows_0 + (unsigned int)(16 << 16) + (unsigned int)(chunk_3 * 32 + 32)));
+                                int quad_3 = tid % 4;
+                                int odd_3 = quad_3 & 1;
+                                int high_3 = quad_3 & 2;
+                                int row_8 = x * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_4 = 0; rh_4 < 2; rh_4++) {
+                                    unsigned int words_4[4];
+                                    #pragma unroll
+                                    for (int block_7 = 0; block_7 < 4; block_7++) {
+                                        float2 hi_4 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_0[(block_7 * 2 + rh_4) * 2], lo_a_0[(block_7 * 2 + rh_4) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_0[(block_7 * 2 + rh_4) * 2], lo_a_0[(block_7 * 2 + rh_4) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_4 = make_float2(lo_a_0[(block_7 * 2 + rh_4) * 2] - hi_4.x, lo_a_0[(block_7 * 2 + rh_4) * 2 + 1] - hi_4.y);
+                                        words_4[block_7] = __as_u32(__float22bfloat162_rn(rest_4));
+                                    }
+                                    unsigned int sent_7 = ((odd_3 != 0) ? words_4[0] : words_4[1]);
+                                    unsigned int sent_1_4 = ((odd_3 != 0) ? words_4[2] : words_4[3]);
+                                    unsigned int got_7 = __shfl_xor_sync(0xFFFFFFFF, sent_7, 1);
+                                    unsigned int got_1_4 = __shfl_xor_sync(0xFFFFFFFF, sent_1_4, 1);
+                                    words_4[0] = ((odd_3 != 0) ? got_7 : words_4[0]);
+                                    words_4[1] = ((odd_3 != 0) ? words_4[1] : got_7);
+                                    words_4[2] = ((odd_3 != 0) ? got_1_4 : words_4[2]);
+                                    words_4[3] = ((odd_3 != 0) ? words_4[3] : got_1_4);
+                                    unsigned int sent_2_4 = ((high_3 != 0) ? words_4[0] : words_4[2]);
+                                    unsigned int sent_3_4 = ((high_3 != 0) ? words_4[1] : words_4[3]);
+                                    unsigned int got_2_4 = __shfl_xor_sync(0xFFFFFFFF, sent_2_4, 2);
+                                    unsigned int got_3_4 = __shfl_xor_sync(0xFFFFFFFF, sent_3_4, 2);
+                                    words_4[0] = ((high_3 != 0) ? got_2_4 : words_4[0]);
+                                    words_4[1] = ((high_3 != 0) ? got_3_4 : words_4[1]);
+                                    words_4[2] = ((high_3 != 0) ? words_4[2] : got_2_4);
+                                    words_4[3] = ((high_3 != 0) ? words_4[3] : got_3_4);
+                                    unsigned long long at_4 = (unsigned long long)(row_8 + rh_4 * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + 256 + chunk_3 * 32 + quad_3 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at_4))[0] = reinterpret_cast<int4*>(words_4)[0];
+                                }
+                                int quad_3_1 = tid % 4;
+                                int odd_3_1 = quad_3_1 & 1;
+                                int high_3_1 = quad_3_1 & 2;
+                                int row_3_1 = x * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_5 = 0; rh_5 < 2; rh_5++) {
+                                    unsigned int words_5[4];
+                                    #pragma unroll
+                                    for (int block_8 = 0; block_8 < 4; block_8++) {
+                                        float2 hi_5 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1_0[(block_8 * 2 + rh_5) * 2], lo_a_1_0[(block_8 * 2 + rh_5) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1_0[(block_8 * 2 + rh_5) * 2], lo_a_1_0[(block_8 * 2 + rh_5) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_5 = make_float2(lo_a_1_0[(block_8 * 2 + rh_5) * 2] - hi_5.x, lo_a_1_0[(block_8 * 2 + rh_5) * 2 + 1] - hi_5.y);
+                                        words_5[block_8] = __as_u32(__float22bfloat162_rn(rest_5));
+                                    }
+                                    unsigned int sent_8 = ((odd_3_1 != 0) ? words_5[0] : words_5[1]);
+                                    unsigned int sent_1_5 = ((odd_3_1 != 0) ? words_5[2] : words_5[3]);
+                                    unsigned int got_8 = __shfl_xor_sync(0xFFFFFFFF, sent_8, 1);
+                                    unsigned int got_1_5 = __shfl_xor_sync(0xFFFFFFFF, sent_1_5, 1);
+                                    words_5[0] = ((odd_3_1 != 0) ? got_8 : words_5[0]);
+                                    words_5[1] = ((odd_3_1 != 0) ? words_5[1] : got_8);
+                                    words_5[2] = ((odd_3_1 != 0) ? got_1_5 : words_5[2]);
+                                    words_5[3] = ((odd_3_1 != 0) ? words_5[3] : got_1_5);
+                                    unsigned int sent_2_5 = ((high_3_1 != 0) ? words_5[0] : words_5[2]);
+                                    unsigned int sent_3_5 = ((high_3_1 != 0) ? words_5[1] : words_5[3]);
+                                    unsigned int got_2_5 = __shfl_xor_sync(0xFFFFFFFF, sent_2_5, 2);
+                                    unsigned int got_3_5 = __shfl_xor_sync(0xFFFFFFFF, sent_3_5, 2);
+                                    words_5[0] = ((high_3_1 != 0) ? got_2_5 : words_5[0]);
+                                    words_5[1] = ((high_3_1 != 0) ? got_3_5 : words_5[1]);
+                                    words_5[2] = ((high_3_1 != 0) ? words_5[2] : got_2_5);
+                                    words_5[3] = ((high_3_1 != 0) ? words_5[3] : got_3_5);
+                                    unsigned long long at_5 = (unsigned long long)(row_3_1 + rh_5 * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + 256 + chunk_3 * 32 + quad_3_1 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at_5))[0] = reinterpret_cast<int4*>(words_5)[0];
+                                }
+                                asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                                unsigned int next_column_1 = (unsigned int)((chunk_3 + 2) % 8 * 32);
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_0[15]))
+                                    : "r"(lane_rows_0 + next_column_1));
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_0[15]))
+                                    : "r"(lane_rows_0 + (unsigned int)(16 << 16) + next_column_1));
+                                int quad_4 = tid % 4;
+                                int odd_4 = quad_4 & 1;
+                                int high_4 = quad_4 & 2;
+                                int row_4_1 = x * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_6 = 0; rh_6 < 2; rh_6++) {
+                                    unsigned int words_6[4];
+                                    #pragma unroll
+                                    for (int block_9 = 0; block_9 < 4; block_9++) {
+                                        float2 hi_6 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_2[(block_9 * 2 + rh_6) * 2], lo_b_2[(block_9 * 2 + rh_6) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_2[(block_9 * 2 + rh_6) * 2], lo_b_2[(block_9 * 2 + rh_6) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_6 = make_float2(lo_b_2[(block_9 * 2 + rh_6) * 2] - hi_6.x, lo_b_2[(block_9 * 2 + rh_6) * 2 + 1] - hi_6.y);
+                                        words_6[block_9] = __as_u32(__float22bfloat162_rn(rest_6));
+                                    }
+                                    unsigned int sent_9 = ((odd_4 != 0) ? words_6[0] : words_6[1]);
+                                    unsigned int sent_1_6 = ((odd_4 != 0) ? words_6[2] : words_6[3]);
+                                    unsigned int got_9 = __shfl_xor_sync(0xFFFFFFFF, sent_9, 1);
+                                    unsigned int got_1_6 = __shfl_xor_sync(0xFFFFFFFF, sent_1_6, 1);
+                                    words_6[0] = ((odd_4 != 0) ? got_9 : words_6[0]);
+                                    words_6[1] = ((odd_4 != 0) ? words_6[1] : got_9);
+                                    words_6[2] = ((odd_4 != 0) ? got_1_6 : words_6[2]);
+                                    words_6[3] = ((odd_4 != 0) ? words_6[3] : got_1_6);
+                                    unsigned int sent_2_6 = ((high_4 != 0) ? words_6[0] : words_6[2]);
+                                    unsigned int sent_3_6 = ((high_4 != 0) ? words_6[1] : words_6[3]);
+                                    unsigned int got_2_6 = __shfl_xor_sync(0xFFFFFFFF, sent_2_6, 2);
+                                    unsigned int got_3_6 = __shfl_xor_sync(0xFFFFFFFF, sent_3_6, 2);
+                                    words_6[0] = ((high_4 != 0) ? got_2_6 : words_6[0]);
+                                    words_6[1] = ((high_4 != 0) ? got_3_6 : words_6[1]);
+                                    words_6[2] = ((high_4 != 0) ? words_6[2] : got_2_6);
+                                    words_6[3] = ((high_4 != 0) ? words_6[3] : got_3_6);
+                                    unsigned long long at_6 = (unsigned long long)(row_4_1 + rh_6 * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + 256 + chunk_3 * 32 + 32 + quad_4 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at_6))[0] = reinterpret_cast<int4*>(words_6)[0];
+                                }
+                                int quad_5 = tid % 4;
+                                int odd_5 = quad_5 & 1;
+                                int high_5 = quad_5 & 2;
+                                int row_5_1 = x * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_7 = 0; rh_7 < 2; rh_7++) {
+                                    unsigned int words_7[4];
+                                    #pragma unroll
+                                    for (int block_10 = 0; block_10 < 4; block_10++) {
+                                        float2 hi_7 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1_1[(block_10 * 2 + rh_7) * 2], lo_b_1_1[(block_10 * 2 + rh_7) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1_1[(block_10 * 2 + rh_7) * 2], lo_b_1_1[(block_10 * 2 + rh_7) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_7 = make_float2(lo_b_1_1[(block_10 * 2 + rh_7) * 2] - hi_7.x, lo_b_1_1[(block_10 * 2 + rh_7) * 2 + 1] - hi_7.y);
+                                        words_7[block_10] = __as_u32(__float22bfloat162_rn(rest_7));
+                                    }
+                                    unsigned int sent_10 = ((odd_5 != 0) ? words_7[0] : words_7[1]);
+                                    unsigned int sent_1_7 = ((odd_5 != 0) ? words_7[2] : words_7[3]);
+                                    unsigned int got_10 = __shfl_xor_sync(0xFFFFFFFF, sent_10, 1);
+                                    unsigned int got_1_7 = __shfl_xor_sync(0xFFFFFFFF, sent_1_7, 1);
+                                    words_7[0] = ((odd_5 != 0) ? got_10 : words_7[0]);
+                                    words_7[1] = ((odd_5 != 0) ? words_7[1] : got_10);
+                                    words_7[2] = ((odd_5 != 0) ? got_1_7 : words_7[2]);
+                                    words_7[3] = ((odd_5 != 0) ? words_7[3] : got_1_7);
+                                    unsigned int sent_2_7 = ((high_5 != 0) ? words_7[0] : words_7[2]);
+                                    unsigned int sent_3_7 = ((high_5 != 0) ? words_7[1] : words_7[3]);
+                                    unsigned int got_2_7 = __shfl_xor_sync(0xFFFFFFFF, sent_2_7, 2);
+                                    unsigned int got_3_7 = __shfl_xor_sync(0xFFFFFFFF, sent_3_7, 2);
+                                    words_7[0] = ((high_5 != 0) ? got_2_7 : words_7[0]);
+                                    words_7[1] = ((high_5 != 0) ? got_3_7 : words_7[1]);
+                                    words_7[2] = ((high_5 != 0) ? words_7[2] : got_2_7);
+                                    words_7[3] = ((high_5 != 0) ? words_7[3] : got_3_7);
+                                    unsigned long long at_7 = (unsigned long long)(row_5_1 + rh_7 * 8) * (unsigned long long)intermediate + (unsigned long long)(y * 512 + 256 + chunk_3 * 32 + 32 + quad_5 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + at_7))[0] = reinterpret_cast<int4*>(words_7)[0];
+                                }
+                                asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                            }
                             unsigned int packed_0[128];
                             #pragma unroll
-                            for (int chunk_2 = 0; chunk_2 < 8; chunk_2++) {
+                            for (int chunk_4 = 0; chunk_4 < 8; chunk_4++) {
                                 #pragma unroll
                                 for (int sub_1 = 0; sub_1 < 2; sub_1++) {
-                                    unsigned int address_2 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_1 * 16 << 16) + 256 + (unsigned int)(chunk_2 * 32);
+                                    unsigned int address_2 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_1 * 16 << 16) + 256 + (unsigned int)(chunk_4 * 32);
                                     float tmem_load_1[16];
                                     asm volatile(
                                         "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -1691,7 +2031,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         : "r"(address_2));
                                     #pragma unroll
                                     for (int pair_4 = 0; pair_4 < 8; pair_4++) {
-                                        packed_0[chunk_2 * 16 + sub_1 * 8 + pair_4] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load_1[pair_4 * 2], tmem_load_1[pair_4 * 2 + 1])));
+                                        packed_0[chunk_4 * 16 + sub_1 * 8 + pair_4] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load_1[pair_4 * 2], tmem_load_1[pair_4 * 2 + 1])));
                                     }
                                 }
                             }
@@ -1706,7 +2046,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 }
                             }
                             #pragma unroll
-                            for (int chunk_3 = 0; chunk_3 < 8; chunk_3++) {
+                            for (int chunk_5 = 0; chunk_5 < 8; chunk_5++) {
                                 if (tid == 0) {
                                     asm volatile("cp.async.bulk.wait_group.read 2;");
                                 }
@@ -1717,11 +2057,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 for (int half_1 = 0; half_1 < 2; half_1++) {
                                     #pragma unroll
                                     for (int col_tile_1 = 0; col_tile_1 < 2; col_tile_1++) {
-                                        int row_7 = warp_0_1 * 32 + half_1 * 16 + lane_2 % 16;
+                                        int row_9 = warp_0_1 * 32 + half_1 * 16 + lane_2 % 16;
                                         int col_3 = col_tile_1 * 16 + lane_2 / 16 * 8;
-                                        unsigned int address_3 = d_smem_addr + (unsigned int)((8 + chunk_3) % 3 * 8192) + (unsigned int)((row_7 * 32 + col_3) * 2);
+                                        unsigned int address_3 = d_smem_addr + (unsigned int)((8 + chunk_5) % 3 * 8192) + (unsigned int)((row_9 * 32 + col_3) * 2);
                                         address_3 = address_3 ^ (address_3 & 511) >> 7 << 4;
-                                        int offset_4 = chunk_3 * 16 + half_1 * 8 + col_tile_1 * 4;
+                                        int offset_4 = chunk_5 * 16 + half_1 * 8 + col_tile_1 * 4;
                                         uint32_t _stmatrix_addr_35 = static_cast<uint32_t>(address_3);
                                         asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
                                             :: "r"(_stmatrix_addr_35), "r"(*reinterpret_cast<const uint32_t*>(&packed_0[offset_4])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0[offset_4 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0[offset_4 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0[offset_4 + 3]))
@@ -1731,7 +2071,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 asm volatile("barrier.sync 1, 128;" ::: "memory");
                                 if (tid == 0) {
                                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                    tma_store_5d((&gate_out_r), 0, x * 256 + cta_rank_0 * 128, (y * 2 + 1) * 8 + chunk_3, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_3) % 3 * 8192));
+                                    tma_store_5d((&gate_out_r), 0, x * 256 + cta_rank_0 * 128, (y * 2 + 1) * 8 + chunk_5, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_5) % 3 * 8192));
                                     asm volatile("cp.async.bulk.commit_group;");
                                 }
                             }
@@ -1783,31 +2123,31 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                     int first_1 = 0;
                     int first_block_1 = (tile_word_2 * (macro_size / mini_size) + tile_word_3) * (mini_size / 256);
                     int end_block_1 = ((first_block_1 + mini_size / 256) < (tokens / 256) ? (first_block_1 + mini_size / 256) : (tokens / 256));
-                    int block_6 = first_block_1;
+                    int block_11 = first_block_1;
                     uint32_t fast_div_q_7 = (replay_col_blocks_div.divisor != 1) ? (__umulhi((uint32_t)((unsigned int)tile_word_1), replay_col_blocks_div.multiplier) >> replay_col_blocks_div.shift_right) : (uint32_t)((unsigned int)tile_word_1);
                     uint32_t fast_div_r_7 = (uint32_t)((unsigned int)tile_word_1) - fast_div_q_7 * (uint32_t)(replay_col_blocks_div.divisor);
-                    block_6 = first_block_1 + (int)fast_div_q_7;
-                    if (block_6 < end_block_1) {
-                        int index_2 = counts[3 * experts + block_6];
+                    block_11 = first_block_1 + (int)fast_div_q_7;
+                    if (block_11 < end_block_1) {
+                        int index_2 = counts[3 * experts + block_11];
                         int offset_5 = counts[experts + index_2] / 256;
                         int first_row_6 = ((first_block_1) > (offset_5) ? (first_block_1) : (offset_5));
                         int _min_36 = ((end_block_1) < (offset_5 + counts[index_2] / 256) ? (end_block_1) : (offset_5 + counts[index_2] / 256));
                         int rows_8 = _min_36 - first_row_6;
                         int supergroup_1 = (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2) / (rows_8 * 8);
                         int full_cols_1 = col_blocks_2 / 8 * 8;
-                        int row_8 = 0;
+                        int row_10 = 0;
                         int col_4 = 0;
                         if (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2 < rows_8 * full_cols_1) {
-                            row_8 = (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2) % (rows_8 * 8) / 8;
+                            row_10 = (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2) % (rows_8 * 8) / 8;
                             col_4 = supergroup_1 * 8 + (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2) % 8;
                         } else {
-                            row_8 = (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2 - rows_8 * full_cols_1) / (col_blocks_2 - full_cols_1);
+                            row_10 = (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2 - rows_8 * full_cols_1) / (col_blocks_2 - full_cols_1);
                             col_4 = full_cols_1 + (tile_word_1 - (first_row_6 - first_block_1) * col_blocks_2 - rows_8 * full_cols_1) % (col_blocks_2 - full_cols_1);
                         }
                         if ((supergroup_1 & 1) != 0) {
-                            row_8 = rows_8 - row_8 - 1;
+                            row_10 = rows_8 - row_10 - 1;
                         }
-                        x_1 = first_row_6 + row_8 - tile_word_2 * (macro_size / 256);
+                        x_1 = first_row_6 + row_10 - tile_word_2 * (macro_size / 256);
                         y_1 = col_4;
                         expert_1 = index_2;
                     }
@@ -2162,12 +2502,182 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                         } else if (tid < 128) {
                             int _parity_output_arrived_2 = (int)((unsigned int)gemm_out0 % 2);
                             mbarrier_wait(output_arrived_addr, _parity_output_arrived_2);
+                            unsigned int lane_rows_1 = taddr_1 + (unsigned int)(tid / 32 * 32 << 16) + 0;
+                            float lo_a_2[16];
+                            float lo_a_1_1[16];
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[15]))
+                                : "r"(lane_rows_1));
+                            asm volatile(
+                                "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[15]))
+                                : "r"(lane_rows_1 + (unsigned int)(16 << 16)));
+                            asm volatile("tcgen05.wait::ld.sync.aligned;");
+                            #pragma unroll 1
+                            for (int chunk_6 = 0; chunk_6 < 8; chunk_6 += 2) {
+                                float lo_b_3[16];
+                                float lo_b_1_2[16];
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_3[15]))
+                                    : "r"(lane_rows_1 + (unsigned int)(chunk_6 * 32 + 32)));
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_2[15]))
+                                    : "r"(lane_rows_1 + (unsigned int)(16 << 16) + (unsigned int)(chunk_6 * 32 + 32)));
+                                int quad_6 = tid % 4;
+                                int odd_6 = quad_6 & 1;
+                                int high_6 = quad_6 & 2;
+                                int row_11 = x_1 * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_8 = 0; rh_8 < 2; rh_8++) {
+                                    unsigned int words_8[4];
+                                    #pragma unroll
+                                    for (int block_11_1 = 0; block_11_1 < 4; block_11_1++) {
+                                        float2 hi_8 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_2[(block_11_1 * 2 + rh_8) * 2], lo_a_2[(block_11_1 * 2 + rh_8) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_2[(block_11_1 * 2 + rh_8) * 2], lo_a_2[(block_11_1 * 2 + rh_8) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_8 = make_float2(lo_a_2[(block_11_1 * 2 + rh_8) * 2] - hi_8.x, lo_a_2[(block_11_1 * 2 + rh_8) * 2 + 1] - hi_8.y);
+                                        words_8[block_11_1] = __as_u32(__float22bfloat162_rn(rest_8));
+                                    }
+                                    unsigned int sent_11 = ((odd_6 != 0) ? words_8[0] : words_8[1]);
+                                    unsigned int sent_1_8 = ((odd_6 != 0) ? words_8[2] : words_8[3]);
+                                    unsigned int got_11 = __shfl_xor_sync(0xFFFFFFFF, sent_11, 1);
+                                    unsigned int got_1_8 = __shfl_xor_sync(0xFFFFFFFF, sent_1_8, 1);
+                                    words_8[0] = ((odd_6 != 0) ? got_11 : words_8[0]);
+                                    words_8[1] = ((odd_6 != 0) ? words_8[1] : got_11);
+                                    words_8[2] = ((odd_6 != 0) ? got_1_8 : words_8[2]);
+                                    words_8[3] = ((odd_6 != 0) ? words_8[3] : got_1_8);
+                                    unsigned int sent_2_8 = ((high_6 != 0) ? words_8[0] : words_8[2]);
+                                    unsigned int sent_3_8 = ((high_6 != 0) ? words_8[1] : words_8[3]);
+                                    unsigned int got_2_8 = __shfl_xor_sync(0xFFFFFFFF, sent_2_8, 2);
+                                    unsigned int got_3_8 = __shfl_xor_sync(0xFFFFFFFF, sent_3_8, 2);
+                                    words_8[0] = ((high_6 != 0) ? got_2_8 : words_8[0]);
+                                    words_8[1] = ((high_6 != 0) ? got_3_8 : words_8[1]);
+                                    words_8[2] = ((high_6 != 0) ? words_8[2] : got_2_8);
+                                    words_8[3] = ((high_6 != 0) ? words_8[3] : got_3_8);
+                                    unsigned long long at_8 = (unsigned long long)(row_11 + rh_8 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + chunk_6 * 32 + quad_6 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_8))[0] = reinterpret_cast<int4*>(words_8)[0];
+                                }
+                                int quad_6_1 = tid % 4;
+                                int odd_6_1 = quad_6_1 & 1;
+                                int high_6_1 = quad_6_1 & 2;
+                                int row_6_1 = x_1 * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_9 = 0; rh_9 < 2; rh_9++) {
+                                    unsigned int words_9[4];
+                                    #pragma unroll
+                                    for (int block_12 = 0; block_12 < 4; block_12++) {
+                                        float2 hi_9 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1_1[(block_12 * 2 + rh_9) * 2], lo_a_1_1[(block_12 * 2 + rh_9) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1_1[(block_12 * 2 + rh_9) * 2], lo_a_1_1[(block_12 * 2 + rh_9) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_9 = make_float2(lo_a_1_1[(block_12 * 2 + rh_9) * 2] - hi_9.x, lo_a_1_1[(block_12 * 2 + rh_9) * 2 + 1] - hi_9.y);
+                                        words_9[block_12] = __as_u32(__float22bfloat162_rn(rest_9));
+                                    }
+                                    unsigned int sent_12 = ((odd_6_1 != 0) ? words_9[0] : words_9[1]);
+                                    unsigned int sent_1_9 = ((odd_6_1 != 0) ? words_9[2] : words_9[3]);
+                                    unsigned int got_12 = __shfl_xor_sync(0xFFFFFFFF, sent_12, 1);
+                                    unsigned int got_1_9 = __shfl_xor_sync(0xFFFFFFFF, sent_1_9, 1);
+                                    words_9[0] = ((odd_6_1 != 0) ? got_12 : words_9[0]);
+                                    words_9[1] = ((odd_6_1 != 0) ? words_9[1] : got_12);
+                                    words_9[2] = ((odd_6_1 != 0) ? got_1_9 : words_9[2]);
+                                    words_9[3] = ((odd_6_1 != 0) ? words_9[3] : got_1_9);
+                                    unsigned int sent_2_9 = ((high_6_1 != 0) ? words_9[0] : words_9[2]);
+                                    unsigned int sent_3_9 = ((high_6_1 != 0) ? words_9[1] : words_9[3]);
+                                    unsigned int got_2_9 = __shfl_xor_sync(0xFFFFFFFF, sent_2_9, 2);
+                                    unsigned int got_3_9 = __shfl_xor_sync(0xFFFFFFFF, sent_3_9, 2);
+                                    words_9[0] = ((high_6_1 != 0) ? got_2_9 : words_9[0]);
+                                    words_9[1] = ((high_6_1 != 0) ? got_3_9 : words_9[1]);
+                                    words_9[2] = ((high_6_1 != 0) ? words_9[2] : got_2_9);
+                                    words_9[3] = ((high_6_1 != 0) ? words_9[3] : got_3_9);
+                                    unsigned long long at_9 = (unsigned long long)(row_6_1 + rh_9 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + chunk_6 * 32 + quad_6_1 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_9))[0] = reinterpret_cast<int4*>(words_9)[0];
+                                }
+                                asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                                unsigned int next_column_2 = (unsigned int)((chunk_6 + 2) % 8 * 32);
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2[15]))
+                                    : "r"(lane_rows_1 + next_column_2));
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1[15]))
+                                    : "r"(lane_rows_1 + (unsigned int)(16 << 16) + next_column_2));
+                                int quad_7 = tid % 4;
+                                int odd_7 = quad_7 & 1;
+                                int high_7 = quad_7 & 2;
+                                int row_7_1 = x_1 * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_10 = 0; rh_10 < 2; rh_10++) {
+                                    unsigned int words_10[4];
+                                    #pragma unroll
+                                    for (int block_13 = 0; block_13 < 4; block_13++) {
+                                        float2 hi_10 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_3[(block_13 * 2 + rh_10) * 2], lo_b_3[(block_13 * 2 + rh_10) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_3[(block_13 * 2 + rh_10) * 2], lo_b_3[(block_13 * 2 + rh_10) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_10 = make_float2(lo_b_3[(block_13 * 2 + rh_10) * 2] - hi_10.x, lo_b_3[(block_13 * 2 + rh_10) * 2 + 1] - hi_10.y);
+                                        words_10[block_13] = __as_u32(__float22bfloat162_rn(rest_10));
+                                    }
+                                    unsigned int sent_13 = ((odd_7 != 0) ? words_10[0] : words_10[1]);
+                                    unsigned int sent_1_10 = ((odd_7 != 0) ? words_10[2] : words_10[3]);
+                                    unsigned int got_13 = __shfl_xor_sync(0xFFFFFFFF, sent_13, 1);
+                                    unsigned int got_1_10 = __shfl_xor_sync(0xFFFFFFFF, sent_1_10, 1);
+                                    words_10[0] = ((odd_7 != 0) ? got_13 : words_10[0]);
+                                    words_10[1] = ((odd_7 != 0) ? words_10[1] : got_13);
+                                    words_10[2] = ((odd_7 != 0) ? got_1_10 : words_10[2]);
+                                    words_10[3] = ((odd_7 != 0) ? words_10[3] : got_1_10);
+                                    unsigned int sent_2_10 = ((high_7 != 0) ? words_10[0] : words_10[2]);
+                                    unsigned int sent_3_10 = ((high_7 != 0) ? words_10[1] : words_10[3]);
+                                    unsigned int got_2_10 = __shfl_xor_sync(0xFFFFFFFF, sent_2_10, 2);
+                                    unsigned int got_3_10 = __shfl_xor_sync(0xFFFFFFFF, sent_3_10, 2);
+                                    words_10[0] = ((high_7 != 0) ? got_2_10 : words_10[0]);
+                                    words_10[1] = ((high_7 != 0) ? got_3_10 : words_10[1]);
+                                    words_10[2] = ((high_7 != 0) ? words_10[2] : got_2_10);
+                                    words_10[3] = ((high_7 != 0) ? words_10[3] : got_3_10);
+                                    unsigned long long at_10 = (unsigned long long)(row_7_1 + rh_10 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + chunk_6 * 32 + 32 + quad_7 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_10))[0] = reinterpret_cast<int4*>(words_10)[0];
+                                }
+                                int quad_8 = tid % 4;
+                                int odd_8 = quad_8 & 1;
+                                int high_8 = quad_8 & 2;
+                                int row_8_1 = x_1 * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                                #pragma unroll
+                                for (int rh_11 = 0; rh_11 < 2; rh_11++) {
+                                    unsigned int words_11[4];
+                                    #pragma unroll
+                                    for (int block_14 = 0; block_14 < 4; block_14++) {
+                                        float2 hi_11 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1_2[(block_14 * 2 + rh_11) * 2], lo_b_1_2[(block_14 * 2 + rh_11) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1_2[(block_14 * 2 + rh_11) * 2], lo_b_1_2[(block_14 * 2 + rh_11) * 2 + 1]))) & 4294901760u));
+                                        float2 rest_11 = make_float2(lo_b_1_2[(block_14 * 2 + rh_11) * 2] - hi_11.x, lo_b_1_2[(block_14 * 2 + rh_11) * 2 + 1] - hi_11.y);
+                                        words_11[block_14] = __as_u32(__float22bfloat162_rn(rest_11));
+                                    }
+                                    unsigned int sent_14 = ((odd_8 != 0) ? words_11[0] : words_11[1]);
+                                    unsigned int sent_1_11 = ((odd_8 != 0) ? words_11[2] : words_11[3]);
+                                    unsigned int got_14 = __shfl_xor_sync(0xFFFFFFFF, sent_14, 1);
+                                    unsigned int got_1_11 = __shfl_xor_sync(0xFFFFFFFF, sent_1_11, 1);
+                                    words_11[0] = ((odd_8 != 0) ? got_14 : words_11[0]);
+                                    words_11[1] = ((odd_8 != 0) ? words_11[1] : got_14);
+                                    words_11[2] = ((odd_8 != 0) ? got_1_11 : words_11[2]);
+                                    words_11[3] = ((odd_8 != 0) ? words_11[3] : got_1_11);
+                                    unsigned int sent_2_11 = ((high_8 != 0) ? words_11[0] : words_11[2]);
+                                    unsigned int sent_3_11 = ((high_8 != 0) ? words_11[1] : words_11[3]);
+                                    unsigned int got_2_11 = __shfl_xor_sync(0xFFFFFFFF, sent_2_11, 2);
+                                    unsigned int got_3_11 = __shfl_xor_sync(0xFFFFFFFF, sent_3_11, 2);
+                                    words_11[0] = ((high_8 != 0) ? got_2_11 : words_11[0]);
+                                    words_11[1] = ((high_8 != 0) ? got_3_11 : words_11[1]);
+                                    words_11[2] = ((high_8 != 0) ? words_11[2] : got_2_11);
+                                    words_11[3] = ((high_8 != 0) ? words_11[3] : got_3_11);
+                                    unsigned long long at_11 = (unsigned long long)(row_8_1 + rh_11 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + chunk_6 * 32 + 32 + quad_8 * 8);
+                                    reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_11))[0] = reinterpret_cast<int4*>(words_11)[0];
+                                }
+                                asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                            }
                             unsigned int packed_1[128];
                             #pragma unroll
-                            for (int chunk_4 = 0; chunk_4 < 8; chunk_4++) {
+                            for (int chunk_7 = 0; chunk_7 < 8; chunk_7++) {
                                 #pragma unroll
                                 for (int sub_2 = 0; sub_2 < 2; sub_2++) {
-                                    unsigned int address_4 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_2 * 16 << 16) + (unsigned int)(chunk_4 * 32);
+                                    unsigned int address_4 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_2 * 16 << 16) + (unsigned int)(chunk_7 * 32);
                                     float tmem_load_2[16];
                                     asm volatile(
                                         "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -2176,7 +2686,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         : "r"(address_4));
                                     #pragma unroll
                                     for (int pair_5 = 0; pair_5 < 8; pair_5++) {
-                                        packed_1[chunk_4 * 16 + sub_2 * 8 + pair_5] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load_2[pair_5 * 2], tmem_load_2[pair_5 * 2 + 1])));
+                                        packed_1[chunk_7 * 16 + sub_2 * 8 + pair_5] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load_2[pair_5 * 2], tmem_load_2[pair_5 * 2 + 1])));
                                     }
                                 }
                             }
@@ -2198,7 +2708,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 }
                             }
                             #pragma unroll
-                            for (int chunk_5 = 0; chunk_5 < 8; chunk_5++) {
+                            for (int chunk_8 = 0; chunk_8 < 8; chunk_8++) {
                                 if (tid == 0) {
                                     asm volatile("cp.async.bulk.wait_group.read 2;");
                                 }
@@ -2209,11 +2719,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 for (int half_2 = 0; half_2 < 2; half_2++) {
                                     #pragma unroll
                                     for (int col_tile_2 = 0; col_tile_2 < 2; col_tile_2++) {
-                                        int row_9 = warp_0_2 * 32 + half_2 * 16 + lane_3 % 16;
+                                        int row_12 = warp_0_2 * 32 + half_2 * 16 + lane_3 % 16;
                                         int col_5 = col_tile_2 * 16 + lane_3 / 16 * 8;
-                                        unsigned int address_5 = d_smem_addr + (unsigned int)(chunk_5 % 3 * 8192) + (unsigned int)((row_9 * 32 + col_5) * 2);
+                                        unsigned int address_5 = d_smem_addr + (unsigned int)(chunk_8 % 3 * 8192) + (unsigned int)((row_12 * 32 + col_5) * 2);
                                         address_5 = address_5 ^ (address_5 & 511) >> 7 << 4;
-                                        int offset_6 = chunk_5 * 16 + half_2 * 8 + col_tile_2 * 4;
+                                        int offset_6 = chunk_8 * 16 + half_2 * 8 + col_tile_2 * 4;
                                         uint32_t _stmatrix_addr_52 = static_cast<uint32_t>(address_5);
                                         asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
                                             :: "r"(_stmatrix_addr_52), "r"(*reinterpret_cast<const uint32_t*>(&packed_1[offset_6])), "r"(*reinterpret_cast<const uint32_t*>(&packed_1[offset_6 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_1[offset_6 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_1[offset_6 + 3]))
@@ -2223,19 +2733,189 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 asm volatile("barrier.sync 1, 128;" ::: "memory");
                                 if (tid == 0) {
                                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                    tma_store_5d((&up_out_r), 0, x_1 * 256 + cta_rank_0 * 128, y_1 * 2 * 8 + chunk_5, 0, 0, d_smem_addr + (unsigned int)(chunk_5 % 3 * 8192));
+                                    tma_store_5d((&up_out_r), 0, x_1 * 256 + cta_rank_0 * 128, y_1 * 2 * 8 + chunk_8, 0, 0, d_smem_addr + (unsigned int)(chunk_8 % 3 * 8192));
                                     asm volatile("cp.async.bulk.commit_group;");
                                 }
                             }
                             int _parity_output_arrived_3 = (int)((unsigned int)gemm_out1 % 2);
                             mbarrier_wait(output_arrived_addr + 8, _parity_output_arrived_3);
                             if (has_hi_1 != 0) {
+                                unsigned int lane_rows_1_1 = taddr_1 + (unsigned int)(tid / 32 * 32 << 16) + 256;
+                                float lo_a_2_1[16];
+                                float lo_a_1_1_1[16];
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[15]))
+                                    : "r"(lane_rows_1_1));
+                                asm volatile(
+                                    "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                    " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                    : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[15]))
+                                    : "r"(lane_rows_1_1 + (unsigned int)(16 << 16)));
+                                asm volatile("tcgen05.wait::ld.sync.aligned;");
+                                #pragma unroll 1
+                                for (int chunk_9 = 0; chunk_9 < 8; chunk_9 += 2) {
+                                    float lo_b_4[16];
+                                    float lo_b_1_3[16];
+                                    asm volatile(
+                                        "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                        " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                        : "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_4[15]))
+                                        : "r"(lane_rows_1_1 + (unsigned int)(chunk_9 * 32 + 32)));
+                                    asm volatile(
+                                        "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                        " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                        : "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_b_1_3[15]))
+                                        : "r"(lane_rows_1_1 + (unsigned int)(16 << 16) + (unsigned int)(chunk_9 * 32 + 32)));
+                                    int quad_9 = tid % 4;
+                                    int odd_9 = quad_9 & 1;
+                                    int high_9 = quad_9 & 2;
+                                    int row_13 = x_1 * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                                    #pragma unroll
+                                    for (int rh_12 = 0; rh_12 < 2; rh_12++) {
+                                        unsigned int words_12[4];
+                                        #pragma unroll
+                                        for (int block_15 = 0; block_15 < 4; block_15++) {
+                                            float2 hi_12 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_2_1[(block_15 * 2 + rh_12) * 2], lo_a_2_1[(block_15 * 2 + rh_12) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_2_1[(block_15 * 2 + rh_12) * 2], lo_a_2_1[(block_15 * 2 + rh_12) * 2 + 1]))) & 4294901760u));
+                                            float2 rest_12 = make_float2(lo_a_2_1[(block_15 * 2 + rh_12) * 2] - hi_12.x, lo_a_2_1[(block_15 * 2 + rh_12) * 2 + 1] - hi_12.y);
+                                            words_12[block_15] = __as_u32(__float22bfloat162_rn(rest_12));
+                                        }
+                                        unsigned int sent_15 = ((odd_9 != 0) ? words_12[0] : words_12[1]);
+                                        unsigned int sent_1_12 = ((odd_9 != 0) ? words_12[2] : words_12[3]);
+                                        unsigned int got_15 = __shfl_xor_sync(0xFFFFFFFF, sent_15, 1);
+                                        unsigned int got_1_12 = __shfl_xor_sync(0xFFFFFFFF, sent_1_12, 1);
+                                        words_12[0] = ((odd_9 != 0) ? got_15 : words_12[0]);
+                                        words_12[1] = ((odd_9 != 0) ? words_12[1] : got_15);
+                                        words_12[2] = ((odd_9 != 0) ? got_1_12 : words_12[2]);
+                                        words_12[3] = ((odd_9 != 0) ? words_12[3] : got_1_12);
+                                        unsigned int sent_2_12 = ((high_9 != 0) ? words_12[0] : words_12[2]);
+                                        unsigned int sent_3_12 = ((high_9 != 0) ? words_12[1] : words_12[3]);
+                                        unsigned int got_2_12 = __shfl_xor_sync(0xFFFFFFFF, sent_2_12, 2);
+                                        unsigned int got_3_12 = __shfl_xor_sync(0xFFFFFFFF, sent_3_12, 2);
+                                        words_12[0] = ((high_9 != 0) ? got_2_12 : words_12[0]);
+                                        words_12[1] = ((high_9 != 0) ? got_3_12 : words_12[1]);
+                                        words_12[2] = ((high_9 != 0) ? words_12[2] : got_2_12);
+                                        words_12[3] = ((high_9 != 0) ? words_12[3] : got_3_12);
+                                        unsigned long long at_12 = (unsigned long long)(row_13 + rh_12 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + 256 + chunk_9 * 32 + quad_9 * 8);
+                                        reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_12))[0] = reinterpret_cast<int4*>(words_12)[0];
+                                    }
+                                    int quad_9_1 = tid % 4;
+                                    int odd_9_1 = quad_9_1 & 1;
+                                    int high_9_1 = quad_9_1 & 2;
+                                    int row_9_1 = x_1 * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                                    #pragma unroll
+                                    for (int rh_13 = 0; rh_13 < 2; rh_13++) {
+                                        unsigned int words_13[4];
+                                        #pragma unroll
+                                        for (int block_16 = 0; block_16 < 4; block_16++) {
+                                            float2 hi_13 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1_1_1[(block_16 * 2 + rh_13) * 2], lo_a_1_1_1[(block_16 * 2 + rh_13) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_a_1_1_1[(block_16 * 2 + rh_13) * 2], lo_a_1_1_1[(block_16 * 2 + rh_13) * 2 + 1]))) & 4294901760u));
+                                            float2 rest_13 = make_float2(lo_a_1_1_1[(block_16 * 2 + rh_13) * 2] - hi_13.x, lo_a_1_1_1[(block_16 * 2 + rh_13) * 2 + 1] - hi_13.y);
+                                            words_13[block_16] = __as_u32(__float22bfloat162_rn(rest_13));
+                                        }
+                                        unsigned int sent_16 = ((odd_9_1 != 0) ? words_13[0] : words_13[1]);
+                                        unsigned int sent_1_13 = ((odd_9_1 != 0) ? words_13[2] : words_13[3]);
+                                        unsigned int got_16 = __shfl_xor_sync(0xFFFFFFFF, sent_16, 1);
+                                        unsigned int got_1_13 = __shfl_xor_sync(0xFFFFFFFF, sent_1_13, 1);
+                                        words_13[0] = ((odd_9_1 != 0) ? got_16 : words_13[0]);
+                                        words_13[1] = ((odd_9_1 != 0) ? words_13[1] : got_16);
+                                        words_13[2] = ((odd_9_1 != 0) ? got_1_13 : words_13[2]);
+                                        words_13[3] = ((odd_9_1 != 0) ? words_13[3] : got_1_13);
+                                        unsigned int sent_2_13 = ((high_9_1 != 0) ? words_13[0] : words_13[2]);
+                                        unsigned int sent_3_13 = ((high_9_1 != 0) ? words_13[1] : words_13[3]);
+                                        unsigned int got_2_13 = __shfl_xor_sync(0xFFFFFFFF, sent_2_13, 2);
+                                        unsigned int got_3_13 = __shfl_xor_sync(0xFFFFFFFF, sent_3_13, 2);
+                                        words_13[0] = ((high_9_1 != 0) ? got_2_13 : words_13[0]);
+                                        words_13[1] = ((high_9_1 != 0) ? got_3_13 : words_13[1]);
+                                        words_13[2] = ((high_9_1 != 0) ? words_13[2] : got_2_13);
+                                        words_13[3] = ((high_9_1 != 0) ? words_13[3] : got_3_13);
+                                        unsigned long long at_13 = (unsigned long long)(row_9_1 + rh_13 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + 256 + chunk_9 * 32 + quad_9_1 * 8);
+                                        reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_13))[0] = reinterpret_cast<int4*>(words_13)[0];
+                                    }
+                                    asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                                    unsigned int next_column_3 = (unsigned int)((chunk_9 + 2) % 8 * 32);
+                                    asm volatile(
+                                        "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                        " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                        : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_2_1[15]))
+                                        : "r"(lane_rows_1_1 + next_column_3));
+                                    asm volatile(
+                                        "tcgen05.ld.sync.aligned.16x256b.x4.b32"
+                                        " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
+                                        : "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[1])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[2])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[3])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[5])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[6])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[7])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[8])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[9])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[10])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[11])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[12])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[13])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[14])), "=r"(*reinterpret_cast<uint32_t*>(&lo_a_1_1_1[15]))
+                                        : "r"(lane_rows_1_1 + (unsigned int)(16 << 16) + next_column_3));
+                                    int quad_10 = tid % 4;
+                                    int odd_10 = quad_10 & 1;
+                                    int high_10 = quad_10 & 2;
+                                    int row_10_1 = x_1 * 256 + cta_rank_0 * 128 + tid / 32 * 32 + tid % 32 / 4;
+                                    #pragma unroll
+                                    for (int rh_14 = 0; rh_14 < 2; rh_14++) {
+                                        unsigned int words_14[4];
+                                        #pragma unroll
+                                        for (int block_17 = 0; block_17 < 4; block_17++) {
+                                            float2 hi_14 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_4[(block_17 * 2 + rh_14) * 2], lo_b_4[(block_17 * 2 + rh_14) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_4[(block_17 * 2 + rh_14) * 2], lo_b_4[(block_17 * 2 + rh_14) * 2 + 1]))) & 4294901760u));
+                                            float2 rest_14 = make_float2(lo_b_4[(block_17 * 2 + rh_14) * 2] - hi_14.x, lo_b_4[(block_17 * 2 + rh_14) * 2 + 1] - hi_14.y);
+                                            words_14[block_17] = __as_u32(__float22bfloat162_rn(rest_14));
+                                        }
+                                        unsigned int sent_17 = ((odd_10 != 0) ? words_14[0] : words_14[1]);
+                                        unsigned int sent_1_14 = ((odd_10 != 0) ? words_14[2] : words_14[3]);
+                                        unsigned int got_17 = __shfl_xor_sync(0xFFFFFFFF, sent_17, 1);
+                                        unsigned int got_1_14 = __shfl_xor_sync(0xFFFFFFFF, sent_1_14, 1);
+                                        words_14[0] = ((odd_10 != 0) ? got_17 : words_14[0]);
+                                        words_14[1] = ((odd_10 != 0) ? words_14[1] : got_17);
+                                        words_14[2] = ((odd_10 != 0) ? got_1_14 : words_14[2]);
+                                        words_14[3] = ((odd_10 != 0) ? words_14[3] : got_1_14);
+                                        unsigned int sent_2_14 = ((high_10 != 0) ? words_14[0] : words_14[2]);
+                                        unsigned int sent_3_14 = ((high_10 != 0) ? words_14[1] : words_14[3]);
+                                        unsigned int got_2_14 = __shfl_xor_sync(0xFFFFFFFF, sent_2_14, 2);
+                                        unsigned int got_3_14 = __shfl_xor_sync(0xFFFFFFFF, sent_3_14, 2);
+                                        words_14[0] = ((high_10 != 0) ? got_2_14 : words_14[0]);
+                                        words_14[1] = ((high_10 != 0) ? got_3_14 : words_14[1]);
+                                        words_14[2] = ((high_10 != 0) ? words_14[2] : got_2_14);
+                                        words_14[3] = ((high_10 != 0) ? words_14[3] : got_3_14);
+                                        unsigned long long at_14 = (unsigned long long)(row_10_1 + rh_14 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + 256 + chunk_9 * 32 + 32 + quad_10 * 8);
+                                        reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_14))[0] = reinterpret_cast<int4*>(words_14)[0];
+                                    }
+                                    int quad_11 = tid % 4;
+                                    int odd_11 = quad_11 & 1;
+                                    int high_11 = quad_11 & 2;
+                                    int row_11_1 = x_1 * 256 + cta_rank_0 * 128 + 16 + tid / 32 * 32 + tid % 32 / 4;
+                                    #pragma unroll
+                                    for (int rh_15 = 0; rh_15 < 2; rh_15++) {
+                                        unsigned int words_15[4];
+                                        #pragma unroll
+                                        for (int block_18 = 0; block_18 < 4; block_18++) {
+                                            float2 hi_15 = make_float2(__uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1_3[(block_18 * 2 + rh_15) * 2], lo_b_1_3[(block_18 * 2 + rh_15) * 2 + 1]))) << 16), __uint_as_float(__as_u32(__float22bfloat162_rn(make_float2(lo_b_1_3[(block_18 * 2 + rh_15) * 2], lo_b_1_3[(block_18 * 2 + rh_15) * 2 + 1]))) & 4294901760u));
+                                            float2 rest_15 = make_float2(lo_b_1_3[(block_18 * 2 + rh_15) * 2] - hi_15.x, lo_b_1_3[(block_18 * 2 + rh_15) * 2 + 1] - hi_15.y);
+                                            words_15[block_18] = __as_u32(__float22bfloat162_rn(rest_15));
+                                        }
+                                        unsigned int sent_18 = ((odd_11 != 0) ? words_15[0] : words_15[1]);
+                                        unsigned int sent_1_15 = ((odd_11 != 0) ? words_15[2] : words_15[3]);
+                                        unsigned int got_18 = __shfl_xor_sync(0xFFFFFFFF, sent_18, 1);
+                                        unsigned int got_1_15 = __shfl_xor_sync(0xFFFFFFFF, sent_1_15, 1);
+                                        words_15[0] = ((odd_11 != 0) ? got_18 : words_15[0]);
+                                        words_15[1] = ((odd_11 != 0) ? words_15[1] : got_18);
+                                        words_15[2] = ((odd_11 != 0) ? got_1_15 : words_15[2]);
+                                        words_15[3] = ((odd_11 != 0) ? words_15[3] : got_1_15);
+                                        unsigned int sent_2_15 = ((high_11 != 0) ? words_15[0] : words_15[2]);
+                                        unsigned int sent_3_15 = ((high_11 != 0) ? words_15[1] : words_15[3]);
+                                        unsigned int got_2_15 = __shfl_xor_sync(0xFFFFFFFF, sent_2_15, 2);
+                                        unsigned int got_3_15 = __shfl_xor_sync(0xFFFFFFFF, sent_3_15, 2);
+                                        words_15[0] = ((high_11 != 0) ? got_2_15 : words_15[0]);
+                                        words_15[1] = ((high_11 != 0) ? got_3_15 : words_15[1]);
+                                        words_15[2] = ((high_11 != 0) ? words_15[2] : got_2_15);
+                                        words_15[3] = ((high_11 != 0) ? words_15[3] : got_3_15);
+                                        unsigned long long at_15 = (unsigned long long)(row_11_1 + rh_15 * 8) * (unsigned long long)intermediate + (unsigned long long)(y_1 * 512 + 256 + chunk_9 * 32 + 32 + quad_11 * 8);
+                                        reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(up_lo_ptr + at_15))[0] = reinterpret_cast<int4*>(words_15)[0];
+                                    }
+                                    asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
+                                }
                                 unsigned int packed_0_1[128];
                                 #pragma unroll
-                                for (int chunk_6 = 0; chunk_6 < 8; chunk_6++) {
+                                for (int chunk_10 = 0; chunk_10 < 8; chunk_10++) {
                                     #pragma unroll
                                     for (int sub_3 = 0; sub_3 < 2; sub_3++) {
-                                        unsigned int address_6 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_3 * 16 << 16) + 256 + (unsigned int)(chunk_6 * 32);
+                                        unsigned int address_6 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_3 * 16 << 16) + 256 + (unsigned int)(chunk_10 * 32);
                                         float tmem_load_1_1[16];
                                         asm volatile(
                                             "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -2244,7 +2924,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             : "r"(address_6));
                                         #pragma unroll
                                         for (int pair_6 = 0; pair_6 < 8; pair_6++) {
-                                            packed_0_1[chunk_6 * 16 + sub_3 * 8 + pair_6] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load_1_1[pair_6 * 2], tmem_load_1_1[pair_6 * 2 + 1])));
+                                            packed_0_1[chunk_10 * 16 + sub_3 * 8 + pair_6] = __as_u32(__float22bfloat162_rn(make_float2(tmem_load_1_1[pair_6 * 2], tmem_load_1_1[pair_6 * 2 + 1])));
                                         }
                                     }
                                 }
@@ -2259,7 +2939,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     }
                                 }
                                 #pragma unroll
-                                for (int chunk_7 = 0; chunk_7 < 8; chunk_7++) {
+                                for (int chunk_11 = 0; chunk_11 < 8; chunk_11++) {
                                     if (tid == 0) {
                                         asm volatile("cp.async.bulk.wait_group.read 2;");
                                     }
@@ -2270,11 +2950,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     for (int half_3 = 0; half_3 < 2; half_3++) {
                                         #pragma unroll
                                         for (int col_tile_3 = 0; col_tile_3 < 2; col_tile_3++) {
-                                            int row_10 = warp_0_3 * 32 + half_3 * 16 + lane_4 % 16;
+                                            int row_14 = warp_0_3 * 32 + half_3 * 16 + lane_4 % 16;
                                             int col_6 = col_tile_3 * 16 + lane_4 / 16 * 8;
-                                            unsigned int address_7 = d_smem_addr + (unsigned int)((8 + chunk_7) % 3 * 8192) + (unsigned int)((row_10 * 32 + col_6) * 2);
+                                            unsigned int address_7 = d_smem_addr + (unsigned int)((8 + chunk_11) % 3 * 8192) + (unsigned int)((row_14 * 32 + col_6) * 2);
                                             address_7 = address_7 ^ (address_7 & 511) >> 7 << 4;
-                                            int offset_7 = chunk_7 * 16 + half_3 * 8 + col_tile_3 * 4;
+                                            int offset_7 = chunk_11 * 16 + half_3 * 8 + col_tile_3 * 4;
                                             uint32_t _stmatrix_addr_53 = static_cast<uint32_t>(address_7);
                                             asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
                                                 :: "r"(_stmatrix_addr_53), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_1[offset_7])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_1[offset_7 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_1[offset_7 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_1[offset_7 + 3]))
@@ -2284,7 +2964,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     asm volatile("barrier.sync 1, 128;" ::: "memory");
                                     if (tid == 0) {
                                         asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                        tma_store_5d((&up_out_r), 0, x_1 * 256 + cta_rank_0 * 128, (y_1 * 2 + 1) * 8 + chunk_7, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_7) % 3 * 8192));
+                                        tma_store_5d((&up_out_r), 0, x_1 * 256 + cta_rank_0 * 128, (y_1 * 2 + 1) * 8 + chunk_11, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_11) % 3 * 8192));
                                         asm volatile("cp.async.bulk.commit_group;");
                                     }
                                 }
@@ -2346,14 +3026,14 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             for (int stage = 0; stage < 3; stage++) {
                                 if (tile_end > first_tile + stage) {
                                     int slot_3 = (replay_seq + stage) % 3;
-                                    int row_11 = first_row_7;
+                                    int row_15 = first_row_7;
                                     int col_7 = first_col + stage;
                                     if (col_7 >= col_blocks_3) {
-                                        row_11 = row_11 + 1;
+                                        row_15 = row_15 + 1;
                                         col_7 = col_7 - col_blocks_3;
                                     }
                                     mbarrier_arrive_expect_tx(replay_arrived_addr + ((int)((unsigned int)(replay_seq + stage) % 3)) * 8, 65536);
-                                    int parent = row_11 / 2 * (intermediate / 256) + col_7 / 2;
+                                    int parent = row_15 / 2 * (intermediate / 256) + col_7 / 2;
                                     int poll_7_first;
                                     asm volatile("ld.relaxed.gpu.s32 %0, [%1];" : "=r"(poll_7_first) : "l"(replay_gu + parent) : "memory");
                                     int poll_7 = poll_7_first;
@@ -2367,11 +3047,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     asm volatile(
                                         "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                         " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                        :: "r"(replay_gate_addr + (unsigned int)(slot_3 * 32768)), "l"((&gate_sw_r)), "r"(0), "r"((row_11 - macro_row_offset) * 128), "r"(col_7 * 2), "r"(0), "r"(0), "r"(replay_arrived_addr + ((int)((unsigned int)(replay_seq + stage) % 3)) * 8) : "memory");
+                                        :: "r"(replay_gate_addr + (unsigned int)(slot_3 * 32768)), "l"((&gate_sw_r)), "r"(0), "r"((row_15 - macro_row_offset) * 128), "r"(col_7 * 2), "r"(0), "r"(0), "r"(replay_arrived_addr + ((int)((unsigned int)(replay_seq + stage) % 3)) * 8) : "memory");
                                     asm volatile(
                                         "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                         " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                        :: "r"(replay_up_addr + (unsigned int)(slot_3 * 32768)), "l"((&up_sw_r)), "r"(0), "r"((row_11 - macro_row_offset) * 128), "r"(col_7 * 2), "r"(0), "r"(0), "r"(replay_arrived_addr + ((int)((unsigned int)(replay_seq + stage) % 3)) * 8) : "memory");
+                                        :: "r"(replay_up_addr + (unsigned int)(slot_3 * 32768)), "l"((&up_sw_r)), "r"(0), "r"((row_15 - macro_row_offset) * 128), "r"(col_7 * 2), "r"(0), "r"(0), "r"(replay_arrived_addr + ((int)((unsigned int)(replay_seq + stage) % 3)) * 8) : "memory");
                                 }
                             }
                         }
@@ -2382,10 +3062,10 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 int _stage_replay_arrived = (int)((unsigned int)(replay_seq + stage_1) % 3);
                                 int _parity_replay_arrived = (int)((unsigned int)(replay_seq + stage_1) / 3 % 2);
                                 mbarrier_wait(replay_arrived_addr + (_stage_replay_arrived) * 8, _parity_replay_arrived);
-                                int row_12 = first_row_7;
+                                int row_16 = first_row_7;
                                 int col_8 = first_col + stage_1;
                                 if (col_8 >= col_blocks_3) {
-                                    row_12 = row_12 + 1;
+                                    row_16 = row_16 + 1;
                                     col_8 = col_8 - col_blocks_3;
                                 }
                                 unsigned int gate_words[32];
@@ -4830,7 +5510,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 __syncthreads();
                                 if (tid == 0) {
                                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                    tma_store_5d((&h_sw_r), 0, (row_12 - macro_row_offset) * 128, col_8 * 2, 0, 0, replay_hidden_addr);
+                                    tma_store_5d((&h_sw_r), 0, (row_16 - macro_row_offset) * 128, col_8 * 2, 0, 0, replay_hidden_addr);
                                     asm volatile("cp.async.bulk.commit_group;");
                                 }
                             }
@@ -4840,11 +5520,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             #pragma unroll
                             for (int stage_2 = 0; stage_2 < 3; stage_2++) {
                                 if (tile_end > first_tile + stage_2) {
-                                    int row_13 = first_row_7;
+                                    int row_17 = first_row_7;
                                     if (col_blocks_3 <= first_col + stage_2) {
-                                        row_13 = row_13 + 1;
+                                        row_17 = row_17 + 1;
                                     }
-                                    asm volatile("red.release.gpu.global.add.u32 [%0], %1;" :: "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(replay_h)) + (row_13 / 2))), "r"(static_cast<unsigned int>(1)) : "memory");
+                                    asm volatile("red.release.gpu.global.add.u32 [%0], %1;" :: "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(replay_h)) + (row_17 / 2))), "r"(static_cast<unsigned int>(1)) : "memory");
                                 }
                             }
                         }
@@ -4865,31 +5545,31 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                         int first_2 = 0;
                         int first_block_2 = (tile_word_2 * (macro_size / mini_size) + tile_word_3) * (mini_size / 256);
                         int end_block_2 = ((first_block_2 + mini_size / 256) < (tokens / 256) ? (first_block_2 + mini_size / 256) : (tokens / 256));
-                        int block_7 = first_block_2;
+                        int block_19 = first_block_2;
                         uint32_t fast_div_q_8 = (dh_col_blocks_div.divisor != 1) ? (__umulhi((uint32_t)((unsigned int)tile_word_1), dh_col_blocks_div.multiplier) >> dh_col_blocks_div.shift_right) : (uint32_t)((unsigned int)tile_word_1);
                         uint32_t fast_div_r_8 = (uint32_t)((unsigned int)tile_word_1) - fast_div_q_8 * (uint32_t)(dh_col_blocks_div.divisor);
-                        block_7 = first_block_2 + (int)fast_div_q_8;
-                        if (block_7 < end_block_2) {
-                            int index_3 = counts[3 * experts + block_7];
+                        block_19 = first_block_2 + (int)fast_div_q_8;
+                        if (block_19 < end_block_2) {
+                            int index_3 = counts[3 * experts + block_19];
                             int offset_8 = counts[experts + index_3] / 256;
                             int first_row_8 = ((first_block_2) > (offset_8) ? (first_block_2) : (offset_8));
                             int _min_1018 = ((end_block_2) < (offset_8 + counts[index_3] / 256) ? (end_block_2) : (offset_8 + counts[index_3] / 256));
                             int rows_9 = _min_1018 - first_row_8;
                             int supergroup_2 = (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4) / (rows_9 * 8);
                             int full_cols_2 = col_blocks_4 / 8 * 8;
-                            int row_14 = 0;
+                            int row_18 = 0;
                             int col_9 = 0;
                             if (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4 < rows_9 * full_cols_2) {
-                                row_14 = (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4) % (rows_9 * 8) / 8;
+                                row_18 = (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4) % (rows_9 * 8) / 8;
                                 col_9 = supergroup_2 * 8 + (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4) % 8;
                             } else {
-                                row_14 = (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4 - rows_9 * full_cols_2) / (col_blocks_4 - full_cols_2);
+                                row_18 = (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4 - rows_9 * full_cols_2) / (col_blocks_4 - full_cols_2);
                                 col_9 = full_cols_2 + (tile_word_1 - (first_row_8 - first_block_2) * col_blocks_4 - rows_9 * full_cols_2) % (col_blocks_4 - full_cols_2);
                             }
                             if ((supergroup_2 & 1) != 0) {
-                                row_14 = rows_9 - row_14 - 1;
+                                row_18 = rows_9 - row_18 - 1;
                             }
-                            x_32 = first_row_8 + row_14 - tile_word_2 * (macro_size / 256);
+                            x_32 = first_row_8 + row_18 - tile_word_2 * (macro_size / 256);
                             y_2 = col_9;
                             expert_2 = index_3;
                         }
@@ -5250,10 +5930,10 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 mbarrier_wait(output_arrived_addr, _parity_output_arrived_4);
                                 unsigned int packed_8[128];
                                 #pragma unroll
-                                for (int chunk_8 = 0; chunk_8 < 8; chunk_8++) {
+                                for (int chunk_12 = 0; chunk_12 < 8; chunk_12++) {
                                     #pragma unroll
                                     for (int sub_4 = 0; sub_4 < 2; sub_4++) {
-                                        unsigned int address_14 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_4 * 16 << 16) + (unsigned int)(chunk_8 * 32);
+                                        unsigned int address_14 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_4 * 16 << 16) + (unsigned int)(chunk_12 * 32);
                                         float _tmem_load_14[16];
                                         asm volatile(
                                             "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -5262,7 +5942,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             : "r"(address_14));
                                         #pragma unroll
                                         for (int pair_13 = 0; pair_13 < 8; pair_13++) {
-                                            packed_8[chunk_8 * 16 + sub_4 * 8 + pair_13] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_14[pair_13 * 2], _tmem_load_14[pair_13 * 2 + 1])));
+                                            packed_8[chunk_12 * 16 + sub_4 * 8 + pair_13] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_14[pair_13 * 2], _tmem_load_14[pair_13 * 2 + 1])));
                                         }
                                     }
                                 }
@@ -5284,7 +5964,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     }
                                 }
                                 #pragma unroll
-                                for (int chunk_9 = 0; chunk_9 < 8; chunk_9++) {
+                                for (int chunk_13 = 0; chunk_13 < 8; chunk_13++) {
                                     if (tid == 0) {
                                         asm volatile("cp.async.bulk.wait_group.read 2;");
                                     }
@@ -5295,11 +5975,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     for (int half_4 = 0; half_4 < 2; half_4++) {
                                         #pragma unroll
                                         for (int col_tile_4 = 0; col_tile_4 < 2; col_tile_4++) {
-                                            int row_15 = warp_0_5 * 32 + half_4 * 16 + lane_6 % 16;
+                                            int row_19 = warp_0_5 * 32 + half_4 * 16 + lane_6 % 16;
                                             int col_10 = col_tile_4 * 16 + lane_6 / 16 * 8;
-                                            unsigned int address_15 = d_smem_addr + (unsigned int)(chunk_9 % 3 * 8192) + (unsigned int)((row_15 * 32 + col_10) * 2);
+                                            unsigned int address_15 = d_smem_addr + (unsigned int)(chunk_13 % 3 * 8192) + (unsigned int)((row_19 * 32 + col_10) * 2);
                                             address_15 = address_15 ^ (address_15 & 511) >> 7 << 4;
-                                            int offset_9 = chunk_9 * 16 + half_4 * 8 + col_tile_4 * 4;
+                                            int offset_9 = chunk_13 * 16 + half_4 * 8 + col_tile_4 * 4;
                                             uint32_t _stmatrix_addr_1034 = static_cast<uint32_t>(address_15);
                                             asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
                                                 :: "r"(_stmatrix_addr_1034), "r"(*reinterpret_cast<const uint32_t*>(&packed_8[offset_9])), "r"(*reinterpret_cast<const uint32_t*>(&packed_8[offset_9 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_8[offset_9 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_8[offset_9 + 3]))
@@ -5309,7 +5989,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     asm volatile("barrier.sync 1, 128;" ::: "memory");
                                     if (tid == 0) {
                                         asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                        tma_store_5d((&dh_r), 0, x_32 * 256 + cta_rank_0 * 128, y_2 * 2 * 8 + chunk_9, 0, 0, d_smem_addr + (unsigned int)(chunk_9 % 3 * 8192));
+                                        tma_store_5d((&dh_r), 0, x_32 * 256 + cta_rank_0 * 128, y_2 * 2 * 8 + chunk_13, 0, 0, d_smem_addr + (unsigned int)(chunk_13 % 3 * 8192));
                                         asm volatile("cp.async.bulk.commit_group;");
                                     }
                                 }
@@ -5318,10 +5998,10 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 if (has_hi_2 != 0) {
                                     unsigned int packed_0_2[128];
                                     #pragma unroll
-                                    for (int chunk_10 = 0; chunk_10 < 8; chunk_10++) {
+                                    for (int chunk_14 = 0; chunk_14 < 8; chunk_14++) {
                                         #pragma unroll
                                         for (int sub_5 = 0; sub_5 < 2; sub_5++) {
-                                            unsigned int address_16 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_5 * 16 << 16) + 256 + (unsigned int)(chunk_10 * 32);
+                                            unsigned int address_16 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_5 * 16 << 16) + 256 + (unsigned int)(chunk_14 * 32);
                                             float _tmem_load_15[16];
                                             asm volatile(
                                                 "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -5330,7 +6010,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 : "r"(address_16));
                                             #pragma unroll
                                             for (int pair_14 = 0; pair_14 < 8; pair_14++) {
-                                                packed_0_2[chunk_10 * 16 + sub_5 * 8 + pair_14] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_15[pair_14 * 2], _tmem_load_15[pair_14 * 2 + 1])));
+                                                packed_0_2[chunk_14 * 16 + sub_5 * 8 + pair_14] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_15[pair_14 * 2], _tmem_load_15[pair_14 * 2 + 1])));
                                             }
                                         }
                                     }
@@ -5345,7 +6025,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         }
                                     }
                                     #pragma unroll
-                                    for (int chunk_11 = 0; chunk_11 < 8; chunk_11++) {
+                                    for (int chunk_15 = 0; chunk_15 < 8; chunk_15++) {
                                         if (tid == 0) {
                                             asm volatile("cp.async.bulk.wait_group.read 2;");
                                         }
@@ -5356,11 +6036,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         for (int half_5 = 0; half_5 < 2; half_5++) {
                                             #pragma unroll
                                             for (int col_tile_5 = 0; col_tile_5 < 2; col_tile_5++) {
-                                                int row_16 = warp_0_6 * 32 + half_5 * 16 + lane_7 % 16;
+                                                int row_20 = warp_0_6 * 32 + half_5 * 16 + lane_7 % 16;
                                                 int col_11 = col_tile_5 * 16 + lane_7 / 16 * 8;
-                                                unsigned int address_17 = d_smem_addr + (unsigned int)((8 + chunk_11) % 3 * 8192) + (unsigned int)((row_16 * 32 + col_11) * 2);
+                                                unsigned int address_17 = d_smem_addr + (unsigned int)((8 + chunk_15) % 3 * 8192) + (unsigned int)((row_20 * 32 + col_11) * 2);
                                                 address_17 = address_17 ^ (address_17 & 511) >> 7 << 4;
-                                                int offset_10 = chunk_11 * 16 + half_5 * 8 + col_tile_5 * 4;
+                                                int offset_10 = chunk_15 * 16 + half_5 * 8 + col_tile_5 * 4;
                                                 uint32_t _stmatrix_addr_1035 = static_cast<uint32_t>(address_17);
                                                 asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
                                                     :: "r"(_stmatrix_addr_1035), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_2[offset_10])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_2[offset_10 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_2[offset_10 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_2[offset_10 + 3]))
@@ -5370,7 +6050,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         asm volatile("barrier.sync 1, 128;" ::: "memory");
                                         if (tid == 0) {
                                             asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                            tma_store_5d((&dh_r), 0, x_32 * 256 + cta_rank_0 * 128, (y_2 * 2 + 1) * 8 + chunk_11, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_11) % 3 * 8192));
+                                            tma_store_5d((&dh_r), 0, x_32 * 256 + cta_rank_0 * 128, (y_2 * 2 + 1) * 8 + chunk_15, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_15) % 3 * 8192));
                                             asm volatile("cp.async.bulk.commit_group;");
                                         }
                                     }
@@ -5440,10 +6120,10 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 #pragma unroll 1
                                 for (int stage_3 = 0; stage_3 < _min_4; stage_3++) {
                                     int col_blocks_0_2 = intermediate / 128;
-                                    int row_17 = (first_tile_1 + stage_3) / col_blocks_0_2;
+                                    int row_21 = (first_tile_1 + stage_3) / col_blocks_0_2;
                                     int col_12 = (first_tile_1 + stage_3) % col_blocks_0_2;
                                     mbarrier_arrive_expect_tx(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + stage_3) % 2)) * 8, 98304);
-                                    int parent_1 = row_17 / 2 * (intermediate / 256) + col_12 / 2;
+                                    int parent_1 = row_21 / 2 * (intermediate / 256) + col_12 / 2;
                                     int poll_9_first;
                                     asm volatile("ld.relaxed.gpu.s32 %0, [%1];" : "=r"(poll_9_first) : "l"(dh_ready + parent_1) : "memory");
                                     int poll_9 = poll_9_first;
@@ -5470,15 +6150,15 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     asm volatile(
                                         "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                         " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                        :: "r"(sw_dh_addr + (unsigned int)((swiglu_seq + stage_3) % 2 * 32768)), "l"((&dh_sw_r)), "r"(0), "r"((row_17 - macro_row_offset_1) * 128), "r"(col_12 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + stage_3) % 2)) * 8) : "memory");
+                                        :: "r"(sw_dh_addr + (unsigned int)((swiglu_seq + stage_3) % 2 * 32768)), "l"((&dh_sw_r)), "r"(0), "r"((row_21 - macro_row_offset_1) * 128), "r"(col_12 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + stage_3) % 2)) * 8) : "memory");
                                     asm volatile(
                                         "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                         " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                        :: "r"(sw_gate_addr + (unsigned int)((swiglu_seq + stage_3) % 2 * 32768)), "l"((&gate_sw_r)), "r"(0), "r"((row_17 - macro_row_offset_1) * 128), "r"(col_12 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + stage_3) % 2)) * 8) : "memory");
+                                        :: "r"(sw_gate_addr + (unsigned int)((swiglu_seq + stage_3) % 2 * 32768)), "l"((&gate_sw_r)), "r"(0), "r"((row_21 - macro_row_offset_1) * 128), "r"(col_12 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + stage_3) % 2)) * 8) : "memory");
                                     asm volatile(
                                         "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                         " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                        :: "r"(sw_up_addr + (unsigned int)((swiglu_seq + stage_3) % 2 * 32768)), "l"((&up_sw_r)), "r"(0), "r"((row_17 - macro_row_offset_1) * 128), "r"(col_12 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + stage_3) % 2)) * 8) : "memory");
+                                        :: "r"(sw_up_addr + (unsigned int)((swiglu_seq + stage_3) % 2 * 32768)), "l"((&up_sw_r)), "r"(0), "r"((row_21 - macro_row_offset_1) * 128), "r"(col_12 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + stage_3) % 2)) * 8) : "memory");
                                 }
                             }
                             #pragma unroll 1
@@ -5486,12 +6166,12 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 int stage_4 = (swiglu_seq + index_4) % 2;
                                 int _parity_swiglu_arrived = (int)((unsigned int)(swiglu_seq + index_4) / 2 % 2);
                                 mbarrier_wait(swiglu_arrived_addr + (stage_4) * 8, _parity_swiglu_arrived);
-                                int row_18 = (first_tile_1 + index_4) / col_blocks_5;
+                                int row_22 = (first_tile_1 + index_4) / col_blocks_5;
                                 int col_13 = (first_tile_1 + index_4) % col_blocks_5;
                                 int tile_row = tid % 128;
                                 int half_6 = tid / 128;
-                                int local_row = (row_18 - macro_row_offset_1) * 128 + tile_row;
-                                int peer_7 = schedule_rank[row_18 * 128 + tile_row];
+                                int local_row = (row_22 - macro_row_offset_1) * 128 + tile_row;
+                                int peer_7 = schedule_rank[row_22 * 128 + tile_row];
                                 float weight_3 = weights[local_row];
                                 float router_gradient = 0.0f;
                                 unsigned int gate_tile = sw_gate_addr + (unsigned int)(stage_4 * 32768);
@@ -5504,94 +6184,113 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     unsigned int column = row_offset | (unsigned int)(group * 8) ^ row_swizzle;
                                     unsigned int address_18 = gate_tile + column;
                                     unsigned int address_0 = up_tile + column;
-                                    unsigned int words[2];
-                                    uint64_t _smem_raw_1038;
-                                    asm volatile("ld.shared.b64 %0, [%1];" : "=l"(_smem_raw_1038) : "r"(address_18) : "memory");
-                                    words[0] = reinterpret_cast<const uint32_t*>(&_smem_raw_1038)[0];
-                                    words[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_1038)[1];
-                                    unsigned int words_0[2];
-                                    uint64_t _smem_raw_1039;
-                                    asm volatile("ld.shared.b64 %0, [%1];" : "=l"(_smem_raw_1039) : "r"(address_0) : "memory");
-                                    words_0[0] = reinterpret_cast<const uint32_t*>(&_smem_raw_1039)[0];
-                                    words_0[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_1039)[1];
-                                    unsigned int words_1[2];
+                                    unsigned int gate_lo[2];
+                                    unsigned int up_lo[2];
+                                    if (tile_word_2 > 0) {
+                                        unsigned long long lo_at = (unsigned long long)local_row * (unsigned long long)intermediate + (unsigned long long)(col_13 * 128 + half_6 * 64 + group * 4);
+                                        {
+                                            const uint2* _ivptr_1038 = reinterpret_cast<const uint2*>(reinterpret_cast<unsigned int*>(gate_lo_ptr + lo_at) + 0);
+                                            uint2 _ivld_1038;
+                                            _ivld_1038 = *_ivptr_1038;
+                                            gate_lo[0 + 0] = _ivld_1038.x;
+                                            gate_lo[0 + 1] = _ivld_1038.y;
+                                        }
+                                        {
+                                            const uint2* _ivptr_1039 = reinterpret_cast<const uint2*>(reinterpret_cast<unsigned int*>(up_lo_ptr + lo_at) + 0);
+                                            uint2 _ivld_1039;
+                                            _ivld_1039 = *_ivptr_1039;
+                                            up_lo[0 + 0] = _ivld_1039.x;
+                                            up_lo[0 + 1] = _ivld_1039.y;
+                                        }
+                                    }
+                                    unsigned int words_16[2];
                                     uint64_t _smem_raw_1040;
-                                    asm volatile("ld.shared.b64 %0, [%1];" : "=l"(_smem_raw_1040) : "r"(dh_tile + column) : "memory");
-                                    words_1[0] = reinterpret_cast<const uint32_t*>(&_smem_raw_1040)[0];
-                                    words_1[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_1040)[1];
+                                    asm volatile("ld.shared.b64 %0, [%1];" : "=l"(_smem_raw_1040) : "r"(address_18) : "memory");
+                                    words_16[0] = reinterpret_cast<const uint32_t*>(&_smem_raw_1040)[0];
+                                    words_16[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_1040)[1];
+                                    unsigned int words_0[2];
+                                    uint64_t _smem_raw_1041;
+                                    asm volatile("ld.shared.b64 %0, [%1];" : "=l"(_smem_raw_1041) : "r"(address_0) : "memory");
+                                    words_0[0] = reinterpret_cast<const uint32_t*>(&_smem_raw_1041)[0];
+                                    words_0[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_1041)[1];
+                                    unsigned int words_1_1[2];
+                                    uint64_t _smem_raw_1042;
+                                    asm volatile("ld.shared.b64 %0, [%1];" : "=l"(_smem_raw_1042) : "r"(dh_tile + column) : "memory");
+                                    words_1_1[0] = reinterpret_cast<const uint32_t*>(&_smem_raw_1042)[0];
+                                    words_1_1[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_1042)[1];
                                     unsigned int dgate_packed[2];
                                     unsigned int dup_packed[2];
                                     #pragma unroll
                                     for (int pair_15 = 0; pair_15 < 2; pair_15++) {
-                                        float2 _cvt_f32_5 = make_float2(__uint_as_float(words[pair_15] << 16), __uint_as_float(words[pair_15] & 4294901760u));
+                                        float2 _cvt_f32_5 = make_float2(__uint_as_float(words_16[pair_15] << 16), __uint_as_float(words_16[pair_15] & 4294901760u));
                                         float2 _cvt_f32_6 = make_float2(__uint_as_float(words_0[pair_15] << 16), __uint_as_float(words_0[pair_15] & 4294901760u));
-                                        float2 _cvt_f32_7 = make_float2(__uint_as_float(words_1[pair_15] << 16), __uint_as_float(words_1[pair_15] & 4294901760u));
-                                        float _abs_1041;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1041) : "f"(_cvt_f32_5.x));
-                                        float _abs_1042;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1042) : "f"(_cvt_f32_5.y));
-                                        float2 _f32x2_mul_a_1043 = make_float2(_abs_1041, _abs_1042);
-                                        float2 _f32x2_mul_b_1044 = make_float2(k1, k1);
+                                        float2 _cvt_f32_7 = make_float2(__uint_as_float(words_1_1[pair_15] << 16), __uint_as_float(words_1_1[pair_15] & 4294901760u));
+                                        float _abs_1043;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1043) : "f"(_cvt_f32_5.x));
+                                        float _abs_1044;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1044) : "f"(_cvt_f32_5.y));
+                                        float2 _f32x2_mul_a_1045 = make_float2(_abs_1043, _abs_1044);
+                                        float2 _f32x2_mul_b_1046 = make_float2(k1, k1);
                                         float2 t_31;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&t_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1043), "l"(*(const unsigned long long*)&_f32x2_mul_b_1044));
-                                        float _abs_1045;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1045) : "f"(_cvt_f32_6.x));
-                                        float _abs_1046;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1046) : "f"(_cvt_f32_6.y));
-                                        float2 _f32x2_mul_a_1047 = make_float2(_abs_1045, _abs_1046);
-                                        float2 _f32x2_mul_b_1048 = make_float2(k2, k2);
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&t_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1045), "l"(*(const unsigned long long*)&_f32x2_mul_b_1046));
+                                        float _abs_1047;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1047) : "f"(_cvt_f32_6.x));
+                                        float _abs_1048;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1048) : "f"(_cvt_f32_6.y));
+                                        float2 _f32x2_mul_a_1049 = make_float2(_abs_1047, _abs_1048);
+                                        float2 _f32x2_mul_b_1050 = make_float2(k2, k2);
                                         float2 u_31;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&u_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1047), "l"(*(const unsigned long long*)&_f32x2_mul_b_1048));
-                                        float _exp2_1049 = approx_exp2_noftz(t_31.x);
-                                        float _exp2_1050 = approx_exp2_noftz(t_31.y);
-                                        float2 e_31 = make_float2(_exp2_1049, _exp2_1050);
-                                        float _exp2_1051 = approx_exp2_noftz(u_31.x);
-                                        float _exp2_1052 = approx_exp2_noftz(u_31.y);
-                                        float2 w_31 = make_float2(_exp2_1051, _exp2_1052);
-                                        float _abs_1053;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1053) : "f"(_cvt_f32_5.x));
-                                        float _abs_1054;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1054) : "f"(_cvt_f32_5.y));
-                                        float2 _f32x2_mul_a_1055 = make_float2(_abs_1053, _abs_1054);
-                                        float2 _f32x2_mul_b_1056 = make_float2(-0.7213475f, -0.7213475f);
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&u_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1049), "l"(*(const unsigned long long*)&_f32x2_mul_b_1050));
+                                        float _exp2_1051 = approx_exp2_noftz(t_31.x);
+                                        float _exp2_1052 = approx_exp2_noftz(t_31.y);
+                                        float2 e_31 = make_float2(_exp2_1051, _exp2_1052);
+                                        float _exp2_1053 = approx_exp2_noftz(u_31.x);
+                                        float _exp2_1054 = approx_exp2_noftz(u_31.y);
+                                        float2 w_31 = make_float2(_exp2_1053, _exp2_1054);
+                                        float _abs_1055;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1055) : "f"(_cvt_f32_5.x));
+                                        float _abs_1056;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1056) : "f"(_cvt_f32_5.y));
+                                        float2 _f32x2_mul_a_1057 = make_float2(_abs_1055, _abs_1056);
+                                        float2 _f32x2_mul_b_1058 = make_float2(-0.7213475f, -0.7213475f);
                                         float2 th_31;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&th_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1055), "l"(*(const unsigned long long*)&_f32x2_mul_b_1056));
-                                        float _exp2_1057 = approx_exp2(th_31.x);
-                                        float _exp2_1058 = approx_exp2(th_31.y);
-                                        float2 ph_31 = make_float2(_exp2_1057, _exp2_1058);
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&th_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1057), "l"(*(const unsigned long long*)&_f32x2_mul_b_1058));
+                                        float _exp2_1059 = approx_exp2(th_31.x);
+                                        float _exp2_1060 = approx_exp2(th_31.y);
+                                        float2 ph_31 = make_float2(_exp2_1059, _exp2_1060);
                                         float2 p_31 = make_float2(mul_f32_rn_noftz(ph_31.x, ph_31.x), mul_f32_rn_noftz(ph_31.y, ph_31.y));
                                         float2 d1_31 = add_f32x2_noftz(make_float2(1.0f, 1.0f), e_31);
                                         float2 d2_31 = add_f32x2_noftz(make_float2(1.0f, 1.0f), p_31);
                                         float2 dw_31 = add_f32x2_noftz(make_float2(1.0f, 1.0f), w_31);
-                                        float _abs_1059;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1059) : "f"(_cvt_f32_5.x));
-                                        float _abs_1060;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1060) : "f"(_cvt_f32_5.y));
-                                        float2 ax = make_float2(_abs_1059, _abs_1060);
                                         float _abs_1061;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1061) : "f"(_cvt_f32_6.x));
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1061) : "f"(_cvt_f32_5.x));
                                         float _abs_1062;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1062) : "f"(_cvt_f32_6.y));
-                                        float2 av = make_float2(_abs_1061, _abs_1062);
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1062) : "f"(_cvt_f32_5.y));
+                                        float2 ax = make_float2(_abs_1061, _abs_1062);
+                                        float _abs_1063;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1063) : "f"(_cvt_f32_6.x));
+                                        float _abs_1064;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1064) : "f"(_cvt_f32_6.y));
+                                        float2 av = make_float2(_abs_1063, _abs_1064);
                                         float2 d12_31 = fma_f32x2_rn_noftz(p_31, d1_31, d1_31);
-                                        float _rcp_1063 = approx_rcp(mul_f32x2_noftz(d12_31, dw_31).x);
-                                        float _rcp_1064 = approx_rcp(mul_f32x2_noftz(d12_31, dw_31).y);
-                                        float2 r_63 = make_float2(_rcp_1063, _rcp_1064);
+                                        float _rcp_1065 = approx_rcp(mul_f32x2_noftz(d12_31, dw_31).x);
+                                        float _rcp_1066 = approx_rcp(mul_f32x2_noftz(d12_31, dw_31).y);
+                                        float2 r_63 = make_float2(_rcp_1065, _rcp_1066);
                                         float2 r_64 = r_63;
-                                        float2 _f32x2_mul_a_1065 = mul_f32x2_noftz(make_float2(weight_3, weight_3), _cvt_f32_7);
-                                        float2 _f32x2_mul_b_1066 = mul_f32x2_noftz(r_64, r_64);
+                                        float2 _f32x2_mul_a_1067 = mul_f32x2_noftz(make_float2(weight_3, weight_3), _cvt_f32_7);
+                                        float2 _f32x2_mul_b_1068 = mul_f32x2_noftz(r_64, r_64);
                                         float2 m1;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&m1) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1065), "l"(*(const unsigned long long*)&_f32x2_mul_b_1066));
-                                        float2 _f32x2_mul_b_1067 = fma_f32x2_rn_noftz(ax, make_float2(cg, cg), make_float2(2.0f, 2.0f));
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&m1) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1067), "l"(*(const unsigned long long*)&_f32x2_mul_b_1068));
+                                        float2 _f32x2_mul_b_1069 = fma_f32x2_rn_noftz(ax, make_float2(cg, cg), make_float2(2.0f, 2.0f));
                                         float2 near_63;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_63) : "l"(*(const unsigned long long*)&ax), "l"(*(const unsigned long long*)&_f32x2_mul_b_1067));
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_63) : "l"(*(const unsigned long long*)&ax), "l"(*(const unsigned long long*)&_f32x2_mul_b_1069));
                                         float2 far_63 = fma_f32x2_rn_noftz(e_31, make_float2(nb, nb), make_float2(sdb, sdb));
                                         unsigned int lo = __as_u32(make_float2(max_noftz(near_63.x, far_63.x), max_noftz(near_63.y, far_63.y)).x) | __as_u32(_cvt_f32_5.x) & 2147483648u;
-                                        unsigned int hi = __as_u32(make_float2(max_noftz(near_63.x, far_63.x), max_noftz(near_63.y, far_63.y)).y) | __as_u32(_cvt_f32_5.y) & 2147483648u;
-                                        float2 bng = make_float2(__uint_as_float(lo), __uint_as_float(hi));
-                                        float2 _f32x2_mul_b_1068 = fma_f32x2_rn_noftz(av, make_float2(cu, cu), make_float2(2.0f, 2.0f));
+                                        unsigned int hi_16 = __as_u32(make_float2(max_noftz(near_63.x, far_63.x), max_noftz(near_63.y, far_63.y)).y) | __as_u32(_cvt_f32_5.y) & 2147483648u;
+                                        float2 bng = make_float2(__uint_as_float(lo), __uint_as_float(hi_16));
+                                        float2 _f32x2_mul_b_1070 = fma_f32x2_rn_noftz(av, make_float2(cu, cu), make_float2(2.0f, 2.0f));
                                         float2 near_63_1;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_63_1) : "l"(*(const unsigned long long*)&av), "l"(*(const unsigned long long*)&_f32x2_mul_b_1068));
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_63_1) : "l"(*(const unsigned long long*)&av), "l"(*(const unsigned long long*)&_f32x2_mul_b_1070));
                                         float2 far_63_1 = fma_f32x2_rn_noftz(w_31, make_float2(nl, nl), make_float2(sdl, sdl));
                                         unsigned int lo_0 = __as_u32(make_float2(max_noftz(near_63_1.x, far_63_1.x), max_noftz(near_63_1.y, far_63_1.y)).x) | __as_u32(_cvt_f32_6.x) & 2147483648u;
                                         unsigned int hi_0 = __as_u32(make_float2(max_noftz(near_63_1.x, far_63_1.x), max_noftz(near_63_1.y, far_63_1.y)).y) | __as_u32(_cvt_f32_6.y) & 2147483648u;
@@ -5599,50 +6298,132 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         float2 q_31 = make_float2(((_cvt_f32_5.x < 0.0f) ? 1.0f : p_31.x), ((_cvt_f32_5.y < 0.0f) ? 1.0f : p_31.y));
                                         float2 post = make_float2(((_cvt_f32_5.x < 0.0f) ? p_31.x : 1.0f), ((_cvt_f32_5.y < 0.0f) ? p_31.y : 1.0f));
                                         float2 inner = fma_f32x2_rn_noftz(bng, mul_f32x2_noftz(d1_31, q_31), mul_f32x2_noftz(mul_f32x2_noftz(e_31, make_float2(4.0f, 4.0f)), d2_31));
-                                        float2 _f32x2_mul_a_1069 = mul_f32x2_noftz(mul_f32x2_noftz(m1, lnu), mul_f32x2_noftz(dw_31, inner));
+                                        float2 _f32x2_mul_a_1071 = mul_f32x2_noftz(mul_f32x2_noftz(m1, lnu), mul_f32x2_noftz(dw_31, inner));
                                         float2 dg;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&dg) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1069), "l"(*(const unsigned long long*)&post));
-                                        float2 _f32x2_mul_a_1070 = mul_f32x2_noftz(mul_f32x2_noftz(m1, bng), mul_f32x2_noftz(mul_f32x2_noftz(w_31, make_float2(4.0f, 4.0f)), d12_31));
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&dg) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1071), "l"(*(const unsigned long long*)&post));
+                                        float2 _f32x2_mul_a_1072 = mul_f32x2_noftz(mul_f32x2_noftz(m1, bng), mul_f32x2_noftz(mul_f32x2_noftz(w_31, make_float2(4.0f, 4.0f)), d12_31));
                                         float2 du;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&du) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1070), "l"(*(const unsigned long long*)&post));
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&du) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1072), "l"(*(const unsigned long long*)&post));
                                         float2 near_64 = fma_f32x2_rn_noftz(t_31, e_31, t_31);
                                         float2 far_64 = fma_f32x2_rn_noftz(e_31, make_float2(-2.88539f, -2.88539f), make_float2(2.8853915f, 2.8853915f));
-                                        float _abs_1072;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1072) : "f"(near_64.x));
-                                        float _min_1071;
-                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1071) : "f"(_abs_1072), "f"(far_64.x));
                                         float _abs_1074;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1074) : "f"(near_64.y));
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1074) : "f"(near_64.x));
                                         float _min_1073;
-                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1073) : "f"(_abs_1074), "f"(far_64.y));
-                                        float2 hg = make_float2(_min_1071, _min_1073);
+                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1073) : "f"(_abs_1074), "f"(far_64.x));
+                                        float _abs_1076;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1076) : "f"(near_64.y));
+                                        float _min_1075;
+                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1075) : "f"(_abs_1076), "f"(far_64.y));
+                                        float2 hg = make_float2(_min_1073, _min_1075);
                                         float2 near_65 = fma_f32x2_rn_noftz(u_31, w_31, u_31);
                                         float2 far_65 = fma_f32x2_rn_noftz(w_31, make_float2(-2.88539f, -2.88539f), make_float2(2.8853915f, 2.8853915f));
-                                        float _abs_1076;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1076) : "f"(near_65.x));
-                                        float _min_1075;
-                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1075) : "f"(_abs_1076), "f"(far_65.x));
                                         float _abs_1078;
-                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1078) : "f"(near_65.y));
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1078) : "f"(near_65.x));
                                         float _min_1077;
-                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1077) : "f"(_abs_1078), "f"(far_65.y));
-                                        float2 hu = make_float2(_min_1075, _min_1077);
-                                        float _rcp_1079 = approx_rcp(mul_f32x2_noftz(d12_31, fma_f32x2_rn_noftz(w_31, make_float2(kk, kk), make_float2(kk, kk))).x);
-                                        float _rcp_1080 = approx_rcp(mul_f32x2_noftz(d12_31, fma_f32x2_rn_noftz(w_31, make_float2(kk, kk), make_float2(kk, kk))).y);
-                                        float2 r_64_1 = make_float2(_rcp_1079, _rcp_1080);
+                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1077) : "f"(_abs_1078), "f"(far_65.x));
+                                        float _abs_1080;
+                                        asm("abs.f32 %0, %1;" : "=f"(_abs_1080) : "f"(near_65.y));
+                                        float _min_1079;
+                                        asm("min.f32 %0, %1, %2;" : "=f"(_min_1079) : "f"(_abs_1080), "f"(far_65.y));
+                                        float2 hu = make_float2(_min_1077, _min_1079);
+                                        float _rcp_1081 = approx_rcp(mul_f32x2_noftz(d12_31, fma_f32x2_rn_noftz(w_31, make_float2(kk, kk), make_float2(kk, kk))).x);
+                                        float _rcp_1082 = approx_rcp(mul_f32x2_noftz(d12_31, fma_f32x2_rn_noftz(w_31, make_float2(kk, kk), make_float2(kk, kk))).y);
+                                        float2 r_64_1 = make_float2(_rcp_1081, _rcp_1082);
                                         float2 rk = r_64_1;
-                                        float2 _f32x2_mul_a_1081 = mul_f32x2_noftz(hg, hu);
-                                        float2 _f32x2_mul_b_1082 = mul_f32x2_noftz(rk, post);
+                                        float2 _f32x2_mul_a_1083 = mul_f32x2_noftz(hg, hu);
+                                        float2 _f32x2_mul_b_1084 = mul_f32x2_noftz(rk, post);
                                         float2 habs;
-                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&habs) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1081), "l"(*(const unsigned long long*)&_f32x2_mul_b_1082));
+                                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&habs) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1083), "l"(*(const unsigned long long*)&_f32x2_mul_b_1084));
                                         float2 s = make_float2(__uint_as_float(__as_u32(_cvt_f32_5.x) ^ __as_u32(_cvt_f32_6.x)), __uint_as_float(__as_u32(_cvt_f32_5.y) ^ __as_u32(_cvt_f32_6.y)));
                                         unsigned int lo_1 = __as_u32(habs.x) | __as_u32(s.x) & 2147483648u;
-                                        unsigned int hi_1 = __as_u32(habs.y) | __as_u32(s.y) & 2147483648u;
+                                        unsigned int hi_1_1 = __as_u32(habs.y) | __as_u32(s.y) & 2147483648u;
                                         dgate_packed[pair_15] = __as_u32(__float22bfloat162_rn(dg));
                                         dup_packed[pair_15] = __as_u32(__float22bfloat162_rn(du));
-                                        float2 situ_stored = cake_bf16x2_to_f32x2(__float22bfloat162_rn(make_float2(__uint_as_float(lo_1), __uint_as_float(hi_1))));
-                                        float hidden_x = ((tile_word_2 > 0) ? make_float2(__uint_as_float(lo_1), __uint_as_float(hi_1)).x : situ_stored.x);
-                                        float hidden_y = ((tile_word_2 > 0) ? make_float2(__uint_as_float(lo_1), __uint_as_float(hi_1)).y : situ_stored.y);
+                                        float2 situ_stored = cake_bf16x2_to_f32x2(__float22bfloat162_rn(make_float2(__uint_as_float(lo_1), __uint_as_float(hi_1_1))));
+                                        float hidden_x = situ_stored.x;
+                                        float hidden_y = situ_stored.y;
+                                        if (tile_word_2 > 0) {
+                                            float2 h = make_float2(__uint_as_float(words_16[pair_15] << 16), __uint_as_float(words_16[pair_15] & 4294901760u));
+                                            float2 s_0 = add_f32x2_noftz(h, make_float2(__uint_as_float(gate_lo[pair_15] << 16), __uint_as_float(gate_lo[pair_15] & 4294901760u)));
+                                            float2 lo_g = make_float2((((words_16[pair_15] & 32640) != 32640) ? s_0.x : h.x), (((words_16[pair_15] & 2139095040) != 2139095040) ? s_0.y : h.y));
+                                            float2 h_0 = make_float2(__uint_as_float(words_0[pair_15] << 16), __uint_as_float(words_0[pair_15] & 4294901760u));
+                                            float2 s_1 = add_f32x2_noftz(h_0, make_float2(__uint_as_float(up_lo[pair_15] << 16), __uint_as_float(up_lo[pair_15] & 4294901760u)));
+                                            float2 lo_u = make_float2((((words_0[pair_15] & 32640) != 32640) ? s_1.x : h_0.x), (((words_0[pair_15] & 2139095040) != 2139095040) ? s_1.y : h_0.y));
+                                            float _abs_1085;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1085) : "f"(lo_g.x));
+                                            float _abs_1086;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1086) : "f"(lo_g.y));
+                                            float2 _f32x2_mul_a_1087 = make_float2(_abs_1085, _abs_1086);
+                                            float2 _f32x2_mul_b_1088 = make_float2(k1, k1);
+                                            float2 t_31_1;
+                                            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&t_31_1) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1087), "l"(*(const unsigned long long*)&_f32x2_mul_b_1088));
+                                            float _abs_1089;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1089) : "f"(lo_u.x));
+                                            float _abs_1090;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1090) : "f"(lo_u.y));
+                                            float2 _f32x2_mul_a_1091 = make_float2(_abs_1089, _abs_1090);
+                                            float2 _f32x2_mul_b_1092 = make_float2(k2, k2);
+                                            float2 u_31_1;
+                                            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&u_31_1) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1091), "l"(*(const unsigned long long*)&_f32x2_mul_b_1092));
+                                            float _exp2_1093 = approx_exp2(t_31_1.x);
+                                            float _exp2_1094 = approx_exp2(t_31_1.y);
+                                            float2 e_31_1 = make_float2(_exp2_1093, _exp2_1094);
+                                            float _exp2_1095 = approx_exp2(u_31_1.x);
+                                            float _exp2_1096 = approx_exp2(u_31_1.y);
+                                            float2 w_31_1 = make_float2(_exp2_1095, _exp2_1096);
+                                            float _abs_1097;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1097) : "f"(lo_g.x));
+                                            float _abs_1098;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1098) : "f"(lo_g.y));
+                                            float2 _f32x2_mul_a_1099 = make_float2(_abs_1097, _abs_1098);
+                                            float2 _f32x2_mul_b_1100 = make_float2(-0.7213475f, -0.7213475f);
+                                            float2 th_31_1;
+                                            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&th_31_1) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1099), "l"(*(const unsigned long long*)&_f32x2_mul_b_1100));
+                                            float _exp2_1101 = approx_exp2(th_31_1.x);
+                                            float _exp2_1102 = approx_exp2(th_31_1.y);
+                                            float2 ph_31_1 = make_float2(_exp2_1101, _exp2_1102);
+                                            float2 p_31_1 = make_float2(mul_f32_rn_noftz(ph_31_1.x, ph_31_1.x), mul_f32_rn_noftz(ph_31_1.y, ph_31_1.y));
+                                            float2 d1_31_1 = add_f32x2_noftz(make_float2(1.0f, 1.0f), e_31_1);
+                                            float2 d2_31_1 = add_f32x2_noftz(make_float2(1.0f, 1.0f), p_31_1);
+                                            float2 dw_31_1 = add_f32x2_noftz(make_float2(1.0f, 1.0f), w_31_1);
+                                            float2 ns_31 = make_float2(((lo_g.x < 0.0f) ? p_31_1.x : 1.0f), ((lo_g.y < 0.0f) ? p_31_1.y : 1.0f));
+                                            float2 d12_31_1 = fma_f32x2_rn_noftz(p_31_1, d1_31_1, d1_31_1);
+                                            float _rcp_1103 = approx_rcp(mul_f32x2_noftz(d12_31_1, fma_f32x2_rn_noftz(w_31_1, make_float2(kk, kk), make_float2(kk, kk))).x);
+                                            float _rcp_1104 = approx_rcp(mul_f32x2_noftz(d12_31_1, fma_f32x2_rn_noftz(w_31_1, make_float2(kk, kk), make_float2(kk, kk))).y);
+                                            float2 r_66 = make_float2(_rcp_1103, _rcp_1104);
+                                            float2 r_65 = r_66;
+                                            float2 q_31_1;
+                                            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&q_31_1) : "l"(*(const unsigned long long*)&r_65), "l"(*(const unsigned long long*)&ns_31));
+                                            float2 near_66 = fma_f32x2_rn_noftz(t_31_1, e_31_1, t_31_1);
+                                            float2 far_66 = fma_f32x2_rn_noftz(e_31_1, make_float2(-2.88539f, -2.88539f), make_float2(2.8853915f, 2.8853915f));
+                                            float2 near_67 = fma_f32x2_rn_noftz(u_31_1, w_31_1, u_31_1);
+                                            float2 far_67 = fma_f32x2_rn_noftz(w_31_1, make_float2(-2.88539f, -2.88539f), make_float2(2.8853915f, 2.8853915f));
+                                            float _abs_1106;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1106) : "f"(near_66.x));
+                                            float _min_1105;
+                                            asm("min.f32 %0, %1, %2;" : "=f"(_min_1105) : "f"(_abs_1106), "f"(far_66.x));
+                                            float _abs_1108;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1108) : "f"(near_66.y));
+                                            float _min_1107;
+                                            asm("min.f32 %0, %1, %2;" : "=f"(_min_1107) : "f"(_abs_1108), "f"(far_66.y));
+                                            float2 _f32x2_mul_a_1109 = make_float2(_min_1105, _min_1107);
+                                            float _abs_1111;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1111) : "f"(near_67.x));
+                                            float _min_1110;
+                                            asm("min.f32 %0, %1, %2;" : "=f"(_min_1110) : "f"(_abs_1111), "f"(far_67.x));
+                                            float _abs_1113;
+                                            asm("abs.f32 %0, %1;" : "=f"(_abs_1113) : "f"(near_67.y));
+                                            float _min_1112;
+                                            asm("min.f32 %0, %1, %2;" : "=f"(_min_1112) : "f"(_abs_1113), "f"(far_67.y));
+                                            float2 _f32x2_mul_b_1114 = make_float2(_min_1110, _min_1112);
+                                            float2 gu_31;
+                                            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&gu_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_1109), "l"(*(const unsigned long long*)&_f32x2_mul_b_1114));
+                                            unsigned int lo_2 = __as_u32(mul_f32x2_noftz(gu_31, q_31_1).x) | __as_u32(make_float2(__uint_as_float(__as_u32(lo_g.x) ^ __as_u32(lo_u.x)), __uint_as_float(__as_u32(lo_g.y) ^ __as_u32(lo_u.y))).x) & 2147483648u;
+                                            unsigned int hi_2_1 = __as_u32(mul_f32x2_noftz(gu_31, q_31_1).y) | __as_u32(make_float2(__uint_as_float(__as_u32(lo_g.x) ^ __as_u32(lo_u.x)), __uint_as_float(__as_u32(lo_g.y) ^ __as_u32(lo_u.y))).y) & 2147483648u;
+                                            float2 lo_h = make_float2(__uint_as_float(lo_2), __uint_as_float(hi_2_1));
+                                            hidden_x = lo_h.x;
+                                            hidden_y = lo_h.y;
+                                        }
                                         router_gradient = router_gradient + (_cvt_f32_7.x * hidden_x + _cvt_f32_7.y * hidden_y);
                                     }
                                     asm volatile("st.shared.v2.b32 [%0], {%1,%2};" :: "r"(address_18), "r"(dgate_packed[0]), "r"(dgate_packed[1]) : "memory");
@@ -5660,18 +6441,18 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 __syncthreads();
                                 if (tid == 0) {
                                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                    tma_store_5d((&dg_sw_r), 0, (row_18 - macro_row_offset_1) * 128, col_13 * 2, 0, 0, sw_gate_addr + (unsigned int)(stage_4 * 32768));
+                                    tma_store_5d((&dg_sw_r), 0, (row_22 - macro_row_offset_1) * 128, col_13 * 2, 0, 0, sw_gate_addr + (unsigned int)(stage_4 * 32768));
                                     asm volatile("cp.async.bulk.commit_group;");
                                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                    tma_store_5d((&du_sw_r), 0, (row_18 - macro_row_offset_1) * 128, col_13 * 2, 0, 0, sw_up_addr + (unsigned int)(stage_4 * 32768));
+                                    tma_store_5d((&du_sw_r), 0, (row_22 - macro_row_offset_1) * 128, col_13 * 2, 0, 0, sw_up_addr + (unsigned int)(stage_4 * 32768));
                                     asm volatile("cp.async.bulk.commit_group;");
                                     if (tiles > index_4 + 2) {
                                         asm volatile("cp.async.bulk.wait_group.read 0;");
                                         int col_blocks_0_3 = intermediate / 128;
-                                        int row_0 = (first_tile_1 + index_4 + 2) / col_blocks_0_3;
+                                        int row_12_1 = (first_tile_1 + index_4 + 2) / col_blocks_0_3;
                                         int col_0 = (first_tile_1 + index_4 + 2) % col_blocks_0_3;
                                         mbarrier_arrive_expect_tx(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + index_4 + 2) % 2)) * 8, 98304);
-                                        int parent_2 = row_0 / 2 * (intermediate / 256) + col_0 / 2;
+                                        int parent_2 = row_12_1 / 2 * (intermediate / 256) + col_0 / 2;
                                         int poll_10_first;
                                         asm volatile("ld.relaxed.gpu.s32 %0, [%1];" : "=r"(poll_10_first) : "l"(dh_ready + parent_2) : "memory");
                                         int poll_10 = poll_10_first;
@@ -5698,15 +6479,15 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         asm volatile(
                                             "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                             " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                            :: "r"(sw_dh_addr + (unsigned int)((swiglu_seq + index_4 + 2) % 2 * 32768)), "l"((&dh_sw_r)), "r"(0), "r"((row_0 - macro_row_offset_1) * 128), "r"(col_0 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + index_4 + 2) % 2)) * 8) : "memory");
+                                            :: "r"(sw_dh_addr + (unsigned int)((swiglu_seq + index_4 + 2) % 2 * 32768)), "l"((&dh_sw_r)), "r"(0), "r"((row_12_1 - macro_row_offset_1) * 128), "r"(col_0 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + index_4 + 2) % 2)) * 8) : "memory");
                                         asm volatile(
                                             "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                             " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                            :: "r"(sw_gate_addr + (unsigned int)((swiglu_seq + index_4 + 2) % 2 * 32768)), "l"((&gate_sw_r)), "r"(0), "r"((row_0 - macro_row_offset_1) * 128), "r"(col_0 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + index_4 + 2) % 2)) * 8) : "memory");
+                                            :: "r"(sw_gate_addr + (unsigned int)((swiglu_seq + index_4 + 2) % 2 * 32768)), "l"((&gate_sw_r)), "r"(0), "r"((row_12_1 - macro_row_offset_1) * 128), "r"(col_0 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + index_4 + 2) % 2)) * 8) : "memory");
                                         asm volatile(
                                             "cp.async.bulk.tensor.5d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"
                                             " [%0], [%1, {%2, %3, %4, %5, %6}], [%7];"
-                                            :: "r"(sw_up_addr + (unsigned int)((swiglu_seq + index_4 + 2) % 2 * 32768)), "l"((&up_sw_r)), "r"(0), "r"((row_0 - macro_row_offset_1) * 128), "r"(col_0 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + index_4 + 2) % 2)) * 8) : "memory");
+                                            :: "r"(sw_up_addr + (unsigned int)((swiglu_seq + index_4 + 2) % 2 * 32768)), "l"((&up_sw_r)), "r"(0), "r"((row_12_1 - macro_row_offset_1) * 128), "r"(col_0 * 2), "r"(0), "r"(0), "r"(swiglu_arrived_addr + ((int)((unsigned int)(swiglu_seq + index_4 + 2) % 2)) * 8) : "memory");
                                     }
                                 }
                                 __syncthreads();
@@ -5740,31 +6521,31 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             int first_3 = 0;
                             int first_block_3 = (tile_word_2 * (macro_size / mini_size) + tile_word_3) * (mini_size / 256);
                             int end_block_3 = ((first_block_3 + mini_size / 256) < (tokens / 256) ? (first_block_3 + mini_size / 256) : (tokens / 256));
-                            int block_8 = first_block_3;
+                            int block_20 = first_block_3;
                             uint32_t fast_div_q_9 = (dx_col_blocks_div.divisor != 1) ? (__umulhi((uint32_t)((unsigned int)tile_word_1), dx_col_blocks_div.multiplier) >> dx_col_blocks_div.shift_right) : (uint32_t)((unsigned int)tile_word_1);
                             uint32_t fast_div_r_9 = (uint32_t)((unsigned int)tile_word_1) - fast_div_q_9 * (uint32_t)(dx_col_blocks_div.divisor);
-                            block_8 = first_block_3 + (int)fast_div_q_9;
-                            if (block_8 < end_block_3) {
-                                int index_6 = counts[3 * experts + block_8];
+                            block_20 = first_block_3 + (int)fast_div_q_9;
+                            if (block_20 < end_block_3) {
+                                int index_6 = counts[3 * experts + block_20];
                                 int offset_11 = counts[experts + index_6] / 256;
                                 int first_row_9 = ((first_block_3) > (offset_11) ? (first_block_3) : (offset_11));
-                                int _min_1083 = ((end_block_3) < (offset_11 + counts[index_6] / 256) ? (end_block_3) : (offset_11 + counts[index_6] / 256));
-                                int rows_10 = _min_1083 - first_row_9;
+                                int _min_1115 = ((end_block_3) < (offset_11 + counts[index_6] / 256) ? (end_block_3) : (offset_11 + counts[index_6] / 256));
+                                int rows_10 = _min_1115 - first_row_9;
                                 int supergroup_3 = (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6) / (rows_10 * 8);
                                 int full_cols_3 = col_blocks_6 / 8 * 8;
-                                int row_19 = 0;
+                                int row_23 = 0;
                                 int col_14 = 0;
                                 if (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6 < rows_10 * full_cols_3) {
-                                    row_19 = (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6) % (rows_10 * 8) / 8;
+                                    row_23 = (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6) % (rows_10 * 8) / 8;
                                     col_14 = supergroup_3 * 8 + (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6) % 8;
                                 } else {
-                                    row_19 = (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6 - rows_10 * full_cols_3) / (col_blocks_6 - full_cols_3);
+                                    row_23 = (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6 - rows_10 * full_cols_3) / (col_blocks_6 - full_cols_3);
                                     col_14 = full_cols_3 + (tile_word_1 - (first_row_9 - first_block_3) * col_blocks_6 - rows_10 * full_cols_3) % (col_blocks_6 - full_cols_3);
                                 }
                                 if ((supergroup_3 & 1) != 0) {
-                                    row_19 = rows_10 - row_19 - 1;
+                                    row_23 = rows_10 - row_23 - 1;
                                 }
-                                x_33 = first_row_9 + row_19 - tile_word_2 * (macro_size / 256);
+                                x_33 = first_row_9 + row_23 - tile_word_2 * (macro_size / 256);
                                 y_3 = col_14;
                                 expert_3 = index_6;
                             }
@@ -5797,8 +6578,8 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 }
                                                 asm volatile("fence.acquire.gpu;" ::: "memory");
                                             }
-                                            int _min_1084 = ((mini_size) < (tokens - global_mini_5 * mini_size) ? (mini_size) : (tokens - global_mini_5 * mini_size));
-                                            int mini_rows_7 = ((0) > (_min_1084) ? (0) : (_min_1084));
+                                            int _min_1116 = ((mini_size) < (tokens - global_mini_5 * mini_size) ? (mini_size) : (tokens - global_mini_5 * mini_size));
+                                            int mini_rows_7 = ((0) > (_min_1116) ? (0) : (_min_1116));
                                             int required_4 = (mini_rows_7 + 127) / 128 * ((intermediate + 511) / 512);
                                         }
                                         #pragma unroll 1
@@ -5848,8 +6629,8 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         if (elect_sync()) {
                                             int head_3 = ((3) < (iterations_3) ? (3) : (iterations_3));
                                             int tail_4 = 0;
-                                            int _min_1085 = ((3) < (iterations_3 - head_3) ? (3) : (iterations_3 - head_3));
-                                            tail_4 = _min_1085;
+                                            int _min_1117 = ((3) < (iterations_3 - head_3) ? (3) : (iterations_3 - head_3));
+                                            tail_4 = _min_1117;
                                             int _stage_output_finished_6 = (int)((unsigned int)gemm_acc_tiles % 2);
                                             int _parity_output_finished_6 = (int)((unsigned int)gemm_acc_tiles / 2 % 2) ^ 1;
                                             mbarrier_wait(output_finished_addr + (_stage_output_finished_6) * 8, _parity_output_finished_6);
@@ -5861,11 +6642,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 int _parity_gemm_arrived_9 = (int)((unsigned int)(gemm_wide + idx_19) / 4 % 2);
                                                 mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_9) * 8, _parity_gemm_arrived_9);
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1086 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_19) % 4) * 1024;
-                                                int _smem_desc_lo_1087 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_19) % 4) * 1024;
+                                                int _smem_desc_lo_1118 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_19) % 4) * 1024;
+                                                int _smem_desc_lo_1119 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_19) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1086 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_19) % 4) * 1024;
-                                                int _smem_desc_lo_1087 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_19) % 4) * 1024;
+                                                int _smem_desc_lo_1118 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_19) % 4) * 1024;
+                                                int _smem_desc_lo_1119 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_19) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -5900,7 +6681,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1086), "r"(_smem_desc_lo_1087), "r"(tmem_accumulator), "r"(((idx_19 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1118), "r"(_smem_desc_lo_1119), "r"(tmem_accumulator), "r"(((idx_19 == 0) ? 0 : 1)) : "memory");
                                             }
                                             int _stage_output_finished_7 = (int)((unsigned int)(gemm_acc_tiles + 1) % 2);
                                             int _parity_output_finished_7 = (int)((unsigned int)(gemm_acc_tiles + 1) / 2 % 2) ^ 1;
@@ -5909,11 +6690,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             #pragma unroll 1
                                             for (int idx_20 = 0; idx_20 < head_3; idx_20++) {
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1088 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_20) % 4) * 1024;
-                                                int _smem_desc_lo_1089 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_20) % 4) * 1024;
+                                                int _smem_desc_lo_1120 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_20) % 4) * 1024;
+                                                int _smem_desc_lo_1121 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_20) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1088 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_20) % 4) * 1024;
-                                                int _smem_desc_lo_1089 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_20) % 4) * 1024;
+                                                int _smem_desc_lo_1120 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_20) % 4) * 1024;
+                                                int _smem_desc_lo_1121 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_20) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -5948,7 +6729,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1088), "r"(_smem_desc_lo_1089), "r"((tmem_accumulator + (256))), "r"(((idx_20 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1120), "r"(_smem_desc_lo_1121), "r"((tmem_accumulator + (256))), "r"(((idx_20 == 0) ? 0 : 1)) : "memory");
                                                 tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_20) % 4)) * 8, (uint16_t)(3));
                                             }
                                             #pragma unroll 1
@@ -5958,11 +6739,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 int _parity_gemm_arrived_10 = (int)((unsigned int)(gemm_wide + idx_21) / 4 % 2);
                                                 mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_10) * 8, _parity_gemm_arrived_10);
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1090 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_21) % 4) * 1024;
-                                                int _smem_desc_lo_1091 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1122 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1123 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1090 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_21) % 4) * 1024;
-                                                int _smem_desc_lo_1091 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1122 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1123 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -5997,13 +6778,13 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1090), "r"(_smem_desc_lo_1091), "r"(tmem_accumulator), "r"(((idx_21 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1122), "r"(_smem_desc_lo_1123), "r"(tmem_accumulator), "r"(((idx_21 == 0) ? 0 : 1)) : "memory");
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1092 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_21) % 4) * 1024;
-                                                int _smem_desc_lo_1093 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1124 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1125 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1092 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_21) % 4) * 1024;
-                                                int _smem_desc_lo_1093 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1124 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_21) % 4) * 1024;
+                                                int _smem_desc_lo_1125 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_21) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6038,7 +6819,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1092), "r"(_smem_desc_lo_1093), "r"((tmem_accumulator + (256))), "r"(((idx_21 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1124), "r"(_smem_desc_lo_1125), "r"((tmem_accumulator + (256))), "r"(((idx_21 == 0) ? 0 : 1)) : "memory");
                                                 tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_21) % 4)) * 8, (uint16_t)(3));
                                             }
                                             #pragma unroll 1
@@ -6048,11 +6829,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 int _parity_gemm_arrived_11 = (int)((unsigned int)(gemm_wide + idx_22) / 4 % 2);
                                                 mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_11) * 8, _parity_gemm_arrived_11);
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1094 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_22) % 4) * 1024;
-                                                int _smem_desc_lo_1095 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_22) % 4) * 1024;
+                                                int _smem_desc_lo_1126 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_22) % 4) * 1024;
+                                                int _smem_desc_lo_1127 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_22) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1094 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_22) % 4) * 1024;
-                                                int _smem_desc_lo_1095 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_22) % 4) * 1024;
+                                                int _smem_desc_lo_1126 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_22) % 4) * 1024;
+                                                int _smem_desc_lo_1127 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_22) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6087,17 +6868,17 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1094), "r"(_smem_desc_lo_1095), "r"(tmem_accumulator), "r"(((idx_22 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1126), "r"(_smem_desc_lo_1127), "r"(tmem_accumulator), "r"(((idx_22 == 0) ? 0 : 1)) : "memory");
                                             }
                                             tcgen05_commit_cg2_multicast(output_arrived_addr, (uint16_t)(3));
                                             #pragma unroll 1
                                             for (int idx_23 = iterations_3 - tail_4; idx_23 < iterations_3; idx_23++) {
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1096 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_23) % 4) * 1024;
-                                                int _smem_desc_lo_1097 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_23) % 4) * 1024;
+                                                int _smem_desc_lo_1128 = (((a_nt_addr) >> 4) & 0x7FFF) + ((gemm_wide + idx_23) % 4) * 1024;
+                                                int _smem_desc_lo_1129 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_23) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1096 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_23) % 4) * 1024;
-                                                int _smem_desc_lo_1097 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_23) % 4) * 1024;
+                                                int _smem_desc_lo_1128 = (((a_nt_addr) >> 4) & 0x3FFF) + ((gemm_wide + idx_23) % 4) * 1024;
+                                                int _smem_desc_lo_1129 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_23) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6132,7 +6913,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1096), "r"(_smem_desc_lo_1097), "r"((tmem_accumulator + (256))), "r"(((idx_23 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1128), "r"(_smem_desc_lo_1129), "r"((tmem_accumulator + (256))), "r"(((idx_23 == 0) ? 0 : 1)) : "memory");
                                                 tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_23) % 4)) * 8, (uint16_t)(3));
                                             }
                                             tcgen05_commit_cg2_multicast(output_arrived_addr + 8, (uint16_t)(3));
@@ -6143,10 +6924,10 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     mbarrier_wait(output_arrived_addr, _parity_output_arrived_6);
                                     unsigned int packed_9[128];
                                     #pragma unroll
-                                    for (int chunk_12 = 0; chunk_12 < 8; chunk_12++) {
+                                    for (int chunk_16 = 0; chunk_16 < 8; chunk_16++) {
                                         #pragma unroll
                                         for (int sub_6 = 0; sub_6 < 2; sub_6++) {
-                                            unsigned int address_19 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_6 * 16 << 16) + (unsigned int)(chunk_12 * 32);
+                                            unsigned int address_19 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_6 * 16 << 16) + (unsigned int)(chunk_16 * 32);
                                             float _tmem_load_16[16];
                                             asm volatile(
                                                 "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -6155,7 +6936,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 : "r"(address_19));
                                             #pragma unroll
                                             for (int pair_16 = 0; pair_16 < 8; pair_16++) {
-                                                packed_9[chunk_12 * 16 + sub_6 * 8 + pair_16] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_16[pair_16 * 2], _tmem_load_16[pair_16 * 2 + 1])));
+                                                packed_9[chunk_16 * 16 + sub_6 * 8 + pair_16] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_16[pair_16 * 2], _tmem_load_16[pair_16 * 2 + 1])));
                                             }
                                         }
                                     }
@@ -6172,12 +6953,12 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     if (tid == 0) {
                                         int previous_offset_5 = (tile_word_2 + 1) * macro_size;
                                         int output_row_3 = x_33 * 256 + cta_rank_0 * 128;
-                                        int _min_1098 = ((macro_size) < (tokens - previous_offset_5) ? (macro_size) : (tokens - previous_offset_5));
-                                        if (output_row_3 < _min_1098) {
+                                        int _min_1130 = ((macro_size) < (tokens - previous_offset_5) ? (macro_size) : (tokens - previous_offset_5));
+                                        if (output_row_3 < _min_1130) {
                                         }
                                     }
                                     #pragma unroll
-                                    for (int chunk_13 = 0; chunk_13 < 8; chunk_13++) {
+                                    for (int chunk_17 = 0; chunk_17 < 8; chunk_17++) {
                                         if (tid == 0) {
                                             asm volatile("cp.async.bulk.wait_group.read 2;");
                                         }
@@ -6188,21 +6969,21 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         for (int half_7 = 0; half_7 < 2; half_7++) {
                                             #pragma unroll
                                             for (int col_tile_6 = 0; col_tile_6 < 2; col_tile_6++) {
-                                                int row_20 = warp_0_7 * 32 + half_7 * 16 + lane_8 % 16;
+                                                int row_24 = warp_0_7 * 32 + half_7 * 16 + lane_8 % 16;
                                                 int col_15 = col_tile_6 * 16 + lane_8 / 16 * 8;
-                                                unsigned int address_20 = d_smem_addr + (unsigned int)(chunk_13 % 3 * 8192) + (unsigned int)((row_20 * 32 + col_15) * 2);
+                                                unsigned int address_20 = d_smem_addr + (unsigned int)(chunk_17 % 3 * 8192) + (unsigned int)((row_24 * 32 + col_15) * 2);
                                                 address_20 = address_20 ^ (address_20 & 511) >> 7 << 4;
-                                                int offset_12 = chunk_13 * 16 + half_7 * 8 + col_tile_6 * 4;
-                                                uint32_t _stmatrix_addr_1099 = static_cast<uint32_t>(address_20);
+                                                int offset_12 = chunk_17 * 16 + half_7 * 8 + col_tile_6 * 4;
+                                                uint32_t _stmatrix_addr_1131 = static_cast<uint32_t>(address_20);
                                                 asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
-                                                    :: "r"(_stmatrix_addr_1099), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12])), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12 + 3]))
+                                                    :: "r"(_stmatrix_addr_1131), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12])), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_9[offset_12 + 3]))
                                                     : "memory");
                                             }
                                         }
                                         asm volatile("barrier.sync 1, 128;" ::: "memory");
                                         if (tid == 0) {
                                             asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                            tma_store_5d((&dx_r), 0, x_33 * 256 + cta_rank_0 * 128, y_3 * 2 * 8 + chunk_13, 0, 0, d_smem_addr + (unsigned int)(chunk_13 % 3 * 8192));
+                                            tma_store_5d((&dx_r), 0, x_33 * 256 + cta_rank_0 * 128, y_3 * 2 * 8 + chunk_17, 0, 0, d_smem_addr + (unsigned int)(chunk_17 % 3 * 8192));
                                             asm volatile("cp.async.bulk.commit_group;");
                                         }
                                     }
@@ -6211,10 +6992,10 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                     if (has_hi_3 != 0) {
                                         unsigned int packed_0_3[128];
                                         #pragma unroll
-                                        for (int chunk_14 = 0; chunk_14 < 8; chunk_14++) {
+                                        for (int chunk_18 = 0; chunk_18 < 8; chunk_18++) {
                                             #pragma unroll
                                             for (int sub_7 = 0; sub_7 < 2; sub_7++) {
-                                                unsigned int address_21 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_7 * 16 << 16) + 256 + (unsigned int)(chunk_14 * 32);
+                                                unsigned int address_21 = taddr_1 + (unsigned int)(tid / 32 * 32 + sub_7 * 16 << 16) + 256 + (unsigned int)(chunk_18 * 32);
                                                 float _tmem_load_17[16];
                                                 asm volatile(
                                                     "tcgen05.ld.sync.aligned.16x256b.x4.b32"
@@ -6223,7 +7004,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     : "r"(address_21));
                                                 #pragma unroll
                                                 for (int pair_17 = 0; pair_17 < 8; pair_17++) {
-                                                    packed_0_3[chunk_14 * 16 + sub_7 * 8 + pair_17] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_17[pair_17 * 2], _tmem_load_17[pair_17 * 2 + 1])));
+                                                    packed_0_3[chunk_18 * 16 + sub_7 * 8 + pair_17] = __as_u32(__float22bfloat162_rn(make_float2(_tmem_load_17[pair_17 * 2], _tmem_load_17[pair_17 * 2 + 1])));
                                                 }
                                             }
                                         }
@@ -6238,7 +7019,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             }
                                         }
                                         #pragma unroll
-                                        for (int chunk_15 = 0; chunk_15 < 8; chunk_15++) {
+                                        for (int chunk_19 = 0; chunk_19 < 8; chunk_19++) {
                                             if (tid == 0) {
                                                 asm volatile("cp.async.bulk.wait_group.read 2;");
                                             }
@@ -6249,21 +7030,21 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             for (int half_8 = 0; half_8 < 2; half_8++) {
                                                 #pragma unroll
                                                 for (int col_tile_7 = 0; col_tile_7 < 2; col_tile_7++) {
-                                                    int row_21 = warp_0_8 * 32 + half_8 * 16 + lane_9 % 16;
+                                                    int row_25 = warp_0_8 * 32 + half_8 * 16 + lane_9 % 16;
                                                     int col_16 = col_tile_7 * 16 + lane_9 / 16 * 8;
-                                                    unsigned int address_22 = d_smem_addr + (unsigned int)((8 + chunk_15) % 3 * 8192) + (unsigned int)((row_21 * 32 + col_16) * 2);
+                                                    unsigned int address_22 = d_smem_addr + (unsigned int)((8 + chunk_19) % 3 * 8192) + (unsigned int)((row_25 * 32 + col_16) * 2);
                                                     address_22 = address_22 ^ (address_22 & 511) >> 7 << 4;
-                                                    int offset_13 = chunk_15 * 16 + half_8 * 8 + col_tile_7 * 4;
-                                                    uint32_t _stmatrix_addr_1100 = static_cast<uint32_t>(address_22);
+                                                    int offset_13 = chunk_19 * 16 + half_8 * 8 + col_tile_7 * 4;
+                                                    uint32_t _stmatrix_addr_1132 = static_cast<uint32_t>(address_22);
                                                     asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
-                                                        :: "r"(_stmatrix_addr_1100), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13 + 3]))
+                                                        :: "r"(_stmatrix_addr_1132), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&packed_0_3[offset_13 + 3]))
                                                         : "memory");
                                                 }
                                             }
                                             asm volatile("barrier.sync 1, 128;" ::: "memory");
                                             if (tid == 0) {
                                                 asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                                                tma_store_5d((&dx_r), 0, x_33 * 256 + cta_rank_0 * 128, (y_3 * 2 + 1) * 8 + chunk_15, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_15) % 3 * 8192));
+                                                tma_store_5d((&dx_r), 0, x_33 * 256 + cta_rank_0 * 128, (y_3 * 2 + 1) * 8 + chunk_19, 0, 0, d_smem_addr + (unsigned int)((8 + chunk_19) % 3 * 8192));
                                                 asm volatile("cp.async.bulk.commit_group;");
                                             }
                                         }
@@ -6333,28 +7114,28 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             int offset_14 = counts[experts + expert_idx];
                             int real = counts[2 * experts + expert_idx];
                             real = (real + 64 - 1) / 64 * 64;
-                            int _max_1101 = ((offset_14) > (tile_word_2 * macro_size) ? (offset_14) : (tile_word_2 * macro_size));
-                            k_start_4 = _max_1101;
-                            int _min_1103 = (((tile_word_2 + 1) * macro_size) < (tokens) ? ((tile_word_2 + 1) * macro_size) : (tokens));
-                            int _min_1102 = ((offset_14 + real) < (_min_1103) ? (offset_14 + real) : (_min_1103));
-                            k_end_4 = _min_1102;
+                            int _max_1133 = ((offset_14) > (tile_word_2 * macro_size) ? (offset_14) : (tile_word_2 * macro_size));
+                            k_start_4 = _max_1133;
+                            int _min_1135 = (((tile_word_2 + 1) * macro_size) < (tokens) ? ((tile_word_2 + 1) * macro_size) : (tokens));
+                            int _min_1134 = ((offset_14 + real) < (_min_1135) ? (offset_14 + real) : (_min_1135));
+                            k_end_4 = _min_1134;
                             first_4 = (int)(k_start_4 == offset_14);
                             if (k_start_4 < k_end_4 && local_task < row_blocks * col_blocks_7) {
                                 int supergroup_4 = local_task / (row_blocks * 8);
                                 int full_cols_4 = col_blocks_7 / 8 * 8;
-                                int row_22 = 0;
+                                int row_26 = 0;
                                 int col_17 = 0;
                                 if (local_task < row_blocks * full_cols_4) {
-                                    row_22 = local_task % (row_blocks * 8) / 8;
+                                    row_26 = local_task % (row_blocks * 8) / 8;
                                     col_17 = supergroup_4 * 8 + local_task % 8;
                                 } else {
-                                    row_22 = (local_task - row_blocks * full_cols_4) / (col_blocks_7 - full_cols_4);
+                                    row_26 = (local_task - row_blocks * full_cols_4) / (col_blocks_7 - full_cols_4);
                                     col_17 = full_cols_4 + (local_task - row_blocks * full_cols_4) % (col_blocks_7 - full_cols_4);
                                 }
                                 if ((supergroup_4 & 1) != 0) {
-                                    row_22 = row_blocks - row_22 - 1;
+                                    row_26 = row_blocks - row_26 - 1;
                                 }
-                                x_34 = row_22;
+                                x_34 = row_26;
                                 y_4 = col_17;
                                 expert_4 = expert_idx;
                             }
@@ -6438,8 +7219,8 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         if (elect_sync()) {
                                             int head_4 = ((3) < (iterations_4) ? (3) : (iterations_4));
                                             int tail_5 = 0;
-                                            int _min_1104 = ((3) < (iterations_4 - head_4) ? (3) : (iterations_4 - head_4));
-                                            tail_5 = _min_1104;
+                                            int _min_1136 = ((3) < (iterations_4 - head_4) ? (3) : (iterations_4 - head_4));
+                                            tail_5 = _min_1136;
                                             int _stage_output_finished_8 = (int)((unsigned int)gemm_acc_tiles % 2);
                                             int _parity_output_finished_8 = (int)((unsigned int)gemm_acc_tiles / 2 % 2) ^ 1;
                                             mbarrier_wait(output_finished_addr + (_stage_output_finished_8) * 8, _parity_output_finished_8);
@@ -6451,11 +7232,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 int _parity_gemm_arrived_12 = (int)((unsigned int)(gemm_wide + idx_25) / 4 % 2);
                                                 mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_12) * 8, _parity_gemm_arrived_12);
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1105 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
-                                                int _smem_desc_lo_1106 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
+                                                int _smem_desc_lo_1137 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
+                                                int _smem_desc_lo_1138 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1105 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
-                                                int _smem_desc_lo_1106 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
+                                                int _smem_desc_lo_1137 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
+                                                int _smem_desc_lo_1138 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_25) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6490,7 +7271,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1105), "r"(_smem_desc_lo_1106), "r"(tmem_accumulator), "r"(((idx_25 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1137), "r"(_smem_desc_lo_1138), "r"(tmem_accumulator), "r"(((idx_25 == 0) ? 0 : 1)) : "memory");
                                             }
                                             int _stage_output_finished_9 = (int)((unsigned int)(gemm_acc_tiles + 1) % 2);
                                             int _parity_output_finished_9 = (int)((unsigned int)(gemm_acc_tiles + 1) / 2 % 2) ^ 1;
@@ -6499,11 +7280,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             #pragma unroll 1
                                             for (int idx_26 = 0; idx_26 < head_4; idx_26++) {
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1107 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
-                                                int _smem_desc_lo_1108 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
+                                                int _smem_desc_lo_1139 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
+                                                int _smem_desc_lo_1140 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1107 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
-                                                int _smem_desc_lo_1108 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
+                                                int _smem_desc_lo_1139 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
+                                                int _smem_desc_lo_1140 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_26) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6538,7 +7319,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1107), "r"(_smem_desc_lo_1108), "r"((tmem_accumulator + (256))), "r"(((idx_26 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1139), "r"(_smem_desc_lo_1140), "r"((tmem_accumulator + (256))), "r"(((idx_26 == 0) ? 0 : 1)) : "memory");
                                                 tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_26) % 4)) * 8, (uint16_t)(3));
                                             }
                                             #pragma unroll 1
@@ -6548,11 +7329,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 int _parity_gemm_arrived_13 = (int)((unsigned int)(gemm_wide + idx_27) / 4 % 2);
                                                 mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_13) * 8, _parity_gemm_arrived_13);
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1109 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
-                                                int _smem_desc_lo_1110 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1141 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1142 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1109 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
-                                                int _smem_desc_lo_1110 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1141 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1142 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6587,13 +7368,13 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1109), "r"(_smem_desc_lo_1110), "r"(tmem_accumulator), "r"(((idx_27 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1141), "r"(_smem_desc_lo_1142), "r"(tmem_accumulator), "r"(((idx_27 == 0) ? 0 : 1)) : "memory");
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1111 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
-                                                int _smem_desc_lo_1112 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1143 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1144 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1111 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
-                                                int _smem_desc_lo_1112 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1143 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
+                                                int _smem_desc_lo_1144 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_27) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6628,7 +7409,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1111), "r"(_smem_desc_lo_1112), "r"((tmem_accumulator + (256))), "r"(((idx_27 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1143), "r"(_smem_desc_lo_1144), "r"((tmem_accumulator + (256))), "r"(((idx_27 == 0) ? 0 : 1)) : "memory");
                                                 tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_27) % 4)) * 8, (uint16_t)(3));
                                             }
                                             #pragma unroll 1
@@ -6638,11 +7419,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 int _parity_gemm_arrived_14 = (int)((unsigned int)(gemm_wide + idx_28) / 4 % 2);
                                                 mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_14) * 8, _parity_gemm_arrived_14);
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1113 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
-                                                int _smem_desc_lo_1114 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
+                                                int _smem_desc_lo_1145 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
+                                                int _smem_desc_lo_1146 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1113 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
-                                                int _smem_desc_lo_1114 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
+                                                int _smem_desc_lo_1145 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
+                                                int _smem_desc_lo_1146 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_28) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6677,17 +7458,17 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1113), "r"(_smem_desc_lo_1114), "r"(tmem_accumulator), "r"(((idx_28 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1145), "r"(_smem_desc_lo_1146), "r"(tmem_accumulator), "r"(((idx_28 == 0) ? 0 : 1)) : "memory");
                                             }
                                             tcgen05_commit_cg2_multicast(output_arrived_addr, (uint16_t)(3));
                                             #pragma unroll 1
                                             for (int idx_29 = iterations_4 - tail_5; idx_29 < iterations_4; idx_29++) {
 #if __CUDA_ARCH__ == 1070
-                                                int _smem_desc_lo_1115 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
-                                                int _smem_desc_lo_1116 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
+                                                int _smem_desc_lo_1147 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
+                                                int _smem_desc_lo_1148 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
 #else
-                                                int _smem_desc_lo_1115 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
-                                                int _smem_desc_lo_1116 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
+                                                int _smem_desc_lo_1147 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
+                                                int _smem_desc_lo_1148 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_29) % 4) * 1024;
 #endif
                                                 asm volatile(
             "{\n\t"
@@ -6722,7 +7503,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1115), "r"(_smem_desc_lo_1116), "r"((tmem_accumulator + (256))), "r"(((idx_29 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1147), "r"(_smem_desc_lo_1148), "r"((tmem_accumulator + (256))), "r"(((idx_29 == 0) ? 0 : 1)) : "memory");
                                                 tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_29) % 4)) * 8, (uint16_t)(3));
                                             }
                                             tcgen05_commit_cg2_multicast(output_arrived_addr + 8, (uint16_t)(3));
@@ -6737,9 +7518,9 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
 #else
                                     #pragma unroll 1
 #endif
-                                    for (int chunk_16 = 0; chunk_16 < 16; chunk_16++) {
+                                    for (int chunk_20 = 0; chunk_20 < 16; chunk_20++) {
                                         float _tmem_load_18[16];
-                                        tmem_ld_x16(&_tmem_load_18[0], taddr_1 + (unsigned int)(warp_row << 16) + (unsigned int)(chunk_16 * 16));
+                                        tmem_ld_x16(&_tmem_load_18[0], taddr_1 + (unsigned int)(warp_row << 16) + (unsigned int)(chunk_20 * 16));
                                         asm volatile("tcgen05.wait::ld.sync.aligned;");
                                         if (tid == 0) {
                                             asm volatile("cp.async.bulk.wait_group.read 2;");
@@ -6747,7 +7528,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                         asm volatile("barrier.sync 1, 128;" ::: "memory");
                                         #pragma unroll
                                         for (int vec_4 = 0; vec_4 < 4; vec_4++) {
-                                            unsigned int address_23 = d_smem_addr + (unsigned int)(chunk_16 % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_4 * 16);
+                                            unsigned int address_23 = d_smem_addr + (unsigned int)(chunk_20 % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_4 * 16);
                                             address_23 = address_23 ^ (address_23 & 511) >> 7 << 4;
                                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(flat_view_addr + (address_23 - flat_view_addr)), "f"(_tmem_load_18[vec_4 * 4]), "f"(_tmem_load_18[vec_4 * 4 + 1]), "f"(_tmem_load_18[vec_4 * 4 + 2]), "f"(_tmem_load_18[vec_4 * 4 + 3]) : "memory");
                                         }
@@ -6760,7 +7541,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             asm volatile(
                                                 "cp.reduce.async.bulk.tensor.5d.global.shared::cta.add.tile.bulk_group.L2::cache_hint"
                                                 " [%0, {%1, %2, %3, %4, %5}], [%6], %7;"
-                                                :: "l"((&dwd_r)), "r"(0), "r"(x_34 * 256 + cta_rank_0 * 128), "r"(y_4 * 2 * 16 + chunk_16), "r"(expert_4), "r"(0), "r"(d_smem_addr + (unsigned int)(chunk_16 % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
+                                                :: "l"((&dwd_r)), "r"(0), "r"(x_34 * 256 + cta_rank_0 * 128), "r"(y_4 * 2 * 16 + chunk_20), "r"(expert_4), "r"(0), "r"(d_smem_addr + (unsigned int)(chunk_20 % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
                                             asm volatile("cp.async.bulk.commit_group;");
                                         }
                                     }
@@ -6778,9 +7559,9 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
 #else
                                         #pragma unroll 1
 #endif
-                                        for (int chunk_17 = 0; chunk_17 < 16; chunk_17++) {
+                                        for (int chunk_21 = 0; chunk_21 < 16; chunk_21++) {
                                             float _tmem_load_19[16];
-                                            tmem_ld_x16(&_tmem_load_19[0], taddr_1 + (unsigned int)(warp_row << 16) + 256 + (unsigned int)(chunk_17 * 16));
+                                            tmem_ld_x16(&_tmem_load_19[0], taddr_1 + (unsigned int)(warp_row << 16) + 256 + (unsigned int)(chunk_21 * 16));
                                             asm volatile("tcgen05.wait::ld.sync.aligned;");
                                             if (tid == 0) {
                                                 asm volatile("cp.async.bulk.wait_group.read 2;");
@@ -6788,7 +7569,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             asm volatile("barrier.sync 1, 128;" ::: "memory");
                                             #pragma unroll
                                             for (int vec_5 = 0; vec_5 < 4; vec_5++) {
-                                                unsigned int address_24 = d_smem_addr + (unsigned int)((16 + chunk_17) % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_5 * 16);
+                                                unsigned int address_24 = d_smem_addr + (unsigned int)((16 + chunk_21) % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_5 * 16);
                                                 address_24 = address_24 ^ (address_24 & 511) >> 7 << 4;
                                                 asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(flat_view_addr + (address_24 - flat_view_addr)), "f"(_tmem_load_19[vec_5 * 4]), "f"(_tmem_load_19[vec_5 * 4 + 1]), "f"(_tmem_load_19[vec_5 * 4 + 2]), "f"(_tmem_load_19[vec_5 * 4 + 3]) : "memory");
                                             }
@@ -6801,7 +7582,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 asm volatile(
                                                     "cp.reduce.async.bulk.tensor.5d.global.shared::cta.add.tile.bulk_group.L2::cache_hint"
                                                     " [%0, {%1, %2, %3, %4, %5}], [%6], %7;"
-                                                    :: "l"((&dwd_r)), "r"(0), "r"(x_34 * 256 + cta_rank_0 * 128), "r"((y_4 * 2 + 1) * 16 + chunk_17), "r"(expert_4), "r"(0), "r"(d_smem_addr + (unsigned int)((16 + chunk_17) % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
+                                                    :: "l"((&dwd_r)), "r"(0), "r"(x_34 * 256 + cta_rank_0 * 128), "r"((y_4 * 2 + 1) * 16 + chunk_21), "r"(expert_4), "r"(0), "r"(d_smem_addr + (unsigned int)((16 + chunk_21) % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
                                                 asm volatile("cp.async.bulk.commit_group;");
                                             }
                                         }
@@ -6859,28 +7640,28 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 int offset_15 = counts[experts + expert_idx_1];
                                 int real_1 = counts[2 * experts + expert_idx_1];
                                 real_1 = (real_1 + 64 - 1) / 64 * 64;
-                                int _max_1117 = ((offset_15) > (tile_word_2 * macro_size) ? (offset_15) : (tile_word_2 * macro_size));
-                                k_start_5 = _max_1117;
-                                int _min_1119 = (((tile_word_2 + 1) * macro_size) < (tokens) ? ((tile_word_2 + 1) * macro_size) : (tokens));
-                                int _min_1118 = ((offset_15 + real_1) < (_min_1119) ? (offset_15 + real_1) : (_min_1119));
-                                k_end_5 = _min_1118;
+                                int _max_1149 = ((offset_15) > (tile_word_2 * macro_size) ? (offset_15) : (tile_word_2 * macro_size));
+                                k_start_5 = _max_1149;
+                                int _min_1151 = (((tile_word_2 + 1) * macro_size) < (tokens) ? ((tile_word_2 + 1) * macro_size) : (tokens));
+                                int _min_1150 = ((offset_15 + real_1) < (_min_1151) ? (offset_15 + real_1) : (_min_1151));
+                                k_end_5 = _min_1150;
                                 first_5 = (int)(k_start_5 == offset_15);
                                 if (k_start_5 < k_end_5 && local_task_1 < row_blocks_1 * col_blocks_8) {
                                     int supergroup_5 = local_task_1 / (row_blocks_1 * 8);
                                     int full_cols_5 = col_blocks_8 / 8 * 8;
-                                    int row_23 = 0;
+                                    int row_27 = 0;
                                     int col_18 = 0;
                                     if (local_task_1 < row_blocks_1 * full_cols_5) {
-                                        row_23 = local_task_1 % (row_blocks_1 * 8) / 8;
+                                        row_27 = local_task_1 % (row_blocks_1 * 8) / 8;
                                         col_18 = supergroup_5 * 8 + local_task_1 % 8;
                                     } else {
-                                        row_23 = (local_task_1 - row_blocks_1 * full_cols_5) / (col_blocks_8 - full_cols_5);
+                                        row_27 = (local_task_1 - row_blocks_1 * full_cols_5) / (col_blocks_8 - full_cols_5);
                                         col_18 = full_cols_5 + (local_task_1 - row_blocks_1 * full_cols_5) % (col_blocks_8 - full_cols_5);
                                     }
                                     if ((supergroup_5 & 1) != 0) {
-                                        row_23 = row_blocks_1 - row_23 - 1;
+                                        row_27 = row_blocks_1 - row_27 - 1;
                                     }
-                                    x_35 = row_23;
+                                    x_35 = row_27;
                                     y_5 = col_18;
                                     expert_5 = expert_idx_1;
                                 }
@@ -6964,8 +7745,8 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             if (elect_sync()) {
                                                 int head_5 = ((3) < (iterations_5) ? (3) : (iterations_5));
                                                 int tail_6 = 0;
-                                                int _min_1120 = ((3) < (iterations_5 - head_5) ? (3) : (iterations_5 - head_5));
-                                                tail_6 = _min_1120;
+                                                int _min_1152 = ((3) < (iterations_5 - head_5) ? (3) : (iterations_5 - head_5));
+                                                tail_6 = _min_1152;
                                                 int _stage_output_finished_10 = (int)((unsigned int)gemm_acc_tiles % 2);
                                                 int _parity_output_finished_10 = (int)((unsigned int)gemm_acc_tiles / 2 % 2) ^ 1;
                                                 mbarrier_wait(output_finished_addr + (_stage_output_finished_10) * 8, _parity_output_finished_10);
@@ -6977,11 +7758,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     int _parity_gemm_arrived_15 = (int)((unsigned int)(gemm_wide + idx_31) / 4 % 2);
                                                     mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_15) * 8, _parity_gemm_arrived_15);
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1121 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
-                                                    int _smem_desc_lo_1122 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
+                                                    int _smem_desc_lo_1153 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
+                                                    int _smem_desc_lo_1154 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1121 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
-                                                    int _smem_desc_lo_1122 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
+                                                    int _smem_desc_lo_1153 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
+                                                    int _smem_desc_lo_1154 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_31) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7016,7 +7797,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1121), "r"(_smem_desc_lo_1122), "r"(tmem_accumulator), "r"(((idx_31 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1153), "r"(_smem_desc_lo_1154), "r"(tmem_accumulator), "r"(((idx_31 == 0) ? 0 : 1)) : "memory");
                                                 }
                                                 int _stage_output_finished_11 = (int)((unsigned int)(gemm_acc_tiles + 1) % 2);
                                                 int _parity_output_finished_11 = (int)((unsigned int)(gemm_acc_tiles + 1) / 2 % 2) ^ 1;
@@ -7025,11 +7806,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 #pragma unroll 1
                                                 for (int idx_32 = 0; idx_32 < head_5; idx_32++) {
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1123 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
-                                                    int _smem_desc_lo_1124 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
+                                                    int _smem_desc_lo_1155 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
+                                                    int _smem_desc_lo_1156 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1123 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
-                                                    int _smem_desc_lo_1124 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
+                                                    int _smem_desc_lo_1155 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
+                                                    int _smem_desc_lo_1156 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_32) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7064,7 +7845,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1123), "r"(_smem_desc_lo_1124), "r"((tmem_accumulator + (256))), "r"(((idx_32 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1155), "r"(_smem_desc_lo_1156), "r"((tmem_accumulator + (256))), "r"(((idx_32 == 0) ? 0 : 1)) : "memory");
                                                     tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_32) % 4)) * 8, (uint16_t)(3));
                                                 }
                                                 #pragma unroll 1
@@ -7074,11 +7855,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     int _parity_gemm_arrived_16 = (int)((unsigned int)(gemm_wide + idx_33) / 4 % 2);
                                                     mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_16) * 8, _parity_gemm_arrived_16);
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1125 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
-                                                    int _smem_desc_lo_1126 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1157 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1158 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1125 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
-                                                    int _smem_desc_lo_1126 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1157 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1158 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7113,13 +7894,13 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1125), "r"(_smem_desc_lo_1126), "r"(tmem_accumulator), "r"(((idx_33 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1157), "r"(_smem_desc_lo_1158), "r"(tmem_accumulator), "r"(((idx_33 == 0) ? 0 : 1)) : "memory");
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1127 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
-                                                    int _smem_desc_lo_1128 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1159 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1160 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1127 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
-                                                    int _smem_desc_lo_1128 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1159 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
+                                                    int _smem_desc_lo_1160 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_33) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7154,7 +7935,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1127), "r"(_smem_desc_lo_1128), "r"((tmem_accumulator + (256))), "r"(((idx_33 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1159), "r"(_smem_desc_lo_1160), "r"((tmem_accumulator + (256))), "r"(((idx_33 == 0) ? 0 : 1)) : "memory");
                                                     tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_33) % 4)) * 8, (uint16_t)(3));
                                                 }
                                                 #pragma unroll 1
@@ -7164,11 +7945,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     int _parity_gemm_arrived_17 = (int)((unsigned int)(gemm_wide + idx_34) / 4 % 2);
                                                     mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_17) * 8, _parity_gemm_arrived_17);
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1129 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
-                                                    int _smem_desc_lo_1130 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
+                                                    int _smem_desc_lo_1161 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
+                                                    int _smem_desc_lo_1162 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1129 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
-                                                    int _smem_desc_lo_1130 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
+                                                    int _smem_desc_lo_1161 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
+                                                    int _smem_desc_lo_1162 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_34) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7203,17 +7984,17 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1129), "r"(_smem_desc_lo_1130), "r"(tmem_accumulator), "r"(((idx_34 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1161), "r"(_smem_desc_lo_1162), "r"(tmem_accumulator), "r"(((idx_34 == 0) ? 0 : 1)) : "memory");
                                                 }
                                                 tcgen05_commit_cg2_multicast(output_arrived_addr, (uint16_t)(3));
                                                 #pragma unroll 1
                                                 for (int idx_35 = iterations_5 - tail_6; idx_35 < iterations_5; idx_35++) {
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1131 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
-                                                    int _smem_desc_lo_1132 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
+                                                    int _smem_desc_lo_1163 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
+                                                    int _smem_desc_lo_1164 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1131 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
-                                                    int _smem_desc_lo_1132 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
+                                                    int _smem_desc_lo_1163 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
+                                                    int _smem_desc_lo_1164 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_35) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7248,7 +8029,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1131), "r"(_smem_desc_lo_1132), "r"((tmem_accumulator + (256))), "r"(((idx_35 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1163), "r"(_smem_desc_lo_1164), "r"((tmem_accumulator + (256))), "r"(((idx_35 == 0) ? 0 : 1)) : "memory");
                                                     tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_35) % 4)) * 8, (uint16_t)(3));
                                                 }
                                                 tcgen05_commit_cg2_multicast(output_arrived_addr + 8, (uint16_t)(3));
@@ -7263,9 +8044,9 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
 #else
                                         #pragma unroll 1
 #endif
-                                        for (int chunk_18 = 0; chunk_18 < 16; chunk_18++) {
+                                        for (int chunk_22 = 0; chunk_22 < 16; chunk_22++) {
                                             float tmem_load_3[16];
-                                            tmem_ld_x16(&tmem_load_3[0], taddr_1 + (unsigned int)(warp_row_1 << 16) + (unsigned int)(chunk_18 * 16));
+                                            tmem_ld_x16(&tmem_load_3[0], taddr_1 + (unsigned int)(warp_row_1 << 16) + (unsigned int)(chunk_22 * 16));
                                             asm volatile("tcgen05.wait::ld.sync.aligned;");
                                             if (tid == 0) {
                                                 asm volatile("cp.async.bulk.wait_group.read 2;");
@@ -7273,7 +8054,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             asm volatile("barrier.sync 1, 128;" ::: "memory");
                                             #pragma unroll
                                             for (int vec_6 = 0; vec_6 < 4; vec_6++) {
-                                                unsigned int address_25 = d_smem_addr + (unsigned int)(chunk_18 % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_6 * 16);
+                                                unsigned int address_25 = d_smem_addr + (unsigned int)(chunk_22 % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_6 * 16);
                                                 address_25 = address_25 ^ (address_25 & 511) >> 7 << 4;
                                                 asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(flat_view_addr + (address_25 - flat_view_addr)), "f"(tmem_load_3[vec_6 * 4]), "f"(tmem_load_3[vec_6 * 4 + 1]), "f"(tmem_load_3[vec_6 * 4 + 2]), "f"(tmem_load_3[vec_6 * 4 + 3]) : "memory");
                                             }
@@ -7286,7 +8067,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 asm volatile(
                                                     "cp.reduce.async.bulk.tensor.5d.global.shared::cta.add.tile.bulk_group.L2::cache_hint"
                                                     " [%0, {%1, %2, %3, %4, %5}], [%6], %7;"
-                                                    :: "l"((&dwg_r)), "r"(0), "r"(x_35 * 256 + cta_rank_0 * 128), "r"(y_5 * 2 * 16 + chunk_18), "r"(expert_5), "r"(0), "r"(d_smem_addr + (unsigned int)(chunk_18 % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
+                                                    :: "l"((&dwg_r)), "r"(0), "r"(x_35 * 256 + cta_rank_0 * 128), "r"(y_5 * 2 * 16 + chunk_22), "r"(expert_5), "r"(0), "r"(d_smem_addr + (unsigned int)(chunk_22 % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
                                                 asm volatile("cp.async.bulk.commit_group;");
                                             }
                                         }
@@ -7304,9 +8085,9 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
 #else
                                             #pragma unroll 1
 #endif
-                                            for (int chunk_19 = 0; chunk_19 < 16; chunk_19++) {
+                                            for (int chunk_23 = 0; chunk_23 < 16; chunk_23++) {
                                                 float tmem_load_1_2[16];
-                                                tmem_ld_x16(&tmem_load_1_2[0], taddr_1 + (unsigned int)(warp_row_1 << 16) + 256 + (unsigned int)(chunk_19 * 16));
+                                                tmem_ld_x16(&tmem_load_1_2[0], taddr_1 + (unsigned int)(warp_row_1 << 16) + 256 + (unsigned int)(chunk_23 * 16));
                                                 asm volatile("tcgen05.wait::ld.sync.aligned;");
                                                 if (tid == 0) {
                                                     asm volatile("cp.async.bulk.wait_group.read 2;");
@@ -7314,7 +8095,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 asm volatile("barrier.sync 1, 128;" ::: "memory");
                                                 #pragma unroll
                                                 for (int vec_7 = 0; vec_7 < 4; vec_7++) {
-                                                    unsigned int address_26 = d_smem_addr + (unsigned int)((16 + chunk_19) % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_7 * 16);
+                                                    unsigned int address_26 = d_smem_addr + (unsigned int)((16 + chunk_23) % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_7 * 16);
                                                     address_26 = address_26 ^ (address_26 & 511) >> 7 << 4;
                                                     asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(flat_view_addr + (address_26 - flat_view_addr)), "f"(tmem_load_1_2[vec_7 * 4]), "f"(tmem_load_1_2[vec_7 * 4 + 1]), "f"(tmem_load_1_2[vec_7 * 4 + 2]), "f"(tmem_load_1_2[vec_7 * 4 + 3]) : "memory");
                                                 }
@@ -7327,7 +8108,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     asm volatile(
                                                         "cp.reduce.async.bulk.tensor.5d.global.shared::cta.add.tile.bulk_group.L2::cache_hint"
                                                         " [%0, {%1, %2, %3, %4, %5}], [%6], %7;"
-                                                        :: "l"((&dwg_r)), "r"(0), "r"(x_35 * 256 + cta_rank_0 * 128), "r"((y_5 * 2 + 1) * 16 + chunk_19), "r"(expert_5), "r"(0), "r"(d_smem_addr + (unsigned int)((16 + chunk_19) % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
+                                                        :: "l"((&dwg_r)), "r"(0), "r"(x_35 * 256 + cta_rank_0 * 128), "r"((y_5 * 2 + 1) * 16 + chunk_23), "r"(expert_5), "r"(0), "r"(d_smem_addr + (unsigned int)((16 + chunk_23) % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
                                                     asm volatile("cp.async.bulk.commit_group;");
                                                 }
                                             }
@@ -7384,28 +8165,28 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                 int offset_16 = counts[experts + expert_idx_2];
                                 int real_2 = counts[2 * experts + expert_idx_2];
                                 real_2 = (real_2 + 64 - 1) / 64 * 64;
-                                int _max_1133 = ((offset_16) > (tile_word_2 * macro_size) ? (offset_16) : (tile_word_2 * macro_size));
-                                k_start_6 = _max_1133;
-                                int _min_1135 = (((tile_word_2 + 1) * macro_size) < (tokens) ? ((tile_word_2 + 1) * macro_size) : (tokens));
-                                int _min_1134 = ((offset_16 + real_2) < (_min_1135) ? (offset_16 + real_2) : (_min_1135));
-                                k_end_6 = _min_1134;
+                                int _max_1165 = ((offset_16) > (tile_word_2 * macro_size) ? (offset_16) : (tile_word_2 * macro_size));
+                                k_start_6 = _max_1165;
+                                int _min_1167 = (((tile_word_2 + 1) * macro_size) < (tokens) ? ((tile_word_2 + 1) * macro_size) : (tokens));
+                                int _min_1166 = ((offset_16 + real_2) < (_min_1167) ? (offset_16 + real_2) : (_min_1167));
+                                k_end_6 = _min_1166;
                                 first_6 = (int)(k_start_6 == offset_16);
                                 if (k_start_6 < k_end_6 && local_task_2 < row_blocks_2 * col_blocks_9) {
                                     int supergroup_6 = local_task_2 / (row_blocks_2 * 8);
                                     int full_cols_6 = col_blocks_9 / 8 * 8;
-                                    int row_24 = 0;
+                                    int row_28 = 0;
                                     int col_19 = 0;
                                     if (local_task_2 < row_blocks_2 * full_cols_6) {
-                                        row_24 = local_task_2 % (row_blocks_2 * 8) / 8;
+                                        row_28 = local_task_2 % (row_blocks_2 * 8) / 8;
                                         col_19 = supergroup_6 * 8 + local_task_2 % 8;
                                     } else {
-                                        row_24 = (local_task_2 - row_blocks_2 * full_cols_6) / (col_blocks_9 - full_cols_6);
+                                        row_28 = (local_task_2 - row_blocks_2 * full_cols_6) / (col_blocks_9 - full_cols_6);
                                         col_19 = full_cols_6 + (local_task_2 - row_blocks_2 * full_cols_6) % (col_blocks_9 - full_cols_6);
                                     }
                                     if ((supergroup_6 & 1) != 0) {
-                                        row_24 = row_blocks_2 - row_24 - 1;
+                                        row_28 = row_blocks_2 - row_28 - 1;
                                     }
-                                    x_36 = row_24;
+                                    x_36 = row_28;
                                     y_6 = col_19;
                                     expert_6 = expert_idx_2;
                                 }
@@ -7489,8 +8270,8 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             if (elect_sync()) {
                                                 int head_6 = ((3) < (iterations_6) ? (3) : (iterations_6));
                                                 int tail_7 = 0;
-                                                int _min_1136 = ((3) < (iterations_6 - head_6) ? (3) : (iterations_6 - head_6));
-                                                tail_7 = _min_1136;
+                                                int _min_1168 = ((3) < (iterations_6 - head_6) ? (3) : (iterations_6 - head_6));
+                                                tail_7 = _min_1168;
                                                 int _stage_output_finished_12 = (int)((unsigned int)gemm_acc_tiles % 2);
                                                 int _parity_output_finished_12 = (int)((unsigned int)gemm_acc_tiles / 2 % 2) ^ 1;
                                                 mbarrier_wait(output_finished_addr + (_stage_output_finished_12) * 8, _parity_output_finished_12);
@@ -7502,11 +8283,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     int _parity_gemm_arrived_18 = (int)((unsigned int)(gemm_wide + idx_37) / 4 % 2);
                                                     mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_18) * 8, _parity_gemm_arrived_18);
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1137 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
-                                                    int _smem_desc_lo_1138 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
+                                                    int _smem_desc_lo_1169 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
+                                                    int _smem_desc_lo_1170 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1137 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
-                                                    int _smem_desc_lo_1138 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
+                                                    int _smem_desc_lo_1169 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
+                                                    int _smem_desc_lo_1170 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_37) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7541,7 +8322,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1137), "r"(_smem_desc_lo_1138), "r"(tmem_accumulator), "r"(((idx_37 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1169), "r"(_smem_desc_lo_1170), "r"(tmem_accumulator), "r"(((idx_37 == 0) ? 0 : 1)) : "memory");
                                                 }
                                                 int _stage_output_finished_13 = (int)((unsigned int)(gemm_acc_tiles + 1) % 2);
                                                 int _parity_output_finished_13 = (int)((unsigned int)(gemm_acc_tiles + 1) / 2 % 2) ^ 1;
@@ -7550,11 +8331,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 #pragma unroll 1
                                                 for (int idx_38 = 0; idx_38 < head_6; idx_38++) {
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1139 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
-                                                    int _smem_desc_lo_1140 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
+                                                    int _smem_desc_lo_1171 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
+                                                    int _smem_desc_lo_1172 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1139 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
-                                                    int _smem_desc_lo_1140 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
+                                                    int _smem_desc_lo_1171 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
+                                                    int _smem_desc_lo_1172 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_38) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7589,7 +8370,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1139), "r"(_smem_desc_lo_1140), "r"((tmem_accumulator + (256))), "r"(((idx_38 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1171), "r"(_smem_desc_lo_1172), "r"((tmem_accumulator + (256))), "r"(((idx_38 == 0) ? 0 : 1)) : "memory");
                                                     tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_38) % 4)) * 8, (uint16_t)(3));
                                                 }
                                                 #pragma unroll 1
@@ -7599,11 +8380,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     int _parity_gemm_arrived_19 = (int)((unsigned int)(gemm_wide + idx_39) / 4 % 2);
                                                     mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_19) * 8, _parity_gemm_arrived_19);
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1141 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
-                                                    int _smem_desc_lo_1142 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1173 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1174 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1141 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
-                                                    int _smem_desc_lo_1142 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1173 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1174 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7638,13 +8419,13 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1141), "r"(_smem_desc_lo_1142), "r"(tmem_accumulator), "r"(((idx_39 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1173), "r"(_smem_desc_lo_1174), "r"(tmem_accumulator), "r"(((idx_39 == 0) ? 0 : 1)) : "memory");
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1143 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
-                                                    int _smem_desc_lo_1144 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1175 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1176 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1143 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
-                                                    int _smem_desc_lo_1144 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1175 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
+                                                    int _smem_desc_lo_1176 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_39) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7679,7 +8460,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1143), "r"(_smem_desc_lo_1144), "r"((tmem_accumulator + (256))), "r"(((idx_39 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1175), "r"(_smem_desc_lo_1176), "r"((tmem_accumulator + (256))), "r"(((idx_39 == 0) ? 0 : 1)) : "memory");
                                                     tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_39) % 4)) * 8, (uint16_t)(3));
                                                 }
                                                 #pragma unroll 1
@@ -7689,11 +8470,11 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     int _parity_gemm_arrived_20 = (int)((unsigned int)(gemm_wide + idx_40) / 4 % 2);
                                                     mbarrier_wait(gemm_arrived_addr + (_stage_gemm_arrived_20) * 8, _parity_gemm_arrived_20);
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1145 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
-                                                    int _smem_desc_lo_1146 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
+                                                    int _smem_desc_lo_1177 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
+                                                    int _smem_desc_lo_1178 = ((((mn_view_addr_0) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1145 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
-                                                    int _smem_desc_lo_1146 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
+                                                    int _smem_desc_lo_1177 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
+                                                    int _smem_desc_lo_1178 = ((((mn_view_addr_0) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_40) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7728,17 +8509,17 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1145), "r"(_smem_desc_lo_1146), "r"(tmem_accumulator), "r"(((idx_40 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1177), "r"(_smem_desc_lo_1178), "r"(tmem_accumulator), "r"(((idx_40 == 0) ? 0 : 1)) : "memory");
                                                 }
                                                 tcgen05_commit_cg2_multicast(output_arrived_addr, (uint16_t)(3));
                                                 #pragma unroll 1
                                                 for (int idx_41 = iterations_6 - tail_7; idx_41 < iterations_6; idx_41++) {
 #if __CUDA_ARCH__ == 1070
-                                                    int _smem_desc_lo_1147 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
-                                                    int _smem_desc_lo_1148 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
+                                                    int _smem_desc_lo_1179 = ((((mn_view_addr) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
+                                                    int _smem_desc_lo_1180 = ((((mn_view_addr_1) >> 4) & 0x7FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
 #else
-                                                    int _smem_desc_lo_1147 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
-                                                    int _smem_desc_lo_1148 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
+                                                    int _smem_desc_lo_1179 = ((((mn_view_addr) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
+                                                    int _smem_desc_lo_1180 = ((((mn_view_addr_1) >> 4) & 0x3FFF) | 0x2000000) + ((gemm_wide + idx_41) % 4) * 1024;
 #endif
                                                     asm volatile(
             "{\n\t"
@@ -7773,7 +8554,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
             "mov.b64 db, {blo, bdhi};\n\t"
             "tcgen05.mma.cta_group::2.kind::f16 [%2], da, db, id, {m0, m1, m2, m3, m4, m5, m6, m7}, p1;\n\t"
             "}\n"
-            :: "r"(_smem_desc_lo_1147), "r"(_smem_desc_lo_1148), "r"((tmem_accumulator + (256))), "r"(((idx_41 == 0) ? 0 : 1)) : "memory");
+            :: "r"(_smem_desc_lo_1179), "r"(_smem_desc_lo_1180), "r"((tmem_accumulator + (256))), "r"(((idx_41 == 0) ? 0 : 1)) : "memory");
                                                     tcgen05_commit_cg2_multicast(gemm_finished_addr + ((int)((unsigned int)(gemm_wide + idx_41) % 4)) * 8, (uint16_t)(3));
                                                 }
                                                 tcgen05_commit_cg2_multicast(output_arrived_addr + 8, (uint16_t)(3));
@@ -7788,9 +8569,9 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
 #else
                                         #pragma unroll 1
 #endif
-                                        for (int chunk_20 = 0; chunk_20 < 16; chunk_20++) {
+                                        for (int chunk_24 = 0; chunk_24 < 16; chunk_24++) {
                                             float tmem_load_4[16];
-                                            tmem_ld_x16(&tmem_load_4[0], taddr_1 + (unsigned int)(warp_row_2 << 16) + (unsigned int)(chunk_20 * 16));
+                                            tmem_ld_x16(&tmem_load_4[0], taddr_1 + (unsigned int)(warp_row_2 << 16) + (unsigned int)(chunk_24 * 16));
                                             asm volatile("tcgen05.wait::ld.sync.aligned;");
                                             if (tid == 0) {
                                                 asm volatile("cp.async.bulk.wait_group.read 2;");
@@ -7798,7 +8579,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                             asm volatile("barrier.sync 1, 128;" ::: "memory");
                                             #pragma unroll
                                             for (int vec_8 = 0; vec_8 < 4; vec_8++) {
-                                                unsigned int address_27 = d_smem_addr + (unsigned int)(chunk_20 % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_8 * 16);
+                                                unsigned int address_27 = d_smem_addr + (unsigned int)(chunk_24 % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_8 * 16);
                                                 address_27 = address_27 ^ (address_27 & 511) >> 7 << 4;
                                                 asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(flat_view_addr + (address_27 - flat_view_addr)), "f"(tmem_load_4[vec_8 * 4]), "f"(tmem_load_4[vec_8 * 4 + 1]), "f"(tmem_load_4[vec_8 * 4 + 2]), "f"(tmem_load_4[vec_8 * 4 + 3]) : "memory");
                                             }
@@ -7811,7 +8592,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 asm volatile(
                                                     "cp.reduce.async.bulk.tensor.5d.global.shared::cta.add.tile.bulk_group.L2::cache_hint"
                                                     " [%0, {%1, %2, %3, %4, %5}], [%6], %7;"
-                                                    :: "l"((&dwu_r)), "r"(0), "r"(x_36 * 256 + cta_rank_0 * 128), "r"(y_6 * 2 * 16 + chunk_20), "r"(expert_6), "r"(0), "r"(d_smem_addr + (unsigned int)(chunk_20 % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
+                                                    :: "l"((&dwu_r)), "r"(0), "r"(x_36 * 256 + cta_rank_0 * 128), "r"(y_6 * 2 * 16 + chunk_24), "r"(expert_6), "r"(0), "r"(d_smem_addr + (unsigned int)(chunk_24 % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
                                                 asm volatile("cp.async.bulk.commit_group;");
                                             }
                                         }
@@ -7829,9 +8610,9 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
 #else
                                             #pragma unroll 1
 #endif
-                                            for (int chunk_21 = 0; chunk_21 < 16; chunk_21++) {
+                                            for (int chunk_25 = 0; chunk_25 < 16; chunk_25++) {
                                                 float tmem_load_1_3[16];
-                                                tmem_ld_x16(&tmem_load_1_3[0], taddr_1 + (unsigned int)(warp_row_2 << 16) + 256 + (unsigned int)(chunk_21 * 16));
+                                                tmem_ld_x16(&tmem_load_1_3[0], taddr_1 + (unsigned int)(warp_row_2 << 16) + 256 + (unsigned int)(chunk_25 * 16));
                                                 asm volatile("tcgen05.wait::ld.sync.aligned;");
                                                 if (tid == 0) {
                                                     asm volatile("cp.async.bulk.wait_group.read 2;");
@@ -7839,7 +8620,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                 asm volatile("barrier.sync 1, 128;" ::: "memory");
                                                 #pragma unroll
                                                 for (int vec_9 = 0; vec_9 < 4; vec_9++) {
-                                                    unsigned int address_28 = d_smem_addr + (unsigned int)((16 + chunk_21) % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_9 * 16);
+                                                    unsigned int address_28 = d_smem_addr + (unsigned int)((16 + chunk_25) % 3 * 8192) + (unsigned int)(tid * 64) + (unsigned int)(vec_9 * 16);
                                                     address_28 = address_28 ^ (address_28 & 511) >> 7 << 4;
                                                     asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(flat_view_addr + (address_28 - flat_view_addr)), "f"(tmem_load_1_3[vec_9 * 4]), "f"(tmem_load_1_3[vec_9 * 4 + 1]), "f"(tmem_load_1_3[vec_9 * 4 + 2]), "f"(tmem_load_1_3[vec_9 * 4 + 3]) : "memory");
                                                 }
@@ -7852,7 +8633,7 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                                                     asm volatile(
                                                         "cp.reduce.async.bulk.tensor.5d.global.shared::cta.add.tile.bulk_group.L2::cache_hint"
                                                         " [%0, {%1, %2, %3, %4, %5}], [%6], %7;"
-                                                        :: "l"((&dwu_r)), "r"(0), "r"(x_36 * 256 + cta_rank_0 * 128), "r"((y_6 * 2 + 1) * 16 + chunk_21), "r"(expert_6), "r"(0), "r"(d_smem_addr + (unsigned int)((16 + chunk_21) % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
+                                                        :: "l"((&dwu_r)), "r"(0), "r"(x_36 * 256 + cta_rank_0 * 128), "r"((y_6 * 2 + 1) * 16 + chunk_25), "r"(expert_6), "r"(0), "r"(d_smem_addr + (unsigned int)((16 + chunk_25) % 3 * 8192)), "l"(0x12F0000000000000ULL) : "memory");
                                                     asm volatile("cp.async.bulk.commit_group;");
                                                 }
                                             }
@@ -7959,9 +8740,9 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                         macro_0 = (int)fast_div_q_1_1 + 1;
                         macro_task_1 = (int)fast_div_r_1_1;
                     }
-                    int _min_1149 = ((tokens - macro_0 * macro_size) < (macro_size) ? (tokens - macro_0 * macro_size) : (macro_size));
-                    uint32_t fast_div_q_2_1 = (mini_size_div.divisor != 1) ? (__umulhi((uint32_t)((unsigned int)(_min_1149 + mini_size - 1)), mini_size_div.multiplier) >> mini_size_div.shift_right) : (uint32_t)((unsigned int)(_min_1149 + mini_size - 1));
-                    uint32_t fast_div_r_2_1 = (uint32_t)((unsigned int)(_min_1149 + mini_size - 1)) - fast_div_q_2_1 * (uint32_t)(mini_size_div.divisor);
+                    int _min_1181 = ((tokens - macro_0 * macro_size) < (macro_size) ? (tokens - macro_0 * macro_size) : (macro_size));
+                    uint32_t fast_div_q_2_1 = (mini_size_div.divisor != 1) ? (__umulhi((uint32_t)((unsigned int)(_min_1181 + mini_size - 1)), mini_size_div.multiplier) >> mini_size_div.shift_right) : (uint32_t)((unsigned int)(_min_1181 + mini_size - 1));
+                    uint32_t fast_div_r_2_1 = (uint32_t)((unsigned int)(_min_1181 + mini_size - 1)) - fast_div_q_2_1 * (uint32_t)(mini_size_div.divisor);
                     int macro_minis_1 = (int)fast_div_q_2_1;
                     if (routed_1 >= saved_tasks) {
                         replay_tasks_1 = macro_minis_1 * mini_replay;
@@ -7988,8 +8769,8 @@ kernel_cake_mok_backward_fp32_direct_situ_noshared(const __grid_constant__ CUten
                             int slot_down_1 = fill_1 * mini_down;
                             int end0_1 = mini_down;
                             int end1_1 = end0_1 + slot_down_1 + mini_swiglu;
-                            int _max_1150 = ((macro_minis_1 - 2) > (0) ? (macro_minis_1 - 2) : (0));
-                            int end2_1 = end1_1 + _max_1150 * mini_bwd;
+                            int _max_1182 = ((macro_minis_1 - 2) > (0) ? (macro_minis_1 - 2) : (0));
+                            int end2_1 = end1_1 + _max_1182 * mini_bwd;
                             int end3_1 = end2_1 + fill_1 * (mini_bwd - mini_down);
                             if (bwd_task_1 < end0_1) {
                                 kind_2 = 0;
