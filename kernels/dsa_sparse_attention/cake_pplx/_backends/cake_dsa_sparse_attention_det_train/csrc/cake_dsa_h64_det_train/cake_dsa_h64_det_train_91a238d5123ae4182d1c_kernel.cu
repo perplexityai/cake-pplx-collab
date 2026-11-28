@@ -6046,85 +6046,7 @@ kernel_cake_dsa_h64_det_train_91a238d5123ae4182d1c(const __grid_constant__ CUten
                     }
                     long long row_base = (long long)indices_offset + (long long)item_token_2 * (long long)idx_stride;
                     int aligned4 = (int)(((idx_stride | indices_offset) & 3) == 0);
-                    int last_valid = -1;
-                    for (int blk = (active + 127) / 128 - 1; blk >= 0; blk--) {
-                        int pos = blk * 128 + lane_0_3 * 4;
-                        int best = -1;
-                        if (pos < active) {
-                            if (aligned4 != 0) {
-                                int _vec_load_0[4];
-                                {
-                                    const int4* _ivptr_2 = reinterpret_cast<const int4*>(indices + (row_base + (long long)pos) + 0);
-                                    int4 _ivld_2;
-                                    _ivld_2 = *_ivptr_2;
-                                    _vec_load_0[0 + 0] = _ivld_2.x;
-                                    _vec_load_0[0 + 1] = _ivld_2.y;
-                                    _vec_load_0[0 + 2] = _ivld_2.z;
-                                    _vec_load_0[0 + 3] = _ivld_2.w;
-                                }
-                                if (_vec_load_0[0] >= 0 && _vec_load_0[0] < num_kv && active > pos) {
-                                    int m = 1;
-                                    if (m != 0) {
-                                        best = pos;
-                                    }
-                                }
-                                if (_vec_load_0[1] >= 0 && _vec_load_0[1] < num_kv && active > pos + 1) {
-                                    int m_1 = 1;
-                                    if (m_1 != 0) {
-                                        best = pos + 1;
-                                    }
-                                }
-                                if (_vec_load_0[2] >= 0 && _vec_load_0[2] < num_kv && active > pos + 2) {
-                                    int m_2 = 1;
-                                    if (m_2 != 0) {
-                                        best = pos + 2;
-                                    }
-                                }
-                                if (_vec_load_0[3] >= 0 && _vec_load_0[3] < num_kv && active > pos + 3) {
-                                    int m_3 = 1;
-                                    if (m_3 != 0) {
-                                        best = pos + 3;
-                                    }
-                                }
-                            } else {
-                                int sv_3_0 = indices[row_base + (long long)pos];
-                                if (sv_3_0 >= 0 && sv_3_0 < num_kv && active > pos) {
-                                    int m_4 = 1;
-                                    if (m_4 != 0) {
-                                        best = pos;
-                                    }
-                                }
-                                int sv_3_1 = indices[row_base + (long long)(pos + 1)];
-                                if (sv_3_1 >= 0 && sv_3_1 < num_kv && active > pos + 1) {
-                                    int m_5 = 1;
-                                    if (m_5 != 0) {
-                                        best = pos + 1;
-                                    }
-                                }
-                                int sv_3_2 = indices[row_base + (long long)(pos + 2)];
-                                if (sv_3_2 >= 0 && sv_3_2 < num_kv && active > pos + 2) {
-                                    int m_6 = 1;
-                                    if (m_6 != 0) {
-                                        best = pos + 2;
-                                    }
-                                }
-                                int sv_3_3 = indices[row_base + (long long)(pos + 3)];
-                                if (sv_3_3 >= 0 && sv_3_3 < num_kv && active > pos + 3) {
-                                    int m_7 = 1;
-                                    if (m_7 != 0) {
-                                        best = pos + 3;
-                                    }
-                                }
-                            }
-                        }
-                        int best_w;
-                        asm volatile("redux.sync.max.s32 %0, %1, 0xFFFFFFFF;" : "=r"(best_w) : "r"(best));
-                        if (best_w >= 0) {
-                            last_valid = best_w;
-                            break;
-                        }
-                    }
-                    int blocks_4 = (((last_valid + 64) / 64) > (1) ? ((last_valid + 64) / 64) : (1));
+                    int blocks_4 = (((active + 63) / 64) > (1) ? ((active + 63) / 64) : (1));
                     if (lane_0_3 == 0) {
                         blocks_word[0] = blocks_4;
                         mbarrier_arrive(blocks_ready_addr);
@@ -6141,24 +6063,24 @@ kernel_cake_dsa_h64_det_train_91a238d5123ae4182d1c(const __grid_constant__ CUten
                             if (whole_tile != 0) {
                                 int _vec_load_1[8];
                                 {
-                                    uint32_t _iv_3_0;
-                                    uint32_t _iv_3_1;
-                                    uint32_t _iv_3_2;
-                                    uint32_t _iv_3_3;
-                                    uint32_t _iv_3_4;
-                                    uint32_t _iv_3_5;
-                                    uint32_t _iv_3_6;
-                                    uint32_t _iv_3_7;
+                                    uint32_t _iv_2_0;
+                                    uint32_t _iv_2_1;
+                                    uint32_t _iv_2_2;
+                                    uint32_t _iv_2_3;
+                                    uint32_t _iv_2_4;
+                                    uint32_t _iv_2_5;
+                                    uint32_t _iv_2_6;
+                                    uint32_t _iv_2_7;
                                     asm volatile("ld.global.nc.L1::evict_first.L2::evict_normal.L2::256B.v8.b32 {%0, %1, %2, %3, %4, %5, %6, %7}, [%8];"
-                                        : "=r"(_iv_3_0), "=r"(_iv_3_1), "=r"(_iv_3_2), "=r"(_iv_3_3), "=r"(_iv_3_4), "=r"(_iv_3_5), "=r"(_iv_3_6), "=r"(_iv_3_7) : "l"((const void*)(indices + (row_base + (long long)position) + (0))) : "memory");
-                                    _vec_load_1[0 + 0] = (int32_t)_iv_3_0;
-                                    _vec_load_1[0 + 1] = (int32_t)_iv_3_1;
-                                    _vec_load_1[0 + 2] = (int32_t)_iv_3_2;
-                                    _vec_load_1[0 + 3] = (int32_t)_iv_3_3;
-                                    _vec_load_1[0 + 4] = (int32_t)_iv_3_4;
-                                    _vec_load_1[0 + 5] = (int32_t)_iv_3_5;
-                                    _vec_load_1[0 + 6] = (int32_t)_iv_3_6;
-                                    _vec_load_1[0 + 7] = (int32_t)_iv_3_7;
+                                        : "=r"(_iv_2_0), "=r"(_iv_2_1), "=r"(_iv_2_2), "=r"(_iv_2_3), "=r"(_iv_2_4), "=r"(_iv_2_5), "=r"(_iv_2_6), "=r"(_iv_2_7) : "l"((const void*)(indices + (row_base + (long long)position) + (0))) : "memory");
+                                    _vec_load_1[0 + 0] = (int32_t)_iv_2_0;
+                                    _vec_load_1[0 + 1] = (int32_t)_iv_2_1;
+                                    _vec_load_1[0 + 2] = (int32_t)_iv_2_2;
+                                    _vec_load_1[0 + 3] = (int32_t)_iv_2_3;
+                                    _vec_load_1[0 + 4] = (int32_t)_iv_2_4;
+                                    _vec_load_1[0 + 5] = (int32_t)_iv_2_5;
+                                    _vec_load_1[0 + 6] = (int32_t)_iv_2_6;
+                                    _vec_load_1[0 + 7] = (int32_t)_iv_2_7;
                                 }
                                 values[0] = _vec_load_1[0];
                                 values[1] = _vec_load_1[1];
@@ -6169,54 +6091,46 @@ kernel_cake_dsa_h64_det_train_91a238d5123ae4182d1c(const __grid_constant__ CUten
                                 values[6] = _vec_load_1[6];
                                 values[7] = _vec_load_1[7];
                             } else {
-                                int clamped_1_0 = ((position) < (topk - 1) ? (position) : (topk - 1));
-                                int value_2_0 = indices[row_base + (long long)clamped_1_0];
-                                if (active <= position) {
-                                    value_2_0 = -1;
+                                int kk_0 = -1;
+                                if (active > position) {
+                                    kk_0 = indices[row_base + (long long)position];
                                 }
-                                values[0] = value_2_0;
-                                int clamped_1_1 = ((position + 1) < (topk - 1) ? (position + 1) : (topk - 1));
-                                int value_2_1 = indices[row_base + (long long)clamped_1_1];
-                                if (active <= position + 1) {
-                                    value_2_1 = -1;
+                                values[0] = kk_0;
+                                int kk_1 = -1;
+                                if (active > position + 1) {
+                                    kk_1 = indices[row_base + (long long)(position + 1)];
                                 }
-                                values[1] = value_2_1;
-                                int clamped_1_2 = ((position + 2) < (topk - 1) ? (position + 2) : (topk - 1));
-                                int value_2_2 = indices[row_base + (long long)clamped_1_2];
-                                if (active <= position + 2) {
-                                    value_2_2 = -1;
+                                values[1] = kk_1;
+                                int kk_2 = -1;
+                                if (active > position + 2) {
+                                    kk_2 = indices[row_base + (long long)(position + 2)];
                                 }
-                                values[2] = value_2_2;
-                                int clamped_1_3 = ((position + 3) < (topk - 1) ? (position + 3) : (topk - 1));
-                                int value_2_3 = indices[row_base + (long long)clamped_1_3];
-                                if (active <= position + 3) {
-                                    value_2_3 = -1;
+                                values[2] = kk_2;
+                                int kk_3 = -1;
+                                if (active > position + 3) {
+                                    kk_3 = indices[row_base + (long long)(position + 3)];
                                 }
-                                values[3] = value_2_3;
-                                int clamped_1_4 = ((position + 4) < (topk - 1) ? (position + 4) : (topk - 1));
-                                int value_2_4 = indices[row_base + (long long)clamped_1_4];
-                                if (active <= position + 4) {
-                                    value_2_4 = -1;
+                                values[3] = kk_3;
+                                int kk_4 = -1;
+                                if (active > position + 4) {
+                                    kk_4 = indices[row_base + (long long)(position + 4)];
                                 }
-                                values[4] = value_2_4;
-                                int clamped_1_5 = ((position + 5) < (topk - 1) ? (position + 5) : (topk - 1));
-                                int value_2_5 = indices[row_base + (long long)clamped_1_5];
-                                if (active <= position + 5) {
-                                    value_2_5 = -1;
+                                values[4] = kk_4;
+                                int kk_5 = -1;
+                                if (active > position + 5) {
+                                    kk_5 = indices[row_base + (long long)(position + 5)];
                                 }
-                                values[5] = value_2_5;
-                                int clamped_1_6 = ((position + 6) < (topk - 1) ? (position + 6) : (topk - 1));
-                                int value_2_6 = indices[row_base + (long long)clamped_1_6];
-                                if (active <= position + 6) {
-                                    value_2_6 = -1;
+                                values[5] = kk_5;
+                                int kk_6 = -1;
+                                if (active > position + 6) {
+                                    kk_6 = indices[row_base + (long long)(position + 6)];
                                 }
-                                values[6] = value_2_6;
-                                int clamped_1_7 = ((position + 7) < (topk - 1) ? (position + 7) : (topk - 1));
-                                int value_2_7 = indices[row_base + (long long)clamped_1_7];
-                                if (active <= position + 7) {
-                                    value_2_7 = -1;
+                                values[6] = kk_6;
+                                int kk_7 = -1;
+                                if (active > position + 7) {
+                                    kk_7 = indices[row_base + (long long)(position + 7)];
                                 }
-                                values[7] = value_2_7;
+                                values[7] = kk_7;
                             }
                             int _stage_idx_free = (int)((unsigned int)(tord_4 + i_4) % 2);
                             int _parity_idx_free = (int)((unsigned int)(tord_4 + i_4) / 2 % 2) ^ 1;
