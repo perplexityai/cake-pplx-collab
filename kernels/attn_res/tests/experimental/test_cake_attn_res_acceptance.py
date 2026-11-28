@@ -365,7 +365,8 @@ def test_checkpoint(n, record_property) -> None:
 @pytest.mark.parametrize("n", (2, 5, 9))
 def test_workspace_and_retained_state_are_reported(n, record_property) -> None:
     """``T = 16380``: the retained state (saved beside references to the inputs) and the backward workspace of each
-    mode, from the API, checked against what the autograd node saves."""
+    mode, from the API, checked against what the autograd node saves.  The nondet backward allocates a workspace (the
+    rows of ``dw`` partial sums) for one or two values only."""
     device = _device_or_skip()
     T = 16380
     ns = make_inputs(T, n, seed=9, device=device)
@@ -386,7 +387,7 @@ def test_workspace_and_retained_state_are_reported(n, record_property) -> None:
         print(line)
         record_property(f"{mode}-memory", line)
         assert saved == retained == 12 * T * n
-        assert workspace == 0 if mode == "nondet" else workspace > 0
+        assert workspace > 0 if mode == "det" or n <= 2 else workspace == 0
 
 
 def test_det_repeats_bit_for_bit() -> None:
