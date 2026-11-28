@@ -334,14 +334,21 @@ bands: a band moved only over points where, in both runs, the changed op
 (the forward, or the backward for the fused band) was faster than 0.2.19's
 beyond noise and no op whose programs differ from 0.2.19's (the forward, the
 backward and the checkpointed step of either weight gradient) was slower
-than 0.2.19's beyond noise.  A forward band also keeps a point where every
+than 0.2.19's beyond noise.  It measured the forward bands and the fused
+backward apart, each beside 0.2.19's programs of the other part, and timed
+no call without the weight gradient: the checkpointed step at rows where
+both a forward band and the fused band moved, and the backward without the
+weight gradient, are timed by the release measurement (below).  A forward
+band also keeps a point where every
 op passed so but the forward of one form stayed slower than the
 deterministic package's in a run (partial rows: ``x`` sliced of 2 heads at
 620 rows per SM and ``x`` and ``z`` both sliced of 4 heads at 1750.03 on
 GB300, padded rows of 4 heads at 600 on VR200).  On packed rows from the
 long cut the fused backward was slower than the long role at the cut on
 B200 and GB300 (and faster at no point measured past it) and no faster at
-the cut on VR200, so those rows keep the long role.  The comments of
+the cut on VR200 (though at 2000 rows per SM it took 0.9755 to 0.9805 of
+0.2.19's time there), so those rows keep the long role on every
+architecture.  The comments of
 ``cake_jit.BACKWARD_BANDS``, ``cake_jit.PACKED_LONG_BANDS`` and the forward
 tables give the points, the forms and the times.
 [PLACEHOLDER-RELEASE-AB: the release measurement against 0.2.19 and any
@@ -351,8 +358,10 @@ or the extra-long forward, ``y`` can differ from 0.2.19's in its last bits
 repeatable backward, the weight gradient is no longer the deterministic
 package's bits (its last bits may vary from run to run, and the call alerts
 under ``torch.use_deterministic_algorithms(True)``), and ``dx`` and ``dz``
-are the fused backward's bits, whose last bits can differ from the
-repeatable backward's [PLACEHOLDER-BITS-DXDZ] [PLACEHOLDER-BITS-DW].  Every
+are the fused backward's bits: on sm_100a the repeatable backward's bits, on
+sm_103a a row's sums run on other FMA chains, so their last bits can differ
+from the repeatable backward's [PLACEHOLDER-BITS-DXDZ]
+[PLACEHOLDER-BITS-DW].  Every
 other call keeps 0.2.19's bits.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection

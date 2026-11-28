@@ -1668,8 +1668,9 @@ def _made_class(tokens: int, heads: int, layout: str) -> tuple[bool, str | None]
 # and ``(packed, layout)`` of their rows, whose table (:func:`_forward_table`)
 # holds the band; ``other``: ``x`` and ``z`` both sliced of
 # ``SLICED_MIN_HEADS`` heads, whole-token rows of more than one head
-# (``SLICED_HEADS_FORWARD_BANDS``, which every architecture has; of 2 or 3
-# heads such rows are SLICED_FEW_LAYOUT, of one head of no class); ``gate``: a
+# (``SLICED_HEADS_FORWARD_BANDS``, which every architecture has; of 2 heads
+# such rows are SLICED_FEW_LAYOUT, of 3 SLICED_FEW3_LAYOUT, of one head of no
+# class); ``gate``: a
 # gate of one head sliced from a projection beside packed ``x``, whole-token
 # rows of one head (``SLICED_FORWARD_BANDS`` where the architecture has it,
 # else ``STRIDED_FORWARD_BANDS``).  The
@@ -1769,7 +1770,8 @@ def test_forward_plan_differs_from_0_2_19_only_in_the_moved_bands(
     619 up to 649 and past 1750 up to 1850 and on sm_107a past 480 up to 649
     and past 1000 up to 1001; ``x`` and ``z`` both sliced of 2 heads on
     sm_103a past 639 up to 700, of 3 heads (the class 0.2.20 added, whose
-    rows 0.2.19 ran by its table of 2 or 3 heads) on sm_100a past 700 up to
+    rows 0.2.19 ran by ``STRIDED_FORWARD_BANDS`` on sm_100a and by its table
+    of 2 or 3 heads on sm_103a) on sm_100a past 700 up to
     1500 and on sm_103a past 639 up to 700 and past 1500 up to 1600; ``x``
     broadcast over heads on sm_100a past 1199 up to 1249 and past 1500 up to
     1600, on sm_103a past 1500 up to 1750 and on sm_107a past 480 up to 649

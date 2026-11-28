@@ -284,14 +284,20 @@ GPU (B200, GB300 and VR200; CUDA Graph replays, CUPTI, cold L2, two runs on
 each GPU) moved a band only over points where, in both runs, the changed op
 (the forward, or the backward for the fused band) was faster than 0.2.19's
 beyond noise and no op whose programs differ from 0.2.19's was slower than
-0.2.19's beyond noise.  A forward band also keeps a point where every op
+0.2.19's beyond noise.  It measured the forward bands and the fused backward
+apart, each beside 0.2.19's programs of the other part, and timed no call
+without the weight gradient: the checkpointed step at rows where both a
+forward band and the fused band moved, and the backward without the weight
+gradient, are timed by the release measurement (below).  A forward band
+also keeps a point where every op
 passed so but the forward of one form stayed slower than the deterministic
 package's in a run (partial rows: ``x`` sliced of 2 heads at 620 rows per
 SM and ``x`` and ``z`` both sliced of 4 heads at 1750.03 on GB300, padded
 rows of 4 heads at 600 on VR200).  On packed rows from the long cut the
 fused backward was slower than the long program at the cut on B200 and
 GB300 (and faster at no point measured past it) and no faster at the cut on
-VR200, so those rows keep the long program.
+VR200 (though at 2000 rows per SM it took 0.9755 to 0.9805 of 0.2.19's time
+there), so those rows keep the long program on every architecture.
 [PLACEHOLDER-RELEASE-AB: the release measurement against 0.2.19 and any
 band it shrank.]  Where the pipelined forward runs in the place of the
 8-thread or the extra-long forward, ``y`` can differ from 0.2.19's in its
@@ -299,8 +305,9 @@ last bits [PLACEHOLDER-BITS-Y].  Where the fused backward runs in the place
 of the repeatable backward, the weight gradient is no longer the
 deterministic package's bits (its last bits may vary from run to run, and
 the call alerts under ``torch.use_deterministic_algorithms(True)``), and
-``dx`` and ``dz`` are the fused backward's bits, whose last bits can differ
-from the repeatable backward's [PLACEHOLDER-BITS-DXDZ]
+``dx`` and ``dz`` are the fused backward's bits: on SM100 the repeatable
+backward's bits, on SM103 a row's sums run on other FMA chains, so their
+last bits can differ from the repeatable backward's [PLACEHOLDER-BITS-DXDZ]
 [PLACEHOLDER-BITS-DW].  Every other call keeps 0.2.19's bits.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
@@ -411,8 +418,9 @@ programs and no op slower.  The kernels are those of the standalone package
   architecture: past 512 rows on SM100, past 256 rows on SM103, up to 6000
   rows per SM; on SM107 past 64 up to 2000 rows per SM, where it was measured
   faster than the repeatable backward (packed rows only below 2560 rows per
-  SM, 1536 on SM107, where the repeatable backward's look-ahead program is
-  the faster; below).  An FP32 weight gradient runs no
+  SM, 1536 on SM107, from where the repeatable backward's look-ahead program
+  runs: at that cut the fused backward was slower on SM100 and SM103 and no
+  faster on SM107; below).  An FP32 weight gradient runs no
   fused backward.  It
   runs the deterministic package's fused backward's schedule and row
   arithmetic: 256-thread CTAs (16 lanes a row, 16-row blocks,

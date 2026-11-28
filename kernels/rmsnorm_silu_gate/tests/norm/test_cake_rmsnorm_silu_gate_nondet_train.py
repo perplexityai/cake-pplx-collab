@@ -3413,8 +3413,9 @@ FORWARD_TINY_GAP = {"sm_107a": (16, 32, "fwd_short")}
 # heads with a token stride below twice the row, as padded rows; and a class
 # whose table has no entry for the architecture: head-major rows on sm_100a
 # and sm_103a, whole-token rows of one head on sm_107a, SLICED_FEW_LAYOUT on
-# sm_100a and sm_107a, MIXED_LAYOUT and PADH_LAYOUT on sm_100a and sm_107a;
-# the tiny forwards read packed rows only), and of packed rows from
+# sm_100a and sm_107a, MIXED_LAYOUT and PADH_LAYOUT on sm_100a and sm_107a,
+# SLICED_FEW3_LAYOUT on sm_107a; the tiny forwards read packed rows only), and
+# of packed rows from
 # PACKED_ROWS on, as FORWARD_BANDS.
 STRIDED_FORWARD_BANDS = {
     "sm_100a": (
