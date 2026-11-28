@@ -85,7 +85,7 @@ to 250, the extra-long forward up to 700 and the plain forward past it; on
 SM107 the mid forward up to 480 and the plain forward past it.  Whole-token
 rows of more than one head (``SLICED_HEADS_FORWARD_BANDS``, version 0.2.20)
 run those bands but on SM100 the extra-long forward up to 600 and
-``fwd_layout_pipe`` from 601 to 2001 rows per SM, on SM103 the extra-long
+``fwd_layout_pipe`` from 601 to 2000 rows per SM, on SM103 the extra-long
 forward up to 619 and ``fwd_layout_pipe`` from 620 to 1850, and on SM107
 ``fwd_layout_pipe`` from 481 to 1001.
 
@@ -154,8 +154,10 @@ SM100 and SM103, 1536 on SM107) run its long role (``bwd_bf16_rep_long`` or
 same build, the same grid, block schedule and bits), and so do packed rows of
 the fused band of a BF16 weight gradient from the same cut (since version
 0.2.20 the fused band runs up to 6000 rows per SM on SM100 and SM103 and up
-to 2000 on SM107).  A call with
-``compute_grad_weight=False`` (stage ``backward_nodw``) runs on SM100 and
+to 2000 on SM107; a call without the weight gradient takes it on SM107 only
+up to 256 rows per SM, as in 0.2.19, and the repeatable band past it).  A
+call with ``compute_grad_weight=False`` (stage ``backward_nodw``) runs on
+SM100 and
 SM103 on packed rows up to 128 rows per SM the repeatable band's build of
 packed rows only, in any band's place (``min(row blocks, 8 * SMs)``
 128-thread CTAs over 8-row blocks, each walking its blocks with no claim and
@@ -271,7 +273,7 @@ each with the grid rule of the deterministic package's program it is built
 from) by the same bound, in each of their bands, on packed rows, on
 projection rows, on head-major rows (SM107), on ``x`` and ``z`` both
 sliced (``fwd_layout_pipe`` of ``SLICED_HEADS_FORWARD_BANDS``, from 601 to
-2001 rows per SM on SM100, from 620 to 1850 on SM103 and from 481 to 1001
+2000 rows per SM on SM100, from 620 to 1850 on SM103 and from 481 to 1001
 on SM107, version 0.2.20) and, on SM100 and SM103, broadcast over
 tokens, at its first and last rows per
 SM, at the deterministic package's probes the band holds (the most whole
@@ -1844,7 +1846,7 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # its ``persistent_from_rows_per_sm_strided`` (500 rows per SM on sm_100a, 400
 # on sm_103a and sm_107a); ``both_sliced`` rows (whole-token rows of more
 # than one head, ``SLICED_HEADS_FORWARD_BANDS``) run ``fwd_layout_pipe`` from
-# 601 to 2001 rows per SM on sm_100a, from 620 to 1850 on sm_103a and from 481
+# 601 to 2000 rows per SM on sm_100a, from 620 to 1850 on sm_103a and from 481
 # to 1001 on sm_107a (version 0.2.20); broadcast rows run no pipelined forward
 # on sm_107a.  The
 # probes on packed rows, as blocks per slot (a slot's block is 96 rows per
@@ -1871,7 +1873,7 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # ``fwd_layout_keep_pipe`` on sm_100a (2001 to 3000); the bands of
 # ``fwd_layout_pipe`` (sm_100a 600 to 2000, sm_103a 624 to 2000) lie past the
 # cut and hold their first and last rows only, and so does its band of
-# ``both_sliced`` rows on sm_100a and sm_103a (601 to 2001 and 620 to 1850:
+# ``both_sliced`` rows on sm_100a and sm_103a (601 to 2000 and 620 to 1850:
 # past "first", 576 rows per SM, and below "last", 2304), while on sm_107a
 # that band (481 to 1001) holds "first" too; on sm_107a
 # "below"

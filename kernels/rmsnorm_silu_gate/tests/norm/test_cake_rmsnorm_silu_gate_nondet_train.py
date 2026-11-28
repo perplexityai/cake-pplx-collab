@@ -105,8 +105,10 @@ also with a forward's rule changed at run time), the programs
 without the weight gradient (``NODW_ROLES``, which
 ``nodw_module`` names in place of a BF16 band's module for
 ``compute_grad_weight=False``: one cluster in the small-row bands, in the
-fused and the repeatable bands the strided program up to
-``NODW_STRIDED_ROWS_PER_SM`` rows per SM (on packed rows its 128-thread
+fused and the repeatable bands (on sm_107a the fused band of such a call
+ending at 256 rows per SM, ``NODW_BAND_LAST``, as in 0.2.19) the strided
+program up to ``NODW_STRIDED_ROWS_PER_SM`` rows per SM (on packed rows its
+128-thread
 build where routed: the repeatable band's on sm_107a) and the claimed one
 past it, or the one of them the architecture routes, and the long role's;
 the ``dx`` and ``dz`` bits of the BF16 call around the cut
@@ -692,12 +694,15 @@ def _backward_bands(
     count, in order: a band runs the rows past the ends of the bands before it
     up to its own end (:func:`_band_end`); the last band has no end.  With
     ``solo`` false the bands of a call without the weight gradient, which
-    skips a solo role's band (``SOLO``)."""
+    skips a solo role's band (``SOLO``) and ends a band of rows per SM at
+    its ``NODW_BAND_LAST`` end where it has one."""
     bands = []
     covered = 0
     for last, band in loader.BACKWARD_BANDS[arch][role]:
         if not solo and band.endswith(loader.SOLO):
             continue
+        if not solo and not isinstance(last, tuple):
+            last = loader.NODW_BAND_LAST.get(arch, {}).get(band, last)
         end = _band_end(last, sm_count)
         if end is None or end > covered:
             bands.append((band, covered + 1, end))
@@ -3599,17 +3604,18 @@ SLICED_FORWARD_BANDS = {
 # PROJECTION_LAYOUT, and either the other ``H * 128`` or at least
 # SLICED_MIN_HEADS heads: ``forward_layout`` gives SLICED_HEADS_LAYOUT; ``x``
 # sliced beside packed ``z``, and from 4 heads ``x`` and ``z`` both sliced and
-# padded rows), by architecture (version 0.2.20; 0.2.19's bands are
-# V0219_FORWARD_BANDS'): ``fwd_layout_pipe`` from 601 to 2001 rows per SM on
-# sm_100a (the extra-long forward up to 600), from 620 to 1850 on sm_103a and
-# from 481 to 1001 on sm_107a.
+# padded rows), by architecture (version 0.2.20; 0.2.19's bands on sm_103a
+# and sm_107a are V0219_FORWARD_BANDS', on sm_100a these):
+# ``fwd_layout_pipe`` from 601 to 2000 rows per SM on sm_100a (the extra-long
+# forward up to 600), from 620 to 1850 on sm_103a and from 481 to 1001 on
+# sm_107a.
 SLICED_HEADS_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (600, "fwd_xlong"),
-        (2001, "fwd_layout_pipe"),
+        (2000, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
@@ -3787,7 +3793,8 @@ V0219_FEW_BANDS = (
 # table name and architecture (every other table and architecture is
 # unchanged; None: no entry, so the class runs STRIDED_FORWARD_BANDS): the
 # extra-long forward of a gate sliced from a projection up to 624 rows per SM
-# on sm_103a; whole-token rows of more than one head; ``x`` and ``z`` both
+# on sm_103a; whole-token rows of more than one head (sm_103a and sm_107a:
+# sm_100a runs 0.2.19's); ``x`` and ``z`` both
 # sliced of 2 heads; the new class of 3 heads, whose rows 0.2.19 ran by its
 # SLICED_FEW_FORWARD_BANDS (V0219_FEW_BANDS on sm_103a, no entry on sm_100a);
 # ``x`` broadcast over heads; head-major ``x`` beside a sliced ``z``; padded
@@ -3803,14 +3810,6 @@ V0219_FORWARD_BANDS = {
         ),
     },
     "SLICED_HEADS_FORWARD_BANDS": {
-        "sm_100a": (
-            (12, "fwd_short"),
-            (140, "fwd_mid"),
-            (400, "fwd_long"),
-            (600, "fwd_xlong"),
-            (2000, "fwd_layout_pipe"),
-            (None, "fwd"),
-        ),
         "sm_103a": (
             (12, "fwd_short"),
             (250, "fwd_mid"),
@@ -3877,10 +3876,10 @@ V0219_FORWARD_BANDS = {
 # ``(lo, hi, 0.2.19 role, 0.2.20 role)``, every one to ``fwd_layout_pipe`` from
 # 0.2.19's extra-long or plain forward (exactly the decided bands; whole-token
 # rows of one head, rows of no class, head-major rows, packed rows and
-# head-major ``x`` beside a sliced ``z`` on sm_100a and sm_107a move nowhere).
+# head-major ``x`` beside a sliced ``z`` on sm_100a and sm_107a move nowhere,
+# and so do whole-token rows of more than one head on sm_100a).
 V0220_MOVED_BANDS = {
     ("sm_103a", PROJECTION_LAYOUT): ((623, 624, "fwd_xlong", "fwd_layout_pipe"),),
-    ("sm_100a", SLICED_HEADS_LAYOUT): ((2000, 2001, "fwd", "fwd_layout_pipe"),),
     ("sm_103a", SLICED_HEADS_LAYOUT): (
         (619, 649, "fwd_xlong", "fwd_layout_pipe"),
         (1750, 1850, "fwd", "fwd_layout_pipe"),
@@ -3916,7 +3915,7 @@ V0220_MOVED_BANDS = {
 V0220_PIPE_BANDS = {
     SLICED_LAYOUT: {"sm_100a": (700, 1500), "sm_103a": (700, 1500)},
     SLICED_HEADS_LAYOUT: {
-        "sm_100a": (600, 2001),
+        "sm_100a": (600, 2000),
         "sm_103a": (619, 1850),
         "sm_107a": (480, 1001),
     },
@@ -3988,13 +3987,32 @@ V0219_BF16_BANDS = {
 # cut)``, rows ``lo * SMs < rows <= hi * SMs`` (rows per SM: the fused band's
 # 0.2.19 and 0.2.20 ends) that are not packed, and packed rows of them below
 # ``cut * SMs`` (``LONG_ROWS_PER_SM``: from it both versions run the
-# repeatable backward's long role); a call without the weight gradient runs
-# the moved band's program without it (``nodw_module``).  Every other row
-# count, and every row count of an FP32 weight gradient, runs 0.2.19's module.
+# repeatable backward's long role).  Every other row count, and every row
+# count of an FP32 weight gradient, runs 0.2.19's module.
 V0220_MOVED_BACKWARD = {
     "sm_100a": (1000, 6000, 2560),
     "sm_103a": (1000, 6000, 2560),
     "sm_107a": (256, 2000, 1536),
+}
+# The rows whose program a call without the weight gradient version 0.2.20
+# moved, by architecture: those of ``V0220_MOVED_BACKWARD``, where it runs
+# the fused band's program without the weight gradient (``nodw_module``) in
+# the place of the repeatable band's; sm_107a moves none (its fused band of
+# such a call ends at 256 rows per SM, ``NODW_BAND_LAST``, as in 0.2.19).
+V0220_MOVED_NODW = {
+    "sm_100a": (1000, 6000, 2560),
+    "sm_103a": (1000, 6000, 2560),
+}
+# The end, in rows per SM, of a band for a call without the weight gradient
+# where it ends before the band's own end (``NODW_BAND_LAST``), by
+# architecture and band role (version 0.2.20): on sm_107a the fused band of
+# such a call ends at 256 rows per SM, as in 0.2.19 (``V0219_BF16_BANDS``),
+# where a call that computes the weight gradient runs it up to 2000
+# (``BF16_BANDS``); past it such a call takes the repeatable band.
+NODW_BAND_LAST = {
+    "sm_100a": {},
+    "sm_103a": {},
+    "sm_107a": {"bwd_bf16_fused": 256},
 }
 # The pipelined forwards of 0.2.17: builds of ``fwd_pipe`` (sm_100a, and
 # sm_103a for ``fwd_layout_pipe``) and, on sm_107a, of the deterministic
@@ -4179,7 +4197,8 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     packed rows of the fused band of a BF16 weight gradient from the same cut
     (``PACKED_LONG_BANDS``; version 0.2.20 runs the fused band up to 6000
     rows per SM on sm_100a and sm_103a and up to 2000 on sm_107a,
-    ``BF16_BANDS``; 0.2.19 up to 1000 and 256), and so
+    ``BF16_BANDS``, but that of a call without the weight gradient on sm_107a
+    up to 256, ``NODW_BAND_LAST``; 0.2.19 up to 1000 and 256), and so
     do rows of other layouts of a BF16 weight gradient from
     ``LONG_BACKWARD_STRIDED_ROWS_PER_SM`` (``LONG_STRIDED_ROWS_PER_SM``),
     other rows the band's role.  No grid rule carries a band's
@@ -4264,6 +4283,18 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     }
     assert bf16 == BF16_BANDS
     assert loader.PACKED_LONG_BANDS == PACKED_LONG_BANDS
+    # a call without the weight gradient leaves a band of NODW_BAND_LAST at
+    # its end there: a band of rows per SM of the BF16 bands, ending past the
+    # band before it and before its own end
+    assert loader.NODW_BAND_LAST == NODW_BAND_LAST
+    assert set(NODW_BAND_LAST) == set(loader.ARCHES)
+    for arch, ends in NODW_BAND_LAST.items():
+        bands = BF16_BANDS[arch]
+        for band, end in ends.items():
+            (i,) = (k for k, (_, b) in enumerate(bands) if b == band)
+            last, before = bands[i][0], bands[i - 1][0]
+            assert isinstance(last, int) and isinstance(before, int), (arch, band)
+            assert before < end < last, (arch, band, end)
 
     # every class table but PROJECTION_FORWARD_BANDS and
     # HEAD_MAJOR_FORWARD_BANDS runs, at every number of rows per SM, the
@@ -4735,8 +4766,8 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 (1500 * sm_count + 1, "fwd_layout_pipe"),
                 (1501 * sm_count, "fwd_layout_pipe"),
                 (2000 * sm_count, "fwd_layout_pipe"),
-                (2000 * sm_count + 1, "fwd_layout_pipe"),
-                (2001 * sm_count, "fwd_layout_pipe"),
+                (2000 * sm_count + 1, "fwd"),
+                (2001 * sm_count, "fwd"),
                 (2001 * sm_count + 1, "fwd"),
                 (2002 * sm_count, "fwd"),
                 (2**31 - 1, "fwd"),
@@ -5099,9 +5130,12 @@ def _check_backward_bands(arch: str, sm_count: int) -> None:
     ``INT32_MAX`` rows), on packed rows below its long role's first rows and
     on other rows below the first rows of its long role of other rows, and
     at those rows in a call without the weight gradient (the band's module,
-    but on a solo band's rows, which such a call skips, the module of the
-    band of :func:`_backward_bands` with ``solo=False`` that holds them, the
-    next band's); neighbouring bands run different modules, and
+    but on a solo band's rows, which such a call skips, and on a band's rows
+    past its ``NODW_BAND_LAST`` end, the module of the band of
+    :func:`_backward_bands` with ``solo=False`` that holds them, the next
+    band's), and such a call runs the module of each band of
+    :func:`_backward_bands` with ``solo=False`` at its first and at its last
+    rows; neighbouring bands run different modules, and
     the row after a band's end runs the next band's module, so the bands
     cover every row count without a gap; a band of a count of rows, ``(ROWS,
     n)``, ends at most at its cluster module's ``max_rows``.  A long role
@@ -5135,14 +5169,20 @@ def _check_backward_bands(arch: str, sm_count: int) -> None:
                 got = loader.module_for_rows(
                     arch, role, rows, sm_count, packed=False, compute_grad_weight=False
                 )
-                want = name
-                if band.endswith(loader.SOLO):
-                    (want,) = (
-                        loader.ROUTES[arch][b]
-                        for b, f, e in nodw_bands
-                        if f <= rows and (e is None or rows <= e)
-                    )
+                (want,) = (
+                    loader.ROUTES[arch][b]
+                    for b, f, e in nodw_bands
+                    if f <= rows and (e is None or rows <= e)
+                )
+                nodw_last = loader.NODW_BAND_LAST[arch].get(band)
+                if band.endswith(loader.SOLO) or (
+                    nodw_last is not None and rows > nodw_last * sm_count
+                ):
+                    # such a call skips a solo band and leaves a band past
+                    # its NODW_BAND_LAST end: the next band's module
                     assert want == loader.ROUTES[arch][bands[i + 1][0]], (arch, band)
+                else:
+                    assert want == name, (arch, role, band, rows)
                 assert got == want, (arch, role, band, rows, "no weight gradient")
                 got = loader.module_for_rows(arch, role, rows, sm_count)
                 want = _band_module(arch, role, rows, sm_count)
@@ -5153,6 +5193,13 @@ def _check_backward_bands(arch: str, sm_count: int) -> None:
             assert after != name, (arch, role, band, bands[i + 1][0])
             got = loader.module_for_rows(arch, role, last + 1, sm_count, packed=False)
             assert got == after, (arch, role, band, last + 1)
+        for band, first, last in nodw_bands:
+            name = loader.ROUTES[arch][band]
+            for rows in (first, loader.INT32_MAX if last is None else last):
+                got = loader.module_for_rows(
+                    arch, role, rows, sm_count, packed=False, compute_grad_weight=False
+                )
+                assert got == name, (arch, role, band, rows, "no weight gradient")
         longs = _long_bands(arch, role, sm_count)
         for i, (band, first, last) in enumerate(longs):
             name = loader.ROUTES[arch][band]
@@ -5380,11 +5427,12 @@ def test_backward_runs_the_bf16_long_role_on_other_rows_from_its_strided_cut(
     of packed rows (since version 0.2.20 in the fused band); an FP32 weight
     gradient runs the repeatable backward on those rows at every row count
     (its long role runs packed rows only); a call without the weight
-    gradient (``compute_grad_weight=False``: the BF16 bands) runs the band's
-    module there (the fused or the repeatable backward), whose program
-    without the weight gradient (``nodw_module``) is no long program.  Packed
-    rows keep their cut for either call, and a row fewer run the fused
-    backward."""
+    gradient (``compute_grad_weight=False``: the BF16 bands) runs the module
+    of its band there (the fused or the repeatable backward; on sm_107a the
+    fused band of such a call ends at 256 rows per SM, ``NODW_BAND_LAST``),
+    whose program without the weight gradient (``nodw_module``) is no long
+    program.  Packed rows keep their cut for either call, and a row fewer
+    run the fused backward."""
     cuts = {
         arch: {"bwd_bf16_rep": LONG_STRIDED_ROWS_PER_SM[arch]} for arch in loader.ARCHES
     }
@@ -5412,8 +5460,10 @@ def test_backward_runs_the_bf16_long_role_on_other_rows_from_its_strided_cut(
         assert fused_role == "bwd_bf16_fused", arch
         fused_end = fused_last * sm_count
         assert packed_start < fused_end < start - 1, (arch, sm_count)
+        nodw_end = NODW_BAND_LAST[arch].get("bwd_bf16_fused", fused_last) * sm_count
         for rows in (packed_start, start - 1, start, start + 1, loader.INT32_MAX):
             band = fused if rows <= fused_end else rep
+            nodw_band = fused if rows <= min(fused_end, nodw_end) else rep
             cases = [(H, strides) for strides in others]
             cases.append((rows, (0, D, 0, D, 0, D)))
             for heads, strides in cases:
@@ -5436,7 +5486,7 @@ def test_backward_runs_the_bf16_long_role_on_other_rows_from_its_strided_cut(
                     packed=is_packed,
                     compute_grad_weight=False,
                 )
-                assert name == band, what
+                assert name == nodw_band, what
                 got = loader.nodw_module(arch, name, rows, sm_count, is_packed)
                 assert not loader.MODULES[got]["role"].endswith(loader.LONG), what
             assert pkg._backward_packed(H, *packed)
@@ -5462,10 +5512,12 @@ def test_backward_runs_the_bf16_long_role_on_other_rows_from_its_strided_cut(
 # ``(rows per SM, delta, packed role, other role, packed role without the
 # weight gradient, other role without it)`` at ``rows per SM * SMs + delta``
 # rows: the fused band's start on sm_107a (64 rows per SM), its 0.2.19 end
-# (1000 rows per SM on sm_100a and sm_103a, 256 on sm_107a), the long cut of
-# packed rows (2560, 1536), its 0.2.20 end (6000, 2000) and the long cut of
-# other rows (6145, 4097).  A role without the weight gradient is that of the
-# program ``nodw_module`` names for the module a call without it takes.
+# (1000 rows per SM on sm_100a and sm_103a, 256 on sm_107a, where it stays
+# the end of the fused band of a call without the weight gradient,
+# ``NODW_BAND_LAST``), the long cut of packed rows (2560, 1536), its 0.2.20
+# end (6000, 2000) and the long cut of other rows (6145, 4097).  A role
+# without the weight gradient is that of the program ``nodw_module`` names for
+# the module a call without it takes.
 V0220_BACKWARD_ROWS = {
     arch: (
         (1000, 0, "fused", "fused", "fused_nodw", "fused_nodw"),
@@ -5484,10 +5536,10 @@ V0220_BACKWARD_ROWS = {
         (64, 0, "rep", "rep", "rep_nodw_strided_packed", "rep_nodw_strided"),
         (64, 1, "fused", "fused", "fused_nodw_strided", "fused_nodw_strided"),
         (256, 0, "fused", "fused", "fused_nodw_strided", "fused_nodw_strided"),
-        (256, 1, "fused", "fused", "fused_nodw_strided", "fused_nodw_strided"),
-        (1536, -1, "fused", "fused", "fused_nodw_strided", "fused_nodw_strided"),
-        (1536, 0, "rep_long", "fused", "rep_nodw_long", "fused_nodw_strided"),
-        (2000, 0, "rep_long", "fused", "rep_nodw_long", "fused_nodw_strided"),
+        (256, 1, "fused", "fused", "rep_nodw_strided_packed", "rep_nodw_strided"),
+        (1536, -1, "fused", "fused", "rep_nodw_strided_packed", "rep_nodw_strided"),
+        (1536, 0, "rep_long", "fused", "rep_nodw_long", "rep_nodw_strided"),
+        (2000, 0, "rep_long", "fused", "rep_nodw_long", "rep_nodw_strided"),
         (2000, 1, "rep_long", "rep", "rep_nodw_long", "rep_nodw_strided"),
         (4097, -1, "rep_long", "rep", "rep_nodw_long", "rep_nodw_strided"),
         (4097, 0, "rep_long", "rep_long", "rep_nodw_long", "rep_nodw_strided"),
@@ -5509,9 +5561,11 @@ def test_bf16_backward_plan_around_the_0_2_20_cuts(sm_count):
     runs rows that are not packed from ``LONG_STRIDED_ROWS_PER_SM``; and a
     call without the weight gradient runs the program ``nodw_module`` names
     for its module: the fused band's program without the weight gradient
-    (claimed on sm_100a and sm_103a, strided on sm_107a), on packed rows from
-    the long cut the repeatable backward's long program without it, past
-    the fused band the repeatable band's (0.2.19's programs there)."""
+    (claimed on sm_100a and sm_103a, strided on sm_107a, where the fused band
+    of such a call ends at 256 rows per SM, ``NODW_BAND_LAST``, as in
+    0.2.19), on packed rows from the long cut the repeatable backward's long
+    program without it, past the fused band the repeatable band's (0.2.19's
+    programs there)."""
     assert loader.PACKED_LONG_BANDS == PACKED_LONG_BANDS
     for arch, cases in V0220_BACKWARD_ROWS.items():
         routes = loader.ROUTES[arch]

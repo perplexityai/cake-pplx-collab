@@ -1168,7 +1168,7 @@ def test_compute_grad_weight_false_meets_the_naive_tier(
     rows = T * H
     packed = suite._backward_packed(T, H, layout)
     nodw = suite._nodw_module(
-        suite._backward_module(rows, packed=packed),
+        suite._backward_module(rows, packed=packed, compute_grad_weight=False),
         rows,
         packed=suite._nodw_packed(T, H, layout),
     )
@@ -1809,9 +1809,9 @@ def test_forward_plan_differs_from_0_2_19_only_in_the_moved_bands(
     (:func:`_put_back_0_2_19_tables`) but in the bands of
     ``suite.V0220_MOVED_BANDS``, where it gives ``fwd_layout_pipe`` in the
     place of 0.2.19's extra-long or plain forward: whole-token rows of more
-    than one head on sm_100a past 2000 rows per SM up to 2001, on sm_103a past
-    619 up to 649 and past 1750 up to 1850 and on sm_107a past 480 up to 649
-    and past 1000 up to 1001; ``x`` and ``z`` both sliced of 2 heads on
+    than one head on sm_103a past 619 rows per SM up to 649 and past 1750 up
+    to 1850 and on sm_107a past 480 up to 649 and past 1000 up to 1001; ``x``
+    and ``z`` both sliced of 2 heads on
     sm_103a past 639 up to 700, of 3 heads (the class 0.2.20 added, whose
     rows 0.2.19 ran by ``STRIDED_FORWARD_BANDS`` on sm_100a and by its table
     of 2 or 3 heads on sm_103a) on sm_100a past 700 up to
@@ -1823,8 +1823,9 @@ def test_forward_plan_differs_from_0_2_19_only_in_the_moved_bands(
     sm_103a past 639 up to 700; and a gate of more than one head sliced from
     a projection on sm_103a past 623 up to 624.  Every moved band holds rows
     of the comparison; packed rows, rows of no class, head-major rows,
-    whole-token rows of one head, head-major ``x`` beside a sliced ``z`` on
-    sm_100a and sm_107a and every other band run what 0.2.19 ran: rows of no
+    whole-token rows of one head, whole-token rows of more than one head on
+    sm_100a, head-major ``x`` beside a sliced ``z`` on sm_100a and sm_107a
+    and every other band run what 0.2.19 ran: rows of no
     class in each moved band the module the moved class ran there in
     0.2.19."""
     for name in (
@@ -2042,20 +2043,13 @@ FORM_CLASSES = {
 
 # The moved bands of ``suite.V0220_MOVED_BANDS`` that hold no whole token of a
 # form of ``FORM_CLASSES`` of so many heads on so few SMs, by SM count of
-# ``PLAN_SM_COUNTS``: ``(arch, form, heads, lo, hi)``.  The bands one row per
-# SM wide, whole-token rows of more than one head on sm_100a past 2000 up to
-# 2001 and on sm_107a past 1000 up to 1001, hold fewer rows than such heads
-# on 1, 2 and 7 SMs (the projection's band past 623 up to 624 on sm_103a
-# holds a whole token of each of its forms on every SM count).
+# ``PLAN_SM_COUNTS``: ``(arch, form, heads, lo, hi)``.  The band one row per
+# SM wide of whole-token rows of more than one head on sm_107a, past 1000 up
+# to 1001, holds fewer rows than such heads on 1, 2 and 7 SMs (the
+# projection's band past 623 up to 624 on sm_103a holds a whole token of each
+# of its forms on every SM count).
 V0220_TOKENLESS = {
     1: {
-        ("sm_100a", "both_sliced", 16, 2000, 2001),
-        ("sm_100a", "both_sliced", 4, 2000, 2001),
-        ("sm_100a", "padded", 16, 2000, 2001),
-        ("sm_100a", "padded", 4, 2000, 2001),
-        ("sm_100a", "x_sliced", 16, 2000, 2001),
-        ("sm_100a", "x_sliced", 4, 2000, 2001),
-        ("sm_100a", "x_sliced", 2, 2000, 2001),
         ("sm_107a", "both_sliced", 16, 1000, 1001),
         ("sm_107a", "both_sliced", 4, 1000, 1001),
         ("sm_107a", "padded", 16, 1000, 1001),
@@ -2066,12 +2060,6 @@ V0220_TOKENLESS = {
         ("sm_107a", "x_sliced", 2, 1000, 1001),
     },
     2: {
-        ("sm_100a", "both_sliced", 16, 2000, 2001),
-        ("sm_100a", "both_sliced", 4, 2000, 2001),
-        ("sm_100a", "padded", 16, 2000, 2001),
-        ("sm_100a", "padded", 4, 2000, 2001),
-        ("sm_100a", "x_sliced", 16, 2000, 2001),
-        ("sm_100a", "x_sliced", 4, 2000, 2001),
         ("sm_107a", "both_sliced", 16, 1000, 1001),
         ("sm_107a", "both_sliced", 4, 1000, 1001),
         ("sm_107a", "padded", 16, 1000, 1001),
@@ -2080,9 +2068,6 @@ V0220_TOKENLESS = {
         ("sm_107a", "x_sliced", 4, 1000, 1001),
     },
     7: {
-        ("sm_100a", "both_sliced", 16, 2000, 2001),
-        ("sm_100a", "padded", 16, 2000, 2001),
-        ("sm_100a", "x_sliced", 16, 2000, 2001),
         ("sm_107a", "both_sliced", 16, 1000, 1001),
         ("sm_107a", "padded", 16, 1000, 1001),
         ("sm_107a", "x_sliced", 16, 1000, 1001),
@@ -2105,14 +2090,16 @@ def test_forward_plan_of_every_form_differs_from_0_2_19_only_in_the_moved_bands(
     its class, :func:`_forward_layout_0_2_19`) but where 0.2.20 moved it
     (``suite.V0220_MOVED_BANDS``), each band of the form's class on each
     architecture moving: whole-token rows of more heads (``x`` sliced beside
-    packed ``z``, from 4 heads ``x`` and ``z`` both sliced and padded rows) and
-    ``x`` broadcast over heads on every architecture; ``x`` and ``z`` both
+    packed ``z``, from 4 heads ``x`` and ``z`` both sliced and padded rows) on
+    sm_103a and sm_107a; ``x`` broadcast over heads on every architecture;
+    ``x`` and ``z`` both
     sliced of 3 heads on sm_100a and sm_103a; ``x`` and ``z`` both sliced of 2
     heads, padded heads, a head-major ``x`` beside a sliced ``z`` and a gate
     of more than one head sliced from a projection on sm_103a (a band moves a
     form where it holds a whole token of the form: ``V0220_TOKENLESS`` lists
-    the bands one row per SM wide that hold none on 1, 2 and 7 SMs).
-    Whole-token rows of one head (a gate of one head sliced from a
+    the band one row per SM wide that holds none on 1, 2 and 7 SMs).
+    Whole-token rows of more heads on sm_100a, whole-token rows of one head
+    (a gate of one head sliced from a
     projection, ``x`` of one head sliced beside packed ``z``, a head-major
     ``x`` of one head beside such a gate), padded rows of 1 to 3 heads, ``x``
     and ``z`` both sliced of one head, padded heads of one head, broadcasts
@@ -2205,15 +2192,19 @@ def test_forward_plan_of_every_form_differs_from_0_2_19_only_in_the_moved_bands(
 
 def _put_back_0_2_19_bf16_bands(monkeypatch: pytest.MonkeyPatch) -> None:
     """Put version 0.2.19's BF16 bands back in ``BACKWARD_BANDS``
-    (``suite.V0219_BF16_BANDS``) and take ``PACKED_LONG_BANDS``' entry out
-    (0.2.19 had no such rule), restored by ``monkeypatch``; each entry differs
-    from the shipped one."""
+    (``suite.V0219_BF16_BANDS``) and take ``PACKED_LONG_BANDS``' entry and
+    the ends of ``NODW_BAND_LAST`` out (0.2.19 had no such rules), restored by
+    ``monkeypatch``; each entry differs from the shipped one."""
     for arch, bands in suite.V0219_BF16_BANDS.items():
         assert bands != loader.BACKWARD_BANDS[arch]["bwd_bf16"], arch
         monkeypatch.setitem(loader.BACKWARD_BANDS[arch], "bwd_bf16", bands)
     assert loader.PACKED_LONG_BANDS == suite.PACKED_LONG_BANDS
     for band in suite.PACKED_LONG_BANDS:
         monkeypatch.delitem(loader.PACKED_LONG_BANDS, band)
+    assert loader.NODW_BAND_LAST == suite.NODW_BAND_LAST
+    for arch, ends in suite.NODW_BAND_LAST.items():
+        if ends:
+            monkeypatch.setitem(loader.NODW_BAND_LAST, arch, {})
 
 
 @pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
@@ -2233,14 +2224,19 @@ def test_backward_plan_differs_from_0_2_19_only_in_the_fused_band(
     sm_100a and sm_103a and past 256 up to 2000 on sm_107a, of packed rows
     those below the long cut (2560 and 1536 rows per SM), where a BF16 weight
     gradient runs the fused backward in the place of 0.2.19's repeatable
-    backward and a call without the weight gradient the fused band's program
-    without it in the place of the repeatable band's.  Every such row count
-    of the comparison moves, the rows of each kind; packed rows from the long
-    cut run 0.2.19's long role and its long program without the weight
-    gradient, and an FP32 weight gradient runs 0.2.19's module at every row
-    count."""
+    backward, and in the rows of ``suite.V0220_MOVED_NODW`` (those of sm_100a
+    and sm_103a), where a call without the weight gradient runs the fused
+    band's program without it in the place of the repeatable band's.  Every
+    such row count of the comparison moves, the rows of each kind; packed
+    rows from the long cut run 0.2.19's long role and its long program
+    without the weight gradient, a call without the weight gradient on
+    sm_107a (its fused band ending at 256 rows per SM, ``NODW_BAND_LAST``)
+    runs 0.2.19's program at every row count, and an FP32 weight gradient
+    runs 0.2.19's module at every row count."""
     assert loader.PACKED_LONG_BANDS == suite.PACKED_LONG_BANDS
+    assert loader.NODW_BAND_LAST == suite.NODW_BAND_LAST
     assert set(suite.V0220_MOVED_BACKWARD) == set(loader.ARCHES)
+    assert set(suite.V0220_MOVED_NODW) < set(loader.ARCHES)
     rows_by_arch = {}
     for arch in loader.ARCHES:
         rows = {k * sm_count for k in range(1, 7001)}
@@ -2259,6 +2255,7 @@ def test_backward_plan_differs_from_0_2_19_only_in_the_fused_band(
             loader.LONG_BACKWARD_STRIDED_ROWS_PER_SM,
             loader.NODW_STRIDED_ROWS_PER_SM,
             loader.PACKED_SMALL_ROWS_PER_SM,
+            loader.NODW_BAND_LAST,
         ):
             cuts += list(table[arch].values())
         for cut in cuts:
@@ -2294,7 +2291,13 @@ def test_backward_plan_differs_from_0_2_19_only_in_the_fused_band(
     moved = set()
     for key, name in shipped.items():
         arch, rows, packed, role = key
-        lo, hi, cut = suite.V0220_MOVED_BACKWARD[arch]
+        if role == "nodw" and arch not in suite.V0220_MOVED_NODW:
+            assert name == old[key], key
+            continue
+        moved_rows = (
+            suite.V0220_MOVED_NODW if role == "nodw" else suite.V0220_MOVED_BACKWARD
+        )
+        lo, hi, cut = moved_rows[arch]
         # past the small-row bands (a count of rows each), which do not move
         small = max(
             last[1]
@@ -2325,8 +2328,240 @@ def test_backward_plan_differs_from_0_2_19_only_in_the_fused_band(
         for arch in loader.ARCHES
         for packed in (True, False)
         for role in ("bwd_bf16", "nodw")
+        if role == "bwd_bf16" or arch in suite.V0220_MOVED_NODW
     }
     assert moved == want, sorted(moved ^ want)
+
+
+# The forms of the backward's host-plan test of every form: those of
+# ``FORM_CLASSES`` and packed rows (``contiguous``: ``x`` and ``z`` of token
+# stride ``H * 128``).
+BACKWARD_FORMS = (*FORM_CLASSES, "contiguous")
+
+
+def _backward_form_strides(
+    form: str, tokens: int, heads: int, grad_out: str
+) -> tuple[int, int, int, int, int, int]:
+    """``(dy_tok, dy_head, x_tok, x_head, z_tok, z_head)`` the host passes for
+    the inputs of ``form`` of ``BACKWARD_FORMS`` (:func:`_form_strides`) of
+    ``tokens`` tokens and ``heads`` heads, ``grad_out`` packed (``"packed"``)
+    or of the gate's strides (``"gate"``)."""
+    if form == "contiguous":
+        x_tok, x_head, z_tok, z_head = heads * D, D, heads * D, D
+    else:
+        x_tok, x_head, z_tok, z_head = _form_strides(form, tokens, heads)
+    dy = (heads * D, D) if grad_out == "packed" else (z_tok, z_head)
+    return (*dy, x_tok, x_head, z_tok, z_head)
+
+
+def _v0220_moves(
+    table: dict, arch: str, rows: int, sm_count: int, packed: bool
+) -> bool:
+    """Whether version 0.2.20 moved ``rows`` rows (``packed`` or not) of
+    ``arch`` on ``sm_count`` SMs by ``table`` (``suite.V0220_MOVED_BACKWARD``
+    or ``suite.V0220_MOVED_NODW``: ``(lo, hi, cut)`` rows per SM)."""
+    if arch not in table:
+        return False
+    lo, hi, cut = table[arch]
+    inside = lo * sm_count < rows <= hi * sm_count
+    return inside and (not packed or rows < cut * sm_count)
+
+
+@pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
+def test_backward_plan_of_every_form_differs_from_0_2_19_only_in_the_fused_band(
+    sm_count: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Host plan only, no device: for every form of ``BACKWARD_FORMS`` of each
+    of ``FORM_HEADS`` heads, with ``grad_out`` packed and of the gate's
+    strides, on every architecture, at the most whole tokens at or below and
+    the fewest past every cut of either version's BF16 bands, of
+    ``NODW_BAND_LAST``, of the long roles and of the programs without the
+    weight gradient (past the small-row bands), the host's packed-rows test
+    (``_backward_packed``) and ``module_for_rows`` of a BF16 weight gradient,
+    and for a call without it ``nodw_module`` of the module that call names,
+    give what they give with version 0.2.19's BF16 bands put back
+    (:func:`_put_back_0_2_19_bf16_bands`) but in the rows of
+    ``suite.V0220_MOVED_BACKWARD`` (a BF16 weight gradient) and of
+    ``suite.V0220_MOVED_NODW`` (a call without it), where they give the
+    fused band's module or program in the place of the repeatable band's.
+    On sm_107a a call without the weight gradient runs 0.2.19's program of
+    every form at every such row count: the fused band's program without
+    the weight gradient at the most whole tokens at or below 256 rows per SM
+    (``NODW_BAND_LAST``) and the repeatable band's at the fewest past it,
+    where a BF16 weight gradient runs the fused backward on both sides."""
+    assert loader.NODW_BAND_LAST == suite.NODW_BAND_LAST
+    cases = []
+    for arch in loader.ARCHES:
+        small = max(
+            last[1]
+            for last, _ in loader.BACKWARD_BANDS[arch]["bwd_bf16"]
+            if isinstance(last, tuple)
+        )
+        cuts = {
+            last
+            for bands in (
+                loader.BACKWARD_BANDS[arch]["bwd_bf16"],
+                suite.V0219_BF16_BANDS[arch],
+            )
+            for last, _ in bands
+            if isinstance(last, int | float)
+        }
+        for table in (
+            loader.LONG_BACKWARD_ROWS_PER_SM,
+            loader.LONG_BACKWARD_STRIDED_ROWS_PER_SM,
+            loader.NODW_STRIDED_ROWS_PER_SM,
+            loader.NODW_BAND_LAST,
+        ):
+            cuts |= set(table[arch].values())
+        for form in BACKWARD_FORMS:
+            for heads in FORM_HEADS:
+                for cut in sorted(cuts):
+                    last = math.floor(cut * sm_count) // heads
+                    for tokens in (last, last + 1):
+                        if tokens < 2 or tokens * heads <= small:
+                            continue
+                        for grad_out in ("packed", "gate"):
+                            strides = _backward_form_strides(
+                                form, tokens, heads, grad_out
+                            )
+                            packed = backend._backward_packed(heads, *strides)
+                            rows = tokens * heads
+                            cases.append((arch, form, heads, grad_out, rows, packed))
+    assert cases, sm_count
+
+    def plan() -> list:
+        got = []
+        for arch, _, _, _, rows, packed in cases:
+            dw = loader.module_for_rows(arch, "bwd_bf16", rows, sm_count, packed=packed)
+            name = loader.module_for_rows(
+                arch,
+                "bwd_bf16",
+                rows,
+                sm_count,
+                packed=packed,
+                compute_grad_weight=False,
+            )
+            got.append((dw, loader.nodw_module(arch, name, rows, sm_count, packed)))
+        return got
+
+    shipped = plan()
+    _put_back_0_2_19_bf16_bands(monkeypatch)
+    old = plan()
+    moved = set()
+    for case, now, was in zip(cases, shipped, old, strict=True):
+        arch, _, _, _, rows, packed = case
+        routes = loader.ROUTES[arch]
+        rep, fused = routes["bwd_bf16_rep"], routes["bwd_bf16_fused"]
+        for kind, table, got, then in (
+            ("bwd_bf16", suite.V0220_MOVED_BACKWARD, now[0], was[0]),
+            ("nodw", suite.V0220_MOVED_NODW, now[1], was[1]),
+        ):
+            if not _v0220_moves(table, arch, rows, sm_count, packed):
+                assert got == then, (kind, case)
+                continue
+            if kind == "bwd_bf16":
+                pair = (rep, fused)
+            else:
+                pair = (
+                    loader.nodw_module(arch, rep, rows, sm_count, packed),
+                    loader.nodw_module(arch, fused, rows, sm_count, packed),
+                )
+            assert (then, got) == pair, (kind, case)
+            moved.add((arch, kind))
+    want = {(arch, "bwd_bf16") for arch in loader.ARCHES}
+    want |= {(arch, "nodw") for arch in suite.V0220_MOVED_NODW}
+    assert moved == want, sorted(moved ^ want)
+    # sm_107a: the end of the fused band of a call without the weight
+    # gradient, each side of it
+    arch = "sm_107a"
+    end = suite.NODW_BAND_LAST[arch]["bwd_bf16_fused"] * sm_count
+    fused = loader.ROUTES[arch]["bwd_bf16_fused"]
+    sides = set()
+    for case, now in zip(cases, shipped, strict=True):
+        if case[0] != arch:
+            continue
+        _, form, heads, grad_out, rows, packed = case
+        if not end - heads < rows <= end + heads:
+            continue
+        inside = rows <= end
+        twin = suite.NODW_TWINS[loader.MODULES[now[1]]["role"]]
+        assert now[0] == fused, case
+        assert twin == ("bwd_bf16_fused" if inside else "bwd_bf16_rep"), case
+        sides.add((form, heads, grad_out, inside))
+        sides.add((packed, inside))
+    small = max(
+        last[1]
+        for last, _ in loader.BACKWARD_BANDS[arch]["bwd_bf16"]
+        if isinstance(last, tuple)
+    )
+    if end - max(FORM_HEADS) > small:
+        want_sides = {
+            (form, heads, grad_out, inside)
+            for form in BACKWARD_FORMS
+            for heads in FORM_HEADS
+            for grad_out in ("packed", "gate")
+            for inside in (True, False)
+        }
+        want_sides |= {(p, inside) for p in (True, False) for inside in (True, False)}
+        assert sides == want_sides, sorted(want_sides ^ sides)
+
+
+@pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
+def test_forward_of_whole_tokens_of_more_heads_on_sm_100a_ends_its_band_at_2000(
+    sm_count: int,
+) -> None:
+    """Host plan only, no device: on sm_100a every form of ``FORM_CLASSES``
+    of each of ``FORM_HEADS`` heads whose class is SLICED_HEADS_LAYOUT
+    (whole-token rows of more than one head) runs ``fwd_layout_pipe``
+    (``SLICED_HEADS_FORWARD_BANDS``) at the most whole tokens at or below
+    2000 rows per SM and the forward of other layouts (``fwd``) at the fewest
+    past it and at the fewest at or past 2001 rows per SM, as in 0.2.19; on
+    148 SMs ``x`` of 2 heads sliced beside packed ``z`` at 2001 rows per SM
+    runs ``fwd``."""
+    arch = "sm_100a"
+    assert loader.SLICED_HEADS_FORWARD_BANDS[arch][-2:] == (
+        (2000, "fwd_layout_pipe"),
+        (None, "fwd"),
+    )
+    routes = loader.ROUTES[arch]
+    seen = set()
+    for form, classes in FORM_CLASSES.items():
+        for heads, cls in zip(FORM_HEADS, classes, strict=True):
+            if cls != loader.SLICED_HEADS_LAYOUT:
+                continue
+            last = 2000 * sm_count // heads
+            for tokens, role in (
+                (last, "fwd_layout_pipe"),
+                (last + 1, "fwd"),
+                (-(-(2001 * sm_count) // heads), "fwd"),
+            ):
+                strides = _form_strides(form, tokens, heads)
+                what = (form, heads, tokens)
+                assert loader.forward_layout(tokens, heads, *strides) == cls, what
+                got = loader.module_for_rows(
+                    arch, "fwd", tokens * heads, sm_count, packed=False, layout=cls
+                )
+                assert got == routes[role], (what, got)
+            seen.add((form, heads))
+    assert seen == {
+        ("both_sliced", 16),
+        ("both_sliced", 4),
+        ("padded", 16),
+        ("padded", 4),
+        ("x_sliced", 16),
+        ("x_sliced", 4),
+        ("x_sliced", 3),
+        ("x_sliced", 2),
+    }
+    if sm_count == 148:
+        tokens = 2001 * sm_count // 2
+        strides = _form_strides("x_sliced", tokens, 2)
+        cls = loader.forward_layout(tokens, 2, *strides)
+        assert cls == loader.SLICED_HEADS_LAYOUT
+        got = loader.module_for_rows(
+            arch, "fwd", 2 * tokens, sm_count, packed=False, layout=cls
+        )
+        assert got == routes["fwd"], got
 
 
 @pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
