@@ -61,7 +61,7 @@ route and C have no row, a forward call runs the dynamic program, which takes
 ``work``, as in 0.2.4.  Inside the token range of a backward row of
 ``DIRECT_ROWS`` (routes ``bwd``, ``bwd_dt`` and ``bwd_bias``; per architecture
 and route, channel ranges within C = 512 to 1024, each with its own token range
-within S = 1 to 4096) a backward call runs the route's direct backward program
+within S = 1 to 12288) a backward call runs the route's direct backward program
 instead, ahead of ``SM_WIDE_ROWS``, ``FALLBACK_ROWS``, ``TILE_OVERRIDES``,
 ``NARROW_TILES`` and the thresholds: one ordinary launch without TMA or a
 staged pipeline, each CTA the next token blocks of ``n_sub x 4`` tokens of
@@ -5727,7 +5727,7 @@ def fallback_row_range(arch: str, kind: str, C: int) -> tuple[int, int] | None:
 # range runs ahead of a forward key where it covers its ``(C, S)``.  Then, per
 # architecture, the backward keys of the ``bwd``, ``bwd_dt`` and ``bwd_bias``
 # routes (channel ranges within C = 512 to 1024, each with its own token range
-# within S = 1 to 4096): they share no ``(C, S)`` with an :data:`SM_WIDE_ROWS`
+# within S = 1 to 12288): they share no ``(C, S)`` with an :data:`SM_WIDE_ROWS`
 # segment, and inside their range the direct program runs ahead of
 # :data:`FALLBACK_ROWS`, :data:`TILE_OVERRIDES`, :data:`NARROW_TILES` and the
 # rules.  Rendered from the forward and the direct backward kernel generators'
@@ -5950,7 +5950,7 @@ DIRECT_ROWS: dict[str, dict[tuple[str, int, int], tuple[int, int, str]]] = {
         ),
         ("bwd_bias", 512, 512): (
             1,
-            4096,
+            8192,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
         ("bwd_bias", 520, 576): (
@@ -5960,7 +5960,7 @@ DIRECT_ROWS: dict[str, dict[tuple[str, int, int], tuple[int, int, str]]] = {
         ),
         ("bwd_bias", 1024, 1024): (
             1,
-            4096,
+            5120,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
     },
@@ -6346,7 +6346,7 @@ DIRECT_ROWS: dict[str, dict[tuple[str, int, int], tuple[int, int, str]]] = {
             24576,
             "cake_causal_conv1d_train_8ed855b04178bc5d90f9",
         ),
-        ("bwd", 512, 512): (1, 4096, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
+        ("bwd", 512, 512): (1, 12288, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
         ("bwd", 520, 576): (
             1000,
             2048,
@@ -6374,7 +6374,7 @@ DIRECT_ROWS: dict[str, dict[tuple[str, int, int], tuple[int, int, str]]] = {
             "cake_causal_conv1d_train_a9deef7249fb422bc28a",
         ),
         ("bwd", 992, 992): (1, 1000, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
-        ("bwd", 1024, 1024): (1, 4096, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
+        ("bwd", 1024, 1024): (1, 8192, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
         ("bwd_dt", 512, 512): (
             1,
             4096,
@@ -6422,12 +6422,12 @@ DIRECT_ROWS: dict[str, dict[tuple[str, int, int], tuple[int, int, str]]] = {
         ),
         ("bwd_dt", 1024, 1024): (
             1,
-            4096,
+            8192,
             "cake_causal_conv1d_train_6a1e78e37349abd841ff",
         ),
         ("bwd_bias", 512, 512): (
             1,
-            4096,
+            6144,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
         ("bwd_bias", 520, 632): (
@@ -6447,7 +6447,7 @@ DIRECT_ROWS: dict[str, dict[tuple[str, int, int], tuple[int, int, str]]] = {
         ),
         ("bwd_bias", 1024, 1024): (
             1,
-            4096,
+            6144,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
     },

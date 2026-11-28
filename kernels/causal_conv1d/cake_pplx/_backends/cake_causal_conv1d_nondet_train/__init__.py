@@ -46,7 +46,7 @@ are the det package's).  No reduce program, no host synchronization, no cooperat
 launch, no grid barrier.  At the backward rows of ``cake_jit.DIRECT_ROWS``
 (routes ``bwd``, ``bwd_dt`` and ``bwd_bias``; per architecture and route,
 channel ranges within C = 512 to 1024, each with its own token range within
-S = 1 to 4096) the backward runs the route's direct program instead, which has
+S = 1 to 12288) the backward runs the route's direct program instead, which has
 no det twin: one ordinary launch without TMA or a staged pipeline, whose ``dx``
 is bit for bit the route's staged programs' and whose ``dweight`` / ``dbias``
 take the same unordered FP32 accumulation, ticket counters and last-CTA store.
