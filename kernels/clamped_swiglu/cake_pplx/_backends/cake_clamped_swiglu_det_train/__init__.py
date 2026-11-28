@@ -162,7 +162,7 @@ JIT variables):
   every input where the naive implementation's is 0
   (``tests/cake/test_helpers/cake_naive.py``).  No output has an error budget
   of its own.
-- Workspace: none with ``locality="off"`` (a ``"domain"`` forward's claim
+- Workspace: none with ``locality="off"`` (a ``"domain"`` call's claim
   counters are the package's own, ``cake_domain``).  Retained state: the autograd function saves only its
   inputs (``gate`` and ``up`` or the merged tensor, and ``weight``) through
   ``save_for_backward``, references to the caller's tensors with no copy; the
@@ -209,41 +209,55 @@ JIT variables):
   whose chunks alternate between the dies, row 0 at the start of a die-0 chunk,
   so a chunk holds 455.1 rows of either width and every such tensor of one row
   count changes die at the same rows (``cake_domain``).  A ``"domain"`` call of
-  the forward runs the forward's twin (``cake_jit``: ``fwd_domain``) when the
-  merged input or the gate (the anchor) lies in that memory on a slot of its
-  chunk, the device has its SM table, no caller output overlaps an input, and
-  ``R`` is at least the twin's first rows per SM times the SMs for the call's
-  class: ``homed`` when every BF16 operand (the inputs and ``h``) lies in the
-  anchor's row frame, else ``anchor`` (``cake_jit.DOMAIN_FIRST_ROWS_PER_SM``; a
-  class without a value never runs the twin).  Every other call runs the
-  ``"off"`` program with the same arguments, and never raises for its placement.
-  The backward, weighted or unweighted, has no twin: with ``"domain"`` it runs
-  the ``"off"`` program (reason ``"arch"``).  A new ``h`` is ``torch.empty``
-  (ordinary memory), so a forward without ``out`` is of class ``anchor``; the
-  autograd entry with ``locality="domain"`` allocates its outputs so.  A call
-  with fewer rows than the first row count its class can reach before its
-  placement is read (``anchor``'s for a new ``h``, the lower of the two with a
-  caller's ``out``) runs the ``"off"`` program without reading the registry
-  (:data:`_FLOORS`).  The twin
-  stores the bits of the ``"off"`` programs for every input, grid and placement.
-  A twin launch takes per-die claim counters from the package's workspaces
-  (``cake_domain``), which every launch leaves zero, and the SM table probed by
-  the device's first helper call.  The plans
+  the forward or the weighted backward runs the stage's twin (``cake_jit``:
+  ``fwd_domain``, ``bwd_domain``) when the merged input or the gate (the
+  anchor) lies in that memory on a slot of its chunk, the device has its SM
+  table, no caller output overlaps an input, and ``R`` is at least the twin's
+  first rows per SM times the SMs for the call's class: ``homed`` when every
+  BF16 operand (the inputs, ``dh`` and the outputs) lies in the anchor's row
+  frame, else ``anchor`` (``cake_jit.DOMAIN_FIRST_ROWS_PER_SM``; a class
+  without a value never runs the twin).  Every other call runs the ``"off"``
+  program with the same arguments, and never raises for its placement.  The
+  unweighted backward has no twin: with ``"domain"`` it runs the ``"off"``
+  program (reason ``"arch"``).  New outputs are ``torch.empty`` (ordinary
+  memory), so a call without output buffers is of class ``anchor``; the
+  autograd entry with ``locality="domain"`` allocates its outputs so, and its
+  backward runs the ``"off"`` program.  A call with fewer rows than the first
+  row count its class can reach before its placement is read (``anchor``'s for
+  a new output, the lower of the two with the caller's output buffers) runs the
+  ``"off"`` program without reading the registry (:data:`_FLOORS`,
+  :data:`_BACKWARD_FLOORS`).  The twins store the bits of the ``"off"``
+  programs for every input, grid and placement.  A twin launch takes per-die
+  claim counters from the package's workspaces (``cake_domain``), which every
+  launch leaves zero, and the SM table probed by the device's first helper
+  call; the backward's twin takes it under its record's claim home rule
+  (``claim_home``: ``cake_domain.home_table``, made once per device), so on an
+  R200 whose dies have different SM counts a few SMs of the die with more SMs
+  claim the other die's rows first (the backward plan's ``adopt``).  The plans
   (:func:`cake_clamped_swiglu_det_train_forward_domain_plan`,
   :func:`cake_clamped_swiglu_det_train_backward_domain_plan`) report the route,
   its reason, the class and the launch without launching; the route reads the
   package's registry of the helper's ranges, with no driver call.
   Costs, measured on R200s of 212 SMs (this package's README lists them): where
-  the twin runs, its route, claims and launch add 2.0 to 3.6 us of host time to
-  an autograd step and 9.0 to 11.3 us to a checkpointed one, so an eager step
-  whose host time exceeds its device time took longer than with ``"off"`` (an
-  autograd step up to 4.5 % at 27,136 rows; a checkpointed one up to 6.6 % from
-  27,136 rows until 49,152 with a merged input or 65,536 with two tensors), while
-  its device time was shorter.  A forward between two GEMMs on inputs with a
-  gate of -88 in each third of every row took up to 1.7 % longer near the first
-  row counts, and up to 0.9 % longer at 98,304 rows than with ``"off"`` on
-  default memory.  Below the first row counts a forward call takes up to about
-  0.2 us more host time than with ``"off"``.
+  the forward's twin runs, its route, claims and launch add 1.5 to 4.5 us of
+  host time to an autograd step and 6.9 to 11.6 us to a checkpointed one, so an
+  eager step whose host time exceeds its device time took longer than with
+  ``"off"`` (on the same memory, an autograd step up to 5.7 % at 27,136 and
+  32,768 rows and a checkpointed one up to 6.8 % from 27,136 rows until 49,152
+  with a merged input or 65,536 with two tensors; against ``"off"`` on default
+  memory, an autograd step up to 4.7 % at 27,136 and 32,768 rows and a
+  checkpointed one up to 6.6 % from 27,136 rows until 65,536 with a merged input
+  or 98,304 with two tensors), while its device time was shorter.  A forward
+  between two GEMMs on inputs with a gate of -88 in each third of every row took
+  up to 2.4 % longer than with ``"off"`` on the same memory near the first row
+  counts, and up to 1.2 % longer at 98,304 rows than with ``"off"`` on default
+  memory (up to 0.9 % longer than with ``"off"`` on the same memory).  Below the
+  first row counts a forward call takes up to 0.3 us more host time than with
+  ``"off"``.  The weighted backward's twin runs in class ``homed`` only, from
+  147,552 rows (696 per SM): from there to 196,608 rows a call took 0.9 to 5.7 %
+  less device time than with ``"off"`` in eager calls, with its route, claims
+  and launch adding 2.6 to 2.8 us of host time per call (medians of the issue
+  time per call in a loop of eager calls).
 - Mode: the mode is part of the name (``det``).  Every output is elementwise
   or a sum within one row in one fixed order, so every launch gives the same
   bits for the same inputs on the same architecture, whatever the row count
@@ -256,6 +270,7 @@ JIT variables):
 
 from __future__ import annotations
 
+import bisect
 import functools
 import math
 import numbers
@@ -1244,9 +1259,9 @@ def _backward_step(
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# Locality domains (``locality="domain"``): the forward's twin (``cake_jit``) on memory whose chunks alternate between
-# the two dies of an R200.  Nothing here runs for ``locality="off"``: the off steps above are not edited, and the entry
-# points compare ``locality`` with ``"off"`` once before them.
+# Locality domains (``locality="domain"``): the twins of ``cake_jit`` on memory whose chunks alternate between the two
+# dies of an R200.  Nothing here runs for ``locality="off"``: the off steps above are not edited, and the entry points
+# compare ``locality`` with ``"off"`` once before them.
 
 # The values of ``locality``.
 _LOCALITIES = ("off", "domain")
@@ -1274,7 +1289,7 @@ def _domain() -> Any:
     return cake_domain
 
 
-# The parameters of a stage's twin (only ``fwd`` has one), in launch order: its base program's kernel parameters, the
+# The parameters of each stage's twin, in launch order: its base program's kernel parameters, the
 # claim counters of both dies, the twin's geometry, the SM table and the column offsets.  ``counters0`` and
 # ``counters1`` come from the launch's claim workspace (``cake_domain.launch``).
 _DOMAIN_ARGUMENTS: dict[str, tuple[str, ...]] = {
@@ -1376,6 +1391,45 @@ def _floors(device_index: int) -> tuple[int, int, Optional[_Twin]]:
         )
     _FLOORS[device_index] = floors
     return floors
+
+
+# Per device, the row counts from which a ``"domain"`` call of the weighted backward can take its twin, known before any
+# placement is read (:func:`_backward_floors`): ``(caller, new, twin)`` as :data:`_FLOORS`.  ``caller`` is the lower of
+# the twin's two first row counts (a call that passes every BF16 gradient buffer, ``grad_gate_up_or_gate`` and the
+# ``grad_up`` of two tensors: either class); ``new`` is the ``anchor`` class's (a call that allocates one of them,
+# ordinary memory, so the call is of class ``anchor``); each is ``MAX_ROWS`` where no class the call can be of runs the
+# twin; ``twin`` is the weighted backward's :func:`_twin`.  The unweighted backward has no twin.
+_BACKWARD_FLOORS: dict[int, tuple[int, int, Optional[_Twin]]] = {}
+
+
+def _backward_floors(device_index: int) -> tuple[int, int, Optional[_Twin]]:
+    """``_BACKWARD_FLOORS[device_index]`` from the weighted backward's twin on the device, made at the device's first
+    weighted ``"domain"`` backward call, after the call's architecture check."""
+    twin = _twin("bwd", device_index)
+    if twin is None:
+        floors: tuple[int, int, Optional[_Twin]] = (MAX_ROWS, MAX_ROWS, None)
+    else:
+        floors = (
+            MAX_ROWS if twin.lowest is None else twin.lowest,
+            MAX_ROWS if twin.anchor is None else twin.anchor,
+            twin,
+        )
+    _BACKWARD_FLOORS[device_index] = floors
+    return floors
+
+
+# Per device, the SM table the weighted backward's twin takes, as its FFI entry takes it: the device's SM table under
+# the twin record's claim home rule (``claim_home``; none: the table itself), ``cake_domain.home_argument``, made at
+# the device's first twin route after its probe.  A device with no SM table has no entry.
+_BACKWARD_TABLES: dict[int, Any] = {}
+
+
+def _backward_table(twin: _Twin, device_index: int) -> Any:
+    """``_BACKWARD_TABLES[device_index]`` for ``twin``, made now, or None while the device has no SM table."""
+    table = _domain().home_argument(device_index, cake_jit.MODULES[twin.name].get("claim_home"))
+    if table is not None:
+        _BACKWARD_TABLES[device_index] = table
+    return table
 
 
 def _span(tensor: torch.Tensor) -> tuple[int, int]:
@@ -1948,6 +2002,546 @@ def _backward_checked(
     return index, device, rows, first, second, w, copies, dh, copy_dh, L, cols, d_first, d_second, d_weight
 
 
+# The common call of the ``"domain"`` backward step (:func:`_backward_step_domain`): the common call of the ``"off"``
+# step (see :func:`_backward_step`), checked in the same order, with the same outputs, then routed in the step's own
+# frame.  A weighted call with fewer rows than the first row count its class can reach before its placement is read
+# (:data:`_BACKWARD_FLOORS`: ``anchor``'s when a BF16 gradient is new, else the lower of the two), and every unweighted
+# call, launch the ``"off"`` program as :func:`_backward_step` does, with no registry read.  Every operand of the
+# common call is contiguous, so its bytes and its row pitch follow from its shape: the route reads each operand's data
+# pointer once and finds every BF16 operand's place in one pass over the registry (``cake_domain.slot_of``'s rules,
+# inline: the anchor's, then, for a call that can be ``homed``, each other one's until one lies outside the anchor's row
+# frame), and compares the byte spans of the caller's output buffers with the inputs' (C12) only for a call whose class
+# can take the twin.  In a ``homed`` call every BF16 operand lies wholly in a registered range and the ranges are
+# disjoint, so a BF16 gradient buffer in a range no BF16 input lies in (a slice of another helper tensor) cannot meet
+# a BF16 input: only the FP32 pairs are compared then.  The decision is :func:`_domain_route`'s: the twin runs exactly
+# when every reason there holds (the reasons' order decides only the plan's reason).  Any other call runs
+# :func:`_backward_domain`, which checks in full, copies the inputs the kernels cannot read and routes through
+# :func:`_domain_route`; both give the same launch.
+_bisect_right = bisect.bisect_right
+
+
+def _backward_step_domain(
+    grad_out: Any,
+    gate_up_or_gate: Any,
+    up: Any,
+    weight: Any,
+    limit: Any,
+    grad_gate_up_or_gate: Optional[torch.Tensor],
+    grad_up: Optional[torch.Tensor],
+    grad_weight: Optional[torch.Tensor],
+    rounded: bool,
+) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """The backward step with ``locality="domain"``: the common call checked, routed and launched here, any other call
+    through :func:`_backward_domain` (``rounded`` as for :func:`_backward`); the checks, the outputs, the route and the
+    launch of :func:`_backward_domain`."""
+    first, dh = gate_up_or_gate, grad_out
+    if _FAST_CHECKS and type(first) is torch.Tensor and first.is_cuda and first.dtype is _BF16:
+        shape = first.shape
+        if len(shape) == 2 and shape[1] == (_MERGED_WIDTH if up is None else WIDTH):
+            rows = shape[0]  # two reads: a ``torch.Size`` is a tuple subclass, which unpacks through an iterator
+            cols = shape[1]
+            if 0 < rows < MAX_ROWS and first.is_contiguous() and not (address := first.data_ptr()) % ALIGNMENT_BYTES:
+                index = first.get_device()
+                # :func:`_plain` of the up of two tensors and of ``dh``, inline, their data pointers kept for the route
+                if (
+                    (
+                        up is None
+                        or (
+                            type(up) is torch.Tensor
+                            and up.is_cuda
+                            and up.dtype is _BF16
+                            and up.shape == shape
+                            and up.is_contiguous()
+                            and up.get_device() == index
+                            and not (up_address := up.data_ptr()) % ALIGNMENT_BYTES
+                        )
+                    )
+                    and (
+                        weight is None
+                        or (
+                            type(weight) is torch.Tensor
+                            and weight.is_cuda
+                            and weight.dtype is _FP32
+                            and weight.shape == (rows,)
+                            and weight.is_contiguous()
+                            and weight.get_device() == index
+                        )
+                    )
+                    and type(dh) is torch.Tensor
+                    and dh.is_cuda
+                    and dh.dtype is _BF16
+                    and dh.shape == (rows, WIDTH)
+                    and dh.is_contiguous()
+                    and dh.get_device() == index
+                    and not (dh_address := dh.data_ptr()) % ALIGNMENT_BYTES
+                ):
+                    if rounded:
+                        L = limit
+                    elif type(limit) is float or type(limit) is int:  # :func:`_limit`'s cached rounding, inlined
+                        value, L = _last_limit
+                        if limit != value:
+                            L = _limit(limit)
+                    else:
+                        L = _limit(limit)
+                    d_first, d_up, d_weight = grad_gate_up_or_gate, grad_up, grad_weight
+                    # In the order of :func:`_backward`: the ``grad_up`` rule, then ``grad_gate_up_or_gate``, then
+                    # ``grad_up``, then the ``grad_weight`` rule, then ``grad_weight`` (:func:`_plain` inline, the
+                    # BF16 buffers' data pointers kept for the route).
+                    if (
+                        (d_up is None or up is not None)
+                        and (
+                            d_first is None
+                            or (
+                                type(d_first) is torch.Tensor
+                                and d_first.is_cuda
+                                and d_first.dtype is _BF16
+                                and d_first.shape == shape
+                                and d_first.is_contiguous()
+                                and d_first.get_device() == index
+                                and not (first_out := d_first.data_ptr()) % ALIGNMENT_BYTES
+                            )
+                        )
+                        and (
+                            d_up is None
+                            or (
+                                type(d_up) is torch.Tensor
+                                and d_up.is_cuda
+                                and d_up.dtype is _BF16
+                                and d_up.shape == shape
+                                and d_up.is_contiguous()
+                                and d_up.get_device() == index
+                                and not (up_out := d_up.data_ptr()) % ALIGNMENT_BYTES
+                            )
+                        )
+                        and (
+                            d_weight is None
+                            or (
+                                weight is not None
+                                and type(d_weight) is torch.Tensor
+                                and d_weight.is_cuda
+                                and d_weight.dtype is _FP32
+                                and d_weight.shape == (rows,)
+                                and d_weight.is_contiguous()
+                                and d_weight.get_device() == index
+                            )
+                        )
+                    ):
+                        if _arch_of_index(index) is None:
+                            device_arch(index)  # raises: not an exported architecture
+                        stage = "bwd_unweighted" if weight is None else "bwd"
+                        launch = _launcher(stage, index)
+                        device = launch.device
+                        c_first, c_up, c_weight = d_first, d_up, d_weight  # the caller's buffers
+                        if d_first is None:
+                            d_first = torch.empty(rows, cols, dtype=_BF16, device=device)
+                        if up is not None and d_up is None:
+                            d_up = torch.empty(rows, WIDTH, dtype=_BF16, device=device)
+                        if weight is not None and d_weight is None:
+                            d_weight = torch.empty(rows, dtype=_FP32, device=device)
+                        result = (d_first, d_up, d_weight)
+                        # The gate, the up and their gradients share the row stride: the merged tensors' (each passed
+                        # as both halves, the up halves from column 2304) or the two tensors' 2304.
+                        stride, dh_stride = (cols, WIDTH) if rows > 1 else (0, 0)
+                        if up is None:
+                            up_tensor, d_up_tensor, col = first, d_first, WIDTH
+                        else:
+                            up_tensor, d_up_tensor, col = up, d_up, 0
+                        if weight is not None:
+                            # Below the first row count the call's class can reach (a new gradient is ordinary
+                            # memory: ``anchor``'s), the ``"off"`` launch below, with no registry read.
+                            floors = _BACKWARD_FLOORS.get(index) or _backward_floors(index)
+                            homed = c_first is not None and (up is None or c_up is not None)
+                            if floors[0 if homed else 1] <= rows <= cake_jit.DOMAIN_MAX_ROWS:
+                                twin = floors[2]
+                                table = _BACKWARD_TABLES.get(index)
+                                if table is None:
+                                    table = _backward_table(twin, index)
+                                if table is not None:
+                                    memory = _domain()
+                                    bases, _, frames = memory.ranges(index)
+                                    period = memory.FRAME_PERIOD
+                                    whole = 2 * rows * cols  # the bytes of the anchor and of its gradient
+                                    size = _MERGED_WIDTH * rows  # the bytes of a [rows, 2304] operand
+                                    # The anchor's range ``k0`` and place ``at`` (-1: not placed): wholly in a range
+                                    # of whole-slot chunks, its first byte on a slot, its row pitch 9 slots.
+                                    at = -1
+                                    k0 = _bisect_right(bases, address) - 1
+                                    if k0 >= 0:
+                                        low, top, unit, pitch, die_bits, _, _ = frames[k0]
+                                        offset = address - low
+                                        if (
+                                            address + whole <= top
+                                            and die_bits is not None
+                                            and not offset % unit
+                                            and (rows == 1 or pitch == 2 * cols)
+                                        ):
+                                            at = (offset // unit + die_bits) % period
+                                    if at >= 0:
+                                        # The class: ``homed`` when ``dh``, the up of two tensors and the caller's
+                                        # gradient buffers each lie in a range as the anchor does, row 0 at most 8
+                                        # slots after the anchor's (its row frame); each one's range is kept.
+                                        kd = ku = kf = kv = -1
+                                        if homed:
+                                            kd = _bisect_right(bases, dh_address) - 1
+                                            if kd >= 0:
+                                                low, top, unit, pitch, die_bits, _, _ = frames[kd]
+                                                offset = dh_address - low
+                                                homed = (
+                                                    dh_address + size <= top
+                                                    and die_bits is not None
+                                                    and not offset % unit
+                                                    and (rows == 1 or pitch == _MERGED_WIDTH)
+                                                    and (offset // unit + die_bits - at) % period < _ROW_SLOTS
+                                                )
+                                            else:
+                                                homed = False
+                                        if homed and up is not None:
+                                            ku = _bisect_right(bases, up_address) - 1
+                                            if ku >= 0:
+                                                low, top, unit, pitch, die_bits, _, _ = frames[ku]
+                                                offset = up_address - low
+                                                homed = (
+                                                    up_address + size <= top
+                                                    and die_bits is not None
+                                                    and not offset % unit
+                                                    and (rows == 1 or pitch == _MERGED_WIDTH)
+                                                    and (offset // unit + die_bits - at) % period < _ROW_SLOTS
+                                                )
+                                            else:
+                                                homed = False
+                                        if homed:
+                                            kf = _bisect_right(bases, first_out) - 1
+                                            if kf >= 0:
+                                                low, top, unit, pitch, die_bits, _, _ = frames[kf]
+                                                offset = first_out - low
+                                                homed = (
+                                                    first_out + whole <= top
+                                                    and die_bits is not None
+                                                    and not offset % unit
+                                                    and (rows == 1 or pitch == 2 * cols)
+                                                    and (offset // unit + die_bits - at) % period < _ROW_SLOTS
+                                                )
+                                            else:
+                                                homed = False
+                                        if homed and up is not None:
+                                            kv = _bisect_right(bases, up_out) - 1
+                                            if kv >= 0:
+                                                low, top, unit, pitch, die_bits, _, _ = frames[kv]
+                                                offset = up_out - low
+                                                homed = (
+                                                    up_out + size <= top
+                                                    and die_bits is not None
+                                                    and not offset % unit
+                                                    and (rows == 1 or pitch == _MERGED_WIDTH)
+                                                    and (offset // unit + die_bits - at) % period < _ROW_SLOTS
+                                                )
+                                            else:
+                                                homed = False
+                                        first_rows = twin.homed if homed else twin.anchor
+                                        if first_rows is not None and rows >= first_rows:
+                                            # C12: each caller's buffer against the bytes of every input (an absent
+                                            # buffer or input spans nothing)
+                                            w_address = weight.data_ptr()
+                                            w_end = w_address + 4 * rows
+                                            if homed and (
+                                                kf != k0
+                                                and kf != kd
+                                                and (up is None or (kf != ku and kv != k0 and kv != kd and kv != ku))
+                                            ):
+                                                # helper slices: no BF16 buffer meets a BF16 input; the weight
+                                                # against the BF16 buffers, the weight gradient against every input
+                                                meets = (first_out < w_end and w_address < first_out + whole) or (
+                                                    up is not None and up_out < w_end and w_address < up_out + size
+                                                )
+                                                if not meets and c_weight is not None:
+                                                    low = c_weight.data_ptr()
+                                                    top = low + 4 * rows
+                                                    meets = (
+                                                        (low < address + whole and address < top)
+                                                        or (low < dh_address + size and dh_address < top)
+                                                        or (
+                                                            up is not None
+                                                            and low < up_address + size
+                                                            and up_address < top
+                                                        )
+                                                        or (low < w_end and w_address < top)
+                                                    )
+                                            elif c_first is not None or c_up is not None or c_weight is not None:
+                                                first_end = address + whole
+                                                dh_end = dh_address + size
+                                                if up is None:
+                                                    up_address = up_end = 0
+                                                else:
+                                                    up_end = up_address + size
+                                                if c_first is None:
+                                                    cf_low = cf_top = 0
+                                                else:
+                                                    cf_low, cf_top = first_out, first_out + whole
+                                                if c_up is None:
+                                                    cu_low = cu_top = 0
+                                                else:
+                                                    cu_low, cu_top = up_out, up_out + size
+                                                if c_weight is None:
+                                                    cw_low = cw_top = 0
+                                                else:
+                                                    cw_low = c_weight.data_ptr()
+                                                    cw_top = cw_low + 4 * rows
+                                                meets = (
+                                                    (cf_low < first_end and address < cf_top)
+                                                    or (cf_low < dh_end and dh_address < cf_top)
+                                                    or (cf_low < up_end and up_address < cf_top)
+                                                    or (cf_low < w_end and w_address < cf_top)
+                                                    or (cu_low < first_end and address < cu_top)
+                                                    or (cu_low < dh_end and dh_address < cu_top)
+                                                    or (cu_low < up_end and up_address < cu_top)
+                                                    or (cu_low < w_end and w_address < cu_top)
+                                                    or (cw_low < first_end and address < cw_top)
+                                                    or (cw_low < dh_end and dh_address < cw_top)
+                                                    or (cw_low < up_end and up_address < cw_top)
+                                                    or (cw_low < w_end and w_address < cw_top)
+                                                )
+                                            else:
+                                                meets = False
+                                            if not meets:
+                                                die, slot = divmod(at, memory.CHUNK_SLOTS)
+                                                entry = twin.entry
+                                                if entry is None:
+                                                    entry = twin.bound()
+                                                if rows >= twin.saturated:  # :func:`_twin_grid`'s first case, inline
+                                                    grid = twin.resident
+                                                else:
+                                                    grid = _twin_grid(twin, rows, (slot, die))
+                                                # ``cake_domain.launch``'s, with the arguments in one tuple
+                                                counters0, counters1, key = memory.claim(index, twin.words)
+                                                try:
+                                                    entry(
+                                                        first,
+                                                        up_tensor,
+                                                        dh,
+                                                        weight,
+                                                        d_first,
+                                                        d_up_tensor,
+                                                        d_weight,
+                                                        rows,
+                                                        stride,
+                                                        stride,
+                                                        dh_stride,
+                                                        stride,
+                                                        stride,
+                                                        L,
+                                                        1,
+                                                        counters0,
+                                                        counters1,
+                                                        slot,
+                                                        die,
+                                                        twin.chunk_shift,
+                                                        twin.item_rows,
+                                                        table,
+                                                        col,
+                                                        col,
+                                                        grid,
+                                                        1,
+                                                        1,
+                                                    )
+                                                except BaseException:
+                                                    memory.drop(key)
+                                                    raise
+                                                return result
+                        limit_rows, plans, tail = launch.route
+                        name, _, per_row, per_cta = plans[rows] if rows < limit_rows else tail
+                        entry = launch.entries.get(name)
+                        if entry is None:
+                            entry = launch.entry(name)
+                        blocks = -(-rows * per_row // per_cta)
+                        if weight is None:
+                            # The unweighted program: no weight, no weight flag and no weight gradient; the bits of
+                            # ``bwd`` at ``w = 1``.
+                            entry(
+                                first,
+                                up_tensor,
+                                dh,
+                                d_first,
+                                d_up_tensor,
+                                rows,
+                                stride,
+                                stride,
+                                dh_stride,
+                                stride,
+                                stride,
+                                L,
+                                col,
+                                col,
+                                blocks,
+                                1,
+                                1,
+                            )
+                        else:
+                            entry(
+                                first,
+                                up_tensor,
+                                dh,
+                                weight,
+                                d_first,
+                                d_up_tensor,
+                                d_weight,
+                                rows,
+                                stride,
+                                stride,
+                                dh_stride,
+                                stride,
+                                stride,
+                                L,
+                                1,
+                                col,
+                                col,
+                                blocks,
+                                1,
+                                1,
+                            )
+                        return result
+    return _backward_domain(
+        grad_out, gate_up_or_gate, up, weight, limit, grad_gate_up_or_gate, grad_up, grad_weight, rounded
+    )
+
+
+def _launch_backward_twin(
+    twin: _Twin, device_index: int, head: tuple[Any, ...], place: tuple[int, int], tail: tuple[Any, ...], rows: int
+) -> None:
+    """:func:`_launch_twin` for the weighted backward's twin: the same launch, with the twin's own SM table
+    (:data:`_BACKWARD_TABLES`).  The launch of a call :func:`_backward_domain` checks in full."""
+    table = _BACKWARD_TABLES.get(device_index)
+    if table is None:
+        table = _backward_table(twin, device_index)
+    _domain().launch(
+        twin.bound(),
+        twin.words,
+        device_index,
+        head,
+        (
+            place[0],
+            place[1],
+            twin.chunk_shift,
+            twin.item_rows,
+            table,
+            *tail,
+            _twin_grid(twin, rows, place),
+            1,
+            1,
+        ),
+    )
+
+
+def _backward_domain(
+    grad_out: Any,
+    gate_up_or_gate: Any,
+    up: Any,
+    weight: Any,
+    limit: Any,
+    grad_gate_up_or_gate: Optional[torch.Tensor],
+    grad_up: Optional[torch.Tensor],
+    grad_weight: Optional[torch.Tensor],
+    rounded: bool,
+) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """The backward step with ``locality="domain"`` for any call: the checks of :func:`_backward`, the copies of the
+    inputs the kernels cannot read, the outputs (the caller's buffers, else ``torch.empty``), then the weighted
+    backward's twin where :func:`_domain_route` places the call, else the program of ``"off"``, with the same arguments
+    and bits (``rounded`` as for :func:`_backward`).  An unweighted call (stage ``bwd_unweighted``, which has no twin)
+    runs its ``"off"`` program."""
+    (index, device, rows, first, second, w, copies, dh, copy_dh, L, cols, d_first, d_second, d_weight) = (
+        _backward_checked(
+            grad_out, gate_up_or_gate, up, weight, limit, grad_gate_up_or_gate, grad_up, grad_weight, rounded
+        )
+    )
+    if copies:
+        first, second, w = _read(first, second, w, copies)
+    if copy_dh:
+        dh = _copied(dh)
+    callers = (d_first, d_second, d_weight)
+    if d_first is None:
+        d_first = torch.empty(rows, cols, dtype=torch.bfloat16, device=device)
+    if second is not None and d_second is None:
+        d_second = torch.empty(rows, WIDTH, dtype=torch.bfloat16, device=device)
+    if w is not None and d_weight is None:  # an unweighted call has no weight gradient: none is allocated
+        d_weight = torch.empty(rows, dtype=torch.float32, device=device)
+    result = (d_first, d_second, d_weight)
+    if rows == 0:
+        return result
+    many = rows > 1
+    gate_stride = first.stride(0) if many else 0
+    d_gate_stride = d_first.stride(0) if many else 0
+    if second is None:
+        up_tensor, up_stride, up_col = first, gate_stride, WIDTH
+        d_up, d_up_stride, d_up_col = d_first, d_gate_stride, WIDTH
+    else:
+        up_tensor, up_stride, up_col = second, second.stride(0) if many else 0, 0
+        d_up, d_up_stride, d_up_col = d_second, d_second.stride(0) if many else 0, 0
+    dh_stride = dh.stride(0) if many else 0
+    stage = "bwd_unweighted" if w is None else "bwd"
+    # Below the first row count the call's class can reach (:data:`_BACKWARD_FLOORS`), and for an unweighted call, the
+    # ``"off"`` program with no registry read: the program :func:`_domain_route` gives such a call.
+    if w is None:
+        twin = place = None
+    else:
+        floors = _BACKWARD_FLOORS.get(index) or _backward_floors(index)
+        if rows < floors[0 if callers[0] is not None and (second is None or callers[1] is not None) else 1]:
+            twin = place = None
+        else:
+            if second is None:
+                others: tuple[tuple[str, torch.Tensor], ...] = (("dh", dh),)
+                outputs: tuple[tuple[str, Optional[torch.Tensor]], ...] = (("d_gate_up", callers[0]),)
+            else:
+                others = (("up", second), ("dh", dh))
+                outputs = (("d_gate", callers[0]), ("d_up", callers[1]))
+            twin, _, _, place, _ = _domain_route(
+                stage,
+                index,
+                rows,
+                ("gate_up" if second is None else "gate", first),
+                others,
+                outputs,
+                (first, second, dh, w),
+                callers,
+            )
+    if w is None:
+        head: tuple[Any, ...] = (
+            first,
+            up_tensor,
+            dh,
+            d_first,
+            d_up,
+            rows,
+            gate_stride,
+            up_stride,
+            dh_stride,
+            d_gate_stride,
+            d_up_stride,
+            L,
+        )
+    else:
+        head = (
+            first,
+            up_tensor,
+            dh,
+            w,
+            d_first,
+            d_up,
+            d_weight,
+            rows,
+            gate_stride,
+            up_stride,
+            dh_stride,
+            d_gate_stride,
+            d_up_stride,
+            L,
+            1,
+        )
+    if twin is None:
+        _launcher(stage, index)(rows, *head, up_col, d_up_col)
+    else:
+        _launch_backward_twin(twin, index, head, place, (up_col, d_up_col), rows)
+    return result
+
+
 def _forward_locality(
     gate_up_or_gate: Any, up: Any, weight: Any, limit: Any, out: Optional[torch.Tensor], locality: Any
 ) -> torch.Tensor:
@@ -1970,10 +2564,11 @@ def _backward_locality(
     locality: Any,
 ) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
     """The backward step for a ``locality`` other than ``"off"``: checked (:func:`_domain_requested`; the ``str``
-    ``"domain"`` itself passes with no call), then the ``"off"`` step: the backward has no twin, so a ``"domain"``
-    call runs the ``"off"`` program (reason ``"arch"``)."""
-    if not (type(locality) is str and locality == "domain"):
-        _domain_requested(locality)
+    ``"domain"`` itself passes with no call), then :func:`_backward_step_domain` for ``"domain"``."""
+    if (type(locality) is str and locality == "domain") or _domain_requested(locality):
+        return _backward_step_domain(
+            grad_out, gate_up_or_gate, up, weight, limit, grad_gate_up_or_gate, grad_up, grad_weight, False
+        )
     return _backward_step(
         grad_out, gate_up_or_gate, up, weight, limit, grad_gate_up_or_gate, grad_up, grad_weight, False
     )
@@ -2076,8 +2671,8 @@ def cake_clamped_swiglu_det_train_backward(
 ) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Backward step: ``(d_gate_up, None, d_weight)`` for a merged input, ``(d_gate, d_up, d_weight)`` for two
     tensors; ``d_weight`` is None without a weight (see the module and the facade's documentation).
-    ``locality="domain"`` runs the ``"off"`` program too: the backward has no twin
-    (:func:`cake_clamped_swiglu_det_train_backward_domain_plan`: reason ``"arch"``)."""
+    ``locality="domain"`` runs the weighted backward's twin where the domain route places the call, else the ``"off"``
+    program (:func:`cake_clamped_swiglu_det_train_backward_domain_plan`); the unweighted backward has no twin."""
     if locality == "off":
         return _backward_step(
             grad_out, gate_up_or_gate, up, weight, limit, grad_gate_up_or_gate, grad_up, grad_weight, False
@@ -2168,13 +2763,15 @@ def cake_clamped_swiglu_det_train_backward_domain_plan(
     """What ``cake_clamped_swiglu_det_train_backward(..., locality="domain")`` runs for these arguments, checked as the
     backward checks them, without a launch, an allocation or a copy: the keys of
     :func:`cake_clamped_swiglu_det_train_forward_domain_plan`, ``stage`` ``"bwd"`` for a weighted call and
-    ``"bwd_unweighted"`` for an unweighted one, and ``outputs`` naming ``d_gate_up`` (merged) or ``d_gate`` and
-    ``d_up``, and ``d_weight`` for a weighted call.  The backward has no twin: the route is ``"plain"`` with reason
-    ``"arch"`` (``"empty"`` for ``R = 0``), the ``"off"`` program and its grid."""
-    (index, _, rows, _, second, w, _, _, _, _, _, d_first, d_second, d_weight) = _backward_checked(
+    ``"bwd_unweighted"`` (which has no twin: reason ``"arch"``) for an unweighted one, and ``outputs`` naming
+    ``d_gate_up`` (merged) or ``d_gate`` and ``d_up``, and ``d_weight`` for a weighted call; plus ``adopt``: on the
+    domain route, the number of SMs whose word in the twin's SM table sets the home bit (the twin record's claim home
+    rule, ``cake_domain.home_table``), whose CTAs claim the other die's rows first; else None."""
+    (index, _, rows, first, second, w, copies, dh, copy_dh, _, _, d_first, d_second, d_weight) = _backward_checked(
         grad_out, gate_up_or_gate, up, weight, limit, grad_gate_up_or_gate, grad_up, grad_weight, False
     )
     stage = "bwd_unweighted" if w is None else "bwd"
+    anchor = "gate_up" if second is None else "gate"
     if second is None:
         labels: tuple[tuple[str, Optional[torch.Tensor]], ...] = (("d_gate_up", d_first),)
     else:
@@ -2183,9 +2780,33 @@ def cake_clamped_swiglu_det_train_backward_domain_plan(
     if w is not None:
         outputs["d_weight"] = "empty" if d_weight is None else "caller"
     if rows == 0:
-        return _route_plan(stage, index, rows, None, outputs)
-    # No backward stage has a twin (:func:`_backward_locality`): the ``"off"`` program, reason ``"arch"``.
-    return _route_plan(stage, index, rows, (None, "arch", None, None, None), outputs)
+        return {**_route_plan(stage, index, rows, None, outputs), "adopt": None}
+    copied = _copied_labels((anchor, "up", "weight"), copies) | (frozenset({"dh"}) if copy_dh else frozenset())
+    others = (("dh", dh),) if second is None else (("up", second), ("dh", dh))
+    inputs = ((anchor, first), ("up", second), ("dh", dh), ("weight", w))
+    route = _domain_route(
+        stage,
+        index,
+        rows,
+        (anchor, first),
+        others,
+        labels,
+        tuple(None if label in copied else tensor for label, tensor in inputs),
+        (d_first, d_second, d_weight),
+        copied,
+    )
+    plan = _route_plan(stage, index, rows, route, outputs)
+    adopt = None
+    if route[0] is not None:
+        # The twin's SM table as its launch takes it (made once per device and rule): its words with the home bit set.
+        memory = _domain()
+        home = memory.home_table(index, cake_jit.MODULES[route[0].name].get("claim_home"))
+        if home is not None:
+            from . import cake_locality  # noqa: PLC0415 - loaded by the probe already
+
+            adopt = sum((word >> cake_locality.ENTRY_HOME_SHIFT) & 1 for word in home.tolist())
+    plan["adopt"] = adopt
+    return plan
 
 
 class _Gradients(torch.autograd.Function):
@@ -2306,15 +2927,17 @@ def _held(gate_up_or_gate: Any, up: Any, weight: Any, limit: Any) -> torch.Tenso
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# Autograd with ``locality="domain"``: the classes above with the domain forward step (the backward has no twin).  The
+# Autograd with ``locality="domain"``: the classes above with the domain forward step (the backward runs its ``"off"``
+# program: its gradients are new, so it is of class ``anchor``, where the backward's twin has no first row count).  The
 # ``"off"`` classes and their steps are not edited.
 
 
 class _DomainFunction(CakeClampedSwiGLUDetFunction):
     """:class:`CakeClampedSwiGLUDetFunction` with ``locality="domain"``: the forward step runs its twin where the domain
-    route places the call (:func:`_forward_step_domain`); the backward is :class:`CakeClampedSwiGLUDetFunction`'s, since
-    the backward has no twin.  The same saved state (the inputs only), the same checks and the same bits.  ``h`` is a
-    new ``torch.empty`` tensor, so the forward runs its twin as a call of class ``anchor``."""
+    route places the call (:func:`_forward_step_domain`); the backward is :class:`CakeClampedSwiGLUDetFunction`'s: its
+    gradients are new, so it is of class ``anchor``, where the backward's twin has no first row count.  The same saved
+    state (the inputs only), the same checks and the same bits.  ``h`` is a new ``torch.empty`` tensor, so the forward
+    runs its twin as a call of class ``anchor``."""
 
     @staticmethod
     def forward(ctx, gate_up_or_gate, up, weight, limit):

@@ -250,59 +250,108 @@ earlier passed a view of the merged tensor's second half as the up (and `d_up`),
 
 An R200 has two dies, each with its own SMs and memory; default memory alternates between them every 4 KB.  With
 `locality="domain"` (the steps and the autograd entry; `"off"`, the default, runs only the programs above), the forward
-runs its twin, the program of the `fwd_domain` role (`sm_107a` only), when the call's operands lie in memory from
-`cake_clamped_swiglu_det_train_domain_empty` (`cake_domain.py`).  That helper maps one virtual range of chunks, chunk
-`k` in die `k & 1` (2 MB for `[R, 2304]`, 4 MB for `[R, 4608]`), so a row is 9 of the 4,096 slots of a chunk in either
-width and tensors of one row count change die at the same rows.  The backward, weighted or unweighted, has no twin:
-with `"domain"` it runs its `"off"` program (its plan's reason `arch`).
+and the weighted backward run their twins, the programs of the `fwd_domain` and `bwd_domain` roles (`sm_107a` only),
+when the call's operands lie in memory from `cake_clamped_swiglu_det_train_domain_empty` (`cake_domain.py`).  That
+helper maps one virtual range of chunks, chunk `k` in die `k & 1` (2 MB for `[R, 2304]`, 4 MB for `[R, 4608]`), so a
+row is 9 of the 4,096 slots of a chunk in either width and tensors of one row count change die at the same rows.  The
+unweighted backward has no twin: with `"domain"` it runs its `"off"` program (its plan's reason `arch`).
 
-- Twin.  The forward's twin is the forward's program built with the claim loop and at least 5 resident CTAs per SM.
+- Twins.  The forward's twin is the forward's program built with the claim loop and at least 5 resident CTAs per SM.
   It takes the forward's parameters, then the claim counters of both dies (`counters0`, `counters1`), the anchor's
   first slot and die, `chunk_shift`, `item_rows` and the SM table (by value: one int32 word per SM id with its die),
   then the column offset.  Its rows are items of `item_rows` (4) rows within one chunk; each CTA reads its die from
-  the SM table and claims items of its own die's chunks first, then the other die's.  The grid is
-  `min(items, ctas_per_sm * SMs)` CTAs (`cake_jit.domain_grid`); any grid gives the same bits.  The record's
-  `grid_rule`, `counters` and `first_rows_per_sm` hold these facts; the row-count route and the fine window never name
-  the twin.
+  the SM table and claims items of its own die's chunks first, then the other die's.  The weighted backward's twin is
+  the relay program (96 threads, a row a CTA) built the same way with at least 9 resident CTAs per SM and items of 2
+  rows; it takes the relay program's parameters, the same claim and placement arguments and the SM table, then the
+  column offsets of the up and `d_up`.  A CTA on an SM whose table word sets the home bit (bit 28) claims the other
+  die's items first.  The host sets that bit under the record's claim home rule (`claim_home`, applied by
+  `cake_locality.flip_table` through `cake_domain.home_table`): on half the dies' difference in SMs of the die with
+  more SMs, supplemental SMs first, then the highest ranks (6 SMs on dies of 100 and 112 SMs, 4 on 102 and 110, 2 on
+  104 and 108, none on two equal dies).  The grid is `min(items, ctas_per_sm * SMs)` CTAs (`cake_jit.domain_grid`);
+  any grid gives the same bits.  The records' `grid_rule`, `counters`, `first_rows_per_sm` and `claim_home` hold these
+  facts; the row-count route and the fine window never name a twin.
 - Route (`_domain_route`, in this order): `arch` (no twin of the stage on the device: every architecture but `sm_107a`,
-  and both backward stages everywhere), `size` (fewer rows than the lower first row count of the twin's classes, or more
-  than `2**27`), `sm_table` (no table on the device), `input_memory` and `input_layout` (the anchor, the merged input or
-  the gate, not on a row start of a helper range), `overlap` (a caller's output buffer meets an input), then the class:
-  `homed` when every BF16 operand lies in the anchor's row frame (its row 0 at most 8 slots after the anchor's), else
-  `anchor`.  A class without a first row count names its first operand outside the frame: `input_phase`, `out_memory` or
-  `no_out`.  Then `size` below the class's first row count, else `placed`.  The route reads the registry of helper
-  ranges only: no driver call, no allocation, no launch.  Every fallback runs the `"off"` program with the same
-  arguments.
-- Outputs.  A new `h` is a `torch.empty` tensor (default memory), so a forward without `out` is of class `anchor`; an
-  `out` from the helper keeps the class `homed`.  Autograd passes no buffer, so its forward is of class `anchor`.
-- Bits.  The twin computes each row with the forward's instructions, so it stores the `"off"` bits for every input and
-  every grid: the atomic claims choose only which CTA computes an item.
+  and the unweighted backward everywhere), `size` (fewer rows than the lower first row count of the twin's classes, or
+  more than `2**27`), `sm_table` (no table on the device), `input_memory` and `input_layout` (the anchor, the merged
+  input or the gate, not on a row start of a helper range), `overlap` (a caller's output buffer meets an input), then
+  the class: `homed` when every BF16 operand (the up, `dh` and the BF16 outputs) lies in the anchor's row frame (its
+  row 0 at most 8 slots after the anchor's), else `anchor`.  A class without a first row count names its first operand
+  outside the frame: `input_phase`, `out_memory` or `no_out`.  Then `size` below the class's first row count, else
+  `placed`.  The route reads the registry of helper ranges only: no driver call, no allocation, no launch.  Every
+  fallback runs the `"off"` program with the same arguments.  The first rows per SM
+  (`cake_jit.DOMAIN_FIRST_ROWS_PER_SM`): the forward's 112 (`homed`) and 128 (`anchor`); the weighted backward's 696
+  (`homed`) and none for `anchor`.
+- Outputs.  A new `h` or BF16 gradient is a `torch.empty` tensor (default memory), so a forward without `out`, and a
+  backward without its BF16 gradient buffers, is of class `anchor`; buffers from the helper in the anchor's rows keep
+  the class `homed`.  `weight` and `d_weight` (FP32) may lie in any memory.  Autograd passes no buffer, so its forward
+  and its backward are of class `anchor`: the forward runs its twin from 128 rows per SM, the backward its `"off"`
+  program.
+- Bits.  Each twin computes each row with its stage's instructions, so it stores the `"off"` bits for every input and
+  every grid: the atomic claims and the home bit choose only which CTA computes an item.
 - State.  The helper ranges (outside torch's allocator: not in `torch.cuda.memory_*`; the last view's free synchronizes
   the device, deferred to the next helper call or `cake_clamped_swiglu_det_train_domain_release` during a capture),
-  each device's SM table (probed by its first helper call through the package's JIT build of the locality probe), and
-  the claim workspaces of `cake_domain.py`: one per stream for eager calls, one per capture and capture stream for CUDA
-  graphs (a graph instantiated more than once shares its workspace: replay its copies one at a time), every launch
-  leaving its counters zero.  The `"off"` path imports none of this.
+  each device's SM table (probed by its first helper call through the package's JIT build of the locality probe) and
+  the backward twin's copy of it with the home bits (made once per device and rule), and the claim workspaces of
+  `cake_domain.py`: one per stream for eager calls, one per capture and capture stream for CUDA graphs (a graph
+  instantiated more than once shares its workspace: replay its copies one at a time), every launch leaving its counters
+  zero.  The `"off"` path imports none of this.
 - Plans.  `cake_clamped_swiglu_det_train_forward_domain_plan` and `..._backward_domain_plan` take their step's
   arguments without `locality` and return the route, reason, class, program, placement, grid, per-operand frame flags
-  and whether each output is the caller's or new, without a launch.  The backward's plan names its `"off"` program
-  with reason `arch`.
-- Costs, measured on R200s of 212 SMs, where the first row counts are 23,744 rows (`homed`) and 27,136 (`anchor`).  The
-  twin's route, claims and launch add 2.0 to 3.6 us of host time to an autograd step (forward and backward) and 9.0 to
-  11.3 us to a checkpointed one (two forwards and a backward).  So an eager step whose host time exceeds its device time
-  can take longer than with `"off"`: at 27,136 rows an autograd step took 2.1 to 4.5 % longer, and a checkpointed step
-  4.8 to 6.6 % longer at 27,136 and 32,768 rows and up to 3.5 % longer at 49,152 rows with two input tensors (none was
-  slower at 49,152 rows with a merged input, or at 65,536, 98,304 and 196,608 rows), while the device time of every
-  measured step of the op from 27,136 rows on (CUDA graph replays, kernel timers) was 0.5 to 9.5 % shorter.  In a
-  forward between the gate/up and the down projections (model width 2048) on inputs with a gate of -88 in each third of
-  every row, the twin took 4.5 to 8.5 % longer than the `"off"` program on the same memory at 23,744 and 27,136 rows,
-  and the whole chain 0.4 to 1.7 % longer, on the three GPUs measured whose dies have 106 SMs each (on other inputs, a
-  CUDA graph replay of the chain at 27,136 rows took up to 0.5 % longer on one GPU).  At 98,304 rows such a chain took
-  0.3 to 0.9 % longer on those GPUs than with `"off"` on default memory: the helper's memory makes that kernel 3 to 5 %
-  slower there, and the twin wins back at most 1.7 %; on other inputs the chain took up to 1 % less time.  Below the
-  first row counts a `"domain"` call runs the `"off"` program after its `locality` and size checks, with up to about 0.2
-  us more host time per forward call and about 0.5 to 1 us per checkpointed autograd step; in eager timings this stayed
-  within the noise but for one forward measurement, 0.5 % slower than `"off"` on default memory.
+  and whether each output is the caller's or new, without a launch.  The backward's plan adds `adopt`: on the twin's
+  route, the SMs whose table word sets the home bit.  The unweighted backward's plan names its `"off"` program with
+  reason `arch`.
+- Costs of the forward's twin, measured on R200s of 212 SMs whose dies have 106 and 106 SMs, or 100 and 112, 102 and
+  110, or 104 and 108 in either order, where its first row counts are 23,744 rows (`homed`) and 27,136 (`anchor`).  Host
+  times are the issue time per call in a loop of eager calls or steps, with `"domain"` minus with `"off"`.  Percentages
+  are medians of ratios paired within each process, rounded outward.  The twin's route, claims and launch add 1.5 to
+  4.5 us of host time to an autograd step (forward and backward; medians per row count 2.4 to 3.3 us) and 6.9 to 11.6 us
+  to a checkpointed one (two forwards and a backward; medians per row count 8.8 to 10.4 us).  So an eager step whose
+  host time exceeds its device time can take longer than with `"off"` on the same memory: at 27,136 rows an autograd
+  step took 2.0 to 5.7 % longer (and up to 2.8 % longer at 32,768 rows on a few GPUs), and a checkpointed step 4.4 to
+  6.8 % longer at 27,136 and 32,768 rows and up to 5.1 % longer at 49,152 rows with two input tensors (none was slower
+  at 49,152 rows with a merged input, or at 65,536 and 98,304 rows; 0.1.11 measured the same in the same runs, up to
+  6.1 % and 7.0 %), while the device time of the measured steps of the op from 27,136 rows on (CUDA graph replays,
+  kernel timers) was up to 9.3 % shorter and never longer beyond noise.  Against 0.1.11 in the same runs, one of 6,656
+  measurements in each of two runs was slower beyond noise: a checkpointed step with `"domain"` at 49,152 rows with two
+  input tensors in eager timing, 195.37 against 193.15 us and 194.28 against 193.34 us; rechecks on those GPUs measured
+  194.39 against 193.68 us and 191.50 against 192.21 us, neither slower beyond noise.  Against `"off"` on default
+  memory, in eager timings, an autograd step took 1.2 to 4.7 % longer at 27,136 rows (and 1.4 % longer at 32,768 rows on
+  one GPU), and a checkpointed step 2.2 to 6.6 % longer at 27,136 and 32,768 rows and, in some measurements, up to 4.9 %
+  longer at 49,152 rows (either input form) and up to 2.6 % longer at 65,536 rows with two input tensors.  In a forward
+  between the gate/up and the down projections (model width 2048) on inputs with a gate of -88 in each third of every
+  row, the twin took up to 10.3 % longer than the `"off"` program on the same memory at 23,744 and 27,136 rows, and the
+  whole chain up to 2.4 % longer (on other inputs, a few measurements of the whole chain at these row counts took up to
+  2.3 % longer, and of the twin up to 3.8 %).  At 98,304 rows such a chain took up to 1.2 % longer than with `"off"` on
+  default memory, and its twin up to 6.6 % longer: the helper's memory makes that kernel up to 4.8 % slower there, and
+  against `"off"` on the same memory the twin took up to 5.3 % longer (1.4 to 5.3 % on a GPU whose dies have 110 and 102
+  SMs and one whose dies have 112 and 100 SMs, in that order; on a GPU whose dies have 100 and 112 SMs, in that order,
+  it took 4.8 to 5.5 % less) and the whole chain up to 0.9 % longer.  On some GPUs and inputs the twin took up to 9.5 %
+  less time than `"off"` on the same memory, and the chain at 98,304 rows up to 1.2 % less.  Below the first row counts
+  a `"domain"` call runs the `"off"` program after its `locality` and size checks, with up to 0.3 us more host time per
+  forward call and 0.4 to 0.9 us per checkpointed autograd step (medians per row count); in eager timings, a few forward
+  measurements (6.5 to 8.5 us) were 1.7 to 2.5 % slower than `"off"` on the same memory.  Against `"off"` on default
+  memory, with the same program on the helper's memory, some forward measurements were 0.3 to 3.9 % slower in eager
+  timings (6.4 to 28.7 us) and up to 5.5 % slower in CUDA graph and kernel timings (7.0 to 31.7 us), and at 16,384 rows
+  some measurements with a backward up to 2.2 % slower in eager and CUDA graph timings.
+- Costs of the weighted backward's twin, measured on R200s of 212 SMs whose dies have 106 and 106 SMs, or 100 and 112,
+  102 and 110, or 104 and 108 in either order, where its first row count is 147,552 rows (`homed`).  From 147,552 to
+  196,608 rows, a backward call of class `homed` took 0.9 to 3.9 % less device time than with `"off"` on the same memory
+  in eager package calls (263.15 to 260.69 us at the least, 311.44 to 299.33 us at the most), and its kernel 1.7 to
+  3.9 % less in CUDA graph replays, 3.3 to 5.1 % less in CUPTI kernel timings and 1.0 to 3.5 % less in eager launches;
+  in later runs on 12 such GPUs, the call took 1.6 to 5.7 % less time in eager package calls, 1.9 to 5.6 % less in CUDA
+  graph replays and 2.0 to 5.3 % less in CUPTI kernel timings.  The twin's route, claims and launch add 2.6 to 2.8 us of
+  host time per call (the issue time per call in a loop of eager calls, `"domain"` minus `"off"`: medians per row count;
+  2.4 to 3.3 us per GPU and input; on 6.1 to 10.3 us with `"off"`), and 3.4 to 3.7 us (medians) to a backward between
+  two GEMMs.  The first row count is the largest of three measured edges (kernel timings in CUDA graphs and CUPTI,
+  kernel eager timings, eager package calls), each the rows per SM from which the twin was faster than `"off"` beyond
+  noise on every GPU.  Below it the twin was not faster on every GPU, and for class `anchor` no row count up to 196,608
+  was; such calls run the `"off"` program, with up to 0.6 us more host time per call (medians; at most 0.75 us per GPU
+  and input).  Such an `anchor` call from 147,552 rows runs the same program as `"off"`, yet in CUPTI kernel timings
+  with a cold L2, `"off"` calls in a process that also ran `homed` twin calls took up to 2.8 % less time than `anchor`
+  calls without caller outputs (CUDA graph and eager timings showed no such gap).  In a backward between two GEMMs,
+  inputs in the helper's memory made the kernel 0.15 to 1.0 % slower than on default memory in a few measurements, with
+  `"off"` and `"domain"` alike: up to 0.4 % at 98,304, 147,552 and 196,608 rows, mostly with outputs the call allocates
+  (class `anchor`), and 0.74 to 0.91 % at 23,744 rows on one GPU whose dies have 112 and 100 SMs, in either class.
 
 ## Numerics
 
@@ -350,8 +399,10 @@ the fills of those outputs.  The kernels write every element of every output, so
   change them after the forward.
 - Host caches, none of which changes an output bit: per device, its architecture, its SM count, its `torch.device`,
   the forward's twin and its first row counts (made at the first `"domain"` forward, its FFI entry bound at its first
-  launch) and one launcher per stage (the route, each program's FFI entry bound at its first launch, and in `fwd` the
-  ignored weight above); per process, the loaded libraries and the FP32 rounding of the last accepted `limit`.  The
+  launch), the weighted backward's twin and its first row counts (made at the first weighted `"domain"` backward) and
+  its SM table under the claim home rule (made at its first twin route), and one launcher per stage (the route, each
+  program's FFI entry bound at its first launch, and in `fwd` the ignored weight above); per process, the loaded
+  libraries and the FP32 rounding of the last accepted `limit`.  The
   architecture is still checked at every call, before any allocation.
 - Host path: a common call (plain contiguous operands and outputs of the exact dtypes and shapes on one device, the
   BF16 ones 16-byte aligned, `0 < R < 2**31 - 256`) is checked and launched by the step function itself, without the
@@ -366,19 +417,21 @@ the fills of those outputs.  The kernels write every element of every output, so
   not read.  Any other call takes the full checks, which raise every error and copy what the kernels cannot read; both
   give the same launch.  The facade binds the backend's step functions and autograd entries (`apply`; in a backward
   with saved-tensors hooks set, the held-launch entry) at their first call.
-- Host path with `locality="domain"`: a common forward call is checked as above, in the same order, and routed in the
-  step's own frame (a backward call with `"domain"` takes the `"off"` step after the `locality` check).  Its operands
-  are contiguous, so each one's bytes and row pitch follow from its shape: the step reads each data pointer once and
-  finds each placement with one `cake_domain.slot_of` call (the anchor's, then each other BF16 operand's until one lies
-  outside the anchor's row frame), from what the registry keeps of each helper range.  It compares the caller's output
-  buffers with the inputs only for a call whose class can take the twin, takes the claim counters as FFI tensors made
-  once per workspace, and launches the twin or the `"off"` program itself.  The twin runs exactly when `_domain_route`
-  places the call.  In a checkpoint's recomputation the step keeps that launch with the arguments it built (the grid
-  and the SM table included); the held launch, after `apply` returns, claims the counters and calls the entry as the
-  step does.  Any other call takes the full checks and `_domain_route`; both give the same launch.  A forward
-  call with fewer rows than the first row count its class can reach before its placement is read (the `anchor`
-  class's for a new `h`, as in the autograd forward; the lower of the two with a caller's `out`) launches the `"off"`
-  program as the `"off"` step does, with no registry read, in both paths.
+- Host path with `locality="domain"`: a common forward or backward call is checked as above, in the same order, and
+  routed in the step's own frame.  Its operands are contiguous, so each one's bytes and row pitch follow from its
+  shape: the step reads each data pointer once and finds each placement with the rules of `cake_domain.slot_of` (the
+  forward with one call per operand, the backward inline in one pass over the registry: the anchor's, then each other
+  BF16 operand's until one lies outside the anchor's row frame), from what the registry keeps of each helper range.  It
+  compares the caller's output buffers with the inputs only for a call whose class can take the twin (in a `homed`
+  backward call, a BF16 gradient buffer in another helper range than the BF16 inputs cannot meet them, so only the FP32
+  pairs are compared), takes the claim counters as FFI tensors made once per workspace, and launches the twin or the
+  `"off"` program itself.  The twin runs exactly when `_domain_route` places the call.  In a checkpoint's
+  recomputation the forward step keeps that launch with the arguments it built (the grid and the SM table included);
+  the held launch, after `apply` returns, claims the counters and calls the entry as the step does.  Any other call
+  takes the full checks and `_domain_route`; both give the same launch.  A call with fewer rows than the first row
+  count its class can reach before its placement is read (the `anchor` class's for a new output, as in the autograd
+  forward and backward; the lower of the two with the caller's output buffers) launches the `"off"` program as the
+  `"off"` step does, with no registry read, in both paths; so does every unweighted backward call.
 
 ## Limitations
 
