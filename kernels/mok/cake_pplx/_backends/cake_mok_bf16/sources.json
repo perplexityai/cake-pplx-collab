@@ -3326,6 +3326,8 @@
       "dy_routed_ptr",
       "dy_scaled_ptr",
       "dx_routed_ptr",
+      "gate_lo_ptr",
+      "up_lo_ptr",
       "weights",
       "partials",
       "x_peers",

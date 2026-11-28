@@ -2550,30 +2550,31 @@ NO_SHARED_ARGUMENTS = frozenset(
     }
 )
 
-#: Per group role with a sibling: ``(sibling role, (argument, added argument after it) or None, arguments dropped,
+#: Per group role with a sibling: ``(sibling role, ((argument, added arguments after it), ...), arguments dropped,
 #: SiTU-GLU)``; a SiTU-GLU role takes ``situ_beta``, ``situ_lb`` in the place of ``swiglu_limit``.
 GROUP_SIBLINGS = {
-    "backward_fp32_direct": ("backward_fp32", ("dy_routed_ptr", "dy_scaled_ptr"), (), False),
-    "epilogue_forward_scaled_10": ("epilogue_forward_8", ("scores", "shared_scale"), (), False),
-    "epilogue_backward_scaled_10": ("epilogue_backward_8", ("scores", "shared_scale"), (), False),
-    "forward_situ_noshared": ("forward", None, NO_SHARED_ARGUMENTS, True),
-    "forward_noctx_situ_noshared": ("forward_noctx", None, NO_SHARED_ARGUMENTS, True),
-    "recompute_situ_noshared": ("recompute", None, NO_SHARED_ARGUMENTS, True),
+    "backward_fp32_direct": ("backward_fp32", (("dy_routed_ptr", ("dy_scaled_ptr",)),), (), False),
+    "epilogue_forward_scaled_10": ("epilogue_forward_8", (("scores", ("shared_scale",)),), (), False),
+    "epilogue_backward_scaled_10": ("epilogue_backward_8", (("scores", ("shared_scale",)),), (), False),
+    "forward_situ_noshared": ("forward", (), NO_SHARED_ARGUMENTS, True),
+    "forward_noctx_situ_noshared": ("forward_noctx", (), NO_SHARED_ARGUMENTS, True),
+    "recompute_situ_noshared": ("recompute", (), NO_SHARED_ARGUMENTS, True),
     "backward_fp32_direct_situ_noshared": (
         "backward_fp32",
-        ("dy_routed_ptr", "dy_scaled_ptr"),
+        (("dy_routed_ptr", ("dy_scaled_ptr",)), ("dx_routed_ptr", ("gate_lo_ptr", "up_lo_ptr"))),
         NO_SHARED_ARGUMENTS,
         True,
     ),
-    "epilogue_forward_none_16": ("epilogue_forward_8", None, ("shared",), False),
-    "epilogue_backward_none_16": ("epilogue_backward_8", None, ("shared",), False),
+    "epilogue_forward_none_16": ("epilogue_forward_8", (), ("shared",), False),
+    "epilogue_backward_none_16": ("epilogue_backward_8", (), ("shared",), False),
 }
 
 
 def _group_records(registry):
     """Stand-in registry records of the :data:`MODE_GROUP_ROLES` a registry does not hold yet, for the host-only
     tests: the arguments of the sibling role (:data:`GROUP_SIBLINGS`) with the group's additions (``dy_scaled_ptr``
-    after ``dy_routed_ptr``, ``shared_scale`` after ``scores``) and removals (the shared maps and ``local_tokens``,
+    after ``dy_routed_ptr``, ``shared_scale`` after ``scores``, the SiTU-GLU backward's ``gate_lo_ptr`` and
+    ``up_lo_ptr`` after ``dx_routed_ptr``) and removals (the shared maps and ``local_tokens``,
     :data:`NO_SHARED_ARGUMENTS`; the epilogues' ``shared`` row), ``situ_beta``, ``situ_lb`` in the place of
     ``swiglu_limit`` for SiTU-GLU, the scheduler kernels those of the 256-expert ones, the helpers' own lists, each
     group's targets.  A registry that holds a role keeps its record."""
@@ -2594,8 +2595,9 @@ def _group_records(registry):
             else:
                 base, added, dropped, situ = GROUP_SIBLINGS[role]
                 arguments = list(registry[base]["arguments"])
-                if added is not None:
-                    arguments.insert(arguments.index(added[0]) + 1, added[1])
+                for after, more in added:
+                    at = arguments.index(after) + 1
+                    arguments[at:at] = more
                 arguments = [name for name in arguments if name not in dropped]
                 if situ:
                     at = arguments.index("swiglu_limit")
@@ -3208,9 +3210,9 @@ def test_mode_group_roles_are_registry_records():
     SM103a and SM107a), with the arguments the launchers pass: the direct-gradient backward takes those of
     ``backward_fp32`` and ``dy_scaled_ptr``, the scaled epilogues those of the top-8 epilogues and ``shared_scale``, the
     SiTU-GLU kernels those of their SwiGLU siblings without the shared maps and ``local_tokens`` and with ``situ_beta``,
-    ``situ_lb`` in the place of ``swiglu_limit``, the top-16 epilogues those of the top-8 ones without the ``shared``
-    row, the 512- and 896-expert scheduler kernels those of the 256-expert ones, and the two shared-scale helpers their
-    own lists."""
+    ``situ_lb`` in the place of ``swiglu_limit`` (the backward also ``gate_lo_ptr`` and ``up_lo_ptr`` after
+    ``dx_routed_ptr``), the top-16 epilogues those of the top-8 ones without the ``shared`` row, the 512- and 896-expert
+    scheduler kernels those of the 256-expert ones, and the two shared-scale helpers their own lists."""
     registry = jit._registry()
     missing = [role for role in MODE_GROUP_ROLES if role not in registry]
     assert missing == [], f"group roles not in this package's registry: {missing}"
@@ -3588,7 +3590,8 @@ def test_situ_launchers_pass_exactly_the_registry_arguments(monkeypatch):
     without a shared expert hand their kernels exactly the registry arguments through ``__call__`` and through a plan:
     ``situ_beta`` and ``situ_lb`` as Python floats, no shared map and no ``local_tokens``.  They return ``None`` in
     every shared place (and the backward the three routed accumulators); the backward's unscaled and scaled rings are
-    two buffers.  Each refuses a ``swiglu_limit``, missing SiTU-GLU scalars, a shared weight, the shared context and an
+    two buffers, and its two lo rings two more BF16 buffers shaped like the routed gate ring (the schedule replays
+    macrobatches).  Each refuses a ``swiglu_limit``, missing SiTU-GLU scalars, a shared weight, the shared context and an
     accumulator count other than three before any launch, and the SwiGLU launchers refuse the SiTU-GLU scalars."""
     calls = _group_stub_loader(monkeypatch)
     monkeypatch.setattr(kernels, "_ffi_stream", contextlib.nullcontext)
@@ -3642,6 +3645,9 @@ def test_situ_launchers_pass_exactly_the_registry_arguments(monkeypatch):
         assert arguments["dy_r"] is arguments["dy_routed_ptr"]
         assert arguments["dy_atb_r"] is arguments["dy_scaled_ptr"]
         assert arguments["dy_r"].data_ptr() != arguments["dy_atb_r"].data_ptr()
+        gate_lo, up_lo = arguments["gate_lo_ptr"], arguments["up_lo_ptr"]
+        assert capacity > macro and gate_lo.shape == up_lo.shape == (macro, intermediate)
+        assert gate_lo.dtype == up_lo.dtype == torch.bfloat16 and gate_lo.data_ptr() != up_lo.data_ptr()
         for name, accumulator in zip(("dwg_r", "dwu_r", "dwd_r"), accumulators, strict=True):
             assert arguments[name] is accumulator, name
     check("backward_fp32_direct_situ_noshared", 2)

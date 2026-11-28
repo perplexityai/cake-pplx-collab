@@ -646,6 +646,22 @@ def _counter_slab(device, *sizes):
     return slab, views
 
 
+def _lo_rings(device, macros, macro_size, intermediate):
+    """The SiTU-GLU backward's two per-call BF16 lo rings (gate, up), each
+    shaped like the routed gate ring, ``(macro_size, intermediate)``: the
+    replayed macrobatches' gate and up GEMMs write them and the SwiGLU
+    backward of a replayed macrobatch reads them. A schedule of one
+    macrobatch replays nothing, so each is one row there. Allocated per
+    call, never cached; the kernel writes every word it reads."""
+    import torch
+
+    rows = macro_size if macros > 1 else 1
+    return tuple(
+        torch.empty((rows, intermediate), dtype=torch.bfloat16, device=device)
+        for _ in range(2)
+    )
+
+
 # Entries per memo (geometries per launcher, validated weight sets per
 # adapter); the least recently used entry leaves first, so a model with more
 # MoE layers x variants than the limit never thrashes a clear-all memo.
@@ -2051,7 +2067,14 @@ class MoKBackward:
     kernel takes no shared map and no ``local_tokens``, the
     ``weight_grad_accumulators`` are the three routed ones (gate, up, down)
     and the seven shared outputs are ``None``. The staged ``dy`` rows stay
-    the rows the peers read.
+    the rows the peers read. Its replayed macrobatches' gate and up GEMMs
+    also store each element's BF16 lo word (the FP32 value minus its BF16
+    word, rounded to BF16) into two per-call rings shaped like the routed
+    gate ring (``gate_lo_ptr``, ``up_lo_ptr``), and the router-weight
+    gradient of a replayed macrobatch takes its hidden from the gate and up
+    before their BF16 rounding; ``dx`` and the weight gradients read the BF16
+    words only. A schedule of one macrobatch replays nothing, so its two
+    rings are one row each.
     """
 
     def __init__(
@@ -2289,6 +2312,10 @@ class MoKBackward:
                 self._geometry, key, _backward_geometry(*key, not self.situ_glu)
             )
         rows = g.shared_rows + g.routed_rows
+        lo = {}
+        if self.situ_glu:
+            gate_lo, up_lo = _lo_rings(x.device, g.macros, macro_size, intermediate)
+            lo = dict(gate_lo_ptr=gate_lo, up_lo_ptr=up_lo)
         shared = {}
         if not self.situ_glu:
             shared = dict(
@@ -2376,6 +2403,7 @@ class MoKBackward:
                 dy_routed_ptr=dy_routed,
                 **({"dy_scaled_ptr": dy_scaled} if self.direct else {}),
                 dx_routed_ptr=dx_routed,
+                **lo,
                 weights=router_weights,
                 partials=partials,
                 x_peers=x_peers,
@@ -2588,6 +2616,7 @@ class MoKBackward:
                 ("dh_r", "dh_sw_r"),
                 *(("dx_s",) if shared else ()),
                 ("dx_r", "dx_routed_ptr"),
+                *(() if shared else ("gate_lo_ptr", "up_lo_ptr")),
                 "weights",
                 "partials",
                 ("x_nt_r", "x_atb_r", "x_routed_ptr"),
@@ -2621,6 +2650,7 @@ class MoKBackward:
                 macro_size,
                 3 * experts + capacity // 256,
                 zero,
+                g.macros,
             ),
         )
 
@@ -2712,7 +2742,7 @@ class MoKBackward:
         (the peers read the staged rows), which may be ``None``."""
         import torch
 
-        dy, local_tokens, hidden, intermediate, macro_size, layout_numel, zero = (
+        dy, local_tokens, hidden, intermediate, macro_size, layout_numel, zero, _ = (
             plan.extra
         )
         if self.situ_glu:
@@ -2856,7 +2886,7 @@ class MoKBackward:
         the three routed FP32 accumulators."""
         import torch
 
-        dy, _, hidden, intermediate, macro_size, _, _ = plan.extra
+        dy, _, hidden, intermediate, macro_size, _, _, macros = plan.extra
         routed_shape = (macro_size, intermediate)
         router_weights = torch.empty(macro_size, dtype=torch.float32, device=dy.device)
         partials = torch.empty(
@@ -2868,6 +2898,7 @@ class MoKBackward:
         dg_routed = dy.new_empty(routed_shape)
         du_routed = dy.new_empty(routed_shape)
         dx_routed = dy.new_empty(dy_routed.shape)
+        gate_lo, up_lo = _lo_rings(dy.device, macros, macro_size, intermediate)
         dwg_routed, dwu_routed, dwd_routed = weight_grad_accumulators
         plan.launch(
             (
@@ -2877,6 +2908,8 @@ class MoKBackward:
                 du_routed,
                 dh_routed,
                 dx_routed,
+                gate_lo,
+                up_lo,
                 router_weights,
                 partials,
                 x_routed,
