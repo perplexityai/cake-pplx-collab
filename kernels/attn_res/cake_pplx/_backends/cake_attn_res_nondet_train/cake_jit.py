@@ -31,29 +31,39 @@ read it with ``ast.literal_eval``).
 The stages, in launch order: ``fwd`` (per token, the FP32 norms ``r_j``, the
 dot products ``d_j`` with ``w``, the softmax ``p`` of ``r_j d_j`` over the
 values and ``out = bf16(sum_j p_j v_j)``; it writes ``p``, ``r`` and ``d``,
-FP32 ``[T, n]``, the state the backward reads) and ``bwd`` (from that state,
-``dout`` and the values: every ``dv_j``, and the FP32 weight gradient ``dw``:
-each CTA keeps its tokens' ``dw`` sums in registers and adds them into a
-zeroed ``[7168]`` row once, after its token loop, with ``red.global.add.v4.f32``,
-so its bits may change run to run).  The kernels take the values as nine pointers (the host
+FP32 ``[T, n]``, the state the backward reads), ``bwd`` (from that state,
+``dout`` and the values: every ``dv_j``, and the FP32 weight gradient ``dw``)
+and ``dw_reduce``.  ``bwd_n3`` .. ``bwd_n9`` add each thread's ``dw`` sums of
+its CTA's tokens into a zeroed ``[7168]`` row with ``red.global.add.v4.f32``,
+after the CTA's last token or at the end of each block of its tokens, so the
+bits of ``dw`` may change run to run.  ``bwd_n2`` (which also serves one
+value) is the deterministic package's program of two values: it writes one
+FP32 row of ``dw`` partial sums per launch group (one CTA) into
+``dw_rows [G, 7168]``, 28,672 bytes a row, every row written in full, and
+``dw_reduce``, launched after ``bwd_n2`` alone, sums the ``G`` rows in one
+fixed order into ``dw`` (:data:`ROWS_NMAX`).  The kernels take the values as nine pointers (the host
 passes the first value for the slots past ``n``) and ``n`` and the token count
 as run-time scalars.  The ``fwd`` and ``bwd`` stages ship one program per value
-bound ``nmax`` (2 to 9, :data:`NMAX`): program ``nmax`` keeps ``nmax`` values in
-registers and serves every ``n <= nmax``; a call of ``n`` values runs the
-program of the smallest bound at least ``n`` (:func:`nmax_for`, :func:`record`).
+bound ``nmax`` (2 to 9, :data:`NMAX`): program ``nmax`` serves every
+``n <= nmax`` (a ``fwd`` program keeps its ``nmax`` values in registers; a ``bwd``
+program streams them through a ring of shared-memory rows, and ``bwd_n5`` also
+holds its 5 values in registers); a call of ``n`` values runs the program of
+the smallest bound at least ``n`` (:func:`nmax_for`, :func:`record`).
 Every program serves every token count, so the set of libraries is fixed: no
 shape compiles a new one.
 
 Both kernels walk the tokens persistently over ``G`` launch groups (one
-cluster of :func:`cluster_ctas` CTAs each).  Every ``bwd`` program splits
-each token's columns over the four CTAs of a cluster: group ``g`` serves the
-tokens ``g, g + G, ...``.  The ``fwd`` programs serve whole tokens per CTA
-and exchange nothing.  Those of 2 to 4 values (``fwd_n2``, ``fwd_n3``,
-``fwd_n4``, 224 threads) launch in clusters of four CTAs: CTA ``r`` of group
-``g`` serves the tokens ``4 g + r, 4 g + r + 4 G, ...``.  Those of 5 to 9
-values (``fwd_n5`` .. ``fwd_n9``) launch one 448-thread CTA per group (no
-cluster), one CTA per SM: CTA ``g`` serves the tokens ``g, g + G, ...``, all
-7168 columns of each.  The grid is ``(cluster_ctas * G, 1, 1)`` with
+cluster of :func:`cluster_ctas` CTAs each) and serve whole tokens per CTA:
+all 7168 columns of a token in one CTA, nothing exchanged between the CTAs.
+The ``fwd`` programs of 2 to 4 values (``fwd_n2``, ``fwd_n3``, ``fwd_n4``,
+224 threads) launch in clusters of four CTAs: CTA ``r`` of group ``g``
+serves the tokens ``4 g + r, 4 g + r + 4 G, ...``.  Every other program
+launches one CTA per group (no cluster): CTA ``g`` serves the tokens
+``g, g + G, ...``.  Those are the ``fwd`` programs of 5 to 9 values
+(``fwd_n5`` .. ``fwd_n9``, 448 threads, one CTA per SM) and every ``bwd``
+program: ``bwd_n2`` at 224 threads, two CTAs per SM, and the others at 448
+threads, one CTA per SM.  The grid of ``fwd`` and ``bwd`` is
+``(cluster_ctas * G, 1, 1)`` with
 ``G = min(T, resident groups)``, the groups one device holds at once,
 or a measured cap below them for a program that runs faster with fewer groups
 (:func:`resident_groups`, :data:`GROUP_CAPS`); any grid is correct (the groups
@@ -73,131 +83,151 @@ PACKAGE = "cake_pplx._backends.cake_attn_res_nondet_train"
 LIBRARY_PREFIX = "cake_attn_res_train"
 MANIFEST = "build.json"
 
-# The stages of one training step, in launch order (``fwd`` in the forward, ``bwd`` in the backward).
-STAGES = ("fwd", "bwd")
+# The stages of one training step, in launch order (``fwd`` in the forward, ``bwd`` then, for one or two values,
+# ``dw_reduce`` in the backward).
+STAGES = ("fwd", "bwd", "dw_reduce")
 # The value bounds of the ``fwd`` and ``bwd`` programs: program ``nmax`` serves ``1 <= n <= nmax``.
 NMAX = (2, 3, 4, 5, 6, 7, 8, 9)
+# The largest bound whose ``bwd`` program writes rows of ``dw`` partial sums that ``dw_reduce`` adds (``bwd_n2``, the
+# deterministic package's program of two values): a call of one or two values sums ``dw`` in a fixed order through a
+# workspace; ``bwd_n3`` .. ``bwd_n9`` add into ``dw`` with float atomics and need no finish.
+ROWS_NMAX = 2
 
 MODULES: dict[str, dict[str, Any]] = {
     "bwd_n2": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
-        "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw_rows"], ["parameter", "T"], ["parameter", "n"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_31b6129cc550ef82db2f",
+        "kernel_symbol": "kernel_cake_attn_res_train_732be70f02e8a248234e",
         "launch": {
             "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 12160,
+            "dynamic_smem_bytes": 114944,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_31b6129cc550ef82db2f",
+        "library": "cake_attn_res_train_732be70f02e8a248234e",
         "stage": "bwd",
     },
     "bwd_n3": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_d70ef24ea048f7e6a52a",
+        "kernel_symbol": "kernel_cake_attn_res_train_3aded245296db7caa272",
         "launch": {
-            "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "block": (448, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 15744,
+            "dynamic_smem_bytes": 229888,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_d70ef24ea048f7e6a52a",
+        "library": "cake_attn_res_train_3aded245296db7caa272",
         "stage": "bwd",
     },
     "bwd_n4": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_8c57f9e0cf69473355f8",
+        "kernel_symbol": "kernel_cake_attn_res_train_cf3e3834d1dede995c53",
         "launch": {
-            "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "block": (448, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 19328,
+            "dynamic_smem_bytes": 229888,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_8c57f9e0cf69473355f8",
+        "library": "cake_attn_res_train_cf3e3834d1dede995c53",
         "stage": "bwd",
     },
     "bwd_n5": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_a703c67e3a5c562472b6",
+        "kernel_symbol": "kernel_cake_attn_res_train_6db96717ea6c8396b40c",
         "launch": {
-            "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "block": (448, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 23296,
+            "dynamic_smem_bytes": 144256,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_a703c67e3a5c562472b6",
+        "library": "cake_attn_res_train_6db96717ea6c8396b40c",
         "stage": "bwd",
     },
     "bwd_n6": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_6209813f6f2f9260adc1",
+        "kernel_symbol": "kernel_cake_attn_res_train_548409d7a4d83d4dd923",
         "launch": {
-            "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "block": (448, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 26880,
+            "dynamic_smem_bytes": 230272,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_6209813f6f2f9260adc1",
+        "library": "cake_attn_res_train_548409d7a4d83d4dd923",
         "stage": "bwd",
     },
     "bwd_n7": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_a621fc4d9694beaa3114",
+        "kernel_symbol": "kernel_cake_attn_res_train_283d7f44cfdab75a5bbc",
         "launch": {
-            "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "block": (448, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 30464,
+            "dynamic_smem_bytes": 230272,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_a621fc4d9694beaa3114",
+        "library": "cake_attn_res_train_283d7f44cfdab75a5bbc",
         "stage": "bwd",
     },
     "bwd_n8": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_839a85061c559c58a67c",
+        "kernel_symbol": "kernel_cake_attn_res_train_3f7710f0df49514ee62b",
         "launch": {
-            "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "block": (448, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 34048,
+            "dynamic_smem_bytes": 172928,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_839a85061c559c58a67c",
+        "library": "cake_attn_res_train_3f7710f0df49514ee62b",
         "stage": "bwd",
     },
     "bwd_n9": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dout"], ["buffer", "v0"], ["buffer", "v1"], ["buffer", "v2"], ["buffer", "v3"], ["buffer", "v4"], ["buffer", "v5"], ["buffer", "v6"], ["buffer", "v7"], ["buffer", "v8"], ["buffer", "w"], ["buffer", "p"], ["buffer", "r"], ["buffer", "d"], ["buffer", "dv0"], ["buffer", "dv1"], ["buffer", "dv2"], ["buffer", "dv3"], ["buffer", "dv4"], ["buffer", "dv5"], ["buffer", "dv6"], ["buffer", "dv7"], ["buffer", "dv8"], ["buffer", "dw"], ["parameter", "T"], ["parameter", "n"], ["zero", "zero_region"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_attn_res_train_02e4d1fdd0ece4985916",
+        "kernel_symbol": "kernel_cake_attn_res_train_57eae66043679e52d320",
         "launch": {
-            "block": (224, 1, 1),
-            "cluster": (4, 1, 1),
+            "block": (448, 1, 1),
+            "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 38016,
+            "dynamic_smem_bytes": 159104,
             "use_pdl": False,
         },
-        "library": "cake_attn_res_train_02e4d1fdd0ece4985916",
+        "library": "cake_attn_res_train_57eae66043679e52d320",
         "stage": "bwd",
+    },
+    "dw_reduce": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dw_rows"], ["buffer", "dw"], ["parameter", "G"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_attn_res_train_f2e8cf286e7fa021968d",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 4096,
+            "use_pdl": False,
+        },
+        "library": "cake_attn_res_train_f2e8cf286e7fa021968d",
+        "stage": "dw_reduce",
     },
     "fwd_n2": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
@@ -321,10 +351,11 @@ MODULES: dict[str, dict[str, Any]] = {
     },
 }
 
-# CTAs per SM each ``fwd`` / ``bwd`` program holds at least: the launch bound (``min_blocks``) of its build.  Fewer
-# value registers (a smaller ``nmax``) leave room for more CTAs per SM.  The whole-token ``fwd`` programs hold every
-# value's columns of a thread in registers: those of 2 to 4 values (224 threads) 32 columns per thread, two CTAs per
-# SM; those of 5 to 9 values (448 threads) 16 columns per thread, one CTA per SM.
+# CTAs per SM each ``fwd`` / ``bwd`` program holds at least: the launch bound (``min_blocks``) of its build.  The
+# whole-token ``fwd`` programs hold every value's columns of a thread in registers: those of 2 to 4 values (224
+# threads) 32 columns per thread, two CTAs per SM; those of 5 to 9 values (448 threads) 16 columns per thread, one CTA
+# per SM.  The whole-token ``bwd`` programs stream the values through shared memory: ``bwd_n2`` (224 threads) at two
+# CTAs per SM, the others (448 threads) at one.
 CTAS_PER_SM = {
     "fwd_n2": 2,
     "fwd_n3": 2,
@@ -334,29 +365,31 @@ CTAS_PER_SM = {
     "fwd_n7": 1,
     "fwd_n8": 1,
     "fwd_n9": 1,
-    "bwd_n2": 4,
-    "bwd_n3": 4,
-    "bwd_n4": 4,
-    "bwd_n5": 4,
-    "bwd_n6": 3,
-    "bwd_n7": 2,
-    "bwd_n8": 2,
-    "bwd_n9": 2,
+    "bwd_n2": 2,
+    "bwd_n3": 1,
+    "bwd_n4": 1,
+    "bwd_n5": 1,
+    "bwd_n6": 1,
+    "bwd_n7": 1,
+    "bwd_n8": 1,
+    "bwd_n9": 1,
 }
-# Launch groups one device holds at once of the programs that launch in four-CTA clusters (every ``bwd`` program and
-# ``fwd_n2`` .. ``fwd_n4``), by the CTAs per SM of a program: (architecture, SM count) -> {CTAs per SM: clusters}, as
+# Launch groups one device holds at once of the programs that launch in four-CTA clusters (``fwd_n2`` .. ``fwd_n4``, two
+# CTAs per SM), by the CTAs per SM of a program: (architecture, SM count) -> {CTAs per SM: clusters}, as
 # ``cudaOccupancyMaxActiveClusters`` reports them (spread cluster scheduling, as the programs launch).  The count
 # follows the CTAs per SM, not the program; every entry of GB300, GB200, B200, VR200 and R200 was measured on the
 # four-CTA programs of 0.1.1 (all of them on GB300 and GB200), and the four-CTA programs of this version are those
-# programs unchanged.  Boards of one SM count can differ by a cluster (one R200 board of 208 SMs holds 154 at 3 CTAs per
+# programs unchanged.  No program of this version takes the entries at 3 to 5 CTAs per SM: those at 3 and 4 served the
+# four-CTA backwards of 0.1.0 to 0.1.2 and the four-CTA forwards of 5 to 9 values of 0.1.0 and 0.1.1; no released
+# program ran at 5.  Boards of one SM count can differ by a cluster (one R200 board of 208 SMs holds 154 at 3 CTAs per
 # SM, another 153): an entry holds the least count measured on the boards of its SM count.  The four CTAs of a cluster
 # share one GPC, so a device holds at most CTAs per SM * SMs / 4 clusters (R200 exactly that many at 2 and 4 CTAs per
 # SM, the other devices fewer), and on VR200 and R200 no more at 5 CTAs per SM than at 4.  GB200 and GB300 (both 152
-# SMs) hold the same counts at 2, 3 and 4 CTAs per SM.  A program whose group is one CTA (``fwd_n5`` .. ``fwd_n9``)
-# needs no entry: a lone CTA shares no GPC with another, so every device holds CTAs per SM * SMs of its groups
-# (:func:`resident_groups`).  The GPU tests check that every program's entry, and the grid the host takes, do not
-# exceed the driver's count (``cuOccupancyMaxActiveClusters``, with a cluster of one CTA for ``fwd_n5`` .. ``fwd_n9``)
-# on the device they run on.
+# SMs) hold the same counts at 2, 3 and 4 CTAs per SM.  A program whose group is one CTA (``fwd_n5`` .. ``fwd_n9`` and
+# every ``bwd`` program) needs no entry: a lone CTA shares no GPC with another, so every device holds CTAs per SM * SMs
+# of its groups (:func:`resident_groups`).  The GPU tests check that every program's entry, and the grid the host takes,
+# do not exceed the driver's count (``cuOccupancyMaxActiveClusters``, with a cluster of one CTA for the one-CTA
+# programs) on the device they run on.
 RESIDENT_GROUPS: dict[tuple[str, int], dict[int, int]] = {
     ("sm_100a", 148): {2: 71, 3: 104, 4: 142, 5: 175},
     ("sm_100a", 152): {2: 74, 3: 110, 4: 148},
@@ -367,12 +400,11 @@ RESIDENT_GROUPS: dict[tuple[str, int], dict[int, int]] = {
 # Launch groups a program takes at most, below the groups the device holds: (architecture, SM count) -> {record:
 # groups}.  ``fwd_n4`` (the whole-token forward of four values, two CTAs per SM) runs up to 7 % faster at 64 groups
 # than at all 74 resident groups on GB200 and GB300 and all 71 on B200 (CUDA graph replays, cold L2, T = 4097, 16380
-# and 32768, two to four GPUs of each, both packages); 62 to 66 groups measure within 3 % of 64.  ``fwd_n2``,
-# ``fwd_n3`` and ``bwd_n7`` .. ``bwd_n9`` (the other two-CTA programs) and the spot-checked ``bwd_n5`` show no
-# consistent gain below their resident groups on these devices; ``bwd_n2`` .. ``bwd_n4`` and ``bwd_n6`` were not
-# measured below them, nor were ``fwd_n5`` .. ``fwd_n9`` of this version (one CTA on every SM; the spot checks of
-# 0.1.1 ran on the four-CTA forwards they replace).  No program but ``fwd_n4`` has a cap.  A device without an entry
-# here takes the resident groups.
+# and 32768, two to four GPUs of each, both packages); 62 to 66 groups measure within 3 % of 64.  ``fwd_n2`` and
+# ``fwd_n3`` (the other four-CTA programs) show no consistent gain below their resident groups on these devices; the
+# one-CTA programs (``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` program, each timed at one group per CTA slot) were not
+# measured below them.  No program but ``fwd_n4`` has a cap.  A device without an entry here takes the resident
+# groups.
 GROUP_CAPS: dict[tuple[str, int], dict[str, int]] = {
     ("sm_100a", 148): {"fwd_n4": 64},
     ("sm_100a", 152): {"fwd_n4": 64},
@@ -385,6 +417,8 @@ GROUP_CAPS: dict[tuple[str, int], dict[str, int]] = {
 # walked all of its own), a smaller one leaves CTA slots idle.
 UNMEASURED_FRACTION = 0.85
 UNMEASURED_MAX_CTAS_PER_SM = 4
+# Columns of the [7168] weight gradient one CTA of ``dw_reduce`` sums.
+DW_REDUCE_COLUMNS_PER_CTA = 128
 
 
 def nmax_for(n: int) -> int:
@@ -412,10 +446,10 @@ def cluster_ctas(record_name: str) -> int:
 def resident_groups(record_name: str, arch: str, sm_count: int) -> int:
     """The launch groups the persistent grid of the ``fwd`` or ``bwd`` record ``record_name`` fills on one device of
     ``arch`` with ``sm_count`` SMs: the groups the device holds at once, at most the record's :data:`GROUP_CAPS`
-    entry of the device.  A record whose group is one CTA (``fwd_n5`` .. ``fwd_n9``) holds ``CTAS_PER_SM *
-    sm_count`` on every device; a four-CTA record the :data:`RESIDENT_GROUPS` entry of its ``CTAS_PER_SM``, else
-    :data:`UNMEASURED_FRACTION` of ``min(CTAS_PER_SM, UNMEASURED_MAX_CTAS_PER_SM) * sm_count / cluster_ctas``; at
-    least one."""
+    entry of the device.  A record whose group is one CTA (``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` record) holds
+    ``CTAS_PER_SM * sm_count`` on every device; a four-CTA record the :data:`RESIDENT_GROUPS` entry of its
+    ``CTAS_PER_SM``, else :data:`UNMEASURED_FRACTION` of ``min(CTAS_PER_SM, UNMEASURED_MAX_CTAS_PER_SM) * sm_count /
+    cluster_ctas``; at least one."""
     per_sm = CTAS_PER_SM[record_name]
     if cluster_ctas(record_name) == 1:
         held = per_sm * sm_count
@@ -434,7 +468,15 @@ def groups(record_name: str, tokens: int, arch: str, sm_count: int) -> int:
     return max(1, min(tokens, resident_groups(record_name, arch, sm_count)))
 
 
+def dw_reduce_grid() -> tuple[int, int, int]:
+    """The ``dw_reduce`` grid: one CTA per ``DW_REDUCE_COLUMNS_PER_CTA`` columns of ``dw``, whatever the token count
+    and the device."""
+    return (HIDDEN // DW_REDUCE_COLUMNS_PER_CTA, 1, 1)
+
+
 def grid(record_name: str, tokens: int, arch: str, sm_count: int) -> tuple[int, int, int]:
     """The launch grid of ``record_name`` for ``tokens >= 1`` tokens on a device of ``arch`` with ``sm_count`` SMs:
-    ``(cluster_ctas * groups, 1, 1)``."""
+    ``(cluster_ctas * groups, 1, 1)`` for ``fwd`` and ``bwd``, :func:`dw_reduce_grid` for ``dw_reduce``."""
+    if MODULES[record_name]["stage"] == "dw_reduce":
+        return dw_reduce_grid()
     return (cluster_ctas(record_name) * groups(record_name, tokens, arch, sm_count), 1, 1)

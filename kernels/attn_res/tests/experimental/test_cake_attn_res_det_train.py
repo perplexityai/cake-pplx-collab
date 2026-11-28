@@ -59,8 +59,11 @@ STAGES = ("fwd", "bwd", "dw_reduce")
 NMAX = (2, 3, 4, 5, 6, 7, 8, 9)
 # One fwd and one bwd program per value bound, and the one dw_reduce program.
 PERSISTENT_RECORDS = tuple(sorted(f"{stage}_n{k}" for stage in ("fwd", "bwd") for k in NMAX))
-# The forwards of 5 to 9 values launch one CTA per group (no cluster); every other persistent program a cluster of four.
-ONE_CTA_RECORDS = tuple(f"fwd_n{k}" for k in (5, 6, 7, 8, 9))
+# The forwards of 5 to 9 values and every backward launch one CTA per group (no cluster); the forwards of 2 to 4 values
+# a cluster of four.
+ONE_CTA_RECORDS = (*(f"fwd_n{k}" for k in (5, 6, 7, 8, 9)), *(f"bwd_n{k}" for k in NMAX))
+# The launch of each one-CTA backward: (threads, CTAs per SM).
+BWD_LAUNCH = {k: (224, 2) if k == 2 else (896, 1) if k == 6 else (448, 1) for k in NMAX}
 FOUR_CTA_RECORDS = tuple(name for name in PERSISTENT_RECORDS if name not in ONE_CTA_RECORDS)
 RECORDS = tuple(sorted((*PERSISTENT_RECORDS, "dw_reduce")))
 ENTRIES = (
@@ -162,7 +165,8 @@ def test_no_record_is_delivered_outside_the_architectures() -> None:
 def test_the_resident_group_table_is_bounded() -> None:
     """Every persistent record has its CTAs per SM; every table entry is at most CTAs per SM * SMs / 4 groups of a
     four-CTA record; a device the table does not hold takes the fallback fraction for those records.  A one-CTA record
-    (``fwd_n5`` .. ``fwd_n9``) takes CTAs per SM * SMs groups on every device, in the table or not."""
+    (``fwd_n5`` .. ``fwd_n9`` and every ``bwd``) takes CTAs per SM * SMs groups on every device, in the table or
+    not."""
     assert sorted(cake_jit.CTAS_PER_SM) == sorted(PERSISTENT_RECORDS)
     fraction = cake_jit.UNMEASURED_FRACTION
     for (arch, sms), table in cake_jit.RESIDENT_GROUPS.items():
@@ -198,25 +202,28 @@ def test_the_resident_group_table_is_bounded() -> None:
         assert cake_jit.resident_groups(name, "sm_107a", 1) >= 1
 
 
-def test_the_one_cta_forwards_take_one_group_per_sm() -> None:
-    """``fwd_n5`` .. ``fwd_n9`` launch one 448-thread CTA per group, without a cluster, one CTA per SM: on every
-    device, in the tables or not, they take one group per SM, so their grid is ``min(T, SMs)`` CTAs.  Every other
-    persistent program launches clusters of four 224-thread CTAs."""
+def test_the_one_cta_programs_take_their_ctas_per_sm() -> None:
+    """``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` program launch one CTA per group, without a cluster:
+    ``fwd_n5`` .. ``fwd_n9`` 448 threads at one CTA per SM, ``bwd_n2`` 224 threads at two, ``bwd_n6`` 896 threads and
+    the other backwards 448 at one.  On every device, in the tables or not, they take CTAs per SM * SMs groups, so their
+    grid is ``min(T, CTAs per SM * SMs)`` CTAs.  ``fwd_n2`` .. ``fwd_n4`` launch clusters of four 224-thread CTAs."""
     for name in PERSISTENT_RECORDS:
         launch = cake_jit.MODULES[name]["launch"]
         if name in ONE_CTA_RECORDS:
-            assert tuple(launch["block"]) == (448, 1, 1) and tuple(launch["cluster"]) == (1, 1, 1), name
-            assert cake_jit.CTAS_PER_SM[name] == 1, name
+            threads, per_sm = BWD_LAUNCH[int(name[-1])] if name.startswith("bwd_") else (448, 1)
+            assert tuple(launch["block"]) == (threads, 1, 1) and tuple(launch["cluster"]) == (1, 1, 1), name
+            assert cake_jit.CTAS_PER_SM[name] == per_sm, name
         else:
             assert tuple(launch["block"]) == (224, 1, 1) and tuple(launch["cluster"]) == (4, 1, 1), name
         assert cake_jit.cluster_ctas(name) == launch["cluster"][0], name
     for arch in ARCHES:
         for sms in (1, 148, 152, 160, 208, 212):
             for name in ONE_CTA_RECORDS:
+                held = cake_jit.CTAS_PER_SM[name] * sms
                 assert cake_jit.GROUP_CAPS.get((arch, sms), {}).get(name) is None, (arch, sms, name)
-                assert cake_jit.resident_groups(name, arch, sms) == sms, (arch, sms, name)
+                assert cake_jit.resident_groups(name, arch, sms) == held, (arch, sms, name)
                 for T in (1, 147, 4097, 2**31 - 1):
-                    assert cake_jit.grid(name, T, arch, sms) == (min(T, sms), 1, 1), (arch, sms, name, T)
+                    assert cake_jit.grid(name, T, arch, sms) == (min(T, held), 1, 1), (arch, sms, name, T)
 
 
 @pytest.mark.parametrize("sms", (1, 148, 152, 160, 212))
@@ -295,9 +302,9 @@ def _device_is(monkeypatch, arch: str, sms: int) -> None:
 
 
 def test_workspace_and_retained_bytes(monkeypatch) -> None:
-    """The backward's workspace is one FP32 ``[7168]`` row per launch group of the grid of the program ``n`` runs, so
-    it depends on ``n`` (on B200 at ``T = 16380``: 142 rows for ``n <= 5``, 104 for ``n = 6``, 71 for ``n >= 7``) and
-    is 0 for ``T = 0``; the forward keeps ``p``, ``r``, ``d``: ``12 T n`` bytes."""
+    """The backward's workspace is one FP32 ``[7168]`` row per launch group (one CTA) of the grid of the program ``n``
+    runs, so it depends on ``n`` (on B200 at ``T = 16380``: 296 rows for ``n <= 2``, two CTAs per SM, and 148 for
+    ``n >= 3``) and is 0 for ``T = 0``; the forward keeps ``p``, ``r``, ``d``: ``12 T n`` bytes."""
     _device_is(monkeypatch, "sm_103a", 152)
     for T in (0, 1, 16380):
         for n in (1, 2, 5, 9):
@@ -306,7 +313,7 @@ def test_workspace_and_retained_bytes(monkeypatch) -> None:
             assert pkg.cake_attn_res_det_train_workspace_bytes(T, n, "cuda:0") == 4 * HIDDEN * rows
     _device_is(monkeypatch, "sm_100a", 148)
     rows = {n: pkg.cake_attn_res_det_train_workspace_bytes(16380, n, "cuda:0") // (4 * HIDDEN) for n in range(1, 10)}
-    assert rows == {**dict.fromkeys(range(1, 6), 142), 6: 104, **dict.fromkeys(range(7, 10), 71)}, rows
+    assert rows == {1: 296, 2: 296, **dict.fromkeys(range(3, 10), 148)}, rows
     for bad in ((-1, 2), (1, 0), (1, 10)):
         with pytest.raises(ValueError):
             pkg.cake_attn_res_det_train_retained_bytes(*bad)
@@ -476,13 +483,13 @@ def test_every_record_loads(device) -> None:
 
 def test_the_grid_never_exceeds_the_resident_clusters(device) -> None:
     """On this GPU, the grid of every ``fwd`` / ``bwd`` program at a large token count is at most the clusters the
-    driver's ``cuOccupancyMaxActiveClusters`` reports for the loaded program (for ``fwd_n5`` .. ``fwd_n9``, which
-    launch without a cluster, a cluster of one CTA), and so is the measured table entry of this device, when it has
-    one: the entry holds the least count measured over the boards of its SM count, which can differ by a cluster (two
-    R200 boards of 208 SMs hold 153 and 154 clusters at 3 CTAs per SM).  The grid of a four-CTA program is that entry,
-    or the program's cap (``cake_jit.GROUP_CAPS``) when the device has one for it; the grid of a one-CTA program is
-    CTAs per SM * SMs.  Skipped only when the query cannot run on this host (no ``cuobjdump``, no driver library); a
-    query that fails for one program fails the test."""
+    driver's ``cuOccupancyMaxActiveClusters`` reports for the loaded program (for ``fwd_n5`` .. ``fwd_n9`` and every
+    ``bwd``, which launch without a cluster, a cluster of one CTA), and so is the measured table entry of this device,
+    when it has one: the entry holds the least count measured over the boards of its SM count, which can differ by a
+    cluster (two R200 boards of 208 SMs hold 153 and 154 clusters at 3 CTAs per SM).  The grid of a four-CTA program is
+    that entry, or the program's cap (``cake_jit.GROUP_CAPS``) when the device has one for it; the grid of a one-CTA
+    program is CTAs per SM * SMs.  Skipped only when the query cannot run on this host (no ``cuobjdump``, no driver
+    library); a query that fails for one program fails the test."""
     why = unreachable()
     if why is not None:
         pytest.skip(f"the occupancy query is not reachable: {why}")

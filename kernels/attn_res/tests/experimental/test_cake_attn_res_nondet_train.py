@@ -18,14 +18,16 @@ residual (values of width 7168).
 
 Without a device: the registry's records, stages, architectures and launch facts; the persistent grid sizes; every
 stage launcher passes every argument of its records in plan order, the first value in the slots past ``n`` and ``dw``
-again as the backward binding's zeroed region (the FFI entry replaced by a recorder); the workspace and retained-state sizes; ``build.json`` covers every record on
+again as the atomic backward binding's zeroed region, or the rows of ``dw`` partial sums for one or two values (the
+FFI entry replaced by a recorder); the workspace and retained-state sizes; ``build.json`` covers every record on
 every architecture and its source digests; the loader imports standalone; a prebuilt library is preferred; the package
 reads no environment variable but the JIT shim's.
 
 On SM100 / SM103 / SM107: every record loads; the forward record writes every element of NaN-filled ``out``, ``p``,
 ``r`` and ``d`` and meets the naive BF16 tier against an FP64 oracle (``tests/cake_naive.py``, 32 draws); the backward
 from the kernel's own forward state writes every element of NaN-filled ``dv_j`` and meets the tier for every ``dv_j``
-and ``dw``, also launched directly into a NaN-filled ``dw`` (its binding zeroes it); ``n`` from 1 to 9, scaled, peaked
+and ``dw``, also launched directly: from three values on into a NaN-filled ``dw`` (its binding zeroes it), for one or
+two values into NaN-filled rows that ``dw_reduce`` adds into a NaN-filled ``dw``; ``n`` from 1 to 9, scaled, peaked
 and all-zero-row values.
 """
 
@@ -54,14 +56,18 @@ cake_jit = cake_package(PACKAGE, "cake_jit")
 PACKAGE_DIR = Path(cake_jit.__file__).resolve().parent
 PACKAGE_IMPORT = cake_jit.PACKAGE
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
-STAGES = ("fwd", "bwd")
+STAGES = ("fwd", "bwd", "dw_reduce")
 NMAX = (2, 3, 4, 5, 6, 7, 8, 9)
 # One fwd and one bwd program per value bound.
-PERSISTENT_RECORDS = tuple(sorted(f"{stage}_n{k}" for stage in STAGES for k in NMAX))
-# The forwards of 5 to 9 values launch one CTA per group (no cluster); every other persistent program a cluster of four.
-ONE_CTA_RECORDS = tuple(f"fwd_n{k}" for k in (5, 6, 7, 8, 9))
+PERSISTENT_RECORDS = tuple(sorted(f"{stage}_n{k}" for stage in ("fwd", "bwd") for k in NMAX))
+# The forwards of 5 to 9 values and every backward launch one CTA per group (no cluster); the forwards of 2 to 4 values
+# a cluster of four.
+ONE_CTA_RECORDS = (*(f"fwd_n{k}" for k in (5, 6, 7, 8, 9)), *(f"bwd_n{k}" for k in NMAX))
 FOUR_CTA_RECORDS = tuple(name for name in PERSISTENT_RECORDS if name not in ONE_CTA_RECORDS)
-RECORDS = PERSISTENT_RECORDS
+# The backward of one or two values: the deterministic package's program of two values, its rows of dw partial sums
+# added by dw_reduce.
+ROWS_RECORD = "bwd_n2"
+RECORDS = (*PERSISTENT_RECORDS, "dw_reduce")
 ENTRIES = (
     "cake_attn_res_nondet",
     "cake_attn_res_nondet_train_backward",
@@ -125,15 +131,22 @@ def test_registry_records_are_well_formed() -> None:
         assert launch["cooperative"] is False, name
         kinds = [kind for kind, _ in rec["arg_plan"]]
         assert kinds[-3:] == ["grid", "grid", "grid"], name
-        # a backward's binding zeroes a region (the host passes dw) right before the launch; a forward's zeroes none
-        zeroed = [["zero", "zero_region"]] if rec["stage"] == "bwd" else []
+        # an atomic backward's binding zeroes a region (the host passes dw) right before the launch; the rows backward,
+        # dw_reduce and a forward zero none
+        atomic = rec["stage"] == "bwd" and name != ROWS_RECORD
+        zeroed = [["zero", "zero_region"]] if atomic else []
         assert [slot for slot in rec["arg_plan"] if slot[0] == "zero"] == zeroed, name
         if zeroed:
             assert rec["arg_plan"][-4] == zeroed[0], name  # the last argument before the grid
+        if rec["stage"] == "bwd":
+            buffers = {key for kind, key in rec["arg_plan"] if kind == "buffer"}
+            assert ("dw" in buffers, "dw_rows" in buffers) == (atomic, not atomic), name
         assert cake_backend.parameters(name), name
         cake_backend._plan(name, rec["stage"])
+    assert cake_jit.ROWS_NMAX == 2 and cake_jit.record("bwd", cake_jit.ROWS_NMAX) == ROWS_RECORD
+    assert cake_backend.parameters("dw_reduce") == ("dw_rows", "dw", "G")
     with pytest.raises(ValueError):
-        cake_jit.record("dw_reduce")
+        cake_jit.record("main")
 
 
 def test_each_value_count_runs_the_program_of_the_smallest_bound() -> None:
@@ -165,7 +178,8 @@ def test_no_record_is_delivered_outside_the_architectures() -> None:
 def test_the_resident_group_table_is_bounded() -> None:
     """Every persistent record has its CTAs per SM; every table entry is at most CTAs per SM * SMs / 4 groups of a
     four-CTA record; a device the table does not hold takes the fallback fraction for those records.  A one-CTA record
-    (``fwd_n5`` .. ``fwd_n9``) takes CTAs per SM * SMs groups on every device, in the table or not."""
+    (``fwd_n5`` .. ``fwd_n9`` and every ``bwd``) takes CTAs per SM * SMs groups on every device, in the table or
+    not."""
     assert sorted(cake_jit.CTAS_PER_SM) == sorted(PERSISTENT_RECORDS)
     fraction = cake_jit.UNMEASURED_FRACTION
     for (arch, sms), table in cake_jit.RESIDENT_GROUPS.items():
@@ -201,25 +215,29 @@ def test_the_resident_group_table_is_bounded() -> None:
         assert cake_jit.resident_groups(name, "sm_107a", 1) >= 1
 
 
-def test_the_one_cta_forwards_take_one_group_per_sm() -> None:
-    """``fwd_n5`` .. ``fwd_n9`` launch one 448-thread CTA per group, without a cluster, one CTA per SM: on every
-    device, in the tables or not, they take one group per SM, so their grid is ``min(T, SMs)`` CTAs.  Every other
-    persistent program launches clusters of four 224-thread CTAs."""
+def test_the_one_cta_programs_take_their_ctas_per_sm() -> None:
+    """``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` program launch one CTA per group, without a cluster:
+    ``fwd_n5`` .. ``fwd_n9`` and ``bwd_n3`` .. ``bwd_n9`` 448 threads at one CTA per SM, ``bwd_n2`` 224 threads at two.
+    On every device, in the tables or not, they take CTAs per SM * SMs groups, so their grid is
+    ``min(T, CTAs per SM * SMs)`` CTAs.  ``fwd_n2`` .. ``fwd_n4`` launch clusters of four 224-thread CTAs."""
     for name in PERSISTENT_RECORDS:
         launch = cake_jit.MODULES[name]["launch"]
         if name in ONE_CTA_RECORDS:
-            assert tuple(launch["block"]) == (448, 1, 1) and tuple(launch["cluster"]) == (1, 1, 1), name
-            assert cake_jit.CTAS_PER_SM[name] == 1, name
+            per_sm = 2 if name == ROWS_RECORD else 1
+            threads = 224 if name == ROWS_RECORD else 448
+            assert tuple(launch["block"]) == (threads, 1, 1) and tuple(launch["cluster"]) == (1, 1, 1), name
+            assert cake_jit.CTAS_PER_SM[name] == per_sm, name
         else:
             assert tuple(launch["block"]) == (224, 1, 1) and tuple(launch["cluster"]) == (4, 1, 1), name
         assert cake_jit.cluster_ctas(name) == launch["cluster"][0], name
     for arch in ARCHES:
         for sms in (1, 148, 152, 160, 208, 212):
             for name in ONE_CTA_RECORDS:
+                held = cake_jit.CTAS_PER_SM[name] * sms
                 assert cake_jit.GROUP_CAPS.get((arch, sms), {}).get(name) is None, (arch, sms, name)
-                assert cake_jit.resident_groups(name, arch, sms) == sms, (arch, sms, name)
+                assert cake_jit.resident_groups(name, arch, sms) == held, (arch, sms, name)
                 for T in (1, 147, 4097, 2**31 - 1):
-                    assert cake_jit.grid(name, T, arch, sms) == (min(T, sms), 1, 1), (arch, sms, name, T)
+                    assert cake_jit.grid(name, T, arch, sms) == (min(T, held), 1, 1), (arch, sms, name, T)
 
 
 @pytest.mark.parametrize("sms", (1, 148, 152, 160, 212))
@@ -233,6 +251,9 @@ def test_grids_are_persistent_groups(T, sms) -> None:
             assert 1 <= groups <= T
             assert groups == max(1, min(T, resident))
             assert cake_jit.grid(name, T, arch, sms) == (cake_jit.cluster_ctas(name) * groups, 1, 1)
+        assert cake_jit.grid("dw_reduce", T, arch, sms) == cake_jit.dw_reduce_grid()
+    assert cake_jit.dw_reduce_grid() == (HIDDEN // cake_jit.DW_REDUCE_COLUMNS_PER_CTA, 1, 1)
+    assert HIDDEN % cake_jit.DW_REDUCE_COLUMNS_PER_CTA == 0
 
 
 class _Recorder:
@@ -247,7 +268,7 @@ class _Recorder:
 def test_stage_launchers_pass_every_kernel_parameter(n, monkeypatch) -> None:
     """Each stage launcher passes every parameter of its record's argument plan, in order, then the grid (``_entry``
     replaced by a recorder; nothing is launched): the values in their slots and the first value in every slot past
-    ``n``, the token count, ``n`` and ``eps``."""
+    ``n``, the token count, ``n`` and ``eps``; for one or two values the rows backward and ``dw_reduce``."""
     recorder = _Recorder()
     monkeypatch.setattr(cake_backend, "_entry", recorder.entry)
     monkeypatch.setattr(cake_backend, "device_arch", lambda index: "sm_100a")
@@ -260,15 +281,27 @@ def test_stage_launchers_pass_every_kernel_parameter(n, monkeypatch) -> None:
     p, r, d = (torch.zeros(T, n) for _ in range(3))
     dout = torch.zeros(T, HIDDEN, **bf16)
     dw = torch.zeros(HIDDEN)
+    dw_rows = torch.zeros(groups, HIDDEN)
     fwd, bwd = cake_jit.record("fwd", n), cake_jit.record("bwd", n)
     cake_backend.launch_fwd(fwd, values=values, w=w, out=out, p=p, r=r, d=d, eps=1e-5, groups=groups)
-    cake_backend.launch_bwd(bwd, dout=dout, values=values, w=w, p=p, r=r, d=d, dv=dv, dw=dw, groups=groups)
-    assert [name for name, _ in recorder.calls] == [fwd, bwd]
+    if n <= cake_jit.ROWS_NMAX:
+        assert bwd == ROWS_RECORD
+        launch = dict(dout=dout, values=values, w=w, p=p, r=r, d=d, dv=dv, dw_rows=dw_rows, groups=groups)
+        cake_backend.launch_bwd_rows(bwd, **launch)
+        cake_backend.launch_dw_reduce("dw_reduce", dw_rows=dw_rows, dw=dw)
+        assert [name for name, _ in recorder.calls] == [fwd, bwd, "dw_reduce"]
+    else:
+        cake_backend.launch_bwd(bwd, dout=dout, values=values, w=w, p=p, r=r, d=d, dv=dv, dw=dw, groups=groups)
+        assert [name for name, _ in recorder.calls] == [fwd, bwd]
     for name, args in recorder.calls:
         params = cake_backend.parameters(name)
         assert len(args) == len(params) + 3, (name, params)
-        assert args[-3:] == (cake_jit.cluster_ctas(name) * groups, 1, 1)
         named = dict(zip(params, args, strict=False))
+        if name == "dw_reduce":
+            assert args[-3:] == cake_jit.dw_reduce_grid()
+            assert named["dw_rows"] is dw_rows and named["dw"] is dw and named["G"] == groups
+            continue
+        assert args[-3:] == (cake_jit.cluster_ctas(name) * groups, 1, 1)
         assert named["T"] == T and named["n"] == n
         assert named["w"] is w and named["p"] is p and named["r"] is r and named["d"] is d
         for j in range(MAX_VALUES):
@@ -276,17 +309,35 @@ def test_stage_launchers_pass_every_kernel_parameter(n, monkeypatch) -> None:
         if name.startswith("fwd_"):
             assert named["out"] is out and named["eps"] == 1e-5
         else:
-            assert named["dout"] is dout and named["dw"] is dw and named["zero_region"] is dw
+            assert named["dout"] is dout
+            if name == ROWS_RECORD:
+                assert named["dw_rows"] is dw_rows and "dw" not in named and "zero_region" not in named
+            else:
+                assert named["dw"] is dw and named["zero_region"] is dw
             for j in range(MAX_VALUES):
                 assert named[f"dv{j}"] is dv[j if j < n else 0], (name, j)
 
 
-def test_workspace_and_retained_bytes() -> None:
-    """The backward allocates no workspace; the forward keeps ``p``, ``r``, ``d``: ``12 T n`` bytes."""
+def _device_is(monkeypatch, arch: str, sms: int) -> None:
+    """The backend sees CUDA device 0 as a device of ``arch`` with ``sms`` SMs (nothing is queried)."""
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: arch)
+    monkeypatch.setattr(cake_backend, "sm_count", lambda index: sms)
+    monkeypatch.setattr(cake_backend, "_resident", lambda name, index: cake_jit.resident_groups(name, arch, sms))
+
+
+def test_workspace_and_retained_bytes(monkeypatch) -> None:
+    """A backward of three to nine values allocates no workspace; one of one or two values one FP32 ``[7168]`` row per
+    CTA of the grid of the rows backward (on B200 at ``T = 16380``: 296 rows, two CTAs per SM); 0 for ``T = 0``.  The
+    forward keeps ``p``, ``r``, ``d``: ``12 T n`` bytes."""
+    _device_is(monkeypatch, "sm_103a", 152)
     for T in (0, 1, 16380):
         for n in (1, 2, 5, 9):
             assert pkg.cake_attn_res_nondet_train_retained_bytes(T, n) == 12 * T * n
-            assert pkg.cake_attn_res_nondet_train_workspace_bytes(T, n, "cuda:0") == 0
+            rows = cake_jit.groups(ROWS_RECORD, T, "sm_103a", 152) if T and n <= 2 else 0
+            assert pkg.cake_attn_res_nondet_train_workspace_bytes(T, n, "cuda:0") == 4 * HIDDEN * rows
+    _device_is(monkeypatch, "sm_100a", 148)
+    rows = {n: pkg.cake_attn_res_nondet_train_workspace_bytes(16380, n, "cuda:0") // (4 * HIDDEN) for n in range(1, 10)}
+    assert rows == {1: 296, 2: 296, **dict.fromkeys(range(3, 10), 0)}, rows
     for bad in ((-1, 2), (1, 0), (1, 10)):
         with pytest.raises(ValueError):
             pkg.cake_attn_res_nondet_train_retained_bytes(*bad)
@@ -456,13 +507,13 @@ def test_every_record_loads(device) -> None:
 
 def test_the_grid_never_exceeds_the_resident_clusters(device) -> None:
     """On this GPU, the grid of every ``fwd`` / ``bwd`` program at a large token count is at most the clusters the
-    driver's ``cuOccupancyMaxActiveClusters`` reports for the loaded program (for ``fwd_n5`` .. ``fwd_n9``, which
-    launch without a cluster, a cluster of one CTA), and so is the measured table entry of this device, when it has
-    one: the entry holds the least count measured over the boards of its SM count, which can differ by a cluster (two
-    R200 boards of 208 SMs hold 153 and 154 clusters at 3 CTAs per SM).  The grid of a four-CTA program is that entry,
-    or the program's cap (``cake_jit.GROUP_CAPS``) when the device has one for it; the grid of a one-CTA program is
-    CTAs per SM * SMs.  Skipped only when the query cannot run on this host (no ``cuobjdump``, no driver library); a
-    query that fails for one program fails the test."""
+    driver's ``cuOccupancyMaxActiveClusters`` reports for the loaded program (for ``fwd_n5`` .. ``fwd_n9`` and every
+    ``bwd``, which launch without a cluster, a cluster of one CTA), and so is the measured table entry of this device,
+    when it has one: the entry holds the least count measured over the boards of its SM count, which can differ by a
+    cluster (two R200 boards of 208 SMs hold 153 and 154 clusters at 3 CTAs per SM).  The grid of a four-CTA program is
+    that entry, or the program's cap (``cake_jit.GROUP_CAPS``) when the device has one for it; the grid of a one-CTA
+    program is CTAs per SM * SMs.  Skipped only when the query cannot run on this host (no ``cuobjdump``, no driver
+    library); a query that fails for one program fails the test."""
     why = unreachable()
     if why is not None:
         pytest.skip(f"the occupancy query is not reachable: {why}")
@@ -570,11 +621,18 @@ def test_the_backward_matches_the_reference(n, T, data, weights, device, record_
     _record_failures(*judge_draws(run, make, seed=23 + T + 100 * n), record_property)
 
 
-@pytest.mark.parametrize(("n", "T", "data", "weights"), CASES, ids=CASE_IDS)
+# The cases of three or more values (the atomic backwards) and of one or two (the rows backward and dw_reduce).
+ATOMIC_CASES = tuple(case for case in CASES if case[0] > 2)
+ROWS_CASES = tuple(case for case in CASES if case[0] <= 2)
+ATOMIC_IDS = [f"n{n}-T{T}-{data}-{w}" for n, T, data, w in ATOMIC_CASES]
+ROWS_IDS = [f"n{n}-T{T}-{data}-{w}" for n, T, data, w in ROWS_CASES]
+
+
+@pytest.mark.parametrize(("n", "T", "data", "weights"), ATOMIC_CASES, ids=ATOMIC_IDS)
 def test_the_backward_record_zeroes_dw(n, T, data, weights, device, record_property) -> None:
-    """The backward record launched directly into NaN-filled ``dv_j`` and a NaN-filled ``dw`` (the binding zeroes
-    ``dw``, its ``zero_region``, right before the launch) from the kernel's own forward state meets the tier for every
-    ``dv_j`` and ``dw``."""
+    """The atomic backward record launched directly into NaN-filled ``dv_j`` and a NaN-filled ``dw`` (the binding
+    zeroes ``dw``, its ``zero_region``, right before the launch) from the kernel's own forward state meets the tier for
+    every ``dv_j`` and ``dw``."""
     arch = cake_backend.device_arch(device.index)
     name = cake_jit.record("bwd", n)
     groups = cake_jit.groups(name, T, arch, cake_backend.sm_count(device.index))
@@ -593,3 +651,32 @@ def test_the_backward_record_zeroes_dw(n, T, data, weights, device, record_prope
         return make_inputs(T, n, seed=seed, device=device, data=data, weights=weights)
 
     _record_failures(*judge_draws(run, make, seed=29 + T + 100 * n), record_property)
+
+
+@pytest.mark.parametrize(("n", "T", "data", "weights"), ROWS_CASES, ids=ROWS_IDS)
+def test_the_rows_backward_and_dw_reduce_write_every_row(n, T, data, weights, device, record_property) -> None:
+    """The rows backward record (one or two values) launched directly into NaN-filled ``dv_j`` and NaN-filled rows of
+    ``dw`` partial sums, every row of the grid written, then ``dw_reduce`` into a NaN-filled ``dw``, from the kernel's
+    own forward state, meets the tier for every ``dv_j`` and ``dw``."""
+    arch = cake_backend.device_arch(device.index)
+    name = cake_jit.record("bwd", n)
+    assert name == ROWS_RECORD
+    groups = cake_jit.groups(name, T, arch, cake_backend.sm_count(device.index))
+
+    def run(ns):
+        _, p, r, d = _forward_state(ns, device)
+        dv = [torch.full((T, HIDDEN), math.nan, dtype=torch.bfloat16, device=device) for _ in range(n)]
+        rows = torch.full((groups, HIDDEN), math.nan, device=device)
+        dw = torch.full((HIDDEN,), math.nan, device=device)
+        cake_backend.launch_bwd_rows(
+            name, dout=ns.dout, values=ns.values, w=ns.w, p=p, r=r, d=d, dv=dv, dw_rows=rows, groups=groups
+        )
+        cake_backend.launch_dw_reduce("dw_reduce", dw_rows=rows, dw=dw)
+        torch.cuda.synchronize(device)
+        assert not rows.isnan().any()
+        return {**{f"dv{j}": g for j, g in enumerate(dv)}, "dw": dw}
+
+    def make(seed):
+        return make_inputs(T, n, seed=seed, device=device, data=data, weights=weights)
+
+    _record_failures(*judge_draws(run, make, seed=31 + T + 100 * n), record_property)

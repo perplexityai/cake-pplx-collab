@@ -41,19 +41,21 @@ to 1 in FP32 (a peaked softmax), which would drop the dominant value's term of `
 One forward call launches ``fwd`` alone: it writes ``out`` and the state the backward reads, ``p``, ``r`` and ``d``
 (FP32 ``[T, n]`` each, row-major).  One backward call launches ``bwd`` and ``dw_reduce``, back to back: ``bwd`` writes
 every ``dv_j`` from ``dout``, the values, ``w`` and that state (no forward sum is recomputed) and one FP32 row of
-``dw`` partial sums per launch group of its grid into a workspace ``dw_rows [G, 7168]`` (every row written in full);
-``dw_reduce`` adds the ``G`` rows in one fixed order into ``dw``.  The kernels take the values as nine pointers (this
-module passes the first value in the slots past ``n``, which the kernels never read) and ``n``, the token count and
-``eps`` as run-time scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to 9 (``nmax`` values
-held in registers); a call of ``n`` values runs the program of the smallest bound at least ``n``
-(:func:`.cake_jit.nmax_for`).  Every program serves every token count, so the libraries are a fixed set: no shape
-compiles a new one.
+``dw`` partial sums per launch group (one CTA) of its grid into a workspace ``dw_rows [G, 7168]`` (every row written
+in full); ``dw_reduce`` adds the ``G`` rows in one fixed order into ``dw``.  The kernels take the values as nine
+pointers (this module passes the first value in the slots past ``n``, which the kernels never read) and ``n``, the
+token count and ``eps`` as run-time scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to
+9 (``fwd`` holds the ``nmax`` values in registers; ``bwd`` streams them through a ring of shared-memory rows, and
+``bwd_n5`` and ``bwd_n7`` also hold 5 and 6 of them in registers); a call of ``n`` values runs the program of the
+smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).  Every program serves every token count, so the libraries
+are a fixed set: no shape compiles a new one.
 
 ``fwd`` and ``bwd`` run a persistent grid: as many launch groups as the token count and as the device holds at once,
 or fewer where a measured cap is lower (``fwd_n4`` takes at most 64 groups on B200, GB200 and GB300)
-(:func:`.cake_jit.groups`: a forward of 5 to 9 values, one CTA per group, takes one group per SM on every device;
-the four-CTA programs take tables of measured counts and caps per architecture and SM count and, on a device the
-tables do not hold, a fallback under every measured count); any grid is correct.  Every launch is a plain
+(:func:`.cake_jit.groups`: a program of one CTA per group, every ``bwd`` and a forward of 5 to 9 values, takes its
+CTAs per SM times the SMs on every device, one group per SM but two for ``bwd_n2``; the four-CTA forwards take tables
+of measured counts and caps per architecture and SM count and, on a device the tables do not hold, a fallback under
+every measured count); any grid is correct.  Every launch is a plain
 stream-ordered launch on the current torch stream of the operands' device: nothing cooperative.  Nothing here reads an
 environment variable, reads device memory or synchronizes; grids and buffer sizes come from tensor shapes, the
 architecture and the SM count.
@@ -591,8 +593,8 @@ def _launch_backward(
     T: int,
     dv: Optional[list[torch.Tensor]],
 ) -> tuple[list[torch.Tensor], torch.Tensor]:
-    """The backward of checked operands over ``T`` tokens: ``(dv, dw)``.  Every buffer is allocated and both argument
-    tuples are built before the first launch, so the launches go out back to back."""
+    """The backward of checked operands over ``T`` tokens: ``(dv, dw)``.  Every buffer is allocated before the first
+    launch, so no allocation runs between the two launches."""
     device = dout.device
     n = len(values)
     if dv is None:
