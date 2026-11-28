@@ -90,14 +90,15 @@ and at a pair row.  The backward keys of ``DIRECT_ROWS`` (routes ``bwd``, ``bwd_
 label of ``BACKWARD_DIRECT_LABELS``; per architecture and route, channel ranges within C 512 to 1024, each with its own
 token range): at each key's channel ends and the channel counts of ``BACKWARD_DIRECT_CHANNELS`` inside it, at its
 first token count, two tokens where it holds them and one token below it in one document, and at S 1000 where it holds
-it, its last token count and one token above it in one, four, 32 and 100 documents, the route's direct program inside
-the range (its split and its grid capped by the call's token blocks) and the program the other tables name outside it,
-on NaN-poisoned outputs and a caller-owned workspace that reads back zero after every call; at every ``bwd_grid_mult``
-(that many times the direct grid) eager and under CUDA Graph replay; every output judged against the naive tier, and
-``dx`` bit for bit that of the route's staged program (the backward keys removed) on the same inputs.  At C 512 the
-backward keys also run S 7 in documents of 1, 2, 1 and 3 tokens and S 5 in documents of 1, 0, 1 and 3 tokens.  A row
-of the channel-switch test inside a backward key runs the direct program there and again one token above the key; a
-``NARROW_CASES`` token count inside one moves one token above it.  The small-S grid cap of
+it, its last token count and one token above it in one, four, 32 and 100 documents (in a key that ends past S 4096
+also S 4097 and, on sm_107a, S 6785 and 10177 at C 512 and S 6784 at C 1024 inside it: VR200 token-block edges), the
+route's direct program inside the range (its split and its grid capped by the call's token blocks) and the program the
+other tables name outside it, on NaN-poisoned outputs and a caller-owned workspace that reads back zero after every
+call; at every ``bwd_grid_mult`` (that many times the direct grid) eager and under CUDA Graph replay; every output
+judged against the naive tier, and ``dx`` bit for bit that of the route's staged program (the backward keys removed)
+on the same inputs.  At C 512 the backward keys also run S 7 in documents of 1, 2, 1 and 3 tokens and S 5 in documents
+of 1, 0, 1 and 3 tokens.  A row of the channel-switch test inside a backward key runs the direct program there and again
+one token above the key; a ``NARROW_CASES`` token count inside one moves one token above it.  The small-S grid cap of
 the single-wave backward (``GRID_CAP_ROWS``, under every label of ``GRID_CAP_LABELS``): at each key's channel ends, at
 each span's ends and one token outside them in one document and at its middle in one, four and 32 documents, the
 programs and splits of the uncapped table; inside a span of the architecture's key ``max(n_ch_tiles, min(grid,
@@ -5032,6 +5033,12 @@ BACKWARD_DIRECT_LABELS = ("bwd", "bwd_dt", "bwd_dt-bf16", "bwd_bias", "bwd_bias-
 BACKWARD_DIRECT_CHANNELS = (512, 576, 1024, 520, 632, 856, 928)
 BACKWARD_DIRECT_DOCS = (1, 4, 32, 100)
 BACKWARD_DIRECT_MANY_DOCS_FROM = 400
+# Inner rows of a backward key that ends past S 4096: S 4097, and on sm_107a, where VR200's direct grid has 424 CTAs
+# on 32-token blocks, S 6785 and 10177 at C 512 (106 CTAs per tile: from each a CTA takes one more block, every 3392
+# tokens) and S 6784 at C 1024 (53 CTAs per tile, steps every 1696 tokens: one token below the step at 6785), each
+# where the key holds it.
+BACKWARD_DIRECT_PAST_S = 4096
+BACKWARD_DIRECT_INNER_TOKENS = {"sm_107a": {512: (6785, 10177), 1024: (6784,)}}
 # The direct backward programs' grid: a CTA takes token blocks of ``n_sub`` sub-tiles of 4 tokens, at most 2 CTAs per
 # SM.
 BACKWARD_DIRECT_BLOCK_TOKENS = 4
@@ -5053,8 +5060,9 @@ def _backward_direct_cases(arch: str, kind: str) -> tuple:
     """``(S, C, docs)`` of the backward direct rows of label ``kind`` on ``arch``, per key of the route: at its channel
     ends and the channel counts of :data:`BACKWARD_DIRECT_CHANNELS` inside it, its first token count, two tokens where
     the key holds them and one token below the key (above one token) in one document, and S 1000 where the key holds
-    it, the key's last token count and one token above it in each packing of :data:`BACKWARD_DIRECT_DOCS`; each row
-    once; empty without a key."""
+    it, the key's last token count and one token above it in each packing of :data:`BACKWARD_DIRECT_DOCS`; in a key
+    that ends past S 4096 also S 4097 and the token counts of :data:`BACKWARD_DIRECT_INNER_TOKENS` at that
+    architecture and channel count, where the key holds them, in each packing; each row once; empty without a key."""
 
     cases = []
     for c_lo, c_hi, s_lo, s_hi, _ in _backward_direct_keys(arch, kind):
@@ -5072,6 +5080,17 @@ def _backward_direct_cases(arch: str, kind: str) -> tuple:
                 for n in BACKWARD_DIRECT_DOCS
                 if n < 100 or S >= BACKWARD_DIRECT_MANY_DOCS_FROM
             ]
+            if s_hi > BACKWARD_DIRECT_PAST_S:
+                tokens = (
+                    BACKWARD_DIRECT_PAST_S + 1,
+                    *BACKWARD_DIRECT_INNER_TOKENS.get(arch, {}).get(C, ()),
+                )
+                cases += [
+                    (S, C, _direct_docs(S, n))
+                    for S in tokens
+                    if s_lo <= S <= s_hi
+                    for n in BACKWARD_DIRECT_DOCS
+                ]
     return tuple(dict.fromkeys(cases))
 
 

@@ -891,6 +891,26 @@ BACKWARD_DIRECT_PROGRAMS = {
 # contradict it; at S 1000 the normalised backward was faster too.  A key holds S 1000 and ends at measured token
 # counts.  None holds S 4096: the training step and the checkpointed step ran slower there at C 840-888 on B200 and at
 # C 928.  On sm_100a, C 872-952 were measured on B200 only.
+# On sm_107a the bwd keys at C 512 and 1024, the bwd_dt key at C 1024 and the bwd_bias keys at C 512 and 1024, and on
+# sm_100a the bwd_bias keys at C 512 and 1024, were then extended past S 4096 by a selection probe over five storages:
+# bwd with FP32 taps, bwd_dt with BF16 taps and dweight and with FP32 taps and a BF16 dweight, bwd_bias with FP32 taps
+# and bias and with BF16 taps and bias.  It timed VR200 at S 4097, 4608, 5120, 6144, 8192, 12288, 16400, 24576 and
+# 32768 (one storage of each route and C) and at S 4097, 4608, 5120, 6144 and 8192 (the other storages), then every
+# kept point again on the 216-SM R200 part; B200 at S 4097, 8192, 12288, 16384, 20480 and 24584 (and S 5120 and 6144
+# at C 1024), then GB200 at S 4097, 5120, 6144 and 8192 (C 512) and S 4097, 5120 and 6144 (C 1024).  Each point ran
+# three fresh processes against the programs the other tables pick (every cell) and the deterministic program (the
+# backward, the training step and the checkpointed step).  In that probe a key runs to the last timed S before the first
+# point with a cell slower than either beyond the noise band on any of those storages or GPUs: sm_107a bwd C 512 to S
+# 12288, C 1024 to 8192, bwd_dt C 1024 to 8192, bwd_bias C 1024 to 8192 (the probe's end, trimmed to 6144 below),
+# bwd_bias C 512 to 6144; sm_100a bwd_bias C 512 to 8192, C 1024 to 5120.  The three other storages of those routes
+# (bwd_dt with BF16 taps and an FP32 dweight, bwd_bias with FP32 taps and a BF16 bias and with BF16 taps and an FP32
+# bias, the bwd_bias ones with dweight in the taps' dtype and dbias in the bias dtype) were then timed the same way at
+# the probe's points from S 4097 to each key's end (VR200 for sm_107a, B200 and GB200 for sm_100a) against the programs
+# the other tables pick.  At S 8192 the sm_107a bwd_bias training step at C 1024 with FP32 taps and a BF16 bias ran
+# slower than them beyond the noise band (eager), so that key ends at S 6144.  The 12 other bwd_bias storages, whose
+# dweight or dbias dtype differs from its parameter's (a functional backward call with out tensors of the other dtype),
+# were not timed past S 4096: they run the same program, and their dtype flags change only the final store of each
+# channel tile's last CTA.
 BACKWARD_DIRECT_ROWS_OF_RECORD = {
     "sm_100a": {
         ("bwd", 512, 832): (1, 4096, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
@@ -979,7 +999,7 @@ BACKWARD_DIRECT_ROWS_OF_RECORD = {
         ),
         ("bwd_bias", 512, 512): (
             1,
-            4096,
+            8192,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
         ("bwd_bias", 520, 576): (
@@ -989,7 +1009,7 @@ BACKWARD_DIRECT_ROWS_OF_RECORD = {
         ),
         ("bwd_bias", 1024, 1024): (
             1,
-            4096,
+            5120,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
     },
@@ -1085,7 +1105,7 @@ BACKWARD_DIRECT_ROWS_OF_RECORD = {
         ),
     },
     "sm_107a": {
-        ("bwd", 512, 512): (1, 4096, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
+        ("bwd", 512, 512): (1, 12288, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
         ("bwd", 520, 576): (
             1000,
             2048,
@@ -1113,7 +1133,7 @@ BACKWARD_DIRECT_ROWS_OF_RECORD = {
             "cake_causal_conv1d_train_a9deef7249fb422bc28a",
         ),
         ("bwd", 992, 992): (1, 1000, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
-        ("bwd", 1024, 1024): (1, 4096, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
+        ("bwd", 1024, 1024): (1, 8192, "cake_causal_conv1d_train_a9deef7249fb422bc28a"),
         ("bwd_dt", 512, 512): (
             1,
             4096,
@@ -1161,12 +1181,12 @@ BACKWARD_DIRECT_ROWS_OF_RECORD = {
         ),
         ("bwd_dt", 1024, 1024): (
             1,
-            4096,
+            8192,
             "cake_causal_conv1d_train_6a1e78e37349abd841ff",
         ),
         ("bwd_bias", 512, 512): (
             1,
-            4096,
+            6144,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
         ("bwd_bias", 520, 632): (
@@ -1186,7 +1206,7 @@ BACKWARD_DIRECT_ROWS_OF_RECORD = {
         ),
         ("bwd_bias", 1024, 1024): (
             1,
-            4096,
+            6144,
             "cake_causal_conv1d_train_2a2c48dec0406daa9e81",
         ),
     },
@@ -1233,11 +1253,11 @@ BACKWARD_OUTSIDE_PLANS_OF_RECORD = {
         "cake_causal_conv1d_train_7035e23df8c9bf3c11e8",
         (32, 4, 3),
     ),
-    ("sm_107a", "bwd_dt", 1024, 4097): (
+    ("sm_107a", "bwd_dt", 1024, 8193): (
         "cake_causal_conv1d_train_092af77575f0fdbf3615",
         (128, 1, 1),
     ),
-    ("sm_107a", "bwd_bias", 1024, 4097): (
+    ("sm_107a", "bwd_bias", 1024, 6145): (
         "cake_causal_conv1d_train_4c8b21939791ace6e830",
         (128, 1, 1),
     ),
@@ -5218,7 +5238,7 @@ def test_backward_direct_rows_are_the_literal_rows() -> None:
     """The backward keys of ``DIRECT_ROWS`` are :data:`BACKWARD_DIRECT_ROWS_OF_RECORD` (each naming its route's
     direct backward program), ``BACKWARD_DIRECT_PLANS`` is :data:`BACKWARD_DIRECT_FORMS` (forms for exactly the routes
     of the keys, each within 128 threads).  The keys of a route are disjoint, in channel order, within C 512 to 1024
-    and S 1 to 4096, each over at least two token counts.  Every key covers each multiple of 8 from its ``C_lo`` to
+    and S 1 to 12288, each over at least two token counts.  Every key covers each multiple of 8 from its ``C_lo`` to
     its ``C_hi`` (``direct_row_range``), and next to it (``C_lo - 8``, ``C_hi + 8``) only a neighbouring key of the
     route does; ``direct_module`` names the program at both channel and token ends and ``None`` one token below and
     above; no ``(C, S)`` of a key lies in an ``SM_WIDE_ROWS`` segment."""
@@ -5241,7 +5261,7 @@ def test_backward_direct_rows_are_the_literal_rows() -> None:
             label = (arch, route)
             assert name == BACKWARD_DIRECT_PROGRAMS[route], label
             assert 512 <= c_lo <= c_hi <= 1024, (label, c_lo, c_hi)
-            assert 1 <= s_lo < s_hi <= 4096, (label, c_lo, s_lo, s_hi)
+            assert 1 <= s_lo < s_hi <= 12288, (label, c_lo, s_lo, s_hi)
             for ct_vec, n_sub in cake_jit.BACKWARD_DIRECT_PLANS[arch][route]:
                 assert ct_vec * n_sub == 128, label
             for C in range(c_lo, c_hi + 1, 8):
@@ -5641,6 +5661,14 @@ def test_kcp_is_unchanged_by_the_backward_direct_rows(arch, fake_device) -> None
         2562,
         4096,
         4097,
+        5120,
+        5121,
+        6144,
+        6145,
+        8192,
+        8193,
+        12288,
+        12289,
         65536,
     )
 
@@ -6127,7 +6155,7 @@ def test_grid_cap_caps_the_single_wave_backward(sms, fake_device) -> None:
 @pytest.mark.cpu_only
 def test_grid_cap_leaves_the_direct_rows(fake_device, monkeypatch) -> None:
     """No call at a backward ``DIRECT_ROWS`` range takes the cap: the cells of the direct ranges next to the keys hold
-    no cap, and under a cap key laid over every backward key of sm_107a (C 512 to 1024, S 1 to 4096 on ``bwd`` and
+    no cap, and under a cap key laid over every backward key of sm_107a (C 512 to 1024, S 1 to 12288 on ``bwd`` and
     ``bwd_bias``) each direct range still launches its direct program on the direct grid of the uncapped table, and
     an ``occupancy`` record's ``launch_grid`` there is its uncapped grid, while one channel count off the direct
     rows (C 584, S 100) the laid key caps the static program's grid by the rule."""
@@ -6170,8 +6198,8 @@ def test_grid_cap_leaves_the_direct_rows(fake_device, monkeypatch) -> None:
     base = _per_call(*off)
     laid = {
         "sm_107a": {
-            ("bwd", 512, 1024): ((1, 4096, 3),),
-            ("bwd_bias", 512, 1024): ((1, 4096, 5),),
+            ("bwd", 512, 1024): ((1, 12288, 3),),
+            ("bwd_bias", 512, 1024): ((1, 12288, 5),),
         }
     }
     monkeypatch.setattr(cake_jit, "GRID_CAP_ROWS", laid)
