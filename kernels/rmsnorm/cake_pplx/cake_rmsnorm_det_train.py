@@ -113,8 +113,10 @@ of SMs those kernels hold.  The limits and lists above are measured on B200
 
 Memory beside work on other streams: a call allocates, through PyTorch's
 caching allocator, each output it is not given (``y``, ``rstd`` and ``h_new``;
-``dx`` and ``dw``), the backward workspace when ``workspace`` is omitted, and
-a copy of each input it cannot read in place.  When no cached block fits, the
+``dx`` and ``dw``), when ``workspace`` is omitted a pair window's partial rows
+and, once per stream, the stream's 1 KiB counter area (and the graph-capture
+reserve's areas, 64 at a time), and a copy of each input it cannot read in
+place.  When no cached block fits, the
 allocator calls ``cudaMalloc``, which holds the calling thread, and so the
 launch of the call's kernels, until the driver returns (from under 2 ms to 65
 ms for a few hundred MB on the GB200, GB300 and R200 systems measured).  When
@@ -126,7 +128,7 @@ beside all-gathers of 37 to 47 ms).  A call given contiguous aligned ``out``,
 ``rstd`` and ``residual_out`` that share no memory with its inputs (forward) or
 ``dx``, ``dw`` and ``workspace`` (backward), with inputs it reads in place,
 allocates nothing and does not wait this way.  :func:`cake_rmsnorm_det` allocates its
-outputs and its backward workspace on every call.
+outputs on every call and the partial rows of its backward in a pair window.
 
 Usage::
 
@@ -283,9 +285,17 @@ def cake_rmsnorm_det_train_backward(
     workspace : torch.Tensor, optional
         Caller-owned ``uint8`` buffer from
         :func:`cake_rmsnorm_det_train_backward_workspace` sized for at least this
-        many rows; allocated when omitted.  ``workspace`` must not share memory
-        with ``g``, ``x``, ``w``, ``rstd`` or ``g_residual``; the call does not
-        check this.
+        many rows.  When omitted, the call fills no workspace: it keeps the
+        counters in an area of the current stream (1 KiB, zero-filled once
+        when the stream's first such backward runs; every launch leaves it at
+        rest), and a pair window allocates its partial rows for the call
+        through the caching allocator, not filled.  The process keeps, per
+        device, the area of every stream that ran such a backward and a
+        reserve of zero-filled areas for calls during CUDA Graph capture,
+        filled by eager calls (at most 1024 areas, 1 MiB); a call captured
+        while the reserve has none ready zero-fills its 1 KiB area inside the
+        graph.  ``workspace`` must not share memory with ``g``, ``x``, ``w``,
+        ``rstd`` or ``g_residual``; the call does not check this.
     dx, dw : torch.Tensor, optional
         Preallocated outputs: BF16 ``dx`` of ``x``'s shape and FP32 ``[H]``.
         Contiguous aligned buffers are written directly; any other layout

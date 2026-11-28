@@ -743,10 +743,6 @@ def cake_rmsnorm_nondet_train_backward_workspace_bytes(
 _WORKSPACE_MODULUS = 1024
 _WORKSPACE_RESIDUES = {128: 256}
 _WORKSPACE_SLACK = 768
-# Widths whose backward given no workspace allocates only its own call's layout
-# bytes (the buffer is private to the call); other widths allocate the size that
-# serves every window up to the call's token count, as the allocator does.
-_PER_CALL_WORKSPACE_WIDTHS = frozenset({128})
 
 
 def _package_workspace(nbytes: int, device: torch.device, hidden: int) -> torch.Tensor:
@@ -836,6 +832,18 @@ def _region_views(
     begins ``start`` bytes into ``buffer`` (the region checked against the
     kernel's requirement)."""
 
+    partial = _partial_view(buffer, start, record, layout)
+    begin = start + layout["counters_offset"]
+    counters = buffer[begin : begin + 4 * max(layout["counters"], 1)].view(torch.uint32)
+    return partial, counters
+
+
+def _partial_view(
+    buffer: torch.Tensor, start: int, record: dict, layout: dict[str, int]
+) -> torch.Tensor:
+    """The ``partial`` of :func:`_region_views` alone (a call that binds its
+    counters elsewhere makes no view of the buffer's)."""
+
     begin = start + layout["partial_offset"]
     hidden = int(record["hidden"])
     kind = record["workspace_rule"]["kind"]
@@ -860,48 +868,289 @@ def _region_views(
             f"module kernel_{record['kernel']} needs {required} elements of "
             f"{partial.dtype} partials; the workspace region holds {partial.numel()}"
         )
-    begin = start + layout["counters_offset"]
-    counters = buffer[begin : begin + 4 * max(layout["counters"], 1)].view(torch.uint32)
-    return partial, counters
+    return partial
 
 
-# The workspace helpers as this module defined them: while both are in place, a
-# backward given no workspace takes its views straight from the allocation
-# (:func:`_placed_views`); a replaced one (a test's recorder) is called instead.
-_PACKAGE_WORKSPACE = _package_workspace
-_WORKSPACE_VIEWS = _workspace_views
+# A backward given no workspace (W1).  A workspace holds two kinds of bytes.
+# Its quiescent bytes -- the pairs' counters, the single kernel's counters and
+# FP32 sums, all below ``cake_jit.PAIR_ROWS_OFFSET`` -- must be zero when a
+# launch starts, and every launch leaves them so (their rest state).  The bytes
+# from ``PAIR_ROWS_OFFSET`` on are per call: a pair main kernel writes each
+# partial row its dw reduce reads before that reduce starts, and a part-row
+# single kernel's CTAs write their scratch rows.  So a call given no workspace
+# binds its quiescent bytes to an area kept per (device, stream, placement),
+# zero-filled once when made and kept for the process: the calls of one stream
+# run in order and leave it at rest, so they share it, with no fill per call.
+# Only a pair or a part-row call allocates per call: a buffer of its own
+# layout's ``total_bytes``, not filled, its rows at their usual offset and (for
+# a width of ``_WORKSPACE_RESIDUES``) placement, so they keep the address a
+# package workspace gives them.  A part-row call zero-fills its scratch rows:
+# its helper CTAs also read, and discard, the rows of CTAs that took no chunk.
+# The areas of one placement are ``_quiescent_bytes`` long: the whole quiescent
+# region (132352 bytes) at the default placement (0 modulo 1024), and the
+# largest quiescent bytes of the widths placed at a residue of
+# ``_WORKSPACE_RESIDUES`` at that residue (34048 bytes for H 128).  A call
+# during CUDA Graph capture takes its area from a reserve instead
+# (``_capture_area``), so a graph never shares one with eager calls or other
+# graphs.  A layout whose quiescent bytes do not fit the area (a replaced
+# registry) gets a zero-filled workspace of its own, as before.
+_AREA_MODULUS = 1024
+
+# The areas of captured calls.  A replay must find its area at rest when its
+# first kernel starts and no other launch may use it, yet a fill inside the graph
+# adds a kernel to every replay.  So eager calls given no workspace keep a reserve
+# of zero-filled areas per device and placement, filled outside any capture:
+# ``_RESERVE_SIZE`` at a time from one allocation, each ready once a later eager
+# call has seen its fill complete (``Event.query``).  The first such call of a
+# capture on a capture stream takes a ready one for good and adds no node to the
+# graph: the first replay finds it at rest, every launch leaves it so, launches
+# of one graph never overlap and no other launch gets it.  Later calls of the
+# same capture on the same capture stream run after it in the graph and reuse it
+# (capture ids from cuda-python; without it, each captured call takes its own).
+# No graph can tell this package when it is destroyed, so the reserve's memory
+# is kept for the process: at most ``_RESERVE_LIMITS`` areas per device and
+# placement (256 x 132352 bytes at the default placement, 128 x 34048 at H 128's).
+# With none ready (the reserve still filling or used up), a captured call
+# zero-fills an area from the graph's pool inside the graph: one fill kernel of
+# its quiescent bytes per replay, never of its rows.  ``_AREA_LOCK`` serializes
+# the areas' bookkeeping between threads.
+_RESERVE_SIZE = 64
+_RESERVE_LIMITS = {0: 256}
+_RESERVE_LIMIT_PLACED = 128
+# (device index, raw stream, placement, bytes) -> the stream's area
+_STREAM_AREAS: dict[tuple[int, int, int, int], torch.Tensor] = {}
+# ids of the stream areas made (kept for the process), and the views calls bind
+# in them: (area id, record id, the layout's offsets) -> (area, record, sums,
+# counters).  Two views cost a call more host time than the fill a call without
+# a workspace used to launch, so a stream's calls reuse them; an entry holds its
+# area and record, so the ids of its key name no other object while it lives.
+# Only stream areas get entries (an area taken during capture may come from
+# the graph's pool, which an entry would keep).
+_STREAM_AREA_IDS: set[int] = set()
+_AREA_VIEWS: dict[tuple, tuple] = {}
+_AREA_VIEWS_LIMIT = 1024
+# (device index, placement, bytes) -> {"ready": [area, ...], "pending": [(event
+# recorded after the fill, [area, ...]), ...], "blocks": [allocation, ...],
+# "carved": int}
+_RESERVES: dict[tuple[int, int, int], dict[str, Any]] = {}
+# (device index, capture stream, placement, bytes) -> (capture id, its area)
+_CAPTURE_AREAS: dict[tuple[int, int, int, int], tuple[int, torch.Tensor]] = {}
+_AREA_LOCK = threading.Lock()
 
 
-def _placed_views(
-    nbytes: int, device: torch.device, hidden: int, record: dict, layout: dict
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """``(partial, counters)`` of the zeroed workspace of ``nbytes`` bytes that
-    :func:`_package_workspace` allocates and places, as :func:`_workspace_views`
-    binds them, taken straight from the allocation at the placed offset.  The
-    view of ``nbytes`` and its checks are skipped while they hold by
-    construction (the views are then the same): a 256-byte aligned start, room
-    for ``nbytes`` after it and the call's layout within ``nbytes``.  Otherwise
-    the checked path runs, with its error."""
+@functools.lru_cache(maxsize=_PLAN_CACHE_SIZE)
+def _quiescent_bytes(residue: int, registry: int) -> int:
+    """Bytes of the areas of placement ``residue`` (see the notes above), for
+    the registry of token ``registry``."""
 
-    residue = _WORKSPACE_RESIDUES.get(hidden)
-    if residue is None:
-        buffer = torch.zeros(nbytes, dtype=torch.uint8, device=device)
-        start = 0
-        placed = buffer.data_ptr() % 256 == 0
-    else:
-        buffer = torch.zeros(
-            nbytes + _WORKSPACE_SLACK, dtype=torch.uint8, device=device
-        )
-        start = (residue - buffer.data_ptr()) % _WORKSPACE_MODULUS
-        placed = start <= _WORKSPACE_SLACK and residue % 256 == 0
+    if residue == 0:
+        return int(_loader.PAIR_ROWS_OFFSET)
+    widths = {width for width, its in _WORKSPACE_RESIDUES.items() if its == residue}
+    need = 0
+    for record in _loader.MODULES.values():
+        rule = record.get("workspace_rule")
+        if rule is None or int(record["hidden"]) not in widths:
+            continue
+        if rule["kind"] == "claim_sum_f32":
+            sums = -(-int(rule["sum_bytes"]) // 256) * 256
+            need = max(need, int(_loader.SUMS_OFFSET) + sums)
+        elif rule["kind"] == "claim_part_f32":
+            need = max(need, int(_loader.SUMS_OFFSET))
+        else:
+            need = max(need, int(_loader.COUNTERS_BYTES))
+    return need
+
+
+def _zeroed_areas(
+    count: int, nbytes: int, residue: int, device: torch.device
+) -> tuple[torch.Tensor, list[torch.Tensor]]:
+    """``(allocation, areas)``: ``count`` zero-filled areas of ``nbytes`` bytes,
+    each starting at ``residue`` modulo ``_AREA_MODULUS``, carved from one
+    ``torch.zeros`` allocation on the current stream of ``device``."""
+
+    stride = -(-nbytes // _AREA_MODULUS) * _AREA_MODULUS
+    block = torch.zeros(
+        count * stride + _AREA_MODULUS, dtype=torch.uint8, device=device
+    )
+    start = (residue - block.data_ptr()) % _AREA_MODULUS
+    return block, [
+        block[start + i * stride : start + i * stride + nbytes] for i in range(count)
+    ]
+
+
+def _refill_reserve(
+    index: int, device: torch.device, residue: int, nbytes: int
+) -> None:
+    """Eager calls: move filled reserve areas to ready and, below half the
+    reserve and under the limit, zero-fill ``_RESERVE_SIZE`` more on the current
+    stream (no host synchronization)."""
+
+    key = (index, residue, nbytes)
+    reserve = _RESERVES.get(key)
+    limit = _RESERVE_LIMITS.get(residue, _RESERVE_LIMIT_PLACED)
     if (
-        placed
-        and layout["total_bytes"] <= nbytes
-        and layout["partial_offset"] + layout["partial_bytes"] <= nbytes
+        reserve is not None
+        and not reserve["pending"]
+        and (2 * len(reserve["ready"]) >= _RESERVE_SIZE or reserve["carved"] >= limit)
     ):
-        return _region_views(buffer, start, record, layout)
-    workspace = buffer if residue is None else buffer[start : start + nbytes]
-    return _workspace_views(workspace, record, layout=layout, device=device)
+        # The common case, read without the lock: no fill pending and at least
+        # half the reserve ready (or none left to carve), where the locked path
+        # returns as well.
+        return
+    with _AREA_LOCK:
+        reserve = _RESERVES.get(key)
+        if reserve is None:
+            reserve = _RESERVES[key] = {
+                "ready": [],
+                "pending": [],
+                "blocks": [],
+                "carved": 0,
+            }
+        pending = reserve["pending"]
+        while pending and pending[0][0].query():
+            reserve["ready"].extend(pending.pop(0)[1])
+        waiting = sum(len(areas) for _, areas in pending)
+        count = min(_RESERVE_SIZE, limit - reserve["carved"])
+        if 2 * (len(reserve["ready"]) + waiting) >= _RESERVE_SIZE or count <= 0:
+            return
+        block, areas = _zeroed_areas(count, nbytes, residue, device)
+        filled = torch.cuda.Event()
+        filled.record(torch.cuda.current_stream(device))
+        reserve["blocks"].append(block)
+        reserve["carved"] += count
+        pending.append((filled, areas))
+
+
+@functools.cache
+def _cudart() -> Any:
+    """cuda-python's runtime module, or None when it is not installed."""
+
+    try:
+        from cuda.bindings import runtime
+    except ImportError:
+        return None
+    return runtime
+
+
+def _capture_id(cudart: Any, stream: Any) -> int | None:
+    """The id of the capture in progress on ``stream``, or None."""
+
+    result = cudart.cudaStreamGetCaptureInfo(cudart.cudaStream_t(stream.cuda_stream))
+    if (
+        result[0] != cudart.cudaError_t.cudaSuccess
+        or result[1] != cudart.cudaStreamCaptureStatus.cudaStreamCaptureStatusActive
+    ):
+        return None
+    return int(result[2])
+
+
+def _capture_area(
+    index: int, device: torch.device, residue: int, nbytes: int
+) -> torch.Tensor:
+    """The area of a call given no workspace during CUDA Graph capture on the
+    current stream of ``device``."""
+
+    stream = torch.cuda.current_stream(device)
+    cudart = _cudart()
+    capture = None if cudart is None else _capture_id(cudart, stream)
+    key = (index, stream.cuda_stream, residue, nbytes)
+    if capture is not None:
+        held = _CAPTURE_AREAS.get(key)
+        if held is not None and held[0] == capture:
+            return held[1]
+    with _AREA_LOCK:
+        reserve = _RESERVES.get((index, residue, nbytes))
+        area = reserve["ready"].pop() if reserve and reserve["ready"] else None
+    if area is None:
+        # inside the graph, from its pool: zero-filled at every replay
+        area = _zeroed_areas(1, nbytes, residue, device)[1][0]
+    if capture is not None:
+        _CAPTURE_AREAS[key] = (capture, area)
+    return area
+
+
+def _quiescent_area(device: torch.device, residue: int, nbytes: int) -> torch.Tensor:
+    """The area at rest that a call given no workspace binds its quiescent
+    bytes to: the current stream's (eager), or the capture's."""
+
+    index = _device_index(device)
+    if torch.cuda.is_current_stream_capturing():
+        return _capture_area(index, device, residue, nbytes)
+    _refill_reserve(index, device, residue, nbytes)
+    if _RAW_STREAM is not None:
+        stream = _RAW_STREAM(index)
+    else:
+        stream = torch.cuda.current_stream(device).cuda_stream
+    key = (index, stream, residue, nbytes)
+    area = _STREAM_AREAS.get(key)
+    if area is None:
+        with _AREA_LOCK:
+            area = _STREAM_AREAS.get(key)
+            if area is None:
+                area = _zeroed_areas(1, nbytes, residue, device)[1][0]
+                _STREAM_AREAS[key] = area
+                _STREAM_AREA_IDS.add(id(area))
+    return area
+
+
+def _area_views(
+    area: torch.Tensor, record: dict, layout: dict[str, int]
+) -> tuple[torch.Tensor | None, torch.Tensor]:
+    """``(sums, counters)`` a call binds in ``area``: its counter words and,
+    for a single kernel that keeps FP32 sums there (``claim_sum_f32``), its
+    sums (else None); kept per stream area (``_AREA_VIEWS``)."""
+
+    sums_kind = record["workspace_rule"]["kind"] == "claim_sum_f32"
+    stream_area = id(area) in _STREAM_AREA_IDS
+    if stream_area:
+        key = (
+            id(area),
+            id(record),
+            layout["counters_offset"],
+            layout["counters"],
+            (layout["partial_offset"], layout["partial_bytes"]) if sums_kind else None,
+        )
+        held = _AREA_VIEWS.get(key)
+        if held is not None and held[0] is area and held[1] is record:
+            return held[2], held[3]
+    begin = int(layout["counters_offset"])
+    counters = area[begin : begin + 4 * max(int(layout["counters"]), 1)].view(
+        torch.uint32
+    )
+    sums = _partial_view(area, 0, record, layout) if sums_kind else None
+    if stream_area:
+        if len(_AREA_VIEWS) >= _AREA_VIEWS_LIMIT:
+            _AREA_VIEWS.clear()
+        _AREA_VIEWS[key] = (area, record, sums, counters)
+    return sums, counters
+
+
+def _uninitialized(nbytes: int, device: torch.device) -> torch.Tensor:
+    """``nbytes`` bytes on ``device`` that no kernel fills: ``torch.empty``,
+    or, while ``torch.use_deterministic_algorithms(True)`` is in effect (where
+    ``torch.empty`` may fill its memory), a tensor over a new
+    ``UntypedStorage``, which is never filled."""
+
+    if not torch.are_deterministic_algorithms_enabled():
+        return torch.empty(nbytes, dtype=torch.uint8, device=device)
+    storage = torch.UntypedStorage(nbytes, device=device)
+    return torch.empty(0, dtype=torch.uint8, device=device).set_(
+        storage, 0, (nbytes,), (1,)
+    )
+
+
+def _call_buffer(
+    nbytes: int, device: torch.device, residue: int
+) -> tuple[torch.Tensor, int]:
+    """``(buffer, start)``: ``nbytes`` bytes, not filled, from ``start`` on in
+    ``buffer``; at ``residue`` modulo ``_WORKSPACE_MODULUS`` for a placed width
+    (``residue`` other than 0, an allocation ``_WORKSPACE_SLACK`` bytes
+    larger), else the allocation itself."""
+
+    if residue == 0:
+        return _uninitialized(nbytes, device), 0
+    buffer = _uninitialized(nbytes + _WORKSPACE_SLACK, device)
+    return buffer, (residue - buffer.data_ptr()) % _WORKSPACE_MODULUS
 
 
 def _bound_workspace(
@@ -913,26 +1162,39 @@ def _bound_workspace(
     hidden: int,
     residual: bool,
     device: torch.device,
+    registry: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(partial, counters)`` a backward call binds: of the caller's
-    ``workspace``, else of a zeroed workspace the call allocates (for a width
-    of ``_PER_CALL_WORKSPACE_WIDTHS``, its own layout's bytes; else the size
-    that serves every window up to ``rows``)."""
+    ``workspace``; else the counters (and a single kernel's sums) in the area
+    at rest of the call's stream and placement (:func:`_quiescent_area`), and a
+    pair's or part-row kernel's rows in a buffer of the call's own layout bytes
+    (not filled; a part-row kernel's scratch rows zero-filled).  ``registry``:
+    the caller's registry token (:func:`_registry_token` when omitted)."""
 
     if workspace is not None:
         return _workspace_views(workspace, record, layout=layout, device=device)
-    if hidden in _PER_CALL_WORKSPACE_WIDTHS:
-        # private to this call: only its own layout's bytes, not every window's
-        nbytes = int(layout["total_bytes"])
-    else:
-        nbytes = _workspace_bytes(rows, hidden, device, residual)
-    if (
-        _package_workspace is _PACKAGE_WORKSPACE
-        and _workspace_views is _WORKSPACE_VIEWS
-    ):
-        return _placed_views(nbytes, device, hidden, record, layout)
-    workspace = _package_workspace(nbytes, device, hidden)
-    return _workspace_views(workspace, record, layout=layout, device=device)
+    residue = _WORKSPACE_RESIDUES.get(hidden, 0)
+    if registry is None:
+        registry = _registry_token()
+    nbytes = _quiescent_bytes(residue, registry)
+    kind = record["workspace_rule"]["kind"]
+    begin = int(layout["counters_offset"])
+    quiet = begin + 4 * max(int(layout["counters"]), 1)
+    if kind == "claim_sum_f32":
+        quiet = max(quiet, int(layout["partial_offset"]) + int(layout["partial_bytes"]))
+    if quiet > nbytes:
+        # a layout past the area (a replaced registry): a zeroed workspace of its own
+        workspace = _package_workspace(int(layout["total_bytes"]), device, hidden)
+        return _workspace_views(workspace, record, layout=layout, device=device)
+    area = _quiescent_area(device, residue, nbytes)
+    sums, counters = _area_views(area, record, layout)
+    if sums is not None:
+        return sums, counters
+    buffer, start = _call_buffer(int(layout["total_bytes"]), device, residue)
+    partial = _partial_view(buffer, start, record, layout)
+    if kind == "claim_part_f32":
+        partial.zero_()
+    return partial, counters
 
 
 @functools.lru_cache(maxsize=_PLAN_CACHE_SIZE)
@@ -1474,6 +1736,7 @@ def _backward(
         hidden=hidden,
         residual=has_residual,
         device=device,
+        registry=registry,
     )
     # The plain kernels keep the residual-gradient parameters in their signature
     # and never read them: bind them to ``g`` exactly like the source launcher.
@@ -1596,10 +1859,19 @@ def cake_rmsnorm_nondet_train_backward(
         helper returns for this call (one buffer serves calls of any hidden
         size, residual flag and weight dtype it is large enough for; see
         :func:`cake_rmsnorm_nondet_train_backward_workspace_bytes`).  The call issues
-        no memset, copy or synchronization on it.  When omitted, the call
-        allocates and zero-fills one: a caching-allocator call, one fill kernel
-        (about 3 us on B200) and about 35 us of host time per call.  One buffer
-        per backward that may run concurrently (on another stream).
+        no memset, copy or synchronization on it.  One buffer per backward
+        that may run concurrently (on another stream).  When omitted, the
+        call fills no workspace: it keeps the counters and FP32 sums in an
+        area of the current stream (zero-filled once when the stream's first
+        such backward runs; every launch leaves it at rest), and a
+        deterministic-pair window allocates its partial rows for the call
+        through the caching allocator, not filled (a part-row single-kernel
+        window zero-fills its scratch rows).  The process keeps, per device,
+        the area of every stream that ran such a backward (132352 bytes, and
+        34048 bytes more for H 128) and a reserve of zero-filled areas for
+        calls during CUDA Graph capture, filled by eager calls (at most 256 of
+        132352 bytes and 128 of 34048 bytes); a call captured while the
+        reserve has none ready zero-fills its area inside the graph.
         ``workspace`` must not share memory with ``g``, ``x``, ``w``, ``rstd``
         or ``g_residual``; the call does not check this.
     dx, dw : torch.Tensor, optional
