@@ -27,8 +27,8 @@ architecture), the backward by ``bwd`` /
 ``bwd_sm_107a`` (two-level search), ``bwd_small`` / ``bwd_small_sm_107a`` (one-level search) and ``bwd_warp`` /
 ``bwd_warp_sm_103a`` / ``bwd_warp_sm_107a`` (the warp row search, one program), and the large-pack pair tables (the
 one-kernel table of chunks on the three architectures, the two-phase tables of chunks of 8192 on sm_100a / sm_103a and
-of 1024 on sm_107a, a record an architecture, each with its range of documents), the 8-channel forward ``fwd_wide``
-(on sm_100a, the program of ``fwd_unfused_sm_107a``, for its capped range of documents and rows) and the tail
+of 1024 on sm_107a, a record an architecture, each with its range of documents), the 8-channel forward ``fwd_wide`` /
+``fwd_wide_sm_103a`` (the program of ``fwd_unfused_sm_107a``, for its capped range of documents and rows) and the tail
 backward ``bwd_tail`` / ``bwd_tail_sm_107a`` (the warp search with units of 256 documents, on the ``rows_docs`` grid,
 for its range of the warp search's documents on sm_100a and sm_107a); the launch facts,
 the kernel parameters each record takes), the record each role launches on each architecture, the pair-table roles of
@@ -125,19 +125,19 @@ ROLES = (
     "pair_table_totals1",
     "pair_table_scan1",
 )
-# The architectures of a role not served on all three: the 8-channel forward on sm_100a (sm_107a's unfused
+# The architectures of a role not served on all three: the 8-channel forward on sm_100a and sm_103a (sm_107a's unfused
 # forward is that program), the tail backward on sm_100a and sm_107a (sm_103a's warp backward keeps its packs), and the
 # two-phase pair table of chunks of 1024 documents on sm_107a, below its chunks of 8192 (the two-phase table of chunks
 # of 8192 is served on the three).
 ROLE_ARCHES: dict[str, tuple[str, ...]] = {
-    "fwd_wide": ("sm_100a",),
+    "fwd_wide": ("sm_100a", "sm_103a"),
     "bwd_tail": ("sm_100a", "sm_107a"),
     "pair_table_totals1": ("sm_107a",),
     "pair_table_scan1": ("sm_107a",),
 }
 # Record -> (its role, the architectures it serves, the lanes of a 512-wide row): both forwards ship 128-bit lanes
 # (4 FP32 channels) on sm_100a / sm_103a and 256-bit lanes (8 channels) on sm_107a, and the 8-channel forward
-# 256-bit lanes on sm_100a; the backward 256-bit lanes, with the two-level search in ``bwd``, the one-level
+# 256-bit lanes on sm_100a / sm_103a; the backward 256-bit lanes, with the two-level search in ``bwd``, the one-level
 # search in ``bwd_small``, the warp search in ``bwd_warp`` and the warp search with document units in ``bwd_tail``.
 RECORDS = {
     "pair_table": ("pair_table", ARCHES, None),
@@ -148,6 +148,7 @@ RECORDS = {
     "fwd_unfused_sm_103a": ("fwd_unfused", ("sm_103a",), 128),
     "fwd_unfused_sm_107a": ("fwd_unfused", ("sm_107a",), 64),
     "fwd_wide": ("fwd_wide", ("sm_100a",), 64),
+    "fwd_wide_sm_103a": ("fwd_wide", ("sm_103a",), 64),
     "bwd": ("bwd", ("sm_100a", "sm_103a"), 64),
     "bwd_sm_107a": ("bwd", ("sm_107a",), 64),
     "bwd_small": ("bwd_small", ("sm_100a", "sm_103a"), 64),
@@ -266,8 +267,9 @@ BWD_TAIL_RANGES = {"sm_100a": (65537, 16777216), "sm_103a": None, "sm_107a": (65
 TAIL_DOCS = 256
 # The forwards of more than ``FUSE_DOCS`` documents that run ``fwd_wide`` in place of ``fwd_unfused`` (the capped
 # leaves of the record serving ``fwd_wide``, what :func:`cake_jit.fwd_wide_region` reads): ``(lo, hi, ctas_per_sm,
-# min_rows)``, 1048577 to 16777216 documents at any number of rows on sm_100a; none on sm_103a and sm_107a.
-FWD_WIDE = {"sm_100a": (1048577, 16777216, 5, 0), "sm_103a": None, "sm_107a": None}
+# min_rows)``, 1048577 to 16777216 documents, at any number of rows on sm_100a and at least 6802 rows on sm_103a; none
+# on sm_107a.
+FWD_WIDE = {"sm_100a": (1048577, 16777216, 5, 0), "sm_103a": (1048577, 16777216, 5, 6802), "sm_107a": None}
 # Record -> its capped grid (the rendered ``capped_min_docs``, ``capped_max_docs``, ``ctas_per_sm`` and
 # ``capped_min_rows``, 0 for a record without the last, what :func:`cake_jit.capped_leaves` reads): a forward of 2048
 # to 16777216 documents on sm_100a at any number of rows, of 4097 to 16777216 documents and at least 6802 rows on
@@ -279,6 +281,7 @@ CAPPED = {
     "fwd_unfused_sm_103a": (4097, 16777216, 6, 6802),
     "fwd_unfused_sm_107a": (12289, 16777216, 4, 9364),
     "fwd_wide": FWD_WIDE["sm_100a"],
+    "fwd_wide_sm_103a": FWD_WIDE["sm_103a"],
 }
 # Multiprocessors of a B200 (sm_100a), a GB300 (sm_103a) and a VR200 (sm_107a), as the capped-grid tests stub them.
 SMS = {"sm_100a": 148, "sm_103a": 152, "sm_107a": 212}
@@ -348,10 +351,10 @@ UNFUSED_LIBRARIES = {
     "fwd_unfused_sm_107a": "cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
 }
 # The record serving ``fwd``, ``fwd_unfused`` and ``fwd_wide`` on each architecture (none serves ``fwd_wide`` on
-# sm_103a and sm_107a), and the program of ``fwd_wide``, the sm_107a unfused forward's.
+# sm_107a), and the program of ``fwd_wide``, the sm_107a unfused forward's.
 FORWARD_RECORDS = {"sm_100a": "fwd", "sm_103a": "fwd", "sm_107a": "fwd_sm_107a"}
 UNFUSED_RECORDS = {"sm_100a": "fwd_unfused", "sm_103a": "fwd_unfused_sm_103a", "sm_107a": "fwd_unfused_sm_107a"}
-WIDE_RECORDS = {"sm_100a": "fwd_wide"}
+WIDE_RECORDS = {"sm_100a": "fwd_wide", "sm_103a": "fwd_wide_sm_103a"}
 WIDE_LIBRARY = UNFUSED_LIBRARIES["fwd_unfused_sm_107a"]
 
 
@@ -529,9 +532,9 @@ def test_registry_records_are_well_formed() -> None:
     if rendered:
         # one program a record, but the three backward programs, two each the program of two records and the warp
         # search the program of three, the mixed-order tail backward of two, the sm_100a / sm_103a unfused forward of
-        # two, the sm_107a unfused forward and the 8-channel forward of two, the one-kernel pair table of chunks of
+        # two, the sm_107a unfused forward and the 8-channel forward of three, the one-kernel pair table of chunks of
         # three and each two-phase table of chunks of 8192 of three, on disjoint architectures
-        assert len(libraries) == len(cake_jit.MODULES) - 13
+        assert len(libraries) == len(cake_jit.MODULES) - 14
         for name, library in BACKWARD_LIBRARIES.items():
             assert cake_jit.MODULES[name]["library"] == library, name
 
@@ -628,10 +631,10 @@ def test_the_unfused_forward_records_are_the_warp_search_programs() -> None:
 
 
 def test_the_8_channel_forward_records_are_the_sm_107a_unfused_program() -> None:
-    """``fwd_wide`` (sm_100a) is the program, the kernel symbol, the launch and the argument plan of
-    ``fwd_unfused_sm_107a`` (256-bit lanes, 64 lanes a row), on the capped grid of its own leaves (``CAPPED``: 5 CTAs a
-    multiprocessor), which :func:`cake_jit.fwd_wide_region` reads on each architecture (``None`` on sm_103a and
-    sm_107a, where no record serves the role); no other record serves ``fwd_wide``."""
+    """``fwd_wide`` (sm_100a) and ``fwd_wide_sm_103a`` (sm_103a) are the program, the kernel symbol, the launch and
+    the argument plan of ``fwd_unfused_sm_107a`` (256-bit lanes, 64 lanes a row), on the capped grid of their own
+    leaves (``CAPPED``: 5 CTAs a multiprocessor), which :func:`cake_jit.fwd_wide_region` reads on each architecture
+    (``None`` on sm_107a, where no record serves the role); no other record serves ``fwd_wide``."""
     wide = cake_jit.MODULES["fwd_unfused_sm_107a"]
     for arch, name in WIDE_RECORDS.items():
         rec = cake_jit.MODULES[name]
@@ -674,8 +677,8 @@ def test_each_role_has_one_record_per_architecture() -> None:
     on sm_100a and sm_103a and by ``bwd_sm_107a`` on sm_107a, the small backward by ``bwd_small`` (one-level search)
     on sm_100a and sm_103a and by ``bwd_small_sm_107a`` on sm_107a, the warp backward by ``bwd_warp`` on sm_100a,
     ``bwd_warp_sm_103a`` on sm_103a and ``bwd_warp_sm_107a`` on sm_107a, the tail backward by ``bwd_tail`` on
-    sm_100a and ``bwd_tail_sm_107a`` on sm_107a, and the 8-channel forward by ``fwd_wide`` on sm_100a; no record
-    serves another architecture."""
+    sm_100a and ``bwd_tail_sm_107a`` on sm_107a, and the 8-channel forward by ``fwd_wide`` on sm_100a and
+    ``fwd_wide_sm_103a`` on sm_103a; no record serves another architecture."""
     for role in ROLES:
         for arch in ARCHES:
             serving = [name for name, rec in cake_jit.MODULES.items() if rec["role"] == role and arch in rec["arches"]]
@@ -708,10 +711,9 @@ def test_each_role_has_one_record_per_architecture() -> None:
     ]
     with pytest.raises(KeyError):
         cake_jit.role_record("bwd_tail", "sm_103a")
-    assert cake_jit.role_record("fwd_wide", "sm_100a") == "fwd_wide"
-    for arch in ("sm_103a", "sm_107a"):
-        with pytest.raises(KeyError):
-            cake_jit.role_record("fwd_wide", arch)
+    assert [cake_jit.role_record("fwd_wide", arch) for arch in ARCHES[:2]] == ["fwd_wide", "fwd_wide_sm_103a"]
+    with pytest.raises(KeyError):
+        cake_jit.role_record("fwd_wide", "sm_107a")
     for arch in ARCHES:
         for role, name in BACKWARD_RECORDS[arch].items():
             assert cake_jit.role_record(role, arch) == name, (role, arch)
@@ -1477,8 +1479,8 @@ def test_the_unfused_forward_launch_takes_the_capped_grid(monkeypatch) -> None:
 # The forwards at the bounds of the 8-channel forward: (architecture, documents, rows, the record the launcher runs,
 # its grid's CTAs on the stubbed multiprocessors).  sm_100a: 65537 documents (the unfused forward's capped grid there),
 # 1048576 and 1048577 documents (its lower bound) at 9 and 6802 rows and 2^24 documents; sm_103a: 1048576 and 1048577
-# documents and 2^24 documents at 6801 and 6802 rows (the unfused forward's row bound), where no record serves the role;
-# sm_107a, where no record serves the role: 2^24 documents.
+# documents (its lower bound) and 2^24 documents at 6801 and 6802 rows (its row bound); sm_107a, where no record serves
+# the role: 2^24 documents.
 WIDE_CASES = (
     ("sm_100a", 65537, 9, "fwd_unfused", 5),
     ("sm_100a", 65537, 6802, "fwd_unfused", 888),
@@ -1490,9 +1492,9 @@ WIDE_CASES = (
     ("sm_103a", 1048576, 6801, "fwd_unfused_sm_103a", 3401),
     ("sm_103a", 1048576, 6802, "fwd_unfused_sm_103a", 912),
     ("sm_103a", 1048577, 6801, "fwd_unfused_sm_103a", 3401),
-    ("sm_103a", 1048577, 6802, "fwd_unfused_sm_103a", 912),
+    ("sm_103a", 1048577, 6802, "fwd_wide_sm_103a", 760),
     ("sm_103a", 1 << 24, 6801, "fwd_unfused_sm_103a", 3401),
-    ("sm_103a", 1 << 24, 6802, "fwd_unfused_sm_103a", 912),
+    ("sm_103a", 1 << 24, 6802, "fwd_wide_sm_103a", 760),
     ("sm_107a", 1 << 24, 9364, "fwd_unfused_sm_107a", 848),
 )
 
@@ -1611,10 +1613,12 @@ def test_the_rendered_row_bounds_split_the_grid_at_their_rows() -> None:
     grid (912 CTAs on 152 multiprocessors), for 4097 documents and more; on sm_107a 9363 and 9364 rows, for 12289
     documents and more (848 CTAs on 212); one document below the range, the rows grid at both.  The sm_100a record has
     no row bound (0): its grid is capped at any number of rows, for 2048 documents and more.  The 8-channel forward's
-    record, on sm_100a: no row bound, for 1048577 documents and more (740 CTAs on 148)."""
+    records: on sm_103a 6801 rows the rows grid and 6802 the capped grid (760 CTAs), for 1048577 documents and more;
+    on sm_100a no row bound, for 1048577 documents and more (740 CTAs on 148)."""
     for name, rows, docs_lo in (
         ("fwd_unfused_sm_103a", 6802, 4097),
         ("fwd_unfused_sm_107a", 9364, 12289),
+        ("fwd_wide_sm_103a", 6802, 1048577),
     ):
         (arch,) = cake_jit.MODULES[name]["arches"]
         lo, hi, ctas, min_rows = cake_jit.capped_leaves(name)
@@ -1633,6 +1637,9 @@ def test_the_rendered_row_bounds_split_the_grid_at_their_rows() -> None:
     assert cake_jit.launch_grid("fwd_unfused_sm_107a", 9364, 12289, 212) == (848, 1, 1)
     assert cake_jit.capped_leaves("fwd_unfused") == (2048, 16777216, 6, 0)
     assert cake_jit.launch_grid("fwd_unfused", 2 * 888 + 1, 2048, 148) == (888, 1, 1)
+    assert cake_jit.launch_grid("fwd_wide_sm_103a", 6801, 1048577, 152) == (1701, 1, 1)
+    assert cake_jit.launch_grid("fwd_wide_sm_103a", 6802, 1048577, 152) == (760, 1, 1)
+    assert cake_jit.launch_grid("fwd_wide_sm_103a", 6802, 1048576, 152) == (1701, 1, 1)
     assert cake_jit.capped_leaves("fwd_wide") == (1048577, 16777216, 5, 0)
     assert cake_jit.launch_grid("fwd_wide", 4 * 740 + 1, 1048577, 148) == (740, 1, 1)
     assert cake_jit.launch_grid("fwd_wide", 4 * 740 + 1, 1048576, 148) == (741, 1, 1)
@@ -1657,7 +1664,7 @@ def test_the_first_lookup_on_an_architecture_loads_every_role(monkeypatch) -> No
     lookups of any record load nothing new: a pack of more than ``fuse_docs``, ``small_docs`` or ``bwd_small_docs``
     documents, of the documents of ``bwd_warp_region`` or ``bwd_tail_range``, or of ``fwd_wide_region``, after smaller
     ones finds ``fwd_unfused``, ``fwd_wide``, ``pair_table``, ``bwd``, ``bwd_warp`` and ``bwd_tail`` loaded where
-    they are served (12 roles on sm_100a, 10 on sm_103a, 13 on sm_107a; no device: ``load`` is a recorder)."""
+    they are served (12 roles on sm_100a, 11 on sm_103a, 13 on sm_107a; no device: ``load`` is a recorder)."""
     loaded = []
 
     def load(name, arch):
@@ -1672,7 +1679,7 @@ def test_the_first_lookup_on_an_architecture_loads_every_role(monkeypatch) -> No
             loaded.clear()
             cake_jit._entry(cake_jit.role_record("pair_table_small", arch), arch)
             served = [role for role in ROLES if arch in ROLE_ARCHES.get(role, ARCHES)]
-            assert len(served) == {"sm_100a": 12, "sm_103a": 10, "sm_107a": 13}[arch], arch
+            assert len(served) == {"sm_100a": 12, "sm_103a": 11, "sm_107a": 13}[arch], arch
             every = [(cake_jit.role_record(role, arch), arch) for role in served]
             assert loaded[: len(every)] == every, arch
             seen = set(loaded)
@@ -2667,7 +2674,7 @@ NEW_ROLE_PACKS = (
 
 @pytest.mark.parametrize(("docs", "pairs"), NEW_ROLE_PACKS, ids=[f"S{d}-G{g}" for d, g in NEW_ROLE_PACKS])
 def test_the_new_roles_write_the_bytes_of_the_roles_they_replace(docs, pairs, device) -> None:
-    """``fwd_wide`` (sm_100a) writes the ``out`` bits of ``fwd_unfused``, and ``bwd_tail`` (sm_100a,
+    """``fwd_wide`` (sm_100a, sm_103a) writes the ``out`` bits of ``fwd_unfused``, and ``bwd_tail`` (sm_100a,
     sm_107a) the ``dC`` and ``dZ`` bits of ``bwd_warp``, every element written (the buffers filled with NaN before the
     launch), at the packs of ``NEW_ROLE_PACKS``; the launchers' own choice of role gives the same bits."""
     arch = cake_jit.device_arch(device.index)

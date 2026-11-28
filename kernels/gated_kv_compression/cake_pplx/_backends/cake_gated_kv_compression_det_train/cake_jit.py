@@ -78,13 +78,14 @@ The roles, in launch order:
   the same FP32 operations per element.
 * ``fwd_wide``: the program of ``fwd_unfused_sm_107a`` (256-bit lanes, two
   warps a row, so two searches a row where the 128-bit lanes run four) on
-  ``sm_100a`` (``fwd_wide``).  A forward of more than ``fuse_docs``
-  documents runs it in place of ``fwd_unfused`` for the packs of its
-  record's capped range, its ``capped_min_docs`` to ``capped_max_docs``
-  documents and at least its ``capped_min_rows`` rows
-  (:func:`fwd_wide_region`: 1048577 to 16777216 documents at any ``G``),
-  on its own capped grid (5 CTAs a multiprocessor); it writes the bytes of
-  ``fwd_unfused``.
+  ``sm_100a`` (``fwd_wide``) and ``sm_103a`` (``fwd_wide_sm_103a``).  A
+  forward of more than ``fuse_docs`` documents runs it in place of
+  ``fwd_unfused`` for the packs of its record's capped range, its
+  ``capped_min_docs`` to ``capped_max_docs`` documents and at least its
+  ``capped_min_rows`` rows (:func:`fwd_wide_region`: 1048577 to 16777216
+  documents, at any ``G`` on ``sm_100a`` and ``G >= 6802`` on
+  ``sm_103a``), on its own capped grid (5 CTAs a multiprocessor); it
+  writes the bytes of ``fwd_unfused``.
 * ``bwd``, ``bwd_small``, ``bwd_warp`` and ``bwd_tail``: the backward.
   Virtual rows ``v < G + S``.  Row ``v < G`` is pair ``v``: it writes the
   ``dC`` and ``dZ`` rows of ``t0`` and ``t1`` (nothing for a pair
@@ -161,9 +162,9 @@ on ``sm_100a``; 4097 to 16777216 documents, at least 6802 rows and 6 on
 ``capped_min_rows`` rows (0 for a record without that leaf)
 (:func:`capped_leaves`), whose grid is at most ``ctas_per_sm`` CTAs a
 multiprocessor (:func:`sm_count`): its CTAs stride over the row blocks, so
-every grid writes the same bytes; the ``fwd_wide`` record is capped at 5
-CTAs a multiprocessor in its range (1048577 to 16777216 documents, any
-number of rows).
+every grid writes the same bytes; the ``fwd_wide`` records are capped at 5
+CTAs a multiprocessor in their range (1048577 to 16777216 documents, any
+number of rows on ``sm_100a`` and at least 6802 on ``sm_103a``).
 ``rows_docs`` (the ``bwd_tail`` records) covers the ``G``
 pair rows of ``rows = G + S`` as ``rows`` does and the ``S`` documents in
 units of ``docs_per_cta``: ``ceil(G / rows_per_cta) + ceil(S / docs_per_cta)``
@@ -210,11 +211,11 @@ ROLES = (
     "pair_table_scan1",
 )
 # Role -> the architectures it is served on, for a role not served on every architecture: the forward's 8-channel warp
-# search on sm_100a (sm_107a's ``fwd_unfused`` is that program), the backward with document units of its
+# search on sm_100a and sm_103a (sm_107a's ``fwd_unfused`` is that program), the backward with document units of its
 # own on sm_100a and sm_107a, and the two-phase pair table of chunks of 1024 documents on sm_107a, below its chunks of
 # 8192.  Every other role is served on the three, the two-phase pair table of chunks of 8192 documents among them.
 ROLE_ARCHES: dict[str, tuple[str, ...]] = {
-    "fwd_wide": ("sm_100a",),
+    "fwd_wide": ("sm_100a", "sm_103a"),
     "bwd_tail": ("sm_100a", "sm_107a"),
     "pair_table_totals1": ("sm_107a",),
     "pair_table_scan1": ("sm_107a",),
@@ -508,6 +509,40 @@ MODULES: dict[str, dict[str, Any]] = {
         "capped_max_docs": 16777216,
         "capped_min_docs": 1048577,
         "capped_min_rows": 0,
+        "ctas_per_sm": 5,
+        "ffi_entry": "run",
+        "grid_rule": {"kind": "rows_capped", "lanes_per_row": 64, "rows_per_lane_group": 1},
+        "kernel_symbol": "kernel_cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_gated_kv_compression_det_train_64aae35cfb0e308d103a",
+        "role": "fwd_wide",
+    },
+    "fwd_wide_sm_103a": {
+        "arches": ["sm_103a"],
+        "arg_plan": [
+            ["buffer", "c"],
+            ["buffer", "z"],
+            ["buffer", "cu_seqlens"],
+            ["buffer", "cu_pairs"],
+            ["buffer", "out"],
+            ["parameter", "num_docs"],
+            ["parameter", "G"],
+            ["parameter", "c_ld"],
+            ["parameter", "z_ld"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "capped_max_docs": 16777216,
+        "capped_min_docs": 1048577,
+        "capped_min_rows": 6802,
         "ctas_per_sm": 5,
         "ffi_entry": "run",
         "grid_rule": {"kind": "rows_capped", "lanes_per_row": 64, "rows_per_lane_group": 1},
@@ -1224,8 +1259,7 @@ def fwd_wide_region(arch: str) -> tuple[int, int, int, int] | None:
     """The forwards of more than :func:`fuse_docs` documents on ``arch`` that run ``fwd_wide`` in place of
     ``fwd_unfused``: ``(lo, hi, ctas_per_sm, min_rows)``, the :func:`capped_leaves` of the record serving ``fwd_wide``
     on ``arch``, a launch of ``lo <= S <= hi`` documents and at least ``min_rows`` rows ``G`` (on its capped grid).
-    ``None`` when no record serves ``fwd_wide`` on ``arch`` (``sm_103a``, and ``sm_107a``, whose ``fwd_unfused`` is
-    that program).
+    ``None`` when no record serves ``fwd_wide`` on ``arch`` (``sm_107a``, whose ``fwd_unfused`` is that program).
     Cached per architecture."""
     if arch not in ROLE_ARCHES.get("fwd_wide", ARCHES):
         return None

@@ -25,8 +25,8 @@ Build identities (program and library stems ``cake_gated_kv_compression_det_trai
 names) keep their names.  The package serves capabilities (10, 0), (10, 3) and (10, 7) only; each role has one record
 per architecture, and the forwards' records follow the architecture (``fwd`` on sm_100a / sm_103a, ``fwd_unfused`` on
 sm_100a and ``fwd_unfused_sm_103a`` on sm_103a, 128-bit lanes; ``fwd_sm_107a`` and ``fwd_unfused_sm_107a``, 256-bit
-lanes, on sm_107a; ``fwd_wide`` on sm_100a, the 256-bit program of ``fwd_unfused_sm_107a``).  The roles served
-on some architectures only are ``fwd_wide`` (sm_100a), the tail
+lanes, on sm_107a; ``fwd_wide`` on sm_100a and ``fwd_wide_sm_103a`` on sm_103a, the 256-bit program of
+``fwd_unfused_sm_107a``).  The roles served on some architectures only are ``fwd_wide`` (sm_100a, sm_103a), the tail
 backward ``bwd_tail`` (``bwd_tail`` on sm_100a, ``bwd_tail_sm_107a`` on sm_107a) and the two-phase pair table of chunks
 of 1024 documents (``pair_table_totals1``, ``pair_table_scan1``, on sm_107a).
 """
@@ -235,7 +235,7 @@ def test_capabilities_map_to_the_three_architectures(monkeypatch):
             serving = [name for name, rec in jit.MODULES.items() if rec["role"] == role and arch in rec["arches"]]
             assert len(serving) == (1 if arch in jit.ROLE_ARCHES.get(role, ARCHES) else 0), (role, arch, serving)
     assert dict(jit.ROLE_ARCHES) == {
-        "fwd_wide": ("sm_100a",),
+        "fwd_wide": ("sm_100a", "sm_103a"),
         "bwd_tail": ("sm_100a", "sm_107a"),
         "pair_table_totals1": ("sm_107a",),
         "pair_table_scan1": ("sm_107a",),
@@ -282,7 +282,7 @@ def test_package_identity_and_build_identity():
     assert all(re.fullmatch(pattern, name) for name in names), sorted(names)
     assert {entry["arch"] for entry in manifest["libraries"]} == set(ARCHES)
     stems = {rec["library"] for rec in jit.MODULES.values()}
-    assert len(stems) == len(jit.MODULES) - 13 and len(names) == sum(len(rec["arches"]) for rec in jit.MODULES.values())
+    assert len(stems) == len(jit.MODULES) - 14 and len(names) == sum(len(rec["arches"]) for rec in jit.MODULES.values())
     for first, second in (
         ("bwd", "bwd_sm_107a"),
         ("bwd_small", "bwd_small_sm_107a"),
@@ -290,6 +290,7 @@ def test_package_identity_and_build_identity():
         ("bwd_warp", "bwd_warp_sm_107a"),
         ("fwd_unfused", "fwd_unfused_sm_103a"),
         ("fwd_unfused_sm_107a", "fwd_wide"),
+        ("fwd_unfused_sm_107a", "fwd_wide_sm_103a"),
         ("bwd_tail", "bwd_tail_sm_107a"),
         ("pair_table_totals8", "pair_table_totals8_sm_107a"),
         ("pair_table_scan8", "pair_table_scan8_sm_107a"),
@@ -307,16 +308,16 @@ UNFUSED = {
     "sm_103a": ("fwd_unfused_sm_103a", 128, "v4"),
     "sm_107a": ("fwd_unfused_sm_107a", 64, "v8"),
 }
-# The 8-channel forward of sm_100a, the program of ``fwd_unfused_sm_107a``, on the capped grid.
-WIDE = {"sm_100a": ("fwd_wide", 64, "v8")}
+# The 8-channel forward of sm_100a and sm_103a, the program of ``fwd_unfused_sm_107a``, on the capped grid.
+WIDE = {"sm_100a": ("fwd_wide", 64, "v8"), "sm_103a": ("fwd_wide_sm_103a", 64, "v8")}
 # The unfused and 8-channel forward records on the capped grid (``rows_capped``); the others keep the ``rows`` grid.
-CAPPED_UNFUSED = ("fwd_unfused", "fwd_unfused_sm_103a", "fwd_unfused_sm_107a", "fwd_wide")
+CAPPED_UNFUSED = ("fwd_unfused", "fwd_unfused_sm_103a", "fwd_unfused_sm_107a", "fwd_wide", "fwd_wide_sm_103a")
 
 
 def test_the_forward_record_follows_the_architecture(monkeypatch):
     """The ``fwd`` role resolves to ``fwd`` on sm_100a and sm_103a and to ``fwd_sm_107a`` on sm_107a (also from the
     device capability), and the ``fwd_unfused`` role to ``fwd_unfused``, ``fwd_unfused_sm_103a`` (the same program)
-    and ``fwd_unfused_sm_107a``, and the ``fwd_wide`` role to ``fwd_wide`` on sm_100a (the program of
+    and ``fwd_unfused_sm_107a``, and the ``fwd_wide`` role to ``fwd_wide`` and ``fwd_wide_sm_103a`` (the program of
     ``fwd_unfused_sm_107a``); each role's sm_100a and sm_107a records are two distinct programs whose rendered
     kernels read ``C`` and ``Z`` with 128-bit and 256-bit loads, and whose grid rules give a row 128 and 64 lanes
     (``rows_capped`` for the records of ``CAPPED_UNFUSED``)."""

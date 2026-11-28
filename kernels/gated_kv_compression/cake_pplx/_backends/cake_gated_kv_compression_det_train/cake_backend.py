@@ -22,7 +22,7 @@ and ``fwd_unfused`` on SM100 / SM103, ``fwd_sm_107a`` and
 ``fwd_unfused_sm_107a`` on SM107, ``bwd`` and ``bwd_small`` on SM100 / SM103,
 ``bwd_sm_107a`` and ``bwd_small_sm_107a`` on SM107, ``bwd_warp`` on SM100,
 ``bwd_warp_sm_103a`` on SM103 and ``bwd_warp_sm_107a`` on SM107, ``fwd_wide``
-on SM100, ``bwd_tail`` on SM100 and
+on SM100 and ``fwd_wide_sm_103a`` on SM103, ``bwd_tail`` on SM100 and
 ``bwd_tail_sm_107a`` on SM107; the
 ``build.json`` entries are ``<library>_<arch>``), :func:`.cake_jit.launch_grid` the grids and
 :func:`.cake_jit.run_module` the launch of a role: the record serving it on
@@ -37,8 +37,8 @@ which builds the pair table (the exclusive prefix of the pair counts, int32
 ``[S + 1]``) itself and writes it to ``cu_pairs``; a forward of more documents
 runs a pair table, then ``fwd_unfused``, the same forward without the table
 build, which reads that table, or ``fwd_wide`` in its place for the documents
-and rows of :func:`.cake_jit.fwd_wide_region` (1048577 to 16777216 documents
-on SM100, any number of rows), the same forward in
+and rows of :func:`.cake_jit.fwd_wide_region` (1048577 to 16777216 documents,
+any number of rows on SM100 and at least 6802 on SM103), the same forward in
 8-channel lanes (:func:`launch_fwd`).  A backward call runs a
 pair table (unless the caller passes the table as ``pair_offsets``) and the
 backward (the ``dC`` / ``dZ`` rows of every pair's two tokens and the zero
@@ -477,8 +477,7 @@ def _launch_bwd(
 def _fwd_role(S: int, G: int, arch: str) -> str:
     """The forward role of a launch of ``S`` documents and ``G`` rows on ``arch``: ``fwd`` for ``S <=
     cake_jit.fuse_docs(arch)``; else ``fwd_wide`` for ``lo <= S <= hi`` and ``G >= min_rows`` of ``(lo, hi, _,
-    min_rows) = cake_jit.fwd_wide_region(arch)`` (never when that is ``None``, as on SM103 / SM107), else
-    ``fwd_unfused``.
+    min_rows) = cake_jit.fwd_wide_region(arch)`` (never when that is ``None``, as on SM107), else ``fwd_unfused``.
     Each bound is a cached lookup, made at most once a call."""
     if S <= cake_jit.fuse_docs(arch):
         return "fwd"
@@ -574,8 +573,8 @@ def launch_fwd(
     reads no entry of ``cu_pairs``: it builds the table itself and writes all ``S + 1`` entries.  For more documents
     the ``fwd_unfused`` role (record ``fwd_unfused`` on SM100, ``fwd_unfused_sm_103a`` on SM103,
     ``fwd_unfused_sm_107a`` on SM107) reads the table the caller's pair-table launch wrote, and for the documents and
-    rows of ``cake_jit.fwd_wide_region(arch)`` the ``fwd_wide`` role (record ``fwd_wide`` on SM100) in its place:
-    the same bytes.  ``role`` (``fwd``, ``fwd_unfused`` or ``fwd_wide``),
+    rows of ``cake_jit.fwd_wide_region(arch)`` the ``fwd_wide`` role (record ``fwd_wide`` on SM100,
+    ``fwd_wide_sm_103a`` on SM103) in its place: the same bytes.  ``role`` (``fwd``, ``fwd_unfused`` or ``fwd_wide``),
     ``device_index`` and ``arch``: the role the caller chose by that rule, the index of the operands' device and its
     architecture when the caller has them; ``None`` looks them up."""
     S, G = int(cu_seqlens.numel()) - 1, int(out.shape[0])
