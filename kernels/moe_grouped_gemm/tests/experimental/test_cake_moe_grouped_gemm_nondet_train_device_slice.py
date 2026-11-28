@@ -147,8 +147,7 @@ def test_plan_divergent_slice_gives_reference_1_bits(out_dtype, record_property)
     ds.check_plan_divergent(P, out_dtype, record_property)
 
 
-@pytest.mark.parametrize("form", ds.ROW_FORMS)
-@pytest.mark.parametrize("op", ["fwd", "dgrad"])
+@pytest.mark.parametrize("op,form", ds.row_form_cases(P, ("fwd", "dgrad")))
 def test_forced_row_stage_slices(op, form, monkeypatch, record_property):
     ds.check_row_form(monkeypatch, P, op, form, record_property)
 

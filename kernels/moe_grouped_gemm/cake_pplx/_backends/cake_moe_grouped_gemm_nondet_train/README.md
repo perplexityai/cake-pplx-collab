@@ -356,14 +356,16 @@ and `torch.compile`.
 ## Host plan and workspaces
 
 Every decision is the deterministic package's (`cake_backend.py` carries the
-same planner, constants and stage rules: grid, output tile, evict-first and
-3 / 3 head / tail twins, probed queue split, k tile, wave sync, accumulator
+same planner, constants and stage rules: grid, output tile, evict-first,
+2 / 2 and 3 / 3 head / tail twins, probed queue split, k tile, wave sync, accumulator
 release, k256 tail); see that package's README. The L2 evict-first twins
 (`main_wide_ef`) follow the deterministic rules and constants: the data
 gradient's on the architectures of `dgrad_evict_first_archs` (sm_100a, the
 domain-scheduled twin; sm_107a, the A-collector twin) from the architecture's
 `dgrad_evict_first_min_rows` rows per group and `K >= dgrad_evict_first_min_k`,
-unless the reduction `N` is at most `dgrad_evict_first_skip_max_n`
+unless the reduction `N` is at most `dgrad_evict_first_skip_max_n`, and on
+sm_107a also in the band of `dgrad_evict_first_band` (5120 to 16383 rows per
+group, `N` 1536 to 4096, `K` 4096 to 7168, E8 to E64)
 (`dgrad_evict_first`), the forward pass's on those of `fwd_lwh_ef_archs`
 (sm_107a) for `K <= fwd_lwh_ef_max_k` (`fwd_lwh_ef`) and on those of
 `fwd_evict_first_archs` (sm_100a, sm_103a) for `K >= fwd_evict_first_min_k`
@@ -371,7 +373,12 @@ unless the reduction `N` is at most `dgrad_evict_first_skip_max_n`
 head / tail twins (`main_wide_ts33`, sm_103a) follow the deterministic rules too,
 the short-reduction ones included (`dgrad_wide_ts33_short_n_min` to
 `dgrad_wide_ts33_short_n`, `fwd_wide_ts33_short_k_min` to
-`fwd_wide_ts33_short_k`). A forward
+`fwd_wide_ts33_short_k`). The 2 / 2 head / tail twin of the data gradient
+(`main_wide_ts22`, sm_103a) follows the deterministic rule too (`wide_ts22`:
+`wide_ts22_regions` and `wide_ts22_envelope`, one launch included), checked
+before the other wide twins. A wide stage needs a reduction of at least its
+`wide_min_reduction` (`wide_takes_reduction`); a shorter call takes the
+256-column tile, as in the deterministic package. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,
 `sm_107a`) as in
@@ -418,7 +425,7 @@ Differences:
   one-element placeholders.
   `stream_workspace("tail_sums" | "tail_tickets", device, stream=None)`
   returns the buffer kept for a stream.
-- Queue walk (`wgrad_queue_walk`, this package's own): on sm_100a and
+- Queue walk (`wgrad_queue_walk`): on sm_100a and
   sm_103a the 512-wide k tile routes also serve `main_halves_queue` (and
   `main_halves_queue_acc` on the fp32 route), the half-release build whose
   tiles before the split tail are claimed from one global counter in tile
@@ -439,15 +446,49 @@ Differences:
   on `K` of `dW[e]`. All are known on the host; for an `m_indptr` row table
   `sum_m` is every row of `g` and `x`, not the rows of the slice, so a
   device-slice call binds the queue walk exactly where the `[E]` call over
-  the same operands does. No rule of this package has such a bound. The
-  rules: sm_100a with 148 SMs (B200): `main_wave_halves`, E4 to
-  E32, and `main_halves`, E8 to E32, for bf16 and the fused accumulate;
+  the same operands does. The rules: sm_100a with 148 SMs (B200):
+  `main_wave_halves`, E4 to E32, and `main_halves`, E8 to E32, for bf16 and the fused accumulate;
   sm_100a with 152 SMs (GB200): `main_wave_halves`, E4 to E32, for the fused
-  accumulate, and `main_halves`, E16 to E32, for bf16; sm_103a with 152 SMs
-  (GB300): `main_wave_halves`, E4 to E32, for bf16 and the fused accumulate,
-  and `main_halves`, E8 to E16, for the fused accumulate. Every other call
-  (fp32 overwrite, other group counts, other SM counts, sm_107a) keeps its
-  stage. The queue build places its split tail as the host plans it, so on
+  accumulate, and `main_halves`, E16 to E32, for bf16 (these rules have no
+  optional bound). sm_103a with 152 SMs (GB300):
+  - `main_wave_halves`, bf16 and the fused accumulate, E4 to E32: `N <= 2048`
+    with `K >= 4097` at any row count, and `N >= 2049` up to 196608 rows; at
+    E32 also `N` 4096 with `K` 4096 to 7168 up to 327680 rows, and bf16 at
+    `N` 2048 and `K` 4096 up to 327680 rows; at E8 also the fused accumulate
+    at `N` 3072 to 4096 with `K` 6144 to 7168 up to 327680 rows, and bf16 at
+    `N` 4096 with `K` 5120 to 6144 up to 262144 rows.
+  - `main_halves`, the fused accumulate, E8 to E16, except E8 with `N` 4096
+    and `K` 1024.
+  - `main_wave_halves`, fp32, E4 to E32: `N` 2048 to 4096, `K` 5632 to 7168,
+    65536 to 196608 rows and at least 4096 rows per group. `main_halves`,
+    fp32, E8 to E16: `N` 6144 to 7168, `K` 2048, 8192 to 40960 rows per
+    group. A composed fp32 accumulate binds these fp32 rules too.
+
+  These sm_103a rules were timed against the stage they replace on GB300 GPUs
+  (nine GPUs of three host sets) at `N` 2048 to 4096 with `K` 4096 to 7168
+  (`main_wave_halves`) and `N` 4096 to 7168 with `K` 1024 and 2048
+  (`main_halves`), E4 to E32 and 65536 to 655360 rows (balanced, skewed and
+  one empty group), eager and graph, `[E]` and `m_indptr` row tables. The
+  0.3.5 rule for bf16 and the fused accumulate (`main_wave_halves`, every
+  such call) named 49 timed calls that were slower than `main_wave_halves`,
+  mostly at large row counts; the rules fitted to that timing name three of
+  them, all at E32 and 327680 balanced rows (bf16 and the fused accumulate at
+  `N` 4096 and `K` 4096; bf16 at `N` 2048 and `K` 4096), whose skewed twins
+  were faster: the host does not see how the rows split, so these shapes
+  keep their 0.3.5 binding. The E8 rules and the fused accumulate at E32
+  with `K` above 6144 keep the 0.3.5 binding where the release timing on
+  GB300 (three hosts) found calls that the fitted rules moved off the queue
+  walk slower than 0.3.5: the fused accumulate at E8 (`N` 3072 with `K` 7168
+  and 327680 balanced rows, `N` 4096 with `K` 6144 and 262144 skewed rows)
+  and at E32 (`N` 4096 with `K` 7168, 327680 skewed rows), and bf16 at E8
+  (`N` 4096 with `K` 5120 and 6144, 262144 rows). Every other timed call
+  inside the rules fitted to the earlier timing was faster or level; no
+  timed fp32 call inside them was slower, with balanced, skewed and
+  one-empty rows (the fp32 bounds are the edges of the timed calls). `N`
+  2048 was timed at `K` 4096 (level or slower on most calls) and `K` 7168
+  (faster on every call); `K` between them was not timed. Every other call
+  (other shapes, group counts or SM counts, sm_107a) keeps its stage. The
+  queue build places its split tail as the host plans it, so on
   skewed groups its split tail tiles can differ in bits from `main_halves`'s
   slack placement (both ordered, both repeat bit for bit). It takes one more
   workspace, `sched`, which the host binds to the stream workspace
@@ -483,8 +524,8 @@ package's prefix (`cake_moe_grouped_gemm_<digest>`, the same digests); the
 | feature | sm_100a | sm_103a | sm_107a |
 | --- | --- | --- | --- |
 | `fwd` / `dgrad` `main`, `main_wide` | domain schedule | domain schedule | static schedule (A collector on `main_wide`) |
-| `fwd` `main_wide_ef` / `main_wide_ts33` | yes / - | yes / yes | yes / - |
-| `dgrad` `main_wide_ef` / `main_wide_ts33` | yes / - | - / yes | yes / - |
+| `fwd` `main_wide_ef` / `main_wide_ts33` / `main_wide_ts22` | yes / - / - | yes / yes / - | yes / - / - |
+| `dgrad` `main_wide_ef` / `main_wide_ts33` / `main_wide_ts22` | yes / - / - | - / yes / yes | yes / - / - |
 | `dgrad` probed queue split | yes | yes | - |
 | `wgrad` k256 `main` + two-launch `tail_reduce` | yes | yes | yes |
 | `wgrad` k256 `main_wave` | yes | yes | - |
@@ -560,7 +601,7 @@ still fails.
 ## Tests and benchmark
 
 ```bash
-pytest tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_api.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_names.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_standalone.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_reproducibility.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_device_slice.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_wide_rows.py
+pytest tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_api.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_names.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_standalone.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_reproducibility.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_device_slice.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_wide_rows.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_row_rules.py
 python benchmarks/bench_cake_moe_grouped_gemm_nondet_train.py --help
 ```
 
@@ -616,6 +657,14 @@ synchronization and no new program load, a checkpointed MoE block bitwise
 against the block without checkpoint, a weight gradient whose operands pass
 2^31 elements against the naive BF16 tier, and repeats. These GPU tests skip
 on a device with too little free memory (up to 72 GiB for the block).
+`test_cake_moe_grouped_gemm_nondet_train_row_rules.py` covers the forward and
+data-gradient stage rules (as in the deterministic package): on the CPU the
+constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
+at a row-padded `out`, a grid of shapes on which each rule changes only its
+own calls, the binding of `main_wide_ts22` on the route and its lead twin,
+and the stage of each forced wide stage at and below its reduction floor; on
+a GPU, that `main_wide_ts22` gives the bits of the stage the call takes
+without the rule.
 `test_cake_moe_grouped_gemm_nondet_train_standalone.py` imports a copy under another
 top-level name. `test_cake_moe_grouped_gemm_nondet_train_acc.py` covers the accumulate mode: the
 `_acc` stages against the shipped set and their twins, the plans, the routes

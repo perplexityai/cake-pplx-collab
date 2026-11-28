@@ -406,6 +406,193 @@ def test_overwrite_routes_never_bind_an_acc_stage():
                     assert not stage.endswith(ACC), (name, arch, k, stage)
 
 
+# The bounds of the 152-SM sm_103a ``queue_walk`` rules at their edges: (label, output, groups,
+# sum_m, N, K, binds).  ``output``: ``"bf16"`` / ``"f32"`` an overwrite, ``"acc"`` the fused
+# fp32 accumulate, ``"bf16c"`` / ``"f32c"`` a composed accumulate (the overwrite's programs).
+# Each bound just inside and one step past it: rows by one, N by one 256-column block, K by one
+# 512-wide k tile, groups by one; an open end well past the bound.  A step past one rule's
+# bound binds where another rule names the call (labels ending in ``_other``), else the call
+# keeps its stage.  K of at least ``wave_sync_min_k`` selects ``main_wave_halves``, a smaller K
+# ``main_halves``; every call averages at least the ``k512_min_rows_per_group`` rows of the
+# 512-wide k tile.
+SM103_QUEUE_EDGES = (
+    # main_wave_halves, bfloat16 and the fused accumulate: N <= 2048 and K > 4096, any rows.
+    ("bf16_n2048_in", "bf16", 8, 655360, 2048, 4608, True),
+    ("bf16_n2048_k_past", "bf16", 8, 655360, 2048, 4096, False),
+    ("bf16_n2048_k_open", "bf16", 8, 655360, 2048, 8192, True),
+    ("bf16_n2048_n_edge", "bf16", 8, 655360, 1792, 7168, True),
+    ("bf16_n2048_n_past", "bf16", 8, 655360, 2304, 7168, False),
+    ("bf16_n2048_e3", "bf16", 3, 655360, 2048, 7168, False),
+    ("bf16_n2048_e4", "bf16", 4, 655360, 2048, 7168, True),
+    ("bf16_n2048_e32", "bf16", 32, 655360, 2048, 7168, True),
+    ("bf16_n2048_e33", "bf16", 33, 655360, 2048, 7168, False),
+    ("bf16c_n2048_in", "bf16c", 8, 655360, 2048, 7168, True),
+    ("acc_n2048_in", "acc", 8, 655360, 2048, 7168, True),
+    ("acc_n2048_k_past", "acc", 8, 655360, 2048, 4096, False),
+    ("f32_at_n2048_bounds", "f32", 8, 655360, 2048, 7168, False),
+    # ... N > 2048 up to 196608 rows.
+    ("bf16_n2304_in", "bf16", 8, 196608, 4096, 7168, True),
+    ("bf16_n2304_rows_past", "bf16", 8, 196609, 4096, 7168, False),
+    ("bf16_n2304_n_edge", "bf16", 8, 196608, 2304, 4096, True),
+    ("bf16_n2304_n_past", "bf16", 8, 196608, 2048, 4096, False),
+    ("bf16_n2304_n_open", "bf16", 8, 196608, 8192, 4096, True),
+    ("bf16_n2304_k4096", "bf16", 8, 196608, 3840, 4096, True),
+    ("bf16_n2304_e3", "bf16", 3, 98304, 4096, 7168, False),
+    ("bf16_n2304_e4", "bf16", 4, 196608, 4096, 7168, True),
+    ("bf16_n2304_e32", "bf16", 32, 196608, 4096, 7168, True),
+    ("bf16_n2304_e33", "bf16", 33, 196608, 4096, 7168, False),
+    ("bf16c_n2304_in", "bf16c", 8, 196608, 4096, 7168, True),
+    ("acc_n2304_in", "acc", 16, 196608, 4096, 4096, True),
+    ("acc_n2304_rows_past", "acc", 16, 196609, 4096, 4096, False),
+    ("f32_at_n2304_bounds", "f32", 8, 196608, 4096, 4096, False),
+    # ... at 32 groups, bfloat16 and the fused accumulate at N of 4096 and K of 4096 to 7168 up
+    # to 327680 rows ...
+    ("bf16_e32_n4096_in", "bf16", 32, 327680, 4096, 4096, True),
+    ("bf16_e32_n4096_rows_past", "bf16", 32, 327681, 4096, 4096, False),
+    ("bf16_e32_n4096_k_edge", "bf16", 32, 327680, 4096, 7168, True),
+    ("bf16_e32_n4096_k_past", "bf16", 32, 327680, 4096, 7680, False),
+    ("bf16_e32_n4096_n_above", "bf16", 32, 327680, 4352, 4096, False),
+    ("bf16_e32_n4096_n_below", "bf16", 32, 327680, 3840, 4096, False),
+    ("bf16_e32_n4096_e31", "bf16", 31, 327680, 4096, 4096, False),
+    ("bf16_e32_n4096_e33", "bf16", 33, 327680, 4096, 4096, False),
+    ("bf16c_e32_n4096_in", "bf16c", 32, 327680, 4096, 4096, True),
+    ("acc_e32_n4096_in", "acc", 32, 327680, 4096, 6144, True),
+    ("acc_e32_n4096_k_low", "acc", 32, 327680, 4096, 4096, True),
+    ("acc_e32_n4096_k_edge", "acc", 32, 327680, 4096, 7168, True),
+    ("acc_e32_n4096_k_past", "acc", 32, 327680, 4096, 7680, False),
+    ("acc_e32_n4096_rows_past", "acc", 32, 327681, 4096, 7168, False),
+    ("acc_e32_n4096_e31", "acc", 31, 327680, 4096, 6144, False),
+    # ... and bfloat16 at N of 2048 and K of 4096 up to 327680 rows.
+    ("bf16_e32_n2048_in", "bf16", 32, 327680, 2048, 4096, True),
+    ("bf16_e32_n2048_rows_past", "bf16", 32, 327681, 2048, 4096, False),
+    ("bf16_e32_n2048_k_past_other", "bf16", 32, 327680, 2048, 4608, True),
+    ("bf16_e32_n2048_n_below", "bf16", 32, 327680, 1792, 4096, False),
+    ("bf16_e32_n2048_e31", "bf16", 31, 327680, 2048, 4096, False),
+    ("bf16_e32_n2048_e16", "bf16", 16, 327680, 2048, 4096, False),
+    ("acc_e32_n2048", "acc", 32, 327680, 2048, 4096, False),
+    # ... at 8 groups, the fused accumulate at N of 3072 to 4096 and K of 6144 to 7168 up to
+    # 327680 rows ...
+    ("acc_e8_n4096_in", "acc", 8, 327680, 4096, 7168, True),
+    ("acc_e8_n4096_rows_past", "acc", 8, 327681, 4096, 7168, False),
+    ("acc_e8_n4096_rows_mid", "acc", 8, 262144, 4096, 6144, True),
+    ("acc_e8_n4096_n_low", "acc", 8, 327680, 3072, 6144, True),
+    ("acc_e8_n4096_n_below", "acc", 8, 327680, 2816, 6144, False),
+    ("acc_e8_n4096_n_above", "acc", 8, 327680, 4352, 7168, False),
+    ("acc_e8_n4096_k_below", "acc", 8, 327680, 4096, 5632, False),
+    ("acc_e8_n4096_k_above", "acc", 8, 327680, 4096, 7680, False),
+    ("acc_e8_n4096_e7", "acc", 7, 327680, 4096, 7168, False),
+    ("acc_e8_n4096_e9", "acc", 9, 327680, 4096, 7168, False),
+    ("bf16_at_acc_e8_n4096", "bf16", 8, 327680, 4096, 7168, False),
+    # ... and bfloat16 at N of 4096 and K of 5120 to 6144 up to 262144 rows.
+    ("bf16_e8_n4096_in", "bf16", 8, 262144, 4096, 6144, True),
+    ("bf16_e8_n4096_rows_past", "bf16", 8, 262145, 4096, 6144, False),
+    ("bf16_e8_n4096_k_low", "bf16", 8, 262144, 4096, 5120, True),
+    ("bf16_e8_n4096_k_below", "bf16", 8, 262144, 4096, 4608, False),
+    ("bf16_e8_n4096_k_above", "bf16", 8, 262144, 4096, 6656, False),
+    ("bf16_e8_n4096_n_below", "bf16", 8, 262144, 3840, 6144, False),
+    ("bf16_e8_n4096_n_above", "bf16", 8, 262144, 4352, 6144, False),
+    ("bf16_e8_n4096_e7", "bf16", 7, 262144, 4096, 6144, False),
+    ("bf16_e8_n4096_e9", "bf16", 9, 262144, 4096, 6144, False),
+    ("bf16c_e8_n4096_in", "bf16c", 8, 262144, 4096, 6144, True),
+    ("acc_at_bf16_e8_n4096", "acc", 8, 262144, 4096, 5120, False),
+    ("f32_at_bf16_e8_n4096", "f32", 8, 262144, 4096, 6144, False),
+    # main_halves, the fused accumulate: 8 to 16 groups, except 8 groups at N of 4096 and K of
+    # 1024.
+    ("acc_halves_e8_n4096_k1024", "acc", 8, 131072, 4096, 1024, False),
+    ("acc_halves_e9_n4096_k1024", "acc", 9, 131072, 4096, 1024, True),
+    ("acc_halves_e16_n4096_k1024", "acc", 16, 131072, 4096, 1024, True),
+    ("acc_halves_e17_n4096_k1024", "acc", 17, 131072, 4096, 1024, False),
+    ("acc_halves_e8_k_below", "acc", 8, 131072, 4096, 512, True),
+    ("acc_halves_e8_k_above", "acc", 8, 131072, 4096, 1536, True),
+    ("acc_halves_e8_n_below", "acc", 8, 131072, 3840, 1024, True),
+    ("acc_halves_e8_n_above", "acc", 8, 131072, 4352, 1024, True),
+    ("acc_halves_e8", "acc", 8, 131072, 6144, 2048, True),
+    ("acc_halves_e7", "acc", 7, 131072, 6144, 2048, False),
+    ("bf16_halves", "bf16", 8, 131072, 6144, 2048, False),
+    # main_wave_halves, float32: N of 2048 to 4096, K of 5632 to 7168, 65536 to 196608 rows and
+    # at least 4096 rows per group.
+    ("f32_mwh_in", "f32", 8, 196608, 4096, 7168, True),
+    ("f32_mwh_rows_past", "f32", 8, 196609, 4096, 7168, False),
+    ("f32_mwh_rows_low", "f32", 8, 65536, 4096, 7168, True),
+    ("f32_mwh_rows_below", "f32", 8, 65535, 4096, 7168, False),
+    ("f32_mwh_rpg_edge", "f32", 32, 131072, 4096, 7168, True),
+    ("f32_mwh_rpg_past", "f32", 32, 131071, 4096, 7168, False),
+    ("f32_mwh_n_low", "f32", 8, 196608, 2048, 5632, True),
+    ("f32_mwh_n_below", "f32", 8, 196608, 1792, 5632, False),
+    ("f32_mwh_n_above", "f32", 8, 196608, 4352, 5632, False),
+    ("f32_mwh_k_below", "f32", 8, 196608, 4096, 5120, False),
+    ("f32_mwh_k_above", "f32", 8, 196608, 4096, 7680, False),
+    ("f32_mwh_e3", "f32", 3, 65536, 4096, 7168, False),
+    ("f32_mwh_e4", "f32", 4, 65536, 4096, 7168, True),
+    ("f32_mwh_e33", "f32", 33, 196608, 4096, 7168, False),
+    ("f32c_mwh_in", "f32c", 8, 196608, 4096, 7168, True),
+    # main_halves, float32: 8 to 16 groups, N of 6144 to 7168, K of 2048 and 8192 to 40960 rows
+    # per group.
+    ("f32_mh_in", "f32", 8, 327680, 6144, 2048, True),
+    ("f32_mh_rpg_past", "f32", 8, 327681, 6144, 2048, False),
+    ("f32_mh_rpg_low", "f32", 8, 65536, 6144, 2048, True),
+    ("f32_mh_rpg_below", "f32", 8, 65535, 6144, 2048, False),
+    ("f32_mh_n_edge", "f32", 8, 65536, 7168, 2048, True),
+    ("f32_mh_n_above", "f32", 8, 65536, 7424, 2048, False),
+    ("f32_mh_n_below", "f32", 8, 65536, 5888, 2048, False),
+    ("f32_mh_k_below", "f32", 8, 65536, 6144, 1536, False),
+    ("f32_mh_k_above", "f32", 8, 65536, 6144, 2560, False),
+    ("f32_mh_e7", "f32", 7, 114688, 6144, 2048, False),
+    ("f32_mh_e16", "f32", 16, 262144, 6144, 2048, True),
+    ("f32_mh_e17", "f32", 17, 278528, 6144, 2048, False),
+    ("f32c_mh_in", "f32c", 8, 327680, 6144, 2048, True),
+)
+
+
+@pytest.mark.parametrize(
+    "label,output,groups,sum_m,n,k,binds",
+    SM103_QUEUE_EDGES,
+    ids=[case[0] for case in SM103_QUEUE_EDGES],
+)
+def test_sm103a_queue_rules_bind_inside_their_bounds(
+    label, output, groups, sum_m, n, k, binds, monkeypatch
+):
+    """With the shipped ``queue_walk`` rules on the 152-SM sm_103a part, a weight gradient
+    just inside each bound of a rule binds the queue walk (``cb.QUEUE_STAGE``, with ``_acc``
+    for the fused accumulate) in place of the stage it selects with no rule, and one step
+    past the bound keeps that stage unless another rule names the call; the plan and every
+    later stage are those of the call with no rule.  The same calls keep their stage on the
+    160-SM sm_103a part, and a float32 output keeps it on the 148-SM sm_100a part.  (A CPU
+    check.)"""
+    c = HOST_PLAN_CONSTANTS
+    accumulate = output in ("acc", "bf16c", "f32c")
+    out_dtype = torch.bfloat16 if output.startswith("bf16") else torch.float32
+    selected = "main_wave_halves" if k >= int(c["wave_sync_min_k"]) else "main_halves"
+    size = sum_m // groups
+    sizes = [size] * (groups - 1) + [sum_m - size * (groups - 1)]
+    g, x, offs, out = _meta_operands(sizes, n, k, out_dtype)
+    parts = [("sm_103a", 152), ("sm_103a", 160)]
+    if output in ("f32", "f32c"):
+        parts.append(("sm_100a", 148))
+    for arch, sms in parts:
+        with monkeypatch.context() as mp:
+            _fake_device(mp, arch, sms, checks=False, loadable=output != "f32c")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                with mp.context() as plain_scope:
+                    plain_scope.setitem(c, "queue_walk", [])
+                    plain = prepare_wgrad(g, x, offs, out=out, accumulate=accumulate)
+                launch = prepare_wgrad(g, x, offs, out=out, accumulate=accumulate)
+        what = (label, arch, sms, plain.stages, launch.stages)
+        suffix = ACC if output == "acc" else ""
+        assert plain.plan["accumulate"] == (
+            "fused" if output == "acc" else "composed" if accumulate else "off"
+        ), what
+        assert plain.plan["tile_k"] == 512, what
+        assert plain.stages[0] == selected + suffix, what
+        assert launch.plan == plain.plan, what
+        assert launch.stages[1:] == plain.stages[1:], what
+        want = binds and (arch, sms) == ("sm_103a", 152)
+        assert launch.stages[0] == (
+            cb.QUEUE_STAGE + suffix if want else plain.stages[0]
+        ), what
+
+
 @pytest.mark.parametrize("sm_count", SWEEP_SM_COUNTS)
 @pytest.mark.parametrize("arch", ["sm_100a", "sm_103a", "sm_107a"])
 def test_accumulate_plans_equal_the_overwrite_plans(arch, sm_count, monkeypatch):

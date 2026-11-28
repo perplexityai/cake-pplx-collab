@@ -1,0 +1,112 @@
+"""
+Copyright (c) 2026, NVIDIA CORPORATION.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Forward and data-gradient stage rules of the deterministic ragged BF16 MoE grouped GEMM
+(``tests/cake/test_helpers/cake_moe_row_rules.py`` has the checks): the 2 / 2 head / tail twin
+of the domain-scheduled wide tile (``main_wide_ts22``) and the sm_107a data-gradient evict-first
+band, and the reduction floor of the wide programs.  On the CPU: the constants, the edges of
+each rule, the one-launch bound of ``main_wide_ts22`` at a row-padded ``out``, a grid of shapes
+on which each rule changes only its own calls, the binding of ``main_wide_ts22`` on the route
+and its lead twin (meta tensors), and the stage of each forced wide stage at and below its
+floor.  On a GPU: ``main_wide_ts22`` gives the bits of the stage the call takes without the
+rule.
+"""
+
+import pytest
+
+from tests.cake.test_helpers import cake_moe_device_slice as ds
+from tests.cake.test_helpers import cake_moe_row_rules as rr
+
+P = ds.Package("cake_moe_grouped_gemm_det_train")
+ARCHES = ("sm_100a", "sm_103a", "sm_107a")
+
+
+# ---------------------------------------------------------------------------
+# CPU
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_ts22_constants_are_the_measured_regions():
+    rr.check_ts22_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("case", rr.TS22_EDGES, ids=[case[0] for case in rr.TS22_EDGES])
+def test_ts22_rule_at_its_edges(case, monkeypatch):
+    rr.check_ts22_edge(monkeypatch, P, case)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "case", rr.TS22_PITCH_EDGES, ids=[case[0] for case in rr.TS22_PITCH_EDGES]
+)
+def test_ts22_needs_one_launch(case, monkeypatch):
+    rr.check_ts22_pitch_edge(monkeypatch, P, case)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_ts22_changes_only_its_regions(arch, monkeypatch):
+    rr.check_ts22_grid(monkeypatch, P, arch)
+
+
+@pytest.mark.cpu_only
+def test_ts22_needs_its_stage_served(monkeypatch):
+    rr.check_ts22_unserved(monkeypatch, P)
+
+
+@pytest.mark.cpu_only
+def test_ts22_binds_on_the_route_and_its_lead_twin(monkeypatch):
+    rr.check_ts22_binding(monkeypatch, P)
+
+
+@pytest.mark.cpu_only
+def test_evict_first_band_constants():
+    rr.check_band_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("case", rr.BAND_EDGES, ids=[case[0] for case in rr.BAND_EDGES])
+def test_evict_first_band_at_its_edges(case):
+    rr.check_band_edge(P, case)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_evict_first_band_changes_only_its_calls(arch):
+    rr.check_band_grid(P, arch)
+
+
+@pytest.mark.cpu_only
+def test_wide_floor_constants():
+    rr.check_floor_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_wide_stages_keep_their_reduction_floor(op, arch, monkeypatch):
+    rr.check_floor(monkeypatch, P, op, arch)
+
+
+# ---------------------------------------------------------------------------
+# GPU
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("op", rr.TS22_OPS)
+def test_ts22_gives_the_bits_without_the_rule(op):
+    rr.check_ts22_bits(P, op)

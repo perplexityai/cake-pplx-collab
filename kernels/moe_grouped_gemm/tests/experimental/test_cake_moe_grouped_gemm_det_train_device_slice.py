@@ -128,8 +128,9 @@ def test_host_binds_the_queue_walk_lead_twins(monkeypatch):
         arch, stage = rule["arch"], rule["stage"]
         form = "k512_" + stage
         low, high = (int(v) for v in rule["groups"])
-        n = max(512, rule.get("n", [None])[0] or 0)
-        k = max(ds.form_k(P, form), rule.get("k", [None])[0] or 0)
+        # The least N (of 256) and K (of 512) a weight gradient takes in the bounds.
+        n = max(512, -(-(rule.get("n", [None])[0] or 0) // 256) * 256)
+        k = max(ds.form_k(P, form), -(-(rule.get("k", [None])[0] or 0) // 512) * 512)
         for sms in rule["sm_counts"]:
             with monkeypatch.context() as scope:
                 ds.fake_device(scope, P, arch, int(sms))
@@ -214,8 +215,7 @@ def test_plan_divergent_slice_gives_reference_1_bits(out_dtype, record_property)
     ds.check_plan_divergent(P, out_dtype, record_property)
 
 
-@pytest.mark.parametrize("form", ds.ROW_FORMS)
-@pytest.mark.parametrize("op", ["fwd", "dgrad"])
+@pytest.mark.parametrize("op,form", ds.row_form_cases(P, ("fwd", "dgrad")))
 def test_forced_row_stage_slices(op, form, monkeypatch, record_property):
     ds.check_row_form(monkeypatch, P, op, form, record_property)
 

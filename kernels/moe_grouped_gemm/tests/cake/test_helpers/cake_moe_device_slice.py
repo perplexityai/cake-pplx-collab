@@ -422,6 +422,61 @@ def ensure_lead_registry(monkeypatch, P: Package) -> bool:
     return True
 
 
+#: The stage of the 2 / 2 head / tail twin of the domain-scheduled wide tile.
+TS22_STAGE = "main_wide_ts22"
+#: The name suffix of a stand-in ``main_wide_ts22`` program record (:func:`ensure_ts22_registry`).
+TS22_STAND_IN = "_ts22_stand_in"
+
+
+def ts22_arches(P: Package, op: str) -> tuple[str, ...]:
+    """The architectures whose ``wide_ts22_regions`` name ``op``."""
+    regions = P.constants["wide_ts22_regions"]
+    return tuple(arch for arch in ARCHES if op in regions.get(arch, {}))
+
+
+def ensure_ts22_registry(monkeypatch, P: Package) -> bool:
+    """Stand-ins for the ``main_wide_ts22`` stage on a registry rendered without it (restored after
+    the test); False (nothing changed) when a forward or data-gradient route serves the stage.  Each
+    ``fwd`` / ``dgrad`` route (and its lead twin) gains a ``main_wide_ts22`` stage on the record of its
+    ``main_wide`` program of ``sm_100a`` / ``sm_103a`` (the domain-scheduled wide tile), renamed with
+    :data:`TS22_STAND_IN` and built for the architectures :func:`ts22_arches` lists for the op, so the
+    stage is served exactly where the host rules can select it.  For the CPU checks of the host choice
+    and binding only: no stand-in builds."""
+    jit = P.jit
+    rows = [
+        (name, route)
+        for name, route in jit.ROUTES.items()
+        if route["op"] in ("fwd", "dgrad")
+    ]
+    if any(item["name"] == TS22_STAGE for _, route in rows for item in route["stages"]):
+        return False
+    for name, route in rows:
+        arches = ts22_arches(P, route["op"])
+        if not arches:
+            continue
+        for item in route["stages"]:
+            program = item["program"]
+            record = jit.PROGRAMS[program]
+            if item["name"] != "main_wide" or not set(arches) <= set(record["arches"]):
+                continue
+            lead = jit.is_lead_route(name)
+            stem = (record["twin_of"] if lead else program) + TS22_STAND_IN
+            twin = stem + jit.LEAD_SUFFIX if lead else stem
+            if twin not in jit.PROGRAMS:
+                copied = copy.deepcopy(record)
+                copied["library"] = twin
+                copied["arches"] = list(arches)
+                if lead:
+                    copied["twin_of"] = stem
+                monkeypatch.setitem(jit.PROGRAMS, twin, copied)
+            stage = {**item, "name": TS22_STAGE, "program": twin}
+            monkeypatch.setitem(
+                jit.ROUTES, name, {**route, "stages": [*route["stages"], stage]}
+            )
+            break
+    return True
+
+
 # ---------------------------------------------------------------------------
 # A CPU stand-in device (host binding only)
 # ---------------------------------------------------------------------------
@@ -553,7 +608,22 @@ def assert_m_begin_view(binds, chunk: torch.Tensor, what: str = "") -> None:
 # Forced stages
 # ---------------------------------------------------------------------------
 
-ROW_FORMS = ("main", "main_wide", "main_wide_ef", "main_wide_ts33")
+ROW_FORMS = ("main", "main_wide", "main_wide_ef", "main_wide_ts33", "main_wide_ts22")
+
+
+def row_form_cases(P: Package, ops: Sequence[str]) -> list[tuple[str, str]]:
+    """The ``(op, form)`` cases of the forced-stage checks: every op of ``ops`` with every form
+    of :data:`ROW_FORMS`, ``main_wide_ts22`` only for an op whose rule some architecture's
+    ``wide_ts22_regions`` names (:func:`ts22_arches`; :func:`force_row_form` forces it nowhere
+    else)."""
+    return [
+        (op, form)
+        for op in ops
+        for form in ROW_FORMS
+        if form != TS22_STAGE or ts22_arches(P, op)
+    ]
+
+
 WGRAD_FORMS = (
     "k256_main",
     "k256_main_wave",
@@ -569,13 +639,33 @@ WGRAD_FORMS = (
 def force_row_form(monkeypatch, P: Package, op: str, form: str, arch: str) -> bool:
     """Host constants under which ``op`` on ``arch`` takes stage ``form`` (:data:`ROW_FORMS`) at any
     shape whose output columns are a multiple of ``wide_block_n``; False where ``arch`` has no such
-    form.  (The registry must also serve the stage: ``cake_jit.stage_served``.)"""
+    form (``main_wide_ts22``: where ``wide_ts22_regions`` names no rule of ``op``; its envelope is
+    opened, ``one_launch`` included, so a call in row chunks takes it too).  Every other wide
+    form clears ``wide_ts22_regions``.  (The registry must also serve the stage:
+    ``cake_jit.stage_served``.)"""
     c = P.constants
     if form == "main":
         monkeypatch.setitem(c, f"wide_{op}_archs", [])
         return True
     if arch not in c[f"wide_{op}_archs"]:
         return False
+    if form == TS22_STAGE:
+        if arch not in ts22_arches(P, op):
+            return False
+        regions = {op: [[0, 1 << 30, 0, 1 << 30]]}
+        monkeypatch.setitem(c, "wide_ts22_regions", {arch: regions})
+        monkeypatch.setitem(
+            c,
+            "wide_ts22_envelope",
+            {
+                "groups": [0, 1 << 30],
+                "rows_per_group": [0, 1 << 62],
+                "max_out_elems": 1 << 62,
+                "one_launch": False,
+            },
+        )
+        return True
+    monkeypatch.setitem(c, "wide_ts22_regions", {})
     ef, ts33 = form == "main_wide_ef", form == "main_wide_ts33"
     if op == "dgrad":
         if ef:

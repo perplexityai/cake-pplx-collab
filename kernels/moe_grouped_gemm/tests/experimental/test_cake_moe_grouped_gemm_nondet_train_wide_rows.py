@@ -80,8 +80,7 @@ def test_wide_call_refusals(op, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("form", ds.ROW_FORMS)
-@pytest.mark.parametrize("op", wr.ROW_OPS)
+@pytest.mark.parametrize("op,form", ds.row_form_cases(P, wr.ROW_OPS))
 def test_forced_chunks_give_one_launch_bits(op, form, monkeypatch, record_property):
     wr.check_forced_chunks(monkeypatch, P, op, form, record_property)
 
