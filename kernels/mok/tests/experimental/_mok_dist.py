@@ -74,7 +74,7 @@ import torch.distributed as dist
 from tests.cake.test_helpers.cake_package import cake_package
 from tests.cake_naive import TierJudge, judge_case
 from tests.experimental import _mok_naive as naive
-from tests.experimental._mok_one_gpu import bound_multiplier
+from tests.experimental._mok_one_gpu import bound_multiplier, two_rank_skew_ids
 from tests.experimental._mok_reference import rand, randn, randn_like
 
 api = cake_package("cake_mok_bf16", "api")
@@ -1716,24 +1716,23 @@ def before_down_overflow(local_experts, target):
 def group_layout_overflow(ep, local_experts, topk, short):
     """The scheduler of the layout ``(ep, local_experts)`` on this GPU as rank 0 of its EP group (the gathered expert
     ids are given; no peer), at 4,096 source rows per rank and the full skew to rank 0 (every token of every rank
-    routes to ``topk`` distinct experts of rank 0), with a schedule capacity ``short`` 256-row tiles below rank 0's
-    padded rows (``short`` 0: exactly those rows).  With ``short`` > 0 the rows kernel traps and the next CUDA call
-    raises, inside the scheduler call or at the synchronization after it; that error is raised again as
-    :data:`SCHEDULE_TRAPPED`.  Otherwise returns rank 0's routed rows and the capacity."""
+    routes to ``topk`` distinct experts of rank 0, or with ``topk`` above ``local_experts`` to all of rank 0's experts
+    and the rest of its routes to rank 1's, :func:`tests.experimental._mok_one_gpu.two_rank_skew_ids`), with a
+    schedule capacity ``short`` 256-row tiles below rank 0's padded rows (``short`` 0: exactly those rows).  With
+    ``short`` > 0 the rows kernel traps and the next CUDA call raises, inside the scheduler call or at the
+    synchronization after it; that error is raised again as :data:`SCHEDULE_TRAPPED`.  Otherwise returns rank 0's
+    routed rows and the capacity."""
     tokens = 4096
-    order = rand(
-        ep * tokens, local_experts, generator=torch.Generator().manual_seed(4427)
-    ).argsort(-1)
-    ids = order[:, :topk].int().reshape(ep, tokens, topk).to("cuda").contiguous()
-    padded = int(
-        (
-            (
-                (torch.bincount(ids.flatten().long(), minlength=local_experts) + 255)
-                // 256
-            )
-            * 256
-        ).sum()
-    )
+    generator = torch.Generator().manual_seed(4427)
+    if topk > local_experts:
+        ids = two_rank_skew_ids(ep * tokens, local_experts, topk, generator, "cuda")
+        ids = ids.reshape(ep, tokens, topk).contiguous()
+    else:
+        order = rand(ep * tokens, local_experts, generator=generator).argsort(-1)
+        ids = order[:, :topk].int().reshape(ep, tokens, topk).to("cuda").contiguous()
+    counts = torch.bincount(ids.flatten().long(), minlength=local_experts)
+    counts = counts[:local_experts]
+    padded = int((((counts + 255) // 256) * 256).sum())
     capacity = padded - 256 * short
     scheduler = kernels.MoKScheduler(ep, local_experts)
     try:
