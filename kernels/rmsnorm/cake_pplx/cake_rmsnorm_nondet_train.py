@@ -121,9 +121,12 @@ Graph replays.
 The deterministic package's workspace has another layout; do not pass this
 buffer to it.  Zeroing it again is harmless.  Give each stream that may run a
 backward at the same time its own buffer.  A call with a workspace issues no
-memset, copy or synchronization; a call without one allocates and zero-fills
-one per call (a caching-allocator call, one fill kernel of about 3 us and
-about 35 us of host time on B200).  The backward writes all of ``dw``.
+memset, copy or synchronization.  A call without one fills no workspace
+either: it keeps the counters and sums in an area of its CUDA stream,
+zero-filled once when the stream's first such backward runs and left at rest
+by every launch, and a deterministic-pair window allocates its partial rows
+for the call, not filled (a part-row single-kernel window zero-fills its
+scratch rows).  The backward writes all of ``dw``.
 
 Beside kernels resident on other streams: the backward
 kernel needs part of its SM's shared memory, registers for its CTA and one CTA
@@ -156,8 +159,10 @@ the deterministic package's; see :mod:`cake_pplx.cake_rmsnorm_det_train`.
 
 Memory beside work on other streams: a call allocates, through PyTorch's
 caching allocator, each output it is not given (``y``, ``rstd`` and ``h_new``;
-``dx`` and ``dw``), the backward workspace when ``workspace`` is omitted, and
-a copy of each input it cannot read in place.  When no cached block fits, the
+``dx`` and ``dw``), when ``workspace`` is omitted a deterministic-pair
+window's partial rows and, once per stream, the stream's area (and the
+graph-capture reserve's areas, 64 at a time), and a copy of each input it
+cannot read in place.  When no cached block fits, the
 allocator calls ``cudaMalloc``, which holds the calling thread, and so the
 launch of the call's kernels, until the driver returns (from under 2 ms to 65
 ms for a few hundred MB on the GB200, GB300 and R200 systems measured).  When
@@ -169,7 +174,8 @@ beside all-gathers of 37 to 47 ms).  A call given contiguous aligned ``out``,
 ``rstd`` and ``residual_out`` that share no memory with its inputs (forward) or
 ``dx``, ``dw`` and ``workspace`` (backward), with inputs it reads in place,
 allocates nothing and does not wait this way.  :func:`cake_rmsnorm_nondet` allocates its
-outputs and its backward workspace on every call.
+outputs on every call and the partial rows of its backward in a
+deterministic-pair window.
 
 Usage::
 
@@ -387,10 +393,19 @@ def cake_rmsnorm_nondet_train_backward(
         helper returns for this call (one buffer serves calls of any hidden
         size, residual flag and weight dtype it is large enough for; see
         :func:`cake_rmsnorm_nondet_train_backward_workspace_bytes`).  The call issues
-        no memset, copy or synchronization on it.  When omitted, the call
-        allocates and zero-fills one: a caching-allocator call, one fill kernel
-        (about 3 us on B200) and about 35 us of host time per call.  One buffer
-        per backward that may run concurrently (on another stream).
+        no memset, copy or synchronization on it.  One buffer per backward
+        that may run concurrently (on another stream).  When omitted, the
+        call fills no workspace: it keeps the counters and FP32 sums in an
+        area of the current stream (zero-filled once when the stream's first
+        such backward runs; every launch leaves it at rest), and a
+        deterministic-pair window allocates its partial rows for the call
+        through the caching allocator, not filled (a part-row single-kernel
+        window zero-fills its scratch rows).  The process keeps, per device,
+        the area of every stream that ran such a backward (132352 bytes, and
+        34048 bytes more for H 128) and a reserve of zero-filled areas for
+        calls during CUDA Graph capture, filled by eager calls (at most 256 of
+        132352 bytes and 128 of 34048 bytes); a call captured while the
+        reserve has none ready zero-fills its area inside the graph.
         ``workspace`` must not share memory with ``g``, ``x``, ``w``, ``rstd``
         or ``g_residual``; the call does not check this.
     dx, dw : torch.Tensor, optional

@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 Memory whose chunks alternate between the two dies of an R200 (SM107), the
-SM table and the claim workspaces of the locality-domain twin of the Cake
-clamped SwiGLU training forward (the backward has none).
+SM table and the claim workspaces of the locality-domain twins of the Cake
+clamped SwiGLU training forward and weighted backward.
 
 An R200 has two dies, each with its own SMs and its own memory (a locality
 domain).  Default device memory alternates between the dies every 4 KB, so
@@ -57,7 +57,12 @@ per SM id, passed by value.  The device's first :func:`domain_empty` call
 probes it once for the process (the package's ``cake_locality`` probe, built
 by the package's own JIT; outside a capture) and keeps it, or keeps None
 when the probe fails, in which case every call runs the stage's other
-programs.  The route never probes.
+programs.  The route never probes.  A twin may take the table under a claim
+home rule (its record's ``claim_home``; :func:`home_table`): the package's
+``cake_locality.flip_table`` sets the home bit in the words of some SMs of the
+die with more SMs, so their CTAs claim the other die's items first; the twin
+still computes each row once, with the same bits.  A home table is made once
+per device and rule.
 
 Claim workspaces (:func:`launch`): a twin launch takes its two dies' claim
 counters, ``words`` unsigned words each (the record's ``counters``), from a
@@ -101,7 +106,7 @@ import functools
 import itertools
 import threading
 import weakref
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Optional, Union
 
 import torch
@@ -828,6 +833,88 @@ def _probe_once(index: int, arch: str) -> None:
         _TABLES.setdefault(index, table)
 
 
+def _die_counts(words: Sequence[int]) -> tuple[int, int]:
+    """The SMs of die 0 and die 1 an SM table ``words`` names (its words of a die count above 0)."""
+    from . import cake_locality  # noqa: PLC0415 - standard library only at its import; loaded by the probe already
+
+    mask = (1 << cake_locality.ENTRY_BITS) - 1
+    die_mask = (1 << cake_locality.ENTRY_DOMAIN_BITS) - 1
+    counts = [0, 0]
+    for word in words:
+        if (int(word) >> cake_locality.ENTRY_COUNT_SHIFT) & mask:
+            die = (int(word) >> cake_locality.ENTRY_DOMAIN_SHIFT) & die_mask
+            if die in (0, 1):
+                counts[die] += 1
+    return counts[0], counts[1]
+
+
+# (device index, a claim home rule's items) -> (the SM table it was made from, the home table, that table as the FFI
+# entry takes it or None until :func:`home_argument` asks): :func:`home_table`'s, made once per device and rule.
+_HOME_TABLES: dict[tuple[int, tuple[tuple[str, Any], ...]], list[Any]] = {}
+
+
+def _home(index: int, rule: Mapping[str, Any]) -> Optional[list[Any]]:
+    """The entry of ``_HOME_TABLES`` of device ``index`` and ``rule``, made from the device's SM table, or None while
+    the device has none."""
+    from . import cake_locality  # noqa: PLC0415 - standard library only at its import; loaded by the probe already
+
+    table = _TABLES.get(index)
+    if table is None:
+        return None
+    try:
+        key = (index, tuple(sorted(rule.items())))
+        held = _HOME_TABLES.get(key)
+    except (AttributeError, TypeError):
+        cake_locality.flip_table((), (0, 0), rule)  # raises: a rule outside the vocabulary
+        raise
+    if held is None or held[0] is not table:
+        words = table.tolist()
+        home = torch.tensor(cake_locality.flip_table(words, _die_counts(words), rule), dtype=torch.int32)
+        held = [table, home, None]
+        with _LOCK:
+            _HOME_TABLES[key] = held
+    return held
+
+
+def home_table(index: int, rule: Optional[Mapping[str, Any]]) -> Optional[torch.Tensor]:
+    """The SM table of CUDA device ``index`` (:func:`sm_table`) under the claim home rule ``rule`` (the package's
+    ``cake_locality.flip_table``, a rule outside its vocabulary a ``ValueError``), a contiguous CPU int32 tensor of
+    :data:`SM_TABLE_WORDS` words made once per device and rule (the SM table itself for ``rule`` None), or None while
+    the device has no SM table.  It never probes."""
+    if rule is None:
+        return _TABLES.get(index)
+    held = _home(index, rule)
+    return None if held is None else held[1]
+
+
+# device index -> the SM table as the FFI entry takes it (:func:`home_argument` with no rule)
+_TABLE_ARGUMENTS: dict[int, tuple[torch.Tensor, Any]] = {}
+
+
+def home_argument(index: int, rule: Optional[Mapping[str, Any]]) -> Any:
+    """:func:`home_table` as a twin's FFI entry takes its ``sm_table``: a ``tvm_ffi`` tensor over the same memory, made
+    once per device and rule (the entry converts a torch tensor through DLPack at every call, a ``tvm_ffi`` tensor as it
+    is), or None while the device has no SM table."""
+    if rule is None:
+        table = _TABLES.get(index)
+        if table is None:
+            return None
+        held = _TABLE_ARGUMENTS.get(index)
+        if held is None or held[0] is not table:
+            import tvm_ffi  # noqa: PLC0415 - loaded with the package's libraries already
+
+            held = _TABLE_ARGUMENTS[index] = (table, tvm_ffi.from_dlpack(table))
+        return held[1]
+    entry = _home(index, rule)
+    if entry is None:
+        return None
+    if entry[2] is None:
+        import tvm_ffi  # noqa: PLC0415 - loaded with the package's libraries already
+
+        entry[2] = tvm_ffi.from_dlpack(entry[1])
+    return entry[2]
+
+
 # --------------------------------------------------------------------------- claim workspaces
 
 
@@ -1085,6 +1172,8 @@ __all__ = [
     "domain_of",
     "drop",
     "graph_workspaces_left",
+    "home_argument",
+    "home_table",
     "in_frame",
     "launch",
     "pending",

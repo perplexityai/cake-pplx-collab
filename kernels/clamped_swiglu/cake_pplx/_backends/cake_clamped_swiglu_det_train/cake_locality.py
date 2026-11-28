@@ -42,6 +42,11 @@ is a pure function of the die counts and the call's shape, so it is fixed for a
 machine once the probe succeeds. Each twin launch claims every work item, so its
 result does not depend on where the hardware places its CTAs.
 
+A twin may take the SM table under a claim home rule, its record's ``claim_home``.
+:func:`flip_table` sets the home bit (:data:`ENTRY_HOME_SHIFT`) in the words of some
+SMs of the die with more SMs. A CTA on such an SM claims the other die's work items
+first. The bit orders the claims only, so the twin's result does not change.
+
 Imports: the standard library at module level; ``torch``, ``tvm_ffi`` and the
 package's ``cake_build`` / ``_cake_pplx_jit`` only inside the probe.
 """
@@ -58,10 +63,12 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "CLAIM_HOME_KEYS",
     "ENTRY_BITS",
     "ENTRY_COUNT_SHIFT",
     "ENTRY_DOMAIN_BITS",
     "ENTRY_DOMAIN_SHIFT",
+    "ENTRY_HOME_SHIFT",
     "ENTRY_RANK_SHIFT",
     "ENTRY_SUPPLEMENTAL_SHIFT",
     "ENV",
@@ -73,6 +80,7 @@ __all__ = [
     "SmTable",
     "counter_spec",
     "die_class",
+    "flip_table",
     "gather",
     "launch_grid",
     "make_shards",
@@ -95,6 +103,12 @@ ENTRY_DOMAIN_SHIFT = 20
 ENTRY_SUPPLEMENTAL_SHIFT = 24
 ENTRY_BITS = 10
 ENTRY_DOMAIN_BITS = 4
+# The home bit a claim home rule sets (flip_table): above every field of a word, so
+# a probed table leaves it clear. A twin that reads it claims the other die first.
+ENTRY_HOME_SHIFT = 28
+# The keys of a claim home rule (flip_table): its one ``shift``, ``rule`` and
+# ``order`` (ENTRY_HOME_SHIFT, "surplus", "supplemental") and its fraction num/den.
+CLAIM_HOME_KEYS = ("den", "num", "order", "rule", "shift")
 # The architecture whose twins route, and the CUDA release (toolkit and driver)
 # whose PTX reads the locality registers.
 LOCALITY_ARCH = "sm_107a"
@@ -295,6 +309,71 @@ def pack_rows(
             | int(supplemental) << ENTRY_SUPPLEMENTAL_SHIFT
         )
     return (counts[0], counts[1]), words
+
+
+def _claim_home_rule(rule: Any) -> bool:
+    """Whether ``rule`` is a claim home rule :func:`flip_table` knows."""
+    try:
+        if tuple(sorted(rule)) != CLAIM_HOME_KEYS:
+            return False
+        fixed = (rule["shift"], rule["rule"], rule["order"])
+        num, den = rule["num"], rule["den"]
+    except (KeyError, TypeError):
+        return False
+    if fixed != (ENTRY_HOME_SHIFT, "surplus", "supplemental"):
+        return False
+    whole = all(type(value) is int for value in (rule["shift"], num, den))
+    return whole and 0 <= num <= den and den >= 1
+
+
+def flip_table(
+    words: Sequence[int],
+    counts: Sequence[int],
+    rule: Mapping[str, Any] | None,
+) -> list[int]:
+    """The SM table ``words`` of a device whose dies have ``counts`` SMs under the
+    claim home rule ``rule``, as a new list. The home bit (:data:`ENTRY_HOME_SHIFT`)
+    is set in the words of ``k`` SMs of the die with more SMs and clear in every
+    other word; no other bit changes, so a table under the rule maps to itself.
+
+    ``k`` is ``num / den`` of the two counts' difference, rounded half up
+    (``"rule": "surplus"``). The SMs are taken supplemental first, then by the
+    highest rank in their die, then by the highest SM id (``"order":
+    "supplemental"``). At 1/2, dies of 100 and 112 SMs flip 6, 102 and 110 flip 4,
+    104 and 108 flip 2, and two equal dies flip none. A word whose die count is 0
+    names no SM. ``rule`` None gives the words as they are. A rule outside
+    :data:`CLAIM_HOME_KEYS`' vocabulary, or a die with fewer than ``k`` SMs in
+    ``words``, is a ``ValueError``."""
+    words = [int(word) for word in words]
+    if rule is None:
+        return words
+    if not _claim_home_rule(rule):
+        raise ValueError(f"the claim home rule {rule!r} is outside the vocabulary")
+    n0, n1 = (int(count) for count in counts)
+    big = 1 if n1 > n0 else 0
+    num, den = rule["num"], rule["den"]
+    k = (2 * num * abs(n1 - n0) + den) // (2 * den)
+    mask = (1 << ENTRY_BITS) - 1
+    die_mask = (1 << ENTRY_DOMAIN_BITS) - 1
+    smids = []
+    for smid, word in enumerate(words):
+        die = (word >> ENTRY_DOMAIN_SHIFT) & die_mask
+        if (word >> ENTRY_COUNT_SHIFT) & mask and die == big:
+            smids.append(smid)
+    if len(smids) < k:
+        found = len(smids)
+        raise ValueError(f"the rule flips {k} SMs of die {big}; the table has {found}")
+
+    def order(smid: int) -> tuple[int, int, int]:
+        supplemental = (words[smid] >> ENTRY_SUPPLEMENTAL_SHIFT) & 1
+        rank = (words[smid] >> ENTRY_RANK_SHIFT) & mask
+        return (supplemental, rank, smid)
+
+    chosen = set(sorted(smids, key=order, reverse=True)[:k])
+    home = 1 << ENTRY_HOME_SHIFT
+    for smid, word in enumerate(words):
+        words[smid] = word | home if smid in chosen else word & ~home
+    return words
 
 
 # --------------------------------------------------------------------------- probe

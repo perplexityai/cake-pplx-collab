@@ -26,7 +26,8 @@ outputs):
   memory from ``cake_clamped_swiglu_det_train_domain_empty`` (chunks that alternate between the dies), and the
   forward writes an ``h`` allocated there once (the ``homed`` class: every BF16 operand in the rows of the first
   input).  The backward reads those inputs with the other arms' ``dh`` and returns new gradients, as ``cake``'s
-  does: it has no twin, so it runs its ``"off"`` program (reason ``arch``) on the inputs' memory.  ``ckpt`` runs
+  does: a call of class ``anchor``, where the weighted backward's twin has no first rows per SM (and the unweighted
+  backward has no twin), so it runs its ``"off"`` program on the inputs' memory.  ``ckpt`` runs
   the autograd entry with ``locality="domain"`` on leaves in that memory, which allocates its outputs with
   ``torch.empty`` (the forward's ``anchor`` class).  The arm records the route, the reason and the class of each
   stage's call (the ``*_domain_plan`` functions: ``domain_plans``), its outputs' bits against ``cake``'s (``vs_cake``)

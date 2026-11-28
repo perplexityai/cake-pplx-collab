@@ -19,8 +19,8 @@ facade.  The facade's three entry points are pass-throughs to
 ``cake_pplx._backends.cake_rmsnorm_det_train``; this module checks that identity
 (same objects on the facade, same bits as the backend) and leaves the
 numerical contract to ``test_cake_rmsnorm_det_train.py``, which imports only the
-backend package.  It also checks the bytes an H = 128 backward allocates when it
-is given no workspace: only its own call's.
+backend package.  It also checks what a backward given no workspace allocates:
+only a pair's partial rows, not filled, its counters in its stream's area.
 """
 
 from __future__ import annotations
@@ -360,7 +360,7 @@ def _no_workspace_windows(
     arch: str,
 ) -> list[tuple[str, int, tuple[bool, str, int], bool]]:
     """``(kind, hidden, window, own < public)`` of the calls of
-    ``test_the_backward_given_no_workspace_allocates_only_its_own_bytes``,
+    ``test_the_backward_given_no_workspace_allocates_only_its_partial_rows``,
     chosen at run time from ``arch``'s registry (``own`` and ``public`` of
     :func:`_no_workspace_bytes`): for the H = 128 column-task kernel and the
     H = 128 pair each, the first window (:func:`_bwd_windows`) whose own bytes
@@ -415,38 +415,32 @@ def _no_workspace_windows(
     return found
 
 
-def test_the_backward_given_no_workspace_allocates_only_its_own_bytes(
+def test_the_backward_given_no_workspace_allocates_only_its_partial_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Given no workspace, an H = 128 backward (called directly, and through
-    autograd, which never passes one) allocates a workspace of exactly the
+    """Given no workspace, a backward (called directly, and through autograd,
+    which never passes one) fills no workspace: it binds its counters to the
+    1 KiB area of its stream (zero-filled once, at rest after every call) and
+    allocates, not filled, only a pair's partial rows -- exactly the
     ``total_bytes`` of the launched module's layout, with the partial capacity
-    of the route's owner that the call binds, never more than
-    :func:`cake_rmsnorm_det_train_backward_workspace_bytes` (the size that
-    serves every window up to the token count), in a column-task window and a
-    pair window; a backward of another width allocates that function's size,
-    as before.  The windows are those of :func:`_no_workspace_windows`: where
-    the registry has an H = 128 window whose own bytes are fewer than the
-    public size (a column-task window above the pair windows), one of them is
-    called and the strict inequality asserted, so a backward that allocated
-    the public size there fails; where another width has such a window, the
-    other-width call is in one, so a backward that allocated that call's own
-    bytes there fails.  ``dx`` and ``dw`` are bitwise those of the same call on
-    a zeroed buffer of the public size."""
+    of the route's owner the call binds -- and nothing for a column-task
+    window; at H = 128 and at another width, in a column-task window and a pair
+    window (:func:`_no_workspace_windows`).  ``dx`` and ``dw`` are bitwise those
+    of the same call on a zeroed buffer of the public size."""
     _skip_unless_hidden(128)
     arch = loader.arch_for_capability(get_compute_capability(_device()))
     cases = _no_workspace_windows(arch)
     assert cases and cases[0][1] == 128, f"no H 128 backward window on {arch}"
-    sizes: list[tuple[int, int]] = []
-    views = backend._workspace_views
+    sizes: list[int] = []
+    uninitialized = backend._uninitialized
 
-    def recording(workspace: torch.Tensor, record: dict, **kwargs):
-        sizes.append((workspace.numel(), workspace.untyped_storage().nbytes()))
-        return views(workspace, record, **kwargs)
+    def recording(nbytes: int, device: torch.device) -> torch.Tensor:
+        sizes.append(nbytes)
+        return uninitialized(nbytes, device)
 
-    monkeypatch.setattr(backend, "_workspace_views", recording)
+    monkeypatch.setattr(backend, "_uninitialized", recording)
     generator = torch.Generator(device=_device()).manual_seed(SEED + 61)
-    for kind, hidden, window, smaller in cases:
+    for kind, hidden, window, _smaller in cases:
         residual, token, tokens = window
         label = (kind, hidden, residual, token, tokens)
         eps = EPS[hidden]
@@ -457,15 +451,16 @@ def test_the_backward_given_no_workspace_allocates_only_its_own_bytes(
         gh = _randn(tokens, hidden, generator=generator) if residual else None
         own, public = _no_workspace_bytes(arch, kind, hidden, window)
         assert own <= public, (label, own, public)
-        if smaller:
-            assert own < public, (label, own, public)
-        if kind == "claim_sum_f32":
-            assert own == loader.COUNTERS_BYTES, (label, own)
-        want = own if hidden == 128 else public
+        want = [] if kind == "claim_sum_f32" else [own]
         _y, rstd = cake_rmsnorm_det_train_forward(x, w, eps)
         sizes.clear()
         dx, dw = cake_rmsnorm_det_train_backward(g, x, w, rstd, g_residual=gh)
-        assert sizes == [(want, want)], (label, sizes, own, public)
+        assert sizes == want, (label, sizes, own, public)
+        area = backend._STREAM_AREAS[
+            (_device().index or 0, torch.cuda.current_stream(_device()).cuda_stream)
+        ]
+        torch.cuda.synchronize()
+        assert area.numel() == loader.COUNTERS_BYTES and not bool(area.any()), label
         fresh = torch.zeros(public, dtype=torch.uint8, device=_device())
         dx0, dw0 = cake_rmsnorm_det_train_backward(
             g, x, w, rstd, g_residual=gh, workspace=fresh
@@ -483,4 +478,4 @@ def test_the_backward_given_no_workspace_allocates_only_its_own_bytes(
         sizes.clear()
         torch.autograd.backward(outputs, grads)
         torch.cuda.synchronize()
-        assert sizes == [(want, want)], ("autograd", label, sizes, want)
+        assert sizes == want, ("autograd", label, sizes, want)
