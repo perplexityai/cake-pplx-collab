@@ -276,9 +276,10 @@ def cake_attn_res_det_train_workspace_bytes(T: int, n: int, device: Union[torch.
 
     Returns
     -------
-    28 KiB (``7168`` FP32) for each ``[7168]`` row of ``dw`` partial sums, one per launch group of the backward grid; 0
-    for ``T == 0``.  The grid has ``min(T, resident groups)`` groups, and ``n`` picks the backward program and so its
-    resident groups: on B200 at ``T >= 142``, 142 rows for ``n <= 5``, 104 for ``n = 6`` and 71 for ``n >= 7``.
+    28 KiB (``7168`` FP32) for each ``[7168]`` row of ``dw`` partial sums, one per launch group (one CTA) of the
+    backward grid; 0 for ``T == 0``.  The grid has ``min(T, resident groups)`` groups, and ``n`` picks the backward
+    program and so its resident groups: two per SM for ``n <= 2``, one per SM for ``n >= 3``.  On B200 (148 SMs),
+    ``min(T, 296)`` rows for ``n <= 2`` and ``min(T, 148)`` for ``n >= 3``.
 
     Notes
     -----

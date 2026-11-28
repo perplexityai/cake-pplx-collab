@@ -33,8 +33,9 @@ dot products ``d_j`` with ``w``, the softmax ``p`` of ``r_j d_j`` over the
 values and ``out = bf16(sum_j p_j v_j)``; it writes ``p``, ``r`` and ``d``,
 FP32 ``[T, n]``, the state the backward reads), ``bwd`` (from that state,
 ``dout`` and the values: every ``dv_j``, and one FP32 row of ``dw`` partial
-sums per launch group into ``dw_rows [G, 7168]``, every row written in full)
-and ``dw_reduce`` (the ``G`` rows summed in one fixed order into ``dw``).
+sums per launch group (one CTA) into ``dw_rows [G, 7168]``, 28,672 bytes a
+row, every row written in full) and ``dw_reduce`` (the ``G`` rows summed in
+one fixed order into ``dw``).
 Every sum has one fixed order.  The kernels take the values as nine pointers (the host
 passes the first value for the slots past ``n``) and ``n`` and the token count
 as run-time scalars.  The ``fwd`` and ``bwd`` stages ship one program per value
@@ -45,15 +46,17 @@ Every program serves every token count, so the set of libraries is fixed: no
 shape compiles a new one.
 
 Both kernels walk the tokens persistently over ``G`` launch groups (one
-cluster of :func:`cluster_ctas` CTAs each).  Every ``bwd`` program splits
-each token's columns over the four CTAs of a cluster: group ``g`` serves the
-tokens ``g, g + G, ...``.  The ``fwd`` programs serve whole tokens per CTA
-and exchange nothing.  Those of 2 to 4 values (``fwd_n2``, ``fwd_n3``,
-``fwd_n4``, 224 threads) launch in clusters of four CTAs: CTA ``r`` of group
-``g`` serves the tokens ``4 g + r, 4 g + r + 4 G, ...``.  Those of 5 to 9
-values (``fwd_n5`` .. ``fwd_n9``) launch one 448-thread CTA per group (no
-cluster), one CTA per SM: CTA ``g`` serves the tokens ``g, g + G, ...``, all
-7168 columns of each.  The grid is ``(cluster_ctas * G, 1, 1)`` with
+cluster of :func:`cluster_ctas` CTAs each) and serve whole tokens per CTA:
+all 7168 columns of a token in one CTA, nothing exchanged between the CTAs.
+The ``fwd`` programs of 2 to 4 values (``fwd_n2``, ``fwd_n3``, ``fwd_n4``,
+224 threads) launch in clusters of four CTAs: CTA ``r`` of group ``g``
+serves the tokens ``4 g + r, 4 g + r + 4 G, ...``.  Every other program
+launches one CTA per group (no cluster): CTA ``g`` serves the tokens
+``g, g + G, ...``.  Those are the ``fwd`` programs of 5 to 9 values
+(``fwd_n5`` .. ``fwd_n9``, 448 threads, one CTA per SM) and every ``bwd``
+program: ``bwd_n2`` at 224 threads, two CTAs per SM, ``bwd_n6`` at 896
+threads and the others at 448, one CTA per SM.  The grid is
+``(cluster_ctas * G, 1, 1)`` with
 ``G = min(T, resident groups)``, the groups one device holds at once,
 or a measured cap below them for a program that runs faster with fewer groups
 (:func:`resident_groups`, :data:`GROUP_CAPS`); any grid is correct (the groups
@@ -336,10 +339,11 @@ MODULES: dict[str, dict[str, Any]] = {
     },
 }
 
-# CTAs per SM each ``fwd`` / ``bwd`` program holds at least: the launch bound (``min_blocks``) of its build.  Fewer
-# value registers (a smaller ``nmax``) leave room for more CTAs per SM.  The whole-token ``fwd`` programs hold every
-# value's columns of a thread in registers: those of 2 to 4 values (224 threads) 32 columns per thread, two CTAs per
-# SM; those of 5 to 9 values (448 threads) 16 columns per thread, one CTA per SM.
+# CTAs per SM each ``fwd`` / ``bwd`` program holds at least: the launch bound (``min_blocks``) of its build.  The
+# whole-token ``fwd`` programs hold every value's columns of a thread in registers: those of 2 to 4 values (224
+# threads) 32 columns per thread, two CTAs per SM; those of 5 to 9 values (448 threads) 16 columns per thread, one CTA
+# per SM.  The whole-token ``bwd`` programs stream the values through shared memory: ``bwd_n2`` (224 threads) at two
+# CTAs per SM, the others (448 threads, ``bwd_n6`` 896) at one.
 CTAS_PER_SM = {
     "fwd_n2": 2,
     "fwd_n3": 2,
@@ -349,31 +353,32 @@ CTAS_PER_SM = {
     "fwd_n7": 1,
     "fwd_n8": 1,
     "fwd_n9": 1,
-    "bwd_n2": 4,
-    "bwd_n3": 4,
-    "bwd_n4": 4,
-    "bwd_n5": 4,
-    "bwd_n6": 3,
-    "bwd_n7": 2,
-    "bwd_n8": 2,
-    "bwd_n9": 2,
+    "bwd_n2": 2,
+    "bwd_n3": 1,
+    "bwd_n4": 1,
+    "bwd_n5": 1,
+    "bwd_n6": 1,
+    "bwd_n7": 1,
+    "bwd_n8": 1,
+    "bwd_n9": 1,
 }
 # Columns of the [7168] weight gradient one CTA of ``dw_reduce`` sums.
 DW_REDUCE_COLUMNS_PER_CTA = 128
-# Launch groups one device holds at once of the programs that launch in four-CTA clusters (every ``bwd`` program and
-# ``fwd_n2`` .. ``fwd_n4``), by the CTAs per SM of a program: (architecture, SM count) -> {CTAs per SM: clusters}, as
+# Launch groups one device holds at once of the programs that launch in four-CTA clusters (``fwd_n2`` .. ``fwd_n4``,
+# two CTAs per SM), by the CTAs per SM of a program: (architecture, SM count) -> {CTAs per SM: clusters}, as
 # ``cudaOccupancyMaxActiveClusters`` reports them (spread cluster scheduling, as the programs launch).  The count
 # follows the CTAs per SM, not the program; every entry of GB300, GB200, B200, VR200 and R200 was measured on the
 # four-CTA programs of 0.1.1 (all of them on GB300 and GB200), and the four-CTA programs of this version are those
-# programs unchanged.  Boards of one SM count can differ by a cluster (one R200 board of 208 SMs holds 154 at 3 CTAs per
-# SM, another 153): an entry holds the least count measured on the boards of its SM count.  The four CTAs of a cluster
-# share one GPC, so a device holds at most CTAs per SM * SMs / 4 clusters (R200 exactly that many at 2 and 4 CTAs per
-# SM, the other devices fewer), and on VR200 and R200 no more at 5 CTAs per SM than at 4.  GB200 and GB300 (both 152
-# SMs) hold the same counts at 2, 3 and 4 CTAs per SM.  A program whose group is one CTA (``fwd_n5`` .. ``fwd_n9``)
-# needs no entry: a lone CTA shares no GPC with another, so every device holds CTAs per SM * SMs of its groups
-# (:func:`resident_groups`).  The GPU tests check that every program's entry, and the grid the host takes, do not
-# exceed the driver's count (``cuOccupancyMaxActiveClusters``, with a cluster of one CTA for ``fwd_n5`` .. ``fwd_n9``)
-# on the device they run on.
+# programs unchanged.  The entries at 3 to 5 CTAs per SM are those of 0.1.1's four-CTA backwards, which this version
+# replaces: no program of this version takes them.  Boards of one SM count can differ by a cluster (one R200 board of
+# 208 SMs holds 154 at 3 CTAs per SM, another 153): an entry holds the least count measured on the boards of its SM
+# count.  The four CTAs of a cluster share one GPC, so a device holds at most CTAs per SM * SMs / 4 clusters (R200
+# exactly that many at 2 and 4 CTAs per SM, the other devices fewer), and on VR200 and R200 no more at 5 CTAs per SM
+# than at 4.  GB200 and GB300 (both 152 SMs) hold the same counts at 2, 3 and 4 CTAs per SM.  A program whose group is
+# one CTA (``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` program) needs no entry: a lone CTA shares no GPC with another, so
+# every device holds CTAs per SM * SMs of its groups (:func:`resident_groups`).  The GPU tests check that every
+# program's entry, and the grid the host takes, do not exceed the driver's count (``cuOccupancyMaxActiveClusters``,
+# with a cluster of one CTA for the one-CTA programs) on the device they run on.
 RESIDENT_GROUPS: dict[tuple[str, int], dict[int, int]] = {
     ("sm_100a", 148): {2: 71, 3: 104, 4: 142, 5: 175},
     ("sm_100a", 152): {2: 74, 3: 110, 4: 148},
@@ -384,12 +389,11 @@ RESIDENT_GROUPS: dict[tuple[str, int], dict[int, int]] = {
 # Launch groups a program takes at most, below the groups the device holds: (architecture, SM count) -> {record:
 # groups}.  ``fwd_n4`` (the whole-token forward of four values, two CTAs per SM) runs up to 7 % faster at 64 groups
 # than at all 74 resident groups on GB200 and GB300 and all 71 on B200 (CUDA graph replays, cold L2, T = 4097, 16380
-# and 32768, two to four GPUs of each, both packages); 62 to 66 groups measure within 3 % of 64.  ``fwd_n2``,
-# ``fwd_n3`` and ``bwd_n7`` .. ``bwd_n9`` (the other two-CTA programs) and the spot-checked ``bwd_n5`` show no
-# consistent gain below their resident groups on these devices; ``bwd_n2`` .. ``bwd_n4`` and ``bwd_n6`` were not
-# measured below them, nor were ``fwd_n5`` .. ``fwd_n9`` of this version (one CTA on every SM; the spot checks of
-# 0.1.1 ran on the four-CTA forwards they replace).  No program but ``fwd_n4`` has a cap.  A device without an entry
-# here takes the resident groups.
+# and 32768, two to four GPUs of each, both packages); 62 to 66 groups measure within 3 % of 64.  ``fwd_n2`` and
+# ``fwd_n3`` (the other four-CTA programs) show no consistent gain below their resident groups on these devices; the
+# one-CTA programs (``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` program, each timed at one group per CTA slot) were not
+# measured below them.  No program but ``fwd_n4`` has a cap.  A device without an entry here takes the resident
+# groups.
 GROUP_CAPS: dict[tuple[str, int], dict[str, int]] = {
     ("sm_100a", 148): {"fwd_n4": 64},
     ("sm_100a", 152): {"fwd_n4": 64},
@@ -429,10 +433,10 @@ def cluster_ctas(record_name: str) -> int:
 def resident_groups(record_name: str, arch: str, sm_count: int) -> int:
     """The launch groups the persistent grid of the ``fwd`` or ``bwd`` record ``record_name`` fills on one device of
     ``arch`` with ``sm_count`` SMs: the groups the device holds at once, at most the record's :data:`GROUP_CAPS`
-    entry of the device.  A record whose group is one CTA (``fwd_n5`` .. ``fwd_n9``) holds ``CTAS_PER_SM *
-    sm_count`` on every device; a four-CTA record the :data:`RESIDENT_GROUPS` entry of its ``CTAS_PER_SM``, else
-    :data:`UNMEASURED_FRACTION` of ``min(CTAS_PER_SM, UNMEASURED_MAX_CTAS_PER_SM) * sm_count / cluster_ctas``; at
-    least one."""
+    entry of the device.  A record whose group is one CTA (``fwd_n5`` .. ``fwd_n9`` and every ``bwd`` record) holds
+    ``CTAS_PER_SM * sm_count`` on every device; a four-CTA record the :data:`RESIDENT_GROUPS` entry of its
+    ``CTAS_PER_SM``, else :data:`UNMEASURED_FRACTION` of ``min(CTAS_PER_SM, UNMEASURED_MAX_CTAS_PER_SM) * sm_count /
+    cluster_ctas``; at least one."""
     per_sm = CTAS_PER_SM[record_name]
     if cluster_ctas(record_name) == 1:
         held = per_sm * sm_count
