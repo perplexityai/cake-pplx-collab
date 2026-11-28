@@ -91,9 +91,9 @@ count routed to it and both layouts.  The host launches nothing for
 ``rows == 0``.
 
 A stage may also have a locality-domain role, the stage's name +
-:data:`DOMAIN`: at most one program on an architecture, on ``sm_107a`` only,
-its *twin*.  Only ``fwd`` has one (``fwd_domain``); ``bwd`` and
-``bwd_unweighted`` have none.  :func:`route` and :func:`fine` never pick it:
+:data:`DOMAIN` (``fwd_domain``, ``bwd_domain``; ``bwd_unweighted`` has
+none): at most one program on an architecture, on ``sm_107a`` only, its
+*twin*.  :func:`route` and :func:`fine` never pick it:
 only a call with ``locality="domain"`` runs it, where the host finds its
 operands in memory whose chunks alternate between the two dies of an R200
 (the backend's ``cake_domain``).  A twin reads row ``r`` of each operand at
@@ -109,7 +109,11 @@ per architecture, the CTAs per SM; its ``counters`` give the claim workspace
 (``words`` words a die, which every launch leaves zero); its
 ``first_rows_per_sm`` gives, per architecture and route class
 (:data:`DOMAIN_CLASSES`), the rows per SM from which the twin runs, or None
-where it never does.  :func:`domain_items` counts each die's items as the
+where it never does.  The backward's twin also reads the SM table's home bit:
+a CTA on an SM whose word sets it claims the other die's items first.  Its
+record's ``claim_home`` states the rule by which the host sets the bit (the
+backend's ``cake_locality.flip_table``; :data:`CLAIM_HOME_ROLES`); the bit
+orders the claims only.  :func:`domain_items` counts each die's items as the
 kernel does, :func:`domain_item_rows` decodes one claim to its rows and
 :func:`domain_grid` is the launch grid.  A twin runs each row through its
 base program's instructions, so it stores the bits of the stage's other
@@ -366,6 +370,37 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "fwd_domain",
         "stage": "fwd",
     },
+    # The weighted backward's locality-domain twin on SM107: the relay build (96 threads, a row a CTA) at 9 CTAs an SM,
+    # each CTA claiming items of 2 rows from its die's half of the rows; the CTAs of the SMs whose SM table word sets
+    # the home bit (the record's claim home rule) claim the other die's items first.
+    "cake_clamped_swiglu_det_train_51bdb702408275ace7fe": {
+        "arches": ["sm_107a"],
+        "arg_plan": [["buffer", "gate"], ["buffer", "up"], ["buffer", "dh"], ["buffer", "w"], ["buffer", "d_gate"], ["buffer", "d_up"], ["buffer", "d_weight"], ["parameter", "rows"], ["parameter", "gate_stride"], ["parameter", "up_stride"], ["parameter", "dh_stride"], ["parameter", "d_gate_stride"], ["parameter", "d_up_stride"], ["parameter", "limit"], ["parameter", "weighted"], ["buffer", "counters0"], ["buffer", "counters1"], ["parameter", "first_slot"], ["parameter", "first_die"], ["parameter", "chunk_shift"], ["parameter", "item_rows"], ["param_array", "sm_table"], ["parameter", "up_col"], ["parameter", "d_up_col"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "claim_home": {"den": 2, "num": 1, "order": "supplemental", "rule": "surplus", "shift": 28},
+        "counters": {"dtype": "uint32", "rearm": "kernel", "words": 1},
+        "ffi_entry": "run",
+        "first_rows_per_sm": {"sm_107a": {"anchor": None, "homed": 696}},
+        "grid_rule": {
+            "chunk_shift": 12,
+            "ctas_per_sm": {"sm_107a": 9},
+            "item_rows": 2,
+            "kind": "domain_rows",
+            "max_chunk_shift": 27,
+            "max_rows": 134217728,
+            "row_slots": 9,
+        },
+        "kernel_symbol": "kernel_cake_clamped_swiglu_det_train_51bdb702408275ace7fe",
+        "launch": {
+            "block": (96, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": False,
+        },
+        "library": "cake_clamped_swiglu_det_train_51bdb702408275ace7fe",
+        "role": "bwd_domain",
+        "stage": "bwd",
+    },
 }
 
 
@@ -407,9 +442,10 @@ BUILD_OF: dict[str, dict[str, int]] = {
     "bwd_relay": {"lanes": 32, "rows_per_thread": 1, "width_bits": 128, "tasks_per_row": 3},
     "bwd_unweighted": {"lanes": 32, "rows_per_thread": 1, "width_bits": 128, "tasks_per_row": 3},
     "bwd_unweighted_fine": {"lanes": 32, "rows_per_thread": 1, "width_bits": 128, "tasks_per_row": 9},
-    # The forward's twin keeps the forward's lane layout and loads (a row a warp).  Its grid is not ``cta_tasks``'s:
-    # it is :func:`domain_grid`'s.
+    # The twins keep their base programs' lane layouts and loads: the forward's (a row a warp) and the relay's (3 tasks
+    # a row, a CTA a row).  Their grid is not ``cta_tasks``'s: it is :func:`domain_grid`'s.
     "fwd_domain": {"lanes": 32, "rows_per_thread": 1, "width_bits": 128},
+    "bwd_domain": {"lanes": 32, "rows_per_thread": 1, "width_bits": 128, "tasks_per_row": 3},
 }
 
 # The kernels load ``width_bits`` at a time: every BF16 row stride is a multiple of one load (8 BF16 values for
@@ -587,7 +623,7 @@ def grid(name: str, rows: int) -> tuple[int, int, int]:
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# The locality-domain twin (sm_107a; only ``fwd`` has one): the host's facts of a twin, the item decode and the grid.
+# Locality-domain twins (sm_107a): the host's facts of a twin, the item decode and the grid.
 
 # The grid rule of a twin (``record["grid_rule"]["kind"]``).
 DOMAIN_GRID_KIND = "domain_rows"
@@ -619,6 +655,9 @@ DOMAIN_REASONS = (
     "out_memory",
     "no_out",
 )
+# The roles whose twin reads the SM table's home bit, so its record states a claim home rule (``claim_home``): the host
+# passes the SM table under it (``cake_domain.home_table``).  Every other twin takes the probed table as it is.
+CLAIM_HOME_ROLES = ("bwd_domain",)
 
 
 def domain_program(stage: str, arch: str) -> str | None:
@@ -636,13 +675,27 @@ def domain_rule(name: str, arch: str) -> tuple[int, int, int]:
     :data:`DOMAIN_GRID_KIND` with :data:`DOMAIN_ROW_SLOTS` slots a row, ``0 <= chunk_shift <= max_chunk_shift <= 27``,
     ``max_rows`` :data:`DOMAIN_MAX_ROWS`, ``1 <= item_rows <= 1024`` and, per architecture of the record, at least one
     CTA an SM (``ctas_per_sm[arch]``, the build's resident CTAs); a claim workspace of at least one ``uint32`` word a
-    die that the kernel re-arms; and, per architecture of the record, a first row count per SM (an integer of at least
-    1, or None) for each route class.  Anything else, or an ``arch`` the record does not ship, is a ``RuntimeError``
-    naming the record."""
+    die that the kernel re-arms; per architecture of the record, a first row count per SM (an integer of at least 1,
+    or None) for each route class; and a claim home rule (``claim_home``) exactly for a role of
+    :data:`CLAIM_HOME_ROLES`, one the backend's ``cake_locality.flip_table`` knows.  Anything else, or an ``arch`` the
+    record does not ship, is a ``RuntimeError`` naming the record."""
     record = MODULES[name]
     rule = record.get("grid_rule") or {}
     counters = record.get("counters") or {}
     firsts = record.get("first_rows_per_sm") or {}
+    home = record.get("claim_home")
+    if (home is not None) != (record.get("role") in CLAIM_HOME_ROLES):
+        raise RuntimeError(
+            f"{name}: the locality-domain record's claim_home {home!r} is outside the vocabulary for its role "
+            f"{record.get('role')!r} (a twin of {list(CLAIM_HOME_ROLES)} states one, any other none)"
+        )
+    if home is not None:
+        from . import cake_locality  # noqa: PLC0415 - standard library only at its import
+
+        try:
+            cake_locality.flip_table((), (0, 0), home)
+        except ValueError as exc:
+            raise RuntimeError(f"{name}: the locality-domain record's claim_home {home!r}: {exc}") from None
     try:
         shift, top, most, rows = (int(rule[key]) for key in ("chunk_shift", "max_chunk_shift", "max_rows", "item_rows"))
         per_arch = rule["ctas_per_sm"]
@@ -687,7 +740,7 @@ def _first_rows() -> dict[str, dict[str, dict[str, int | None]]]:
 
 
 # Stage -> architecture -> route class -> the rows per SM from which a ``locality="domain"`` call of that class runs the
-# stage's twin (a call of ``rows >= value * sm_count`` rows), or None where it never does; read from the twin's record
+# stage's twin (a call of ``rows >= value * sm_count`` rows), or None where it never does; read from the twins' records
 # (not a literal, so the exporter's reader skips it).  The values are the measured first row counts at which the twin
 # on memory that alternates dies runs faster than the stage's other programs on the same memory.
 DOMAIN_FIRST_ROWS_PER_SM: dict[str, dict[str, dict[str, int | None]]] = _first_rows()

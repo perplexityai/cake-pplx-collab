@@ -9,10 +9,11 @@ Public module:
 The family has a deterministic module only (no `nondet` module): every output is elementwise or a sum within one row.
 
 On an R200 (`sm_107a`), `locality="domain"` (opt-in; `"off"` is the default) runs a locality-domain twin of the
-forward, whose CTAs work first on their own die's rows, for a call whose first input lies in memory from
-`cake_clamped_swiglu_det_train_domain_empty` and whose row count reaches the twin's first rows per SM for the call's
-class; every other call runs the default programs, and the bits are the same.  The backward has no twin: with
-`"domain"` it runs its default programs.
+forward or of the weighted backward, whose CTAs work first on their own die's rows, for a call whose first input lies
+in memory from `cake_clamped_swiglu_det_train_domain_empty` and whose row count reaches the twin's first rows per SM
+for the call's class; every other call runs the default programs, and the bits are the same.  The weighted backward's
+twin runs only for a call whose `dh` and gradient buffers lie in that memory in the first input's rows (class
+`homed`), from 696 rows per SM; the unweighted backward has no twin: with `"domain"` it runs its default programs.
 The helper needs cuda-python: install the `locality` extra (`cake-pplx-clamped-swiglu[locality]`).  See
 [docs/API.md](../../docs/API.md#clamped_swiglu).  On an R200 the locality tests need the extra too: install
 `"./kernels/clamped_swiglu[test,locality]"`; without cuda-python the SM107 tests of

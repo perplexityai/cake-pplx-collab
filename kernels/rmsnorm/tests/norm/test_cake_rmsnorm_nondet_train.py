@@ -1185,13 +1185,25 @@ def test_autograd_saves_only_its_inputs_and_rstd(hidden: int, residual: bool, w:
     """The autograd function saves three tensors -- the normalized input (the
     caller's ``x`` or the returned ``h_new``, not a copy), the weight and the
     FP32 ``[T]`` rstd -- and holds nothing else: after the backward and the
-    outputs are dropped, the device memory is the inputs and their gradients."""
+    outputs are dropped, the device memory is the inputs and their gradients
+    (the stream's area of a backward given no workspace, and the reserve of
+    areas for graph capture, which the process keeps from its first such
+    backward on, are made by a step before the count)."""
     _skip_unless_route(hidden, residual, w)
     rows = 4096
     eps = EPS[hidden]
     x, u, g, g_h, weight = _case_inputs(
         hidden, rows, residual=residual, w_dtype=W_DTYPES[w], key=59
     )
+    warm = rmsnorm(
+        x.clone().requires_grad_(True),
+        weight.clone().requires_grad_(True),
+        eps,
+        residual=u.clone().requires_grad_(True) if residual else None,
+    )
+    torch.autograd.backward(warm, (g, g_h) if residual else g)
+    del warm
+    _DW_BUFFERS.clear()
     xa = x.clone().requires_grad_(True)
     wa = weight.clone().requires_grad_(True)
     ua = u.clone().requires_grad_(True) if residual else None

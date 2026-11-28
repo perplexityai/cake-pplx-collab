@@ -377,8 +377,7 @@ def test_facade_matches_backend_bits(merged: bool, weighted: bool) -> None:
 @pytest.mark.parametrize(("merged", "weighted"), [(True, True), (False, True), (True, False)])
 def test_facade_domain_calls_on_ordinary_memory_give_the_off_bits(merged: bool, weighted: bool) -> None:
     """Through the facade, ``locality="domain"`` on ordinary memory (the steps and autograd) gives the backend's
-    ``"off"`` bits on every architecture, and the plans name a program of the ``"off"`` route (the backward's for
-    reason ``"arch"``: it has no twin)."""
+    ``"off"`` bits on every architecture, and the plans name a program of the ``"off"`` route."""
     first, second, w, dh = _inputs(257, seed=12, merged=merged, weighted=weighted)
     h = backend.cake_clamped_swiglu_det_train_forward(first, second, w, limit=L)
     want = backend.cake_clamped_swiglu_det_train_backward(dh, first, second, w, limit=L)
@@ -386,10 +385,11 @@ def test_facade_domain_calls_on_ordinary_memory_give_the_off_bits(merged: bool, 
     got = cake_clamped_swiglu_det_train_backward(dh, first, second, w, limit=L, locality="domain")
     for a, b in zip(got, want, strict=True):
         assert (a is None and b is None) or torch.equal(a, b)
-    backward_plan = facade.cake_clamped_swiglu_det_train_backward_domain_plan(dh, first, second, w, limit=L)
-    for plan in (facade.cake_clamped_swiglu_det_train_forward_domain_plan(first, second, w, limit=L), backward_plan):
+    for plan in (
+        facade.cake_clamped_swiglu_det_train_forward_domain_plan(first, second, w, limit=L),
+        facade.cake_clamped_swiglu_det_train_backward_domain_plan(dh, first, second, w, limit=L),
+    ):
         assert plan["route"] == "plain" and plan["program"] in backend.cake_jit.MODULES, plan
-    assert backward_plan["reason"] == "arch", backward_plan
     leaves = [None if t is None else t.clone().requires_grad_(True) for t in (first, second, w)]
     out = cake_clamped_swiglu_det(*leaves, limit=L, locality="domain")
     out.backward(dh)
