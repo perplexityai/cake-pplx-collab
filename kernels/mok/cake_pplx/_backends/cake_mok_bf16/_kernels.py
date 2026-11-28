@@ -4593,11 +4593,13 @@ class MoKSharedScale:
     :meth:`rows` returns ``BF16(s_t * v[t, :])`` (one FP32 product and one
     rounding per element; ``s_t = 1`` keeps the input bits): the operands
     ``BF16(s * dy)`` and ``BF16(s * x)`` of the shared weight gradients.
-    :meth:`dot` returns the FP32 row dots ``sum_j a[t, j] * b[t, j]`` in one
-    fixed order, with no atomics: the scale's gradient
-    ``d_s = dot(dh_shared, hidden_shared)``, ``dh_shared`` the unscaled
-    gradient of the shared down projection's input. Both launch on the current
-    FFI stream: call them inside ``_ffi_stream()``.
+    :meth:`dot` returns the FP32 row dots ``sum_j a[t, j] * b[t, j]`` of two
+    BF16 operands in one fixed order, with no atomics. Both launch on the
+    current FFI stream: call them inside ``_ffi_stream()``. :meth:`add_low_word`
+    adds the low BF16 word of ``s * x`` to the shared gate and up weight
+    gradients after the backward launch, and :meth:`gradient` returns the
+    scale's gradient ``d_s = dot(dh, h)`` from FP32 ``dh``, gate and up
+    (torch operations on the current stream).
     """
 
     def __init__(self):
@@ -4663,6 +4665,62 @@ class MoKSharedScale:
                 width=width,
             )
         return output
+
+    @staticmethod
+    def add_low_word(gradients, accumulators, values, scaled, scales, low):
+        """Add the low BF16 word of ``s * values`` to weight gradients that
+        read ``scaled = rows(values, scales)``: each FP32 ``accumulators[i]``
+        (``[n_i, width]``) gains ``gradients[i]^T l``, ``gradients[i]`` BF16
+        ``[tokens, n_i]`` and ``l[t, :] = BF16(fp32(s_t * values[t, :]) -
+        scaled[t, :])``, whose FP32 difference is exact. With it a gradient's
+        operand ``s * values`` is ``scaled + l``, about 2^-17 relative, where
+        ``scaled`` alone rounds it to BF16 (2^-9, a per-token error that the
+        weight gradient of a source rank with one token carries whole).
+        ``low`` (BF16 ``[tokens, width]``, no input) receives ``-l`` (one
+        ``torch.addcmul``: the FP32 product, the exact difference, one BF16
+        rounding); each accumulator then gains ``-gradients[i]^T low`` by one
+        ``torch.addmm`` with FP32 output and accumulation (beta 1, alpha -1,
+        in place). Torch operations on the current torch stream, no host
+        synchronization; the same bits on every run on one device."""
+        import torch
+
+        torch.addcmul(scaled, values, scales[:, None], value=-1.0, out=low)
+        for gradient, accumulator in zip(gradients, accumulators, strict=True):
+            torch.addmm(
+                accumulator,
+                gradient.t(),
+                low,
+                alpha=-1.0,
+                out_dtype=torch.float32,
+                out=accumulator,
+            )
+
+    @staticmethod
+    def gradient(dy, x, gate, up, down):
+        """The scale's gradient ``d_s[t] = sum_j dh[t, j] * h[t, j]``, FP32
+        ``[tokens]``, with no BF16 rounding inside: ``dh = dy down``,
+        ``g = x gate^T`` and ``u = x up^T``, each by one ``torch.mm`` with FP32
+        output and accumulation (``dy`` the unscaled and ``x`` the BF16
+        ``[tokens, hidden]`` inputs; ``gate``, ``up`` ``[intermediate,
+        hidden]`` and ``down`` ``[hidden, intermediate]`` the BF16 shared
+        weights), ``h = g * sigmoid(g) * u`` in FP32 (plain SwiGLU, the scaled
+        group's activation) and each row summed by ``torch.sum``. A dot of the
+        fused backward's BF16 ``dh_shared`` and the context's BF16
+        ``hidden_shared`` (from the BF16 gate and up) carries their roundings
+        (2^-9 relative per element), an error of one token that a source rank
+        with one token judges alone. Holds three FP32 ``[tokens,
+        intermediate]`` temporaries. Torch operations on the current torch
+        stream, no host synchronization; the same bits on every run on one
+        device."""
+        import torch
+
+        products = torch.mm(dy, down, out_dtype=torch.float32)
+        hidden = torch.mm(x, gate.t(), out_dtype=torch.float32)
+        hidden.mul_(torch.sigmoid(hidden))
+        hidden.mul_(torch.mm(x, up.t(), out_dtype=torch.float32))
+        products.mul_(hidden)
+        del hidden
+        return products.sum(-1)
 
     def dot(self, a, b):
         """FP32 ``[tokens]`` row dots of the BF16 ``[tokens, width]`` ``a`` and

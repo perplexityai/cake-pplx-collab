@@ -2045,10 +2045,14 @@ class MoKFunctional:
         (``dx_shared`` from the unscaled ``dy``) to the routed rows in FP32,
         then rounds once; the shared down-projection weight gradient reads
         ``BF16(s * dy)``, the shared gate/up weight gradients read
-        ``BF16(s * x)``; ``d_shared_scale = dot(dh_shared, hidden_shared)``,
-        ``dh_shared = BF16(dy Wd_shared)`` and ``hidden_shared`` the context's
-        shared activation, summed in FP32 in a fixed order (defined at
-        ``s = 0``)."""
+        ``BF16(s * x)`` in the launch and then gain the low BF16 word of
+        ``s * x`` (``MoKSharedScale.add_low_word``), so their operand is
+        ``s * x`` to about 2^-17 relative;
+        ``d_shared_scale = dot(dh, h)`` after the launch
+        (``MoKSharedScale.gradient``) with ``dh = dy Wd_shared`` (unscaled
+        ``dy``), ``g = x Wg_shared^T`` and ``u = x Wu_shared^T`` in FP32 (three
+        GEMMs with FP32 output) and ``h = silu(g) * u`` in FP32, each row summed
+        in FP32 (defined at ``s = 0``): no BF16 rounding inside."""
         workspace, source_count = self._inputs(
             config, workspace, schedule, x, router_weights, grad_output
         )
@@ -2230,16 +2234,32 @@ class MoKFunctional:
                 **program,
             )
             # Only dx_shared and the six weight gradients outlive the launch
-            # (and, with the shared scale, dh_shared until its row dots are
-            # taken); the scratch is dropped before the epilogue output and
-            # the score-gradient copy are allocated (see ``_backward_native``).
+            # (and, with the shared scale, dg_shared, du_shared and the two
+            # shared operands until the low word is added); the scratch is
+            # dropped before the epilogue output and the score-gradient copy
+            # are allocated (see ``_backward_native``).
             d_shared_scale = None
             del program
             if shared_scale is not None:
-                del shared_operands
-                d_shared_scale = self.shared_scale_kernels.dot(
-                    values[6], context.hidden_shared
+                d_shared_scale = self.shared_scale_kernels.gradient(
+                    plan.dy_rows,
+                    x_local,
+                    shared_gate_weights,
+                    shared_up_weights,
+                    shared_down_weights,
                 )
+                # The low word of s * x on the shared gate and up weight
+                # gradients (dg_shared, du_shared into their accumulators);
+                # BF16(s * dy), no longer read, holds it.
+                self.shared_scale_kernels.add_low_word(
+                    (values[2], values[4]),
+                    (values[9], values[11]),
+                    x_local,
+                    shared_operands[1],
+                    scale_rows,
+                    shared_operands[0],
+                )
+                del shared_operands
             dx_shared, weight_grads = values[0], values[9:]
             del values
             if barrier is not None:
@@ -2379,14 +2399,30 @@ class MoKFunctional:
         # before the epilogue output and the score-gradient copy are allocated,
         # instead of at return: the caching allocator hands its blocks only to
         # later allocations on this stream, which are ordered after the kernel.
-        # With the shared scale, the row dots of dh_shared are taken first.
+        # With the shared scale, d_shared_scale is taken first (FP32 dh, gate
+        # and up from dy, x and the shared weights) and
+        # the low word of s * x is added to the shared gate and up weight
+        # gradients (into the buffer of BF16(s * dy), no longer read).
         d_shared_scale = None
         if shared_scale is not None:
-            del program, shared_operands
+            del program
             with _ffi_stream():
-                d_shared_scale = self.shared_scale_kernels.dot(
-                    values[6], forward_context.hidden_shared
+                d_shared_scale = self.shared_scale_kernels.gradient(
+                    workspace.d_y_buffer[:shared_rows],
+                    x_local,
+                    shared_gate_weights,
+                    shared_up_weights,
+                    shared_down_weights,
                 )
+                self.shared_scale_kernels.add_low_word(
+                    (values[2], values[4]),
+                    (values[9], values[11]),
+                    x_local,
+                    shared_operands[1],
+                    scale_rows,
+                    shared_operands[0],
+                )
+            del shared_operands
         dx_shared, weight_grads = values[0], values[9:]
         del values
         self._barrier(workspace)

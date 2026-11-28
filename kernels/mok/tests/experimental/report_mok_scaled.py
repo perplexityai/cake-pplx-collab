@@ -32,7 +32,8 @@ several parts counts in the first):
 * ``context``: the saved forward context, which a layer without checkpointing retains as well;
 * ``forward_peak`` / ``backward_peak``: the peak device memory a call allocates beyond what is allocated before it
   (``torch.cuda.max_memory_allocated``), its transients: the backward's include the scaled ``dy`` ring and the two
-  shared-scale operands ``BF16(s * dy)`` and ``BF16(s * x)``.
+  shared-scale operands ``BF16(s * dy)`` and ``BF16(s * x)``, which it holds until the low word of ``s * x`` is
+  added to the shared gate and up weight gradients, and the FP32 ``dh``, gate and up of ``d_shared_scale``.
 """
 
 from __future__ import annotations
