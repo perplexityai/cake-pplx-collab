@@ -34,13 +34,16 @@ package does not promise that an output repeats bit for bit from run to run,
 and its outputs are not compared bitwise with the deterministic package's.
 ``backward_finish`` has no final reduction kernel: the column-slab pass
 stores the FP32 ``dfn`` sum of every (column slab, token chunk) unit in its
-chunk's slots of the backward workspace, and once every unit has stored its
-sums the grid adds the slots (``P <= 32`` token chunks, the deterministic
+chunk's slots of the backward workspace, and once the units of a column slab
+have stored their sums it adds that slab's slots (``P <= 32`` token chunks, the deterministic
 package's chunks per token count and device) per element in ascending chunk
 order as one FP32 sum from +0.0, the caller's ``dfn`` last under
 ``accumulate=True``: within ``gamma_n (|start| + sum |x_p|)`` of the exact
 sum (``x_p`` the partials, ``n`` the additions, ``gamma_n = n u / (1 - n
-u)``, ``u = 2^-24``).  The column-slab pass also folds ``dscale`` and
+u)``, ``u = 2^-24``).  The grid adds them once every unit has stored its
+sums, or, at some token counts and hidden sizes on SM100 and SM103, the CTA
+that ran a slab's last unit adds that slab's slots after its own units,
+without a wait for the rest of the grid.  The column-slab pass also folds ``dscale`` and
 ``dbase`` from the token-owner pass's parameter rows in a fixed order.  On
 SM107 (``accumulation="fp32"``) the column-slab pass adds each unit's FP32
 ``dfn`` sums into ``dfn`` with relaxed reductions instead of the slots, in

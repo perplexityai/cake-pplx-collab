@@ -38,12 +38,17 @@ deterministic package's token chunks: the host rule's two-size tail schedule
 is calibrated for no device) and no final reduction kernel.  The column slab
 folds ``dscale`` and ``dbase`` from the token-owner pass's parameter rows in a
 fixed order.  It stores the FP32 ``dfn`` sum of every (column slab, token
-chunk) unit in its chunk's slots of the backward workspace, and once every
-unit has stored its sums the grid adds each element's ``P <= 32`` partials
-``x_p`` in ascending chunk order as one FP32 sum from +0.0, the caller's
+chunk) unit in its chunk's slots of the backward workspace, and once the
+units of a column slab have stored their sums it adds the ``P <= 32`` partials
+``x_p`` of each of the slab's elements in ascending chunk order as one FP32
+sum from +0.0, the caller's
 ``dfn`` last under ``accumulate=True``: within ``gamma_n (|start| + sum
 |x_p|)`` of the exact sum (``n`` the additions, ``gamma_n = n u / (1 - n u)``,
-``u = 2^-24``), no addition flushing a subnormal.  On SM107 with
+``u = 2^-24``), no addition flushing a subnormal.  The grid adds them once
+every unit has stored its sums; the after-loop records ``dynr_late_cf``
+(``cake_jit.BWD_SLAB_FOLD_AT_OVERRIDES``) add a slab's partials in the CTA
+that ran the slab's last unit, after its unit loop, with no grid-wide wait.
+On SM107 with
 ``accumulation="fp32"`` the column slab runs its reduction form instead
 (``cake_jit.BWD_SLAB_DFN``): each unit adds
 its FP32 ``dfn`` sums into ``dfn`` with relaxed reductions when it ends, so
@@ -1064,7 +1069,8 @@ _CALL_VALUES: dict[str, tuple[str, ...]] = {
 # same region, exactly like the source launcher binds an unused parameter.  The
 # backward's atomic fn split takes the transposed layout only; the column slab's
 # fold stores its per-chunk ``dfn`` sums in ``dfn_slot`` and counts the grid's
-# finished units and CTAs in ``slab_cnt``; its reduction form (sm_107a,
+# finished units and CTAs in ``slab_cnt`` (its after-loop form ``dynr_late_cf``
+# counts each slab's arrived units there, one word per slab); its reduction form (sm_107a,
 # ``cake_jit.BWD_SLAB_DFN``) binds neither.
 _FWD_WORKSPACE_VALUES = (
     ("fnp", "fnp"),
@@ -2116,14 +2122,17 @@ def _backward_finish(
     # The atomic fn split writes the transposed operand layout and, without
     # accumulate, zeroes dfn.  The column-slab pass (the dynr record over the
     # one-size chunks, or its slab-fastest _os copy where bwd_slab_order names
-    # "slab", each as its late-draw _late copy where bwd_slab_draw names "late";
-    # no two-size lpt record ships)
+    # "slab", each as its late-draw _late copy where bwd_slab_draw names "late",
+    # and dynr_late as its after-loop _cf copy where bwd_slab_fold_at names
+    # "cta_end"; no two-size lpt record ships)
     # describes the ``[T, 4, H]`` tensors as ``[T, 4H]``, reads the first
     # ``T`` rows of the padded ``dz'`` record, draws its work units from the
     # workspace's self-resetting ticket word, stores each unit's FP32
     # dfn sums in its chunk's slots, folds the slots into dfn across the grid once
     # every unit is done (the self-resetting slab_cnt words count the units and
-    # the CTAs) and folds dscale / dbase from the token owner's rows.  Its
+    # the CTAs; the after-loop _cf copy folds each slab in the CTA that ran the
+    # slab's last unit, its own slab_cnt word counting the slab's units) and
+    # folds dscale / dbase from the token owner's rows.  Its
     # reduction form (sm_107a with accumulation="fp32" outside
     # torch.use_deterministic_algorithms(True): cake_jit.BWD_SLAB_DFN) adds each
     # unit's FP32 dfn sums into dfn with relaxed reductions instead and binds

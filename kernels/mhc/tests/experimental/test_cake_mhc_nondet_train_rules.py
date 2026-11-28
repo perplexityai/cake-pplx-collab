@@ -43,8 +43,11 @@ deterministic registry's records, routes and record scalars of this package's
   late-draw copies of the fold (``BWD_SLAB_DRAW_OVERRIDES``: program key
   ``<program>_late``) ``cake_mhc_train_bwd_slab_fold__dynr_late`` (sm_100a,
   sm_103a), ``cake_mhc_train_bwd_slab_fold__dynr_os_late`` (sm_100a) and
-  ``cake_mhc_train_bwd_slab_fold__dynr_late__h7168`` (sm_100a, sm_103a), and
-  the ``"dep1"`` fn splits ``cake_mhc_train_fn_split_atomic__tv128_dep1`` and
+  ``cake_mhc_train_bwd_slab_fold__dynr_late__h7168`` (sm_100a, sm_103a), the
+  after-loop copies of ``dynr_late`` (``BWD_SLAB_FOLD_AT_OVERRIDES``: program
+  key ``dynr_late_cf``) ``cake_mhc_train_bwd_slab_fold__dynr_late_cf`` (sm_100a,
+  sm_103a) and ``cake_mhc_train_bwd_slab_fold__dynr_late_cf__h7168`` (sm_100a),
+  and the ``"dep1"`` fn splits ``cake_mhc_train_fn_split_atomic__tv128_dep1`` and
   ``__tv128_dep1__h7168`` (sm_100a, sm_103a) and ``__tv128_dep1__h5120``
   (sm_100a) (``FN_SPLIT_CHAIN_OVERRIDES``: each split of a form that ships in
   both chains selects its chain by ``fn_split_bwd_program``); the
@@ -97,11 +100,15 @@ deterministic registry's records, routes and record scalars of this package's
   ``prow``, ``param_rows`` and ``slot_parts``), but this package's own
   column-slab rule (``BWD_SLAB_LPT``, ``BWD_SLAB_LPT_HIDDEN``,
   ``BWD_SLAB_ORDER``, ``BWD_SLAB_ORDER_OVERRIDES``, ``BWD_SLAB_LPT_OVERRIDES``,
-  ``BWD_SLAB_DRAW_OVERRIDES``, ``lpt_chunks``, ``bwd_slab_order``,
-  ``bwd_slab_draw``, ``bwd_slab_atomic_program``, ``slab_plan``) and fn split
+  ``BWD_SLAB_DRAW_OVERRIDES``, ``BWD_SLAB_FOLD_AT_OVERRIDES``, ``lpt_chunks``,
+  ``bwd_slab_order``, ``bwd_slab_draw``, ``bwd_slab_fold_at``,
+  ``bwd_slab_atomic_program``, ``slab_plan``) and fn split
   rule (``FN_SPLIT_CHAIN_OVERRIDES``, ``fn_split_bwd_program``): the draw
   cells of B200 (148 SMs) and GB300 (152 SMs) at 4096 and 7168, whose ``"late"``
   bands are the 64-token tiles where ``k7_chunks`` gives at most one unit per SM,
+  the fold-at cells of B200 at 4096 and 7168 and of GB300 at 4096, whose
+  ``"cta_end"`` bands (the after-loop fold ``dynr_late_cf``; :data:`FOLD_AT_SPANS`)
+  hold token counts where the column slab is ``dynr_late`` alone,
   and the chain cells of B200 at 4096, 5120 and 7168 (``"dep1"`` to 4096 tokens
   at 4096, but not from 1665 to 1728, and at 7168; from 2048 to 4096 tokens at
   5120) and of GB300 at 4096 and 7168 (``"dep1"`` from 4096 to 8192 tokens at
@@ -234,6 +241,10 @@ OWN = {
     "cake_mhc_train_bwd_slab_fold__dynr_late": ("sm_100a", "sm_103a"),
     "cake_mhc_train_bwd_slab_fold__dynr_os_late": ("sm_100a",),
     "cake_mhc_train_bwd_slab_fold__dynr_late__h7168": ("sm_100a", "sm_103a"),
+    # The after-loop copies of the late-draw fold dynr_late (program key ``dynr_late_cf``): on the architectures of a
+    # board cell of BWD_SLAB_FOLD_AT_OVERRIDES at the size with a "cta_end" band (FOLD_AT_CELLS).
+    "cake_mhc_train_bwd_slab_fold__dynr_late_cf": ("sm_100a", "sm_103a"),
+    "cake_mhc_train_bwd_slab_fold__dynr_late_cf__h7168": ("sm_100a",),
     # The "dep1" fn splits of the (architecture, hidden size) pairs with a "dep1" band in a chain cell
     # (FN_SPLIT_CHAIN_OVERRIDES: CHAIN_CELLS): sm_100a at every hidden size, sm_103a at 4096 and 7168, beside the
     # "dep" ones.
@@ -257,6 +268,9 @@ SPLIT_RULE = "fn_split_bwd_program"
 # The late-draw copies of the fold's two records (program keys ``dynr_late`` / ``dynr_os_late``).
 SLAB_LATE = "cake_mhc_train_bwd_slab_fold__dynr_late"
 SLAB_OS_LATE = "cake_mhc_train_bwd_slab_fold__dynr_os_late"
+# The after-loop copy of dynr_late (program key ``dynr_late_cf``: each column slab folded after the unit loop of the
+# CTA that ran the slab's last unit).
+SLAB_LATE_CF = "cake_mhc_train_bwd_slab_fold__dynr_late_cf"
 # The board cells of record of the fold's draw (BWD_SLAB_DRAW_OVERRIDES) and of the fn split's chain
 # (FN_SPLIT_CHAIN_OVERRIDES), keyed (arch, SM count, hidden): B200 (sm_100a with 148 SMs) and GB300 (sm_103a with 152
 # SMs) draw late at 4096 and 7168 on the 64-token tiles where k7_chunks gives at most one unit per SM (one unit per
@@ -310,6 +324,28 @@ RELAY_SWEEP = 65536
 # the B200 chain cell keeps "dep" from 1665 to 1728 tokens (the fold "dynr" with its own draw there).
 DRAW_DROPPED: dict = {}
 CHAIN_DROPPED: dict = {("sm_100a", 148, 4096): ((1665, 1728),)}
+# The board cells of record of the late-draw fold's fold placement (BWD_SLAB_FOLD_AT_OVERRIDES), keyed as DRAW_CELLS:
+# B200 (sm_100a with 148 SMs) at 4096 and 7168 and GB300 (sm_103a with 152 SMs) at 4096 fold after the unit loop
+# ("cta_end": the after-loop record dynr_late_cf) in the token-count spans of FOLD_AT_SPANS (first, last token count,
+# both included), on the grid ("grid") at every other token count.
+FOLD_AT_CELLS = {
+    ("sm_100a", 148, 4096): ((1664, "cta_end"), (1728, "grid"), (2047, "cta_end"), (None, "grid")),
+    ("sm_100a", 148, 7168): (
+        (576, "cta_end"), (640, "grid"), (704, "cta_end"), (768, "grid"), (832, "cta_end"), (960, "grid"),
+        (1024, "cta_end"), (None, "grid"),
+    ),
+    ("sm_103a", 152, 4096): (
+        (384, "cta_end"), (448, "grid"), (768, "cta_end"), (1023, "grid"), (1152, "cta_end"), (None, "grid"),
+    ),
+}  # fmt: skip
+FOLD_AT_SPANS = {
+    ("sm_100a", 148, 4096): ((1, 1664), (1729, 2047)),
+    ("sm_100a", 148, 7168): ((1, 576), (641, 704), (769, 832), (961, 1024)),
+    ("sm_103a", 152, 4096): ((1, 384), (449, 768), (1024, 1152)),
+}
+# The token counts the fold-at sweep reads: every token count up to FOLD_AT_SWEEP, then both ends of every 64-token
+# tile up to DRAW_SPAN.
+FOLD_AT_SWEEP = 8192
 # The token counts the draw-cell tests read: every 64-token tile to 262144 tokens, both ends.
 DRAW_SPAN = 262144
 SLAB = "cake_mhc_train_bwd_slab_fold__dynr"
@@ -345,7 +381,8 @@ FOLD_TAIL = [["buffer", "dfn_slot"], ["buffer", "slab_cnt"], ["parameter", "prow
 # group rows [56, groups] of the ``_trows_dyn`` token owner, 0: the per-CTA rows [G6, 32]; ``param_rows`` their
 # count) and the ``dfn`` slots of the workspace (``slot_parts = min(32, ceil(T / 64))``).
 FOLD_KEYS = ("prow", "param_rows", "slot_parts")
-# The column slab's arrival counts (one uint32 per column slab, at most H / 64 = 112) and the workspace prefix every
+# The column slab's arrival counts (room for one uint32 per column slab, at most H / 64 = 112: the after-loop fold
+# dynr_late_cf counts each slab on its own word, the grid fold uses words 0 and 1) and the workspace prefix every
 # call must find zero and leaves zero: the ticket region (256 bytes) and the arrival counts (512 bytes).
 SLAB_CNT_WORDS = 128
 ZERO_PREFIX_BYTES = 768
@@ -874,6 +911,22 @@ def _draw_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
     return ((None, "ahead"),)
 
 
+def _fold_at_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
+    """The fold-placement bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` reads at call
+    time: the cell of ``BWD_SLAB_FOLD_AT_OVERRIDES`` under the exact key ``(arch, sm, hidden)``, else ``"grid"``
+    everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_FOLD_AT_OVERRIDES:
+        return nd.BWD_SLAB_FOLD_AT_OVERRIDES[key]
+    return ((None, "grid"),)
+
+
+def _fold_at_want(key: tuple, T: int) -> str:
+    """The fold placement of the cell ``key`` at ``T`` by :data:`FOLD_AT_SPANS`: ``"cta_end"`` inside a span,
+    ``"grid"`` everywhere else (and on every board without a cell)."""
+    return "cta_end" if any(lo <= T <= hi for lo, hi in FOLD_AT_SPANS.get(key, ())) else "grid"
+
+
 def _slab(hidden: int = HIDDEN) -> str:
     """The column slab's ``dynr`` record of ``hidden``."""
     return SLAB + _suffix(hidden)
@@ -882,6 +935,11 @@ def _slab(hidden: int = HIDDEN) -> str:
 def _slab_late(hidden: int = HIDDEN) -> str:
     """The column slab's late-draw ``dynr_late`` record of ``hidden``."""
     return SLAB_LATE + _suffix(hidden)
+
+
+def _slab_late_cf(hidden: int = HIDDEN) -> str:
+    """The column slab's after-loop ``dynr_late_cf`` record of ``hidden``."""
+    return SLAB_LATE_CF + _suffix(hidden)
 
 
 def _slab_os_late(hidden: int = HIDDEN) -> str:
@@ -916,15 +974,17 @@ def _lpt_os(hidden: int = HIDDEN) -> str:
 
 def _slabs(arch: str, hidden: int = HIDDEN) -> list[str]:
     """The column slab's records on the ``bwd_finish`` route of ``arch`` at ``hidden``, in route order: ``dynr``,
-    ``dynr_late``, ``dynr_red``, ``lpt``, ``dynr_os``, ``dynr_os_late``, ``dynr_os_red``, ``lpt_os``, each where the
-    architecture has the record of the size (a size's ``_os`` record exists only where some architecture's
-    ``BWD_SLAB_ORDER`` of the size has a ``"slab"`` band; a reduction form only where the architecture's ``dfn`` form
-    of record is ``"red"``; a late-draw copy only where a draw cell routes it)."""
+    ``dynr_late``, ``dynr_late_cf``, ``dynr_red``, ``lpt``, ``dynr_os``, ``dynr_os_late``, ``dynr_os_red``,
+    ``lpt_os``, each where the architecture has the record of the size (a size's ``_os`` record exists only where
+    some architecture's ``BWD_SLAB_ORDER`` of the size has a ``"slab"`` band; a reduction form only where the
+    architecture's ``dfn`` form of record is ``"red"``; a late-draw copy only where a draw cell routes it, its
+    after-loop copy only where a fold-at cell routes it)."""
     return [
         name
         for name in (
             _slab(hidden),
             _slab_late(hidden),
+            _slab_late_cf(hidden),
             _red(hidden),
             _lpt(hidden),
             _slab_os(hidden),
@@ -994,14 +1054,18 @@ def _program_at(
     """The column slab's program at ``T`` under the tables read at call time: ``lpt`` where ``lpt_chunks`` gives a
     geometry, else ``dynr``; ``_os`` appended where the board's unit-order band of ``T`` (:func:`_order_cell`) is
     ``"slab"``; ``_red`` appended where :func:`_dfn_suffix` names it; ``_late`` appended to the fold ``dynr`` /
-    ``dynr_os`` where the board's draw band of ``T`` (:func:`_draw_cell`) is ``"late"``."""
+    ``dynr_os`` where the board's draw band of ``T`` (:func:`_draw_cell`) is ``"late"``, then ``_cf`` where the
+    board's fold-at band of ``T`` (:func:`_fold_at_cell`) is ``"cta_end"``."""
     base = "lpt" if nd.lpt_chunks(T, sm, arch, hidden=hidden) else "dynr"
     order = _band_at(T, _order_cell(arch, sm, hidden))
     red = _dfn_suffix(arch, base, deterministic_algorithms)
     late = (
         base == "dynr" and not red and _band_at(T, _draw_cell(arch, sm, hidden)) == "late"
     )
-    return base + ("_os" if order == "slab" else "") + red + ("_late" if late else "")
+    cf = late and _band_at(T, _fold_at_cell(arch, sm, hidden)) == "cta_end"
+    return (
+        base + ("_os" if order == "slab" else "") + red + ("_late" if late else "") + ("_cf" if cf else "")
+    )
 
 
 def _record_of(program: str, hidden: int = HIDDEN) -> str:
@@ -1015,6 +1079,7 @@ def _record_of(program: str, hidden: int = HIDDEN) -> str:
         "dynr_os_red": RED_OS,
         "dynr_late": SLAB_LATE,
         "dynr_os_late": SLAB_OS_LATE,
+        "dynr_late_cf": SLAB_LATE_CF,
     }
     return names[program] + _suffix(hidden)
 
@@ -1167,7 +1232,9 @@ def test_own_records_keep_the_deterministic_launch() -> None:
     parameters, launch and chunk rule) under its own name and program key, on the architectures of that record whose
     ``BWD_SLAB_ORDER`` of the size, or a board cell of ``BWD_SLAB_ORDER_OVERRIDES`` at the size, has a ``"slab"``
     band.  On sm_107a each ``dynr`` / ``dynr_os`` record of a size has its reduction form (program ``<program>_red``):
-    the record without ``dfn_slot``, ``slab_cnt`` and ``prow``, under its own name."""
+    the record without ``dfn_slot``, ``slab_cnt`` and ``prow``, under its own name.  The late-draw copy of a fold
+    record (program ``<program>_late``) is that record under its own name and program key, and so is the after-loop
+    copy of ``dynr_late`` (program ``dynr_late_cf``) of the late-draw record."""
     for name, arches in OWN.items():
         record = nd.MODULES[name]
         hidden = record["hidden"]
@@ -1230,6 +1297,25 @@ def test_own_records_keep_the_deterministic_launch() -> None:
                 "select_rule": {**reference["select_rule"], "program": program},
             }, name
     assert lates == len([n for n in OWN if n.removesuffix(_suffix(7168)).endswith("_late")]) == 3, lates
+    # the after-loop copy of the late-draw dynr_late: that record under its own name and program key ``dynr_late_cf``
+    cfs = 0
+    for hidden in HIDDEN_SIZES:
+        base, name = _slab_late(hidden), _slab_late_cf(hidden)
+        if name not in OWN:
+            assert name not in nd.MODULES, name
+            continue
+        cfs += 1
+        record, reference = nd.MODULES[name], nd.MODULES[base]
+        assert set(record["arches"]) <= set(reference["arches"]), name
+        assert record == {
+            **reference,
+            "arches": record["arches"],
+            "kernel": name,
+            "kernel_symbol": f"kernel_{name}",
+            "library": name,
+            "select_rule": {**reference["select_rule"], "program": "dynr_late_cf"},
+        }, name
+    assert cfs == len([n for n in OWN if n.removesuffix(_suffix(7168)).endswith("_cf")]) == 2, cfs
     for arch in det.ARCHES:
         for hidden in _arch_sizes(arch):
             what = (arch, hidden)
@@ -1620,13 +1706,15 @@ def _possible_programs(arch: str, hidden: int) -> set[str]:
     and its calibration band are constant, ``dynr`` (the screen may pick no geometry) and ``lpt`` where the
     calibration is not ``None``, each with ``_os`` where the order is ``"slab"``; where the architecture's ``dfn``
     form (``BWD_SLAB_DFN``) is ``"red"`` each ``dynr`` program also with ``_red`` (the fold stays possible: a call
-    under ``torch.use_deterministic_algorithms(True)`` runs it)."""
+    under ``torch.use_deterministic_algorithms(True)`` runs it); where the board's draw band is ``"late"`` the
+    late-draw program, with ``_cf`` where its fold-at band is ``"cta_end"``."""
     boards = {None} | {
         sm
         for cells in (
             nd.BWD_SLAB_ORDER_OVERRIDES,
             nd.BWD_SLAB_LPT_OVERRIDES,
             nd.BWD_SLAB_DRAW_OVERRIDES,
+            nd.BWD_SLAB_FOLD_AT_OVERRIDES,
         )
         for a, sm, h in cells
         if (a, h) == (arch, hidden)
@@ -1634,15 +1722,16 @@ def _possible_programs(arch: str, hidden: int) -> set[str]:
     programs = set()
     for sm in boards:
         order, entry = _order_cell(arch, sm, hidden), _lpt_cell(arch, sm, hidden)
-        draw = _draw_cell(arch, sm, hidden)
+        draw, fold = _draw_cell(arch, sm, hidden), _fold_at_cell(arch, sm, hidden)
         bands = entry if entry is not None and isinstance(entry[0], tuple) else ()
-        edges = sorted({t for t, _ in (*order, *bands, *draw) if t is not None})
+        edges = sorted({t for t, _ in (*order, *bands, *draw, *fold) if t is not None})
         for T in (1, *(t + 1 for t in edges)):
             suffix = "_os" if _band_at(T, order) == "slab" else ""
             programs.add("dynr" + suffix)
             programs.add("dynr" + suffix + _dfn_suffix(arch, "dynr"))
             if _band_at(T, draw) == "late":
-                programs.add("dynr" + suffix + "_late")
+                cf = "_cf" if _band_at(T, fold) == "cta_end" else ""
+                programs.add("dynr" + suffix + "_late" + cf)
             if _calibration_at(entry, T) is not None:
                 programs.add("lpt" + suffix)
     return programs
@@ -1656,7 +1745,10 @@ def test_slab_tables_route_every_program_they_name() -> None:
     (a program without one would select no column slab), one record per program; and every ``_os`` record on the
     route is one they can name: ``dynr_os`` (and ``dynr_os_red``) needs a ``"slab"`` band of the size, ``lpt_os`` a
     calibration band other than ``None`` that overlaps one on the same board; every reduction form on the route is
-    one they can name too (``_red``: the architecture's ``dfn`` form is ``"red"``).  A size an architecture does not
+    one they can name too (``_red``: the architecture's ``dfn`` form is ``"red"``), and so is every late-draw or
+    after-loop record, except that a late-draw ``dynr_late`` whose after-loop copy they name stays routed as the
+    record that copy is made from (on B200 every chunk-order ``"late"`` band at 4096 and every one at 7168 is a
+    ``"cta_end"`` band, so its board selects the copy alone).  A size an architecture does not
     route has ``"chunk"`` bands alone (a ``"slab"`` band would name a slab-fastest program that has no record there)."""
     for hidden, by_arch in nd.BWD_SLAB_ORDER.items():
         for arch, bands in by_arch.items():
@@ -1684,9 +1776,13 @@ def test_slab_tables_route_every_program_they_name() -> None:
             for program, name in routed.items():
                 assert name == _record_of(program, hidden), (what, name)
                 if program.removesuffix("_red").endswith("_os") or program.endswith(
-                    ("_red", "_late")
+                    ("_red", "_late", "_cf")
                 ):
-                    assert program in possible, (what, name, sorted(possible))
+                    assert program in possible or f"{program}_cf" in possible, (
+                        what,
+                        name,
+                        sorted(possible),
+                    )
                     checked += 1
     assert checked
 
@@ -2386,10 +2482,12 @@ _OWN_RULES = (
     "BWD_SLAB_ORDER_OVERRIDES",
     "BWD_SLAB_LPT_OVERRIDES",
     "BWD_SLAB_DRAW_OVERRIDES",
+    "BWD_SLAB_FOLD_AT_OVERRIDES",
     "FN_SPLIT_CHAIN_OVERRIDES",
     "lpt_chunks",
     "bwd_slab_order",
     "bwd_slab_draw",
+    "bwd_slab_fold_at",
     "bwd_slab_atomic_program",
     "fn_split_bwd_program",
     "slab_plan",
@@ -2690,7 +2788,8 @@ def test_two_size_rule(arch: str, sm: int, hidden: int, calibration: str) -> Non
     ``dynr``, with ``_os``
     where the board's unit-order band (:func:`_order_cell`: the size's ``BWD_SLAB_ORDER``, or the board's cell) is
     ``"slab"`` (``dynr`` with ``_red`` on an architecture whose ``dfn`` form is ``"red"``: :func:`_dfn_suffix`, and
-    the fold ``dynr`` / ``dynr_os`` with ``_late`` in a ``"late"`` band of the board's draw cell: :func:`_draw_cell`),
+    the fold ``dynr`` / ``dynr_os`` with ``_late`` in a ``"late"`` band of the board's draw cell: :func:`_draw_cell`,
+    then ``_cf`` in a ``"cta_end"`` band of its fold-at cell: :func:`_fold_at_cell`),
     and the selection holds that one column-slab record of the size; ``slab_plan`` is the geometry, else
     the one-size chunks of ``host_plan``.  A geometry is 64-token multiples, ``1 <= p_big <= P <= 32``, big chunks
     within six tiles under the one-size chunks, covering the tokens: two sizes (the big chunks leave tokens, a smaller
@@ -2718,9 +2817,10 @@ def test_two_size_rule(arch: str, sm: int, hidden: int, calibration: str) -> Non
                 base = "lpt" if geometry else "dynr"
                 red = _dfn_suffix(arch, base)
                 late = base == "dynr" and not red and _band_at(T, _draw_cell(arch, sm, hidden)) == "late"
+                cf = late and _band_at(T, _fold_at_cell(arch, sm, hidden)) == "cta_end"
                 assert program == base + ("_os" if order == "slab" else "") + red + (
                     "_late" if late else ""
-                ), what
+                ) + ("_cf" if cf else ""), what
                 names = nd.selected_modules(
                     arch, hidden, "bwd_finish", rows=T, sm_count=sm
                 )
@@ -2777,7 +2877,8 @@ def test_two_size_rule_fires_where_calibrated(arch: str, sm: int, fires: dict) -
     the deterministic column slab without a failing test.  The program is ``dynr`` / ``dynr_os``, ``_os`` exactly
     where the board's unit-order band (:func:`_order_cell`) is ``"slab"``, and ``_red`` after it exactly where the
     architecture's ``dfn`` form is ``"red"``: on sm_107a with 212 SMs ``dynr_red`` at 1024 and 1536, ``dynr_os_red``
-    from 2048; ``_late`` after the fold exactly in a ``"late"`` band of the board's draw cell (:func:`_draw_cell`)."""
+    from 2048; ``_late`` after the fold exactly in a ``"late"`` band of the board's draw cell (:func:`_draw_cell`),
+    then ``_cf`` exactly in a ``"cta_end"`` band of its fold-at cell (:func:`_fold_at_cell`)."""
     _clear_plans()
     try:
         got = {T: nd.lpt_chunks(T, sm, arch) for T in BENCH_T}
@@ -2797,9 +2898,11 @@ def test_two_size_rule_fires_where_calibrated(arch: str, sm: int, fires: dict) -
             and not program.startswith("lpt")
             and _band_at(T, _draw_cell(arch, sm)) == "late"
         )
-        assert program.endswith("_late") == late, (T, program)
+        cf = late and _band_at(T, _fold_at_cell(arch, sm)) == "cta_end"
+        assert program.removesuffix("_cf").endswith("_late") == late, (T, program)
+        assert program.endswith("_cf") == cf, (T, program)
         assert (
-            program.removesuffix("_red").removesuffix("_late").endswith("_os")
+            program.removesuffix("_cf").removesuffix("_red").removesuffix("_late").endswith("_os")
             == slab_order
         ), (T, program)
     if (arch, sm) == ("sm_107a", 212):
@@ -3052,8 +3155,9 @@ def test_column_slab_rule_without_a_calibration_of_the_size(
     ``BWD_SLAB_ORDER`` or the board's cell: :func:`_order_cell`, is ``"slab"``) at every token count.  With
     ``_lpt_plan`` replaced by a function that raises (the rule never runs the screen there), at the token counts of
     record, of ``LPT_SWEEP`` and of ``LPT_HIDDEN_T``: ``lpt_chunks`` is ``None`` and ``bwd_slab_atomic_program``
-    ``dynr`` / ``dynr_os`` (with ``_red`` where the architecture's ``dfn`` form is ``"red"``, and ``_late`` in a
-    ``"late"`` band of the board's draw cell: :func:`_draw_cell`); ``slab_plan`` is the
+    ``dynr`` / ``dynr_os`` (with ``_red`` where the architecture's ``dfn`` form is ``"red"``, ``_late`` in a
+    ``"late"`` band of the board's draw cell: :func:`_draw_cell`, then ``_cf`` in a ``"cta_end"`` band of its
+    fold-at cell: :func:`_fold_at_cell`); ``slab_plan`` is the
     one-size chunks of ``k7_chunks`` at the size (``P`` and the rows per chunk of the deterministic ``host_plan`` of
     the size: both backwards sum the partials of the same chunks); where
     the architecture routes the size the ``bwd_finish`` selection holds that record of the size.  The order of some
@@ -3074,8 +3178,9 @@ def test_column_slab_rule_without_a_calibration_of_the_size(
         by_cell += order != _band_at(T, nd.BWD_SLAB_ORDER[hidden][arch])
         red = _dfn_suffix(arch, "dynr")
         late = not red and _band_at(T, _draw_cell(arch, sm, hidden)) == "late"
+        cf = late and _band_at(T, _fold_at_cell(arch, sm, hidden)) == "cta_end"
         program = (
-            "dynr" + ("_os" if order == "slab" else "") + red + ("_late" if late else "")
+            "dynr" + ("_os" if order == "slab" else "") + red + ("_late" if late else "") + ("_cf" if cf else "")
         )
         assert nd.bwd_slab_atomic_program(T, sm, arch, hidden) == program, what
         plan = det.host_plan(T, sm, arch, hidden)
@@ -3627,15 +3732,20 @@ def test_relay_sweep(arch: str, sm: int | None) -> None:
 def test_draw_and_chain_cells_change_only_their_board(
     arch: str, sm: int, deterministic_algorithms: bool, monkeypatch
 ) -> None:
-    """The draw and chain cells of record change the ``bwd_finish`` selection of their own board alone: on every board
-    of :data:`CELL_BOARDS`, at every hidden size the architecture routes, at the token counts of record and on both
-    sides of every band edge of the cells, with ``torch.use_deterministic_algorithms(True)`` and without, the selection
-    equals the one with both tables emptied -- except on a cell's board in its bands: in a ``"late"`` band the column
-    slab is the late-draw copy of the record selected without the cells (``dynr`` / ``dynr_os`` of the size), in a
-    ``"dep1"`` band the fn split is the ``"dep1"`` copy of the ``"dep"`` split, every other record the same."""
+    """The draw, fold-at and chain cells of record change the ``bwd_finish`` selection of their own board alone: on
+    every board of :data:`CELL_BOARDS`, at every hidden size the architecture routes, at the token counts of record
+    and on both sides of every band edge of the cells, with ``torch.use_deterministic_algorithms(True)`` and without,
+    the selection equals the one with the three tables emptied -- except on a cell's board in its bands: in a
+    ``"late"`` band the column slab is the late-draw copy of the record selected without the cells (``dynr`` /
+    ``dynr_os`` of the size) and, in a ``"cta_end"`` band too, the after-loop copy of the late-draw ``dynr_late``; in
+    a ``"dep1"`` band the fn split is the ``"dep1"`` copy of the ``"dep"`` split, every other record the same."""
     edges = {
         t + side
-        for cells in (nd.BWD_SLAB_DRAW_OVERRIDES, nd.FN_SPLIT_CHAIN_OVERRIDES)
+        for cells in (
+            nd.BWD_SLAB_DRAW_OVERRIDES,
+            nd.BWD_SLAB_FOLD_AT_OVERRIDES,
+            nd.FN_SPLIT_CHAIN_OVERRIDES,
+        )
         for cell in cells.values()
         for t, _ in cell
         if t is not None
@@ -3659,6 +3769,7 @@ def test_draw_and_chain_cells_change_only_their_board(
 
     shipped = selection()
     monkeypatch.setattr(nd, "BWD_SLAB_DRAW_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_FOLD_AT_OVERRIDES", {})
     monkeypatch.setattr(nd, "FN_SPLIT_CHAIN_OVERRIDES", {})
     without = selection()
     changed, expected = set(), set()
@@ -3666,10 +3777,14 @@ def test_draw_and_chain_cells_change_only_their_board(
         key, base = (arch, sm, hidden), list(without[hidden, T])
         late = key in DRAW_CELLS and _band_at(T, DRAW_CELLS[key]) == "late"
         relay = key in CHAIN_CELLS and _band_at(T, CHAIN_CELLS[key]) == "dep1"
+        cf = late and key in FOLD_AT_CELLS and _band_at(T, FOLD_AT_CELLS[key]) == "cta_end"
         if late:
             copies = {_slab(hidden): _slab_late(hidden), _slab_os(hidden): _slab_os_late(hidden)}
             assert base[-1] in copies, (hidden, T, base)
             base[-1] = copies[base[-1]]
+        if cf:
+            assert base[-1] == _slab_late(hidden), (hidden, T, base)
+            base[-1] = _slab_late_cf(hidden)
         if relay:
             dep, dep1 = _atomic_splits(arch, hidden)
             base[base.index(dep)] = dep1
@@ -3679,20 +3794,21 @@ def test_draw_and_chain_cells_change_only_their_board(
         if late or relay:
             expected.add((hidden, T))
     assert changed == expected, sorted(changed ^ expected)[:10]
-    boards = {(a, s) for a, s, _h in (*DRAW_CELLS, *CHAIN_CELLS)}
+    boards = {(a, s) for a, s, _h in (*DRAW_CELLS, *FOLD_AT_CELLS, *CHAIN_CELLS)}
     assert bool(changed) == ((arch, sm) in boards), (arch, sm)
 
 
 @pytest.mark.cpu_only
-@pytest.mark.parametrize("key", sorted({*DRAW_CELLS, *CHAIN_CELLS}))
+@pytest.mark.parametrize("key", sorted({*DRAW_CELLS, *FOLD_AT_CELLS, *CHAIN_CELLS}))
 def test_cell_edges_select_their_records(key: tuple) -> None:
-    """On a cell's board, on both sides of every band edge of its draw and chain cells (and at 1 token), the
+    """On a cell's board, on both sides of every band edge of its draw, fold-at and chain cells (and at 1 token), the
     ``bwd_finish`` selection holds one fn split and one column slab: the column slab of :func:`_program_at` (the
-    late-draw copy in a ``"late"`` band) and the fn split of :func:`_split_at` (the ``"dep1"`` copy in a ``"dep1"``
-    band), with and without ``torch.use_deterministic_algorithms(True)`` (the late draw keeps the fold, so both select
+    late-draw copy in a ``"late"`` band, its after-loop copy in a ``"cta_end"`` band) and the fn split of
+    :func:`_split_at` (the ``"dep1"`` copy in a ``"dep1"`` band), with and without
+    ``torch.use_deterministic_algorithms(True)`` (the late draw and the after-loop fold keep the fold, so both select
     the same records)."""
     arch, sm, hidden = key
-    cells = [c[key] for c in (DRAW_CELLS, CHAIN_CELLS) if key in c]
+    cells = [c[key] for c in (DRAW_CELLS, FOLD_AT_CELLS, CHAIN_CELLS) if key in c]
     edges = {t + side for cell in cells for t, _ in cell if t is not None for side in (0, 1)}
     seen = set()
     for T in sorted({1, *edges}):
@@ -3706,9 +3822,185 @@ def test_cell_edges_select_their_records(key: tuple) -> None:
             assert splits == [_split_at(T, sm, arch, hidden)], (T, flag, names)
             seen |= {*slabs, *splits}
     if key in DRAW_CELLS:
-        assert seen & {_slab_late(hidden), _slab_os_late(hidden)}, seen
+        assert seen & {_slab_late(hidden), _slab_os_late(hidden), _slab_late_cf(hidden)}, seen
+    if key in FOLD_AT_CELLS:
+        assert _slab_late_cf(hidden) in seen, seen
     if key in CHAIN_CELLS:
         assert _atomic_splits(arch, hidden)[1] in seen, seen
+
+
+@pytest.mark.cpu_only
+def test_fold_at_cells_of_record() -> None:
+    """``BWD_SLAB_FOLD_AT_OVERRIDES`` is the fold-at cells of record (:data:`FOLD_AT_CELLS`), exported and well formed:
+    each key ``(arch, sm, hidden)`` is a key of a draw cell, each cell token-count bands of ``"grid"`` /
+    ``"cta_end"`` closed by ``"grid"``, and its ``"cta_end"`` bands are the spans of :data:`FOLD_AT_SPANS`.  At 1 token,
+    at both ends of every span and at their outside neighbours, ``bwd_slab_fold_at`` reads the cell with its board's
+    SM count, and ``"grid"`` without an SM count and with another one; a cell naming another value is a
+    ``ValueError``."""
+    assert nd.BWD_SLAB_FOLD_AT_OVERRIDES == FOLD_AT_CELLS
+    assert {"BWD_SLAB_FOLD_AT_OVERRIDES", "bwd_slab_fold_at"} <= set(nd.__all__)
+    assert set(FOLD_AT_CELLS) == set(FOLD_AT_SPANS) and set(FOLD_AT_CELLS) <= set(DRAW_CELLS)
+    for key, cell in nd.BWD_SLAB_FOLD_AT_OVERRIDES.items():
+        arch, sm, hidden = key
+        assert arch in nd.ARCHES and type(sm) is int and sm > 0, key
+        assert type(hidden) is int and hidden in nd.supported_hidden_sizes(arch), key
+        assert _valid_bands(cell, lambda value: value in ("grid", "cta_end")), (key, cell)
+        assert cell[-1] == (None, "grid"), key
+        spans, lower = [], 1
+        for upper, value in cell[:-1]:
+            if value == "cta_end":
+                spans.append((lower, upper))
+            lower = upper + 1
+        assert tuple(spans) == FOLD_AT_SPANS[key], (key, spans)
+        ends = {T + side for span in spans for T in span for side in (-1, 0, 1)}
+        for T in sorted(t for t in {1, *ends} if t > 0):
+            want = _fold_at_want(key, T)
+            assert _band_at(T, cell) == want, (key, T)
+            assert nd.bwd_slab_fold_at(T, arch, hidden, sm_count=sm) == want, (key, T)
+            for other in (None, sm - 4, sm + 4):
+                assert nd.bwd_slab_fold_at(T, arch, hidden, sm_count=other) == "grid", (key, other, T)
+        for lo, hi in spans:
+            assert _fold_at_want(key, lo) == _fold_at_want(key, hi) == "cta_end", (key, lo, hi)
+            assert _fold_at_want(key, hi + 1) == "grid", (key, hi)
+            assert lo == 1 or _fold_at_want(key, lo - 1) == "grid", (key, lo)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(nd.BWD_SLAB_FOLD_AT_OVERRIDES, ("sm_100a", 148, HIDDEN), ((None, "loop"),))
+        with pytest.raises(ValueError, match="names the fold placement"):
+            nd.bwd_slab_fold_at(1, "sm_100a", HIDDEN, sm_count=148)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("deterministic_algorithms", (False, True))
+def test_fold_at_bands_hold_late_draw_cells(deterministic_algorithms: bool) -> None:
+    """Every token count of every ``"cta_end"`` span of :data:`FOLD_AT_SPANS` is a one-unit cell of the late-draw
+    ``dynr_late`` on its board: ``k7_chunks`` at the board's SM count and hidden size gives at most one unit per SM,
+    the draw band is ``"late"``, the unit order ``"chunk"`` and no two-size geometry fires, so the column-slab rule
+    names ``dynr_late_cf`` there, with and without ``torch.use_deterministic_algorithms(True)``, and ``dynr_late``
+    with the fold-at table emptied; at the outside neighbours of every span it names no after-loop program."""
+    for key, spans in FOLD_AT_SPANS.items():
+        arch, sm, hidden = key
+        for lo, hi in spans:
+            for T in range(lo, hi + 1):
+                assert nd.k7_chunks(T, sm, hidden=hidden)[1] <= sm, (key, T)
+                assert _band_at(T, _draw_cell(arch, sm, hidden)) == "late", (key, T)
+                assert _band_at(T, _order_cell(arch, sm, hidden)) == "chunk", (key, T)
+                assert nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T)
+                got = nd.bwd_slab_atomic_program(
+                    T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms
+                )
+                assert got == "dynr_late_cf", (key, T, got)
+            for T in (lo - 1, hi + 1):
+                if T > 0 and _fold_at_want(key, T) == "grid":
+                    got = nd.bwd_slab_atomic_program(
+                        T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms
+                    )
+                    assert not got.endswith("_cf"), (key, T, got)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(nd, "BWD_SLAB_FOLD_AT_OVERRIDES", {})
+        for (arch, sm, hidden), spans in FOLD_AT_SPANS.items():
+            for lo, hi in spans:
+                for T in (lo, hi):
+                    got = nd.bwd_slab_atomic_program(
+                        T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms
+                    )
+                    assert got == "dynr_late", (arch, sm, hidden, T, got)
+
+
+@pytest.mark.cpu_only
+def test_fold_at_records_ship_where_the_cells_route_them() -> None:
+    """The after-loop record of a size ships on exactly the architectures of the size's fold-at cells with a
+    ``"cta_end"`` band, and the ``bwd_finish`` route of each of them holds it right after the size's late-draw
+    ``dynr_late`` record; a size without such a cell (5120, and sm_103a at 7168) has no after-loop record on its
+    routes."""
+    for hidden in HIDDEN_SIZES:
+        name = _slab_late_cf(hidden)
+        arches = {
+            arch
+            for (arch, _sm, size), cell in nd.BWD_SLAB_FOLD_AT_OVERRIDES.items()
+            if size == hidden and any(value == "cta_end" for _t, value in cell)
+        }
+        assert set(OWN.get(name, ())) == arches, (name, sorted(arches))
+        assert (name in nd.MODULES) == bool(arches), name
+        for arch in det.ARCHES:
+            if hidden not in _arch_sizes(arch):
+                continue
+            route = list(nd.route_modules(arch, hidden, "bwd_finish"))
+            if arch in arches:
+                assert route[route.index(_slab_late(hidden)) + 1] == name, (arch, hidden)
+            else:
+                assert name not in route, (arch, hidden)
+            for kind in nd.HANDOFF_KINDS if hidden in nd.handoff_hidden_sizes(arch) else ():
+                assert name not in nd.route_modules(arch, hidden, kind), (arch, hidden, kind)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("deterministic_algorithms", (False, True))
+@pytest.mark.parametrize(
+    ("arch", "sm"), (*CELL_BOARDS, *((arch, None) for arch in det.ARCHES))
+)
+def test_fold_at_sweep(arch: str, sm: int | None, deterministic_algorithms: bool) -> None:
+    """On every board of :data:`CELL_BOARDS` and without an SM count, at every hidden size the architecture routes,
+    with ``torch.use_deterministic_algorithms(True)`` and without, ``bwd_slab_atomic_program`` names ``dynr_late_cf``
+    exactly at the token counts of the board's ``"cta_end"`` spans (:data:`FOLD_AT_SPANS`) and, at every other token
+    count, the program it names with ``BWD_SLAB_FOLD_AT_OVERRIDES`` emptied (inside a span that program is
+    ``dynr_late``): every token count up to :data:`FOLD_AT_SWEEP`, then both ends of every 64-token tile up to
+    :data:`DRAW_SPAN`."""
+    tiles = range(FOLD_AT_SWEEP // 64 + 1, DRAW_SPAN // 64 + 1)
+    token_counts = (
+        *range(1, FOLD_AT_SWEEP + 1),
+        *(T for tile in tiles for T in (64 * tile - 63, 64 * tile)),
+    )
+
+    def programs() -> dict:
+        return {
+            (hidden, T): nd.bwd_slab_atomic_program(
+                T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms
+            )
+            for hidden in _arch_sizes(arch)
+            for T in token_counts
+        }
+
+    shipped = programs()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(nd, "BWD_SLAB_FOLD_AT_OVERRIDES", {})
+        without = programs()
+    moved = 0
+    for (hidden, T), program in shipped.items():
+        key = (arch, sm, hidden)
+        if _fold_at_want(key, T) == "cta_end":
+            assert (program, without[hidden, T]) == ("dynr_late_cf", "dynr_late"), (key, T, program)
+            moved += 1
+        else:
+            assert program == without[hidden, T] and not program.endswith("_cf"), (key, T, program)
+    want = sum(
+        hi - lo + 1
+        for (a, s, _h), spans in FOLD_AT_SPANS.items()
+        if (a, s) == (arch, sm)
+        for lo, hi in spans
+    )
+    assert moved == want, (arch, sm, moved, want)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("deterministic_algorithms", (False, True))
+@pytest.mark.parametrize("key", sorted(FOLD_AT_CELLS))
+def test_fold_at_route_plans_bind_the_after_loop_record(
+    monkeypatch, key: tuple, deterministic_algorithms: bool
+) -> None:
+    """The route plans of the backward on a fold-at cell's board (the device's SM count, architecture and module
+    loader replaced: nothing is built or launched), at both ends of every ``"cta_end"`` span and their outside
+    neighbours, with ``torch.use_deterministic_algorithms(True)`` and without: the one column-slab launch is the
+    after-loop record ``dynr_late_cf`` of the size inside a span and never outside one
+    (:func:`_route_plan_slabs`: the record ``bwd_slab_atomic_program`` names)."""
+    arch, sm, hidden = key
+    ends = {T + side for span in FOLD_AT_SPANS[key] for T in span for side in (-1, 0, 1)}
+    token_counts = tuple(sorted(T for T in ends if T > 0))
+    found = _route_plan_slabs(
+        monkeypatch, arch, hidden, sm, token_counts, deterministic_algorithms
+    )
+    for T, (name, lpt) in found.items():
+        assert lpt is None, (key, T)
+        assert (name == _slab_late_cf(hidden)) == (_fold_at_want(key, T) == "cta_end"), (key, T, name)
 
 
 # A test table for the lookup of the board cells, which reads the cells of the exact key (arch, SM count, hidden
@@ -3745,7 +4037,8 @@ def test_slab_override_lookup(monkeypatch) -> None:
     SM count or architecture, no SM count -- reads ``BWD_SLAB_ORDER`` / ``BWD_SLAB_LPT``, and the keys with ``None``
     match nothing (:data:`SLAB_PRECEDENCE`).  ``bwd_slab_atomic_program`` and ``lpt_chunks`` pass the SM count:
     ``_os`` exactly where the order read is ``"slab"``, no geometry where the calibration read is ``None``, ``_late``
-    after the fold in a ``"late"`` band of the board's draw cell (:func:`_draw_cell`).  An error
+    after the fold in a ``"late"`` band of the board's draw cell (:func:`_draw_cell`), then ``_cf`` in a
+    ``"cta_end"`` band of its fold-at cell (:func:`_fold_at_cell`).  An error
     names what it read (the cell's key, or the table, architecture and size), and ``sm_count`` is a keyword: as a
     fourth positional argument it is a ``TypeError``, never a value bound to another parameter."""
     monkeypatch.setattr(nd, "BWD_SLAB_ORDER_OVERRIDES", SLAB_PRECEDENCE_ORDER)
@@ -3775,9 +4068,10 @@ def test_slab_override_lookup(monkeypatch) -> None:
             base = "lpt" if geometry else "dynr"
             red = _dfn_suffix(arch, base)
             late = base == "dynr" and not red and _band_at(T, _draw_cell(arch, sm)) == "late"
+            cf = late and _band_at(T, _fold_at_cell(arch, sm)) == "cta_end"
             assert program == base + ("_os" if order == "slab" else "") + red + (
                 "_late" if late else ""
-            ), what
+            ) + ("_cf" if cf else ""), what
     assert on_212 == [
         ("slab", None),
         ("slab", None),
