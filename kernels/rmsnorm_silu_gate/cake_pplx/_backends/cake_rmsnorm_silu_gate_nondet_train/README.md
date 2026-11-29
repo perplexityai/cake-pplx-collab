@@ -317,7 +317,7 @@ program of 0.2.19; packed rows from the long cut run `rep_long` in both):
 | `sm_100a` | `x` and `z` both sliced, 3 heads (`SLICED_FEW3_LAYOUT`) | `fwd` past 700 (other layouts) | `layout_pipe` 701-1500, `fwd` past it |
 | `sm_100a` | `x` broadcast over the heads (`BCASTH_LAYOUT`) | `fwd` 701-1249, `layout_pipe` 1250-1500, `fwd` past it | `fwd` 701-1199, `layout_pipe` 1200-1600, `fwd` past it |
 | `sm_103a` | gate of more than one head sliced from a projection (`PROJECTION_LAYOUT`) | `xlong` up to 624, `layout_pipe` 625-2000 | `xlong` up to 623, `layout_pipe` 624-2000 |
-| `sm_103a` | whole-token rows of more heads (`SLICED_HEADS_LAYOUT`) | `xlong` up to 649, `layout_pipe` 650-1750, `fwd` past it | `xlong` up to 620, `layout_pipe` 621-1850, `fwd` past it |
+| `sm_103a` | whole-token rows of more heads (`SLICED_HEADS_LAYOUT`) | `xlong` up to 649, `layout_pipe` 650-1750, `fwd` past it | `xlong` up to 630, `layout_pipe` 631-1850, `fwd` past it |
 | `sm_103a` | `x` and `z` both sliced, 2 heads (`SLICED_FEW_LAYOUT`); padded heads (`PADH_LAYOUT`) | `xlong` up to 700, `layout_pipe` 701-1500 | `xlong` up to 639, `layout_pipe` 640-1500 |
 | `sm_103a` | `x` and `z` both sliced, 3 heads | `xlong` up to 700, `layout_pipe` 701-1500, `fwd` past it | `xlong` up to 639, `layout_pipe` 640-1600, `fwd` past it |
 | `sm_103a` | `x` broadcast over the heads | `layout_pipe` 701-1500, `fwd` past it | `layout_pipe` 701-1750, `fwd` past it |
@@ -894,17 +894,24 @@ measurement against 0.2.19 and any band it shrank.]
   `dw` at 619.26 rows per SM 1.0048 and 1.0042 of 0.2.19's time in its two runs
   and a second release measurement (the same protocol, the same band) 1.0048
   and 1.0052, slower than 0.2.19 beyond noise in its second run (the forward
-  0.9037 to 0.9058 in all four), so the band starts at 621 and up to 620 rows
-  per SM the extra-long forward runs, as in 0.2.19; every form passed from
-  1750.01 to 1850.00 (the forward 0.9433 to 0.9669), and at 2000 `x` and `z`
-  both sliced of 4, 16 and 48 heads and padded rows of 4 heads failed, so it
-  ends at 1850.  On VR200 every form passed from 480.91 to 649.00 (the forward
-  0.9184 to 0.9746) and at 1000.01 to 1000.08 (0.9222 to 0.9779), and at 1100
-  `x` and `z` both sliced of 4 heads failed, so it runs from 481 to 1001.
-  Partial rows (the forward of one form slower than the deterministic package's
-  in one run): `x` and `z` both sliced of 4 heads at 1750.03 on GB300 and
-  padded rows of 4 heads at 600 on VR200 (and `x` sliced of 2 heads at 620.00
-  on GB300, where the extra-long forward runs).
+  0.9037 to 0.9058 in all four), and with the band from 621 a third found the
+  checkpointed step of padded rows of 4 heads with a BF16 `dw` at 620.03 rows
+  per SM 1.0049 and 1.0091 of 0.2.19's time, slower beyond noise in both runs
+  (the forward 0.8939 and 0.9019), and that of padded rows of 4, 16 and 48
+  heads from 620.03 to 621.00 rows per SM 1.0000 to 1.0091 (of the other forms
+  at most 0.9952), while in the three measurements the checkpointed step of
+  every form (a BF16 or an FP32 `dw`) took at most 1.0002 of 0.2.19's time at
+  630.00 rows per SM and at most 0.9955 from 639.01 to 640.00, so the band
+  starts at 631 and up to 630 rows per SM the extra-long forward runs, as in
+  0.2.19; every form passed from 1750.01 to 1850.00 (the forward 0.9433 to
+  0.9669), and at 2000 `x` and `z` both sliced of 4, 16 and 48 heads and padded
+  rows of 4 heads failed, so it ends at 1850.  On VR200 every form passed from
+  480.91 to 649.00 (the forward 0.9184 to 0.9746) and at 1000.01 to 1000.08
+  (0.9222 to 0.9779), and at 1100 `x` and `z` both sliced of 4 heads failed, so
+  it runs from 481 to 1001.  Partial rows (the forward of one form slower than
+  the deterministic package's in one run): `x` and `z` both sliced of 4 heads
+  at 1750.03 on GB300 and padded rows of 4 heads at 600 on VR200 (and `x`
+  sliced of 2 heads at 620.00 on GB300, where the extra-long forward runs).
 * `x` and `z` both sliced from projections `2 * H * 128 + 16` elements wide, 3
   heads (`SLICED_FEW3_FORWARD_BANDS`, a class of its own from 0.2.20): on B200
   `fwd_layout_pipe` passed at 700.99, 999.99 and 1500.00 rows per SM (the
@@ -1036,7 +1043,7 @@ slower.  The bands:
 | gate of more than one head sliced from a projection (`PROJECTION_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-599 `xlong`, 600-2000 `layout_pipe`, 2001-3000 `layout_keep_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-623 `xlong`, 624-2000 `layout_pipe`, past 2000 `fwd` | 1-59 `short`, 60-300 `layout_keep_pipe`, 301-442 `mid`, 443-2999 `layout_pipe`, past 2999 `layout_keep_pipe` |
 | head-major rows (`HEAD_MAJOR_FORWARD_BANDS`) | as other layouts | as other layouts | 1-59 `short`, 60-100 `layout_keep_pipe`, 101-480 `mid`, past 480 `fwd` |
 | whole-token rows of one head (`SLICED_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1500 `layout_pipe`, past 1500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-1500 `layout_pipe`, past 1500 `fwd` | as other layouts |
-| whole-token rows of more heads (`SLICED_HEADS_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-600 `xlong`, 601-2000 `layout_pipe`, past 2000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-620 `xlong`, 621-1850 `layout_pipe`, past 1850 `fwd` | 1-59 `short`, 60-480 `mid`, 481-1001 `layout_pipe`, past 1001 `fwd` |
+| whole-token rows of more heads (`SLICED_HEADS_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-600 `xlong`, 601-2000 `layout_pipe`, past 2000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-630 `xlong`, 631-1850 `layout_pipe`, past 1850 `fwd` | 1-59 `short`, 60-480 `mid`, 481-1001 `layout_pipe`, past 1001 `fwd` |
 | `x` and `z` both sliced, 2 heads (`SLICED_FEW_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-639 `xlong`, 640-1500 `layout_pipe`, past 1500 `fwd` | as other layouts |
 | `x` and `z` both sliced, 3 heads (`SLICED_FEW3_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1500 `layout_pipe`, past 1500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-639 `xlong`, 640-1600 `layout_pipe`, past 1600 `fwd` | as other layouts |
 | `x` broadcast over the heads (`BCASTH_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1199 `fwd`, 1200-1600 `layout_pipe`, past 1600 `fwd` | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-1750 `layout_pipe`, past 1750 `fwd` | 1-59 `short`, 60-480 `mid`, 481-2000 `layout_pipe`, past 2000 `fwd` |

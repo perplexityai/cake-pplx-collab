@@ -3607,7 +3607,7 @@ SLICED_FORWARD_BANDS = {
 # padded rows), by architecture (version 0.2.20; 0.2.19's bands on sm_103a
 # and sm_107a are V0219_FORWARD_BANDS', on sm_100a these):
 # ``fwd_layout_pipe`` from 601 to 2000 rows per SM on sm_100a (the extra-long
-# forward up to 600), from 621 to 1850 on sm_103a and from 481 to 1001 on
+# forward up to 600), from 631 to 1850 on sm_103a and from 481 to 1001 on
 # sm_107a.
 SLICED_HEADS_FORWARD_BANDS = {
     "sm_100a": (
@@ -3621,7 +3621,7 @@ SLICED_HEADS_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (620, "fwd_xlong"),
+        (630, "fwd_xlong"),
         (1850, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3881,7 +3881,7 @@ V0219_FORWARD_BANDS = {
 V0220_MOVED_BANDS = {
     ("sm_103a", PROJECTION_LAYOUT): ((623, 624, "fwd_xlong", "fwd_layout_pipe"),),
     ("sm_103a", SLICED_HEADS_LAYOUT): (
-        (620, 649, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 649, "fwd_xlong", "fwd_layout_pipe"),
         (1750, 1850, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_107a", SLICED_HEADS_LAYOUT): (
@@ -3916,7 +3916,7 @@ V0220_PIPE_BANDS = {
     SLICED_LAYOUT: {"sm_100a": (700, 1500), "sm_103a": (700, 1500)},
     SLICED_HEADS_LAYOUT: {
         "sm_100a": (600, 2000),
-        "sm_103a": (620, 1850),
+        "sm_103a": (630, 1850),
         "sm_107a": (480, 1001),
     },
     SLICED_FEW_LAYOUT: {"sm_103a": (639, 1500)},
@@ -4786,8 +4786,11 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 (619 * sm_count, "fwd_xlong"),
                 (619 * sm_count + 1, "fwd_xlong"),
                 (620 * sm_count, "fwd_xlong"),
-                (620 * sm_count + 1, "fwd_layout_pipe"),
-                (621 * sm_count, "fwd_layout_pipe"),
+                (620 * sm_count + 1, "fwd_xlong"),
+                (621 * sm_count, "fwd_xlong"),
+                (630 * sm_count, "fwd_xlong"),
+                (630 * sm_count + 1, "fwd_layout_pipe"),
+                (631 * sm_count, "fwd_layout_pipe"),
                 (649 * sm_count, "fwd_layout_pipe"),
                 (649 * sm_count + 1, "fwd_layout_pipe"),
                 (650 * sm_count, "fwd_layout_pipe"),

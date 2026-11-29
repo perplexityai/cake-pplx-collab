@@ -323,7 +323,7 @@ to 1600 (0.2.19: from 1250 to 1500) and ``x`` and ``z`` both sliced of 3
 heads from 701 to 1500 (0.2.19: the plain forward); on sm_103a a gate of
 more than one head sliced from a projection from 624 (0.2.19: from 625),
 whole-token
-rows of more than one head from 621 to 1850 (0.2.19: from 650 to 1750),
+rows of more than one head from 631 to 1850 (0.2.19: from 650 to 1750),
 ``x`` and ``z`` both sliced of 2 heads and padded heads from 640 to 1500
 (0.2.19: from 701), of 3 heads from 640 to 1600 (0.2.19: from 701 to 1500),
 ``x`` broadcast over the heads from 701 to 1750 (0.2.19: to 1500) and
@@ -689,7 +689,7 @@ Host design (the input layout rules are the deterministic package's):
   forward up to 700, ``fwd_layout_pipe`` up to 1500 and the plain forward past
   it.  For whole-token rows of more heads: on sm_100a the bands of one head
   but the extra-long forward up to 600 and ``fwd_layout_pipe`` up to 2000; on
-  sm_103a the mid forward up to 250, the extra-long forward up to 620,
+  sm_103a the mid forward up to 250, the extra-long forward up to 630,
   ``fwd_layout_pipe`` up to 1850 and the plain forward past it; on sm_107a the
   mid forward up to 480, ``fwd_layout_pipe`` up to 1001 and the plain forward
   past it.  For ``x`` of one head broadcast over the heads: on sm_100a the

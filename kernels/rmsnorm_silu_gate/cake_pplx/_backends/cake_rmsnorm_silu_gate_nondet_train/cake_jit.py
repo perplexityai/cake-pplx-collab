@@ -3845,18 +3845,26 @@ SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # 1.0048 and 1.0042 of 0.2.19's time in its two runs and a second release
 # measurement (the same protocol, the same band) 1.0048 and 1.0052, slower than
 # 0.2.19 beyond noise in its second run (the forward 0.9037 to 0.9058 in all
-# four), so the band starts at 621 and up to 620 rows per SM the extra-long
-# forward runs, as in 0.2.19; every form passed from 1750.01 to 1850.00 (the
-# forward 0.9433 to 0.9669), and at 2000 ``x`` and ``z`` both sliced of 4, 16
-# and 48 heads and padded rows of 4 heads failed, so it ends at 1850.  On
-# sm_107a every form passed from 480.91 to 649.00 (the forward 0.9184 to
-# 0.9746) and at 1000.01 to 1000.08 (0.9222 to 0.9779), and at 1100 ``x`` and
-# ``z`` both sliced of 4 heads failed, so it runs from 481 to 1001.  At two
-# points of the bands the forward of one form stayed slower than the
-# deterministic package's in one run (``x`` and ``z`` both sliced of 4 heads at
-# 1750.03 on sm_103a, padded rows of 4 heads at 600 on sm_107a), and so did
-# ``x`` sliced of 2 heads at 620.00 on sm_103a, where the extra-long forward
-# runs.  Host plan only, as the other tables.
+# four), and with the band from 621 a third found the checkpointed step of
+# padded rows of 4 heads with a BF16 weight gradient at 620.03 rows per SM
+# 1.0049 and 1.0091 of 0.2.19's time, slower beyond noise in both runs (the
+# forward 0.8939 and 0.9019), and that of padded rows of 4, 16 and 48 heads
+# from 620.03 to 621.00 rows per SM 1.0000 to 1.0091 (of the other forms at
+# most 0.9952), while in the three measurements the checkpointed step of every
+# form (a BF16 or an FP32 weight gradient) took at most 1.0002 of 0.2.19's time
+# at 630.00 rows per SM and at most 0.9955 from 639.01 to 640.00, so the band
+# starts at 631 and up to 630 rows per SM the extra-long forward runs, as in
+# 0.2.19; every form passed from 1750.01 to 1850.00 (the forward 0.9433 to
+# 0.9669), and at 2000 ``x`` and ``z`` both sliced of 4, 16 and 48 heads and
+# padded rows of 4 heads failed, so it ends at 1850.  On sm_107a every form
+# passed from 480.91 to 649.00 (the forward 0.9184 to 0.9746) and at 1000.01 to
+# 1000.08 (0.9222 to 0.9779), and at 1100 ``x`` and ``z`` both sliced of 4
+# heads failed, so it runs from 481 to 1001.  At two points of the bands the
+# forward of one form stayed slower than the deterministic package's in one run
+# (``x`` and ``z`` both sliced of 4 heads at 1750.03 on sm_103a, padded rows of
+# 4 heads at 600 on sm_107a), and so did ``x`` sliced of 2 heads at 620.00 on
+# sm_103a, where the extra-long forward runs.  Host plan only, as the other
+# tables.
 SLICED_HEADS_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -3869,7 +3877,7 @@ SLICED_HEADS_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (620, "fwd_xlong"),
+        (630, "fwd_xlong"),
         (1850, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
