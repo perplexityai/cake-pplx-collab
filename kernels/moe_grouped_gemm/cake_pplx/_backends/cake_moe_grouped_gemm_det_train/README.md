@@ -44,7 +44,8 @@ contiguous scratch that the launch copies into it (`copy_from`; for `fwd` /
 `dgrad` only the rows of the row table, so slices of disjoint rows may still
 share an output), with the plan and bits of a contiguous output; an output
 aligned to it binds as before. On the shipped builds the scratch is taken for
-an output of `fwd` / `dgrad` or a bfloat16 `wgrad` output not 32-byte aligned,
+an output of `fwd` / `dgrad` not 32-byte aligned (16-byte on `main_r64`,
+which stores 16-byte vectors), a bfloat16 `wgrad` output not 32-byte aligned,
 and a float32 `wgrad` output not 16-byte aligned or not 32-byte aligned on
 `main_halves` with tail splits (sm_100a, sm_103a; sm_107a in the
 non-deterministic package) or on the deterministic sm_107a
@@ -762,6 +763,23 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   k-step sum of its row in any chunk, so the output bits are those of one
   launch. On an architecture outside `wide_rows_archs` such a call raises
   `ValueError`. A call within the span takes one launch, bound as before.
+  Where the route serves it, a wide call launches instead the 64-bit row twin
+  of its stage once over the whole call (`rows64_stage`, `rows64_stages`): the
+  same build with 64-bit row offsets into `out`, which gives the bits of the
+  stage, with no row chunk and no row-table kernel (`plan["launches"]` is 1).
+  The twins are `main_r64` of `main` (its stores staged through shared memory
+  and written in coalesced 16-byte lines) on `sm_100a` and `sm_103a`, for a
+  reduction (the forward `K`, the data gradient's `N`) of at most
+  `rows64_main_max_reduction` (512). On `sm_103a` a wide call whose reduction
+  lies in a band of `rows64_main_bands` (384 to 512, both ops) takes
+  `main_r64` in place of the stage it selects (both tiles give the same bits).
+  The routes also serve `main_wide_ts22_r64`, the twin of `main_wide_ts22` on
+  `sm_100a`, but `rows64_stages` names it for no stage: a wide call that
+  selects `main_wide_ts22` keeps its row chunks (timed on 148-SM `sm_100a`,
+  that twin was slower than the chunks in CUDA graphs at two chunks and in
+  both modes at four to nine). Every other wide call keeps its row chunks,
+  and an `out` whose row stride alone passes the span is refused as before (a
+  twin takes the row stride as a 32-bit value).
 - Workspaces (allocated at preparation, retained by the launch object): the
   per-CTA TMA descriptor slots of the weight gradient (a ring of nine
   descriptor pairs per CTA: a group switch edits the next pair and warms the
@@ -998,8 +1016,14 @@ within the span, an `m_indptr` device slice into a slice of a larger `out`,
 changing device routings eager and from one CUDA graph with no host
 synchronization and no new program load, a checkpointed MoE block bitwise
 against the block without checkpoint, a weight gradient whose operands pass
-2^31 elements against the naive BF16 tier, and repeats. These GPU tests skip
-on a device with too little free memory (up to 72 GiB for the block).
+2^31 elements against the naive BF16 tier, and repeats; the checks that force
+or expect row chunks turn the 64-bit row twins off (`rows64_stages` emptied).
+The twins: on the CPU the twin constants and registry and the twin each wide
+call binds (meta tensors, every architecture, reductions 256 to 2048, both row
+tables, a padded `out`); on a GPU each twin at 524,288 rows bitwise against the
+same call in 32-bit row chunks (both row tables, eager, a second launch and
+graph replays). These GPU tests skip on a device with too little free memory
+(up to 72 GiB for the block).
 `test_cake_moe_grouped_gemm_det_train_row_rules.py` covers the forward and
 data-gradient stage rules of the host plan (above): on the CPU the
 constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
@@ -1030,8 +1054,10 @@ at 327,680 and 655,360 rows over 64 and 32 balanced or skewed groups).
   `sm_100a`, `sm_103a` and `sm_107a`, a forward or data-gradient output whose
   span passes 2^31 - 1 elements runs the selected program once per row chunk
   whose span fits 32-bit element addressing (`plan["row_chunks"]`); the chunk
-  row tables are computed on the device. The weight-gradient output span must
-  fit 32-bit addressing.
+  row tables are computed on the device. Where `rows64_stages` names the
+  64-bit row twin of the stage (`main_r64` of `main`, `sm_100a` and
+  `sm_103a`), such a call launches the twin once instead. The weight-gradient
+  output span must fit 32-bit addressing.
 - The weight-gradient accumulation is fused for an fp32 `out` on the
   half-release forms of the 512-wide k tile only; every other call composes,
   with a scratch of the weight gradient's size (above).

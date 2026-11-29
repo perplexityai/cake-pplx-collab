@@ -17,7 +17,7 @@ On the CPU:
   reaches) and on written ``build.json`` entries;
 * :func:`check_store_bytes`: every build of the package's ``build.json`` stores at a width the
   reader found in its source, on a plan without tail splits at most as wide as on one with;
-  each forward and data-gradient build stores 32 bytes, each accumulate build at most
+  each forward and data-gradient build stores 16 or 32 bytes, each accumulate build at most
   ``ACC_ALIGN``, each fp32 weight-gradient stage 16 bytes but those of :data:`F32_STORES_32`;
 * :func:`check_rule`: per op, row-table form, architecture, shape and ``out`` layout of
   :data:`LAYOUTS` (meta tensors): the launch copies exactly when ``out`` is less aligned than a
@@ -395,7 +395,7 @@ def check_store_bytes(P: ds.Package) -> None:
     """Every build of ``build.json`` stores ``out`` at a width found in its source, on a plan without
     tail splits and on one with: a power of two from 4 to ``C_STORE_MAX`` (no build falls back to it
     for want of a store), the first at most the second; each stage has its build's widths; the
-    forward and data-gradient builds store 32 bytes (``st.global.v8.b32``); an accumulate build at most ``ACC_ALIGN``, the alignment the accumulate
+    forward and data-gradient builds store 16 or 32 bytes (``main_r64``: 16); an accumulate build at most ``ACC_ALIGN``, the alignment the accumulate
     route needs of ``out``; an fp32 weight-gradient overwrite stage 16 bytes, but those of
     :data:`F32_STORES_32`."""
     cb = P.cb
@@ -423,7 +423,7 @@ def check_store_bytes(P: ds.Package) -> None:
         )
         assert got == widths[library], (name, stage, arch, got, widths[library])
         if op in ("fwd", "dgrad"):
-            assert got == (32, 32), (name, stage, arch, got)
+            assert got in ((16, 16), (32, 32)), (name, stage, arch, got)
         if stage.endswith(cb.ACC_SUFFIX):
             assert max(got) <= cb.ACC_ALIGN, (name, stage, arch)
         elif name in f32:

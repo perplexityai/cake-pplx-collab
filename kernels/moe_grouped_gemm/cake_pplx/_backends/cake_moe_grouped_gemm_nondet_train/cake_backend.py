@@ -147,6 +147,25 @@ tables above), so the chunks give the bits of one launch of the stage over the
 whole call (the tests force chunks where one launch fits and compare the
 bits).  A call within the span launches and binds as before.
 
+Where the route serves it, a wide call launches the 64-bit row twin of its
+stage once over the whole call instead (:func:`rows64_stage`): the same build
+with 64-bit row offsets into ``out`` (``row * ldc`` in 64 bits), which gives
+the bits of the stage, so the call has no row chunk, no row-table kernel and
+one launch, bound as a call within the span (``sum_m``, its grid, the caller's
+table).  ``rows64_stages`` names the twin of each stage by architecture
+(``main_r64`` of ``main``, which also stages its stores through shared memory
+and writes them in coalesced 16-byte lines, on sm_100a and sm_103a); ``main``'s
+twin serves a reduction (the forward ``K``, the data gradient's ``N``) of at
+most ``rows64_main_max_reduction``.  The routes also serve
+``main_wide_ts22_r64``, the twin of ``main_wide_ts22`` on sm_100a, but
+``rows64_stages`` names it for no stage: a wide call that selects
+``main_wide_ts22`` keeps its row chunks.  A wide call whose reduction lies in
+a band of
+``rows64_main_bands`` for its architecture and op takes ``main`` and its twin
+in place of the stage it selects (both tiles give the same bits).  Every other
+wide call keeps its row chunks, and an ``out`` whose row stride alone passes the
+span is refused as before (a twin takes the row stride as a 32-bit value).
+
 Output alignment.  A program stores ``out`` in vectors of up to 32 bytes
 (``st.global.v8.b32``; ``float4`` stores, ``red.global.v4.f32`` and the TMA
 stores: 16 bytes), which need the base of ``out`` and each of its pitches (the
@@ -1607,6 +1626,36 @@ def wide_takes_reduction(
     return floor is None or reduction >= int(floor)
 
 
+def rows64_stage(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    stage: str,
+    tile_n: int,
+    constants: dict[str, Any] | None = None,
+) -> tuple[str, int] | None:
+    """``(stage, tile_n)`` of the 64-bit row twin that launches a wide ``fwd`` / ``dgrad`` of route
+    ``name`` (its output span passes ``int32_elems``, :func:`row_chunked`) in one launch, in place of
+    ``stage`` with ``tile_n`` (:func:`select_row_stage`) in row chunks; None when the call keeps its row
+    chunks (module docstring, wide outputs).  Where a band of ``rows64_main_bands`` for ``arch`` and
+    ``op`` holds the reduction (``k`` of ``fwd``, ``n`` of ``dgrad``; both ends included), the call
+    takes ``main`` with ``block_n`` first.  The twin is ``rows64_stages[arch][stage]`` where the route
+    serves it on ``arch``, ``main``'s for a reduction of at most ``rows64_main_max_reduction`` alone."""
+    c = constants or host_plan_constants()
+    reduction = k if op == "fwd" else n
+    band = c["rows64_main_bands"].get(arch, {}).get(op)
+    if band is not None and int(band[0]) <= reduction <= int(band[1]):
+        stage, tile_n = "main", int(c["block_n"])
+    twin = c["rows64_stages"].get(arch, {}).get(stage)
+    if twin is None or not stage_served(name, twin, arch):
+        return None
+    if stage == "main" and reduction > int(c["rows64_main_max_reduction"]):
+        return None
+    return twin, tile_n
+
+
 def wgrad_unordered_tail(
     tile_k: int,
     arch: str,
@@ -2986,6 +3035,13 @@ def _prepare_row_op(
     stage, tile_n = select_row_stage(
         name, op, n, k, arch, c, sum_m=sum_m, num_groups=num_groups, ldc=ldc
     )
+    if wide and ldc <= int(c["int32_elems"]):
+        # The 64-bit row twin of the stage covers a wide call in one launch where the route
+        # serves it (module docstring, wide outputs).  It takes the row stride as a 32-bit
+        # value, so a row stride past int32_elems keeps the refusal of row_chunks.
+        twin = rows64_stage(bound, op, n, k, arch, stage, tile_n, c)
+        if twin is not None:
+            (stage, tile_n), wide = twin, False
     plan = plan_fwd_dgrad(
         op,
         sum_m=sum_m,

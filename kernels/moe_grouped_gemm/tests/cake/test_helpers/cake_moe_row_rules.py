@@ -848,7 +848,9 @@ def check_main_band_binding(monkeypatch, P: ds.Package) -> None:
     elements (row chunks), each taking a wide stage the band names without the bands, bind on the
     route for an ``[E]`` table and on its lead twin for an ``m_indptr`` table: ``main`` with the
     256-column tile in every launch where the oracle holds (a band with ``one_launch`` holds for no
-    call in row chunks), else the wide stage; with the bands cleared, the wide stage."""
+    call in row chunks), else the wide stage; with the bands cleared, the wide stage.  The 64-bit
+    row twins are off (``rows64_stages`` emptied), so a wide call keeps the row chunks of the stage
+    the bands select (the wide-rows helper's ``check_rows64_binding`` checks the twins)."""
     ds.ensure_lead_registry(monkeypatch, P)
     meta = torch.device("meta")
     bf16 = torch.bfloat16
@@ -884,6 +886,7 @@ def check_main_band_binding(monkeypatch, P: ds.Package) -> None:
                         )
                         for bands_on in (True, False):
                             with monkeypatch.context() as scope:
+                                scope.setitem(c, "rows64_stages", {})
                                 if not bands_on:
                                     scope.setitem(c, "wide_main_bands", {})
                                 ds.fake_device(scope, P, arch, MAIN_BAND_SMS[arch])
@@ -1280,7 +1283,10 @@ def check_ts22_box_binding(monkeypatch, P: ds.Package) -> None:
     """On meta tensors: each call of :data:`TS22_BOX_CALLS` binds ``main_wide_ts22`` with the wide
     tile on the route for an ``[E]`` table and on its lead twin for an ``m_indptr`` table, in one
     launch, in row chunks past 2^31 output elements and in row chunks at a row-padded ``out`` whose
-    span passes 2^31 elements; with the boxes cleared the same call takes no ``main_wide_ts22``."""
+    span passes 2^31 elements; with the boxes cleared the same call takes no ``main_wide_ts22``.
+    The 64-bit row twins are off (``rows64_stages`` emptied), so a wide call keeps the row chunks
+    of the stage the boxes select (the wide-rows helper's ``check_rows64_binding`` checks the
+    twins)."""
     ds.ensure_lead_registry(monkeypatch, P)
     meta = torch.device("meta")
     bf16 = torch.bfloat16
@@ -1296,6 +1302,7 @@ def check_ts22_box_binding(monkeypatch, P: ds.Package) -> None:
                 chunked = rows * (width + pad) > span
                 for rule_on in (True, False):
                     with monkeypatch.context() as scope:
+                        scope.setitem(c, "rows64_stages", {})
                         if not rule_on:
                             scope.setitem(c, "wide_ts22_boxes", {})
                         ds.fake_device(scope, P, arch, 148)

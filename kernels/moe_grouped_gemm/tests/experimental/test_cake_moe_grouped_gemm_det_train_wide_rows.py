@@ -30,7 +30,12 @@ and 32 skewed groups and the boundary row counts 524,286 / 524,287 / 524,288 / 5
 against the naive BF16 tier and windowed bitwise against independent calls within the span, an
 ``m_indptr`` device slice into a slice of a larger ``out``, dynamic routings eager and from one
 CUDA graph with no host synchronization, a checkpointed MoE block, a weight gradient whose operands
-pass 2^31 elements, and repeats.
+pass 2^31 elements, and repeats.  Where ``rows64_stages`` names the 64-bit row twin of its stage
+and the route serves it, a wide call launches the twin once instead (``main_r64`` of ``main``; a
+call that selects ``main_wide_ts22`` keeps its row chunks): on the CPU the twin constants and
+registry and the twin each wide call binds; on a GPU each served twin at 524,288 rows bitwise
+against the same call in 32-bit row chunks (both row tables, eager, a second launch and graph
+replays).  The chunk checks turn the twins off where they force or expect chunks.
 """
 
 import pytest
@@ -85,6 +90,17 @@ def test_wide_launch_writes_each_table_before_its_chunk(op, monkeypatch):
     wr.check_launch_order(monkeypatch, P, op)
 
 
+@pytest.mark.cpu_only
+def test_rows64_twin_constants_and_registry():
+    wr.check_rows64_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("op", wr.ROW_OPS)
+def test_wide_call_binds_the_rows64_twin(op, monkeypatch):
+    wr.check_rows64_binding(monkeypatch, P, op)
+
+
 # ---------------------------------------------------------------------------
 # GPU
 # ---------------------------------------------------------------------------
@@ -98,6 +114,12 @@ def test_forced_chunks_give_one_launch_bits(op, form, monkeypatch, record_proper
 @pytest.mark.parametrize("op", wr.ROW_OPS)
 def test_chunk_limits_give_one_launch_bits(op, monkeypatch, record_property):
     wr.check_chunk_limits(monkeypatch, P, op, record_property)
+
+
+@pytest.mark.parametrize("form", tuple(wr.RO64_FORMS))
+@pytest.mark.parametrize("op", wr.ROW_OPS)
+def test_rows64_twin_gives_the_row_chunks_bits(op, form, monkeypatch, record_property):
+    wr.check_rows64_wide(monkeypatch, P, op, form, record_property)
 
 
 @pytest.mark.parametrize("groups", wr.ISSUE_GROUPS)

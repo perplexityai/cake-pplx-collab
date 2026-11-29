@@ -123,7 +123,9 @@ from . import cake_build
 # stream workspaces).  On the architectures of ``wide_rows_archs`` a forward
 # or data gradient whose output span passes ``int32_elems`` elements (the
 # programs' 32-bit element addressing of C) launches its stage once per row
-# chunk that fits (``cake_backend``, wide outputs).
+# chunk that fits (``cake_backend``, wide outputs), or once over the whole call
+# the 64-bit row twin of the stage that ``rows64_stages`` names (``main_r64``)
+# where the route serves it.
 #
 # The lead routes: beside each public route ``ROUTES`` holds its lead twin
 # ``<route>_lead`` (``LEAD_SUFFIX``, ``lead_route``; not a public route) with
@@ -198,6 +200,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_107a"],
         "twin_of": "cake_moe_grouped_det_gemm_09a336207c15c131f5dc",
+    },
+    "cake_moe_grouped_det_gemm_0b0e0054a067aad0467b": {
+        "library": "cake_moe_grouped_det_gemm_0b0e0054a067aad0467b",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+    },
+    "cake_moe_grouped_det_gemm_0b0e0054a067aad0467b_lead": {
+        "library": "cake_moe_grouped_det_gemm_0b0e0054a067aad0467b_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+        "twin_of": "cake_moe_grouped_det_gemm_0b0e0054a067aad0467b",
     },
     "cake_moe_grouped_det_gemm_0b2f2facc57c8bb9de08": {
         "library": "cake_moe_grouped_det_gemm_0b2f2facc57c8bb9de08",
@@ -797,6 +847,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "arches": ["sm_107a"],
         "twin_of": "cake_moe_grouped_det_gemm_5b71b8844ca822afa8c0",
     },
+    "cake_moe_grouped_det_gemm_5c42b1468eacb80847b3": {
+        "library": "cake_moe_grouped_det_gemm_5c42b1468eacb80847b3",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+    },
+    "cake_moe_grouped_det_gemm_5c42b1468eacb80847b3_lead": {
+        "library": "cake_moe_grouped_det_gemm_5c42b1468eacb80847b3_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+        "twin_of": "cake_moe_grouped_det_gemm_5c42b1468eacb80847b3",
+    },
     "cake_moe_grouped_det_gemm_5c7372a761f608717143": {
         "library": "cake_moe_grouped_det_gemm_5c7372a761f608717143",
         "ffi_entry": "run",
@@ -1245,6 +1343,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "arches": ["sm_103a"],
         "twin_of": "cake_moe_grouped_det_gemm_994f65a456ae68a92e84",
     },
+    "cake_moe_grouped_det_gemm_9960bcbb867befa14b14": {
+        "library": "cake_moe_grouped_det_gemm_9960bcbb867befa14b14",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+    },
+    "cake_moe_grouped_det_gemm_9960bcbb867befa14b14_lead": {
+        "library": "cake_moe_grouped_det_gemm_9960bcbb867befa14b14_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+        "twin_of": "cake_moe_grouped_det_gemm_9960bcbb867befa14b14",
+    },
     "cake_moe_grouped_det_gemm_9df3c426f0afac83124c": {
         "library": "cake_moe_grouped_det_gemm_9df3c426f0afac83124c",
         "ffi_entry": "run",
@@ -1348,6 +1494,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_det_gemm_9f489f95d8e138f00f9f",
+    },
+    "cake_moe_grouped_det_gemm_a4d562373baafc224880": {
+        "library": "cake_moe_grouped_det_gemm_a4d562373baafc224880",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+    },
+    "cake_moe_grouped_det_gemm_a4d562373baafc224880_lead": {
+        "library": "cake_moe_grouped_det_gemm_a4d562373baafc224880_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+        "twin_of": "cake_moe_grouped_det_gemm_a4d562373baafc224880",
     },
     "cake_moe_grouped_det_gemm_aba5ff762eb9355f540a": {
         "library": "cake_moe_grouped_det_gemm_aba5ff762eb9355f540a",
@@ -1912,6 +2106,16 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "program": "cake_moe_grouped_det_gemm_932cb8a0d39a950ac28f",
                 "specializations": {},
             },
+            {
+                "name": "main_r64",
+                "program": "cake_moe_grouped_det_gemm_9960bcbb867befa14b14",
+                "specializations": {},
+            },
+            {
+                "name": "main_wide_ts22_r64",
+                "program": "cake_moe_grouped_det_gemm_a4d562373baafc224880",
+                "specializations": {},
+            },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
@@ -1956,6 +2160,16 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "main_wide_ef",
                 "program": "cake_moe_grouped_det_gemm_932cb8a0d39a950ac28f_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_r64",
+                "program": "cake_moe_grouped_det_gemm_9960bcbb867befa14b14_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_wide_ts22_r64",
+                "program": "cake_moe_grouped_det_gemm_a4d562373baafc224880_lead",
                 "specializations": {},
             },
         ],
@@ -2004,6 +2218,16 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "program": "cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3",
                 "specializations": {},
             },
+            {
+                "name": "main_r64",
+                "program": "cake_moe_grouped_det_gemm_5c42b1468eacb80847b3",
+                "specializations": {},
+            },
+            {
+                "name": "main_wide_ts22_r64",
+                "program": "cake_moe_grouped_det_gemm_0b0e0054a067aad0467b",
+                "specializations": {},
+            },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
@@ -2048,6 +2272,16 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "main_wide_ef",
                 "program": "cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_r64",
+                "program": "cake_moe_grouped_det_gemm_5c42b1468eacb80847b3_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_wide_ts22_r64",
+                "program": "cake_moe_grouped_det_gemm_0b0e0054a067aad0467b_lead",
                 "specializations": {},
             },
         ],
@@ -2913,6 +3147,31 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # others such a call is refused.
     "wide_rows_archs": ["sm_100a", "sm_103a", "sm_107a"],
     "int32_elems": 2147483647,
+    # A forward or data gradient whose output span passes int32_elems launches, in place of
+    # its stage in row chunks, the 64-bit row twin of the stage that rows64_stages names for
+    # the architecture where the route serves it, once over the whole call
+    # (cake_backend.rows64_stage): the same build with 64-bit row offsets into out (main_r64
+    # also stages its stores through shared memory and writes them in coalesced 16-byte
+    # lines), which gives the bits of the stage, with no row-table kernel and no second
+    # launch.  main's twin serves a reduction (the forward K, the data gradient's N) of at
+    # most rows64_main_max_reduction: its operand ring is five stages deep (seven in main).
+    # Such a call whose reduction lies in a band of rows64_main_bands for its architecture
+    # and op (both ends included) takes main and its twin in place of the stage it selects
+    # (both tiles give the same bits).  The routes also serve main_wide_ts22_r64, the twin of
+    # main_wide_ts22 on sm_100a, but no stage here names it: a wide call that selects
+    # main_wide_ts22 keeps its row chunks.  Timed on 148-SM sm_100a against those chunks (18
+    # calls of 516,223 to 4,194,304 rows, both row tables, eager and in CUDA graphs), that
+    # twin was slower or mixed beyond the A/A noise in 45 of 144 groups: in CUDA graphs where
+    # the call takes two chunks, and in both modes where it takes four to nine; main_r64 was
+    # faster than main's row chunks in all 144 groups of 18 calls.
+    "rows64_stages": {
+        "sm_100a": {"main": "main_r64"},
+        "sm_103a": {"main": "main_r64"},
+    },
+    "rows64_main_max_reduction": 512,
+    "rows64_main_bands": {
+        "sm_103a": {"fwd": [384, 512], "dgrad": [384, 512]},
+    },
 }
 
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")

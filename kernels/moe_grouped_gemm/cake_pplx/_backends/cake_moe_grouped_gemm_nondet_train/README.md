@@ -394,7 +394,14 @@ the deterministic package (wide outputs; `plan["row_chunks"]`,
 `plan["grids"]`, the chunk row tables retained by the launch, with the same
 rules: one prepared wide launch must not be in flight on two streams at once,
 must be kept alive while a CUDA graph that captured it may replay and, after a
-launch on another stream, must be kept alive until that launch completes).
+launch on another stream, must be kept alive until that launch completes), or,
+where the route serves it, in one launch of the 64-bit row twin of its stage
+as in the deterministic package (`rows64_stage`, `rows64_stages`:
+`main_r64` on `sm_100a` and `sm_103a` for a reduction of at most
+`rows64_main_max_reduction`; on `sm_103a` the bands of `rows64_main_bands`
+take `main_r64`; `rows64_stages` names `main_wide_ts22_r64` for no stage, so a
+wide call that selects `main_wide_ts22` keeps its row chunks; an `out` whose
+row stride alone passes the span is refused as before).
 Differences:
 
 - Ordered one-launch tail (`plan_wgrad(..., ordered_tail=True)`): the
@@ -668,8 +675,14 @@ within the span, an `m_indptr` device slice into a slice of a larger `out`,
 changing device routings eager and from one CUDA graph with no host
 synchronization and no new program load, a checkpointed MoE block bitwise
 against the block without checkpoint, a weight gradient whose operands pass
-2^31 elements against the naive BF16 tier, and repeats. These GPU tests skip
-on a device with too little free memory (up to 72 GiB for the block).
+2^31 elements against the naive BF16 tier, and repeats; the checks that force
+or expect row chunks turn the 64-bit row twins off (`rows64_stages` emptied).
+The twins: on the CPU the twin constants and registry and the twin each wide
+call binds (meta tensors, every architecture, reductions 256 to 2048, both row
+tables, a padded `out`); on a GPU each twin at 524,288 rows bitwise against the
+same call in 32-bit row chunks (both row tables, eager, a second launch and
+graph replays). These GPU tests skip on a device with too little free memory
+(up to 72 GiB for the block).
 `test_cake_moe_grouped_gemm_nondet_train_row_rules.py` covers the forward and
 data-gradient stage rules (as in the deterministic package): on the CPU the
 constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
@@ -706,8 +719,10 @@ at 327,680 and 655,360 rows over 64 and 32 balanced or skewed groups).
   `sm_100a`, `sm_103a` and `sm_107a`, a forward or data-gradient output whose
   span passes 2^31 - 1 elements runs the selected program once per row chunk
   whose span fits 32-bit element addressing (`plan["row_chunks"]`); the chunk
-  row tables are computed on the device. The weight-gradient output span must
-  fit 32-bit addressing.
+  row tables are computed on the device. Where `rows64_stages` names the
+  64-bit row twin of the stage (`main_r64` of `main`, `sm_100a` and
+  `sm_103a`), such a call launches the twin once instead. The weight-gradient
+  output span must fit 32-bit addressing.
 - The deterministic package's alignment rules; compute capability 10.0, 10.3
   or 10.7 only.
 - The autograd entry does not support summing the `x` gradients of several
