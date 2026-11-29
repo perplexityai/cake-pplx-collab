@@ -27,8 +27,9 @@ draws its work units from and the token owner's group-row form its groups from
 (self-resetting ``atom.inc``; a word that is not zero at launch makes the launch
 skip units or end away from zero), then the column slab's arrival counts
 (``slab_cnt``: the grid's finished units and the CTAs past the wait for them;
-the last CTA of a launch leaves both words zero; under the after-loop fold
-``dynr_late_cf`` one word per column slab counts the slab's arrived units, and
+the last CTA of a launch leaves both words zero; under the after-loop folds
+``dynr_late_cf`` and ``dynr_os_late_cf_w3`` (whose spare warp 3 makes each
+unit's arrival) one word per column slab counts the slab's arrived units, and
 the slab's last unit leaves it zero).  The deterministic regions
 follow (the token owner's records and parameter rows: the per-CTA partials, or
 the group rows inside ``BWD_ROW_BANDS``), then the column slab's per-chunk
