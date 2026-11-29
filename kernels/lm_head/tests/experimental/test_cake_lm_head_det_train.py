@@ -79,6 +79,8 @@ MODE_CE = cake_backend.MODE_CE
 MODE_NONE = cake_backend.MODE_NONE
 MODE_POLICY = cake_backend.MODE_POLICY
 STAGE_TENSORS = cake_backend.STAGE_TENSORS
+# the host's launch order of every stage a plan names: the registry's with the dW fold programs
+STAGE_ORDER = cake_backend.STAGE_ORDER
 SUPPORTED_ABIS = cake_backend.SUPPORTED_ABIS
 SUPPORTED_COMPUTE_CAPABILITIES = cake_backend.SUPPORTED_COMPUTE_CAPABILITIES
 WORKSPACE_ALIGN = cake_backend.WORKSPACE_ALIGN
@@ -116,6 +118,16 @@ SEED = 20260930
 H_HOST, V_HOST = 256, 512
 # Host values every stage may name (the kernels' own argument names, see ``stage_values``).
 _GEMM_VALUES = {"A", "B", "C", "STATS_OUT", "WS", *cake_backend.GEMM_SCALARS}
+# the dW fold programs' scalars (``fold_operand_values``): every fold scalar of a ``_fold`` cast; the in-place fold's
+# without ``fl_hot`` (its signature has none) and with its accumulator's rows and pitch; the label index builder's loop
+# rows, vocabulary and row map switch
+_FL_SCALARS = set(cake_backend.DW_FOLD_SCALARS)
+_DW_FOLD_VALUES = {
+    **{s: _FL_SCALARS for s in cake_backend.DW_FOLD_STAGES},
+    cake_backend.DW_LABEL_FOLD_STAGE: _FL_SCALARS - {"fl_hot"} | {"rows_acc", "ld"},
+    cake_backend.DW_LABEL_INDEX_STAGE: {"fl_n", "fl_V", "fl_xmap"},
+}
+_DX_FOLD_STAGES = (cake_backend.DX_CAST_FOLD_STAGE, cake_backend.DX_FINALIZE_FOLD_STAGE)
 _STAGE_VALUES = {
     stage: set(tensors)
     | set(COMMON_TENSORS)
@@ -125,7 +137,8 @@ _STAGE_VALUES = {
     | ({"n_slabs", "row_vecs", "lr"} if stage == "slab_sum" else set())
     | ({"num_chunks"} if stage == cake_backend.ZERO_DLOGP_PARTITION_STAGE else set())
     | ({"row_vecs", "num_rows"} if stage.startswith("scale_cast_scatter") else set())
-    | ({"row_vecs", "fold_lo", "fold_hi"} if "_fold" in stage else set())
+    | ({"row_vecs", "fold_lo", "fold_hi"} if stage in _DX_FOLD_STAGES else set())
+    | _DW_FOLD_VALUES.get(stage, set())
     | (
         {"ld_x_words", "row_vecs", "num_rows"}
         if stage == cake_backend.HIDDEN_COUNT_STAGE
@@ -139,7 +152,23 @@ def _with_slab_sum(stages) -> tuple:
     """``stages`` (an entry's :func:`stages_for_entry`) with the ``slab_sum`` kernel, in launch order: the stages of a
     plan that computes dX, whose every chunk ends its dX rows with the slab sum (the fold of the rows' FP32 label
     residuals, after the slab adds of a K-sliced chunk under the fused dX finalize)."""
-    return tuple(s for s in cake_jit.STAGES if s in stages or s == "slab_sum")
+    return tuple(s for s in STAGE_ORDER if s in stages or s == "slab_sum")
+
+
+def _fold(stage: str) -> str:
+    """The ``_fold`` form of a fused weight-gradient cast (``DW_FOLD_SUFFIX``): the deferred last chunk's cast of every
+    plan folds the call's FP32 label residuals into ``dW``."""
+    base, knobs = cake_backend.parse_stage(stage)
+    return cake_backend.stage_form(base, **dict(knobs, fold=True))
+
+
+def _staged(*names) -> tuple:
+    """``names`` in the host's launch order (:data:`STAGE_ORDER`: the registry's stages with the dW fold programs --
+    the ``_fold`` forms and the fold's row kernels ``label_index`` / ``dw_label_fold`` -- which a plan names whether or
+    not the registry carries them yet); a name the order does not know fails."""
+    unknown = set(names) - set(STAGE_ORDER)
+    assert not unknown, unknown
+    return tuple(s for s in STAGE_ORDER if s in names)
 
 
 def _device_supported() -> bool:
@@ -399,7 +428,13 @@ def _kernel_source_symbol(entry, package):
 
 
 def test_registry_records_are_well_formed():
-    assert cake_jit.STAGES == (
+    # the dW fold programs (the ``_fold`` forms, the label index builder and the in-place fold) are checked by their
+    # grammar and twin contract below, wherever and whether or not the registry lists them; its other stages, in order
+    fold_programs = set(cake_backend.DW_FOLD_STAGES) | {
+        cake_backend.DW_LABEL_INDEX_STAGE,
+        cake_backend.DW_LABEL_FOLD_STAGE,
+    }
+    assert tuple(s for s in cake_jit.STAGES if s not in fold_programs) == (
         "gather_rows_bf16",
         "gemm_logits",
         "gemm_logits_mcnt",
@@ -475,7 +510,28 @@ def test_registry_records_are_well_formed():
         tuple(s for s in cake_jit.STAGES if s.startswith("gemm_"))
         == cake_jit.GEMM_STAGES
     )
-    assert set(STAGE_TENSORS) == set(cake_jit.STAGES)
+    # the host's tables: the registry's stages with the dW fold programs (the ``_fold`` twin of every fused cast form,
+    # the label index builder and the in-place fold), each name once, whether or not the registry carries them yet
+    # (their places: :func:`test_stage_order_keeps_the_registry_order`)
+    assert set(STAGE_ORDER) == set(cake_jit.STAGES) | fold_programs
+    assert len(STAGE_ORDER) == len(set(STAGE_ORDER))
+    for fold in cake_backend.DW_FOLD_STAGES:
+        plain = cake_backend.dw_fold_plain(fold)
+        # the grammar: ``_fold`` after ``_tma``, before ``_dcnt``; the plain twin a registry stage
+        if plain.endswith("_dcnt"):
+            assert fold == plain.removesuffix("_dcnt") + "_fold_dcnt", fold
+        else:
+            assert fold == plain + "_fold", fold
+        assert plain in cake_jit.STAGES, fold
+        assert cake_backend.parse_stage(fold)[1]["fold"]
+        assert not cake_backend.parse_stage(plain)[1]["fold"]
+        fold_base, fold_knobs = cake_backend.parse_stage(fold)
+        assert cake_backend.stage_form(fold_base, **fold_knobs) == fold
+        assert STAGE_TENSORS[fold] == (
+            *STAGE_TENSORS[plain],
+            *cake_backend.DW_FOLD_TENSORS,
+        )
+    assert set(STAGE_TENSORS) == set(STAGE_ORDER)
     assert set(CONTRACT_ALIASES.values()) <= set().union(*_STAGE_VALUES.values())
     # build.json (``cake_build``) is the only record of what to compile; the registry names its
     # entries ``<library>_<arch>`` per stage
@@ -1264,7 +1320,12 @@ def test_geometry_cluster_ctas():
 
 def test_stage_variant_grammar():
     bases = cake_jit.BASE_STAGES
-    assert len(bases) == 19 and set(bases) <= set(cake_jit.STAGES)
+    # the dW fold's row programs (the label index builder, the in-place fold) are base stages of their own once the
+    # registry lists them (by membership: whether or not it does yet); the other bases by number
+    rows = (cake_backend.DW_LABEL_INDEX_STAGE, cake_backend.DW_LABEL_FOLD_STAGE)
+    assert len([b for b in bases if b not in rows]) == 19
+    assert set(bases) <= set(cake_jit.STAGES)
+    assert all((s in bases) is (s in cake_jit.STAGES) for s in rows)
     assert cake_backend.STAGE_KNOBS == (
         "count",
         "sliced",
@@ -1274,6 +1335,7 @@ def test_stage_variant_grammar():
         "swab",
         "blocked",
         "epi_store",
+        "fold",
         "dcnt",
         "temperature",
     )
@@ -1298,6 +1360,7 @@ def test_stage_variant_grammar():
             "swab": False,
             "blocked": False,
             "epi_store": None,
+            "fold": False,
             "dcnt": False,
             "temperature": False,
         },
@@ -1328,6 +1391,7 @@ def test_stage_variant_grammar():
             "swab": False,
             "blocked": False,
             "epi_store": None,
+            "fold": False,
             "dcnt": False,
             "temperature": False,
         },
@@ -1348,6 +1412,7 @@ def test_stage_variant_grammar():
         swab=False,
         blocked=False,
         epi_store=None,
+        fold=False,
         dcnt=False,
         temperature=False,
     )
@@ -1368,6 +1433,7 @@ def test_stage_variant_grammar():
             swab=False,
             blocked=True,
             epi_store=None,
+            fold=False,
             dcnt=False,
             temperature=False,
         ),
@@ -1393,6 +1459,7 @@ def test_stage_variant_grammar():
             swab=False,
             blocked=False,
             epi_store="tma",
+            fold=False,
             dcnt=False,
             temperature=False,
         ),
@@ -1417,6 +1484,7 @@ def test_stage_variant_grammar():
             swab=True,
             blocked=False,
             epi_store=None,
+            fold=False,
             dcnt=False,
             temperature=False,
         ),
@@ -1449,6 +1517,7 @@ def test_stage_variant_grammar():
             swab=False,
             blocked=False,
             epi_store=None,
+            fold=False,
             dcnt=False,
             temperature=True,
         ),
@@ -2014,27 +2083,31 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
         ("gemm_dx_s_split", 8, 4),
     ]
     assert all(plan.dw_acc_stage(i) == "gemm_dw_acc" for i in range(3))
-    assert plan.dw_cast_stage == "gemm_dw_cast_bf16"
+    assert plan.dw_cast_stage == _fold("gemm_dw_cast_bf16")
     assert "gemm_dw_acc_gn" not in plan.stages and "gemm_logits_mcnt" not in plan.stages
     with pytest.raises(IndexError):
         plan.logits_stage(4)
     assert {
         "gemm_logits",
         "gemm_dw_acc",
-        "gemm_dw_cast_bf16",
+        *_staged(_fold("gemm_dw_cast_bf16"), "label_index"),
         "row_finalize",
         "loss_reduce",
         "row_grad",
         "scale_cast_bf16",
     } <= set(plan.stages)
-    assert list(plan.stages) == [s for s in cake_jit.STAGES if s in plan.stages]
+    assert "gemm_dw_cast_bf16" not in plan.stages
+    assert list(plan.stages) == [s for s in STAGE_ORDER if s in plan.stages]
     first = [
         k[0]
         for k in cake_backend.forward_keys(plan)
         if k[1] == 0 and k[0].startswith("gemm")
     ]
     assert first == ["gemm_logits", plan.dx_stage_of(0), "gemm_dw_acc"]
-    assert cake_backend.cast_keys(plan)[-1] == ("gemm_dw_cast_bf16", 3)
+    assert cake_backend.cast_keys(plan)[-2:] == (
+        ("label_index", "dw"),
+        (_fold("gemm_dw_cast_bf16"), 3),
+    )  # the label index of the call's 16231 loop rows, right before the cast
     logprob = cake_backend.make_plan(
         _problem(16231, 7168, 129280, 4096, entry="logprob"),
         need_dx=True,
@@ -2054,7 +2127,7 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
     assert recompute == [
         "gemm_logits_nostats",
         logprob.dx_stage_of(3),
-        "gemm_dw_cast_bf16",
+        _fold("gemm_dw_cast_bf16"),
     ]
     assert logprob.variants_of(3).dw_group_m == 32
     # the default geometry: the blocked weight-gradient raster at the 4096-row chunk, the default raster elsewhere; a
@@ -2079,7 +2152,7 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
         and tail.variants_of(0).dw_group_n == 12
     )
     # the 1-row last chunk of a 2-chunk call: the bf16 cast's TMA store (dw_cast_tma_rule)
-    assert tail.dw_cast_stage == "gemm_dw_cast_bf16_tma"
+    assert tail.dw_cast_stage == _fold("gemm_dw_cast_bf16_tma")
     assert [tail.variants_of(i).dw_cast_tma for i in range(2)] == [False, True]
     assert (
         tail.dx_slices_of(0) == 4
@@ -2089,7 +2162,7 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
     assert (
         tail.dx_slices_of(1) == 3 and tail.dx_stage_of(1) == "gemm_dx_s_tn256"
     )  # 1 x 12 x 3 = 36 < 74 pairs
-    assert tail.stages == (
+    assert tail.stages == _staged(
         "gemm_logits",
         "row_finalize",
         "loss_reduce",
@@ -2098,7 +2171,8 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
         "gemm_dx_s_split",
         "slab_sum",
         "gemm_dw_acc_gn",
-        "gemm_dw_cast_bf16_tma",
+        _fold("gemm_dw_cast_bf16_tma"),
+        "label_index",
         "scale_cast_bf16",
     )
     # SM103 at a wide geometry: the wide weight-gradient raster of the accumulate (no epilogue rule)
@@ -2184,14 +2258,15 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
         fuse_dw_cast=True,
         arch="sm_103a",
     )
-    assert one.stages == (
+    assert one.stages == _staged(
         "gemm_logits",
         "row_finalize",
         "loss_reduce",
         "row_grad",
-        "gemm_dw_cast_bf16",
+        _fold("gemm_dw_cast_bf16"),
+        "label_index",
     )
-    assert one.dw_cast_stage == "gemm_dw_cast_bf16"
+    assert one.dw_cast_stage == _fold("gemm_dw_cast_bf16")
     assert (one.variants_of(0).logits_group_m, one.variants_of(0).dw_group_m) == (
         16,
         16,
@@ -2209,7 +2284,7 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
     assert (
         deferred_tail.dw_acc_stage(0) == "gemm_dw_acc"
         and deferred_tail.variants_of(0).dw_group_m == 16
-        and deferred_tail.dw_cast_stage == "gemm_dw_cast_bf16"
+        and deferred_tail.dw_cast_stage == _fold("gemm_dw_cast_bf16")
         and deferred_tail.variants_of(1).dw_group_m == 16
     )
     assert (
@@ -2270,8 +2345,8 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
     # the default geometry's C 4096 chunks on both architectures: the blocked weight-gradient raster in the accumulate
     # and in the fp32 fused cast; the bf16 cast keeps the 1-D raster; a pinned ``group_n`` (0 or null) keeps the default
     for dtype, cast in (
-        (torch.float32, "gemm_dw_cast_f32_gn"),
-        (torch.bfloat16, "gemm_dw_cast_bf16"),
+        (torch.float32, _fold("gemm_dw_cast_f32_gn")),
+        (torch.bfloat16, _fold("gemm_dw_cast_bf16")),
     ):
         for arch, sms, resident in (("sm_100a", 148, 74), ("sm_103a", 160, 80)):
             blocked = cake_backend.make_plan(
@@ -2351,8 +2426,9 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
             arch="sm_103a",
         )
         assert unblocked.dw_acc_stage(0) == "gemm_dw_acc"
-        assert unblocked.dw_cast_stage == "gemm_dw_cast_f32"
-    # the reference path (no architecture) plans the base stages
+        assert unblocked.dw_cast_stage == _fold("gemm_dw_cast_f32")
+    # the reference path (no architecture) plans the base stages: the dW cast in its ``_fold`` form (the twin of a base
+    # stage) and the fold's row stages of the host's order
     ref = cake_backend.make_plan(
         _problem(16231, 7168, 129280, 4096),
         need_dx=True,
@@ -2360,7 +2436,13 @@ def test_make_plan_selects_the_rule_variants_per_chunk():
         geometry=g,
         num_sms=148,
     )
-    assert ref.variants == () and set(ref.stages) <= set(cake_jit.BASE_STAGES)
+    rows = {cake_backend.DW_LABEL_INDEX_STAGE, cake_backend.DW_LABEL_FOLD_STAGE}
+    folds = set(ref.stages) & set(cake_backend.DW_FOLD_STAGES)
+    assert folds <= {_fold("gemm_dw_cast_bf16")}
+    assert ref.variants == () and {
+        cake_backend.dw_fold_plain(s) if s in folds else s
+        for s in set(ref.stages) - rows
+    } <= set(cake_jit.BASE_STAGES)
 
 
 def test_dx_split_eligible_whole_chunks_by_architecture_and_call_length():
@@ -2637,7 +2719,7 @@ def test_make_plan_explicit_gemm_tuning_wins_over_the_rules():
         and pinned.dw_acc_stage(0) == "gemm_dw_acc"
         and pinned.variants_of(0).dw_group_m is None
     )
-    assert pinned.dw_cast_stage == "gemm_dw_cast_bf16"
+    assert pinned.dw_cast_stage == _fold("gemm_dw_cast_bf16")
     assert all(
         pinned.dx_stage_of(i) == "gemm_dx_s_tn256" and pinned.dx_slices_of(i) == 2
         for i in range(4)
@@ -2714,17 +2796,14 @@ def test_make_plan_explicit_gemm_tuning_wins_over_the_rules():
     # the 1-row last chunk of this 2-chunk call takes the bf16 cast's TMA store (dw_cast_tma_rule) unless a call pins
     # the weight-gradient epilogue: an explicit ``epi_store`` keeps the shipped cast (``tma`` = the accumulate's
     # reduce-add only)
-    assert (
-        cake_backend.make_plan(
-            long_problem, gemm_tuning={"dw": {"group_m": None}}, **long_kw
-        ).dw_cast_stage
-        == "gemm_dw_cast_bf16_tma"
-    )
+    assert cake_backend.make_plan(
+        long_problem, gemm_tuning={"dw": {"group_m": None}}, **long_kw
+    ).dw_cast_stage == _fold("gemm_dw_cast_bf16_tma")
     for epi in (None, "redsm", "tma"):
         pinned_epi = cake_backend.make_plan(
             long_problem, gemm_tuning={"dw": {"epi_store": epi}}, **long_kw
         )
-        assert pinned_epi.dw_cast_stage == "gemm_dw_cast_bf16", epi
+        assert pinned_epi.dw_cast_stage == _fold("gemm_dw_cast_bf16"), epi
         assert not pinned_epi.variants_of(1).dw_cast_tma
         assert pinned_epi.dw_acc_stage(0) == (
             "gemm_dw_acc_tma" if epi == "tma" else "gemm_dw_acc"
@@ -2858,10 +2937,11 @@ def test_make_plan_dw_cast_tma_runs_the_last_chunk_of_tails_up_to_1792(arch):
                     _problem(rows, 6144, 154880, C, objective, entry), **kw
                 )
                 assert plan.num_chunks == full + 1 and plan.last_chunk[1] == tail
-                cast = "gemm_dw_cast_bf16_tma" if tma else "gemm_dw_cast_bf16"
+                cast = _fold("gemm_dw_cast_bf16_tma" if tma else "gemm_dw_cast_bf16")
                 assert plan.dw_cast_stage == cast, (objective, entry, rows)
                 assert cast in plan.stages
-                assert ("gemm_dw_cast_bf16" in plan.stages) is not tma
+                assert (_fold("gemm_dw_cast_bf16") in plan.stages) is not tma
+                assert "gemm_dw_cast_bf16" not in plan.stages
                 assert [plan.variants_of(i).dw_cast_tma for i in range(full + 1)] == [
                     False
                 ] * full + [tma]
@@ -2873,7 +2953,9 @@ def test_make_plan_dw_cast_tma_runs_the_last_chunk_of_tails_up_to_1792(arch):
             one = cake_backend.make_plan(
                 _problem(rows, 6144, 154880, C, objective, entry), **kw
             )
-            assert one.num_chunks == 1 and one.dw_cast_stage == "gemm_dw_cast_bf16"
+            assert one.num_chunks == 1 and one.dw_cast_stage == _fold(
+                "gemm_dw_cast_bf16"
+            )
             assert not one.variants_of(0).dw_cast_tma
     # the fp32 fused cast, the unfused cast and the reference path keep their forms
     p32 = cake_backend.make_plan(
@@ -2889,7 +2971,7 @@ def test_make_plan_dw_cast_tma_runs_the_last_chunk_of_tails_up_to_1792(arch):
     reference = cake_backend.make_plan(
         _problem(C + 59, 6144, 154880, C), **dict(kw, arch=None)
     )
-    assert reference.dw_cast_stage == "gemm_dw_cast_bf16"
+    assert reference.dw_cast_stage == _fold("gemm_dw_cast_bf16")
 
 
 def test_make_plan_sm100_changes_only_the_last_cast():
@@ -2913,9 +2995,9 @@ def test_make_plan_sm100_changes_only_the_last_cast():
             )
             assert plan.variants[:-1] == shipped.variants[:-1]
             assert plan.variants[-1] == replace(shipped.variants[-1], dw_cast_tma=tma)
-            rename = {"gemm_dw_cast_bf16_tma": "gemm_dw_cast_bf16"}
+            rename = {_fold("gemm_dw_cast_bf16_tma"): _fold("gemm_dw_cast_bf16")}
             assert tuple(rename.get(s, s) for s in plan.stages) == shipped.stages
-            assert (plan.dw_cast_stage == "gemm_dw_cast_bf16_tma") is tma
+            assert (plan.dw_cast_stage == _fold("gemm_dw_cast_bf16_tma")) is tma
 
 
 def test_dx_swab_rule():
@@ -2996,8 +3078,8 @@ def test_make_plan_swab_gate_rows_have_no_tma_cast(row):
             _problem(rows, H, V, 4096), **_plan_kw("sm_103a", H, V)
         )
         assert plan.num_chunks == 4 and plan.last_chunk[1] > 1792
-        assert "gemm_dw_cast_bf16_tma" not in plan.stages
-        assert plan.dw_cast_stage == "gemm_dw_cast_bf16"
+        assert _fold("gemm_dw_cast_bf16_tma") not in plan.stages
+        assert plan.dw_cast_stage == _fold("gemm_dw_cast_bf16")
         assert [plan.variants_of(i).dx_swab for i in range(4)] == [True] * 3 + [False]
 
 
@@ -3301,22 +3383,38 @@ def test_reachable_variants_complete_the_rule_closure():
     )
     # the counted forms of the zero-gradient row skip (``_dcnt``): a skip plan selects them, not the per-chunk rules
     counted = {s for s in cake_jit.STAGES if cake_backend.parse_stage(s)[1]["dcnt"]}
-    assert counted == {
+    assert counted - set(cake_backend.DW_FOLD_STAGES) == {
         "gemm_logits_dz_dcnt",
         "gemm_dw_acc_dcnt",
         "gemm_dw_acc_gn_dcnt",
         "gemm_dw_cast_bf16_dcnt",
         "gemm_dw_cast_bf16_tma_dcnt",
     }
+    # the counted ``_fold`` casts of the host's order (the registry's once it carries them)
+    rows = {cake_backend.DW_LABEL_INDEX_STAGE, cake_backend.DW_LABEL_FOLD_STAGE}
+    assert {
+        s
+        for s in STAGE_ORDER
+        if s not in rows and cake_backend.parse_stage(s)[1]["dcnt"]
+    } - counted <= {
+        _fold("gemm_dw_cast_bf16_dcnt"),
+        _fold("gemm_dw_cast_bf16_tma_dcnt"),
+    }
     assert not counted & (rv(bases, "sm_103a", 4) | rv(bases, "sm_100a", 4))
-    # every name of STAGES is a base stage, a form some record can reach or a counted form
-    assert set(cake_jit.STAGES) == (
-        set(cake_jit.BASE_STAGES)
-        | rv(bases, "sm_103a", 4)
-        | rv(bases, "sm_100a", 4)
-        | counted
+    # every name of STAGES other than the dW fold programs (checked by their grammar and twin contract, whether or not
+    # the registry carries them yet) is a base stage, a form some record can reach or a counted form
+    fold_programs = set(cake_backend.DW_FOLD_STAGES) | rows
+    assert (
+        set(cake_jit.STAGES) - fold_programs
+        == (
+            set(cake_jit.BASE_STAGES)
+            | rv(bases, "sm_103a", 4)
+            | rv(bases, "sm_100a", 4)
+            | counted
+        )
+        - fold_programs
     )
-    assert len(cake_jit.STAGES) == 40
+    assert len([s for s in cake_jit.STAGES if s not in fold_programs]) == 40
     # no rule reaches a temperature form (the call's temperature selects it)
     assert not set(TAU_STAGES) & (rv(bases, "sm_103a", 4) | rv(bases, "sm_100a", 4))
     assert (
@@ -3368,7 +3466,9 @@ def test_stage_values_names():
     )
     plan, t = runner.plan, runner.tensors
     assert plan.chunks == ((0, 16), (16, 16), (32, 5)) and plan.chunks[-1][1] == T % C
-    assert runner.stages == _with_slab_sum(stages_for_entry("loss", fuse_dw_cast=False))
+    assert runner.stages == _staged(
+        *_with_slab_sum(stages_for_entry("loss", fuse_dw_cast=False)), "dw_label_fold"
+    )  # the in-place dW fold before the flat cast (37 loop rows: no label index)
     assert runner.forward_order[:2] == (("gemm_logits", 0), ("row_finalize", 0))
     assert runner.backward_order == (
         ("scale_cast_bf16", "dx"),
@@ -3484,9 +3584,10 @@ def test_stage_values_names():
         backend="reference",
         fuse_dw_cast=False,
     )
-    assert lp.stages == _with_slab_sum(stages_for_entry("logprob", fuse_dw_cast=False)) and (
-        lp.dlogp is lp.tensors["d_in"]
-    )
+    assert lp.stages == _staged(
+        *_with_slab_sum(stages_for_entry("logprob", fuse_dw_cast=False)),
+        "dw_label_fold",
+    ) and (lp.dlogp is lp.tensors["d_in"])
     assert lp.forward_order == tuple(
         k for i in range(3) for k in (("gemm_logits", i), ("row_finalize", i))
     )
@@ -4229,6 +4330,19 @@ def test_grad_weight_dtype_fp32(record_property):
     assert "gemm_dw_cast_f32" in stages_for_entry(
         "loss", grad_weight_dtype=torch.float32, fuse_dw_cast=True
     )
+    # what the plans of these entries launch: the unfused plan folds its accumulator in place before the flat FP32
+    # cast, the fused plan casts through the ``_fold`` form of the FP32 cast; no plan launches the plain fused cast
+    for fuse in (False, True):
+        launched = cake_backend.make_plan(
+            _problem(inp.T, H_HOST, V_HOST, 64, dtype=torch.float32),
+            need_dx=True,
+            need_dw=True,
+            fuse_dw_cast=fuse,
+        ).stages
+        assert ("dw_label_fold" in launched) is not fuse, launched
+        assert (_fold("gemm_dw_cast_f32") in launched) is fuse, launched
+        assert "gemm_dw_cast_f32" not in launched, launched
+        assert ("scale_cast_f32" in launched) is not fuse, launched
     # the fused form of the same pair: one compacted chunk -> no FP32 accumulator at all, the backward's
     # GEMM epilogue writes the FP32 dW directly; bitwise the unfused result
     fused = cake_backend.forward_loss(
@@ -4808,7 +4922,7 @@ def test_hidden_count_plan_keys():
         "gather_rows_bf16",
         "gemm_logits_mcnt",
     }
-    assert list(hidden.stages) == [s for s in cake_jit.STAGES if s in hidden.stages]
+    assert list(hidden.stages) == [s for s in STAGE_ORDER if s in hidden.stages]
     assert cake_backend.cast_keys(hidden) == cake_backend.cast_keys(plain)
     # the log-probability backward: the recompute GEMM without the statistics, chunk 0's already queued
     lp = cake_backend.make_plan(
@@ -4893,7 +5007,7 @@ def test_logprob_arm_plan_keys():
     assert ck[ck.index(("rlab_zero", None)) + 1] == ("gemm_logits_dz_dcnt", 0)
     assert {"gemm_logits_dz", "gemm_logits_lbl"} <= set(arms.stages)
     assert not {"row_grad", "gemm_logits", "gemm_logits_nostats"} & set(arms.stages)
-    assert list(arms.stages) == [s for s in cake_jit.STAGES if s in arms.stages]
+    assert list(arms.stages) == [s for s in STAGE_ORDER if s in arms.stages]
     _, forks, sides = cake_backend.side_stream_schedule(arms, bwd, "1")
     assert sorted(forks) == [i for i, k in enumerate(bwd) if k[0] == "gemm_logits_dz"]
     assert len(sides) == 2 and all(p > min(forks) for p in sides)
@@ -6033,7 +6147,9 @@ def test_a_extent_slot_values_bind_the_whole_buffers(monkeypatch):
             seen = set()
             for key in r.values:
                 stage = key[0]
-                if stage not in cake_backend.GEMM_STAGES:
+                if not cake_backend._gemm_form(
+                    stage
+                ):  # the GEMM stages and the dW cast's _fold forms
                     continue
                 base = cake_backend.base_stage(stage)
                 values = cake_backend._slot_values(stage, t, plan, key[1])
@@ -6376,6 +6492,7 @@ def test_dx_finalize_switch_is_bitwise_on_the_reference_backend(objective, entry
                 x_last=fr.x_last,
                 x_src=fr.x_src,
                 x_idx=fr.x_idx,
+                dw_fold=fr.dw_fold,
             )  # without the mask: the previous host path, the same bits
             assert torch.equal(dx, frozen_dx) and dw.dtype == torch.float32
             result["pair"] = (fr.loss, fr.logp, dx, dw)
@@ -6685,7 +6802,7 @@ def test_dx_finalize_plan_keys():
             ("row_grad", i) for i in range(plan.num_chunks)
         ]
         assert "slab_sum" in plan.stages
-        assert list(plan.stages) == [s for s in cake_jit.STAGES if s in plan.stages]
+        assert list(plan.stages) == [s for s in STAGE_ORDER if s in plan.stages]
         assert ("scale_cast_bf16", "dx") in cake_backend.cast_keys(plan)
     uncast = cake_backend.make_plan(
         _problem(4097, 6144, 154880, 4096, entry="logprob"),
@@ -6861,8 +6978,13 @@ def test_dw_stream_schedule_keys():
     unfused = plan_for(10000, fuse=False)
     fwd_u = cake_backend.forward_keys(unfused)
     joins_u, _, sides_u = cake_backend.side_stream_schedule(unfused, fwd_u)
-    assert len(sides_u) == 3 and max(sides_u) == len(fwd_u) - 1
-    assert joins_u == frozenset(first_keys(fwd_u)[i] for i in (1, 2))
+    # the in-place dW fold after the last accumulate (the label index of the 10000 loop rows, then the fold): the
+    # caller's stream waits for the side stream before it
+    fold_u = cake_backend.dw_fold_keys(unfused)
+    assert fold_u == [("label_index", "dw"), ("dw_label_fold", "dw")]
+    assert fwd_u[-2:] == tuple(fold_u)
+    assert len(sides_u) == 3 and max(sides_u) == len(fwd_u) - 3
+    assert joins_u == frozenset(first_keys(fwd_u)[i] for i in (1, 2)) | {len(fwd_u) - 2}
     lp = plan_for(10000, entry="logprob")
     bwd = cake_backend.recompute_keys(lp) + cake_backend.cast_keys(lp)
     joins_l, forks_l, sides_l = cake_backend.side_stream_schedule(lp, bwd)
@@ -6948,19 +7070,36 @@ def test_fused_dw_cast_plan_and_stage_values():
     )
     plan, t = fused.plan, fused.tensors
     assert plan.fuse_dw_cast and plan.dw_deferred and plan.dw_acc_needed
-    assert plan.last_chunk == (32, 5) and plan.dw_cast_stage == "gemm_dw_cast_bf16"
-    assert not plain.plan.dw_deferred and plain.plan.dw_cast_stage == "scale_cast_bf16"
-    assert fused.stages == _with_slab_sum(
-        stages_for_entry("loss", fuse_dw_cast=True, num_chunks=3)
+    assert plan.last_chunk == (32, 5) and plan.dw_cast_stage == _fold(
+        "gemm_dw_cast_bf16"
     )
+    assert not plain.plan.dw_deferred and plain.plan.dw_cast_stage == "scale_cast_bf16"
+    assert fused.stages == _staged(
+        *(
+            _fold(s) if s == "gemm_dw_cast_bf16" else s
+            for s in _with_slab_sum(
+                stages_for_entry("loss", fuse_dw_cast=True, num_chunks=3)
+            )
+        )
+    )  # the deferred cast's _fold form
     # the forward accumulates the chunks before the last one; the backward runs the last chunk's fused GEMM
     assert ("gemm_dw_acc", 1) in fused.forward_order and (
         "gemm_dw_acc",
         2,
     ) not in fused.forward_order
     assert ("gemm_dw_acc", 2) in plain.forward_order
-    assert fused.backward_order == (("scale_cast_bf16", "dx"), ("gemm_dw_cast_bf16", 2))
-    v = stage_values("gemm_dw_cast_bf16", t, plan, 2)
+    assert fused.backward_order == (
+        ("scale_cast_bf16", "dx"),
+        (_fold("gemm_dw_cast_bf16"), 2),
+    )  # 37 loop rows: the fold scans the labels, no label index
+    assert plain.forward_order[-1] == ("dw_label_fold", "dw")  # the in-place fold
+    v = stage_values(_fold("gemm_dw_cast_bf16"), t, plan, 2)
+    assert (v["fl_mode"], v["fl_n"], v["fl_v0"], v["fl_V"]) == (1, 37, 0, V_HOST)
+    assert v["FL_R"] is t["rlab"] and v["FL_LAB"] is t["labels"]
+    # FL_X: the 1-D contiguous storage span of the launched X (37 rows at the pitch fl_ldx)
+    assert v["FL_X"].ndim == 1 and v["FL_X"].is_contiguous()
+    assert v["FL_X"].data_ptr() == t["X"].data_ptr() and v["fl_ldx"] == H_HOST
+    assert v["FL_X"].numel() == 36 * H_HOST + H_HOST
     assert v["A"].data_ptr() == t["logits"].data_ptr() and tuple(v["A"].shape) == (
         5,
         V_HOST,
@@ -6981,7 +7120,7 @@ def test_fused_dw_cast_plan_and_stage_values():
         1,
     )
     with pytest.raises(ValueError, match="last chunk"):
-        stage_values("gemm_dw_cast_bf16", t, plan, 0)
+        stage_values(_fold("gemm_dw_cast_bf16"), t, plan, 0)
     with pytest.raises(ValueError, match="casts its weight gradient"):
         stage_values("gemm_dw_cast_f32", t, plan, 2)
     with pytest.raises(ValueError, match="fuse_dw_cast"):
@@ -6995,24 +7134,31 @@ def test_fused_dw_cast_plan_and_stage_values():
     assert (
         torch.equal(fused.dw_out, plain.dw_out) and fused.dw_out.dtype == torch.bfloat16
     )
-    assert torch.equal(
-        t["dw_acc"] + cake_backend._mm_fp32(v["A"].t(), v["B"]), plain.tensors["dw_acc"]
-    )
+    # (the plain form folds its accumulator in place after the last accumulate, the fused one in its cast)
+    full = t["dw_acc"] + cake_backend._mm_fp32(v["A"].t(), v["B"])
+    cake_backend._reference_dw_fold(cake_backend._dw_fold_values(t, plan), full)
+    assert torch.equal(full, plain.tensors["dw_acc"])
     # one chunk: no FP32 [V, H] accumulator exists, the GEMM stores cast(g * tile)
     one = prepare_lm_head_det_loss(
         inp.X, inp.W, inp.labels, chunk_size=64, fuse_dw_cast=True, **common
     )
     assert one.plan.dw_deferred and not one.plan.dw_acc_needed and one.dw_acc is None
     assert "dw_acc" not in one.tensors and "gemm_dw_acc" not in one.stages
-    assert one.stages == _with_slab_sum(
-        stages_for_entry("loss", fuse_dw_cast=True, num_chunks=1)
+    assert one.stages == _staged(
+        *(
+            _fold(s) if s == "gemm_dw_cast_bf16" else s
+            for s in _with_slab_sum(
+                stages_for_entry("loss", fuse_dw_cast=True, num_chunks=1)
+            )
+        )
     )
     assert (
         "dW_acc" not in one.memory["accumulators"]
         and one.memory["saved_dz_bytes"] == 37 * V_HOST * 2
     )
-    v1 = stage_values("gemm_dw_cast_bf16", one.tensors, one.plan, 0)
+    v1 = stage_values(_fold("gemm_dw_cast_bf16"), one.tensors, one.plan, 0)
     assert v1["WS"] is one.tensors["f32_dummy"] and v1["first_chunk"] == 1
+    assert (v1["fl_mode"], v1["fl_n"], v1["fl_v0"], v1["fl_V"]) == (1, 37, 0, V_HOST)
     one_plain = prepare_lm_head_det_loss(
         inp.X, inp.W, inp.labels, chunk_size=64, fuse_dw_cast=False, **common
     )
@@ -7034,15 +7180,15 @@ def test_fused_dw_cast_plan_and_stage_values():
     )
     last = cf.plan.num_chunks - 1
     assert (
-        cf.plan.dw_cast_stage == "gemm_dw_cast_f32"
+        cf.plan.dw_cast_stage == _fold("gemm_dw_cast_f32")
         and cf.tensors["dw_out"].dtype == torch.float32
     )
     assert cf.backward_order == (
         ("scale_cast_bf16", "dx"),
         ("gather_rows", last),
-        ("gemm_dw_cast_f32", last),
+        (_fold("gemm_dw_cast_f32"), last),
     )
-    vc = stage_values("gemm_dw_cast_f32", cf.tensors, cf.plan, last)
+    vc = stage_values(_fold("gemm_dw_cast_f32"), cf.tensors, cf.plan, last)
     assert (
         vc["B"].data_ptr() == cf.tensors["x_c"].data_ptr()
         and vc["C"].dtype == torch.float32
@@ -7070,14 +7216,14 @@ def test_fused_dw_cast_plan_and_stage_values():
         backend="reference",
         fuse_dw_cast=True,
     )
-    assert ("gemm_dw_cast_bf16", 2) in lp.backward_order
+    assert (_fold("gemm_dw_cast_bf16"), 2) in lp.backward_order
     assert ("gemm_dw_acc", 2) not in lp.backward_order and (
         "gemm_dw_acc",
         1,
     ) in lp.backward_order
     assert lp.backward_order[-1] == ("scale_cast_bf16", "dx")
     assert (
-        stage_values("gemm_dw_cast_bf16", lp.tensors, lp.plan, 2)["STATS_OUT"]
+        stage_values(_fold("gemm_dw_cast_bf16"), lp.tensors, lp.plan, 2)["STATS_OUT"]
         is lp.tensors["unit_scale"]
     )
     lpp = prepare_lm_head_det_loss(
@@ -7179,6 +7325,22 @@ def test_fused_dw_cast_autograd_is_bitwise():
     assert torch.equal(
         out, fr.dw_acc + cake_backend._mm_fp32(fr.dz_last.t(), fr.x_last)
     )
+    # with the forward's fold operands: the same sum, folded (the reference fold of every vocabulary row)
+    folded = cake_backend.dw_cast(
+        fr.dz_last,
+        fr.x_last,
+        fr.dw_acc,
+        None,
+        torch.float32,
+        backend="reference",
+        dw_fold=fr.dw_fold,
+    )
+    want = fr.dw_acc + cake_backend._mm_fp32(fr.dz_last.t(), fr.x_last)
+    fold = cake_backend.dw_fold_tuple(fr.dw_fold, H_HOST)
+    cake_backend._reference_dw_fold(
+        cake_backend.eager_fold_values(fold, V_HOST, fr.dz_last.device), want
+    )
+    assert torch.equal(folded, want) and not torch.equal(folded, out)
     with pytest.raises(ValueError, match="dz_last"):
         cake_backend.dw_cast(
             fr.dz_last.float(),
@@ -7438,9 +7600,11 @@ def test_compacted_runner_binds_the_valid_rows():
         and torch.equal(runner.row_index, idx)
     )
     assert plan.chunks == plan_chunks(T_v, C) and runner.problem.num_rows == T
-    assert runner.stages == _with_slab_sum(
-        stages_for_entry("loss", fuse_dw_cast=False)
-    )  # the host gathers are not stages of the program
+    assert runner.stages == _staged(
+        *_with_slab_sum(stages_for_entry("loss", fuse_dw_cast=False)),
+        "dw_label_fold",
+        *(("label_index",) if plan.dw_label_index else ()),
+    )  # the host gathers are not stages of the program; the in-place dW fold is
     # the row operands are gathered once per step, the chunk's X rows before each chunk
     assert runner.forward_order[:3] == (
         ("gather_rows", "infer_logp"),
@@ -8319,31 +8483,43 @@ def test_memory_plan_fused_ip():
         acc = blocks(4 * a * H) + blocks(4 * (V - a) * H)
         logits = blocks(2 * C * V)
         bufs = logits + blocks(8 * C * -(-V // tile)) + blocks(2 * C * H)
-        rowvec = blocks(4 * T, 4) + blocks(4 * R, 9)  # the label residuals among the row vectors
-        held = dxacc + acc + logits + rowvec
+        # the row vectors without the dW fold's (``rowvec``), and the FP32 label residuals, int64 compact labels and
+        # row index the dW fold keeps for the backward's cast: one explicit term, once in every phase
+        rowvec = blocks(4 * T, 4) + blocks(4 * R, 6)
+        folded = blocks(4 * R) + blocks(8 * R, 2)
+        # the dW fold: the label index of the R > 256 loop rows where the cast builds it
+        fl_index = blocks(4 * (V + 1)) + blocks(8 * R)
+        held = dxacc + acc + logits + rowvec + folded
         phases = (
-            dxacc + acc + bufs + rowvec,
+            dxacc + acc + bufs + rowvec + folded,
+            held,
             held + dx_out + blocks(4 * T),
             dx_out
             + acc
             + logits
             + blocks(2 * r_last * H)
             + blocks(2 * p0 * H)
-            + rowvec,
+            + rowvec
+            + folded
+            + fl_index,
         )
+        assert mp.phases == (*phases, 0, 0), (H, R, mp, phases)
         assert mp.predicted_bytes == max(phases), (H, R, mp, phases)
         # the log-probability backward: its chunk loop (compact dlogp), the dX output beside the deferred chunk's dz,
         # the in-place cast beside the gathered X rows
         lp_phases = (
-            dxacc + acc + bufs + blocks(4 * R) + rowvec,
-            dxacc + dx_out + acc + logits + rowvec + blocks(4 * T),
+            dxacc + acc + bufs + blocks(4 * R) + rowvec + folded,
+            dxacc + dx_out + acc + logits + rowvec + folded + blocks(4 * T),
             dx_out
             + acc
             + logits
             + blocks(2 * r_last * H)
             + blocks(2 * p0 * H)
-            + rowvec,
+            + rowvec
+            + folded
+            + fl_index,
         )
+        assert lp.phases == (*lp_phases, 0, 0), (H, R, lp, lp_phases)
         assert lp.predicted_bytes == max(lp_phases), (H, R, lp, lp_phases)
         unfused = opt_in.memory_plan(
             "loss", recompute=False, fuse_dw_cast=False, **args
@@ -8357,6 +8533,8 @@ def test_memory_plan_fused_ip():
             + blocks(2 * r_last * H)
             + blocks(2 * V * H)
             + rowvec
+            + folded
+            + fl_index
         )
         assert last_fused > mp.budget_bytes, (H, R, last_fused, mp)
     # one chunk: no accumulator to split
@@ -8410,8 +8588,14 @@ def test_memory_plan_partial_ip():
         keep = blocks(4 * R)
         logits = blocks(2 * C * V)
         bufs = logits + blocks(8 * C * -(-V // tile)) + blocks(2 * C * H)
-        rowvec = blocks(4 * T, 4) + blocks(4 * R, 9)  # the label residuals among the row vectors
+        # the row vectors without the dW fold's (``rowvec``), and the FP32 label residuals, int64 compact labels and
+        # row index the dW fold keeps for the backward's casts: one explicit term, once in every phase
+        rowvec = blocks(4 * T, 4) + blocks(4 * R, 6)
+        folded = blocks(4 * R) + blocks(8 * R, 2)
         x_last = blocks(2 * r_last * H)
+        # the dW fold: the label index of the R > 256 loop rows where a cast builds it (the split cast, each recompute
+        # call)
+        fl_index = blocks(4 * (V + 1)) + blocks(8 * R)
         block = (
             blocks(2 * C * H)
             + blocks(2 * C * vb)
@@ -8419,10 +8603,12 @@ def test_memory_plan_partial_ip():
             + blocks(4 * vb * H)
             + blocks(8 * R)
             + blocks(4 * R, 2)  # the shifted labels' temporary, the dz arm's scratch label residuals
+            + fl_index
         )
-        held = dxacc + lower + upper + logits + rowvec + keep
+        held = dxacc + lower + upper + logits + rowvec + folded + keep
         phases = (
-            dxacc + lower + upper + bufs + rowvec + keep,
+            dxacc + lower + upper + bufs + rowvec + folded + keep,
+            held,
             held + dx_out + blocks(4 * T),
             dx_out
             + lower
@@ -8431,9 +8617,12 @@ def test_memory_plan_partial_ip():
             + x_last
             + blocks(2 * p0 * H)
             + rowvec
-            + keep,
-            dx_out + lower + logits + x_last + block + rowvec + keep,
+            + folded
+            + keep
+            + fl_index,
+            dx_out + lower + logits + x_last + block + rowvec + folded + keep,
         )
+        assert mp.phases == (*phases, 0, 0), (key, phases)
         assert mp.predicted_bytes == max(phases), (key, phases)
         # the log-probability backward
         lp = opt_in.memory_plan("logprob", **args)
@@ -8458,13 +8647,23 @@ def test_memory_plan_partial_ip():
             + blocks(4 * vb * H)
             + blocks(8 * R)
             + blocks(4 * R, 2)  # the shifted labels' temporary, the dz arm's scratch label residuals
+            + fl_index
         )
         lp_phases = (
-            dxacc + lower + upper + bufs + keep + rowvec,
-            dxacc + dx_out + lower + upper + logits + rowvec + blocks(4 * T),
-            dx_out + lower + upper + logits + x_last + blocks(2 * p0 * H) + rowvec,
-            dx_out + lower + logits + x_last + block + rowvec + keep,
+            dxacc + lower + upper + bufs + keep + rowvec + folded,
+            dxacc + dx_out + lower + upper + logits + rowvec + folded + blocks(4 * T),
+            dx_out
+            + lower
+            + upper
+            + logits
+            + x_last
+            + blocks(2 * p0 * H)
+            + rowvec
+            + folded
+            + fl_index,
+            dx_out + lower + logits + x_last + block + rowvec + folded + keep,
         )
+        assert lp.phases == (*lp_phases, 0, 0), (key, lp_phases)
         assert lp.predicted_bytes == max(lp_phases), (key, lp_phases)
     # one chunk: no accumulator to split
     for entry in ("loss", "logprob"):
@@ -8494,6 +8693,76 @@ def test_memory_plan_counts_the_x_copy():
         assert opt_in.memory_plan(
             entry, compact=True, x_copy=True, **args
         ) == opt_in.memory_plan(entry, compact=True, **args), key
+
+
+# ``(T, H, V, C, budget_rows)`` of a dW-only uncompacted loss call with a copied ``X`` whose recompute form peaks in
+# its backward
+DW_XK_SHAPE = (4096, 2048, 8192, 512, 1024)
+
+
+def test_memory_plan_counts_the_x_copy_the_recompute_fold_keeps():
+    """A loss entry's recompute form (``"partial"`` / ``"recompute"``) keeps the forward's dW fold operands for the
+    backward's block casts (:func:`opt_in._loss_deferred`), with them the launched ``X``: an uncompacted call's
+    contiguous copy (``x_copy``) lives from the forward through the backward's last block, so the backward phases (the
+    ``dX`` output, the cast of the accumulated rows beside ``dW``, each recompute block) count it as the forward's do.
+    At a dW-only call whose recompute form peaks in its backward, the prediction is exactly the largest of the form's
+    phases with the copy in every one of them; without the copy in the backward phases it would be smaller."""
+    g = Geometry.from_record({"geometry": {"hidden": 6144, "vocab": 154880}})
+    blocks = opt_in._allocated_bytes
+    tile = int(g.stats_tile)
+    T, H, V, C, Rb = DW_XK_SHAPE
+    R = T
+    mp = opt_in.memory_plan(
+        "loss",
+        num_rows=T,
+        rows=R,
+        hidden=H,
+        vocab=V,
+        chunk=C,
+        geometry=g,
+        budget_rows=Rb,
+        compact=False,
+        x_copy=True,
+        need_dx=False,
+    )
+    assert mp.form in ("partial", "recompute") and mp.recompute, mp
+    v0, vb = mp.dw_rows, mp.block_rows
+    n = -(-R // C)
+    Cr = min(C, R)
+    dw_out = blocks(2 * V * H)
+    # the row vectors without the dW fold's, and the FP32 label residuals the fold keeps (uncompacted: the caller's
+    # labels, no row index), once in every phase
+    rowvec = blocks(4 * T, 4) + blocks(4 * R, 8)
+    folded = blocks(4 * R)
+    xc = blocks(2 * T * H)
+    keep = blocks(4 * R)
+    acc = blocks(4 * v0 * H)
+    bufs = blocks(2 * Cr * V) + blocks(8 * Cr * -(-V // tile))
+    fl_index = blocks(4 * (V + 1)) + blocks(8 * R)
+    block = (
+        blocks(2 * Cr * H)
+        + blocks(2 * Cr * vb)
+        + blocks(8 * Cr * -(-vb // tile))
+        + (blocks(4 * vb * H) if n > 1 else 0)
+        + blocks(8 * R)
+        + blocks(4 * R, 2)
+        + fl_index
+    )
+
+    def phases(xk: int) -> list:
+        out = [
+            acc + bufs + rowvec + folded + keep + xc + (fl_index if v0 else 0),
+            acc + rowvec + folded + keep + xc,
+            acc + rowvec + folded + keep + xk + blocks(4 * T),
+        ]
+        if v0:
+            out.append(dw_out + acc + rowvec + folded + keep + xk)
+        out.append(dw_out + block + rowvec + folded + keep + xk)
+        return out
+
+    assert mp.phases == (*phases(xc), 0, 0), (mp, phases(xc))
+    assert mp.predicted_bytes == max(phases(xc)), (mp, phases(xc))
+    assert max(phases(0)) < mp.predicted_bytes, (mp, phases(0))
 
 
 def test_memory_plan_counts_the_dx_cast():
@@ -8546,8 +8815,9 @@ def test_memory_plan_counts_the_dx_cast():
 def test_memory_plan_counts_the_allocator_blocks():
     """Every tensor the model counts carries the default caching allocator's bound (``PYTORCH_CUDA_ALLOC_CONF``
     unset): 512 bytes of rounding, and a 1 MiB unsplit remainder for a tensor of 1 MiB or more.  A one-chunk loss call
-    without dX in the fused form peaks in its last phase -- the chunk's logits, the BF16 ``dW`` and the row vectors --
-    and its prediction is exactly those tensors with their bounds."""
+    without dX in the fused form peaks in its last phase -- the chunk's logits, the BF16 ``dW``, the row vectors (the
+    forward's FP32 label residuals and the private int64 copy of the labels the cast folds among them) and the label
+    index of the 1024 loop rows the cast builds -- and its prediction is exactly those tensors with their bounds."""
     MiB = 1 << 20
     blocks = opt_in._allocated_bytes
     assert blocks(0) == 0 and blocks(64, 0) == 0
@@ -8567,8 +8837,17 @@ def test_memory_plan_counts_the_allocator_blocks():
         recompute=False,
         geometry=g,
     )
-    last = blocks(2 * T * V) + blocks(2 * V * H) + blocks(4 * T, 4) + blocks(4 * T, 9)
+    # the row vectors without the dW fold's, and the FP32 label residuals and the private copy of the uncompacted
+    # call's labels the deferred cast folds (one explicit term)
+    rowvec = blocks(4 * T, 4) + blocks(4 * T, 8)
+    folded = blocks(4 * T) + blocks(8 * T)
+    last = blocks(2 * T * V) + blocks(2 * V * H) + rowvec + folded
+    last += blocks(4 * (V + 1)) + blocks(8 * T)  # the dW fold's label index
     assert mp.form == "fused" and mp.predicted_bytes == last, (mp, last)
+    assert mp.phases[-3] == last, (
+        mp,
+        last,
+    )  # the dW phase, then no zero-weight pass and no cache miss
     assert mp.budget_bytes < 2 * T * V + 2 * V * H < mp.predicted_bytes and not mp.fits
 
 
@@ -8988,7 +9267,7 @@ def test_device_fp32_dw_blocked_cast(glm_weight, module_name):
     fused = mod.prepare_lm_head_det_loss(
         inp.X, inp.W, inp.labels, fuse_dw_cast=True, **common
     )
-    assert fused.plan.dw_cast_stage == "gemm_dw_cast_f32_gn"
+    assert fused.plan.dw_cast_stage == _fold("gemm_dw_cast_f32_gn")
     fused.step()
     dw = fused.dw_out
     assert dw.dtype == torch.float32 and tuple(dw.shape) == tuple(inp.W.shape)
@@ -9795,7 +10074,8 @@ def test_device_fused_dw_cast_is_bitwise(glm_weight):
         == (
             ("scale_cast_bf16", "dx"),
             ("gather_rows", 1),
-            ("gemm_dw_cast_bf16", 1),
+            *cake_backend.dw_index_keys(runner.plan),
+            (_fold("gemm_dw_cast_bf16"), 1),
         )
     )
     runner.step(g3)
@@ -10409,7 +10689,8 @@ def test_rlab_zero_step_follows_the_producers():
     tiling chunks (it stores every row whose label lies in the head, the only rows a fold reads; the temperature form
     and the hidden valid-row count's plan included).  A counted ``dz`` arm (the zero-gradient row skip; the mixed
     temperature plan of that skip too) keeps exactly one step, right before the first producer; so do chunks that
-    leave a loop row out or start past row 0.  A plan without dX has none.  The opt-in module's loss forward keys
+    leave a loop row out or start past row 0.  A plan without dX and dW has none (the dW fold reads the residuals as
+    the dX fold does).  The opt-in module's loss forward keys
     follow the same rule.  A fresh ``rlab`` of a sequence without the step is zero-filled where a ``dz`` arm leaves
     rows (``_rlab_fresh_zero``)."""
     g = Geometry.from_record({"geometry": {"hidden": 6144, "vocab": 154880}})
@@ -10497,8 +10778,10 @@ def test_rlab_zero_step_follows_the_producers():
         ("slab_sum", 0),
     ]
 
-    def stub(chunks, rows=64, need_dx=True, dcnt=False):
-        return SimpleNamespace(need_dx=need_dx, chunks=chunks, rows=rows, dcnt=dcnt)
+    def stub(chunks, rows=64, need_dx=True, dcnt=False, need_dw=False):
+        return SimpleNamespace(
+            need_dx=need_dx, need_dw=need_dw, chunks=chunks, rows=rows, dcnt=dcnt
+        )
 
     assert cake_backend._with_rlab_zero(stub(((0, 64),)), list(rg)) == rg
     assert cake_backend._with_rlab_zero(stub(((0, 40), (40, 24))), list(rg)) == rg
@@ -10514,6 +10797,19 @@ def test_rlab_zero_step_follows_the_producers():
             == rg[:3] + [zero] + rg[3:]
         ), chunks
     assert cake_backend._with_rlab_zero(stub(((0, 32),), need_dx=False), list(rg)) == rg
+    # a dW-only plan: its dW fold reads the residuals as a dX fold does, so the same rule
+    assert (
+        cake_backend._with_rlab_zero(
+            stub(((0, 32),), need_dx=False, need_dw=True), list(rg)
+        )
+        == rg[:3] + [zero] + rg[3:]
+    )
+    assert (
+        cake_backend._with_rlab_zero(
+            stub(((0, 64),), need_dx=False, need_dw=True), list(rg)
+        )
+        == rg
+    )
     dz = [("gemm_logits_dz", 0), ("gemm_dx", 0), ("slab_sum", 0)]
     # an uncounted dz arm over tiling chunks: no step; counted, or over chunks that leave a row: the step
     assert cake_backend._with_rlab_zero(stub(((0, 64),)), list(dz)) == dz
@@ -12963,6 +13259,7 @@ def test_device_split_forms_cast_dw_in_place(
         x_idx=res.x_idx,
         row_valid=res.row_valid,
         gemm_tuning=res.gemm_tuning,
+        dw_fold=res.dw_fold,
     )
     assert res.dw_split is not None and res.dz_last is not None
     if form == "fused_ip":
@@ -13639,6 +13936,55 @@ def test_device_budget_recompute_saves_its_labels(glm_weight, compact):
     labels.add_(0)  # the same values, a new version
     with pytest.raises(RuntimeError, match="modified by an inplace operation"):
         loss.backward()
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_device_budget_recompute_reads_its_saved_labels(
+    glm_weight, monkeypatch, compact
+):
+    """A loss call whose budget form recomputes ``dW`` reads the labels of its row state -- the labels its vocabulary
+    blocks recompute ``dz`` from and fold with: the caller's tensor uncompacted, the call's compact copy compacted --
+    from the autograd context's saved tensors: under saved-tensor hooks whose unpack hands an integer tensor back as a
+    new tensor object of the same storage, every vocabulary block of the backward's recompute reads an unpacked
+    labels tensor, with the forward's labels, and the call's ``dX`` / ``dW`` are the fast form's bits."""
+    _require_program(entry="loss")
+    _require_recompute()
+    inp = make_inputs(
+        8700, seed=SEED + 8700, device=CUDA, W=glm_weight, ignore_frac=0.33
+    )
+    kw = {"backend": "cake", "memory_mode": "budget", "compact_rows": compact}
+    if not compact:
+        kw["num_valid_rows"] = int(inp.valid.sum())
+    fast = _run(inp, 4096, backend="cake", compact_rows=compact)
+    real = opt_in._dw_vocab_blocks
+    read: list = []
+
+    def blocks(X, W, row_index, labels, *args, **kwargs):
+        read.append(labels)
+        return real(X, W, row_index, labels, *args, **kwargs)
+
+    monkeypatch.setattr(opt_in, "_dw_vocab_blocks", blocks)
+    unpacked: list = []
+
+    def unpack(t):
+        if t.is_floating_point():
+            return t
+        out = t.detach()
+        unpacked.append(out)
+        return out
+
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: t, unpack):
+        X, W, loss = _loss_graph(inp, 4096, **kw)
+    assert loss.grad_fn.memory_plan is not None and loss.grad_fn.memory_plan.recompute
+    loss.backward()
+    assert read and all(any(r is u for u in unpacked) for r in read), (
+        len(read),
+        len(unpacked),
+    )
+    want = inp.labels[inp.valid] if compact else inp.labels
+    assert all(torch.equal(r.long(), want) for r in read)
+    assert torch.equal(_bits(X.grad), _bits(fast["dX"]))
+    assert torch.equal(_bits(W.grad), _bits(fast["dW"]))
 
 
 def test_device_given_count_is_bitwise_and_does_not_synchronize(glm_weight):
@@ -14530,7 +14876,7 @@ def test_temperature_plan_keys():
     assert cake_backend.cast_keys(tau) == cake_backend.cast_keys(plain)
     assert set(tau.stages) == {rename.get(s, s) for s in plain.stages}
     assert list(tau.stages) == [
-        s for s in cake_jit.STAGES_WITH_TEMPERATURE if s in tau.stages
+        s for s in cake_backend.STAGE_ORDER_WITH_TEMPERATURE if s in tau.stages
     ]
     assert not set(tau.stages) & _UNTAU_STAGES
     assert cake_backend.forward_early_keys(tau)[-1] == ("gemm_logits_lbl_tau", 0)
@@ -14648,11 +14994,16 @@ def test_registry_declares_only_known_stages():
 
 def test_registered_stages_with_temperature(monkeypatch):
     """A call without a temperature reads the stage tables without the temperature forms: ``STAGES``,
-    ``GEMM_STAGES`` (29 GEMM stages), ``ROW_STAGES`` and ``STAGE_TENSORS`` carry none, and
-    :func:`cake_jit.registered_stages` lists a record's stages without them.
-    :func:`cake_jit.registered_stages_with_temperature` lists every registered stage in the launch order of
-    ``STAGES_WITH_TEMPERATURE``, with the same declared-versus-carried check."""
-    assert len(cake_jit.GEMM_STAGES) == 29
+    ``GEMM_STAGES`` (29 plain GEMM stages and the ``_fold`` forms of the fused weight-gradient cast the registry
+    lists), ``ROW_STAGES`` and ``STAGE_TENSORS`` carry none, and :func:`cake_jit.registered_stages` lists a record's
+    stages without them.  :func:`cake_jit.registered_stages_with_temperature` lists every registered stage in the
+    launch order of ``STAGES_WITH_TEMPERATURE``, with the same declared-versus-carried check."""
+    # the ``_fold`` forms by their grammar and twin (whether or not the registry lists them yet), the others by number
+    folds = [s for s in cake_jit.GEMM_STAGES if cake_backend.parse_stage(s)[1]["fold"]]
+    assert set(folds) <= set(cake_backend.DW_FOLD_STAGES)
+    plain = [s for s in cake_jit.GEMM_STAGES if s not in folds]
+    assert len(plain) == 29
+    assert all(cake_backend.dw_fold_plain(s) in plain for s in folds)
     assert (
         tuple(
             s
@@ -20457,9 +20808,10 @@ def test_device_uncompacted_loss_backward_reads_no_labels_or_head(monkeypatch, w
     """An uncompacted loss call (every row valid) of the default training route (:func:`_route_loss`, with ``W`` a leaf
     that requires a gradient) folds its label residuals in its forward's slab sums, also on its one-slice dX chunk: the
     call binds the fold-alone slab sum there (``n_slabs`` 0 with the fold), runs no cast fold program and forms no
-    cast-fold range, and the backward reads neither the caller's labels nor the head.  Writing either in place between
-    the forward and the backward (a labels buffer refilled with the next micro-batch, a head updated in place) leaves
-    ``dX`` and ``dW`` bitwise those of the same call without the write.  The shape is the first candidate whose one
+    cast-fold range, and the backward reads neither the caller's labels nor the head -- also its deferred weight-gradient
+    cast's dW fold (a ``_fold`` cast form), which folds the label residuals over a private copy of the labels taken in
+    the forward.  Writing either in place between the forward and the backward (a labels buffer refilled with the next
+    micro-batch, a head updated in place) leaves ``dX`` and ``dW`` bitwise those of the same call without the write.  The shape is the first candidate whose one
     chunk is a one-slice dX chunk on the running device (:func:`_one_slice_shape`)."""
     _require_program(entry="loss")
     rows, hidden = _one_slice_shape()
@@ -20488,9 +20840,78 @@ def test_device_uncompacted_loss_backward_reads_no_labels_or_head(monkeypatch, w
     assert spy.fold_alone, ((rows, hidden), spy.names)
     assert not _FOLD_STAGES & set(spy.names), spy.names
     assert all(hi <= lo for lo, hi in spy.ranges), spy.ranges
+    # the deferred weight-gradient cast folds the dW label residuals in the backward
+    assert any(cake_backend._dw_fold_stage(name) for name in spy.names), spy.names
     dX_w, dW_w = step(True)
     assert torch.equal(_bits(dX_w), _bits(dX))
     assert torch.equal(_bits(dW_w), _bits(dW))
+
+
+def test_device_uncompacted_loss_fold_copies_only_aliasing_labels(monkeypatch):
+    """The labels the deferred dW fold of an uncompacted loss call of the default training route reads (the call of
+    ``test_device_uncompacted_loss_backward_reads_no_labels_or_head``) are a private copy taken only where the labels
+    the launches read can alias the caller's tensor: contiguous int64 caller labels -> one copy (the fold's labels
+    share no storage with them); a strided view -> the binding's own contiguous copy
+    (:func:`cake_backend._prepare_labels`), folded without a second copy.  The two calls are bitwise the same (loss,
+    ``dX``, ``dW``), and refilling the strided labels' buffer between the forward and the backward leaves them
+    unchanged."""
+    _require_program(entry="loss")
+    rows, hidden = _one_slice_shape()
+    inp = make_inputs(rows, seed=SEED + 97, device=CUDA, H=hidden, ignore_frac=0.0)
+    prepared: list = []
+    folds: list = []
+    for mod in (cake_backend, opt_in):
+        real_prepare, real_deferred = mod._prepare_labels, mod._deferred_operands
+
+        def prepare(labels, geometry, row_index=None, _real=real_prepare):
+            out = _real(labels, geometry, row_index)
+            prepared.append(out)
+            return out
+
+        def deferred(plan, t, labels=None, _real=real_deferred):
+            out = _real(plan, t, labels)
+            folds.append(out[4])
+            return out
+
+        monkeypatch.setattr(mod, "_prepare_labels", prepare)
+        monkeypatch.setattr(mod, "_deferred_operands", deferred)
+
+    def storage(t):
+        return t.untyped_storage().data_ptr()
+
+    def step(contiguous: bool, write: bool = False):
+        X = inp.X.detach().clone().requires_grad_(True)
+        W = inp.W.detach().clone().requires_grad_(True)
+        if contiguous:
+            buf = labels = inp.labels.clone()
+        else:
+            buf = torch.stack((inp.labels, torch.roll(inp.labels, 1)), dim=1)
+            labels = buf[:, 0]
+            assert not labels.is_contiguous()
+        prepared.clear()
+        folds.clear()
+        loss = _route_loss(inp, rows, X, W, labels)
+        (fold,) = [f for f in folds if f is not None]
+        folded = fold["labels"]
+        assert torch.equal(folded, inp.labels)
+        assert storage(folded) != storage(buf)
+        # contiguous: the launches read the caller's tensor and the fold a copy of it; strided: the launches read
+        # their own contiguous copy and the fold that copy
+        assert any(p is labels for p in prepared) == contiguous
+        assert any(p is folded for p in prepared) == (not contiguous)
+        del fold, folded
+        prepared.clear()
+        folds.clear()
+        if write:
+            with torch.no_grad():
+                buf.copy_(torch.roll(buf, 1, 0))
+        loss.backward()
+        torch.cuda.synchronize()
+        return loss.detach(), X.grad, W.grad
+
+    want = step(True)
+    for got in (step(False), step(False, write=True)):
+        assert all(torch.equal(_bits(g), _bits(w)) for g, w in zip(got, want))
 
 
 def _compacted_fold_inputs():

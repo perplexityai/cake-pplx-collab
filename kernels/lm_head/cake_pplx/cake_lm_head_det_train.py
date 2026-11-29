@@ -213,7 +213,8 @@ def cake_lm_head_det_train_loss(
         unfused result.  The last chunk's BF16 ``dlogits`` rows and a view of
         its rows of ``X`` are saved for the backward (an in-place write to
         ``X`` between the forward and the backward raises PyTorch's
-        saved-tensor version error).  ``None`` (default) reads
+        saved-tensor version error), with the call's FP32 label residuals and
+        labels, which the fused cast folds into ``dW``.  ``None`` (default) reads
         ``CAKE_PPLX_LM_HEAD_LOSS_FUSE_DW_CAST`` (on unless set to ``0``;
         the backend's own default is ``True``).
     dx_finalize : bool, optional
@@ -322,6 +323,11 @@ def cake_lm_head_det_train_loss(
     Precision boundary: BF16 GEMM output promoted to FP32 for the max /
     log-sum-exp / loss arithmetic, BF16 ``dlogits``, FP32 ``dW`` accumulation
     with one cast at the output, BF16 ``dX`` (FP32 accumulation, one cast).
+    Both gradients fold each row's FP32 label residual -- the part of its
+    label column's FP32 gradient that the BF16 ``dlogits`` drop -- back in
+    before their cast: ``dX`` adds it times the label's row of ``W``, ``dW``
+    adds it times the row of ``X`` to the label's row (in ascending row
+    order, on finite values), in the program that writes the final ``dW``.
     Gradients are produced only for inputs that require them (a frozen ``X``
     or ``W`` skips its GEMM).  The saved accumulators are re-scaled, never
     mutated, so a retained graph may run the backward repeatedly.  ``T == 0``
