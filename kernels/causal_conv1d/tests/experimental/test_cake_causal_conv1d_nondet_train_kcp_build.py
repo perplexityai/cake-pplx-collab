@@ -846,12 +846,22 @@ L1O_KEYS = {
         }
     ),
 }
-# The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``, from 0.2.27), written out as in the backend README.
+# The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``, from 0.2.27; the single forms and the world size 4 key
+# of 512: 24576 from 0.2.29), written out as in the backend README.
 L1O_FORM_KEYS = {
     ("sm_107a", 212): {
         (2, 256, 32768): frozenset({("multi", "contiguous")}),
-        (2, 512, 24576): frozenset({("multi", "contiguous")}),
+        (2, 512, 24576): frozenset({("multi", "contiguous"), ("single", "contiguous"), ("single", "zigzag")}),
         (4, 512, 4096): frozenset({("multi", "contiguous")}),
+        (4, 512, 24576): frozenset({("single", "contiguous")}),
+    },
+}
+# The per-form reserves (``kcp_jit.L1O_RESERVE_FORMS``), written out as in the backend README: SMs the one-program grid
+# leaves free in these listed forms (the others take ``kcp_jit.L1O_RESERVE_SMS``).
+L1O_FORM_RESERVES = {
+    ("sm_107a", 212): {
+        (2, 512, 24576): {("single", "contiguous"): 1, ("single", "zigzag"): 1},
+        (4, 512, 24576): {("single", "contiguous"): 1},
     },
 }
 # Every call form: entry (one tensor / a multi call of two or more) and partition layout (the KCP plan's layouts and
@@ -909,20 +919,23 @@ def test_l1o_route_table() -> None:
 def test_l1o_route_forms_table() -> None:
     """The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``): a listed (world size, channels, tokens on the rank)
     of a measured device takes the route exactly in its listed call forms (entry and partition layout), with the
-    architecture's reserve; its other forms, a call without a form, another device, world size, channel or token
-    count keep the overlapped pair.  No per-form key is also a key of ``kcp_jit.L1O_ROUTE``."""
+    form's reserve (``kcp_jit.L1O_RESERVE_FORMS``, else the architecture's); its other forms, a call without a form,
+    another device, world size, channel or token count keep the overlapped pair.  No per-form key is also a key of
+    ``kcp_jit.L1O_ROUTE``."""
 
     route = kcp_jit.l1o_route
     forms_table = kcp_jit.L1O_ROUTE_FORMS
     reserve = kcp_jit.L1O_RESERVE_SMS
     assert forms_table == L1O_FORM_KEYS
+    assert kcp_jit.L1O_RESERVE_FORMS == L1O_FORM_RESERVES
     for (arch, sms), keys in forms_table.items():
         assert not set(keys) & set(kcp_jit.L1O_ROUTE.get((arch, sms), frozenset())), (arch, sms)
         for (W, C, S), listed in keys.items():
             label = (arch, sms, W, C, S)
             assert listed and listed <= set(CALL_FORMS), label
+            reserves = L1O_FORM_RESERVES.get((arch, sms), {}).get((W, C, S), {})
             for f in CALL_FORMS:
-                want = reserve[arch] if f in listed else None
+                want = reserves.get(f, reserve[arch]) if f in listed else None
                 assert route(arch, sms, W, S, C, form=f) == want, (label, f)
                 assert route(arch, sms, W, S, C, form=list(f)) == want, (label, f, "list")
             assert route(arch, sms, W, S, C) is None, label
@@ -940,6 +953,32 @@ def test_l1o_route_forms_table() -> None:
 
 
 @pytest.mark.cpu_only
+def test_l1o_reserve_forms_table() -> None:
+    """The per-form reserves (``kcp_jit.L1O_RESERVE_FORMS``): every entry is a listed call form of a key of
+    ``kcp_jit.L1O_ROUTE_FORMS`` on the same device, an ``int`` of at least 1 that differs from the architecture's
+    ``kcp_jit.L1O_RESERVE_SMS``, and ``kcp_jit.l1o_route`` returns it for that form only (the key's other listed forms
+    take the architecture's reserve)."""
+
+    route = kcp_jit.l1o_route
+    table = kcp_jit.L1O_RESERVE_FORMS
+    assert table == L1O_FORM_RESERVES
+    n = 0
+    for (arch, sms), keys in table.items():
+        form_keys = kcp_jit.L1O_ROUTE_FORMS[(arch, sms)]
+        for (W, C, S), reserves in keys.items():
+            label = (arch, sms, W, C, S)
+            listed = form_keys[(W, C, S)]
+            assert reserves and set(reserves) <= listed, label
+            for f, r in reserves.items():
+                assert type(r) is int and r >= 1 and r != kcp_jit.L1O_RESERVE_SMS[arch], (label, f, r)
+                assert route(arch, sms, W, S, C, form=f) == r, (label, f)
+                n += 1
+            for f in listed - set(reserves):
+                assert route(arch, sms, W, S, C, form=f) == kcp_jit.L1O_RESERVE_SMS[arch], (label, f)
+    assert n == 3
+
+
+@pytest.mark.cpu_only
 def test_kcp_jit_all_lists_every_table_name() -> None:
     """``kcp_jit.__all__`` names each public name once, every name resolves, and it lists every module-level table
     and constant of the overlapped backward's plans and the L1o route (``DYN_*``, ``L1O_*``)."""
@@ -951,7 +990,8 @@ def test_kcp_jit_all_lists_every_table_name() -> None:
     tables = {n for n in vars(kcp_jit) if re.fullmatch(r"(DYN|L1O)_[A-Z0-9_]+", n)}
     assert tables, "no DYN_* / L1O_* names found"
     assert tables <= set(names), sorted(tables - set(names))
-    for n in ("DYN_CP_V2_PARTS", "DYN_CP_V2_MAX_TOKENS", "DYN_CP_V2_LONG4_WORLD", "L1O_ROUTE", "L1O_ROUTE_FORMS"):
+    for n in ("DYN_CP_V2_PARTS", "DYN_CP_V2_MAX_TOKENS", "DYN_CP_V2_LONG4_WORLD", "L1O_ROUTE", "L1O_ROUTE_FORMS",
+              "L1O_RESERVE_FORMS"):
         assert n in names, n
 
 
@@ -982,8 +1022,9 @@ def test_dyn_host_route_state(monkeypatch) -> None:
     grid less ``reserve x ctas_per_sm`` CTAs), an all ``-1`` ``no_tail`` table and the tail-row plan only when the
     rank receives tail rows; no work plan is made.  A ``pair`` call, a call without a world size, another SM count or
     a shape off the keys gets the overlapped pair's state (``"main"``, no ``"l1o"``) from ``dyn_plan`` with the
-    architecture.  A key of ``kcp_jit.L1O_ROUTE_FORMS`` gets the L1o state in its listed forms only.  The device side
-    (SM count, architecture, launch grid, module loads) is stubbed."""
+    architecture.  A key of ``kcp_jit.L1O_ROUTE_FORMS`` gets the L1o state in its listed forms only, launched with
+    the form's reserve (``kcp_jit.L1O_RESERVE_FORMS``, else the architecture's).  The device side (SM count,
+    architecture, launch grid, module loads) is stubbed."""
 
     kcp = cake_package(KEY, "kcp")
     device = {"arch": "sm_100a", "sms": 148}
@@ -1033,6 +1074,26 @@ def test_dyn_host_route_state(monkeypatch) -> None:
         (seen,) = planned
         assert seen["arch"] == arch and seen["world_size"] == W and seen["args"][:3] == (S, 512, device["sms"]), label
 
+    def l1o_launches(state, arch, C, S, reserve, label):
+        # the kcp_bwd records the call selects, each over kcp._bwd_grid with the route's reserve
+        names = kcp_jit.selected_modules(arch, kcp.KCP_BWD, C=C, S=S)
+        assert tuple(name for name, _ in state["launches"]) == names, label
+        tiles = kcp.plan(S, C, 3, geometry=kcp_jit.MODULES[names[0]]["grid_rule"]["geometry"], legacy=True)[
+            "n_ch_tiles"
+        ]
+        for name, launch in state["launches"]:
+            rule = kcp_jit.MODULES[name]["grid_rule"]
+            k = int(rule["ctas_per_sm"])
+            full = grid(kcp_jit.MODULES[name], device_index=0)[0]
+            single_wave = int(rule["grid_mult"][arch]) == 1
+            if reserve and single_wave:
+                want = full - reserve * k  # the L1o reserve
+            elif single_wave and full % tiles >= k:
+                want = full - k  # the trim of every single-wave backward grid
+            else:
+                want = full
+            assert launch == (want, 1, 1), (label, name, launch, want)
+
     n_keys = 0
     for (arch, sms), keys in kcp_jit.L1O_ROUTE.items():
         device.update(arch=arch, sms=sms)
@@ -1043,39 +1104,26 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 state = host(arch, W, C, S, tail_rows=tail_rows)
                 assert routed == [(arch, sms, W, S, C, None)] and not planned, label
                 assert state["l1o"] is True, label
-                names = kcp_jit.selected_modules(arch, kcp.KCP_BWD, C=C, S=S)
-                assert tuple(name for name, _ in state["launches"]) == names, label
-                tiles = kcp.plan(
-                    S, C, 3, geometry=kcp_jit.MODULES[names[0]]["grid_rule"]["geometry"], legacy=True
-                )["n_ch_tiles"]
-                for name, launch in state["launches"]:
-                    rule = kcp_jit.MODULES[name]["grid_rule"]
-                    k = int(rule["ctas_per_sm"])
-                    full = grid(kcp_jit.MODULES[name], device_index=0)[0]
-                    single_wave = int(rule["grid_mult"][arch]) == 1
-                    if reserve and single_wave:
-                        want = full - reserve * k  # the L1o reserve
-                    elif single_wave and full % tiles >= k:
-                        want = full - k  # the trim of every single-wave backward grid
-                    else:
-                        want = full
-                    assert launch == (want, 1, 1), (label, name, launch, want)
+                l1o_launches(state, arch, C, S, reserve, label)
                 assert state["no_tail"].shape == (3, kcp.HALO), label
                 assert bool((state["no_tail"] == -1).all()), label
                 assert (state["halo"] is None) == (tail_rows == 0), label
             n_keys += 1
     assert n_keys == 51
-    # a per-form key (kcp_jit.L1O_ROUTE_FORMS): the L1o state in its listed call forms only; every other form and a
-    # call without a form get the overlapped pair's state
+    # a per-form key (kcp_jit.L1O_ROUTE_FORMS): the L1o state in its listed call forms only, each launched with the
+    # form's reserve (kcp_jit.L1O_RESERVE_FORMS, else the architecture's); every other form and a call without a form
+    # get the overlapped pair's state
     n_form_keys = 0
     for (arch, sms), form_keys in kcp_jit.L1O_ROUTE_FORMS.items():
         device.update(arch=arch, sms=sms)
         for (W, C, S), listed in sorted(form_keys.items()):
             label = (arch, sms, W, C, S)
+            reserves = kcp_jit.L1O_RESERVE_FORMS.get((arch, sms), {}).get((W, C, S), {})
             for f in sorted(listed):
                 state = host(arch, W, C, S, form=f)
                 assert routed == [(arch, sms, W, S, C, f)] and not planned, (label, f)
                 assert state["l1o"] is True, (label, f)
+                l1o_launches(state, arch, C, S, reserves.get(f, kcp_jit.L1O_RESERVE_SMS[arch]), (label, f))
                 assert bool((state["no_tail"] == -1).all()), (label, f)
             for f in [g for g in CALL_FORMS if g not in listed] + [None]:
                 state = host(arch, W, C, S, form=f)
@@ -1085,7 +1133,7 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 assert seen["arch"] == arch and seen["world_size"] == W, (label, f)
                 assert seen["args"][:3] == (S, C, sms), (label, f)
             n_form_keys += 1
-    assert n_form_keys == 3
+    assert n_form_keys == 4
     # every other call keeps the overlapped pair, with the architecture in its work plan
     for arch, sms, W, S in (("sm_100a", 148, 2, 4096), ("sm_103a", 152, 4, 4096), ("sm_107a", 212, 4, 16384)):
         device.update(arch=arch, sms=sms)

@@ -17,9 +17,10 @@ The trimmed host path's device tables and their lifetime: a captured graph reads
 cache keeps, and a call on another stream reads no all ``-1`` table that only the host cache keeps.  The all ``-1``
 tables of a host-cache entry (the overlapped backward's ``no_tail``, the overlapped forward's ``no_hist``) are rows of
 buffers the package keeps for the life of the process, filled before any call names them.  The multi call's cached
-scaled tail-row tables (``tail_row_off_x<n>@<side stream>``, one per entry and tensor count ``n``, made and read on
-the device's one side stream ``kcp._device_stream(device, 0)``) are never read by a capture of the caller, which makes
-its own, and a ``graph="replay"`` graph that reads them keeps them.
+scaled tail-row tables (``tail_row_off_x<n>@<side stream>``, one per entry and tensor count ``n``, made on the device's
+side stream ``kcp._device_stream(device, 0)`` and read on it and the streams forked from it, and at each replay of a
+``graph="replay"`` graph that read them) are never read by a capture of the caller, which makes its own, and a
+``graph="replay"`` graph that reads them keeps them.
 
 Rows: one and two ranks (W 1 / W 2 over NCCL), single calls and, for (a) and (c), a multi call of two tensors of one
 width (at W 2 it reads the scaled tables);

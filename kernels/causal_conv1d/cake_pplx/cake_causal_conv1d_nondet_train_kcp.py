@@ -47,7 +47,8 @@ the SMs it holds.  On a key (``kcp_jit.L1O_ROUTE``: a measured device, world siz
 the rank; never with ``dweight_sum="fp32_pair"``; a key of ``kcp_jit.L1O_ROUTE_FORMS`` only in its listed call forms:
 single or multi call and the partition layout) the main program is the one-program backward instead: a fixed grid
 of one wave with a static share of tokens per CTA, ``kcp_jit.L1O_RESERVE_SMS`` SMs short (B200 3, GB300 10, VR200
-none).  A kernel on another stream that holds more SMs than that makes the CTAs that do not fit wait for an SM to free
+none; 1 in the single forms of the VR200 per-form keys at 512 channels, 24576 tokens: ``kcp_jit.L1O_RESERVE_FORMS``).
+A kernel on another stream that holds more SMs than that makes the CTAs that do not fit wait for an SM to free
 up and run as a second wave, so the backward takes longer; it does not deadlock (no grid barrier, no cooperative
 launch).  The tail-row program on a key runs after the one-program backward.  In a multi call that mixes key and
 non-key tensors, the non-key tensors' tail-row programs also wait for every main program on the caller's stream (the
@@ -210,13 +211,18 @@ def cake_causal_conv1d_nondet_kcp_multi(
 
     Each tensor runs the programs of :func:`cake_causal_conv1d_nondet_kcp`, except on a key of
     ``kcp_jit.L1O_ROUTE_FORMS``, where the call form (single or multi call, partition layout) selects the backward's
-    main program: at the VR200 keys a contiguous multi call of two or more tensors runs the one-program backward and
-    the single call of the same tensor the overlapped one (a multi call of one tensor takes the single form; ``dx`` is
-    the same); each ``dweight`` is that tensor's own unordered FP32
-    partial.  When one tensor of a call with more than one rank is on a key of the L1o route tables,
-    every tensor's tail-row program waits for every main program on the caller's stream, the non-key tensors' too
-    (the same results; their tail rows lose the overlap).  Under torch's deterministic mode the
-    backward alerts like the single call's.
+    main program: at the VR200 keys of 256 channels, 32768 tokens and of 512 channels, 4096 tokens a contiguous multi
+    call of two or more tensors runs the one-program backward and the single call of the same tensor the overlapped
+    one; at the world size 2 key of 512 channels, 24576 tokens the contiguous multi call runs the one-program
+    backward with no SM free, the contiguous and zigzag single calls run it with one SM free, and single calls in
+    other layouts and multi calls of two or more tensors in other layouts (zigzag among them) the overlapped one; at
+    the world size 4 key of 512 channels, 24576 tokens the contiguous single call runs
+    it with one SM free, and single calls in other layouts and multi calls of two or more tensors the overlapped one
+    (a multi call of one tensor takes the single form; ``dx`` is the same); each ``dweight`` is that tensor's own
+    unordered FP32 partial.  When one tensor of a call with
+    more than one rank is on a key of the L1o route tables, every tensor's tail-row program waits for every main
+    program on the caller's stream, the non-key tensors' too (the same results; their tail rows lose the overlap).
+    Under torch's deterministic mode the backward alerts like the single call's.
 
     Parameters
     ----------

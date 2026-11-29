@@ -102,8 +102,9 @@ sizes, channels and tokens on the rank, and for a key of
 partition layout; never ``dweight_sum="fp32_pair"``) the
 overlapped backward launches that one-program backward in place of
 ``kcp_bwd_dyn``, before the wait, with every ``tail_row_off`` entry ``-1`` and
-:data:`kcp_jit.L1O_RESERVE_SMS` SMs left free; its tail-row program then waits
-for it as well as for the exchange.  Its grid is one wave with a static share
+:data:`kcp_jit.L1O_RESERVE_SMS` SMs left free (a listed form of a per-form key
+may set its own: :data:`kcp_jit.L1O_RESERVE_FORMS`); its tail-row program then
+waits for it as well as for the exchange.  Its grid is one wave with a static share
 of tokens per CTA, so beside a kernel on another stream that holds more than
 those SMs the CTAs that do not fit wait for a free SM (a second wave; no grid
 barrier, so no deadlock).  Both programs' workspaces are the package's cached backward workspace of the device
@@ -200,7 +201,8 @@ default this grid serves the calls the overlapped backward does not run (more
 than ``DYN_MAX_CHANNELS`` channels).  On a key of the L1o route
 table the default call launches ``kcp_bwd`` before the wait with the reserve
 ``kcp_jit.L1O_RESERVE_SMS[arch]`` (3 on sm_100a, 10 on sm_103a; 0 on sm_107a,
-where the grid is the full one).
+where the grid is the full one), or the call form's ``kcp_jit.L1O_RESERVE_FORMS``
+entry (1 in the single forms of the sm_107a keys at 512 channels, 24576 tokens).
 
 Opt-in SM reserve of the main backward (keyword ``bwd_reserve_sms``, default
 ``None`` = ``RESERVE_DEFAULT`` = 0, the grid above): ``bwd_reserve_sms=K >= 1``
@@ -248,8 +250,14 @@ programs read their rows in place in the received pool, and otherwise each tenso
 contiguous pool; each tensor then runs the single call's kernels with the single call's
 arguments (the tail-row program with its rows' offsets in the pool), except on a key of
 ``kcp_jit.L1O_ROUTE_FORMS``, where the call form (single or multi, partition layout) selects the backward's main
-program (at the VR200 keys a contiguous multi call of two or more tensors runs the one-program ``kcp_bwd`` and the
-single call of the same tensor ``kcp_bwd_dyn``; a multi call of one tensor takes the single form); outputs and ``dx``
+program (at the VR200 keys of 256 channels, 32768 tokens and of 512 channels, 4096 tokens a contiguous multi call of
+two or more tensors runs the one-program ``kcp_bwd`` and the single call of the same tensor ``kcp_bwd_dyn``; at the
+world size 2 key of 512 channels, 24576 tokens the contiguous multi call runs ``kcp_bwd`` with no SM free, the
+contiguous and zigzag single calls run it with one, and single calls in other layouts and multi calls of two or more
+tensors in other layouts (zigzag among them) ``kcp_bwd_dyn``; at the world size 4 key of 512 channels, 24576 tokens
+the contiguous single call runs ``kcp_bwd`` with one SM free, and single calls in other layouts and multi calls of two
+or more tensors ``kcp_bwd_dyn``; a multi call of one tensor takes the single form);
+outputs and ``dx``
 are bitwise one single call per tensor either way (``dweight`` is each
 tensor's own unordered partial).
 One recompute handle serves the whole call (its ``"conv"`` entry holds the ``n`` pools).  The multi path always
@@ -3171,7 +3179,8 @@ def cake_causal_conv1d_nondet_kcp(
     bwd_reserve_sms : int, optional
         ``None`` (default) = ``RESERVE_DEFAULT`` = 0: the default route (the overlapped pair; on a key of the L1o
         route table the one-program backward before the wait with ``kcp_jit.L1O_RESERVE_SMS`` SMs free: 3 on B200,
-        10 on GB300, 0 on VR200; above ``DYN_MAX_CHANNELS`` channels the one-program backward
+        10 on GB300, 0 on VR200, or 1 in the single forms of the VR200 per-form keys at 512 channels, 24576 tokens
+        (``kcp_jit.L1O_RESERVE_FORMS``); above ``DYN_MAX_CHANNELS`` channels the one-program backward
         after the wait on the grid of :func:`_bwd_grid`).  ``K >= 1``: the one-program backward runs after the wait
         and launches its single-wave grid less ``K x ctas_per_sm`` CTAs, so it stays one wave while kernels of other
         streams hold up to ``K`` SMs; it costs the unloaded backward the work of ``K`` SMs.  On a B200 / GB300 key
