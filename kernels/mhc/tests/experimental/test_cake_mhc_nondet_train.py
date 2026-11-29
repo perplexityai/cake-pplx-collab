@@ -23,8 +23,10 @@ and backward prepare run its own copies of the deterministic programs, and
 deterministic token-owner pass (its group-row form inside ``BWD_ROW_BANDS``),
 its atomic fn split and its column-slab pass, which stores the FP32 ``dfn``
 sum of every (column slab, token chunk) unit in its chunk's slots of the
-workspace and adds the slots of each element into ``dfn`` once every unit is
-done (on SM107 with the default ``accumulation="fp32"``, outside
+workspace and adds the slots of each element into ``dfn`` once the units of
+its column slab are done (the grid once every unit is done; the after-loop
+records ``dynr_late_cf`` in the CTA that ran the slab's last unit, after its
+unit loop; on SM107 with the default ``accumulation="fp32"``, outside
 ``torch.use_deterministic_algorithms(True)``, its reduction form adds every
 unit's FP32 ``dfn`` sums into ``dfn`` with relaxed reductions instead:
 ``cake_jit.BWD_SLAB_DFN``); there is no reduction kernel.  The mode is part of the names: no entry
@@ -188,18 +190,21 @@ T_ACCURACY_CELL = {5120: (8000, 8064, 8065, 9280, 9281), 7168: (13568, 13569)}
 # 7168 and 147456 tokens it runs out of the 278.5 GiB of one R200 device).
 T_ACCURACY_CELL_CAP = (131072, 131073)
 R200_CELL_CAP_BOARD = ("sm_107a", 212, 7168)
-# Both sides of band edges of the draw cells (BWD_SLAB_DRAW_OVERRIDES) and the chain cells (FN_SPLIT_CHAIN_OVERRIDES),
-# judged on every device (where a board has no cell its records of record run): at 4096 the B200 (148 SMs) draw edges
-# 1664 / 1665, 2048 / 2049 and 5248 / 5249 and the GB300 (152 SMs) edge 1920 / 1921, at 7168 the B200 edge 1024 / 1025
-# and the GB300 edge 576 / 577; the B200 chain edges 1664 / 1665 and 1728 / 1729 at 4096, 4096 / 4097 at 4096 and
-# 7168, 2047 / 2048 and 4096 / 4097 at 5120, and the GB300 chain edges 4095 / 4096 and 8192 / 8193 at 4096 and
-# 1023 / 1024 and 49152 / 49153 at 7168 (the token counts T_ACCURACY / T_ACCURACY_NEW already judge at the size are not
-# repeated).
+# Both sides of band edges of the draw cells (BWD_SLAB_DRAW_OVERRIDES), the fold-at cells (BWD_SLAB_FOLD_AT_OVERRIDES)
+# and the chain cells (FN_SPLIT_CHAIN_OVERRIDES), judged on every device (where a board has no cell its records of
+# record run): at 4096 the B200 (148 SMs) draw edges 1664 / 1665, 2048 / 2049 and 5248 / 5249 and the GB300 (152 SMs)
+# edge 1920 / 1921, at 7168 the B200 edge 1024 / 1025 and the GB300 edge 576 / 577; the fold-at edges of B200 at 4096
+# (1664 / 1665, 1728 / 1729, 2047 / 2048) and 7168 (576 / 577, 640 / 641, 704 / 705, 768 / 769, 832 / 833,
+# 960 / 961, 1024 / 1025) and of GB300 at 4096 (384 / 385, 448 / 449, 768 / 769, 1023 / 1024, 1152 / 1153); the B200
+# chain edges 1664 / 1665 and 1728 / 1729 at 4096, 4096 / 4097 at 4096 and 7168, 2047 / 2048 and 4096 / 4097 at 5120,
+# and the GB300 chain edges 4095 / 4096 and 8192 / 8193 at 4096 and 1023 / 1024 and 49152 / 49153 at 7168 (the token
+# counts T_ACCURACY / T_ACCURACY_NEW already judge at the size are not repeated).
 T_ACCURACY_DRAW = {
-    4096: (1664, 1665, 1728, 1729, 1920, 1921, 2048, 4095, 4097, 5248, 5249, 8193),
+    4096: (384, 385, 448, 449, 768, 769, 1023, 1152, 1153, 1664, 1665, 1728, 1729, 1920, 1921, 2047, 2048, 4095,
+           4097, 5248, 5249, 8193),
     5120: (2047, 2048, 4097),
-    7168: (576, 577, 1023, 1024, 1025, 4097, 49152, 49153),
-}
+    7168: (576, 577, 640, 641, 704, 705, 768, 769, 832, 833, 960, 961, 1023, 1024, 1025, 4097, 49152, 49153),
+}  # fmt: skip
 # The 19 benchmark token counts of the performance tables.
 T_BENCH = (1024, 1536, 2048, 2304, 2560, 3072, 3584, 4096, 8192, 14928, 15288, 15566, 15590, 16114, 16132, 16164,
            16263, 32768, 65536)  # fmt: skip
@@ -221,6 +226,8 @@ RED_OS = "cake_mhc_train_bwd_slab_red__dynr_os"
 # cake_jit.BWD_SLAB_DRAW_OVERRIDES).
 SLAB_LATE = "cake_mhc_train_bwd_slab_fold__dynr_late"
 SLAB_OS_LATE = "cake_mhc_train_bwd_slab_fold__dynr_os_late"
+# The after-loop copy of dynr_late (program key ``dynr_late_cf``; cake_jit.BWD_SLAB_FOLD_AT_OVERRIDES).
+SLAB_LATE_CF = "cake_mhc_train_bwd_slab_fold__dynr_late_cf"
 # The column-slab record of each program key (the size suffix appended at 5120 and 7168).
 SLAB_RECORDS = {
     "dynr": SLAB,
@@ -231,6 +238,7 @@ SLAB_RECORDS = {
     "dynr_os_red": RED_OS,
     "dynr_late": SLAB_LATE,
     "dynr_os_late": SLAB_OS_LATE,
+    "dynr_late_cf": SLAB_LATE_CF,
 }
 # The lpt record's chunk scalars (cake_jit.slab_plan), in kernel-parameter order (P, rpc, p_big, rpc_small).
 LPT_HOST_KEYS = (
@@ -706,9 +714,10 @@ def test_nondeterministic_backward_matches_fp64(
 def test_draw_and_chain_cell_edges_match_fp64(
     hidden: int, T: int, record_property
 ) -> None:
-    """Both sides of the band edges of the draw and chain cells (:data:`T_ACCURACY_DRAW`), judged as
+    """Both sides of the band edges of the draw, fold-at and chain cells (:data:`T_ACCURACY_DRAW`), judged as
     :func:`test_nondeterministic_backward_matches_fp64` judges each case: on B200 (148 SMs) and GB300 (152 SMs) the
-    late-draw column slab on one side of a draw edge and the fold's draw on the other, and the ``"dep1"`` fn split in
+    late-draw column slab on one side of a draw edge and the fold's draw on the other, the after-loop fold
+    (``dynr_late_cf``) on one side of a fold-at edge and the late-draw fold on the other, and the ``"dep1"`` fn split in
     the ``"dep1"`` bands of the chain cells (B200: to 4096 tokens at 4096, but not from 1665 to 1728, and at 7168, from
     2048 to 4096 tokens at 5120; GB300: from 4096 to 8192 tokens at 4096, from 1024 to 49152 tokens at 7168) and the
     ``"dep"`` one elsewhere; every other device runs its records of record."""
@@ -1033,8 +1042,8 @@ def test_launches_are_this_packages_records(monkeypatch, hidden: int) -> None:
     (its launch paths refuse); ``backward_finish`` loads exactly its ``bwd_finish`` selection, in launch order: one
     token-owner record, the atomic fn split of the architecture and size (its ``"dep1"`` copy where
     ``fn_split_bwd_program`` names it) and the column slab's form of the call (``bwd_slab_atomic_program``: the
-    size's ``dynr``, ``lpt``, ``dynr_os`` or ``lpt_os`` record, the late-draw copy of a fold, on SM107 the reduction
-    form ``dynr_red`` / ``dynr_os_red``)."""
+    size's ``dynr``, ``lpt``, ``dynr_os`` or ``lpt_os`` record, the late-draw copy of a fold or the after-loop copy of
+    ``dynr_late``, on SM107 the reduction form ``dynr_red`` / ``dynr_os_red``)."""
     _require_hidden(hidden)
 
     def refuse(*_args, **_kwargs):
@@ -1103,7 +1112,8 @@ def test_deterministic_algorithms_launch_the_fold(
     """The column slab's form follows PyTorch's deterministic algorithms call by call, by launch trace (every FFI
     entry the route plans call is recorded under its record's name; fresh plan caches).  At 576, 1152, 2049, 16263
     and 40960 tokens (40960: a "slab" band of the R200 board's cell at every hidden size; 576 and 1152: "late" bands of
-    the B200 and GB300 draw cells at 4096, 576 at 7168 too),
+    the B200 and GB300 draw cells at 4096, 576 at 7168 too, and "cta_end" bands of the B200 and GB300 fold-at cells at
+    4096 and of the B200 one at 7168),
     ``backward_finish`` with the mode off launches its ``bwd_finish`` selection of record -- the token-owner record,
     the atomic fn split and the column slab's record (``bwd_slab_atomic_program``; on an architecture whose
     ``BWD_SLAB_DFN`` form is ``"red"``, SM107, the reduction form ``cake_mhc_train_bwd_slab_red__*``) -- and under
@@ -1372,7 +1382,8 @@ def test_policy_prepare_node_runs_its_backward(
 def test_accumulate_four_times(hidden: int, T: int, record_property) -> None:
     """Four consecutive ``accumulate=True`` passes on four input sets into caller buffers that start from non-zero
     values (at 4096 also at 1152 tokens, at 5120 and 7168 at 576 and 40960 tokens; 1152 at 4096 and 576 at 7168 lie
-    in a "late" band of the B200 and GB300 draw cells and a "dep1" band of the B200 chain cells, 576 at 5120 in no
+    in a "late" band of the B200 and GB300 draw cells, a "cta_end" band of the B200 fold-at cells (at 4096 of the
+    GB300 one too) and a "dep1" band of the B200 chain cells, 576 at 5120 in no
     draw cell (5120 has none) and below the "dep1" band of the B200 chain cell; 4096 tokens lie in a "dep1" band of
     the B200 chain cells at every size and of the GB300 chain cells at 4096 and 7168; 40960 in a "slab" band of the
     R200 board's cell at both sizes and at 7168 in the "dep1" band of the GB300 chain cell): the returned
