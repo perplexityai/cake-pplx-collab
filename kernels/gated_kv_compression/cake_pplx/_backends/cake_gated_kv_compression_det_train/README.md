@@ -93,14 +93,14 @@ reads a contiguous, aligned copy of an incoming gradient of another layout.
 | `pair_table_totals8`, `pair_table_scan8` | the bytes of `pair_table` in two kernels on one stream, chunks of 8192 documents (1024 threads of 8): the pair count of each chunk into a `workspace` of `ceil(S / 8192)` int32 words, then the scan of each chunk; launched in place of `pair_table` for 131072 to 16777216 documents on SM100 / SM103 and 4194305 to 16777216 on SM107 (where the `workspace` is the `ceil(S / 1024)` words of the chunks of 1024, of which these use the first `ceil(S / 8192)`) | rows `S`, 8192 a CTA |
 | `pair_table_totals1`, `pair_table_scan1` | the same two kernels with chunks of 1024 documents (1024 threads of one) and a `workspace` of `ceil(S / 1024)` words; launched in place of `pair_table` for 65537 to 4194304 documents on SM107 | rows `S`, 1024 a CTA |
 
-Each role has one registry record per architecture it serves.  Each forward role has two
-programs, one kernel in two schedules, each the faster on its architectures: record `fwd` on
+Each role has one registry record per architecture it serves.  Roles `fwd` and `fwd_unfused`
+each have two programs, one kernel in two schedules, each the faster on its architectures: record `fwd` on
 SM100 / SM103 and records `fwd_unfused` on SM100 and `fwd_unfused_sm_103a` on SM103 (one
 program, a record an architecture, so each carries its own grid leaves) read `C` and `Z` in
 128-bit lanes (4 FP32 channels, 128 lanes a row, 2 rows per 256-thread CTA); records
 `fwd_sm_107a` and `fwd_unfused_sm_107a` on SM107 read them in 256-bit lanes (8 channels, 64
-lanes a row, 4 rows per CTA).  Role `fwd_wide` has two records of that SM107 program,
-`fwd_wide` on SM100 and `fwd_wide_sm_103a` on SM103.  The
+lanes a row, 4 rows per CTA).  Role `fwd_wide` has one program on two records: the program of
+`fwd_unfused_sm_107a`, record `fwd_wide` on SM100 and `fwd_wide_sm_103a` on SM103.  The
 backward is one kernel with three searches: role `bwd` (two levels, 256-bit lanes) has two
 records of one program, `bwd` on SM100 / SM103 and `bwd_sm_107a` on SM107; role
 `bwd_small` (one level, 256-bit lanes) two records of one program, `bwd_small` on SM100 /
