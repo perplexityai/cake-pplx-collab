@@ -2933,8 +2933,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # beyond the A/A noise of the GPU in 199 of the 232 timed groups.  One group was
     # slower: a forward pass at K 448 that takes main_wide_ts33 in row chunks (128
     # groups of 4096 rows, N 4096), so such a call keeps the twin.  A second timing of
-    # the other calls found main faster in 198 of 224 groups and no group slower.  Both
-    # tiles give the same bits.
+    # the other calls found main faster in 198 of 224 groups and no group slower.  On
+    # sm_103a a data gradient with N 768 to 2048 and at most 512 rows per group takes
+    # main_wide without the bands (main_wide_ts33 and main_wide_ts22 there need at least
+    # 1024 rows per group); its band names no stage.  Timed against it, nondet, eager
+    # and in CUDA graphs, end-offset (E) form, at N 768, 1024, 1536 and 2048 (33 shapes:
+    # dX 2048, 4096 and 7168 columns, 16 and 64 groups, 256 and 512 rows per group,
+    # balanced and skewed rows, two GPUs each): main was faster in all 132 timed cells,
+    # by 2 to 16 %.  At 1024 and 2048 rows per group main was slower than main_wide_ts33
+    # or main_wide_ts22 on some calls, so the band stops at 512 rows per group.  A
+    # reduction between two timed ones takes their rule.  Both tiles give the same bits.
     "wide_main_bands": {
         "sm_100a": {
             "fwd": [
@@ -2959,7 +2967,14 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                 },
                 {"min_reduction": 512, "max_reduction": 512},
             ],
-            "dgrad": [{"min_reduction": 384, "max_reduction": 512}],
+            "dgrad": [
+                {"min_reduction": 384, "max_reduction": 512},
+                {
+                    "min_reduction": 768,
+                    "max_reduction": 2048,
+                    "max_rows_per_group": 512,
+                },
+            ],
         },
     },
     "block_k": 64,

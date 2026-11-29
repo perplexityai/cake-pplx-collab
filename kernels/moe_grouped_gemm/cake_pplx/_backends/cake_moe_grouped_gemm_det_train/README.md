@@ -468,9 +468,10 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   `out` at most `int32_elems`). The bands: `sm_100a` `fwd` and `dgrad` at
   reductions 448 to 512 (`N` and `K` are multiples of 64, so 448 and 512),
   `sm_100a` `fwd` at `K` 1024 with at most 1024 rows per group, `sm_103a`
-  `dgrad` at reductions 384 to 512, and `sm_103a` `fwd` at `K` 384, 448 and
-  512, except a `fwd` call at `K` 448 that takes `main_wide_ts33` in row
-  chunks. Timed against the stage each call takes without the bands
+  `dgrad` at reductions 384 to 512 and at `N` 768 to 2048 with at most 512
+  rows per group, and `sm_103a` `fwd` at `K` 384, 448 and 512, except a `fwd`
+  call at `K` 448 that takes `main_wide_ts33` in row chunks. Timed against the
+  stage each call takes without the bands
   (`main_wide`) on 148-SM `sm_100a`, both row tables, eager and in CUDA
   graphs: `dgrad` at `N` 448 and 512 (11 shapes: `K` 4096 and 8192, 2 to 64
   groups, 1024 to 131072 rows per group, balanced and skewed rows), `fwd` at
@@ -486,7 +487,15 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   of the 232 timed groups; one group was slower, a `fwd` call at `K` 448 in row
   chunks of `main_wide_ts33` (128 groups of 4096 rows), which keeps that
   stage. A second timing of the other calls found `main` faster in 198 of 224
-  groups and no group slower. Both tiles give the same bits.
+  groups and no group slower. On `sm_103a` a `dgrad` at `N` 768 to 2048 with
+  at most 512 rows per group takes `main_wide` without the bands
+  (`main_wide_ts33` and `main_wide_ts22` there need at least 1024 rows per
+  group). Timed against it (nondet, eager and in CUDA graphs, end-offset (`E`)
+  form) at `N` 768, 1024, 1536 and 2048 (33 shapes: `K` 2048, 4096 and 7168,
+  16 and 64 groups, 256 and 512 rows per group, balanced and skewed rows, two
+  GPUs each), `main` was faster in all 132 timed cells, by 2 to 16 %; at 1024
+  and 2048 rows per group it was slower on some calls, so the band stops at
+  512 rows per group. Both tiles give the same bits.
 - `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
   checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item

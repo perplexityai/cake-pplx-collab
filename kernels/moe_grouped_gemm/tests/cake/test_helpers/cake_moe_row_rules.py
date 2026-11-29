@@ -187,6 +187,9 @@ GRID_WIDTHS = (512, 1024, 1536, 2048, 2560, 3072, 4096, 4608, 6144, 7168, 7680, 
 GRID_REDUCTIONS = (448, 512, 960, 1024, 1088, 1536, 2048, 2112, 3072, 4096, 4608)
 GRID_GROUPS = (3, 4, 7, 8, 32, 64, 65)
 GRID_ROWS = (1023, 1024, 4096, 5119, 5120, 8192, 16383, 16384, 65536, 65537)
+#: Rows per group of the short-reduction band grid: :data:`GRID_ROWS` and the rows per group of the
+#: bands that name ``max_rows_per_group`` (512) and one past them.
+MAIN_BAND_GRID_ROWS = (1, 256, 512, 513, *GRID_ROWS)
 
 
 def _dims(op: str, red: int, width: int) -> tuple[int, int]:
@@ -624,7 +627,10 @@ MAIN_BANDS = {
             },
             {"min_reduction": 512, "max_reduction": 512},
         ],
-        "dgrad": [{"min_reduction": 384, "max_reduction": 512}],
+        "dgrad": [
+            {"min_reduction": 384, "max_reduction": 512},
+            {"min_reduction": 768, "max_reduction": 2048, "max_rows_per_group": 512},
+        ],
     },
 }
 
@@ -690,6 +696,16 @@ MAIN_BAND_EDGES = (
     ("f103_r576", "sm_103a", "fwd", 576, 4096, 8, 65536, 0, False),
     ("f103_r320", "sm_103a", "fwd", 320, 4096, 16, 65536, 0, False),
     ("f103_r1024_rpg512", "sm_103a", "fwd", 1024, 4096, 64, 32768, 0, False),
+    ("d103_r768_rpg512", "sm_103a", "dgrad", 768, 4096, 64, 32768, 0, True),
+    ("d103_r2048_rpg512", "sm_103a", "dgrad", 2048, 4096, 64, 32768, 0, True),
+    ("d103_r704_rpg512", "sm_103a", "dgrad", 704, 4096, 64, 32768, 0, False),
+    ("d103_r2112_rpg512", "sm_103a", "dgrad", 2112, 4096, 64, 32768, 0, False),
+    ("d103_r1024_rpg512", "sm_103a", "dgrad", 1024, 4096, 64, 32768, 0, True),
+    ("d103_r1024_rpg513", "sm_103a", "dgrad", 1024, 4096, 64, 32832, 0, False),
+    ("d103_r1536_e16_rpg256", "sm_103a", "dgrad", 1536, 2048, 16, 4096, 0, True),
+    ("d103_r1024_e64_rpg1", "sm_103a", "dgrad", 1024, 4096, 64, 64, 0, True),
+    ("d103_r1024_w7168_rpg512", "sm_103a", "dgrad", 1024, 7168, 64, 32768, 0, True),
+    ("d103_r1024_rpg1024", "sm_103a", "dgrad", 1024, 4096, 64, 65536, 0, False),
     ("f107_r512", "sm_107a", "fwd", 512, 4096, 8, 65536, 0, False),
     ("d107_r448", "sm_107a", "dgrad", 448, 4096, 8, 65536, 0, False),
     ("f107_r1024_rpg512", "sm_107a", "fwd", 1024, 4096, 64, 32768, 0, False),
@@ -698,7 +714,21 @@ MAIN_BAND_EDGES = (
 
 #: The reductions of the band grid: both ends of each band, a 64-column k step past them, and longer
 #: reductions.
-MAIN_GRID_REDUCTIONS = (320, 384, 448, 512, 576, 960, 1024, 1088, 2048)
+MAIN_GRID_REDUCTIONS = (
+    320,
+    384,
+    448,
+    512,
+    576,
+    704,
+    768,
+    960,
+    1024,
+    1088,
+    1536,
+    2048,
+    2112,
+)
 
 #: The row paddings of ``out`` in the band grid: a dense and a row-padded ``out``.
 MAIN_GRID_PADS = (0, 64)
@@ -795,10 +825,10 @@ def check_main_band_edge(P: ds.Package, case) -> None:
 
 def check_main_band_grid(P: ds.Package, arch: str) -> None:
     """Over the grid (:data:`GRID_WIDTHS` x :data:`MAIN_GRID_REDUCTIONS` x :data:`GRID_GROUPS` x
-    :data:`GRID_ROWS` x :data:`MAIN_GRID_PADS`, both ops): a call's stage with the bands differs from
-    its stage without them exactly where the call takes a wide stage without them and the oracle
-    holds for that stage and launch, and there it is ``main`` with the 256-column tile; an
-    architecture without bands never changes."""
+    :data:`MAIN_BAND_GRID_ROWS` x :data:`MAIN_GRID_PADS`, both ops): a call's stage with the bands
+    differs from its stage without them exactly where the call takes a wide stage without them and
+    the oracle holds for that stage and launch, and there it is ``main`` with the 256-column tile;
+    an architecture without bands never changes."""
     c = P.constants
     plain = dict(c, wide_main_bands={})
     changed = {op: 0 for op in ROW_OPS}
@@ -807,7 +837,7 @@ def check_main_band_grid(P: ds.Package, arch: str) -> None:
         GRID_WIDTHS,
         MAIN_GRID_REDUCTIONS,
         GRID_GROUPS,
-        GRID_ROWS,
+        MAIN_BAND_GRID_ROWS,
         MAIN_GRID_PADS,
     )
     for op, width, red, groups, rows, pad in grid:
@@ -830,7 +860,8 @@ def check_main_band_grid(P: ds.Package, arch: str) -> None:
 
 #: Candidate (groups, rows) of the binding check, in order: for each band, the first single-launch
 #: and the first row-chunked candidate whose call takes a wide stage the band names without the bands
-#: are used.
+#: (and whose groups average at most the band's ``max_rows_per_group`` rows where it names one) are
+#: used; 1024 groups of 512 rows pass 2^31 output elements at the output width 4096.
 MAIN_BAND_SHAPES = (
     (8, 65536),
     (16, 65536),
@@ -840,6 +871,7 @@ MAIN_BAND_SHAPES = (
     (64, 524288),
     (128, 524288),
     (512, 524288),
+    (1024, 524288),
 )
 
 
@@ -917,11 +949,13 @@ def check_main_band_binding(monkeypatch, P: ds.Package) -> None:
     assert checked[True] and checked[False], checked
 
 
-#: Ragged group sizes of the GPU check (one empty group): averages of 849 and 8197 rows per group,
-#: so that each end of each band takes a wide stage it names without the bands at one of them.
+#: Ragged group sizes of the GPU check (one empty group): averages of 849, 8197 and 397 rows per
+#: group, so that each end of each band takes a wide stage it names without the bands at one of them
+#: (the last for a band of at most 512 rows per group).
 MAIN_BAND_BITS_SIZES = (
     (900, 0, 1025, 700, 1300, 333, 1100, 1000),
     (9000, 0, 10250, 7000, 13000, 3330, 11000, 12000),
+    (450, 0, 512, 350, 650, 166, 550, 500),
 )
 
 
@@ -929,8 +963,9 @@ def check_main_band_bits(P: ds.Package, op: str) -> None:
     """GPU: a call at each end of each band of the device's architecture takes ``main`` and gives the
     bits of the same call with the bands cleared (its wide stage), for an ``[E]`` table and an
     ``m_indptr`` slice; ragged groups with an empty one (:data:`MAIN_BAND_BITS_SIZES`, the first
-    sizes and output width, 2048 or 4096, at which the call takes a wide stage the band names
-    without the bands), in one launch."""
+    sizes, averaging at most the band's ``max_rows_per_group`` rows where it names one, and output
+    width, 2048 or 4096, at which the call takes a wide stage the band names without the bands), in
+    one launch."""
     device = ds.require(P, op)
     arch = ds.arch_of(P, device)
     bands = MAIN_BANDS.get(arch, {}).get(op)
