@@ -230,8 +230,10 @@ exactly as ``min * E <= sum_m <= max * E``) and the ``N`` and ``K`` of
 that value) and the route serves that stage (for a fused accumulate: its
 accumulate build, loadable), the host binds the queue stage in place of the
 selected one, with the selected stage's plan (grid, tail split, raster; the
-queue program takes no wave arguments, so ``plan["wave_mode"]`` goes unused);
-``stages`` names the bound stage.  Every other call keeps its stage.  The
+queue program takes no wave arguments, so ``plan["wave_mode"]`` goes unused),
+except that a rule with a ``"raster_rows"`` key (``QUEUE_RULE_RASTER``) sets
+the tile order of the launch it binds (``plan["raster_rows"]``, 0: k blocks
+fastest, 1: n blocks fastest); ``stages`` names the bound stage.  Every other call keeps its stage.  The
 bounds read host-known values only: ``sum_m`` is every row of ``g`` and
 ``x``, and ``N`` and ``K`` are the columns of ``g`` and of ``x``.  An
 ``m_indptr`` row table (``[E + 1]``) binds the queue stage of the lead route
@@ -1564,9 +1566,40 @@ def wgrad_queue_walk(
     every row of the operands, not the rows of the slice: module docstring, row tables), and ``n`` and
     ``k``, the columns of ``g`` and of ``x`` (``dW[e]`` is ``N x K``).
     The caller also needs the route to serve the queue stage on ``arch``."""
+    return (
+        wgrad_queue_rule(
+            stage,
+            output,
+            arch,
+            sm_count,
+            num_groups,
+            constants,
+            total_rows=total_rows,
+            n=n,
+            k=k,
+        )
+        is not None
+    )
+
+
+def wgrad_queue_rule(
+    stage: str,
+    output: str,
+    arch: str,
+    sm_count: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> dict[str, Any] | None:
+    """The first rule of ``queue_walk`` that names the call (:func:`wgrad_queue_walk`, the same arguments
+    and the same test), or None where none does.  The host reads its ``QUEUE_RULE_RASTER`` key: a rule
+    with it sets the tile order of the launches it binds (``plan["raster_rows"]``)."""
     c = constants or host_plan_constants()
     if stage not in QUEUE_SELECTED_STAGES:
-        return False
+        return None
     for rule in c.get("queue_walk", ()):
         low, high = (int(v) for v in rule["groups"])
         if (
@@ -1577,8 +1610,8 @@ def wgrad_queue_walk(
             and low <= int(num_groups) <= high
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
         ):
-            return True
-    return False
+            return rule
+    return None
 
 
 def _queue_bounds_hold(
@@ -1698,6 +1731,9 @@ QUEUE_SELECTED_STAGES = ("main_halves", "main_wave_halves")
 # The optional bounds a ``queue_walk`` rule may add, each a ``[min, max]`` of the call (``wgrad_queue_walk``):
 # the rows ``sum_m``, the mean rows per group, and ``N`` and ``K`` of ``dW[e]``.
 QUEUE_RULE_BOUNDS = ("rows", "rows_per_group", "n", "k")
+# The optional key of a ``queue_walk`` rule that sets the tile order of the launches it binds (``plan["raster_rows"]``:
+# 0 or 1, ``wgrad_raster_rows``'s values) instead of the order ``plan_wgrad`` picks (``wgrad_queue_rule``).
+QUEUE_RULE_RASTER = "raster_rows"
 # Arguments a generated program may name beside the operands it addresses through TMA descriptors: the
 # operands' row-addressed bases, the same tensors as ``A`` / ``B`` (``_bind`` passes them where the
 # argument plan names them).  A build on an architecture of ``ROW_BASE_READ_ARCHS`` reads rows through
@@ -3973,21 +4009,25 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     # row of g and x, for an m_indptr row table too) and N and K of dW[e].
     suffix = ACC_SUFFIX if mode == "fused" else ""
     queue_stage = QUEUE_STAGE + suffix
+    queue_rule = wgrad_queue_rule(
+        main_stage,
+        "accumulate" if mode == "fused" else _DTYPE_NAMES[out_dtype],
+        arch,
+        sm_count(device),
+        num_groups,
+        c,
+        total_rows=sum_m,
+        n=n,
+        k=k,
+    )
     queue = (
-        wgrad_queue_walk(
-            main_stage,
-            "accumulate" if mode == "fused" else _DTYPE_NAMES[out_dtype],
-            arch,
-            sm_count(device),
-            num_groups,
-            c,
-            total_rows=sum_m,
-            n=n,
-            k=k,
-        )
+        queue_rule is not None
         and stage_served(bound, queue_stage, arch)
         and (mode != "fused" or acc_library_loadable(bound, queue_stage, arch))
     )
+    if queue and queue_rule.get(QUEUE_RULE_RASTER) is not None:
+        # The rule's tile order (QUEUE_RULE_RASTER): the queue walk runs adjacent tile indices together.
+        plan["raster_rows"] = int(queue_rule[QUEUE_RULE_RASTER])
     if sum_m == 0:
         # No row: an overwrite stores exact zeros, an accumulate leaves out as it is (no launch, no add).
         return _finish("wgrad", name, plan, out, (), [], [], zero_fill=not accumulate)

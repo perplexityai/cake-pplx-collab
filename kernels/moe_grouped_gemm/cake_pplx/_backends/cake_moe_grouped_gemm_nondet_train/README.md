@@ -453,7 +453,10 @@ Differences:
   `main_wave_halves`), the output (`"bfloat16"` / `"float32"` overwrite,
   `"accumulate"` for the fused fp32 accumulate) and a range holding the group
   count (both ends included); `launch.stages` names the bound stage, and the
-  plan is the selected stage's. A rule may also bound the call with optional
+  plan is the selected stage's, except that a rule with a `"raster_rows"` key
+  (`QUEUE_RULE_RASTER`, 0 or 1) sets the launch's tile order
+  (`plan["raster_rows"]`; `wgrad_queue_rule` returns the first rule naming
+  the call). A rule may also bound the call with optional
   `[min, max]` pairs, both ends included and a `None` end leaving that side
   open, each applying only where the rule has its key (`QUEUE_RULE_BOUNDS`):
   `"rows"` on the rows `sum_m`, `"rows_per_group"` on the mean rows per group
@@ -465,7 +468,18 @@ Differences:
   `main_wave_halves`, E4 to E32, and `main_halves`, E8 to E32, for bf16 and the fused accumulate;
   sm_100a with 152 SMs (GB200): `main_wave_halves`, E4 to E32, for the fused
   accumulate, and `main_halves`, E16 to E32, for bf16 (these rules have no
-  optional bound). sm_103a with 152 SMs (GB300):
+  optional bound). Tile-order rules (`"raster_rows": 0`, k blocks fastest,
+  the first rules of the list), each bound to exactly its timed call:
+  `main_halves` fp32 at `N` 6144, `K` 1024, E16 and 655360 rows on 148-SM
+  sm_100a and 152-SM sm_103a; `main_halves` bf16 (a composed accumulate's
+  bound programs included) at `N` 6144, `K` 2048, E16 and 327680 rows on
+  152-SM sm_103a; `main_halves` fp32 at `N` 6144, `K` 2048, E6 and 131072 rows
+  on 152-SM sm_103a. With k blocks fastest the adjacent tiles of the queue
+  walk read the same G strip, the larger operand of these calls, at nearly the
+  same time; timed in the sustained power-capped state (the same 2 s matmul
+  before every arm, five rounds) they ran 5045 against 5205 us (GB300, fp32
+  E16), 5091 against 5281 us (GB300, bf16), 2024 against 2040 us (GB300,
+  fp32 E6) and 6150 against 6359 us (B200, fp32 E16) on their stage. sm_103a with 152 SMs (GB300):
   - `main_wave_halves`, bf16 and the fused accumulate, E4 to E32: `N <= 2048`
     with `K >= 4097` at any row count, and `N >= 2049` up to 196608 rows; at
     E32 also `N` 4096 with `K` 4096 to 7168 up to 327680 rows, and bf16 at

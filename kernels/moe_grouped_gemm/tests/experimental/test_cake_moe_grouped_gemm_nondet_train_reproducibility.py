@@ -55,7 +55,7 @@ import torch
 pytest.importorskip("tvm_ffi")
 
 import cake_pplx.cake_moe_grouped_gemm_nondet_train as facade
-from tests.cake.test_helpers.cake_moe_judge import judge_draws, product
+from tests.cake.test_helpers.cake_moe_judge import judge_draws, product, sampled_rows
 from tests.cake.test_helpers.cake_naive import draw_seed
 from tests.cake.test_helpers.cake_package import cake_package
 
@@ -235,6 +235,21 @@ for _e in EXPERT_COUNTS:
     )
 assert _skewed_sizes(4, 112576) == E4_GROUPS[112576]["skewed"]
 assert _skewed_sizes(4, 136064) == E4_GROUPS[136064]["skewed"]
+# The tile-order rule's cases.  ``test_queue_rule_raster_binds_its_tile_order``: eight
+# ragged groups with an empty and a one-row group, the deterministic suite's
+# ``e8_ragged`` queue case.
+# ``test_queue_rule_raster_is_not_worse_than_the_selected_stage``: the down projection
+# over 16 skewed groups, at ``EXPERT_COUNT_SUM_M`` rows and at the 327,680 rows of the
+# shipped rules (group i of weight 16 - i, 32-row aligned, the remainder to the first
+# group), where the selected stage's BF16 output misses the naive tier's near-tie bound
+# on B200 and GB300 too.
+QUEUE_RASTER_NK = (1024, 2048)
+QUEUE_RASTER_SIZES = [4100, 0, 4170, 1, 8000, 3001, 513, 12289]
+_weights = range(16, 0, -1)
+_rows = [327680 * w // sum(_weights) // 32 * 32 for w in _weights]
+_rows[0] += 327680 - sum(_rows)
+_e16 = f"e16_m{EXPERT_COUNT_SUM_M}_skewed"
+QUEUE_SKEWED_RULE_SIZES = {_e16: QUEUE_SIZES[_e16], "e16_m327680_skewed": _rows}
 
 
 def queue_cases():
@@ -562,7 +577,7 @@ def test_queue_stages_take_the_half_release_arguments():
     stream workspace.  Every rule names a stage the queue walk may stand in for, an
     output kind and a group range that the routes serve, and its other keys are optional
     bounds of ``QUEUE_RULE_BOUNDS``, each a ``[min, max]`` of non-negative integers, one end
-    may be None.  (A CPU check.)"""
+    may be None, and the optional tile order ``QUEUE_RULE_RASTER`` (0 or 1).  (A CPU check.)"""
     assert cb.BINDING_WORKSPACE_KINDS["wgrad"]["sched"] == cb.QUEUE_SCHED
     assert cb.QUEUE_SCHED in cb.WORKSPACE_KINDS
     assert cb.QUEUE_SCHED not in cb.SIZED_STREAM_WORKSPACES
@@ -575,6 +590,10 @@ def test_queue_stages_take_the_half_release_arguments():
         assert 1 <= low <= high, rule
         assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
         bounds = set(rule) - {"arch", "sm_counts", "stage", "outputs", "groups"}
+        # the optional tile order of the launches the rule binds (QUEUE_RULE_RASTER): 0 or 1
+        if cb.QUEUE_RULE_RASTER in bounds:
+            assert rule[cb.QUEUE_RULE_RASTER] in (0, 1), rule
+            bounds -= {cb.QUEUE_RULE_RASTER}
         assert bounds <= set(cb.QUEUE_RULE_BOUNDS), rule
         for key in bounds:
             low, high = rule[key]
@@ -988,6 +1007,135 @@ def test_queue_rows_meet_the_naive_tier(label, output, record_property):
         start_of=start_of,
         fill=None if accumulate else FILL_BYTE,
     )
+
+
+def _forced_raster_rule(device, arch, selected, out_dtype, raster):
+    """A ``queue_walk`` rule for the device, ``selected``'s stage and the output at any
+    group count, with the tile order ``raster`` (``QUEUE_RULE_RASTER``)."""
+    return {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "stage": selected.stages[0],
+        "outputs": ["bfloat16" if out_dtype == torch.bfloat16 else "float32"],
+        "groups": [1, 1 << 30],
+        cb.QUEUE_RULE_RASTER: raster,
+    }
+
+
+@pytest.mark.parametrize("raster", [0, 1])
+@pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
+def test_queue_rule_raster_binds_its_tile_order(
+    out_dtype, raster, monkeypatch, record_property
+):
+    """A ``queue_walk`` rule with a tile order (``QUEUE_RULE_RASTER``; forced here for the
+    device, the selected stage and the output, at any group count) binds the queue walk with
+    that order (``plan["raster_rows"]``) and otherwise the plan of the selected stage in that
+    order.  The weight gradient over ``QUEUE_RASTER_SIZES``: a repeat (output refilled,
+    split-tail slots poisoned) gives the first launch's bits, and the output is judged
+    against the naive BF16 tier over the draws."""
+    device = _device()
+    case = _case(
+        f"e8_ragged_raster{raster}",
+        "wgrad",
+        QUEUE_RASTER_NK,
+        QUEUE_RASTER_SIZES,
+        out_dtype=out_dtype,
+    )
+    _require_programs(case, device)
+    arch = cb.arch_for(device)
+    a, b, offs = _inputs(case, device)
+    out = _out(case, device)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [])
+    with monkeypatch.context() as order:
+        order.setattr(cb, "wgrad_raster_rows", lambda *args, **kwargs: raster)
+        selected = _prepare(cb, case, a, b, offs, out)
+    if selected.plan["tile_k"] != 512 or not cake_jit.stage_served(
+        selected.record_name, cb.QUEUE_STAGE, arch
+    ):
+        pytest.skip(f"no queue-walk weight-gradient build for this call on {arch}")
+    assert selected.plan["raster_rows"] == raster
+    rule = _forced_raster_rule(device, arch, selected, out_dtype, raster)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [rule])
+    launch = _prepare(cb, case, a, b, offs, out)
+    assert launch.stages[0] == cb.QUEUE_STAGE, launch.stages
+    assert launch.plan == selected.plan, (launch.plan, selected.plan)
+    first = None
+    for fill in (0, FILL_BYTE):
+        _poison_tail_sums(device)
+        out.view(torch.uint8).fill_(fill)
+        launch.launch()
+        if first is None:
+            first = out.clone()
+        else:
+            assert torch.equal(_bits(out), _bits(first)), f"fill 0x{fill:02x}"
+    torch.cuda.synchronize(device)
+    record = {
+        "case": case.label,
+        "arch": arch,
+        "sm_count": cb.sm_count(device),
+        "stages": list(launch.stages),
+        "plan": _plan_record(launch),
+    }
+    print("QUEUE_RASTER " + json.dumps(record, sort_keys=True))
+    record_property("queue_raster", json.dumps(record, sort_keys=True))
+    del first
+    _judge(record_property, case, launch, a, b, out, device, fill=FILL_BYTE)
+
+
+@pytest.mark.parametrize("shape", list(QUEUE_SKEWED_RULE_SIZES))
+@pytest.mark.parametrize("raster", [0, 1])
+def test_queue_rule_raster_is_not_worse_than_the_selected_stage(
+    raster, shape, monkeypatch, record_property
+):
+    """With a forced tile-order rule (``test_queue_rule_raster_binds_its_tile_order``)
+    the queue walk's BF16 weight gradient of the down projection over 16 skewed groups
+    (``QUEUE_SKEWED_RULE_SIZES``) is not worse than the selected stage's in that order on
+    the same inputs.  Each draw launches both; on the judge's sampled rows
+    (``cake_moe_judge.sampled_rows``) the selected stage's output stands in for the naive
+    tier, so over the draws, per norm, the queue walk's median and largest error against
+    the float64 oracle are at most ``NEAR_TIE`` times the selected stage's.  (Held to the
+    naive BF16 tier itself, both stages miss its near-tie bound at 327,680 rows on B200
+    and GB300.)"""
+    device = _device()
+    case = _case(
+        f"down_{shape}_vs_selected_raster{raster}",
+        "wgrad",
+        BENCH_PROJ["down"],
+        QUEUE_SKEWED_RULE_SIZES[shape],
+        out_dtype=torch.bfloat16,
+    )
+    _require_programs(case, device)
+    arch = cb.arch_for(device)
+    a, b, offs = _inputs(case, device)
+    out, ref = _out(case, device), _out(case, device)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [])
+    with monkeypatch.context() as order:
+        order.setattr(cb, "wgrad_raster_rows", lambda *args, **kwargs: raster)
+        selected = _prepare(cb, case, a, b, offs, ref)
+    if selected.plan["tile_k"] != 512 or not cake_jit.stage_served(
+        selected.record_name, cb.QUEUE_STAGE, arch
+    ):
+        pytest.skip(f"no queue-walk weight-gradient build for this call on {arch}")
+    rule = _forced_raster_rule(device, arch, selected, torch.bfloat16, raster)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [rule])
+    launch = _prepare(cb, case, a, b, offs, out)
+    assert launch.stages[0] == cb.QUEUE_STAGE, launch.stages
+    assert launch.plan == selected.plan, (launch.plan, selected.plan)
+
+    def draw(d):
+        na, nb = _operands(case, device, d.seed)
+        a.copy_(na)
+        b.copy_(nb)
+        del na, nb
+        for run, dst in ((launch, out), (selected, ref)):
+            dst.view(torch.uint8).fill_(FILL_BYTE)
+            _poison_tail_sums(device)
+            run.launch()
+        rows = sampled_rows(case.op, a, b, case.sizes)
+        expected = product(case.op, a[:, rows], b, case.sizes, torch.float64)
+        d.output("dW[sampled]", out[:, rows], expected, ref[:, rows])
+
+    judge_draws(record_property, draw, seed=_seed(case))
 
 
 def test_cases_exercise_the_ordered_tail(record_property):

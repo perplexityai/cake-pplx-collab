@@ -2945,7 +2945,8 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     #   disclosed row: the 8-group gate/up weight gradient with a composed
     #   bfloat16 accumulate, lead route, eager, slower on one of three GPUs and
     #   faster on the other two.  ``main_halves`` keeps the queue walk only for
-    #   the fused accumulate (a bfloat16 row was slower) and
+    #   the fused accumulate (a bfloat16 row was slower; apart from the exact
+    #   calls of the tile-order rules above) and
     #   ``main_wave_halves`` up to 16 groups (a 32-group bfloat16 row was
     #   slower).
     # - 152-SM sm_103a, ``main_halves`` fused accumulate at 8 to 16 groups:
@@ -2995,7 +2996,72 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     #   - ``main_halves``, float32, 6 to 32 groups and N >= 6144: faster at
     #     every row count timed (N of 6144 and 7168, K of 2048).  At 4 groups
     #     skewed rows were slower.
+    # The first rules (``"raster_rows": 0``, ``cake_backend.QUEUE_RULE_RASTER``)
+    # bind the queue walk with k blocks fastest at exactly the timed calls: N
+    # of 6144 with K of 1024, 16 groups and 655360 rows (float32, 148-SM
+    # sm_100a and 152-SM sm_103a; on sm_103a before the float32
+    # ``main_halves`` rule below, which binds it with n blocks fastest) and N
+    # of 6144 with K of 2048, 16 groups and 327680 rows (bfloat16, the bound
+    # programs of a composed accumulate included; 148-SM sm_100a and 152-SM
+    # sm_103a).  On the queue walk adjacent
+    # tile indices run together, and with k blocks fastest the tiles that read
+    # the same G strip, the larger operand of these calls, are adjacent.
+    # Timed with the same 2 s matmul before every arm (the sustained
+    # power-capped state), five rounds: on GB300 the float32 call ran 5055 us
+    # against 5135 us (queue walk, n blocks fastest; cuDNN 5057 us) and the
+    # bfloat16 call 5078 against 5232 us (``main_halves``); on B200 the
+    # float32 call ran 6162 against 6374 us (``main_halves``; cuDNN 6459 us)
+    # and the bfloat16 call 6120 against 6892 us (``main_halves``; cuDNN 6372
+    # us).
+    # The deterministic bits of these calls change where the tile order moves
+    # a tile into or out of the split tail: they repeat run to run.  Calls
+    # outside these exact shapes keep their stage (skewed rows were timed for
+    # the bfloat16 call).
     "queue_walk": [
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [16, 16],
+            "n": [6144, 6144],
+            "k": [1024, 1024],
+            "rows": [655360, 655360],
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [16, 16],
+            "n": [6144, 6144],
+            "k": [1024, 1024],
+            "rows": [655360, 655360],
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [16, 16],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+            "rows": [327680, 327680],
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [16, 16],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+            "rows": [327680, 327680],
+            "raster_rows": 0,
+        },
         {
             "arch": "sm_100a",
             "sm_counts": [148],

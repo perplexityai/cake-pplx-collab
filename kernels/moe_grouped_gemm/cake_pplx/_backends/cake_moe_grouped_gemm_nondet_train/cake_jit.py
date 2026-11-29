@@ -2665,7 +2665,8 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # table too), ``"rows_per_group"`` on ``sum_m / E`` (exactly:
     # ``min * E <= sum_m <= max * E``), ``"n"`` on ``N`` and ``"k"`` on ``K``
     # of ``dW[e]``; every other call keeps its stage.  The sm_100a rules have
-    # no optional bound.  The 152-SM sm_103a rules were timed against the
+    # no optional bound, except the tile-order rule described below.  The
+    # 152-SM sm_103a rules were timed against the
     # stage they replace on GB300 GPUs (nine GPUs of three host sets), at N of
     # 2048 to 4096 with K of 4096 to 7168 (``main_wave_halves``) and N of 4096
     # to 7168 with K of 1024 and 2048 (``main_halves``), 4 to 32 groups and
@@ -2706,7 +2707,70 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     #   bounds are the edges of the timed calls.  At 4 groups ``main_halves``
     #   was slower with skewed and one-empty rows.  A composed float32
     #   accumulate binds the float32 rules (its overwrite programs).
+    # The first rules (``"raster_rows": 0``, ``cake_backend.QUEUE_RULE_RASTER``)
+    # bind the queue walk with k blocks fastest at exactly the timed calls:
+    # N of 6144 with K of 1024, 16 groups and 655360 rows (float32, 148-SM
+    # sm_100a and 152-SM sm_103a), N of 6144 with K of 2048, 16 groups and
+    # 327680 rows (bfloat16, the bound programs of a composed accumulate
+    # included; 152-SM sm_103a), and N of 6144 with K of 2048, 6 groups and
+    # 131072 rows (float32, 152-SM sm_103a).  On the queue walk adjacent tile
+    # indices run together, and with k blocks fastest the tiles that read the
+    # same G strip, the larger operand of these calls, are adjacent: the
+    # launch reads about the DRAM bytes of the cuDNN grouped GEMM instead of
+    # 40 to 90 % more.  Timed with the same 2 s matmul before every arm (the
+    # sustained power-capped state), five rounds: on GB300 the float32
+    # 655360-row call ran 5045 us against 5205 us on its stage (cuDNN 5057
+    # us), the bfloat16 call 5091 against 5281 us, the 6-group call 2024
+    # against 2040 us; on B200 the float32 655360-row call ran 6150 against
+    # 6359 us.  The raster of the stage's own plan (n blocks fastest for the
+    # 1024-wide K) was slower on the queue walk (GB300 5145 us, B200 6325 us).
+    # Calls outside these exact shapes keep their stage (their bounds are
+    # the timed calls only; skewed rows were timed for the bfloat16 call).
     "queue_walk": [
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [16, 16],
+            "n": [6144, 6144],
+            "k": [1024, 1024],
+            "rows": [655360, 655360],
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [16, 16],
+            "n": [6144, 6144],
+            "k": [1024, 1024],
+            "rows": [655360, 655360],
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [16, 16],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+            "rows": [327680, 327680],
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [6, 6],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+            "rows": [131072, 131072],
+            "raster_rows": 0,
+        },
         {
             "arch": "sm_100a",
             "sm_counts": [148],

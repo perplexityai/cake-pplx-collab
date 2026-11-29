@@ -686,15 +686,34 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   queue walk exactly where the `[E]` call over the same operands does. The
   call keeps the selected stage's plan; its split tail is that stage's, summed
   by the same ordered tail reduce, and every tile keeps its k-step order, so
-  the output bits are the selected stage's. Each rule was timed against the
-  stage it replaces on the same GPUs:
+  the output bits are the selected stage's. A rule with a `"raster_rows"` key
+  (`QUEUE_RULE_RASTER`, 0 or 1; `wgrad_queue_rule` returns the first rule
+  naming the call) also sets the launch's tile order (`plan["raster_rows"]`):
+  the output bits are then those of the selected stage in that tile order,
+  which differ from the selected stage's own order only in the tiles that the
+  order moves into or out of the split tail (both repeat run to run). Each
+  rule was timed against the stage it replaces on the same GPUs:
+  - Tile-order rules (`"raster_rows": 0`, k blocks fastest, the first rules
+    of the list), each bound to exactly its timed call: `main_halves` fp32 at
+    `N` 6144, `K` 1024, 16 groups and 655360 rows on 148-SM `sm_100a` and
+    152-SM `sm_103a` (on `sm_103a` before the fp32 `main_halves` rule below,
+    which binds that call with n blocks fastest); `main_halves` bfloat16 (a
+    composed accumulate's bound programs included) at `N` 6144, `K` 2048, 16
+    groups and 327680 rows on 148-SM `sm_100a` and 152-SM `sm_103a`. With k
+    blocks fastest the adjacent tiles of the queue walk read the same `g`
+    strip, the larger operand of these calls, at nearly the same time. Timed
+    in the sustained power-capped state (the same 2 s matmul before every
+    arm, five rounds): GB300 fp32 5055 against 5135 us, GB300 bfloat16 5078
+    against 5232 us, B200 fp32 6162 against 6374 us, B200 bfloat16 6120
+    against 6892 us.
   - 148-SM `sm_100a`: `main_wave_halves` for bfloat16 and the fused
     accumulate at 4 to 16 groups, `main_halves` for the fused accumulate at 8
     to 32 groups. No row was confirmed slower across several GPUs, except one
     disclosed row (the 8-group gate/up weight gradient with a composed
     bfloat16 accumulate, lead route, eager: slower on one of three GPUs,
     faster on the other two). A bfloat16 `main_halves` row and a 32-group
-    bfloat16 `main_wave_halves` row were slower, so those keep their stage.
+    bfloat16 `main_wave_halves` row were slower, so those keep their stage
+    (apart from the exact bfloat16 call of the tile-order rules above).
   - 152-SM `sm_103a`, `main_halves` for the fused accumulate at 8 to 16
     groups: no row confirmed slower.
   - 152-SM `sm_103a`, `main_wave_halves` for bfloat16 and the fused

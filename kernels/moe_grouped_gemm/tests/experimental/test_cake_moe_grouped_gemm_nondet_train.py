@@ -1093,6 +1093,16 @@ QUEUE_WALK_SHAPES = (
     {"total_rows": 327680, "n": 7169, "k": 2048},
     {"total_rows": 327680, "n": 6144, "k": 2047},
     {"total_rows": 327680, "n": 6144, "k": 2049},
+    # the exact shapes of the tile-order rules (QUEUE_RULE_RASTER) and one past their bounds
+    {"total_rows": 655360, "n": 6144, "k": 1024},
+    {"total_rows": 655361, "n": 6144, "k": 1024},
+    {"total_rows": 655359, "n": 6144, "k": 1024},
+    {"total_rows": 655360, "n": 6144, "k": 1025},
+    {"total_rows": 655360, "n": 6145, "k": 1024},
+    {"total_rows": 327680, "n": 6144, "k": 2048},
+    {"total_rows": 327679, "n": 6144, "k": 2048},
+    {"total_rows": 131072, "n": 6144, "k": 2048},
+    {"total_rows": 131073, "n": 6144, "k": 2048},
 )
 # The group counts of the rule checks: each end of the shipped group ranges and one past it.
 QUEUE_WALK_GROUPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 31, 32, 33, 64)
@@ -1265,6 +1275,77 @@ QUEUE_BOUND_CASES = [
         )
     ),
 ]
+
+
+# The tile-order rules of this package's ``queue_walk`` (``QUEUE_RULE_RASTER``): (arch, SM count,
+# output, groups, rows, N, K), each the one call it was timed at, bound with k blocks fastest.
+QUEUE_RASTER_CALLS = (
+    ("sm_103a", 152, "float32", 16, 655360, 6144, 1024),
+    ("sm_100a", 148, "float32", 16, 655360, 6144, 1024),
+    ("sm_103a", 152, "bfloat16", 16, 327680, 6144, 2048),
+    ("sm_103a", 152, "float32", 6, 131072, 6144, 2048),
+)
+
+
+def test_wgrad_queue_rule_is_the_first_rule_naming_the_call():
+    """``wgrad_queue_rule`` returns the first rule of ``queue_walk`` that names the call (the
+    test of ``wgrad_queue_walk``), or None, and ``wgrad_queue_walk`` holds exactly where it is
+    not None.  Of two rules naming a call the first gives its tile order.  The rules with a
+    tile order (``QUEUE_RULE_RASTER``) are exactly the timed calls of
+    ``QUEUE_RASTER_CALLS``, each bound with k blocks fastest (0).  (A CPU check.)"""
+    c = HOST_PLAN_CONSTANTS
+    stages = ("main", *cb.QUEUE_SELECTED_STAGES)
+    for arch in cake_jit.ARCHES:
+        for sms in (148, 152, 160, 212):
+            for stage in stages:
+                for output in ("bfloat16", "float32", "accumulate"):
+                    for groups in QUEUE_WALK_GROUPS:
+                        for shape in QUEUE_WALK_SHAPES:
+                            want = None
+                            if stage in cb.QUEUE_SELECTED_STAGES:
+                                want = next(
+                                    (
+                                        rule
+                                        for rule in c["queue_walk"]
+                                        if rule["arch"] == arch
+                                        and sms in rule["sm_counts"]
+                                        and rule["stage"] == stage
+                                        and output in rule["outputs"]
+                                        and rule["groups"][0] <= groups
+                                        and groups <= rule["groups"][1]
+                                        and _queue_bounds_hold(rule, groups, shape)
+                                    ),
+                                    None,
+                                )
+                            got = cb.wgrad_queue_rule(
+                                stage, output, arch, sms, groups, c, **shape
+                            )
+                            call = (arch, sms, stage, output, groups, shape)
+                            assert got is want, call
+                            assert cb.wgrad_queue_walk(
+                                stage, output, arch, sms, groups, c, **shape
+                            ) == (got is not None)
+    two = {
+        "queue_walk": [
+            dict(QUEUE_BOUND_RULE, **{cb.QUEUE_RULE_RASTER: 1}),
+            dict(QUEUE_BOUND_RULE, **{cb.QUEUE_RULE_RASTER: 0}),
+        ]
+    }
+    first = cb.wgrad_queue_rule(
+        "main_halves", "bfloat16", "sm_100a", 148, 32, two, **QUEUE_BOUND_SHAPE
+    )
+    assert first[cb.QUEUE_RULE_RASTER] == 1
+    assert cb.wgrad_queue_rule("main", "bfloat16", "sm_100a", 148, 32, two) is None
+    pinned = [rule for rule in c["queue_walk"] if cb.QUEUE_RULE_RASTER in rule]
+    assert len(pinned) == len(QUEUE_RASTER_CALLS)
+    for arch, sms, output, groups, rows, n, k in QUEUE_RASTER_CALLS:
+        rule = cb.wgrad_queue_rule(
+            "main_halves", output, arch, sms, groups, c, total_rows=rows, n=n, k=k
+        )
+        assert rule is not None, (arch, output, rows)
+        assert rule[cb.QUEUE_RULE_RASTER] == 0, (arch, output, rows)
+        assert rule["groups"] == [groups, groups] and rule["rows"] == [rows, rows]
+        assert rule["n"] == [n, n] and rule["k"] == [k, k]
 
 
 @pytest.mark.parametrize("key,bound,groups,shape,want", QUEUE_BOUND_CASES)
