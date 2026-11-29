@@ -1817,7 +1817,7 @@ def test_forward_plan_differs_from_0_2_19_only_in_the_moved_bands(
     (:func:`_put_back_0_2_19_tables`) but in the bands of
     ``suite.V0220_MOVED_BANDS``, where it gives ``fwd_layout_pipe`` in the
     place of 0.2.19's extra-long or plain forward: whole-token rows of more
-    than one head on sm_103a past 619 rows per SM up to 649 and past 1750 up
+    than one head on sm_103a past 620 rows per SM up to 649 and past 1750 up
     to 1850 and on sm_107a past 480 up to 649 and past 1000 up to 1001; ``x``
     and ``z`` both sliced of 2 heads on
     sm_103a past 639 up to 700, of 3 heads (the class 0.2.20 added, whose
@@ -2570,6 +2570,81 @@ def test_forward_of_whole_tokens_of_more_heads_on_sm_100a_ends_its_band_at_2000(
             arch, "fwd", 2 * tokens, sm_count, packed=False, layout=cls
         )
         assert got == routes["fwd"], got
+
+
+@pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
+def test_forward_of_whole_tokens_of_more_heads_on_sm_103a_starts_its_band_past_620(
+    sm_count: int,
+) -> None:
+    """Host plan only, no device: on sm_103a every form of ``FORM_CLASSES``
+    of each of ``FORM_HEADS`` heads whose class is SLICED_HEADS_LAYOUT
+    (whole-token rows of more than one head) runs the extra-long forward
+    (``fwd_xlong``, ``SLICED_HEADS_FORWARD_BANDS``) at the most whole tokens
+    at or below 619 rows per SM, at the fewest past it where they lie at or
+    below 620 rows per SM (on every SM count of at least as many SMs as
+    heads) and at the most at or below 620, as in 0.2.19, and
+    ``fwd_layout_pipe`` at the fewest past 620 rows per SM; the rows of the
+    class run ``fwd_xlong`` at 619 and at 620 rows per SM and
+    ``fwd_layout_pipe`` a row past 620 rows per SM; on 152 SMs padded rows
+    of 48 heads at 1961 tokens (619.26 rows per SM) run ``fwd_xlong``."""
+    arch = "sm_103a"
+    assert loader.SLICED_HEADS_FORWARD_BANDS[arch][2:4] == (
+        (620, "fwd_xlong"),
+        (1850, "fwd_layout_pipe"),
+    )
+    routes = loader.ROUTES[arch]
+    cls = loader.SLICED_HEADS_LAYOUT
+    for rows, role in (
+        (619 * sm_count, "fwd_xlong"),
+        (620 * sm_count, "fwd_xlong"),
+        (620 * sm_count + 1, "fwd_layout_pipe"),
+    ):
+        got = loader.module_for_rows(
+            arch, "fwd", rows, sm_count, packed=False, layout=cls
+        )
+        assert got == routes[role], (rows, got)
+    seen = set()
+    for form, classes in FORM_CLASSES.items():
+        for heads, form_cls in zip(FORM_HEADS, classes, strict=True):
+            if form_cls != cls:
+                continue
+            past = 619 * sm_count // heads + 1
+            cases = [
+                (619 * sm_count // heads, "fwd_xlong"),
+                (620 * sm_count // heads, "fwd_xlong"),
+                (620 * sm_count // heads + 1, "fwd_layout_pipe"),
+            ]
+            if past * heads <= 620 * sm_count:
+                cases.append((past, "fwd_xlong"))
+            else:
+                assert sm_count < heads, (form, heads, sm_count)
+            for tokens, role in cases:
+                strides = _form_strides(form, tokens, heads)
+                what = (form, heads, tokens)
+                assert loader.forward_layout(tokens, heads, *strides) == cls, what
+                got = loader.module_for_rows(
+                    arch, "fwd", tokens * heads, sm_count, packed=False, layout=cls
+                )
+                assert got == routes[role], (what, got)
+            seen.add((form, heads))
+    assert seen == {
+        ("both_sliced", 16),
+        ("both_sliced", 4),
+        ("padded", 16),
+        ("padded", 4),
+        ("x_sliced", 16),
+        ("x_sliced", 4),
+        ("x_sliced", 3),
+        ("x_sliced", 2),
+    }
+    if sm_count == 152:
+        tokens, heads = 1961, 48
+        strides = _form_strides("padded", tokens, heads)
+        assert loader.forward_layout(tokens, heads, *strides) == cls
+        got = loader.module_for_rows(
+            arch, "fwd", tokens * heads, sm_count, packed=False, layout=cls
+        )
+        assert got == routes["fwd_xlong"], got
 
 
 @pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
