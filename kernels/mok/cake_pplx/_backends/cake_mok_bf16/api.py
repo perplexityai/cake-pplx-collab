@@ -107,7 +107,9 @@ IMBALANCE_THRESHOLD = IMBALANCE_THRESHOLDS["bf16"]
 # workspace, four rounds, hottest-rank medians. Balanced routing, forward /
 # backward: 8192 tokens per rank -7.4 / -4.6 %, 27116 -13.3 / -8.7 %, 32768
 # -18.1 / -2.4 %; round spread at most 1.2 %. Rubin BF16 measured no consistent
-# gain at EP8 (36 / 36 and 28 / 32 within the +-3 % round spread or slower).
+# gain at EP8 (36 / 36 and 28 / 32 within the +-3 % round spread or slower) at
+# that shape; H 4096 / I 1024 / top-k 10 has a Rubin BF16 EP8 row in
+# SHAPE_COMM_SMS.
 #
 # B300 ((10, 3), 148 SMs) BF16 EP8 row 24 / 40 against the factory 40 / 40: the
 # forward count only (the backward keeps 40), a fixed split with no imbalance
@@ -236,12 +238,63 @@ _FACTORY_COMM_SMS = (40, 40)
 # rank, within 1 % of the lowest (56 / 48) at 16,384 (1.0061 uniform, 1.0081
 # at 1.75x), where its uniform cell kept too few rounds for a ratio.
 # The context recompute launch keeps 20 / 24, as at EP8.
+#
+# The rows of 0.4.12 for H 4096 / I 1024 / top-k 10 come from screens like
+# the one of the 0.4.11 rows, one per device and layout, each with real EP on
+# trays of one NVLink domain: forward / backward counts against the split
+# these launches take in 0.4.11, 16,384 and 32,768 tokens per rank, uniform
+# and with rank 0's experts at 1.75x the mean routed rows; four rounds
+# interleaved with the previous split and a second process of it, order
+# reversed in every second round, the slowest rank's median of timed
+# repetitions 1-20; a line is left out when the median of repetitions 41-60 of
+# one of its operations differs from that value by more than 2 %. In every
+# screen every candidate is faster than the previous split beyond a band of at
+# least 2 % in every operation of all four cells except the context
+# recompute, which is within the band; every rank's output digests are the
+# same as with the previous split. Pick: among the candidates whose geometric
+# mean over the four cells of the checkpointed-step ratios is within the band
+# (2 %) of the lowest, the one with the lowest forward geometric mean.
+# Checkpointed-step geometric mean per candidate:
+# - GB300 ((10, 3), 152 SMs) BF16 EP64 56 / 56 (the 512-expert layout
+#   (64, 8), 16 trays), replacing the COMM_SMS row 20 / 24: 48 / 48 0.7333,
+#   56 / 48 0.7303, 56 / 56 0.7189, 64 / 48 0.7317, 64 / 56 0.7201. 56 / 56
+#   has the lowest of the five; the band does not separate it from 64 / 56,
+#   56 / 48 and 64 / 48, and the forward geometric means do not separate it
+#   from 56 / 48 (0.5930 against 0.5932; 0.5934 against 0.5930 over
+#   repetitions 41-60). 2 of 112 lines left out.
+# - GB200 ((10, 0), 152 SMs) BF16 EP16 56 / 48 ((16, 32), 4 trays) and EP32
+#   64 / 48 ((32, 16), 8 trays), replacing the factory 40 / 40. EP16:
+#   48 / 48 0.9432, 56 / 48 0.9354, 56 / 56 0.9271, 64 / 48 0.9358,
+#   64 / 56 0.9292; EP32 (three candidates): 56 / 48 0.9250, 56 / 56 0.9116,
+#   64 / 48 0.9248. Every candidate is within the band of the lowest, so the
+#   forward geometric mean picks (EP16: 56 / 48 0.8843, 56 / 56 0.8850; EP32:
+#   64 / 48 0.8854, 56 / 48 0.8869, 56 / 56 0.8873). 1 of 112 (EP16) and 0 of
+#   80 (EP32) lines left out.
+# - Rubin ((10, 7), 212 SMs) BF16 EP8 72 / 60 ((8, 64), two trays),
+#   replacing the factory 40 / 40: 48 / 48 0.9186, 56 / 48 0.8974,
+#   56 / 56 0.8646, 64 / 56 0.8532, 72 / 60 0.8385. The geometric mean falls
+#   with every larger split up to 72 / 60, the top edge of the measured grid;
+#   a larger split may be faster and is not measured. 8 of 112 lines left
+#   out (7 by the rule above, all on the context recompute; 1 whose split
+#   record was not read).
+# Checkpointed step at 32,768 tokens per rank, uniform / 1.75x (ms, previous
+# split -> row): GB300 EP64 51.82 / 84.31 -> 38.25 / 58.69; GB200 EP16
+# 39.89 / 62.26 -> 37.55 / 58.19; GB200 EP32 41.12 / 65.06 -> 38.49 / 59.72;
+# Rubin EP8 27.69 / 43.82 -> 23.41 / 35.77.
+# The context recompute launch keeps the previous split. On Rubin the row
+# applies to BF16 routed weights only; MXFP8 launches keep the COMM_SMS row.
 # Absolute times against the previous version: backend README, "Fixed split
 # per launch shape".
 SHAPE_COMM_SMS = {
     (10, 0): {
         148: {"bf16": {8: {(5120, 2304, 6): (20, 40)}}},
-        152: {"bf16": {8: {(4096, 1024, 10): (56, 48)}}},
+        152: {
+            "bf16": {
+                8: {(4096, 1024, 10): (56, 48)},
+                16: {(4096, 1024, 10): (56, 48)},
+                32: {(4096, 1024, 10): (64, 48)},
+            }
+        },
     },
     (10, 3): {
         148: {"bf16": {8: {(4096, 1024, 10): (56, 40)}}},
@@ -250,9 +303,11 @@ SHAPE_COMM_SMS = {
                 8: {(4096, 1024, 10): (56, 48)},
                 16: {(4096, 1024, 10): (56, 56)},
                 32: {(4096, 1024, 10): (56, 56)},
+                64: {(4096, 1024, 10): (56, 56)},
             }
         },
     },
+    (10, 7): {212: {"bf16": {8: {(4096, 1024, 10): (72, 60)}}}},
 }
 
 # Per-launch source split of the router-weight-before-down BF16 forward
@@ -582,15 +637,16 @@ def create_mok_bf16_workspace(
     takes that row's count (:func:`resolve_shape_comm_sms`,
     :data:`SHAPE_COMM_SMS`, ``MoKConfig.shape_comm_sms``; BF16 at EP8:
     H 4096 / I 1024 / top-k 10, the 512-expert layout (8, 64): GB300 and
-    GB200 56 / 48, B300 56 / 40; H 5120 / I 2304 / top-k 6, the 384-expert
-    layout (8, 48): B200 20 / 40; BF16 at EP16 and EP32: H 4096 / I 1024 /
-    top-k 10, the 512-expert layouts (16, 32) and (32, 16): GB300 56 / 56;
-    a context recompute launch keeps the row above). The returned
-    ``fwd_num_comm_sms`` / ``bwd_num_comm_sms`` hold the row of ``precision``;
-    on such a config a ``dataclasses.replace`` of ``fwd_num_comm_sms`` /
-    ``bwd_num_comm_sms`` alone changes no launch: create the workspace with
-    integers, or replace ``bf16_comm_sms`` / ``mxfp8_comm_sms`` and
-    ``shape_comm_sms`` too. A pair of integers sets the
+    GB200 56 / 48, B300 56 / 40, Rubin (212 SMs) 72 / 60; H 5120 / I 2304 /
+    top-k 6, the 384-expert layout (8, 48): B200 20 / 40; BF16 at EP16, EP32
+    and EP64: H 4096 / I 1024 / top-k 10, the 512-expert layouts (16, 32),
+    (32, 16) and (64, 8): GB300 56 / 56 at all three, GB200 56 / 48 at EP16
+    and 64 / 48 at EP32; a context recompute launch keeps the row above).
+    The returned ``fwd_num_comm_sms`` / ``bwd_num_comm_sms`` hold the row of
+    ``precision``; on such a config a ``dataclasses.replace`` of
+    ``fwd_num_comm_sms`` / ``bwd_num_comm_sms`` alone changes no launch:
+    create the workspace with integers, or replace ``bf16_comm_sms`` /
+    ``mxfp8_comm_sms`` and ``shape_comm_sms`` too. A pair of integers sets the
     fixed split of every launch of both routed precisions; on a device with an
     imbalance row the imbalance split still replaces it under skew unless
     ``imbalance_comm_sms=None``. The split changes time only, never an output
