@@ -276,7 +276,7 @@ def rows64_twins(P: ds.Package) -> set[str]:
 
 def binds_rows64(P: ds.Package, launch) -> bool:
     """Whether ``launch`` binds a 64-bit row twin (one launch over the whole call)."""
-    return bool(launch.stages) and launch.stages[0] in rows64_twins(P)
+    return bool(launch.stages) and ds.unposted(P, launch.stages)[0] in rows64_twins(P)
 
 
 def wide_record(launch) -> dict[str, Any]:
@@ -477,7 +477,7 @@ def check_within_span(monkeypatch, P: ds.Package, op: str) -> None:
                             what = (arch, sms, op, rows, groups, lead)
                             stage, plan = _plan(P, op, rows, groups, sms, arch, n, k)
                             assert launch.plan == plan, (what, launch.plan, plan)
-                            assert launch.stages == (stage,), what
+                            assert ds.unposted(P, launch.stages) == (stage,), what
                             assert (
                                 launch.row_tables == () and launch.workspaces == ()
                             ), what
@@ -527,7 +527,7 @@ def _assert_wide_binds(
     grids = tuple(p["grid"] for p in plans)
     want = dict(plan, launches=len(chunks), row_chunks=chunks, grids=grids)
     assert launch.plan == want, (what, launch.plan)
-    assert launch.stages == (stage,) * len(chunks), what
+    assert ds.unposted(P, launch.stages) == (stage,) * len(chunks), what
     assert len(binds) == len(chunks) == len(launch.row_tables), what
     name = P.jit.select_module(op, arch)
     route = P.jit.lead_route(name) if lead else name
@@ -538,7 +538,7 @@ def _assert_wide_binds(
         chunks, plans, binds, launch.row_tables, strict=True
     ):
         where = (what, start, r)
-        assert bname == route and bstage == stage, where
+        assert bname == route and ds.unposted(P, (bstage,))[0] == stage, where
         assert kw["A"].shape == (r, cols), where
         assert kw["A"].storage_offset() == start * a.stride(0), where
         assert kw["B"] is w, where
@@ -759,7 +759,8 @@ def check_forced_chunks(
         chunks = P.cb.row_chunks(rows, FORCED_OUT_COLS, limit)
         assert one.plan["launches"] == 1 and "row_chunks" not in one.plan, what
         assert chunked.plan["row_chunks"] == chunks and len(chunks) >= 7, what
-        assert one.stages == (form,) and chunked.stages == (form,) * len(chunks), what
+        assert ds.unposted(P, one.stages) == (form,), what
+        assert ds.unposted(P, chunked.stages) == (form,) * len(chunks), what
         if label == "m_indptr":
             first = sum(FORCED_SIZES[:e0])
             assert first >= 3 * chunks[0][1], (what, first, chunks[:3])
@@ -1349,7 +1350,7 @@ def check_rows64_binding(monkeypatch, P: ds.Package, op: str) -> None:
                             assert got == want, (what, got)
                             if want is None:
                                 assert (
-                                    launch.stages[0] == stage
+                                    ds.unposted(P, launch.stages)[0] == stage
                                     and "row_chunks" in launch.plan
                                 ), what
                                 continue
@@ -1365,15 +1366,16 @@ def check_rows64_binding(monkeypatch, P: ds.Package, op: str) -> None:
                                 constants=P.constants,
                                 arch=arch,
                             )
-                            assert launch.plan == plan and launch.stages == (
-                                want[0],
-                            ), (what, launch.plan)
+                            assert launch.plan == plan and ds.unposted(
+                                P, launch.stages
+                            ) == (want[0],), (what, launch.plan)
                             assert (
                                 launch.row_tables == () and launch.workspaces == ()
                             ), what
                             assert len(binds) == 1, what
                             bname, bstage, kw = binds[0]
-                            assert bname == route and bstage == want[0], what
+                            assert bname == route, what
+                            assert ds.unposted(P, (bstage,))[0] == want[0], what
                             assert (
                                 kw["A"] is a and kw["B"] is w and kw["sum_m"] == rows
                             ), what
@@ -1448,15 +1450,13 @@ def check_rows64_wide(
             chunked = P.prepare[op](
                 a, wc, tc, out=ds.sentinel((rows, OUT_COLS), BF16, device)
             )
-        assert one.stages == (twin,) and one.plan["launches"] == 1, (
+        assert ds.unposted(P, one.stages) == (twin,) and one.plan["launches"] == 1, (
             what,
             one.stages,
             one.plan,
         )
-        assert chunked.stages[0] == form and len(chunked.plan["row_chunks"]) >= 2, (
-            what,
-            chunked.stages,
-        )
+        assert ds.unposted(P, chunked.stages)[0] == form, (what, chunked.stages)
+        assert len(chunked.plan["row_chunks"]) >= 2, (what, chunked.plan)
         chunked.launch()
         one.launch()
         torch.cuda.synchronize(device)

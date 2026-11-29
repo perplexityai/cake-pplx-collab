@@ -64,6 +64,20 @@ cake_jit = cake_package(PACKAGE, "cake_jit")
 cake_autograd = cake_package(PACKAGE, "cake_autograd")
 SUPPORTED_COMPUTE_CAPABILITIES = cb.SUPPORTED_COMPUTE_CAPABILITIES
 HOST_PLAN_CONSTANTS = cake_jit.HOST_PLAN_CONSTANTS
+
+
+def _unposted(stages):
+    """``stages`` (a launch's) with each posted wide twin (``wide_posted_stages``) named by the
+    stage it is the twin of: the stage the selection rules pick, in whose place the host binds
+    the twin for a long reduction (the twin gives its bits; ``cake_backend.wide_posted_stage``)."""
+    of = {
+        twin: stage
+        for table in HOST_PLAN_CONSTANTS["wide_posted_stages"].values()
+        for stage, twin in table.items()
+    }
+    return tuple(of.get(stage, stage) for stage in stages)
+
+
 PROGRAMS = cake_jit.PROGRAMS
 ROUTES = cake_jit.ROUTES
 
@@ -1918,7 +1932,7 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
     assert ef == (arch in c["dgrad_evict_first_archs"]), arch
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -1938,13 +1952,13 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
             dict.fromkeys(c["dgrad_evict_first_min_rows"], 1 << 30),
         )
         plain = prepare_dgrad(g, w, offs)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch(), launch.out)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_dgrad_archs", [])
         narrow = prepare_dgrad(g, w, offs)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch(), launch.out)
 
@@ -1983,7 +1997,7 @@ def test_fwd_evict_first_gives_the_wide_tile_bits(sizes, monkeypatch, record_pro
         and cb.fwd_wide_ts33(k, arch, sum(sizes), len(sizes), c)
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -2007,13 +2021,13 @@ def test_fwd_evict_first_gives_the_wide_tile_bits(sizes, monkeypatch, record_pro
         assert torch.equal(launch.out.view(torch.int16), first)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "fwd_evict_first_archs", [])
         plain = prepare_fwd(x, w, offs)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch().view(torch.int16), first)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_fwd_archs", [])
         narrow = prepare_fwd(x, w, offs)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch().view(torch.int16), first)
 
@@ -2684,7 +2698,7 @@ def test_wgrad_accepts_row_padded_operands(out_dtype, record_property):
     g_pad, x_pad = _row_padded(g), _row_padded(x)
     assert g_pad.stride(0) == n + ROW_PAD and x_pad.stride(0) == k + ROW_PAD
     launch = prepare_wgrad(g_pad, x_pad, offs, out_dtype=out_dtype)
-    assert launch.stages[0] == stage, launch.stages
+    assert _unposted(launch.stages)[0] == stage, launch.stages
 
     def draw(d):
         x1, _w1, g1, _ = _inputs(sizes, n, k, device, seed=d.seed)
@@ -2724,7 +2738,7 @@ def test_wgrad_refuses_row_pitches_off_16_bytes(operand, out_dtype):
     assert pitch % 16, pitch
     out = torch.full((len(sizes), n, k), float("nan"), dtype=out_dtype, device=device)
     launch = prepare_wgrad(operands["g"], operands["x"], offs, out=out)
-    assert launch.stages[0] == stage, launch.stages
+    assert _unposted(launch.stages)[0] == stage, launch.stages
     torch.cuda.synchronize()
     before = out.clone()
     with pytest.raises(ValueError, match="multiples of 16 bytes"):

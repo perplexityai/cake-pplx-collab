@@ -126,6 +126,20 @@ the route serves the stage: the staged stores serve the long row runs of a
 short reduction.  Every element accumulates its k steps in the same order in
 ``main_r64``, ``main`` and the wide tiles, so the band changes no output bit.
 
+Posted wide builds.  A forward or data gradient whose reduction (the forward
+``K``, the data gradient's ``N``) is at least ``wide_posted_min_reduction``
+(513: longer than 512) launches, in place of the wide stage it binds (after the
+64-bit row twin above), the posted twin of that stage that
+``wide_posted_stages`` names for the architecture where the route serves it
+(:func:`wide_posted_stage`): the same build whose leader load thread decodes
+each claimed ticket once and posts the item (column tile, group, first row,
+group end) to a shared work ring the other roles read, in place of every role
+decoding the ticket and walking the group table.  The twin gives the bits of
+the stage; it binds and plans as the stage does, in row chunks where the stage
+would.  A reduction of at most 512 keeps the stage, and so does a call that a box
+of ``wide_posted_skip_boxes`` holds (:func:`wide_posted_skip`: on sm_100a, three
+calls where the twin was slower than the stage in CUDA graphs).
+
 Output alignment.  A program stores ``out`` in vectors of up to 32 bytes
 (``st.global.v8.b32``; ``float4`` stores, ``red.global.v4.f32`` and the TMA
 stores: 16 bytes), which need the base of ``out`` and each of its pitches (the
@@ -1562,6 +1576,69 @@ def main_r64_band(
     )
 
 
+def wide_posted_stage(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    stage: str,
+    constants: dict[str, Any] | None = None,
+    *,
+    sum_m: int | None = None,
+    num_groups: int | None = None,
+) -> str:
+    """The stage a ``fwd`` / ``dgrad`` of route ``name`` binds in place of ``stage`` (module
+    docstring, posted wide builds): ``wide_posted_stages[arch][stage]``, the posted twin of the wide
+    stage, where the reduction (``k`` of ``fwd``, ``n`` of ``dgrad``) is at least
+    ``wide_posted_min_reduction`` and the route serves the twin on ``arch``; else ``stage``.  With
+    ``sum_m`` and ``num_groups`` given, a call that a box of ``wide_posted_skip_boxes`` holds
+    (:func:`wide_posted_skip`) keeps ``stage`` too.  The twin gives the bits of ``stage``."""
+    c = constants or host_plan_constants()
+    twin = c["wide_posted_stages"].get(arch, {}).get(stage)
+    reduction = k if op == "fwd" else n
+    if twin is None or reduction < int(c["wide_posted_min_reduction"]):
+        return stage
+    if (
+        sum_m is not None
+        and num_groups is not None
+        and wide_posted_skip(op, n, k, arch, sum_m, num_groups, c)
+    ):
+        return stage
+    return twin if stage_served(name, twin, arch) else stage
+
+
+def wide_posted_skip(
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a forward pass or data gradient lies in a box of ``wide_posted_skip_boxes`` for
+    ``arch`` and ``op``, so that it keeps its wide stage in place of the posted twin
+    (:func:`wide_posted_stage`).  A box gives ``[min, max]`` ranges, both ends included, of some
+    of: the ``reduction`` (``k`` of ``fwd``, the forward ``K``; ``n`` of ``dgrad``, the dgrad
+    ``N``), the output ``width`` (``n`` of ``fwd``, ``k`` of ``dgrad``), the ``groups``
+    (``num_groups``) and the ``rows_per_group`` (``sum_m // num_groups``); a field the box leaves
+    out holds any value.  The stage and its twin give the same bits and the same plan."""
+    c = constants or host_plan_constants()
+    boxes = c["wide_posted_skip_boxes"].get(arch, {}).get(op, ())
+    red, width = (k, n) if op == "fwd" else (n, k)
+    value = {
+        "reduction": red,
+        "width": width,
+        "groups": num_groups,
+        "rows_per_group": sum_m // max(num_groups, 1),
+    }
+    return any(
+        all(int(lo) <= value[f] <= int(hi) for f, (lo, hi) in box.items())
+        for box in boxes
+    )
+
+
 def select_wgrad_stage(
     name: str,
     k: int,
@@ -2921,6 +2998,12 @@ def _prepare_row_op(
         # A call within the span in a band of main_r64_bands launches main's 64-bit row twin
         # with the 256-column tile (module docstring, wide outputs): the same bits as its stage.
         stage, tile_n = "main_r64", int(c["block_n"])
+    # A long reduction binds the posted twin of a wide stage where the route serves it, but in a
+    # box of wide_posted_skip_boxes (module docstring, posted wide builds); it gives the stage's
+    # bits and plans as the stage.
+    stage = wide_posted_stage(
+        bound, op, n, k, arch, stage, c, sum_m=sum_m, num_groups=num_groups
+    )
     plan = plan_fwd_dgrad(
         op,
         sum_m=sum_m,

@@ -337,11 +337,13 @@ def check_ts22_pitch_edge(monkeypatch, P: ds.Package, case) -> None:
             what = (label, lead, launch.stages, launch.plan["launches"])
             assert binds and all(bound == route for bound, _, _ in binds), what
             if want:
-                assert launch.stages == (TS22,), what
+                assert ds.unposted(P, launch.stages) == (TS22,), what
                 assert launch.plan["launches"] == 1, what
             else:
                 chunks = int(launch.plan["launches"])
-                assert chunks > 1 and launch.stages == (base[0],) * chunks, what
+                assert (
+                    chunks > 1 and ds.unposted(P, launch.stages) == (base[0],) * chunks
+                ), what
 
 
 def check_ts22_grid(monkeypatch, P: ds.Package, arch: str) -> None:
@@ -421,11 +423,11 @@ def check_ts22_binding(monkeypatch, P: ds.Package) -> None:
                     route = P.jit.lead_route(name) if lead else name
                     assert binds and all(bound == route for bound, _, _ in binds), what
                     if wide:
-                        assert (
-                            launch.plan["launches"] > 1 and TS22 not in launch.stages
+                        assert launch.plan["launches"] > 1 and TS22 not in ds.unposted(
+                            P, launch.stages
                         ), what
                     else:
-                        assert launch.stages == (TS22,), what
+                        assert ds.unposted(P, launch.stages) == (TS22,), what
                         assert launch.plan["tile_n"] == int(
                             P.constants["wide_block_n"]
                         ), what
@@ -458,12 +460,12 @@ def check_ts22_bits(P: ds.Package, op: str) -> None:
     c = P.constants
     for table in (ends, indptr):
         launch = P.prepare[op](a, w, table)
-        assert launch.stages == (TS22,), launch.stages
+        assert ds.unposted(P, launch.stages) == (TS22,), launch.stages
         launch.launch()
         with pytest.MonkeyPatch.context() as mp:
             mp.setitem(c, "wide_ts22_regions", {})
             ref = P.prepare[op](a, w, table)
-        assert ref.stages[0] != TS22, ref.stages
+        assert ds.unposted(P, ref.stages)[0] != TS22, ref.stages
         ref.launch()
         torch.cuda.synchronize(device)
         ds.assert_same_bits(
@@ -942,7 +944,10 @@ def check_main_band_binding(monkeypatch, P: ds.Package) -> None:
                                     assert (count > 1) == chunked, what
                                     on = bands_on and want
                                     stage = "main" if on else wide_stage
-                                    assert launch.stages == (stage,) * count, what
+                                    assert (
+                                        ds.unposted(P, launch.stages)
+                                        == (stage,) * count
+                                    ), what
                                     tile = block_n if on else wide_n
                                     assert launch.plan["tile_n"] == tile, what
                                     checked[on] += 1
@@ -1009,12 +1014,12 @@ def check_main_band_bits(P: ds.Package, op: str) -> None:
             indptr = torch.cat([torch.zeros(1, dtype=torch.int32, device=device), ends])
             for table in (ends, indptr):
                 launch = P.prepare[op](a, w, table)
-                assert launch.stages == ("main",), (red, launch.stages)
+                assert ds.unposted(P, launch.stages) == ("main",), (red, launch.stages)
                 launch.launch()
                 with pytest.MonkeyPatch.context() as mp:
                     mp.setitem(c, "wide_main_bands", {})
                     ref = P.prepare[op](a, w, table)
-                assert ref.stages[0] != "main", (red, ref.stages)
+                assert ds.unposted(P, ref.stages)[0] != "main", (red, ref.stages)
                 ref.launch()
                 torch.cuda.synchronize(device)
                 ds.assert_same_bits(
@@ -1361,9 +1366,11 @@ def check_ts22_box_binding(monkeypatch, P: ds.Package) -> None:
                             assert (count > 1) == chunked, what
                             assert launch.plan["tile_n"] == wide_n, what
                             if rule_on:
-                                assert launch.stages == (TS22,) * count, what
+                                assert (
+                                    ds.unposted(P, launch.stages) == (TS22,) * count
+                                ), what
                             else:
-                                assert TS22 not in launch.stages, what
+                                assert TS22 not in ds.unposted(P, launch.stages), what
                             checked += 1
     assert checked, "no boxes"
 
@@ -1397,12 +1404,12 @@ def check_ts22_box_bits(P: ds.Package, op: str) -> None:
         indptr = torch.cat([torch.zeros(1, dtype=torch.int32, device=device), ends])
         for table in (ends, indptr):
             launch = P.prepare[op](a, w, table)
-            assert launch.stages == (TS22,), (label, launch.stages)
+            assert ds.unposted(P, launch.stages) == (TS22,), (label, launch.stages)
             launch.launch()
             with pytest.MonkeyPatch.context() as mp:
                 mp.setitem(c, "wide_ts22_boxes", {})
                 ref = P.prepare[op](a, w, table)
-            assert ref.stages[0] != TS22, (label, ref.stages)
+            assert ds.unposted(P, ref.stages)[0] != TS22, (label, ref.stages)
             ref.launch()
             torch.cuda.synchronize(device)
             ds.assert_same_bits(
@@ -1410,3 +1417,307 @@ def check_ts22_box_bits(P: ds.Package, op: str) -> None:
                 ref.out,
                 f"{op} {arch} {label} {launch.stages} {ref.stages}",
             )
+
+
+# ---------------------------------------------------------------------------
+# Posted wide twins (wide_posted_stages)
+# ---------------------------------------------------------------------------
+
+#: The posted twin of each wide stage by architecture: a call whose reduction (the forward ``K``, the
+#: data-gradient ``N``) is at least :data:`POSTED_MIN_REDUCTION` binds it in place of the stage where
+#: the route serves it.
+POSTED_STAGES = {
+    "sm_100a": {
+        "main_wide": "main_wide_pw",
+        "main_wide_ts22": "main_wide_ts22_pw",
+        "main_wide_ef": "main_wide_ef_pw",
+        "main_wide_ts22_r64": "main_wide_ts22_r64_pw",
+    },
+    "sm_103a": {
+        "main_wide": "main_wide_pw",
+        "main_wide_ts33": "main_wide_ts33_pw",
+        "main_wide_ts22": "main_wide_ts22_pw",
+        "main_wide_ef": "main_wide_ef_pw",
+    },
+}
+POSTED_MIN_REDUCTION = 513
+#: The reductions of :func:`check_posted_binding`: below, at and above 512, and the long ones.
+POSTED_REDUCTIONS = (448, 512, 576, 1024, 2048)
+#: The stages :func:`check_posted_binding` and :func:`check_posted_bits` force (``main`` has no twin).
+POSTED_FORMS = ("main", "main_wide", "main_wide_ef", "main_wide_ts33", "main_wide_ts22")
+
+
+def _posted_want(
+    P: ds.Package, route: str, op: str, n: int, k: int, arch: str, stage: str
+) -> str:
+    """The rule of ``wide_posted_stages`` / ``wide_posted_min_reduction`` spelled out: the stage a call
+    that selects ``stage`` binds."""
+    twin = POSTED_STAGES.get(arch, {}).get(stage)
+    reduction = k if op == "fwd" else n
+    if twin is None or reduction < POSTED_MIN_REDUCTION:
+        return stage
+    return twin if P.jit.stage_served(route, twin, arch) else stage
+
+
+def check_posted_constants(P: ds.Package) -> None:
+    """The shipped posted-twin constants, and the registry: every forward and data-gradient route and
+    its lead twin serve the posted twin of a wide stage of :data:`POSTED_STAGES` on an architecture
+    exactly where they serve the stage, with the stage's argument plan, entry and architectures; no
+    posted twin is served on sm_107a."""
+    c = P.constants
+    assert c["wide_posted_stages"] == POSTED_STAGES
+    assert int(c["wide_posted_min_reduction"]) == POSTED_MIN_REDUCTION
+    jit = P.jit
+    twins = {twin for table in POSTED_STAGES.values() for twin in table.values()}
+    served = 0
+    for op in ROW_OPS:
+        for arch in ds.ARCHES:
+            name = jit.select_module(op, arch)
+            for route in (name, jit.lead_route(name)):
+                table = POSTED_STAGES.get(arch, {})
+                for twin in sorted(twins - set(table.values())):
+                    assert not jit.stage_served(route, twin, arch), (route, twin, arch)
+                for stage, twin in table.items():
+                    has = jit.stage_served(route, stage, arch)
+                    assert jit.stage_served(route, twin, arch) == has, (
+                        route,
+                        stage,
+                        arch,
+                    )
+                    if not has:
+                        continue
+                    served += 1
+                    got = jit.PROGRAMS[jit.stage_binding(route, twin, arch)["program"]]
+                    base = jit.PROGRAMS[
+                        jit.stage_binding(route, stage, arch)["program"]
+                    ]
+                    for field in ("arg_plan", "ffi_entry", "arches"):
+                        assert got[field] == base[field], (route, stage, arch, field)
+    # fwd: main_wide x 2, ts33, ts22, ef x 2, ts22_r64; dgrad: main_wide x 2, ts33, ts22 x 2,
+    # ef, ts22_r64; each on the route and its lead twin.
+    assert served == 2 * (7 + 7), served
+
+
+def check_posted_binding(monkeypatch, P: ds.Package, op: str) -> None:
+    """On meta tensors, every architecture, each stage of :data:`POSTED_FORMS` forced
+    (``force_row_form``) at the reductions of :data:`POSTED_REDUCTIONS`, both row tables, within the span
+    and at 524,288 rows of 4096 columns (in row chunks, ``main_r64`` for ``main`` where its 64-bit row
+    twin serves): the call binds the stage the rule (:func:`_posted_want`) names for the stage it binds
+    with ``wide_posted_stages`` emptied, with the same plan; ``wide_posted_stage`` returns it.  No call
+    binds ``main_wide_ts22_r64_pw``: ``rows64_stages`` names its stage for no stage."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    meta = torch.device("meta")
+    bf16 = torch.bfloat16
+    width, groups = 4096, 64
+    seen = set()
+    for arch in ds.ARCHES:
+        for form in POSTED_FORMS:
+            with monkeypatch.context() as scope:
+                if not ds.force_row_form(scope, P, op, form, arch):
+                    continue
+                ds.fake_device(scope, P, arch, 148)
+                binds = ds.record_binds(scope, P)
+                name = P.jit.select_module(op, arch)
+                for red in POSTED_REDUCTIONS:
+                    n, k = _dims(op, red, width)
+                    cols = k if op == "fwd" else n
+                    w = torch.empty(groups, n, k, dtype=bf16, device=meta)
+                    for rows in (8 * 4096, 524_288):
+                        a = torch.empty(rows, cols, dtype=bf16, device=meta)
+                        for lead in (False, True):
+                            entries = groups + 1 if lead else groups
+                            table = torch.empty(entries, dtype=torch.int32, device=meta)
+                            route = P.jit.lead_route(name) if lead else name
+                            with monkeypatch.context() as off:
+                                off.setitem(P.constants, "wide_posted_stages", {})
+                                plain = P.prepare[op](a, w, table)
+                            binds.clear()
+                            launch = P.prepare[op](a, w, table)
+                            what = (arch, op, form, red, rows, lead, plain.stages)
+                            want = tuple(
+                                _posted_want(P, route, op, n, k, arch, stage)
+                                for stage in plain.stages
+                            )
+                            assert launch.stages == want, (what, launch.stages)
+                            assert launch.plan == plain.plan, what
+                            assert [s for _r, s, _kw in binds] == list(want), what
+                            got = P.cb.wide_posted_stage(
+                                route, op, n, k, arch, plain.stages[0], P.constants
+                            )
+                            assert got == want[0], (what, got)
+                            if want[0] != plain.stages[0]:
+                                seen.add((arch, want[0]))
+    if op == "fwd":
+        expect = {
+            ("sm_100a", "main_wide_pw"),
+            ("sm_100a", "main_wide_ef_pw"),
+            ("sm_100a", "main_wide_ts22_pw"),
+            ("sm_103a", "main_wide_pw"),
+            ("sm_103a", "main_wide_ef_pw"),
+            ("sm_103a", "main_wide_ts33_pw"),
+        }
+    else:
+        expect = {
+            ("sm_100a", "main_wide_pw"),
+            ("sm_100a", "main_wide_ef_pw"),
+            ("sm_100a", "main_wide_ts22_pw"),
+            ("sm_103a", "main_wide_pw"),
+            ("sm_103a", "main_wide_ts33_pw"),
+            ("sm_103a", "main_wide_ts22_pw"),
+        }
+    assert seen == expect, sorted(seen ^ expect)
+
+
+#: The calls that keep their wide stage in place of its posted twin, by architecture and op.
+POSTED_SKIP_BOXES = {
+    "sm_100a": {
+        "fwd": [
+            {
+                "reduction": [1344, 1344],
+                "width": [4096, 4096],
+                "groups": [32, 32],
+                "rows_per_group": [16383, 16383],
+            },
+            {
+                "reduction": [1600, 1600],
+                "width": [4096, 4096],
+                "groups": [32, 32],
+                "rows_per_group": [16383, 16383],
+            },
+        ],
+        "dgrad": [
+            {
+                "reduction": [2048, 2048],
+                "width": [4096, 4096],
+                "groups": [16, 16],
+                "rows_per_group": [131072, 131072],
+            },
+        ],
+    },
+}
+#: ``(reduction, width, groups, rows, in a box on sm_100a)`` of :func:`check_posted_skip` per op: each
+#: box, and calls one step past each of its edges.
+POSTED_SKIP_CALLS = {
+    "fwd": (
+        (1344, 4096, 32, 524_287, True),
+        (1600, 4096, 32, 524_287, True),
+        (1408, 4096, 32, 524_287, False),
+        (1344, 4608, 32, 524_287, False),
+        (1600, 4096, 31, 507_903, False),
+        (1344, 4096, 32, 524_288, False),
+        (1600, 4096, 32, 524_255, False),
+    ),
+    "dgrad": (
+        (2048, 4096, 16, 2_097_152, True),
+        (1984, 4096, 16, 2_097_152, False),
+        (2048, 4608, 16, 2_097_152, False),
+        (2048, 4096, 17, 2_228_224, False),
+        (2048, 4096, 16, 2_097_168, False),
+        (2048, 4096, 16, 2_097_151, False),
+    ),
+}
+
+
+def check_posted_skip(monkeypatch, P: ds.Package, op: str) -> None:
+    """The shipped skip boxes; on meta tensors, every architecture, both row tables, each call of
+    :data:`POSTED_SKIP_CALLS`: a call in a box on sm_100a binds the stage it binds with
+    ``wide_posted_stages`` emptied, every other call the stage the twin rule (:func:`_posted_want`)
+    names, with the same plan; ``wide_posted_skip`` holds exactly for the calls in a box on
+    sm_100a."""
+    assert P.constants["wide_posted_skip_boxes"] == POSTED_SKIP_BOXES
+    ds.ensure_lead_registry(monkeypatch, P)
+    meta = torch.device("meta")
+    bf16 = torch.bfloat16
+    kept = twins = 0
+    for arch in ds.ARCHES:
+        with monkeypatch.context() as scope:
+            ds.fake_device(scope, P, arch, 148)
+            name = P.jit.select_module(op, arch)
+            for red, width, groups, rows, boxed in POSTED_SKIP_CALLS[op]:
+                n, k = _dims(op, red, width)
+                w = torch.empty(groups, n, k, dtype=bf16, device=meta)
+                a = torch.empty(rows, k if op == "fwd" else n, dtype=bf16, device=meta)
+                skip = boxed and arch == "sm_100a"
+                got = P.cb.wide_posted_skip(op, n, k, arch, rows, groups, P.constants)
+                assert got == skip, (arch, op, red, width, groups, rows, got)
+                for lead in (False, True):
+                    entries = groups + 1 if lead else groups
+                    table = torch.empty(entries, dtype=torch.int32, device=meta)
+                    route = P.jit.lead_route(name) if lead else name
+                    with monkeypatch.context() as off:
+                        off.setitem(P.constants, "wide_posted_stages", {})
+                        plain = P.prepare[op](a, w, table)
+                    launch = P.prepare[op](a, w, table)
+                    what = (arch, op, red, width, groups, rows, lead, plain.stages)
+                    if skip:
+                        want = tuple(plain.stages)
+                    else:
+                        want = tuple(
+                            _posted_want(P, route, op, n, k, arch, stage)
+                            for stage in plain.stages
+                        )
+                    assert launch.stages == want, (what, launch.stages)
+                    assert launch.plan == plain.plan, what
+                    twin = _posted_want(P, route, op, n, k, arch, plain.stages[0])
+                    if skip and twin != plain.stages[0]:
+                        kept += 1
+                    if not skip and want[0] != plain.stages[0]:
+                        twins += 1
+    # Each sm_100a box call has a posted twin it no longer binds (both row tables), and the calls
+    # past the box edges still bind theirs.
+    assert kept == 2 * sum(boxed for *_, boxed in POSTED_SKIP_CALLS[op]), kept
+    assert twins > 0, twins
+
+
+def check_posted_bits(monkeypatch, P: ds.Package, op: str, form: str) -> None:
+    """GPU: stage ``form`` forced (``force_row_form``) at a reduction of 1024 over ragged groups with an
+    empty one, for an ``[E]`` table and an ``m_indptr`` table: the call binds the posted twin of the
+    stage and gives the bits of the same call with ``wide_posted_stages`` emptied (the stage), on a
+    second launch and from two replays of one CUDA graph that captured it."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    if not ds.force_row_form(monkeypatch, P, op, form, arch):
+        pytest.skip(f"no {form} {op} form on {arch}")
+    name = P.jit.select_module(op, arch)
+    twin = POSTED_STAGES.get(arch, {}).get(form)
+    if twin is None or not P.jit.stage_served(name, twin, arch):
+        pytest.skip(f"no posted twin of {form} for {op} on {arch}")
+    sizes = [900, 0, 1025, 700, 1300, 333, 1100, 1000]
+    rows, red, width = sum(sizes), 1024, 2048
+    n, k = _dims(op, red, width)
+    gen = torch.Generator(device="cpu").manual_seed(513)
+    a = torch.randn(rows, k if op == "fwd" else n, generator=gen).to(
+        device, torch.bfloat16
+    )
+    w = (torch.randn(len(sizes), n, k, generator=gen) / 16).to(device, torch.bfloat16)
+    ends = (
+        torch.tensor(sizes, dtype=torch.int32).cumsum(0, dtype=torch.int32).to(device)
+    )
+    indptr = torch.cat([torch.zeros(1, dtype=torch.int32, device=device), ends])
+    for label, table in (("[E]", ends), ("m_indptr", indptr)):
+        what = f"{op} {arch} {form} {label}"
+        launch = P.prepare[op](a, w, table)
+        assert launch.stages == (twin,), (what, launch.stages)
+        with monkeypatch.context() as off:
+            off.setitem(P.constants, "wide_posted_stages", {})
+            ref = P.prepare[op](a, w, table)
+        assert ref.stages == (form,), (what, ref.stages)
+        assert launch.plan == ref.plan, what
+        ref.launch()
+        launch.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(launch.out, ref.out, what)
+        first = launch.out.clone()
+        ds.fill_word(launch.out, ds.SENTINEL[torch.bfloat16])
+        launch.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(launch.out, first, f"{what}: second launch")
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            launch.launch()
+        for replay in range(2):
+            ds.fill_word(launch.out, ds.SENTINEL[torch.bfloat16])
+            graph.replay()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(launch.out, first, f"{what}: graph replay {replay}")
+        del graph

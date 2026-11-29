@@ -189,6 +189,24 @@ def arch_of(P: Package, device: torch.device) -> str:
     return P.cb.SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
 
 
+def posted_of(P: Package) -> dict[str, str]:
+    """The stage each posted wide twin that ``wide_posted_stages`` names (any architecture) is
+    the twin of."""
+    return {
+        twin: stage
+        for table in P.constants["wide_posted_stages"].values()
+        for stage, twin in table.items()
+    }
+
+
+def unposted(P: Package, stages: Sequence[str]) -> tuple[str, ...]:
+    """``stages`` (a launch's) with each posted wide twin named by the stage it is the twin of:
+    the stage the selection rules pick, in whose place the host binds the twin for a long
+    reduction (the twin gives its bits; ``wide_posted_stage``)."""
+    of = posted_of(P)
+    return tuple(of.get(stage, stage) for stage in stages)
+
+
 def fresh_stream_workspaces(monkeypatch, P: Package) -> None:
     """No kept stream workspace and no queue probe at the start (both restored after the test)."""
     monkeypatch.setattr(P.cb, "_stream_workspaces", {})
@@ -2028,7 +2046,7 @@ def check_two_streams(
         for (e0, e1), out in zip(chunks, outs, strict=True)
     ]
     if form is not None:
-        assert all(s.lead.stages[0] == stage for s in slices), [
+        assert all(unposted(P, s.lead.stages)[0] == stage for s in slices), [
             s.lead.stages for s in slices
         ]
     for s in slices:

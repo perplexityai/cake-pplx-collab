@@ -438,6 +438,11 @@ wide call that selects `main_wide_ts22` keeps its row chunks; an `out` whose
 row stride alone passes the span is refused as before). A call within the span
 in a band of `main_r64_bands` launches `main_r64` as in the deterministic
 package (`main_r64_band`).
+A forward or data gradient whose reduction is at least
+`wide_posted_min_reduction` (513) binds the posted twin of its wide stage that
+`wide_posted_stages` names where the route serves it, as in the deterministic
+package (`wide_posted_stage`; the twin gives the bits of the stage); a call that
+a box of `wide_posted_skip_boxes` holds keeps its stage (`wide_posted_skip`).
 Differences:
 
 - Ordered one-launch tail (`plan_wgrad(..., ordered_tail=True)`): the

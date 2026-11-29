@@ -49,6 +49,20 @@ cake_moe_grouped_gemm_det_train_prepare_wgrad = (
     cb.cake_moe_grouped_gemm_det_train_prepare_wgrad
 )
 HOST_PLAN_CONSTANTS = cake_jit.HOST_PLAN_CONSTANTS
+
+
+def _unposted(stages):
+    """``stages`` (a launch's) with each posted wide twin (``wide_posted_stages``) named by the
+    stage it is the twin of: the stage the selection rules pick, in whose place the host binds
+    the twin for a long reduction (the twin gives its bits; ``cake_backend.wide_posted_stage``)."""
+    of = {
+        twin: stage
+        for table in HOST_PLAN_CONSTANTS["wide_posted_stages"].values()
+        for stage, twin in table.items()
+    }
+    return tuple(of.get(stage, stage) for stage in stages)
+
+
 PROGRAMS = cake_jit.PROGRAMS
 ROUTES = cake_jit.ROUTES
 
@@ -1953,7 +1967,7 @@ def test_wgrad_wave_sync_route_and_rest_state(out_dtype, monkeypatch, record_pro
     wave = arch in c["wave_sync_archs"][tile_k] and cake_jit.stage_served(
         launch.record_name, "main_wave", arch
     )
-    assert launch.stages[0] == ("main_wave" if wave else "main")
+    assert _unposted(launch.stages)[0] == ("main_wave" if wave else "main")
     assert launch.plan["wave_mode"] == (int(c["wave_sync_mode"][arch]) if wave else 0)
     assert ("wave_sync" in _workspace_kinds(launch)) == wave
 
@@ -1969,12 +1983,12 @@ def test_wgrad_wave_sync_route_and_rest_state(out_dtype, monkeypatch, record_pro
         short = cake_moe_grouped_gemm_det_train_prepare_wgrad(
             g, x[:, : k // 2].contiguous(), offs, out_dtype=out_dtype
         )
-        assert short.stages[0] == "main" and short.plan["wave_mode"] == 0
+        assert _unposted(short.stages)[0] == "main" and short.plan["wave_mode"] == 0
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wave_sync_min_k", 1 << 30)
         plain = cake_moe_grouped_gemm_det_train_prepare_wgrad(
             g, x, offs, out_dtype=out_dtype
         )
-        assert plain.stages[0] == "main" and plain.plan["wave_mode"] == 0
+        assert _unposted(plain.stages)[0] == "main" and plain.plan["wave_mode"] == 0
         assert plain.plan["tile_k"] == launch.plan["tile_k"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch(), out)
@@ -2014,7 +2028,9 @@ def test_wgrad_wave_sync_takes_row_padded_operands(out_dtype):
         launch.record_name, "main_wave", arch
     )
     assert launch.plan["tile_k"] == 256, launch.plan
-    assert launch.stages[0] == ("main_wave" if wave else "main"), launch.stages
+    assert _unposted(launch.stages)[0] == ("main_wave" if wave else "main"), (
+        launch.stages
+    )
     assert launch.stages == dense.stages
     ref = dense.launch().clone()
     launch.out.fill_(float("nan"))
@@ -2085,7 +2101,7 @@ def test_wide_tile_gives_the_256_column_tile_bits(op, monkeypatch, record_proper
         and _wide_ts33(op, k, arch, sum(RAGGED_E6), len(RAGGED_E6), c, n=n)
         and cake_jit.stage_served(launch.record_name, "main_wide_ts33", arch)
     )
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -2105,7 +2121,7 @@ def test_wide_tile_gives_the_256_column_tile_bits(op, monkeypatch, record_proper
         assert _u32_words(sched[:3]) == [int(v) for v in c["sched_rest"]]
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, f"wide_{op}_archs", [])
         narrow, _ = _prepare_row_op(op, RAGGED_E6, n, k, device)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         assert narrow.plan["tile_n"] == int(c["block_n"])
         assert narrow.plan["clusters"] >= launch.plan["clusters"]
         torch.cuda.synchronize()
@@ -2145,7 +2161,7 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
         and cb.dgrad_wide_ts33(k, arch, sum(sizes), len(sizes), c, n=n)
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -2165,13 +2181,13 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
             dict.fromkeys(c["dgrad_evict_first_min_rows"], 1 << 30),
         )
         plain, _ = _prepare_row_op("dgrad", sizes, n, k, device)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch(), launch.out)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_dgrad_archs", [])
         narrow, _ = _prepare_row_op("dgrad", sizes, n, k, device)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch(), launch.out)
 
@@ -2216,7 +2232,7 @@ def test_wide_ts33_gives_the_wide_tile_bits(op, monkeypatch, record_property):
         and _wide_ts33(op, k, arch, sum(sizes), len(sizes), c, n=n)
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -2251,13 +2267,13 @@ def test_wide_ts33_gives_the_wide_tile_bits(op, monkeypatch, record_property):
             assert torch.equal(launch.out, captured)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, f"{op}_wide_ts33_archs", [])
         plain, _ = _prepare_row_op(op, sizes, n, k, device)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch(), launch.out)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, f"wide_{op}_archs", [])
         narrow, _ = _prepare_row_op(op, sizes, n, k, device)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch(), launch.out)
 
@@ -2381,7 +2397,7 @@ def test_fwd_lwh_ef_gives_the_wide_tile_bits(monkeypatch, record_property):
         and cb.fwd_wide_ts33(k, arch, sum(sizes), len(sizes), c)
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -2397,13 +2413,13 @@ def test_fwd_lwh_ef_gives_the_wide_tile_bits(monkeypatch, record_property):
             pytest.skip(f"no last-wave-halves forward tile on {arch}")
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "fwd_lwh_ef_max_k", k - 1)
         plain, _ = _prepare_row_op("fwd", sizes, n, k, device)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch(), launch.out)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_fwd_archs", [])
         narrow, _ = _prepare_row_op("fwd", sizes, n, k, device)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch(), launch.out)
 
@@ -2440,7 +2456,7 @@ def test_fwd_evict_first_gives_the_wide_tile_bits(sizes, monkeypatch, record_pro
         and cb.fwd_wide_ts33(k, arch, sum(sizes), len(sizes), c)
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -2464,13 +2480,13 @@ def test_fwd_evict_first_gives_the_wide_tile_bits(sizes, monkeypatch, record_pro
         assert torch.equal(launch.out.view(torch.int16), first)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "fwd_evict_first_archs", [])
         plain, _ = _prepare_row_op("fwd", sizes, n, k, device)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch().view(torch.int16), first)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_fwd_archs", [])
         narrow, _ = _prepare_row_op("fwd", sizes, n, k, device)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch().view(torch.int16), first)
 
@@ -2508,7 +2524,7 @@ def test_wgrad_k512_halves_gives_the_drain_build_bits(
         and cake_jit.stage_served(name, "main_wave", arch)
     )
     halves = arch in c["k512_release_archs"]
-    assert launch.stages[0] == (f"{base}_halves" if halves else base)
+    assert _unposted(launch.stages)[0] == (f"{base}_halves" if halves else base)
 
     def after():
         out = launch.out
@@ -2522,7 +2538,7 @@ def test_wgrad_k512_halves_gives_the_drain_build_bits(
         drain = cake_moe_grouped_gemm_det_train_prepare_wgrad(
             g, x, offs, out_dtype=out_dtype
         )
-        assert drain.stages[0] == base and drain.plan["tile_k"] == 512
+        assert _unposted(drain.stages)[0] == base and drain.plan["tile_k"] == 512
         assert drain.plan["wave_mode"] == launch.plan["wave_mode"]
         torch.cuda.synchronize()
         assert torch.equal(drain.launch(), out)
@@ -2743,7 +2759,7 @@ def test_wgrad_k256_tail_gives_the_k256_tile_bits(out_dtype, monkeypatch, record
         g, x, offs, out_dtype=out_dtype
     )
     if arch not in c["k256_tail_archs"]:
-        assert launch.stages[0] != "main_halves_k256t"
+        assert _unposted(launch.stages)[0] != "main_halves_k256t"
         pytest.skip(f"no k256-tail weight-gradient build on {arch}")
     assert cake_jit.stage_served(launch.record_name, "main_halves_k256t", arch)
     plan = launch.plan
@@ -2759,7 +2775,10 @@ def test_wgrad_k256_tail_gives_the_k256_tile_bits(out_dtype, monkeypatch, record
         k256 = cake_moe_grouped_gemm_det_train_prepare_wgrad(
             g, x, offs, out_dtype=out_dtype
         )
-        assert k256.plan["tile_k"] == cb.K256_TAIL_TILE_K and k256.stages[0] == "main"
+        assert (
+            k256.plan["tile_k"] == cb.K256_TAIL_TILE_K
+            and _unposted(k256.stages)[0] == "main"
+        )
         keys = ("clusters", "num_tail", "tail_splits", "raster_rows")
         if any(k256.plan[key] != plan[key] for key in keys):
             pytest.skip(f"the 256-wide k tile splits other tiles on this {arch} device")
@@ -2906,7 +2925,7 @@ def _forced_queue_walk(case, out_dtype, monkeypatch):
     if not cake_jit.stage_served(selected.record_name, cb.QUEUE_STAGE, arch):
         pytest.skip(f"no queue-walk weight-gradient build on {arch}")
     assert selected.plan["tile_k"] == 512, selected.plan
-    assert selected.stages[0] in cb.QUEUE_SELECTED_STAGES, selected.stages
+    assert _unposted(selected.stages)[0] in cb.QUEUE_SELECTED_STAGES, selected.stages
     rule = {
         "arch": arch,
         "sm_counts": [cb.sm_count(device)],

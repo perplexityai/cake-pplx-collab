@@ -846,6 +846,27 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   512, at least 262,144 rows and at least 4096 rows per group): the staged
   stores serve the long row runs of a short reduction, and the output bits
   are those of the stage it replaces.
+- Posted wide builds: a forward or data gradient whose reduction (the forward
+  `K`, the data gradient's `N`) is at least `wide_posted_min_reduction` (513:
+  longer than 512) binds, in place of its wide stage (after the 64-bit row
+  twin), the posted twin of that stage that `wide_posted_stages` names where
+  the route serves it (`wide_posted_stage`): `main_wide_pw`,
+  `main_wide_ts22_pw`, `main_wide_ef_pw` and `main_wide_ts22_r64_pw` on
+  `sm_100a`; `main_wide_pw`, `main_wide_ts33_pw`, `main_wide_ts22_pw` and
+  `main_wide_ef_pw` on `sm_103a` (`main_wide_ts22_r64_pw` twins
+  `main_wide_ts22_r64`, which `rows64_stages` names for no stage, so no call
+  binds it). The posted build's leader load thread decodes
+  each claimed ticket once and posts the item (column tile, group, first row,
+  group end) to a shared work ring the other roles read, in place of every
+  role decoding the ticket and walking the group table. The twin gives the
+  bits of the stage and binds and plans as the stage does, in row chunks where
+  the stage would. A reduction of at most 512 keeps the stage, and so does a
+  call that a box of `wide_posted_skip_boxes` holds (`wide_posted_skip`; a
+  box gives ranges of the reduction, the output width, the groups and the
+  rows per group). On `sm_100a` the boxes hold three calls where the twin was
+  slower than the stage beyond the A/A noise in CUDA graphs: the forward pass
+  with `K` 1344 or 1600, `N` 4096, 32 groups and 16,383 rows per group, and the
+  data gradient with `N` 2048, `K` 4096, 16 groups and 131,072 rows per group.
 - Workspaces (allocated at preparation, retained by the launch object): the
   per-CTA TMA descriptor slots of the weight gradient (a ring of nine
   descriptor pairs per CTA: a group switch edits the next pair and warms the

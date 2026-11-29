@@ -170,3 +170,31 @@ def test_main_band_gives_the_bits_of_the_wide_stage(op):
 @pytest.mark.parametrize("op", rr.ROW_OPS)
 def test_ts22_boxes_give_the_bits_without_the_rule(op):
     rr.check_ts22_box_bits(P, op)
+
+
+# ---------------------------------------------------------------------------
+# Posted wide twins
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_posted_constants_and_registry():
+    rr.check_posted_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_posted_twin_binds_for_a_long_reduction(op, monkeypatch):
+    rr.check_posted_binding(monkeypatch, P, op)
+
+
+@pytest.mark.parametrize("form", rr.POSTED_FORMS[1:])
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_posted_twin_gives_the_bits_of_its_stage(op, form, monkeypatch):
+    rr.check_posted_bits(monkeypatch, P, op, form)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_posted_skip_boxes_keep_the_stage(op, monkeypatch):
+    rr.check_posted_skip(monkeypatch, P, op)

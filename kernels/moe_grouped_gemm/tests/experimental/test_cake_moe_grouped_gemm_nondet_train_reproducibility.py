@@ -65,6 +65,19 @@ det_cb = cake_package("cake_moe_grouped_gemm_det_train", "cake_backend")
 det_jit = cake_package("cake_moe_grouped_gemm_det_train", "cake_jit")
 HOST_PLAN_CONSTANTS = cake_jit.HOST_PLAN_CONSTANTS
 
+
+def _unposted(stages):
+    """``stages`` (a launch's) with each posted wide twin (``wide_posted_stages``) named by the
+    stage it is the twin of: the stage the selection rules pick, in whose place the host binds
+    the twin for a long reduction (the twin gives its bits; ``cake_backend.wide_posted_stage``)."""
+    of = {
+        twin: stage
+        for table in HOST_PLAN_CONSTANTS["wide_posted_stages"].values()
+        for stage, twin in table.items()
+    }
+    return tuple(of.get(stage, stage) for stage in stages)
+
+
 REPEATS = 10  # launches per output pre-state (zero bytes, then FILL_BYTE)
 RACE_REPEATS = 50  # the #6570 race shape
 FILL_BYTE = 0x5A
@@ -775,7 +788,7 @@ def test_dgrad_evict_first_gives_the_bits_of_the_plain_tiles(
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
     assert ef == (arch in c["dgrad_evict_first_archs"]), arch
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -807,7 +820,7 @@ def test_dgrad_evict_first_gives_the_bits_of_the_plain_tiles(
         )
         plain_out = _out(case, device)
         plain = _prepare(cb, case, a, b, offs, plain_out)
-        assert plain.stages[0] == "main_wide", plain.stages
+        assert _unposted(plain.stages)[0] == "main_wide", plain.stages
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         plain_out.view(torch.uint8).fill_(FILL_BYTE)
         plain.launch()
@@ -817,7 +830,7 @@ def test_dgrad_evict_first_gives_the_bits_of_the_plain_tiles(
         monkeypatch.setitem(c, "wide_dgrad_archs", [])
         narrow_out = _out(case, device)
         narrow = _prepare(cb, case, a, b, offs, narrow_out)
-        assert narrow.stages[0] == "main", narrow.stages
+        assert _unposted(narrow.stages)[0] == "main", narrow.stages
         narrow_out.view(torch.uint8).fill_(FILL_BYTE)
         narrow.launch()
         torch.cuda.synchronize(device)
@@ -853,7 +866,9 @@ def test_row_padded_wgrad_meets_the_naive_tier(out_dtype, record_property):
     launch = _prepare(cb, case, a, b, offs, out)
     wave = cb.arch_for(device) in HOST_PLAN_CONSTANTS["wave_sync_archs"][256]
     assert launch.plan["tile_k"] == 256, launch.plan
-    assert launch.stages[0] == ("main_wave" if wave else "main"), launch.stages
+    assert _unposted(launch.stages)[0] == ("main_wave" if wave else "main"), (
+        launch.stages
+    )
     _judge(record_property, case, launch, a, b, out, device, fill=FILL_BYTE)
 
 
