@@ -45,9 +45,11 @@ other piece of its region holds, and every measured causal call on its decided r
 ``DECIDED_CAUSAL_CALLS``; the split route, the pair route split along the queries: ``qsplit_piece`` against the
 suite's own rule on a grid of calls, ``variant`` giving the split variant inside a piece and otherwise the route the
 call has without the split, ``fused_record`` giving no record inside a piece read before ``FUSED_REGION`` and otherwise
-what it gives without the split; the shipped split region of each architecture, ``SHIPPED_QSPLIT_REGION``, on both
-sides of each bound of each of its pieces and refused outside the candidates (``B`` 2, head dimension 64, the mask, a
-key length that is not a multiple of 256 or outside ``[Sq / 2, Sq]``), and every measured call on its decided route,
+what it gives without the split; the shipped split region of each architecture, ``SHIPPED_QSPLIT_REGION``, and its
+pieces that also hold key lengths from a quarter of the queries, ``SHIPPED_QSPLIT_QUARTER``, on both sides of each
+bound of each of its pieces and refused outside the candidates (``B`` 2, head dimension 64, the mask, a key length
+that is not a multiple of 256, outside ``[Sq / 2, Sq]`` outside those pieces or outside ``[Sq / 4, Sq]`` inside them),
+and every measured call on its decided route,
 ``DECIDED_QSPLIT``, with the route it has without the split; on ``sm_107a`` the calls inside the split piece of 4096
 queries, which is read after ``FUSED_REGION``, on their routes, ``QSPLIT_AFTER_FUSED_CALLS`` (the one-launch route
 where ``FUSED_REGION`` holds them, else the split); ``QSPLIT_LEAST_Q``, the least queries of all pieces,
@@ -1135,13 +1137,17 @@ def _qsplit_piece(
 ) -> tuple[int, int, int, int, int, bool] | None:
     """The piece ``(q_split, least_kv, most_kv, least_q, most_q, before_fused)`` of a split region that holds a call,
     or None: a candidate (no mask, head dimension 128, one batch, a key length that is a multiple of 256 and
-    ``Sq / 2 <= Skv <= Sq``) with ``kv = B * H * Skv / 128`` and ``Sq`` within the bounds of the piece."""
-    if causal or D != 128 or B != 1 or Skv % 256 or not Sq <= 2 * Skv or not Skv <= Sq:
+    ``Sq / 2 <= Skv <= Sq``, or ``Sq / 4 <= Skv <= Sq`` for a piece of ``SHIPPED_QSPLIT_QUARTER``) with
+    ``kv = B * H * Skv / 128`` and ``Sq`` within the bounds of the piece."""
+    if causal or D != 128 or B != 1 or Skv % 256 or not Sq <= 4 * Skv or not Skv <= Sq:
         return None
     kv = B * H * Skv // 128
     inside = [piece for piece in region if piece[1] <= kv <= piece[2] and piece[3] <= Sq <= piece[4]]
     assert len(inside) <= 1, (region, B, H, Sq, Skv)
-    return inside[0] if inside else None
+    quarter = {piece for pieces in SHIPPED_QSPLIT_QUARTER.values() for piece in pieces}
+    if not inside or not (Sq <= 2 * Skv or inside[0] in quarter):
+        return None
+    return inside[0]
 
 
 def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int) -> str:
@@ -1557,21 +1563,35 @@ SHIPPED_QSPLIT_REGION = {
         (2, 512, 512, 16384, 16384, True),
     ),
 }
+# The shipped pieces of each architecture that also hold calls with ``Sq / 4 <= Skv < Sq / 2`` (pieces of
+# ``SHIPPED_QSPLIT_REGION``; every other piece holds only calls with ``Sq / 2 <= Skv``).  ``QSPLIT_QUARTER`` must be
+# this table.
+SHIPPED_QSPLIT_QUARTER = {"sm_100a": ((4, 1, 32, 8192, 8192, True),), "sm_103a": ((4, 1, 32, 8192, 8192, True),)}
 # Calls of one batch at head dimension 128 without the mask on both sides of each bound of each shipped split piece,
 # as ((B, H, Sq, Skv), the q_split of the piece that holds the call, or 0 for none).  ``kv = H * Skv / 128`` is even
 # (the key length is a multiple of 256), so a bound at an odd ``kv`` is probed at the nearest even one a candidate
 # reaches (beside the 512 key blocks of the last ``sm_107a`` piece: 510 and 516, as no candidate of 16384 queries has
-# 514); a candidate with ``Sq >= 4096`` has ``kv >= 16`` (the keys are at least half the queries); a query bound is
-# probed 128 queries past it, and the least queries of the second ``sm_107a`` piece, 4097 (one past the 4096 queries
+# 514); a call inside a piece with ``Sq >= 4096`` has ``kv >= 16`` (the keys are at least half the queries, or at
+# least a quarter of the 8192 queries of a piece of ``SHIPPED_QSPLIT_QUARTER``); a query bound is probed 128 queries
+# past it, and the least queries of the second ``sm_107a`` piece, 4097 (one past the 4096 queries
 # of the piece before it), also at 4097 queries.  On every architecture the piece of 4096 queries and 33 to 64 key
 # blocks is read after ``FUSED_REGION``, which holds 36 and 64 key blocks at two heads first; on ``sm_107a`` the piece
 # after it is read before ``FUSED_REGION``, which holds 36 key blocks at two heads with 4097 and 4224 queries too.  On
 # ``sm_100a`` and ``sm_103a`` the piece of 4096 queries and at most 32 key blocks is read before ``FUSED_REGION``, which
 # holds its calls of one head with 2048 and 4096 keys and of two heads with 2048 keys too; it is probed 128 queries
-# below and past 4096 at one head.  On ``sm_107a`` also the measured call of 384 key blocks that the last piece leaves
-# out (three heads, 16384 queries and keys).
+# below and past 4096 at one head.  On ``sm_100a`` and ``sm_103a`` the piece of 8192 queries and at most 32 key blocks,
+# a piece of ``SHIPPED_QSPLIT_QUARTER``, is probed at a quarter of the queries (2048 keys) at one and two heads, 256
+# keys below it, past its 32 key blocks at three heads, and the piece of 8192 to 16384 queries, which is not, 256 keys
+# below half of its 16384 queries; on ``sm_107a`` its piece of 4096 to 8192 queries, which is not either, is probed
+# 256 keys below half of 8192 queries.  On ``sm_107a`` also the measured call of 384 key blocks that the last piece
+# leaves out (three heads, 16384 queries and keys).
 _SM100_QSPLIT_CALLS = (
     ((1, 1, 8192, 4096), 4),
+    ((1, 1, 8192, 2048), 4),
+    ((1, 1, 8192, 1792), 0),
+    ((1, 2, 8192, 2048), 4),
+    ((1, 3, 8192, 2048), 0),
+    ((1, 1, 16384, 7936), 0),
     ((1, 1, 8064, 4096), 0),
     ((1, 1, 8192, 4352), 2),
     ((1, 1, 8320, 4352), 2),
@@ -1604,6 +1624,7 @@ SHIPPED_QSPLIT_CALLS = {
         ((1, 1, 4096, 4096), 4),
         ((1, 2, 4096, 2048), 4),
         ((1, 1, 8192, 4096), 4),
+        ((1, 1, 8192, 3840), 0),
         ((1, 1, 8064, 4096), 4),
         ((1, 2, 4096, 2304), 2),
         ((1, 2, 4097, 2304), 2),
@@ -1636,9 +1657,10 @@ SHIPPED_QSPLIT_CALLS = {
         ((1, 4, 16512, 16384), 0),
     ),
 }
-# Calls that are not candidates for the split on any architecture, as (B, H, Sq, Skv, D, causal), each one condition
-# away from a call inside a piece: two batches, head dimension 64, the mask, a key length that is not a multiple of
-# 256, 256 keys below half the queries and 256 keys above the queries.
+# Calls that no split piece holds on any architecture, as (B, H, Sq, Skv, D, causal), each one condition away from a
+# call inside a piece: two batches, head dimension 64, the mask, a key length that is not a multiple of 256, 256 keys
+# below a quarter of the queries (``SHIPPED_QSPLIT_QUARTER``) or below half of them (the other pieces) and 256 keys
+# above the queries.
 REFUSED_QSPLIT_CALLS = (
     (2, 1, 8192, 4096, 128, False),
     (2, 1, 4096, 4096, 128, False),
@@ -1648,7 +1670,7 @@ REFUSED_QSPLIT_CALLS = (
     (1, 1, 8192, 8192, 128, True),
     (1, 2, 16384, 16384, 128, True),
     (1, 1, 8192, 4224, 128, False),
-    (1, 1, 8192, 3840, 128, False),
+    (1, 1, 8192, 1792, 128, False),
     (1, 4, 4096, 1792, 128, False),
     (1, 8, 16384, 7936, 128, False),
     (1, 1, 8192, 8448, 128, False),
@@ -1668,14 +1690,21 @@ REFUSED_QSPLIT_CALLS = (
 # and 4096 keys and of two heads with 4096 queries and 2048 keys were slower with the split in eager calls in the
 # split's measurement too; a later measurement on the shipped call path read them faster with it in every counted
 # round of both replicate runs, in eager calls and in CUDA-graph replays, beyond the identical-kernel controls' noise,
-# and they take the split.  On ``sm_107a`` also the call of three heads with 16384 queries and keys, measured by a
-# later timing: slower with the split than without it in every counted round, in eager calls and in CUDA-graph
-# replays; it keeps the pair route.  ``QSPLIT_REGION`` must reproduce it.
+# and they take the split.  On ``sm_100a`` and ``sm_103a`` also the calls of one head with 8192 queries and 2048, 3072
+# and 3840 keys (on ``sm_103a`` also 2304 keys) and of two heads with 8192 queries and 2048 keys, measured by later
+# timings: faster with the split in every counted round of both replicate runs, in eager calls and in CUDA-graph
+# replays, beyond the identical-kernel controls' noise; they take the split (``QSPLIT_QUARTER``).  On ``sm_107a`` also
+# the call of three heads with 16384 queries and keys, measured by a later timing: slower with the split than without
+# it in every counted round, in eager calls and in CUDA-graph replays; it keeps the pair route.  ``QSPLIT_REGION`` and
+# ``QSPLIT_QUARTER`` must reproduce it.
 _SM100_GRID = {
     (1, 1, 4096, 4096): ("fused", "split4"),
     (1, 1, 4096, 2048): ("fused", "split4"),
     (1, 1, 8192, 8192): ("fused", "split2"),
     (1, 1, 8192, 4096): ("fused", "split4"),
+    (1, 1, 8192, 3840): ("fused", "split4"),
+    (1, 1, 8192, 3072): ("fused", "split4"),
+    (1, 1, 8192, 2048): ("fused", "split4"),
     (1, 1, 16384, 16384): ("pair", "pair"),
     (1, 1, 16384, 8192): ("pair", "split2"),
     (1, 2, 4096, 4096): ("fused", "fused"),
@@ -1694,6 +1723,7 @@ DECIDED_QSPLIT = {
         **_SM100_GRID,
         (1, 2, 8192, 8192): ("pair", "pair"),
         (1, 2, 8192, 4096): ("1cta", "split2"),
+        (1, 2, 8192, 2048): ("1cta", "split4"),
         (1, 4, 4096, 4096): ("1cta", "1cta"),
         (1, 4, 4096, 2048): ("1cta", "split2"),
         (1, 4, 8192, 4096): ("1cta", "1cta"),
@@ -1705,6 +1735,8 @@ DECIDED_QSPLIT = {
         **_SM100_GRID,
         (1, 2, 8192, 8192): ("pair", "pair"),
         (1, 2, 8192, 4096): ("pair", "split2"),
+        (1, 2, 8192, 2048): ("pair", "split4"),
+        (1, 1, 8192, 2304): ("fused", "split4"),
         (1, 4, 4096, 4096): ("pair", "pair"),
         (1, 4, 4096, 2048): ("pair", "split2"),
         (1, 4, 8192, 4096): ("pair", "pair"),
@@ -1815,13 +1847,17 @@ def test_the_split_route_of_a_call(monkeypatch) -> None:
 def test_the_shipped_split_regions(monkeypatch) -> None:
     """``QSPLIT_REGION`` is the shipped table ``SHIPPED_QSPLIT_REGION``: on each architecture pieces of a shipped
     ``q_split`` that do not overlap, each holding calls whose FP32 partials have fewer than 2^31 elements (the split
-    main grid's z extent ``B * q_split`` is at most 4).  Each call of ``SHIPPED_QSPLIT_CALLS`` (both sides of each bound
-    of each piece) is inside the piece of its ``q_split`` or inside none, and takes the route that follows: the split
-    variant of the piece, no one-launch record inside a piece read before ``FUSED_REGION`` and otherwise the record of
-    ``FUSED_REGION``.  No call of ``REFUSED_QSPLIT_CALLS`` takes the split.  Every measured call of ``DECIDED_QSPLIT``
-    takes its decided route, and with ``QSPLIT_REGION`` emptied its route of 0.1.11; a call whose decided route is not
-    a split keeps that route."""
+    main grid's z extent ``B * q_split`` is at most 4).  ``QSPLIT_QUARTER`` is the shipped table
+    ``SHIPPED_QSPLIT_QUARTER``, pieces of ``SHIPPED_QSPLIT_REGION``.  Each call of ``SHIPPED_QSPLIT_CALLS`` (both sides
+    of each bound of each piece) is inside the piece of its ``q_split`` or inside none, and takes the route that
+    follows: the split variant of the piece, no one-launch record inside a piece read before ``FUSED_REGION`` and
+    otherwise the record of ``FUSED_REGION``.  No call of ``REFUSED_QSPLIT_CALLS`` takes the split.  Every measured
+    call of ``DECIDED_QSPLIT`` takes its decided route, and with ``QSPLIT_REGION`` emptied its route of 0.1.11; a call
+    whose decided route is not a split keeps that route."""
     assert dict(cake_jit.QSPLIT_REGION) == SHIPPED_QSPLIT_REGION
+    assert dict(cake_jit.QSPLIT_QUARTER) == SHIPPED_QSPLIT_QUARTER
+    for arch, pieces in SHIPPED_QSPLIT_QUARTER.items():
+        assert pieces and set(pieces) <= set(SHIPPED_QSPLIT_REGION[arch]), (arch, pieces)
     assert set(SHIPPED_QSPLIT_CALLS) == set(DECIDED_QSPLIT) == set(ARCHES)
     for arch, region in SHIPPED_QSPLIT_REGION.items():
         for at, piece in enumerate(region):
@@ -1861,8 +1897,9 @@ def test_the_shipped_split_regions(monkeypatch) -> None:
 def test_the_split_least_queries_follow_the_region() -> None:
     """``QSPLIT_LEAST_Q`` is derived from ``QSPLIT_REGION``: the least ``least_q`` of all its pieces, on the module's
     table and on the shipped table ``SHIPPED_QSPLIT_REGION``.  ``variant`` and ``fused_record`` do not look for the
-    piece of a call with fewer queries: every candidate of 256 to ``QSPLIT_LEAST_Q - 128`` queries is inside no piece of
-    any architecture.  ``SHIPPED_QSPLIT_CALLS`` holds both sides of this bound (``sm_107a``, 3968 and 4096 queries)."""
+    piece of a call with fewer queries: every candidate of 256 to ``QSPLIT_LEAST_Q - 128`` queries (key lengths from a
+    quarter of the queries to the queries) is inside no piece of any architecture.  ``SHIPPED_QSPLIT_CALLS`` holds
+    both sides of this bound (``sm_107a``, 3968 and 4096 queries)."""
     least_q = cake_jit.QSPLIT_LEAST_Q
     assert type(least_q) is int
     for region in (cake_jit.QSPLIT_REGION, SHIPPED_QSPLIT_REGION):
@@ -1870,7 +1907,7 @@ def test_the_split_least_queries_follow_the_region() -> None:
     checked = 0
     for arch, region in SHIPPED_QSPLIT_REGION.items():
         for Sq in range(256, least_q, 128):
-            for Skv in range(-(-Sq // 512) * 256, Sq + 1, 256):
+            for Skv in range(-(-Sq // 1024) * 256, Sq + 1, 256):
                 for H in (1, 2, 3, 4, 6, 8, 16, 64):
                     assert _qsplit_piece(region, 1, H, Sq, Skv, 128, False) is None, (arch, H, Sq, Skv)
                     assert cake_jit.qsplit_piece(arch, 1, H, Sq, Skv, 128, False) is None, (arch, H, Sq, Skv)

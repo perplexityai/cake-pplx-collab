@@ -59,7 +59,8 @@ takes it.
 
 The split route (the pair route split along the queries; no mask, head
 dimension 128, one batch, a key length that is a multiple of 256 and at
-least half the query length and at most the query length, inside a piece of
+least half the query length (at least a quarter of it in a piece of
+``QSPLIT_QUARTER``) and at most the query length, inside a piece of
 ``QSPLIT_REGION`` for the architecture): the main stage is the 2-CTA kernel
 built with ``q_split`` S of 2 or 4 (``bwd_main_2cta_qsplit2`` /
 ``bwd_main_2cta_qsplit4``), S CTA pairs per 256 keys on the grid
@@ -537,12 +538,13 @@ PAIR_FEWER_QUERIES: dict[str, tuple[int, int, int, int] | None] = {
 }
 # Architecture -> the region of the split route (the ``RECORD_OF`` keys ``(128, False, True, q_split)``): one or more
 # pieces, each ``(q_split, least_kv, most_kv, least_q, most_q, before_fused)``.  A call is a candidate when it has no
-# mask, head dimension 128, one batch (``B == 1``), a key length that is a multiple of 256 and ``Sq / 2 <= Skv <= Sq``;
-# with ``kv = B * H * Skv / 128`` (the key blocks of all heads), it is inside a piece when ``least_kv <= kv <= most_kv``
-# and ``least_q <= Sq <= most_q``, and then takes the split of ``q_split`` (:func:`qsplit_piece`).  The pieces do not
-# overlap.  A piece with ``before_fused`` True is read before ``FUSED_REGION``: :func:`fused_record` gives its calls no
-# record.  The other pieces route only the calls that ``FUSED_REGION`` leaves to :func:`variant`.  Every measured call
-# that takes the split (``B * H`` 1 to 8, 4096 to 16384 queries, 2048 to 16384 keys) was faster with it, in one host
+# mask, head dimension 128, one batch (``B == 1``), a key length that is a multiple of 256 and ``Sq / 2 <= Skv <= Sq``,
+# or ``Sq / 4 <= Skv <= Sq`` for a piece of ``QSPLIT_QUARTER`` (below); with ``kv = B * H * Skv / 128`` (the key blocks
+# of all heads), it is inside a piece when ``least_kv <= kv <= most_kv`` and ``least_q <= Sq <= most_q``, and then
+# takes the split of ``q_split`` (:func:`qsplit_piece`).  The pieces do not overlap.  A piece with ``before_fused``
+# True is read before ``FUSED_REGION``: :func:`fused_record` gives its calls no record.  The other pieces route only the
+# calls that ``FUSED_REGION`` leaves to :func:`variant`.  Every measured call that takes the split (``B * H`` 1 to 8,
+# 4096 to 16384 queries, 2048 to 16384 keys) was faster with it, in one host
 # call, than on its route without it in every counted round of both replicate runs of the CUDA-graph timing (per call
 # and per kernel), beyond the identical-kernel controls' noise, and not slower beyond that noise in eager calls (a call
 # measured twice counts by the later measurement).  ``most_kv`` and ``most_q`` are measured values; each ``least_q`` is
@@ -583,6 +585,18 @@ QSPLIT_REGION: dict[str, tuple[tuple[int, int, int, int, int, bool], ...]] = {
         (2, 512, 512, 16384, 16384, True),
     ),
 }
+# Architecture -> the pieces of ``QSPLIT_REGION`` that also hold calls with ``Sq / 4 <= Skv < Sq / 2`` (a key length
+# from a quarter of the query length); every other piece holds only calls with ``Sq / 2 <= Skv``.  On ``sm_100a`` and
+# ``sm_103a`` it is the piece of 8192 queries and at most 32 key blocks: later timings measured one head with 8192
+# queries and 2048, 3072 and 3840 keys (on ``sm_103a`` also 2304 keys), on the one-launch route without the split, and
+# two heads with 8192 queries and 2048 keys, on the 1-CTA route of ``sm_100a`` and the pair route of ``sm_103a``: each
+# was faster with the split in every counted round of both replicate runs, in eager calls and in CUDA-graph replays
+# (per call and per kernel), beyond the identical-kernel controls' noise.  The bound ``Sq / 4 <= Skv`` is the 2048 keys
+# of the measured calls of 8192 queries.  An architecture without an entry has no such piece.
+QSPLIT_QUARTER: dict[str, tuple[tuple[int, int, int, int, int, bool], ...]] = {
+    "sm_100a": ((4, 1, 32, 8192, 8192, True),),
+    "sm_103a": ((4, 1, 32, 8192, 8192, True),),
+}
 # The least ``least_q`` of all pieces of ``QSPLIT_REGION`` (0 when it has none): a call with fewer queries is inside
 # no piece, so :func:`variant` and :func:`fused_record` do not look for its piece.
 QSPLIT_LEAST_Q: int = min((piece[3] for pieces in QSPLIT_REGION.values() for piece in pieces), default=0)
@@ -593,7 +607,7 @@ def _qsplit_find(arch: str, H: int, Sq: int, Skv: int) -> tuple[int, int, int, i
     ``D == 128`` and ``B == 1`` (the caller checks these), or None: the rest
     of :func:`qsplit_piece`, which :func:`variant` and :func:`fused_record`
     call after their own checks."""
-    if Skv % (2 * BLOCK) or Sq > 2 * Skv or Skv > Sq:
+    if Skv % (2 * BLOCK) or Skv > Sq or Sq > (4 if arch in QSPLIT_QUARTER else 2) * Skv:
         return None
     try:
         pieces = QSPLIT_REGION[arch]
@@ -603,7 +617,9 @@ def _qsplit_find(arch: str, H: int, Sq: int, Skv: int) -> tuple[int, int, int, i
     for piece in pieces:
         _, least_kv, most_kv, least_q, most_q, _ = piece
         if least_kv <= kv <= most_kv and least_q <= Sq <= most_q:
-            return piece
+            if Sq <= 2 * Skv or piece in QSPLIT_QUARTER[arch]:
+                return piece
+            return None
     return None
 
 
@@ -613,12 +629,12 @@ def qsplit_piece(
     """The piece of ``QSPLIT_REGION[arch]`` that holds a call, or None (the
     call does not take the split route).  The call is a candidate when it has
     no mask, ``D == 128``, ``B == 1``, ``Skv`` is a multiple of
-    ``2 * BLOCK`` and ``Sq <= 2 * Skv`` and ``Skv <= Sq``; with ``(q_split,
-    least_kv, most_kv, least_q, most_q, before_fused)`` the bounds of a
-    piece, it is inside the piece when ``least_kv <= B * H * (Skv // BLOCK) <=
-    most_kv`` and ``least_q <= Sq <= most_q``.  Reads the shapes and the
-    architecture only; an architecture outside ``QSPLIT_REGION`` holds no
-    call."""
+    ``2 * BLOCK``, ``Skv <= Sq`` and ``Sq <= 2 * Skv`` (``Sq <= 4 * Skv``
+    for a piece of ``QSPLIT_QUARTER[arch]``); with ``(q_split, least_kv,
+    most_kv, least_q, most_q, before_fused)`` the bounds of a piece, it is
+    inside the piece when ``least_kv <= B * H * (Skv // BLOCK) <= most_kv``
+    and ``least_q <= Sq <= most_q``.  Reads the shapes and the architecture
+    only; an architecture outside ``QSPLIT_REGION`` holds no call."""
     if causal or D != 128 or B != 1:
         return None
     return _qsplit_find(arch, H, Sq, Skv)
