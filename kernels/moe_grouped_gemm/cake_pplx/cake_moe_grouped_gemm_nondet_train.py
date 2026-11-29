@@ -292,7 +292,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_forward(
     ``fwd_wide_ts33`` holds; ahead of these, its 2 / 2 head / tail twin where
     ``wide_ts22`` or ``wide_ts22_box`` holds; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).
+    of ``wide_main_bands``; the 256-column tile is the posted build with staged
+    stores, ``main_stg``, where ``staged_main`` holds for ``K``, ``sum_m`` and the
+    row stride of ``out``).
     ``out`` may be row-padded (any row stride, unit column
     stride).  The programs are copies of the deterministic package's and give
     its bits.

@@ -2387,6 +2387,44 @@
       ]
     },
     {
+      "arch": "sm_107a",
+      "closure_sha256": "90a1c67ca05c5329f10d40e7af5a9628abffd09b909f77b42c100ea50af8a3fe",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_moe_grouped_gemm_873fe27cc9768872de88_lead_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_gemm_873fe27cc9768872de88_lead_sm_107a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_lead_binding.cu": "2190c90526de897107c304c2aef708d9f50a4e3460ac07247f24814d06aa0c45",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_lead_kernel.cu": "2af12d97deb48bd3c4506f70fddb19b2383da5419d05408bf18eba29e89e11db"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_lead_kernel.cu",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_lead_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "bdbc70f068abfb5b706e92ecfc5a8b79e3da35c04ea5581b923776a8976604cd",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_moe_grouped_gemm_873fe27cc9768872de88_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_gemm_873fe27cc9768872de88_sm_107a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_binding.cu": "cc34e40bd545a5d6e98ac832cc463927a510e1e9594eacc0f4f8b3a4aec98fb9",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_kernel.cu": "804247fec3c75df78b1d7fef21ff208d1274a83ee98133cfddd19b05c21c7a69"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_kernel.cu",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_873fe27cc9768872de88_binding.cu"
+      ]
+    },
+    {
       "arch": "sm_100a",
       "closure_sha256": "a3902cc117f8bb9dd3f8722284f16238a7b885e6c9239ce6d9a2c89a1ddbd224",
       "entry": "run",

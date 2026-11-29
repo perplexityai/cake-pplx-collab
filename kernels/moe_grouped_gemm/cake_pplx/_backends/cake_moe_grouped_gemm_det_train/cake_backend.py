@@ -207,7 +207,11 @@ shorter one takes the 256-column tile.  So does a call in a band of
 ``wide_main_bands`` for the architecture and op (:func:`wide_main_band`: a range of
 reductions and, where the band names them, at most ``max_rows_per_group`` rows per
 group, the wide stages it replaces and one launch), checked once the wide stage is
-chosen.  On the architectures of
+chosen.  A call that takes the 256-column tile launches the posted build with staged
+stores (``main_stg``) in place of ``main`` where a band of ``staged_main_bands`` for
+the architecture and op holds the reduction, the call launches in one piece and the
+route serves that stage (:func:`staged_main`); it gives the bits of ``main``.  On the
+architectures of
 ``fwd_lwh_ef_archs`` the forward pass launches the twin of its wide tile that
 releases the last wave of tiles in halves and stores Y with the L2 evict-first
 policy (``main_wide_ef``) when its reduction ``K`` (the columns of x) is at most
@@ -1312,6 +1316,41 @@ def wide_main_band(
     )
 
 
+def staged_main(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    ldc: int | None = None,
+) -> bool:
+    """Whether a forward pass or data gradient of route ``name`` that takes the 256-column
+    tile launches the posted build with staged stores (``main_stg``) in place of ``main``.
+
+    It does where a band ``[lo, hi]`` of ``staged_main_bands`` for ``arch`` and ``op`` holds
+    the reduction (``k`` of ``fwd``, ``n`` of ``dgrad``; both ends included), the call
+    launches in one piece (:func:`row_chunked` does not hold for ``sum_m`` and the row pitch
+    ``ldc`` of ``out``, the output width when ``ldc`` is None) and the route serves
+    ``main_stg`` on ``arch``.  The build claims its tiles from the scheduler workspace's
+    queues and writes each Y tile through shared memory in coalesced 16-byte lines; every
+    tile accumulates its k steps in the order of ``main``, so it gives the bits of
+    ``main``."""
+    c = constants or host_plan_constants()
+    reduction, width = (k, n) if op == "fwd" else (n, k)
+    pitch = width if ldc is None else int(ldc)
+    return (
+        any(
+            int(band[0]) <= reduction <= int(band[1])
+            for band in c["staged_main_bands"].get(arch, {}).get(op, ())
+        )
+        and not row_chunked(sum_m, pitch, c)
+        and stage_served(name, "main_stg", arch)
+    )
+
+
 def wide_ts22(
     op: str,
     n: int,
@@ -1466,8 +1505,12 @@ def select_row_stage(
     (a forward pass) holds and the route serves it on ``arch``.  A call in a band of
     ``wide_main_bands`` for the wide stage so chosen (``wide_main_band``, ``ldc`` as
     above) takes ``main`` with ``block_n``, and so does a call whose wide stage's floor
-    (``wide_min_reduction``) passes the reduction."""
+    (``wide_min_reduction``) passes the reduction.  Where
+    ``staged_main`` holds, ``main_stg`` takes the place of ``main``."""
     c = constants or host_plan_constants()
+    main = (
+        "main_stg" if staged_main(name, op, n, k, arch, sum_m, c, ldc=ldc) else "main"
+    )
     tile_n = fwd_dgrad_tile_n(op, n, k, arch, c)
     if tile_n != int(c["block_n"]) and stage_served(name, "main_wide", arch):
         stage = "main_wide"
@@ -1487,10 +1530,10 @@ def select_row_stage(
         ) and stage_served(name, "main_wide_ts33", arch):
             stage = "main_wide_ts33"
         if wide_main_band(op, n, k, arch, sum_m, num_groups, c, stage=stage, ldc=ldc):
-            return "main", int(c["block_n"])
+            return main, int(c["block_n"])
         if wide_takes_reduction(op, n, k, arch, stage, c):
             return stage, tile_n
-    return "main", int(c["block_n"])
+    return main, int(c["block_n"])
 
 
 def wide_takes_reduction(
@@ -3156,7 +3199,9 @@ def cake_moe_grouped_gemm_det_train_prepare_forward(
     ``fwd_wide_ts33`` holds; ahead of these, its 2 / 2 head / tail twin where
     ``wide_ts22`` or ``wide_ts22_box`` holds; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).
+    of ``wide_main_bands``; the 256-column tile is the posted build with staged
+    stores, ``main_stg``, where ``staged_main`` holds for ``K``, ``sum_m`` and the
+    row stride of ``out``).
     ``out`` may be row-padded (any row stride, unit column
     stride).
     """

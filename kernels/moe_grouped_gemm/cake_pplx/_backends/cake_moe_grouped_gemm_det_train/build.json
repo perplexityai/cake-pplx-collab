@@ -2441,6 +2441,44 @@
       ]
     },
     {
+      "arch": "sm_107a",
+      "closure_sha256": "289f0f47afeae6b5103c865b29d3bbf304a646d657b4cac70788922f335a259d",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead_sm_107a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead_binding.cu": "210ad73997c0b5cd915529de95487b66b26600631537078a8c6c43ed5145b0ac",
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead_kernel.cu": "5aa1838d911e0751c9118017fb54d89ae290e1d77f44c97810ce83eebb2ebeec"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead_kernel.cu",
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "b47d2051835f96326bbd8e3073ac29cfdf8aac6c61f4e4310f24ed50ebc0f07a",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_moe_grouped_det_gemm_873fe27cc9768872de88_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_det_gemm_873fe27cc9768872de88_sm_107a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_binding.cu": "48dd47b9b98ce129f12f08489d2b95a3b653e5f6cd877f3f7cf172779b5f4a3a",
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_kernel.cu": "daa54d21456b5ace5b6d9b4619c6f6daf72f5f294a8dbb294aae4ea7170fca40"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_kernel.cu",
+        "csrc/cake_moe_grouped_det_gemm/cake_moe_grouped_det_gemm_873fe27cc9768872de88_binding.cu"
+      ]
+    },
+    {
       "arch": "sm_100a",
       "closure_sha256": "d591612dc44e7458ca36090d93623aa02b7ab277b889cc88f9b7b760c197d31b",
       "entry": "run",

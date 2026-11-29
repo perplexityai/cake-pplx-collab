@@ -20,10 +20,11 @@ band, and the reduction floor of the wide programs.  On the CPU: the constants, 
 each rule, the one-launch bound of ``main_wide_ts22`` at a row-padded ``out``, a grid of shapes
 on which each rule changes only its own calls, the binding of ``main_wide_ts22`` on the route
 and its lead twin (meta tensors), the stage of each forced wide stage at and below its
-floor, the short-reduction bands that take ``main`` and the sm_100a boxes of
-``main_wide_ts22`` (constants, edges, grid, binding).  On a GPU: ``main_wide_ts22`` gives the
-bits of the stage the call takes without the rule (either rule), and a call in a
-short-reduction band the bits of its wide stage.
+floor, the short-reduction bands that take ``main``, the sm_100a boxes of
+``main_wide_ts22`` and the staged main bands that take ``main_stg`` in place of ``main``
+(constants, edges, grid, binding).  On a GPU: ``main_wide_ts22`` gives the bits of the stage
+the call takes without the rule (either rule), a call in a short-reduction band the bits of
+its wide stage, and a call in a staged main band the bits of ``main``.
 """
 
 import pytest
@@ -198,3 +199,42 @@ def test_posted_twin_gives_the_bits_of_its_stage(op, form, monkeypatch):
 @pytest.mark.parametrize("op", rr.ROW_OPS)
 def test_posted_skip_boxes_keep_the_stage(op, monkeypatch):
     rr.check_posted_skip(monkeypatch, P, op)
+
+
+# ---------------------------------------------------------------------------
+# Staged main (main_stg)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_staged_main_constants_are_the_measured_bands():
+    rr.check_staged_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "case", rr.STAGED_EDGES, ids=[case[0] for case in rr.STAGED_EDGES]
+)
+def test_staged_main_at_its_edges(case):
+    rr.check_staged_edge(P, case)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_staged_main_changes_only_main_in_its_bands(arch):
+    rr.check_staged_grid(P, arch)
+
+
+@pytest.mark.cpu_only
+def test_staged_main_needs_its_stage_served(monkeypatch):
+    rr.check_staged_unserved(monkeypatch, P)
+
+
+@pytest.mark.cpu_only
+def test_staged_main_binds_on_the_route_and_its_lead_twin(monkeypatch):
+    rr.check_staged_binding(monkeypatch, P)
+
+
+@pytest.mark.parametrize("op", ["fwd", "dgrad"])
+def test_staged_main_gives_the_bits_of_main(op):
+    rr.check_staged_bits(P, op)

@@ -133,6 +133,12 @@ from . import cake_build
 # ``main_wide_ts33_pw``, ``main_wide_ts22_pw``, ``main_wide_ef_pw``,
 # ``main_wide_ts22_r64_pw``) where the route serves it, but in a box of
 # ``wide_posted_skip_boxes``.
+# On the architectures of ``staged_main_bands`` the forward ``main_stg`` stage
+# is the posted build of the 256-column tile with staged stores (its clusters
+# claim their tiles from the queues of ``sched`` and it writes each Y tile
+# through shared memory in coalesced 16-byte lines), launched in place of
+# ``main`` where ``cake_backend.staged_main`` holds; it gives the bits of
+# ``main``.
 #
 # The lead routes: beside each public route ``ROUTES`` holds its lead twin
 # ``<route>_lead`` (``LEAD_SUFFIX``, ``lead_route``; not a public route) with
@@ -1343,6 +1349,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_100a"],
         "twin_of": "cake_moe_grouped_det_gemm_80e69ac96868bc756d22",
+    },
+    "cake_moe_grouped_det_gemm_873fe27cc9768872de88": {
+        "library": "cake_moe_grouped_det_gemm_873fe27cc9768872de88",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_107a"],
+    },
+    "cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead": {
+        "library": "cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_107a"],
+        "twin_of": "cake_moe_grouped_det_gemm_873fe27cc9768872de88",
     },
     "cake_moe_grouped_det_gemm_8ca0902085eec3278fe9": {
         "library": "cake_moe_grouped_det_gemm_8ca0902085eec3278fe9",
@@ -2790,6 +2844,11 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "program": "cake_moe_grouped_det_gemm_4eb36a0ca1fbe2d0f590",
                 "specializations": {},
             },
+            {
+                "name": "main_stg",
+                "program": "cake_moe_grouped_det_gemm_873fe27cc9768872de88",
+                "specializations": {},
+            },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
@@ -2869,6 +2928,11 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "main_wide_ts22_r64_pw",
                 "program": "cake_moe_grouped_det_gemm_4eb36a0ca1fbe2d0f590_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_stg",
+                "program": "cake_moe_grouped_det_gemm_873fe27cc9768872de88_lead",
                 "specializations": {},
             },
         ],
@@ -3562,6 +3626,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                 },
             ],
         },
+    },
+    # A forward pass or data gradient that takes the 256-column tile (main) launches, in its
+    # place, the posted build with staged stores (main_stg: it claims its tiles from the
+    # scheduler workspace's queues and writes each Y tile through shared memory in coalesced
+    # 16-byte lines) where a band [lo, hi] of staged_main_bands for its architecture and op
+    # holds the reduction (the forward K, the data gradient's N; both ends included), the call
+    # launches in one piece and the route serves main_stg (cake_backend.staged_main).  Both
+    # builds give the same bits.
+    "staged_main_bands": {
+        "sm_107a": {"fwd": [[64, 128]]},
     },
     "block_k": 64,
     "cta_group": 2,

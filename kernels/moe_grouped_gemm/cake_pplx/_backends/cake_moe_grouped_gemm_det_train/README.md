@@ -44,8 +44,8 @@ contiguous scratch that the launch copies into it (`copy_from`; for `fwd` /
 `dgrad` only the rows of the row table, so slices of disjoint rows may still
 share an output), with the plan and bits of a contiguous output; an output
 aligned to it binds as before. On the shipped builds the scratch is taken for
-an output of `fwd` / `dgrad` not 32-byte aligned (16-byte on `main_r64`,
-which stores 16-byte vectors), a bfloat16 `wgrad` output not
+an output of `fwd` / `dgrad` not 32-byte aligned (16-byte on `main_r64` and
+`main_stg`, which store 16-byte vectors), a bfloat16 `wgrad` output not
 32-byte aligned, and a float32 `wgrad` output not 16-byte aligned or not
 32-byte aligned on the deterministic sm_107a `main_halves_k256t`, or on
 `main_halves` with tail splits where no stage of `F32_OFF32_STAGES` or queue
@@ -496,6 +496,23 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   GPUs each), `main` was faster in all 132 timed cells, by 2 to 16 %; at 1024
   and 2048 rows per group it was slower on some calls, so the band stops at
   512 rows per group. Both tiles give the same bits.
+- `fwd` staged main bands (`staged_main`): a call that takes the 256-column
+  tile launches the route's `main_stg` stage in place of `main` where a band
+  `[lo, hi]` of `staged_main_bands` for its architecture and op holds the
+  reduction (`K` of `fwd`), the call launches in one piece (its output span
+  is at most `int32_elems` elements) and the route serves the stage. `main_stg`
+  is the posted build with staged stores: its clusters claim their tiles from
+  the two queues of the scheduler workspace (`sched`, at `sched_rest` before
+  and after a launch; the even split `c0` / `c1`), and it writes each Y tile
+  through shared memory in coalesced 16-byte lines. The band: `sm_107a`
+  `fwd` at `K` 64 to 128. Timed against `main` at the kernel level on 4 GPUs
+  of one VR200 node (65536 rows in 8 groups, `N` 4096, paired, eager and in
+  CUDA graphs): `main_stg` was 1.18 to 1.23 times as fast at `K` 64, 1.10 to
+  1.13 at `K` 128 and 1.015 to 1.04 at `K` 192, and 0.89 to 0.91 (slower) at
+  `K` 256. Through the package on one VR200 GPU, `K` 192 with 163808 rows in
+  32 groups (`N` 4096) was 0.91 times as fast (189 to 191 us against 173 to
+  174 us), so `K` 192 keeps `main`. Both builds accumulate every element's k
+  steps in the same order and give the same bits.
 - `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
   checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item

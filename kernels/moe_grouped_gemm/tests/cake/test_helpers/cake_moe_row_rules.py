@@ -48,7 +48,14 @@ non-deterministic suites (both packages carry the same host plan):
   over a grid of shapes the bands change only the calls inside them (from their wide stage to
   ``main`` with the 256-column tile), a call in a band binds ``main`` on the route and on its lead
   twin, in row chunks too (meta tensors); on a GPU a call in a band gives the bits of the wide stage
-  it takes without the bands.
+  it takes without the bands;
+* the staged main bands (``staged_main_bands``, ``cake_backend.staged_main``): the constants equal
+  the measured bands (:data:`STAGED_BANDS`) and the routes serve ``main_stg`` where they name it,
+  the bands at their edges (:data:`STAGED_EDGES`), over a grid of shapes the bands change only the
+  calls that take ``main`` in one launch inside them (to ``main_stg``), an unserved stage leaves
+  ``main``, and a call in a band binds ``main_stg`` on the route and on its lead twin in one launch
+  and row chunks of ``main`` past ``int32_elems`` (meta tensors); on a GPU a call in a band gives the
+  bits of ``main``, launch after launch, and leaves ``sched`` at rest.
 """
 
 from __future__ import annotations
@@ -572,7 +579,8 @@ def check_floor(monkeypatch, P: ds.Package, op: str, arch: str) -> None:
     """With each wide stage forced (``cake_moe_device_slice.force_row_form``) and served (a
     ``main_wide_ts22`` stand-in where the registry has none), a call of each
     :data:`FLOOR_REDUCTIONS` reduction (8 groups of 4096 rows, 4096 output columns) takes the stage
-    at or above its floor, else ``main`` with the 256-column tile."""
+    at or above its floor, else ``main`` with the 256-column tile (``main_stg`` in a staged main
+    band, :func:`_main_name`)."""
     c = P.constants
     name = P.jit.record_name(op)
     wide_n, block_n = int(c["wide_block_n"]), int(c["block_n"])
@@ -591,6 +599,8 @@ def check_floor(monkeypatch, P: ds.Package, op: str, arch: str) -> None:
                         got = _stage(P, op, arch, red, 4096, 8, 8 * 4096, c)
                         want = _floor_want(form, red, FLOOR[arch].get(form))
                         tile = block_n if want == "main" else wide_n
+                        if want == "main":
+                            want = _main_name(P, op, arch, red, 4096, 8 * 4096)
                         assert got == (want, tile), (op, arch, form, red, stand_in, got)
                         checked += 1
     assert checked, (op, arch)
@@ -1721,3 +1731,258 @@ def check_posted_bits(monkeypatch, P: ds.Package, op: str, form: str) -> None:
             torch.cuda.synchronize(device)
             ds.assert_same_bits(launch.out, first, f"{what}: graph replay {replay}")
         del graph
+
+
+# ---------------------------------------------------------------------------
+# Staged main (main_stg in place of main)
+# ---------------------------------------------------------------------------
+
+#: The posted build with staged stores.
+STG = "main_stg"
+
+#: The staged main bands: per architecture and op, the ranges ``[lo, hi]`` of reductions (the forward
+#: ``K``, the data-gradient ``N``; both ends included) whose calls that take ``main`` in one launch
+#: take ``main_stg`` in its place.
+STAGED_BANDS = {
+    "sm_107a": {"fwd": [[64, 128]]},
+}
+
+#: The bands at their edges: (label, architecture, op, reduction, output width, groups, sum_m, takes
+#: ``main_stg``).  A reduction one 64-column k step past each end, an output width that is not a
+#: multiple of the wide tile, one group, a span past ``int32_elems`` (row chunks), the data gradient
+#: and the other architectures.
+STAGED_EDGES = (
+    ("f107_r64", "sm_107a", "fwd", 64, 4096, 8, 65536, True),
+    ("f107_r128", "sm_107a", "fwd", 128, 4096, 8, 65536, True),
+    ("f107_r192", "sm_107a", "fwd", 192, 4096, 8, 65536, False),
+    ("f107_r256", "sm_107a", "fwd", 256, 4096, 8, 65536, False),
+    ("f107_r128_w4352", "sm_107a", "fwd", 128, 4352, 8, 65536, True),
+    ("f107_r64_e1_rows256", "sm_107a", "fwd", 64, 512, 1, 256, True),
+    ("f107_r64_e64_rows1", "sm_107a", "fwd", 64, 8192, 64, 64, True),
+    ("f107_r64_rows524287", "sm_107a", "fwd", 64, 4096, 7, 524287, True),
+    ("f107_r64_rows524288", "sm_107a", "fwd", 64, 4096, 8, 524288, False),
+    ("d107_r64", "sm_107a", "dgrad", 64, 4096, 8, 65536, False),
+    ("f100_r64", "sm_100a", "fwd", 64, 4096, 8, 65536, False),
+    ("f103_r64", "sm_103a", "fwd", 64, 4096, 8, 65536, False),
+)
+
+#: The reductions of the grid: the bands' ends and their neighbours, the wide stages' floors and
+#: reductions far above them.
+STAGED_REDUCTIONS = tuple(sorted({64, 128, 192, 256, 320, 384, 448, 512, 1024, 2048}))
+
+
+def _staged_oracle(arch: str, op: str, red: int, width: int, sum_m: int, c) -> bool:
+    """The measured bands, written out from :data:`STAGED_BANDS`, for a call in one launch."""
+    return any(
+        band[0] <= red <= band[1] for band in STAGED_BANDS.get(arch, {}).get(op, ())
+    ) and sum_m * width <= int(c["int32_elems"])
+
+
+def _main_name(
+    P: ds.Package, op: str, arch: str, red: int, width: int, sum_m: int
+) -> str:
+    """The 256-column stage of a call: ``main_stg`` where :func:`_staged_oracle` holds and the
+    route serves it, else ``main``."""
+    served = P.jit.stage_served(P.jit.record_name(op), STG, arch)
+    if served and _staged_oracle(arch, op, red, width, sum_m, P.constants):
+        return STG
+    return "main"
+
+
+def check_staged_constants(P: ds.Package) -> None:
+    """The constants are the measured bands: ordered reductions that are positive multiples of the
+    k step, named only for an op the route of which (and its lead twin) serves ``main_stg`` on the
+    architecture; no route serves ``main_stg`` on an architecture without a band."""
+    c = P.constants
+    assert c["staged_main_bands"] == STAGED_BANDS
+    step = int(c["block_k"])
+    for arch, ops in c["staged_main_bands"].items():
+        for op, bands in ops.items():
+            assert op in ROW_OPS, (arch, op)
+            name = P.jit.record_name(op)
+            assert P.jit.stage_served(name, STG, arch), (arch, op)
+            assert P.jit.stage_served(P.jit.lead_route(name), STG, arch), (arch, op)
+            for band in bands:
+                lo, hi = (int(v) for v in band)
+                assert 0 < lo <= hi and lo % step == 0 and hi % step == 0, (arch, op)
+    for op in ROW_OPS:
+        name = P.jit.record_name(op)
+        for arch in P.jit.ROUTES[name]["arches"]:
+            if op not in STAGED_BANDS.get(arch, {}):
+                assert not P.jit.stage_served(name, STG, arch), (arch, op)
+
+
+def check_staged_edge(P: ds.Package, case) -> None:
+    """One :data:`STAGED_EDGES` case: ``staged_main`` and the oracle agree with the table; the call
+    takes ``main_stg`` with the 256-column tile where a band holds (``main`` without the bands), else
+    the stage it takes without the bands."""
+    label, arch, op, red, width, groups, sum_m, want = case
+    c = P.constants
+    n, k = _dims(op, red, width)
+    name = P.jit.record_name(op)
+    assert P.cb.staged_main(name, op, n, k, arch, sum_m, c) == want, label
+    assert _staged_oracle(arch, op, red, width, sum_m, c) == want, label
+    plain = dict(c, staged_main_bands={})
+    got = _stage(P, op, arch, red, width, groups, sum_m, c)
+    base = _stage(P, op, arch, red, width, groups, sum_m, plain)
+    if want:
+        assert got == (STG, int(c["block_n"])), (label, got)
+        assert base == ("main", int(c["block_n"])), (label, base)
+    else:
+        assert got == base, (label, got, base)
+
+
+def check_staged_grid(P: ds.Package, arch: str) -> None:
+    """Over the grid (:data:`GRID_WIDTHS` x :data:`STAGED_REDUCTIONS` x :data:`GRID_GROUPS` x
+    :data:`GRID_ROWS`, both ops): a call's stage with the bands differs from its stage without them
+    exactly where the call takes ``main`` without them and the oracle holds, and there it is
+    ``main_stg`` with the 256-column tile; an architecture without bands never changes."""
+    c = P.constants
+    plain = dict(c, staged_main_bands={})
+    changed = {op: 0 for op in ROW_OPS}
+    for op in ROW_OPS:
+        for width in GRID_WIDTHS:
+            for red in STAGED_REDUCTIONS:
+                for groups in GRID_GROUPS:
+                    for rows in GRID_ROWS:
+                        sum_m = rows * groups
+                        got = _stage(P, op, arch, red, width, groups, sum_m, c)
+                        base = _stage(P, op, arch, red, width, groups, sum_m, plain)
+                        want = base[0] == "main" and _staged_oracle(
+                            arch, op, red, width, sum_m, c
+                        )
+                        what = (op, arch, red, width, groups, rows, got, base)
+                        if want:
+                            assert got == (STG, int(c["block_n"])), what
+                            changed[op] += 1
+                        else:
+                            assert got == base, what
+    expect = {op: op in STAGED_BANDS.get(arch, {}) for op in ROW_OPS}
+    assert {op: n > 0 for op, n in changed.items()} == expect, (arch, changed)
+
+
+def check_staged_unserved(monkeypatch, P: ds.Package) -> None:
+    """Where the route serves no ``main_stg`` stage, a call in a band takes ``main``."""
+    c = P.constants
+    monkeypatch.setattr(
+        P.cb,
+        "stage_served",
+        lambda name, stage, arch, _real=P.cb.stage_served: (
+            stage != STG and _real(name, stage, arch)
+        ),
+    )
+    checked = 0
+    for label, arch, op, red, width, groups, sum_m, want in STAGED_EDGES:
+        if want:
+            got = _stage(P, op, arch, red, width, groups, sum_m, c)
+            assert got == ("main", int(c["block_n"])), (label, got)
+            checked += 1
+    assert checked
+
+
+def check_staged_binding(monkeypatch, P: ds.Package) -> None:
+    """On meta tensors (a 212-SM device): a call at each end of each band binds ``main_stg`` with
+    the 256-column tile and the even split of the clusters on the route for an ``[E]`` table and on
+    its lead twin for an ``m_indptr`` table, in one launch; the same call over 2^31 output elements
+    launches row chunks of ``main``, and with the bands cleared the one-launch call binds ``main``."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    meta = torch.device("meta")
+    bf16 = torch.bfloat16
+    c = P.constants
+    block_n = int(c["block_n"])
+    width = 4096
+    checked = 0
+    for arch, ops in STAGED_BANDS.items():
+        for op, bands in ops.items():
+            name = P.jit.record_name(op)
+            for band in bands:
+                for red in sorted({int(band[0]), int(band[1])}):
+                    n, k = _dims(op, red, width)
+                    for groups, rows in ((8, 65536), (8, 524288)):
+                        chunked = rows * width > int(c["int32_elems"])
+                        for bands_on in (True, False):
+                            with monkeypatch.context() as scope:
+                                if not bands_on:
+                                    scope.setitem(c, "staged_main_bands", {})
+                                ds.fake_device(scope, P, arch, 212)
+                                binds = ds.record_binds(scope, P)
+                                cols = k if op == "fwd" else n
+                                a = torch.empty(rows, cols, dtype=bf16, device=meta)
+                                w = torch.empty(groups, n, k, dtype=bf16, device=meta)
+                                for lead in (False, True):
+                                    binds.clear()
+                                    entries = groups + 1 if lead else groups
+                                    table = torch.empty(
+                                        entries, dtype=torch.int32, device=meta
+                                    )
+                                    launch = P.prepare[op](a, w, table)
+                                    route = P.jit.lead_route(name) if lead else name
+                                    what = (arch, op, red, rows, lead, bands_on)
+                                    what += (launch.stages, launch.plan["launches"])
+                                    assert binds, what
+                                    assert all(b == route for b, _, _ in binds), what
+                                    count = int(launch.plan["launches"])
+                                    assert (count > 1) == chunked, what
+                                    assert launch.plan["tile_n"] == block_n, what
+                                    stage = STG if bands_on and not chunked else "main"
+                                    assert launch.stages == (stage,) * count, what
+                                    if stage == STG:
+                                        kw = binds[0][2]
+                                        clusters = int(launch.plan["clusters"])
+                                        assert kw["c0"] == clusters // 2, what
+                                        assert kw["c0"] + kw["c1"] == clusters, what
+                                    checked += 1
+    assert checked, "no band"
+
+
+def check_staged_bits(P: ds.Package, op: str) -> None:
+    """GPU: a call at each end of each band of the device's architecture takes ``main_stg`` and gives
+    the bits of the same call with the bands cleared (``main``), launch after launch, for an ``[E]``
+    table and an ``m_indptr`` slice, and leaves the stream's ``sched`` at rest; ragged groups with an
+    empty one."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    bands = STAGED_BANDS.get(arch, {}).get(op)
+    if not bands:
+        pytest.skip(f"no staged main band for {op} on {arch}")
+    c = P.constants
+    sizes = [3000, 0, 1025, 4100, 2048, 1777, 5003, 2440]
+    rows = sum(sizes)
+    width = 2048
+    checked = 0
+    for band in bands:
+        for red in sorted({int(band[0]), int(band[1])}):
+            n, k = _dims(op, red, width)
+            gen = torch.Generator(device="cpu").manual_seed(red)
+            a = torch.randn(rows, k if op == "fwd" else n, generator=gen).to(
+                device, torch.bfloat16
+            )
+            w = (torch.randn(len(sizes), n, k, generator=gen) / 16).to(
+                device, torch.bfloat16
+            )
+            ends = (
+                torch.tensor(sizes, dtype=torch.int32)
+                .cumsum(0, dtype=torch.int32)
+                .to(device)
+            )
+            indptr = torch.cat([torch.zeros(1, dtype=torch.int32, device=device), ends])
+            for table in (ends, indptr):
+                launch = P.prepare[op](a, w, table)
+                assert launch.stages == (STG,), (red, launch.stages)
+                first = launch.launch().clone()
+                again = launch.launch()
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setitem(c, "staged_main_bands", {})
+                    ref = P.prepare[op](a, w, table)
+                assert ref.stages == ("main",), (red, ref.stages)
+                ref.launch()
+                torch.cuda.synchronize(device)
+                what = f"{op} {arch} {red} {launch.stages} {ref.stages}"
+                ds.assert_same_bits(first, ref.out, what)
+                ds.assert_same_bits(again, ref.out, what + " again")
+                sched = P.cb.stream_workspace("sched", device)
+                assert sched is not None, what
+                words = [v & 0xFFFFFFFF for v in sched[:3].view(torch.int32).tolist()]
+                assert words == [int(v) for v in c["sched_rest"]], what
+                checked += 1
+    assert checked
