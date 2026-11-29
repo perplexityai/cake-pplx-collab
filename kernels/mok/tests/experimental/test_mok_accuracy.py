@@ -1123,7 +1123,8 @@ def _scaled_group_adapter_case(
     """The group's adapter step (``build_schedule``, ``forward``, ``backward``; ``router_weight_gradient="direct"``,
     ``shared_expert="scaled"``, plain SwiGLU, FP32 accumulators, several macrobatches) at EP8 ``(8, 64)`` (or at the
     group's ``layout``), top-10, as rank 0 of its EP group emulated on one GPU (:mod:`tests.experimental._mok_one_gpu`;
-    every route on this rank), on inputs drawn on the CPU: ``s`` in {0, 1, U[0, 2)} per token, every 5th token's first
+    every route on this rank; at ``(64, 8)`` two of each token's 10 routes repeat an expert, :func:`one_rank_ids`), on
+    inputs drawn on the CPU: ``s`` in {0, 1, U[0, 2)} per token, every 5th token's first
     router weight and every weight of token 3 exactly 0.  Judged per draw against the oracle beside the naive
     implementation of the single-rank layer (:func:`tests.experimental._mok_naive.layer` with ``shared_scale`` and
     ``direct=True``): ``y``, ``dx``, the router-weight gradients (also alone at the zero weights,
@@ -1141,7 +1142,7 @@ def _scaled_group_adapter_case(
         shared_expert="scaled",
     )
     functional.communication = OneGpuGroup()
-    multiplier = bound_multiplier(tokens, topk, ep, experts)
+    multiplier = one_rank_multiplier(tokens, topk, ep, experts)
     capacity = workspace_module.schedule_capacity_for(tokens, topk, ep, multiplier)
     workspace = one_gpu_workspace(ep, tokens, hidden, topk, capacity, device)
     config = workspace_module.MoKConfig(
@@ -1170,7 +1171,7 @@ def _scaled_group_adapter_case(
         scores[::5, 0] = 0.0
         scores[3] = 0.0
         scale = _cpu_scales(tokens)
-        ids = rand(tokens, experts).argsort(-1)[:, :topk].contiguous()
+        ids = one_rank_ids(tokens, experts, topk)
         x, dy, scores, scale, ids = (
             value.to(device) for value in (x, dy, scores, scale, ids)
         )
@@ -1595,7 +1596,8 @@ SITU_LAYOUT_CASES = [
 )
 def test_scaled_group_layout_adapter_accuracy(record_property, layout):
     """:func:`test_scaled_group_adapter_accuracy` at a later layout of the 512-expert top-10 group, emulated on one GPU
-    as rank 0 of its EP group with every route on this rank."""
+    as rank 0 of its EP group with every route on this rank (at ``(64, 8)`` two of each token's routes repeat an
+    expert)."""
     _require_group()
     _check(
         record_property,

@@ -2531,9 +2531,10 @@ def _mode_group_roles(group, layouts=None):
 
 
 #: The roles only a :data:`MODE_GROUPS` group loads (the 512-expert top-10 group: the direct-gradient backward, the
-#: scaled top-10 epilogues, the two shared-scale helpers and the (8, 64), (16, 32) and (32, 16) scheduler kernels;
-#: the 896-expert top-16 group: the SiTU-GLU forward, context-free forward, recompute and direct-gradient backward
-#: without a shared expert, the top-16 epilogues without a shared row and the (64, 14) and (32, 28) scheduler kernels).
+#: scaled top-10 epilogues, the two shared-scale helpers and the (8, 64), (16, 32), (32, 16) and (64, 8) scheduler
+#: kernels; the 896-expert top-16 group: the SiTU-GLU forward, context-free forward, recompute and direct-gradient
+#: backward without a shared expert, the top-16 epilogues without a shared row and the (64, 14), (32, 28), (16, 56)
+#: and (8, 112) scheduler kernels).
 MODE_GROUP_ROLES = tuple(
     role for group in kernels.MODE_GROUPS.values() for role in _mode_group_roles(group)
 )
@@ -3285,7 +3286,7 @@ def test_mode_group_configurations_outside_the_group_are_refused(layout, topk, c
         ValueError,
         match=(
             r"512 routed experts at top-k 10 .* runs \(EP, local experts\) "
-            r"\(8, 64\), \(16, 32\), \(32, 16\) at topk=10"
+            r"\(8, 64\), \(16, 32\), \(32, 16\), \(64, 8\) at topk=10"
         ),
     ):
         kernels.check_configuration(*layout, topk, **{**GROUP_OK, **change})
@@ -3300,7 +3301,7 @@ def test_mode_group_configuration_is_checked_before_device_work(monkeypatch):
     epilogues or another layout's scheduler kernels."""
     group = kernels.MODE_GROUPS["scaled_top10"]
     assert group.targets == ("sm_100a", "sm_103a", "sm_107a")
-    assert group.layouts == ((8, 64), (16, 32), (32, 16)) and group.topk == 10
+    assert group.layouts == ((8, 64), (16, 32), (32, 16), (64, 8)) and group.topk == 10
     for layout in group.layouts:
         assert kernels.check_configuration(*layout, 10, **GROUP_OK) == "scaled_top10"
     defaults = dict(
@@ -3513,7 +3514,7 @@ def test_situ_group_configurations_outside_the_group_are_refused(layout, topk, c
         ValueError,
         match=(
             r"896 routed experts at top-k 16 .* runs \(EP, local experts\) "
-            r"\(64, 14\), \(32, 28\) at topk=16"
+            r"\(64, 14\), \(32, 28\), \(16, 56\), \(8, 112\) at topk=16"
         ),
     ):
         kernels.check_configuration(*layout, topk, **{**SITU_OK, **change})
@@ -3528,7 +3529,9 @@ def test_situ_group_configuration_is_checked_before_device_work(monkeypatch):
     none of the SwiGLU fused kernels, the top-8 epilogues or another layout's scheduler kernels."""
     group = SITU_GROUP
     assert group.targets == ("sm_100a", "sm_103a", "sm_107a")
-    assert group.layouts == ((64, 14), (32, 28)) and group.topk == 16
+    assert (
+        group.layouts == ((64, 14), (32, 28), (16, 56), (8, 112)) and group.topk == 16
+    )
     for layout in group.layouts:
         assert kernels.check_configuration(*layout, 16, **SITU_OK) == "situ_top16"
     for arch in group.targets:
@@ -4173,7 +4176,8 @@ def _cpu_problem(tokens, hidden, intermediate, experts, topk, seed, device):
     """Inputs drawn on the CPU, then copied to ``device``: BF16 ``x`` and ``dY``, weights scaled to unit-variance
     outputs (shared gate, up, down, routed gate, up, down), FP32 router weights in [0, 1.5) with every 5th token's
     first weight and every weight of token 3 exactly 0, FP32 shared scales in [0, 2) with every 4th token's exactly 0
-    and the next token's exactly 1, and int64 expert ids (``topk`` distinct experts per token)."""
+    and the next token's exactly 1, and int64 expert ids (``topk`` distinct experts per token; with ``topk`` above
+    ``experts`` every expert, then ``topk - experts`` of them again: :func:`one_rank_ids`)."""
     g = torch.Generator().manual_seed(seed)
     x = (randn(tokens, hidden, generator=g) * 0.125).bfloat16()
     dy = (randn(tokens, hidden, generator=g) * 0.125).bfloat16()
@@ -4193,7 +4197,7 @@ def _cpu_problem(tokens, hidden, intermediate, experts, topk, seed, device):
     scale = rand(tokens, generator=g) * 2.0
     scale[::4] = 0.0
     scale[1::4] = 1.0
-    ids = rand(tokens, experts, generator=g).argsort(-1)[:, :topk].contiguous()
+    ids = one_rank_ids(tokens, experts, topk, g)
     return dict(
         x=x.to(device), dy=dy.to(device), weights=tuple(w.to(device) for w in weights), scores=scores.to(device),
         scale=scale.to(device), ids=ids.to(device),
@@ -4455,22 +4459,29 @@ def test_direct_backward_on_the_gpu(geometry):
 
 def _group_adapter(ep, experts, tokens, hidden, macro, mini, device, counts=None):
     """The group's adapter as rank 0 of its EP group emulated on one GPU (:class:`OneGpuGroup`, every route on this
-    rank), prepared for the context and the context-free forward and the recompute; its workspace (at the worst-case
-    multiplier; with ``counts`` a source workspace for those counts) and its config."""
+    rank), prepared for the context and the context-free forward and the recompute; its workspace (at the multiplier of
+    every route on one rank, :func:`one_rank_multiplier`, the worst case when the top-k is at most the local experts;
+    with ``counts`` a source workspace for those counts) and its config."""
     functional = backend.MoKFunctional(ep, experts, GROUP_TOPK, **GROUP_OK)
     functional.communication = OneGpuGroup()
     functional.prepare(None, save_context=False)
     functional.prepare(None)
     functional.prepare_recompute(None)
     if counts is None:
-        multiplier = bound_multiplier(tokens, GROUP_TOPK, ep, experts)
+        multiplier = one_rank_multiplier(tokens, GROUP_TOPK, ep, experts)
         capacity = workspace_module.schedule_capacity_for(
             tokens, GROUP_TOPK, ep, multiplier
         )
         workspace = one_gpu_workspace(ep, tokens, hidden, GROUP_TOPK, capacity, device)
     else:
         workspace, multiplier = one_gpu_source_workspace(
-            ep, experts, counts, hidden, GROUP_TOPK, device
+            ep,
+            experts,
+            counts,
+            hidden,
+            GROUP_TOPK,
+            device,
+            multiplier_of=one_rank_multiplier,
         )
     config = MoKConfig(
         fwd_num_comm_sms=8,
@@ -5546,7 +5557,9 @@ def test_situ_scheduler_at_the_capacity_bound():
 
 
 #: The layouts of each :data:`MODE_GROUPS` group after its first, whose tests above run at the first layout:
-#: ``(group name, (EP, local experts))``.  Each has at least as many local experts as the group's top-k.
+#: ``(group name, (EP, local experts))``.  Each has at least as many local experts as the group's top-k except
+#: ``(64, 8)`` of the 512-expert top-10 group: there the emulated tokens repeat experts (:func:`one_rank_ids`) and the
+#: full skew is the two-rank skew (:func:`two_rank_skew_ids`).
 ADDED_GROUP_LAYOUTS = [
     (name, layout)
     for name, group in kernels.MODE_GROUPS.items()
@@ -5572,7 +5585,8 @@ def _require_group_layout(name, layout):
 @pytest.mark.parametrize("name,layout", ADDED_GROUP_LAYOUTS, ids=ADDED_GROUP_IDS)
 def test_group_layout_adapter_step(name, layout):
     """The adapter step of a group at one of its later layouts, emulated on one GPU as rank 0 (every route on this
-    rank, distinct experts per token, several macrobatches): the values of :func:`_group_step` (the 512-expert group,
+    rank, distinct experts per token, or at ``(64, 8)`` every local expert and two of them again, several
+    macrobatches): the values of :func:`_group_step` (the 512-expert group,
     512 source rows) or of :func:`_situ_step` (the 896-expert group, 256 source rows); the context step and the
     checkpointed step (context-free forward, recompute, backward) give the same bytes, run to run and in a CUDA Graph
     replay; a zero router weight has a nonzero gradient; a steady-state step (``build_schedule``, context-free forward,
@@ -5646,28 +5660,45 @@ def test_group_layout_adapter_step(name, layout):
 @pytest.mark.parametrize("name,layout", ADDED_GROUP_LAYOUTS, ids=ADDED_GROUP_IDS)
 def test_group_layout_scheduler_at_the_capacity_bound(name, layout):
     """At a group's later layout, its top-k, 16,384 source rows per rank and the worst-case multiplier
-    (:func:`bound_multiplier`), the full skew to rank 0 (every token of every rank routes to top-k distinct experts of
-    rank 0) fits: the scheduler's per-expert counts and rows are exact on rank 0 (every route) and on rank 1
-    (nothing), each total within the capacity."""
+    (:func:`bound_multiplier`), the full skew to rank 0 fits: every token of every rank routes to top-k distinct
+    experts of rank 0, or, with fewer local experts than the top-k (``(64, 8)`` at top-10), to all of rank 0's experts
+    and to the rest of its routes on rank 1 (:func:`two_rank_skew_ids`).  The scheduler's per-expert counts and rows
+    are exact on rank 0 (the bound), on rank 1 (nothing, or the rest) and, at a two-rank skew, on rank 2 (nothing),
+    each total within the capacity."""
     _require_group_layout(name, layout)
     (ep, experts), topk = layout, kernels.MODE_GROUPS[name].topk
     tokens = 16384
     capacity = workspace_module.schedule_capacity_for(
         tokens, topk, ep, bound_multiplier(tokens, topk, ep, experts)
     )
-    order = rand(
-        ep * tokens, experts, generator=torch.Generator().manual_seed(4423)
-    ).argsort(-1)
-    ids = order[:, :topk].int().reshape(ep, tokens, topk).to("cuda").contiguous()
+    if topk > experts:
+        ids = two_rank_skew_ids(
+            ep * tokens, experts, topk, torch.Generator().manual_seed(4423), "cuda"
+        )
+        ids = ids.reshape(ep, tokens, topk).contiguous()
+        # distinct experts per token
+        assert bool((ids.sort(-1).values.diff(dim=-1) != 0).all())
+        ranks = (0, 1, 2)
+    else:
+        order = rand(
+            ep * tokens, experts, generator=torch.Generator().manual_seed(4423)
+        ).argsort(-1)
+        ids = order[:, :topk].int().reshape(ep, tokens, topk).to("cuda").contiguous()
+        ranks = (0, 1)
     scheduler = MoKScheduler(ep, experts)
-    for rank in (0, 1):
+    for rank in ranks:
         peers, slots, total, counts = scheduler(ids, capacity, rank)
         expected_counts = torch.bincount(ids.flatten().long(), minlength=ep * experts)
         expected_counts = expected_counts[rank * experts : (rank + 1) * experts]
         expected_counts = ((expected_counts + 255) // 256) * 256
         assert torch.equal(counts, expected_counts.int())
         assert total.item() == expected_counts.sum().item() <= capacity
-        assert total.item() >= topk * tokens * ep if rank == 0 else total.item() == 0
+        if rank == 0:
+            assert total.item() >= min(topk, experts) * tokens * ep
+        elif rank == 1 and topk > experts:
+            assert total.item() >= (topk - experts) * tokens * ep
+        else:
+            assert total.item() == 0
         offset = 0
         for expert, count in enumerate(expected_counts.tolist()):
             p = peers[offset : offset + count].long()
