@@ -5635,15 +5635,26 @@ def _rep_calls(
 
 
 def _rep_launches(
-    arch: str, name: str, rows: int, sm_count: int, calls: int
+    arch: str, name: str, rows: int, sm_count: int, calls: int, *, host: bool = False
 ) -> list[str]:
     """The modules the ``calls`` calls of :func:`_rep_calls` launch for
     ``rows`` packed rows on ``sm_count`` SMs where ``module_for_rows`` names
-    ``name``: ``name``, and for ``compute_grad_weight=False`` (the third
-    call) the program ``nodw_module`` names for it."""
+    ``name`` for the calls that compute the weight gradient: ``name``, and
+    for ``compute_grad_weight=False`` (the third call) the program
+    ``nodw_module`` names for the module that call takes: ``name`` where
+    ``module_for_rows`` is forced (:func:`_forcing`, which names it for every
+    call of the role), else (``host``) the module ``module_for_rows`` names
+    for a call without the weight gradient, whose band may end earlier
+    (``NODW_BAND_LAST``: on sm_107a such a call leaves the fused band past
+    256 rows per SM and runs the repeatable band's program)."""
     names = [name] * calls
     if calls == 3:
-        names[2] = loader.nodw_module(arch, name, rows, sm_count, packed=True)
+        nodw = name
+        if host:
+            nodw = loader.module_for_rows(
+                arch, "bwd_bf16", rows, sm_count, packed=True, compute_grad_weight=False
+            )
+        names[2] = loader.nodw_module(arch, nodw, rows, sm_count, packed=True)
     return names
 
 
@@ -5681,7 +5692,11 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
     runs the fused backward (a BF16 weight gradient a row below the cut) a
     second host call gives the same ``dx`` and ``dz`` bits and weight
     gradients of the same dtype and shape, finite (:func:`assert_dw_repeats`:
-    they may vary); the workspace is zero after the calls."""
+    they may vary).  The host's call without the weight gradient runs the
+    program ``nodw_module`` names for the module of its own band
+    (:func:`_rep_launches`; on sm_107a a row below the cut, past 256 rows per
+    SM, the repeatable band's: ``NODW_BAND_LAST``).  The workspace is zero
+    after the calls."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     routes = loader.ROUTES[arch]
@@ -5712,7 +5727,7 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
             patch.setattr(pkg, "device_sm_count", lambda index, count=sm_count: count)
             launches.clear()
             host = _rep_calls(dy, x, z, w, ws, dw_dtype)
-            want = _rep_launches(arch, host_module, rows, sm_count, calls)
+            want = _rep_launches(arch, host_module, rows, sm_count, calls, host=True)
             assert launches == want, (shape, sm_count, launches)
             if host_module not in (rep, long):
                 # the fused backward: a second host call, the same programs
@@ -8756,9 +8771,11 @@ def test_backward_alerts_under_deterministic_algorithms(band, edge, launches):
     of the call with the mode off, ``dw`` a finite BF16 weight gradient (the
     accuracy of these bands' weight gradient is judged by the band tests).  The
     forward, the workspace entry points, the reset, the support query, the
-    backward without the weight gradient (the band's program built without
-    it, ``nodw_module``) and with an FP32 one, and the autograd backward of a weight that needs no
-    gradient run without a warning."""
+    backward without the weight gradient (the program ``nodw_module`` names
+    for the module of its own band: the band's program built without it, but
+    on sm_107a past 256 rows per SM, ``NODW_BAND_LAST``, the repeatable
+    band's) and with an FP32 one, and the autograd backward of a weight that
+    needs no gradient run without a warning."""
     found = _device_band(band)
     if found is None:
         pytest.skip(f"this device routes no {band} band")
@@ -8777,9 +8794,12 @@ def test_backward_alerts_under_deterministic_algorithms(band, edge, launches):
     assert name == _routes()[band] and _varies(name), (rows, name)
     x, z, w, dy = make(rows, 1, seed=65)
     dx_d, dz_d, dw_d = backward(dy, x, z, w, EPS)
-    # the bits of compute_grad_weight=False (the repeatable backward's where
-    # the build of packed rows only runs these packed rows)
-    dx_n, dz_n = _nodw_bits(_nodw_module(name, rows), dy, x, z, w)
+    # the bits of compute_grad_weight=False: of the program nodw_module names
+    # for the module of its own band (on sm_107a past 256 rows per SM the
+    # repeatable band's, NODW_BAND_LAST; the repeatable backward's where the
+    # build of packed rows only runs these packed rows)
+    nodw = _nodw_module(_backward_module(rows, compute_grad_weight=False), rows)
+    dx_n, dz_n = _nodw_bits(nodw, dy, x, z, w)
     ws = workspace_for(1, x.device)
 
     def leaves(weight_grad=True):
@@ -9667,10 +9687,11 @@ def test_small_program_runs_packed_rows_up_to_its_cut(edge, launches):
     ``compute_grad_weight=False`` on packed rows a row below, at and a row
     above the cut of the build of packed rows only
     (``PACKED_SMALL_ROWS_PER_SM * SMs`` flat rows) runs that build up to the
-    cut and a row past it the program the band of the rows runs without the
-    weight gradient (``nodw_module``), and gives up to the cut the ``dx``
-    and ``dz`` bits of the repeatable backward (:func:`_rep_bits`), past it
-    those of the BF16 call on the band's module; skipped where this device
+    cut and a row past it the program ``nodw_module`` names for the module of
+    the band of such a call (``module_for_rows`` without the weight
+    gradient), and gives up to the cut the ``dx`` and ``dz`` bits of the
+    repeatable backward (:func:`_rep_bits`), past it those of the BF16 call
+    on that band's module (:func:`_nodw_bits`); skipped where this device
     routes no such build (sm_107a)."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
@@ -9684,13 +9705,15 @@ def test_small_program_runs_packed_rows_up_to_its_cut(edge, launches):
         what = f"{rows} rows on the grids of {sm_count} SMs"
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(pkg, "device_sm_count", lambda index, count=sm_count: count)
-            name = loader.module_for_rows(arch, "bwd_bf16", rows, sm_count, packed=True)
+            name = loader.module_for_rows(
+                arch, "bwd_bf16", rows, sm_count, packed=True, compute_grad_weight=False
+            )
             nodw = loader.nodw_module(arch, name, rows, sm_count, packed=True)
             assert (nodw == small) == (edge <= 0), (what, name, nodw)
             if edge <= 0:
                 dx_d, dz_d = _rep_bits(dy, x, z, w)
             else:
-                dx_d, dz_d, _ = backward(dy, x, z, w, EPS)
+                dx_d, dz_d = _nodw_bits(nodw, dy, x, z, w)
             launches.clear()
             dx, dz, dw = backward(dy, x, z, w, EPS, compute_grad_weight=False)
             assert launches == [nodw], (what, launches)

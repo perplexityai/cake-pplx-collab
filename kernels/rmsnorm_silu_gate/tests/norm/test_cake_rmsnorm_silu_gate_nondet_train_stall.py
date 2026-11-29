@@ -216,10 +216,12 @@ CTAs, ``backward_ctas``, over its row blocks), plus ``PROPORTIONAL_SLACK``.
 The token counts give each CTA of a module's one-wave grid (``ctas_per_sm *
 N`` CTAs; blocks of 8 rows of a chunked backward, of 16 rows of a row-claims
 backward) 16, 32 and 160 row blocks, in the first band of a BF16 weight
-gradient whose module ``BACKWARD_BANDS`` routes at those rows (the
-repeatable backward at all three: from 1024 rows per SM; its long role where
-those rows reach its ``LONG_BACKWARD_ROWS_PER_SM``: at 160 on every
-architecture and at 32 too on SM107); their rows have
+gradient whose module ``BACKWARD_BANDS`` routes at those rows (about 1024,
+2048 and 10240 rows per SM; on SM100 and SM103 the fused backward at 16 and 32
+and the repeatable backward's long role at 160, on SM107 the fused backward at
+16 and the long role at 32 and 160, which runs packed rows from
+``LONG_BACKWARD_ROWS_PER_SM``, in the fused band too, ``PACKED_LONG_BANDS``);
+their rows have
 more chunks or blocks than the grid has CTAs.  So does the long role at the
 first whole tokens one row block past its first rows.  The same bound holds at the
 edges of the bands, every size derived from

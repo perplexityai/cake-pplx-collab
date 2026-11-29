@@ -659,8 +659,9 @@ def test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled(
     deterministic autograd function, immediately before the launch of the
     fused backward, whose weight-gradient sum's order depends on scheduling;
     under ``warn_only=True`` it warns and runs it.  A node there whose weight
-    needs no gradient (which runs the band's program without the weight
-    gradient, ``nodw_module``), and a node in the first rows of every other
+    needs no gradient (which runs the program ``nodw_module`` names for the
+    module of the band of a call without the weight gradient: the band's
+    program built without it), and a node in the first rows of every other
     band of packed rows (``suite._device_packed_bands``) of a BF16 weight
     gradient on this device whose module repeats its bits
     (``suite._varies``: the small-row bands of ``BAND_ROLES``, the short
@@ -705,11 +706,16 @@ def test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled(
         assert y.grad_fn._forward_cls is backend.CakeRMSNormSiLUGateNondetFunction
         return y
 
-    def module(shape):
+    def module(shape, weight_grad=True):
         T, H, layout = shape
         packed = suite._backward_packed(T, H, layout)
         return loader.module_for_rows(
-            arch, "bwd_bf16", T * H, _sm_count(), packed=packed
+            arch,
+            "bwd_bf16",
+            T * H,
+            _sm_count(),
+            packed=packed,
+            compute_grad_weight=weight_grad,
         )
 
     for band, shape in zip(quiet_bands, quiet, strict=True):
@@ -748,11 +754,13 @@ def test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled(
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             y.backward(torch.ones_like(y))
-        want = module(shape)
+        want = module(shape, weight_grad)
         if not weight_grad:
-            # the band's program without the weight gradient (contiguous
-            # inputs: packed rows, and a single token too where the build of
-            # packed rows only has a cut)
+            # the program without the weight gradient of the module of the
+            # call's own band (module_for_rows without the weight gradient,
+            # whose band may end earlier: NODW_BAND_LAST; contiguous inputs:
+            # packed rows, and a single token too where the build of packed
+            # rows only has a cut)
             rows = shape[0] * shape[1]
             packed = suite._nodw_packed(*shape)
             want = loader.nodw_module(arch, want, rows, _sm_count(), packed=packed)
