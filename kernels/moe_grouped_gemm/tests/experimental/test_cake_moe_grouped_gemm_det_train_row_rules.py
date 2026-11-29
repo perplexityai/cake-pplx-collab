@@ -19,9 +19,10 @@ of the domain-scheduled wide tile (``main_wide_ts22``) and the sm_107a data-grad
 band, and the reduction floor of the wide programs.  On the CPU: the constants, the edges of
 each rule, the one-launch bound of ``main_wide_ts22`` at a row-padded ``out``, a grid of shapes
 on which each rule changes only its own calls, the binding of ``main_wide_ts22`` on the route
-and its lead twin (meta tensors), and the stage of each forced wide stage at and below its
-floor.  On a GPU: ``main_wide_ts22`` gives the bits of the stage the call takes without the
-rule.
+and its lead twin (meta tensors), the stage of each forced wide stage at and below its
+floor, and the short-reduction bands that take ``main`` (constants, edges, grid, binding).
+On a GPU: ``main_wide_ts22`` gives the bits of the stage the call takes without the rule, and
+a call in a short-reduction band the bits of its wide stage.
 """
 
 import pytest
@@ -102,6 +103,30 @@ def test_wide_stages_keep_their_reduction_floor(op, arch, monkeypatch):
     rr.check_floor(monkeypatch, P, op, arch)
 
 
+@pytest.mark.cpu_only
+def test_main_bands_are_the_measured_bands():
+    rr.check_main_band_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "case", rr.MAIN_BAND_EDGES, ids=[case[0] for case in rr.MAIN_BAND_EDGES]
+)
+def test_main_band_at_its_edges(case):
+    rr.check_main_band_edge(P, case)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_main_bands_change_only_their_calls(arch):
+    rr.check_main_band_grid(P, arch)
+
+
+@pytest.mark.cpu_only
+def test_main_band_binds_main_on_the_route_and_its_lead_twin(monkeypatch):
+    rr.check_main_band_binding(monkeypatch, P)
+
+
 # ---------------------------------------------------------------------------
 # GPU
 # ---------------------------------------------------------------------------
@@ -110,3 +135,8 @@ def test_wide_stages_keep_their_reduction_floor(op, arch, monkeypatch):
 @pytest.mark.parametrize("op", rr.TS22_OPS)
 def test_ts22_gives_the_bits_without_the_rule(op):
     rr.check_ts22_bits(P, op)
+
+
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_main_band_gives_the_bits_of_the_wide_stage(op):
+    rr.check_main_band_bits(P, op)

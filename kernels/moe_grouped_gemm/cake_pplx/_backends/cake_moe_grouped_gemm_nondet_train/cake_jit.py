@@ -2189,6 +2189,32 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
         },
         "sm_107a": {"main_wide": 448, "main_wide_ef": 256},
     },
+    # A forward pass or data gradient whose call lies in a band of its architecture
+    # and op in wide_main_bands takes the 256-column tile (main) in place of its wide
+    # stage, checked before the wide twins: the band holds the reduction (the forward
+    # K, the data gradient's N) from "min_reduction" to "max_reduction" and, where the
+    # band has "max_rows_per_group", at most that many rows per group (sum_m // E),
+    # every end included.  Timed against the stage each call takes without the bands
+    # (main_wide) on 148-SM sm_100a, both row tables, eager and in CUDA graphs: data
+    # gradients at N 448 and 512 (11 shapes: dX 4096 and 8192 columns, 2 to 64 groups,
+    # 1024 to 131072 rows per group, balanced and skewed rows), forward passes at K 448
+    # and 512 (3 shapes: N 4096, 8 and 16 groups, 8192 and 16384 rows per group) and
+    # at K 1024 with 512 rows per group (one shape: N 4096, 64 groups).  main was
+    # faster beyond the A/A noise of the GPU in 118 of the 120 timed groups and no
+    # group was slower.  Both tiles give the same bits.
+    "wide_main_bands": {
+        "sm_100a": {
+            "fwd": [
+                {"min_reduction": 448, "max_reduction": 512},
+                {
+                    "min_reduction": 1024,
+                    "max_reduction": 1024,
+                    "max_rows_per_group": 1024,
+                },
+            ],
+            "dgrad": [{"min_reduction": 448, "max_reduction": 512}],
+        },
+    },
     "block_k": 64,
     "cta_group": 2,
     "cluster_m": 256,

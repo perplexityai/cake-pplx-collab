@@ -33,7 +33,13 @@ non-deterministic suites (both packages carry the same host plan):
 * the reduction floor of the wide programs (``wide_min_reduction``,
   ``cake_backend.wide_takes_reduction``): the constants (:data:`FLOOR`), and for each wide stage
   forced on each architecture and op the stage a reduction just at and below its floor takes
-  (:data:`FLOOR_REDUCTIONS`): the stage at or above the floor, ``main`` below it.
+  (:data:`FLOOR_REDUCTIONS`): the stage at or above the floor, ``main`` below it;
+* the short-reduction bands (``wide_main_bands``, ``cake_backend.wide_main_band``): the constants
+  equal the measured bands (:data:`MAIN_BANDS`), the bands at their edges (:data:`MAIN_BAND_EDGES`),
+  over a grid of shapes the bands change only the calls inside them (from their wide stage to
+  ``main`` with the 256-column tile), a call in a band binds ``main`` on the route and on its lead
+  twin, in row chunks too (meta tensors); on a GPU a call in a band gives the bits of the wide stage
+  it takes without the bands.
 """
 
 from __future__ import annotations
@@ -565,3 +571,232 @@ def check_floor(monkeypatch, P: ds.Package, op: str, arch: str) -> None:
                         assert got == (want, tile), (op, arch, form, red, stand_in, got)
                         checked += 1
     assert checked, (op, arch)
+
+
+# ---------------------------------------------------------------------------
+# Short-reduction bands (main in place of the wide stage)
+# ---------------------------------------------------------------------------
+
+#: The short-reduction bands: per architecture and op, the bands whose calls take the 256-column tile
+#: (``main``) in place of their wide stage: reductions (the forward ``K``, the data-gradient ``N``)
+#: from ``min_reduction`` to ``max_reduction`` and, where named, at most ``max_rows_per_group`` rows
+#: per group (``sum_m // E``), every end included.
+MAIN_BANDS = {
+    "sm_100a": {
+        "fwd": [
+            {"min_reduction": 448, "max_reduction": 512},
+            {
+                "min_reduction": 1024,
+                "max_reduction": 1024,
+                "max_rows_per_group": 1024,
+            },
+        ],
+        "dgrad": [{"min_reduction": 448, "max_reduction": 512}],
+    },
+}
+
+#: The bands at their edges: (label, architecture, op, reduction, output width, groups, sum_m, takes
+#: ``main`` by a band).  A reduction by one 64-column k step past each end, rows per group by one past
+#: the bound, and the other architectures.
+MAIN_BAND_EDGES = (
+    ("d100_r448", "sm_100a", "dgrad", 448, 4096, 8, 65536, True),
+    ("d100_r512", "sm_100a", "dgrad", 512, 4096, 8, 65536, True),
+    ("d100_r576", "sm_100a", "dgrad", 576, 4096, 8, 65536, False),
+    ("d100_r384", "sm_100a", "dgrad", 384, 4096, 8, 65536, False),
+    ("d100_r512_w512", "sm_100a", "dgrad", 512, 512, 8, 65536, True),
+    ("d100_r448_e64_rpg1", "sm_100a", "dgrad", 448, 8192, 64, 64, True),
+    ("d100_r512_e2_rpg131072", "sm_100a", "dgrad", 512, 8192, 2, 262144, True),
+    ("d100_r1024_rpg512", "sm_100a", "dgrad", 1024, 4096, 64, 32768, False),
+    ("f100_r448", "sm_100a", "fwd", 448, 4096, 8, 65536, True),
+    ("f100_r512", "sm_100a", "fwd", 512, 4096, 8, 65536, True),
+    ("f100_r576", "sm_100a", "fwd", 576, 4096, 8, 65536, False),
+    ("f100_r1024_rpg512", "sm_100a", "fwd", 1024, 4096, 64, 32768, True),
+    ("f100_r1024_rpg1024", "sm_100a", "fwd", 1024, 4096, 64, 65536, True),
+    ("f100_r1024_rpg1025", "sm_100a", "fwd", 1024, 4096, 64, 65600, False),
+    ("f100_r960_rpg512", "sm_100a", "fwd", 960, 4096, 64, 32768, False),
+    ("f100_r1088_rpg512", "sm_100a", "fwd", 1088, 4096, 64, 32768, False),
+    ("f103_r448", "sm_103a", "fwd", 448, 4096, 8, 65536, False),
+    ("d103_r512", "sm_103a", "dgrad", 512, 4096, 8, 65536, False),
+    ("f103_r1024_rpg512", "sm_103a", "fwd", 1024, 4096, 64, 32768, False),
+    ("f107_r512", "sm_107a", "fwd", 512, 4096, 8, 65536, False),
+    ("d107_r448", "sm_107a", "dgrad", 448, 4096, 8, 65536, False),
+    ("f107_r1024_rpg512", "sm_107a", "fwd", 1024, 4096, 64, 32768, False),
+)
+
+
+def _main_band_oracle(arch: str, op: str, red: int, groups: int, sum_m: int) -> bool:
+    """The measured bands, written out from :data:`MAIN_BANDS`."""
+    rows = sum_m // groups
+    return any(
+        band["min_reduction"] <= red <= band["max_reduction"]
+        and rows <= band.get("max_rows_per_group", rows)
+        for band in MAIN_BANDS.get(arch, {}).get(op, ())
+    )
+
+
+def check_main_band_constants(P: ds.Package) -> None:
+    """The constants are the measured bands, named only for architectures and ops with a wide tile,
+    each with ordered reductions that the wide stages' floor admits."""
+    c = P.constants
+    assert c["wide_main_bands"] == MAIN_BANDS
+    for arch, ops in c["wide_main_bands"].items():
+        for op, bands in ops.items():
+            assert op in ROW_OPS and arch in c[f"wide_{op}_archs"], (arch, op)
+            for band in bands:
+                lo, hi = band["min_reduction"], band["max_reduction"]
+                assert 0 < lo <= hi, (arch, op, band)
+                assert lo >= FLOOR[arch]["main_wide"], (arch, op, band)
+                assert band.get("max_rows_per_group", 1) > 0, (arch, op, band)
+
+
+def check_main_band_edge(P: ds.Package, case) -> None:
+    """One :data:`MAIN_BAND_EDGES` case: ``wide_main_band`` and the oracle agree with the table; the
+    call takes ``main`` with the 256-column tile where a band holds (its stage without the bands is a
+    wide stage), else the stage it takes without the bands."""
+    label, arch, op, red, width, groups, sum_m, want = case
+    c = P.constants
+    n, k = _dims(op, red, width)
+    assert P.cb.wide_main_band(op, n, k, arch, sum_m, groups, c) == want, label
+    assert _main_band_oracle(arch, op, red, groups, sum_m) == want, label
+    plain = dict(c, wide_main_bands={})
+    got = _stage(P, op, arch, red, width, groups, sum_m, c)
+    base = _stage(P, op, arch, red, width, groups, sum_m, plain)
+    if want:
+        assert got == ("main", int(c["block_n"])), (label, got)
+        assert base[0] != "main" and base[1] == int(c["wide_block_n"]), (label, base)
+    else:
+        assert got == base, (label, got, base)
+
+
+def check_main_band_grid(P: ds.Package, arch: str) -> None:
+    """Over the grid (:data:`GRID_WIDTHS` x :data:`GRID_REDUCTIONS` x :data:`GRID_GROUPS` x
+    :data:`GRID_ROWS`, both ops): a call's stage with the bands differs from its stage without them
+    exactly where the oracle holds and the call takes a wide stage without them, and there it is
+    ``main`` with the 256-column tile; an architecture without bands never changes."""
+    c = P.constants
+    plain = dict(c, wide_main_bands={})
+    changed = {op: 0 for op in ROW_OPS}
+    for op in ROW_OPS:
+        for width in GRID_WIDTHS:
+            for red in GRID_REDUCTIONS:
+                for groups in GRID_GROUPS:
+                    for rows in GRID_ROWS:
+                        sum_m = rows * groups
+                        got = _stage(P, op, arch, red, width, groups, sum_m, c)
+                        base = _stage(P, op, arch, red, width, groups, sum_m, plain)
+                        want = base[1] == int(c["wide_block_n"]) and _main_band_oracle(
+                            arch, op, red, groups, sum_m
+                        )
+                        what = (op, arch, red, width, groups, rows, got, base)
+                        if want:
+                            assert got == ("main", int(c["block_n"])), what
+                            changed[op] += 1
+                        else:
+                            assert got == base, what
+    expect = {op: op in MAIN_BANDS.get(arch, {}) for op in ROW_OPS}
+    assert {op: n > 0 for op, n in changed.items()} == expect, (arch, changed)
+
+
+def check_main_band_binding(monkeypatch, P: ds.Package) -> None:
+    """On meta tensors: a call at each end of each band binds ``main`` with the 256-column tile on the
+    route for an ``[E]`` table and on its lead twin for an ``m_indptr`` table, in one launch and, over
+    2^31 output elements, in row chunks of ``main``; with the bands cleared the same call takes the
+    wide tile."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    meta = torch.device("meta")
+    bf16 = torch.bfloat16
+    c = P.constants
+    block_n, wide_n = int(c["block_n"]), int(c["wide_block_n"])
+    width = 4096
+    checked = 0
+    for arch, ops in MAIN_BANDS.items():
+        for op, bands in ops.items():
+            name = P.jit.record_name(op)
+            for band in bands:
+                for red in sorted({band["min_reduction"], band["max_reduction"]}):
+                    n, k = _dims(op, red, width)
+                    rpg = band.get("max_rows_per_group", 4096)
+                    # one launch, then past 2^31 output elements (row chunks)
+                    for groups, rows in ((8, 8 * rpg), (512, 512 * min(rpg, 1024))):
+                        chunked = rows * width > int(c["int32_elems"])
+                        for bands_on in (True, False):
+                            with monkeypatch.context() as scope:
+                                if not bands_on:
+                                    scope.setitem(c, "wide_main_bands", {})
+                                ds.fake_device(scope, P, arch, 148)
+                                binds = ds.record_binds(scope, P)
+                                cols = k if op == "fwd" else n
+                                a = torch.empty(rows, cols, dtype=bf16, device=meta)
+                                w = torch.empty(groups, n, k, dtype=bf16, device=meta)
+                                for lead in (False, True):
+                                    binds.clear()
+                                    entries = groups + 1 if lead else groups
+                                    table = torch.empty(
+                                        entries, dtype=torch.int32, device=meta
+                                    )
+                                    launch = P.prepare[op](a, w, table)
+                                    route = P.jit.lead_route(name) if lead else name
+                                    what = (arch, op, red, rows, groups, lead, bands_on)
+                                    what += (launch.stages, launch.plan["launches"])
+                                    assert binds, what
+                                    assert all(b == route for b, _, _ in binds), what
+                                    count = int(launch.plan["launches"])
+                                    assert (count > 1) == chunked, what
+                                    if bands_on:
+                                        assert launch.stages == ("main",) * count, what
+                                        assert launch.plan["tile_n"] == block_n, what
+                                    else:
+                                        assert "main" not in launch.stages, what
+                                        assert launch.plan["tile_n"] == wide_n, what
+                                    checked += 1
+    assert checked, "no band"
+
+
+def check_main_band_bits(P: ds.Package, op: str) -> None:
+    """GPU: a call at each end of each band of the device's architecture takes ``main`` and gives the
+    bits of the same call with the bands cleared (its wide stage), for an ``[E]`` table and an
+    ``m_indptr`` slice; ragged groups with an empty one, at most 1024 rows per group."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    bands = MAIN_BANDS.get(arch, {}).get(op)
+    if not bands:
+        pytest.skip(f"no short-reduction band for {op} on {arch}")
+    c = P.constants
+    sizes = [900, 0, 1025, 700, 1300, 333, 1100, 1000]
+    rows = sum(sizes)
+    assert rows // len(sizes) <= 1024
+    width = 2048
+    checked = 0
+    for band in bands:
+        for red in sorted({band["min_reduction"], band["max_reduction"]}):
+            n, k = _dims(op, red, width)
+            gen = torch.Generator(device="cpu").manual_seed(red)
+            a = torch.randn(rows, k if op == "fwd" else n, generator=gen).to(
+                device, torch.bfloat16
+            )
+            w = (torch.randn(len(sizes), n, k, generator=gen) / 16).to(
+                device, torch.bfloat16
+            )
+            ends = (
+                torch.tensor(sizes, dtype=torch.int32)
+                .cumsum(0, dtype=torch.int32)
+                .to(device)
+            )
+            indptr = torch.cat([torch.zeros(1, dtype=torch.int32, device=device), ends])
+            for table in (ends, indptr):
+                launch = P.prepare[op](a, w, table)
+                assert launch.stages == ("main",), (red, launch.stages)
+                launch.launch()
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setitem(c, "wide_main_bands", {})
+                    ref = P.prepare[op](a, w, table)
+                assert ref.stages[0] != "main", (red, ref.stages)
+                ref.launch()
+                torch.cuda.synchronize(device)
+                ds.assert_same_bits(
+                    launch.out,
+                    ref.out,
+                    f"{op} {arch} {red} {launch.stages} {ref.stages}",
+                )
+                checked += 1
+    assert checked

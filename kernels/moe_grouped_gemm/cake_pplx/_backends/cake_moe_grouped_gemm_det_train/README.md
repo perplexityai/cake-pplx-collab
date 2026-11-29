@@ -418,6 +418,22 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   except one slower B200 call (`N` 64, 128 groups, skewed rows, eager); on
   VR200 it was about 1.5 % slower at `K` 64 and 128 (`fwd`) and `N` 256
   (`dgrad`). Both tiles give the same bits.
+- `fwd` / `dgrad` short-reduction bands (`wide_main_band`), checked before
+  every wide stage: a call whose reduction (`K` of `fwd`, `N` of `dgrad`) lies
+  in a band of `wide_main_bands` for its architecture and op, from the band's
+  `min_reduction` to its `max_reduction`, and whose groups average at most the
+  band's `max_rows_per_group` rows (`sum_m // E`) where the band has one, takes
+  the 256-column tile (`main`) in place of its wide stage. The bands: `sm_100a`
+  `fwd` and `dgrad` at reductions 448 to 512 (`N` and `K` are multiples of 64,
+  so 448 and 512), and `sm_100a` `fwd` at `K` 1024 with at most 1024 rows per
+  group. Timed against the stage each call takes without the bands
+  (`main_wide`) on 148-SM `sm_100a`, both row tables, eager and in CUDA
+  graphs: `dgrad` at `N` 448 and 512 (11 shapes: `K` 4096 and 8192, 2 to 64
+  groups, 1024 to 131072 rows per group, balanced and skewed rows), `fwd` at
+  `K` 448 and 512 (3 shapes: `N` 4096, 8 and 16 groups, 8192 and 16384 rows
+  per group) and at `K` 1024 with 512 rows per group (one shape: `N` 4096, 64
+  groups). `main` was faster beyond the A/A noise of the GPU in 118 of the
+  120 timed groups, and no group was slower. Both tiles give the same bits.
 - `dgrad` 2 / 2 head / tail twin (`wide_ts22`), checked before the
   other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item
@@ -913,9 +929,11 @@ data-gradient stage rules of the host plan (above): on the CPU the
 constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
 at a row-padded `out`, a grid of shapes on which each rule changes only its
 own calls, the binding of `main_wide_ts22` on the route and its lead twin,
-and the stage of each forced wide stage at and below its reduction floor; on
-a GPU, that `main_wide_ts22` gives the bits of the stage the call takes
-without the rule.
+the stage of each forced wide stage at and below its reduction floor, and
+the binding of `main` for a call in a short-reduction band (meta tensors, row
+chunks included); on a GPU, that `main_wide_ts22` gives the bits of the stage
+the call takes without the rule, and that a call in a short-reduction band
+gives the bits of the wide stage it takes without the band.
 `test_cake_moe_grouped_gemm_det_train_acceptance.py` repeats every output of
 the reproducibility table five times into a zeroed and five times into a
 filled output under concurrent copy streams, over changing offsets, and
