@@ -77,6 +77,7 @@ from tests.test_cake_causal_conv1d_det_train_kcp_dist import (
     _Counter,
     _floor_row,
     _free_port,
+    _init_group,
     _local,
     _partition,
     _requested,
@@ -123,9 +124,7 @@ def _run_rank(
     torch.cuda.set_device(device)
     lengths, _w, layout, C = _floor_row(row, conv_kcp._device_arch(device))
     if not dist.is_initialized():
-        os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
-        os.environ.setdefault("MASTER_PORT", str(port))
-        dist.init_process_group("nccl", rank=rank, world_size=W, device_id=device)
+        _init_group(rank, W, device, port)
     group = dist.group.WORLD
     part, cu = _partition(plan.cake_kda_det_train_kcp_partition, lengths, W, layout)
     ctx = plan.cake_kda_det_train_kcp_build_context(
@@ -545,9 +544,7 @@ def _run_rank_graph_cache(rank: int, W: int, port: int, result_dir: str | None, 
     device = torch.device("cuda", local_id % max(torch.cuda.device_count(), 1))
     torch.cuda.set_device(device)
     if not dist.is_initialized():
-        os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
-        os.environ.setdefault("MASTER_PORT", str(port))
-        dist.init_process_group("nccl", rank=rank, world_size=W, device_id=device)
+        _init_group(rank, W, device, port)
     part, cu = _partition(plan.cake_kda_det_train_kcp_partition, lengths, W, layout)
     ctx = plan.cake_kda_det_train_kcp_build_context(
         part, dist.group.WORLD, rank, device, conv_kernel_size=WIDTH

@@ -36,8 +36,11 @@ rule ``cake_jit.plan(..., legacy=True)``, the same forward and head programs
 (this package's copies of the det programs: the KCP forward, its history-row
 program and the head program), the same two-launch forward (below) and the
 same exchanges, recompute handle, graph replay keys and multi-tensor calls
-(unlike det, this package never builds or caches its host state inside a
-capture: see the CUDA-graph replay section comment).  The
+(unlike det, this package never caches host state built inside a capture, and
+its own ``graph="replay"`` capture builds no host-cache entry or all ``-1``
+table; it makes a multi call's scaled tail-row table only when the cached entry
+has none for the call's tensor count: see the CUDA-graph replay section comment
+and :func:`_scaled_tables`).  The
 difference is the backward after the head program, which overlaps the halo
 exchange (:func:`_bwd_overlap`):
 
@@ -73,7 +76,9 @@ tensors' tail-row programs also run after every main program on the caller's
 stream (the same rows and results, less overlap).  The caller's stream
 joins the side stream after the main programs (also when a launch raises).
 The buffers the side stream fills are allocated on the caller's stream before
-the fork, so the join orders their reuse (no ``record_stream``).  After the
+the fork, so the join orders their reuse (no ``record_stream``), except a multi
+call's scaled tail-row tables, which the side stream makes itself
+(:func:`_scaled_tables`).  After the
 wait, the tail-row programs of a multi call whose tensors share one width read
 their rows in place in the received pool and run concurrently
 (:func:`_halos_in_place`).  The same programs read the same inputs and every
@@ -483,7 +488,8 @@ def _context(ctx: Any, *, device: torch.device, T_r: int) -> tuple[torch.Tensor,
 # from the same partition and call the same entry (this package's nondet entry, single or multi) with the same
 # channel counts.  The first eager exchange of each (context, phase) -- phase "fwd" or "bwd" -- all-gathers one int64[8]
 # fingerprint per rank over ``ctx.group`` and compares them on the host (the call's only collective beyond the halo
-# exchange and its only host sync, once per context and phase); every rank raises the same ``ValueError`` naming the
+# exchange, once per context and phase; its only other host wait is for the fill of a new all ``-1`` buffer, at any
+# world size: :func:`_no_rows`); every rank raises the same ``ValueError`` naming the
 # ranks and fields that differ.  Later calls, recompute with a handle (no exchange) and graph replays do nothing.  A
 # first call inside a CUDA-graph capture raises: run one eager call first.  One rank: no check.  The layout is shared
 # with the deterministic KCP package's protocol (field 1 = mode: 1 det, 2 nondet).
@@ -793,11 +799,19 @@ def _handle_hist(
 # host-cache entry and all ``-1`` tables) is never built inside these captures: a call that would build it (after a
 # host-cache clear or eviction) runs eagerly instead, and the key's next call is captured if its host state is still
 # cached then (a key whose state is evicted again before each call keeps running eagerly; each such call also pays
-# the capture's setup, a device synchronize and an empty capture).  Inside a capture by the caller (its own
-# ``torch.cuda.graph`` around a call) a call without cached host state builds that state for itself only, as nodes of
-# the caller's graph, and caches nothing (:func:`_host_cache_entry`).  A replayed call returns the
-# graph's static tensors (detached): the next replay of the key overwrites them, so a framework must keep its inputs
-# pointer-stable and consume the outputs before the next call of the same layer.  This module keeps its own cache (no
+# the capture's setup, a device synchronize and an empty capture).  A multi call of one width reads the scaled
+# tail-row table that its cached entry holds for the call's tensor count; when the entry has none, the capture makes the
+# table as graph nodes, kept by the graph's private pool and not cached (:func:`_scaled_tables`).  The entry is keyed
+# without the tensor count or the call's widths, so another eager multi call may have built it without that table (one
+# of this width with another tensor count, or a mixed-width one with a tensor of this width, which makes no scaled
+# table) after the cache dropped it following the key's eager call, or when the key's first call ran inside a capture
+# by the caller (which caches no table).  Inside a capture by the caller (its own
+# ``torch.cuda.graph`` around a call) a call without cached host state builds that state for itself only (an all ``-1``
+# table larger than the device's ``_NO_TAIL`` buffer is filled by a node of the caller's graph) and caches nothing
+# (:func:`_host_cache_entry`); and, cached or not, a multi call of one width makes its scaled tail-row tables as nodes
+# of the caller's graph (:func:`_scaled_tables`).  A replayed call
+# returns the graph's static tensors (detached): the next replay of the key overwrites them, so a framework must keep
+# its inputs pointer-stable and consume the outputs before the next call of the same layer.  This module keeps its own cache (no
 # import of the KDA host module); ``GRAPH_STATS`` counts the events and ``LAST_CALL[kind]`` says how the last forward
 # / backward ran (keyword or knob).  Every captured graph keeps its fresh tensors in a private pool (one per cached key; at most
 # GRAPH_CACHE_MAX keys, the oldest dropped first); ``cake_causal_conv1d_nondet_train_kcp_graph_cache_clear()`` releases them and must run before
@@ -853,7 +867,14 @@ LAST_CALL: dict[str, dict[str, Any]] = {}
 # validated context tables and tensors (``cu``, ``hist_row_off``, ...), the plan scalars, the record names, the loaded
 # modules with their positional argument plans and grids.  Everything in an entry derives from host integers of the
 # context and the shapes of the call; no tensor content is read.  At most HOST_CACHE_MAX contexts (the oldest dropped).
-# Entries are built and cached outside CUDA Graph captures only (:func:`_host_cache_entry`).
+# Entries are built and cached outside CUDA Graph captures only (:func:`_host_cache_entry`).  Its all ``-1`` tables are
+# rows of the device's ``_NO_TAIL`` buffers (:func:`_no_rows`), not the entry's; the only device memory an entry owns
+# is the multi call's scaled tail-row tables (one per entry and tensor count n, made on the device's side stream; eager
+# calls read them on it and on the streams forked from it, and a graph of :func:`_graph_run` that captured them reads
+# them at each replay, on the replay stream: :func:`_scaled_tables`), which a capture by the caller never reads and a
+# graph of :func:`_graph_run` keeps in its pins.  So dropping an entry frees nothing that a captured graph or a call on
+# another stream may still read (an eager call on any caller stream reads the scaled tables on the side stream and its
+# forks only, and a graph's pins keep the tables it reads until the graph's entry is dropped).
 HOST_CACHE_MAX = 64
 _HOST_CACHE: dict[int, tuple[Any, dict[tuple, dict[str, Any]]]] = {}
 _FFI_DEVICES: dict[int, Any] = {}
@@ -863,6 +884,48 @@ _FFI_DEVICES: dict[int, Any] = {}
 # previous order, for the A/B record).
 _BWD_STREAMS = True
 _STREAMS: dict[tuple[int, int], torch.cuda.Stream] = {}
+# The all ``-1`` int32 ``[rows, HALO]`` tables of the overlapped backward (``tail_row_off`` / ``skip_row_off``) and of
+# the overlapped forward's ``kcp_fwd`` main program (``hist_row_off``), per CUDA device index, as the deterministic
+# package's: grow-only buffers, none ever freed, whose first ``n_frag`` rows every host-cache entry names
+# (:func:`_no_rows`).  A graph captured on an entry keeps the pointer of the rows it read, and the host cache may drop
+# that entry (:func:`cake_causal_conv1d_nondet_train_kcp_host_cache_clear`, ``HOST_CACHE_MAX``); the buffers outlive
+# it.  Every context and stream of the device reads them, so a new buffer is filled on the device's
+# ``_NO_TAIL_STREAMS`` stream and the host waits for that fill before any call names it: no program on any stream
+# reads it unfilled.  That stream comes from torch's per-device stream pool (``torch.cuda.Stream``), so other work may
+# share it, and the host then waits for that work too; this wait happens only when a buffer is added (the device's
+# first trimmed eager backward with tokens on the overlapped or L1o route -- the shipped forward names no ``_NO_TAIL``
+# row --, at any world size, and each growth), never in a capture.
+_NO_TAIL: dict[int, list[torch.Tensor]] = {}
+_NO_TAIL_STREAMS: dict[int, torch.cuda.Stream] = {}
+_NO_TAIL_LOCK = threading.Lock()
+
+
+def _no_rows(n_frag: int, device: torch.device, device_index: int) -> torch.Tensor:
+    """An all ``-1`` int32 ``[n_frag, HALO]`` table for a host-cache entry: the first ``n_frag`` rows of the device's
+    largest ``_NO_TAIL`` buffer (a new one, of at least twice the last one's rows, when that is too small, filled
+    before this returns).  Inside a CUDA Graph capture that finds no buffer large enough: the call's own table, filled
+    by a node of the capturing graph (the entry it goes to is the caller capture's own, never cached:
+    :func:`_host_cache_entry`).  On a device other than CUDA: a new table."""
+    if device.type != "cuda":
+        return torch.full((n_frag, HALO), -1, dtype=torch.int32, device=device)
+    bufs = _NO_TAIL.get(device_index)
+    if not bufs or bufs[-1].shape[0] < n_frag:
+        if _capturing():
+            return torch.full((n_frag, HALO), -1, dtype=torch.int32, device=device)
+        with _NO_TAIL_LOCK:
+            bufs = _NO_TAIL.setdefault(device_index, [])
+            if not bufs or bufs[-1].shape[0] < n_frag:
+                rows = max(n_frag, 2 * bufs[-1].shape[0] if bufs else 64)
+                side = _NO_TAIL_STREAMS.get(device_index)
+                if side is None:
+                    side = _NO_TAIL_STREAMS[device_index] = torch.cuda.Stream(
+                        device=device
+                    )
+                with torch.cuda.stream(side):
+                    buf = torch.full((rows, HALO), -1, dtype=torch.int32, device=device)
+                side.synchronize()
+                bufs.append(buf)
+    return bufs[-1][:n_frag]
 
 
 class _HostCacheMiss(RuntimeError):
@@ -871,7 +934,8 @@ class _HostCacheMiss(RuntimeError):
     captured."""
 
 
-# ``active`` while :func:`_graph_run` captures a call on this thread
+# ``active`` while :func:`_graph_run` captures a call on this thread; ``tables`` the cached scaled tail-row tables its
+# body read (:func:`_scaled_tables`), which the graph's entry keeps
 _GRAPH_CAPTURE = threading.local()
 
 
@@ -892,13 +956,17 @@ def _capture_miss() -> None:
 def _host_cache_entry(ctx: Any, key: tuple) -> dict[str, Any]:
     """The host-cache entry of ``ctx`` under ``key``: a filled entry when cached, else an empty one for the caller to
     fill.  Host state (an entry and its all ``-1`` device tables) is cached only when built outside a CUDA Graph
-    capture: built inside one, a table holds its values only after a replay, so a capture that failed or was never
-    replayed would leave a cached table whose fill never ran.  So a missing or empty entry inside :func:`_graph_run`'s
-    capture raises :class:`_HostCacheMiss` (:func:`_capture_miss`: the call runs eagerly instead), and inside a capture
-    by the caller it is an empty entry of this call only, never cached: the call builds its state inside the caller's
-    capture (its tables are filled by nodes of the caller's graph, before the launches that read them) and the next
-    call outside a capture builds and caches its own.  Every call of the trimmed path asks here before any exchange,
-    fork or launch, so no miss is raised between a fork and its join."""
+    capture: built inside one, a table may be the call's own (:func:`_no_rows` when no ``_NO_TAIL`` buffer is large
+    enough), which holds its values only after a replay, so a capture that failed or was never replayed would leave a
+    cached table whose fill never ran.  So a missing or empty entry inside :func:`_graph_run`'s capture raises
+    :class:`_HostCacheMiss` (:func:`_capture_miss`: the call runs eagerly instead), and inside a capture by the caller
+    it is an empty entry of this call only, never cached: the call builds its state inside the caller's capture (a
+    table of its own is filled by a node of the caller's graph, before the launches that read it) and the next call
+    outside a capture builds and caches its own.  A filled entry is returned inside any capture too: its tables are
+    the context's and rows of the ``_NO_TAIL`` buffers, which outlive the entry, except the multi call's cached scaled
+    tail-row tables, which die with the entry: a capture by the caller never reads them, and :func:`_graph_run` keeps
+    those its capture read (:func:`_scaled_tables`).  Every call of the trimmed path asks
+    here before any exchange, fork or launch, so no miss is raised between a fork and its join."""
     hit = _HOST_CACHE.get(id(ctx))
     cached = hit is not None and hit[0] is ctx
     entry = hit[1].get(key) if cached else None
@@ -919,12 +987,15 @@ def _host_cache_entry(ctx: Any, key: tuple) -> dict[str, Any]:
 def cake_causal_conv1d_nondet_train_kcp_host_cache_clear() -> int:
     """Drop the trimmed host path's per-context cache; returns the number of contexts dropped.
 
-    A graph that the caller captured (``torch.cuda.graph`` around a call) while the call's host state was cached
-    reads the cached all ``-1`` tables, and only this cache keeps them alive: do not replay such a graph after this
-    clear, or after the cache dropped the context (it keeps the ``HOST_CACHE_MAX`` = 64 most recently added contexts;
-    a call on a cached context does not refresh it).  The cached tables are filled on the stream of the eager call
-    that built them, and a call on another stream reads them without waiting for that fill: using one context from
-    several streams at once is not supported yet."""
+    The cache keeps the ``HOST_CACHE_MAX`` = 64 most recently added contexts (a call on a cached context does not
+    refresh it); a dropped context's next eager call builds its host state again.  A captured graph reads no device
+    memory that only this cache keeps: the context's tables belong to the context, the all ``-1`` tables to the
+    device's ``_NO_TAIL`` buffers (:func:`_no_rows`, never freed, filled before any call names them), and a multi
+    call's scaled tail-row tables are made by a capture of the caller for itself, and kept by the graph's entry when
+    ``graph="replay"`` reads cached ones (or made by its capture, in the graph's pool, when the cached entry has none
+    for the call's tensor count: :func:`_scaled_tables`).  So a graph captured around a call (the caller's
+    ``torch.cuda.graph`` or ``graph="replay"``) stays valid after this clear or an eviction while its context lives,
+    and one context may be used from several streams."""
     n = len(_HOST_CACHE)
     _HOST_CACHE.clear()
     return n
@@ -936,7 +1007,8 @@ def _side_stream(
     """The stream of an overlapped backward's head programs and exchange issue: the device's high-priority side
     stream when the call exchanges (``world_size > 1``) and runs the overlapped pair, else ``None`` (the current
     stream).  The caller allocates the buffers the side stream fills on the current stream, then forks
-    (:func:`_fork`)."""
+    (:func:`_fork`), except a multi call's scaled tail-row tables, which the side stream makes itself
+    (:func:`_scaled_tables`)."""
     if not (_BWD_STREAMS and overlapped and int(ctx.world_size) > 1):
         return None
     return _device_stream(device, 0)
@@ -1126,7 +1198,8 @@ def _dyn_host(
     ``world_size``: the call's context-parallel world size (:func:`dyn_plan`'s context-parallel unit table, and with
     ``arch`` its measured parts).  ``form``: the call's ``(entry, layout)`` (:func:`_bwd_form`; ``None`` takes no
     per-form key).  A call on a key of the L1o route table (:func:`kcp_jit.l1o_route`, with ``form`` for its per-form
-    keys; never a ``pair`` call) gets the one-program backward's state instead (:func:`_l1o_host`, ``"l1o": True``)."""
+    keys; never a ``pair`` call) gets the one-program backward's state instead (:func:`_l1o_host`, ``"l1o": True``).
+    The all ``-1`` table is rows of the device's ``_NO_TAIL`` buffers (:func:`_no_rows`)."""
     if not pair:
         reserve = l1o_route(
             arch, _loader.sm_count(device_index), world_size, S, C, form=form
@@ -1154,7 +1227,7 @@ def _dyn_host(
         "layout": dyn_workspace_layout(_loader.MODULES[main], C, p["n_tiles"], p["L"]),
         "tile_words": DYN_TILE_WORDS * p["n_tiles"],
         "scalars": {key: p[key] for key in ("M", "NL", "P", "L", "n_ctas")},
-        "no_tail": torch.full((n_frag, HALO), -1, dtype=torch.int32, device=device),
+        "no_tail": _no_rows(n_frag, device, device_index),
         "halo": halo,
     }
 
@@ -1173,8 +1246,8 @@ def _l1o_host(
     """The L1o route's host state of a call (a key of :data:`kcp_jit.L1O_ROUTE`, or of :data:`kcp_jit.L1O_ROUTE_FORMS`
     in a listed call form): the one-program backward's (kind ``kcp_bwd``) launch plans over :func:`_bwd_grid` with
     ``reserve`` SMs left free, its plan scalars and accumulator layout, the all ``-1`` table it runs with as
-    ``tail_row_off`` (it writes every row, as at a document end), and the tail-row program's launch plan as in
-    :func:`_dyn_host` (``None`` when the rank receives no tail row)."""
+    ``tail_row_off`` (it writes every row, as at a document end; :func:`_no_rows`), and the tail-row program's launch
+    plan as in :func:`_dyn_host` (``None`` when the rank receives no tail row)."""
     names = selected_modules(arch, KCP_BWD, C=C, S=S)
     record = _loader.MODULES[names[0]]
     scalars = plan(S, C, n_frag, geometry=record["grid_rule"]["geometry"], legacy=True)
@@ -1200,7 +1273,7 @@ def _l1o_host(
         ),
         "layout": _accumulator_layout(record, C, scalars["n_ch_tiles"]),
         "scalars": _scalars(scalars),
-        "no_tail": torch.full((n_frag, HALO), -1, dtype=torch.int32, device=device),
+        "no_tail": _no_rows(n_frag, device, device_index),
         "halo": halo,
     }
 
@@ -1577,7 +1650,11 @@ def cake_causal_conv1d_nondet_train_kcp_graph_cache_clear() -> int:
     hangs while such a graph is alive).  Call this before destroying the process group when ``graph="replay"`` (keyword or test knob) was used, and
     whenever the operands of a key are gone for good to release its pool.  The knob and ``GRAPH_STATS`` are left as they are.
     The pre-zeroed workspaces those graphs held return to the package at its next eager refill, not here, and their
-    memory stays in the package's own memory pool."""
+    memory stays in the package's own memory pool.  Dropping a graph frees its pool and the tables its entry pins
+    without waiting for a replay still in flight, and so does the eviction of the oldest key past ``GRAPH_CACHE_MAX``:
+    when more than one stream uses the package, synchronize every stream that may still replay these graphs before
+    calling this and before a call with a new key (with one stream, stream order covers it; a known limit, as
+    before)."""
     n = len(_GRAPHS)
     _GRAPHS.clear()
     return n
@@ -1609,6 +1686,7 @@ def _graph_run(
     LAST_CALL.pop(kind, None)  # the body records afresh
     if entry is not None and entry.seen > 0 and entry.disabled is None:
         g = torch.cuda.CUDAGraph()
+        _GRAPH_CAPTURE.tables = []  # the cached tables the body hands over (:func:`_scaled_tables`)
         try:
             _GRAPH_CAPTURE.active = True
             try:
@@ -1616,6 +1694,7 @@ def _graph_run(
                     result = body()
             finally:
                 _GRAPH_CAPTURE.active = False
+                held, _GRAPH_CAPTURE.tables = tuple(_GRAPH_CAPTURE.tables), []
         except _HostCacheMiss:
             pass  # the eager call below builds the host state; a later call of the key captures
         except Exception as exc:  # noqa: BLE001 - the failure is recorded; the call runs eagerly below
@@ -1625,9 +1704,10 @@ def _graph_run(
             g.replay()
             entry.graph, entry.result = g, result
             entry.record = LAST_CALL.pop(kind, {})
-            # the graph holds the addresses of the context's cached host-path tensors (tail tables): keep them alive
-            # past a host-cache clear or eviction (pins[0] is the context)
-            entry.pins += (_HOST_CACHE.get(id(entry.pins[0])),)
+            # the graph reads the context's tables (pins[0] is the context), rows of the _NO_TAIL buffers (never
+            # freed), tables made inside the capture (its own pool) and the cached scaled tail-row tables the body
+            # handed over (no second lookup): the pins keep those past a host-cache clear or eviction
+            entry.pins += held
             entry.seen += 1
             GRAPH_STATS["capture"] += 1
             LAST_CALL[kind] = {
@@ -1896,8 +1976,9 @@ def _fwd_host(
     architecture, of the multi entry's sets with ``multi``; both kept in the entry): the validated ``cu`` /
     ``hist_index`` / ``hist_row_off`` tables, the halo splits, the send slice (:func:`_send_slice`), the main
     program's record, its plan scalars, grid and counter words, the loaded module with its argument plan, and for the
-    overlapped ``kcp_fwd`` form the main program's all ``-1`` ``no_hist`` table (:func:`_fwd_main` ``deferred``; made
-    at any world size, since the call takes the deferred launch whenever its exchange returns work)."""
+    overlapped ``kcp_fwd`` form the main program's all ``-1`` ``no_hist`` table (:func:`_fwd_main` ``deferred``;
+    :func:`_no_rows`; named at any world size, since the call takes the deferred launch whenever its exchange returns
+    work)."""
 
     S, C, x_flat = _tokens(x, "x_local", device=device)
     w = _weight(weight, C, device=device)
@@ -1966,11 +2047,9 @@ def _fwd_host(
                 fresh["launch"] = _launch_plan(name, grid, device_index)
                 if overlap:
                     # the overlapped kcp_fwd main program's all -1 hist_row_off (:func:`_fwd_main` ``deferred``),
-                    # made with the entry, so that the call builds no host state between its exchange and the wait;
+                    # named with the entry, so that the call builds no host state between its exchange and the wait;
                     # at any world size: the deferred launch follows the exchange's work, not the context's ranks
-                    fresh["no_hist"] = torch.full(
-                        (n_frag, HALO), -1, dtype=torch.int32, device=device
-                    )
+                    fresh["no_hist"] = _no_rows(n_frag, device, device_index)
             fresh["scalars"] = _scalars(scalars)
             fresh["device_index"] = device_index
         e.update(fresh)
@@ -2058,10 +2137,10 @@ def _fwd_main(
     """Launch the main forward program of a call with ``S > 0`` (no wait).  The single-rank ``fwd`` route program
     (``e["sr"]``) reads no history row: it writes every fragment as a document of its own, taking its token chunks
     from ``counters``.  The ``kcp_fwd`` program reads ``hist`` through the context's ``hist_row_off``; ``deferred``
-    (the overlapped forward's main launch, before the exchange's wait): the entry's all ``-1`` ``no_hist`` table (made
-    by :func:`_fwd_host` with the entry) as ``hist_row_off`` and ``x`` as the (unread) pool, so it reads no received
-    row and writes a continuing fragment's first rows as at a document start (:func:`_fwd_repair` writes them again
-    after the wait); ``hist`` is then not used."""
+    (the overlapped forward's main launch, before the exchange's wait): the entry's all ``-1`` ``no_hist`` table
+    (named by :func:`_fwd_host` with the entry, :func:`_no_rows`) as ``hist_row_off`` and ``x`` as the (unread) pool,
+    so it reads no received row and writes a continuing fragment's first rows as at a document start
+    (:func:`_fwd_repair` writes them again after the wait); ``hist`` is then not used."""
     values: dict[str, Any] = {
         "x": x_flat,
         "w": w,
@@ -3223,33 +3302,66 @@ def _unpack(recv: torch.Tensor, widths: list[int]) -> list[torch.Tensor]:
     return blocks
 
 
-def _halos_in_place(
-    calls: list[tuple], recv: torch.Tensor, device: torch.device
-) -> None:
-    """The tail-row programs of an overlapped multi call whose ``n`` tensors share one width ``C``, after the wait.
-    Row ``r`` of tensor ``i`` sits at element ``(r * n + i) * C`` of the packed receive pool, so tensor ``i`` reads
-    the pool from element ``i * C`` with its tail-row table scaled by ``n`` (no copy; the program addresses
-    ``dpre_tail + row * C`` and needs a contiguous pool).  The scaled tables are made on the current stream once per
-    host-cache entry and calling stream, so a table is read only on the stream that allocated it and on streams
-    forked from it and joined back before its next launch: when the entry is dropped, the allocator reuses the
-    table only after those reads (inside a CUDA-graph capture they are made for the call only: a captured table
-    holds its values only after a replay).  Then the first program runs on the current stream and the others on
-    the device's streams 1 .. n - 1, forked from it and joined back (the pool, allocated on the caller's stream
-    before the side stream's fork, lives until the caller's stream joins the side stream)."""
+def _scaled_tables(calls: list[tuple], device: torch.device) -> list[torch.Tensor]:
+    """The tail-row tables of an overlapped multi call whose ``n`` tensors share one width, scaled by ``n`` for
+    :func:`_halos_in_place`: one per host-cache entry and tensor count ``n`` (tensors of one width share a cached
+    entry; inside a caller's capture without cached host work each tensor has its own entry).  The current stream is
+    always the device's side stream (slot 0, :func:`_side_stream`), and the call makes them on it before the
+    exchange's wait, so the exchange hides them.  Eagerly a table is made once per entry and ``n`` and cached in it
+    (``tail_row_off_x<n>@<side stream>``); eager calls read it only on the side stream and on streams 1 .. n - 1
+    forked from it and joined back, so when the entry is dropped the allocator reuses the table only after those
+    reads.  Inside :func:`_graph_run`'s capture a table cached for this ``n`` is read and handed to the graph's entry
+    (``_GRAPH_CAPTURE.tables``, added to its pins after the capture): the graph records no node for it, its replays
+    read it, and the pins keep it past a host-cache clear or eviction (without a second lookup) until the graph's
+    entry is dropped (:func:`cake_causal_conv1d_nondet_train_kcp_graph_cache_clear` or the eviction of the oldest
+    key past ``GRAPH_CACHE_MAX``, neither of which waits for a replay still in flight).  When the cached entry has no
+    table for this ``n``, the capture makes its own: three nodes of the package's graph, kept by the graph's private
+    pool and not cached.  The entry's key holds neither ``n`` nor the call's widths (:func:`_bwd_host`), so another
+    eager multi call may have built it without this table: one of this width with another tensor count, or a
+    mixed-width one with a tensor of this width, which makes no scaled table (``in_place`` false in
+    :func:`_kcp_backward_multi`).  That happens after the host cache dropped the entry following the key's eager call,
+    or when the key's first call ran inside a capture by the caller, which caches no table.  Inside a capture by the
+    caller a cached table is never read (the caller's
+    graph cannot keep it alive): the call makes its own, filled by nodes of the caller's graph (three per entry, so
+    three with cached host work and ``3 n`` without) and kept by the graph's pool, and caches nothing."""
     n = len(calls)
-    capturing = torch.cuda.is_current_stream_capturing()
-    current = torch.cuda.current_stream(device)
+    capturing = _capturing()
+    own = capturing and getattr(_GRAPH_CAPTURE, "active", False)
+    key = f"tail_row_off_x{n}@{torch.cuda.current_stream(device).cuda_stream:x}"
+    made: dict[int, torch.Tensor] = {}
     tables = []
     for call in calls:
         e = call[8]
-        key = f"tail_row_off_x{n}@{current.cuda_stream:x}"
-        table = e.get(key)
+        table = made.get(id(e))
         if table is None:
-            t = e["tail_row_off"]
-            table = torch.where(t >= 0, t * n, t)
-            if not capturing:
-                e[key] = table
+            table = e.get(key) if own or not capturing else None
+            if table is None:
+                t = e["tail_row_off"]
+                table = torch.where(t >= 0, t * n, t)
+                if not capturing:
+                    e[key] = table
+            elif own:
+                _GRAPH_CAPTURE.tables.append(table)
+            made[id(e)] = table
         tables.append(table)
+    return tables
+
+
+def _halos_in_place(
+    calls: list[tuple],
+    recv: torch.Tensor,
+    device: torch.device,
+    tables: list[torch.Tensor],
+) -> None:
+    """The tail-row programs of an overlapped multi call whose ``n`` tensors share one width ``C``, after the wait, on
+    the device's side stream.  Row ``r`` of tensor ``i`` sits at element ``(r * n + i) * C`` of the packed receive
+    pool, so tensor ``i`` reads the pool from element ``i * C`` with its tail-row table scaled by ``n`` (``tables``,
+    :func:`_scaled_tables`; no copy: the program addresses ``dpre_tail + row * C`` and needs a contiguous pool).  The
+    first program runs on the current stream and the others on the device's streams 1 .. n - 1, forked from it and
+    joined back (the pool, allocated on the caller's stream before the side stream's fork, lives until the caller's
+    stream joins the side stream)."""
+    n = len(calls)
+    current = torch.cuda.current_stream(device)
     streams = [current] + [_device_stream(device, i) for i in range(1, n)]
     for stream in streams[1:]:
         stream.wait_stream(current)
@@ -3663,13 +3775,17 @@ def _kcp_backward_multi(
             in_place = len(calls) > 1 and len({c[1] for c in calls}) == 1
             caller = torch.cuda.current_stream(device)
             with torch.cuda.stream(side):
+                # an in-place call's scaled tail-row tables before the wait, so the exchange hides them: cached, made
+                # and cached eagerly, or made as nodes of the capturing graph (a caller's capture, or the package's
+                # own when the cached entry has none for this tensor count: :func:`_scaled_tables`)
+                tables = _scaled_tables(calls, device) if in_place else None
                 if work is not None:
                     work.wait()
                 if any(c[8]["dyn"] is not None and c[8]["dyn"].get("l1o") for c in calls):
                     # the L1o route's one-program backwards write the rows the tail-row programs write again; with
                     # a key tensor in the call the non-key tensors' tail-row programs wait here too (less overlap)
                     side.wait_stream(caller)
-                _multi_after_wait(calls, recv, tails, device, in_place=in_place)
+                _multi_after_wait(calls, recv, tails, device, in_place=in_place, tables=tables)
     finally:
         _join_side(side, device)
     if side is not None:
@@ -3687,13 +3803,15 @@ def _multi_after_wait(
     device: torch.device,
     *,
     in_place: bool,
+    tables: Optional[list[torch.Tensor]] = None,
 ) -> None:
     """The launches of a multi backward after the exchange's wait, on the current stream: with ``in_place`` (more than
-    one tensor of one width, on the side stream) the tail-row programs read the received pool in place
-    (:func:`_halos_in_place`); otherwise each tensor's tail rows (the received pool ``recv`` cut per tensor, or
-    ``tails`` with one rank) go to its tail-row program, or to its one-program backward when it is not overlapped."""
+    one tensor of one width, on the side stream) the tail-row programs read the received pool in place with the
+    scaled tail-row ``tables`` (:func:`_halos_in_place`, :func:`_scaled_tables`); otherwise each tensor's tail rows
+    (the received pool ``recv`` cut per tensor, or ``tails`` with one rank) go to its tail-row program, or to its
+    one-program backward when it is not overlapped."""
     if in_place:
-        _halos_in_place(calls, recv, device)
+        _halos_in_place(calls, recv, device, tables)
         return
     if recv is not None:
         tails = _unpack(recv, [c[1] for c in calls]) if len(calls) > 1 else [recv]

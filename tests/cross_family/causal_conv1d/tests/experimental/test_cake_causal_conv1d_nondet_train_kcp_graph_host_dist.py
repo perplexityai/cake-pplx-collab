@@ -13,12 +13,15 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-The trimmed host path's state and CUDA Graph captures (from 0.2.27): the host-cache entry of a call and its all ``-1``
-device tables (the overlapped backward's ``no_tail`` of ``kcp._dyn_host`` / ``kcp._l1o_host``, the overlapped
-forward's ``no_hist``, made by ``kcp._fwd_host`` with the entry) are cached only when built outside a capture.  In the
-package's own capture (``kcp._graph_run``) a call whose entry is missing raises ``kcp._HostCacheMiss`` before any
-exchange, so the capture is dropped and the call runs eagerly; in a capture by the caller (``torch.cuda.graph``
-around a call) the call builds an entry of its own that is not cached (``kcp._host_cache_entry``).
+The trimmed host path's state and CUDA Graph captures (from 0.2.27): the host-cache entry of a call is cached only
+when built outside a capture.  Its all ``-1`` device tables (the overlapped backward's ``no_tail`` of
+``kcp._dyn_host`` / ``kcp._l1o_host``, the overlapped forward's ``no_hist``, named by ``kcp._fwd_host`` with the
+entry) are rows of the device's ``kcp._NO_TAIL`` buffers, which live as long as the process and are filled before any
+call names them (``kcp._no_rows``); only a call inside a capture that finds no buffer large enough makes its own
+table, filled by a node of that graph.  In the package's own capture (``kcp._graph_run``) a call whose entry is
+missing raises ``kcp._HostCacheMiss`` before any exchange, so the capture is dropped and the call runs eagerly; in a
+capture by the caller (``torch.cuda.graph`` around a call) the call builds an entry of its own that is not cached
+(``kcp._host_cache_entry``).
 
 Rows: one and two ranks (W 1 / W 2 over NCCL), single calls (one tensor) and multi calls (two tensors of one width),
 each with the L1o state forced on every backward call (``kcp.l1o_route`` returns the architecture's reserve) and with
@@ -60,10 +63,11 @@ PyTorch's BF16 naive convolution.  The spy also checks the route: the L1o state 
 
 What each part catches: (i) and (iii) fail when the miss is not raised inside the package's capture (the call would
 capture with its state built inside it: events eager, capture, ... and a build inside a capture), (iii) also when only
-a dropped context raises; (ii) when a failed capture leaves a cached table whose fill never ran; (iv) when a call in
-the caller's capture caches its entry (the cached-entry check; the eager call would then read a table filled only by
-a node of the never-replayed graph); (v) when ``no_hist`` is not made with the entry (the refilled entry has none, and
-a table made at the capture would be made between the exchange and its wait: the capture would fail and fall back).
+a dropped context raises; (ii) when a failed capture leaves a cached entry behind (the events and fallback checks;
+its table check reads all ``-1`` whenever the device's ``_NO_TAIL`` buffer already holds the rows, and guards only a
+table the call had to make inside the capture); (iv) when a call in the caller's capture caches its entry (the
+cached-entry check; its table check guards, as in (ii), only a table made inside the capture); (v) when ``no_hist``
+is not named with the entry (the refilled entry has none before the capture).
 
 Launch forms as the deterministic suite: ``torch.multiprocessing`` (skipped with fewer than ``W`` visible devices) or
 one process per Slurm task (``SLURM_NTASKS == W``).  Skipped until the exporter renders the package.
