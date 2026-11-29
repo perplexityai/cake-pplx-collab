@@ -46,8 +46,11 @@ sum from +0.0, the caller's
 |x_p|)`` of the exact sum (``n`` the additions, ``gamma_n = n u / (1 - n u)``,
 ``u = 2^-24``), no addition flushing a subnormal.  The grid adds them once
 every unit has stored its sums; the after-loop records ``dynr_late_cf``
-(``cake_jit.BWD_SLAB_FOLD_AT_OVERRIDES``) add a slab's partials in the CTA
-that ran the slab's last unit, after its unit loop, with no grid-wide wait.
+(``cake_jit.BWD_SLAB_FOLD_AT_OVERRIDES``) and ``dynr_os_late_cf_w3``
+(``cake_jit.BWD_SLAB_ARRIVAL_OVERRIDES``: B200 at hidden 5120 on the
+``bwd_finish`` route, where the CTA's spare warp 3 makes each unit's arrival
+on the slab's count) add a slab's partials in the CTA that ran the slab's
+last unit, after its unit loop, with no grid-wide wait.
 On SM107 with
 ``accumulation="fp32"`` the column slab runs its reduction form instead
 (``cake_jit.BWD_SLAB_DFN``): each unit adds
@@ -81,7 +84,9 @@ routes ``fwd_prepare_handoff`` (the standard forward with the collapse
 ``fwd_collapse__pi_pn``: ``U`` from ``pre_in``, ``pre_next`` written beside
 it) and ``bwd_finish_handoff`` (the standard backward with the token-owner
 forms ``bwd_token__<form>_ho``: ``dpre_next`` into the coefficient VJP,
-``dpre_in`` out), and the standalone collapse routes ``collapse_forward`` /
+``dpre_in`` out; its column slab runs ``dynr_os`` where the standard one runs
+its warp-3 arrival copy: ``cake_jit.BWD_SLAB_ARRIVAL_KINDS``), and the
+standalone collapse routes ``collapse_forward`` /
 ``collapse_backward`` (no workspace; on SM107 the three collapse records are
 that architecture's own forms: ``fwd_collapse__m2_pi_pn``, ``collapse_fwd__m2``,
 ``collapse_bwd__vjpwa_pfq2``; ``collapse_forward`` runs ``collapse_fwd__m2``
@@ -1069,8 +1074,9 @@ _CALL_VALUES: dict[str, tuple[str, ...]] = {
 # same region, exactly like the source launcher binds an unused parameter.  The
 # backward's atomic fn split takes the transposed layout only; the column slab's
 # fold stores its per-chunk ``dfn`` sums in ``dfn_slot`` and counts the grid's
-# finished units and CTAs in ``slab_cnt`` (its after-loop form ``dynr_late_cf``
-# counts each slab's arrived units there, one word per slab); its reduction form (sm_107a,
+# finished units and CTAs in ``slab_cnt`` (its after-loop forms ``dynr_late_cf``
+# and ``dynr_os_late_cf_w3`` count each slab's arrived units there, one word per
+# slab); its reduction form (sm_107a,
 # ``cake_jit.BWD_SLAB_DFN``) binds neither.
 _FWD_WORKSPACE_VALUES = (
     ("fnp", "fnp"),
@@ -2124,14 +2130,17 @@ def _backward_finish(
     # one-size chunks, or its slab-fastest _os copy where bwd_slab_order names
     # "slab", each as its late-draw _late copy where bwd_slab_draw names "late",
     # and dynr_late as its after-loop _cf copy where bwd_slab_fold_at names
-    # "cta_end"; no two-size lpt record ships)
+    # "cta_end"; dynr_os as its warp-3 arrival copy _late_cf_w3 where
+    # bwd_slab_arrival names "w3" on bwd_finish, the handoff backward never; no
+    # two-size lpt record ships)
     # describes the ``[T, 4, H]`` tensors as ``[T, 4H]``, reads the first
     # ``T`` rows of the padded ``dz'`` record, draws its work units from the
     # workspace's self-resetting ticket word, stores each unit's FP32
     # dfn sums in its chunk's slots, folds the slots into dfn across the grid once
     # every unit is done (the self-resetting slab_cnt words count the units and
-    # the CTAs; the after-loop _cf copy folds each slab in the CTA that ran the
-    # slab's last unit, its own slab_cnt word counting the slab's units) and
+    # the CTAs; the after-loop _cf copies fold each slab in the CTA that ran the
+    # slab's last unit, its own slab_cnt word counting the slab's units, which
+    # spare warp 3 adds in the _w3 copy) and
     # folds dscale / dbase from the token owner's rows.  Its
     # reduction form (sm_107a with accumulation="fp32" outside
     # torch.use_deterministic_algorithms(True): cake_jit.BWD_SLAB_DFN) adds each
@@ -2199,7 +2208,9 @@ def _backward_finish(
 # ``pre_next``; its backward takes the gradient of ``pre_next`` from its
 # consumer (``dpre_next``) for the coefficient VJP and returns the gradient of
 # ``pre_in`` (``dpre_in``).  The routes are the standard routes with the
-# collapse and the token-owner forms of the handoff (``cake_jit.HANDOFF_KINDS``);
+# collapse and the token-owner forms of the handoff (``cake_jit.HANDOFF_KINDS``),
+# the backward's without the column slab's warp-3 arrival copy of ``dynr_os``
+# (``cake_jit.BWD_SLAB_ARRIVAL_KINDS``);
 # ``fwd_recompute``, ``fwd_finish`` and ``backward_prepare`` serve both
 # contracts.  The standalone collapse runs ``(X, pre_in) -> U`` and its VJP
 # alone (the final collapse before the model's head).
