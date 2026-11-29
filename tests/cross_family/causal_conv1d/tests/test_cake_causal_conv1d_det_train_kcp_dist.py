@@ -60,7 +60,8 @@ and the dynamic program and, where a static range covers C = 576 (sm_100a and sm
 zigzag at W = 16 / 32 / 64 (at W = 64 a document of 128 fragments, and documents of one- and two-token fragments
 whose history comes from up to three predecessor ranks).
 Two launch forms (as ``tests/experimental/test_cake_kda_det_train_kcp_dist.py``):
-``torch.multiprocessing`` (``pytest``: skipped when fewer than ``W`` CUDA devices are visible) and one process per Slurm
+``torch.multiprocessing`` (``pytest``: skipped when fewer than ``W`` CUDA devices are visible; the ranks join a store
+that the launching process holds, ``_free_port`` / ``_init_group``) and one process per Slurm
 task (``SLURM_NTASKS == W``; the rendezvous from ``MASTER_ADDR`` / ``MASTER_PORT``; rows of another ``W`` are skipped
 under a multi-task step).  The ``ROWS_SCALE`` rows run in a multi-node Slurm step of ``W`` tasks.
 """
@@ -68,6 +69,8 @@ under a multi-task step).  The ``ROWS_SCALE`` rows run in a multi-node Slurm ste
 from __future__ import annotations
 
 import contextlib
+import datetime
+import errno
 import gc
 import json
 import os
@@ -369,9 +372,7 @@ def _run_rank(
     torch.cuda.set_device(device)
     lengths, _w, layout, C = _floor_row(row, conv_kcp._device_arch(device))
     if not dist.is_initialized():
-        os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
-        os.environ.setdefault("MASTER_PORT", str(port))
-        dist.init_process_group("nccl", rank=rank, world_size=W, device_id=device)
+        _init_group(rank, W, device, port)
     group = dist.group.WORLD
     part, cu = _partition(plan.cake_kda_det_train_kcp_partition, lengths, W, layout)
     ctx = plan.cake_kda_det_train_kcp_build_context(
@@ -777,10 +778,56 @@ def _spawn_entry(rank: int, W: int, row, port: int, result_dir: str) -> None:
             dist.destroy_process_group()
 
 
+# The rendezvous of the torch.multiprocessing form.  ``_free_port`` makes the ranks' TCPStore in the launching process,
+# so its listening socket holds the port from the moment the number exists until the next ``_free_port`` call: no
+# other socket of the node can take the port in between (a probe socket closed before rank 0 listened left that window
+# open: EADDRINUSE at rank 0's store).  The spawned ranks join that store as clients (``_init_group``);
+# ``STORE_PORT_ENV`` names the held port to them.
+STORE_PORT_ENV = "CAKE_KCP_TEST_STORE_PORT"
+_HELD_STORE: list = []
+
+
 def _free_port() -> int:
+    """The port of a TCPStore server that this process makes and holds (it replaces the one the previous call made);
+    ranks spawned from this process with the port join that store (:func:`_init_group`)."""
+    _HELD_STORE.clear()
+    store = dist.TCPStore("127.0.0.1", 0, is_master=True, wait_for_workers=False)
+    _HELD_STORE.append(store)
+    port = int(store.port)
+    os.environ[STORE_PORT_ENV] = str(port)
+    return port
+
+
+def _init_group(rank: int, W: int, device: torch.device, port: int) -> None:
+    """The rank's NCCL process group: through the store that the launching process holds at ``port`` when the rank
+    was spawned with it (``STORE_PORT_ENV``, :func:`_free_port`); else the ``env://`` rendezvous (the Slurm-task form:
+    ``MASTER_ADDR`` / ``MASTER_PORT`` of the environment, ``127.0.0.1`` / ``port`` where unset)."""
+    if os.environ.get(STORE_PORT_ENV) == str(port):
+        store = dist.TCPStore("127.0.0.1", port, is_master=False)
+        dist.init_process_group(
+            "nccl", store=store, rank=rank, world_size=W, device_id=device
+        )
+        return
+    os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
+    os.environ.setdefault("MASTER_PORT", str(port))
+    dist.init_process_group("nccl", rank=rank, world_size=W, device_id=device)
+
+
+def test_free_port_is_held_until_the_ranks_join() -> None:
+    """``_free_port`` hands out a port that stays taken until the spawned ranks join it: another socket of the node
+    cannot bind it (the window of a probe port closed before rank 0's store listened), a client store at the port
+    reaches the held store, and ``STORE_PORT_ENV`` names the port.  Runs without CUDA."""
+    port = _free_port()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        with pytest.raises(OSError) as err:
+            s.bind(("127.0.0.1", port))
+    assert err.value.errno == errno.EADDRINUSE, err.value
+    client = dist.TCPStore(
+        "127.0.0.1", port, is_master=False, timeout=datetime.timedelta(seconds=60)
+    )
+    client.set("cake_kcp_free_port", "held")
+    assert client.get("cake_kcp_free_port") == b"held"
+    assert os.environ[STORE_PORT_ENV] == str(port)
 
 
 def _supported() -> bool:

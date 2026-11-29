@@ -28,7 +28,7 @@ The following parts are the deterministic KCP package's:
 - the forward, history-row and head programs (this package's copies of the deterministic programs)
 - the halo exchanges
 - the recompute handle
-- graph replay (keys and replay; unlike det, this package never builds or caches its host work inside a capture, see Entry points)
+- graph replay (keys and replay; unlike det, this package never caches host work built inside a capture, and its own `graph="replay"` capture builds no host-cache entry or all -1 table; it makes a multi call's scaled tail-row table only when the cached entry has none for the call's tensor count; see Entry points)
 - the multi-tensor calls
 
 Of the programs, only the backward after the head program differs: it overlaps the halo exchange, and its `dweight`
@@ -82,32 +82,51 @@ The module `kcp` also holds two autograd functions and four explicit calls:
 
 The explicit calls take the keyword `graph="replay"`. It captures each call in a keyed CUDA graph and replays it; a replayed graph does no host work. Call
 `cake_causal_conv1d_nondet_train_kcp_graph_cache_clear()` before
-`torch.distributed.destroy_process_group()`. The eager call computes its
+`torch.distributed.destroy_process_group()`. Dropping a graph does not wait for
+a replay that is still running (a known limit). This call drops every graph. The
+package also keeps at most 64 graph keys and drops the oldest one when a call
+adds a new key. So when more than one stream uses the package, synchronize every
+stream that may still be replaying a graph before that call and before a call
+with a new key (with a single stream, stream order already covers this). The eager call computes its
 context-derived host work once per context and reuses it. The cache holds at most 64
 contexts, and each entry keeps its context alive.
 `cake_causal_conv1d_nondet_train_kcp_host_cache_clear()` empties that cache.
-With `graph="replay"` the package never builds this host work inside its own
-capture: a call that would capture after the cache dropped its context (a clear,
-or a 65th context) runs eagerly and rebuilds it. The next call of the key is
+With `graph="replay"` the package builds no host-cache entry or all -1 table
+inside its own capture (it makes a scaled tail-row table there only in the case
+described below): a call that would capture while its host work is not cached
+(the cache dropped its context: a clear, or a 65th context) runs eagerly and
+rebuilds it. The next call of the key is
 captured if its context is still cached then; a key whose context is dropped
 again before each call keeps running eagerly. Each such dropped capture still
 pays for the capture's setup (a device synchronize) and ends an empty capture.
 Inside your own CUDA graph capture (`torch.cuda.graph` around a call), a call
-whose host work is not cached builds that work for itself only: its tables are
-filled by nodes of your graph, and nothing is cached. So a capture that fails
-or is never replayed leaves no cached table behind. The next call outside a
-capture builds and caches the host work.
+whose host work is not cached builds that work for itself only: a table that it
+makes is filled by nodes of your graph, and nothing is cached. So a capture
+that fails or is never replayed leaves no cached table behind. The next call
+outside a capture builds and caches the host work.
 
-Two limits:
-
-- A graph that you capture around a call whose host work is cached reads the
-  cached all -1 tables, and only the cache keeps them alive. Do not replay such
-  a graph after `cake_causal_conv1d_nondet_train_kcp_host_cache_clear()` or
-  after the cache dropped its context. The cache keeps the 64 most recently
-  added contexts; a call on a cached context does not refresh it.
-- The cached all -1 tables are filled on the stream of the eager call that
-  built them, and a call on another stream reads them without waiting for that
-  fill. Using one context from several streams at once is not supported yet.
+A graph reads no device memory that only the cache keeps. The cached host work
+names the context's own tables and all -1 tables that the package keeps for
+each device as long as the process lives (as the deterministic package does).
+The package fills a new such table, and the host waits for that fill before any
+call uses it (see Rank agreement for when this wait happens). A multi call whose
+tensors share one width also uses scaled tail-row tables that the cache keeps.
+Inside your capture, such a call makes its own scaled tables. With
+`graph="replay"`, the package's graph keeps the cached tables that it reads.
+If the cached entry has no scaled table for the call's tensor count, the
+package's capture makes that table as nodes of its graph, and the graph's
+memory pool keeps it. Multi calls on one context with the same width and
+options share one cached entry, whatever their tensor count. So the entry has
+no such table when another eager multi call built it and no eager call with
+this tensor count and width has run since. That other call has the same width
+and another tensor count, or it mixes widths and has a tensor of this width (a
+call that mixes widths uses no scaled table). This can happen after the cache
+dropped the context following the key's first call. It can also happen when
+the key's first call ran inside your own capture, which caches no table. So
+a graph that you capture around a call stays valid after
+`cake_causal_conv1d_nondet_train_kcp_host_cache_clear()` or after the cache
+dropped its context: keep the context alive while you replay the graph. One
+context can be used from several streams.
 
 ### Mode rules
 
@@ -216,7 +235,11 @@ after it. In a multi call that mixes key and non-key tensors, the side stream
 waits once for all main programs. The non-key tensors' tail-row programs then
 also run after every main program on the caller's stream: the results are the
 same, with less overlap. The caller's stream joins the side stream after the main program. The buffers that the side
-stream fills are allocated on the caller's stream before the fork. The programs
+stream fills are allocated on the caller's stream before the fork, except a multi
+call's scaled tail-row tables: the side stream makes them itself. Eager calls
+read them only on the side stream and on the streams forked from it, and a
+`graph="replay"` graph that captured them reads them at each replay (see the
+known limit in Entry points). The programs
 and their inputs are the same, and each `dx` row comes from the program that
 writes it with one rank.
 
@@ -389,12 +412,22 @@ every captured call zeroes its buffer itself.
 Every rank of a call must pass a context built from the same partition. Each rank must also call the same entry (single or multi) with the same channel counts.
 A check of this agreement runs on the first eager exchange of each (context, phase); the phase is forward or backward. It all-gathers one int64[8] fingerprint per rank over `ctx.group` and compares the fingerprints on the host. On a mismatch, every
 rank raises the same `ValueError` naming the ranks and fields that differ.
-This is the call's only collective beyond the halo exchange and its only host
-sync, once per context and phase.
+This is the call's only collective beyond the halo exchange, once per context
+and phase. An eager backward with tokens that runs the overlapped backward or
+the L1o route has one other host wait, for the fill of a new all -1 table. It
+happens on the device's first such call, and later only when a call needs more
+rows than the device's largest table. A table has one row per fragment of the
+rank, so a call needs as many rows as the rank has fragments. The first table
+has 64 rows, or the call's fragment count when that is more. Each new table has
+the call's fragment count or twice the rows of the last, whichever is more. The wait
+happens at any world size. The shipped
+forward never waits for such a fill. The fill runs on a stream from
+torch's stream pool, so the host also waits for any earlier work on that stream.
 
 - No check is made by later calls on the same context and phase, by recompute with a handle (no exchange) or by graph replays.
 - A first call inside a CUDA-graph capture raises: run one eager call first.
-- With one rank there is no check.
+- With one rank there is no check. The host wait for a new all -1 table's fill
+  still happens.
 
 The fingerprint fields are: protocol, mode, phase, entry and tensor count,
 channels, world size and conv width, a partition hash, and launch form. The

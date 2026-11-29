@@ -52,6 +52,7 @@ import torch.multiprocessing as mp
 
 from tests.test_cake_causal_conv1d_det_train_kcp_dist import (
     _free_port,
+    _init_group,
     _local,
     _partition,
     _requested,
@@ -114,9 +115,7 @@ def _setup(rank: int, W: int, row, port: int, local_id: int):
     device = torch.device("cuda", local_id % max(torch.cuda.device_count(), 1))
     torch.cuda.set_device(device)
     if not dist.is_initialized():
-        os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
-        os.environ.setdefault("MASTER_PORT", str(port))
-        dist.init_process_group("nccl", rank=rank, world_size=W, device_id=device)
+        _init_group(rank, W, device, port)
     part, cu = _partition(plan.cake_kda_det_train_kcp_partition, lengths, W, layout)
     ctx = plan.cake_kda_det_train_kcp_build_context(
         part, dist.group.WORLD, rank, device, conv_kernel_size=WIDTH
