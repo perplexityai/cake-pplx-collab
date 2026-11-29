@@ -384,8 +384,9 @@ any row stride, row chunks included), checked before the other wide twins. A wid
 `wide_min_reduction` (`wide_takes_reduction`); a shorter call takes the
 256-column tile, as in the deterministic package, and so does a call in a
 short-reduction band of `wide_main_bands` (`wide_main_band`: sm_100a, reductions
-448 to 512 of both ops and forward `K` 1024 with at most 1024 rows per group),
-checked before every wide stage. A forward
+448 to 512 of both ops and forward `K` 1024 with at most 1024 rows per group;
+sm_103a, reductions 384 to 512 of both ops, except a forward pass at `K` 448 that
+takes `main_wide_ts33` in row chunks), checked once the wide stage is chosen. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,
 `sm_107a`) as in

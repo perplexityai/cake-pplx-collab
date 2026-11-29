@@ -210,8 +210,9 @@ program needs a reduction of at least its head and tail k steps
 (``wide_min_reduction`` of the architecture and stage, ``wide_takes_reduction``); a
 shorter one takes the 256-column tile.  So does a call in a band of
 ``wide_main_bands`` for the architecture and op (:func:`wide_main_band`: a range of
-reductions and, where the band names it, at most ``max_rows_per_group`` rows per
-group), checked before every wide stage.  On the architectures of
+reductions and, where the band names them, at most ``max_rows_per_group`` rows per
+group, the wide stages it replaces and one launch), checked once the wide stage is
+chosen.  On the architectures of
 ``fwd_lwh_ef_archs`` the forward pass launches the twin of its wide tile that
 releases the last wave of tiles in halves and stores Y with the L2 evict-first
 policy (``main_wide_ef``) when its reduction ``K`` (the columns of x) is at most
@@ -1372,23 +1373,34 @@ def wide_main_band(
     sum_m: int,
     num_groups: int,
     constants: dict[str, Any] | None = None,
+    *,
+    stage: str | None = None,
+    ldc: int | None = None,
 ) -> bool:
-    """Whether a forward pass or data gradient lies in a band of ``wide_main_bands`` for
-    ``arch`` and ``op``, so that it takes the 256-column tile (``main``) in place of its
-    wide stage.
+    """Whether a forward pass or data gradient whose wide stage is ``stage`` lies in a
+    band of ``wide_main_bands`` for ``arch`` and ``op``, so that it takes the 256-column
+    tile (``main``) in place of that stage.
 
     The reduction is ``k`` for ``fwd`` (the forward ``K``) and ``n`` for ``dgrad`` (the
-    dgrad ``N``, ``w.shape[1]``).  A band holds a call whose reduction lies from its
-    ``min_reduction`` to its ``max_reduction`` and, where the band has
-    ``max_rows_per_group``, whose groups average at most that many rows
-    (``sum_m // num_groups``), every end included.  Every element accumulates its k
-    steps in the same order in both tiles, so the band changes no output bit."""
+    dgrad ``N``, ``w.shape[1]``); the output width is ``n`` for ``fwd`` and ``k`` for
+    ``dgrad``.  A band holds a call whose reduction lies from its ``min_reduction`` to
+    its ``max_reduction`` and, where the band has ``max_rows_per_group``, whose groups
+    average at most that many rows (``sum_m // num_groups``), every end included;
+    where the band has ``stages``, whose wide stage is one of them (a band with
+    ``stages`` never holds for ``stage`` None); and, where the band has
+    ``one_launch``, that launches in one piece: :func:`row_chunked` does not hold for
+    ``sum_m`` and the row pitch ``ldc`` of ``out`` (the output width when ``ldc`` is
+    None, a dense ``out``).  Every element accumulates its k steps in the same order
+    in both tiles, so the band changes no output bit."""
     c = constants or host_plan_constants()
-    reduction = k if op == "fwd" else n
+    reduction, width = (k, n) if op == "fwd" else (n, k)
     rows = sum_m // max(num_groups, 1)
+    pitch = width if ldc is None else int(ldc)
     return any(
         int(band["min_reduction"]) <= reduction <= int(band["max_reduction"])
         and rows <= int(band.get("max_rows_per_group", rows))
+        and ("stages" not in band or stage in band["stages"])
+        and not (band.get("one_launch") and row_chunked(sum_m, pitch, c))
         for band in c["wide_main_bands"].get(arch, {}).get(op, ())
     )
 
@@ -1537,21 +1549,20 @@ def select_row_stage(
 ) -> tuple[str, int]:
     """``(stage, tile_n)`` of route ``name`` for ``fwd`` / ``dgrad``: ``main_wide`` with the wide
     tile (``fwd_dgrad_tile_n``) where the route serves it on ``arch``, else ``main`` with
-    ``block_n``, as for a call in a band of ``wide_main_bands`` (``wide_main_band``,
-    checked first); in place of ``main_wide``, first ``main_wide_ts22`` where ``wide_ts22``
+    ``block_n``; in place of ``main_wide``, first ``main_wide_ts22`` where ``wide_ts22``
     holds (``ldc``: the row pitch of ``out``, None for a dense ``out``) or
     ``wide_ts22_box`` holds, and the route serves it on ``arch``; else a data
     gradient takes ``main_wide_ef``
     where ``dgrad_evict_first`` holds, and a forward pass where ``fwd_lwh_ef`` or
     ``fwd_evict_first`` holds, when the route serves that stage on ``arch``; else
     ``main_wide_ts33`` where ``dgrad_wide_ts33`` (a data gradient) or ``fwd_wide_ts33``
-    (a forward pass) holds and the route serves it on ``arch``.  A wide stage whose
-    floor (``wide_min_reduction``) passes the reduction gives way to ``main``."""
+    (a forward pass) holds and the route serves it on ``arch``.  A call in a band of
+    ``wide_main_bands`` for the wide stage so chosen (``wide_main_band``, ``ldc`` as
+    above) takes ``main`` with ``block_n``, and so does a call whose wide stage's floor
+    (``wide_min_reduction``) passes the reduction."""
     c = constants or host_plan_constants()
     tile_n = fwd_dgrad_tile_n(op, n, k, arch, c)
     if tile_n != int(c["block_n"]) and stage_served(name, "main_wide", arch):
-        if wide_main_band(op, n, k, arch, sum_m, num_groups, c):
-            return "main", int(c["block_n"])
         stage = "main_wide"
         if (
             wide_ts22(op, n, k, arch, sum_m, num_groups, c, ldc=ldc)
@@ -1568,6 +1579,8 @@ def select_row_stage(
             or (op == "fwd" and fwd_wide_ts33(k, arch, sum_m, num_groups, c))
         ) and stage_served(name, "main_wide_ts33", arch):
             stage = "main_wide_ts33"
+        if wide_main_band(op, n, k, arch, sum_m, num_groups, c, stage=stage, ldc=ldc):
+            return "main", int(c["block_n"])
         if wide_takes_reduction(op, n, k, arch, stage, c):
             return stage, tile_n
     return "main", int(c["block_n"])

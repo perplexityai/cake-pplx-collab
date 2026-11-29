@@ -440,22 +440,36 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   except one slower B200 call (`N` 64, 128 groups, skewed rows, eager); on
   VR200 it was about 1.5 % slower at `K` 64 and 128 (`fwd`) and `N` 256
   (`dgrad`). Both tiles give the same bits.
-- `fwd` / `dgrad` short-reduction bands (`wide_main_band`), checked before
-  every wide stage: a call whose reduction (`K` of `fwd`, `N` of `dgrad`) lies
-  in a band of `wide_main_bands` for its architecture and op, from the band's
-  `min_reduction` to its `max_reduction`, and whose groups average at most the
-  band's `max_rows_per_group` rows (`sum_m // E`) where the band has one, takes
-  the 256-column tile (`main`) in place of its wide stage. The bands: `sm_100a`
-  `fwd` and `dgrad` at reductions 448 to 512 (`N` and `K` are multiples of 64,
-  so 448 and 512), and `sm_100a` `fwd` at `K` 1024 with at most 1024 rows per
-  group. Timed against the stage each call takes without the bands
+- `fwd` / `dgrad` short-reduction bands (`wide_main_band`), checked once the
+  wide stage is chosen, before its reduction floor: a call whose reduction (`K`
+  of `fwd`, `N` of `dgrad`) lies in a band of `wide_main_bands` for its
+  architecture and op, from the band's `min_reduction` to its
+  `max_reduction`, takes the 256-column tile (`main`) in place of its wide
+  stage, where the band names them only when its groups average at most
+  `max_rows_per_group` rows (`sum_m // E`), its wide stage is one of `stages`
+  and it launches in one piece (`one_launch`: `sum_m` times the row stride of
+  `out` at most `int32_elems`). The bands: `sm_100a` `fwd` and `dgrad` at
+  reductions 448 to 512 (`N` and `K` are multiples of 64, so 448 and 512),
+  `sm_100a` `fwd` at `K` 1024 with at most 1024 rows per group, `sm_103a`
+  `dgrad` at reductions 384 to 512, and `sm_103a` `fwd` at `K` 384, 448 and
+  512, except a `fwd` call at `K` 448 that takes `main_wide_ts33` in row
+  chunks. Timed against the stage each call takes without the bands
   (`main_wide`) on 148-SM `sm_100a`, both row tables, eager and in CUDA
   graphs: `dgrad` at `N` 448 and 512 (11 shapes: `K` 4096 and 8192, 2 to 64
   groups, 1024 to 131072 rows per group, balanced and skewed rows), `fwd` at
   `K` 448 and 512 (3 shapes: `N` 4096, 8 and 16 groups, 8192 and 16384 rows
   per group) and at `K` 1024 with 512 rows per group (one shape: `N` 4096, 64
   groups). `main` was faster beyond the A/A noise of the GPU in 118 of the
-  120 timed groups, and no group was slower. Both tiles give the same bits.
+  120 timed groups, and no group was slower. Timed against the stage each call
+  takes without the bands (`main_wide_ts33` or `main_wide`) on 152-SM
+  `sm_103a`, both row tables, eager and in CUDA graphs: 29 shapes at
+  reductions 384, 448 and 512 (output widths 2048 and 4096, 8 to 128 groups,
+  512 to 131072 rows per group, one launch and row chunks, a dense and a
+  row-padded `out`). `main` was faster beyond the A/A noise of the GPU in 199
+  of the 232 timed groups; one group was slower, a `fwd` call at `K` 448 in row
+  chunks of `main_wide_ts33` (128 groups of 4096 rows), which keeps that
+  stage. A second timing of the other calls found `main` faster in 198 of 224
+  groups and no group slower. Both tiles give the same bits.
 - `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
   checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item
@@ -553,6 +567,9 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   `fwd_wide_ts33_max_rows` rows (the down projection over many experts), or
   when `K` is from the architecture's `fwd_wide_ts33_short_k_min` to its
   `fwd_wide_ts33_short_k` (512 to 1024 on `sm_103a`) at any rows per group.
+  A call in a short-reduction band (above) takes `main` instead, so on
+  `sm_103a` both ops take the twin from a reduction of 576 (and a `fwd` call
+  at `K` 448 in row chunks).
   On `sm_103a` the twin was faster or level at every timed shape with 8 to 16
   k steps per item (a reduction of 512 to 1024) and slower with 4 (a
   reduction of 256), so a shorter reduction keeps `dgrad_wide_ts33_min_rows`
