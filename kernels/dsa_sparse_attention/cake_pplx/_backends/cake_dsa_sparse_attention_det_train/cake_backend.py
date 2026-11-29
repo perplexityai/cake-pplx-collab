@@ -2345,7 +2345,10 @@ def _plan(
     T, S = num_queries, num_kv
     constants: dict[str, Any] = dict(
         indices_offset=indices.storage_offset() % POINTER_GRANULE,
-        idx_stride=int(indices.stride(0)),
+        # one row (T == 1) is read at its top-k width whatever its stride (the rule of _index_storage_alias):
+        # its stride addresses no other row, and a multiple of four (0 for an ``expand(1, -1)`` view) would
+        # select the 16-byte index scan, whose last quad reaches past a top-k that is not a multiple of four
+        idx_stride=int(indices.stride(0)) if T > 1 else topk,
         k_rope_stride=int(k_rope.stride(0)),
         k_rope_offset=0,  # k_rope starts vector aligned (validated)
         num_queries=T,
@@ -4275,7 +4278,10 @@ def _plan_nope(
     T, S = num_queries, num_kv
     constants: dict[str, Any] = dict(
         indices_offset=indices.storage_offset() % POINTER_GRANULE,
-        idx_stride=int(indices.stride(0)),
+        # one row (T == 1) is read at its top-k width whatever its stride (the rule of _index_storage_alias):
+        # its stride addresses no other row, and a multiple of four (0 for an ``expand(1, -1)`` view) would
+        # select the 16-byte index scan, whose last quad reaches past a top-k that is not a multiple of four
+        idx_stride=int(indices.stride(0)) if T > 1 else topk,
         num_queries=T,
         num_kv=S,
         topk=topk,
