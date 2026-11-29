@@ -110,7 +110,8 @@ pair); the 256-wide k tile's weight gradient adds one ordered fp32 tail-reduce
 kernel when the tiles of its last partial wave are split over the clusters, the
 512-wide k tile's finishes its split tail in the same launch (one kernel), and
 a wide forward or data gradient (wide outputs) launches its program once per
-row chunk after 2n - 1 small row-table kernels for n chunks.
+row chunk, each right after the small row-table kernels of its chunk (one for
+the first chunk, two for each later one: 2n - 1 for n chunks).
 Nothing in the plan depends on the group sizes: the grid, the k tile, the tail
 split and the raster follow from host-known scalars (tensor shapes, the SM
 count, the architecture) so a prepared launch is CUDA-graph capturable and
@@ -133,11 +134,14 @@ rows ``[start, start + rows)`` of the row operand and of ``out``
 (``sum_m = rows``, the grid of ``rows``) with its own row table: the caller's
 table less ``start``, clamped to ``[0, rows]`` (an ``[E]`` table as ``offs``
 of the route; an ``m_indptr`` as ``m_begin`` and the ends of the lead twin).
-``launch()`` writes those tables on the device from the caller's table before
-the chunks launch (one clamp per chunk and a subtraction from the second on,
-into buffers the preparation allocates; no host read), so a prepared chunked
-launch and a CUDA graph that captured it follow new ``offs`` as one launch
-does.  Every output element is the same ordered k-step sum of its row
+``launch()`` writes each chunk's table on the device from the caller's table
+right before that chunk launches (one clamp per chunk and a subtraction from
+the second on, into buffers the preparation allocates; no host read), after it
+has resolved the stream workspaces of every chunk: only the first chunk's
+launch separates its table from its kernel, and the later chunks' tables and
+launches queue while that kernel runs, so an eager chunked call keeps the
+device busy as a CUDA graph that captured it does.  A prepared chunked launch
+and such a graph follow new ``offs`` as one launch does.  Every output element is the same ordered k-step sum of its row
 whichever chunk holds it (a row shift changes no bit: the lead twins, row
 tables above), so the chunks give the bits of one launch of the stage over the
 whole call (the tests force chunks where one launch fits and compare the
@@ -2530,9 +2534,10 @@ class CakeMoEGroupedGemmNondetLaunch:
     A forward or data gradient whose output span passes the kernels' 32-bit
     element addressing launches its stage once per row chunk
     (``plan["row_chunks"]``, module docstring, wide outputs): ``launch()``
-    first writes each chunk's row table from the caller's row table on the
-    current stream (``row_tables``: device ops, no host read), then launches
-    the chunks in order.  The row-table buffers are owned by the prepared
+    resolves the stream workspaces of every chunk first, then launches the
+    chunks in order, each right after it writes that chunk's row table from the
+    caller's row table on the current stream (``row_tables``: device ops, no
+    host read).  The row-table buffers are owned by the prepared
     launch (``workspaces``) as the composed scratch is, with the same rules:
     one prepared chunked launch must not be in flight on two streams at once,
     it must be kept alive while any graph that captured it may replay, and
@@ -2573,7 +2578,7 @@ class CakeMoEGroupedGemmNondetLaunch:
     # gradient, else with ``out.copy_``); None otherwise.
     copy_from: torch.Tensor | None = field(default=None, repr=False)
     row_copy: _RowCopy | None = field(default=None, repr=False)
-    # A wide forward or data gradient: the row table of each row chunk, written before the launches.
+    # A wide forward or data gradient: the row table of each row chunk, written right before its launch.
     row_tables: tuple[_RowChunkTable, ...] = field(default=(), repr=False)
 
     @property
@@ -2614,28 +2619,16 @@ class CakeMoEGroupedGemmNondetLaunch:
             _alert_not_deterministic(entry)
         if self.zero_fill:
             self.out.zero_()
-        for table in self.row_tables:
-            table.fill()
         with tvm_ffi.use_torch_stream():
-            for item in self.launches:
-                arguments: tuple | list[Any] = item.arguments
-                if item.workspace_slots:
-                    bound = list(item.arguments)
-                    kept = _keeps_workspaces(self.device_index)
-                    for position, kind, size in item.workspace_slots:
-                        bound[position] = _launch_workspace(
-                            kind, self.out.device, self.device_index, kept, size
-                        )
-                    if item.split_slots:
-                        sched, c0, c1 = item.split_slots
-                        if kept:
-                            split = _probed_queue_split(bound[sched], self.device_index)
-                        else:
-                            split = _capture_split(bound[sched], self.device_index)
-                        if split is not None:
-                            bound[c0], bound[c1] = split
-                    arguments = bound
-                item.entry(*arguments)
+            # Every launch's arguments first (host work; a stream's first launch also sets its
+            # workspaces and enqueues its queue probe, an eager launch keeps the capture reserve
+            # filled), then each row chunk's table right before its launch (module docstring,
+            # wide outputs).
+            arguments = [self._arguments(item) for item in self.launches]
+            for index, item in enumerate(self.launches):
+                if self.row_tables:
+                    self.row_tables[index].fill()
+                item.entry(*arguments[index])
         if self.add_from is not None:
             # Outside autograd, as the fused route's in-place write: ``out`` may be a leaf that requires
             # grad, or an inference tensor (updated in place only in inference mode).
@@ -2653,6 +2646,29 @@ class CakeMoEGroupedGemmNondetLaunch:
         return self.out
 
     __call__ = launch
+
+    def _arguments(self, item: _Launch) -> tuple | list[Any]:
+        """The arguments of ``item`` for a launch on the current stream: its bound arguments with the
+        stream workspaces and, where it passes one, the queue split filled in (the split probed for
+        its scheduler workspace; captured, the one probed for its reserved workspace) (module
+        docstring)."""
+        if not item.workspace_slots:
+            return item.arguments
+        bound = list(item.arguments)
+        kept = _keeps_workspaces(self.device_index)
+        for position, kind, size in item.workspace_slots:
+            bound[position] = _launch_workspace(
+                kind, self.out.device, self.device_index, kept, size
+            )
+        if item.split_slots:
+            sched, c0, c1 = item.split_slots
+            if kept:
+                split = _probed_queue_split(bound[sched], self.device_index)
+            else:
+                split = _capture_split(bound[sched], self.device_index)
+            if split is not None:
+                bound[c0], bound[c1] = split
+        return bound
 
 
 def _span_view(t: torch.Tensor) -> torch.Tensor:

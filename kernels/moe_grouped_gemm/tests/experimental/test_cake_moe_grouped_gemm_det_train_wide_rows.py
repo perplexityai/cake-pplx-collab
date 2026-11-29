@@ -19,10 +19,14 @@ outputs whose span passes 2^31 - 1 elements launch in row chunks on the architec
 
 On the CPU: the shipped constants, the chunk arithmetic, the row tables of the chunks, a call
 within the span planned and bound as one launch, a wide call's chunks, rows and row tables (meta
-tensors over sm_100a, sm_103a and sm_107a), and the refusals (an architecture taken out of
-``wide_rows_archs``, a row pitch past the span).  On a GPU:
-forced chunks of every served stage against one launch (bitwise), the issue's 655,360 rows over 64
-and 32 skewed groups and the boundary row counts 524,287 / 524,288 / 524,289 / 1,048,576 judged
+tensors over sm_100a, sm_103a and sm_107a), the order of a wide call's launch (every chunk's
+stream workspaces first, then each chunk's row table right before its launch), and the refusals
+(an architecture taken out of ``wide_rows_archs``, a row pitch past the span).  On a GPU:
+forced chunks of every served stage against one launch (bitwise), one row below, at and one row
+above 1, 2 and 3 times a lowered row limit with zero-row groups at the chunk starts against one
+launch (bitwise, eager, a second launch and graph replays), the issue's 655,360 rows over 64
+and 32 skewed groups and the boundary row counts 524,286 / 524,287 / 524,288 / 524,289 /
+1,048,573 / 1,048,574 / 1,048,575 / 1,048,576 judged
 against the naive BF16 tier and windowed bitwise against independent calls within the span, an
 ``m_indptr`` device slice into a slice of a larger ``out``, dynamic routings eager and from one
 CUDA graph with no host synchronization, a checkpointed MoE block, a weight gradient whose operands
@@ -75,6 +79,12 @@ def test_wide_call_refusals(op, monkeypatch):
     wr.check_refusals(monkeypatch, P, op)
 
 
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("op", wr.ROW_OPS)
+def test_wide_launch_writes_each_table_before_its_chunk(op, monkeypatch):
+    wr.check_launch_order(monkeypatch, P, op)
+
+
 # ---------------------------------------------------------------------------
 # GPU
 # ---------------------------------------------------------------------------
@@ -83,6 +93,11 @@ def test_wide_call_refusals(op, monkeypatch):
 @pytest.mark.parametrize("op,form", ds.row_form_cases(P, wr.ROW_OPS))
 def test_forced_chunks_give_one_launch_bits(op, form, monkeypatch, record_property):
     wr.check_forced_chunks(monkeypatch, P, op, form, record_property)
+
+
+@pytest.mark.parametrize("op", wr.ROW_OPS)
+def test_chunk_limits_give_one_launch_bits(op, monkeypatch, record_property):
+    wr.check_chunk_limits(monkeypatch, P, op, record_property)
 
 
 @pytest.mark.parametrize("groups", wr.ISSUE_GROUPS)
@@ -94,6 +109,12 @@ def test_issue_rows_meet_the_naive_tier(op, groups, monkeypatch, record_property
 @pytest.mark.parametrize("rows", wr.BOUNDARY_ROWS)
 @pytest.mark.parametrize("op", wr.ROW_OPS)
 def test_boundary_rows_meet_the_naive_tier(op, rows, monkeypatch, record_property):
+    wr.check_issue_rows(monkeypatch, P, op, rows, 64, record_property)
+
+
+@pytest.mark.parametrize("rows", wr.CHUNK_LIMIT_ROWS)
+@pytest.mark.parametrize("op", wr.ROW_OPS)
+def test_chunk_limit_rows_meet_the_naive_tier(op, rows, monkeypatch, record_property):
     wr.check_issue_rows(monkeypatch, P, op, rows, 64, record_property)
 
 

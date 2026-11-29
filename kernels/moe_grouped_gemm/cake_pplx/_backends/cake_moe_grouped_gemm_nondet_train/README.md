@@ -650,13 +650,18 @@ cases.
 `test_cake_moe_grouped_gemm_nondet_train_wide_rows.py` covers the wide
 outputs (host plan, above): on the CPU the chunk arithmetic, the chunks' row
 tables against the rows of each group in each chunk, a call within the span
-bound as one launch, a wide call's chunks, rows and row tables and the
-refusals (an architecture outside `wide_rows_archs`, a row pitch past the
-span); on a GPU forced chunks of
+bound as one launch, a wide call's chunks, rows and row tables, the order of
+its launch (every chunk's stream workspaces first, then each chunk's row
+table right before its launch) and the refusals (an architecture outside
+`wide_rows_archs`, a row pitch past the span); on a GPU forced chunks of
 every served `fwd` / `dgrad` stage bitwise against one launch (an empty chunk,
-a first group past the first chunk, both row tables), the issue's 655,360
-rows over 64 and 32 skewed groups and the boundary row counts 524,287,
-524,288, 524,289 and 1,048,576 against the naive BF16 tier with windows of
+a first group past the first chunk, both row tables), one row below, at and
+one row above 1, 2 and 3 times a lowered row limit with zero-row groups at
+the chunk starts bitwise against one launch (eager, a second launch and graph
+replays), the issue's 655,360
+rows over 64 and 32 skewed groups and the boundary row counts 524,286,
+524,287, 524,288, 524,289, 1,048,573, 1,048,574, 1,048,575 and 1,048,576
+against the naive BF16 tier with windows of
 rows (each chunk boundary, row 524,288) bitwise against independent calls
 within the span, an `m_indptr` device slice into a slice of a larger `out`,
 changing device routings eager and from one CUDA graph with no host

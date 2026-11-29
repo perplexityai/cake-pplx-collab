@@ -737,8 +737,11 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   row table that `launch()` computes on the device from the caller's `offs` /
   `m_indptr` at every launch: the table less the chunk's first row, clamped
   to the chunk's rows (one clamp per chunk and one subtraction from the second
-  chunk on). There is no host read, so the launch stays CUDA-graph capturable
-  and valid for any `offs` written later. Every element is the same ordered
+  chunk on). `launch()` resolves the stream workspaces of every chunk first and
+  writes each chunk's table right before that chunk launches, so the later
+  chunks' tables and launches queue while the first chunk runs. There is no
+  host read, so the launch stays CUDA-graph capturable and valid for any `offs`
+  written later. Every element is the same ordered
   k-step sum of its row in any chunk, so the output bits are those of one
   launch. On an architecture outside `wide_rows_archs` such a call raises
   `ValueError`. A call within the span takes one launch, bound as before.
@@ -961,13 +964,18 @@ cases.
 `test_cake_moe_grouped_gemm_det_train_wide_rows.py` covers the wide
 outputs (host plan, above): on the CPU the chunk arithmetic, the chunks' row
 tables against the rows of each group in each chunk, a call within the span
-bound as one launch, a wide call's chunks, rows and row tables and the
-refusals (an architecture outside `wide_rows_archs`, a row pitch past the
-span); on a GPU forced chunks of
+bound as one launch, a wide call's chunks, rows and row tables, the order of
+its launch (every chunk's stream workspaces first, then each chunk's row
+table right before its launch) and the refusals (an architecture outside
+`wide_rows_archs`, a row pitch past the span); on a GPU forced chunks of
 every served `fwd` / `dgrad` stage bitwise against one launch (an empty chunk,
-a first group past the first chunk, both row tables), the issue's 655,360
-rows over 64 and 32 skewed groups and the boundary row counts 524,287,
-524,288, 524,289 and 1,048,576 against the naive BF16 tier with windows of
+a first group past the first chunk, both row tables), one row below, at and
+one row above 1, 2 and 3 times a lowered row limit with zero-row groups at
+the chunk starts bitwise against one launch (eager, a second launch and graph
+replays), the issue's 655,360
+rows over 64 and 32 skewed groups and the boundary row counts 524,286,
+524,287, 524,288, 524,289, 1,048,573, 1,048,574, 1,048,575 and 1,048,576
+against the naive BF16 tier with windows of
 rows (each chunk boundary, row 524,288) bitwise against independent calls
 within the span, an `m_indptr` device slice into a slice of a larger `out`,
 changing device routings eager and from one CUDA graph with no host

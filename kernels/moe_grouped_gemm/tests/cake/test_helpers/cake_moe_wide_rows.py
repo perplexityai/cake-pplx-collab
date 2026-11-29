@@ -12,7 +12,9 @@ table computed on the device; on the other architectures it refuses the call.
 On the CPU: the chunk arithmetic (:func:`check_row_chunks`), the row tables a chunk computes against the
 rows of each group in the chunk (:func:`check_row_tables`), the plan and binding of a call within the span
 (one launch, bound as a call that never chunks: :func:`check_within_span`), the binding of a wide call on
-meta tensors (:func:`check_wide_binding`) and the refusals (:func:`check_refusals`).
+meta tensors (:func:`check_wide_binding`), the order of a wide call's launch: every chunk's stream
+workspaces first, then each chunk's row table right before its launch (:func:`check_launch_order`), and
+the refusals (:func:`check_refusals`).
 
 On a GPU (an architecture of ``wide_rows_archs``, but :func:`check_forced_chunks`, which runs on every
 architecture):
@@ -20,6 +22,11 @@ architecture):
 * :func:`check_forced_chunks`: ``int32_elems`` lowered so that a small call takes several chunks; every
   forward and data-gradient stage the route serves, ``[E]`` and ``m_indptr`` tables, a chunk of no row and
   a first group past the first chunk give the bits of the same call in one launch;
+* :func:`check_chunk_limits`: ``int32_elems`` lowered to :data:`LIMIT_ROWS` rows; one row below, at and
+  one row above 1, 2 and 3 times that limit, with zero-row groups at row 0, at every chunk start and at
+  the end, a two-row group across every chunk start and rows of no group after the last group, both row
+  tables: the chunked call gives the bits of the same call in one launch eager, again on a second launch
+  and from two replays of a CUDA graph that captured it, and leaves the rows of no group untouched;
 * :func:`check_issue_rows`: the issue's shapes (4096 output columns over a reduction of 1024: the down
   projection's forward and the gate/up projection's data gradient) at 655,360 rows over 64 or 32 skewed
   groups (empty groups, one group of 90 % of the rows) and at the boundary row counts 524,287 (one
@@ -28,7 +35,8 @@ architecture):
   before each launch, so an unwritten row fails its contract), and windows of rows (the first and last
   rows, each chunk boundary, row 524,288) bitwise against an independent call within the span over the
   window's rows alone (:func:`check_windows`); at 524,287 rows the one launch gives the bits of the same
-  call in forced chunks;
+  call in forced chunks; the same checks one row below, at and one row above twice the rows of one
+  launch and at 524,286 rows (:data:`CHUNK_LIMIT_ROWS`);
 * :func:`check_slice`: an ``m_indptr`` device slice (first entry above 0, a group across a chunk
   boundary) into ``out`` as a slice of a taller and wider buffer: bitwise the ``[E]`` call over the whole
   table on the slice's rows, every other element of the buffer untouched;
@@ -49,8 +57,12 @@ Each GPU check skips when the device has less free memory than it needs (:func:`
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import itertools
 import math
 import random
+import types
 from collections.abc import Sequence
 from typing import Any
 
@@ -71,6 +83,9 @@ REDUCTION = 1024
 ISSUE_ROWS = 655_360
 LAST_FIT = (2**31 - 1) // OUT_COLS
 BOUNDARY_ROWS = (LAST_FIT, LAST_FIT + 1, LAST_FIT + 2, 1 << 20)
+# One row below the rows of one launch, and one row below, at and one row above twice them (two
+# chunks up to 2 * LAST_FIT rows, three past it).
+CHUNK_LIMIT_ROWS = (LAST_FIT - 1, 2 * LAST_FIT - 1, 2 * LAST_FIT, 2 * LAST_FIT + 1)
 #: The group counts of the issue (64 and 32 local experts).
 ISSUE_GROUPS = (64, 32)
 #: The share of the rows the dominant group of a skewed distribution holds.
@@ -84,6 +99,10 @@ FORCED_TAIL = 1000
 FORCED_OUT_COLS = 1024
 FORCED_REDUCTION = 512
 FORCED_CHUNK_ROWS = 1000
+# The row limit of :func:`check_chunk_limits` (``int32_elems`` lowered to this many rows of
+# :data:`FORCED_OUT_COLS` columns) and the multiples of it whose neighbours it calls.
+LIMIT_ROWS = 1000
+LIMIT_MULTIPLES = (1, 2, 3)
 #: The routings of :func:`check_dynamic_rows`: rows used and the seed of their skewed groups.
 DYNAMIC_ROUTINGS = ((300_000, 1), (LAST_FIT + 1, 2), (ISSUE_ROWS, 3))
 GIB = 1 << 30
@@ -567,6 +586,75 @@ def check_refusals(monkeypatch, P: ds.Package, op: str) -> None:
         assert binds == []
 
 
+def check_launch_order(monkeypatch, P: ds.Package, op: str) -> None:
+    """``launch()`` of a call (meta tensors; 524,287 rows and :data:`WIDE_BINDING_CASES` over both row
+    tables on the architectures of ``wide_rows_archs``) with its entries, stream workspaces, queue splits
+    and row-table fills recorded: the stream workspaces (and queue splits) of every launch first, then for
+    each row chunk in order its row table and right after it its launch, so no host work but one launch
+    follows the first device op before the first chunk's kernel (``cake_backend`` module docstring, wide
+    outputs); a call within the span resolves its workspaces, then launches once and writes no table."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    cb = P.cb
+    events: list[tuple[Any, ...]] = []
+    workspace = torch.empty(64, dtype=torch.uint8, device=torch.device("meta"))
+
+    def launch_workspace(kind, *_args):
+        events.append(("workspace", kind))
+        return workspace
+
+    def probed_split(_sched, _index):
+        events.append(("split",))
+
+    def fill(table):
+        events.append(("table", table.start))
+
+    def entry(index):
+        return lambda *_args: events.append(("launch", index))
+
+    for arch in P.constants["wide_rows_archs"]:
+        with monkeypatch.context() as scope:
+            ds.fake_device(scope, P, arch, 148)
+            scope.setattr(cb, "_keeps_workspaces", lambda _index: True)
+            scope.setattr(cb, "_launch_workspace", launch_workspace)
+            scope.setattr(cb, "_probed_queue_split", probed_split)
+            scope.setattr(cb._RowChunkTable, "fill", fill)
+            scope.setattr(
+                cb,
+                "tvm_ffi",
+                types.SimpleNamespace(use_torch_stream=contextlib.nullcontext),
+            )
+            for rows, row_pad in ((LAST_FIT, 0), *WIDE_BINDING_CASES):
+                for lead in (False, True):
+                    launch = meta_call(P, op, rows, 64, lead=lead, row_pad=row_pad)[0]
+                    recorded = dataclasses.replace(
+                        launch,
+                        launches=tuple(
+                            dataclasses.replace(item, entry=entry(index))
+                            for index, item in enumerate(launch.launches)
+                        ),
+                    )
+                    what = (arch, op, rows, row_pad, lead)
+                    events.clear()
+                    assert recorded.launch() is launch.out, what
+                    slots = sum(len(item.workspace_slots) for item in launch.launches)
+                    splits = sum(bool(item.split_slots) for item in launch.launches)
+                    first = len(events) - (2 * len(launch.row_tables) or 1)
+                    assert slots >= len(launch.launches) >= 1, what
+                    assert first == slots + splits, (what, events)
+                    resolved = {e[0] for e in events[:first]}
+                    assert resolved <= {"workspace", "split"}, (what, events)
+                    chunks = launch.plan.get("row_chunks", ())
+                    if chunks:
+                        want = [
+                            event
+                            for index, (start, _rows) in enumerate(chunks)
+                            for event in (("table", start), ("launch", index))
+                        ]
+                    else:
+                        want = [("launch", 0)]
+                    assert events[first:] == want, (what, events)
+
+
 # ---------------------------------------------------------------------------
 # GPU
 # ---------------------------------------------------------------------------
@@ -637,6 +725,111 @@ def check_forced_chunks(
         )
         record[label] = wide_record(chunked)
     record_property("bound", record)
+
+
+def limit_layouts(
+    rows: int, chunks: Sequence[tuple[int, int]]
+) -> list[tuple[str, list[int]]]:
+    """The group layouts of :func:`check_chunk_limits` over ``rows`` rows cut into ``chunks``:
+    ``"edges"``, a zero-row group at row 0, then each chunk's rows as one group followed by a zero-row
+    group (a group ends and a zero-row group sits at every chunk start and at the end); ``"straddle"``, a
+    zero-row group, then groups cut one row before and one row after every chunk start (a two-row group
+    across each start), each followed by a zero-row group; ``"tail"``, a zero-row group and one group up to
+    one row past the last chunk's start (one row for one chunk), then a zero-row group, the rows after it
+    in no group."""
+    starts = [start for start, _rows in chunks[1:]]
+    edges = [0]
+    for _start, part in chunks:
+        edges += [part, 0]
+    cuts = {cut for start in starts for cut in (start - 1, start + 1)}
+    marks = [0, *sorted(cut for cut in cuts if 0 < cut < rows), rows]
+    straddle = [0]
+    for lo, hi in itertools.pairwise(marks):
+        straddle += [hi - lo, 0]
+    tail = [0, (starts[-1] if starts else 0) + 1, 0]
+    return [("edges", edges), ("straddle", straddle), ("tail", tail)]
+
+
+def check_chunk_limits(monkeypatch, P: ds.Package, op: str, record_property) -> None:
+    """``int32_elems`` lowered to :data:`LIMIT_ROWS` rows of :data:`FORCED_OUT_COLS` columns: one row below,
+    at and one row above each multiple of :data:`LIMIT_MULTIPLES` of that limit, over each layout of
+    :func:`limit_layouts`, for the ``[E]`` table and for an ``m_indptr`` slice from the third group (its
+    first entry the end of the second), the call gives ``ceil(rows / LIMIT_ROWS)`` launches with the bits
+    of the same call in one launch eager, again on a second launch and from two replays of one CUDA graph
+    that captured it (each into ``out`` refilled with :data:`SENTINEL`), and leaves the rows of no group
+    untouched.  The device's architecture is added to ``wide_rows_archs`` for the test when it is not
+    listed, as in :func:`check_forced_chunks`."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    c = P.constants
+    if arch not in c["wide_rows_archs"]:
+        monkeypatch.setitem(c, "wide_rows_archs", [*c["wide_rows_archs"], arch])
+    limit = LIMIT_ROWS * FORCED_OUT_COLS
+    shape = (FORCED_OUT_COLS,)
+    record = {}
+    for multiple in LIMIT_MULTIPLES:
+        for rows in (multiple * LIMIT_ROWS + d for d in (-1, 0, 1)):
+            chunks = P.cb.row_chunks(rows, FORCED_OUT_COLS, limit)
+            assert len(chunks) == -(-rows // LIMIT_ROWS), (rows, chunks)
+            for name, group_sizes in limit_layouts(rows, chunks):
+                groups = len(group_sizes)
+                a, w = operands(
+                    op,
+                    rows,
+                    groups,
+                    device,
+                    seed=37 + rows,
+                    out_cols=FORCED_OUT_COLS,
+                    reduction=FORCED_REDUCTION,
+                )
+                table = ends(group_sizes, device, first=0)
+                e0 = 2
+                for form, wc, tc, lo in (
+                    ("[E]", w, table[1:], 0),
+                    ("m_indptr", w[e0:], table[e0:], sum(group_sizes[:e0])),
+                ):
+                    what = f"{op} rows={rows} {name} {form}"
+                    one = P.prepare[op](
+                        a, wc, tc, out=ds.sentinel((rows, *shape), BF16, device)
+                    )
+                    with monkeypatch.context() as scope:
+                        scope.setitem(c, "int32_elems", limit)
+                        chunked = P.prepare[op](
+                            a, wc, tc, out=ds.sentinel((rows, *shape), BF16, device)
+                        )
+                    assert one.plan["launches"] == 1, what
+                    assert "row_chunks" not in one.plan, what
+                    if len(chunks) == 1:
+                        assert chunked.plan["launches"] == 1, what
+                        assert "row_chunks" not in chunked.plan, what
+                    else:
+                        assert chunked.plan["row_chunks"] == chunks, what
+                        assert len(chunked.row_tables) == len(chunks), what
+                    one.launch()
+                    chunked.launch()
+                    torch.cuda.synchronize(device)
+                    ds.assert_same_bits(chunked.out, one.out, what)
+                    ds.assert_untouched(one.out[:lo], f"{what}: rows before the groups")
+                    ds.assert_untouched(
+                        one.out[sum(group_sizes) :], f"{what}: rows after the groups"
+                    )
+                    ds.fill_word(chunked.out, ds.SENTINEL[BF16])
+                    chunked.launch()
+                    torch.cuda.synchronize(device)
+                    ds.assert_same_bits(chunked.out, one.out, f"{what}: second launch")
+                    graph = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(graph):
+                        chunked.launch()
+                    for replay in range(2):
+                        ds.fill_word(chunked.out, ds.SENTINEL[BF16])
+                        graph.replay()
+                        torch.cuda.synchronize(device)
+                        ds.assert_same_bits(
+                            chunked.out, one.out, f"{what}: graph replay {replay}"
+                        )
+                    del graph
+                    record[what] = chunked.plan["launches"]
+    record_property("launches", record)
 
 
 def windows(total: int, chunks: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
