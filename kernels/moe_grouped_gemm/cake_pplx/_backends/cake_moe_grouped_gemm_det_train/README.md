@@ -651,7 +651,18 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   probed launches pass, or `None` while it is the even split.
 - Weight-gradient k tile (`select_wgrad_tile`): 512 when `K % 512 == 0`, the
   architecture is listed in `k512_archs` and the average rows per group reach
-  the architecture's `k512_min_rows_per_group`; 256 otherwise. The two tiles
+  the architecture's `k512_min_rows_per_group`, or a rule of
+  `HOST_PLAN_CONSTANTS["k512_tile_rules"]` names the call (`wgrad_k512_rule`:
+  the device's architecture and SM count, the output -- `"bfloat16"` /
+  `"float32"` overwrite, `"accumulate"` for any call with `accumulate=True` --
+  a range holding the group count, and the rule's optional `[min, max]` bounds
+  on the rows, the mean rows per group, `N` and `K`, read as a `queue_walk`
+  rule's); 256 otherwise. The shipped rules bind the bfloat16 overwrite at
+  `N` 7168, `K` 2048, 64 groups and 131072 to 131073 rows on 148-SM sm_100a
+  and 152-SM sm_103a (about 2048 rows per group, below the threshold): there
+  the 512-wide tile draws less energy per call and runs faster at the
+  power-capped clock, and a `queue_walk` rule of the same call binds the
+  queue walk with k blocks fastest (below). The two tiles
   are separate registered programs; the fp32 output is the compile-line
   specialization `-DCAKE_WGRAD_OUT=32` of the bf16 program.
 - Weight-gradient tail: the tiles of the last partial wave are split into
@@ -714,13 +725,16 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
     which binds that call with n blocks fastest); `main_halves` bfloat16 (the
     bound programs of a bfloat16 accumulate included, composed or fused) at
     `N` 6144, `K` 2048, 16 groups and 327680 rows on 148-SM `sm_100a` and
-    152-SM `sm_103a`. With k
+    152-SM `sm_103a`; `main_halves` bfloat16 at `N` 7168, `K` 2048, 64 groups
+    and 131072 to 131073 rows on 148-SM `sm_100a` and 152-SM `sm_103a` (the
+    call `k512_tile_rules` gives the 512-wide k tile). With k
     blocks fastest the adjacent tiles of the queue walk read the same `g`
     strip, the larger operand of these calls, at nearly the same time. Timed
     in the sustained power-capped state (the same 2 s matmul before every
     arm, five rounds): GB300 fp32 5055 against 5135 us, GB300 bfloat16 5078
     against 5232 us, B200 fp32 6162 against 6374 us, B200 bfloat16 6120
-    against 6892 us.
+    against 6892 us; the 64-group call (3 s of back-to-back calls per round)
+    GB300 2299 against 2319 us, B200 2813 against 2984 us.
   - 148-SM `sm_100a`: `main_wave_halves` for bfloat16 and the fused
     accumulate at 4 to 16 groups, `main_halves` for the fused accumulate at 8
     to 32 groups. No row was confirmed slower across several GPUs, except one

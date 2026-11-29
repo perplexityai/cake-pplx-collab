@@ -389,10 +389,11 @@ and `torch.compile`.
 
 Every decision is the deterministic package's (`cake_backend.py` carries the
 same planner, constants and stage rules: grid, output tile, evict-first,
-2 / 2 and 3 / 3 head / tail twins, probed queue split, k tile, wave sync, accumulator
-release, k256 tail) and so is the capture reserve of the scheduler workspaces of
-captured launches (`fill_capture_reserve`, `capture_reserve_stats`); see that
-package's README. The L2 evict-first twins
+2 / 2 and 3 / 3 head / tail twins, probed queue split, k tile and its
+`k512_tile_rules`, wave sync, accumulator release, k256 tail) and so is the
+capture reserve of the scheduler workspaces of captured launches
+(`fill_capture_reserve`, `capture_reserve_stats`); see that package's README.
+The L2 evict-first twins
 (`main_wide_ef`) follow the deterministic rules and constants: the data
 gradient's on the architectures of `dgrad_evict_first_archs` (sm_100a, the
 domain-scheduled twin; sm_107a, the A-collector twin) from the architecture's
@@ -511,12 +512,16 @@ Differences:
   bf16 accumulate included, composed or fused) at `N` 6144, `K` 2048, E16 and
   327680 rows on
   152-SM sm_103a; `main_halves` fp32 at `N` 6144, `K` 2048, E6 and 131072 rows
-  on 152-SM sm_103a. With k blocks fastest the adjacent tiles of the queue
+  on 152-SM sm_103a; `main_halves` bf16 at `N` 7168, `K` 2048, E64 and 131072
+  to 131073 rows on 148-SM sm_100a and 152-SM sm_103a (the call
+  `k512_tile_rules` gives the 512-wide k tile). With k blocks fastest the adjacent tiles of the queue
   walk read the same G strip, the larger operand of these calls, at nearly the
   same time; timed in the sustained power-capped state (the same 2 s matmul
   before every arm, five rounds) they ran 5045 against 5205 us (GB300, fp32
   E16), 5091 against 5281 us (GB300, bf16), 2024 against 2040 us (GB300,
-  fp32 E6) and 6150 against 6359 us (B200, fp32 E16) on their stage. sm_103a with 152 SMs (GB300):
+  fp32 E6) and 6150 against 6359 us (B200, fp32 E16) on their stage, and the
+  E64 call (3 s of back-to-back calls per round) 2299 against 2319 us (GB300)
+  and 2813 against 2984 us (B200). sm_103a with 152 SMs (GB300):
   - `main_wave_halves`, bf16 and the fused accumulate, E4 to E32: `N <= 2048`
     with `K >= 4097` at any row count, and `N >= 2049` up to 196608 rows; at
     E32 also `N` 4096 with `K` 4096 to 7168 up to 327680 rows, and bf16 at

@@ -254,7 +254,12 @@ lines in L2 and nothing else, so each twin gives the bits of the wide tile it
 stands in for.  The weight gradient takes the
 512-wide k tile when ``K`` is a multiple of 512, the architecture is listed in
 ``k512_archs`` and the groups average at least the architecture's
-``k512_min_rows_per_group`` rows, else the 256-wide tile.  It launches the
+``k512_min_rows_per_group`` rows, or a rule of ``k512_tile_rules`` names the
+call (``wgrad_k512_rule``: the device's architecture and SM count, the output
+-- ``"bfloat16"`` / ``"float32"`` overwrite, ``"accumulate"`` for any call with
+``accumulate=True`` -- a range of group counts and the rule's optional bounds on
+``sum_m``, the mean rows per group, ``N`` and ``K``, read as a ``queue_walk``
+rule's), else the 256-wide tile.  It launches the
 wave-synchronised build (``main_wave``) from ``wave_sync_min_k`` on the
 architectures ``wave_sync_archs`` lists for its k tile, with the
 architecture's ``wave_sync_mode``; with the 512-wide k tile on the
@@ -1075,12 +1080,24 @@ def select_wgrad_tile(
     sum_m: int,
     num_groups: int,
     constants: Optional[dict[str, Any]] = None,
+    *,
+    n: int | None = None,
+    output: str | None = None,
+    sm_count: int | None = None,
 ) -> int:
     """The production k-tile rule for a weight gradient of shape ``(sum_m, num_groups, k)``:
-    the row threshold is the architecture's ``k512_min_rows_per_group``."""
+    the row threshold is the architecture's ``k512_min_rows_per_group``, except that a call a
+    ``k512_tile_rules`` rule names (:func:`wgrad_k512_rule`; it needs ``n``, ``output`` and
+    ``sm_count``, which the preparation passes) takes the 512-wide k tile below that threshold
+    too, where ``K`` is a multiple of 512 and the architecture is in ``k512_archs``."""
     c = constants or host_plan_constants()
     k512_archs = tuple(c["k512_archs"])
     min_rows = c["k512_min_rows_per_group"]
+    rule = wgrad_k512_rule(
+        arch, sm_count, num_groups, output, c, total_rows=sum_m, n=n, k=k
+    )
+    if k % 512 == 0 and arch in k512_archs and rule is not None:
+        return 512
     return wgrad_tile_k(
         k,
         arch,
@@ -1902,6 +1919,41 @@ def _queue_bounds_hold(
         if high is not None and int(value) > int(high) * scale:
             return False
     return True
+
+
+def wgrad_k512_rule(
+    arch: str,
+    sm_count: int | None,
+    num_groups: int,
+    output: str | None,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> dict[str, Any] | None:
+    """The first rule of ``k512_tile_rules`` that names a weight-gradient call, or None where none does
+    (module docstring, program choice): the rule names ``arch``, the device's ``sm_count``, the ``output``
+    (``"bfloat16"`` / ``"float32"`` for an overwrite of that dtype, ``"accumulate"`` for any call with
+    ``accumulate=True``) and a group range ``[min, max]`` that holds ``num_groups``, and the call meets every
+    optional bound of the rule (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule: ``"rows"`` on
+    ``total_rows``, ``"rows_per_group"`` on ``total_rows / num_groups`` compared exactly, ``"n"`` and ``"k"``
+    on ``N`` and ``K`` of ``dW[e]``).  A call that leaves ``sm_count`` or ``output`` as None matches no
+    rule, and a bound whose value is None fails."""
+    c = constants or host_plan_constants()
+    if sm_count is None or output is None:
+        return None
+    for rule in c.get("k512_tile_rules", ()):
+        low, high = (int(v) for v in rule["groups"])
+        if (
+            rule["arch"] == arch
+            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
+            and output in rule["outputs"]
+            and low <= int(num_groups) <= high
+            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+        ):
+            return rule
+    return None
 
 
 def wgrad_composed_rule(
@@ -4300,7 +4352,17 @@ def _prepare_wgrad(
             "the output span exceeds the 32-bit element addressing of the kernel"
         )
     arch = arch_for(device)
-    tile_k = select_wgrad_tile(k, arch, sum_m, num_groups, c)
+    # A k512_tile_rules rule reads host-known values only (module docstring).
+    tile_k = select_wgrad_tile(
+        k,
+        arch,
+        sum_m,
+        num_groups,
+        c,
+        n=n,
+        output="accumulate" if accumulate else _DTYPE_NAMES[out_dtype],
+        sm_count=sm_count(device),
+    )
     if n % block_n or k % tile_k:
         raise ValueError(
             f"wgrad needs N % {block_n} == 0 and K % {tile_k} == 0 (got N={n}, K={k})"

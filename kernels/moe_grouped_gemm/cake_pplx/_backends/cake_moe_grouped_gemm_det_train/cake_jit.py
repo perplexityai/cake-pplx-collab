@@ -92,7 +92,8 @@ from . import cake_build
 # ``wide_ts22_boxes`` hold the call; the
 # weight gradient takes the 512-wide k tile on the architectures of
 # ``k512_archs`` when the groups average at least the architecture's
-# ``k512_min_rows_per_group`` rows;
+# ``k512_min_rows_per_group`` rows, or a rule of ``k512_tile_rules`` names the
+# call;
 # the weight-gradient ``main_wave`` stage is the main program with wave
 # synchronisation, launched from ``wave_sync_min_k`` on the architectures
 # ``wave_sync_archs`` lists for the k tile, with the architecture's
@@ -2989,6 +2990,45 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     "k256_tail_max_k": 2048,
     "k256_tail_min_rows": 8192,
     "k512_min_rows_per_group": {"sm_100a": 3072, "sm_103a": 3072, "sm_107a": 4096},
+    # Calls that take the 512-wide k tile below ``k512_min_rows_per_group``
+    # (``cake_backend.wgrad_k512_rule``): a rule names the architecture and SM
+    # count, the output (``"bfloat16"`` / ``"float32"`` overwrite, ``"accumulate"``
+    # for any call with accumulate=True) and a group range ``[min, max]``, and may
+    # bound the rows, the mean rows per group, N and K as a ``queue_walk`` rule
+    # does (``cake_backend.QUEUE_RULE_BOUNDS``).  K must still be a multiple of
+    # 512 on an architecture of ``k512_archs``; the stage and the plan are then
+    # the 512-wide tile's (``main_halves`` here, its own raster and tail split),
+    # and the ``queue_walk`` rules apply to the call as to any 512-wide tile.
+    # The rules bind exactly the timed call: the bfloat16 overwrite at N of 7168,
+    # K of 2048, 64 groups and 131072 to 131073 rows (about 2048 rows per group)
+    # on 148-SM sm_100a and 152-SM sm_103a, where a ``queue_walk`` rule then
+    # binds the queue walk.  There the 256-wide k tile ran at the GEMM cycles
+    # of the cuDNN grouped GEMM but drew more energy per call, so the
+    # power-capped clock was lower.  With the same 2 s matmul before every arm,
+    # 3 s of back-to-back calls ran 2415 us on the 256-wide tile, 2319 us on
+    # ``main_halves`` and 2299 us on the queue walk on GB300 (cuDNN 2368 us),
+    # and 3135, 2984 and 2813 us on B200 (cuDNN 2879 us).
+    # Every other call keeps the row threshold.
+    "k512_tile_rules": [
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "outputs": ["bfloat16"],
+            "groups": [64, 64],
+            "n": [7168, 7168],
+            "k": [2048, 2048],
+            "rows": [131072, 131073],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "outputs": ["bfloat16"],
+            "groups": [64, 64],
+            "n": [7168, 7168],
+            "k": [2048, 2048],
+            "rows": [131072, 131073],
+        },
+    ],
     "wave_sync_min_k": 4096,
     "wave_sync_archs": {
         256: ["sm_100a", "sm_103a"],
@@ -3104,7 +3144,38 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # a tile into or out of the split tail: they repeat run to run.  Calls
     # outside these exact shapes keep their stage (skewed rows were timed for
     # the bfloat16 call).
+    # The two rules for N of 7168 with K of 2048, 64 groups and 131072 to 131073
+    # rows (bfloat16, 148-SM sm_100a and 152-SM sm_103a, ``"raster_rows": 0``)
+    # bind the queue walk with k blocks fastest at the call ``k512_tile_rules``
+    # gives the 512-wide k tile.  At base clock the queue walk took 1.026
+    # (GB300) / 0.997 (B200) times the GEMM cycles of the cuDNN grouped GEMM,
+    # against 1.045 / 1.014 on ``main_halves``; with the same 2 s matmul
+    # before every arm it ran 2299 against 2319 us (GB300) and 2813 against
+    # 2984 us (B200) per call (``k512_tile_rules``).  Calls outside these exact
+    # shapes keep their stage.
     "queue_walk": [
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [64, 64],
+            "n": [7168, 7168],
+            "k": [2048, 2048],
+            "rows": [131072, 131073],
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [64, 64],
+            "n": [7168, 7168],
+            "k": [2048, 2048],
+            "rows": [131072, 131073],
+            "raster_rows": 0,
+        },
         {
             "arch": "sm_103a",
             "sm_counts": [152],
