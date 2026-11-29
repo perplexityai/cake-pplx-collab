@@ -358,7 +358,9 @@ and `torch.compile`.
 Every decision is the deterministic package's (`cake_backend.py` carries the
 same planner, constants and stage rules: grid, output tile, evict-first,
 2 / 2 and 3 / 3 head / tail twins, probed queue split, k tile, wave sync, accumulator
-release, k256 tail); see that package's README. The L2 evict-first twins
+release, k256 tail) and so is the capture reserve of the scheduler workspaces of
+captured launches (`fill_capture_reserve`, `capture_reserve_stats`); see that
+package's README. The L2 evict-first twins
 (`main_wide_ef`) follow the deterministic rules and constants: the data
 gradient's on the architectures of `dgrad_evict_first_archs` (sm_100a, the
 domain-scheduled twin; sm_107a, the A-collector twin) from the architecture's

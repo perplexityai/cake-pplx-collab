@@ -208,7 +208,9 @@ allocates only the stream workspaces (scheduler and wave buffers; see the
 `cake_backend` module docstring): the first launch on a CUDA stream allocates
 that stream's buffers and later launches on it allocate nothing, while a launch
 during a CUDA-graph capture, or for a device other than the current one, takes
-a set of its own (from the graph's pool under capture). Prepare a new launch
+a set of its own (from the graph's pool under capture), except that a captured
+launch takes its scheduler workspace from the capture reserve when one is ready
+(below; eager launches keep that reserve filled). Prepare a new launch
 when a shape, dtype or tensor binding changes; the one-shot helpers prepare on
 every call.
 
@@ -529,11 +531,13 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   rounds of one CTA per SM timing an add-zero atomic on a line of each chunk,
   majority per SM pair) and copies the counts to pinned host memory behind an
   event; later launches pass them once the event has completed, and nothing
-  waits for it. Until then, under CUDA graph capture, for another device,
-  without a CUDA compiler (the probe kernel is built once per compute
-  capability with `tvm_ffi.cpp.load_inline` at preparation) or when the probe
-  does not see every SM and both dies, the launch passes the even split. The
-  output bits do not depend on the split.
+  waits for it. Until then, for another device, without a CUDA compiler (the
+  probe kernel is built once per compute capability with
+  `tvm_ffi.cpp.load_inline` at preparation) or when the probe does not see
+  every SM and both dies, the launch passes the even split. A captured launch
+  passes the split probed for its reserved scheduler workspace where the
+  capture reserve probes them (stream workspaces, below), else the even split.
+  The output bits do not depend on the split.
   `stream_queue_split(device, stream=None)` returns the split a stream's
   probed launches pass, or `None` while it is the even split.
 - Weight-gradient k tile (`select_wgrad_tile`): 512 when `K % 512 == 0`, the
@@ -695,9 +699,33 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   every kernel leaves it at its rest state, so launches on one stream share it
   and launches on two streams never do. A launch under CUDA graph capture, or
   for a device that is not the current one, takes buffers of its own, set to
-  their rest state at the launch. `stream_workspace(kind, device, stream=None)`
+  their rest state at the launch, except the scheduler workspace of a captured
+  launch (next item). `stream_workspace(kind, device, stream=None)`
   returns the buffer kept for a stream, or `None` before a launch on it needed
   one.
+- Capture reserve: a set recorded into a CUDA graph runs at every replay (for
+  `sched`, a zero fill and a fill of its second rest word: two kernels ahead of
+  the program). So the eager launches that take `sched` keep, per device, a
+  reserve of scheduler workspaces set to their rest state outside any capture
+  (`_CAPTURE_RESERVE_SIZE`, 64, at a time from one allocation; each ready once a
+  later eager launch has seen its set complete). The first launch of a capture
+  on a capture stream takes a ready workspace for good and records no set: the
+  first replay finds it at rest, every launch leaves it at rest (the last
+  cluster of a queue program to retire writes the three rest words back; the
+  static programs never write it), CUDA orders each launch of a graph behind
+  the previous launch of the same graph, and no other graph or eager launch
+  gets it. Later launches of the same capture on the same capture stream share
+  it (capture ids from cuda-python; without it each captured launch takes its
+  own). No graph reports its destruction, so the reserve is kept for the
+  process: at most `_CAPTURE_RESERVE_LIMIT` (1024) workspaces of `sched_words`
+  u32 words per device. With none ready, a captured launch sets a workspace of
+  its own in the graph. With `_CAPTURE_PROBED_SPLIT` the reserve also probes
+  each workspace it sets on the architectures of `domain_split_archs`, and a
+  captured `"probed"` launch passes that workspace's split (else the even
+  split); the output bits depend on neither. `fill_capture_reserve(device=None)`
+  sets the reserve outside a capture and waits for it;
+  `capture_reserve_stats(device=None)` returns its counts (`ready`, `pending`,
+  `carved`, `taken`, `shared`, `fallback`, `probed`).
 
 `CakeMoEGroupedGemmDetLaunch.plan` exposes `grid`, `tile_k`, `tail_splits`,
 `raster_rows`, `launches` and, for `fwd` / `dgrad`, `tile_n`, `clusters`, `c0`,

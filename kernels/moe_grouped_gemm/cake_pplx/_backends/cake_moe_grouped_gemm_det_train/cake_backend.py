@@ -217,7 +217,9 @@ streams (launches on one stream are ordered, so a buffer is never live in two
 launches at once).  A launch captured into a CUDA graph, or issued for a
 device other than the current one, takes buffers of its own at their rest
 state, set at the launch (a capture records that set with the launch and
-allocates the buffers from the graph's pool) and the even split.  The static
+allocates the buffers from the graph's pool) and the even split, except that a
+captured launch takes its scheduler workspace from the capture reserve (below)
+when one is ready.  The static
 sm_107a forward and data-gradient programs take ``sched``, ``c0`` and ``c1`` and
 ignore them.  The weight gradient's queue-walk programs name their two tile
 counters (the next tile and the clusters retired) ``sched`` too; the host
@@ -229,6 +231,33 @@ zero), so launches on one stream reuse one pair of words with no fill per
 launch, and no two launches in flight share a pair: another stream, a capture
 and a launch for another device take words of their own (a capture records
 their zero fill with the launch).
+
+Capture reserve.  A set recorded into a CUDA graph runs at every replay: for
+``sched`` a zero fill and a fill of its second rest word, two kernels ahead of
+the program.  So the eager launches that take ``sched`` keep, per device, a
+reserve of scheduler workspaces at their rest state, set outside any capture:
+``_CAPTURE_RESERVE_SIZE`` at a time from one allocation, each ready once a later
+eager launch has seen its set complete (``Event.query``; ``fill_capture_reserve``
+sets them and waits).  The first launch of a capture on a capture stream that
+takes ``sched`` takes a ready workspace for good and records no set: the first
+replay finds it at rest, every launch leaves it at rest (the last cluster of a
+queue program to retire writes the three rest words back, and the static
+programs never write it), CUDA orders each launch of a graph behind the
+previous launch of the same graph, and no other graph or eager launch gets it.
+Later launches of the same capture on the same capture stream (the row chunks
+of a wide output, the launches of a captured step) run after it in the graph and
+share it (capture ids from cuda-python; without it each captured launch takes
+its own).  No graph tells this package when it is destroyed, so the reserve's
+memory is kept for the process: at most ``_CAPTURE_RESERVE_LIMIT`` workspaces
+per device (``sched_words`` u32 words each).  With none ready (the reserve not
+yet set, still being set or used up), a captured launch sets a workspace of its
+own in the graph, as a launch for another device does.  With
+``_CAPTURE_PROBED_SPLIT`` the reserve also runs the queue probe on each
+workspace it sets, on the architectures of ``domain_split_archs``, and a
+captured launch whose plan has ``queue_split == "probed"`` passes the split
+probed for its reserved workspace; otherwise a captured launch passes the even
+split.  The output bits depend on neither.  ``capture_reserve_stats(device)``
+returns the reserve's counts.
 
 Accumulate mode.  ``cake_moe_grouped_gemm_det_train_prepare_wgrad(..., out=out, accumulate=True)``
 (also ``cake_moe_grouped_gemm_det_train_wgrad`` and the autograd wrapper's
@@ -1442,9 +1471,17 @@ def _launch_workspace(
     kind: str, device: torch.device, device_index: int, kept: bool
 ) -> torch.Tensor:
     """The ``kind`` workspace of a launch on the current stream of ``device`` (module docstring);
-    ``kept`` is ``_keeps_workspaces(device_index)``."""
+    ``kept`` is ``_keeps_workspaces(device_index)``.  A captured launch takes its ``sched``
+    from the capture reserve when one is ready; an eager launch that takes ``sched`` keeps
+    the reserve filled (module docstring, capture reserve)."""
     if not kept:
+        if kind == "sched":
+            reserved = _capture_sched(device_index)
+            if reserved is not None:
+                return reserved
         return _rest_workspace(kind, device)
+    if kind == "sched":
+        _refill_capture_reserve(device, device_index)
     key = (kind, device_index, _current_raw_stream(device_index))
     buffer = _stream_workspaces.get(key)
     if buffer is None:
@@ -1635,6 +1672,197 @@ def stream_queue_split(
     return state
 
 
+# Capture reserve (module docstring): scheduler workspaces at their rest state for the
+# launches captured into a CUDA graph, set outside any capture and kept for the process.
+_CAPTURE_RESERVE_SIZE = 64
+_CAPTURE_RESERVE_LIMIT = 1024
+# Whether the reserve probes the queue split of each workspace it sets (on the
+# architectures of ``domain_split_archs``) and a captured probed launch passes it.
+_CAPTURE_PROBED_SPLIT = True
+# device index -> {"ready": [workspace, ...], "pending": [(event recorded after the set,
+# [(workspace, queue probe or None), ...]), ...], "splits": {data pointer: (c0, c1)},
+# "blocks": [allocation, ...], "carved": int, "taken": int, "shared": int, "fallback": int}
+_capture_reserves: dict[int, dict[str, Any]] = {}
+# (device index, capture stream handle) -> (capture id, the reserved workspace of that capture)
+_capture_scheds: dict[tuple[int, int], tuple[int, torch.Tensor]] = {}
+# Serializes the reserve's bookkeeping between threads, so a workspace moves to ready once,
+# after its set was seen complete, and is taken by one capture.
+_CAPTURE_LOCK = threading.Lock()
+
+
+def _capture_reserve(index: int) -> dict[str, Any]:
+    """The capture reserve of device ``index``, created empty; ``_CAPTURE_LOCK`` is held."""
+    reserve = _capture_reserves.get(index)
+    if reserve is None:
+        reserve = _capture_reserves[index] = {
+            "ready": [],
+            "pending": [],
+            "splits": {},
+            "blocks": [],
+            "carved": 0,
+            "taken": 0,
+            "shared": 0,
+            "fallback": 0,
+        }
+    return reserve
+
+
+def _refill_capture_reserve(device: torch.device, index: int) -> None:
+    """An eager launch that takes ``sched`` on device ``index`` (the current device, not
+    capturing): move the reserved workspaces whose set has completed to ready and, below
+    half the reserve and under the limit, set ``_CAPTURE_RESERVE_SIZE`` more on the current
+    stream (and, with ``_CAPTURE_PROBED_SPLIT``, enqueue their queue probes); no host
+    synchronization."""
+    reserve = _capture_reserves.get(index)
+    if (
+        reserve is not None
+        and not reserve["pending"]
+        and 2 * len(reserve["ready"]) >= _CAPTURE_RESERVE_SIZE
+    ):
+        # The common case, read without the lock: no set pending and at least half the
+        # reserve ready, where the locked path returns as well.
+        return
+    with _CAPTURE_LOCK:
+        reserve = _capture_reserve(index)
+        pending = reserve["pending"]
+        while pending and pending[0][0].query():
+            for workspace, probe in pending.pop(0)[1]:
+                split = None if probe is None else probe.split()
+                if split is not None:
+                    reserve["splits"][workspace.data_ptr()] = split
+                reserve["ready"].append(workspace)
+        waiting = sum(len(entries) for _, entries in pending)
+        count = min(_CAPTURE_RESERVE_SIZE, _CAPTURE_RESERVE_LIMIT - reserve["carved"])
+        if 2 * (len(reserve["ready"]) + waiting) >= _CAPTURE_RESERVE_SIZE or count <= 0:
+            return
+        _cudart()  # imported outside any capture
+        c = host_plan_constants()
+        words = int(c["sched_words"])
+        stride = -(-words // 64) * 64  # 256-byte aligned workspaces
+        block = torch.zeros((count, stride), dtype=torch.int32, device=device)
+        for word, value in enumerate(c["sched_rest"]):
+            if value:
+                # Two's-complement spelling of the u32 rest word in the int32 view.
+                block[:, word].fill_(
+                    int(value) - (1 << 32) if value >= 1 << 31 else int(value)
+                )
+        workspaces = [block[i, :words].view(torch.uint32) for i in range(count)]
+        probed = (
+            _CAPTURE_PROBED_SPLIT and _device_facts(index)[0] in c["domain_split_archs"]
+        )
+        entries = [
+            (workspace, _start_queue_probe(workspace, index) if probed else None)
+            for workspace in workspaces
+        ]
+        filled = torch.cuda.Event()
+        filled.record()
+        reserve["blocks"].append(block)
+        reserve["carved"] += count
+        pending.append((filled, entries))
+
+
+@functools.cache
+def _cudart() -> Any:
+    """cuda-python's runtime module, or None when it is not installed."""
+    try:
+        from cuda.bindings import runtime
+    except ImportError:
+        return None
+    return runtime
+
+
+def _capture_id(cudart: Any, stream: int) -> int | None:
+    """The id of the capture in progress on the CUDA stream handle ``stream``, or None."""
+    result = cudart.cudaStreamGetCaptureInfo(cudart.cudaStream_t(stream))
+    if (
+        result[0] != cudart.cudaError_t.cudaSuccess
+        or result[1] != cudart.cudaStreamCaptureStatus.cudaStreamCaptureStatusActive
+    ):
+        return None
+    return int(result[2])
+
+
+def _capture_sched(index: int) -> torch.Tensor | None:
+    """The reserved scheduler workspace of a launch captured on the current stream of
+    device ``index``, or None (not capturing on the current device, or none ready: the
+    launch sets a workspace of its own in the graph)."""
+    if index != _current_device() or not _current_stream_capturing():
+        return None
+    stream = _current_raw_stream(index)
+    cudart = _cudart()
+    capture = None if cudart is None else _capture_id(cudart, stream)
+    key = (index, stream)
+    with _CAPTURE_LOCK:
+        reserve = _capture_reserve(index)
+        held = _capture_scheds.get(key)
+        if capture is not None and held is not None and held[0] == capture:
+            reserve["shared"] += 1
+            return held[1]
+        workspace = reserve["ready"].pop() if reserve["ready"] else None
+        reserve["taken" if workspace is not None else "fallback"] += 1
+        if workspace is not None and capture is not None:
+            _capture_scheds[key] = (capture, workspace)
+    return workspace
+
+
+def _capture_split(sched: torch.Tensor, index: int) -> tuple[int, int] | None:
+    """The probed ``(c0, c1)`` of the reserved scheduler workspace ``sched`` of device
+    ``index``, or None (the even split): no probe of it (``_CAPTURE_PROBED_SPLIT`` off, an
+    architecture outside ``domain_split_archs``, a probe that could not run or did not see
+    every SM and both domains) or a workspace that is not reserved."""
+    reserve = _capture_reserves.get(index)
+    return None if reserve is None else reserve["splits"].get(sched.data_ptr())
+
+
+def fill_capture_reserve(device: torch.device | None = None) -> dict[str, int]:
+    """Set the capture reserve of ``device`` (the current device by default) outside any
+    capture and wait for the set (module docstring): afterwards at least half of
+    ``_CAPTURE_RESERVE_SIZE`` workspaces are ready, fewer only where
+    ``_CAPTURE_RESERVE_LIMIT`` is reached.  Returns ``capture_reserve_stats(device)``."""
+    index = _device_index(
+        torch.device("cuda") if device is None else torch.device(device)
+    )
+    target = torch.device("cuda", index)
+    with torch.cuda.device(index):
+        if _current_stream_capturing():
+            raise RuntimeError(
+                "fill_capture_reserve() runs outside a CUDA graph capture"
+            )
+        with tvm_ffi.use_torch_stream():
+            _refill_capture_reserve(target, index)
+            torch.cuda.current_stream(index).synchronize()
+            _refill_capture_reserve(target, index)
+    return capture_reserve_stats(target)
+
+
+def capture_reserve_stats(device: torch.device | None = None) -> dict[str, int]:
+    """The counts of the capture reserve of ``device`` (the current device by default):
+    ``ready``; ``pending`` (set, completion not yet seen); ``carved`` (set in total, at most
+    ``_CAPTURE_RESERVE_LIMIT``); ``taken`` (captures that took a workspace); ``shared``
+    (captured launches that shared the workspace of their capture); ``fallback`` (captured
+    launches that found none ready and set their own in the graph); ``probed`` (workspaces
+    with a probed split)."""
+    index = _device_index(
+        torch.device("cuda") if device is None else torch.device(device)
+    )
+    with _CAPTURE_LOCK:
+        reserve = _capture_reserves.get(index)
+        if reserve is None:
+            return dict.fromkeys(
+                ("ready", "pending", "carved", "taken", "shared", "fallback", "probed"),
+                0,
+            )
+        return {
+            "ready": len(reserve["ready"]),
+            "pending": sum(len(entries) for _, entries in reserve["pending"]),
+            "carved": reserve["carved"],
+            "taken": reserve["taken"],
+            "shared": reserve["shared"],
+            "fallback": reserve["fallback"],
+            "probed": len(reserve["splits"]),
+        }
+
+
 @dataclass(frozen=True)
 class _Launch:
     entry: Callable[..., Any] = field(repr=False)
@@ -1678,10 +1906,14 @@ class CakeMoEGroupedGemmDetLaunch:
 
     ``launch()`` runs the bound programs on the current torch stream into the
     caller-owned ``out`` with no host synchronisation and returns ``out``.  It
-    allocates only the stream workspaces (module docstring): the first launch
+    allocates only the stream workspaces and the capture reserve (module
+    docstring): the first launch
     on a stream allocates that stream's buffers, later launches on it allocate
     nothing, and a launch under capture or for another device allocates a set
-    of its own.  Each launch passes the operands' TMA descriptors by
+    of its own (a captured launch takes its scheduler workspace from the
+    capture reserve when one is ready); an eager launch that takes ``sched``
+    sets more reserved workspaces when fewer than half of
+    ``_CAPTURE_RESERVE_SIZE`` are ready or being set.  Each launch passes the operands' TMA descriptors by
     value (encoded by the binding from the bound tensors' metadata), and the
     kernels read ``offs`` on device at every launch, so the same prepared
     launch (or a CUDA Graph capturing it) stays valid when the caller writes
@@ -1777,9 +2009,12 @@ class CakeMoEGroupedGemmDetLaunch:
                         bound[position] = _launch_workspace(
                             kind, self.out.device, self.device_index, kept
                         )
-                    if item.split_slots and kept:
+                    if item.split_slots:
                         sched, c0, c1 = item.split_slots
-                        split = _probed_queue_split(bound[sched], self.device_index)
+                        if kept:
+                            split = _probed_queue_split(bound[sched], self.device_index)
+                        else:
+                            split = _capture_split(bound[sched], self.device_index)
                         if split is not None:
                             bound[c0], bound[c1] = split
                     arguments = bound
