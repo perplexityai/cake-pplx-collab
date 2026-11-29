@@ -297,8 +297,9 @@ repeatable backward's long cut (`cake_jit.LONG_BACKWARD_ROWS_PER_SM`: 2560
 rows per SM on `sm_100a` and `sm_103a`, 1536 on `sm_107a`) the fused band
 runs the repeatable backward's long program `bwd_bf16_rep_long`, as 0.2.19
 did there (`cake_jit.PACKED_LONG_BANDS`).  A call with
-`compute_grad_weight=False` follows the band through `cake_jit.nodw_module`
-with the cuts of 0.2.19, but on `sm_107a` takes the fused band only up to 256
+`compute_grad_weight=False` follows this version's band through
+`cake_jit.nodw_module` (whose own cuts are 0.2.19's), but on `sm_107a` takes
+the fused band only up to 256
 rows per SM and the repeatable band past it (`cake_jit.NODW_BAND_LAST`), as
 0.2.19: the fused backward's programs without the weight gradient where such
 a call takes the fused band, the long program without it on those packed
@@ -352,16 +353,40 @@ B200 and GB300 (and faster at no point measured past it) and no faster at the
 cut on VR200 (though at 2000 rows per SM it took 0.9755 to 0.9805 of 0.2.19's
 time there), so those rows keep the long program on every architecture.  The
 points, forms and times are under "Programs and routes".
-[PLACEHOLDER-RELEASE-AB: the release measurement against 0.2.19 (two runs on
-each GPU; the backward without the weight gradient timed too) and any band
-it shrank.]
+Release measurements against 0.2.19 on the same GPUs (CUDA Graph replays,
+CUPTI, cold L2; two runs on each GPU with different seeds and memory
+offsets, a point kept only where both runs passed; the forward, the backward
+and the checkpointed step of either weight gradient and the backward without
+the weight gradient), run at earlier commits of this version with wider
+bands, then shrank four bands where an op whose programs differ from
+0.2.19's was slower than 0.2.19's beyond noise (their points are under
+"Programs and routes" too): `fwd_layout_pipe` of whole-token rows of more
+heads on `sm_100a` ends at 2000 rows per SM, not 2001; on `sm_103a` the
+extra-long forward runs those rows up to 630 rows per SM, not 619 or 620,
+and head-major `x` beside a sliced `z` up to 680, not 639; and on `sm_107a`
+a call without the weight gradient takes the fused band only up to 256 rows
+per SM, not 2000.  The last release measurement on each GPU (the same
+protocol; on GB300 at this version's host routes and programs, on B200 and
+VR200 at an earlier commit of this version whose host routes and programs on
+those GPUs are this version's) found no op whose programs differ from
+0.2.19's slower than 0.2.19's beyond noise in either run.
 Bits: no program changes, so every call that runs the program of 0.2.19
 keeps 0.2.19's bits.  Where `fwd_layout_pipe` runs in the place of the
 plain or the extra-long forward, `y` can differ from 0.2.19's in its last
 bits (0.2.19's note above gives what was found where those programs met
 before).
-[PLACEHOLDER-BITS-Y: the release record of `y` against 0.2.19 in the moved
-forward bands.]  Where the fused backward runs in the place of the
+The release record of the bits (this version, at its own host routes and
+programs, and 0.2.19, each run twice on the same inputs on B200, GB300 and
+VR200) compared `y` with 0.2.19's at points of the moved forward bands: on
+`sm_100a`, where `fwd_layout_pipe` runs in the place of the plain forward,
+`y` was 0.2.19's bits in all 16 compared cases; on `sm_103a` it was 0.2.19's
+bits in all 34 where `fwd_layout_pipe` runs in the place of the plain
+forward and differed in 42 of 44 where it runs in the place of the
+extra-long forward; on `sm_107a`, in the place of the plain forward, it
+differed in 52 of 53.  Its accuracy against the float64 reference passed
+(the bound under "Accuracy", below) in every case of these bands where the
+forward changed: 16 on `sm_100a`, 78 on `sm_103a` and 53 on `sm_107a`.
+Where the fused backward runs in the place of the
 repeatable backward, `dw` is no longer the deterministic package's bits: its
 last bits may vary from run to run (the fused backward's FP32 replicas), and
 under `torch.use_deterministic_algorithms(True)` such a call raises PyTorch's
@@ -373,9 +398,20 @@ them.  A call with
 `compute_grad_weight=False` gives the fused backward's `dx` and `dz` where it
 takes the fused band (on `sm_107a` up to 256 rows per SM; past it the
 repeatable backward's).
-[PLACEHOLDER-BITS-DXDZ: the release record of `dx` and `dz` against 0.2.19
-in the moved backward range.]  [PLACEHOLDER-BITS-DW: the release record of
-the fused band's `dw` from run to run and against the float64 reference.]
+Where the fused backward runs in the place of 0.2.19's repeatable backward
+and the forward is 0.2.19's, the release record found `dx` and `dz` 0.2.19's
+bits on `sm_100a` in all 98 compared cases with a BF16 `dw` and in all 16
+without the weight gradient; on `sm_103a` `dx` differed from 0.2.19's in all
+157 compared cases with a BF16 `dw` and `dz` in 125 of 157, and without the
+weight gradient `dx` in all 16 and `dz` in 11 of 16; on `sm_107a` `dx`
+differed in all 139 and `dz` in 109 of 139, while a call without the weight
+gradient, which runs 0.2.19's programs there, gave 0.2.19's `dx` and `dz` in
+all 18 compared cases.  The fused band's `dw` was the same bits in the two
+runs of this version in 140 of 150 compared cases on `sm_100a`, 282 of 297
+on `sm_103a` and 180 of 192 on `sm_107a`, and every output of a call in the
+fused band (`y`, `dx`, `dz` and `dw`) passed its accuracy against the
+float64 reference in every case: 52 on `sm_100a`, 52 on `sm_103a` and 54 on
+`sm_107a`.
 A band runs a program whose `dw` may vary only where a measurement found it
 faster: until version 0.2.19 where the band-selection measurement found the
 checkpointed training step (2 x forward + backward) about 3 % or more faster
@@ -877,8 +913,11 @@ package's in a run (a partial row, named below).  A band moves only over
 points that pass.  The measurement ran 0.2.19's backward beside these
 forwards (the fused band's move was measured apart, beside 0.2.19's
 forwards), so where both moved the checkpointed step that runs both is
-timed by the release measurement.  [PLACEHOLDER-RELEASE-AB: the release
-measurement against 0.2.19 and any band it shrank.]
+timed by the release measurement.  Release measurements against 0.2.19
+(above) shrank three of these bands where an op whose programs differ from
+0.2.19's was slower than 0.2.19's beyond noise: whole-token rows of more
+heads on B200 and on GB300 and head-major `x` beside a sliced `z` on GB300
+(below).
 
 * Whole-token rows of more heads (`SLICED_HEADS_FORWARD_BANDS`; `x` and `z`
   both sliced and padded rows of 4, 16 and 48 heads, and `x` sliced beside

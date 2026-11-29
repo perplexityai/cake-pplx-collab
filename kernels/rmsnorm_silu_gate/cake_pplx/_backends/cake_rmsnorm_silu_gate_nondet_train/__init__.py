@@ -310,8 +310,9 @@ cut (``cake_jit.LONG_BACKWARD_ROWS_PER_SM``: 2560 rows per SM on sm_100a and
 sm_103a, 1536 on sm_107a) the fused band runs the repeatable backward's long
 role ``bwd_bf16_rep_long``, as 0.2.19 did there
 (``cake_jit.PACKED_LONG_BANDS``).  A call with ``compute_grad_weight=False``
-follows the band through ``cake_jit.nodw_module`` with the cuts of 0.2.19,
-but on sm_107a takes the fused band only up to 256 rows per SM, as 0.2.19,
+follows this version's band through ``cake_jit.nodw_module`` (whose own cuts
+are 0.2.19's), but on sm_107a takes the fused band only up to 256 rows per
+SM, as 0.2.19,
 and the repeatable band past it (``cake_jit.NODW_BAND_LAST``): such a call
 runs 0.2.19's programs there.
 ``cake_jit.forward_layout`` gives ``x`` and ``z`` both sliced from wider
@@ -354,18 +355,58 @@ the cut on VR200 (though at 2000 rows per SM it took 0.9755 to 0.9805 of
 architecture.  The comments of
 ``cake_jit.BACKWARD_BANDS``, ``cake_jit.PACKED_LONG_BANDS`` and the forward
 tables give the points, the forms and the times.
-[PLACEHOLDER-RELEASE-AB: the release measurement against 0.2.19 and any
-band it shrank.]  Where ``fwd_layout_pipe`` runs in the place of the plain
+Release measurements against 0.2.19 on the same GPUs (CUDA Graph replays,
+CUPTI, cold L2; two runs on each GPU with different seeds and memory
+offsets, a point kept only where both runs passed; the forward, the backward
+and the checkpointed step of either weight gradient and the backward without
+the weight gradient), run at earlier commits of this version with wider
+bands, shrank four bands where an op whose programs differ from 0.2.19's was
+slower than 0.2.19's beyond noise: ``fwd_layout_pipe`` of whole-token rows
+of more heads on sm_100a ends at 2000 rows per SM, not 2001 (``x`` sliced of
+2 heads at 2001.00 rows per SM: the checkpointed step with an FP32 weight
+gradient took 1.0030 and 1.0026 of 0.2.19's time in the two runs); on
+sm_103a the extra-long forward runs those rows up to 630 rows per SM, not
+619 or 620 (padded rows of 48 heads at 619.26 rows per SM: the checkpointed
+step with a BF16 weight gradient 1.0052 of 0.2.19's time in a run; padded
+rows of 4 heads at 620.03: 1.0049 and 1.0091 in the two runs), and
+head-major ``x`` beside a sliced ``z`` up to 680, not 639 (2 heads at 640.00
+rows per SM: the checkpointed step 1.0039 of 0.2.19's time with an FP32
+weight gradient in one run and 1.0052 with a BF16 one in the other); on
+sm_107a a call without the weight gradient takes the fused band only up to
+256 rows per SM, not 2000 (the fused band's program without the weight
+gradient was slower than 0.2.19's beyond noise at 290 and 297 of the 422
+points measured from 256.98 to 2000.00 rows per SM, 1.0026 to 1.0342 of
+0.2.19's time).  The last release measurement on each GPU (the same
+protocol; on GB300 at this version's host routes and programs, on B200 and
+VR200 at an earlier commit of this version whose host routes and programs on
+those GPUs are this version's) found no op whose programs differ from
+0.2.19's slower than 0.2.19's beyond noise in either run.
+Where ``fwd_layout_pipe`` runs in the place of the plain
 or the extra-long forward, ``y`` can differ from 0.2.19's in its last bits
-[PLACEHOLDER-BITS-Y].  Where the fused backward runs in the place of the
+(the release record, this version and 0.2.19 each run twice on the same
+inputs: on sm_100a, in the place of the plain forward, the same bits in all
+16 compared cases; on sm_103a the same bits in all 34 in the place of the
+plain forward and other bits in 42 of 44 in the place of the extra-long
+forward; on sm_107a, in the place of the plain forward, other bits in 52 of
+53; the accuracy against the float64 reference passed in every case where
+the forward changed).
+Where the fused backward runs in the place of the
 repeatable backward, the weight gradient is no longer the deterministic
 package's bits (its last bits may vary from run to run, and the call alerts
 under ``torch.use_deterministic_algorithms(True)``), and ``dx`` and ``dz``
 are the fused backward's bits: on sm_100a the repeatable backward's bits, on
 sm_103a a row's sums run on other FMA chains, so their last bits can differ
-from the repeatable backward's [PLACEHOLDER-BITS-DXDZ]
-[PLACEHOLDER-BITS-DW].  Every
-other call keeps 0.2.19's bits.
+from the repeatable backward's (in the release record, where the forward is
+0.2.19's, ``dx`` differed in all 157 compared cases and ``dz`` in 125 of
+157; on sm_100a they were the same bits in all 98), and on sm_107a they
+differed in the release record too (``dx`` in all 139 compared cases, ``dz``
+in 109 of 139; a call without the weight gradient, which runs 0.2.19's
+programs there, gave 0.2.19's ``dx`` and ``dz`` in all 18).  The fused
+band's weight gradient was the same bits in the two runs of this version in
+140 of 150 compared cases on sm_100a, 282 of 297 on sm_103a and 180 of 192
+on sm_107a, and every output of a call in the fused band passed its accuracy
+against the float64 reference (52, 52 and 54 cases).  Every other call keeps
+0.2.19's bits.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)
