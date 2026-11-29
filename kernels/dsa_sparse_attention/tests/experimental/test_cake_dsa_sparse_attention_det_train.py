@@ -29,6 +29,7 @@ import contextlib
 import hashlib
 import math
 from collections import OrderedDict
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -3299,3 +3300,202 @@ def test_nope_sink_step_does_not_synchronize_and_new_shapes_load_no_new_module(
         return nv.judged(sink_h.sink_problem(draw_inp), {"": run})
 
     nv.judge_draws(record_property, draw, seed=SINK_SEED + 802)
+
+
+# ---------------------------------------------------------------------------
+# Index rows read inside the row (marker ``index_rows``): exact-size rows and one row of any stride
+# ---------------------------------------------------------------------------
+
+#: Top-k widths of the index-row cases: 2045 and 2047 end inside a 16-byte quad of slots, 2048 does not.
+INDEX_ROW_TOPKS = (2045, 2047, 2048)
+#: The width of the padded buffer the reference rows sit in (a multiple of eight: the vector index path).
+INDEX_ROW_PAD = 2048
+ROPE_OUTPUTS = ("out", "lse", "o_lo", "dq_latent", "dq_rope", "dkv_latent", "dk_rope")
+NOPE_OUTPUTS = ("out", "lse", "o_lo", "dq", "dkv")
+
+
+def _padded_index_rows(idx: torch.Tensor) -> torch.Tensor:
+    """``idx [T, K]`` as the column slice of a ``[T + 1, 2048]`` buffer padded with ``-1``: row stride 2048, so
+    every 16-byte quad of slots of a row lies inside the buffer."""
+    T, K = (int(d) for d in idx.shape)
+    buf = torch.full((T + 1, INDEX_ROW_PAD), -1, dtype=torch.int32, device=idx.device)
+    buf[:T, :K] = idx
+    return buf[:T, :K]
+
+
+def _single_index_row(row: torch.Tensor, layout: str) -> torch.Tensor:
+    """One index row ``[1, K]`` that ends at the end of its allocation: the first row of an ``expand(2, -1)`` view
+    of an exact-size ``[K]`` tensor (row stride 0; ``expand(1, -1)`` keeps stride ``K``) or that tensor as
+    ``[1, K]`` (row stride ``K``)."""
+    exact = torch.empty(int(row.numel()), dtype=torch.int32, device=row.device)
+    exact.copy_(row.reshape(-1))
+    rows = exact.expand(2, -1)[:1] if layout == "expand" else exact.view(1, -1)
+    assert rows.stride() == ((0, 1) if layout == "expand" else (exact.numel(), 1))
+    return rows
+
+
+def _host_index_planner(monkeypatch):
+    """``plan(rows, program)``: the backward plan of a 64-head call over the host index rows ``rows`` (``S =
+    4096``), resolved for sm_100a without a device -- the architecture, the SM count and the device placement are
+    stood in and a stage's module is a placeholder (nothing is built, loaded or launched)."""
+    monkeypatch.setattr(cake_backend, "arch_for", lambda device=None: "sm_100a")
+    monkeypatch.setattr(cake_backend, "_device_index", lambda device=None: 0)
+    monkeypatch.setattr(cake_backend, "_sm_count", lambda index: 148)
+    monkeypatch.setattr(
+        cake_jit,
+        "load_cake_dsa_train_module",
+        lambda stage, arch, program=cake_jit.PROGRAM: SimpleNamespace(run=None),
+    )
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+
+    def plan(rows: torch.Tensor, program: str):
+        T, S = int(rows.shape[0]), 4096
+        q = torch.zeros(T, NUM_HEADS, D_LATENT, dtype=torch.bfloat16)
+        kv = torch.zeros(S, D_LATENT, dtype=torch.bfloat16)
+        kw = {
+            "topk_length": None,
+            "dout": q,
+            "softmax_scale": None,
+            "outputs": {},
+            "backward": True,
+            "key_passes": None,
+        }
+        if program == cake_jit.NOPE_PROGRAM:
+            return cake_backend._plan_nope(q, kv, rows, **kw)
+        q_rope = torch.zeros(T, NUM_HEADS, D_ROPE, dtype=torch.bfloat16)
+        k_rope = torch.zeros(S, D_ROPE, dtype=torch.bfloat16)
+        return cake_backend._plan(q, q_rope, kv, k_rope, rows, dkv_fp32=False, **kw)
+
+    return plan
+
+
+@pytest.mark.index_rows
+@pytest.mark.parametrize(
+    "program", [cake_jit.PROGRAM, cake_jit.NOPE_PROGRAM], ids=["rope", "nope"]
+)
+def test_single_index_row_is_read_at_its_width(monkeypatch, program):
+    """Host only: the launches of one query row (``T == 1``) take the row's top-k width as the index row stride,
+    whatever the row's own stride -- a broadcast ``expand`` row (stride 0), an exact-size ``[1, K]`` row, a row of a
+    wider buffer (stride 2056) -- so a top-k that is not a multiple of four takes the kernels' scalar index path,
+    which reads only the row's own slots (a stride that is a multiple of four would select the 16-byte scan, whose
+    last quad reaches up to three slots past such a row).  Two or more rows keep their own stride."""
+    plan = _host_index_planner(monkeypatch)
+    for K in INDEX_ROW_TOPKS:
+        row = torch.arange(K, dtype=torch.int32)
+        wide = torch.full((3, INDEX_ROW_PAD + 8), -1, dtype=torch.int32)
+        wide[:, :K] = row
+        cases = {
+            "expand": (row.expand(2, -1)[:1], K),
+            "exact": (row.view(1, K), K),
+            "wide_row": (wide[1:2, :K], K),
+            "wide_rows": (wide[:, :K], INDEX_ROW_PAD + 8),
+            "exact_rows": (torch.stack([row, row]), K),
+        }
+        assert cases["expand"][0].stride() == (0, 1)
+        for name, (rows, stride) in cases.items():
+            assert plan(rows, program).constants["idx_stride"] == stride, (K, name)
+
+
+def _det_rope_outputs(inp, rows: torch.Tensor) -> dict:
+    """Every output of one eager forward and backward over the index rows ``rows`` (the inputs' lengths)."""
+    args = (inp.q_latent, inp.q_rope, inp.kv_latent, inp.k_rope, rows)
+    out, lse, o_lo = cake_backend.forward(*args, topk_length=inp.topk_length)
+    forward = [t.clone() for t in (out, lse, o_lo)]
+    grads = cake_backend.backward(
+        *args, out, o_lo, lse, inp.dout, topk_length=inp.topk_length
+    )
+    torch.cuda.synchronize()
+    found = (*forward, *(g.clone() for g in grads))
+    return dict(zip(ROPE_OUTPUTS, found, strict=True))
+
+
+def _assert_same_outputs(got: dict, want: dict) -> None:
+    assert got.keys() == want.keys()
+    for name, value in want.items():
+        assert _same_bits(got[name], value), name
+
+
+@pytest.mark.index_rows
+@pytest.mark.parametrize("heads", [64, 128])
+@pytest.mark.parametrize("topk", INDEX_ROW_TOPKS)
+@pytest.mark.parametrize("layout", ["expand", "exact"])
+def test_single_index_row_reads_inside_the_row(layout, topk, heads):
+    """One full query row (``T == 1``, ``S = 4096``) whose index row ends at the end of its allocation -- a
+    stride-0 ``expand`` row of an exact-size ``[K]`` tensor or an exact-size ``[1, K]`` tensor -- gives the bits of
+    the same row in a padded buffer: the forward's ``out`` / ``lse`` / ``o_lo`` and the backward's ``dq_latent`` /
+    ``dq_rope`` / ``dkv_latent`` / ``dk_rope``, at 64 heads and on the head-window builds (128 heads).  Run under
+    compute-sanitizer memcheck, these rows show that no launch reads past the row (top-k 2045 and 2047 end inside
+    a 16-byte quad of slots)."""
+    _require_program(backward=True)
+    inp = make_inputs([1], [4096], seed=SEED + 140, topk=topk, heads=heads)
+    assert int(inp.topk_length[0]) == topk
+    want = _det_rope_outputs(inp, _padded_index_rows(inp.idx_global))
+    rows = _single_index_row(inp.idx_global[0], layout)
+    _assert_same_outputs(_det_rope_outputs(inp, rows), want)
+    assert float(want["dkv_latent"].float().abs().sum()) > 0
+
+
+@pytest.mark.index_rows
+@pytest.mark.parametrize("heads", [64, 128])
+@pytest.mark.parametrize("redo", [False, True], ids=["no_redo", "redo"])
+@pytest.mark.parametrize("topk", [2045, 2047])
+def test_exact_size_index_rows_read_inside_the_row(monkeypatch, topk, redo, heads):
+    """Full rows (``T = 64``, ``S = 4096``) in an exact-size contiguous ``[T, K]`` tensor -- row stride ``K``, not a
+    multiple of four: the kernels' scalar index path; the last row ends at the end of the allocation -- give the
+    bits of the same rows as the column slice of a padded buffer (row stride 2048: the vector path): every output
+    of the forward and the backward, at 64 heads and on the head-window builds (128 heads), on the default grid and
+    with most rows recomputed by the redo (``GRID_SHIFT = 24``, ``MIN_BUMP = 25`` as in
+    ``test_forced_redo_of_most_rows_repeats_bit_for_bit``: the redo builds read the rows too; not a shipped
+    configuration), where a prepared runner over the exact-size rows also gives those bits.  Run under
+    compute-sanitizer memcheck, these rows show that no launch reads past the last row."""
+    _require_program(backward=True)
+    monkeypatch.setattr(cake_backend, "BINDING_CACHE", cake_backend._BindingCache())
+    if redo:
+        monkeypatch.setattr(cake_backend, "GRID_SHIFT", 24)
+        monkeypatch.setattr(cake_backend, "MIN_BUMP", 25)
+    inp = make_inputs([64], [4096], seed=SEED + 141, topk=topk, heads=heads)
+    rows = inp.idx_global
+    assert rows.is_contiguous() and rows.stride(0) == topk
+    assert int(inp.topk_length.min()) == topk
+    want = _det_rope_outputs(inp, _padded_index_rows(rows))
+    _assert_same_outputs(_det_rope_outputs(inp, rows), want)
+    if redo:
+        runner = cake_backend.prepare_dsa_train(
+            inp.q_latent,
+            inp.q_rope,
+            inp.kv_latent,
+            inp.k_rope,
+            rows,
+            topk_length=inp.topk_length,
+            dout=inp.dout,
+        )
+        grads = [g.clone() for g in runner.step()]
+        assert _globals(runner)[cake_backend.REDO_WORD] > 0
+        for name, value in zip(ROPE_OUTPUTS[3:], grads, strict=True):
+            assert _same_bits(value, want[name]), name
+
+
+@pytest.mark.index_rows
+def test_nope_single_index_row_reads_inside_the_row():
+    """NoPE: one full query row whose index row is a broadcast ``expand`` row of an exact-size ``[2045]`` tensor
+    (row stride 0) gives the bits of the same row in a padded buffer: ``out`` / ``lse`` / ``o_lo``, ``dq`` and
+    ``dkv``.  Run under compute-sanitizer memcheck, it shows that the NoPE launches read no slot past the row."""
+    _require_program(backward=True, program=cake_jit.NOPE_PROGRAM)
+    topk = 2045
+    inp = make_inputs([1], [4096], seed=SEED + 142, topk=topk)
+    assert int(inp.topk_length[0]) == topk
+    q, kv, tl = inp.q_latent, inp.kv_latent, inp.topk_length
+
+    def run(rows):
+        out, lse, o_lo = cake_backend.forward_nope(q, kv, rows, topk_length=tl)
+        forward = [t.clone() for t in (out, lse, o_lo)]
+        grads = cake_backend.backward_nope(
+            q, kv, rows, out, o_lo, lse, inp.dout, topk_length=tl
+        )
+        torch.cuda.synchronize()
+        found = (*forward, *(g.clone() for g in grads))
+        return dict(zip(NOPE_OUTPUTS, found, strict=True))
+
+    want = run(_padded_index_rows(inp.idx_global))
+    _assert_same_outputs(run(_single_index_row(inp.idx_global[0], "expand")), want)
