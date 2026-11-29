@@ -321,7 +321,7 @@ program of 0.2.19; packed rows from the long cut run `rep_long` in both):
 | `sm_103a` | `x` and `z` both sliced, 2 heads (`SLICED_FEW_LAYOUT`); padded heads (`PADH_LAYOUT`) | `xlong` up to 700, `layout_pipe` 701-1500 | `xlong` up to 639, `layout_pipe` 640-1500 |
 | `sm_103a` | `x` and `z` both sliced, 3 heads | `xlong` up to 700, `layout_pipe` 701-1500, `fwd` past it | `xlong` up to 639, `layout_pipe` 640-1600, `fwd` past it |
 | `sm_103a` | `x` broadcast over the heads | `layout_pipe` 701-1500, `fwd` past it | `layout_pipe` 701-1750, `fwd` past it |
-| `sm_103a` | head-major `x` beside a sliced `z` (`MIXED_LAYOUT`) | `xlong` up to 700, `layout_pipe` 701-1250, `fwd` past it | `xlong` up to 639, `layout_pipe` 640-1400, `fwd` past it |
+| `sm_103a` | head-major `x` beside a sliced `z` (`MIXED_LAYOUT`) | `xlong` up to 700, `layout_pipe` 701-1250, `fwd` past it | `xlong` up to 680, `layout_pipe` 681-1400, `fwd` past it |
 | `sm_107a` | whole-token rows of more heads | `fwd` 481-649, `layout_pipe` 650-1000, `fwd` past it | `layout_pipe` 481-1001, `fwd` past it |
 | `sm_107a` | `x` broadcast over the heads | `fwd` 481-649, `layout_pipe` 650-1500, `fwd` past it | `layout_pipe` 481-2000, `fwd` past it |
 
@@ -947,10 +947,21 @@ measurement against 0.2.19 and any band it shrank.]
   (`MIXED_FORWARD_BANDS`; 2, 16 and 48 heads, and 3, 4 and 8 heads from 1300):
   on GB300 every form passed from 640.00 to 700.00 rows per SM (the forward
   0.8945 to 0.9514 of 0.2.19's time; no point below 640 compared
-  `fwd_layout_pipe`) and from
-  1250.01 to 1400.00 (0.9339 to 0.9920), and at 1500 the checkpointed step of
-  2 heads took 1.0046 to 1.0047 of 0.2.19's time with a BF16 `dw` and 1.0041
-  to 1.0055 with an FP32 one, so it runs from 640 to 1400.
+  `fwd_layout_pipe`) and from 1250.01 to 1400.00 (0.9339 to 0.9920), and at
+  1500 the checkpointed step of 2 heads took 1.0046 to 1.0047 of 0.2.19's time
+  with a BF16 `dw` and 1.0041 to 1.0055 with an FP32 one, so it ends at 1400;
+  with the band from 640 three release measurements against 0.2.19 found the
+  checkpointed step of 2 heads at 639.01 and 640.00 rows per SM above 0.2.19's
+  time in 11 of 12 (the two cells in 6 runs) with a BF16 `dw` (at most 1.0029)
+  and in 9 of 12 with an FP32 one (at most 1.0050) and at 660.00 up to 1.0042
+  with a BF16 one, while that of 16 and 48 heads took at most 0.9924 from
+  639.05 to 660.00 and that of every form (a BF16 or an FP32 `dw`) at most
+  0.9954 at 679.89 and 680.00 rows per SM (the forward at most 0.9355); a
+  fourth found the step of 2 heads at 640.00 1.0032 and 1.0052 of 0.2.19's time
+  with a BF16 `dw` and 1.0039 and 1.0030 with an FP32 one in its two runs,
+  slower beyond noise in each run (the forward 0.9253 and 0.9248), so the band
+  starts at 681 and up to 680 rows per SM the extra-long forward runs, as in
+  0.2.19.
 * Padded heads, head stride 144 (`PADH_FORWARD_BANDS`; 2, 16 and 48 heads): on
   GB300 every form passed from 640.00 to 700.00 rows per SM (the forward
   0.9141 to 0.9388 of 0.2.19's time; no point below 640 compared
@@ -1047,7 +1058,7 @@ slower.  The bands:
 | `x` and `z` both sliced, 2 heads (`SLICED_FEW_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-639 `xlong`, 640-1500 `layout_pipe`, past 1500 `fwd` | as other layouts |
 | `x` and `z` both sliced, 3 heads (`SLICED_FEW3_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1500 `layout_pipe`, past 1500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-639 `xlong`, 640-1600 `layout_pipe`, past 1600 `fwd` | as other layouts |
 | `x` broadcast over the heads (`BCASTH_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1199 `fwd`, 1200-1600 `layout_pipe`, past 1600 `fwd` | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-1750 `layout_pipe`, past 1750 `fwd` | 1-59 `short`, 60-480 `mid`, 481-2000 `layout_pipe`, past 2000 `fwd` |
-| head-major `x` beside a sliced `z` (`MIXED_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-639 `xlong`, 640-1400 `layout_pipe`, past 1400 `fwd` | as other layouts |
+| head-major `x` beside a sliced `z` (`MIXED_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-680 `xlong`, 681-1400 `layout_pipe`, past 1400 `fwd` | as other layouts |
 | padded heads (`PADH_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-639 `xlong`, 640-1500 `layout_pipe`, past 1500 `fwd` | as other layouts |
 | other layouts (`STRIDED_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, past 700 `fwd` | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, past 700 `fwd` | 1-59 `short`, 60-480 `mid`, past 480 `fwd` |
 

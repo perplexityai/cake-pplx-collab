@@ -327,7 +327,7 @@ rows of more than one head from 631 to 1850 (0.2.19: from 650 to 1750),
 ``x`` and ``z`` both sliced of 2 heads and padded heads from 640 to 1500
 (0.2.19: from 701), of 3 heads from 640 to 1600 (0.2.19: from 701 to 1500),
 ``x`` broadcast over the heads from 701 to 1750 (0.2.19: to 1500) and
-head-major ``x`` beside a sliced ``z`` from 640 to 1400 (0.2.19: from 701 to
+head-major ``x`` beside a sliced ``z`` from 681 to 1400 (0.2.19: from 701 to
 1250); on sm_107a whole-token rows of more than one head from 481 to 1001
 (0.2.19: from 650 to 1000) and ``x`` broadcast over the heads from 481 to
 2000 (0.2.19: from 650 to 1500).  Every other call runs the program of
@@ -704,7 +704,7 @@ Host design (the input layout rules are the deterministic package's):
   sm_103a the bands of other layouts but the extra-long forward up to 639 and
   ``fwd_layout_pipe`` from 640 to 1600; for head-major ``x`` beside a sliced
   ``z`` on sm_103a: the bands of other layouts but the extra-long forward up
-  to 639 and ``fwd_layout_pipe`` from 640 to 1400.  For
+  to 680 and ``fwd_layout_pipe`` from 681 to 1400.  For
   other layouts (and a class on an architecture its table has no entry for:
   head-major rows on sm_100a and sm_103a, whole-token rows of one head on
   sm_107a, the last three classes above where none is listed): on sm_100a

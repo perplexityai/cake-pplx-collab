@@ -1827,7 +1827,7 @@ def test_forward_plan_differs_from_0_2_19_only_in_the_moved_bands(
     broadcast over heads on sm_100a past 1199 up to 1249 and past 1500 up to
     1600, on sm_103a past 1500 up to 1750 and on sm_107a past 480 up to 649
     and past 1500 up to 2000; head-major ``x`` beside a sliced ``z`` on
-    sm_103a past 639 up to 700 and past 1250 up to 1400; padded heads on
+    sm_103a past 680 up to 700 and past 1250 up to 1400; padded heads on
     sm_103a past 639 up to 700; and a gate of more than one head sliced from
     a projection on sm_103a past 623 up to 624.  Every moved band holds rows
     of the comparison; packed rows, rows of no class, head-major rows,
@@ -2640,6 +2640,73 @@ def test_forward_of_whole_tokens_of_more_heads_on_sm_103a_starts_its_band_past_6
     if sm_count == 152:
         for tokens, heads in ((23561, 4), (1961, 48)):
             strides = _form_strides("padded", tokens, heads)
+            assert loader.forward_layout(tokens, heads, *strides) == cls
+            got = loader.module_for_rows(
+                arch, "fwd", tokens * heads, sm_count, packed=False, layout=cls
+            )
+            assert got == routes["fwd_xlong"], (tokens, heads, got)
+
+
+@pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
+def test_forward_of_head_major_x_beside_a_sliced_z_on_sm_103a_starts_its_band_past_680(
+    sm_count: int,
+) -> None:
+    """Host plan only, no device: on sm_103a every form of ``FORM_CLASSES``
+    of each of ``FORM_HEADS`` heads whose class is MIXED_LAYOUT (head-major
+    ``x`` beside a sliced ``z``), and that form of 48 heads, runs the
+    extra-long forward (``fwd_xlong``, ``MIXED_FORWARD_BANDS``) at the most
+    whole tokens at or below 639 rows per SM, at the fewest past it and at
+    the most at or below 680, as in 0.2.19, and ``fwd_layout_pipe`` at the
+    fewest past 680 rows per SM and at the fewest at or past 681; the rows
+    of the class run ``fwd_xlong`` at 639 rows per SM, a row past it and at
+    680 rows per SM and ``fwd_layout_pipe`` a row past 680 rows per SM and
+    at 681; on 152 SMs 2 heads at 48640 tokens (640.00 rows per SM) and 48
+    heads at 2153 tokens (679.89 rows per SM) run ``fwd_xlong``."""
+    arch = "sm_103a"
+    assert loader.MIXED_FORWARD_BANDS[arch][2:4] == (
+        (680, "fwd_xlong"),
+        (1400, "fwd_layout_pipe"),
+    )
+    routes = loader.ROUTES[arch]
+    cls = loader.MIXED_LAYOUT
+    for rows, role in (
+        (639 * sm_count, "fwd_xlong"),
+        (639 * sm_count + 1, "fwd_xlong"),
+        (680 * sm_count, "fwd_xlong"),
+        (680 * sm_count + 1, "fwd_layout_pipe"),
+        (681 * sm_count, "fwd_layout_pipe"),
+    ):
+        got = loader.module_for_rows(
+            arch, "fwd", rows, sm_count, packed=False, layout=cls
+        )
+        assert got == routes[role], (rows, got)
+    forms = [
+        (form, heads)
+        for form, classes in FORM_CLASSES.items()
+        for heads, form_cls in zip(FORM_HEADS, classes, strict=True)
+        if form_cls == cls
+    ]
+    assert forms == [("mixed", 16), ("mixed", 4), ("mixed", 3), ("mixed", 2)]
+    for form, heads in (*forms, ("mixed", 48)):
+        past = 639 * sm_count // heads + 1
+        assert past * heads <= 680 * sm_count, (form, heads, sm_count)
+        for tokens, role in (
+            (639 * sm_count // heads, "fwd_xlong"),
+            (past, "fwd_xlong"),
+            (680 * sm_count // heads, "fwd_xlong"),
+            (680 * sm_count // heads + 1, "fwd_layout_pipe"),
+            (-(-(681 * sm_count) // heads), "fwd_layout_pipe"),
+        ):
+            strides = _form_strides(form, tokens, heads)
+            what = (form, heads, tokens)
+            assert loader.forward_layout(tokens, heads, *strides) == cls, what
+            got = loader.module_for_rows(
+                arch, "fwd", tokens * heads, sm_count, packed=False, layout=cls
+            )
+            assert got == routes[role], (what, got)
+    if sm_count == 152:
+        for tokens, heads in ((48640, 2), (2153, 48)):
+            strides = _form_strides("mixed", tokens, heads)
             assert loader.forward_layout(tokens, heads, *strides) == cls
             got = loader.module_for_rows(
                 arch, "fwd", tokens * heads, sm_count, packed=False, layout=cls

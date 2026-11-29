@@ -4043,13 +4043,24 @@ BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # time; no point below 640 compared ``fwd_layout_pipe``) and from 1250.01 to
 # 1400.00 (0.9339 to 0.9920), and at 1500 the checkpointed step of 2 heads took
 # 1.0046 to 1.0047 of 0.2.19's time with a BF16 weight gradient and 1.0041 to
-# 1.0055 with an FP32 one, so it runs from 640 to 1400.  Host plan only, as the
-# other tables.
+# 1.0055 with an FP32 one, so it ends at 1400; with the band from 640 three
+# release measurements against 0.2.19 found the checkpointed step of 2 heads at
+# 639.01 and 640.00 rows per SM above 0.2.19's time in 11 of 12 (the two cells
+# in 6 runs) with a BF16 weight gradient (at most 1.0029) and in 9 of 12 with
+# an FP32 one (at most 1.0050) and at 660.00 up to 1.0042 with a BF16 one,
+# while that of 16 and 48 heads took at most 0.9924 from 639.05 to 660.00 and
+# that of every form (a BF16 or an FP32 weight gradient) at most 0.9954 at
+# 679.89 and 680.00 rows per SM (the forward at most 0.9355); a fourth found
+# the step of 2 heads at 640.00 1.0032 and 1.0052 of 0.2.19's time with a BF16
+# weight gradient and 1.0039 and 1.0030 with an FP32 one in its two runs,
+# slower beyond noise in each run (the forward 0.9253 and 0.9248), so the band
+# starts at 681 and up to 680 rows per SM the extra-long forward runs, as in
+# 0.2.19.  Host plan only, as the other tables.
 MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
+        (680, "fwd_xlong"),
         (1400, "fwd_layout_pipe"),
         (None, "fwd"),
     ),

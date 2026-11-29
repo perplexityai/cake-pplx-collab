@@ -277,7 +277,7 @@ SM103 a gate of more than one head sliced from a projection from 624
 (0.2.19: from 650 to 1750), ``x`` and ``z`` both sliced of 2 heads and
 padded heads from 640 to 1500 (0.2.19: from 701), of 3 heads from 640 to
 1600 (0.2.19: from 701 to 1500), ``x`` broadcast over the heads from 701 to
-1750 (0.2.19: to 1500) and head-major ``x`` beside a sliced ``z`` from 640
+1750 (0.2.19: to 1500) and head-major ``x`` beside a sliced ``z`` from 681
 to 1400 (0.2.19: from 701 to 1250); on SM107 whole-token rows of more than
 one head from 481 to 1001 (0.2.19: from 650 to 1000) and ``x`` broadcast
 over the heads from 481 to 2000 (0.2.19: from 650 to 1500).  Every other
@@ -351,7 +351,7 @@ programs and no op slower.  The kernels are those of the standalone package
   100 rows per SM; the whole-token one of one head from 701 to 1500; that of
   more heads from 601 to 2000 on SM100, from 631 to 1850 on SM103 and from
   481 to 1001 on SM107; the broadcast one from 1200 to 1600 on SM100, from
-  701 to 1750 on SM103 and from 481 to 2000 on SM107; the mixed one from 640
+  701 to 1750 on SM103 and from 481 to 2000 on SM107; the mixed one from 681
   to 1400; that of 2 sliced heads and that of padded heads from 640 to 1500;
   that of 3 sliced heads from 701 to 1500 on SM100 and from 640 to 1600 on
   SM103) and otherwise the bands of other layouts (the 8-thread forward past

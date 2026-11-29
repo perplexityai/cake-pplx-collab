@@ -3704,13 +3704,13 @@ BCASTH_FORWARD_BANDS = {
 # The forward bands of head-major ``x`` beside ``z`` of head stride 128 and a
 # token stride past ``H * 128`` (more than one head: ``forward_layout`` gives
 # MIXED_LAYOUT), by architecture (version 0.2.20; 0.2.18: no class):
-# STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 640 to 1400 rows per
+# STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 681 to 1400 rows per
 # SM on sm_103a; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.
 MIXED_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
+        (680, "fwd_xlong"),
         (1400, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3904,7 +3904,7 @@ V0220_MOVED_BANDS = {
         (1500, 2000, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_103a", MIXED_LAYOUT): (
-        (639, 700, "fwd_xlong", "fwd_layout_pipe"),
+        (680, 700, "fwd_xlong", "fwd_layout_pipe"),
         (1250, 1400, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_103a", PADH_LAYOUT): ((639, 700, "fwd_xlong", "fwd_layout_pipe"),),
@@ -3926,7 +3926,7 @@ V0220_PIPE_BANDS = {
         "sm_103a": (700, 1750),
         "sm_107a": (480, 2000),
     },
-    MIXED_LAYOUT: {"sm_103a": (639, 1400)},
+    MIXED_LAYOUT: {"sm_103a": (680, 1400)},
     PADH_LAYOUT: {"sm_103a": (639, 1500)},
 }
 # The BF16 bands of ``BACKWARD_BANDS``, by architecture (version 0.2.20): the
@@ -4976,8 +4976,12 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 (250 * sm_count + 1, "fwd_xlong"),
                 (599 * sm_count + 1, "fwd_xlong"),
                 (639 * sm_count, "fwd_xlong"),
-                (639 * sm_count + 1, "fwd_layout_pipe"),
-                (649 * sm_count + 1, "fwd_layout_pipe"),
+                (639 * sm_count + 1, "fwd_xlong"),
+                (640 * sm_count, "fwd_xlong"),
+                (649 * sm_count + 1, "fwd_xlong"),
+                (680 * sm_count, "fwd_xlong"),
+                (680 * sm_count + 1, "fwd_layout_pipe"),
+                (681 * sm_count, "fwd_layout_pipe"),
                 (700 * sm_count, "fwd_layout_pipe"),
                 (700 * sm_count + 1, "fwd_layout_pipe"),
                 (701 * sm_count, "fwd_layout_pipe"),
