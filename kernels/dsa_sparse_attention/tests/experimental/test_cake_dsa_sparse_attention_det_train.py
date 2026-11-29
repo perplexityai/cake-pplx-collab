@@ -3324,11 +3324,12 @@ def _padded_index_rows(idx: torch.Tensor) -> torch.Tensor:
 
 
 def _single_index_row(row: torch.Tensor, layout: str) -> torch.Tensor:
-    """One index row ``[1, K]`` that ends at the end of its allocation: an ``expand(1, -1)`` view of an exact-size
-    ``[K]`` tensor (row stride 0) or that tensor as ``[1, K]`` (row stride ``K``)."""
+    """One index row ``[1, K]`` that ends at the end of its allocation: the first row of an ``expand(2, -1)`` view
+    of an exact-size ``[K]`` tensor (row stride 0; ``expand(1, -1)`` keeps stride ``K``) or that tensor as
+    ``[1, K]`` (row stride ``K``)."""
     exact = torch.empty(int(row.numel()), dtype=torch.int32, device=row.device)
     exact.copy_(row.reshape(-1))
-    rows = exact.expand(1, -1) if layout == "expand" else exact.view(1, -1)
+    rows = exact.expand(2, -1)[:1] if layout == "expand" else exact.view(1, -1)
     assert rows.stride() == ((0, 1) if layout == "expand" else (exact.numel(), 1))
     return rows
 
@@ -3375,7 +3376,7 @@ def _host_index_planner(monkeypatch):
 )
 def test_single_index_row_is_read_at_its_width(monkeypatch, program):
     """Host only: the launches of one query row (``T == 1``) take the row's top-k width as the index row stride,
-    whatever the row's own stride -- an ``expand(1, -1)`` view (stride 0), an exact-size ``[1, K]`` row, a row of a
+    whatever the row's own stride -- a broadcast ``expand`` row (stride 0), an exact-size ``[1, K]`` row, a row of a
     wider buffer (stride 2056) -- so a top-k that is not a multiple of four takes the kernels' scalar index path,
     which reads only the row's own slots (a stride that is a multiple of four would select the 16-byte scan, whose
     last quad reaches up to three slots past such a row).  Two or more rows keep their own stride."""
@@ -3385,12 +3386,13 @@ def test_single_index_row_is_read_at_its_width(monkeypatch, program):
         wide = torch.full((3, INDEX_ROW_PAD + 8), -1, dtype=torch.int32)
         wide[:, :K] = row
         cases = {
-            "expand": (row.expand(1, -1), K),
+            "expand": (row.expand(2, -1)[:1], K),
             "exact": (row.view(1, K), K),
             "wide_row": (wide[1:2, :K], K),
             "wide_rows": (wide[:, :K], INDEX_ROW_PAD + 8),
             "exact_rows": (torch.stack([row, row]), K),
         }
+        assert cases["expand"][0].stride() == (0, 1)
         for name, (rows, stride) in cases.items():
             assert plan(rows, program).constants["idx_stride"] == stride, (K, name)
 
@@ -3419,8 +3421,8 @@ def _assert_same_outputs(got: dict, want: dict) -> None:
 @pytest.mark.parametrize("topk", INDEX_ROW_TOPKS)
 @pytest.mark.parametrize("layout", ["expand", "exact"])
 def test_single_index_row_reads_inside_the_row(layout, topk, heads):
-    """One full query row (``T == 1``, ``S = 4096``) whose index row ends at the end of its allocation -- an
-    ``expand(1, -1)`` view of an exact-size ``[K]`` tensor or an exact-size ``[1, K]`` tensor -- gives the bits of
+    """One full query row (``T == 1``, ``S = 4096``) whose index row ends at the end of its allocation -- a
+    stride-0 ``expand`` row of an exact-size ``[K]`` tensor or an exact-size ``[1, K]`` tensor -- gives the bits of
     the same row in a padded buffer: the forward's ``out`` / ``lse`` / ``o_lo`` and the backward's ``dq_latent`` /
     ``dq_rope`` / ``dkv_latent`` / ``dk_rope``, at 64 heads and on the head-window builds (128 heads).  Run under
     compute-sanitizer memcheck, these rows show that no launch reads past the row (top-k 2045 and 2047 end inside
@@ -3476,7 +3478,7 @@ def test_exact_size_index_rows_read_inside_the_row(monkeypatch, topk, redo, head
 
 @pytest.mark.index_rows
 def test_nope_single_index_row_reads_inside_the_row():
-    """NoPE: one full query row whose index row is an ``expand(1, -1)`` view of an exact-size ``[2045]`` tensor
+    """NoPE: one full query row whose index row is a broadcast ``expand`` row of an exact-size ``[2045]`` tensor
     (row stride 0) gives the bits of the same row in a padded buffer: ``out`` / ``lse`` / ``o_lo``, ``dq`` and
     ``dkv``.  Run under compute-sanitizer memcheck, it shows that the NoPE launches read no slot past the row."""
     _require_program(backward=True, program=cake_jit.NOPE_PROGRAM)
