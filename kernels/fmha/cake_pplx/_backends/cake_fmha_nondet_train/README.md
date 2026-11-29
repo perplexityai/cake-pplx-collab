@@ -140,22 +140,37 @@ call inside a piece takes the split of its `q_split`), with `kv = B * H * Skv / 
 
 | architecture | pieces |
 |---|---|
-| `sm_100a` | `(4, 1, 32, 8192, 8192, True)`: `kv <= 32`, `Sq == 8192`, `q_split` 4; `(2, 33, 64, 8192, 16384, True)`: `33 <= kv <= 64`, `8192 <= Sq <= 16384`, `q_split` 2; `(2, 33, 64, 4096, 4096, False)`: `33 <= kv <= 64`, `Sq == 4096`, `q_split` 2, read after `FUSED_REGION` |
+| `sm_100a` | `(4, 1, 32, 8192, 8192, True)`: `kv <= 32`, `Sq == 8192`, `q_split` 4; `(2, 33, 64, 8192, 16384, True)`: `33 <= kv <= 64`, `8192 <= Sq <= 16384`, `q_split` 2; `(2, 33, 64, 4096, 4096, False)`: `33 <= kv <= 64`, `Sq == 4096`, `q_split` 2, read after `FUSED_REGION`; `(4, 1, 32, 4096, 4096, True)`: `kv <= 32`, `Sq == 4096`, `q_split` 4, read before `FUSED_REGION` |
 | `sm_103a` | the pieces of `sm_100a` |
 | `sm_107a` | `(4, 1, 32, 4096, 8192, True)`: `kv <= 32`, `4096 <= Sq <= 8192`, `q_split` 4; `(2, 33, 64, 4096, 4096, False)`: `33 <= kv <= 64`, `Sq == 4096`, `q_split` 2, read after `FUSED_REGION`; `(2, 33, 64, 4097, 16384, True)`: `33 <= kv <= 64`, `4097 <= Sq <= 16384`, `q_split` 2; `(4, 65, 256, 16384, 16384, True)`: `65 <= kv <= 256`, `Sq == 16384`, `q_split` 4; `(2, 512, 512, 16384, 16384, True)`: `kv == 512`, `Sq == 16384`, `q_split` 2 |
 
 Every measured call that takes the split (`B * H` 1 to 8, 4096 to 16384 queries, 2048 to 16384 keys) was faster with
 it, in one host call, than on its route without it in every counted round of both replicate runs of the CUDA-graph
 timing (per call and per kernel), beyond the identical-kernel controls' noise, and not slower beyond that noise in eager
-calls.  On `sm_100a` and `sm_103a` the one-launch calls of 4096 queries were slower with the split in eager calls and
-keep the one-launch route.  On `sm_107a` a later timing measured the call of two heads with 4096 queries and keys
-slower with the split than on the one-launch route in eager calls on one node in every counted round, while faster in
-CUDA-graph replays: there too the piece of 4096 queries is read after `FUSED_REGION`, and split candidates of two heads
-with 4096 queries and 2304 to 4096 keys keep their 0.1.11 route, the one-launch route; the next piece, read before
-`FUSED_REGION`, begins at 4097 queries, one past them.  On `sm_107a` a later timing also measured the call of 384 key
-blocks (three heads, 16384 queries and keys) slower with the split, in eager calls and in CUDA-graph replays: the last
-piece holds only the 512 key blocks of its measured calls, and split candidates of 16384 queries with 257 to 511 key
-blocks keep their 0.1.11 route.  No piece routes a measured call that was not faster.
+calls (a call measured twice counts by the later measurement).  On `sm_100a` and `sm_103a` the one-launch calls of 4096
+queries with 33 to 64 key blocks were slower with the split in eager calls and keep the one-launch route: their piece
+is read after `FUSED_REGION`.  The measurement that chose the pieces of 0.1.12 also read the one-launch calls of 4096
+queries with at most 32 key blocks (one head with 2048 and 4096 keys, two heads with 2048 keys) slower with the split
+in eager calls on `sm_100a` and `sm_103a`.  A later measurement on the shipped call path read them faster with the
+split there in every counted round of both replicate runs, in eager calls and in CUDA-graph replays (per call and per
+kernel), beyond the identical-kernel controls' noise: the piece `(4, 1, 32, 4096, 4096, True)` holds them and is read
+before `FUSED_REGION`.  On `sm_107a` a later timing measured the call of two heads with 4096 queries and keys slower
+with the split than on the one-launch route in eager calls on one node in every counted round, while faster in
+CUDA-graph replays: there too the piece of 4096 queries and 33 to 64 key blocks is read after `FUSED_REGION`, and
+split candidates of two heads with 4096 queries and 2304 to 4096 keys keep their 0.1.11 route, the one-launch route;
+the next piece, read before `FUSED_REGION`, begins at 4097 queries, one past them.  On `sm_107a` a later timing also
+measured the call of 384 key blocks (three heads, 16384 queries and keys) slower with the split, in eager calls and in
+CUDA-graph replays: the last piece holds only the 512 key blocks of its measured calls, and split candidates of 16384
+queries with 257 to 511 key blocks keep their 0.1.11 route.  No piece routes a measured call that was not faster.
+
+On `sm_100a` and `sm_103a` the piece `(4, 1, 32, 4096, 4096, True)` moves ten calls from the one-launch route to the
+split route: one head with 4096 queries and 2048 to 4096 keys (nine calls) and two heads with 4096 queries and 2048
+keys.  On the one-launch route `dq`, `dk` and `dv` each had one fixed order, and the call needed no workspace.  On the
+split route the `dq` tiles reach the FP32 accumulator in arrival order, so `dq` may differ in its last bits run to run;
+`dk` and `dv` keep one fixed order (the postprocess adds the four FP32 partials in their order); and the call takes
+the FP32 workspace of the split route (below): `B * H * Sq * D` elements for `dq_accum`, `B * H * Sq` each for
+`lse_log2` and `dpsum`, and `B * 4 * Skv * H * D` each for the two partials, 18,907,136 bytes for one head with 4096
+queries and keys.
 
 ## Kernels
 
@@ -237,7 +252,7 @@ The tests are in `tests/experimental/` of the family: the backend
 distribution as [`ARCHITECTURE.md`](../../../../../ARCHITECTURE.md)
 describes; without a supported device the device tests skip.
 
-Forty-six tests observe the kernels that one backward call launches through
+Forty-eight tests observe the kernels that one backward call launches through
 `torch.profiler`: `test_the_backward_launches_the_records_of_its_variant`,
 `test_the_backward_without_run_launches_the_same_records` and
 `test_the_split_backward_matches_the_reference`.  The profiler
