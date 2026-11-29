@@ -433,7 +433,9 @@ as in the deterministic package (`rows64_stage`, `rows64_stages`:
 `rows64_main_max_reduction`; on `sm_103a` the bands of `rows64_main_bands`
 take `main_r64`; `rows64_stages` names `main_wide_ts22_r64` for no stage, so a
 wide call that selects `main_wide_ts22` keeps its row chunks; an `out` whose
-row stride alone passes the span is refused as before).
+row stride alone passes the span is refused as before). A call within the span
+in a band of `main_r64_bands` launches `main_r64` as in the deterministic
+package (`main_r64_band`).
 Differences:
 
 - Ordered one-launch tail (`plan_wgrad(..., ordered_tail=True)`): the
@@ -735,7 +737,13 @@ The twins: on the CPU the twin constants and registry and the twin each wide
 call binds (meta tensors, every architecture, reductions 256 to 2048, both row
 tables, a padded `out`); on a GPU each twin at 524,288 rows bitwise against the
 same call in 32-bit row chunks (both row tables, eager, a second launch and
-graph replays). These GPU tests skip on a device with too little free memory
+graph replays). The bands of `main_r64_bands`: on the CPU the band constants,
+the bands at their edges and the bind of each call (meta tensors, every
+architecture, both row tables, a padded `out`, wide calls left to the twins);
+on a GPU a call in a band (262,144 rows over 8 skewed groups, reductions 64,
+384 and 512) bitwise against the same call with the bands cleared (both row
+tables, eager, a second launch and graph replays); the forced stages clear the
+bands. These GPU tests skip on a device with too little free memory
 (up to 72 GiB for the block).
 `test_cake_moe_grouped_gemm_nondet_train_row_rules.py` covers the forward and
 data-gradient stage rules (as in the deterministic package): on the CPU the

@@ -817,6 +817,12 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   both modes at four to nine). Every other wide call keeps its row chunks,
   and an `out` whose row stride alone passes the span is refused as before (a
   twin takes the row stride as a 32-bit value).
+  A call within the span launches `main_r64` with the 256-column tile in
+  place of the stage it selects where a band of `main_r64_bands` holds it
+  (`main_r64_band`; on `sm_100a` and `sm_103a`, both ops: a reduction of 64 to
+  512, at least 262,144 rows and at least 4096 rows per group): the staged
+  stores serve the long row runs of a short reduction, and the output bits
+  are those of the stage it replaces.
 - Workspaces (allocated at preparation, retained by the launch object): the
   per-CTA TMA descriptor slots of the weight gradient (a ring of nine
   descriptor pairs per CTA: a group switch edits the next pair and warms the
@@ -1061,7 +1067,13 @@ The twins: on the CPU the twin constants and registry and the twin each wide
 call binds (meta tensors, every architecture, reductions 256 to 2048, both row
 tables, a padded `out`); on a GPU each twin at 524,288 rows bitwise against the
 same call in 32-bit row chunks (both row tables, eager, a second launch and
-graph replays). These GPU tests skip on a device with too little free memory
+graph replays). The bands of `main_r64_bands`: on the CPU the band constants,
+the bands at their edges and the bind of each call (meta tensors, every
+architecture, both row tables, a padded `out`, wide calls left to the twins);
+on a GPU a call in a band (262,144 rows over 8 skewed groups, reductions 64,
+384 and 512) bitwise against the same call with the bands cleared (both row
+tables, eager, a second launch and graph replays); the forced stages clear the
+bands. These GPU tests skip on a device with too little free memory
 (up to 72 GiB for the block).
 `test_cake_moe_grouped_gemm_det_train_row_rules.py` covers the forward and
 data-gradient stage rules of the host plan (above): on the CPU the

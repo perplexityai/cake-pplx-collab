@@ -125,7 +125,8 @@ from . import cake_build
 # programs' 32-bit element addressing of C) launches its stage once per row
 # chunk that fits (``cake_backend``, wide outputs), or once over the whole call
 # the 64-bit row twin of the stage that ``rows64_stages`` names (``main_r64``)
-# where the route serves it.
+# where the route serves it.  A call within the span in a band of
+# ``main_r64_bands`` launches ``main_r64`` too.
 #
 # The lead routes: beside each public route ``ROUTES`` holds its lead twin
 # ``<route>_lead`` (``LEAD_SUFFIX``, ``lead_route``; not a public route) with
@@ -3308,6 +3309,61 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     "rows64_main_max_reduction": 512,
     "rows64_main_bands": {
         "sm_103a": {"fwd": [384, 512], "dgrad": [384, 512]},
+    },
+    # A forward or data gradient whose output span fits int32_elems launches main_r64 (main's
+    # 64-bit row twin above) with the 256-column tile in place of the stage it selects where a
+    # band of main_r64_bands for its architecture and op holds it (cake_backend.main_r64_band):
+    # its reduction (the forward K, the data gradient's N) from "min_reduction" to
+    # "max_reduction" (at most rows64_main_max_reduction), at least "min_rows" rows (sum_m) and
+    # at least "min_rows_per_group" rows per group (sum_m // E), every end included.  Timed in one
+    # process per shape against the stage each call takes without the bands (main on 148-SM
+    # sm_100a; main, main_wide or main_wide_ts33 on 152-SM sm_103a), [E] row tables (and m_indptr
+    # tables for two shapes), eager and in CUDA graphs: in the bands (35 shapes: reductions 64 to
+    # 512, 262144 to 524287 rows, 1 to 65 groups, 4096 to 262144 rows per group, outputs 2048 to
+    # 7168 columns) main_r64 was faster beyond the A/A noise in 142 of the 148 cells (the stage it
+    # replaces took 1.06 to 1.43 times as long on sm_100a, 1.05 to 1.44 times on sm_103a) and no
+    # cell was slower.  Below the bands it was slower in some cells: groups of 512 to 1023 rows at a
+    # reduction of 384 (32768 rows, both architectures) and 163808 rows in 32 groups at 320
+    # (sm_103a).  main_r64 differs from main in its stores, its 64-bit row offsets and its operand
+    # ring; every element accumulates its k steps in the same order, so the bands change no output
+    # bit.
+    "main_r64_bands": {
+        "sm_100a": {
+            "fwd": [
+                {
+                    "min_reduction": 64,
+                    "max_reduction": 512,
+                    "min_rows": 262144,
+                    "min_rows_per_group": 4096,
+                }
+            ],
+            "dgrad": [
+                {
+                    "min_reduction": 64,
+                    "max_reduction": 512,
+                    "min_rows": 262144,
+                    "min_rows_per_group": 4096,
+                }
+            ],
+        },
+        "sm_103a": {
+            "fwd": [
+                {
+                    "min_reduction": 64,
+                    "max_reduction": 512,
+                    "min_rows": 262144,
+                    "min_rows_per_group": 4096,
+                }
+            ],
+            "dgrad": [
+                {
+                    "min_reduction": 64,
+                    "max_reduction": 512,
+                    "min_rows": 262144,
+                    "min_rows_per_group": 4096,
+                }
+            ],
+        },
     },
 }
 

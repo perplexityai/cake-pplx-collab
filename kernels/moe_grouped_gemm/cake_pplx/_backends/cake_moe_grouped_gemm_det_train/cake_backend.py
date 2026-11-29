@@ -118,6 +118,14 @@ in place of the stage it selects (both tiles give the same bits).  Every other
 wide call keeps its row chunks, and an ``out`` whose row stride alone passes the
 span is refused as before (a twin takes the row stride as a 32-bit value).
 
+A call within the span launches ``main_r64`` with the 256-column tile, in
+place of the stage it selects, where a band of ``main_r64_bands`` for its
+architecture and op holds it (:func:`main_r64_band`: a range of reductions, at
+least ``min_rows`` rows and at least ``min_rows_per_group`` rows per group) and
+the route serves the stage: the staged stores serve the long row runs of a
+short reduction.  Every element accumulates its k steps in the same order in
+``main_r64``, ``main`` and the wide tiles, so the band changes no output bit.
+
 Output alignment.  A program stores ``out`` in vectors of up to 32 bytes
 (``st.global.v8.b32``; ``float4`` stores, ``red.global.v4.f32`` and the TMA
 stores: 16 bytes), which need the base of ``out`` and each of its pitches (the
@@ -1505,6 +1513,38 @@ def rows64_stage(
     return twin, tile_n
 
 
+def main_r64_band(
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a forward pass or data gradient lies in a band of ``main_r64_bands`` for ``arch``
+    and ``op``, so that a call whose output span fits ``int32_elems`` launches ``main_r64`` (the
+    64-bit row twin of ``main``, which stages its stores through shared memory and writes them in
+    coalesced 16-byte lines) with the 256-column tile in place of the stage it selects (module
+    docstring, wide outputs).
+
+    The reduction is ``k`` for ``fwd`` (the forward ``K``) and ``n`` for ``dgrad`` (the dgrad
+    ``N``, ``w.shape[1]``).  A band holds a call whose reduction lies from its ``min_reduction``
+    to its ``max_reduction``, with at least ``min_rows`` rows (``sum_m``) and groups that average
+    at least ``min_rows_per_group`` rows (``sum_m // num_groups``), every end included.  Every
+    element accumulates its k steps in the same order in ``main_r64``, ``main`` and the wide tiles,
+    so the band changes no output bit."""
+    c = constants or host_plan_constants()
+    reduction = k if op == "fwd" else n
+    rows = sum_m // max(num_groups, 1)
+    return any(
+        int(band["min_reduction"]) <= reduction <= int(band["max_reduction"])
+        and sum_m >= int(band["min_rows"])
+        and rows >= int(band["min_rows_per_group"])
+        for band in c["main_r64_bands"].get(arch, {}).get(op, ())
+    )
+
+
 def select_wgrad_stage(
     name: str,
     k: int,
@@ -2821,6 +2861,14 @@ def _prepare_row_op(
         twin = rows64_stage(bound, op, n, k, arch, stage, tile_n, c)
         if twin is not None:
             (stage, tile_n), wide = twin, False
+    elif (
+        not wide
+        and main_r64_band(op, n, k, arch, sum_m, num_groups, c)
+        and stage_served(bound, "main_r64", arch)
+    ):
+        # A call within the span in a band of main_r64_bands launches main's 64-bit row twin
+        # with the 256-column tile (module docstring, wide outputs): the same bits as its stage.
+        stage, tile_n = "main_r64", int(c["block_n"])
     plan = plan_fwd_dgrad(
         op,
         sum_m=sum_m,

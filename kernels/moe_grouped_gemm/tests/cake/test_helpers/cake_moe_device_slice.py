@@ -649,8 +649,11 @@ def force_row_form(monkeypatch, P: Package, op: str, form: str, arch: str) -> bo
     names a rule of ``op``; its envelope is opened, ``one_launch`` included, so a call in row
     chunks takes it too).  Every other wide form clears ``wide_ts22_regions`` and
     ``wide_ts22_boxes``, and every wide form clears the short-reduction bands of
-    ``wide_main_bands``.  (The registry must also serve the stage: ``cake_jit.stage_served``.)"""
+    ``wide_main_bands``.  Every form clears the bands of ``main_r64_bands``, so a call within
+    the span takes the form itself.  (The registry must also serve the stage:
+    ``cake_jit.stage_served``.)"""
     c = P.constants
+    monkeypatch.setitem(c, "main_r64_bands", {})
     if form == "main":
         monkeypatch.setitem(c, f"wide_{op}_archs", [])
         return True

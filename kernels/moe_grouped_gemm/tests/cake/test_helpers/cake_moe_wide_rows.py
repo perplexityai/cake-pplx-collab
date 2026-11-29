@@ -63,6 +63,15 @@ binds it.  :func:`check_rows64_constants` holds the shipped twin constants and r
 :func:`check_rows64_wide` each served twin at 524,288 rows bitwise against the same call in 32-bit
 row chunks, both row tables, eager, on a second launch and from two replays of one CUDA graph.
 
+``main_r64`` within the span (``main_r64_bands``): a call whose span fits and that a band of its
+architecture and op holds launches ``main_r64`` with the 256-column tile in place of the stage it
+selects.  :func:`check_main_r64_band_constants` holds the shipped bands,
+:func:`check_main_r64_band_edge` the bands at their edges, :func:`check_main_r64_band_binding` the
+bind of each call (meta tensors, every architecture, both row tables) and
+:func:`check_main_r64_band_bits` such a call on a GPU bitwise against the same call with the bands
+cleared (both row tables, eager, a second launch and two graph replays).  The forced stages of
+:func:`cake_moe_device_slice.force_row_form` clear the bands.
+
 Each GPU check skips when the device has less free memory than it needs (:func:`require_memory`).
 """
 
@@ -1470,4 +1479,330 @@ def check_rows64_wide(
             ds.assert_same_bits(one.out, chunked.out, f"{what}: graph replay {replay}")
         del graph
         record[label] = {"twin": wide_record(one), "chunks": wide_record(chunked)}
+    record_property("bound", record)
+
+
+# ---------------------------------------------------------------------------
+# main_r64 within the span (main_r64_bands)
+# ---------------------------------------------------------------------------
+
+#: The bands of ``main_r64_bands``: per architecture and op, the calls within the span that launch
+#: ``main_r64`` with the 256-column tile in place of the stage they select: reductions (the forward
+#: ``K``, the data-gradient ``N``) from ``min_reduction`` to ``max_reduction``, at least ``min_rows``
+#: rows and at least ``min_rows_per_group`` rows per group (``sum_m // E``), every end included.
+MAIN_R64_BANDS = {
+    "sm_100a": {
+        "fwd": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+        "dgrad": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+    },
+    "sm_103a": {
+        "fwd": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+        "dgrad": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+    },
+}
+
+#: The bands at their edges: (label, architecture, op, reduction, groups, sum_m, in a band).  Each
+#: end of the reductions and one 64-column k step past the upper one, rows and rows per group at
+#: their bounds and one below, shapes of the timed gap rows, and sm_107a (no band).
+MAIN_R64_EDGES = (
+    ("d100_r384_e64_rpg4096", "sm_100a", "dgrad", 384, 64, 262144, True),
+    ("d100_r384_e65_rpg4032", "sm_100a", "dgrad", 384, 65, 262144, False),
+    ("d100_r384_rows262143", "sm_100a", "dgrad", 384, 8, 262143, False),
+    ("d100_r64_e16", "sm_100a", "dgrad", 64, 16, 262144, True),
+    ("d100_r512_e8", "sm_100a", "dgrad", 512, 8, 524287, True),
+    ("d100_r576_e8", "sm_100a", "dgrad", 576, 8, 524287, False),
+    ("f100_r448_e8", "sm_100a", "fwd", 448, 8, 524287, True),
+    ("f100_r1024_e8", "sm_100a", "fwd", 1024, 8, 524287, False),
+    ("f100_r64_e1_rows1048575", "sm_100a", "fwd", 64, 1, 1048575, True),
+    ("d103_r384_e8", "sm_103a", "dgrad", 384, 8, 524287, True),
+    ("d103_r512_e128_rpg512", "sm_103a", "dgrad", 512, 128, 65536, False),
+    ("d103_r320_e32_rows163808", "sm_103a", "dgrad", 320, 32, 163808, False),
+    ("d103_r576_e8", "sm_103a", "dgrad", 576, 8, 524287, False),
+    ("f103_r448_e8_rows65536", "sm_103a", "fwd", 448, 8, 65536, False),
+    ("f103_r448_e8", "sm_103a", "fwd", 448, 8, 524287, True),
+    ("f103_r512_e64_rpg4096", "sm_103a", "fwd", 512, 64, 262144, True),
+    ("f107_r448_e8", "sm_107a", "fwd", 448, 8, 524287, False),
+    ("d107_r384_e8", "sm_107a", "dgrad", 384, 8, 524287, False),
+)
+
+#: The calls of :func:`check_main_r64_band_binding` (meta tensors): rows, groups, reduction, output
+#: columns and the row padding of ``out``.  In the bands (each end of the reductions, rows and rows per
+#: group at their bounds, 2048 output columns up to the span, a padded ``out`` within the span), one
+#: step below a bound or past the reductions, and wide calls (dense and padded) that the bands leave to
+#: the 64-bit row twins and the row chunks.
+MAIN_R64_BIND_CASES = (
+    (262144, 64, 384, 4096, 0),
+    (262144, 65, 384, 4096, 0),
+    (262143, 8, 384, 4096, 0),
+    (LAST_FIT, 8, 512, 4096, 0),
+    (LAST_FIT, 8, 448, 4096, 0),
+    (LAST_FIT, 8, 576, 4096, 0),
+    (262144, 16, 64, 2048, 0),
+    ((2**31 - 1) // 2048, 8, 448, 2048, 0),
+    (262144, 8, 384, 4096, 64),
+    (LAST_FIT + 1, 8, 384, 4096, 0),
+    (516223, 8, 384, 4096, 64),
+)
+
+
+def main_r64_oracle(arch: str, op: str, red: int, groups: int, sum_m: int) -> bool:
+    """The bands of :data:`MAIN_R64_BANDS` written out."""
+    rows = sum_m // max(groups, 1)
+    return any(
+        band["min_reduction"] <= red <= band["max_reduction"]
+        and sum_m >= band["min_rows"]
+        and rows >= band["min_rows_per_group"]
+        for band in MAIN_R64_BANDS.get(arch, {}).get(op, ())
+    )
+
+
+def no_main_r64_bands(scope, P: ds.Package) -> None:
+    """Under ``scope`` (a monkeypatch context) no call within the span takes ``main_r64`` by a
+    band."""
+    scope.setitem(P.constants, "main_r64_bands", {})
+
+
+def check_main_r64_band_constants(P: ds.Package) -> None:
+    """The shipped bands are :data:`MAIN_R64_BANDS`, named only for the architectures where
+    ``main_r64`` is ``main``'s 64-bit row twin (``rows64_stages``) and every forward and
+    data-gradient route and its lead twin serve it, with ordered reductions of at most
+    ``rows64_main_max_reduction`` and positive row bounds."""
+    c = P.constants
+    assert c["main_r64_bands"] == MAIN_R64_BANDS
+    jit = P.jit
+    for arch, ops in c["main_r64_bands"].items():
+        assert c["rows64_stages"].get(arch, {}).get("main") == "main_r64", arch
+        for op, bands in ops.items():
+            assert op in ROW_OPS, (arch, op)
+            name = jit.select_module(op, arch)
+            for route in (name, jit.lead_route(name)):
+                assert jit.stage_served(route, "main_r64", arch), (route, arch)
+            for band in bands:
+                lo, hi = int(band["min_reduction"]), int(band["max_reduction"])
+                assert 0 < lo <= hi <= int(c["rows64_main_max_reduction"]), (
+                    arch,
+                    op,
+                    band,
+                )
+                assert int(band["min_rows"]) > 0, (arch, op, band)
+                assert int(band["min_rows_per_group"]) > 0, (arch, op, band)
+
+
+def check_main_r64_band_edge(P: ds.Package, case) -> None:
+    """One :data:`MAIN_R64_EDGES` case: ``main_r64_band`` and the oracle agree with the table."""
+    label, arch, op, red, groups, sum_m, want = case
+    n, k, _cols = dims(op, OUT_COLS, red)
+    assert P.cb.main_r64_band(op, n, k, arch, sum_m, groups, P.constants) == want, label
+    assert main_r64_oracle(arch, op, red, groups, sum_m) == want, label
+
+
+def check_main_r64_band_binding(monkeypatch, P: ds.Package, op: str) -> None:
+    """Each :data:`MAIN_R64_BIND_CASES` call (meta tensors, every architecture, both row tables): where
+    the call fits the span and the oracle holds, one bind of ``main_r64`` on the route (its lead twin
+    for an ``m_indptr``) over the whole call, planned with the 256-column tile (``sum_m`` its rows, the
+    grid of its rows, the caller's operands, ``out`` and table, no row table); with the bands cleared the
+    same call binds the stage it selects, never ``main_r64``.  Every other call binds as with the bands
+    cleared.  The bands change a call on sm_100a and sm_103a and none on sm_107a."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    cb, c = P.cb, P.constants
+    block_n = int(c["block_n"])
+    changed = {arch: 0 for arch in ds.ARCHES}
+    for arch in ds.ARCHES:
+        for sms in (148, 152):
+            with monkeypatch.context() as scope:
+                ds.fake_device(scope, P, arch, sms)
+                binds = ds.record_binds(scope, P)
+                for rows, groups, red, out_cols, row_pad in MAIN_R64_BIND_CASES:
+                    n, k, _cols = dims(op, out_cols, red)
+                    for lead in (False, True):
+                        what = (
+                            arch,
+                            sms,
+                            op,
+                            rows,
+                            groups,
+                            red,
+                            out_cols,
+                            row_pad,
+                            lead,
+                        )
+                        binds.clear()
+                        launch, a, w, table, out = meta_call(
+                            P,
+                            op,
+                            rows,
+                            groups,
+                            lead=lead,
+                            out_cols=out_cols,
+                            reduction=red,
+                            row_pad=row_pad,
+                        )
+                        got = list(binds)
+                        with scope.context() as off:
+                            no_main_r64_bands(off, P)
+                            binds.clear()
+                            plain = meta_call(
+                                P,
+                                op,
+                                rows,
+                                groups,
+                                lead=lead,
+                                out_cols=out_cols,
+                                reduction=red,
+                                row_pad=row_pad,
+                            )[0]
+                        fits = not cb.row_chunked(rows, out.stride(0), c)
+                        if fits:
+                            assert "main_r64" not in plain.stages, (what, plain.stages)
+                        if not (fits and main_r64_oracle(arch, op, red, groups, rows)):
+                            assert launch.stages == plain.stages, (what, launch.stages)
+                            assert launch.plan == plain.plan, what
+                            continue
+                        changed[arch] += 1
+                        name = P.jit.select_module(op, arch)
+                        route = P.jit.lead_route(name) if lead else name
+                        plan = cb.plan_fwd_dgrad(
+                            op,
+                            sum_m=rows,
+                            num_groups=groups,
+                            n=n,
+                            k=k,
+                            sm_count=sms,
+                            tile_n=block_n,
+                            constants=c,
+                            arch=arch,
+                        )
+                        assert launch.stages == ("main_r64",), (what, launch.stages)
+                        assert launch.plan == plan, (what, launch.plan)
+                        assert launch.row_tables == () and launch.workspaces == (), what
+                        assert len(got) == 1, (what, len(got))
+                        bname, bstage, kw = got[0]
+                        assert bname == route and bstage == "main_r64", what
+                        assert kw["A"] is a and kw["B"] is w, what
+                        assert kw["sum_m"] == rows and kw["ldc"] == out.stride(0), what
+                        assert kw["grid"] == plan["grid"], what
+                        assert (kw["c0"], kw["c1"]) == (plan["c0"], plan["c1"]), what
+                        span_shape = (
+                            ((rows - 1) * out.stride(0) + out_cols,)
+                            if row_pad
+                            else (rows, out_cols)
+                        )
+                        assert tuple(kw["C"].shape) == span_shape, what
+                        if lead:
+                            ds.assert_m_begin_view(got, table, str(what))
+                        else:
+                            assert kw["offs"] is table and "m_begin" not in kw, what
+    want = {arch: arch in MAIN_R64_BANDS for arch in ds.ARCHES}
+    assert {arch: n > 0 for arch, n in changed.items()} == want, changed
+
+
+#: The calls of :func:`check_main_r64_band_bits`: rows, groups and output columns (skewed groups), and
+#: the reductions (each end of the bands and one inside).
+R64_BAND_BITS_SHAPE = (262144, 8, 2048)
+R64_BAND_BITS_REDUCTIONS = (64, 384, 512)
+
+
+def check_main_r64_band_bits(
+    monkeypatch, P: ds.Package, op: str, record_property
+) -> None:
+    """GPU: a call in a band of the device's architecture (262,144 rows over 8 skewed groups with empty
+    ones, 2048 output columns, the reductions of :data:`R64_BAND_BITS_REDUCTIONS`), over an ``[E]``
+    table and over its groups from the second on (an ``m_indptr`` slice), launches ``main_r64`` once and
+    gives the bits of the same call with the bands cleared (the stage it selects), again on a second
+    launch and from two replays of one CUDA graph that captured it (each into ``out`` refilled with
+    :data:`SENTINEL`), and leaves the rows of no group untouched."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    if not P.constants["main_r64_bands"].get(arch, {}).get(op):
+        pytest.skip(f"no main_r64 band for {op} on {arch}")
+    rows, groups, out_cols = R64_BAND_BITS_SHAPE
+    e0 = 1
+    group_sizes = sizes(rows, groups, seed=271)
+    table = ends(group_sizes, device, first=0)
+    record = {}
+    for red in R64_BAND_BITS_REDUCTIONS:
+        _n, _k, cols = dims(op, out_cols, red)
+        require_memory(device, rows * (cols * 2 + out_cols * 4) * 1.3 / GIB + 2)
+        a, w = operands(
+            op, rows, groups, device, seed=271 + red, out_cols=out_cols, reduction=red
+        )
+        for label, wc, tc, lo in (
+            ("[E]", w, table[1:], 0),
+            ("m_indptr", w[e0:], table[e0:], sum(group_sizes[:e0])),
+        ):
+            what = f"{op} {arch} N/K {red} {label}"
+            one = P.prepare[op](
+                a, wc, tc, out=ds.sentinel((rows, out_cols), BF16, device)
+            )
+            with monkeypatch.context() as scope:
+                no_main_r64_bands(scope, P)
+                plain = P.prepare[op](
+                    a, wc, tc, out=ds.sentinel((rows, out_cols), BF16, device)
+                )
+            assert one.stages == ("main_r64",) and one.plan["launches"] == 1, (
+                what,
+                one.stages,
+                one.plan,
+            )
+            assert plain.stages[0] != "main_r64" and plain.plan["launches"] == 1, (
+                what,
+                plain.stages,
+            )
+            plain.launch()
+            one.launch()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(one.out, plain.out, what)
+            ds.assert_untouched(one.out[:lo], f"{what}: rows before the groups")
+            ds.assert_untouched(
+                one.out[sum(group_sizes) :], f"{what}: rows after the groups"
+            )
+            ds.fill_word(one.out, ds.SENTINEL[BF16])
+            one.launch()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(one.out, plain.out, f"{what}: second launch")
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                one.launch()
+            for replay in range(2):
+                ds.fill_word(one.out, ds.SENTINEL[BF16])
+                graph.replay()
+                torch.cuda.synchronize(device)
+                ds.assert_same_bits(
+                    one.out, plain.out, f"{what}: graph replay {replay}"
+                )
+            del graph
+            record[f"{red} {label}"] = {
+                "band": wide_record(one),
+                "plain": wide_record(plain),
+            }
+            del one, plain
+        del a, w
     record_property("bound", record)

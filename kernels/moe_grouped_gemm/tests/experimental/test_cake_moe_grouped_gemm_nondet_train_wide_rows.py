@@ -35,7 +35,11 @@ and the route serves it, a wide call launches the twin once instead (``main_r64`
 call that selects ``main_wide_ts22`` keeps its row chunks): on the CPU the twin constants and
 registry and the twin each wide call binds; on a GPU each served twin at 524,288 rows bitwise
 against the same call in 32-bit row chunks (both row tables, eager, a second launch and graph
-replays).  The chunk checks turn the twins off where they force or expect chunks.
+replays).  The chunk checks turn the twins off where they force or expect chunks.  A call within
+the span in a band of ``main_r64_bands`` launches ``main_r64``: on the CPU the band constants, the
+bands at their edges and the bind of each call (meta tensors, every architecture); on a GPU such a
+call bitwise against the same call with the bands cleared (both row tables, eager, a second launch
+and graph replays).
 """
 
 import pytest
@@ -101,6 +105,25 @@ def test_wide_call_binds_the_rows64_twin(op, monkeypatch):
     wr.check_rows64_binding(monkeypatch, P, op)
 
 
+@pytest.mark.cpu_only
+def test_main_r64_band_constants():
+    wr.check_main_r64_band_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "case", wr.MAIN_R64_EDGES, ids=[case[0] for case in wr.MAIN_R64_EDGES]
+)
+def test_main_r64_band_at_its_edges(case):
+    wr.check_main_r64_band_edge(P, case)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("op", wr.ROW_OPS)
+def test_call_in_a_main_r64_band_binds_main_r64(op, monkeypatch):
+    wr.check_main_r64_band_binding(monkeypatch, P, op)
+
+
 # ---------------------------------------------------------------------------
 # GPU
 # ---------------------------------------------------------------------------
@@ -120,6 +143,11 @@ def test_chunk_limits_give_one_launch_bits(op, monkeypatch, record_property):
 @pytest.mark.parametrize("op", wr.ROW_OPS)
 def test_rows64_twin_gives_the_row_chunks_bits(op, form, monkeypatch, record_property):
     wr.check_rows64_wide(monkeypatch, P, op, form, record_property)
+
+
+@pytest.mark.parametrize("op", wr.ROW_OPS)
+def test_main_r64_band_gives_the_stage_bits(op, monkeypatch, record_property):
+    wr.check_main_r64_band_bits(monkeypatch, P, op, record_property)
 
 
 @pytest.mark.parametrize("groups", wr.ISSUE_GROUPS)
