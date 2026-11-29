@@ -72,7 +72,7 @@ packed rows at their linear offsets (a tiny forward, ``fwd_pipe_packed`` or
 run the mid forward up to 140 rows per SM, the long forward up to 400, the
 extra-long forward up to 599, ``fwd_layout_pipe`` up to 2000,
 ``fwd_layout_keep_pipe`` up to 3000 and the plain forward past it; on SM103
-the mid forward up to 250, the extra-long forward up to 624,
+the mid forward up to 250, the extra-long forward up to 623,
 ``fwd_layout_pipe`` up to 2000 and the plain forward past it; on SM107
 ``fwd_layout_keep_pipe`` up to 300, the mid forward up to 442,
 ``fwd_layout_pipe`` up to 2999 and ``fwd_layout_keep_pipe`` past it.
@@ -83,11 +83,11 @@ forward up to 140 rows per SM, the long forward up to 400, the extra-long
 forward up to 700 and the plain forward past it; on SM103 the mid forward up
 to 250, the extra-long forward up to 700 and the plain forward past it; on
 SM107 the mid forward up to 480 and the plain forward past it.  Whole-token
-rows of more than one head (``SLICED_HEADS_FORWARD_BANDS``, version 0.2.19)
+rows of more than one head (``SLICED_HEADS_FORWARD_BANDS``, version 0.2.20)
 run those bands but on SM100 the extra-long forward up to 600 and
 ``fwd_layout_pipe`` from 601 to 2000 rows per SM, on SM103 the extra-long
-forward up to 649 and ``fwd_layout_pipe`` from 650 to 1750, and on SM107
-``fwd_layout_pipe`` from 650 to 1000.
+forward up to 630 and ``fwd_layout_pipe`` from 631 to 1850, and on SM107
+``fwd_layout_pipe`` from 481 to 1001.
 
 The backward runs the program of its architecture's ``BACKWARD_BANDS`` band
 of the weight gradient's dtype (a call without a weight gradient takes the
@@ -151,8 +151,13 @@ the SM count only.  Packed rows of the last repeatable band of either
 weight gradient from ``LONG_BACKWARD_ROWS_PER_SM`` rows per SM on (2560 on
 SM100 and SM103, 1536 on SM107) run its long role (``bwd_bf16_rep_long`` or
 ``bwd_f32_rep_long``: the deterministic package's look-ahead program of the
-same build, the same grid, block schedule and bits).  A call with
-``compute_grad_weight=False`` (stage ``backward_nodw``) runs on SM100 and
+same build, the same grid, block schedule and bits), and so do packed rows of
+the fused band of a BF16 weight gradient from the same cut (since version
+0.2.20 the fused band runs up to 6000 rows per SM on SM100 and SM103 and up
+to 2000 on SM107; a call without the weight gradient takes it on SM107 only
+up to 256 rows per SM, as in 0.2.19, and the repeatable band past it).  A
+call with ``compute_grad_weight=False`` (stage ``backward_nodw``) runs on
+SM100 and
 SM103 on packed rows up to 128 rows per SM the repeatable band's build of
 packed rows only, in any band's place (``min(row blocks, 8 * SMs)``
 128-thread CTAs over 8-row blocks, each walking its blocks with no claim and
@@ -211,10 +216,12 @@ CTAs, ``backward_ctas``, over its row blocks), plus ``PROPORTIONAL_SLACK``.
 The token counts give each CTA of a module's one-wave grid (``ctas_per_sm *
 N`` CTAs; blocks of 8 rows of a chunked backward, of 16 rows of a row-claims
 backward) 16, 32 and 160 row blocks, in the first band of a BF16 weight
-gradient whose module ``BACKWARD_BANDS`` routes at those rows (the
-repeatable backward at all three: from 1024 rows per SM; its long role where
-those rows reach its ``LONG_BACKWARD_ROWS_PER_SM``: at 160 on every
-architecture and at 32 too on SM107); their rows have
+gradient whose module ``BACKWARD_BANDS`` routes at those rows (about 1024,
+2048 and 10240 rows per SM; on SM100 and SM103 the fused backward at 16 and 32
+and the repeatable backward's long role at 160, on SM107 the fused backward at
+16 and the long role at 32 and 160, which runs packed rows from
+``LONG_BACKWARD_ROWS_PER_SM``, in the fused band too, ``PACKED_LONG_BANDS``);
+their rows have
 more chunks or blocks than the grid has CTAs.  So does the long role at the
 first whole tokens one row block past its first rows.  The same bound holds at the
 edges of the bands, every size derived from
@@ -246,7 +253,7 @@ and SM103) and of ``x`` and ``z`` both sliced from wider projections
 (``SLICED_HEADS_FORWARD_BANDS``, whose bands up to 400 rows per SM on SM100,
 250 on SM103 and 480 on SM107 are those of ``STRIDED_FORWARD_BANDS``, so the
 probes of the rows of ``STRIDED_FORWARD_BANDS`` below, and whose extra-long
-forward ends at 600 rows per SM on SM100 and 649 on SM103), at the
+forward ends at 600 rows per SM on SM100 and 630 on SM103), at the
 band's first and last rows
 per SM and at the token counts that give the module's CTA slots the fewest
 whole row blocks each past the previous band's end and the most up to its
@@ -268,8 +275,8 @@ each with the grid rule of the deterministic package's program it is built
 from) by the same bound, in each of their bands, on packed rows, on
 projection rows, on head-major rows (SM107), on ``x`` and ``z`` both
 sliced (``fwd_layout_pipe`` of ``SLICED_HEADS_FORWARD_BANDS``, from 601 to
-2000 rows per SM on SM100, from 650 to 1750 on SM103 and from 650 to 1000
-on SM107, version 0.2.19) and, on SM100 and SM103, broadcast over
+2000 rows per SM on SM100, from 631 to 1850 on SM103 and from 481 to 1001
+on SM107, version 0.2.20) and, on SM100 and SM103, broadcast over
 tokens, at its first and last rows per
 SM, at the deterministic package's probes the band holds (the most whole
 blocks of
@@ -447,8 +454,9 @@ def _inputs(tokens: int, layout: str = "packed", heads: int = H):
     (the class ``PROJECTION_LAYOUT`` with more than one head); with
     ``layout="both_sliced"`` ``x`` and ``z`` the first and the second
     ``heads * 128`` columns of one wider projection (whole-token rows, the
-    class ``SLICED_HEADS_LAYOUT``, from ``SLICED_MIN_HEADS`` heads; of 2 or
-    3 heads ``SLICED_FEW_LAYOUT``, of one head no class); with
+    class ``SLICED_HEADS_LAYOUT``, from ``SLICED_MIN_HEADS`` heads; of 2
+    heads ``SLICED_FEW_LAYOUT``, of 3 ``SLICED_FEW3_LAYOUT``, of one head no
+    class); with
     ``layout="head_major"`` ``x`` and ``z`` of
     ``[heads, tokens, 128]`` tensors viewed as ``[tokens, heads, 128]`` (the
     class ``HEAD_MAJOR_LAYOUT``), whose rows are not packed (with more than one
@@ -1197,12 +1205,14 @@ def _backward_slows_in_proportion(
     ctas: int,
     threads: int,
     dw_dtype: torch.dtype | None = None,
+    layout: str = "packed",
 ) -> None:
     """Busy / alone of the backward of ``tokens`` tokens (``dw_dtype`` weight
-    gradient; ``None``: the default BF16 one) beside ``ctas`` side CTAs of
-    ``threads`` threads, at most ``N / (N - ctas) + block_share +
-    PROPORTIONAL_SLACK``; the call runs the module ``name``."""
-    x, z, w, dy = _inputs(tokens)
+    gradient; ``None``: the default BF16 one; ``layout`` of :func:`_inputs`)
+    beside ``ctas`` side CTAs of ``threads`` threads, at most ``N / (N -
+    ctas) + block_share + PROPORTIONAL_SLACK``; the call runs the module
+    ``name``."""
+    x, z, w, dy = _inputs(tokens, layout)
     rows = tokens * H
     workspace = workspace_for(rows, x.device)
     dw = None if dw_dtype is None else torch.empty(D, dtype=dw_dtype, device=x.device)
@@ -1270,7 +1280,10 @@ def test_backward_slows_in_proportion_to_the_sms_held(
 # are its first and its last whole tokens; in a band without an end (the last
 # repeatable band of either weight gradient) "last" is the first whole tokens
 # whose rows have more blocks than one wave of its grid has CTAs, where the
-# band's first tokens are below them.  Every size comes from
+# band's first tokens are below them.  A band whose packed rows all run a
+# long role (since version 0.2.20 the repeatable band of a BF16 weight
+# gradient past the fused band) is timed on rows that are not packed (``z``
+# the gate columns of a wider projection).  Every size comes from
 # BACKWARD_BANDS and the device's SM count; the ``nth`` such band of the
 # weight gradient's role, where the architecture has one.
 BACKWARD_EDGES = ("first", "last")
@@ -1317,14 +1330,22 @@ def _backward_band_probes(kind: str) -> list:
 
 def _band_edge(
     dw_dtype: torch.dtype, kind: str, nth: int, edge: str
-) -> tuple[int, str, float]:
-    """``(T, module, block_share)`` of ``edge`` of the ``nth`` static
+) -> tuple[int, str, float, str]:
+    """``(T, module, block_share, layout)`` of ``edge`` of the ``nth`` static
     multi-chunk band (``kind`` "static"), row-claims band (``kind``
     "row_claims"), fused band (``kind`` "fused") or repeatable band (``kind``
     "repeatable") of a ``dw_dtype`` weight
     gradient on the current device
-    (``BACKWARD_EDGES``), its module and the share of one row block of each
-    of its CTAs in the call alone (``_block_share``); skips where the
+    (``BACKWARD_EDGES``), its module, the share of one row block of each
+    of its CTAs in the call alone (``_block_share``) and the layout of
+    :func:`_inputs`; the band's rows are
+    the packed rows that run its own module (below its long role's first
+    rows, ``LONG_BACKWARD_ROWS_PER_SM``; of the fused band below the
+    repeatable band's, ``PACKED_LONG_BANDS``), or of a band whose first rows
+    reach that cut (since version 0.2.20 the repeatable band of a BF16 weight
+    gradient past the fused band) its rows that are not packed
+    (``"projection"``: ``z`` the gate columns of a wider projection; its first
+    rows lie below ``LONG_BACKWARD_STRIDED_ROWS_PER_SM``); skips where the
     architecture has fewer such bands, or where "last" is not past "first"
     ("last" of a band without an end: the first whole tokens past one wave of
     its grid's row blocks)."""
@@ -1334,20 +1355,34 @@ def _band_edge(
     for first, last, name in _band_rows(arch, role, sms):
         if _band_kind(name) != kind:
             continue
+        # these calls' packed rows from a long cut run the long role: a band
+        # whose first rows reach its cut holds none of its own (since version
+        # 0.2.20 the repeatable band of a BF16 weight gradient past the fused
+        # band; its rows that are not packed run its module), and the fused
+        # band's packed rows end below the repeatable band's cut
+        # (PACKED_LONG_BANDS)
+        band = loader.MODULES[name]["role"]
+        owner = loader.PACKED_LONG_BANDS.get(band, band)
+        cut = loader.LONG_BACKWARD_ROWS_PER_SM.get(arch, {}).get(owner)
+        layout = "packed"
+        if cut is not None and cut * sms <= first:
+            layout = "projection"
+        elif cut is not None and owner != band and (last is None or cut * sms <= last):
+            last = cut * sms - 1
         if kind == "static":
             # the first rows with more chunks than the one-wave grid has CTAs
             wave = loader.backward_ctas(name, loader.INT32_MAX, sms)
             first = max(first, wave * _rows_per_block(name) + 1)
         lowest = -(-first // H)
         if last is None or lowest * H <= last:
-            bands.append((lowest, last, name))
+            bands.append((lowest, last, name, layout))
     if len(bands) < nth:
         holds = " with more chunks than CTAs" if kind == "static" else ""
         pytest.skip(
             f"{arch} ({sms} SMs) has {len(bands)} {kind} backward band(s) of "
             f"{role} holding whole tokens of {H} heads{holds}, not {nth}"
         )
-    lowest, last, name = bands[nth - 1]
+    lowest, last, name, layout = bands[nth - 1]
     tokens = lowest
     if edge == "last" and last is None:
         assert kind != "static", f"{arch} {role}: the static band of {name} has no end"
@@ -1374,11 +1409,12 @@ def _band_edge(
                 f"tokens) is not past its first ({lowest} tokens)"
             )
     rows = tokens * H
-    assert loader.module_for_rows(arch, role, rows, sms) == name, (arch, role, rows)
+    got = loader.module_for_rows(arch, role, rows, sms, packed=layout == "packed")
+    assert got == name, (arch, role, rows, layout)
     if kind == "static":
         ctas = loader.backward_ctas(name, rows, sms)
         assert _work_units(name, rows) > ctas, (arch, rows, name, ctas)
-    return tokens, name, _block_share(name, rows, sms)
+    return tokens, name, _block_share(name, rows, sms), layout
 
 
 @pytest.mark.parametrize(
@@ -1389,7 +1425,7 @@ def _band_edge(
 def test_static_backward_band_edges_slow_in_proportion_to_the_sms_held(
     dw_dtype: torch.dtype, nth: int, edge: str, ctas: int, threads: int
 ) -> None:
-    tokens, name, block_share = _band_edge(dw_dtype, "static", nth, edge)
+    tokens, name, block_share, _ = _band_edge(dw_dtype, "static", nth, edge)
     _backward_slows_in_proportion(
         f"static_band{nth}_{edge}", tokens, name, block_share, ctas, threads, dw_dtype
     )
@@ -1403,7 +1439,7 @@ def test_static_backward_band_edges_slow_in_proportion_to_the_sms_held(
 def test_row_claims_backward_band_edges_slow_in_proportion_to_the_sms_held(
     dw_dtype: torch.dtype, nth: int, edge: str, ctas: int, threads: int
 ) -> None:
-    tokens, name, block_share = _band_edge(dw_dtype, "row_claims", nth, edge)
+    tokens, name, block_share, _ = _band_edge(dw_dtype, "row_claims", nth, edge)
     _backward_slows_in_proportion(
         f"row_claims_band{nth}_{edge}",
         tokens,
@@ -1423,7 +1459,7 @@ def test_row_claims_backward_band_edges_slow_in_proportion_to_the_sms_held(
 def test_fused_backward_band_edges_slow_in_proportion_to_the_sms_held(
     dw_dtype: torch.dtype, nth: int, edge: str, ctas: int, threads: int
 ) -> None:
-    tokens, name, block_share = _band_edge(dw_dtype, "fused", nth, edge)
+    tokens, name, block_share, _ = _band_edge(dw_dtype, "fused", nth, edge)
     _backward_slows_in_proportion(
         f"fused_band{nth}_{edge}", tokens, name, block_share, ctas, threads, dw_dtype
     )
@@ -1437,7 +1473,7 @@ def test_fused_backward_band_edges_slow_in_proportion_to_the_sms_held(
 def test_repeatable_backward_band_edges_slow_in_proportion_to_the_sms_held(
     dw_dtype: torch.dtype, nth: int, edge: str, ctas: int, threads: int
 ) -> None:
-    tokens, name, block_share = _band_edge(dw_dtype, "repeatable", nth, edge)
+    tokens, name, block_share, layout = _band_edge(dw_dtype, "repeatable", nth, edge)
     _backward_slows_in_proportion(
         f"repeatable_band{nth}_{edge}",
         tokens,
@@ -1446,6 +1482,7 @@ def test_repeatable_backward_band_edges_slow_in_proportion_to_the_sms_held(
         ctas,
         threads,
         dw_dtype,
+        layout,
     )
 
 
@@ -1496,7 +1533,7 @@ def test_repeatable_backward_long_role_slows_in_proportion_to_the_sms_held(
 # sm_100a, 250 on sm_103a and 480 on sm_107a are those of
 # STRIDED_FORWARD_BANDS, so the probes below of the rows of
 # STRIDED_FORWARD_BANDS, and whose extra-long forward ends at 600 rows per SM
-# on sm_100a and 649 on sm_103a), at the
+# on sm_100a and 630 on sm_103a), at the
 # band's first and last row per SM ("band_first", "band_last"; the last band
 # has no last), at the fewest whole blocks per slot past the previous band's
 # end ("first") and at the most up to the band's end, or four times "first"
@@ -1811,8 +1848,8 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # its ``persistent_from_rows_per_sm_strided`` (500 rows per SM on sm_100a, 400
 # on sm_103a and sm_107a); ``both_sliced`` rows (whole-token rows of more
 # than one head, ``SLICED_HEADS_FORWARD_BANDS``) run ``fwd_layout_pipe`` from
-# 601 to 2000 rows per SM on sm_100a, from 650 to 1750 on sm_103a and from 650
-# to 1000 on sm_107a (version 0.2.19); broadcast rows run no pipelined forward
+# 601 to 2000 rows per SM on sm_100a, from 631 to 1850 on sm_103a and from 481
+# to 1001 on sm_107a (version 0.2.20); broadcast rows run no pipelined forward
 # on sm_107a.  The
 # probes on packed rows, as blocks per slot (a slot's block is 96 rows per
 # SM): below, first and last 85, 86 and 344 on sm_100a (8160, 8256 and 33024
@@ -1836,10 +1873,11 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # sm_103a "last" runs in its first band (601 to 6000), whose rows are all
 # whole waves.  On projection rows "last" runs in the band of
 # ``fwd_layout_keep_pipe`` on sm_100a (2001 to 3000); the bands of
-# ``fwd_layout_pipe`` (sm_100a 600 to 2000, sm_103a 625 to 2000) lie past the
+# ``fwd_layout_pipe`` (sm_100a 600 to 2000, sm_103a 624 to 2000) lie past the
 # cut and hold their first and last rows only, and so does its band of
-# ``both_sliced`` rows (sm_100a 601 to 2000, sm_103a 650 to 1750, sm_107a 650
-# to 1000: past "first", 576 rows per SM, and below "last", 2304); on sm_107a
+# ``both_sliced`` rows on sm_100a and sm_103a (601 to 2000 and 631 to 1850:
+# past "first", 576 rows per SM, and below "last", 2304), while on sm_107a
+# that band (481 to 1001) holds "first" too; on sm_107a
 # "below"
 # and "cut" lie in the mid forward's band (301 to 442), so the first band of
 # ``fwd_layout_keep_pipe`` (60 to 300) holds its first and last rows only,
@@ -1871,7 +1909,8 @@ _PIPELINED_COUNTERPARTS = {
 # are whole-token rows of one head (SLICED_FORWARD_BANDS where the
 # architecture has it, else STRIDED_FORWARD_BANDS), and for ``x`` and ``z``
 # both sliced, whose rows of fewer than SLICED_MIN_HEADS (4) heads are of
-# another class (SLICED_FEW_LAYOUT of 2 or 3 heads, none of one; 4 divides
+# another class (SLICED_FEW_LAYOUT of 2 heads, SLICED_FEW3_LAYOUT of 3, none of
+# one; 4 divides
 # 148, 152 and 212 SMs).
 _CUT_HEADS = {"head_major": 4, "projection": 4, "both_sliced": 4}
 
