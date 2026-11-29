@@ -22,7 +22,7 @@
 
 #include <cstdint>
 
-extern "C" __global__ void kernel_cake_moe_grouped_gemm_2803c50f00dd015bf1d4_lead_wgrad_out32(const __grid_constant__ CUtensorMap A, const __grid_constant__ CUtensorMap B, float* __restrict__ C, int* __restrict__ offs, int* __restrict__ m_begin, uint8_t* __restrict__ tensormap_workspace, float* __restrict__ tail_sums, unsigned int* __restrict__ tail_tickets, int tail_splits, int raster_rows, int num_groups, int sum_m, int N, int K, int ldc, int stride_e, unsigned int* __restrict__ sched);
+extern "C" __global__ void kernel_cake_moe_grouped_gemm_2803c50f00dd015bf1d4_lead_wgrad_out32(const __grid_constant__ CUtensorMap A, const __grid_constant__ CUtensorMap B, float* __restrict__ C, int* __restrict__ offs, int* __restrict__ m_begin, uint8_t* __restrict__ tensormap_workspace, float* __restrict__ tail_sums, unsigned int* __restrict__ tail_tickets, int tail_splits, int raster_rows, int num_groups, int sum_m, int N, int K, int ldc, int stride_e, unsigned int* __restrict__ sched, const __grid_constant__ CUtensorMap cmap);
 
 namespace cake_binding_kernel_cake_moe_grouped_gemm_2803c50f00dd015bf1d4_lead_wgrad_out32 {
 
@@ -64,6 +64,12 @@ int64_t NumelAbove(const TensorView& t, int trailing) {
 [[noreturn]] void NoInt64(int64_t a, const char* op, int64_t b) {
   TVM_FFI_THROW(ValueError) << KERNEL_NAME << ": " << a << " " << op << " " << b
                             << " has no int64 value in a host check";
+}
+
+int64_t CheckedMul(int64_t a, int64_t b) {
+  int64_t product;
+  if (__builtin_mul_overflow(a, b, &product)) NoInt64(a, "*", b);
+  return product;
 }
 
 int64_t CDiv(int64_t a, int64_t b) {
@@ -156,6 +162,34 @@ CUtensorMap EncodeTma_B(const TensorView& t) {
   return map;
 }
 
+CUtensorMap EncodeTma_cmap(const TensorView& t, int64_t p_K, int64_t p_N, int64_t p_num_groups, int64_t p_ldc, int64_t p_stride_e) {
+  TVM_FFI_CHECK(t.ndim() >= 1, ValueError)
+      << KERNEL_NAME << ": descriptor 'cmap' takes a source of at least 1 dims, got " << t.ndim();
+  CheckUnitInnerStride(t, "cmap");
+  cuuint64_t global_dim[3] = {Extent(p_K, "cmap"), Extent(p_N, "cmap"), Extent(p_num_groups, "cmap")};
+  cuuint64_t global_strides[2] = {Stride(CheckedMul(static_cast<int64_t>(static_cast<int64_t>(p_ldc)), 4LL), "cmap"), Stride(CheckedMul(static_cast<int64_t>(static_cast<int64_t>(p_stride_e)), 4LL), "cmap")};
+  cuuint32_t box_dim[3] = {32u, 32u, 1u};
+  cuuint32_t elem_strides[3] = {1u, 1u, 1u};
+  const bool allow_oob_box[3] = {false, false, false};
+  for (int axis = 0; axis < 3; ++axis) {
+    TVM_FFI_CHECK(allow_oob_box[axis] || box_dim[axis] <= global_dim[axis], ValueError)
+        << KERNEL_NAME << ": descriptor 'cmap' axis " << axis << " (0 is the innermost) has a TMA box of "
+        << box_dim[axis] << " elements but the source extent along it is " << global_dim[axis]
+        << ". A box may not exceed its extent unless the axis is listed in the descriptor's allow_oob_box (CK.describe_tma(..., allow_oob_box=(axis,))). List it when the box is a tile that may run past the end of the axis, a tail tile: a load fills the part past the extent with zeros (its bytes still count toward the barrier's transaction) and a store or reduce skips it, so that is safe when the kernel ignores or masks those rows and columns. If the box was meant to fit, box_dim or the extent is wrong: check box_dim, global_dim and the tensor's shape";
+  }
+  TVM_FFI_CHECK(global_strides[0] % 16 == 0 && global_strides[1] % 16 == 0, ValueError)
+      << KERNEL_NAME << ": the strides of descriptor 'cmap' must be multiples of 16 bytes";
+  void* address = DataPtr(t);
+  TVM_FFI_CHECK(reinterpret_cast<uintptr_t>(address) % 16 == 0, ValueError)
+      << KERNEL_NAME << ": the address of descriptor 'cmap' must be 16-byte aligned";
+  CUtensorMap map{};
+  CheckCu(cuTensorMapEncodeTiled(&map, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, 3, address, global_dim, global_strides,
+                                 box_dim, elem_strides, CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B,
+                                 CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE),
+          "cuTensorMapEncodeTiled of cmap");
+  return map;
+}
+
 void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, TensorView a_m_begin, TensorView a_tensormap_workspace, TensorView a_tail_sums, TensorView a_tail_tickets, int64_t a_tail_splits, int64_t a_raster_rows, int64_t a_num_groups, int64_t a_sum_m, int64_t a_N, int64_t a_K, int64_t a_ldc, int64_t a_stride_e, TensorView a_sched, int64_t grid_x, int64_t grid_y, int64_t grid_z) {
   DLDevice dev = a_A.device();
   tvm::ffi::CUDADeviceGuard device_guard(dev.device_id);
@@ -238,7 +272,7 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, Tens
     const uint64_t device_bit = dev.device_id < 64 ? uint64_t{1} << dev.device_id : uint64_t{0};
     if (device_bit == 0 || (prepared_devices & device_bit) == 0) {
       CheckCuda(cudaSetDevice(dev.device_id), "cudaSetDevice");
-      CheckCuda(cudaFuncSetAttribute(reinterpret_cast<const void*>(kernel_cake_moe_grouped_gemm_2803c50f00dd015bf1d4_lead_wgrad_out32), cudaFuncAttributeMaxDynamicSharedMemorySize, 198272), "cudaFuncSetAttribute");
+      CheckCuda(cudaFuncSetAttribute(reinterpret_cast<const void*>(kernel_cake_moe_grouped_gemm_2803c50f00dd015bf1d4_lead_wgrad_out32), cudaFuncAttributeMaxDynamicSharedMemorySize, 231424), "cudaFuncSetAttribute");
       prepared_devices |= device_bit;
     }
   }
@@ -259,11 +293,12 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, Tens
   int32_t v_ldc = static_cast<int32_t>(a_ldc);
   int32_t v_stride_e = static_cast<int32_t>(a_stride_e);
   void* v_sched = DataPtr(a_sched);
-  void* kernel_args[] = {&v_A, &v_B, &v_C, &v_offs, &v_m_begin, &v_tensormap_workspace, &v_tail_sums, &v_tail_tickets, &v_tail_splits, &v_raster_rows, &v_num_groups, &v_sum_m, &v_N, &v_K, &v_ldc, &v_stride_e, &v_sched};
+  CUtensorMap v_cmap = EncodeTma_cmap(a_C, a_K, a_N, a_num_groups, a_ldc, a_stride_e);
+  void* kernel_args[] = {&v_A, &v_B, &v_C, &v_offs, &v_m_begin, &v_tensormap_workspace, &v_tail_sums, &v_tail_tickets, &v_tail_splits, &v_raster_rows, &v_num_groups, &v_sum_m, &v_N, &v_K, &v_ldc, &v_stride_e, &v_sched, &v_cmap};
   cudaLaunchConfig_t config{};
   config.gridDim = dim3(static_cast<unsigned>(grid_x), static_cast<unsigned>(grid_y), static_cast<unsigned>(grid_z));
   config.blockDim = dim3(320, 1, 1);
-  config.dynamicSmemBytes = 198272;
+  config.dynamicSmemBytes = 231424;
   config.stream = stream;
   cudaLaunchAttribute attrs[2] = {};
   attrs[0].id = cudaLaunchAttributeClusterDimension;

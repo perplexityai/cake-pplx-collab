@@ -21,8 +21,10 @@ On the CPU:
   ``ACC_ALIGN``, each fp32 weight-gradient stage 16 bytes but those of :data:`F32_STORES_32`;
 * :func:`check_rule`: per op, row-table form, architecture, shape and ``out`` layout of
   :data:`LAYOUTS` (meta tensors): the launch copies exactly when ``out`` is less aligned than a
-  stage the host would bind into it needs; an aligned ``out`` binds as without the rule, a copied
-  one as a contiguous ``out`` does;
+  stage the host would bind into it needs, but for the off-32 alternative (an fp32 ``out``
+  16-byte aligned on ``F32_OFF32_FROM`` with tail splits: ``F32_OFF32_STAGES`` or the queue
+  walk, into ``out`` where its stores fit it, else through the scratch); an aligned ``out``
+  binds as without the rule, a copied one as a contiguous ``out`` does;
 * :func:`check_row_copy`: the row copy on CPU tensors: the rows of the row table hold the
   scratch's words, every other element of ``out`` keeps its word (an empty table range too).
 
@@ -30,7 +32,8 @@ On a GPU, :func:`check_layout`: per op (with the accumulating weight gradient), 
 row-table form (``[E]``, and an ``m_indptr`` device slice whose first entry is above 0) and
 ``out`` layout of :data:`GPU_LAYOUTS` (in a :data:`~cake_moe_device_slice.SENTINEL` buffer):
 judged against the naive BF16 tier over the family's draws; the bits of the same call into a
-contiguous ``out``; every element of the buffer the call does not write keeps the sentinel; a
+contiguous ``out`` (but for a non-deterministic binding other than the contiguous ``out``'s, the
+off-32 alternative's own plan); every element of the buffer the call does not write keeps the sentinel; a
 second launch and two replays of a CUDA graph that captured the launch give the same bits.
 
 On a GPU too, :func:`check_class`: each program class of :data:`CLASSES` forced at a moderate shape
@@ -472,11 +475,13 @@ def _meta_call(P: ds.Package, op: str, form: str, shape, out, dtype):
 def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
     """Per op (and wgrad dtype), form, shape and layout of :data:`LAYOUTS` on ``arch``: copied
     exactly when ``out`` is less aligned than the widest store of ``out`` of the stages the host
-    binds into it without the rule, on its plan (``_out_aligned`` forced true); an aligned ``out`` binds exactly as without
-    the rule; a copied one binds as a contiguous ``out`` and copies (rows for ``fwd`` / ``dgrad``)."""
+    binds into it without the rule, on its plan (``_out_aligned`` forced true), but for the off-32 alternative (module
+    docstring; into ``out`` where its stores fit it, else through the scratch); an aligned ``out``
+    binds exactly as without the rule; a copied one binds as a contiguous ``out`` and copies
+    (rows for ``fwd`` / ``dgrad``)."""
     ds.fake_device(monkeypatch, P, arch, SMS[arch])
     meta = torch.device("meta")
-    cases = copied = 0
+    cases = copied = off32 = 0
     for op, dtype in (
         ("fwd", torch.bfloat16),
         ("dgrad", torch.bfloat16),
@@ -512,6 +517,31 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
                         assert launch.row_copy is None, what
                         assert _binding(launch) == _binding(bare), what
                         continue
+                    if op == "wgrad" and launch.copy_from is None:
+                        # The off-32 alternative: into out, by a stage whose stores fit it.
+                        off32 += 1
+                        assert dtype == torch.float32, what
+                        assert layout.aligned(P.cb.F32_OUT_ALIGN), what
+                        assert bare.stages[0] == P.cb.F32_OFF32_FROM, what
+                        assert bare.plan["tail_splits"] > 1, what
+                        alt = (P.cb.F32_OFF32_STAGES.get(arch), P.cb.QUEUE_STAGE)
+                        assert launch.stages[0] in alt, what
+                        assert layout.aligned(_needs(P, launch, arch)), what
+                        continue
+                    if op == "wgrad" and launch.stages[0] != bare.stages[0]:
+                        # The off-32 alternative through the scratch: its stores do not fit out.
+                        off32 += 1
+                        assert dtype == torch.float32, what
+                        assert layout.aligned(P.cb.F32_OUT_ALIGN), what
+                        assert bare.stages[0] == P.cb.F32_OFF32_FROM, what
+                        assert bare.plan["tail_splits"] > 1, what
+                        alt = (P.cb.F32_OFF32_STAGES.get(arch), P.cb.QUEUE_STAGE)
+                        assert launch.stages[0] in alt, what
+                        assert not layout.aligned(_needs(P, launch, arch)), what
+                        scratch = launch.copy_from
+                        assert scratch.is_contiguous(), what
+                        assert scratch.shape == out.shape, what
+                        continue
                     copied += 1
                     scratch = launch.copy_from
                     assert scratch is not None, what
@@ -519,7 +549,7 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
                     assert scratch.dtype == out.dtype, what
                     assert (launch.row_copy is not None) == (op != "wgrad"), what
                     assert _binding(launch) == _binding(base), what
-    assert cases > 0 and copied > 0, (cases, copied)
+    assert cases > 0 and copied > 0, (cases, copied, off32)
 
 
 def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
@@ -703,7 +733,8 @@ def _check_draws(
     bound=None,
 ) -> None:
     """The call of ``call`` into ``out`` of ``layout``: judged against the naive BF16 tier over the
-    family's draws; the bits of the same call into a contiguous ``out``; every element of the buffer
+    family's draws; the bits of the same call into a contiguous ``out`` (but for a non-deterministic
+    binding other than the contiguous ``out``'s, the off-32 alternative's own plan); every element of the buffer
     the call does not write keeps the sentinel; a second launch and two replays of a CUDA graph that
     captured the launch give the same bits.  ``bound(launch)`` checks the binding of the call."""
     n, k, rows = call.n, call.k, call.rows
@@ -793,9 +824,13 @@ def _check_draws(
         # the bits of the same call into a contiguous out
         dense = torch.empty(shape, dtype=dtype, device=device)
         fresh(dense, start)
-        prepare(a, b, dense).launch()
+        contiguous = prepare(a, b, dense)
+        contiguous.launch()
         torch.cuda.synchronize(device)
-        ds.assert_same_bits(got, dense, "a contiguous out")
+        own = P.nondet and launch.stages != contiguous.stages
+        record_property("own_plan", own)
+        if not own:
+            ds.assert_same_bits(got, dense, "a contiguous out")
         # a second launch (no host synchronisation), then two replays of a CUDA graph that
         # captured the launch
         fresh(view, start)

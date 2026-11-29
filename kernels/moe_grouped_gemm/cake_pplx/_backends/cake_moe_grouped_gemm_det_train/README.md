@@ -38,25 +38,37 @@ or expert pitch. The programs store it in vectors of 16 or 32 bytes: the host
 reads, from each build's kernel source, the widest store that may write the
 output on the call's plan (a store into a workspace does not count; a float32
 `main_halves` build stores an empty group's exact zeros in 32-byte vectors
-only on a plan with tail splits). An output whose base, row pitch or expert
-pitch (also with one expert) is less aligned than that is written into a
+only on a plan with tail splits). An output whose base, row pitch or (more
+than one expert) expert pitch is less aligned than that is written into a
 contiguous scratch that the launch copies into it (`copy_from`; for `fwd` /
 `dgrad` only the rows of the row table, so slices of disjoint rows may still
 share an output), with the plan and bits of a contiguous output; an output
 aligned to it binds as before. On the shipped builds the scratch is taken for
 an output of `fwd` / `dgrad` not 32-byte aligned (16-byte on `main_r64`,
-which stores 16-byte vectors), a bfloat16 `wgrad` output not 32-byte aligned,
-and a float32 `wgrad` output not 16-byte aligned or not 32-byte aligned on
-`main_halves` with tail splits (sm_100a, sm_103a; sm_107a in the
-non-deterministic package) or on the deterministic sm_107a
-`main_halves_k256t`. Such a call needs more device memory than the same call
-into an aligned output, for as long as the prepared launch lives (in the
+which stores 16-byte vectors), a bfloat16 `wgrad` output not
+32-byte aligned, and a float32 `wgrad` output not 16-byte aligned or not
+32-byte aligned on the deterministic sm_107a `main_halves_k256t`, or on
+`main_halves` with tail splits where no stage of `F32_OFF32_STAGES` or queue
+walk binds instead (below). Such a call needs more device memory than the same
+call into an aligned output, for as long as the prepared launch lives (in the
 graph's pool when prepared under capture): `E * N * K * s` bytes for `wgrad`
 (`s` = 2 for bfloat16, 4 for float32), `sum_m * (2 * C + 10 + w)` bytes for
 `fwd` / `dgrad` (`C` output columns: the bfloat16 scratch, an int64 row index,
 two bool row masks and a row word of `w` = 2, 4 or 8 bytes, the widest word
 the output is aligned to). A tensor torch allocates is aligned; a view of one
-(a base offset, a column slice, a padded row) may not be.
+(a base offset, a column slice, a padded row) may not be. A float32 `wgrad`
+output written without `accumulate` that is 16-byte but not 32-byte aligned on
+`main_halves` with tail splits (32-byte stores of an empty group's zeros)
+binds instead the stage of `F32_OFF32_STAGES` for the architecture where the
+route serves it: `main_wave_halves` on sm_100a and, for a call of at most four
+groups (`F32_OFF32_MAX_GROUPS`), on sm_103a (the deterministic bits of
+`main_halves`; in the non-deterministic package its own plan), and in the
+non-deterministic package `main_halves_k256t` on sm_107a (its own plan and
+bits); else the route's queue walk (`main_halves_queue`, the bits of
+`main_halves`; sm_103a with more groups). Each stores the output in 16-byte
+vectors (a stage whose build's widest store does not fit the output writes
+through the scratch). The stride of a single expert is free. With
+`accumulate=True` a less aligned `out` takes the composed route (below).
 
 Numerics: fp32 tensor-core accumulation with one bf16 rounding at the store
 (the fp32 weight-gradient variant stores the accumulator); bitwise

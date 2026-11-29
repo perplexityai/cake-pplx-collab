@@ -3778,3 +3778,182 @@ def test_direct_apply_keeps_the_in_forward_launch(monkeypatch):
             pkg.cake_moe_grouped_gemm_det(
                 x, bad_w.clone().requires_grad_(True), bad_offs
             )
+
+
+@pytest.mark.parametrize(
+    ("pitch", "elems"),
+    [
+        ("base address", 1),
+        ("base address", 4),
+        ("row stride", 1),
+        ("row stride", 4),
+        ("expert stride", 1),
+        ("expert stride", 4),
+    ],
+)
+def test_wgrad_fp32_misaligned_out_goes_through_a_scratch(monkeypatch, pitch, elems):
+    """An fp32 ``out`` written without ``accumulate`` whose base address, row stride or
+    expert stride is ``elems`` elements (4 or 16 bytes) off a multiple of 32 bytes, with
+    an empty group on the 512-wide k tile: off 16 bytes, or off 32 bytes where a bound
+    build stores C in 32-byte vectors on the plan (``stage_store_bytes``), the preparation
+    binds a contiguous scratch (``copy_from``) that the launch copies into ``out``,
+    or, off 32 bytes only on ``main_halves`` with tail splits, the architecture's
+    ``F32_OFF32_STAGES`` stage (at most ``F32_OFF32_MAX_GROUPS`` groups), else the queue
+    walk where the route serves it (through the scratch where that stage's build
+    stores 32-byte vectors); else it binds ``out``.  The plan is the contiguous ``out``'s (the stage's own for that
+    stage), the prepared launch and the one-shot entry give its bits, and the
+    NaN-filled bytes around the view keep theirs.  (Bound directly, such an
+    ``out`` could fault the launch on the device: a misaligned vector store.)"""
+    device = _require_program("wgrad", torch.float32)
+    sizes, n, k = [8192, 0, 8192, 8192], 256, 1024
+    x, _w, g, offs = _inputs(sizes, n, k, device, seed=41)
+    e = len(sizes)
+    ref = torch.empty(e, n, k, dtype=torch.float32, device=device)
+    direct = cake_moe_grouped_gemm_det_train_prepare_wgrad(g, x, offs, out=ref)
+    assert direct.plan["tile_k"] == 512 and direct.copy_from is None, direct.plan
+    direct.launch()
+    span = e * (n + elems) * (k + elems) + 8
+    flat = torch.full((span,), float("nan"), dtype=torch.float32, device=device)
+    out = {
+        "base address": flat[elems : elems + e * n * k].view(e, n, k),
+        "row stride": flat[: e * n * (k + elems)].view(e, n, k + elems)[:, :, :k],
+        "expert stride": flat.as_strided((e, n, k), (n * k + elems, k, 1)),
+    }[pitch]
+    inside = torch.zeros(span, dtype=torch.bool, device=device)
+    index = torch.arange(span, device=device)
+    inside[index.as_strided(out.shape, out.stride(), out.storage_offset())] = True
+    arch = cb.SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
+    need = max(
+        cb.stage_store_bytes(
+            route, stage, arch, tail_splits=direct.plan["tail_splits"] > 1
+        )
+        for route, stage in zip(direct.bound_routes, direct.stages, strict=True)
+    )
+    tail = direct.stages[0] == cb.F32_OFF32_FROM and direct.plan["tail_splits"] > 1
+    route, alt = direct.bound_routes[0], cb.F32_OFF32_STAGES.get(arch)
+    off32 = elems % 4 == 0 and tail and need > cb.F32_OUT_ALIGN
+    twin = off32 and alt is not None and "k256t" not in alt
+    twin = twin and e <= cb.F32_OFF32_MAX_GROUPS.get(arch, e)
+    twin = twin and cb._off32_fits(route, direct.stages[0], alt, arch)
+    queue = off32 and not twin and cb.stage_served(route, cb.QUEUE_STAGE, arch)
+    launch = cake_moe_grouped_gemm_det_train_prepare_wgrad(g, x, offs, out=out)
+    # Copied where the bound builds' widest store does not fit out (any stage, the alternative's too).
+    bound = max(
+        cb.stage_store_bytes(
+            route, stage, arch, tail_splits=launch.plan["tail_splits"] > 1
+        )
+        for route, stage in zip(launch.bound_routes, launch.stages, strict=True)
+    )
+    scratch = elems * 4 % bound != 0
+    assert (launch.copy_from is not None) == scratch, launch.stages
+    if twin:
+        # The stage's own plan (a contiguous out bound to it), the bits of main_halves.
+        stage = (alt, alt.startswith("main_wave"))
+        monkeypatch.setattr(cb, "select_wgrad_stage", lambda *a, **kw: stage)
+        spare = torch.empty_like(ref)
+        direct = cake_moe_grouped_gemm_det_train_prepare_wgrad(g, x, offs, out=spare)
+    stages = [cb.QUEUE_STAGE] + direct.stages[1:] if queue else direct.stages
+    assert launch.plan == direct.plan and launch.stages == stages, launch.plan
+    launch.launch()
+    torch.cuda.synchronize()
+    assert torch.equal(out.view(torch.int32), ref.view(torch.int32)), "bits differ"
+    out.fill_(float("nan"))
+    cake_moe_grouped_gemm_det_train_wgrad(g, x, offs, out=out)
+    torch.cuda.synchronize()
+    assert torch.equal(out.view(torch.int32), ref.view(torch.int32)), "one-shot bits"
+    assert bool(flat[~inside].isnan().all()), "a launch wrote outside the view"
+
+
+# The off-32 calls of 152-SM sm_103a (GB300): N 6144, K 2048 and 131072 rows, whose plan
+# takes ``main_halves`` with tail splits; four groups (at most ``F32_OFF32_MAX_GROUPS``)
+# and six.
+OFF32_PART = ("sm_103a", 152)
+OFF32_CALLS = ((4, 131072, 6144, 2048), (6, 131072, 6144, 2048))
+
+
+def _offset_aligned(out, align):
+    """``cb._out_aligned`` of a meta tensor, read from its storage offset (no address)."""
+    size = out.element_size()
+    if int(out.storage_offset()) * size % align or int(out.stride(1)) * size % align:
+        return False
+    return out.shape[0] <= 1 or int(out.stride(0)) * size % align == 0
+
+
+def test_wgrad_fp32_off32_stage_by_group_count(monkeypatch):
+    """On 152-SM sm_103a an fp32 ``out`` written without ``accumulate`` that is 16 but not
+    32 bytes aligned (a base 16 bytes off, or a row pitch of ``K + 4``) on a plan whose
+    ``main_halves`` has tail splits binds, into ``out`` (no scratch), the part's
+    ``F32_OFF32_STAGES`` stage (``main_wave_halves``) for a call of at most
+    ``F32_OFF32_MAX_GROUPS`` groups, and the queue walk with the plan of ``main_halves``
+    for a call with more; both row tables alike.  A contiguous ``out`` binds
+    ``main_halves``.  The calls prepare with no ``queue_walk`` rule (one binds the
+    queue walk for the six-group call into any ``out``).  (A CPU check: meta tensors,
+    the alignment read from the storage offset.)"""
+    from tests.cake.test_helpers import cake_moe_device_slice as ds
+
+    arch, sms = OFF32_PART
+    alt = cb.F32_OFF32_STAGES[arch]
+    limit = cb.F32_OFF32_MAX_GROUPS[arch]
+    assert alt == "main_wave_halves" and limit == 4, (alt, limit)
+    prepare = cb.cake_moe_grouped_gemm_det_train_prepare_wgrad
+    meta = torch.device("meta")
+    seen = set()
+    with monkeypatch.context() as mp:
+        package = ds.Package("cake_moe_grouped_gemm_det_train")
+        ds.fake_device(mp, package, arch, sms)
+        mp.setattr(cb, "_out_aligned", _offset_aligned)
+        mp.setitem(package.constants, "queue_walk", [])
+        for e, rows, n, k in OFF32_CALLS:
+            g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+            x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+            flat = torch.empty(e * n * k + 4, dtype=torch.float32, device=meta)
+            pitched = torch.empty(e, n, k + 4, dtype=torch.float32, device=meta)
+            outs = {"base": flat[4:].view(e, n, k), "row pitch": pitched[:, :, :k]}
+            contiguous = torch.empty(e, n, k, dtype=torch.float32, device=meta)
+            want = alt if e <= limit else cb.QUEUE_STAGE
+            for form in ("E", "L"):
+                extra = {} if form == "E" else {"num_groups": e}
+                offs = torch.empty(e + (form == "L"), dtype=torch.int32, device=meta)
+                plain = prepare(g, x, offs, out=contiguous, **extra)
+                what = (e, form, plain.stages)
+                assert plain.stages[0] == "main_halves", what
+                assert plain.plan["tail_splits"] > 1 and plain.copy_from is None, what
+                for label, out in outs.items():
+                    launch = prepare(g, x, offs, out=out, **extra)
+                    got = (launch.stages[0], launch.copy_from is None)
+                    assert got == (want, True), (what, label, launch.stages)
+                    assert launch.stages[1:] == plain.stages[1:], (what, label)
+                    if e > limit:
+                        assert launch.plan == plain.plan, (what, label)
+                    seen.add(e <= limit)
+    assert seen == {True, False}, seen
+
+
+@pytest.mark.parametrize("pitch_off", [1, 2])
+def test_wgrad_fp32_one_expert_takes_any_expert_stride(pitch_off):
+    """A one-expert fp32 ``out`` whose expert stride (``N * K + pitch_off`` elements)
+    is not a multiple of 16 bytes: no launch reads the stride of a single expert, so
+    the weight gradient on the 512-wide k tile is written into ``out`` in place (no
+    scratch) as into a contiguous ``out``, bit for bit (the host gives the programs an
+    expert stride of 0 there, which the TMA descriptor of C accepts), and nothing past
+    the view changes."""
+    device = _require_program("wgrad", torch.float32)
+    sizes, n, k = [8192], 512, 1024
+    x, _w, g, offs = _inputs(sizes, n, k, device, seed=43)
+    ref = torch.full((1, n, k), float("nan"), dtype=torch.float32, device=device)
+    launch = cake_moe_grouped_gemm_det_train_prepare_wgrad(g, x, offs, out=ref)
+    assert launch.plan["tile_k"] == 512, launch.plan
+    launch.launch()
+    flat = torch.full(
+        (n * k + pitch_off + 4,), float("nan"), dtype=torch.float32, device=device
+    )
+    out = flat.as_strided((1, n, k), (n * k + pitch_off, k, 1))
+    assert out.stride(0) * out.element_size() % 16, out.stride()
+    strided = cake_moe_grouped_gemm_det_train_prepare_wgrad(g, x, offs, out=out)
+    assert strided.copy_from is None, strided.plan
+    strided.launch()
+    torch.cuda.synchronize()
+    assert torch.equal(out.view(torch.int32), ref.view(torch.int32)), (
+        "bits differ from the contiguous out"
+    )
+    assert bool(flat[n * k :].isnan().all()), "the launch wrote past the view"

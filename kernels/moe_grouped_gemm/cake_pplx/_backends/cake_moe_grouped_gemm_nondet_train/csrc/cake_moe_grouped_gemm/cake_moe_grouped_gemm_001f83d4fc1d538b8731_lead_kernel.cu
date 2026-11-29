@@ -152,6 +152,20 @@ __device__ __forceinline__ void tma_3d_gmem2smem_cta2(
 }
 
 
+#if CAKE_WGRAD_OUT == 32
+#if __CUDA_ARCH__ == 1070
+#else
+__device__ __forceinline__ void tma_store_3d(
+    const void *tmap, int x, int y, int z, unsigned smem_addr) {
+    asm volatile(
+        "cp.async.bulk.tensor.3d.global.shared::cta.tile.bulk_group"
+        " [%0, {%1, %2, %3}], [%4];"
+        :: "l"(tmap), "r"(x), "r"(y), "r"(z), "r"(smem_addr) : "memory");
+}
+
+
+#endif
+#endif  // CAKE_WGRAD_OUT == 32
 
 __device__ __forceinline__ void tmem_ld_x16(float* dst, int tmem_addr) {
     asm volatile(
@@ -170,7 +184,7 @@ extern "C" {
 
 __global__ __launch_bounds__(320) __cluster_dims__(2,1,1) void
 #if CAKE_WGRAD_OUT == 32
-CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant__ CUtensorMap B, float* __restrict__ C, int* __restrict__ offs, int* __restrict__ m_begin, uint8_t* __restrict__ tensormap_workspace, float* __restrict__ tail_sums, unsigned int* __restrict__ tail_tickets, int tail_splits, int raster_rows, int num_groups, int sum_m, int N, int K, int ldc, int stride_e)
+CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant__ CUtensorMap B, float* __restrict__ C, int* __restrict__ offs, int* __restrict__ m_begin, uint8_t* __restrict__ tensormap_workspace, float* __restrict__ tail_sums, unsigned int* __restrict__ tail_tickets, int tail_splits, int raster_rows, int num_groups, int sum_m, int N, int K, int ldc, int stride_e, const __grid_constant__ CUtensorMap cmap)
 #else
 CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant__ CUtensorMap B, __nv_bfloat16* __restrict__ C, int* __restrict__ offs, int* __restrict__ m_begin, uint8_t* __restrict__ tensormap_workspace, float* __restrict__ tail_sums, unsigned int* __restrict__ tail_tickets, int tail_splits, int raster_rows, int num_groups, int sum_m, int N, int K, int ldc, int stride_e)
 #endif  // CAKE_WGRAD_OUT
@@ -220,6 +234,13 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
     const int og_a_addr = smem + 197696;
     int* ks_s = reinterpret_cast<int*>(smem_raw + 198208);
     const int ks_s_addr = smem + 198208;
+#if CAKE_WGRAD_OUT == 32
+#if __CUDA_ARCH__ == 1070
+#else
+    float* _er_stage = reinterpret_cast<float*>(smem_raw + 198656);
+    const int er_stage_addr = smem + 198656;
+#endif
+#endif  // CAKE_WGRAD_OUT == 32
 
     // Mbarrier init (14 barriers at smem_raw[0..112))
 
@@ -6336,6 +6357,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 int row_n = (int)n_block_e * BLOCK_N + cta_rank * BLOCK_M + epi_tid;
                 int col0 = (int)k_block_e * TILE_K;
 #if CAKE_WGRAD_OUT == 32
+#if __CUDA_ARCH__ == 1070
                 int er_outf = (int)e_ue * stride_e + row_n * ldc + col0 + epi_half * 128;
                 int ac_live = 1;
                 int er_at2 = er_outf + (lane & 7) * (4 - ldc);
@@ -7704,22 +7726,108 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                         float4 _v4 = make_float4(_er_f[124 + 0], _er_f[124 + 1], _er_f[124 + 2], _er_f[124 + 3]);
                         *reinterpret_cast<float4*>(C + ar_ri_3) = _v4;
                     }
+#else
+                int et_row = row_n - lane;
+                int et_col = col0 + epi_half * 128;
+                int et_e = (int)e_ue;
+                unsigned int et_slot = er_stage_addr + (unsigned int)((warp - 2) * 4096);
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[0])), "r"(__float_as_uint(_er_f[1])), "r"(__float_as_uint(_er_f[2])), "r"(__float_as_uint(_er_f[3])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[4])), "r"(__float_as_uint(_er_f[5])), "r"(__float_as_uint(_er_f[6])), "r"(__float_as_uint(_er_f[7])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[8])), "r"(__float_as_uint(_er_f[9])), "r"(__float_as_uint(_er_f[10])), "r"(__float_as_uint(_er_f[11])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[12])), "r"(__float_as_uint(_er_f[13])), "r"(__float_as_uint(_er_f[14])), "r"(__float_as_uint(_er_f[15])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[16])), "r"(__float_as_uint(_er_f[17])), "r"(__float_as_uint(_er_f[18])), "r"(__float_as_uint(_er_f[19])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[20])), "r"(__float_as_uint(_er_f[21])), "r"(__float_as_uint(_er_f[22])), "r"(__float_as_uint(_er_f[23])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[24])), "r"(__float_as_uint(_er_f[25])), "r"(__float_as_uint(_er_f[26])), "r"(__float_as_uint(_er_f[27])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[28])), "r"(__float_as_uint(_er_f[29])), "r"(__float_as_uint(_er_f[30])), "r"(__float_as_uint(_er_f[31])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+#endif
                 }
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                     : "=f"(_er_f[0]), "=f"(_er_f[1]), "=f"(_er_f[2]), "=f"(_er_f[3]), "=f"(_er_f[4]), "=f"(_er_f[5]), "=f"(_er_f[6]), "=f"(_er_f[7]), "=f"(_er_f[8]), "=f"(_er_f[9]), "=f"(_er_f[10]), "=f"(_er_f[11]), "=f"(_er_f[12]), "=f"(_er_f[13]), "=f"(_er_f[14]), "=f"(_er_f[15]), "=f"(_er_f[16]), "=f"(_er_f[17]), "=f"(_er_f[18]), "=f"(_er_f[19]), "=f"(_er_f[20]), "=f"(_er_f[21]), "=f"(_er_f[22]), "=f"(_er_f[23]), "=f"(_er_f[24]), "=f"(_er_f[25]), "=f"(_er_f[26]), "=f"(_er_f[27]), "=f"(_er_f[28]), "=f"(_er_f[29]), "=f"(_er_f[30]), "=f"(_er_f[31])
                     : "r"(er_rowf + 256));
+#if __CUDA_ARCH__ == 1070
+#else
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[32])), "r"(__float_as_uint(_er_f[33])), "r"(__float_as_uint(_er_f[34])), "r"(__float_as_uint(_er_f[35])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[36])), "r"(__float_as_uint(_er_f[37])), "r"(__float_as_uint(_er_f[38])), "r"(__float_as_uint(_er_f[39])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[40])), "r"(__float_as_uint(_er_f[41])), "r"(__float_as_uint(_er_f[42])), "r"(__float_as_uint(_er_f[43])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[44])), "r"(__float_as_uint(_er_f[45])), "r"(__float_as_uint(_er_f[46])), "r"(__float_as_uint(_er_f[47])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[48])), "r"(__float_as_uint(_er_f[49])), "r"(__float_as_uint(_er_f[50])), "r"(__float_as_uint(_er_f[51])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[52])), "r"(__float_as_uint(_er_f[53])), "r"(__float_as_uint(_er_f[54])), "r"(__float_as_uint(_er_f[55])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[56])), "r"(__float_as_uint(_er_f[57])), "r"(__float_as_uint(_er_f[58])), "r"(__float_as_uint(_er_f[59])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[60])), "r"(__float_as_uint(_er_f[61])), "r"(__float_as_uint(_er_f[62])), "r"(__float_as_uint(_er_f[63])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col + 32, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+                }
+#endif
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                     : "=f"(_er_f[32]), "=f"(_er_f[33]), "=f"(_er_f[34]), "=f"(_er_f[35]), "=f"(_er_f[36]), "=f"(_er_f[37]), "=f"(_er_f[38]), "=f"(_er_f[39]), "=f"(_er_f[40]), "=f"(_er_f[41]), "=f"(_er_f[42]), "=f"(_er_f[43]), "=f"(_er_f[44]), "=f"(_er_f[45]), "=f"(_er_f[46]), "=f"(_er_f[47]), "=f"(_er_f[48]), "=f"(_er_f[49]), "=f"(_er_f[50]), "=f"(_er_f[51]), "=f"(_er_f[52]), "=f"(_er_f[53]), "=f"(_er_f[54]), "=f"(_er_f[55]), "=f"(_er_f[56]), "=f"(_er_f[57]), "=f"(_er_f[58]), "=f"(_er_f[59]), "=f"(_er_f[60]), "=f"(_er_f[61]), "=f"(_er_f[62]), "=f"(_er_f[63])
                     : "r"(er_rowf + 288));
+#if __CUDA_ARCH__ == 1070
+#else
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[64])), "r"(__float_as_uint(_er_f[65])), "r"(__float_as_uint(_er_f[66])), "r"(__float_as_uint(_er_f[67])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[68])), "r"(__float_as_uint(_er_f[69])), "r"(__float_as_uint(_er_f[70])), "r"(__float_as_uint(_er_f[71])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[72])), "r"(__float_as_uint(_er_f[73])), "r"(__float_as_uint(_er_f[74])), "r"(__float_as_uint(_er_f[75])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[76])), "r"(__float_as_uint(_er_f[77])), "r"(__float_as_uint(_er_f[78])), "r"(__float_as_uint(_er_f[79])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[80])), "r"(__float_as_uint(_er_f[81])), "r"(__float_as_uint(_er_f[82])), "r"(__float_as_uint(_er_f[83])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[84])), "r"(__float_as_uint(_er_f[85])), "r"(__float_as_uint(_er_f[86])), "r"(__float_as_uint(_er_f[87])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[88])), "r"(__float_as_uint(_er_f[89])), "r"(__float_as_uint(_er_f[90])), "r"(__float_as_uint(_er_f[91])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[92])), "r"(__float_as_uint(_er_f[93])), "r"(__float_as_uint(_er_f[94])), "r"(__float_as_uint(_er_f[95])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col + 64, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+                }
+#endif
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                     : "=f"(_er_f[64]), "=f"(_er_f[65]), "=f"(_er_f[66]), "=f"(_er_f[67]), "=f"(_er_f[68]), "=f"(_er_f[69]), "=f"(_er_f[70]), "=f"(_er_f[71]), "=f"(_er_f[72]), "=f"(_er_f[73]), "=f"(_er_f[74]), "=f"(_er_f[75]), "=f"(_er_f[76]), "=f"(_er_f[77]), "=f"(_er_f[78]), "=f"(_er_f[79]), "=f"(_er_f[80]), "=f"(_er_f[81]), "=f"(_er_f[82]), "=f"(_er_f[83]), "=f"(_er_f[84]), "=f"(_er_f[85]), "=f"(_er_f[86]), "=f"(_er_f[87]), "=f"(_er_f[88]), "=f"(_er_f[89]), "=f"(_er_f[90]), "=f"(_er_f[91]), "=f"(_er_f[92]), "=f"(_er_f[93]), "=f"(_er_f[94]), "=f"(_er_f[95])
                     : "r"(er_rowf + 320));
+#if __CUDA_ARCH__ == 1070
+#else
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[96])), "r"(__float_as_uint(_er_f[97])), "r"(__float_as_uint(_er_f[98])), "r"(__float_as_uint(_er_f[99])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[100])), "r"(__float_as_uint(_er_f[101])), "r"(__float_as_uint(_er_f[102])), "r"(__float_as_uint(_er_f[103])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[104])), "r"(__float_as_uint(_er_f[105])), "r"(__float_as_uint(_er_f[106])), "r"(__float_as_uint(_er_f[107])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[108])), "r"(__float_as_uint(_er_f[109])), "r"(__float_as_uint(_er_f[110])), "r"(__float_as_uint(_er_f[111])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[112])), "r"(__float_as_uint(_er_f[113])), "r"(__float_as_uint(_er_f[114])), "r"(__float_as_uint(_er_f[115])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[116])), "r"(__float_as_uint(_er_f[117])), "r"(__float_as_uint(_er_f[118])), "r"(__float_as_uint(_er_f[119])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[120])), "r"(__float_as_uint(_er_f[121])), "r"(__float_as_uint(_er_f[122])), "r"(__float_as_uint(_er_f[123])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[124])), "r"(__float_as_uint(_er_f[125])), "r"(__float_as_uint(_er_f[126])), "r"(__float_as_uint(_er_f[127])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col + 96, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+                }
+#endif
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -7744,6 +7852,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 }
 #if CAKE_WGRAD_OUT == 32
                 _phase_mainloop_done ^= 1;
+#if __CUDA_ARCH__ == 1070
                 if (ac_live == 1) {
                     int ar_bit_48 = lane >> 2 & 1;
                     float ar_x0_192 = _er_f[0];
@@ -9110,6 +9219,79 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                         *reinterpret_cast<float4*>(C + ar_ri_7) = _v4;
                     }
 #else
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[0])), "r"(__float_as_uint(_er_f[1])), "r"(__float_as_uint(_er_f[2])), "r"(__float_as_uint(_er_f[3])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[4])), "r"(__float_as_uint(_er_f[5])), "r"(__float_as_uint(_er_f[6])), "r"(__float_as_uint(_er_f[7])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[8])), "r"(__float_as_uint(_er_f[9])), "r"(__float_as_uint(_er_f[10])), "r"(__float_as_uint(_er_f[11])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[12])), "r"(__float_as_uint(_er_f[13])), "r"(__float_as_uint(_er_f[14])), "r"(__float_as_uint(_er_f[15])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[16])), "r"(__float_as_uint(_er_f[17])), "r"(__float_as_uint(_er_f[18])), "r"(__float_as_uint(_er_f[19])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[20])), "r"(__float_as_uint(_er_f[21])), "r"(__float_as_uint(_er_f[22])), "r"(__float_as_uint(_er_f[23])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[24])), "r"(__float_as_uint(_er_f[25])), "r"(__float_as_uint(_er_f[26])), "r"(__float_as_uint(_er_f[27])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[28])), "r"(__float_as_uint(_er_f[29])), "r"(__float_as_uint(_er_f[30])), "r"(__float_as_uint(_er_f[31])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col + 256, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+                }
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[32])), "r"(__float_as_uint(_er_f[33])), "r"(__float_as_uint(_er_f[34])), "r"(__float_as_uint(_er_f[35])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[36])), "r"(__float_as_uint(_er_f[37])), "r"(__float_as_uint(_er_f[38])), "r"(__float_as_uint(_er_f[39])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[40])), "r"(__float_as_uint(_er_f[41])), "r"(__float_as_uint(_er_f[42])), "r"(__float_as_uint(_er_f[43])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[44])), "r"(__float_as_uint(_er_f[45])), "r"(__float_as_uint(_er_f[46])), "r"(__float_as_uint(_er_f[47])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[48])), "r"(__float_as_uint(_er_f[49])), "r"(__float_as_uint(_er_f[50])), "r"(__float_as_uint(_er_f[51])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[52])), "r"(__float_as_uint(_er_f[53])), "r"(__float_as_uint(_er_f[54])), "r"(__float_as_uint(_er_f[55])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[56])), "r"(__float_as_uint(_er_f[57])), "r"(__float_as_uint(_er_f[58])), "r"(__float_as_uint(_er_f[59])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[60])), "r"(__float_as_uint(_er_f[61])), "r"(__float_as_uint(_er_f[62])), "r"(__float_as_uint(_er_f[63])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col + 288, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+                }
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[64])), "r"(__float_as_uint(_er_f[65])), "r"(__float_as_uint(_er_f[66])), "r"(__float_as_uint(_er_f[67])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[68])), "r"(__float_as_uint(_er_f[69])), "r"(__float_as_uint(_er_f[70])), "r"(__float_as_uint(_er_f[71])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[72])), "r"(__float_as_uint(_er_f[73])), "r"(__float_as_uint(_er_f[74])), "r"(__float_as_uint(_er_f[75])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[76])), "r"(__float_as_uint(_er_f[77])), "r"(__float_as_uint(_er_f[78])), "r"(__float_as_uint(_er_f[79])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[80])), "r"(__float_as_uint(_er_f[81])), "r"(__float_as_uint(_er_f[82])), "r"(__float_as_uint(_er_f[83])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[84])), "r"(__float_as_uint(_er_f[85])), "r"(__float_as_uint(_er_f[86])), "r"(__float_as_uint(_er_f[87])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[88])), "r"(__float_as_uint(_er_f[89])), "r"(__float_as_uint(_er_f[90])), "r"(__float_as_uint(_er_f[91])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[92])), "r"(__float_as_uint(_er_f[93])), "r"(__float_as_uint(_er_f[94])), "r"(__float_as_uint(_er_f[95])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col + 320, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+                }
+                if (lane == 0) {
+                    asm volatile("cp.async.bulk.wait_group.read 0;");
+                }
+                __syncwarp();
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(0 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[96])), "r"(__float_as_uint(_er_f[97])), "r"(__float_as_uint(_er_f[98])), "r"(__float_as_uint(_er_f[99])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(1 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[100])), "r"(__float_as_uint(_er_f[101])), "r"(__float_as_uint(_er_f[102])), "r"(__float_as_uint(_er_f[103])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(2 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[104])), "r"(__float_as_uint(_er_f[105])), "r"(__float_as_uint(_er_f[106])), "r"(__float_as_uint(_er_f[107])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(3 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[108])), "r"(__float_as_uint(_er_f[109])), "r"(__float_as_uint(_er_f[110])), "r"(__float_as_uint(_er_f[111])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(4 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[112])), "r"(__float_as_uint(_er_f[113])), "r"(__float_as_uint(_er_f[114])), "r"(__float_as_uint(_er_f[115])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(5 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[116])), "r"(__float_as_uint(_er_f[117])), "r"(__float_as_uint(_er_f[118])), "r"(__float_as_uint(_er_f[119])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(6 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[120])), "r"(__float_as_uint(_er_f[121])), "r"(__float_as_uint(_er_f[122])), "r"(__float_as_uint(_er_f[123])) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(et_slot + (unsigned int)(lane * 128) + ((unsigned int)(7 ^ lane & 7) << 4)), "r"(__float_as_uint(_er_f[124])), "r"(__float_as_uint(_er_f[125])), "r"(__float_as_uint(_er_f[126])), "r"(__float_as_uint(_er_f[127])) : "memory");
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                __syncwarp();
+                if (lane == 0) {
+                    tma_store_3d((&cmap), et_col + 352, et_row, et_e, et_slot);
+                    asm volatile("cp.async.bulk.commit_group;");
+#endif
+#else
                 {
                     const unsigned* _raw_stv8_18 = reinterpret_cast<const unsigned*>(_er_packed + (64));
                     asm volatile(
@@ -9280,28 +9462,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 int ar_odd = lane & 1;
                                 float ar_lo_0 = _er_tload[0];
                                 float ar_hi_0 = _er_tload[4];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_384 = ((ar_odd == 0) ? ar_hi_0 : ar_lo_0);
                                 float ar_got_384 = __shfl_xor_sync(0xFFFFFFFF, ar_send_384, 1);
                                 _er_tload[0] = ((ar_odd == 0) ? ar_lo_0 : ar_got_384);
                                 _er_tload[4] = ((ar_odd == 0) ? ar_got_384 : ar_hi_0);
+#else
+                                float ar_send_0 = ((ar_odd == 0) ? ar_hi_0 : ar_lo_0);
+                                float ar_got_0 = __shfl_xor_sync(0xFFFFFFFF, ar_send_0, 1);
+                                _er_tload[0] = ((ar_odd == 0) ? ar_lo_0 : ar_got_0);
+                                _er_tload[4] = ((ar_odd == 0) ? ar_got_0 : ar_hi_0);
+#endif
                                 float ar_lo_1 = _er_tload[1];
                                 float ar_hi_1 = _er_tload[5];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_385 = ((ar_odd == 0) ? ar_hi_1 : ar_lo_1);
                                 float ar_got_385 = __shfl_xor_sync(0xFFFFFFFF, ar_send_385, 1);
                                 _er_tload[1] = ((ar_odd == 0) ? ar_lo_1 : ar_got_385);
                                 _er_tload[5] = ((ar_odd == 0) ? ar_got_385 : ar_hi_1);
+#else
+                                float ar_send_1 = ((ar_odd == 0) ? ar_hi_1 : ar_lo_1);
+                                float ar_got_1 = __shfl_xor_sync(0xFFFFFFFF, ar_send_1, 1);
+                                _er_tload[1] = ((ar_odd == 0) ? ar_lo_1 : ar_got_1);
+                                _er_tload[5] = ((ar_odd == 0) ? ar_got_1 : ar_hi_1);
+#endif
                                 float ar_lo_2 = _er_tload[2];
                                 float ar_hi_2 = _er_tload[6];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_386 = ((ar_odd == 0) ? ar_hi_2 : ar_lo_2);
                                 float ar_got_386 = __shfl_xor_sync(0xFFFFFFFF, ar_send_386, 1);
                                 _er_tload[2] = ((ar_odd == 0) ? ar_lo_2 : ar_got_386);
                                 _er_tload[6] = ((ar_odd == 0) ? ar_got_386 : ar_hi_2);
+#else
+                                float ar_send_2 = ((ar_odd == 0) ? ar_hi_2 : ar_lo_2);
+                                float ar_got_2 = __shfl_xor_sync(0xFFFFFFFF, ar_send_2, 1);
+                                _er_tload[2] = ((ar_odd == 0) ? ar_lo_2 : ar_got_2);
+                                _er_tload[6] = ((ar_odd == 0) ? ar_got_2 : ar_hi_2);
+#endif
                                 float ar_lo_3 = _er_tload[3];
                                 float ar_hi_3 = _er_tload[7];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_387 = ((ar_odd == 0) ? ar_hi_3 : ar_lo_3);
                                 float ar_got_387 = __shfl_xor_sync(0xFFFFFFFF, ar_send_387, 1);
                                 _er_tload[3] = ((ar_odd == 0) ? ar_lo_3 : ar_got_387);
                                 _er_tload[7] = ((ar_odd == 0) ? ar_got_387 : ar_hi_3);
+#else
+                                float ar_send_3 = ((ar_odd == 0) ? ar_hi_3 : ar_lo_3);
+                                float ar_got_3 = __shfl_xor_sync(0xFFFFFFFF, ar_send_3, 1);
+                                _er_tload[3] = ((ar_odd == 0) ? ar_lo_3 : ar_got_3);
+                                _er_tload[7] = ((ar_odd == 0) ? ar_got_3 : ar_hi_3);
+#endif
                                 {
                                     float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
                                     *reinterpret_cast<float4*>(C + er_out_t + (lane & 1) * (4 - ldc) + (er_col_a + tc_c * 16)) = _v4;
@@ -9354,28 +9564,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 }
                                 float ar_lo_4 = _er_tload[8];
                                 float ar_hi_4 = _er_tload[12];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_388 = ((ar_odd == 0) ? ar_hi_4 : ar_lo_4);
                                 float ar_got_388 = __shfl_xor_sync(0xFFFFFFFF, ar_send_388, 1);
                                 _er_tload[8] = ((ar_odd == 0) ? ar_lo_4 : ar_got_388);
                                 _er_tload[12] = ((ar_odd == 0) ? ar_got_388 : ar_hi_4);
+#else
+                                float ar_send_4 = ((ar_odd == 0) ? ar_hi_4 : ar_lo_4);
+                                float ar_got_4 = __shfl_xor_sync(0xFFFFFFFF, ar_send_4, 1);
+                                _er_tload[8] = ((ar_odd == 0) ? ar_lo_4 : ar_got_4);
+                                _er_tload[12] = ((ar_odd == 0) ? ar_got_4 : ar_hi_4);
+#endif
                                 float ar_lo_5 = _er_tload[9];
                                 float ar_hi_5 = _er_tload[13];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_389 = ((ar_odd == 0) ? ar_hi_5 : ar_lo_5);
                                 float ar_got_389 = __shfl_xor_sync(0xFFFFFFFF, ar_send_389, 1);
                                 _er_tload[9] = ((ar_odd == 0) ? ar_lo_5 : ar_got_389);
                                 _er_tload[13] = ((ar_odd == 0) ? ar_got_389 : ar_hi_5);
+#else
+                                float ar_send_5 = ((ar_odd == 0) ? ar_hi_5 : ar_lo_5);
+                                float ar_got_5 = __shfl_xor_sync(0xFFFFFFFF, ar_send_5, 1);
+                                _er_tload[9] = ((ar_odd == 0) ? ar_lo_5 : ar_got_5);
+                                _er_tload[13] = ((ar_odd == 0) ? ar_got_5 : ar_hi_5);
+#endif
                                 float ar_lo_6 = _er_tload[10];
                                 float ar_hi_6 = _er_tload[14];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_390 = ((ar_odd == 0) ? ar_hi_6 : ar_lo_6);
                                 float ar_got_390 = __shfl_xor_sync(0xFFFFFFFF, ar_send_390, 1);
                                 _er_tload[10] = ((ar_odd == 0) ? ar_lo_6 : ar_got_390);
                                 _er_tload[14] = ((ar_odd == 0) ? ar_got_390 : ar_hi_6);
+#else
+                                float ar_send_6 = ((ar_odd == 0) ? ar_hi_6 : ar_lo_6);
+                                float ar_got_6 = __shfl_xor_sync(0xFFFFFFFF, ar_send_6, 1);
+                                _er_tload[10] = ((ar_odd == 0) ? ar_lo_6 : ar_got_6);
+                                _er_tload[14] = ((ar_odd == 0) ? ar_got_6 : ar_hi_6);
+#endif
                                 float ar_lo_7 = _er_tload[11];
                                 float ar_hi_7 = _er_tload[15];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_391 = ((ar_odd == 0) ? ar_hi_7 : ar_lo_7);
                                 float ar_got_391 = __shfl_xor_sync(0xFFFFFFFF, ar_send_391, 1);
                                 _er_tload[11] = ((ar_odd == 0) ? ar_lo_7 : ar_got_391);
                                 _er_tload[15] = ((ar_odd == 0) ? ar_got_391 : ar_hi_7);
+#else
+                                float ar_send_7 = ((ar_odd == 0) ? ar_hi_7 : ar_lo_7);
+                                float ar_got_7 = __shfl_xor_sync(0xFFFFFFFF, ar_send_7, 1);
+                                _er_tload[11] = ((ar_odd == 0) ? ar_lo_7 : ar_got_7);
+                                _er_tload[15] = ((ar_odd == 0) ? ar_got_7 : ar_hi_7);
+#endif
                                 {
                                     float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
                                     *reinterpret_cast<float4*>(C + er_out_t + (lane & 1) * (4 - ldc) + (er_col_a + tc_c * 16) + 8) = _v4;
@@ -9425,28 +9663,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 int ar_odd_1 = lane & 1;
                                 float ar_lo_8 = _er_tload[0];
                                 float ar_hi_8 = _er_tload[4];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_392 = ((ar_odd_1 == 0) ? ar_hi_8 : ar_lo_8);
                                 float ar_got_392 = __shfl_xor_sync(0xFFFFFFFF, ar_send_392, 1);
                                 _er_tload[0] = ((ar_odd_1 == 0) ? ar_lo_8 : ar_got_392);
                                 _er_tload[4] = ((ar_odd_1 == 0) ? ar_got_392 : ar_hi_8);
+#else
+                                float ar_send_8 = ((ar_odd_1 == 0) ? ar_hi_8 : ar_lo_8);
+                                float ar_got_8 = __shfl_xor_sync(0xFFFFFFFF, ar_send_8, 1);
+                                _er_tload[0] = ((ar_odd_1 == 0) ? ar_lo_8 : ar_got_8);
+                                _er_tload[4] = ((ar_odd_1 == 0) ? ar_got_8 : ar_hi_8);
+#endif
                                 float ar_lo_9 = _er_tload[1];
                                 float ar_hi_9 = _er_tload[5];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_393 = ((ar_odd_1 == 0) ? ar_hi_9 : ar_lo_9);
                                 float ar_got_393 = __shfl_xor_sync(0xFFFFFFFF, ar_send_393, 1);
                                 _er_tload[1] = ((ar_odd_1 == 0) ? ar_lo_9 : ar_got_393);
                                 _er_tload[5] = ((ar_odd_1 == 0) ? ar_got_393 : ar_hi_9);
+#else
+                                float ar_send_9 = ((ar_odd_1 == 0) ? ar_hi_9 : ar_lo_9);
+                                float ar_got_9 = __shfl_xor_sync(0xFFFFFFFF, ar_send_9, 1);
+                                _er_tload[1] = ((ar_odd_1 == 0) ? ar_lo_9 : ar_got_9);
+                                _er_tload[5] = ((ar_odd_1 == 0) ? ar_got_9 : ar_hi_9);
+#endif
                                 float ar_lo_10 = _er_tload[2];
                                 float ar_hi_10 = _er_tload[6];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_394 = ((ar_odd_1 == 0) ? ar_hi_10 : ar_lo_10);
                                 float ar_got_394 = __shfl_xor_sync(0xFFFFFFFF, ar_send_394, 1);
                                 _er_tload[2] = ((ar_odd_1 == 0) ? ar_lo_10 : ar_got_394);
                                 _er_tload[6] = ((ar_odd_1 == 0) ? ar_got_394 : ar_hi_10);
+#else
+                                float ar_send_10 = ((ar_odd_1 == 0) ? ar_hi_10 : ar_lo_10);
+                                float ar_got_10 = __shfl_xor_sync(0xFFFFFFFF, ar_send_10, 1);
+                                _er_tload[2] = ((ar_odd_1 == 0) ? ar_lo_10 : ar_got_10);
+                                _er_tload[6] = ((ar_odd_1 == 0) ? ar_got_10 : ar_hi_10);
+#endif
                                 float ar_lo_11 = _er_tload[3];
                                 float ar_hi_11 = _er_tload[7];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_395 = ((ar_odd_1 == 0) ? ar_hi_11 : ar_lo_11);
                                 float ar_got_395 = __shfl_xor_sync(0xFFFFFFFF, ar_send_395, 1);
                                 _er_tload[3] = ((ar_odd_1 == 0) ? ar_lo_11 : ar_got_395);
                                 _er_tload[7] = ((ar_odd_1 == 0) ? ar_got_395 : ar_hi_11);
+#else
+                                float ar_send_11 = ((ar_odd_1 == 0) ? ar_hi_11 : ar_lo_11);
+                                float ar_got_11 = __shfl_xor_sync(0xFFFFFFFF, ar_send_11, 1);
+                                _er_tload[3] = ((ar_odd_1 == 0) ? ar_lo_11 : ar_got_11);
+                                _er_tload[7] = ((ar_odd_1 == 0) ? ar_got_11 : ar_hi_11);
+#endif
                                 {
                                     float4 _v4 = make_float4(_er_tload[0 + 0], _er_tload[0 + 1], _er_tload[0 + 2], _er_tload[0 + 3]);
                                     *reinterpret_cast<float4*>(C + er_out_t + (lane & 1) * (4 - ldc) + (er_col_b + tc_c_1 * 16)) = _v4;
@@ -9499,28 +9765,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 }
                                 float ar_lo_12 = _er_tload[8];
                                 float ar_hi_12 = _er_tload[12];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_396 = ((ar_odd_1 == 0) ? ar_hi_12 : ar_lo_12);
                                 float ar_got_396 = __shfl_xor_sync(0xFFFFFFFF, ar_send_396, 1);
                                 _er_tload[8] = ((ar_odd_1 == 0) ? ar_lo_12 : ar_got_396);
                                 _er_tload[12] = ((ar_odd_1 == 0) ? ar_got_396 : ar_hi_12);
+#else
+                                float ar_send_12 = ((ar_odd_1 == 0) ? ar_hi_12 : ar_lo_12);
+                                float ar_got_12 = __shfl_xor_sync(0xFFFFFFFF, ar_send_12, 1);
+                                _er_tload[8] = ((ar_odd_1 == 0) ? ar_lo_12 : ar_got_12);
+                                _er_tload[12] = ((ar_odd_1 == 0) ? ar_got_12 : ar_hi_12);
+#endif
                                 float ar_lo_13 = _er_tload[9];
                                 float ar_hi_13 = _er_tload[13];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_397 = ((ar_odd_1 == 0) ? ar_hi_13 : ar_lo_13);
                                 float ar_got_397 = __shfl_xor_sync(0xFFFFFFFF, ar_send_397, 1);
                                 _er_tload[9] = ((ar_odd_1 == 0) ? ar_lo_13 : ar_got_397);
                                 _er_tload[13] = ((ar_odd_1 == 0) ? ar_got_397 : ar_hi_13);
+#else
+                                float ar_send_13 = ((ar_odd_1 == 0) ? ar_hi_13 : ar_lo_13);
+                                float ar_got_13 = __shfl_xor_sync(0xFFFFFFFF, ar_send_13, 1);
+                                _er_tload[9] = ((ar_odd_1 == 0) ? ar_lo_13 : ar_got_13);
+                                _er_tload[13] = ((ar_odd_1 == 0) ? ar_got_13 : ar_hi_13);
+#endif
                                 float ar_lo_14 = _er_tload[10];
                                 float ar_hi_14 = _er_tload[14];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_398 = ((ar_odd_1 == 0) ? ar_hi_14 : ar_lo_14);
                                 float ar_got_398 = __shfl_xor_sync(0xFFFFFFFF, ar_send_398, 1);
                                 _er_tload[10] = ((ar_odd_1 == 0) ? ar_lo_14 : ar_got_398);
                                 _er_tload[14] = ((ar_odd_1 == 0) ? ar_got_398 : ar_hi_14);
+#else
+                                float ar_send_14 = ((ar_odd_1 == 0) ? ar_hi_14 : ar_lo_14);
+                                float ar_got_14 = __shfl_xor_sync(0xFFFFFFFF, ar_send_14, 1);
+                                _er_tload[10] = ((ar_odd_1 == 0) ? ar_lo_14 : ar_got_14);
+                                _er_tload[14] = ((ar_odd_1 == 0) ? ar_got_14 : ar_hi_14);
+#endif
                                 float ar_lo_15 = _er_tload[11];
                                 float ar_hi_15 = _er_tload[15];
+#if __CUDA_ARCH__ == 1070
                                 float ar_send_399 = ((ar_odd_1 == 0) ? ar_hi_15 : ar_lo_15);
                                 float ar_got_399 = __shfl_xor_sync(0xFFFFFFFF, ar_send_399, 1);
                                 _er_tload[11] = ((ar_odd_1 == 0) ? ar_lo_15 : ar_got_399);
                                 _er_tload[15] = ((ar_odd_1 == 0) ? ar_got_399 : ar_hi_15);
+#else
+                                float ar_send_15 = ((ar_odd_1 == 0) ? ar_hi_15 : ar_lo_15);
+                                float ar_got_15 = __shfl_xor_sync(0xFFFFFFFF, ar_send_15, 1);
+                                _er_tload[11] = ((ar_odd_1 == 0) ? ar_lo_15 : ar_got_15);
+                                _er_tload[15] = ((ar_odd_1 == 0) ? ar_got_15 : ar_hi_15);
+#endif
                                 {
                                     float4 _v4 = make_float4(_er_tload[8 + 0], _er_tload[8 + 1], _er_tload[8 + 2], _er_tload[8 + 3]);
                                     *reinterpret_cast<float4*>(C + er_out_t + (lane & 1) * (4 - ldc) + (er_col_b + tc_c_1 * 16) + 8) = _v4;
@@ -12144,28 +12438,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     int ar_odd_2 = lane & 1;
                                     float ar_lo_16 = _er_tload_1[0];
                                     float ar_hi_16 = _er_tload_1[4];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_400 = ((ar_odd_2 == 0) ? ar_hi_16 : ar_lo_16);
                                     float ar_got_400 = __shfl_xor_sync(0xFFFFFFFF, ar_send_400, 1);
                                     _er_tload_1[0] = ((ar_odd_2 == 0) ? ar_lo_16 : ar_got_400);
                                     _er_tload_1[4] = ((ar_odd_2 == 0) ? ar_got_400 : ar_hi_16);
+#else
+                                    float ar_send_16 = ((ar_odd_2 == 0) ? ar_hi_16 : ar_lo_16);
+                                    float ar_got_16 = __shfl_xor_sync(0xFFFFFFFF, ar_send_16, 1);
+                                    _er_tload_1[0] = ((ar_odd_2 == 0) ? ar_lo_16 : ar_got_16);
+                                    _er_tload_1[4] = ((ar_odd_2 == 0) ? ar_got_16 : ar_hi_16);
+#endif
                                     float ar_lo_17 = _er_tload_1[1];
                                     float ar_hi_17 = _er_tload_1[5];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_401 = ((ar_odd_2 == 0) ? ar_hi_17 : ar_lo_17);
                                     float ar_got_401 = __shfl_xor_sync(0xFFFFFFFF, ar_send_401, 1);
                                     _er_tload_1[1] = ((ar_odd_2 == 0) ? ar_lo_17 : ar_got_401);
                                     _er_tload_1[5] = ((ar_odd_2 == 0) ? ar_got_401 : ar_hi_17);
+#else
+                                    float ar_send_17 = ((ar_odd_2 == 0) ? ar_hi_17 : ar_lo_17);
+                                    float ar_got_17 = __shfl_xor_sync(0xFFFFFFFF, ar_send_17, 1);
+                                    _er_tload_1[1] = ((ar_odd_2 == 0) ? ar_lo_17 : ar_got_17);
+                                    _er_tload_1[5] = ((ar_odd_2 == 0) ? ar_got_17 : ar_hi_17);
+#endif
                                     float ar_lo_18 = _er_tload_1[2];
                                     float ar_hi_18 = _er_tload_1[6];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_402 = ((ar_odd_2 == 0) ? ar_hi_18 : ar_lo_18);
                                     float ar_got_402 = __shfl_xor_sync(0xFFFFFFFF, ar_send_402, 1);
                                     _er_tload_1[2] = ((ar_odd_2 == 0) ? ar_lo_18 : ar_got_402);
                                     _er_tload_1[6] = ((ar_odd_2 == 0) ? ar_got_402 : ar_hi_18);
+#else
+                                    float ar_send_18 = ((ar_odd_2 == 0) ? ar_hi_18 : ar_lo_18);
+                                    float ar_got_18 = __shfl_xor_sync(0xFFFFFFFF, ar_send_18, 1);
+                                    _er_tload_1[2] = ((ar_odd_2 == 0) ? ar_lo_18 : ar_got_18);
+                                    _er_tload_1[6] = ((ar_odd_2 == 0) ? ar_got_18 : ar_hi_18);
+#endif
                                     float ar_lo_19 = _er_tload_1[3];
                                     float ar_hi_19 = _er_tload_1[7];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_403 = ((ar_odd_2 == 0) ? ar_hi_19 : ar_lo_19);
                                     float ar_got_403 = __shfl_xor_sync(0xFFFFFFFF, ar_send_403, 1);
                                     _er_tload_1[3] = ((ar_odd_2 == 0) ? ar_lo_19 : ar_got_403);
                                     _er_tload_1[7] = ((ar_odd_2 == 0) ? ar_got_403 : ar_hi_19);
+#else
+                                    float ar_send_19 = ((ar_odd_2 == 0) ? ar_hi_19 : ar_lo_19);
+                                    float ar_got_19 = __shfl_xor_sync(0xFFFFFFFF, ar_send_19, 1);
+                                    _er_tload_1[3] = ((ar_odd_2 == 0) ? ar_lo_19 : ar_got_19);
+                                    _er_tload_1[7] = ((ar_odd_2 == 0) ? ar_got_19 : ar_hi_19);
+#endif
                                     {
                                         float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
                                         *reinterpret_cast<float4*>(C + er_out_t_1 + (lane & 1) * (4 - ldc) + (er_col_a_1 + tc_c_2 * 16)) = _v4;
@@ -12218,28 +12540,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     }
                                     float ar_lo_20 = _er_tload_1[8];
                                     float ar_hi_20 = _er_tload_1[12];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_404 = ((ar_odd_2 == 0) ? ar_hi_20 : ar_lo_20);
                                     float ar_got_404 = __shfl_xor_sync(0xFFFFFFFF, ar_send_404, 1);
                                     _er_tload_1[8] = ((ar_odd_2 == 0) ? ar_lo_20 : ar_got_404);
                                     _er_tload_1[12] = ((ar_odd_2 == 0) ? ar_got_404 : ar_hi_20);
+#else
+                                    float ar_send_20 = ((ar_odd_2 == 0) ? ar_hi_20 : ar_lo_20);
+                                    float ar_got_20 = __shfl_xor_sync(0xFFFFFFFF, ar_send_20, 1);
+                                    _er_tload_1[8] = ((ar_odd_2 == 0) ? ar_lo_20 : ar_got_20);
+                                    _er_tload_1[12] = ((ar_odd_2 == 0) ? ar_got_20 : ar_hi_20);
+#endif
                                     float ar_lo_21 = _er_tload_1[9];
                                     float ar_hi_21 = _er_tload_1[13];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_405 = ((ar_odd_2 == 0) ? ar_hi_21 : ar_lo_21);
                                     float ar_got_405 = __shfl_xor_sync(0xFFFFFFFF, ar_send_405, 1);
                                     _er_tload_1[9] = ((ar_odd_2 == 0) ? ar_lo_21 : ar_got_405);
                                     _er_tload_1[13] = ((ar_odd_2 == 0) ? ar_got_405 : ar_hi_21);
+#else
+                                    float ar_send_21 = ((ar_odd_2 == 0) ? ar_hi_21 : ar_lo_21);
+                                    float ar_got_21 = __shfl_xor_sync(0xFFFFFFFF, ar_send_21, 1);
+                                    _er_tload_1[9] = ((ar_odd_2 == 0) ? ar_lo_21 : ar_got_21);
+                                    _er_tload_1[13] = ((ar_odd_2 == 0) ? ar_got_21 : ar_hi_21);
+#endif
                                     float ar_lo_22 = _er_tload_1[10];
                                     float ar_hi_22 = _er_tload_1[14];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_406 = ((ar_odd_2 == 0) ? ar_hi_22 : ar_lo_22);
                                     float ar_got_406 = __shfl_xor_sync(0xFFFFFFFF, ar_send_406, 1);
                                     _er_tload_1[10] = ((ar_odd_2 == 0) ? ar_lo_22 : ar_got_406);
                                     _er_tload_1[14] = ((ar_odd_2 == 0) ? ar_got_406 : ar_hi_22);
+#else
+                                    float ar_send_22 = ((ar_odd_2 == 0) ? ar_hi_22 : ar_lo_22);
+                                    float ar_got_22 = __shfl_xor_sync(0xFFFFFFFF, ar_send_22, 1);
+                                    _er_tload_1[10] = ((ar_odd_2 == 0) ? ar_lo_22 : ar_got_22);
+                                    _er_tload_1[14] = ((ar_odd_2 == 0) ? ar_got_22 : ar_hi_22);
+#endif
                                     float ar_lo_23 = _er_tload_1[11];
                                     float ar_hi_23 = _er_tload_1[15];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_407 = ((ar_odd_2 == 0) ? ar_hi_23 : ar_lo_23);
                                     float ar_got_407 = __shfl_xor_sync(0xFFFFFFFF, ar_send_407, 1);
                                     _er_tload_1[11] = ((ar_odd_2 == 0) ? ar_lo_23 : ar_got_407);
                                     _er_tload_1[15] = ((ar_odd_2 == 0) ? ar_got_407 : ar_hi_23);
+#else
+                                    float ar_send_23 = ((ar_odd_2 == 0) ? ar_hi_23 : ar_lo_23);
+                                    float ar_got_23 = __shfl_xor_sync(0xFFFFFFFF, ar_send_23, 1);
+                                    _er_tload_1[11] = ((ar_odd_2 == 0) ? ar_lo_23 : ar_got_23);
+                                    _er_tload_1[15] = ((ar_odd_2 == 0) ? ar_got_23 : ar_hi_23);
+#endif
                                     {
                                         float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
                                         *reinterpret_cast<float4*>(C + er_out_t_1 + (lane & 1) * (4 - ldc) + (er_col_a_1 + tc_c_2 * 16) + 8) = _v4;
@@ -12291,28 +12641,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     int ar_odd_3 = lane & 1;
                                     float ar_lo_24 = _er_tload_1[0];
                                     float ar_hi_24 = _er_tload_1[4];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_408 = ((ar_odd_3 == 0) ? ar_hi_24 : ar_lo_24);
                                     float ar_got_408 = __shfl_xor_sync(0xFFFFFFFF, ar_send_408, 1);
                                     _er_tload_1[0] = ((ar_odd_3 == 0) ? ar_lo_24 : ar_got_408);
                                     _er_tload_1[4] = ((ar_odd_3 == 0) ? ar_got_408 : ar_hi_24);
+#else
+                                    float ar_send_24 = ((ar_odd_3 == 0) ? ar_hi_24 : ar_lo_24);
+                                    float ar_got_24 = __shfl_xor_sync(0xFFFFFFFF, ar_send_24, 1);
+                                    _er_tload_1[0] = ((ar_odd_3 == 0) ? ar_lo_24 : ar_got_24);
+                                    _er_tload_1[4] = ((ar_odd_3 == 0) ? ar_got_24 : ar_hi_24);
+#endif
                                     float ar_lo_25 = _er_tload_1[1];
                                     float ar_hi_25 = _er_tload_1[5];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_409 = ((ar_odd_3 == 0) ? ar_hi_25 : ar_lo_25);
                                     float ar_got_409 = __shfl_xor_sync(0xFFFFFFFF, ar_send_409, 1);
                                     _er_tload_1[1] = ((ar_odd_3 == 0) ? ar_lo_25 : ar_got_409);
                                     _er_tload_1[5] = ((ar_odd_3 == 0) ? ar_got_409 : ar_hi_25);
+#else
+                                    float ar_send_25 = ((ar_odd_3 == 0) ? ar_hi_25 : ar_lo_25);
+                                    float ar_got_25 = __shfl_xor_sync(0xFFFFFFFF, ar_send_25, 1);
+                                    _er_tload_1[1] = ((ar_odd_3 == 0) ? ar_lo_25 : ar_got_25);
+                                    _er_tload_1[5] = ((ar_odd_3 == 0) ? ar_got_25 : ar_hi_25);
+#endif
                                     float ar_lo_26 = _er_tload_1[2];
                                     float ar_hi_26 = _er_tload_1[6];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_410 = ((ar_odd_3 == 0) ? ar_hi_26 : ar_lo_26);
                                     float ar_got_410 = __shfl_xor_sync(0xFFFFFFFF, ar_send_410, 1);
                                     _er_tload_1[2] = ((ar_odd_3 == 0) ? ar_lo_26 : ar_got_410);
                                     _er_tload_1[6] = ((ar_odd_3 == 0) ? ar_got_410 : ar_hi_26);
+#else
+                                    float ar_send_26 = ((ar_odd_3 == 0) ? ar_hi_26 : ar_lo_26);
+                                    float ar_got_26 = __shfl_xor_sync(0xFFFFFFFF, ar_send_26, 1);
+                                    _er_tload_1[2] = ((ar_odd_3 == 0) ? ar_lo_26 : ar_got_26);
+                                    _er_tload_1[6] = ((ar_odd_3 == 0) ? ar_got_26 : ar_hi_26);
+#endif
                                     float ar_lo_27 = _er_tload_1[3];
                                     float ar_hi_27 = _er_tload_1[7];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_411 = ((ar_odd_3 == 0) ? ar_hi_27 : ar_lo_27);
                                     float ar_got_411 = __shfl_xor_sync(0xFFFFFFFF, ar_send_411, 1);
                                     _er_tload_1[3] = ((ar_odd_3 == 0) ? ar_lo_27 : ar_got_411);
                                     _er_tload_1[7] = ((ar_odd_3 == 0) ? ar_got_411 : ar_hi_27);
+#else
+                                    float ar_send_27 = ((ar_odd_3 == 0) ? ar_hi_27 : ar_lo_27);
+                                    float ar_got_27 = __shfl_xor_sync(0xFFFFFFFF, ar_send_27, 1);
+                                    _er_tload_1[3] = ((ar_odd_3 == 0) ? ar_lo_27 : ar_got_27);
+                                    _er_tload_1[7] = ((ar_odd_3 == 0) ? ar_got_27 : ar_hi_27);
+#endif
                                     {
                                         float4 _v4 = make_float4(_er_tload_1[0 + 0], _er_tload_1[0 + 1], _er_tload_1[0 + 2], _er_tload_1[0 + 3]);
                                         *reinterpret_cast<float4*>(C + er_out_t_1 + (lane & 1) * (4 - ldc) + (er_col_b_1 + tc_c_3 * 16)) = _v4;
@@ -12365,28 +12743,56 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     }
                                     float ar_lo_28 = _er_tload_1[8];
                                     float ar_hi_28 = _er_tload_1[12];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_412 = ((ar_odd_3 == 0) ? ar_hi_28 : ar_lo_28);
                                     float ar_got_412 = __shfl_xor_sync(0xFFFFFFFF, ar_send_412, 1);
                                     _er_tload_1[8] = ((ar_odd_3 == 0) ? ar_lo_28 : ar_got_412);
                                     _er_tload_1[12] = ((ar_odd_3 == 0) ? ar_got_412 : ar_hi_28);
+#else
+                                    float ar_send_28 = ((ar_odd_3 == 0) ? ar_hi_28 : ar_lo_28);
+                                    float ar_got_28 = __shfl_xor_sync(0xFFFFFFFF, ar_send_28, 1);
+                                    _er_tload_1[8] = ((ar_odd_3 == 0) ? ar_lo_28 : ar_got_28);
+                                    _er_tload_1[12] = ((ar_odd_3 == 0) ? ar_got_28 : ar_hi_28);
+#endif
                                     float ar_lo_29 = _er_tload_1[9];
                                     float ar_hi_29 = _er_tload_1[13];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_413 = ((ar_odd_3 == 0) ? ar_hi_29 : ar_lo_29);
                                     float ar_got_413 = __shfl_xor_sync(0xFFFFFFFF, ar_send_413, 1);
                                     _er_tload_1[9] = ((ar_odd_3 == 0) ? ar_lo_29 : ar_got_413);
                                     _er_tload_1[13] = ((ar_odd_3 == 0) ? ar_got_413 : ar_hi_29);
+#else
+                                    float ar_send_29 = ((ar_odd_3 == 0) ? ar_hi_29 : ar_lo_29);
+                                    float ar_got_29 = __shfl_xor_sync(0xFFFFFFFF, ar_send_29, 1);
+                                    _er_tload_1[9] = ((ar_odd_3 == 0) ? ar_lo_29 : ar_got_29);
+                                    _er_tload_1[13] = ((ar_odd_3 == 0) ? ar_got_29 : ar_hi_29);
+#endif
                                     float ar_lo_30 = _er_tload_1[10];
                                     float ar_hi_30 = _er_tload_1[14];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_414 = ((ar_odd_3 == 0) ? ar_hi_30 : ar_lo_30);
                                     float ar_got_414 = __shfl_xor_sync(0xFFFFFFFF, ar_send_414, 1);
                                     _er_tload_1[10] = ((ar_odd_3 == 0) ? ar_lo_30 : ar_got_414);
                                     _er_tload_1[14] = ((ar_odd_3 == 0) ? ar_got_414 : ar_hi_30);
+#else
+                                    float ar_send_30 = ((ar_odd_3 == 0) ? ar_hi_30 : ar_lo_30);
+                                    float ar_got_30 = __shfl_xor_sync(0xFFFFFFFF, ar_send_30, 1);
+                                    _er_tload_1[10] = ((ar_odd_3 == 0) ? ar_lo_30 : ar_got_30);
+                                    _er_tload_1[14] = ((ar_odd_3 == 0) ? ar_got_30 : ar_hi_30);
+#endif
                                     float ar_lo_31 = _er_tload_1[11];
                                     float ar_hi_31 = _er_tload_1[15];
+#if __CUDA_ARCH__ == 1070
                                     float ar_send_415 = ((ar_odd_3 == 0) ? ar_hi_31 : ar_lo_31);
                                     float ar_got_415 = __shfl_xor_sync(0xFFFFFFFF, ar_send_415, 1);
                                     _er_tload_1[11] = ((ar_odd_3 == 0) ? ar_lo_31 : ar_got_415);
                                     _er_tload_1[15] = ((ar_odd_3 == 0) ? ar_got_415 : ar_hi_31);
+#else
+                                    float ar_send_31 = ((ar_odd_3 == 0) ? ar_hi_31 : ar_lo_31);
+                                    float ar_got_31 = __shfl_xor_sync(0xFFFFFFFF, ar_send_31, 1);
+                                    _er_tload_1[11] = ((ar_odd_3 == 0) ? ar_lo_31 : ar_got_31);
+                                    _er_tload_1[15] = ((ar_odd_3 == 0) ? ar_got_31 : ar_hi_31);
+#endif
                                     {
                                         float4 _v4 = make_float4(_er_tload_1[8 + 0], _er_tload_1[8 + 1], _er_tload_1[8 + 2], _er_tload_1[8 + 3]);
                                         *reinterpret_cast<float4*>(C + er_out_t_1 + (lane & 1) * (4 - ldc) + (er_col_b_1 + tc_c_3 * 16) + 8) = _v4;
@@ -12432,6 +12838,14 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     }
                 }
             }
+#if CAKE_WGRAD_OUT == 32
+#if __CUDA_ARCH__ == 1070
+#else
+            if (lane == 0) {
+                asm volatile("cp.async.bulk.wait_group.read 0;");
+            }
+#endif
+#endif  // CAKE_WGRAD_OUT == 32
         }
     }
 

@@ -185,8 +185,11 @@ the launch's ``copy_from``), and the launch then copies the scratch into
 forward or data gradient by the rows of its row table only (``_RowCopy``: two
 atomic integer reductions that leave every other element of ``out`` as it is,
 so slices of disjoint rows may still share an ``out``).  The accumulate builds
-need ``ACC_ALIGN`` (accumulate mode).  An ``out`` aligned to the stores of its
-stages binds as before.
+need ``ACC_ALIGN`` (accumulate mode).  An fp32 overwrite on ``main_halves``
+with tail splits whose ``out`` is 16-byte aligned binds instead
+``F32_OFF32_STAGES`` or the queue walk (``_off32_fits``), into ``out`` where
+their stores fit it, else through the scratch.  An ``out`` aligned to the stores
+of its stages binds as before.
 
 Program choice.  ``fwd`` and ``dgrad`` launch the 512-column output tile (the
 route's ``main_wide`` stage) when the output columns are a multiple of
@@ -493,6 +496,32 @@ ACC_SUFFIX = "_acc"
 # The byte alignment of C's base, row pitch and expert pitch the accumulate builds need (their C accesses
 # are 32-byte vectors); a less aligned ``out`` takes the composed route.
 ACC_ALIGN = 32
+# The byte alignment of C's base and pitches of the 16-byte vector stores (the TMA stores of the 512-wide k
+# tile's fp32 builds, the register drains of the 256-wide one's): an fp32 overwrite on ``F32_OFF32_FROM``
+# with tail splits whose ``out`` has it binds ``F32_OFF32_STAGES`` or the queue walk (into ``out`` where
+# their stores fit it; module docstring, output alignment); the pitch of a single expert is never read
+# (``_expert_pitch``).
+F32_OUT_ALIGN = 16
+# The stage whose fp32 builds store an empty group's exact zeros in vectors of 32 bytes on a plan with tail
+# splits (``plan["tail_splits"] > 1``), every other store of C in vectors of 16 bytes.
+F32_OFF32_FROM = "main_halves"
+# Per architecture, the stage an fp32 overwrite binds in place of ``F32_OFF32_FROM`` on a plan with tail splits
+# when ``out`` is 16-byte but not ``ACC_ALIGN``-byte aligned (``_off32_fits``; its own plan and bits);
+# elsewhere the route's queue walk where it serves it, else the scratch.
+F32_OFF32_STAGES = {
+    "sm_100a": "main_wave_halves",
+    "sm_103a": "main_wave_halves",
+    "sm_107a": "main_halves_k256t",
+}
+# Per architecture, the most groups a call may have to bind its ``F32_OFF32_STAGES`` stage (an
+# architecture not listed: any count); a call with more groups takes the queue walk.
+# On 152-SM sm_103a (GB300) ``main_wave_halves`` binds a call of at most four groups
+# (``F32_OFF32_MAX_GROUPS``): at N 6144, K 2048, four groups and 131072 skewed rows, with ``out``
+# 16 bytes off (base, or a row pitch of K + 4), it ran 2019.7 against 2078.1 us per call in a CUDA
+# graph (deterministic) and 2074.0 against 2078.5 us (2034.3 against 2056.5 us eager, non-deterministic)
+# against the queue walk; at six groups and 131072 rows the queue walk was faster (1996.4 against 2018.2
+# us in a CUDA graph), so a call with more groups keeps it.
+F32_OFF32_MAX_GROUPS = {"sm_103a": 4}
 # ``plan["accumulate"]``: an overwrite, one launch that adds into C, or the overwrite into a scratch and an add.
 ACCUMULATE_MODES = ("off", "fused", "composed")
 # The once-per-process warnings of this module that were issued (the composed route taken because an
@@ -2588,6 +2617,14 @@ class CakeMoEGroupedGemmNondetLaunch:
     graph that captured it may replay (a graph does not keep the scratch
     alive).  A launch prepared inside a captured backward allocates the
     scratch from, and returns it to, the graph's pool within that backward.
+    An ``out`` that a bound stage cannot store to (module docstring, output
+    alignment) is written through ``copy_from``, a contiguous scratch of its
+    shape and dtype that the bound programs write, as a contiguous ``out``
+    would be: the launch then copies the scratch into ``out`` on the same
+    stream, outside autograd, with ``out.copy_`` (a weight gradient) or with
+    ``row_copy`` (a forward or data gradient: the rows of the row table only).
+    The scratch and the row copy's buffers are owned by the prepared launch
+    (``workspaces``), with the rules of the composed scratch above.
     On the fused route (``bump_version``) the kernel adds in place and the
     launch bumps ``out._version`` with
     ``torch.autograd.graph.increment_version`` (not for an inference tensor),
@@ -2606,15 +2643,6 @@ class CakeMoEGroupedGemmNondetLaunch:
     after a launch on another stream it must be kept alive until that launch
     completes (the buffers are allocated on the stream current at the
     preparation, with no ``record_stream``).
-
-    An ``out`` that a bound stage cannot store to (module docstring, output
-    alignment) is written through ``copy_from``, a contiguous scratch of its
-    shape and dtype that the bound programs write, as a contiguous ``out``
-    would be: the launch then copies the scratch into ``out`` on the same
-    stream, outside autograd, with ``out.copy_`` (a weight gradient) or with
-    ``row_copy`` (a forward or data gradient: the rows of the row table only).
-    The scratch and the row copy's buffers are owned by the prepared launch
-    (``workspaces``), with the rules of the composed scratch above.
     """
 
     op: str
@@ -2633,13 +2661,13 @@ class CakeMoEGroupedGemmNondetLaunch:
     # Composed accumulate: the contiguous scratch of ``out.dtype`` the bound programs write, added into
     # ``out`` after them; None otherwise.
     add_from: Optional[torch.Tensor] = field(default=None, repr=False)
-    # Fused accumulate: the kernel wrote ``out`` in place; bump its version counter after the launch.
-    bump_version: bool = False
     # An ``out`` a bound stage cannot store to (module docstring, output alignment): the contiguous scratch
     # the bound programs write, copied into ``out`` after them (by ``row_copy`` for a forward or data
     # gradient, else with ``out.copy_``); None otherwise.
     copy_from: torch.Tensor | None = field(default=None, repr=False)
     row_copy: _RowCopy | None = field(default=None, repr=False)
+    # Fused accumulate: the kernel wrote ``out`` in place; bump its version counter after the launch.
+    bump_version: bool = False
     # A wide forward or data gradient: the row table of each row chunk, written right before its launch.
     row_tables: tuple[_RowChunkTable, ...] = field(default=(), repr=False)
 
@@ -2898,9 +2926,9 @@ def _finish(
     *,
     zero_fill: bool = False,
     add_from: Optional[torch.Tensor] = None,
+    copy_from: torch.Tensor | None = None,
     bump_version: bool = False,
     row_tables: tuple[_RowChunkTable, ...] = (),
-    copy_from: torch.Tensor | None = None,
 ) -> CakeMoEGroupedGemmNondetLaunch:
     return CakeMoEGroupedGemmNondetLaunch(
         op=op,
@@ -2913,9 +2941,9 @@ def _finish(
         workspaces=tuple(workspaces),
         device_index=_device_index(out.device),
         add_from=add_from,
+        copy_from=copy_from,
         bump_version=bump_version,
         row_tables=row_tables,
-        copy_from=copy_from,
     )
 
 
@@ -3976,16 +4004,19 @@ def stage_store_bytes(
     )
 
 
-def _out_aligned(out: torch.Tensor, align: int) -> bool:
-    """Whether the base of ``out`` and the pitch of each of its dimensions but the last (the row pitch; the
-    expert pitch of a weight gradient) are ``align``-byte aligned: what a build that writes ``align`` bytes at
-    a time needs of ``out`` (module docstring, output alignment).  A meta tensor has no address: its storage
-    counts as aligned, its storage offset as the base."""
-    size = out.element_size()
-    base = int(out.storage_offset()) * size if out.is_meta else int(out.data_ptr())
-    return base % align == 0 and all(
-        int(stride) * size % align == 0 for stride in out.stride()[:-1]
-    )
+def _wgrad_store_bytes(
+    route: str, stage: str, reduce_route: str, plan: dict[str, Any], arch: str
+) -> int:
+    """The widest store that may write the ``out`` of a weight-gradient overwrite on ``plan``: of ``stage``
+    of ``route`` and, on a plan with a tail reduce, of the tail reduce of ``reduce_route`` (module docstring,
+    output alignment)."""
+    widest = stage_store_bytes(route, stage, arch, tail_splits=plan["tail_splits"] > 1)
+    if plan["tail_reduce_grid"] is not None:
+        widest = max(
+            widest,
+            stage_store_bytes(reduce_route, "tail_reduce", arch, tail_splits=True),
+        )
+    return widest
 
 
 def _accumulate_aligned(out: torch.Tensor) -> bool:
@@ -3995,6 +4026,45 @@ def _accumulate_aligned(out: torch.Tensor) -> bool:
     if int(out.data_ptr()) % ACC_ALIGN or int(out.stride(1)) * size % ACC_ALIGN:
         return False
     return out.shape[0] <= 1 or int(out.stride(0)) * size % ACC_ALIGN == 0
+
+
+def _out_aligned(out: torch.Tensor, align: int) -> bool:
+    """Whether the base of ``out`` and the pitch of each of its dimensions but the last (the row pitch; the
+    expert pitch of a weight gradient of more than one expert: no launch reads a single expert's,
+    ``_expert_pitch``) are ``align``-byte aligned: what a build that writes ``align`` bytes at a time needs
+    of ``out`` (module docstring, output alignment).  A meta tensor has no address: its storage counts as
+    aligned, its storage offset as the base."""
+    size = out.element_size()
+    base = int(out.storage_offset()) * size if out.is_meta else int(out.data_ptr())
+    pitches = out.stride()[:-1]
+    if out.dim() == 3 and out.shape[0] <= 1:
+        pitches = pitches[1:]
+    return base % align == 0 and all(
+        int(stride) * size % align == 0 for stride in pitches
+    )
+
+
+def _expert_pitch(t: torch.Tensor) -> int:
+    """The expert pitch the programs take for ``t`` (``[E, N, K]``): ``t.stride(0)``, or 0 for a single fp32
+    expert whose pitch is not a multiple of 16 bytes.  No launch reads the pitch of a single expert (expert
+    0 starts at the base), and the TMA descriptor of C that the 512-wide k tile's fp32 builds take needs
+    every stride on a multiple of 16 bytes."""
+    pitch = int(t.stride(0))
+    if t.shape[0] == 1 and t.dtype == torch.float32 and pitch * t.element_size() % 16:
+        return 0
+    return pitch
+
+
+def _off32_fits(route: str, stage: str, alt: str, arch: str) -> bool:
+    """Whether route ``route`` serves stage ``alt`` on ``arch`` with a program that takes the split-tail
+    buffers of ``stage``'s program (``F32_OFF32_STAGES``).  Whether its stores fit ``out`` is read after
+    (:func:`stage_store_bytes`): where they do not, it writes through the scratch."""
+    if not stage_served(route, alt, arch):
+        return False
+    keys = {("buffer", "tail_sums"), ("buffer", "tail_tickets"), ("buffer", "partials")}
+    progs = [stage_binding(route, s, arch)["program"] for s in (stage, alt)]
+    tails = [{tuple(item) for item in PROGRAMS[p]["arg_plan"]} & keys for p in progs]
+    return tails[0] == tails[1]
 
 
 def _warn_once(key: str, message: str) -> None:
@@ -4224,6 +4294,45 @@ def _prepare_wgrad(
     if sum_m == 0:
         # No row: an overwrite stores exact zeros, an accumulate leaves out as it is (no launch, no add).
         return _finish("wgrad", name, plan, out, (), [], [], zero_fill=not accumulate)
+    # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
+    # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
+    copied = False
+    if not accumulate:
+        first = queue_stage if queue else main_stage
+        need = _wgrad_store_bytes(bound_route, first, bound_reduce, plan, arch)
+        copied = not _out_aligned(out, need)
+        tail = first == F32_OFF32_FROM and plan["tail_splits"] > 1
+        tail = tail and out.dtype == torch.float32
+        if copied and tail and _out_aligned(out, F32_OUT_ALIGN):
+            # Off 32 bytes only, for main_halves' zeros: the architecture's F32_OFF32_STAGES stage
+            # (16-byte stores of C, the same split tail, its own plan) for at most
+            # F32_OFF32_MAX_GROUPS groups, else the route's queue walk (the bits of main_halves),
+            # binds instead: into out where its stores fit it, else through the scratch.
+            alt = F32_OFF32_STAGES.get(arch)
+            fits = alt is not None
+            fits = fits and num_groups <= F32_OFF32_MAX_GROUPS.get(arch, num_groups)
+            if fits and _off32_fits(bound_route, first, alt, arch):
+                main_stage, wave = alt, alt.startswith("main_wave")
+                plan = plan_wgrad(
+                    sum_m=sum_m,
+                    num_groups=num_groups,
+                    n=n,
+                    k=k,
+                    tile_k=tile_k,
+                    sm_count=sms,
+                    reduce_threads=reduce_threads,
+                    k256_tail=alt == "main_halves_k256t",
+                    unordered_tail=unordered,
+                    ordered_tail=ordered,
+                    constants=c,
+                )
+                plan["wave_mode"] = int(c["wave_sync_mode"][arch]) if wave else 0
+                plan["accumulate"] = mode
+            else:
+                queue = stage_served(name, queue_stage, arch)
+            first = queue_stage if queue else main_stage
+            need = _wgrad_store_bytes(bound_route, first, bound_reduce, plan, arch)
+            copied = not _out_aligned(out, need)
     grid_x, clusters, splits = plan["grid"][0], plan["clusters"], plan["tail_splits"]
     slots = _aligned_bytes(
         grid_x * int(c["tmap_slots_per_cta"]) * int(c["tmap_slot_bytes"]),
@@ -4231,32 +4340,19 @@ def _prepare_wgrad(
         "per-CTA descriptor slots",
     )
     workspaces: list = [slots]
-    # The tensor the bound programs write: out, or on the composed route a contiguous scratch of its
-    # dtype (allocated here; from the graph's pool when the preparation runs under capture).
+    # The tensor the bound programs write: out, or on the composed route and for a copied overwrite
+    # a contiguous scratch of its dtype (allocated here; from the graph's pool when the preparation runs
+    # under capture).
     add_from = copy_from = None
     target = out
     if mode == "composed":
         add_from = target = torch.empty(
             num_groups, n, k, dtype=out.dtype, device=device
         )
-    elif mode == "off":
-        # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
-        # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
-        need = stage_store_bytes(
-            bound_route,
-            queue_stage if queue else main_stage,
-            arch,
-            tail_splits=plan["tail_splits"] > 1,
+    elif copied:
+        copy_from = target = torch.empty(
+            num_groups, n, k, dtype=out.dtype, device=device
         )
-        if plan["tail_reduce_grid"] is not None:
-            need = max(
-                need,
-                stage_store_bytes(bound_reduce, "tail_reduce", arch, tail_splits=True),
-            )
-        if not _out_aligned(out, need):
-            copy_from = target = torch.empty(
-                num_groups, n, k, dtype=out.dtype, device=device
-            )
     c_view = _span_view(target)
     main_kwargs = dict(
         A=g,
@@ -4271,7 +4367,7 @@ def _prepare_wgrad(
         N=n,
         K=k,
         ldc=int(target.stride(1)),
-        stride_e=int(target.stride(0)),
+        stride_e=_expert_pitch(target),
         lda=int(g.stride(0)),
         ldb=int(x.stride(0)),
         wave_mode=plan["wave_mode"],
@@ -4319,7 +4415,7 @@ def _prepare_wgrad(
             N=n,
             K=k,
             ldc=int(target.stride(1)),
-            stride_e=int(target.stride(0)),
+            stride_e=_expert_pitch(target),
             num_clusters=clusters,
             tail_splits=splits,
             raster_rows=plan["raster_rows"],
@@ -4338,8 +4434,8 @@ def _prepare_wgrad(
         launches,
         workspaces,
         add_from=add_from,
-        bump_version=mode == "fused",
         copy_from=copy_from,
+        bump_version=mode == "fused",
     )
 
 
