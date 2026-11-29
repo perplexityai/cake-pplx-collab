@@ -131,8 +131,8 @@ The bounds of the pair route for a call without the mask whose key length is lon
 | architecture | no mask, `Sq < Skv` |
 |---|---|
 | `sm_100a` | none |
-| `sm_103a` | `B * H >= 8`, `Sq >= 4096`, `Skv >= 8192`, `Skv <= 2 * Sq` |
-| `sm_107a` | `B * H >= 8`, `Sq >= 4096`, `Skv >= 8192`, `Skv <= 2 * Sq` |
+| `sm_103a` | `B * H >= 2`, `Sq >= 4096`, `Skv >= 8192`, `Skv <= 2 * Sq` |
+| `sm_107a` | `B * H >= 2`, `Sq >= 4096`, `Skv >= 8192`, `Skv <= 2 * Sq` |
 
 The region of the split route (`QSPLIT_REGION`: one or more pieces `(q_split, least_kv, most_kv, least_q, most_q,
 before_fused)`; no mask, head dimension 128, `B == 1`, the key length a multiple of 256 and `Sq / 2 <= Skv <= Sq`; a
