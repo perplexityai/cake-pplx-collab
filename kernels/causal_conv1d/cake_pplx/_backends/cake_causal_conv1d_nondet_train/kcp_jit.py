@@ -1105,23 +1105,40 @@ L1O_ROUTE: dict[tuple[str, int], frozenset[tuple[int, int, int]]] = {
     ),
 }
 # SMs the L1o route's one-program grid leaves free per architecture (the measured sub-arms: B200 3, GB300 10; VR200
-# none, i.e. the grid of :func:`kcp._bwd_grid` without a reserve)
+# none, i.e. the grid of :func:`kcp._bwd_grid` without a reserve; a per-form key may set its own in
+# :data:`L1O_RESERVE_FORMS`)
 L1O_RESERVE_SMS = {"sm_100a": 3, "sm_103a": 10, "sm_107a": 0}
-# The L1o route's per-form keys (0.2.27): a backward call on one of these devices whose (world size, channels, tokens
-# on the rank) is a key here runs the one-program backward (as for an :data:`L1O_ROUTE` key) only in the listed call
-# forms ``(entry, layout)``: entry ``"single"`` (one tensor, also a multi call of one tensor) or ``"multi"`` (a multi
-# call of two or more tensors), and the context's partition layout.  The keys were not taken from every row that meets
-# the :data:`L1O_ROUTE` rule: they come from the VR200 rows where det ran faster than the 0.2.25 backward, plus the
-# re-timed 0.2.25 key below.  At the world size 2 keys, the listed form is the one that met the rule there in both of
-# two runs on different nodes.  Every other form of a key keeps the overlapped pair.  VR200 world size 4, 512
-# channels, 4096 tokens was an :data:`L1O_ROUTE` key (0.2.25, listed from its three-tensor contiguous form); a re-time
-# of its single-tensor forms in two runs found their backward slower than the 0.2.24 plan (contiguous) or than det
-# (zigzag), so from 0.2.27 it takes the route in the listed form only.
+# The L1o route's per-form keys (0.2.27; the world size 4 key of 512 channels, 24576 tokens from 0.2.29): a backward
+# call on one of these devices whose (world size, channels, tokens on the rank) is a key here runs the one-program
+# backward (as for an :data:`L1O_ROUTE` key) only in the listed call forms ``(entry, layout)``: entry ``"single"`` (one
+# tensor, also a multi call of one tensor) or ``"multi"`` (a multi call of two or more tensors), and the context's
+# partition layout.  The keys were not taken from every row that meets the :data:`L1O_ROUTE` rule: they come from the
+# VR200 rows where det ran faster than the 0.2.25 backward, plus the re-timed 0.2.25 key below.  At the world size 2
+# keys, the listed multi form is the one that met the rule there in both of two runs on different nodes.  Every other
+# form of a key keeps the overlapped pair.  VR200 world size 4, 512 channels, 4096 tokens was an :data:`L1O_ROUTE` key
+# (0.2.25, listed from its three-tensor contiguous form); a re-time of its single-tensor forms in two runs found their
+# backward slower than the 0.2.24 plan (contiguous) or than det (zigzag), so from 0.2.27 it takes the route in the
+# listed form only.  From 0.2.29 the single forms at 512 channels, 24576 tokens (contiguous and zigzag at world size 2,
+# contiguous at world size 4) take the route with one SM free (:data:`L1O_RESERVE_FORMS`): with that SM the halo
+# exchange runs beside the one-program backward.  Each met the rule against the overlapped pair and det in both of two
+# runs on different nodes, in every call it reaches (eager and graph replay, single calls and multi calls of one
+# tensor).
 L1O_ROUTE_FORMS: dict[tuple[str, int], dict[tuple[int, int, int], frozenset[tuple[str, str]]]] = {
     ("sm_107a", 212): {
         (2, 256, 32768): frozenset({("multi", "contiguous")}),
-        (2, 512, 24576): frozenset({("multi", "contiguous")}),
+        (2, 512, 24576): frozenset({("multi", "contiguous"), ("single", "contiguous"), ("single", "zigzag")}),
         (4, 512, 4096): frozenset({("multi", "contiguous")}),
+        (4, 512, 24576): frozenset({("single", "contiguous")}),
+    },
+}
+# SMs the one-program grid leaves free in a listed form of an :data:`L1O_ROUTE_FORMS` key, where that differs from the
+# architecture's :data:`L1O_RESERVE_SMS` (every entry is a listed form of that key; a listed form without an entry
+# takes :data:`L1O_RESERVE_SMS`).  VR200: 1 SM in the single forms at 512 channels, 24576 tokens (422 CTAs, det's
+# grid there); the contiguous multi form of the world size 2 key keeps none (424 CTAs).
+L1O_RESERVE_FORMS: dict[tuple[str, int], dict[tuple[int, int, int], dict[tuple[str, str], int]]] = {
+    ("sm_107a", 212): {
+        (2, 512, 24576): {("single", "contiguous"): 1, ("single", "zigzag"): 1},
+        (4, 512, 24576): {("single", "contiguous"): 1},
     },
 }
 
@@ -1332,10 +1349,11 @@ def l1o_route(
     C: int,
     form: tuple[str, str] | None = None,
 ) -> int | None:
-    """The SMs the L1o route's one-program backward leaves free (:data:`L1O_RESERVE_SMS`) when a call's (architecture,
-    SM count) device and (world size, channels, tokens on the rank) are a key of :data:`L1O_ROUTE`, or a key of
-    :data:`L1O_ROUTE_FORMS` listing the call's ``form`` (``(entry, layout)``; ``None`` matches no per-form key);
-    ``None`` (the overlapped pair) for every other call, and without an architecture or a world size."""
+    """The SMs the L1o route's one-program backward leaves free when a call's (architecture, SM count) device and
+    (world size, channels, tokens on the rank) are a key of :data:`L1O_ROUTE` (:data:`L1O_RESERVE_SMS`), or a key of
+    :data:`L1O_ROUTE_FORMS` listing the call's ``form`` (``(entry, layout)``; ``None`` matches no per-form key): the
+    form's :data:`L1O_RESERVE_FORMS` entry, else :data:`L1O_RESERVE_SMS`; ``None`` (the overlapped pair) for every
+    other call, and without an architecture or a world size."""
 
     if arch is None or world_size is None:
         return None
@@ -1343,7 +1361,8 @@ def l1o_route(
     if key in L1O_ROUTE.get((arch, int(sms)), frozenset()):
         return L1O_RESERVE_SMS[arch]
     if form is not None and tuple(form) in L1O_ROUTE_FORMS.get((arch, int(sms)), {}).get(key, frozenset()):
-        return L1O_RESERVE_SMS[arch]
+        reserves = L1O_RESERVE_FORMS.get((arch, int(sms)), {}).get(key, {})
+        return reserves.get(tuple(form), L1O_RESERVE_SMS[arch])
     return None
 
 
@@ -1631,6 +1650,7 @@ __all__ = [
     "dyn_cp_v2_applies",
     "dyn_plan",
     "dyn_workspace_layout",
+    "L1O_RESERVE_FORMS",
     "L1O_RESERVE_SMS",
     "L1O_ROUTE",
     "L1O_ROUTE_FORMS",

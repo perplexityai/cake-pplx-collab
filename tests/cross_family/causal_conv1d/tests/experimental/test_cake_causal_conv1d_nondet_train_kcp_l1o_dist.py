@@ -30,25 +30,31 @@ every ``tail_row_off`` entry ``-1``, and the tail-row program on the side stream
   shipped route on a real key (C 512 at the smallest listed token count of the world size; W 2 and 4, and 8 on
   B200), the single forms of the first tensor and the multi forms of all tensors (one width at W 2, a key tensor
   beside a non-key tensor at W 4), against the same calls with the route off (``kcp.l1o_route`` returning ``None``);
-- per-form rows (from 0.2.27): forced, the route applies to the forced channel counts in the listed call forms only
-  (``kcp._bwd_form``: single or multi call and the partition layout), so one process routes the multi calls of a
-  ``(W, C, S)`` and not its single calls, or the reverse; and on a measured part with a key of
-  ``kcp_jit.L1O_ROUTE_FORMS`` that lists contiguous multi calls at W 2, the shipped route on that key with two tensors
-  (the multi forms take the L1o state, the first tensor's single forms keep the overlapped pair).  Both run the single
-  forms of the first tensor and the multi forms of all tensors, against the route off.
+- per-form rows (from 0.2.27; the key rows of one tensor from 0.2.29): forced, the route applies to the forced
+  channel counts in the listed call forms only (``kcp._bwd_form``: single or multi call and the partition layout), so
+  one process routes the multi calls of a ``(W, C, S)`` and not its single calls, or the reverse; and on a measured
+  part, on the smallest (``C x S``) key of ``kcp_jit.L1O_ROUTE_FORMS`` that lists contiguous multi calls at W 2, the
+  shipped route on that key with two tensors (the multi forms take the L1o state; the first tensor's single forms
+  take it only if that key lists them, so at 256: 32768 on the 212-SM VR200 they keep the overlapped pair); on the
+  smallest key that lists the row's single call (contiguous at W 2 and 4, zigzag at W 2), the shipped route on that
+  key with one tensor (the single forms and the multi calls of one tensor take the L1o state with the form's
+  ``kcp_jit.L1O_RESERVE_FORMS`` reserve).  Both run the single forms of the first tensor and the multi forms of all
+  tensors, against the route off.
 
 Every draw runs each form with the route and without it.  ``y``, ``dx`` and the checkpointed ``dx`` of every form
 with the route must equal the call without it bit for bit (``dx`` does not depend on the route); ``dweight`` is
 judged with every output by the naive judge (``tests/cake/test_helpers/cake_naive.py``: the whole pack from each of
 32 seeds, the sum of the ranks' partials) against the float64 oracle and PyTorch's BF16 naive convolution.  A spy on
 ``kcp._launch_dyn`` records each main-program launch's state: the L1o state on every routed tensor of a form with the
-route (never on an ``fp32_pair`` call), the overlapped pair's on every other.  Before each L1o launch the spy queues a
-``torch.cuda._sleep`` on the caller's stream, so the one-program backward starts after the exchange has arrived: a
-tail-row program that did not wait for the caller's stream would write its rows first and the one-program backward
-would overwrite them (a ``dx`` bit mismatch).  Under ``graph="replay"``, with the route and without it, the forward's
-and the backward's graph events (``kcp.LAST_CALL``: ``"fwd"`` / ``"bwd"``, multi ``"fwd_multi"`` / ``"bwd_multi"``)
-of the four calls must include a capture and a replay, and ``kcp.GRAPH_STATS["fallback"]`` must not grow, so a
-capture that fails and falls back to eager calls fails the row.
+route (never on an ``fp32_pair`` call), the overlapped pair's on every other.  Each L1o launch's grid must be
+``kcp._bwd_grid`` of its ``kcp_bwd`` record with the reserve the installed route returns for the call (the forced
+rows' architecture reserve, or the shipped route's per-form or architecture reserve).  Before each L1o launch the spy
+queues a ``torch.cuda._sleep`` on the caller's stream, so the one-program backward starts after the exchange has
+arrived: a tail-row program that did not wait for the caller's stream would write its rows first and the one-program
+backward would overwrite them (a ``dx`` bit mismatch).  Under ``graph="replay"``, with the route and without it, the
+forward's and the backward's graph events (``kcp.LAST_CALL``: ``"fwd"`` / ``"bwd"``, multi ``"fwd_multi"`` /
+``"bwd_multi"``) of the four calls must include a capture and a replay, and ``kcp.GRAPH_STATS["fallback"]`` must not
+grow, so a capture that fails and falls back to eager calls fails the row.
 
 Launch forms as the deterministic suite, for every row (the key rows too): ``torch.multiprocessing`` (skipped with
 fewer than ``W`` visible devices) or one process per Slurm task (``SLURM_NTASKS == W``; each task may see one GPU).
@@ -106,9 +112,13 @@ FORCED_FORM_ROWS = [
     (((1500, 2600, 900), 2, "contiguous", (512, 512, 512)), (512,), frozenset({("multi", "contiguous")})),
     (((6000,), 2, "zigzag", (256, 256)), (256,), frozenset({("single", "zigzag"), ("multi", "contiguous")})),
 ]
-# Per-form key rows: (W, layout, tensor count, the call form the key must list); C and S from the key.
+# Per-form key rows: (W, layout, tensor count, the call form the key must list); C and S from the key.  The rows of
+# one tensor run its single calls and its multi calls of one tensor (both the single form).
 KEY_FORM_ROWS = {
     "w2_multi": (2, "contiguous", 2, ("multi", "contiguous")),
+    "w2_single": (2, "contiguous", 1, ("single", "contiguous")),
+    "w2_single_zigzag": (2, "zigzag", 1, ("single", "zigzag")),
+    "w4_single": (4, "contiguous", 1, ("single", "contiguous")),
 }
 # The forms of ``dweight_sum="fp32_pair"`` calls (never routed).
 PAIR_FORMS = ("pair", "multi_pair")
@@ -141,12 +151,14 @@ class _Route:
         self.real_route, self.real_dyn = conv_kcp.l1o_route, conv_kcp._launch_dyn
         self.mode, self._form = "real", ""
         self.seen: list[tuple[str, int, int, bool]] = []
+        self.grids: list[tuple] = []
         self.forms_run: list[str] = []
 
         def spy(d, **kwargs):
             l1o = bool(d.get("l1o"))
             self.seen.append((self.form, int(kwargs["C"]), int(kwargs["S"]), l1o))
             if l1o:
+                self.grids.append(self.grid_check(d, kwargs))
                 torch.cuda._sleep(DELAY_CYCLES)
             return self.real_dyn(d, **kwargs)
 
@@ -182,7 +194,31 @@ class _Route:
         self.kcp.cake_causal_conv1d_nondet_train_kcp_graph_cache_clear()
         self.mode, self._form = mode, ""
         self.seen.clear()
+        self.grids.clear()
         self.forms_run.clear()
+
+    def grid_check(self, d: dict, kwargs: dict) -> tuple:
+        """``(form, C, S, reserve, launched grids, expected grids)`` of one L1o launch: each ``kcp_bwd`` record's
+        expected grid is :func:`kcp._bwd_grid` with the reserve the installed route returns for the call."""
+
+        C, S, n_frag, index = int(kwargs["C"]), int(kwargs["S"]), int(kwargs["n_frag"]), int(kwargs["device_index"])
+        reserve = self.kcp.l1o_route(self.arch, self.sms, self.W, S, C, form=self.call_form(self.form))
+        names = self.jit.selected_modules(self.arch, self.kcp.KCP_BWD, C=C, S=S)
+        geometry = self.jit.MODULES[names[0]]["grid_rule"]["geometry"]
+        tiles = self.kcp.plan(S, C, n_frag, geometry=geometry, legacy=True)["n_ch_tiles"]
+        got, want = [], []
+        for name, (_module, _entry, plan) in zip(names, d["launches"], strict=True):
+            keys = [key for kind, key in self.jit.MODULES[name]["arg_plan"] if kind == "grid"]
+            grid = self.kcp._bwd_grid(self.jit.MODULES[name], tiles, index, int(reserve or 0))
+            got.append(tuple(value for logical, value in plan if logical is None))
+            want.append(tuple(grid[{"grid_x": 0, "grid_y": 1, "grid_z": 2}[key]] for key in keys))
+        return (self.form, C, S, reserve, got, want)
+
+    def grids_ok(self) -> tuple[bool, list]:
+        """Every L1o launch ran on :func:`kcp._bwd_grid` with the installed route's reserve for the call."""
+
+        bad = [g for g in self.grids if g[4] != g[5]]
+        return not bad, bad[:4]
 
     def call_form(self, form: str) -> tuple[str, str]:
         """The backward call form (``kcp._bwd_form``) of a form run: ``("multi", layout)`` for a multi call of two or
@@ -410,8 +446,8 @@ def _run_rank(
     )
     on = {"key": "real", "forms": "forced_forms"}.get(kind, "forced")
     info.update(arch=route.arch, sms=route.sms, mode=on)
-    state = {"bits": True, "route_on": True, "route_off": True, "replayed": True}
-    detail: dict[str, list] = {"bits": [], "route": [], "graph": []}
+    state = {"bits": True, "route_on": True, "route_off": True, "replayed": True, "grid": True}
+    detail: dict[str, list] = {"bits": [], "route": [], "graph": [], "grid": []}
 
     def forms(p, mode):
         route.use(mode)
@@ -425,6 +461,10 @@ def _run_rank(
         state[key] = state[key] and ok
         if not ok:
             detail["route"].append((mode, why))
+        gok, gwhy = route.grids_ok()
+        state["grid"] = state["grid"] and gok
+        if not gok:
+            detail["grid"].append((mode, gwhy))
         return found
 
     def call(p):
@@ -467,9 +507,11 @@ def _run_rank(
     flags["route_taken_with_route"] = state["route_on"]
     flags["route_not_taken_without_route"] = state["route_off"]
     flags["graph_captured_and_replayed_no_fallback"] = state["replayed"]
+    flags["l1o_grid_is_the_routes_reserve"] = state["grid"]
     info["bit_mismatches"] = detail["bits"][:8]
     info["route_mismatches"] = detail["route"][:4]
     info["graph_mismatches"] = detail["graph"][:4]
+    info["grid_mismatches"] = detail["grid"][:4]
     return _report(W, row, flags, info, result_dir, rank, f"l1o-{kind}")
 
 

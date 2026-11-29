@@ -306,7 +306,9 @@ On the keys of the L1o route table (`kcp_jit.L1O_ROUTE`, from 0.2.25) the
 overlapped backward runs the one-program backward (`kcp_bwd`) in place of
 `kcp_bwd_dyn`: launched before the wait, with every `tail_row_off` entry -1 and
 `kcp_jit.L1O_RESERVE_SMS` SMs of its grid left free (B200 3, GB300 10, VR200
-none). The tail-row program then waits for it as well as for the exchange.
+none; from 0.2.29 a listed form of a per-form key below may set its own,
+`kcp_jit.L1O_RESERVE_FORMS`). The tail-row program then waits for it as well
+as for the exchange.
 `dx` is unchanged; `dweight` is summed in the one-program backward's FP32
 accumulators. A key is a device, a world size, a channel count and a token
 count on the rank:
@@ -325,13 +327,29 @@ From 0.2.27 a key can also take the route in some call forms only
 (`kcp_jit.L1O_ROUTE_FORMS`). A call form is a single-tensor or multi-tensor
 call (two or more tensors) and the layout of the context's partition. A listed
 form covers every call of that form, eager or replayed: a listed multi form
-covers every multi call of two or more tensors in that layout. The other forms
-of such a key keep the overlapped pair:
+covers every multi call of two or more tensors in that layout, and a listed
+single form covers single calls and multi calls of one tensor in that layout.
+A listed form leaves `kcp_jit.L1O_RESERVE_SMS` SMs free unless
+`kcp_jit.L1O_RESERVE_FORMS` (from 0.2.29) gives it its own number (last column). The other
+forms of such a key keep the overlapped pair:
 
-| Device | World size | Channels: tokens on the rank | Call forms |
-| --- | --- | --- | --- |
-| VR200 (212 SMs) | 2 | 256: 32768; 512: 24576 | contiguous multi-tensor calls |
-| VR200 (212 SMs) | 4 | 512: 4096 | contiguous multi-tensor calls |
+| Device | World size | Channels: tokens on the rank | Call forms | SMs left free |
+| --- | --- | --- | --- | --- |
+| VR200 (212 SMs) | 2 | 256: 32768 | contiguous multi-tensor calls | none |
+| VR200 (212 SMs) | 2 | 512: 24576 | contiguous multi-tensor calls | none |
+| VR200 (212 SMs) | 2 | 512: 24576 | contiguous and zigzag single-tensor calls (from 0.2.29) | 1 |
+| VR200 (212 SMs) | 4 | 512: 4096 | contiguous multi-tensor calls | none |
+| VR200 (212 SMs) | 4 | 512: 24576 | contiguous single-tensor calls (from 0.2.29) | 1 |
+
+From 0.2.29, the single forms at 512: 24576 are the rows where det's backward
+(422 CTAs, one SM free) ran faster than the overlapped pair. There the one-program backward
+with no SM free left none for the halo exchange's send / receive kernel, which
+then ran after it; with one SM free the two run side by side. Two runs on
+different VR200 nodes timed each listed single form in every call it reaches
+(eager and CUDA Graph replay, single calls and multi calls of one tensor)
+against 0.2.28 and det. A form is listed when, in both runs and in each of
+those calls, its backward ran faster than 0.2.28 beyond the noise band, its
+checkpointed backward ran no slower, and neither ran slower than det.
 
 Two runs on different nodes timed the candidate keys: a probe and a
 confirmation run. A key of the first table is listed when every timed set on
@@ -346,11 +364,13 @@ taken from every row that meets these conditions in some set: they come from
 the VR200 rows where det ran faster than the 0.2.25 backward. At two of those
 rows, 256: 32768 and 512: 24576 at world size 2, the three-tensor contiguous
 set met the conditions in both runs, and that set's form is listed. The third
-per-form key is the re-timed 0.2.25 key below. The timed multi form was the
-three-tensor eager call. Two later runs on different VR200 nodes timed the
-three per-form keys in two more multi forms, two-tensor eager calls and
-three-tensor CUDA Graph replay, against the same calls with the route off and
-against det. In both runs and at every key, the backward with the route ran
+per-form key of 0.2.27, 512: 4096 at world size 4, is the re-timed 0.2.25 key
+below. The timed multi form was the three-tensor eager call. Two later runs on
+different VR200 nodes timed these three 0.2.27 keys (256: 32768 and 512: 24576
+at world size 2, 512: 4096 at world size 4) in two more multi forms, two-tensor
+eager calls and three-tensor CUDA Graph replay, against the same calls with the
+route off and against det. In both runs and at each of the three keys, the
+backward with the route ran
 faster than with the route off (0.65 to 0.95 of its time), and so did the
 checkpointed backward (0.81 to 0.97); neither ran slower than det. In 0.2.25 the probe alone timed four cases at keys of
 the first table (two forms at the VR200 key, one form at each of the B200 and
@@ -468,10 +488,14 @@ Off the keys of the L1o route tables, the overlapped backward is the default
 and needs no setting. Its CTAs claim their tokens at run time.
 
 On a key of `kcp_jit.L1O_ROUTE`, or of `kcp_jit.L1O_ROUTE_FORMS` in a listed
-call form (VR200: contiguous multi calls of two or more tensors at three keys),
-the main program is the one-program backward (`kcp_bwd`). Its grid is one wave, and each CTA has a fixed share of the
+call form (VR200: contiguous multi calls of two or more tensors at three keys,
+contiguous and zigzag single-tensor calls at one key, contiguous single-tensor
+calls at another), the main program is the one-program backward
+(`kcp_bwd`). Its grid is one wave, and each CTA has a fixed share of the
 tokens. The grid leaves `kcp_jit.L1O_RESERVE_SMS` SMs free: 3 on B200, 10 on
-GB300 and none on VR200. A kernel on another stream that holds more SMs than
+GB300 and none on VR200, except the VR200 single-tensor forms of the per-form
+table, which leave 1 (`kcp_jit.L1O_RESERVE_FORMS`). A kernel on another stream
+that holds more SMs than
 that leaves some CTAs without an SM. Those CTAs wait until an SM is free and
 run as a second wave, so the backward takes longer. The call does not
 deadlock: there is no grid barrier and no cooperative launch. The "previous
@@ -553,5 +577,5 @@ direction instead of `n`.
 
 - Inputs: each `xs[i]` is BF16 `[T_r, C_i]` and each `weights[i]` is FP32 `[C_i, 4]`. Each `C_i` is a multiple of 8, and they may differ.
 - Exchange: the tensors' send rows travel side by side in one `all_to_all_single`. After the wait, when the call uses the side stream (more than one rank, every tensor on the overlapped backward: the overlapped pair or the L1o route) and every tensor has the same width, each tensor's tail-row program reads its rows in place in the received pool, and the programs run concurrently on the side stream and streams forked from it. Otherwise the rows are copied into each tensor's own pool. When at least one tensor is on an L1o key, the side stream first waits for every main program on the caller's stream, so the other tensors' tail-row programs also run after them (the same results, less overlap).
-- Programs: each tensor then runs the single call's programs, except on a key of `kcp_jit.L1O_ROUTE_FORMS`, where the call form selects the backward's main program: at the VR200 keys a contiguous multi call of two or more tensors runs the one-program `kcp_bwd` and the single call of the same tensor runs `kcp_bwd_dyn` (a multi call of one tensor takes the single form). `dx` is the same either way. In the forward on sm_107a, the first tensor's main program runs before the wait (see The forward). Each `dweight` is that tensor's own unordered partial.
+- Programs: each tensor then runs the single call's programs, except on a key of `kcp_jit.L1O_ROUTE_FORMS`, where the call form selects the backward's main program: at the VR200 keys of 256 channels, 32768 tokens and of 512 channels, 4096 tokens a contiguous multi call of two or more tensors runs the one-program `kcp_bwd` and the single call of the same tensor runs `kcp_bwd_dyn`; at the world size 2 key of 512 channels, 24576 tokens the contiguous multi call runs `kcp_bwd` with no SM free, contiguous and zigzag single calls run it with one, and single calls in other layouts and multi calls of two or more tensors in other layouts (zigzag among them) run `kcp_bwd_dyn`; at the world size 4 key of 512 channels, 24576 tokens a contiguous single call runs `kcp_bwd` with one SM free, and single calls in other layouts and multi calls of two or more tensors run `kcp_bwd_dyn` (a multi call of one tensor takes the single form). `dx` is the same either way. In the forward on sm_107a, the first tensor's main program runs before the wait (see The forward). Each `dweight` is that tensor's own unordered partial.
 - Keywords: one `bwd_reserve_sms` value and one `dweight_sum` value apply to every tensor. One recompute handle covers the whole call; its `"conv"` entry holds the `n` history pools.
