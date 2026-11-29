@@ -654,7 +654,7 @@ def test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled(
     :class:`CakeRMSNormSiLUGateNondetFunction`.  When
     ``torch.use_deterministic_algorithms(True)`` is enabled between its forward
     and its backward, the backward of a node in the first rows of the fused
-    band ``bwd_bf16_fused`` (``suite._band_shape``; every architecture)
+    band ``bwd_bf16_fused`` (``suite._band_case``; every architecture)
     raises PyTorch's alert, naming the autograd backward and the
     deterministic autograd function, immediately before the launch of the
     fused backward, whose weight-gradient sum's order depends on scheduling;
@@ -662,14 +662,15 @@ def test_autograd_backward_alerts_once_deterministic_algorithms_are_enabled(
     needs no gradient (which runs the program ``nodw_module`` names for the
     module of the band of a call without the weight gradient: the band's
     program built without it), and a node in the first rows of every other
-    band of packed rows (``suite._device_packed_bands``) of a BF16 weight
-    gradient on this device whose module repeats its bits
-    (``suite._varies``: the small-row bands of ``BAND_ROLES``, the short
-    backward on every architecture and the exact tiny backward on sm_100a
-    and sm_107a, each summing on chip in a fixed order; a static or a claimed
-    backward where a band runs one, adding its partials exactly), does not
-    alert.  The launches are recorded and skipped (``run_module``
-    stubbed)."""
+    band of a BF16 weight gradient on this device whose module repeats its
+    bits (``suite._varies``: the small-row bands of ``BAND_ROLES``, the
+    short backward on every architecture and the exact tiny backward on
+    sm_100a and sm_107a, each summing on chip in a fixed order; a static or
+    a claimed backward where a band runs one, adding its partials exactly),
+    on its packed rows (``suite._device_packed_bands``) or, for a band
+    without packed rows of its own, on its rows that are not packed
+    (``suite._device_other_rows_bands``), does not alert.  The launches are
+    recorded and skipped (``run_module`` stubbed)."""
     launched: list[str] = []
     monkeypatch.setattr(
         loader, "run_module", lambda name, *a, **k: launched.append(name)

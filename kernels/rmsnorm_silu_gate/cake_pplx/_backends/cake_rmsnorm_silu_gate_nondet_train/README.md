@@ -392,8 +392,7 @@ bits:
 | `sm_107a` | past 64 rows per SM, up to 2000 rows per SM (packed rows: below 1536 rows per SM) | past 512 rows, up to 64 rows per SM; past 2000 rows per SM (packed rows: from 1536 rows per SM) |
 
 The fused band runs the fused backward (its build `{"math": "ax",
-"min_blocks": 4, "prefetch_share": None, "slots": 8}`) for a BF16 `dw`, but
-on its packed rows from the long cut, which run `bwd_bf16_rep_long` (a
+"min_blocks": 4, "prefetch_share": None, "slots": 8}`) for a BF16 `dw` (a
 call with `compute_grad_weight=False` runs its programs built without the
 weight gradient, below): the deterministic package's fused backward's
 schedule and row arithmetic (the approximate gate and `rstd`, the
@@ -405,7 +404,9 @@ backward's kind of weight gradient: FP32 runs of rows added into plain FP32
 words, each CTA's FP32 column sums added into 8 FP32 replicas with FP32
 atomic adds and the replicas summed in FP32 by the CTA that arrives last (no
 FP64), so the order of the sum, and the last bits of `dw`, depend on
-scheduling.  An FP32 `dw` runs no fused backward.  The repeatable band of
+scheduling.  The fused band's packed rows from the long cut
+(`cake_jit.PACKED_LONG_BANDS`) run `bwd_bf16_rep_long` instead.  An FP32
+`dw` runs no fused backward.  The repeatable band of
 a BF16 `dw` runs the repeatable backward, the deterministic package's BF16
 backward program under this package's name (its build `{"math": "ax",
 "min_blocks": 4, "out": "bf16", "prefetch_share": None, "threads": 256}`):
@@ -911,7 +912,8 @@ measurement against 0.2.19 and any band it shrank.]
   it runs from 481 to 1001.  Partial rows (the forward of one form slower than
   the deterministic package's in one run): `x` and `z` both sliced of 4 heads
   at 1750.03 on GB300 and padded rows of 4 heads at 600 on VR200 (and `x`
-  sliced of 2 heads at 620.00 on GB300, where the extra-long forward runs).
+  sliced of 2 heads at 620.00 on GB300, where this measurement ran
+  `fwd_layout_pipe` and 0.2.20 now runs 0.2.19's extra-long forward).
 * `x` and `z` both sliced from projections `2 * H * 128 + 16` elements wide, 3
   heads (`SLICED_FEW3_FORWARD_BANDS`, a class of its own from 0.2.20): on B200
   `fwd_layout_pipe` passed at 700.99, 999.99 and 1500.00 rows per SM (the

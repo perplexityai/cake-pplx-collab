@@ -1282,7 +1282,7 @@ def test_backward_slows_in_proportion_to_the_sms_held(
 # whose rows have more blocks than one wave of its grid has CTAs, where the
 # band's first tokens are below them.  A band whose packed rows all run a
 # long role (since version 0.2.20 the repeatable band of a BF16 weight
-# gradient past the fused band) is probed on rows that are not packed (``z``
+# gradient past the fused band) is timed on rows that are not packed (``z``
 # the gate columns of a wider projection).  Every size comes from
 # BACKWARD_BANDS and the device's SM count; the ``nth`` such band of the
 # weight gradient's role, where the architecture has one.
