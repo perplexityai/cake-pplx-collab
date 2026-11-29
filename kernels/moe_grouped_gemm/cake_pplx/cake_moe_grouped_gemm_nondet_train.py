@@ -290,7 +290,8 @@ def cake_moe_grouped_gemm_nondet_train_prepare_forward(
     ``wide_fwd_archs``, its L2 evict-first twin where ``fwd_lwh_ef`` or
     ``fwd_evict_first`` holds for ``K``, its 3 / 3 head / tail twin where
     ``fwd_wide_ts33`` holds; a reduction below the stage's
-    ``wide_min_reduction`` takes the 256-column tile).
+    ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
+    of ``wide_main_bands``).
     ``out`` may be row-padded (any row stride, unit column
     stride).  The programs are copies of the deterministic package's and give
     its bits.
@@ -320,7 +321,8 @@ def cake_moe_grouped_gemm_nondet_train_prepare_dgrad(
     ``dgrad_wide_ts33`` holds; ahead of these, its
     2 / 2 head / tail twin where ``wide_ts22`` holds for ``N``, ``K``, ``sum_m``,
     ``E`` and the row stride of ``out``; a reduction below the stage's
-    ``wide_min_reduction`` takes the 256-column tile).  The programs are copies of the deterministic
+    ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
+    of ``wide_main_bands``).  The programs are copies of the deterministic
     package's and give its bits.
     """
     from ._backends.cake_moe_grouped_gemm_nondet_train.cake_backend import (

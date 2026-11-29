@@ -423,7 +423,9 @@ def test_program_choice_follows_the_host_plan_constants():
     leftover tiles as 256-column half tiles
     (``main_halves_k256t``) where ``wgrad_k256_tail`` holds.  Each listed
     architecture's routes serve the stage the constant selects."""
-    c = HOST_PLAN_CONSTANTS
+    # The short-reduction bands (``wide_main_bands``) are left out: ``cake_moe_row_rules``
+    # checks them.
+    c = dict(HOST_PLAN_CONSTANTS, wide_main_bands={})
     block_n, wide_n = int(c["block_n"]), int(c["wide_block_n"])
     assert wide_n == 2 * block_n
     for key in ("wide_fwd_archs", "wide_dgrad_archs", "k512_archs"):
@@ -745,13 +747,14 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
     take the listed stages, sm_107a has none of the rules, and over a grid of shapes
     every stage the rules change is one of those three swaps, at a reduction of at
     most 1024 (sm_100a) or of 512 to 1024 (sm_103a).  The 2 / 2 head / tail rule, the
-    sm_107a evict-first band and the reduction floors are left out (``cake_moe_row_rules``
-    checks them)."""
+    sm_107a evict-first band, the reduction floors and the short-reduction bands are left
+    out (``cake_moe_row_rules`` checks them)."""
     c = dict(
         HOST_PLAN_CONSTANTS,
         wide_ts22_regions={},
         dgrad_evict_first_band={},
         wide_min_reduction={},
+        wide_main_bands={},
     )
     assert set(c["dgrad_evict_first_skip_max_n"]) <= set(c["dgrad_evict_first_archs"])
     assert set(c["dgrad_wide_ts33_short_n"]) <= set(c["dgrad_wide_ts33_archs"])
@@ -1854,6 +1857,9 @@ def test_wide_tile_gives_the_256_column_tile_bits(op, monkeypatch, record_proper
     accumulate each element's k steps in order and round once)."""
     device = _require_program(op)
     c = HOST_PLAN_CONSTANTS
+    # The reduction 512 lies in a short-reduction band on sm_100a: clear the bands, so the
+    # wide tile serves it.
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_main_bands", {})
     arch = SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
     n, k = (1536, 512) if op == "fwd" else (512, 1536)
     launch, case = _prepare_row_op(op, RAGGED_E6, n, k, device)
@@ -1972,6 +1978,9 @@ def test_wide_ts33_gives_the_wide_tile_bits(op, monkeypatch, record_property):
     leaves ``sched`` at rest."""
     device = _require_program(op)
     c = HOST_PLAN_CONSTANTS
+    # The data gradient's reduction 512 lies in a short-reduction band on sm_100a: clear
+    # the bands, so the wide tile serves it.
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_main_bands", {})
     arch = SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
     if op == "dgrad":  # the gate/up data gradient over few groups, at a reduction
         # N of one wide tile, above the floor of every wide stage (wide_min_reduction)

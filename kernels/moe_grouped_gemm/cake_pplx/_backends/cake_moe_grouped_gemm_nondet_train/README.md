@@ -380,7 +380,10 @@ the short-reduction ones included (`dgrad_wide_ts33_short_n_min` to
 `wide_ts22_regions` and `wide_ts22_envelope`, one launch included), checked
 before the other wide twins. A wide stage needs a reduction of at least its
 `wide_min_reduction` (`wide_takes_reduction`); a shorter call takes the
-256-column tile, as in the deterministic package. A forward
+256-column tile, as in the deterministic package, and so does a call in a
+short-reduction band of `wide_main_bands` (`wide_main_band`: sm_100a, reductions
+448 to 512 of both ops and forward `K` 1024 with at most 1024 rows per group),
+checked before every wide stage. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,
 `sm_107a`) as in
@@ -664,9 +667,11 @@ data-gradient stage rules (as in the deterministic package): on the CPU the
 constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
 at a row-padded `out`, a grid of shapes on which each rule changes only its
 own calls, the binding of `main_wide_ts22` on the route and its lead twin,
-and the stage of each forced wide stage at and below its reduction floor; on
-a GPU, that `main_wide_ts22` gives the bits of the stage the call takes
-without the rule.
+the stage of each forced wide stage at and below its reduction floor, and
+the binding of `main` for a call in a short-reduction band (meta tensors, row
+chunks included); on a GPU, that `main_wide_ts22` gives the bits of the stage
+the call takes without the rule, and that a call in a short-reduction band
+gives the bits of the wide stage it takes without the band.
 `test_cake_moe_grouped_gemm_nondet_train_standalone.py` imports a copy under another
 top-level name. `test_cake_moe_grouped_gemm_nondet_train_acc.py` covers the accumulate mode: the
 `_acc` stages against the shipped set and their twins, the plans, the routes
