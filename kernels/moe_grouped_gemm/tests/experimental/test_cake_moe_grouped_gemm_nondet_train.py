@@ -1103,6 +1103,15 @@ QUEUE_WALK_SHAPES = (
     {"total_rows": 327679, "n": 6144, "k": 2048},
     {"total_rows": 131072, "n": 6144, "k": 2048},
     {"total_rows": 131073, "n": 6144, "k": 2048},
+    # the exact shape of the 4-group float32 rule (N 2048, K 7168, 16384 rows) and one
+    # past its bounds
+    {"total_rows": 16384, "n": 2048, "k": 7168},
+    {"total_rows": 16383, "n": 2048, "k": 7168},
+    {"total_rows": 16385, "n": 2048, "k": 7168},
+    {"total_rows": 16384, "n": 2047, "k": 7168},
+    {"total_rows": 16384, "n": 2049, "k": 7168},
+    {"total_rows": 16384, "n": 2048, "k": 7167},
+    {"total_rows": 16384, "n": 2048, "k": 7169},
 )
 # The group counts of the rule checks: each end of the shipped group ranges and one past it.
 QUEUE_WALK_GROUPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 31, 32, 33, 64)

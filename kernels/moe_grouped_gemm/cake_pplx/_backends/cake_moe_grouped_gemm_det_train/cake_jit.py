@@ -105,7 +105,7 @@ from . import cake_build
 # route sums, launched in its place on the architectures of
 # ``k256_tail_archs`` when K is at most ``k256_tail_max_k`` and the groups
 # average at least ``k256_tail_min_rows`` rows; on sm_100a and sm_103a its
-# ``main_halves_queue`` stage (and, on the fp32 route,
+# ``main_halves_queue`` stage (and its accumulate build
 # ``main_halves_queue_acc``) is the wave-free A-collector half-release build
 # whose tiles before the split tail are claimed from one global counter in tile
 # order instead of strided over the clusters, with the split tail and tail
@@ -2310,6 +2310,11 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "program": "cake_moe_grouped_det_gemm_bc774d802e4f0b3ac27c",
                 "specializations": {"WGRAD_TILE": 256},
             },
+            {
+                "name": "tail_reduce_acc",
+                "program": "cake_moe_grouped_det_gemm_5c7372a761f608717143",
+                "specializations": {"WGRAD_TILE": 256},
+            },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
@@ -2334,6 +2339,11 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "tail_reduce",
                 "program": "cake_moe_grouped_det_gemm_bc774d802e4f0b3ac27c_lead",
+                "specializations": {"WGRAD_TILE": 256},
+            },
+            {
+                "name": "tail_reduce_acc",
+                "program": "cake_moe_grouped_det_gemm_5c7372a761f608717143_lead",
                 "specializations": {"WGRAD_TILE": 256},
             },
         ],
@@ -2383,8 +2393,38 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "specializations": {},
             },
             {
+                "name": "main_halves_acc",
+                "program": "cake_moe_grouped_det_gemm_afaf3525ef60281e3aef",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_acc",
+                "program": "cake_moe_grouped_det_gemm_6b795cefd960a34a58a1",
+                "specializations": {},
+            },
+            {
+                "name": "main_wave_halves_acc",
+                "program": "cake_moe_grouped_det_gemm_bcd90000cc752d22a392",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_k256t_acc",
+                "program": "cake_moe_grouped_det_gemm_412177509e084ace65e7",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_queue_acc",
+                "program": "cake_moe_grouped_det_gemm_8ca0902085eec3278fe9",
+                "specializations": {},
+            },
+            {
                 "name": "tail_reduce",
                 "program": "cake_moe_grouped_det_gemm_bc774d802e4f0b3ac27c",
+                "specializations": {"WGRAD_TILE": 512},
+            },
+            {
+                "name": "tail_reduce_acc",
+                "program": "cake_moe_grouped_det_gemm_5c7372a761f608717143",
                 "specializations": {"WGRAD_TILE": 512},
             },
         ],
@@ -2434,8 +2474,38 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "specializations": {},
             },
             {
+                "name": "main_halves_acc",
+                "program": "cake_moe_grouped_det_gemm_afaf3525ef60281e3aef_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_acc",
+                "program": "cake_moe_grouped_det_gemm_6b795cefd960a34a58a1_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_wave_halves_acc",
+                "program": "cake_moe_grouped_det_gemm_bcd90000cc752d22a392_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_k256t_acc",
+                "program": "cake_moe_grouped_det_gemm_412177509e084ace65e7_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_queue_acc",
+                "program": "cake_moe_grouped_det_gemm_8ca0902085eec3278fe9_lead",
+                "specializations": {},
+            },
+            {
                 "name": "tail_reduce",
                 "program": "cake_moe_grouped_det_gemm_bc774d802e4f0b3ac27c_lead",
+                "specializations": {"WGRAD_TILE": 512},
+            },
+            {
+                "name": "tail_reduce_acc",
+                "program": "cake_moe_grouped_det_gemm_5c7372a761f608717143_lead",
                 "specializations": {"WGRAD_TILE": 512},
             },
         ],
@@ -2925,11 +2995,12 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     },
     # Where a 512-wide k tile weight gradient binds the queue walk
     # (``cake_backend.wgrad_queue_walk``): the ``main_halves_queue`` stage, or
-    # ``main_halves_queue_acc`` for a fused FP32 accumulate, in place of the
+    # ``main_halves_queue_acc`` for a fused accumulate, in place of the
     # stage the host selects.  A call takes it when one rule names the device's
     # architecture and SM count, the selected stage, the kind of output
-    # (``"bfloat16"`` / ``"float32"`` overwrite, ``"accumulate"`` for the
-    # fused FP32 accumulate) and a range ``[min, max]`` holding the group count,
+    # (``"bfloat16"`` / ``"float32"`` overwrite, the fused BF16 accumulate
+    # under ``"bfloat16"``, ``"accumulate"`` for the fused FP32 accumulate)
+    # and a range ``[min, max]`` holding the group count,
     # and meets the rule's optional bounds (``cake_backend.QUEUE_RULE_BOUNDS``),
     # each a ``[min, max]`` with both ends included (a None end leaves that side
     # open) that applies only where the rule has its key: ``"rows"`` on the
@@ -3002,8 +3073,8 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # sm_100a and 152-SM sm_103a; on sm_103a before the float32
     # ``main_halves`` rule below, which binds it with n blocks fastest) and N
     # of 6144 with K of 2048, 16 groups and 327680 rows (bfloat16, the bound
-    # programs of a composed accumulate included; 148-SM sm_100a and 152-SM
-    # sm_103a).  On the queue walk adjacent
+    # programs of a bfloat16 accumulate included, composed or fused; 148-SM
+    # sm_100a and 152-SM sm_103a).  On the queue walk adjacent
     # tile indices run together, and with k blocks fastest the tiles that read
     # the same G strip, the larger operand of these calls, are adjacent.
     # Timed with the same 2 s matmul before every arm (the sustained

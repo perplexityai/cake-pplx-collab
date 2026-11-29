@@ -175,12 +175,13 @@ backward into `w.main_grad` (below). Both default to off; with the defaults
 the routes, programs, plans and bits are unchanged, and `plan["accumulate"]`
 is `"off"`.
 
-The fused accumulate builds of this release add into an **fp32** `out` only:
-the 512-wide k tile's half-release forms have fp32 accumulate builds (feature
-matrix below). A **bf16** `out` always takes the composed route: the bf16
-overwrite into a scratch, then the same-dtype `out.add_`, which is
-autograd's AccumulateGrad (the same bits and the same cost as the default
-bf16 `w.grad` accumulation).
+The fused accumulate builds of this release add into an **fp32** or a
+**bf16** `out`: the 512-wide k tile's half-release forms have accumulate
+builds for both dtypes (feature matrix below). An fp32 build adds the tile
+into C with one fp32 add per element; a bf16 build has one writer per
+element, which reads C, adds the bf16 overwrite's value to it in fp32 and
+stores the sum rounded to bf16, the bits of the composed route's same-dtype
+`out.add_` (autograd's AccumulateGrad) of that overwrite.
 
 The host plans an accumulating launch exactly as the overwrite of `out.dtype`
 (route, k tile, stage, grid, tail split, raster, wave mode) and records how it
@@ -189,7 +190,7 @@ adds in `plan["accumulate"]`:
 | `plan["accumulate"]` | when | what runs |
 | --- | --- | --- |
 | `"fused"` | the 512-wide k tile with its ordered one-launch split tail (`plan["ordered_tail"]`), the route serves the selected stage's accumulate build (`stages == (stage + "_acc",)`) on the architecture, that build's library can load (below), and `out` is 32-byte aligned (base, row pitch, expert pitch) | one launch whose epilogue reads C and adds the tile into it; no new workspace, nothing allocated after the first launch on a stream |
-| `"composed"` | otherwise; `plan["accumulate_reason"]` is the first condition that fails: `"tile_k"` (the 256-wide k tile), `"tail"` (a two-launch tail: a `tail_reduce` stage after the main launch, which this release never plans for the 512-wide k tile), `"stage"` (no accumulate build of the stage for the dtype and architecture: every bf16 `out`, and the `main` / `main_wave` forms), `"min_cuda"` (the build cannot load) or `"alignment"`; the last two warn once per process | the overwrite into a contiguous scratch of `out.dtype`, then `out.add_(scratch)` on the same stream |
+| `"composed"` | otherwise; `plan["accumulate_reason"]` is the first condition that fails: `"tile_k"` (the 256-wide k tile), `"tail"` (a two-launch tail: a `tail_reduce` stage after the main launch, which this release never plans for the 512-wide k tile), `"stage"` (no accumulate build of the stage for the dtype and architecture: the `main` / `main_wave` forms), `"min_cuda"` (the build cannot load), `"alignment"`, the last two warning once per process, or `"rule"` (a call that would be fused but a rule of `HOST_PLAN_CONSTANTS["composed_accumulate_rules"]` names, below) | the overwrite into a contiguous scratch of `out.dtype`, then `out.add_(scratch)` on the same stream |
 
 The route is chosen by a static rule (nothing is compiled, loaded or
 test-built to decide it): an accumulate build is bound when its prebuilt
@@ -200,7 +201,34 @@ accumulate builds use the PTX ISA 9.4 `red.add.noftz.f32` form, so their
 `min_cuda` is 13.4 on `sm_100a` and `sm_103a` (13.5, the floor of every build,
 on `sm_107a`); an ahead-of-time build with an older toolkit ships no library
 for them, and with a JIT toolkit below that floor the call composes
-(`"min_cuda"`) instead of failing.
+(`"min_cuda"`) instead of failing. The bf16 accumulate builds use no
+reduction and keep their twins' floor.
+
+A rule of `HOST_PLAN_CONSTANTS["composed_accumulate_rules"]`
+(`wgrad_composed_rule`) sends a call that would be fused to the composed route
+(`"rule"`). It names the device's architecture and SM count, the dtype of
+`out` (`"bfloat16"` / `"float32"`) and a range `[min, max]` holding the group
+count (`max` None: no upper end), may name the selected stage (before the
+queue walk; a rule without it names every stage), and may bound the rows, the
+mean rows per group, `N` and `K` as a `queue_walk` rule does. The composed route binds the overwrite's programs, so
+the overwrite's `queue_walk` rules bind them. The first rule names every bf16
+accumulate on 152-SM sm_103a (GB300; any stage, group count and shape), where
+the fused build was never faster than the composed route. Timed per call
+against the composed route of the previous release (eight cells over two hosts
+per group), the fused build was slower in 10 of 24 groups and faster in none,
+e.g. 4258 against 4151 us (composed) eager and 4157 against 4048 us in a CUDA
+graph at `N` 4096, `K` 6144, E32 and 131072 rows; with the same binary forced
+to compose, `N` 6144, `K` 2048, E16 and 327680 skewed rows ran 4692 us
+composed against 4728 us fused in a CUDA graph. The composed scratch is `E * N * K` elements (384 MiB at
+that call). The second rule names the bf16 accumulate on 212-SM sm_107a
+(VR200) whose selected stage is `main_halves` (any group count and shape;
+`main_halves_k256t` keeps its fused build). Timed per call against the
+composed route of the previous release (eight cells over two hosts per group),
+the fused build was slower in all 8 groups at `N` 4096, `K` 4096 and 6144, E32
+and 131072 rows, e.g. 2526 against 2435 us in a CUDA graph at `K` 6144, while
+the deterministic package's fused build was faster there; the scratch is
+1.5 GiB at that call. The deterministic package keeps its fused builds, and
+every other call keeps its route.
 
 `out` is required (`out_dtype` None or `out.dtype`) and must not overlap
 itself (row stride at least `K`, expert stride at least `N` row strides: an
@@ -221,15 +249,19 @@ same `out` on different streams must be ordered by the caller.
 
 Numerical contract:
 
+- Fused (bf16 `out`): the tile's fp32 sum rounded to bf16 (the bf16
+  overwrite's value), added into C in fp32 and rounded to bf16 once:
+  `RN_bf16(out + dW_bf16)`, AccumulateGrad's bits for a whole tile.
 - Fused (fp32 `out`): `out <- out + dW` with one round-to-nearest fp32 add of
   the tile's fp32 sum into C. Every whole tile is bitwise `out0.add_(dW32)`,
   where `dW32` is the fp32 weight gradient of the same plan; that add keeps
   subnormals (no flush to zero).
 - A split tail tile (512-wide k tile, `tail_splits > 1`) adds `C + S` once,
   where `S` is the tile's fp32 sum of its slots in slot order: the value the
-  fp32 overwrite of the same plan stores for that tile. So the tile is also
-  `out0.add_(dW32)`, and it repeats bit for bit as the overwrite does. The
-  slot sum adds without flush to zero (above).
+  fp32 overwrite of the same plan stores for that tile (a bf16 build rounds
+  `S` to bf16 first, as the bf16 overwrite does). So the tile is also
+  `out0.add_(dW)` with the overwrite in `out`'s dtype, and it repeats bit for
+  bit as the overwrite does. The slot sum adds without flush to zero (above).
 - Composed: the overwrite's `dW` in `out.dtype` added by `out.add_`. For a
   bf16 `out` that is `RN_bf16(out + dW_bf16)`, AccumulateGrad's bits.
 - An empty group's `out[e]` is not read or written on the fused route (its
@@ -245,8 +277,8 @@ tensor of `w`'s shape on its device with unit stride along the last dimension
 requires grad and grad mode is on, so not under `torch.no_grad()`; and again
 at the backward, which reads `w.main_grad` then, so a re-pointed buffer is
 honoured).
-The backward adds into it (fused for an fp32 `main_grad` where the route
-serves it, composed for a bf16 one) and returns for `w` a fresh `torch.empty`
+The backward adds into it (fused where the route serves it, for an fp32 and a
+bf16 `main_grad`, else composed) and returns for `w` a fresh `torch.empty`
 of `w`'s shape and dtype when `w` has the attribute `grad_added_to_main_grad`
 (it is set to `True`; `torch.zeros` when `w.zero_out_wgrad` is true), else
 `None` (`w.grad` stays untouched and no gradient hook of `w` fires). `x.grad`
@@ -441,8 +473,8 @@ Differences:
   `stream_workspace("tail_sums" | "tail_tickets", device, stream=None)`
   returns the buffer kept for a stream.
 - Queue walk (`wgrad_queue_walk`): on sm_100a and
-  sm_103a the 512-wide k tile routes also serve `main_halves_queue` (and
-  `main_halves_queue_acc` on the fp32 route), the half-release build whose
+  sm_103a the 512-wide k tile routes also serve `main_halves_queue` and
+  `main_halves_queue_acc`, the half-release build whose
   tiles before the split tail are claimed from one global counter in tile
   order instead of strided over the clusters, so the tiles in flight are
   consecutive and tiles that read the same G or X strip run at nearly the same
@@ -450,13 +482,14 @@ Differences:
   same build on the strided walk. The host binds it in place of the stage it
   selects where a rule of `HOST_PLAN_CONSTANTS["queue_walk"]` names the
   device's architecture and SM count, the selected stage (`main_halves` /
-  `main_wave_halves`), the output (`"bfloat16"` / `"float32"` overwrite,
-  `"accumulate"` for the fused fp32 accumulate) and a range holding the group
-  count (both ends included); `launch.stages` names the bound stage, and the
-  plan is the selected stage's, except that a rule with a `"raster_rows"` key
-  (`QUEUE_RULE_RASTER`, 0 or 1) sets the launch's tile order
-  (`plan["raster_rows"]`; `wgrad_queue_rule` returns the first rule naming
-  the call). A rule may also bound the call with optional
+  `main_wave_halves`), the output (`"bfloat16"` / `"float32"` overwrite, the
+  fused bf16 accumulate under `"bfloat16"` (its rules timed on the bf16
+  overwrite), `"accumulate"` for the fused fp32 accumulate) and a range
+  holding the group count (both ends included); `launch.stages` names the
+  bound stage, and the plan is the selected stage's, except that a rule with a
+  `"raster_rows"` key (`QUEUE_RULE_RASTER`, 0 or 1) sets the launch's tile
+  order (`plan["raster_rows"]`; `wgrad_queue_rule` returns the first rule
+  naming the call). A rule may also bound the call with optional
   `[min, max]` pairs, both ends included and a `None` end leaving that side
   open, each applying only where the rule has its key (`QUEUE_RULE_BOUNDS`):
   `"rows"` on the rows `sum_m`, `"rows_per_group"` on the mean rows per group
@@ -471,8 +504,9 @@ Differences:
   optional bound). Tile-order rules (`"raster_rows": 0`, k blocks fastest,
   the first rules of the list), each bound to exactly its timed call:
   `main_halves` fp32 at `N` 6144, `K` 1024, E16 and 655360 rows on 148-SM
-  sm_100a and 152-SM sm_103a; `main_halves` bf16 (a composed accumulate's
-  bound programs included) at `N` 6144, `K` 2048, E16 and 327680 rows on
+  sm_100a and 152-SM sm_103a; `main_halves` bf16 (the bound programs of a
+  bf16 accumulate included, composed or fused) at `N` 6144, `K` 2048, E16 and
+  327680 rows on
   152-SM sm_103a; `main_halves` fp32 at `N` 6144, `K` 2048, E6 and 131072 rows
   on 152-SM sm_103a. With k blocks fastest the adjacent tiles of the queue
   walk read the same G strip, the larger operand of these calls, at nearly the
@@ -491,7 +525,12 @@ Differences:
   - `main_wave_halves`, fp32, E4 to E32: `N` 2048 to 4096, `K` 5632 to 7168,
     65536 to 196608 rows and at least 4096 rows per group. `main_halves`,
     fp32, E8 to E16: `N` 6144 to 7168, `K` 2048, 8192 to 40960 rows per
-    group. A composed fp32 accumulate binds these fp32 rules too.
+    group. `main_wave_halves`, fp32, exactly at `N` 2048, `K` 7168, E4 and
+    16384 rows (the stage's plan; the deterministic package's fp32 rule for
+    `N` 2048 and `K` of 6144 or more binds this call too): timed with 3 s of
+    back-to-back calls after the same 2 s matmul it ran 275.5 against 282.3 us
+    per call (cuDNN 283.3 us). A composed fp32 accumulate binds these fp32
+    rules too.
 
   These sm_103a rules were timed against the stage they replace on GB300 GPUs
   (nine GPUs of three host sets) at `N` 2048 to 4096 with `K` 4096 to 7168
@@ -563,8 +602,8 @@ package's prefix (`cake_moe_grouped_gemm_<digest>`, the same digests); the
 | `wgrad` k512 ordered one-launch tail: `main_halves_k256t` | - | - | yes (slack tail) |
 | `wgrad` k512 ordered one-launch tail: `main_halves_queue` (queue walk) | yes (planned tail) | yes (planned tail) | - |
 | `wgrad` output dtypes | bf16, fp32 | bf16, fp32 | bf16, fp32 |
-| `wgrad` accumulate, fused (`_acc` builds, fp32 `out` only) | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_halves_k256t` |
-| `wgrad` accumulate, composed | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main`; misaligned `out`; `_acc` library not loadable |
+| `wgrad` accumulate, fused (`_acc` builds, bf16 and fp32 `out`) | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_halves_k256t` |
+| `wgrad` accumulate, composed | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable; a `composed_accumulate_rules` call | k256 tile; `main`; misaligned `out`; `_acc` library not loadable; a `composed_accumulate_rules` call |
 | CUDA toolkit floor (`min_cuda`) | 12.8 | 12.9 | 13.5 |
 | CUDA toolkit floor of the fp32 `_acc` builds | 13.4 | 13.4 | 13.5 |
 
@@ -609,16 +648,17 @@ line per judged output with both errors.
 Exact checks beside the judge: every repeat (the output refilled, the
 split-tail slots filled with garbage bytes) gives the first launch's bits;
 empty groups give zeros in overwrite mode and stay untouched on the fused
-route; padding is never written; fused tiles are bitwise `out0.add_(dW32)`.
+route; padding is never written; fused tiles are bitwise `out0.add_(dW)`, with
+`dW` the overwrite in `out`'s dtype.
 
 Known gaps: on B200, GB200, GB300 and VR200 some tests miss the naive tier on a
 BF16 output, in the max norm only (their L2 error meets it). They are BF16
 rounding near ties: the kernel's FP32 sum lands on the other side of a BF16
-rounding midpoint a little more often than torch's. The composed BF16
-accumulate (`accumulate=True` into a bf16 `out`) rounds as the naive tier does
-(`dW` to BF16, then `out0 + dW` to BF16), and its misses are the same near
-ties: `dW` rounds to the other BF16 neighbour, and the second rounding carries
-that into `out`.
+rounding midpoint a little more often than torch's. The BF16 accumulate
+(`accumulate=True` into a bf16 `out`, fused or composed: the same bits) rounds
+as the naive tier does (`dW` to BF16, then `out0 + dW` to BF16), and its misses
+are the same near ties: `dW` rounds to the other BF16 neighbour, and the second
+rounding carries that into `out`.
 `tests/known_gaps.py` lists them per GPU model, each output with two caps, one
 for the ratio of its median max-norm error over the inputs to the tier's and
 one for that of its largest: the largest value of that ratio the validation

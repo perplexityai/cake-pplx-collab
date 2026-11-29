@@ -59,15 +59,16 @@ POS_ZERO = 0
 # others); the GPU checks record the device's own count (``sm_count``).
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 SM_COUNTS = (148, 152, 160, 208, 212, 216)
-# The accumulating weight gradients the registry builds: ``(out dtype, route)``.  No route serves
-# a fused accumulate of a BF16 output (``check_no_bfloat16_accumulate_build``), so that pair is
-# not a case.
+# The accumulating weight gradients the registry builds: ``(out dtype, route)``.  The BF16 routes
+# serve the FP32 routes' accumulate stages (``check_bfloat16_accumulate_builds``), so both dtypes
+# have both routes.
 ACC_CASES = (
     (torch.float32, "fused"),
     (torch.float32, "composed"),
+    (torch.bfloat16, "fused"),
     (torch.bfloat16, "composed"),
 )
-ACC_IDS = ("f32-fused", "f32-composed", "bf16-composed")
+ACC_IDS = ("f32-fused", "f32-composed", "bf16-fused", "bf16-composed")
 
 
 # ---------------------------------------------------------------------------
@@ -1567,18 +1568,34 @@ def check_bind_mismatch(monkeypatch, P: Package) -> None:
         cb._bind(name, "main", {"not_an_argument": 1}, arch)
 
 
-def check_no_bfloat16_accumulate_build(P: Package) -> None:
-    """No BF16 weight-gradient route, nor its lead twin, has an accumulate stage on any
-    architecture: a BF16 ``out`` accumulates on the composed route only, so :data:`ACC_CASES` has
-    no fused BF16 case (a registry that adds such a build fails here until the case is added)."""
+def check_bfloat16_accumulate_builds(P: Package) -> None:
+    """Every BF16 weight-gradient route and its lead twin serve exactly the accumulate stages of
+    the FP32 route of the same k tile, on the same architectures, so :data:`ACC_CASES` has a fused
+    BF16 case (a registry that drops or adds such a build fails here until the cases follow)."""
     jit, cb = P.jit, P.cb
     for arch in ARCHES:
-        assert not cb.acc_stage_served("bfloat16", arch), arch
+        assert cb.acc_stage_served("bfloat16", arch) == cb.acc_stage_served(
+            "float32", arch
+        ), arch
+    assert any(cb.acc_stage_served("bfloat16", arch) for arch in ARCHES)
     for tile in (256, 512):
-        name = jit.record_name("wgrad", out_dtype="bfloat16", tile_k=tile)
-        for route in (name, jit.lead_route(name)):
-            stages = [item["name"] for item in jit.ROUTES[route]["stages"]]
-            assert not any(s.endswith(cb.ACC_SUFFIX) for s in stages), (route, stages)
+        bf16 = jit.record_name("wgrad", out_dtype="bfloat16", tile_k=tile)
+        f32 = jit.record_name("wgrad", out_dtype="float32", tile_k=tile)
+        for b, f in ((bf16, f32), (jit.lead_route(bf16), jit.lead_route(f32))):
+            for arch in ARCHES:
+                stages = {
+                    item["name"]
+                    for item in jit.ROUTES[b]["stages"]
+                    if item["name"].endswith(cb.ACC_SUFFIX)
+                    and jit.stage_served(b, item["name"], arch)
+                }
+                want = {
+                    item["name"]
+                    for item in jit.ROUTES[f]["stages"]
+                    if item["name"].endswith(cb.ACC_SUFFIX)
+                    and jit.stage_served(f, item["name"], arch)
+                }
+                assert stages == want, (b, arch, sorted(stages), sorted(want))
 
 
 # ---------------------------------------------------------------------------
@@ -1868,8 +1885,13 @@ def accumulate_route(
     """Constants under which an accumulating weight gradient takes ``route`` with the main stage of
     ``form`` (one of :data:`ACC_FORMS`; the fused route binds that stage's accumulate build) at any
     rows per group, and for ``composed`` accumulate builds that cannot load; skips where the device
-    has no such form or route.  Returns ``(tile_k, main stage, the stage the launch binds)``."""
+    has no such form or route.  Returns ``(tile_k, main stage, the stage the launch binds)``.  A
+    package with ``composed_accumulate_rules`` (non-deterministic) runs the case with no such rule,
+    so the fused case binds the fused build on every part (a rule's calls compose: the composed
+    case)."""
     arch = arch_of(P, device)
+    if "composed_accumulate_rules" in P.constants:
+        monkeypatch.setitem(P.constants, "composed_accumulate_rules", [])
     forced = force_wgrad_form(monkeypatch, P, form, arch)
     if forced is None:
         pytest.skip(f"no {form} weight gradient on {arch}")

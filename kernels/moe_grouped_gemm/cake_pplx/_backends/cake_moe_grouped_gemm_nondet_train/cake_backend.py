@@ -273,7 +273,7 @@ for an architecture in both lists, and for one in neither whose route serves
 no ``tail_reduce`` stage there or whose bound build takes the one-launch tail.
 
 The queue walk.  On sm_100a and sm_103a the 512-wide k tile routes also serve
-``main_halves_queue`` (and, on the fp32 route, ``main_halves_queue_acc``):
+``main_halves_queue`` and its accumulate build ``main_halves_queue_acc``:
 the wave-free half-release build with the planned split tail whose tiles
 before the tail are claimed from one global counter in tile order, so the
 tiles in flight are consecutive tile indices and tiles that read the same G
@@ -282,7 +282,8 @@ so it gives the bits of the same build on the strided walk.  Where a rule of
 ``queue_walk`` names the call (``wgrad_queue_walk``: the device's
 architecture and SM count, the selected ``main_halves`` /
 ``main_wave_halves`` stage, the output -- ``"bfloat16"`` / ``"float32"``,
-or ``"accumulate"`` for a fused accumulate -- and a range of group counts;
+or ``"accumulate"`` for a fused FP32 accumulate (a fused BF16 accumulate is
+``"bfloat16"``) -- and a range of group counts;
 where the rule has them, also optional ``[min, max]`` bounds, both ends
 included and a None end leaving that side open, on the rows ``sum_m``
 (``"rows"``), the mean rows per group (``"rows_per_group"``, compared
@@ -420,12 +421,16 @@ device's architecture, that build's library can load by the loader's static
 rule (its prebuilt file under ``aot/``, else the JIT shim's toolkit with
 ``nvcc``, JIT not disabled, at its ``build.json`` ``min_cuda``:
 :func:`acc_library_loadable`, nothing built or probed), and C is 32-byte aligned (its base, row pitch and expert pitch); one
-launch, which leaves an empty group's ``out[e]`` and the padding untouched.
+launch, which leaves an empty group's ``out[e]`` and the padding untouched.  A bf16
+build adds the bf16 overwrite's result: it rounds the fp32 accumulator to
+bf16, then adds that into C in fp32 and rounds once more.
 ``"composed"`` (``plan["accumulate_reason"]``, checked in this order:
 ``"tile_k"`` the 256-wide k tile, ``"tail"`` a two-launch tail (a
 ``tail_reduce`` stage after the main launch), ``"stage"`` a
 stage without an accumulate build, ``"min_cuda"`` a build that cannot load,
-``"alignment"``; the last two with one ``UserWarning`` per process each): the
+``"alignment"``, the last two with one ``UserWarning`` per process each;
+``"rule"`` a call that would be fused but a ``composed_accumulate_rules`` rule
+names, :func:`wgrad_composed_rule`): the
 twin writes into a contiguous scratch of ``out.dtype`` that the preparation
 allocates and the launch owns, and the launch adds it with ``out.add_`` on the
 same stream.  Both routes check before any launch that ``out`` cannot overlap
@@ -1766,9 +1771,10 @@ def wgrad_queue_walk(
     stage for a fused accumulate) in place of the main stage ``stage`` the host selected
     (:func:`select_wgrad_stage`, one of ``QUEUE_SELECTED_STAGES``): some rule of ``queue_walk`` names ``arch``,
     the device's ``sm_count``, ``stage``, the ``output`` (``"bfloat16"`` / ``"float32"`` for the overwrite of
-    that dtype, the bound programs of a composed accumulate included; ``"accumulate"`` for a fused FP32
-    accumulate) and a group range ``[min, max]`` that holds ``num_groups``, and the call meets every
-    optional bound of that rule (``QUEUE_RULE_BOUNDS``; module docstring, the queue walk).
+    that dtype, the bound programs of a composed accumulate and a fused BF16 accumulate included;
+    ``"accumulate"`` for a fused FP32 accumulate) and a group range ``[min, max]`` that holds
+    ``num_groups``, and the call meets every optional bound of that rule (``QUEUE_RULE_BOUNDS``; module
+    docstring, the queue walk).
 
     Each optional bound is a ``[min, max]`` pair, both ends included and a None end leaving that side
     open, that constrains the call only where the rule has its key: ``"rows"`` holds ``total_rows``;
@@ -1858,6 +1864,46 @@ def _queue_bounds_hold(
     return True
 
 
+def wgrad_composed_rule(
+    stage: str,
+    output: str | None,
+    arch: str,
+    sm_count: int | None,
+    num_groups: int | None,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> dict[str, Any] | None:
+    """The first rule of ``composed_accumulate_rules`` that names an accumulating weight gradient, or None
+    where none does (module docstring, accumulate mode): the rule names ``arch``, the device's
+    ``sm_count``, the ``output`` (``"bfloat16"`` / ``"float32"``, the dtype of ``out``) and a group range
+    ``[min, max]`` that holds ``num_groups`` (a None ``max`` leaves it open above); a rule with a ``"stage"``
+    key also names the main stage
+    ``stage`` the host selected (before the queue walk), and one without it names every stage; and the
+    call meets every optional bound of the rule (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule:
+    ``"rows"`` on ``total_rows``, ``"rows_per_group"`` on ``total_rows / num_groups`` compared exactly,
+    ``"n"`` and ``"k"`` on ``N`` and ``K`` of ``dW[e]``).  A call that leaves ``output``, ``sm_count`` or
+    ``num_groups`` as None matches no rule, and a bound whose value is None fails."""
+    c = constants or host_plan_constants()
+    if output is None or sm_count is None or num_groups is None:
+        return None
+    for rule in c.get("composed_accumulate_rules", ()):
+        low, high = rule["groups"]
+        if (
+            rule["arch"] == arch
+            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
+            and rule.get("stage", stage) == stage
+            and output in rule["outputs"]
+            and int(low) <= int(num_groups)
+            and (high is None or int(num_groups) <= int(high))
+            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+        ):
+            return rule
+    return None
+
+
 def wgrad_accumulate_mode(
     name: str,
     stage: str,
@@ -1866,6 +1912,12 @@ def wgrad_accumulate_mode(
     *,
     aligned: bool = True,
     constants: Optional[dict[str, Any]] = None,
+    output: str | None = None,
+    sm_count: int | None = None,
+    num_groups: int | None = None,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
 ) -> tuple[str, Optional[str]]:
     """``(plan["accumulate"], plan["accumulate_reason"])`` of a weight gradient that adds into its output,
     for the route ``name``, main stage ``stage`` and k tile ``tile_k`` the overwrite of the same output dtype
@@ -1876,8 +1928,12 @@ def wgrad_accumulate_mode(
     ``"tile_k"`` (not the 512-wide k tile), ``"tail"`` (the tile's split tail is not finished in the same
     launch, neither :func:`wgrad_ordered_tail` nor :func:`wgrad_unordered_tail`: a two-launch tail-reduce
     stage would overwrite the split tiles of C), ``"stage"`` (the route serves no ``stage + ACC_SUFFIX`` on
-    ``arch``), ``"min_cuda"`` (that build's library cannot load, :func:`acc_library_loadable`) or
-    ``"alignment"`` (``out`` is not ``ACC_ALIGN``-byte aligned, ``aligned``)."""
+    ``arch``), ``"min_cuda"`` (that build's library cannot load, :func:`acc_library_loadable`),
+    ``"alignment"`` (``out`` is not ``ACC_ALIGN``-byte aligned, ``aligned``) or ``"rule"`` (a
+    ``composed_accumulate_rules`` rule names the call, :func:`wgrad_composed_rule` with the dtype name of
+    ``out`` as ``output``, the device's ``sm_count``, ``num_groups`` and the shape keywords the host passes
+    to :func:`wgrad_queue_walk`; a call that leaves ``output``, ``sm_count`` or ``num_groups`` as None
+    matches no rule)."""
     if tile_k != 512:
         return "composed", "tile_k"
     if not (
@@ -1892,6 +1948,19 @@ def wgrad_accumulate_mode(
         return "composed", "min_cuda"
     if not aligned:
         return "composed", "alignment"
+    rule = wgrad_composed_rule(
+        stage,
+        output,
+        arch,
+        sm_count,
+        num_groups,
+        constants,
+        total_rows=total_rows,
+        n=n,
+        k=k,
+    )
+    if rule is not None:
+        return "composed", "rule"
     return "fused", None
 
 
@@ -4275,7 +4344,8 @@ def _prepare_wgrad(
     if accumulate:
         # The route, the tile, the stage and the plan are the overwrite's (the twin's); only the
         # binding differs (module docstring, accumulate mode).  The builds that must load are those of
-        # the route the launch binds (its lead twin for an m_indptr row table).
+        # the route the launch binds (its lead twin for an m_indptr row table).  A
+        # composed_accumulate_rules rule reads the host-known shape, as a queue_walk rule does.
         mode, reason = wgrad_accumulate_mode(
             bound_route,
             main_stage,
@@ -4283,6 +4353,12 @@ def _prepare_wgrad(
             arch,
             aligned=_accumulate_aligned(out),
             constants=c,
+            output=_DTYPE_NAMES[out_dtype],
+            sm_count=sms,
+            num_groups=num_groups,
+            total_rows=sum_m,
+            n=n,
+            k=k,
         )
         if reason == "min_cuda":
             _warn_once(
@@ -4314,7 +4390,9 @@ def _prepare_wgrad(
     queue_stage = QUEUE_STAGE + (ACC_SUFFIX if fused else "")
     queue_rule = wgrad_queue_rule(
         main_stage,
-        "accumulate" if fused else _DTYPE_NAMES[out_dtype],
+        "accumulate"
+        if fused and out_dtype == torch.float32
+        else _DTYPE_NAMES[out_dtype],
         arch,
         sms,
         num_groups,

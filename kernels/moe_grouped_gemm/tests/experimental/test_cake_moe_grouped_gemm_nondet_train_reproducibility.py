@@ -121,9 +121,10 @@ OPS = ("fwd", "dgrad", "wgrad")
 INT_VIEW = {torch.bfloat16: torch.int16, torch.float32: torch.int32}
 
 # The host plan constants this package states for its own programs: the keys of the
-# one-launch split tail, and the queue walk's rules and counters (each package names
-# the calls that bind its own queue-walk builds).  Every other constant is the
-# deterministic package's.
+# one-launch split tail, the queue walk's rules and counters (each package names
+# the calls that bind its own queue-walk builds) and the accumulating calls that
+# compose where they would be fused.  Every other constant is the deterministic
+# package's.
 OWN_CONSTANTS = frozenset(
     {
         "unordered_tail_archs",
@@ -131,6 +132,7 @@ OWN_CONSTANTS = frozenset(
         "atomic_tail_plan",
         "queue_walk",
         "queue_sched_words",
+        "composed_accumulate_rules",
     }
 )
 # The queue walk's stages (``cake_backend.wgrad_queue_walk``): each package's own
@@ -569,8 +571,8 @@ def test_routes_mirror_the_deterministic_package():
 
 
 def test_queue_stages_take_the_half_release_arguments():
-    """The queue walk's stages: served by both 512-wide k tile routes (the accumulate
-    stage by the fp32 route alone) on the architectures of the ``queue_walk`` rules and
+    """The queue walk's stages: served by both 512-wide k tile routes (and their accumulate
+    stage) on the architectures of the ``queue_walk`` rules and
     nowhere else, each program with the launch shape and FFI entry of the route's
     ``main_halves`` program on that architecture and its argument plan plus the
     ``sched`` buffer, which the weight-gradient binding binds to the ``queue_sched``
@@ -609,7 +611,7 @@ def test_queue_stages_take_the_half_release_arguments():
             acc_served = cake_jit.stage_served(
                 name, cb.QUEUE_STAGE + cb.ACC_SUFFIX, arch
             )
-            assert acc_served == (served and out_dtype == "float32"), (name, arch)
+            assert acc_served == served, (name, arch)
             if not served:
                 continue
             for stage, twin in (

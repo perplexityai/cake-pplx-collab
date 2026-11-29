@@ -81,7 +81,8 @@ add), ``mgX`` (``fuse_wgrad_accumulation=True`` / ``accumulate=True`` into the
 fp32 ``main_grad``, with Megatron's ``grad_added_to_main_grad`` placeholder),
 ``mgXn`` (``mgX`` without the attribute: no placeholder), ``mgX_zero``
 (``mgX`` with ``zero_out_wgrad``), ``accX`` (the same into a bf16
-``main_grad``: the composed route, a bf16 ``dW`` and the same-dtype add),
+``main_grad``: the fused bf16 accumulate, the bits of a bf16 ``dW`` and the
+same-dtype add),
 ``det_acc`` (the deterministic package: its fp32 ``dW`` into a temporary, then
 ``main_grad.add_``, the deterministic weight gradient composed with the add; in
 the step and the backward, through a Function running the deterministic
@@ -94,8 +95,9 @@ deterministic autograd wrapper's bf16 ``w.grad``, then the fp32
 ``cake_moe_grouped_gemm_det_train_prepare_wgrad(..., accumulate=True)`` in ``wgrad_acc``).
 The peak memory includes the placeholder gradient and every temporary.  A
 fused arm records ``plan["accumulate"]`` and, where the device serves an
-accumulate build of its dtype, fails unless the row is fused
-(``--allow-composed`` turns that into a note).  The JSON's ``acc_ratios``
+accumulate build of its dtype, fails unless the row is fused or a
+``composed_accumulate_rules`` rule composes it (``--allow-composed`` turns
+that into a note).  The JSON's ``acc_ratios``
 holds ``mgX/mgF``, ``mgX/mgB``, ``mgX/mgO``, ``mgX/det_acc``,
 ``mgX/det_mgB``, ``accX/acc``, ``mgF/mgO``, ``det_mgX/det_acc``,
 ``det_mgX/det_mgB`` and ``mgX/det_mgX``.  The non-Cake baselines of
@@ -712,7 +714,7 @@ def _accumulate_mode(t, main_grad):
     ``main_grad``, from the host rules (nothing is prepared or allocated)."""
     arch = cb.arch_for(main_grad.device)
     c = cb.host_plan_constants()
-    e, _n, k = (int(v) for v in main_grad.shape)
+    e, n, k = (int(v) for v in main_grad.shape)
     sum_m = int(t["x"].shape[0])
     tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
     name = cb.select_module(
@@ -722,20 +724,31 @@ def _accumulate_mode(t, main_grad):
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e
     )
     return cb.wgrad_accumulate_mode(
-        name, stage, tile_k, arch, aligned=cb._accumulate_aligned(main_grad)
+        name,
+        stage,
+        tile_k,
+        arch,
+        aligned=cb._accumulate_aligned(main_grad),
+        output=DTYPE_NAMES[main_grad.dtype],
+        sm_count=cb.sm_count(main_grad.device),
+        num_groups=e,
+        total_rows=sum_m,
+        n=n,
+        k=k,
     )
 
 
 def _accumulate_note(arm, row, t):
     """The plan note of a fused arm; raises ``AccumulatePlanError`` when the row composes on a
     device whose registry serves an accumulate build of the arm's dtype (also when that build
-    cannot load here, ``"min_cuda"``), unless ``--allow-composed``."""
+    cannot load here, ``"min_cuda"``), unless ``--allow-composed`` or a
+    ``composed_accumulate_rules`` rule names the row (``"rule"``)."""
     main_grad = t["main_grad32" if FUSED_ARMS[arm] == torch.float32 else "main_grad16"]
     mode, reason = _accumulate_mode(t, main_grad)
     servable = cb.acc_stage_served(
         DTYPE_NAMES[main_grad.dtype], cb.arch_for(main_grad.device)
     )
-    if REQUIRE_FUSED and mode != "fused" and servable:
+    if REQUIRE_FUSED and mode != "fused" and servable and reason != "rule":
         raise AccumulatePlanError(
             f"{row['label']} {arm}: plan['accumulate'] is {mode!r} ({reason}), the device serves "
             "the accumulate build"

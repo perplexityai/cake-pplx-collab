@@ -102,8 +102,8 @@ def test_bind_refuses_a_wrong_row_table(monkeypatch):
     ds.check_bind_mismatch(monkeypatch, P)
 
 
-def test_no_bfloat16_accumulate_build():
-    ds.check_no_bfloat16_accumulate_build(P)
+def test_bfloat16_accumulate_builds_mirror_float32():
+    ds.check_bfloat16_accumulate_builds(P)
 
 
 @pytest.mark.parametrize("op", ds.OPS)

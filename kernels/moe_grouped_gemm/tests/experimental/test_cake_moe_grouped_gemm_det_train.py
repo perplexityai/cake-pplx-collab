@@ -924,8 +924,8 @@ def test_workspace_arguments_of_the_argument_plans():
 
 
 def test_queue_stages_take_the_half_release_arguments():
-    """The queue walk's stages: served by both 512-wide k tile routes (the accumulate
-    stage by the fp32 route alone) on the architectures of the ``queue_walk`` rules and
+    """The queue walk's stages: served by both 512-wide k tile routes (and their accumulate
+    stage) on the architectures of the ``queue_walk`` rules and
     nowhere else, each program with the launch shape and FFI entry of the route's
     ``main_halves`` program on that architecture and its argument plan plus the
     ``sched`` buffer, which the weight-gradient binding binds to the ``queue_sched``
@@ -967,7 +967,7 @@ def test_queue_stages_take_the_half_release_arguments():
             acc_served = cake_jit.stage_served(
                 name, cb.QUEUE_STAGE + cb.ACC_SUFFIX, arch
             )
-            assert acc_served == (served and out_dtype == "float32"), (name, arch)
+            assert acc_served == served, (name, arch)
             if not served:
                 continue
             for stage, twin in (

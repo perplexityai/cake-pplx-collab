@@ -211,7 +211,7 @@ projection of an MoE layer over few groups.  Every choice falls back to the
 plain stage where the route serves no such stage on the architecture.
 
 The queue walk.  On sm_100a and sm_103a the 512-wide k tile routes also serve
-``main_halves_queue`` (and, on the fp32 route, ``main_halves_queue_acc``):
+``main_halves_queue`` and its accumulate build ``main_halves_queue_acc``:
 the wave-free A-collector half-release build whose tiles before the split tail
 are claimed from one global counter in tile order, so the tiles in flight are
 consecutive tile indices and tiles that read the same G or X strip run at
@@ -221,7 +221,8 @@ k-step order, so it gives the bits of the stage it stands in for.  Where a
 rule of ``queue_walk`` names the call (``wgrad_queue_walk``: the device's
 architecture and SM count, the selected ``main_halves`` /
 ``main_wave_halves`` stage, the output -- ``"bfloat16"`` / ``"float32"``,
-or ``"accumulate"`` for a fused accumulate -- and a range of group counts;
+or ``"accumulate"`` for a fused FP32 accumulate (a fused BF16 accumulate is
+``"bfloat16"``) -- and a range of group counts;
 where the rule has them, also optional ``[min, max]`` bounds, both ends
 included and a None end leaving that side open, on the rows ``sum_m``
 (``"rows"``), the mean rows per group (``"rows_per_group"``, compared
@@ -336,10 +337,12 @@ static rule (its prebuilt file under ``aot/``, else the JIT shim's toolkit with
 ``nvcc``, JIT not disabled, at its ``build.json`` ``min_cuda``:
 :func:`acc_library_loadable`, nothing built or probed), and C is
 ``ACC_ALIGN``-byte aligned (its base, row pitch and expert pitch).  The programs
-write ``out`` in place; no scratch.  ``"composed"``
+write ``out`` in place; no scratch.  A bf16 build adds the bf16 overwrite's
+result: it rounds the fp32 accumulator to bf16, then adds that into C in fp32
+and rounds once more, the bits of the composed route.  ``"composed"``
 (``plan["accumulate_reason"]``, the first that fails in this order:
 ``"tile_k"`` the 256-wide k tile, ``"stage"`` a main stage without an
-accumulate build (every bf16 ``out``), ``"tail"`` a split tail whose route
+accumulate build (``main``, ``main_wave``), ``"tail"`` a split tail whose route
 serves no ``TAIL_REDUCE_ACC``, ``"min_cuda"`` a build that cannot load,
 ``"alignment"``; the last two with one ``UserWarning`` per process each): the
 bound programs write the overwrite into a contiguous scratch of ``out.dtype``
@@ -1552,9 +1555,10 @@ def wgrad_queue_walk(
     stage for a fused accumulate) in place of the main stage ``stage`` the host selected
     (:func:`select_wgrad_stage`, one of ``QUEUE_SELECTED_STAGES``): some rule of ``queue_walk`` names ``arch``,
     the device's ``sm_count``, ``stage``, the ``output`` (``"bfloat16"`` / ``"float32"`` for the overwrite of
-    that dtype, the bound programs of a composed accumulate included; ``"accumulate"`` for a fused FP32
-    accumulate) and a group range ``[min, max]`` that holds ``num_groups``, and the call meets every
-    optional bound of that rule (``QUEUE_RULE_BOUNDS``; module docstring, the queue walk).
+    that dtype, the bound programs of a composed accumulate and a fused BF16 accumulate included;
+    ``"accumulate"`` for a fused FP32 accumulate) and a group range ``[min, max]`` that holds
+    ``num_groups``, and the call meets every optional bound of that rule (``QUEUE_RULE_BOUNDS``; module
+    docstring, the queue walk).
 
     Each optional bound is a ``[min, max]`` pair, both ends included and a None end leaving that side
     open, that constrains the call only where the rule has its key: ``"rows"`` holds ``total_rows``;
@@ -4011,7 +4015,9 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     queue_stage = QUEUE_STAGE + suffix
     queue_rule = wgrad_queue_rule(
         main_stage,
-        "accumulate" if mode == "fused" else _DTYPE_NAMES[out_dtype],
+        "accumulate"
+        if mode == "fused" and out_dtype == torch.float32
+        else _DTYPE_NAMES[out_dtype],
         arch,
         sm_count(device),
         num_groups,

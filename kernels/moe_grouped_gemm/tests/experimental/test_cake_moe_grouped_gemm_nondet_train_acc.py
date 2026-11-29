@@ -31,7 +31,8 @@ alert (only before an order-varying launch, whatever the route: a split tail pla
 under ``unordered_tail_archs``, which the shipped constants leave empty, so no shipped
 plan varies), the signatures, the facade's handoff (no deterministic route) and the
 autograd flag's refusals.  On a GPU: the fused route against its bitwise oracles
-(``out0.add_(dW32)`` on the groups with rows, split ordered tails included) and judged
+(``out0.add_(dW)`` with the overwrite in ``out``'s dtype on the groups with rows, split
+ordered tails included; fp32 and bf16) and judged
 against the naive BF16 tier over ``cake_naive.DRAWS`` inputs
 (``tests/cake/test_helpers/cake_moe_judge.py``), on forced forms and on the benchmark
 rows as planned, bitwise run to run with the stream's tail slots garbage-filled before
@@ -86,17 +87,18 @@ ACC = cb.ACC_SUFFIX
 # The stages with an accumulate build: the planner-reachable 512-wide k tile forms and
 # the queue walk (``cake_backend.wgrad_queue_walk``).
 TWIN_FORMS = ("main_halves", "main_wave_halves", "main_halves_k256t", cb.QUEUE_STAGE)
-# The accumulate builds this release ships, route -> architecture -> stages: fp32 ``out``
-# only (a bf16 ``out`` composes: the bf16 overwrite and a same-dtype ``add_``).  The
-# registry serves exactly these (``test_acc_bindings_are_the_shipped_set``), and the README
-# and rst feature matrices state the same (``test_docs_list_the_shipped_acc_builds``).
-SHIPPED_ACC_STAGES = {
-    "cake_moe_grouped_gemm_wgrad_f32_k512": {
-        "sm_100a": ("main_halves_acc", "main_wave_halves_acc", "main_halves_queue_acc"),
-        "sm_103a": ("main_halves_acc", "main_wave_halves_acc", "main_halves_queue_acc"),
-        "sm_107a": ("main_halves_acc", "main_halves_k256t_acc"),
-    },
+F32_K512 = cake_jit.record_name("wgrad", out_dtype="float32", tile_k=512)
+BF16_K512 = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+# The accumulate builds this release ships, route -> architecture -> stages, the same for
+# an fp32 and a bf16 ``out`` (the 512-wide k tile route of each dtype).  The registry
+# serves exactly these (``test_acc_bindings_are_the_shipped_set``), and the README feature
+# matrix states the same (``test_docs_list_the_shipped_acc_builds``).
+K512_ACC_STAGES = {
+    "sm_100a": ("main_halves_acc", "main_wave_halves_acc", "main_halves_queue_acc"),
+    "sm_103a": ("main_halves_acc", "main_wave_halves_acc", "main_halves_queue_acc"),
+    "sm_107a": ("main_halves_acc", "main_halves_k256t_acc"),
 }
+SHIPPED_ACC_STAGES = {F32_K512: K512_ACC_STAGES, BF16_K512: K512_ACC_STAGES}
 # The output dtypes with accumulate builds (the fused cases run these).
 FUSED_DTYPES = tuple(
     dtype
@@ -224,6 +226,15 @@ def _set_tail_lists(monkeypatch, arch, *, ordered, unordered):
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, key, value)
 
 
+def _queue_output(out_dtype, fused):
+    """The ``output`` a weight gradient into ``out_dtype`` names to ``cb.wgrad_queue_walk``:
+    ``"accumulate"`` for a fused fp32 accumulate, else the dtype's name (a fused bf16
+    accumulate is the bf16 overwrite's walk with an epilogue that adds)."""
+    if fused and out_dtype == torch.float32:
+        return "accumulate"
+    return DTYPE_NAMES[out_dtype]
+
+
 def _prepare_pair(g, x, offs, out, num_groups=None):
     """The overwrite and the accumulate preparation of the same call (no launch)."""
     ovw = cb._prepare_wgrad(g, x, offs, out, None, num_groups)
@@ -258,6 +269,10 @@ def _assert_twin_launch(ovw, acc, arch, rows):
             tile_k,
             arch,
             aligned=cb._accumulate_aligned(acc.out),
+            output=DTYPE_NAMES[acc.out.dtype],
+            sm_count=cb.sm_count(acc.out.device),
+            num_groups=int(acc.out.shape[0]),
+            **_queue_shape(acc.out, rows),
         )
         assert (mode, acc.plan.get("accumulate_reason")) == want, (stage, arch)
     if not ovw.stages:  # no row: nothing launches either way
@@ -268,18 +283,19 @@ def _assert_twin_launch(ovw, acc, arch, rows):
         # ``queue_walk`` rule names the fused accumulate (``wgrad_queue_walk``).
         queue_acc = cb.QUEUE_STAGE + ACC
         shape = _queue_shape(acc.out, rows)
+        output = _queue_output(acc.out.dtype, True)
         if acc.stages == (queue_acc,) and stage != cb.QUEUE_STAGE:
             e = acc.out.shape[0]
             assert stage in cb.QUEUE_SELECTED_STAGES, (stage, arch)
             assert cb.wgrad_queue_walk(
-                stage, "accumulate", arch, cb.sm_count(acc.out.device), e, **shape
+                stage, output, arch, cb.sm_count(acc.out.device), e, **shape
             ), (stage, arch, e, shape)
             stage = cb.QUEUE_STAGE
         elif stage in cb.QUEUE_SELECTED_STAGES:
             assert not (
                 cb.wgrad_queue_walk(
                     stage,
-                    "accumulate",
+                    output,
                     arch,
                     cb.sm_count(acc.out.device),
                     acc.out.shape[0],
@@ -308,18 +324,17 @@ def _assert_twin_launch(ovw, acc, arch, rows):
 
 def test_acc_bindings_are_the_shipped_set():
     """The registry serves exactly the accumulate builds of ``SHIPPED_ACC_STAGES``: the
-    fp32 512-wide k tile route serves ``main_halves_acc`` on sm_100a / sm_103a / sm_107a,
-    ``main_wave_halves_acc`` and ``main_halves_queue_acc`` on sm_100a / sm_103a and
-    ``main_halves_k256t_acc`` on sm_107a;
-    the bf16 routes serve none (a bf16 ``out`` composes).  A render that lost or added an
-    accumulate stage fails here."""
+    512-wide k tile route of each output dtype (fp32 and bf16) serves ``main_halves_acc``
+    on sm_100a / sm_103a / sm_107a, ``main_wave_halves_acc`` and ``main_halves_queue_acc``
+    on sm_100a / sm_103a and ``main_halves_k256t_acc`` on sm_107a.  A render that lost or
+    added an accumulate stage fails here."""
     assert sorted(_acc_bindings()) == sorted(_shipped_bindings())
     for arch in cake_jit.ARCHES:
         for name in DTYPE_NAMES.values():
             route = cake_jit.record_name("wgrad", out_dtype=name, tile_k=512)
             want = bool(SHIPPED_ACC_STAGES.get(route, {}).get(arch))
             assert cb.acc_stage_served(name, arch) == want, (arch, name)
-    assert list(FUSED_DTYPES) == [torch.float32]
+    assert list(FUSED_DTYPES) == [torch.bfloat16, torch.float32]
 
 
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -336,20 +351,20 @@ def _doc_matrix_row(path, label):
 
 def test_docs_list_the_shipped_acc_builds():
     """The README feature-matrix row ``wgrad accumulate, fused`` names, per architecture,
-    the twin forms of ``SHIPPED_ACC_STAGES`` for an fp32 ``out`` only (no bf16)."""
-    (route,) = SHIPPED_ACC_STAGES
+    the twin forms of ``SHIPPED_ACC_STAGES``, the same for an fp32 and a bf16 ``out``."""
     # the package's own README (installed with it as package data)
     readme = os.path.join(os.path.dirname(os.path.abspath(cb.__file__)), "README.md")
     row = _doc_matrix_row(readme, "`wgrad` accumulate, fused")
     cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
     label, per_arch = cells[0], cells[1:]
-    assert "fp32" in label and "bf16" not in label, label
+    assert "fp32" in label and "bf16" in label, label
     assert len(per_arch) == len(cake_jit.ARCHES), row
     for arch, cell in zip(cake_jit.ARCHES, per_arch, strict=True):
         forms = {
             name + ACC for name in cell.replace("`", "").replace(" ", "").split(",")
         }
-        assert forms == set(SHIPPED_ACC_STAGES[route][arch]), (arch, cell)
+        for route in (F32_K512, BF16_K512):
+            assert forms == set(SHIPPED_ACC_STAGES[route][arch]), (arch, cell, route)
 
 
 def test_acc_stages_are_builds_of_their_twins():
@@ -408,7 +423,8 @@ def test_overwrite_routes_never_bind_an_acc_stage():
 
 # The bounds of the 152-SM sm_103a ``queue_walk`` rules at their edges: (label, output, groups,
 # sum_m, N, K, binds).  ``output``: ``"bf16"`` / ``"f32"`` an overwrite, ``"acc"`` the fused
-# fp32 accumulate, ``"bf16c"`` / ``"f32c"`` a composed accumulate (the overwrite's programs).
+# fp32 accumulate, ``"bf16a"`` the fused bf16 accumulate (the bf16 rules), ``"bf16c"`` /
+# ``"f32c"`` a composed accumulate (the overwrite's programs).
 # Each bound just inside and one step past it: rows by one, N by one 256-column block, K by one
 # 512-wide k tile, groups by one; an open end well past the bound.  A step past one rule's
 # bound binds where another rule names the call (labels ending in ``_other``), else the call
@@ -509,6 +525,15 @@ SM103_QUEUE_EDGES = (
     ("acc_halves_e8", "acc", 8, 131072, 6144, 2048, True),
     ("acc_halves_e7", "acc", 7, 131072, 6144, 2048, False),
     ("bf16_halves", "bf16", 8, 131072, 6144, 2048, False),
+    # The fused bf16 accumulate binds where the bf16 rules name the call.
+    ("bf16a_n2048_in", "bf16a", 8, 655360, 2048, 4608, True),
+    ("bf16a_n2048_k_past", "bf16a", 8, 655360, 2048, 4096, False),
+    ("bf16a_n2304_in", "bf16a", 8, 196608, 4096, 7168, True),
+    ("bf16a_n2304_rows_past", "bf16a", 8, 196609, 4096, 7168, False),
+    ("bf16a_e32_n4096_in", "bf16a", 32, 327680, 4096, 4096, True),
+    ("bf16a_e32_n4096_e33", "bf16a", 33, 327680, 4096, 4096, False),
+    ("bf16a_at_acc_e8_n4096", "bf16a", 8, 327680, 4096, 7168, False),
+    ("bf16a_halves", "bf16a", 8, 131072, 6144, 2048, False),
     # main_wave_halves, float32: N of 2048 to 4096, K of 5632 to 7168, 65536 to 196608 rows and
     # at least 4096 rows per group.
     ("f32_mwh_in", "f32", 8, 196608, 4096, 7168, True),
@@ -526,6 +551,17 @@ SM103_QUEUE_EDGES = (
     ("f32_mwh_e4", "f32", 4, 65536, 4096, 7168, True),
     ("f32_mwh_e33", "f32", 33, 196608, 4096, 7168, False),
     ("f32c_mwh_in", "f32c", 8, 196608, 4096, 7168, True),
+    # ... and exactly at N of 2048, K of 7168, 4 groups and 16384 rows.
+    ("f32_mwh_e4_m16384_in", "f32", 4, 16384, 2048, 7168, True),
+    ("f32_mwh_e4_m16384_rows_below", "f32", 4, 16383, 2048, 7168, False),
+    ("f32_mwh_e4_m16384_rows_above", "f32", 4, 16385, 2048, 7168, False),
+    ("f32_mwh_e4_m16384_n_below", "f32", 4, 16384, 1792, 7168, False),
+    ("f32_mwh_e4_m16384_n_above", "f32", 4, 16384, 2304, 7168, False),
+    ("f32_mwh_e4_m16384_k_below", "f32", 4, 16384, 2048, 6656, False),
+    ("f32_mwh_e4_m16384_k_above", "f32", 4, 16384, 2048, 7680, False),
+    ("f32_mwh_e3_m16384", "f32", 3, 16384, 2048, 7168, False),
+    ("f32_mwh_e5_m16384", "f32", 5, 16384, 2048, 7168, False),
+    ("f32c_mwh_e4_m16384_in", "f32c", 4, 16384, 2048, 7168, True),
     # main_halves, float32: 8 to 16 groups, N of 6144 to 7168, K of 2048 and 8192 to 40960 rows
     # per group.
     ("f32_mh_in", "f32", 8, 327680, 6144, 2048, True),
@@ -554,13 +590,16 @@ def test_sm103a_queue_rules_bind_inside_their_bounds(
 ):
     """With the shipped ``queue_walk`` rules on the 152-SM sm_103a part, a weight gradient
     just inside each bound of a rule binds the queue walk (``cb.QUEUE_STAGE``, with ``_acc``
-    for the fused accumulate) in place of the stage it selects with no rule, and one step
+    for a fused accumulate) in place of the stage it selects with no rule, and one step
     past the bound keeps that stage unless another rule names the call; the plan and every
     later stage are those of the call with no rule.  The same calls keep their stage on the
-    160-SM sm_103a part, and a float32 output keeps it on the 148-SM sm_100a part.  (A CPU
-    check.)"""
+    160-SM sm_103a part, and a float32 output keeps it on the 148-SM sm_100a part.  The
+    calls prepare with no ``composed_accumulate_rules`` rule, so a ``"bf16a"`` call is the
+    fused bf16 accumulate on every part (that rule has its own test,
+    ``test_composed_accumulate_rules_bind_exactly_their_calls``).  (A CPU check.)"""
     c = HOST_PLAN_CONSTANTS
-    accumulate = output in ("acc", "bf16c", "f32c")
+    accumulate = output in ("acc", "bf16a", "bf16c", "f32c")
+    fused = output in ("acc", "bf16a")
     out_dtype = torch.bfloat16 if output.startswith("bf16") else torch.float32
     selected = "main_wave_halves" if k >= int(c["wave_sync_min_k"]) else "main_halves"
     size = sum_m // groups
@@ -571,7 +610,10 @@ def test_sm103a_queue_rules_bind_inside_their_bounds(
         parts.append(("sm_100a", 148))
     for arch, sms in parts:
         with monkeypatch.context() as mp:
-            _fake_device(mp, arch, sms, checks=False, loadable=output != "f32c")
+            _fake_device(
+                mp, arch, sms, checks=False, loadable=output not in ("bf16c", "f32c")
+            )
+            mp.setitem(c, "composed_accumulate_rules", [])
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 with mp.context() as plain_scope:
@@ -579,9 +621,9 @@ def test_sm103a_queue_rules_bind_inside_their_bounds(
                     plain = prepare_wgrad(g, x, offs, out=out, accumulate=accumulate)
                 launch = prepare_wgrad(g, x, offs, out=out, accumulate=accumulate)
         what = (label, arch, sms, plain.stages, launch.stages)
-        suffix = ACC if output == "acc" else ""
+        suffix = ACC if fused else ""
         assert plain.plan["accumulate"] == (
-            "fused" if output == "acc" else "composed" if accumulate else "off"
+            "fused" if fused else "composed" if accumulate else "off"
         ), what
         assert plain.plan["tile_k"] == 512, what
         assert plain.stages[0] == selected + suffix, what
@@ -593,17 +635,248 @@ def test_sm103a_queue_rules_bind_inside_their_bounds(
         ), what
 
 
+# The part the first shipped ``composed_accumulate_rules`` rule names (``cb.wgrad_composed_rule``,
+# every stage) and the bf16 accumulates it was timed at there: (groups, rows, N, K, skewed rows).
+COMPOSED_RULE_PART = ("sm_103a", 152)
+COMPOSED_RULE_CALLS = (
+    (32, 131072, 4096, 2048, False),
+    (32, 655360, 4096, 4096, False),
+    (16, 327680, 6144, 2048, True),
+    (32, 655360, 3840, 7168, False),
+    (32, 131072, 4096, 6144, False),
+    (4, 112576, 6144, 2048, False),
+)
+# The part the second shipped rule names, the selected stage it names there, and the bf16
+# accumulates it was timed at there: (groups, rows, N, K, skewed rows, whether the call
+# selects that stage).  The call at N 6144, K 2048, E4 and 112576 rows selects
+# main_halves_k256t and stays fused.
+COMPOSED_RULE_STAGE_PART = ("sm_107a", 212)
+COMPOSED_RULE_STAGE = "main_halves"
+COMPOSED_RULE_STAGE_CALLS = (
+    (32, 131072, 4096, 4096, False, True),
+    (32, 131072, 4096, 6144, False, True),
+    (4, 112576, 6144, 2048, False, False),
+)
+# The parts a ``COMPOSED_RULE_CALLS`` call is also prepared on, where it keeps its route.
+COMPOSED_RULE_OTHER_PARTS = (
+    ("sm_103a", 148),
+    ("sm_103a", 160),
+    ("sm_100a", 148),
+    ("sm_100a", 152),
+    ("sm_107a", 208),
+    ("sm_107a", 216),
+)
+
+
+def _rule_sizes(rows, groups, skewed):
+    """``groups`` sizes summing to ``rows``: group i of weight ``groups - i`` (32-row
+    aligned, the remainder to the first group) when ``skewed``, else equal sizes with the
+    remainder in the last group."""
+    if not skewed:
+        each = rows // groups
+        return [each] * (groups - 1) + [rows - each * (groups - 1)]
+    weights = range(groups, 0, -1)
+    sizes = [rows * w // sum(weights) // 32 * 32 for w in weights]
+    sizes[0] += rows - sum(sizes)
+    return sizes
+
+
+def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
+    """Each rule of ``composed_accumulate_rules`` names an architecture, its SM counts,
+    outputs among ``"bfloat16"`` / ``"float32"`` and a group range (open above where its
+    ``max`` is None), and only a stage of
+    ``QUEUE_SELECTED_STAGES`` and bounds of ``QUEUE_RULE_BOUNDS`` besides.  The first shipped
+    rule names the bf16 accumulate on the 152-SM sm_103a part at every stage: at each call
+    of ``COMPOSED_RULE_CALLS`` (``[E]`` and ``m_indptr`` row tables) the bf16 accumulate
+    preparation there composes (``"rule"``) with the overwrite's route, plan and stages
+    (the overwrite's queue walk with its tile order included), where the same call with no
+    rule is fused (one launch of the overwrite's stage with ``_acc``).  An fp32 ``out``
+    there, and a bf16 ``out`` on another part (``COMPOSED_RULE_OTHER_PARTS``), prepares as
+    with no rule.  ``wgrad_accumulate_mode`` gives ``"rule"`` only when the call's
+    keywords are passed, and after ``"alignment"``; ``wgrad_composed_rule`` names the call
+    at every selected stage and the queue stage alike.  The second names the bf16 accumulate
+    on the 212-SM sm_107a part (``COMPOSED_RULE_STAGE_PART``) whose selected stage is
+    ``COMPOSED_RULE_STAGE``: each call of ``COMPOSED_RULE_STAGE_CALLS`` and
+    ``COMPOSED_RULE_CALLS`` that selects that stage there composes (``"rule"``) with the
+    overwrite's route, plan and stages, and every other call there (another stage, or an
+    fp32 ``out``) prepares as with no rule; ``wgrad_composed_rule`` names that stage only,
+    at that SM count only.  (A CPU check.)"""
+    c = HOST_PLAN_CONSTANTS
+    rules = c["composed_accumulate_rules"]
+    assert rules, "no composed_accumulate_rules rule"
+    for rule in rules:
+        assert rule["arch"] in cake_jit.ARCHES, rule
+        stage = rule.get("stage", cb.QUEUE_SELECTED_STAGES[0])
+        assert stage in cb.QUEUE_SELECTED_STAGES, rule
+        assert set(rule["outputs"]) <= {"bfloat16", "float32"}, rule
+        low, high = rule["groups"]
+        assert 1 <= low and (high is None or low <= high), rule
+        assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
+        bounds = set(rule) - {"arch", "sm_counts", "stage", "outputs", "groups"}
+        assert bounds <= set(cb.QUEUE_RULE_BOUNDS), rule
+
+    def prepare(arch, sms, sizes, n, k, out_dtype, *, indptr=False, rules=None):
+        g, x, offs, out = _meta_operands(sizes, n, k, out_dtype)
+        num_groups = None
+        if indptr:
+            offs = torch.empty(len(sizes) + 1, dtype=torch.int32, device=offs.device)
+            num_groups = len(sizes)
+        with monkeypatch.context() as mp:
+            _fake_device(mp, arch, sms, checks=False)
+            if rules is not None:
+                mp.setitem(c, "composed_accumulate_rules", rules)
+            return _prepare_pair(g, x, offs, out, num_groups)
+
+    def route(launch):
+        return launch.plan["accumulate"], launch.plan.get("accumulate_reason")
+
+    arch, sms = COMPOSED_RULE_PART
+    for groups, rows, n, k, skewed in COMPOSED_RULE_CALLS:
+        sizes = _rule_sizes(rows, groups, skewed)
+        for indptr in (False, True):
+            what = (arch, sms, groups, rows, n, k, skewed, indptr)
+            ovw, acc = prepare(arch, sms, sizes, n, k, torch.bfloat16, indptr=indptr)
+            _ovw, fused = prepare(
+                arch, sms, sizes, n, k, torch.bfloat16, indptr=indptr, rules=[]
+            )
+            assert route(acc) == ("composed", "rule"), what
+            assert route(fused) == ("fused", None), what
+            assert acc.stages == ovw.stages, (what, acc.stages, ovw.stages)
+            assert _plan_without(acc.plan, "accumulate", "accumulate_reason") == (
+                _plan_without(ovw.plan, "accumulate")
+            ), what
+            assert acc.add_from is not None and fused.add_from is None, what
+            assert fused.stages == (ovw.stages[0] + ACC,), (what, fused.stages)
+        _ovw, acc = prepare(arch, sms, sizes, n, k, torch.float32)
+        _ovw, plain = prepare(arch, sms, sizes, n, k, torch.float32, rules=[])
+        assert route(acc) == route(plain) == ("fused", None), (groups, rows, "fp32")
+        assert acc.stages == plain.stages, (groups, rows, "fp32")
+        for other_arch, other_sms in COMPOSED_RULE_OTHER_PARTS:
+            what = (other_arch, other_sms, groups, rows)
+            _ovw, acc = prepare(other_arch, other_sms, sizes, n, k, torch.bfloat16)
+            _ovw, plain = prepare(
+                other_arch, other_sms, sizes, n, k, torch.bfloat16, rules=[]
+            )
+            assert route(acc) == route(plain), what
+            assert route(acc)[1] != "rule", what
+            assert acc.stages == plain.stages, what
+    stage_arch, stage_sms = COMPOSED_RULE_STAGE_PART
+    stage_calls = COMPOSED_RULE_STAGE_CALLS + tuple(
+        (*call, None) for call in COMPOSED_RULE_CALLS
+    )
+    for groups, rows, n, k, skewed, selects in stage_calls:
+        sizes = _rule_sizes(rows, groups, skewed)
+        for indptr in (False, True):
+            what = (stage_arch, stage_sms, groups, rows, n, k, skewed, indptr)
+            ovw, acc = prepare(
+                stage_arch, stage_sms, sizes, n, k, torch.bfloat16, indptr=indptr
+            )
+            _ovw, fused = prepare(
+                stage_arch,
+                stage_sms,
+                sizes,
+                n,
+                k,
+                torch.bfloat16,
+                indptr=indptr,
+                rules=[],
+            )
+            named = ovw.stages[0] == COMPOSED_RULE_STAGE
+            if selects is not None:
+                assert named == selects, (what, ovw.stages)
+                assert route(fused) == ("fused", None), what
+                assert fused.stages == (ovw.stages[0] + ACC,), (what, fused.stages)
+            if named and route(fused) == ("fused", None):
+                assert route(acc) == ("composed", "rule"), what
+                assert acc.stages == ovw.stages, (what, acc.stages, ovw.stages)
+                assert _plan_without(acc.plan, "accumulate", "accumulate_reason") == (
+                    _plan_without(ovw.plan, "accumulate")
+                ), what
+                assert acc.add_from is not None, what
+            else:
+                assert route(acc) == route(fused), what
+                assert route(acc)[1] != "rule", what
+                assert acc.stages == fused.stages, what
+        _ovw, acc = prepare(stage_arch, stage_sms, sizes, n, k, torch.float32)
+        _ovw, plain = prepare(
+            stage_arch, stage_sms, sizes, n, k, torch.float32, rules=[]
+        )
+        assert route(acc) == route(plain), (groups, rows, "fp32", stage_arch)
+        assert route(acc)[1] != "rule", (groups, rows, "fp32", stage_arch)
+        assert acc.stages == plain.stages, (groups, rows, "fp32", stage_arch)
+    groups, rows, n, k, _skewed = COMPOSED_RULE_CALLS[0]
+    name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+    stage, _wave = cb.select_wgrad_stage(
+        name, k, 512, arch, c, sum_m=rows, num_groups=groups
+    )
+    call = {
+        "output": "bfloat16",
+        "sm_count": sms,
+        "num_groups": groups,
+        "total_rows": rows,
+        "n": n,
+        "k": k,
+    }
+    shape = {key: call[key] for key in ("total_rows", "n", "k")}
+    with monkeypatch.context() as mp:
+        _fake_device(mp, arch, sms, checks=False)
+        mode = cb.wgrad_accumulate_mode
+        assert mode(name, stage, 512, arch) == ("fused", None)
+        assert mode(name, stage, 512, arch, **call) == ("composed", "rule")
+        assert mode(name, stage, 512, arch, aligned=False, **call) == (
+            "composed",
+            "alignment",
+        )
+        for key in ("output", "sm_count", "num_groups"):
+            assert mode(name, stage, 512, arch, **{**call, key: None}) == (
+                "fused",
+                None,
+            ), key
+        none = {**c, "composed_accumulate_rules": []}
+        assert mode(name, stage, 512, arch, constants=none, **call) == ("fused", None)
+        for named in cb.QUEUE_SELECTED_STAGES + (cb.QUEUE_STAGE,):
+            assert (
+                cb.wgrad_composed_rule(named, "bfloat16", arch, sms, groups, c, **shape)
+                is not None
+            ), named
+        for args in (
+            ("float32", arch, sms),
+            ("bfloat16", arch, 148),
+            ("bfloat16", "sm_100a", sms),
+            ("bfloat16", "sm_107a", sms),
+        ):
+            other = cb.wgrad_composed_rule(stage, *args, groups, c, **shape)
+            assert other is None, args
+        for named in cb.QUEUE_SELECTED_STAGES + (cb.QUEUE_STAGE, "main_halves_k256t"):
+            got = cb.wgrad_composed_rule(
+                named, "bfloat16", stage_arch, stage_sms, groups, c, **shape
+            )
+            assert (got is not None) == (named == COMPOSED_RULE_STAGE), named
+        for args in (
+            ("float32", stage_arch, stage_sms),
+            ("bfloat16", stage_arch, 208),
+            ("bfloat16", stage_arch, 216),
+            ("bfloat16", "sm_100a", stage_sms),
+        ):
+            other = cb.wgrad_composed_rule(
+                COMPOSED_RULE_STAGE, *args, groups, c, **shape
+            )
+            assert other is None, args
+
+
 @pytest.mark.parametrize("sm_count", SWEEP_SM_COUNTS)
 @pytest.mark.parametrize("arch", ["sm_100a", "sm_103a", "sm_107a"])
 def test_accumulate_plans_equal_the_overwrite_plans(arch, sm_count, monkeypatch):
     """Over every owner row (gate/up and down, E in {1, 4, 8, 16, 32}) and both output
     dtypes, at every SM count: the accumulate preparation selects the overwrite's route,
     tile, stage and plan (every plan key but ``accumulate`` / ``accumulate_reason``
-    equal), binds ``<stage>_acc`` exactly where the shipped set has that build (an fp32
-    ``out``: owner rows take a halves stage, so every fp32 owner row is fused, with no
-    tail-reduce stage), and else composes (a bf16 ``out``: ``"stage"``; the twin's stages
-    into a scratch of out's dtype).  The overwrite plans of the two output dtypes are
-    equal."""
+    equal) and binds ``<stage>_acc``: owner rows take a halves stage whose build the
+    shipped set has for both dtypes, so every owner row is fused, fp32 and bf16, with no
+    tail-reduce stage, except the bf16 rows on the part the first shipped
+    ``composed_accumulate_rules`` rule names (``COMPOSED_RULE_PART``) and the bf16 rows
+    whose overwrite selects ``COMPOSED_RULE_STAGE`` on the part the second names
+    (``COMPOSED_RULE_STAGE_PART``), which compose (``"rule"``) with the overwrite's stages.
+    The overwrite plans of the two output dtypes are equal."""
     _fake_device(monkeypatch, arch, sm_count, checks=False)
     for label, sizes in OWNER_ROWS:
         for proj, (n, k) in base.BENCH_PROJ.items():
@@ -614,13 +887,17 @@ def test_accumulate_plans_equal_the_overwrite_plans(arch, sm_count, monkeypatch)
                 _assert_twin_launch(ovw, acc, arch, g.shape[0])
                 assert ovw.plan["tile_k"] == 512, (label, proj, ovw.plan)
                 assert "halves" in ovw.stages[0], (label, proj, ovw.stages)
-                if _promised(arch, ovw.stages[0], out_dtype):
-                    assert acc.plan["accumulate"] == "fused", (label, proj, acc.plan)
-                else:
-                    assert (acc.plan["accumulate"], acc.plan["accumulate_reason"]) == (
-                        "composed",
-                        "stage",
-                    ), (label, proj, out_dtype)
+                assert _promised(arch, ovw.stages[0], out_dtype), (label, proj)
+                ruled = out_dtype == torch.bfloat16 and (
+                    (arch, sm_count) == COMPOSED_RULE_PART
+                    or (
+                        (arch, sm_count) == COMPOSED_RULE_STAGE_PART
+                        and ovw.stages[0] == COMPOSED_RULE_STAGE
+                    )
+                )
+                assert (acc.plan["accumulate"], acc.plan.get("accumulate_reason")) == (
+                    ("composed", "rule") if ruled else ("fused", None)
+                ), (label, proj, acc.plan)
                 plans[out_dtype] = ovw.plan
             assert plans[torch.bfloat16] == plans[torch.float32], (label, proj)
 
@@ -666,7 +943,6 @@ def test_two_launch_tail_never_fuses(arch):
     (``"tail"``) although the stage's accumulate build is served and loadable; with the
     ordered one-launch tail (the shipped constants) the same stage is fused, and so it is
     with the unordered one (the architecture listed in ``unordered_tail_archs`` only)."""
-    (route,) = SHIPPED_ACC_STAGES
     assert arch in HOST_PLAN_CONSTANTS["ordered_tail_archs"]
     assert arch not in HOST_PLAN_CONSTANTS["unordered_tail_archs"]
     two_launch = dict(
@@ -675,7 +951,11 @@ def test_two_launch_tail_never_fuses(arch):
     unordered = dict(
         HOST_PLAN_CONSTANTS, **_tail_lists(arch, ordered=False, unordered=True)
     )
-    for stage in SHIPPED_ACC_STAGES[route][arch]:
+    for route, stage in [
+        (route, stage)
+        for route, arches in SHIPPED_ACC_STAGES.items()
+        for stage in arches[arch]
+    ]:
         twin = stage[: -len(ACC)]
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(cb, "acc_library_loadable", lambda *args: True)
@@ -837,37 +1117,70 @@ def test_preparation_refuses_a_one_launch_build_planned_as_two_launches(monkeypa
     assert bound == []
 
 
+def _alignment_cases(e, n, k, out_dtype):
+    """``(what, out, fused)``: ``out`` of ``[E, N, K]`` off the 32-byte vectors at its base,
+    its row pitch or its expert pitch, by one element and by 16 bytes, and whether the
+    accumulate builds of ``out_dtype`` take it (``cb._accumulate_aligned``: base, row pitch
+    and expert pitch ``ACC_ALIGN``-byte aligned, for both dtypes; so none of these)."""
+    size = torch.empty((), dtype=out_dtype).element_size()
+    base_align, pitch = cb.ACC_ALIGN, cb.ACC_ALIGN
+    flat = torch.zeros(e * (n + 1) * (k + 64) + 64, dtype=out_dtype)
+    cases = []
+    for step in (1, 16 // size):
+        cases += [
+            (f"base +{step}", flat[step : step + e * n * k].view(e, n, k)),
+            (
+                f"row pitch K + {step}",
+                flat.as_strided((e, n, k), (n * (k + step), k + step, 1)),
+            ),
+            (
+                f"expert pitch NK + {step}",
+                flat.as_strided((e, n, k), (n * k + step, k, 1)),
+            ),
+        ]
+    out = []
+    for what, t in cases:
+        ok = t.data_ptr() % base_align == 0 and (
+            t.stride(1) * size % pitch == 0 and t.stride(0) * size % pitch == 0
+        )
+        out.append((what, t, ok))
+    return out
+
+
 def test_misaligned_out_composes_with_one_warning(monkeypatch):
-    """An ``out`` whose base, row pitch or expert pitch is not 32-byte aligned takes the
-    composed route (``"alignment"``) with the overwrite plan, and the first such
-    preparation in the process warns once (``UserWarning`` naming the caller); an aligned
-    ``out`` of the same call is fused."""
+    """An fp32 or bf16 ``out`` whose base, row pitch or expert pitch is not
+    ``ACC_ALIGN``-byte aligned (``cb._accumulate_aligned``) takes the composed route
+    (``"alignment"``) with the overwrite plan, and the first such preparation in the process
+    warns once (``UserWarning`` naming the caller); an aligned ``out`` of either dtype is
+    fused."""
     arch = "sm_100a"
     _fake_device(monkeypatch, arch, 148)
     _force_k512(monkeypatch, arch)
     sizes, n, k = [64, 0, 64], 256, 512
     e = len(sizes)
-    g, x, offs, aligned = _cpu_operands(sizes, n, k, torch.float32)
-    ovw, acc = _prepare_pair(g, x, offs, aligned)
-    _assert_twin_launch(ovw, acc, arch, g.shape[0])
-    assert _promised(arch, ovw.stages[0], torch.float32), ovw.stages
-    assert acc.plan["accumulate"] == "fused" and "accumulate_reason" not in acc.plan
-    flat = torch.zeros(e * (n + 1) * (k + 8) + 8, dtype=torch.float32)
-    misaligned = {
-        "base": flat[1 : 1 + e * n * k].view(e, n, k),
-        "row pitch": flat.as_strided((e, n, k), (n * (k + 4), k + 4, 1)),
-        "expert pitch": flat.as_strided((e, n, k), (n * k + 4, k, 1)),
-    }
+    assert cb.ACC_ALIGN == 32
+    composed_seen, fused_seen = set(), set()
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        for what, out in misaligned.items():
-            assert not cb._accumulate_aligned(out), what
-            ovw, acc = _prepare_pair(g, x, offs, out)
+        for out_dtype in FUSED_DTYPES:
+            g, x, offs, aligned = _cpu_operands(sizes, n, k, out_dtype)
+            ovw, acc = _prepare_pair(g, x, offs, aligned)
             _assert_twin_launch(ovw, acc, arch, g.shape[0])
-            assert (acc.plan["accumulate"], acc.plan["accumulate_reason"]) == (
-                "composed",
-                "alignment",
-            ), what
+            assert _promised(arch, ovw.stages[0], out_dtype), ovw.stages
+            assert acc.plan["accumulate"] == "fused"
+            assert "accumulate_reason" not in acc.plan
+            for what, out, ok in _alignment_cases(e, n, k, out_dtype):
+                assert cb._accumulate_aligned(out) == ok, (out_dtype, what)
+                ovw, acc = _prepare_pair(g, x, offs, out)
+                _assert_twin_launch(ovw, acc, arch, g.shape[0])
+                want = ("fused", None) if ok else ("composed", "alignment")
+                got = (acc.plan["accumulate"], acc.plan.get("accumulate_reason"))
+                assert got == want, (out_dtype, what)
+                (fused_seen if ok else composed_seen).add((out_dtype, what.split()[0]))
+    # Every case off the 32-byte vectors composes, for both dtypes.
+    want = {(dt, w) for dt in FUSED_DTYPES for w in ("base", "row", "expert")}
+    assert want <= composed_seen
+    assert not fused_seen
     user = [w for w in rec if w.category is UserWarning]
     assert len(user) == 1, [str(w.message) for w in user]
     assert "aligned" in str(user[0].message) and "composed" in str(user[0].message)
@@ -884,7 +1197,7 @@ def test_unloadable_acc_build_composes_with_one_warning(monkeypatch):
     arch = "sm_103a"
     _fake_device(monkeypatch, arch, 152, loadable=False)
     _force_k512(monkeypatch, arch)
-    (route,) = SHIPPED_ACC_STAGES
+    route = F32_K512
     acc_programs = {
         cake_jit.stage_binding(route, stage, arch)["program"]
         for stage in SHIPPED_ACC_STAGES[route][arch]
@@ -945,7 +1258,8 @@ def test_acc_library_loadable_is_the_loader_rule(name, stage, arch, monkeypatch)
     loading or probing anything: a prebuilt library under ``aot/`` loads whatever the
     toolkit; otherwise the JIT toolkit must reach the ``build.json`` entry's ``min_cuda``
     (13.4 for the fp32 accumulate builds, or their twin's floor where that is higher:
-    13.5 on sm_107a); without the JIT shim nothing builds."""
+    13.5 on sm_107a; the bf16 accumulate builds use no reduction and keep their twin's
+    floor); without the JIT shim nothing builds."""
     libraries = cake_jit.cake_build.libraries_by_name()
     binding = cake_jit.stage_binding(name, stage, arch)
     library = cake_jit.library_name(
@@ -955,7 +1269,8 @@ def test_acc_library_loadable_is_the_loader_rule(name, stage, arch, monkeypatch)
     twin_library = cake_jit.library_name(twin["program"], arch, twin["specializations"])
     floor = _cuda_version(libraries[library]["min_cuda"])
     twin_floor = _cuda_version(libraries[twin_library]["min_cuda"])
-    assert floor == max((13, 4), twin_floor), (library, floor)
+    want_floor = max((13, 4), twin_floor) if name == F32_K512 else twin_floor
+    assert floor == want_floor, (library, floor)
     toolkit_of_process = cb._jit_cuda_version
     for loader in ("load_library", "jit_spec"):
         monkeypatch.setattr(cake_jit.cake_build, loader, _never_loads)
@@ -963,8 +1278,9 @@ def test_acc_library_loadable_is_the_loader_rule(name, stage, arch, monkeypatch)
         (True, None, True),
         (True, (12, 9), True),
         (False, None, False),
-        (False, (13, 3), False),
-        (False, (13, 4), floor == (13, 4)),
+        (False, (12, 7), False),
+        (False, (13, 3), floor <= (13, 3)),
+        (False, (13, 4), floor <= (13, 4)),
         (False, (13, 5), True),
     ):
         monkeypatch.setattr(
@@ -1411,8 +1727,9 @@ def test_build_manifest_lists_the_acc_libraries(tmp_path):
     """``build.json`` has an entry for every shipped accumulate build (program,
     architecture, specializations), whose ``min_cuda`` is at least its twin's; the fp32
     builds (``WGRAD_OUT`` 32: the PTX ISA 9.4 ``.noftz.f32`` reduction) need CUDA 13.4,
-    or their twin's floor where that is higher (13.5 on sm_107a).  A vendored copy of
-    the loader and the manifest lists them too."""
+    or their twin's floor where that is higher (13.5 on sm_107a); the bf16 builds (no
+    ``WGRAD_OUT``: one writer per element, no reduction) need their twin's.  A vendored
+    copy of the loader and the manifest lists them too."""
     libraries = cake_jit.cake_build.libraries_by_name()
     vendored = _load_vendored_build(tmp_path).libraries_by_name()
     found = set()
@@ -1430,11 +1747,13 @@ def test_build_manifest_lists_the_acc_libraries(tmp_path):
         assert entry["arch"] == arch
         floor = _cuda_version(entry["min_cuda"])
         assert floor >= _cuda_version(libraries[twin_library]["min_cuda"]), library
-        assert binding["specializations"].get("WGRAD_OUT") == 32, (name, stage)
+        fp32 = name == F32_K512
+        assert binding["specializations"].get("WGRAD_OUT") == (32 if fp32 else None)
         twin_floor = _cuda_version(libraries[twin_library]["min_cuda"])
-        assert floor == max((13, 4), twin_floor), (library, entry["min_cuda"])
+        want = max((13, 4), twin_floor) if fp32 else twin_floor
+        assert floor == want, (library, entry["min_cuda"])
         found.add(library)
-    assert len(found) == len(_shipped_bindings()) == 8
+    assert len(found) == len(_shipped_bindings()) == 16
 
 
 def test_fuse_flag_refusals_on_the_host():
@@ -1649,8 +1968,12 @@ def _acc_route(device, form, out_dtype, monkeypatch):
     form's accumulate build for ``out_dtype`` on the architecture, else ``"composed"``.  A
     shipped build whose library cannot load here (neither prebuilt nor a JIT toolkit at
     its ``min_cuda``) skips with "cannot load" in the reason: that call composes
-    (``"min_cuda"``), which the CPU tests and the composed GPU cases cover."""
+    (``"min_cuda"``), which the CPU tests and the composed GPU cases cover.  The case runs
+    with no ``composed_accumulate_rules`` rule, so a shipped build is launched as the fused
+    route on every part (a rule's composed calls: ``test_composed_rule_is_the_overwrite_plus_add``
+    and the CPU test of the shipped rule)."""
     arch = base._arch(device)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [])
     if not base._force_form(monkeypatch, form, arch):
         pytest.skip(f"no {form} build on {arch}")
     if not _promised(arch, form, out_dtype):
@@ -1768,13 +2091,15 @@ def _overwrites(g, x, offs, out_dtype):
     return dw32, dw
 
 
-def _fused_oracle(out0, dw32):
-    """The bits of the fused (fp32) accumulate on the groups with rows, every tile (whole,
-    or split and finished by the ordered one-launch tail): one fp32 add of the overwrite
-    of the same plan into ``out0`` (README numerical contract).  Compare it on the groups
-    with rows only: on an empty group ``add_`` turns a -0.0 of ``out0`` into +0.0, while
-    the fused build leaves ``out[e]`` untouched."""
-    return out0.clone().add_(dw32)
+def _fused_oracle(out0, dw):
+    """The bits of the fused accumulate on the groups with rows, every tile (whole, or
+    split and finished by the ordered one-launch tail): ``out0.add_(dw)`` with ``dw`` the
+    overwrite of the same plan in ``out0``'s dtype (README numerical contract: one fp32
+    add of the fp32 ``dW``; for bf16 the bf16 ``dW`` added in fp32 and rounded once).
+    Compare it on the groups with rows only: on an empty group ``add_`` turns a -0.0 of
+    ``out0`` into +0.0, while the fused build leaves ``out[e]`` untouched."""
+    assert dw.dtype == out0.dtype, (dw.dtype, out0.dtype)
+    return out0.clone().add_(dw)
 
 
 def _judge_accumulate(
@@ -1845,7 +2170,8 @@ def test_fused_accumulate_matches_its_oracles(
 ):
     """The fused route of every accumulate build the device's architecture ships, on an
     unsplit tail into a row- and expert-padded ``out``: bitwise ``out0.add_(dW32)`` with
-    the overwrite of the same plan (README numerical contract; NaN payloads aside), empty
+    the overwrite of the same plan in ``out``'s dtype (README numerical contract; NaN
+    payloads aside), empty
     groups and the padding bitwise untouched, the same bits on a second run; judged
     against the naive BF16 tier of ``out0 + dW`` over the draws (each draw its own inputs
     and ``out0``), and for ``"randn"`` four accumulates against the tier of
@@ -1857,10 +2183,11 @@ def test_fused_accumulate_matches_its_oracles(
     assert shape is not None, f"no candidate shape leaves the {form} tail unsplit"
     n, k = shape
     x, _w, g, offs = base._inputs(ACC_SIZES, n, k, device, seed=31)
-    dw32 = _overwrites(g, x, offs, out_dtype)[0]
+    dw32, dw = _overwrites(g, x, offs, out_dtype)
     gen = torch.Generator(device=device).manual_seed(32)
     out0 = _out0(kind, dw32, ACC_SIZES, out_dtype, gen)
-    out, buffer = _padded_out(len(ACC_SIZES), n, k, out_dtype, device, 0x7FA5A5A5)
+    fill = 0x7FA5A5A5 if out_dtype == torch.float32 else 0x7FA5  # a NaN with a payload
+    out, buffer = _padded_out(len(ACC_SIZES), n, k, out_dtype, device, fill)
     out.copy_(out0)
     padding = _bits(buffer).clone()
     padding[:, :n, :k] = 0
@@ -1869,7 +2196,7 @@ def test_fused_accumulate_matches_its_oracles(
     assert launch.plan["tail_splits"] == 1
     launch.launch()
     torch.cuda.synchronize()
-    oracle = _fused_oracle(out0, dw32)
+    oracle = _fused_oracle(out0, dw)
     rows = torch.tensor([r > 0 for r in ACC_SIZES], device=device)
     _assert_bitwise(out[rows], oracle[rows], f"{form} {out_dtype} {kind}")
     for group, count in enumerate(ACC_SIZES):
@@ -1908,10 +2235,11 @@ def test_fused_split_tail_matches_its_oracles(
 ):
     """The fused route with a split tail (the ordered one-launch tail: not
     ``order_varying``): every repeat (reset by ``copy_``, the stream's tail slots
-    garbage-filled first) is bitwise ``out0.add_(dW32)`` with the overwrite of the same
-    plan on the groups with rows, split tail tiles included, and leaves the empty groups
-    bitwise untouched, so every repeat has the same bits; the stream's tail tickets rest
-    at zero; judged against the naive BF16 tier of ``out0 + dW`` over the draws."""
+    garbage-filled first) is bitwise ``out0.add_(dW)`` with the overwrite of the same
+    plan in ``out``'s dtype on the groups with rows, split tail tiles included, and
+    leaves the empty groups bitwise untouched, so every repeat has the same bits; the
+    stream's tail tickets rest at zero; judged against the naive BF16 tier of
+    ``out0 + dW`` over the draws."""
     device = base._require_program("wgrad", out_dtype)
     base._fresh_stream_workspaces(monkeypatch)
     _require_fused(device, form, out_dtype, monkeypatch)
@@ -1919,7 +2247,7 @@ def test_fused_split_tail_matches_its_oracles(
     assert case is not None, f"no candidate shape splits the {form} tail"
     sizes, n, k = case
     x, _w, g, offs = base._inputs(sizes, n, k, device, seed=33)
-    dw32 = _overwrites(g, x, offs, out_dtype)[0]
+    dw32, dw = _overwrites(g, x, offs, out_dtype)
     gen = torch.Generator(device=device).manual_seed(34)
     out0 = _out0("randn", dw32, sizes, out_dtype, gen)
     out = out0.clone()
@@ -1928,7 +2256,7 @@ def test_fused_split_tail_matches_its_oracles(
     assert plan["accumulate"] == "fused" and launch.stages == (form + ACC,), plan
     assert plan["ordered_tail"] and plan["tail_splits"] > 1, plan
     assert not launch.order_varying, plan
-    oracle = _fused_oracle(out0, dw32)
+    oracle = _fused_oracle(out0, dw)
     rows = torch.tensor([r > 0 for r in sizes], device=device)
     for repeat in range(base.REPEATS):
         out.copy_(out0)
@@ -1946,8 +2274,9 @@ def test_fused_split_tail_matches_its_oracles(
 
 
 # (case, out dtype) of the composed route: the 256-wide k tile, the forced ``main`` /
-# ``main_wave`` forms and a misaligned ``out`` for both dtypes; a half-release form for a
-# dtype without accumulate builds; a shipped build whose library cannot load.
+# ``main_wave`` forms and a misaligned ``out`` (a row pitch of K + 1) for both dtypes; a
+# half-release form for a dtype without accumulate builds (none: both dtypes have them); a
+# shipped build whose library cannot load.
 COMPOSED_CASES = (
     [
         (case, dtype)
@@ -2003,8 +2332,11 @@ def test_composed_accumulate_is_the_overwrite_plus_add(
     gen = torch.Generator(device=device).manual_seed(36)
     out0 = _out0("randn", dw.float(), sizes, out_dtype, gen)
     if case == "misaligned":
-        flat = torch.empty(out0.numel() + 64, dtype=out_dtype, device=device)
-        out = flat[1 : 1 + out0.numel()].view_as(out0)
+        # A row pitch of K + 1 elements: off the 32 bytes of the accumulate builds.
+        e = len(sizes)
+        flat = torch.empty(e * n * (k + 1) + 64, dtype=out_dtype, device=device)
+        out = flat.as_strided((e, n, k), (n * (k + 1), k + 1, 1))
+        assert not cb._accumulate_aligned(out)
     else:
         out = torch.empty_like(out0)
     out.copy_(out0)
@@ -2041,6 +2373,80 @@ def test_composed_accumulate_is_the_overwrite_plus_add(
                 "randn", overwrite.launch().float(), sizes, out_dtype, gen
             ),
         )
+
+
+@pytest.mark.parametrize("out_dtype", FUSED_DTYPES)
+def test_composed_rule_is_the_overwrite_plus_add(
+    out_dtype, monkeypatch, record_property
+):
+    """A ``composed_accumulate_rules`` rule (forced here for the device's architecture and
+    SM count, the forced ``main_halves`` stage and ``out``'s dtype, at any group count)
+    sends a call that is fused without it to the composed route (``"rule"``) with the
+    overwrite's stages and plan; a rule for the other dtype keeps it fused.  The launch is
+    bitwise ``out0.add_(dW)`` with the overwrite of the same plan, empty groups keep their
+    values, and it is judged against the naive BF16 tier of ``out0 + dW`` over the
+    draws."""
+    device = base._require_program("wgrad", out_dtype)
+    base._fresh_stream_workspaces(monkeypatch)
+    monkeypatch.setattr(cb, "_WARNED", set())
+    arch = _require_fused(device, "main_halves", out_dtype, monkeypatch)
+    sizes = ACC_SIZES
+    shape = _shape_with_splits(device, sizes, base._form_ks("main_halves"), split=False)
+    assert shape is not None
+    n, k = shape
+    x, _w, g, offs = base._inputs(sizes, n, k, device, seed=39)
+    dw = _overwrites(g, x, offs, out_dtype)[1]
+    gen = torch.Generator(device=device).manual_seed(40)
+    out0 = _out0("randn", dw.float(), sizes, out_dtype, gen)
+    out = out0.clone()
+    fused = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    assert fused.plan["accumulate"] == "fused", fused.plan
+    rule = {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "stage": "main_halves",
+        "outputs": [DTYPE_NAMES[out_dtype]],
+        "groups": [1, 1 << 30],
+    }
+    flip = "float32" if out_dtype == torch.bfloat16 else "bfloat16"
+    monkeypatch.setitem(
+        HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [dict(rule, outputs=[flip])]
+    )
+    kept = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    assert kept.plan["accumulate"] == "fused", kept.plan
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [rule])
+    launch = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    plan = launch.plan
+    assert (plan["accumulate"], plan["accumulate_reason"]) == ("composed", "rule"), plan
+    overwrite = prepare_wgrad(g, x, offs, out_dtype=out_dtype)
+    assert launch.stages == overwrite.stages, (launch.stages, overwrite.stages)
+    assert _plan_without(plan, "accumulate", "accumulate_reason") == _plan_without(
+        overwrite.plan, "accumulate"
+    )
+    assert fused.stages == (overwrite.stages[0] + ACC,), fused.stages
+    launch.launch()
+    torch.cuda.synchronize()
+    _assert_bitwise(out, out0.clone().add_(dw), "composed rule")
+    for group, rows in enumerate(sizes):
+        if not rows:
+            same = (out[group] == out0[group]) | (
+                torch.isnan(out[group]) & torch.isnan(out0[group])
+            )
+            assert bool(same.all()), group
+    _judge_accumulate(
+        record_property,
+        launch,
+        out,
+        x,
+        g,
+        offs,
+        sizes,
+        seed=39,
+        gen_seed=40,
+        make_out0=lambda gen, g, x: _out0(
+            "randn", overwrite.launch().float(), sizes, out_dtype, gen
+        ),
+    )
 
 
 def _differing_tiles(out, oracle, tile_k, sizes):
@@ -2129,16 +2535,27 @@ def test_fused_accumulate_on_the_benchmark_rows(
 @pytest.mark.parametrize(
     "label,sizes,proj", BENCH_ROWS, ids=[f"{lab}-{p}" for lab, _s, p in BENCH_ROWS]
 )
-def test_composed_bf16_accumulate_on_the_benchmark_rows(
+def test_fused_bf16_accumulate_on_the_benchmark_rows(
     label, sizes, proj, monkeypatch, record_property
 ):
-    """The same rows into a bf16 ``out``: the call composes (``"stage"``: no bf16
-    accumulate build ships) with the overwrite's plan; an empty group keeps its values;
-    judged against the naive BF16 tier of ``out0 + dW`` over the draws (sampled rows:
-    ``cake_moe_judge.FULL_ORACLE_MACS``)."""
+    """The same rows into a bf16 ``out`` (the inputs the known gaps of
+    ``tests/known_gaps.py`` were measured on), as the planner plans it: the call is
+    fused (``plan["accumulate"] == "fused"``, a shipped half-release bf16 accumulate
+    build, with the ordered one-launch tail), an empty group bitwise untouched, and
+    bitwise ``out0.add_(dW)`` (the bf16 overwrite of the same plan) on every tile of the
+    groups with rows, split tail tiles included (the stream's tail slots garbage-filled
+    before the launch, its tickets at rest after it); judged against the naive BF16 tier
+    of ``out0 + dW`` over the draws (sampled rows:
+    ``cake_moe_judge.FULL_ORACLE_MACS``).  The calls run with no
+    ``composed_accumulate_rules`` rule: the shipped rules compose them on the 152-SM
+    sm_103a part and, at the main_halves stage, on the 212-SM sm_107a part, with the
+    same bits on the groups with rows (``out0.add_(dW)``,
+    ``test_composed_rule_is_the_overwrite_plus_add``)."""
     out_dtype = torch.bfloat16
     device = base._require_program("wgrad", out_dtype)
     base._fresh_stream_workspaces(monkeypatch)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [])
+    arch = base._arch(device)
     n, k = base.BENCH_PROJ[proj]
     x, _w, g, offs = base._inputs(sizes, n, k, device, seed=63)
     gen = torch.Generator(device=device).manual_seed(64)
@@ -2146,17 +2563,37 @@ def test_composed_bf16_accumulate_on_the_benchmark_rows(
     out0 = (torch.randn(len(sizes), n, k, generator=gen, device=device) * scale).to(
         out_dtype
     )
+    dw = _overwrites(g, x, offs, out_dtype)[1]
     out = out0.clone()
     launch = prepare_wgrad(g, x, offs, out=out, accumulate=True)
-    assert (launch.plan["accumulate"], launch.plan["accumulate_reason"]) == (
-        "composed",
-        "stage",
-    ), launch.plan
+    plan = launch.plan
+    twin = launch.stages[0].removesuffix(ACC)
+    assert twin in TWIN_FORMS and _promised(arch, twin, out_dtype), (
+        label,
+        launch.stages,
+    )
+    route = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+    if not cb.acc_library_loadable(route, twin + ACC, arch):
+        assert plan["accumulate_reason"] == "min_cuda", plan
+        pytest.skip(f"the {twin}{ACC} library cannot load here: the call composes")
+    assert plan["accumulate"] == "fused" and launch.stages == (twin + ACC,), plan
+    assert plan["ordered_tail"] and not launch.order_varying, plan
+    split = plan["tail_splits"] > 1
+    # The overwrite of the same plan launched on this stream: it kept slots iff split.
+    assert base._poison_tail_sums(device) == split, plan
     launch.launch()
     torch.cuda.synchronize()
     for group, rows in enumerate(sizes):
         if not rows:
-            assert torch.equal(out[group], out0[group]), group
+            assert torch.equal(_bits(out[group]), _bits(out0[group])), group
+    tiles = _differing_tiles(out, _fused_oracle(out0, dw), plan["tail_tile_k"], sizes)
+    assert not tiles, (
+        f"{len(tiles)} tiles differ from out0.add_(dW) (split tail: {plan['num_tail']} "
+        f"tiles, {plan['tail_splits']} splits), e.g. {tiles[:4]}"
+    )
+    if split:
+        base._assert_tail_at_rest(device)
+    del dw
 
     def make_out0(gen, g, x):
         rms = _rms(product("wgrad", g[:4096], x[:4096], [4096], torch.float64))
@@ -2175,6 +2612,10 @@ def test_composed_bf16_accumulate_on_the_benchmark_rows(
         gen_seed=64,
         make_out0=make_out0,
     )
+    print(
+        f"BENCHROW {label} {proj} bfloat16 {arch} stage={launch.stages[0]} "
+        f"splits={plan['tail_splits']} num_tail={plan['num_tail']} differing_tiles={len(tiles)}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2191,7 +2632,8 @@ def test_fused_leaves_empty_groups_untouched(
     """Empty groups placed where the k512 order puts them (the tail: planned walk engaged,
     split tail where a candidate shape splits it, the k256-tail halves) keep their bits
     on the fused route: random BF16 words, -0.0 and a NaN payload, compared as integers;
-    the groups with rows are bitwise ``out0.add_(dW32)`` at every repeat (the stream's
+    the groups with rows are bitwise ``out0.add_(dW)`` (the overwrite in ``out``'s
+    dtype) at every repeat (the stream's
     tail slots garbage-filled before each; the tickets at rest after a split tail);
     judged against the naive BF16 tier of ``out0 + dW`` over the draws."""
     device = base._require_program("wgrad", out_dtype)
@@ -2204,7 +2646,7 @@ def test_fused_leaves_empty_groups_untouched(
     assert shape is not None
     n, k = shape
     x, _w, g, offs = base._inputs(sizes, n, k, device, seed=37)
-    dw32 = prepare_wgrad(g, x, offs, out_dtype=torch.float32).launch().clone()
+    dw32, dw = _overwrites(g, x, offs, out_dtype)
     gen = torch.Generator(device=device).manual_seed(38)
     out0 = _out0("randn", dw32, sizes, out_dtype, gen)
     out = out0.clone()
@@ -2213,7 +2655,7 @@ def test_fused_leaves_empty_groups_untouched(
     assert plan["accumulate"] == "fused" and plan["ordered_tail"], plan
     assert not launch.order_varying, plan
     split = plan["tail_splits"] > 1
-    oracle = _fused_oracle(out0, dw32)
+    oracle = _fused_oracle(out0, dw)
     rows = torch.tensor([r > 0 for r in sizes], device=device)
     for repeat in range(2):
         out.copy_(out0)
@@ -2592,8 +3034,8 @@ def test_accumulate_bumps_the_version_counter(route, monkeypatch, record_propert
 
 def _autograd_case(out_dtype, monkeypatch, form="main_halves"):
     """``(device, sizes, x0, w0, g1, g2, offs)`` of an unsplit 512-wide k tile shape in
-    ``form``: its backward adds into an fp32 ``main_grad`` with the shipped accumulate
-    build (fused) and into a bf16 one by composing (no bf16 accumulate build ships)."""
+    ``form``: its backward adds into an fp32 or a bf16 ``main_grad`` with the shipped
+    accumulate build of that dtype (fused)."""
     base._require_program("fwd")
     base._require_program("dgrad")
     device = base._require_program("wgrad", out_dtype)
@@ -2667,10 +3109,10 @@ def test_autograd_accumulates_into_main_grad(
 ):
     """Two micro-steps with ``fuse_wgrad_accumulation=True`` (plain, non-reentrant and
     nested checkpoints, early stop on and off) leave ``main_grad == mg0 + dW1 + dW2``:
-    bitwise the composed adds on this unsplit shape (the fused fp32 route; a bf16
-    ``main_grad`` composes, AccumulateGrad's bits), judged against the naive BF16 tier of
-    ``mg0 + dW1 + dW2`` over the draws; ``x.grad`` is bitwise the default mode's and
-    ``w.grad`` stays None (no ``grad_added_to_main_grad``)."""
+    bitwise the composed adds on this unsplit shape (the fused route of either dtype;
+    for a bf16 ``main_grad``, AccumulateGrad's bits), judged against the naive BF16
+    tier of ``mg0 + dW1 + dW2`` over the draws; ``x.grad`` is bitwise the default
+    mode's and ``w.grad`` stays None (no ``grad_added_to_main_grad``)."""
     device, sizes, x0, w0, g1, g2, offs = _autograd_case(out_dtype, monkeypatch)
     gen = torch.Generator(device=device).manual_seed(53)
     mg0 = torch.randn(w0.shape, generator=gen, device=device).to(out_dtype)
@@ -2914,9 +3356,11 @@ def test_autograd_fuse_never_alerts_on_a_split_tail(form, monkeypatch, record_pr
 def _sanitize():
     """One small accumulate launch of every accumulate build this release ships for the
     device's architecture, with an unsplit and a split tail, checked bitwise against
-    ``out0.add_(dW32)`` with the overwrite of the same plan on the groups with rows (the
+    ``out0.add_(dW)`` with the overwrite of the same plan in ``out``'s dtype on the groups
+    with rows (the
     README numerical contract) and untouched on the empty groups; fails when such a build
-    is missing or cannot load."""
+    is missing or cannot load.  The launches run with no ``composed_accumulate_rules``
+    rule, so every shipped build is launched."""
     device = torch.device("cuda", 0)
     arch = base._arch(device)
     ran, missing = 0, []
@@ -2931,6 +3375,7 @@ def _sanitize():
             assert cb.acc_library_loadable(name, form + ACC, arch), (form, arch)
             for split in (False, True):
                 with pytest.MonkeyPatch.context() as mp:
+                    mp.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [])
                     if not base._force_form(mp, form, arch):
                         continue
                     # The small groups never split a tail; the split case takes
@@ -2958,8 +3403,8 @@ def _sanitize():
                     assert (launch.plan["tail_splits"] > 1) == split, launch.plan
                     launch.launch()
                     torch.cuda.synchronize()
-                    dw32 = _overwrites(g, x, offs, out_dtype)[0]
-                    oracle = _fused_oracle(out0, dw32)
+                    dw = _overwrites(g, x, offs, out_dtype)[1]
+                    oracle = _fused_oracle(out0, dw)
                     for group, rows in enumerate(sizes):
                         if rows:
                             _assert_bitwise(out[group], oracle[group], f"sanitize {form}")

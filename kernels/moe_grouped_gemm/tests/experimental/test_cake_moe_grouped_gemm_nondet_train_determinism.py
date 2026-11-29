@@ -47,8 +47,8 @@ limitations under the License.
 # bits must also equal the planned arm's.
 #
 # Beyond the cases: every 512-wide k tile form forced onto a split-tail shape; sequences
-# of 1 and 4 accumulate launches (``accumulate=True``: the fused route into fp32, the
-# composed one into bf16) over the benchmark rows; autograd steps (plain, under a
+# of 1 and 4 accumulate launches (``accumulate=True``: the fused route into fp32 and
+# into bf16) over the benchmark rows; autograd steps (plain, under a
 # non-reentrant checkpoint, under torch's deterministic mode) and
 # ``fuse_wgrad_accumulation`` micro-steps; CUDA graph replays against the eager bits;
 # and two concurrent streams against a quiet one.  ``test_route_coverage`` checks that
@@ -244,11 +244,11 @@ ARMS = [
 
 # Accumulate cases (``accumulate=True``): every weight-gradient row of the benchmark
 # (``base.BENCH_WGRAD_ROWS``, the 512-wide k tile) of both projections, into an fp32
-# ``out`` (the fused route) and a bf16 one (the composed route: no bf16 accumulate build
-# ships).  Each runs ``ACC_SEQUENCES`` times a sequence of each length of ``ACC_STEPS``
-# launches into one ``out`` from the same ``out0``; ``out``'s bits are compared after
-# every launch where ``out`` has at most ``ACC_STEP_BITS_MAX_ELEMS`` elements, else
-# after the first and the last launch of the sequence.
+# and a bf16 ``out`` (the fused route of each dtype).  Each runs ``ACC_SEQUENCES`` times
+# a sequence of each length of ``ACC_STEPS`` launches into one ``out`` from the same
+# ``out0``; ``out``'s bits are compared after every launch where ``out`` has at most
+# ``ACC_STEP_BITS_MAX_ELEMS`` elements, else after the first and the last launch of the
+# sequence.
 ACC_CASES = [
     _case(f"acc_{proj}_{label}", "wgrad", BENCH_PROJ[proj], sizes, out_dtype=dtype)
     for label, sizes in base.BENCH_WGRAD_ROWS
@@ -490,15 +490,17 @@ def _assert_split_ordered(launch):
 
 
 def _assert_acc_route(plan, out_dtype):
-    """An fp32 ``out`` takes the fused route (or composes with ``"min_cuda"`` where its
-    build's library cannot load here); a bf16 one composes (no bf16 accumulate build
-    ships)."""
-    if out_dtype == torch.float32:
-        assert (
-            plan["accumulate"] == "fused" or plan.get("accumulate_reason") == "min_cuda"
-        ), plan
-    else:
-        assert plan["accumulate"] == "composed", plan
+    """An fp32 or a bf16 ``out`` takes the fused route (or composes with ``"min_cuda"``
+    where its build's library cannot load here, and a bf16 ``out`` with ``"rule"`` where
+    a shipped ``composed_accumulate_rules`` rule names the call: the 152-SM sm_103a part,
+    and the main_halves stage on the 212-SM sm_107a part)."""
+    assert out_dtype in (torch.float32, torch.bfloat16), out_dtype
+    reason = plan.get("accumulate_reason")
+    assert (
+        plan["accumulate"] == "fused"
+        or reason == "min_cuda"
+        or (reason == "rule" and out_dtype == torch.bfloat16)
+    ), plan
 
 
 def _prefill_tail_sums(device, fill, stream=None):
@@ -934,7 +936,7 @@ def test_main_grad_accumulation_gives_identical_bits(
 ):
     """``cake_moe_grouped_gemm_nondet(..., fuse_wgrad_accumulation=True)`` on the shape of
     ``test_autograd_steps_give_identical_bits``: two micro-steps from the same
-    ``main_grad`` (fp32: the fused route, bf16: the composed one), plain twice and under a
+    ``main_grad`` (the fused route, fp32 and bf16), plain twice and under a
     non-reentrant checkpoint with the early stop on and off, leave the same ``main_grad``
     and ``x.grad`` bits with ``w.grad`` None, and a plain run's ``main_grad`` is judged
     against the naive BF16 tier of ``mg0 + dW1 + dW2`` over ``cake_naive.DRAWS``
@@ -1003,7 +1005,7 @@ def test_graph_replays_give_the_eager_bits(kind, monkeypatch, record_property):
     and the weight gradient on a 512-wide k tile shape whose ordered tail splits,
     overwriting (``out`` and the graph's slots filled with ``FILL_BYTE`` before every
     replay) or accumulating (``r`` replays from ``out0`` give the bits of ``r`` eager
-    launches from ``out0``; fp32: the fused route, bf16: the composed one).  One replay
+    launches from ``out0``; the fused route, fp32 and bf16).  One replay
     (from ``out0``) is judged against the naive BF16 tier over ``cake_naive.DRAWS``
     inputs, the overwriting weight gradient with exact-zero empty groups."""
     base._fresh_stream_workspaces(monkeypatch)

@@ -77,8 +77,8 @@ from . import cake_build
 # value between launches; only the tickets rest at zero (the last unit wraps
 # them).  Those routes have no ``tail_reduce`` stage and launch one kernel.
 # The k512 routes also name this package's queue-walk builds on sm_100a and
-# sm_103a: ``main_halves_queue`` (both routes) and ``main_halves_queue_acc``
-# (the fp32 route), the wave-free half-release builds with the planned split
+# sm_103a: ``main_halves_queue`` and ``main_halves_queue_acc`` (both
+# routes), the wave-free half-release builds with the planned split
 # tail whose tiles before the tail are claimed from one global counter in tile
 # order instead of strided over the clusters.  Each tile keeps its k-step order,
 # so a queue build gives the bits of its strided twin (the same build on the
@@ -106,7 +106,8 @@ from . import cake_build
 # ``atomic_tail_plan`` holds the cost-model constants of the one-launch split
 # tail (``tail_plan`` stays the two-launch tail reduce's); ``queue_walk`` names
 # the calls that bind the queue walk and ``queue_sched_words`` sizes its
-# counters (this package's keys).
+# counters; ``composed_accumulate_rules`` names the accumulating calls that
+# take the composed route where they would be fused (this package's keys).
 #
 # The lead routes: beside each public route ``ROUTES`` holds its lead twin
 # ``<route>_lead`` (``LEAD_SUFFIX``, ``lead_route``; not a public route) with
@@ -2167,8 +2168,28 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "specializations": {},
             },
             {
+                "name": "main_halves_acc",
+                "program": "cake_moe_grouped_gemm_12a3b3c91ad6f91315e0",
+                "specializations": {},
+            },
+            {
+                "name": "main_wave_halves_acc",
+                "program": "cake_moe_grouped_gemm_f2b304a9af5613f646f4",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_k256t_acc",
+                "program": "cake_moe_grouped_gemm_a15e2364075bd5afd8e8",
+                "specializations": {},
+            },
+            {
                 "name": "main_halves_queue",
                 "program": "cake_moe_grouped_gemm_2803c50f00dd015bf1d4",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_queue_acc",
+                "program": "cake_moe_grouped_gemm_6b2d4157a15035904205",
                 "specializations": {},
             },
         ],
@@ -2203,8 +2224,28 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "specializations": {},
             },
             {
+                "name": "main_halves_acc",
+                "program": "cake_moe_grouped_gemm_12a3b3c91ad6f91315e0_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_wave_halves_acc",
+                "program": "cake_moe_grouped_gemm_f2b304a9af5613f646f4_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_k256t_acc",
+                "program": "cake_moe_grouped_gemm_a15e2364075bd5afd8e8_lead",
+                "specializations": {},
+            },
+            {
                 "name": "main_halves_queue",
                 "program": "cake_moe_grouped_gemm_2803c50f00dd015bf1d4_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_halves_queue_acc",
+                "program": "cake_moe_grouped_gemm_6b2d4157a15035904205_lead",
                 "specializations": {},
             },
         ],
@@ -2653,11 +2694,12 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     },
     # Where a 512-wide k tile weight gradient binds the queue walk
     # (``cake_backend.wgrad_queue_walk``): the ``main_halves_queue`` stage, or
-    # ``main_halves_queue_acc`` for a fused FP32 accumulate, in place of the
+    # ``main_halves_queue_acc`` for a fused accumulate, in place of the
     # stage the host selects.  A call takes it when one rule names the device's
     # architecture and SM count, the selected stage, the kind of output
-    # (``"bfloat16"`` / ``"float32"`` overwrite, ``"accumulate"`` for the
-    # fused FP32 accumulate) and a range ``[min, max]`` holding the group count,
+    # (``"bfloat16"`` / ``"float32"`` overwrite, the fused BF16 accumulate
+    # under ``"bfloat16"``, ``"accumulate"`` for the fused FP32 accumulate)
+    # and a range ``[min, max]`` holding the group count,
     # and meets the rule's optional bounds (``cake_backend.QUEUE_RULE_BOUNDS``),
     # each a ``[min, max]`` with both ends included (a None end leaves that side
     # open) that applies only where the rule has its key: ``"rows"`` on the
@@ -2711,8 +2753,9 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # bind the queue walk with k blocks fastest at exactly the timed calls:
     # N of 6144 with K of 1024, 16 groups and 655360 rows (float32, 148-SM
     # sm_100a and 152-SM sm_103a), N of 6144 with K of 2048, 16 groups and
-    # 327680 rows (bfloat16, the bound programs of a composed accumulate
-    # included; 152-SM sm_103a), and N of 6144 with K of 2048, 6 groups and
+    # 327680 rows (bfloat16, the bound programs of a bfloat16 accumulate
+    # included, composed or fused; 152-SM sm_103a), and N of 6144 with K of
+    # 2048, 6 groups and
     # 131072 rows (float32, 152-SM sm_103a).  On the queue walk adjacent tile
     # indices run together, and with k blocks fastest the tiles that read the
     # same G strip, the larger operand of these calls, are adjacent: the
@@ -2726,6 +2769,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # 1024-wide K) was slower on the queue walk (GB300 5145 us, B200 6325 us).
     # Calls outside these exact shapes keep their stage (their bounds are
     # the timed calls only; skewed rows were timed for the bfloat16 call).
+    # The rule for N of 2048 with K of 7168, 4 groups and 16384 rows (float32,
+    # 152-SM sm_103a, ``main_wave_halves``; no tile order, so the stage's plan
+    # applies) binds the queue walk at exactly that call, where the
+    # deterministic package's float32 rule for N of 2048 with K of 6144 or more
+    # binds its own.  The call's tail tiles run whole (``tail_splits`` 1), so
+    # the gain is the queue walk's tile order.  Timed on GB300 with the same
+    # 2 s matmul before every arm and 3 s of back-to-back calls (five rounds)
+    # it ran 275.5 against 282.3 us per call (cuDNN 283.3 us), and with CUPTI
+    # at full clock 258.3 against 263.0 us in a CUDA graph.  Calls outside this
+    # exact shape keep their stage.
     "queue_walk": [
         {
             "arch": "sm_103a",
@@ -2914,6 +2967,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
         {
             "arch": "sm_103a",
             "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["float32"],
+            "groups": [4, 4],
+            "n": [2048, 2048],
+            "k": [7168, 7168],
+            "rows": [16384, 16384],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
             "stage": "main_halves",
             "outputs": ["float32"],
             "groups": [8, 16],
@@ -2924,6 +2987,51 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     ],
     # The u32 words of the queue walk's tile counters (``queue_sched``).
     "queue_sched_words": 2,
+    # The accumulating weight gradients that take the composed route where they
+    # would be fused (``cake_backend.wgrad_composed_rule``;
+    # ``plan["accumulate_reason"] == "rule"``): the overwrite into a scratch of
+    # ``out.dtype``, then ``out.add_``.  A rule names the device's architecture
+    # and SM count, the dtype of ``out`` (``"bfloat16"`` / ``"float32"``) and a
+    # range ``[min, max]`` holding the group count (a None ``max`` leaves it open
+    # above); it may name the selected stage (``"stage"``, before the queue walk;
+    # a rule without it names every stage) and add the optional bounds of a
+    # ``queue_walk`` rule (``cake_backend.QUEUE_RULE_BOUNDS``, read the same way).
+    # The composed route binds the overwrite's programs, so the overwrite's
+    # ``queue_walk`` rules bind them.  The first rule names every bf16 accumulate on
+    # 152-SM sm_103a (any stage, group count and shape), where the one-launch
+    # fused build was never faster than the composed route and was slower at four
+    # of six timed shapes.  Timed on GB300 per call against the composed route of
+    # the previous release, eight cells over two hosts each, it was slower in 10
+    # of 24 groups and faster in none, e.g. 4258 against 4151 us (composed) eager
+    # and 4157 against 4048 us in a CUDA graph at N of 4096, K of 6144, 32 groups
+    # and 131072 rows; with the same binary forced to compose, N of 6144, K of
+    # 2048, 16 groups and 327680 skewed rows ran 4692 us composed against 4728 us
+    # fused in a CUDA graph.  The composed route allocates its ``E * N * K``
+    # scratch per preparation (384 MiB at that call).  The second rule names the
+    # bf16 accumulate on 212-SM sm_107a whose selected stage is main_halves (any
+    # group count and shape; main_halves_k256t keeps its fused build).  Timed on
+    # VR200 per call against the composed route of the previous release, eight
+    # cells over two hosts each, the fused build was slower in all 8 groups at N
+    # of 4096, K of 4096 and 6144, 32 groups and 131072 rows, e.g. 2526 against
+    # 2435 us in a CUDA graph at K of 6144 (the deterministic package's fused
+    # build was faster there); the scratch is 1.5 GiB at that call.  The
+    # deterministic package keeps its fused builds, and every other call keeps
+    # its route.
+    "composed_accumulate_rules": [
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "outputs": ["bfloat16"],
+            "groups": [1, None],
+        },
+        {
+            "arch": "sm_107a",
+            "sm_counts": [212],
+            "outputs": ["bfloat16"],
+            "groups": [1, None],
+            "stage": "main_halves",
+        },
+    ],
     # The architectures where a forward or data gradient whose output span passes ``int32_elems``
     # elements launches its stage once per row chunk that fits (``cake_backend``, wide outputs); on the
     # others such a call is refused.

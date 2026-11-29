@@ -140,6 +140,7 @@ fresh process. No output depends on which cluster computed which tile.
 | `dX` (`dgrad`) | bf16 | the k steps of every element, in order | yes |
 | `dW` (`wgrad`) | bf16, fp32 | the k steps in order; a split tail's partials summed by the tail reduce in a fixed order | yes |
 | `out += dW`, fused (`accumulate=True`, fp32 `out`) | fp32 | the fp32 `dW` above, then one fp32 add per element of `out` | yes; the same bits as the composed route |
+| `out += dW`, fused (`accumulate=True`, bf16 `out`) | bf16 | the bf16 `dW` above, then one add per element of `out` in fp32, rounded to bf16 | yes; the same bits as the composed route |
 | `out += dW`, composed (`accumulate=True`) | bf16, fp32 | the `dW` above in `out`'s dtype, then `out.add_` | yes |
 
 Accuracy has no tolerance. The tests judge every floating output against a naive
@@ -296,12 +297,13 @@ how it adds, and every other plan key is the overwrite's:
 | `plan["accumulate"]` | when | what runs |
 | --- | --- | --- |
 | `"fused"` | the 512-wide k tile; the route serves the accumulate build of the selected stage (`stage + "_acc"`) on the architecture; when the tail splits (`plan["tail_splits"] > 1`), the route of that tail (the 256-wide k tile's for `main_halves_k256t`) serves `tail_reduce_acc`; every such build's library can load (below); `out` is 32-byte aligned (base, row pitch, expert pitch) | the overwrite's stages with `_acc` (`stages == (stage + "_acc",)`, or `(stage + "_acc", "tail_reduce_acc")` for a split tail), bound to `out`: the main kernel adds each whole tile into `out` once and writes a split tile's partials as the overwrite does; the tail reduce sums those partials in the overwrite's fixed order and adds the sum into `out` once; no scratch |
-| `"composed"` | otherwise; `plan["accumulate_reason"]` is the first condition that fails: `"tile_k"` (the 256-wide k tile), `"stage"` (no accumulate build of the stage for the dtype and architecture: every bf16 `out`, and the `main` / `main_wave` forms), `"tail"` (a split tail whose route serves no `tail_reduce_acc`), `"min_cuda"` (a build cannot load) or `"alignment"`; the last two warn once per process | the overwrite's stages into a contiguous scratch of `out.dtype`, then `out.add_(scratch)` on the same stream, outside autograd |
+| `"composed"` | otherwise; `plan["accumulate_reason"]` is the first condition that fails: `"tile_k"` (the 256-wide k tile), `"stage"` (no accumulate build of the stage for the dtype and architecture: the `main` / `main_wave` forms), `"tail"` (a split tail whose route serves no `tail_reduce_acc`), `"min_cuda"` (a build cannot load) or `"alignment"`; the last two warn once per process | the overwrite's stages into a contiguous scratch of `out.dtype`, then `out.add_(scratch)` on the same stream, outside autograd |
 
 A build can load when its prebuilt library is under `aot/` or the JIT shim's
 toolkit reaches its `build.json` `min_cuda` (13.4 for the main stages'
-accumulate builds on `sm_100a` and `sm_103a`, which use the PTX ISA 9.4
-`red.global.add.noftz.f32`; 13.5 for every `sm_107a` build), with
+accumulate builds on `sm_100a` and `sm_103a`: the fp32 builds use the PTX ISA
+9.4 `red.global.add.noftz.f32`, and the bf16 builds share their kernel unit;
+13.5 for every `sm_107a` build), with
 `nvcc` under the CUDA path and `CAKE_PPLX_DISABLE_JIT` unset;
 `cake_backend.acc_library_loadable` applies that rule without building or
 loading anything, and
@@ -316,7 +318,9 @@ Numerical contract:
   `RN_bf16(out + dW_bf16)` with the bf16 overwrite, the bits autograd gives
   when it accumulates `w.grad`.
 - The fused and the composed route give the same bits: the fused kernels add
-  the bits of the fp32 overwrite, each element of `out` exactly once.
+  the bits of the overwrite of `out`'s dtype, each element of `out` exactly
+  once (a bf16 build rounds its fp32 sum to bf16 as the overwrite does, then
+  adds that into `out` in fp32 and rounds to bf16).
 - Bitwise reproducible run to run, as the overwrite: every element is reduced
   in a fixed order (the split tail by the ordered tail reduce) and added once.
   `torch.use_deterministic_algorithms(True)` changes nothing (no alert, no
@@ -667,16 +671,17 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   the collector and synchronizes the waves every eight waves. None of these
   changes the output bits.
 - Weight-gradient queue walk (`wgrad_queue_walk`): on `sm_100a` and `sm_103a`
-  the 512-wide k tile routes also serve `main_halves_queue` (and
-  `main_halves_queue_acc` on the fp32 route), the A-collector half-release
+  the 512-wide k tile routes also serve `main_halves_queue` and
+  `main_halves_queue_acc`, the A-collector half-release
   build whose tiles before the split tail are claimed from one global counter
   in tile order, so the tiles in flight are consecutive and tiles that read
   the same `g` or `x` strip run at nearly the same time. The host binds it in
   place of the stage it selects (`main_halves` or `main_wave_halves`) where a
   rule of `HOST_PLAN_CONSTANTS["queue_walk"]` names the call: the device's
   architecture and SM count, the selected stage, the output (`"bfloat16"` /
-  `"float32"`, or `"accumulate"` for a fused accumulate) and a range of group
-  counts. A rule may also bound the call with optional `[min, max]` pairs,
+  `"float32"`, or `"accumulate"` for a fused fp32 accumulate; a fused bf16
+  accumulate is `"bfloat16"`, its rules timed on the bf16 overwrite) and a
+  range of group counts. A rule may also bound the call with optional `[min, max]` pairs,
   both ends included and a `None` end leaving that side open, each applying
   only where the rule has its key (`QUEUE_RULE_BOUNDS`): `"rows"` on the rows
   `sum_m`, `"rows_per_group"` on the mean rows per group (compared exactly:
@@ -697,9 +702,10 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
     of the list), each bound to exactly its timed call: `main_halves` fp32 at
     `N` 6144, `K` 1024, 16 groups and 655360 rows on 148-SM `sm_100a` and
     152-SM `sm_103a` (on `sm_103a` before the fp32 `main_halves` rule below,
-    which binds that call with n blocks fastest); `main_halves` bfloat16 (a
-    composed accumulate's bound programs included) at `N` 6144, `K` 2048, 16
-    groups and 327680 rows on 148-SM `sm_100a` and 152-SM `sm_103a`. With k
+    which binds that call with n blocks fastest); `main_halves` bfloat16 (the
+    bound programs of a bfloat16 accumulate included, composed or fused) at
+    `N` 6144, `K` 2048, 16 groups and 327680 rows on 148-SM `sm_100a` and
+    152-SM `sm_103a`. With k
     blocks fastest the adjacent tiles of the queue walk read the same `g`
     strip, the larger operand of these calls, at nearly the same time. Timed
     in the sustained power-capped state (the same 2 s matmul before every
@@ -879,8 +885,8 @@ fused one.
 | --- | --- | --- | --- |
 | `wgrad` k512 half-release stages | `main_halves` (planned walk), `main_wave_halves` (wave period 8), `main_halves_queue` (queue walk) | `main_halves` (planned walk), `main_wave_halves` (wave period 8), `main_halves_queue` (queue walk) | `main_halves`, `main_halves_k256t` |
 | `fwd` / `dgrad` L2 evict-first twin launched (`main_wide_ef`) | `fwd` (`K >= 6144`); `dgrad` (`K >= 4096`, `N > 1024`, `sum_m // E >= 4096`, outside the boxes of `wide_ts22_boxes`) | `fwd` (`K >= 6144`) | `fwd` (`256 <= K <= 2048`); `dgrad` (`K >= 4096`, `N >= 256`, `sum_m // E >= 16384`; or `4096 <= K <= 7168`, `1536 <= N <= 4096`, `5120 <= sum_m // E <= 16383`, `8 <= E <= 64`) |
-| `wgrad` accumulate, fused (`_acc` builds, fp32 `out` only) | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_halves_k256t`, `tail_reduce` |
-| `wgrad` accumulate, composed | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main`; misaligned `out`; `_acc` library not loadable |
+| `wgrad` accumulate, fused (`_acc` builds, bf16 and fp32 `out`) | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_halves_k256t`, `tail_reduce` |
+| `wgrad` accumulate, composed | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | k256 tile; `main`; misaligned `out`; `_acc` library not loadable |
 | CUDA toolkit floor (`min_cuda`) | 12.8 | 12.9 | 13.5 |
 | CUDA toolkit floor of the fused main stages (`min_cuda`) | 13.4 | 13.4 | 13.5 |
 
@@ -919,15 +925,17 @@ architecture-dependent line is folded under `__CUDA_ARCH__`):
   (`main_halves_queue`), for `sm_100a` and `sm_103a`.
 - the 512-wide k tile's main kernel for `sm_107a`, a second `main` stage
   beside the one built for `sm_100a` and `sm_103a`.
-- the fp32 accumulate builds (`_acc`): the twins of `main_halves` (one for
-  `sm_100a` and `sm_103a`, one for `sm_107a`), `main_wave_halves` (`sm_100a`,
-  `sm_103a`), `main_halves_queue` (`sm_100a`, `sm_103a`) and
-  `main_halves_k256t` (`sm_107a`) on the fp32 512-wide k tile
-  route, which add the weight gradient into `C` with one fp32 add per element
-  (their `build.json` entries need CUDA 13.4 on `sm_100a` and `sm_103a`,
+- the accumulate builds (`_acc`), each in an fp32 and a bf16 output build:
+  the twins of `main_halves` (one for `sm_100a` and `sm_103a`, one for
+  `sm_107a`), `main_wave_halves` (`sm_100a`, `sm_103a`),
+  `main_halves_queue` (`sm_100a`, `sm_103a`) and `main_halves_k256t`
+  (`sm_107a`) on the 512-wide k tile route of the output dtype, which add
+  the weight gradient into `C` (fp32: one fp32 add per element; bf16: one
+  writer per element, which adds in fp32 and rounds to bf16; their
+  `build.json` entries need CUDA 13.4 on `sm_100a` and `sm_103a`,
   `min_cuda`), and the twin of the tail-reduce that adds the ordered sum of a
-  split tail's partials into `C` (`tail_reduce_acc`, on the fp32 512- and
-  256-wide k tile routes, for all three architectures).
+  split tail's partials into `C` (`tail_reduce_acc`, on the 512- and 256-wide
+  k tile routes of both output dtypes, for all three architectures).
 - the weight-gradient main kernel with a 256- or 512-wide k tile (the routes'
   `main` stage): the 512-wide one for `sm_100a` and `sm_103a`, the 256-wide
   one in two builds, one for `sm_100a` and `sm_103a` and one for `sm_107a`
@@ -1089,7 +1097,7 @@ at 327,680 and 655,360 rows over 64 and 32 balanced or skewed groups).
   64-bit row twin of the stage (`main_r64` of `main`, `sm_100a` and
   `sm_103a`), such a call launches the twin once instead. The weight-gradient
   output span must fit 32-bit addressing.
-- The weight-gradient accumulation is fused for an fp32 `out` on the
+- The weight-gradient accumulation is fused for an fp32 or bf16 `out` on the
   half-release forms of the 512-wide k tile only; every other call composes,
   with a scratch of the weight gradient's size (above).
 - The alignment rules above; no transposed operand layouts other than the
