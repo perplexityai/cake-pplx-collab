@@ -72,6 +72,15 @@ bind of each call (meta tensors, every architecture, both row tables) and
 cleared (both row tables, eager, a second launch and two graph replays).  The forced stages of
 :func:`cake_moe_device_slice.force_row_form` clear the bands.
 
+One claim queue (``one_queue_fwd_min_rows``): on the architectures it names, a forward pass with the
+512-column tile over at least that many rows passes every cluster to claim queue 0 (``c0 =
+clusters``, ``c1 = 0``) in place of the even split; the split only orders the claims, so the bits do
+not depend on it.  :func:`check_one_queue_constants` holds the shipped rows,
+:func:`check_one_queue_edge` the rule at its edges, :func:`check_one_queue_binding` the split each
+forward call binds (meta tensors, every architecture, both row tables) and
+:func:`check_one_queue_bits` such a call on a GPU bitwise against the same call with the rule
+cleared (both row tables, eager, a second launch and two graph replays).
+
 Each GPU check skips when the device has less free memory than it needs (:func:`require_memory`).
 """
 
@@ -1805,4 +1814,198 @@ def check_main_r64_band_bits(
             }
             del one, plain
         del a, w
+    record_property("bound", record)
+
+
+# ---------------------------------------------------------------------------
+# One claim queue (one_queue_fwd_min_rows)
+# ---------------------------------------------------------------------------
+
+#: The rows of ``one_queue_fwd_min_rows``: per architecture, a forward pass with the
+#: 512-column tile over at least that many rows passes every cluster to claim queue 0
+#: (``c0 = clusters``, ``c1 = 0``) in place of the even split.
+ONE_QUEUE_FWD_MIN_ROWS = {"sm_100a": 262144}
+
+#: (label, architecture, op, rows, tile, one queue): the floor and one row below it, a
+#: long call, the 256-column tile, the data gradient, the architectures without the
+#: rule and no architecture.
+ONE_QUEUE_EDGES = (
+    ("f100_wide_rows262144", "sm_100a", "fwd", 262144, "wide", True),
+    ("f100_wide_rows262143", "sm_100a", "fwd", 262143, "wide", False),
+    ("f100_wide_rows2097024", "sm_100a", "fwd", 2097024, "wide", True),
+    ("f100_main_rows524287", "sm_100a", "fwd", 524287, "main", False),
+    ("d100_wide_rows524287", "sm_100a", "dgrad", 524287, "wide", False),
+    ("f103_wide_rows524287", "sm_103a", "fwd", 524287, "wide", False),
+    ("f107_wide_rows524287", "sm_107a", "fwd", 524287, "wide", False),
+    ("fnone_wide_rows524287", None, "fwd", 524287, "wide", False),
+)
+
+#: The forward calls of :func:`check_one_queue_binding` (meta tensors): rows, groups,
+#: output columns and reduction.  The floor, one row below it and a long call.
+ONE_QUEUE_BIND_CASES = (
+    (262144, 32, 1536, 1536),
+    (262143, 32, 1536, 1536),
+    (524287, 32, 4096, 1024),
+)
+
+#: The call of :func:`check_one_queue_bits`: rows, groups (skewed), output columns and
+#: reduction.
+ONE_QUEUE_BITS_SHAPE = (262144, 32, 1536, 1536)
+
+
+def even_split(clusters: int) -> tuple[int, int]:
+    """``(c0, c1)`` of the even split of ``clusters`` clusters over the two queues."""
+    return clusters // 2, clusters - clusters // 2
+
+
+def one_queue_oracle(arch, op: str, rows: int, tile_n: int, wide_n: int) -> bool:
+    """The rule of :data:`ONE_QUEUE_FWD_MIN_ROWS` written out."""
+    floor = ONE_QUEUE_FWD_MIN_ROWS.get(arch)
+    return op == "fwd" and floor is not None and tile_n == wide_n and rows >= floor
+
+
+def no_one_queue(scope, P: ds.Package) -> None:
+    """Under ``scope`` (a monkeypatch context) every launch passes the even split."""
+    scope.setitem(P.constants, "one_queue_fwd_min_rows", {})
+
+
+def check_one_queue_constants(P: ds.Package) -> None:
+    """The shipped rows are :data:`ONE_QUEUE_FWD_MIN_ROWS`, named only for architectures whose
+    forward pass takes the wide tile (``wide_fwd_archs``) and whose clusters claim from two
+    queues, one per locality domain (``domain_split_archs``), with positive rows."""
+    c = P.constants
+    assert c["one_queue_fwd_min_rows"] == ONE_QUEUE_FWD_MIN_ROWS
+    for arch, floor in c["one_queue_fwd_min_rows"].items():
+        assert arch in c["wide_fwd_archs"], arch
+        assert arch in c["domain_split_archs"], arch
+        assert int(floor) > 0, (arch, floor)
+
+
+def check_one_queue_edge(monkeypatch, P: ds.Package, case) -> None:
+    """One :data:`ONE_QUEUE_EDGES` case: ``one_queue_fwd`` and the oracle agree with the
+    table; at 148 and 152 SMs the plan passes ``c0 = clusters``, ``c1 = 0`` where the rule
+    holds and the even split elsewhere, and every other field of the plan is the field of
+    the plan with the rule cleared."""
+    label, arch, op, rows, tile, want = case
+    cb, c = P.cb, P.constants
+    wide_n = int(c["wide_block_n"])
+    tile_n = wide_n if tile == "wide" else int(c["block_n"])
+    assert cb.one_queue_fwd(op, arch, rows, tile_n, c) == want, label
+    assert one_queue_oracle(arch, op, rows, tile_n, wide_n) == want, label
+    for sms in (148, 152):
+        what = (label, sms)
+        kw = {"sum_m": rows, "num_groups": 32, "n": 4096, "k": 1024, "sm_count": sms}
+        kw.update(tile_n=tile_n, constants=c, arch=arch)
+        plan = cb.plan_fwd_dgrad(op, **kw)
+        with monkeypatch.context() as off:
+            no_one_queue(off, P)
+            even = cb.plan_fwd_dgrad(op, **kw)
+        clusters = int(plan["clusters"])
+        split = (clusters, 0) if want else even_split(clusters)
+        assert (plan["c0"], plan["c1"]) == split, (what, plan)
+        assert (even["c0"], even["c1"]) == even_split(clusters), (what, even)
+        rest = {k: v for k, v in plan.items() if k not in ("c0", "c1")}
+        assert rest == {k: v for k, v in even.items() if k not in ("c0", "c1")}, what
+
+
+def check_one_queue_binding(monkeypatch, P: ds.Package) -> None:
+    """Each :data:`ONE_QUEUE_BIND_CASES` forward call (meta tensors, every architecture,
+    both row tables) binds the stages of the same call with the rule cleared in one launch,
+    whose plan and bind pass ``c0 = clusters``, ``c1 = 0`` where the oracle holds for the
+    plan's tile and the even split elsewhere.  The rule changes a call on sm_100a and none
+    on sm_103a or sm_107a."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    wide_n = int(P.constants["wide_block_n"])
+    changed = {arch: 0 for arch in ds.ARCHES}
+    for arch in ds.ARCHES:
+        with monkeypatch.context() as scope:
+            ds.fake_device(scope, P, arch, 148)
+            binds = ds.record_binds(scope, P)
+            for rows, groups, out_cols, red in ONE_QUEUE_BIND_CASES:
+                for lead in (False, True):
+                    what = (arch, rows, groups, out_cols, red, lead)
+                    kw = {"lead": lead, "out_cols": out_cols, "reduction": red}
+                    binds.clear()
+                    launch = meta_call(P, "fwd", rows, groups, **kw)[0]
+                    got = list(binds)
+                    with scope.context() as off:
+                        no_one_queue(off, P)
+                        plain = meta_call(P, "fwd", rows, groups, **kw)[0]
+                    assert launch.stages == plain.stages, (what, launch.stages)
+                    assert launch.plan["launches"] == plain.plan["launches"] == 1, what
+                    tile_n = int(launch.plan["tile_n"])
+                    one = one_queue_oracle(arch, "fwd", rows, tile_n, wide_n)
+                    clusters = int(launch.plan["clusters"])
+                    split = (clusters, 0) if one else even_split(clusters)
+                    assert (launch.plan["c0"], launch.plan["c1"]) == split, what
+                    plain_split = (plain.plan["c0"], plain.plan["c1"])
+                    assert plain_split == even_split(clusters), what
+                    assert len(got) == 1, (what, len(got))
+                    assert (got[0][2]["c0"], got[0][2]["c1"]) == split, what
+                    changed[arch] += int(one)
+    want = {arch: arch in ONE_QUEUE_FWD_MIN_ROWS for arch in ds.ARCHES}
+    assert {arch: n > 0 for arch, n in changed.items()} == want, changed
+
+
+def check_one_queue_bits(monkeypatch, P: ds.Package, record_property) -> None:
+    """GPU: a forward call with the wide tile at the rows of :data:`ONE_QUEUE_BITS_SHAPE`
+    (at least the device architecture's ``one_queue_fwd_min_rows``), over an ``[E]`` table
+    and an ``m_indptr`` slice from its second group, passes ``c0 = clusters``, ``c1 = 0``
+    and gives the bits of the same call with the rule cleared (the even split), again on a
+    second launch and from two replays of one CUDA graph that captured it (each into
+    ``out`` refilled with :data:`SENTINEL`), and leaves the rows of no group untouched."""
+    device = ds.require(P, "fwd")
+    arch = ds.arch_of(P, device)
+    floor = P.constants["one_queue_fwd_min_rows"].get(arch)
+    if floor is None:
+        pytest.skip(f"every forward launch passes the even split on {arch}")
+    rows, groups, out_cols, red = ONE_QUEUE_BITS_SHAPE
+    rows = max(rows, int(floor))
+    e0 = 1
+    group_sizes = sizes(rows, groups, seed=307)
+    table = ends(group_sizes, device, first=0)
+    _n, _k, cols = dims("fwd", out_cols, red)
+    require_memory(device, rows * (cols * 2 + out_cols * 4) * 1.3 / GIB + 2)
+    kw = {"seed": 307, "out_cols": out_cols, "reduction": red}
+    a, w = operands("fwd", rows, groups, device, **kw)
+    wide_n = int(P.constants["wide_block_n"])
+    shape = (rows, out_cols)
+    end = sum(group_sizes)
+    record = {}
+    for label, wc, tc, lo in (
+        ("[E]", w, table[1:], 0),
+        ("m_indptr", w[e0:], table[e0:], sum(group_sizes[:e0])),
+    ):
+        what = f"fwd {arch} {label}"
+        one = P.prepare["fwd"](a, wc, tc, out=ds.sentinel(shape, BF16, device))
+        with monkeypatch.context() as scope:
+            no_one_queue(scope, P)
+            plain = P.prepare["fwd"](a, wc, tc, out=ds.sentinel(shape, BF16, device))
+        assert one.stages == plain.stages, (what, one.stages, plain.stages)
+        assert int(one.plan["tile_n"]) == wide_n, (what, one.stages)
+        clusters = int(one.plan["clusters"])
+        assert (one.plan["c0"], one.plan["c1"]) == (clusters, 0), (what, one.plan)
+        assert (plain.plan["c0"], plain.plan["c1"]) == even_split(clusters), what
+        plain.launch()
+        one.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(one.out, plain.out, what)
+        ds.assert_untouched(one.out[:lo], f"{what}: rows before the groups")
+        ds.assert_untouched(one.out[end:], f"{what}: rows after the groups")
+        ds.fill_word(one.out, ds.SENTINEL[BF16])
+        one.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(one.out, plain.out, f"{what}: second launch")
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            one.launch()
+        for replay in range(2):
+            ds.fill_word(one.out, ds.SENTINEL[BF16])
+            graph.replay()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(one.out, plain.out, f"{what}: graph replay {replay}")
+        del graph
+        record[label] = {"one_queue": wide_record(one), "even": wide_record(plain)}
+        del one, plain
+    del a, w
     record_property("bound", record)

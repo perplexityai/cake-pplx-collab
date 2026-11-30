@@ -40,6 +40,10 @@ the span in a band of ``main_r64_bands`` launches ``main_r64``: on the CPU the b
 bands at their edges and the bind of each call (meta tensors, every architecture); on a GPU such a
 call bitwise against the same call with the bands cleared (both row tables, eager, a second launch
 and graph replays).
+A forward pass with the 512-column tile over at least ``one_queue_fwd_min_rows`` rows passes every
+cluster to claim queue 0: on the CPU the shipped rows, the rule at its edges and the split each call
+binds (meta tensors, every architecture); on a GPU such a call bitwise against the same call with
+the even split (both row tables, eager, a second launch and graph replays).
 """
 
 import pytest
@@ -189,3 +193,30 @@ def test_wgrad_operands_past_the_span_meet_the_naive_tier(record_property):
 @pytest.mark.parametrize("op", wr.ROW_OPS)
 def test_wide_launch_repeats_bit_for_bit(op, record_property):
     wr.check_repeat(P, op, record_property)
+
+
+# ---------------------------------------------------------------------------
+# One claim queue (one_queue_fwd_min_rows)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_one_queue_constants():
+    wr.check_one_queue_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "case", wr.ONE_QUEUE_EDGES, ids=[case[0] for case in wr.ONE_QUEUE_EDGES]
+)
+def test_one_queue_at_its_edges(case, monkeypatch):
+    wr.check_one_queue_edge(monkeypatch, P, case)
+
+
+@pytest.mark.cpu_only
+def test_long_wide_forward_binds_one_queue(monkeypatch):
+    wr.check_one_queue_binding(monkeypatch, P)
+
+
+def test_one_queue_gives_the_bits_of_the_even_split(monkeypatch, record_property):
+    wr.check_one_queue_bits(monkeypatch, P, record_property)

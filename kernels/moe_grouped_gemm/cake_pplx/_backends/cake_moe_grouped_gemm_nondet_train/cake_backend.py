@@ -349,7 +349,13 @@ of ``domain_split_archs``, a launch of an op in ``domain_split_ops`` (the data
 gradient) whose group weight has at most ``domain_split_max_weight_elems``
 elements (``N * K``: the down projection of an MoE layer) splits the queues by
 the SM pairs nearer each chunk of its own ``sched`` instead
-(``plan["queue_split"] == "probed"``); the forward keeps the even split.  The
+(``plan["queue_split"] == "probed"``); the forward keeps the even split, except
+that a forward pass with the 512-column tile over at least
+``one_queue_fwd_min_rows`` rows of its architecture (sm_100a) passes every cluster
+to queue 0 (``c0 = clusters``, ``c1 = 0``; :func:`one_queue_fwd`): one
+row-block-major walk that the clusters of both domains share, so each X row block
+is read from DRAM once (with the even split the two domains' walks drift apart
+over a long launch and a row block read late by one domain has left L2).  The
 first such launch on a kept workspace enqueues its probe on the stream (five
 rounds of one CTA per SM timing an add-zero atomic on a line of each chunk; an
 SM pair takes the chunk most of its rounds found nearer) and copies the pair
@@ -372,9 +378,10 @@ never live in two launches at once).  A launch captured into a CUDA graph, or
 issued for a device other than the current one, takes buffers of its own at
 their rest state, set at the launch (a capture records that set with the
 launch and allocates the buffers from the graph's pool; ``tail_sums`` is
-allocated without a set, so no fill of it is recorded) and the even split,
-except that a captured launch takes its scheduler workspace from the capture
-reserve (below) when one is ready.  The static
+allocated without a set, so no fill of it is recorded) and the plan's split (the
+even split, or queue 0 alone where :func:`one_queue_fwd` holds), except that a
+captured launch takes its scheduler workspace from the capture reserve (below)
+when one is ready.  The static
 sm_107a forward and data-gradient programs take ``sched``, ``c0`` and ``c1`` and
 ignore them.  The weight gradient's queue-walk programs name their two tile
 counters (the next tile and the clusters retired) ``sched`` too; the host
@@ -1139,7 +1146,8 @@ def plan_fwd_dgrad(
 ) -> dict[str, Any]:
     """Launch plan of ``fwd`` / ``dgrad``: one persistent launch over output tiles ``tile_n``
     columns wide (``block_n`` by default).  ``c0`` / ``c1`` are the even split of the
-    clusters over the claim queues; ``queue_split`` is ``"probed"`` where a launch of
+    clusters over the claim queues, or all of them in queue 0 where :func:`one_queue_fwd` holds
+    the launch; ``queue_split`` is ``"probed"`` where a launch of
     ``op`` on ``arch`` passes the probed split of its scheduler workspace instead
     (module docstring), else ``"even"``."""
     c = constants or host_plan_constants()
@@ -1156,20 +1164,47 @@ def plan_fwd_dgrad(
     grid_x = persistent_grid(sm_count, tiles, cta_group=cta_group)
     clusters = grid_x // cta_group
     c0 = clusters // 2
+    c1 = clusters - c0
     probed = (
         op in c["domain_split_ops"]
         and arch in c["domain_split_archs"]
         and n * k <= int(c["domain_split_max_weight_elems"])
     )
+    if one_queue_fwd(op, arch, sum_m, tile_n, c):
+        # A long forward pass with the wide tile: one claim queue for every cluster (module
+        # docstring, stream workspaces); the output bits are the even split's.
+        c0, c1 = clusters, 0
     return dict(
         grid=[grid_x, 1, 1],
         clusters=clusters,
         c0=c0,
-        c1=clusters - c0,
+        c1=c1,
         queue_split="probed" if probed else "even",
         launches=1,
         tile_n=tile_n,
         tile_k=None,
+    )
+
+
+def one_queue_fwd(
+    op: str,
+    arch: str | None,
+    sum_m: int,
+    tile_n: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a launch of ``op`` on ``arch`` over ``sum_m`` rows with the ``tile_n``-column tile
+    passes every cluster to claim queue 0 (``c0 = clusters``, ``c1 = 0``; module docstring, stream
+    workspaces): a forward pass (``op == "fwd"``) with the 512-column tile (``wide_block_n``) over
+    at least ``one_queue_fwd_min_rows[arch]`` rows.  The split only orders the claims, so the
+    output bits do not depend on it."""
+    c = constants or host_plan_constants()
+    floor = c["one_queue_fwd_min_rows"].get(arch) if arch is not None else None
+    return (
+        op == "fwd"
+        and floor is not None
+        and int(tile_n) == int(c["wide_block_n"])
+        and int(sum_m) >= int(floor)
     )
 
 

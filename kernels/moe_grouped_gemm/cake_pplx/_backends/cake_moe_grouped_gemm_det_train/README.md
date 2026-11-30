@@ -649,7 +649,8 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   chunk depends on the physical page, so the even split misplaces tiles on a
   device whose dies have unequal SM pairs (36 / 40 on GB300, 35 / 39 on B200).
   On the architectures listed in `domain_split_archs`, a launch of an op in
-  `domain_split_ops` (the data gradient; the forward keeps the even split)
+  `domain_split_ops` (the data gradient; the forward keeps the even split, except
+  as in the next item)
   whose group weight has at most `domain_split_max_weight_elems` elements
   (`N * K`, the down projection) passes the SM pairs nearer each chunk of its
   own `sched` as `c0` / `c1` (`"probed"`; otherwise `"even"`). The first such
@@ -666,6 +667,17 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   The output bits do not depend on the split.
   `stream_queue_split(device, stream=None)` returns the split a stream's
   probed launches pass, or `None` while it is the even split.
+- One claim queue (`one_queue_fwd`): on the architectures of
+  `one_queue_fwd_min_rows` (`sm_100a`: 262,144 rows), a forward pass with the
+  512-column tile over at least that many rows passes `c0 = clusters` and
+  `c1 = 0`, so every cluster claims from queue 0 and both dies walk the same
+  row blocks at the same time. With the even split the two queues' walks
+  drift apart over a long launch, and a row block that one die reads late has
+  left L2, so X is read from DRAM a second time (1.36 to 1.79 times the X and W
+  bytes on B200; one queue reads 1.000 to 1.010 times them). Under the B200
+  power cap the fewer DRAM reads let the clocks run higher: one queue was
+  faster at every timed forward shape of 262,144 rows or more. The output bits
+  do not depend on the split.
 - Weight-gradient k tile (`select_wgrad_tile`): 512 when `K % 512 == 0`, the
   architecture is listed in `k512_archs` and the average rows per group reach
   the architecture's `k512_min_rows_per_group`, or a rule of
@@ -937,7 +949,8 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
 
 `CakeMoEGroupedGemmDetLaunch.plan` exposes `grid`, `tile_k`, `tail_splits`,
 `raster_rows`, `launches` and, for `fwd` / `dgrad`, `tile_n`, `clusters`, `c0`,
-`c1` (the even split) and `queue_split` (and `row_chunks` and `grids` for a wide
+`c1` (the even split, or every cluster in queue 0 where `one_queue_fwd` holds) and
+`queue_split` (and `row_chunks` and `grids` for a wide
 output), for `wgrad` `tail_tile_k` (the k width of the split tail tiles),
 `wave_mode`, `accumulate` (`"off"`, `"fused"` or `"composed"`) and, on the
 composed route, `accumulate_reason`, for inspection and tests;

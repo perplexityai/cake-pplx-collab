@@ -3367,6 +3367,25 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     "domain_split_archs": ["sm_100a", "sm_103a"],
     "domain_split_ops": ["dgrad"],
     "domain_split_max_weight_elems": 12582912,
+    # A forward pass with the 512-column tile (wide_block_n) over at least
+    # one_queue_fwd_min_rows[arch] rows passes every cluster to claim queue 0 (c0 =
+    # clusters, c1 = 0; cake_backend.one_queue_fwd) in place of the even split: one
+    # row-block-major walk that all clusters share, so the two locality domains walk
+    # the same row blocks at the same time and each X row block is read from DRAM
+    # once.  With the even split each domain takes half of the column tiles of every
+    # row block through its own queue; the two walks drift apart over a long launch,
+    # and a row block that one domain reads late has left L2, so X is read again.
+    # Measured on 148-SM sm_100a (1000 W power cap) with ncu at base clock: the
+    # wide programs read 1.36 to 1.79 times the X and W bytes from DRAM with the
+    # even split and 1.000 to 1.010 times with one queue (seven forward shapes of
+    # 524287 and 2097024 rows, 32 and 128 groups, reductions 1024 and 1792, outputs
+    # 3584 to 8192 columns), the same instructions and DRAM writes; in sustained
+    # power-capped eager calls one queue was faster at all 19 timed shapes of 262144
+    # to 2097024 rows (1.0005 to 1.0282 times), level at 163808 rows (1.0011) and
+    # slower at 16384 and 32768 rows (0.990).  The split only orders the claims;
+    # every tile is still computed once with its k steps in order, so the output
+    # bits do not depend on it.
+    "one_queue_fwd_min_rows": {"sm_100a": 262144},
     "wgrad_tail_split": 1,
     "tail_plan": {
         "max_splits": 16,
