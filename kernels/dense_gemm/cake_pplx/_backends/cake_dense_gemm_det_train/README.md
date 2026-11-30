@@ -445,11 +445,62 @@ knob-free `_w8`), and for `sm_107a` the start-path `_w8rel` / `_w8relf` and the 
 `sm_100a` and `sm_103a`; the 212-SM token ranges of version 0.3.17 name the two 128 x 128 programs, those of
 version 0.3.20 `_w8relf` and the 64-element 128 x 128 program, and no `sm_107a` rule names `_w8rel` (it runs
 there only when a caller forces its form, as `_w8relf` did up to version 0.3.19); every program the measured
-`sm_100a` / `sm_103a` rules name is registered, so the registry fallback only
-serves a caller that forces a template no export generated.  An entry point raises
+`sm_100a` / `sm_103a` rules name is registered, so the registry fallback
+serves a caller that forces a template no export generated and, from version 0.3.32, the forward shapes with an FP32
+output other than its two planned rows (below).  An entry point raises
 `NotImplementedError` naming the missing instance for a template that no
 export has generated and for every template on a device whose architecture the
 registry does not list.
+
+Version 0.3.32 registers the forward with an FP32 output (`X[T, K] @ W[N, K].T`, both operands K-major, an FP32
+`out`) on `sm_100a`, `sm_103a` and `sm_107a`.  It adds two programs, each with a one-slot TMA store:
+`dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7` (the 128-column tile with the evict-first hint on `X`) and
+`dense_proj_det_gemm_kk_n256_f32_tma1_pro7` (the 256-column tile).  Up to version 0.3.30 a forward call with an FP32
+output raised `NotImplementedError` on every device.  At 16380 tokens the planner's own plan of `7168 -> 32` is the
+first program and that of `7168 -> 896` the second.  Every other forward shape with an FP32 output reaches one of the
+two through the registry fallback of the class (K-major operands, FP32 output, direct store); for example `7168 -> 32`
+below 16380 tokens plans the 128-column tile without the hint and falls back to the hinted program.  No table, rule or
+plan of another class changes.
+
+Measured parts: B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200
+(`sm_107a`, 212 SMs).  On each part, the two rows at 16380 tokens and the `6144 -> 576` row at 257 tokens meet the
+naive BF16 tier on five seeds and give one bit pattern run to run; the token-count sweep, CUDA graph replay and
+steady-state checks pass ([[TBD0332_TESTED_SUMMARY]]).  The other parts of these architectures (B300 and the 160-SM
+part of `sm_103a`; the 208-, 216- and 224-SM parts of `sm_107a`) run the same programs unmeasured: B300 is measured
+after this version (record only), and the 216-SM `sm_107a` part waits for its own measurement.  Every other forward
+shape with an FP32 output also runs these programs unmeasured.  The existing rows keep their plans and bits
+([[TBD0332_EXISTING_ROWS]]).
+
+Speed of the two rows at 16380 tokens (no speed gate).  Each cell gives the absolute time and, beside it, the speedup
+of Cake (library time / Cake time); the first two speedup columns are the fastest library within the naive BF16 tier
+and cuBLAS.
+
+| GPU | row | launch | Cake (us) | fastest library in the tier (us) | speedup | cuBLAS (us) | speedup | cuDNN frontend (us) | speedup | cuBLASLt, best of 8 (us) | speedup |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| B200 | `7168 -> 32` | eager | [[TBD0332_B200_N32_eager_cake]] | [[TBD0332_B200_N32_eager_best]] | [[TBD0332_B200_N32_eager_x_best]] | [[TBD0332_B200_N32_eager_cublas]] | [[TBD0332_B200_N32_eager_x_cublas]] | [[TBD0332_B200_N32_eager_cudnn]] | [[TBD0332_B200_N32_eager_x_cudnn]] | [[TBD0332_B200_N32_eager_cublaslt]] | [[TBD0332_B200_N32_eager_x_cublaslt]] |
+| B200 | `7168 -> 32` | CUDA graph | [[TBD0332_B200_N32_graph_cake]] | [[TBD0332_B200_N32_graph_best]] | [[TBD0332_B200_N32_graph_x_best]] | [[TBD0332_B200_N32_graph_cublas]] | [[TBD0332_B200_N32_graph_x_cublas]] | [[TBD0332_B200_N32_graph_cudnn]] | [[TBD0332_B200_N32_graph_x_cudnn]] | [[TBD0332_B200_N32_graph_cublaslt]] | [[TBD0332_B200_N32_graph_x_cublaslt]] |
+| B200 | `7168 -> 896` | eager | [[TBD0332_B200_N896_eager_cake]] | [[TBD0332_B200_N896_eager_best]] | [[TBD0332_B200_N896_eager_x_best]] | [[TBD0332_B200_N896_eager_cublas]] | [[TBD0332_B200_N896_eager_x_cublas]] | [[TBD0332_B200_N896_eager_cudnn]] | [[TBD0332_B200_N896_eager_x_cudnn]] | [[TBD0332_B200_N896_eager_cublaslt]] | [[TBD0332_B200_N896_eager_x_cublaslt]] |
+| B200 | `7168 -> 896` | CUDA graph | [[TBD0332_B200_N896_graph_cake]] | [[TBD0332_B200_N896_graph_best]] | [[TBD0332_B200_N896_graph_x_best]] | [[TBD0332_B200_N896_graph_cublas]] | [[TBD0332_B200_N896_graph_x_cublas]] | [[TBD0332_B200_N896_graph_cudnn]] | [[TBD0332_B200_N896_graph_x_cudnn]] | [[TBD0332_B200_N896_graph_cublaslt]] | [[TBD0332_B200_N896_graph_x_cublaslt]] |
+| GB200 | `7168 -> 32` | eager | [[TBD0332_GB200_N32_eager_cake]] | [[TBD0332_GB200_N32_eager_best]] | [[TBD0332_GB200_N32_eager_x_best]] | [[TBD0332_GB200_N32_eager_cublas]] | [[TBD0332_GB200_N32_eager_x_cublas]] | [[TBD0332_GB200_N32_eager_cudnn]] | [[TBD0332_GB200_N32_eager_x_cudnn]] | [[TBD0332_GB200_N32_eager_cublaslt]] | [[TBD0332_GB200_N32_eager_x_cublaslt]] |
+| GB200 | `7168 -> 32` | CUDA graph | [[TBD0332_GB200_N32_graph_cake]] | [[TBD0332_GB200_N32_graph_best]] | [[TBD0332_GB200_N32_graph_x_best]] | [[TBD0332_GB200_N32_graph_cublas]] | [[TBD0332_GB200_N32_graph_x_cublas]] | [[TBD0332_GB200_N32_graph_cudnn]] | [[TBD0332_GB200_N32_graph_x_cudnn]] | [[TBD0332_GB200_N32_graph_cublaslt]] | [[TBD0332_GB200_N32_graph_x_cublaslt]] |
+| GB200 | `7168 -> 896` | eager | [[TBD0332_GB200_N896_eager_cake]] | [[TBD0332_GB200_N896_eager_best]] | [[TBD0332_GB200_N896_eager_x_best]] | [[TBD0332_GB200_N896_eager_cublas]] | [[TBD0332_GB200_N896_eager_x_cublas]] | [[TBD0332_GB200_N896_eager_cudnn]] | [[TBD0332_GB200_N896_eager_x_cudnn]] | [[TBD0332_GB200_N896_eager_cublaslt]] | [[TBD0332_GB200_N896_eager_x_cublaslt]] |
+| GB200 | `7168 -> 896` | CUDA graph | [[TBD0332_GB200_N896_graph_cake]] | [[TBD0332_GB200_N896_graph_best]] | [[TBD0332_GB200_N896_graph_x_best]] | [[TBD0332_GB200_N896_graph_cublas]] | [[TBD0332_GB200_N896_graph_x_cublas]] | [[TBD0332_GB200_N896_graph_cudnn]] | [[TBD0332_GB200_N896_graph_x_cudnn]] | [[TBD0332_GB200_N896_graph_cublaslt]] | [[TBD0332_GB200_N896_graph_x_cublaslt]] |
+| GB300 | `7168 -> 32` | eager | [[TBD0332_GB300_N32_eager_cake]] | [[TBD0332_GB300_N32_eager_best]] | [[TBD0332_GB300_N32_eager_x_best]] | [[TBD0332_GB300_N32_eager_cublas]] | [[TBD0332_GB300_N32_eager_x_cublas]] | [[TBD0332_GB300_N32_eager_cudnn]] | [[TBD0332_GB300_N32_eager_x_cudnn]] | [[TBD0332_GB300_N32_eager_cublaslt]] | [[TBD0332_GB300_N32_eager_x_cublaslt]] |
+| GB300 | `7168 -> 32` | CUDA graph | [[TBD0332_GB300_N32_graph_cake]] | [[TBD0332_GB300_N32_graph_best]] | [[TBD0332_GB300_N32_graph_x_best]] | [[TBD0332_GB300_N32_graph_cublas]] | [[TBD0332_GB300_N32_graph_x_cublas]] | [[TBD0332_GB300_N32_graph_cudnn]] | [[TBD0332_GB300_N32_graph_x_cudnn]] | [[TBD0332_GB300_N32_graph_cublaslt]] | [[TBD0332_GB300_N32_graph_x_cublaslt]] |
+| GB300 | `7168 -> 896` | eager | [[TBD0332_GB300_N896_eager_cake]] | [[TBD0332_GB300_N896_eager_best]] | [[TBD0332_GB300_N896_eager_x_best]] | [[TBD0332_GB300_N896_eager_cublas]] | [[TBD0332_GB300_N896_eager_x_cublas]] | [[TBD0332_GB300_N896_eager_cudnn]] | [[TBD0332_GB300_N896_eager_x_cudnn]] | [[TBD0332_GB300_N896_eager_cublaslt]] | [[TBD0332_GB300_N896_eager_x_cublaslt]] |
+| GB300 | `7168 -> 896` | CUDA graph | [[TBD0332_GB300_N896_graph_cake]] | [[TBD0332_GB300_N896_graph_best]] | [[TBD0332_GB300_N896_graph_x_best]] | [[TBD0332_GB300_N896_graph_cublas]] | [[TBD0332_GB300_N896_graph_x_cublas]] | [[TBD0332_GB300_N896_graph_cudnn]] | [[TBD0332_GB300_N896_graph_x_cudnn]] | [[TBD0332_GB300_N896_graph_cublaslt]] | [[TBD0332_GB300_N896_graph_x_cublaslt]] |
+| VR200 | `7168 -> 32` | eager | [[TBD0332_VR200_N32_eager_cake]] | [[TBD0332_VR200_N32_eager_best]] | [[TBD0332_VR200_N32_eager_x_best]] | [[TBD0332_VR200_N32_eager_cublas]] | [[TBD0332_VR200_N32_eager_x_cublas]] | [[TBD0332_VR200_N32_eager_cudnn]] | [[TBD0332_VR200_N32_eager_x_cudnn]] | [[TBD0332_VR200_N32_eager_cublaslt]] | [[TBD0332_VR200_N32_eager_x_cublaslt]] |
+| VR200 | `7168 -> 32` | CUDA graph | [[TBD0332_VR200_N32_graph_cake]] | [[TBD0332_VR200_N32_graph_best]] | [[TBD0332_VR200_N32_graph_x_best]] | [[TBD0332_VR200_N32_graph_cublas]] | [[TBD0332_VR200_N32_graph_x_cublas]] | [[TBD0332_VR200_N32_graph_cudnn]] | [[TBD0332_VR200_N32_graph_x_cudnn]] | [[TBD0332_VR200_N32_graph_cublaslt]] | [[TBD0332_VR200_N32_graph_x_cublaslt]] |
+| VR200 | `7168 -> 896` | eager | [[TBD0332_VR200_N896_eager_cake]] | [[TBD0332_VR200_N896_eager_best]] | [[TBD0332_VR200_N896_eager_x_best]] | [[TBD0332_VR200_N896_eager_cublas]] | [[TBD0332_VR200_N896_eager_x_cublas]] | [[TBD0332_VR200_N896_eager_cudnn]] | [[TBD0332_VR200_N896_eager_x_cudnn]] | [[TBD0332_VR200_N896_eager_cublaslt]] | [[TBD0332_VR200_N896_eager_x_cublaslt]] |
+| VR200 | `7168 -> 896` | CUDA graph | [[TBD0332_VR200_N896_graph_cake]] | [[TBD0332_VR200_N896_graph_best]] | [[TBD0332_VR200_N896_graph_x_best]] | [[TBD0332_VR200_N896_graph_cublas]] | [[TBD0332_VR200_N896_graph_x_cublas]] | [[TBD0332_VR200_N896_graph_cudnn]] | [[TBD0332_VR200_N896_graph_x_cudnn]] | [[TBD0332_VR200_N896_graph_cublaslt]] | [[TBD0332_VR200_N896_graph_x_cublaslt]] |
+
+*Table: medians of 21 paired rounds with a cold L2 per GPU, row and launch mode ([[TBD0332_SPEED_CAPTION]]: driver,
+CUDA toolkit, PyTorch, cuBLAS / cuBLASLt version and the cuDNN frontend commit).  A library outside the naive BF16
+tier is shown for information only and marked; it is never the fastest library of the row.  Up to version 0.3.30 this
+package refused these calls; the non-deterministic package runs the same programs.*
+
+A row where Cake is slower than cuBLAS or than the fastest library in the tier stays an open optimization item:
+[[TBD0332_OPEN_ITEMS]].
 
 CUDA Graphs: prepare outside capture and replay the prepared launch
 (`*_prepare` once, `launch` many times).  The convenience entry points
