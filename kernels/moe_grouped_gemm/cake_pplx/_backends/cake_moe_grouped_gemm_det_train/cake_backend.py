@@ -95,6 +95,23 @@ tables above), so the chunks give the bits of one launch of the stage over the
 whole call (the tests force chunks where one launch fits and compare the
 bits).  A call within the span launches and binds as before.
 
+Output alignment.  A program stores ``out`` in vectors of up to 32 bytes
+(``st.global.v8.b32``; ``float4`` stores, ``red.global.v4.f32`` and the TMA
+stores: 16 bytes), which need the base of ``out`` and each of its pitches (the
+row pitch; the expert pitch of a weight gradient) aligned to the vector's
+bytes.  :func:`build_store_bytes` reads the widest store of each build from its
+kernel source as ``build.json`` compiles it (its ``-D`` flags and its
+architecture; ``C_STORE_MAX`` when it cannot tell).  An overwrite whose ``out``
+is less aligned than one of its bound stages needs (:func:`stage_store_bytes`,
+:func:`_out_aligned`) is prepared into a contiguous scratch of the shape and
+dtype of ``out`` (its stage, plan and bits are those of a contiguous ``out``;
+the launch's ``copy_from``), and the launch then copies the scratch into
+``out`` on the same stream: a weight gradient whole with ``out.copy_``, a
+forward or data gradient by the rows of its row table only (``_RowCopy``: two
+atomic integer reductions that leave every other element of ``out`` as it is,
+so slices of disjoint rows may still share an ``out``).  The accumulate builds
+need ``ACC_ALIGN`` (accumulate mode).  An aligned ``out`` binds as before.
+
 Program choice.  ``fwd`` and ``dgrad`` launch the 512-column output tile (the
 route's ``main_wide`` stage) when the output columns are a multiple of
 ``wide_block_n`` and the architecture is listed in ``wide_fwd_archs`` /
@@ -308,14 +325,17 @@ every CUDA graph replay.
 
 from __future__ import annotations
 
+import ast
 import functools
 import inspect
 import math
+import operator
 import os
+import re
 import sys
 import threading
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -327,6 +347,7 @@ from .cake_build import (
     _local_cuda_version,
     _version,
     libraries_by_name,
+    manifest,
     prebuilt_path,
 )
 from .cake_jit import (
@@ -371,6 +392,76 @@ ACCUMULATE_MODES = ("off", "fused", "composed")
 # The once-per-process warnings of this module that were issued (the composed route taken because an
 # accumulate build cannot load, or for the alignment).
 _WARNED: set[str] = set()
+# Output alignment (module docstring): the widest global store PTX has (``st.global.v8.b32``,
+# ``st.global.v4.b64``), the store width taken for a build whose kernel source cannot be read or holds no store.
+C_STORE_MAX = 32
+# Bytes of one element of a PTX type qualifier (``.b32``, ``.f16x2``, ...).
+_PTX_TYPE_BYTES = {
+    **dict.fromkeys(("b8", "u8", "s8"), 1),
+    **dict.fromkeys(("b16", "u16", "s16", "f16", "bf16"), 2),
+    **dict.fromkeys(("b32", "u32", "s32", "f32", "f16x2", "bf16x2"), 4),
+    **dict.fromkeys(("b64", "u64", "s64", "f64"), 8),
+    "b128": 16,
+}
+# Bytes of the C++ types a kernel stores through a cast pointer (``*reinterpret_cast<float4*>(p) = v``); a
+# type not listed counts as ``C_STORE_MAX``.
+_CXX_TYPE_BYTES = {
+    **dict.fromkeys(("char", "signed char", "unsigned char", "int8_t", "uint8_t"), 1),
+    **dict.fromkeys(
+        ("short", "unsigned short", "int16_t", "uint16_t", "__half", "__nv_bfloat16"), 2
+    ),
+    **dict.fromkeys(
+        (
+            "int",
+            "unsigned",
+            "unsigned int",
+            "int32_t",
+            "uint32_t",
+            "float",
+            "__half2",
+            "__nv_bfloat162",
+        ),
+        4,
+    ),
+    **dict.fromkeys(
+        (
+            "long long",
+            "unsigned long long",
+            "int64_t",
+            "uint64_t",
+            "double",
+            "int2",
+            "uint2",
+        ),
+        8,
+    ),
+    **dict.fromkeys(("float2",), 8),
+    **dict.fromkeys(
+        ("int4", "uint4", "float4", "double2", "longlong2", "ulonglong2"), 16
+    ),
+}
+# The PTX state spaces; a write to one other than global (or to the generic space) never writes C.
+_PTX_SPACES = ("global", "shared", "local", "param", "const")
+# The names the package's builds never define (the device pass of nvcc on Linux).
+_UNDEFINED_MACROS = frozenset({"__CUDACC_RTC__", "_MSC_VER"})
+# The prefix of the package's own macros (``CAKE_WGRAD_OUT``, ...): defined only by a build's flags or its source.
+_PACKAGE_MACRO_PREFIX = "CAKE_"
+_PTX_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+_PTX_WRITE = re.compile(
+    r"(?<![\w.])(st|red|atom|multimem\.st|multimem\.red|cp\.async\.bulk|cp\.reduce\.async\.bulk)((?:\.[\w:]+)+)"
+)
+_CXX_CAST = re.compile(r"reinterpret_cast<\s*((?:[A-Za-z_]\w*\s*)+?)\s*\*\s*>\s*\(")
+_CXX_STORE_AFTER = re.compile(r"\s*(?:\[[^\[\]]*\]\s*)?=(?!=)")
+_DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\s*(.*?)\s*$")
+_DEFINE_FLAG = re.compile(r"^-D([A-Za-z_]\w*)(?:=(.*))?$")
+_CONDITION_TOKEN = re.compile(
+    r"\s*(\|\||&&|==|!=|<=|>=|0[xX][0-9a-fA-F]+|\d+|[A-Za-z_]\w*|[()!<>+\-*/%])"
+)
+# The package directory, whose ``csrc`` holds the kernel sources ``build.json`` lists.
+_PACKAGE_DIR = Path(__file__).parent
+# The words of a forward or data gradient's row copy (``_RowCopy``), widest first: the first whose bytes
+# divide the base, the row pitch and the row bytes of ``out`` (``_row_word``).
+_ROW_WORDS = (torch.int64, torch.int32, torch.int16)
 
 
 # ---------------------------------------------------------------------------
@@ -1982,6 +2073,55 @@ class _RowChunkTable:
 
 
 @dataclass(frozen=True)
+class _RowCopy:
+    """The row copy of a forward or data gradient whose ``out`` its stage cannot store to (module docstring,
+    output alignment).  The bound program wrote ``scratch`` (contiguous, the shape of ``out``); :meth:`copy`
+    writes the rows of the caller's row table (``[0, offs[E - 1])`` of an ``[E]`` table, ``[m_indptr[0],
+    m_indptr[E])`` of an ``m_indptr``, ``lead``) of ``scratch`` into ``out`` on the current stream and leaves
+    every other element of ``out`` as it is, as the stage does: no host read.  Two atomic reductions
+    over the rows of ``out`` viewed as integer words (``scatter_reduce_``; the widest word ``out`` is
+    aligned to, ``_row_word``) do it: the least word into the rows of the table and the largest word
+    (no change) into the others, then the scratch's words into the rows of the table and the least
+    word (no change) into the others.  An element outside
+    the table's rows is only reduced with a word that leaves it, so slices of disjoint rows may write one
+    ``out``, also from different streams (module docstring, row tables)."""
+
+    table: torch.Tensor = field(repr=False)
+    lead: bool
+    scratch: torch.Tensor = field(repr=False)
+    # [rows, 1]: each row's index (int64), whether a row is outside the table's rows and a scratch of
+    # that test (bool), the word of the first reduction (``_row_word`` of ``out``).
+    rows: torch.Tensor = field(repr=False)
+    outside: torch.Tensor = field(repr=False)
+    above: torch.Tensor = field(repr=False)
+    words: torch.Tensor = field(repr=False)
+
+    def copy(self, out: torch.Tensor) -> None:
+        # Buffers prepared under inference mode are written in inference mode, ``out`` as the composed add
+        # writes it (CakeMoE*Launch.launch).
+        mode = torch.inference_mode if self.rows.is_inference() else torch.no_grad
+        with mode():
+            end = self.table[-1:]
+            if self.lead:
+                torch.lt(self.rows, self.table[:1], out=self.outside)
+                torch.ge(self.rows, end, out=self.above)
+                self.outside.logical_or_(self.above)
+            else:
+                torch.ge(self.rows, end, out=self.outside)
+            word = torch.iinfo(self.words.dtype)
+            self.words.fill_(word.min)
+            self.words.masked_fill_(self.outside, word.max)
+            scratch = self.scratch.view(self.words.dtype)
+            scratch.masked_fill_(self.outside, word.min)
+        mode = torch.inference_mode if out.is_inference() else torch.no_grad
+        with mode():
+            target = out.view(self.words.dtype)
+            index = self.rows.expand(target.shape)
+            target.scatter_reduce_(0, index, self.words.expand(target.shape), "amin")
+            target.scatter_reduce_(0, index, scratch, "amax")
+
+
+@dataclass(frozen=True)
 class CakeMoEGroupedGemmDetLaunch:
     """One prepared ragged grouped GEMM.
 
@@ -2043,6 +2183,15 @@ class CakeMoEGroupedGemmDetLaunch:
     after a launch on another stream it must be kept alive until that launch
     completes (the buffers are allocated on the stream current at the
     preparation, with no ``record_stream``).
+
+    An ``out`` that a bound stage cannot store to (module docstring, output
+    alignment) is written through ``copy_from``, a contiguous scratch of its
+    shape and dtype that the bound programs write, as a contiguous ``out``
+    would be: the launch then copies the scratch into ``out`` on the same
+    stream, outside autograd, with ``out.copy_`` (a weight gradient) or with
+    ``row_copy`` (a forward or data gradient: the rows of the row table only).
+    The scratch and the row copy's buffers are owned by the prepared launch
+    (``workspaces``), with the rules of the composed scratch above.
     """
 
     op: str
@@ -2062,6 +2211,11 @@ class CakeMoEGroupedGemmDetLaunch:
     add_from: Optional[torch.Tensor] = field(default=None, repr=False)
     # Fused accumulate: the programs wrote ``out`` in place; bump its version counter after the launch.
     bump_version: bool = False
+    # An ``out`` a bound stage cannot store to (module docstring, output alignment): the contiguous scratch
+    # the bound programs write, copied into ``out`` after them (by ``row_copy`` for a forward or data
+    # gradient, else with ``out.copy_``); None otherwise.
+    copy_from: torch.Tensor | None = field(default=None, repr=False)
+    row_copy: _RowCopy | None = field(default=None, repr=False)
     # A wide forward or data gradient: the row table of each row chunk, written before the launches.
     row_tables: tuple[_RowChunkTable, ...] = field(default=(), repr=False)
 
@@ -2106,6 +2260,12 @@ class CakeMoEGroupedGemmDetLaunch:
             mode = torch.inference_mode if self.out.is_inference() else torch.no_grad
             with mode():
                 self.out.add_(self.add_from)
+        elif self.row_copy is not None:
+            self.row_copy.copy(self.out)
+        elif self.copy_from is not None:
+            mode = torch.inference_mode if self.out.is_inference() else torch.no_grad
+            with mode():
+                self.out.copy_(self.copy_from)
         elif self.bump_version and not self.out.is_inference():
             _increment_version(self.out)
         return self.out
@@ -2284,6 +2444,7 @@ def _finish(
     add_from: Optional[torch.Tensor] = None,
     bump_version: bool = False,
     row_tables: tuple[_RowChunkTable, ...] = (),
+    copy_from: torch.Tensor | None = None,
 ) -> CakeMoEGroupedGemmDetLaunch:
     return CakeMoEGroupedGemmDetLaunch(
         op=op,
@@ -2298,6 +2459,49 @@ def _finish(
         add_from=add_from,
         bump_version=bump_version,
         row_tables=row_tables,
+        copy_from=copy_from,
+    )
+
+
+def _row_word(out: torch.Tensor) -> torch.dtype:
+    """The widest word of ``_ROW_WORDS`` whose bytes divide the base, the row pitch, the row bytes and the
+    storage offset of ``out``: the word its row copy reduces (``_RowCopy``; fewer, wider atomics)."""
+    size = out.element_size()
+    for word in _ROW_WORDS:
+        width = word.itemsize
+        fits = int(out.shape[1]) * size % width == 0
+        fits = fits and int(out.storage_offset()) * size % width == 0
+        if fits and _out_aligned(out, width):
+            return word
+    return torch.int16
+
+
+def _row_copied(
+    launch: CakeMoEGroupedGemmDetLaunch,
+    out: torch.Tensor,
+    table: torch.Tensor,
+    lead: bool,
+) -> CakeMoEGroupedGemmDetLaunch:
+    """``launch``, prepared into a contiguous scratch (its ``out``), with the caller's ``out`` and the row
+    copy of the scratch into it (module docstring, output alignment; ``_RowCopy``)."""
+    scratch = launch.out
+    rows = int(scratch.shape[0])
+    copy = _RowCopy(
+        table=table,
+        lead=lead,
+        scratch=scratch,
+        rows=torch.arange(rows, dtype=torch.int64, device=out.device).unsqueeze(1),
+        outside=torch.empty(rows, 1, dtype=torch.bool, device=out.device),
+        above=torch.empty(rows, 1, dtype=torch.bool, device=out.device),
+        words=torch.empty(rows, 1, dtype=_row_word(out), device=out.device),
+    )
+    buffers = (scratch, copy.rows, copy.outside, copy.above, copy.words)
+    return replace(
+        launch,
+        out=out,
+        workspaces=(*launch.workspaces, *buffers),
+        copy_from=scratch,
+        row_copy=copy,
     )
 
 
@@ -2388,6 +2592,13 @@ def _prepare_row_op(
     )
     if sum_m == 0:
         return _finish(op, name, plan, out, (), [], [])
+    if not _out_aligned(out, stage_store_bytes(bound, stage, arch)):
+        # An out the stage cannot store to (module docstring, output alignment): the call into a
+        # contiguous scratch (its stage, plan and bits), whose launch copies the rows of the row table
+        # into out.
+        scratch = torch.empty(sum_m, out_cols, dtype=torch.bfloat16, device=device)
+        launch = _prepare_row_op(op, a, w, table, scratch)
+        return _row_copied(launch, out, table, m_begin is not None)
     if wide:
         return _prepare_row_chunks(
             op,
@@ -2620,6 +2831,281 @@ def _check_accumulate_out(
                 f"{entry}: out shares memory with {name}; accumulate=True writes out while the "
                 f"kernel reads {name}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Output alignment: the store width of a build (module docstring)
+# ---------------------------------------------------------------------------
+
+
+def _condition(expression: str, defines: dict[str, str]) -> bool | None:
+    """The value of a preprocessor condition (integers, names of ``defines``, ``defined``, ``!``, ``&&``,
+    ``||``, comparisons and arithmetic), or None when it reads a name whose value is not known."""
+    tokens: list[str] = []
+    position = 0
+    while position < len(expression):
+        match = _CONDITION_TOKEN.match(expression, position)
+        if match is None:
+            if expression[position:].strip():
+                return None
+            break
+        tokens.append(match.group(1))
+        position = match.end()
+    words: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "defined":
+            name_at = (
+                index + 2
+                if index + 1 < len(tokens) and tokens[index + 1] == "("
+                else index + 1
+            )
+            if name_at >= len(tokens):
+                return None
+            name = tokens[name_at]
+            if name in defines:
+                words.append("1")
+            elif name in _UNDEFINED_MACROS or name.startswith(_PACKAGE_MACRO_PREFIX):
+                words.append("0")
+            else:
+                return None
+            index = name_at + (2 if name_at == index + 2 else 1)
+            continue
+        if token[0].isalpha() or token[0] == "_":
+            if token in defines:
+                value = defines[token].strip().rstrip("uUlL")
+                try:
+                    words.append(str(int(value, 0)))
+                except ValueError:
+                    return None
+            elif token in _UNDEFINED_MACROS or token.startswith(_PACKAGE_MACRO_PREFIX):
+                words.append("0")
+            else:
+                return None
+        elif token[0].isdigit():
+            words.append(str(int(token.rstrip("uUlL"), 0)))
+        else:
+            words.append(
+                {"&&": " and ", "||": " or ", "!": " not ", "/": "//"}.get(token, token)
+            )
+        index += 1
+    try:
+        value = _integer_expression(ast.parse("".join(words).strip(), mode="eval").body)
+    except (SyntaxError, ValueError, ZeroDivisionError):
+        return None
+    return None if value is None else bool(value)
+
+
+def _integer_expression(node: ast.AST) -> int | None:
+    """The value of an integer expression of ``ast`` nodes (constants, ``not`` / ``and`` / ``or``, unary minus,
+    ``+ - * // %`` and comparisons); None for any other node."""
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.USub)):
+        value = _integer_expression(node.operand)
+        if value is None:
+            return None
+        return int(not value) if isinstance(node.op, ast.Not) else -value
+    if isinstance(node, ast.BoolOp):
+        values = [_integer_expression(item) for item in node.values]
+        if any(value is None for value in values):
+            return None
+        return int(all(values) if isinstance(node.op, ast.And) else any(values))
+    operations = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+    }
+    if isinstance(node, ast.BinOp) and type(node.op) in operations:
+        left, right = _integer_expression(node.left), _integer_expression(node.right)
+        if left is None or right is None:
+            return None
+        return operations[type(node.op)](left, right)
+    comparisons = {
+        ast.Eq: operator.eq,
+        ast.NotEq: operator.ne,
+        ast.Lt: operator.lt,
+        ast.LtE: operator.le,
+        ast.Gt: operator.gt,
+        ast.GtE: operator.ge,
+    }
+    if isinstance(node, ast.Compare) and all(
+        type(op) in comparisons for op in node.ops
+    ):
+        values = [_integer_expression(node.left)] + [
+            _integer_expression(item) for item in node.comparators
+        ]
+        if any(value is None for value in values):
+            return None
+        return int(
+            all(
+                comparisons[type(op)](a, b)
+                for op, a, b in zip(node.ops, values, values[1:])
+            )
+        )
+    return None
+
+
+def _live_source(text: str, defines: dict[str, str]) -> str:
+    """The lines of a translation unit the preprocessor keeps under ``defines`` (``#if`` / ``#ifdef`` /
+    ``#ifndef`` / ``#elif`` / ``#else`` / ``#endif``; the object-like ``#define`` / ``#undef`` of the kept
+    lines update ``defines``).  Every branch of a condition :func:`_condition` cannot evaluate is kept."""
+    kept: list[str] = []
+    # One entry per open conditional: whether its enclosing region is kept, and whether one of its branches
+    # was taken so far (True / False; None when that is not known).
+    stack: list[list[Any]] = []
+    live = True
+    for line in text.splitlines():
+        match = _DIRECTIVE.match(line)
+        if match is None:
+            if live:
+                kept.append(line)
+            continue
+        word, rest = match.group(1), match.group(2)
+        if word in ("if", "ifdef", "ifndef"):
+            if word == "if":
+                value = _condition(rest, defines)
+            else:
+                name = rest.split()[0] if rest.split() else ""
+                known = (
+                    name in defines
+                    or name in _UNDEFINED_MACROS
+                    or name.startswith(_PACKAGE_MACRO_PREFIX)
+                )
+                value = None if not known else (name in defines) == (word == "ifdef")
+            stack.append([live, value])
+            live = live and value is not False
+        elif word in ("elif", "else") and stack:
+            outer, taken = stack[-1]
+            value = _condition(rest, defines) if word == "elif" else True
+            if taken is True:
+                value = False
+            elif taken is None or value is None:
+                value = None
+            stack[-1][1] = (
+                True
+                if taken is True
+                else None
+                if taken is None or value is None
+                else value
+            )
+            live = outer and value is not False
+        elif word == "endif" and stack:
+            live = stack.pop()[0]
+        elif live and word == "define":
+            name, _, value = rest.partition(" ")
+            if name and "(" not in name:
+                defines[name] = value.strip() or "1"
+        elif live and word == "undef":
+            defines.pop(rest.strip(), None)
+    return "\n".join(kept)
+
+
+def _ptx_write_bytes(operation: str, qualifiers: list[str]) -> int:
+    """Bytes one PTX instruction writes to global memory at a time: a store, reduction or atomic of the
+    global (or generic) space (its vector lanes times its type's bytes), a bulk or TMA copy into global
+    memory (16, the alignment it needs); 0 for every other space, a load or a wait."""
+    spaces = [q.split("::")[0] for q in qualifiers if q.split("::")[0] in _PTX_SPACES]
+    if operation.endswith("bulk"):
+        # cp.async.bulk / cp.reduce.async.bulk: the first space named is the destination.
+        return (
+            16
+            if spaces and spaces[0] == "global" and "prefetch" not in qualifiers
+            else 0
+        )
+    if "async" in qualifiers or any(space != "global" for space in spaces):
+        return 0
+    lanes = next((int(q[1:]) for q in qualifiers if re.fullmatch(r"v\d+", q)), 1)
+    size = next(
+        (_PTX_TYPE_BYTES[q] for q in reversed(qualifiers) if q in _PTX_TYPE_BYTES), None
+    )
+    return C_STORE_MAX if size is None else lanes * size
+
+
+def _cxx_write_bytes(text: str) -> int:
+    """The widest C++ store through a cast pointer in ``text`` (``*reinterpret_cast<T*>(p) = v`` or
+    ``reinterpret_cast<T*>(p)[i] = v``): the bytes of ``T``."""
+    widest = 0
+    for match in _CXX_CAST.finditer(text):
+        depth, end = 0, -1
+        for at in range(match.end() - 1, min(len(text), match.end() + 4000)):
+            depth += {"(": 1, ")": -1}.get(text[at], 0)
+            if depth == 0:
+                end = at
+                break
+        if end < 0:
+            continue
+        after = _CXX_STORE_AFTER.match(text, end + 1)
+        if after is None:
+            continue
+        deref = text[max(0, match.start() - 8) : match.start()].rstrip().endswith("*")
+        if deref or "[" in after.group(0):
+            name = " ".join(match.group(1).split())
+            widest = max(widest, _CXX_TYPE_BYTES.get(name, C_STORE_MAX))
+    return widest
+
+
+@functools.cache
+def build_store_bytes(name: str) -> int:
+    """The bytes the build ``name`` (a ``build.json`` entry) writes to global memory at a time: the widest
+    global store, reduction or atomic, bulk or TMA copy into global memory, or C++ store through a cast
+    pointer in its kernel source (the ``*_kernel.cu`` sources of the entry) as the build compiles it (the
+    ``-D`` defines of the architecture's and the entry's nvcc flags, ``__CUDA_ARCH__`` of its architecture;
+    a condition this reader cannot evaluate keeps every branch).  ``C_STORE_MAX`` when the entry or a
+    source cannot be read, or no store is found.  The base and the pitches of an ``out`` the build writes
+    must be aligned to it (module docstring, output alignment)."""
+    entry = libraries_by_name().get(name)
+    if entry is None:
+        return C_STORE_MAX
+    arch = entry["arch"]
+    defines = {
+        "__CUDACC__": "1",
+        "__NVCC__": "1",
+        "__CUDA_ARCH__": str(int(arch[3:6]) * 10),
+    }
+    for flag in [*manifest()["arch_flags"].get(arch, []), *entry["nvcc_flags"]]:
+        match = _DEFINE_FLAG.match(flag)
+        if match:
+            defines[match.group(1)] = "1" if match.group(2) is None else match.group(2)
+    sources = [s for s in entry["sources"] if s.endswith("_kernel.cu")] or list(
+        entry["sources"]
+    )
+    widest = 0
+    for relative in sources:
+        try:
+            text = (_PACKAGE_DIR / relative).read_text(encoding="utf-8")
+        except OSError:
+            return C_STORE_MAX
+        live = _live_source(text, dict(defines))
+        for literal in _PTX_STRING.finditer(live):
+            for write in _PTX_WRITE.finditer(literal.group(1)):
+                qualifiers = write.group(2).split(".")[1:]
+                widest = max(widest, _ptx_write_bytes(write.group(1), qualifiers))
+        widest = max(widest, _cxx_write_bytes(live))
+    return widest or C_STORE_MAX
+
+
+def stage_store_bytes(name: str, stage: str, arch: str) -> int:
+    """:func:`build_store_bytes` of the build that ``stage`` of route ``name`` binds on ``arch``."""
+    binding = stage_binding(name, stage, arch)
+    return build_store_bytes(
+        library_name(binding["program"], arch, binding["specializations"])
+    )
+
+
+def _out_aligned(out: torch.Tensor, align: int) -> bool:
+    """Whether the base of ``out`` and the pitch of each of its dimensions but the last (the row pitch; the
+    expert pitch of a weight gradient) are ``align``-byte aligned: what a build that writes ``align`` bytes at
+    a time needs of ``out`` (module docstring, output alignment).  A meta tensor has no address: its storage
+    counts as aligned, its storage offset as the base."""
+    size = out.element_size()
+    base = int(out.storage_offset()) * size if out.is_meta else int(out.data_ptr())
+    return base % align == 0 and all(
+        int(stride) * size % align == 0 for stride in out.stride()[:-1]
+    )
 
 
 def _accumulate_aligned(out: torch.Tensor) -> bool:
@@ -2856,12 +3342,22 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     # The tensor the bound programs write: out (an overwrite, or the fused route adding in place), or on
     # the composed route a contiguous scratch of its dtype (allocated here, owned by the launch; from the
     # graph's pool when the preparation runs under capture).
-    add_from = None
+    add_from = copy_from = None
     target = out
     if mode == "composed":
         add_from = target = torch.empty(
             num_groups, n, k, dtype=out.dtype, device=device
         )
+    elif mode == "off":
+        # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
+        # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
+        need = stage_store_bytes(bound, queue_stage if queue else main_stage, arch)
+        if splits > 1:
+            need = max(need, stage_store_bytes(bound_reduce, TAIL_REDUCE, arch))
+        if not _out_aligned(out, need):
+            copy_from = target = torch.empty(
+                num_groups, n, k, dtype=out.dtype, device=device
+            )
     c_view = _span_view(target)
     main_kwargs = dict(
         A=g,
@@ -2916,6 +3412,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         workspaces,
         add_from=add_from,
         bump_version=mode == "fused",
+        copy_from=copy_from,
     )
 
 

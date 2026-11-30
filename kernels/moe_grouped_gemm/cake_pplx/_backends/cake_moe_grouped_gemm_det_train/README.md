@@ -33,7 +33,18 @@ Alignment: `fwd` needs `N % 256 == 0` and `K % 64 == 0`; `dgrad` needs
 `K % 256 == 0` and `N % 64 == 0`; `wgrad` needs `N % 256 == 0` and `K` a
 multiple of its k tile (256, or 512 when selected, see below). Outputs may be
 row-padded (any leading strides, unit stride along the last dimension); the
-padding is never written.
+padding is never written. An output may start at any address and have any
+row or expert pitch: the programs store it in vectors of 16 or 32 bytes (the
+widest store of each build, read from its kernel source), and an output less
+aligned than the bound programs need is written into a contiguous scratch that
+the launch copies into it (`copy_from`; for `fwd` / `dgrad` only the rows of
+the row table, so slices of disjoint rows may still share an output), with the
+bits of a contiguous output. The scratch has the size of the output (`sum_m`
+rows of its width for `fwd` / `dgrad`, `E x N x K` for `wgrad`, in its dtype)
+and lives as long as the prepared launch (in the graph's pool when prepared
+under capture): such a call needs that much more device memory than the same
+call into an aligned output. A tensor torch allocates is aligned; a view of
+one (a base offset, a column slice, a padded row) may not be.
 
 Numerics: fp32 tensor-core accumulation with one bf16 rounding at the store
 (the fp32 weight-gradient variant stores the accumulator); bitwise
