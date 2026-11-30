@@ -226,10 +226,16 @@ call (``wgrad_k512_rule``: the device's architecture and SM count, the output
 -- ``"bfloat16"`` / ``"float32"`` overwrite, ``"accumulate"`` for any call with
 ``accumulate=True`` -- a range of group counts and the rule's optional bounds on
 ``sum_m``, the mean rows per group, ``N`` and ``K``, read as a ``queue_walk``
-rule's), else the 256-wide tile.  It launches the
-wave-synchronised build (``main_wave``) from ``wave_sync_min_k`` on the
-architectures ``wave_sync_archs`` lists for its k tile, with the
-architecture's ``wave_sync_mode``; with the 512-wide k tile on the
+rule's), else the 256-wide tile; a float32 output (the overwrite and the FP32
+accumulate) of the small-M class (``wgrad_small_m``, on its ``archs``: fewer
+rows per group than that threshold but at least its ``min_rows_per_group``,
+``K`` a multiple of 512 from ``min_k`` to ``max_k``, ``N`` from ``min_n`` to
+``max_n`` and a group count in ``groups``) takes the 512-wide k tile too.  It
+launches the wave-synchronised build (``main_wave``) from ``wave_sync_min_k`` on
+the architectures ``wave_sync_archs`` lists for its k tile, with the
+architecture's ``wave_sync_mode``, except for a small-M class call on the
+512-wide k tile, or on the 256-wide k tile with at most the rule's
+``k256_max_out_elems`` output elements (``E * N * K``); with the 512-wide k tile on the
 architectures listed in ``k512_release_archs`` it launches the twin of that
 build that releases the accumulator in two halves (``main_halves`` /
 ``main_wave_halves``).  On the architectures of ``k256_tail_archs``
@@ -943,6 +949,61 @@ def wgrad_reduce_grid(
     return num_tail * (cluster_m // rows_per_cta)
 
 
+def wgrad_small_m(
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a weight gradient ``dW[e]`` (``N`` x ``K``) over ``sum_m`` rows in ``num_groups`` groups is
+    in the small-M class of ``wgrad_small_m`` (module docstring, program choice): its architecture is one of
+    the rule's ``archs`` (and of ``k512_archs``), ``K`` is a multiple of 512 from ``min_k`` to ``max_k``,
+    ``N`` is from ``min_n`` to ``max_n``, the group count lies in ``groups`` and the groups average at
+    least ``min_rows_per_group`` rows (``min_rows_per_group * E <= sum_m``) but fewer than the
+    architecture's ``k512_min_rows_per_group`` (``sum_m / E``, the rows where the production tile rule
+    keeps the 256-wide k tile); every end is included.  Its float32 output takes the 512-wide k tile
+    (:func:`select_wgrad_tile`); it launches without wave synchronisation where
+    :func:`wgrad_small_m_wave_free` holds (:func:`select_wgrad_stage`)."""
+    c = constants or host_plan_constants()
+    rule = c.get("wgrad_small_m")
+    if not rule or arch not in rule["archs"] or arch not in c["k512_archs"]:
+        return False
+    e = int(num_groups)
+    low, high = (int(v) for v in rule["groups"])
+    return (
+        1 <= e
+        and low <= e <= high
+        and k % 512 == 0
+        and int(rule["min_k"]) <= k <= int(rule["max_k"])
+        and int(rule["min_n"]) <= n <= int(rule["max_n"])
+        and int(rule["min_rows_per_group"]) * e <= sum_m
+        and sum_m / e < int(c["k512_min_rows_per_group"][arch])
+    )
+
+
+def wgrad_small_m_wave_free(
+    n: int,
+    k: int,
+    tile_k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a weight gradient of the small-M class (:func:`wgrad_small_m`) on the k tile ``tile_k``
+    launches without wave synchronisation: on the 512-wide k tile (its float32 output) always, on the
+    256-wide k tile (its bfloat16 output) when ``dW`` has at most the rule's ``k256_max_out_elems``
+    elements (``num_groups * n * k``)."""
+    c = constants or host_plan_constants()
+    if not wgrad_small_m(n, k, arch, sum_m, num_groups, c):
+        return False
+    if tile_k == 512:
+        return True
+    return int(num_groups) * n * k <= int(c["wgrad_small_m"]["k256_max_out_elems"])
+
+
 def select_wgrad_tile(
     k: int,
     arch: str,
@@ -950,16 +1011,25 @@ def select_wgrad_tile(
     num_groups: int,
     constants: Optional[dict[str, Any]] = None,
     *,
-    n: int | None = None,
+    n: int,
+    out_dtype: str,
     output: str | None = None,
     sm_count: int | None = None,
 ) -> int:
-    """The production k-tile rule for a weight gradient of shape ``(sum_m, num_groups, k)``:
-    the row threshold is the architecture's ``k512_min_rows_per_group``, except that a call a
-    ``k512_tile_rules`` rule names (:func:`wgrad_k512_rule`; it needs ``n``, ``output`` and
-    ``sm_count``, which the preparation passes) takes the 512-wide k tile below that threshold
-    too, where ``K`` is a multiple of 512 and the architecture is in ``k512_archs``."""
+    """The production k-tile rule for a weight gradient ``dW[e]`` (``n`` x ``k``) of shape
+    ``(sum_m, num_groups, k)`` into an output of ``out_dtype`` (``"bfloat16"`` / ``"float32"``; the FP32
+    accumulate plans as the float32 overwrite): the row threshold is the architecture's
+    ``k512_min_rows_per_group``; a float32 output of the small-M class (:func:`wgrad_small_m`) takes the
+    512-wide k tile below it, and so does a call a ``k512_tile_rules`` rule names
+    (:func:`wgrad_k512_rule`; it needs ``output`` and ``sm_count``, which the preparation passes),
+    where ``K`` is a multiple of 512 and the architecture is in ``k512_archs``."""
+    if out_dtype not in ("bfloat16", "float32"):
+        raise ValueError(
+            f"select_wgrad_tile: out_dtype must be 'bfloat16' or 'float32', got {out_dtype!r}"
+        )
     c = constants or host_plan_constants()
+    if out_dtype == "float32" and wgrad_small_m(n, k, arch, sum_m, num_groups, c):
+        return 512
     k512_archs = tuple(c["k512_archs"])
     min_rows = c["k512_min_rows_per_group"]
     rule = wgrad_k512_rule(
@@ -1725,15 +1795,19 @@ def select_wgrad_stage(
     *,
     sum_m: int,
     num_groups: int,
+    n: int,
 ) -> tuple[str, bool]:
     """``(main stage, wave)`` of weight-gradient route ``name`` (module docstring, program choice).
 
-    ``k`` is the weight-gradient ``K``, the columns of ``dW[e]`` and of ``x``; ``sum_m``
-    and ``num_groups`` are the routed rows and the groups they are split over."""
+    ``k`` is the weight-gradient ``K``, the columns of ``dW[e]`` and of ``x``; ``n`` is ``N``, the
+    rows of ``dW[e]`` (the columns of ``g``); ``sum_m`` and ``num_groups`` are the routed rows and
+    the groups they are split over.  A call of the small-M class launches without wave synchronisation
+    where :func:`wgrad_small_m_wave_free` holds."""
     c = constants or host_plan_constants()
     wave = (
         k >= int(c["wave_sync_min_k"])
         and arch in c["wave_sync_archs"][tile_k]
+        and not wgrad_small_m_wave_free(n, k, tile_k, arch, sum_m, num_groups, c)
         and stage_served(name, "main_wave", arch)
     )
     stage = "main_wave" if wave else "main"
@@ -4195,6 +4269,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         num_groups,
         c,
         n=n,
+        out_dtype=_DTYPE_NAMES[out_dtype],
         output="accumulate" if accumulate else _DTYPE_NAMES[out_dtype],
         sm_count=sm_count(device),
     )
@@ -4206,7 +4281,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         "wgrad", arch, out_dtype=_DTYPE_NAMES[out_dtype], tile_k=tile_k
     )
     main_stage, wave = select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=num_groups
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=num_groups, n=n
     )
     k256_tail = main_stage == "main_halves_k256t"
     # The k256-tail stage's split tail is the 256-wide k tile's: the tail-reduce

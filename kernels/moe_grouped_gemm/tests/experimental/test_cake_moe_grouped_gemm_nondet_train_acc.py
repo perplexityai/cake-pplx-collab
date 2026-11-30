@@ -416,7 +416,7 @@ def test_overwrite_routes_never_bind_an_acc_stage():
             for k in (1024, 2048, 6144):
                 for sum_m, groups in ((131072, 4), (131072, 32), (4096, 4)):
                     stage, _wave = cb.select_wgrad_stage(
-                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups
+                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups, n=4096
                     )
                     assert not stage.endswith(ACC), (name, arch, k, stage)
 
@@ -807,7 +807,7 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
     groups, rows, n, k, _skewed = COMPOSED_RULE_CALLS[0]
     name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
     stage, _wave = cb.select_wgrad_stage(
-        name, k, 512, arch, c, sum_m=rows, num_groups=groups
+        name, k, 512, arch, c, sum_m=rows, num_groups=groups, n=n
     )
     call = {
         "output": "bfloat16",
@@ -1028,7 +1028,13 @@ def test_preparation_refuses_an_architecture_in_both_tail_lists(arch, monkeypatc
     sizes = base.K512_E3
     for n, k in base.CHANGED_SHAPES:
         tile_k = cb.select_wgrad_tile(
-            k, arch, sum(sizes), len(sizes), HOST_PLAN_CONSTANTS
+            k,
+            arch,
+            sum(sizes),
+            len(sizes),
+            HOST_PLAN_CONSTANTS,
+            n=n,
+            out_dtype="bfloat16",
         )
         assert tile_k == 512, (n, k, tile_k)
         for out_dtype in (torch.bfloat16, torch.float32):
@@ -1055,7 +1061,9 @@ def test_preparation_refuses_a_two_launch_tail_without_a_tail_reduce_stage(
     _set_tail_lists(monkeypatch, arch, ordered=False, unordered=False)
     sizes = base.K512_E3
     n, k = 512, base._form_ks("main_halves")[0]
-    tile_k = cb.select_wgrad_tile(k, arch, sum(sizes), len(sizes), HOST_PLAN_CONSTANTS)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum(sizes), len(sizes), HOST_PLAN_CONSTANTS, n=n, out_dtype="bfloat16"
+    )
     assert tile_k == 512, (k, tile_k)
     for out_dtype in (torch.bfloat16, torch.float32):
         route = cake_jit.record_name(
@@ -1070,6 +1078,7 @@ def test_preparation_refuses_a_two_launch_tail_without_a_tail_reduce_stage(
             HOST_PLAN_CONSTANTS,
             sum_m=sum(sizes),
             num_groups=len(sizes),
+            n=n,
         )
         assert stage == "main_halves", stage
         g, x, offs, out = _meta_operands(sizes, n, k, out_dtype)
@@ -1108,6 +1117,7 @@ def test_preparation_refuses_a_one_launch_build_planned_as_two_launches(monkeypa
             HOST_PLAN_CONSTANTS,
             sum_m=sum(sizes),
             num_groups=len(sizes),
+            n=n,
         )
         assert stage == "main_halves_k256t", stage
         g, x, offs, out = _meta_operands(sizes, n, k, out_dtype)

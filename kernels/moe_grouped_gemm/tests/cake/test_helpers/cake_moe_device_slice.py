@@ -940,10 +940,12 @@ def wgrad_plan(
     takes on ``arch`` with ``sms`` SMs under the constants as set (the host's choice, before the
     queue walk)."""
     cb, c = P.cb, P.constants
-    tile_k = cb.select_wgrad_tile(k, arch, sum_m, groups, c)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum_m, groups, c, n=n, out_dtype=P.dtype_name(out_dtype)
+    )
     name = P.jit.record_name("wgrad", out_dtype=P.dtype_name(out_dtype), tile_k=tile_k)
     stage, _wave = cb.select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups, n=n
     )
     kwargs: dict[str, Any] = dict(
         sum_m=sum_m,

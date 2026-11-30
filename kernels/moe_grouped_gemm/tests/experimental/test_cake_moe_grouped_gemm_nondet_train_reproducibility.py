@@ -127,7 +127,9 @@ K256_TAIL_SIZES = [8192, 8191]
 # The 256-wide k tile's wave-synchronised weight gradient (``main_wave`` on the
 # architectures of ``wave_sync_archs[256]``, else ``main``), on row-padded operands.
 K256_WAVE_NK = (4096, 4096)
-K256_WAVE_SIZES = [2048] * 8
+K256_WAVE_SIZES = [2048, 2048] + [
+    512
+] * 6  # 896 rows per group: below the small-M class (wgrad_small_m)
 ROW_PAD = 256
 
 OPS = ("fwd", "dgrad", "wgrad")
@@ -991,6 +993,7 @@ def test_queue_rows_meet_the_naive_tier(label, output, record_property):
             arch,
             sum_m=sum(sizes),
             num_groups=len(sizes),
+            n=n,
         )
         fused = launch.plan["accumulate"] == "fused"
         kind = "accumulate" if fused else ("float32" if accumulate else output)

@@ -714,7 +714,12 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   and 152-SM sm_103a (about 2048 rows per group, below the threshold): there
   the 512-wide tile draws less energy per call and runs faster at the
   power-capped clock, and a `queue_walk` rule of the same call binds the
-  queue walk with k blocks fastest (below). The two tiles
+  queue walk with k blocks fastest (below). A float32 output (overwrite and
+  FP32 accumulate) of the small-M class (`wgrad_small_m`: an architecture of
+  the rule's `archs`, at least `min_rows_per_group` but fewer than
+  `k512_min_rows_per_group` rows per group, `K` a multiple of 512 from
+  `min_k` to `max_k`, `N` from `min_n` to `max_n`, a group count in `groups`)
+  takes 512 too; its bf16 output keeps 256. The two tiles
   are separate registered programs; the fp32 output is the compile-line
   specialization `-DCAKE_WGRAD_OUT=32` of the bf16 program.
 - Weight-gradient tail: the tiles of the last partial wave are split into
@@ -726,7 +731,10 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   (`wgrad_raster_rows`).
 - Weight-gradient wave sync: when `K` reaches `wave_sync_min_k` (the
   gate-up-shaped rows), `wave_sync_archs` lists the architecture for the
-  selected k tile and the route has a `main_wave` stage on it, the main kernel
+  selected k tile, the call is not a wave-free small-M call
+  (`wgrad_small_m_wave_free`: a small-M class call on the 512-wide k tile, or
+  on the 256-wide k tile with `dW` of at most `k256_max_out_elems` elements)
+  and the route has a `main_wave` stage on it, the main kernel
   is the wave-synchronized build, launched with the architecture's
   `wave_sync_mode` as `wave_mode`; otherwise the plain build (`wave_mode = 0`).
   Both builds give the same output bits for a given route.

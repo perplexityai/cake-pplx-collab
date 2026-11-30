@@ -716,12 +716,14 @@ def _accumulate_mode(t, main_grad):
     c = cb.host_plan_constants()
     e, n, k = (int(v) for v in main_grad.shape)
     sum_m = int(t["x"].shape[0])
-    tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum_m, e, c, n=n, out_dtype=DTYPE_NAMES[main_grad.dtype]
+    )
     name = cb.select_module(
         "wgrad", arch, out_dtype=DTYPE_NAMES[main_grad.dtype], tile_k=tile_k
     )
     stage, _wave = cb.select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
     return cb.wgrad_accumulate_mode(
         name,

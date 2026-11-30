@@ -130,7 +130,9 @@ CHANGED_SHAPES = ((7168, 1024), (4864, 1536))
 # The 256-wide k tile's wave-synchronised weight gradient (``main_wave`` where
 # ``wave_sync_archs[256]`` lists the architecture, sm_100a / sm_103a; ``main``
 # elsewhere): average rows below k512_min_rows_per_group, K >= wave_sync_min_k.
-K256_WAVE_SIZES = [2048] * 8
+K256_WAVE_SIZES = [2048, 2048] + [
+    512
+] * 6  # 896 rows per group: below the small-M class (wgrad_small_m)
 K256_WAVE_SHAPE = (4096, 4096)  # (N, K)
 ROW_PAD = 256  # extra columns of the wider tensors row-padded operands are cut from
 # extra columns of a row pitch no build takes: (cols + 4) BF16 elements, not a multiple of 16
@@ -499,12 +501,14 @@ def _wgrad_plan(sizes, n, k, arch, sm_count, out_dtype=torch.bfloat16):
     ``(N, K)`` on ``arch`` with ``sm_count`` SMs, under the constants as the test set them."""
     c = HOST_PLAN_CONSTANTS
     sum_m, e = sum(sizes), len(sizes)
-    tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum_m, e, c, n=n, out_dtype=DTYPE_NAMES[out_dtype]
+    )
     name = cake_jit.record_name(
         "wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=tile_k
     )
     stage, _wave = cb.select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
     plan = cb.plan_wgrad(
         sum_m=sum_m,
@@ -614,7 +618,9 @@ def test_plan_invariants(sm_count, sizes):
     atomic = c["atomic_tail_plan"]
     for arch in ("sm_100a", "sm_103a", "sm_107a"):
         for n, k in ((4096, 6144), (6144, 2048), (256, 256), (1536, 3072)):
-            tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
+            tile_k = cb.select_wgrad_tile(
+                k, arch, sum_m, e, c, n=n, out_dtype="bfloat16"
+            )
             assert tile_k in (256, 512) and k % tile_k == 0
             for k256_tail in (False, True) if tile_k == 512 else (False,):
                 unordered = cb.wgrad_unordered_tail(tile_k, arch, c)
@@ -831,9 +837,15 @@ def test_program_choice_follows_the_host_plan_constants():
                     assert cake_jit.stage_served(name, "main_halves_k256t", arch)
                 for k, sum_m in ((min_k, 4096), (min_k // 2, EXPERT_ROWS)):
                     stage, wave = cb.select_wgrad_stage(
-                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=4
+                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=4, n=4096
                     )
-                    expect_wave = k >= min_k and arch in c["wave_sync_archs"][tile_k]
+                    expect_wave = (
+                        k >= min_k
+                        and arch in c["wave_sync_archs"][tile_k]
+                        and not cb.wgrad_small_m_wave_free(
+                            4096, k, tile_k, arch, sum_m, 4, c
+                        )
+                    )
                     assert wave == expect_wave, (name, arch, k)
                     if tile_k == 512 and arch in c["k512_release_archs"]:
                         assert "halves" in stage, (name, arch, stage)
@@ -849,10 +861,28 @@ def test_expert_rows_take_the_measured_wgrad_stage(arch, out_dtype):
     name = cake_jit.record_name("wgrad", out_dtype=out_dtype, tile_k=512)
     for groups in EXPERT_GROUPS:
         for k in (2048, 6144):
-            assert cb.select_wgrad_tile(k, arch, EXPERT_ROWS, groups, c) == 512
+            assert (
+                cb.select_wgrad_tile(
+                    k,
+                    arch,
+                    EXPERT_ROWS,
+                    groups,
+                    c,
+                    n=7168 - k // 2,
+                    out_dtype=out_dtype,
+                )
+                == 512
+            )
             k256t = arch == "sm_107a" and k == 2048 and groups in (4, 8, 16)
             stage, wave = cb.select_wgrad_stage(
-                name, k, 512, arch, c, sum_m=EXPERT_ROWS, num_groups=groups
+                name,
+                k,
+                512,
+                arch,
+                c,
+                sum_m=EXPERT_ROWS,
+                num_groups=groups,
+                n=7168 - k // 2,
             )
             base = "main_wave" if wave else "main"
             assert stage == ("main_halves_k256t" if k256t else f"{base}_halves"), (
@@ -1422,7 +1452,7 @@ def test_k512_tile_rules_bind_exactly_their_calls():
     range and only bounds of ``QUEUE_RULE_BOUNDS``.  ``select_wgrad_tile`` gives the
     512-wide k tile at each call of ``K512_TILE_CALLS`` (below
     ``k512_min_rows_per_group``) for the bfloat16 overwrite when the preparation's
-    ``n``, ``output`` and ``sm_count`` are passed, and the 256-wide tile without them,
+    ``output`` and ``sm_count`` are passed, and the 256-wide tile without them,
     for the float32 or accumulate output, on another SM count or architecture, and one
     step off any bound (``K512_TILE_STEPS``).  The selected stage there is
     ``main_halves``, which a ``queue_walk`` rule replaces with the queue walk with k
@@ -1442,15 +1472,17 @@ def test_k512_tile_rules_bind_exactly_their_calls():
     name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
     for arch, sms, groups, rows, n, k in K512_TILE_CALLS:
         assert rows / groups < int(c["k512_min_rows_per_group"][arch])
-        call = {"n": n, "output": "bfloat16", "sm_count": sms}
+        call = {"n": n, "out_dtype": "bfloat16", "output": "bfloat16", "sm_count": sms}
         assert cb.select_wgrad_tile(k, arch, rows, groups, c, **call) == 512
         rule = cb.wgrad_k512_rule(
             arch, sms, groups, "bfloat16", c, total_rows=rows, n=n, k=k
         )
         assert rule is not None, (arch, rows)
-        assert cb.select_wgrad_tile(k, arch, rows, groups, c) == 256
+        plain = {"n": n, "out_dtype": "bfloat16"}
+        assert cb.select_wgrad_tile(k, arch, rows, groups, c, **plain) == 256
         for output in ("float32", "accumulate"):
-            other = dict(call, output=output)
+            dtype = "float32" if output == "float32" else "bfloat16"
+            other = dict(call, output=output, out_dtype=dtype)
             assert cb.select_wgrad_tile(k, arch, rows, groups, c, **other) == 256
         for count in (132, 144, 148, 152, 160, 212):
             if count != sms:
@@ -1465,7 +1497,7 @@ def test_k512_tile_rules_bind_exactly_their_calls():
             got = cb.select_wgrad_tile(kk, arch, r, e, c, **other)
             assert got == 256, (arch, r, e, n + d_n, kk)
         stage, wave = cb.select_wgrad_stage(
-            name, k, 512, arch, c, sum_m=rows, num_groups=groups
+            name, k, 512, arch, c, sum_m=rows, num_groups=groups, n=n
         )
         assert (stage, wave) == ("main_halves", False), (arch, stage, wave)
         assert cake_jit.stage_served(name, stage, arch)
@@ -1481,7 +1513,7 @@ def test_k512_tile_rules_bind_exactly_their_calls():
     assert cb.wgrad_k512_rule("sm_103a", None, 64, "bfloat16", c, **call) is None
     assert cb.wgrad_k512_rule("sm_103a", 152, 64, None, c, **call) is None
     none = {**c, "k512_tile_rules": []}
-    call = {"n": 7168, "output": "bfloat16", "sm_count": 152}
+    call = {"n": 7168, "out_dtype": "bfloat16", "output": "bfloat16", "sm_count": 152}
     assert cb.select_wgrad_tile(2048, "sm_103a", 131073, 64, none, **call) == 256
 
 

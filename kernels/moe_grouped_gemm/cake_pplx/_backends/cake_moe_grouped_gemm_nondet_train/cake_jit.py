@@ -3375,6 +3375,34 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
         512: ["sm_100a", "sm_103a"],
     },
     "wave_sync_mode": {"sm_100a": 2, "sm_103a": 2},
+    # The small-M weight-gradient class (cake_backend.wgrad_small_m): on the
+    # architectures of "archs", a weight gradient whose K is a multiple of 512
+    # from "min_k" to "max_k", whose N is from "min_n" to "max_n", with a group
+    # count in "groups" and at least "min_rows_per_group" rows per group
+    # (min_rows_per_group * E <= sum_m) but fewer than the architecture's
+    # k512_min_rows_per_group (sum_m / E), every end included: its float32
+    # output (the overwrite and the FP32 accumulate, which then fuses where
+    # wgrad_accumulate_mode allows) takes the 512-wide k tile and launches
+    # without wave synchronisation; its bfloat16 output keeps the 256-wide k
+    # tile and launches without wave synchronisation when dW has at most
+    # "k256_max_out_elems" elements (E * N * K).
+    # Timed on B200 (sm_100a) and GB300 (sm_103a), back-to-back launches of
+    # each call for 4 s after the same warm-up, against the plan without the
+    # class (wave-synchronised 256-wide k tile): every timed class call was as
+    # fast or faster except the bfloat16 output of N 7168, K 7168 over 33
+    # groups (65537 rows), up to 4 % slower without wave synchronisation;
+    # k256_max_out_elems is the largest timed bfloat16 dW that was not slower
+    # (N 4096, K 7168, 32 groups).
+    "wgrad_small_m": {
+        "archs": ["sm_100a", "sm_103a"],
+        "min_k": 4096,
+        "max_k": 7168,
+        "min_n": 256,
+        "max_n": 7168,
+        "groups": [4, 64],
+        "min_rows_per_group": 1024,
+        "k256_max_out_elems": 939524096,
+    },
     "wave_sync_words": 2,
     "sched_words": 4224,
     "sched_rest": [0, 2147483648, 0],

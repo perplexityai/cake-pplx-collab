@@ -472,12 +472,14 @@ def _det_plan(sizes, n, k, arch, sms, out_dtype=torch.float32):
     overwrite's main stage (the queue walk where a ``queue_walk`` rule names the call)."""
     c = HOST_PLAN_CONSTANTS
     sum_m, e = sum(sizes), len(sizes)
-    tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum_m, e, c, n=n, out_dtype=DTYPE_NAMES[out_dtype]
+    )
     name = cake_jit.record_name(
         "wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=tile_k
     )
     stage, _wave = cb.select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
     k256_tail = stage == "main_halves_k256t"
     if cb.wgrad_queue_walk(
@@ -749,7 +751,7 @@ def test_overwrite_routes_never_bind_an_acc_stage():
             for k in (1024, 2048, 6144):
                 for sum_m, groups in ((131072, 4), (131072, 32), (4096, 4)):
                     stage, _wave = cb.select_wgrad_stage(
-                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups
+                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups, n=4096
                     )
                     assert not stage.endswith(ACC), (name, arch, k, stage)
 
