@@ -24089,7 +24089,10 @@ def test_gpu_0332_fp32_forward_rows_meet_the_naive_tier(row, record_property):
     assert cake_backend._k1_forward_program_of(X, W, out) is None, name
     assert cake_backend._k1_forward_knobs_of(X, W, out) == (), name
     prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
-    det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out)
+    facts = det_backend.device_facts(device)
+    det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(
+        X, W.t(), out, sm_count=facts.sm_count, l2_bytes=facts.l2_bytes, arch=facts.arch
+    )
     where = (name, arch, T, K, N, prepared.template)
     assert prepared.template == det.template, (where, det.template)
     assert det_backend.generated_program_available(device, prepared.template), where
