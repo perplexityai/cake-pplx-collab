@@ -31,7 +31,8 @@ empty problems launch nothing and return empty or zero-filled outputs; the launc
 synchronizing; a captured CUDA graph replays to the bits of the eager call; ``torch.use_deterministic_algorithms(True)``
 changes nothing; a forward launches the pair table only past 256 documents (its kernel builds the table of fewer);
 every backward path launches ``bwd_warp`` for more than ``bwd_warp_docs`` documents (16384) and for
-``bwd_warp_min_docs`` to ``bwd_warp_max_docs`` documents (15 to 32 on SM103), else ``bwd`` for
+``bwd_warp_min_docs`` to ``bwd_warp_max_docs`` documents (15 to 32 on SM103), but ``bwd_tail`` in its place for the
+documents of ``bwd_tail_range`` (65537 to 16777216 on SM100 / SM107, none on SM103), else ``bwd`` for
 more than ``bwd_small_docs`` documents (26 on SM100 / SM103, 125 on SM107) and at most ``bwd_max_docs`` (no bound on
 SM100 / SM103, 16384 on SM107), else ``bwd_small``, and every backward role gives the same bits;
 the autograd nodes save their inputs and the pair table only, compute only the requested gradients, read an incoming
@@ -636,7 +637,8 @@ TABLE_ROUTES = {
     ),
     "sm_107a": (
         (8193, 65536, ("pair_table_chunks1",)),
-        (65537, 16777216, ("pair_table_totals1", "pair_table_scan1")),
+        (65537, 4194304, ("pair_table_totals1", "pair_table_scan1")),
+        (4194305, 16777216, ("pair_table_totals8", "pair_table_scan8")),
     ),
 }
 
@@ -685,14 +687,40 @@ BWD_SMALL_DOCS = {"sm_100a": 26, "sm_103a": 26, "sm_107a": 125}
 BWD_MAX_DOCS = {"sm_100a": None, "sm_103a": None, "sm_107a": 16384}
 BWD_WARP_DOCS = {"sm_100a": 16384, "sm_103a": 16384, "sm_107a": 16384}
 BWD_WARP_RANGES = {"sm_100a": None, "sm_103a": (15, 32), "sm_107a": None}
-# Packs on either side of the documents bounds (14, 26, 32, 125 and 16384) and of the forward's fused bound (256
+# The documents of the launches of ``bwd_warp`` that run ``bwd_tail`` in its place: 65537 to 16777216 on sm_100a and
+# sm_107a; none on sm_103a, where no record serves the role.
+BWD_TAIL_RANGES = {"sm_100a": (65537, 16777216), "sm_103a": None, "sm_107a": (65537, 16777216)}
+# Packs on either side of the documents bounds (14, 26, 32, 125, 16384 and 65536) and of the forward's fused bound (256
 # documents), and at 40, 41, 1024 and 1025 documents: one document, 14, 15, 16, 26, 27, 32, 33, 40, 41, 124, 125,
-# 126, 256, 257, 1024, 1025, 16384, 16385 and 32769 documents of 0 to 6 tokens; and log-normal packs of 16383 to 65536
-# tokens on either side of the documents bounds (the role does not depend on the tokens).
+# 126, 256, 257, 1024, 1025, 16384, 16385, 32769, 65536 and 65537 documents of 0 to 6 tokens; and log-normal packs of
+# 16383 to 131072 tokens on either side of the documents bounds (the role does not depend on the tokens).
 BWD_BOUND_PACKS = (
     *(
         Pack((2, *(i * 5 % 7 for i in range(1, n))), f"S{n}")
-        for n in (1, 14, 15, 16, 26, 27, 32, 33, 40, 41, 124, 125, 126, 256, 257, 1024, 1025, 16384, 16385, 32769)
+        for n in (
+            1,
+            14,
+            15,
+            16,
+            26,
+            27,
+            32,
+            33,
+            40,
+            41,
+            124,
+            125,
+            126,
+            256,
+            257,
+            1024,
+            1025,
+            16384,
+            16385,
+            32769,
+            65536,
+            65537,
+        )
     ),
     *(
         Pack(lognormal_lengths(T, S, T + S))
@@ -707,6 +735,8 @@ BWD_BOUND_PACKS = (
             (32768, 16384),
             (32768, 16385),
             (65536, 16385),
+            (131072, 65536),
+            (131072, 65537),
         )
     ),
 )
@@ -715,7 +745,9 @@ BWD_BOUND_PACKS = (
 @pytest.mark.parametrize("pack", BWD_BOUND_PACKS, ids=[p.id for p in BWD_BOUND_PACKS])
 def test_every_backward_runs_the_role_of_its_documents(pack, launches) -> None:
     """A backward of ``S`` documents launches ``bwd_warp`` for ``S > bwd_warp_docs`` (16384) and for
-    ``bwd_warp_min_docs <= S <= bwd_warp_max_docs`` (15 to 32 on sm_103a), else ``bwd`` for
+    ``bwd_warp_min_docs <= S <= bwd_warp_max_docs`` (15 to 32 on sm_103a), ``bwd_tail`` in its place for
+    ``bwd_tail_min_docs <= S <= bwd_tail_max_docs`` (65537 to 16777216 on sm_100a / sm_107a, none on sm_103a), else
+    ``bwd`` for
     ``bwd_small_docs < S <= bwd_max_docs`` (26 on sm_100a / sm_103a and 125 on sm_107a; no bound on sm_100a / sm_103a
     and 16384 on sm_107a), else ``bwd_small``.  The rule holds on the three backward paths: the explicit backward
     without ``pair_offsets`` (after a pair table), with them (alone), and the autograd backward (alone, on its forward's
@@ -728,10 +760,12 @@ def test_every_backward_runs_the_role_of_its_documents(pack, launches) -> None:
     assert jit.bwd_max_docs(arch) == BWD_MAX_DOCS[arch]
     span = BWD_WARP_RANGES[arch]
     assert jit.bwd_warp_region(arch) == (*(span or (None, None)), BWD_WARP_DOCS[arch])
+    assert jit.bwd_tail_range(arch) == BWD_TAIL_RANGES[arch]
     high = BWD_MAX_DOCS[arch]
     role = "bwd" if BWD_SMALL_DOCS[arch] < pack.S and (high is None or pack.S <= high) else "bwd_small"
     if pack.S > BWD_WARP_DOCS[arch] or (span is not None and span[0] <= pack.S <= span[1]):
-        role = "bwd_warp"
+        tail = BWD_TAIL_RANGES[arch]
+        role = "bwd_tail" if tail is not None and tail[0] <= pack.S <= tail[1] else "bwd_warp"
     table_roles = _table_roles(arch, pack.S)
     forward = ["fwd"] if pack.S <= 256 else [*table_roles, "fwd_unfused"]
     x = make_inputs(pack, seed=59, device=device, layout="halves")
@@ -756,8 +790,9 @@ def test_every_backward_runs_the_role_of_its_documents(pack, launches) -> None:
         ("autograd dz", auto_dz, dz),
     ):
         assert_bitwise(got, want, f"{pack.id}: {name}")
-    served = [name for name in ("bwd", "bwd_small", "bwd_warp") if arch in jit.ROLE_ARCHES.get(name, jit.ARCHES)]
-    assert served == ["bwd", "bwd_small", "bwd_warp"]
+    backwards = ("bwd", "bwd_small", "bwd_warp", "bwd_tail")
+    served = [name for name in backwards if arch in jit.ROLE_ARCHES.get(name, jit.ARCHES)]
+    assert served == [name for name in backwards if name != "bwd_tail" or BWD_TAIL_RANGES[arch] is not None]
     for other in served:
         if other == role:
             continue
@@ -867,7 +902,9 @@ def test_a_device_of_capability_10_7_is_served(monkeypatch) -> None:
     """A device of capability (10, 7) is the delivered ``sm_107a`` target: ``build.json`` holds an ``sm_107a``
     library for every record that serves it, one per role served there, the forwards' being ``fwd_sm_107a`` and
     ``fwd_unfused_sm_107a`` and the backwards' ``bwd_sm_107a`` (for 126 to 16384 documents), ``bwd_warp_sm_107a``
-    (for more than 16384 only) and ``bwd_small_sm_107a`` (for the others; nothing is built or launched here)."""
+    (for 16385 to 65536), ``bwd_tail_sm_107a`` (for 65537 to 16777216, in place of ``bwd_warp_sm_107a``) and
+    ``bwd_small_sm_107a`` (for the others); no record serves ``fwd_wide`` there (nothing is built or launched
+    here)."""
     jit = _jit()
     path = Path(jit.__file__).parent / "build.json"
     if not path.is_file():
@@ -889,7 +926,10 @@ def test_a_device_of_capability_10_7_is_served(monkeypatch) -> None:
         "bwd",
         "bwd_small",
         "bwd_warp",
+        "bwd_tail",
         "pair_table_chunks1",
+        "pair_table_totals8",
+        "pair_table_scan8",
         "pair_table_totals1",
         "pair_table_scan1",
     ]
@@ -904,6 +944,9 @@ def test_a_device_of_capability_10_7_is_served(monkeypatch) -> None:
     assert jit.bwd_max_docs("sm_107a") == 16384
     assert jit.role_record("bwd_warp", "sm_107a") == "bwd_warp_sm_107a"
     assert jit.bwd_warp_region("sm_107a") == (None, None, 16384)
+    assert jit.role_record("bwd_tail", "sm_107a") == "bwd_tail_sm_107a"
+    assert jit.bwd_tail_range("sm_107a") == (65537, 16777216)
+    assert jit.fwd_wide_region("sm_107a") is None
     assert all(entry["gencode"] == "-gencode=arch=compute_107a,code=sm_107a" for entry in entries)
 
 
