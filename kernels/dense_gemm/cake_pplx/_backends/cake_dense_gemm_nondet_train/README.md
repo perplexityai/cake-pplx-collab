@@ -1644,12 +1644,10 @@ Every other row, architecture and SM count plans as in version 0.3.26.
 Version 0.3.32 keeps every table of this package.  A forward call with an FP32 output (`X[T, K] @ W[N, K].T`, both
 operands K-major) stays on the deterministic plan, with no knobs of this package, so it runs the two programs the
 deterministic package registers in its version 0.3.32 on `sm_100a`, `sm_103a` and `sm_107a` (see that package's
-README); up to version 0.3.30 such a call raised `NotImplementedError`.  Measured parts: B200, GB200, GB300 and VR200,
-where the `7168 -> 32` and `7168 -> 896` rows at 16380 tokens and the `6144 -> 576` row at 257 tokens meet the naive
-BF16 tier on five seeds, and the token-count sweep, CUDA graph replay and steady-state checks pass
-([[TBD0332_ND_TESTED_SUMMARY]]); no bit rule applies to this package.  The other parts of these architectures and the
-other forward shapes with an FP32 output run the same programs unmeasured.  Every other row, architecture and SM
-count plans as in version 0.3.30.
+README); up to version 0.3.30 such a call raised `NotImplementedError`.  Measured parts:
+[[TBD0332_ND_MEASURED_PARTS]].  [[TBD0332_ND_TESTED_RESULT]]  No bit rule applies to this package.  The other parts of
+these architectures and the forward shapes with an FP32 output other than the tested rows run the same programs
+unmeasured.  [[TBD0332_ND_EXISTING_ROWS]]
 
 ## Helpers of this package
 

@@ -446,8 +446,8 @@ knob-free `_w8`), and for `sm_107a` the start-path `_w8rel` / `_w8relf` and the 
 version 0.3.20 `_w8relf` and the 64-element 128 x 128 program, and no `sm_107a` rule names `_w8rel` (it runs
 there only when a caller forces its form, as `_w8relf` did up to version 0.3.19); every program the measured
 `sm_100a` / `sm_103a` rules name is registered, so the registry fallback
-serves a caller that forces a template no export generated and, from version 0.3.32, the forward shapes with an FP32
-output other than its two planned rows (below).  An entry point raises
+serves a caller that forces a template no export generated and, from version 0.3.32, a forward call with an FP32
+output whose own plan names a template no export generated (below).  An entry point raises
 `NotImplementedError` naming the missing instance for a template that no
 export has generated and for every template on a device whose architecture the
 registry does not list.
@@ -456,20 +456,22 @@ Version 0.3.32 registers the forward with an FP32 output (`X[T, K] @ W[N, K].T`,
 `out`) on `sm_100a`, `sm_103a` and `sm_107a`.  It adds two programs, each with a one-slot TMA store:
 `dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7` (the 128-column tile with the evict-first hint on `X`) and
 `dense_proj_det_gemm_kk_n256_f32_tma1_pro7` (the 256-column tile).  Up to version 0.3.30 a forward call with an FP32
-output raised `NotImplementedError` on every device.  At 16380 tokens the planner's own plan of `7168 -> 32` is the
-first program and that of `7168 -> 896` the second.  Every other forward shape with an FP32 output reaches one of the
-two through the registry fallback of the class (K-major operands, FP32 output, direct store); for example `7168 -> 32`
-below 16380 tokens plans the 128-column tile without the hint and falls back to the hinted program.  No table, rule or
-plan of another class changes.
+output raised `NotImplementedError` on every device.  Every forward shape with an FP32 output reaches one of the two
+programs, directly or through the registry fallback of the class (K-major operands, FP32 output, direct store).  On
+every part of the three architectures the planner's own plan is as follows.  For `7168 -> 896` it is the 256-column
+program at 1, 17, 129, 1001, 4100, 16379, 16380, 16381, 32736 and 32768 tokens.  For `7168 -> 32` it is the hinted
+program at 16379, 16380, 16381, 32736 and 32768 tokens; at 1, 17, 129, 1001 and 4100 tokens it is the 128-column tile
+without the hint, which no export generated, and the registry fallback serves the hinted program.  For `6144 -> 576`
+at 256, 257 and 258 tokens it is a 192-column tile, which no export generated, and the registry fallback serves the
+256-column program.  No planner table or rule changes.
 
-Measured parts: B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200
-(`sm_107a`, 212 SMs).  On each part, the two rows at 16380 tokens and the `6144 -> 576` row at 257 tokens meet the
-naive BF16 tier on five seeds and give one bit pattern run to run; the token-count sweep, CUDA graph replay and
-steady-state checks pass ([[TBD0332_TESTED_SUMMARY]]).  The other parts of these architectures (B300 and the 160-SM
-part of `sm_103a`; the 208-, 216- and 224-SM parts of `sm_107a`) run the same programs unmeasured: B300 is measured
-after this version (record only), and the 216-SM `sm_107a` part waits for its own measurement.  Every other forward
-shape with an FP32 output also runs these programs unmeasured.  The existing rows keep their plans and bits
-([[TBD0332_EXISTING_ROWS]]).
+Measured parts: [[TBD0332_MEASURED_PARTS]].  [[TBD0332_TESTED_RESULT]]  The other parts of these architectures (B300
+and the 160-SM part of `sm_103a`; the 208-, 216- and 224-SM parts of `sm_107a`) run the same programs unmeasured: B300
+is measured after this version (record only), and the 216-SM `sm_107a` part waits for its own measurement.  Every
+forward shape with an FP32 output other than the tested rows also runs these programs unmeasured, directly or through
+the registry fallback.  Speed is measured for the two rows at 16380 tokens only; `6144 -> 576`, which the registry
+fallback serves, is tested for the naive BF16 tier and its bits at 257 tokens, and its speed is not measured.
+[[TBD0332_EXISTING_ROWS]]
 
 Speed of the two rows at 16380 tokens (no speed gate).  Each cell gives the absolute time and, beside it, the speedup
 of Cake (library time / Cake time); the first two speedup columns are the fastest library within the naive BF16 tier
@@ -494,7 +496,7 @@ and cuBLAS.
 | VR200 | `7168 -> 896` | eager | [[TBD0332_VR200_N896_eager_cake]] | [[TBD0332_VR200_N896_eager_best]] | [[TBD0332_VR200_N896_eager_x_best]] | [[TBD0332_VR200_N896_eager_cublas]] | [[TBD0332_VR200_N896_eager_x_cublas]] | [[TBD0332_VR200_N896_eager_cudnn]] | [[TBD0332_VR200_N896_eager_x_cudnn]] | [[TBD0332_VR200_N896_eager_cublaslt]] | [[TBD0332_VR200_N896_eager_x_cublaslt]] |
 | VR200 | `7168 -> 896` | CUDA graph | [[TBD0332_VR200_N896_graph_cake]] | [[TBD0332_VR200_N896_graph_best]] | [[TBD0332_VR200_N896_graph_x_best]] | [[TBD0332_VR200_N896_graph_cublas]] | [[TBD0332_VR200_N896_graph_x_cublas]] | [[TBD0332_VR200_N896_graph_cudnn]] | [[TBD0332_VR200_N896_graph_x_cudnn]] | [[TBD0332_VR200_N896_graph_cublaslt]] | [[TBD0332_VR200_N896_graph_x_cublaslt]] |
 
-*Table: medians of 21 paired rounds with a cold L2 per GPU, row and launch mode ([[TBD0332_SPEED_CAPTION]]: driver,
+*Table: [[TBD0332_SPEED_TIMING_FORM]] per GPU, row and launch mode ([[TBD0332_SPEED_CAPTION]]: driver,
 CUDA toolkit, PyTorch, cuBLAS / cuBLASLt version and the cuDNN frontend commit).  A library outside the naive BF16
 tier is shown for information only and marked; it is never the fastest library of the row.  Up to version 0.3.30 this
 package refused these calls; the non-deterministic package runs the same programs.*
