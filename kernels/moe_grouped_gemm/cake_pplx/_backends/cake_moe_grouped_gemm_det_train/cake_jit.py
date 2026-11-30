@@ -3684,6 +3684,17 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # 3 s of back-to-back calls ran 2415 us on the 256-wide tile, 2319 us on
     # ``main_halves`` and 2299 us on the queue walk on GB300 (cuDNN 2368 us),
     # and 3135, 2984 and 2813 us on B200 (cuDNN 2879 us).
+    # Two more rules bind the bfloat16 overwrite of two small-M calls on 152-SM
+    # sm_103a (wgrad_small_m: their bfloat16 output keeps the 256-wide tile),
+    # each bound to exactly its timed call: N of 4096, K of 7168, 32 groups and
+    # 65536 rows, and N of 7168, K of 7168, 33 groups and 65537 rows (about
+    # 2048 and 1986 rows per group).  A ``queue_walk`` rule of each binds the
+    # queue walk in the plan's own tile order.  There too the 512-wide tile
+    # drew less energy per call and the power-capped clock ran higher: with
+    # the same 2 s matmul before every arm, 3 s of back-to-back calls ran 2223
+    # us on the queue walk against 2276 us on the 256-wide tile (cuDNN 2274
+    # us; 1500 against 1402 MHz) at N 4096, and 4031 against 4142 us (cuDNN
+    # 4089 us) at N 7168, where ``main_halves`` alone ran 4093 us.
     # Every other call keeps the row threshold.
     "k512_tile_rules": [
         {
@@ -3703,6 +3714,24 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "n": [7168, 7168],
             "k": [2048, 2048],
             "rows": [131072, 131073],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "outputs": ["bfloat16"],
+            "groups": [32, 32],
+            "n": [4096, 4096],
+            "k": [7168, 7168],
+            "rows": [65536, 65536],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "outputs": ["bfloat16"],
+            "groups": [33, 33],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+            "rows": [65537, 65537],
         },
     ],
     "wave_sync_min_k": 4096,
@@ -3876,6 +3905,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # before every arm it ran 2299 against 2319 us (GB300) and 2813 against
     # 2984 us (B200) per call (``k512_tile_rules``).  Calls outside these exact
     # shapes keep their stage.
+    # The two rules for N of 4096 with K of 7168, 32 groups and 65536 rows and
+    # for N of 7168 with K of 7168, 33 groups and 65537 rows (bfloat16, 152-SM
+    # sm_103a, no tile-order key: the plan's own order) bind the queue walk at
+    # the two small-M calls ``k512_tile_rules`` gives the 512-wide k tile.  At
+    # N 7168, at base clock, the queue walk took 1.024 times the GEMM cycles of
+    # the cuDNN grouped GEMM against 1.042 on the 256-wide tile, and with the
+    # same 2 s matmul before every arm it ran 4031 against 4093 us on
+    # ``main_halves``; at N 4096 the queue walk ran 2223 us (``main_halves``
+    # 2239 us in the earlier timing, the 256-wide tile 2276 to 2299 us).
+    # Calls outside these exact shapes keep their stage.
     "queue_walk": [
         {
             "arch": "sm_100a",
@@ -3942,6 +3981,26 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [2048, 2048],
             "rows": [327680, 327680],
             "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [32, 32],
+            "n": [4096, 4096],
+            "k": [7168, 7168],
+            "rows": [65536, 65536],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [33, 33],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+            "rows": [65537, 65537],
         },
         {
             "arch": "sm_100a",

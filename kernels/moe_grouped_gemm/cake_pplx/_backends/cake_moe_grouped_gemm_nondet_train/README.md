@@ -531,7 +531,10 @@ Differences:
   E16), 5091 against 5281 us (GB300, bf16), 2024 against 2040 us (GB300,
   fp32 E6) and 6150 against 6359 us (B200, fp32 E16) on their stage, and the
   E64 call (3 s of back-to-back calls per round) 2299 against 2319 us (GB300)
-  and 2813 against 2984 us (B200). sm_103a with 152 SMs (GB300):
+  and 2813 against 2984 us (B200). Two exact rules without a tile order bind
+  `main_halves` bf16 at the two small-M calls `k512_tile_rules` gives the
+  512-wide k tile on 152-SM sm_103a (`N` 4096, `K` 7168, E32, 65536 rows;
+  `N` 7168, `K` 7168, E33, 65537 rows). sm_103a with 152 SMs (GB300):
   - `main_wave_halves`, bf16 and the fused accumulate, E4 to E32: `N <= 2048`
     with `K >= 4097` at any row count, and `N >= 2049` up to 196608 rows; at
     E32 also `N` 4096 with `K` 4096 to 7168 up to 327680 rows, and bf16 at

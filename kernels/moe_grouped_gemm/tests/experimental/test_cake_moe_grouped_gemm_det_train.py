@@ -1155,6 +1155,20 @@ QUEUE_WALK_SHAPES = (
     {"total_rows": 131073, "n": 7169, "k": 2048},
     {"total_rows": 131073, "n": 7168, "k": 2047},
     {"total_rows": 131073, "n": 7168, "k": 2049},
+    # the exact shapes of the two small-M rules and one past their bounds
+    {"total_rows": 65536, "n": 4096, "k": 7168},
+    {"total_rows": 65535, "n": 4096, "k": 7168},
+    {"total_rows": 65537, "n": 4096, "k": 7168},
+    {"total_rows": 65536, "n": 4095, "k": 7168},
+    {"total_rows": 65536, "n": 4097, "k": 7168},
+    {"total_rows": 65536, "n": 4096, "k": 7167},
+    {"total_rows": 65536, "n": 4096, "k": 7169},
+    {"total_rows": 65537, "n": 7168, "k": 7168},
+    {"total_rows": 65538, "n": 7168, "k": 7168},
+    {"total_rows": 65537, "n": 7167, "k": 7168},
+    {"total_rows": 65537, "n": 7169, "k": 7168},
+    {"total_rows": 65537, "n": 7168, "k": 7167},
+    {"total_rows": 65537, "n": 7168, "k": 7169},
 )
 # The group counts of the rule checks: each end of the shipped group ranges and one past it.
 QUEUE_WALK_GROUPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33, 64)
@@ -1419,14 +1433,19 @@ def test_wgrad_queue_rule_is_the_first_rule_naming_the_call():
 
 
 # The calls of ``k512_tile_rules`` (``wgrad_k512_rule``): (arch, SM count, groups, rows,
-# N, K), the bfloat16 overwrite each rule was timed at (131073 rows) and the balanced
-# count below it.
+# N, K), the bfloat16 overwrite each rule was timed at (131073 rows; 65536 and 65537 rows at
+# K 7168) and, for the 64-group rules, the balanced count below it.
 K512_TILE_CALLS = (
     ("sm_100a", 148, 64, 131072, 7168, 2048),
     ("sm_100a", 148, 64, 131073, 7168, 2048),
     ("sm_103a", 152, 64, 131072, 7168, 2048),
     ("sm_103a", 152, 64, 131073, 7168, 2048),
+    ("sm_103a", 152, 32, 65536, 4096, 7168),
+    ("sm_103a", 152, 33, 65537, 7168, 7168),
 )
+# The calls of ``K512_TILE_CALLS`` whose ``queue_walk`` rule has no tile-order key (the
+# plan's own order): (arch, groups, N, K).  The others bind with k blocks fastest.
+K512_TILE_PLAN_ORDER = {("sm_103a", 32, 4096, 7168), ("sm_103a", 33, 7168, 7168)}
 # One step off each bound of a ``K512_TILE_CALLS`` call: (rows, groups, N, K) deltas.
 K512_TILE_STEPS = (
     (-2, 0, 0, 0),
@@ -1447,11 +1466,13 @@ def test_k512_tile_rules_bind_exactly_their_calls():
     512-wide k tile at each call of ``K512_TILE_CALLS`` (below
     ``k512_min_rows_per_group``) for the bfloat16 overwrite when the preparation's
     ``output`` and ``sm_count`` are passed, and the 256-wide tile without them,
-    for the float32 or accumulate output, on another SM count or architecture, and one
-    step off any bound (``K512_TILE_STEPS``).  The selected stage there is
-    ``main_halves``, which a ``queue_walk`` rule replaces with the queue walk with k
-    blocks fastest (a stage the route serves), and a call at the row threshold keeps the
-    512-wide tile.  (A CPU check.)"""
+    for the accumulate output, for the float32 output (except where the small-M class,
+    ``wgrad_small_m``, gives it the 512-wide tile), on another SM count or architecture,
+    and one step off any bound (``K512_TILE_STEPS``).  The selected stage there is
+    ``main_halves``, which a ``queue_walk`` rule replaces with the queue walk (a stage the
+    route serves) with k blocks fastest, or in the plan's own order at the calls of
+    ``K512_TILE_PLAN_ORDER``, and a call at the row threshold keeps the 512-wide tile.
+    (A CPU check.)"""
     c = HOST_PLAN_CONSTANTS
     rules = c["k512_tile_rules"]
     assert rules, "no k512_tile_rules rule"
@@ -1477,7 +1498,9 @@ def test_k512_tile_rules_bind_exactly_their_calls():
         for output in ("float32", "accumulate"):
             dtype = "float32" if output == "float32" else "bfloat16"
             other = dict(call, output=output, out_dtype=dtype)
-            assert cb.select_wgrad_tile(k, arch, rows, groups, c, **other) == 256
+            small = dtype == "float32" and cb.wgrad_small_m(n, k, arch, rows, groups, c)
+            want = 512 if small else 256
+            assert cb.select_wgrad_tile(k, arch, rows, groups, c, **other) == want
         for count in (132, 144, 148, 152, 160, 212):
             if count != sms:
                 other = dict(call, sm_count=count)
@@ -1499,7 +1522,10 @@ def test_k512_tile_rules_bind_exactly_their_calls():
             stage, "bfloat16", arch, sms, groups, c, total_rows=rows, n=n, k=k
         )
         assert queue is not None, arch
-        assert queue[cb.QUEUE_RULE_RASTER] == 0, (arch, queue)
+        if (arch, groups, n, k) in K512_TILE_PLAN_ORDER:
+            assert cb.QUEUE_RULE_RASTER not in queue, (arch, queue)
+        else:
+            assert queue[cb.QUEUE_RULE_RASTER] == 0, (arch, queue)
         assert cake_jit.stage_served(name, cb.QUEUE_STAGE, arch)
         at = int(c["k512_min_rows_per_group"][arch]) * groups
         assert cb.select_wgrad_tile(k, arch, at, groups, c, **call) == 512

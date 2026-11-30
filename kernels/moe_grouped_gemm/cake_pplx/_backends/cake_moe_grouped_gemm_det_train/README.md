@@ -714,7 +714,12 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   and 152-SM sm_103a (about 2048 rows per group, below the threshold): there
   the 512-wide tile draws less energy per call and runs faster at the
   power-capped clock, and a `queue_walk` rule of the same call binds the
-  queue walk with k blocks fastest (below). A float32 output (overwrite and
+  queue walk with k blocks fastest (below). Two more rules bind the bfloat16
+  overwrite of two small-M calls on 152-SM sm_103a (whose bfloat16 output
+  keeps 256 otherwise), for the same reason: `N` 4096, `K` 7168, 32 groups
+  and 65536 rows, and `N` 7168, `K` 7168, 33 groups and 65537 rows; a
+  `queue_walk` rule of each binds the queue walk in the plan's own order. A
+  float32 output (overwrite and
   FP32 accumulate) of the small-M class (`wgrad_small_m`: an architecture of
   the rule's `archs`, at least `min_rows_per_group` but fewer than
   `k512_min_rows_per_group` rows per group, `K` a multiple of 512 from
@@ -795,6 +800,12 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
     against 5232 us, B200 fp32 6162 against 6374 us, B200 bfloat16 6120
     against 6892 us; the 64-group call (3 s of back-to-back calls per round)
     GB300 2299 against 2319 us, B200 2813 against 2984 us.
+  - 152-SM `sm_103a`, `main_halves` bfloat16 at exactly the two small-M calls
+    `k512_tile_rules` gives the 512-wide k tile (`N` 4096, `K` 7168, 32 groups,
+    65536 rows; `N` 7168, `K` 7168, 33 groups, 65537 rows), in the plan's own
+    tile order: with the same 2 s matmul before every arm and 3 s of
+    back-to-back calls, 2223 us (the 256-wide tile 2276 us) and 4031 against
+    4093 us on `main_halves` (the 256-wide tile 4142 us).
   - 148-SM `sm_100a`: `main_wave_halves` for bfloat16 and the fused
     accumulate at 4 to 16 groups, `main_halves` for the fused accumulate at 8
     to 32 groups. No row was confirmed slower across several GPUs, except one
