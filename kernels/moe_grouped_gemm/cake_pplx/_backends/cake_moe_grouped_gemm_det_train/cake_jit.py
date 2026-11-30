@@ -3494,11 +3494,22 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # reduction (1024, 1088 to 1984, 2048), output width (512 to 2048, 2560 to 3584,
     # 4096, 4608 to 8192), groups (1, 2 to 8, 9 to 16, 17 to 32, 33 to 64, 65 and up)
     # and rows per group (up to 1024, 1025 to 4096, 4097 to 8192, 8193 to 16384, 16385
-    # to 65536, above 65536): the boxes hold the 37 classes where no timed group was
+    # to 65536, above 65536): the boxes held the 37 classes where no timed group was
     # slower (two GPUs slower beyond the A/A noise of the GPU, or one slower and one
     # faster) and main_wide_ts22 was faster beyond that noise in at least one group
-    # (72 shapes, faster in 372 of their 576 groups), and leave out the 7 classes with
-    # a slower group and the 10 where no group was faster.  A value between two timed
+    # (72 shapes, faster in 372 of their 576 groups), and left out the 7 classes with
+    # a slower group and the 10 where no group was faster.  Three of the 7 are forward
+    # classes whose one such group was a CUDA-graph group with one GPU slower and one
+    # faster and a faster median, under the 1000 W power cap of the GPU: reduction
+    # 1024 at width 4096 with 17 to 32 groups and 8193 to 16384 rows per group or with
+    # 33 to 64 groups and 4097 to 8192 rows per group, and reductions 1088 to 1984 at
+    # widths 512 to 2048 with 17 to 32 groups and 4097 to 8192 rows per group.  Such a
+    # call binds the posted twin main_wide_ts22_pw (wide_posted_stages); forced to it
+    # against the posted twin of the stage it takes without the boxes (main_wide_pw),
+    # at the 11 timed shapes of the three classes on one 148-SM sm_100a node (both row
+    # tables, both packages, eager and in CUDA graphs: 88 cells), the twin was slower
+    # beyond the A/A noise in no cell and faster in 23 (14 of them in CUDA graphs), so
+    # the forward boxes take the three classes as well.  A value between two timed
     # ones takes their rule.
     "wide_ts22_boxes": {
         "sm_100a": {
@@ -3507,25 +3518,11 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                     {"reduction": [1024, 1024]},
                     {
                         "reduction": [1088, 1984],
-                        "width": [2560, 3584],
+                        "width": [512, 3584],
                         "groups": [17, 32],
                         "rows_per_group": [4097, 8192],
                     },
                     {"reduction": [2048, 2048], "rows_per_group": [0, 1024]},
-                ],
-                "skip": [
-                    {
-                        "reduction": [1024, 1024],
-                        "width": [4096, 4096],
-                        "groups": [17, 32],
-                        "rows_per_group": [8193, 16384],
-                    },
-                    {
-                        "reduction": [1024, 1024],
-                        "width": [4096, 4096],
-                        "groups": [33, 64],
-                        "rows_per_group": [4097, 8192],
-                    },
                 ],
             },
             "dgrad": {

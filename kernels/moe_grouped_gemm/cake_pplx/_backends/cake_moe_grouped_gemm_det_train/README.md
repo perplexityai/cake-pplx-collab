@@ -542,11 +542,9 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   `E` and the rows per group `sum_m // E`), at any row stride of `out`, in row
   chunks too (`wide_ts22_envelope` does not apply; a call in a band of
   `wide_main_bands` keeps `main`). The boxes, `sm_100a`:
-  - `fwd`: reduction 1024, except at width 4096 with 17 to 32 groups and 8193
-    to 16384 rows per group or with 33 to 64 groups and 4097 to 8192 rows per
-    group; reductions 1088 to 1984 at widths 2560 to 3584 with 17 to 32 groups
-    and 4097 to 8192 rows per group; reduction 2048 at up to 1024 rows per
-    group.
+  - `fwd`: reduction 1024; reductions 1088 to 1984 at widths 512 to 3584 with
+    17 to 32 groups and 4097 to 8192 rows per group; reduction 2048 at up to
+    1024 rows per group.
   - `dgrad`: reductions 1024 to 1984, at widths up to 2048 only reduction
     1024; reduction 2048 at widths from 4096 or at up to 1024 rows per group,
     except at widths 4608 to 8192 with 9 to 16 groups, and except above 65536
@@ -560,12 +558,24 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   to 1984, 2048), output width (512 to 2048, 2560 to 3584, 4096, 4608 to 8192),
   groups (1, 2 to 8, 9 to 16, 17 to 32, 33 to 64, 65 and up) and rows per group
   (up to 1024, 1025 to 4096, 4097 to 8192, 8193 to 16384, 16385 to 65536, above
-  65536): the boxes hold the 37 classes where no group was slower (two GPUs
+  65536): the boxes held the 37 classes where no group was slower (two GPUs
   slower beyond the A/A noise of the GPU, or one slower and one faster) and the
   twin was faster beyond that noise in at least one group (72 shapes, faster in
-  372 of their 576 groups), and leave out the 7 classes with a slower group and
-  the 10 where no group was faster. Every element still accumulates its k steps
-  in order, so its output is bitwise that of `main_wide`.
+  372 of their 576 groups), and left out the 7 classes with a slower group and
+  the 10 where no group was faster. Three of the 7 are `fwd` classes whose one
+  such group was a CUDA-graph group with one GPU slower and one faster and a
+  faster median, under the 1000 W power cap of the GPU: reduction 1024 at width
+  4096 with 17 to 32 groups and 8193 to 16384 rows per group or with 33 to 64
+  groups and 4097 to 8192 rows per group, and reductions 1088 to 1984 at widths
+  512 to 2048 with 17 to 32 groups and 4097 to 8192 rows per group. Such a call
+  binds the posted twin `main_wide_ts22_pw` (`wide_posted_stages`). Forced to
+  it against the posted twin of the stage it takes without the boxes
+  (`main_wide_pw`) at the 11 timed shapes of the three classes on one 148-SM
+  `sm_100a` node (both row tables, both packages, eager and in CUDA graphs: 88
+  cells), the twin was slower beyond the A/A noise in no cell and faster in 23
+  (14 of them in CUDA graphs), so the `fwd` boxes take the three classes as
+  well. Every element still accumulates its k steps in order, so its output is
+  bitwise that of `main_wide`.
 - `dgrad` L2 evict-first twin (`dgrad_evict_first`): on the architectures
   listed in `dgrad_evict_first_archs`, when the groups average at least the
   architecture's `dgrad_evict_first_min_rows` rows (`sum_m // E`; 4096 on
