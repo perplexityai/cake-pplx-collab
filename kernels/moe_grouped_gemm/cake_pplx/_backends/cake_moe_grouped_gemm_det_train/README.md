@@ -526,6 +526,29 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   32 groups (`N` 4096) was 0.91 times as fast (189 to 191 us against 173 to
   174 us), so `K` 192 keeps `main`. Both builds accumulate every element's k
   steps in the same order and give the same bits.
+- `dgrad` swapped-tail bands (`swapped_tails`): a data gradient that takes the
+  256-column tile launches the route's `main_sw` stage in place of `main` where
+  a band of `swap_tail_bands` for its architecture holds its reduction `N`
+  (`min_reduction` to `max_reduction`), its output width `K` (`min_width` to
+  `max_width`) and its rows per group (`sum_m // E`, at most
+  `max_rows_per_group`), the call launches in one piece and the route serves
+  the stage; a call in a band whose wide stage is chosen takes `main_sw` in
+  place of that stage where the band's `stages` name it. `main_sw` is `main`
+  whose clusters compute the last 256-row tile of a group, when it holds fewer
+  than 256 rows, with the operands swapped (the weight's 256 columns as the
+  MMA's M side, the tile's rows rounded up to 16 as its N side) on the same
+  pair of CTAs. The band: `sm_103a` `dgrad` at `N` 576 to 2624, `K` 2048 to
+  7168, at most 768 rows per group, replacing `main` and `main_wide`. Timed at
+  the kernel level on one 152-SM GB300 GPU (CUDA graphs, median of 31
+  rounds): where a group ends in a tile of fewer than 256 rows, `main_sw` took
+  0.86 to 0.97 times the time of `main` at 64 to 512 rows per group, and 0.81
+  to 0.98 times the time of the posted twin of `main_wide` at 513 to 768 rows
+  per group; where every group is a multiple of 256 rows it took the time of
+  `main`. At `N` 4096 and 6144 with 4096 to 28144 rows per group it was 1 to
+  2.4 % slower than `main`, and from 1024 rows per group the posted 2 / 2 twin
+  was as fast or faster, so the band stops at `N` 2624 and 768 rows per group.
+  Both builds accumulate every element's k steps in the same order and give
+  the same bits.
 - `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
   checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item

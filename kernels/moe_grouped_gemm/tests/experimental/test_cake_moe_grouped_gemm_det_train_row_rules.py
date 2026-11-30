@@ -21,10 +21,12 @@ each rule, the one-launch bound of ``main_wide_ts22`` at a row-padded ``out``, a
 on which each rule changes only its own calls, the binding of ``main_wide_ts22`` on the route
 and its lead twin (meta tensors), the stage of each forced wide stage at and below its
 floor, the short-reduction bands that take ``main``, the sm_100a boxes of
-``main_wide_ts22`` and the staged main bands that take ``main_stg`` in place of ``main``
-(constants, edges, grid, binding).  On a GPU: ``main_wide_ts22`` gives the bits of the stage
-the call takes without the rule (either rule), a call in a short-reduction band the bits of
-its wide stage, and a call in a staged main band the bits of ``main``.
+``main_wide_ts22``, the staged main bands that take ``main_stg`` in place of ``main`` and
+the swapped-tail bands that take ``main_sw`` (constants, edges, grid, binding).  On a GPU:
+``main_wide_ts22`` gives the bits of the stage the call takes without the rule (either rule),
+a call in a short-reduction band the bits of its wide stage, a call in a staged main band the
+bits of ``main``, and a call in a swapped-tail band (``main_sw``, in place of ``main`` or
+``main_wide``) the bits of the stage it takes without the bands.
 """
 
 import pytest
@@ -238,3 +240,44 @@ def test_staged_main_binds_on_the_route_and_its_lead_twin(monkeypatch):
 @pytest.mark.parametrize("op", ["fwd", "dgrad"])
 def test_staged_main_gives_the_bits_of_main(op):
     rr.check_staged_bits(P, op)
+
+
+# ---------------------------------------------------------------------------
+# Swapped tails (main_sw)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_swapped_tail_constants_are_the_measured_bands():
+    rr.check_swap_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("case", rr.SWAP_EDGES, ids=[case[0] for case in rr.SWAP_EDGES])
+def test_swapped_tails_at_their_edges(case):
+    rr.check_swap_edge(P, case)
+
+
+@pytest.mark.cpu_only
+def test_swapped_tails_replace_main_and_main_wide():
+    rr.check_swap_bases(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_swapped_tails_change_only_the_calls_in_their_bands(arch):
+    rr.check_swap_grid(P, arch)
+
+
+@pytest.mark.cpu_only
+def test_swapped_tails_need_their_stage_served(monkeypatch):
+    rr.check_swap_unserved(monkeypatch, P)
+
+
+@pytest.mark.cpu_only
+def test_swapped_tails_bind_on_the_route_and_its_lead_twin(monkeypatch):
+    rr.check_swap_binding(monkeypatch, P)
+
+
+def test_swapped_tails_give_the_bits_of_their_stage():
+    rr.check_swap_bits(P, "dgrad")

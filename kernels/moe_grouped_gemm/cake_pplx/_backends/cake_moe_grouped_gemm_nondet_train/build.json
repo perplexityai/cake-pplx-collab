@@ -749,6 +749,82 @@
       ]
     },
     {
+      "arch": "sm_100a",
+      "closure_sha256": "686e0be5c08d32a11f256c912a1373b206ad8f466988a90f1b361c8ba2e6294b",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_sm_100a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_binding.cu": "5fe23c18a59a9b0b71418d0c3e504933e3040e194fb72a344f9703c6e1b990bc",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_kernel.cu": "023fcc72911c31918baf1418d0fee6749b1849b83e09ea0a41c199549d1fc695"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_kernel.cu",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "757703daa96ba2b581abdd877e4c135f1269599112507e4c735704668b959f43",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_sm_103a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_binding.cu": "5fe23c18a59a9b0b71418d0c3e504933e3040e194fb72a344f9703c6e1b990bc",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_kernel.cu": "023fcc72911c31918baf1418d0fee6749b1849b83e09ea0a41c199549d1fc695"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_kernel.cu",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "352d405caf096db90586bf4cdbcd3c79dc4c45f58d7b668abd43dcddae30f531",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_sm_100a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_binding.cu": "4a370d8c61041c1068d440a85c33f4253e6ecf40d4764120481e95f3796cd724",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_kernel.cu": "e7f73c0faec354f4a1434a8e017cfdf5fcf0ceb116c0da81ba0c34296bc322bf"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_kernel.cu",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "3b928ecd7c13f3d47ac95ba00c853205d9092a2a30c609479a3a706800f67e6b",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_sm_103a.so",
+      "sha256": {
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_binding.cu": "4a370d8c61041c1068d440a85c33f4253e6ecf40d4764120481e95f3796cd724",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_kernel.cu": "e7f73c0faec354f4a1434a8e017cfdf5fcf0ceb116c0da81ba0c34296bc322bf"
+      },
+      "sources": [
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_kernel.cu",
+        "csrc/cake_moe_grouped_gemm/cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_binding.cu"
+      ]
+    },
+    {
       "arch": "sm_107a",
       "closure_sha256": "b3e52269f4f1281f5f2d67d56fd3275688c3b08fa43a7403f9f5cea37017e911",
       "entry": "run",

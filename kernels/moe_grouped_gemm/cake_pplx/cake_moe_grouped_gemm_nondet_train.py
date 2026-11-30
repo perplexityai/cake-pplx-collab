@@ -326,7 +326,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_dgrad(
     ``E`` and the row stride of ``out``, or ``wide_ts22_box`` holds for ``N``, ``K``,
     ``sum_m`` and ``E``; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).  The programs are copies of the deterministic
+    of ``wide_main_bands``; the 256-column tile is the swapped-tail build,
+    ``main_sw``, where ``swapped_tails`` holds for ``N``, ``K``, ``sum_m``, ``E``
+    and the row stride of ``out``).  The programs are copies of the deterministic
     package's and give its bits.
     """
     from ._backends.cake_moe_grouped_gemm_nondet_train.cake_backend import (

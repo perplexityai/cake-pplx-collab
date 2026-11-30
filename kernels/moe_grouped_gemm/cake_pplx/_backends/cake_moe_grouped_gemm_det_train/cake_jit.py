@@ -141,7 +141,12 @@ from . import cake_build
 # claim their tiles from the queues of ``sched`` and it writes each Y tile
 # through shared memory in coalesced 16-byte lines), launched in place of
 # ``main`` where ``cake_backend.staged_main`` holds; it gives the bits of
-# ``main``.
+# ``main``.  On the architectures of ``swap_tail_bands`` the data-gradient
+# ``main_sw`` stage is ``main`` with the last tile of each group, when it holds
+# fewer than 256 rows, computed with the operands swapped (the weight's 256
+# columns as the MMA's M side, the tile's rows as its N side), launched in place
+# of ``main`` (or of the wide stage, where a band says so) where
+# ``cake_backend.swapped_tails`` holds; it gives the bits of ``main``.
 #
 # The lead routes: beside each public route ``ROUTES`` holds its lead twin
 # ``<route>_lead`` (``LEAD_SUFFIX``, ``lead_route``; not a public route) with
@@ -416,6 +421,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_107a"],
         "twin_of": "cake_moe_grouped_det_gemm_1edcad995dcc790600cb",
+    },
+    "cake_moe_grouped_det_gemm_202c025cfd7c9d75c8e4": {
+        "library": "cake_moe_grouped_det_gemm_202c025cfd7c9d75c8e4",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+    },
+    "cake_moe_grouped_det_gemm_202c025cfd7c9d75c8e4_lead": {
+        "library": "cake_moe_grouped_det_gemm_202c025cfd7c9d75c8e4_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [192, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+        "twin_of": "cake_moe_grouped_det_gemm_202c025cfd7c9d75c8e4",
     },
     "cake_moe_grouped_det_gemm_276cec1f1d2c8ba1e4cb": {
         "library": "cake_moe_grouped_det_gemm_276cec1f1d2c8ba1e4cb",
@@ -2685,6 +2738,11 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "program": "cake_moe_grouped_det_gemm_a446e9049402ed1f950a",
                 "specializations": {},
             },
+            {
+                "name": "main_sw",
+                "program": "cake_moe_grouped_det_gemm_202c025cfd7c9d75c8e4",
+                "specializations": {},
+            },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
@@ -2764,6 +2822,11 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "main_wide_ts22_r64_pw",
                 "program": "cake_moe_grouped_det_gemm_a446e9049402ed1f950a_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_sw",
+                "program": "cake_moe_grouped_det_gemm_202c025cfd7c9d75c8e4_lead",
                 "specializations": {},
             },
         ],
@@ -3653,6 +3716,42 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # builds give the same bits.
     "staged_main_bands": {
         "sm_107a": {"fwd": [[64, 128]]},
+    },
+    # A data gradient that takes the 256-column tile (main) launches, in its place, the
+    # swapped-tail build (main_sw) where a band of swap_tail_bands for its architecture
+    # and op holds the call (cake_backend.swapped_tails): its reduction N from
+    # min_reduction to max_reduction, its output width K from min_width to max_width and
+    # at most max_rows_per_group rows per group (sum_m // E), every end included; the
+    # call launches in one piece and the route serves main_sw. A call in a band whose
+    # wide stage is chosen outside wide_main_bands takes main_sw in place of that stage
+    # where the band's stages name it. main_sw is main whose clusters compute the last
+    # 256-row tile of a group, when it holds fewer than 256 rows, with the operands
+    # swapped: the weight's 256 columns are the MMA's M side and the tile's rows,
+    # rounded up to 16, its N side, on the same pair of CTAs. Timed at the kernel level
+    # on one 152-SM sm_103a GPU (CUDA graphs of 20 launches, 31 rounds, median; dX 2048,
+    # 4096 and 7168 columns, 8 to 128 groups, balanced and skewed rows): where a group
+    # ends in a tile of fewer than 256 rows, main_sw took 0.86 to 0.97 times the time of
+    # main at 64 to 512 rows per group and N 576 to 2560, and 0.81 to 0.98 times the
+    # time of main_wide's posted twin (the stage it replaces) at 513 to 768 rows per
+    # group and N 576 to 2624; where every group is a multiple of 256 rows it took 1.00
+    # times the time of main. At N 4096 and 6144 with 4096 to 28144 rows per group it
+    # was 1 to 2.4 % slower than main, and at 1024 to 1537 rows per group the posted
+    # twin with two head and two tail k steps (main_wide_ts22_pw) was as fast or faster,
+    # so the band stops at N 2624 and 768 rows per group. Every element accumulates its
+    # k steps in the order of main, so the band changes no output bit.
+    "swap_tail_bands": {
+        "sm_103a": {
+            "dgrad": [
+                {
+                    "min_reduction": 576,
+                    "max_reduction": 2624,
+                    "min_width": 2048,
+                    "max_width": 7168,
+                    "max_rows_per_group": 768,
+                    "stages": ["main_wide"],
+                },
+            ],
+        },
     },
     "block_k": 64,
     "cta_group": 2,

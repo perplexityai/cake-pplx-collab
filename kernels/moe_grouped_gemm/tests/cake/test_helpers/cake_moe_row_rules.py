@@ -48,14 +48,22 @@ non-deterministic suites (both packages carry the same host plan):
   over a grid of shapes the bands change only the calls inside them (from their wide stage to
   ``main`` with the 256-column tile), a call in a band binds ``main`` on the route and on its lead
   twin, in row chunks too (meta tensors); on a GPU a call in a band gives the bits of the wide stage
-  it takes without the bands;
+  it takes without the bands (these checks leave the swapped-tail bands below out);
 * the staged main bands (``staged_main_bands``, ``cake_backend.staged_main``): the constants equal
   the measured bands (:data:`STAGED_BANDS`) and the routes serve ``main_stg`` where they name it,
   the bands at their edges (:data:`STAGED_EDGES`), over a grid of shapes the bands change only the
   calls that take ``main`` in one launch inside them (to ``main_stg``), an unserved stage leaves
   ``main``, and a call in a band binds ``main_stg`` on the route and on its lead twin in one launch
   and row chunks of ``main`` past ``int32_elems`` (meta tensors); on a GPU a call in a band gives the
-  bits of ``main``, launch after launch, and leaves ``sched`` at rest.
+  bits of ``main``, launch after launch, and leaves ``sched`` at rest;
+* the swapped-tail bands (``swap_tail_bands``, ``cake_backend.swapped_tails``): the constants equal
+  the measured bands (:data:`SWAP_BANDS`) and the routes serve ``main_sw`` where they name it, the
+  bands at their edges (:data:`SWAP_EDGES`; they replace both ``main`` and ``main_wide``), over a
+  grid of shapes the bands change only the calls inside them (to ``main_sw``), an unserved stage
+  leaves the stage the call takes without them, and a call in a band binds ``main_sw`` on the route
+  and on its lead twin in one launch and row chunks of its stage past ``int32_elems`` (meta
+  tensors); on a GPU a call in a band gives the bits of the stage it takes without the bands, on a
+  second launch and from CUDA graph replays, and leaves ``sched`` at rest.
 """
 
 from __future__ import annotations
@@ -833,9 +841,9 @@ def check_main_band_edge(P: ds.Package, case) -> None:
     ``wide_main_band`` for the stage without the bands and the row stride, and the oracle, agree with
     the table; a call in a band takes ``main`` with the 256-column tile (and, at an output width that
     is a multiple of the wide tile, a wide stage without the bands), a call outside every band the
-    stage it takes without the bands."""
+    stage it takes without the bands.  The swapped-tail bands are left out (:func:`_plain`)."""
     label, arch, op, red, width, groups, sum_m, pad, want = case
-    c = P.constants
+    c = _plain(P.constants)
     n, k = _dims(op, red, width)
     ldc = width + pad
     block_n, wide_n = int(c["block_n"]), int(c["wide_block_n"])
@@ -863,8 +871,9 @@ def check_main_band_grid(P: ds.Package, arch: str) -> None:
     :data:`MAIN_BAND_GRID_ROWS` x :data:`MAIN_GRID_PADS`, both ops): a call's stage with the bands
     differs from its stage without them exactly where the call takes a wide stage without them and
     the oracle holds for that stage and launch, and there it is ``main`` with the 256-column tile;
-    an architecture without bands never changes."""
-    c = P.constants
+    an architecture without bands never changes.  The swapped-tail bands are left out
+    (:func:`_plain`)."""
+    c = _plain(P.constants)
     plain = dict(c, wide_main_bands={})
     changed = {op: 0 for op in ROW_OPS}
     grid = itertools.product(
@@ -917,13 +926,14 @@ def check_main_band_binding(monkeypatch, P: ds.Package) -> None:
     256-column tile in every launch where the oracle holds (a band with ``one_launch`` holds for no
     call in row chunks), else the wide stage; with the bands cleared, the wide stage.  The 64-bit
     row twins are off (``rows64_stages`` emptied), so a wide call keeps the row chunks of the stage
-    the bands select (the wide-rows helper's ``check_rows64_binding`` checks the twins)."""
+    the bands select (the wide-rows helper's ``check_rows64_binding`` checks the twins).  The
+    swapped-tail bands are cleared (their calls take ``main_sw``; :func:`check_swap_binding`)."""
     ds.ensure_lead_registry(monkeypatch, P)
     meta = torch.device("meta")
     bf16 = torch.bfloat16
     c = P.constants
     block_n, wide_n = int(c["block_n"]), int(c["wide_block_n"])
-    plain = dict(c, wide_main_bands={})
+    plain = dict(c, wide_main_bands={}, swap_tail_bands={})
     width = 4096
     checked = {True: 0, False: 0}
     for arch, ops in MAIN_BANDS.items():
@@ -954,6 +964,7 @@ def check_main_band_binding(monkeypatch, P: ds.Package) -> None:
                         for bands_on in (True, False):
                             with monkeypatch.context() as scope:
                                 scope.setitem(c, "rows64_stages", {})
+                                scope.setitem(c, "swap_tail_bands", {})
                                 if not bands_on:
                                     scope.setitem(c, "wide_main_bands", {})
                                 ds.fake_device(scope, P, arch, MAIN_BAND_SMS[arch])
@@ -1003,12 +1014,20 @@ def check_main_band_bits(P: ds.Package, op: str) -> None:
     ``m_indptr`` slice; ragged groups with an empty one (:data:`MAIN_BAND_BITS_SIZES`, the first
     sizes, averaging at most the band's ``max_rows_per_group`` rows where it names one, and output
     width, 2048 or 4096, at which the call takes a wide stage the band names without the bands), in
-    one launch."""
+    one launch.  The swapped-tail bands are cleared (their calls take ``main_sw``;
+    :func:`check_swap_bits`)."""
     device = ds.require(P, op)
     arch = ds.arch_of(P, device)
     bands = MAIN_BANDS.get(arch, {}).get(op)
     if not bands:
         pytest.skip(f"no short-reduction band for {op} on {arch}")
+    with pytest.MonkeyPatch.context() as no_swap:
+        no_swap.setitem(P.constants, "swap_tail_bands", {})
+        _main_band_bits(P, op, device, arch, bands)
+
+
+def _main_band_bits(P: ds.Package, op: str, device, arch: str, bands) -> None:
+    """:func:`check_main_band_bits` with the swapped-tail bands cleared."""
     c = P.constants
     plain = dict(c, wide_main_bands={})
     checked = 0
@@ -1994,5 +2013,348 @@ def check_staged_bits(P: ds.Package, op: str) -> None:
                 assert sched is not None, what
                 words = [v & 0xFFFFFFFF for v in sched[:3].view(torch.int32).tolist()]
                 assert words == [int(v) for v in c["sched_rest"]], what
+                checked += 1
+    assert checked
+
+
+# ---------------------------------------------------------------------------
+# Swapped tails (main_sw in place of main or main_wide)
+# ---------------------------------------------------------------------------
+
+#: The swapped-tail build.
+SW = "main_sw"
+
+#: The swapped-tail bands: per architecture and op, the calls (reduction, output width and rows per
+#: group; every end included) that take ``main_sw`` in place of ``main`` in one launch, and in place
+#: of the wide stages the band's ``stages`` name.
+SWAP_BANDS = {
+    "sm_103a": {
+        "dgrad": [
+            {
+                "min_reduction": 576,
+                "max_reduction": 2624,
+                "min_width": 2048,
+                "max_width": 7168,
+                "max_rows_per_group": 768,
+                "stages": ["main_wide"],
+            },
+        ],
+    },
+}
+
+#: The keys a band may hold.
+SWAP_BAND_KEYS = {
+    "min_reduction",
+    "max_reduction",
+    "min_width",
+    "max_width",
+    "min_rows_per_group",
+    "max_rows_per_group",
+    "stages",
+}
+
+#: The bands at their edges: (label, architecture, op, reduction, output width, groups, sum_m, takes
+#: ``main_sw``).  A reduction one 64-column k step past each end, an output width one 256-column step
+#: past each end, a group of one row past the rows-per-group bound, calls that take ``main`` and
+#: ``main_wide`` without the bands, one group, a span past ``int32_elems`` (row chunks), the forward
+#: pass and the other architectures.
+SWAP_EDGES = (
+    ("d103_r576_rows512", "sm_103a", "dgrad", 576, 4096, 64, 32768, True),
+    ("d103_r512_rows512", "sm_103a", "dgrad", 512, 4096, 64, 32768, False),
+    ("d103_r1024_rows64", "sm_103a", "dgrad", 1024, 4096, 128, 8192, True),
+    ("d103_r1024_rows257", "sm_103a", "dgrad", 1024, 4096, 64, 16448, True),
+    ("d103_r1024_rows513", "sm_103a", "dgrad", 1024, 4096, 64, 32832, True),
+    ("d103_r1024_rows768", "sm_103a", "dgrad", 1024, 4096, 64, 49152, True),
+    ("d103_r1024_rows769", "sm_103a", "dgrad", 1024, 4096, 64, 49216, False),
+    ("d103_r704_rows513", "sm_103a", "dgrad", 704, 4096, 64, 32832, True),
+    ("d103_r2560_rows320", "sm_103a", "dgrad", 2560, 4096, 64, 20480, True),
+    ("d103_r2624_rows257", "sm_103a", "dgrad", 2624, 4096, 64, 16448, True),
+    ("d103_r2688_rows257", "sm_103a", "dgrad", 2688, 4096, 64, 16448, False),
+    ("d103_w1792", "sm_103a", "dgrad", 1024, 1792, 64, 16448, False),
+    ("d103_w2048", "sm_103a", "dgrad", 704, 2048, 128, 16384, True),
+    ("d103_w2304", "sm_103a", "dgrad", 1024, 2304, 64, 16448, True),
+    ("d103_w7168", "sm_103a", "dgrad", 2112, 7168, 64, 16448, True),
+    ("d103_w7424", "sm_103a", "dgrad", 2112, 7424, 64, 16448, False),
+    ("d103_e1_rows256", "sm_103a", "dgrad", 1024, 4096, 1, 256, True),
+    ("d103_e8_rows128", "sm_103a", "dgrad", 640, 4096, 8, 1024, True),
+    ("d103_rows750_chunked", "sm_103a", "dgrad", 1024, 7168, 400, 300000, False),
+    ("f103_r1024_rows257", "sm_103a", "fwd", 1024, 4096, 64, 16448, False),
+    ("d100_r1024_rows257", "sm_100a", "dgrad", 1024, 4096, 64, 16448, False),
+    ("d107_r1024_rows257", "sm_107a", "dgrad", 1024, 4096, 64, 16448, False),
+)
+
+#: The grid: reductions and rows per group at and around the band's ends and the bounds of
+#: ``wide_main_bands`` (the widths and groups of the other grids).
+SWAP_REDUCTIONS = (512, 576, 640, 704, 1024, 2048, 2112, 2560, 2624, 2688, 4096)
+SWAP_GRID_ROWS = (1, 64, 128, 255, 256, 257, 512, 513, 640, 768, 769, 1024, 4097)
+
+
+def _plain(c) -> dict:
+    """The constants without the swapped-tail bands: the stage a call takes without them."""
+    return dict(c, swap_tail_bands={})
+
+
+def _swap_oracle(
+    arch: str, op: str, red: int, width: int, groups: int, sum_m: int, stage: str, c
+) -> bool:
+    """The measured bands, written out from :data:`SWAP_BANDS`, for a call in one launch that takes
+    ``stage`` without them (``main``, or a wide stage the band names)."""
+    rows = sum_m // max(groups, 1)
+    return any(
+        band["min_reduction"] <= red <= band["max_reduction"]
+        and band["min_width"] <= width <= band["max_width"]
+        and band.get("min_rows_per_group", 0) <= rows
+        and rows <= band.get("max_rows_per_group", rows)
+        and (stage == "main" or stage in band.get("stages", ()))
+        for band in SWAP_BANDS.get(arch, {}).get(op, ())
+    ) and sum_m * width <= int(c["int32_elems"])
+
+
+def check_swap_constants(P: ds.Package) -> None:
+    """The constants are the measured bands: known keys, ordered reductions that are positive
+    multiples of the k step and widths that are multiples of the 256-column tile, named only for the
+    data gradient on an architecture with a wide data-gradient tile whose route (and its lead twin)
+    serves ``main_sw``, and named stages that are wide stages of the route there; the forward route
+    serves no ``main_sw`` stage."""
+    c = P.constants
+    assert c["swap_tail_bands"] == SWAP_BANDS
+    step, block_n = int(c["block_k"]), int(c["block_n"])
+    for arch, ops in c["swap_tail_bands"].items():
+        for op, bands in ops.items():
+            assert op == "dgrad" and arch in c["wide_dgrad_archs"], (arch, op)
+            name = P.jit.record_name(op)
+            assert P.jit.stage_served(name, SW, arch), (arch, op)
+            assert P.jit.stage_served(P.jit.lead_route(name), SW, arch), (arch, op)
+            for band in bands:
+                assert set(band) <= SWAP_BAND_KEYS, (arch, op, band)
+                lo, hi = int(band["min_reduction"]), int(band["max_reduction"])
+                assert 0 < lo <= hi and lo % step == 0 and hi % step == 0, (arch, op)
+                w_lo, w_hi = int(band["min_width"]), int(band["max_width"])
+                assert 0 < w_lo <= w_hi, (arch, op)
+                assert w_lo % block_n == 0 and w_hi % block_n == 0, (arch, op)
+                r_lo = int(band.get("min_rows_per_group", 0))
+                r_hi = int(band.get("max_rows_per_group", r_lo))
+                assert 0 <= r_lo <= r_hi, (arch, op)
+                for stage in band.get("stages", ()):
+                    assert stage.startswith("main_wide"), (arch, op, stage)
+                    assert P.jit.stage_served(name, stage, arch), (arch, op, stage)
+    fwd = P.jit.record_name("fwd")
+    for arch in P.jit.ROUTES[fwd]["arches"]:
+        assert not P.jit.stage_served(fwd, SW, arch), arch
+
+
+def check_swap_edge(P: ds.Package, case) -> None:
+    """One :data:`SWAP_EDGES` case: ``swapped_tails`` (for the stage the call takes without the
+    bands) and the oracle agree with the table; the call takes ``main_sw`` with the 256-column tile
+    where a band holds, else the stage it takes without the bands."""
+    label, arch, op, red, width, groups, sum_m, want = case
+    c = P.constants
+    n, k = _dims(op, red, width)
+    name = P.jit.record_name(op)
+    base = _stage(P, op, arch, red, width, groups, sum_m, _plain(c))
+    got = _stage(P, op, arch, red, width, groups, sum_m, c)
+    rule = P.cb.swapped_tails(name, op, n, k, arch, sum_m, groups, c, stage=base[0])
+    assert rule == want, (label, base)
+    assert _swap_oracle(arch, op, red, width, groups, sum_m, base[0], c) == want, label
+    if want:
+        assert got == (SW, int(c["block_n"])), (label, got, base)
+    else:
+        assert got == base, (label, got, base)
+
+
+def check_swap_bases(P: ds.Package) -> None:
+    """Without the bands, the in-band edges take ``main`` (at most 512 rows per group, N 576 to
+    2560) and ``main_wide`` (513 to 768 rows per group, or N past 2560): the band replaces both."""
+    c = _plain(P.constants)
+    bases = {}
+    for label, arch, op, red, width, groups, sum_m, want in SWAP_EDGES:
+        if want:
+            bases[label] = _stage(P, op, arch, red, width, groups, sum_m, c)[0]
+    assert bases["d103_r576_rows512"] == "main", bases
+    assert bases["d103_r1024_rows257"] == "main", bases
+    assert bases["d103_r1024_rows513"] == "main_wide", bases
+    assert bases["d103_r1024_rows768"] == "main_wide", bases
+    assert bases["d103_r2624_rows257"] == "main_wide", bases
+    assert set(bases.values()) == {"main", "main_wide"}, bases
+
+
+def check_swap_grid(P: ds.Package, arch: str) -> None:
+    """Over the grid (:data:`GRID_WIDTHS` x :data:`SWAP_REDUCTIONS` x :data:`GRID_GROUPS` x
+    :data:`SWAP_GRID_ROWS`, both ops): a call's stage with the bands differs from its stage without
+    them exactly where the oracle holds for that stage, and there it is ``main_sw`` with the
+    256-column tile; an architecture without bands never changes."""
+    c = P.constants
+    plain = _plain(c)
+    changed = {op: 0 for op in ROW_OPS}
+    grid = itertools.product(
+        ROW_OPS, GRID_WIDTHS, SWAP_REDUCTIONS, GRID_GROUPS, SWAP_GRID_ROWS
+    )
+    for op, width, red, groups, rows in grid:
+        sum_m = rows * groups
+        got = _stage(P, op, arch, red, width, groups, sum_m, c)
+        base = _stage(P, op, arch, red, width, groups, sum_m, plain)
+        want = _swap_oracle(arch, op, red, width, groups, sum_m, base[0], c)
+        what = (op, arch, red, width, groups, rows, got, base)
+        if want:
+            assert got == (SW, int(c["block_n"])), what
+            changed[op] += 1
+        else:
+            assert got == base, what
+    expect = {op: op in SWAP_BANDS.get(arch, {}) for op in ROW_OPS}
+    assert {op: n > 0 for op, n in changed.items()} == expect, (arch, changed)
+
+
+def check_swap_unserved(monkeypatch, P: ds.Package) -> None:
+    """Where the route serves no ``main_sw`` stage, a call in a band takes the stage it takes
+    without the bands."""
+    c = P.constants
+    monkeypatch.setattr(
+        P.cb,
+        "stage_served",
+        lambda name, stage, arch, _real=P.cb.stage_served: (
+            stage != SW and _real(name, stage, arch)
+        ),
+    )
+    checked = 0
+    for label, arch, op, red, width, groups, sum_m, want in SWAP_EDGES:
+        if want:
+            got = _stage(P, op, arch, red, width, groups, sum_m, c)
+            base = _stage(P, op, arch, red, width, groups, sum_m, _plain(c))
+            assert got == base and got[0] != SW, (label, got, base)
+            checked += 1
+    assert checked
+
+
+#: The calls of the binding check: (label, reduction, output width, groups, sum_m) of the in-band
+#: edges that take ``main`` and ``main_wide`` without the bands, and the first one over 2^31 output
+#: elements (row chunks of the stage it takes without the bands).
+SWAP_BIND_CALLS = (
+    ("main_r576", 576, 4096, 64, 32768),
+    ("main_r2560", 2560, 4096, 64, 20480),
+    ("wide_r1024_rows768", 1024, 4096, 64, 49152),
+    ("wide_r2624", 2624, 4096, 64, 16448),
+    ("chunked_rows750", 1024, 7168, 400, 300000),
+)
+
+
+def check_swap_binding(monkeypatch, P: ds.Package) -> None:
+    """On meta tensors (a 152-SM sm_103a device): each :data:`SWAP_BIND_CALLS` call in one launch
+    binds ``main_sw`` with the 256-column tile on the route for an ``[E]`` table and on its lead twin
+    for an ``m_indptr`` table; with the bands cleared it binds the
+    stage it takes without them (``main``, or the posted twin of ``main_wide``); the call over 2^31
+    output elements binds the row chunks of that stage either way."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    meta = torch.device("meta")
+    bf16 = torch.bfloat16
+    c = P.constants
+    block_n = int(c["block_n"])
+    op, arch = "dgrad", "sm_103a"
+    name = P.jit.record_name(op)
+    checked = {True: 0, False: 0}
+    for label, red, width, groups, rows in SWAP_BIND_CALLS:
+        n, k = _dims(op, red, width)
+        chunked = rows * width > int(c["int32_elems"])
+        base = _stage(P, op, arch, red, width, groups, rows, _plain(c))
+        for bands_on in (True, False):
+            with monkeypatch.context() as scope:
+                scope.setitem(c, "rows64_stages", {})
+                if not bands_on:
+                    scope.setitem(c, "swap_tail_bands", {})
+                ds.fake_device(scope, P, arch, 152)
+                binds = ds.record_binds(scope, P)
+                a = torch.empty(rows, n, dtype=bf16, device=meta)
+                w = torch.empty(groups, n, k, dtype=bf16, device=meta)
+                for lead in (False, True):
+                    binds.clear()
+                    entries = groups + 1 if lead else groups
+                    table = torch.empty(entries, dtype=torch.int32, device=meta)
+                    launch = P.prepare[op](a, w, table)
+                    route = P.jit.lead_route(name) if lead else name
+                    what = (label, rows, lead, bands_on, launch.stages)
+                    assert binds, what
+                    assert all(b == route for b, _, _ in binds), what
+                    count = int(launch.plan["launches"])
+                    assert (count > 1) == chunked, what
+                    on = bands_on and not chunked
+                    stage = SW if on else base[0]
+                    assert ds.unposted(P, launch.stages) == (stage,) * count, what
+                    tile = block_n if on else base[1]
+                    assert launch.plan["tile_n"] == tile, what
+                    checked[on] += 1
+    assert checked[True] and checked[False], checked
+
+
+#: Ragged group sizes of the GPU check (one empty group, groups that end in a tail tile of 1 to 255
+#: rows and groups of whole 256-row tiles): averages of 297 and 593 rows per group.
+SWAP_BITS_SIZES = (
+    (513, 0, 257, 1, 256, 383, 129, 511, 255, 768, 200),
+    (1025, 0, 513, 767, 640, 300, 1, 768, 257, 639, 1023),
+)
+
+#: The (reduction, output width) of the GPU check: the ends of the band and a reduction between.
+SWAP_BITS_DIMS = ((576, 2048), (1024, 4096), (2624, 2048))
+
+
+def check_swap_bits(P: ds.Package, op: str) -> None:
+    """GPU: a call in a band of the device's architecture takes ``main_sw`` and gives the bits of the
+    same call with the bands cleared (``main``, or the posted twin of ``main_wide``) for an ``[E]``
+    table and an ``m_indptr`` slice, leaves the stream's ``sched`` at rest, and gives the same bits
+    on a second launch and from two replays of one CUDA graph that captured it
+    (:data:`SWAP_BITS_SIZES` x :data:`SWAP_BITS_DIMS`)."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    if not SWAP_BANDS.get(arch, {}).get(op):
+        pytest.skip(f"no swapped-tail band for {op} on {arch}")
+    c = P.constants
+    checked = 0
+    for sizes in SWAP_BITS_SIZES:
+        rows = sum(sizes)
+        for red, width in SWAP_BITS_DIMS:
+            if not _swap_oracle(arch, op, red, width, len(sizes), rows, "main", c):
+                continue
+            n, k = _dims(op, red, width)
+            gen = torch.Generator(device="cpu").manual_seed(red + rows)
+            a = torch.randn(rows, n, generator=gen).to(device, torch.bfloat16)
+            w = (torch.randn(len(sizes), n, k, generator=gen) / 16).to(
+                device, torch.bfloat16
+            )
+            ends = (
+                torch.tensor(sizes, dtype=torch.int32)
+                .cumsum(0, dtype=torch.int32)
+                .to(device)
+            )
+            indptr = torch.cat([torch.zeros(1, dtype=torch.int32, device=device), ends])
+            for label, table in (("[E]", ends), ("m_indptr", indptr)):
+                what = f"{op} {arch} {red} {width} {rows} {label}"
+                launch = P.prepare[op](a, w, table)
+                assert launch.stages == (SW,), (what, launch.stages)
+                with pytest.MonkeyPatch.context() as off:
+                    off.setitem(c, "swap_tail_bands", {})
+                    ref = P.prepare[op](a, w, table)
+                assert SW not in ref.stages, (what, ref.stages)
+                ref.launch()
+                launch.launch()
+                torch.cuda.synchronize(device)
+                ds.assert_same_bits(launch.out, ref.out, what)
+                sched = P.cb.stream_workspace("sched", device)
+                assert sched is not None, what
+                words = [v & 0xFFFFFFFF for v in sched[:3].view(torch.int32).tolist()]
+                assert words == [int(v) for v in c["sched_rest"]], what
+                first = launch.out.clone()
+                ds.fill_word(launch.out, ds.SENTINEL[torch.bfloat16])
+                launch.launch()
+                torch.cuda.synchronize(device)
+                ds.assert_same_bits(launch.out, first, f"{what}: second launch")
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph):
+                    launch.launch()
+                for replay in range(2):
+                    ds.fill_word(launch.out, ds.SENTINEL[torch.bfloat16])
+                    graph.replay()
+                    torch.cuda.synchronize(device)
+                    ds.assert_same_bits(
+                        launch.out, first, f"{what}: graph replay {replay}"
+                    )
+                del graph
                 checked += 1
     assert checked

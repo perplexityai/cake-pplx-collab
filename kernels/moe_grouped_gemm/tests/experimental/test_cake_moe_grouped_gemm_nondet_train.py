@@ -1017,9 +1017,9 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
     take the listed stages, sm_107a has none of the rules, and over a grid of shapes
     every stage the rules change is one of those three swaps, at a reduction of at
     most 1024 (sm_100a) or of 512 to 1024 (sm_103a).  The 2 / 2 head / tail rule, the
-    sm_107a evict-first band, the reduction floors, the short-reduction bands and the
-    sm_100a boxes of the 2 / 2 twin are left out (``cake_moe_row_rules`` checks
-    them)."""
+    sm_107a evict-first band, the reduction floors, the short-reduction bands, the
+    sm_100a boxes of the 2 / 2 twin and the swapped-tail bands are left out
+    (``cake_moe_row_rules`` checks them)."""
     c = dict(
         HOST_PLAN_CONSTANTS,
         wide_ts22_regions={},
@@ -1027,6 +1027,7 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
         wide_min_reduction={},
         wide_main_bands={},
         wide_ts22_boxes={},
+        swap_tail_bands={},
     )
     assert set(c["dgrad_evict_first_skip_max_n"]) <= set(c["dgrad_evict_first_archs"])
     assert set(c["dgrad_wide_ts33_short_n"]) <= set(c["dgrad_wide_ts33_archs"])

@@ -425,7 +425,12 @@ takes `main_wide_ts33` in row chunks, and data-gradient `N` 768 to 2048 with at 
 checked once the wide stage is chosen. A call that takes the 256-column tile launches
 the posted build with staged stores (`main_stg`) in place of `main` as in the
 deterministic package (`staged_main`: the sm_107a forward `K` 64 to 128 of
-`staged_main_bands`, one launch), with the bits of `main`. A forward
+`staged_main_bands`, one launch), with the bits of `main`.
+A data gradient that takes the 256-column tile launches the swapped-tail build
+(`main_sw`) in place of `main` as in the deterministic package (`swapped_tails`: the
+sm_103a data gradient at `N` 576 to 2624, `K` 2048 to 7168 and at most 768 rows per
+group of `swap_tail_bands`, one launch; in place of `main_wide` too), with the bits
+of `main`. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,
 `sm_107a`) as in

@@ -263,7 +263,9 @@ def cake_moe_grouped_gemm_det_train_prepare_dgrad(
     ``E`` and the row stride of ``out``, or ``wide_ts22_box`` holds for ``N``, ``K``,
     ``sum_m`` and ``E``; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).
+    of ``wide_main_bands``; the 256-column tile is the swapped-tail build,
+    ``main_sw``, where ``swapped_tails`` holds for ``N``, ``K``, ``sum_m``, ``E``
+    and the row stride of ``out``).
     """
     from ._backends.cake_moe_grouped_gemm_det_train.cake_backend import (
         cake_moe_grouped_gemm_det_train_prepare_dgrad as _impl,

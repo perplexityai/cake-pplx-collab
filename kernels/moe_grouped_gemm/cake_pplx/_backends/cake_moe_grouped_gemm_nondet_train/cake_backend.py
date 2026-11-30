@@ -259,7 +259,12 @@ group, the wide stages it replaces and one launch), checked once the wide stage 
 chosen.  A call that takes the 256-column tile launches the posted build with staged
 stores (``main_stg``) in place of ``main`` where a band of ``staged_main_bands`` for
 the architecture and op holds the reduction, the call launches in one piece and the
-route serves that stage (:func:`staged_main`); it gives the bits of ``main``.  On the
+route serves that stage (:func:`staged_main`); it gives the bits of ``main``.  Else a
+data gradient launches the swapped-tail build (``main_sw``) in place of ``main`` where a
+band of ``swap_tail_bands`` for the architecture holds its reduction, output width and
+rows per group, the call launches in one piece and the route serves that stage, and in
+place of its wide stage where such a band says so (:func:`swapped_tails`); it gives the
+bits of ``main``.  On the
 architectures of
 ``fwd_lwh_ef_archs`` the forward pass launches the twin of its wide tile that
 releases the last wave of tiles in halves and stores Y with the L2 evict-first
@@ -1643,6 +1648,53 @@ def staged_main(
     )
 
 
+def swapped_tails(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    ldc: int | None = None,
+    stage: str = "main",
+) -> bool:
+    """Whether a data gradient of route ``name`` launches the swapped-tail build (``main_sw``)
+    with the 256-column tile in place of ``stage``, the stage it takes without the bands:
+    ``main``, or the wide stage it selects.
+
+    It does where a band of ``swap_tail_bands`` for ``arch`` and ``op`` holds the call: the
+    reduction (``n`` of ``dgrad``) from ``min_reduction`` to ``max_reduction``, the output
+    width (``k``) from ``min_width`` to ``max_width``, the rows per group (``sum_m //
+    num_groups``) from ``min_rows_per_group`` to ``max_rows_per_group`` where the band names
+    them (every end included) and, for a wide ``stage``, a band whose ``stages`` name it;
+    the call launches in one piece (:func:`row_chunked` does not hold for
+    ``sum_m`` and the row pitch ``ldc`` of ``out``, the output width when ``ldc`` is None)
+    and the route serves ``main_sw`` on ``arch``.  The build is ``main`` whose clusters
+    compute the last 256-row tile of a group, when it holds fewer than 256 rows, with the
+    operands swapped: the weight's 256 columns are the MMA's M side and the tile's rows,
+    rounded up to 16, its N side, on the same pair of CTAs.  Every element accumulates its
+    k steps in the order of ``main``, so it gives the bits of ``main``."""
+    c = constants or host_plan_constants()
+    reduction, width = (k, n) if op == "fwd" else (n, k)
+    rows = sum_m // max(num_groups, 1)
+    pitch = width if ldc is None else int(ldc)
+    return (
+        any(
+            int(band["min_reduction"]) <= reduction <= int(band["max_reduction"])
+            and int(band["min_width"]) <= width <= int(band["max_width"])
+            and int(band.get("min_rows_per_group", 0)) <= rows
+            and rows <= int(band.get("max_rows_per_group", rows))
+            and (stage == "main" or stage in band.get("stages", ()))
+            for band in c["swap_tail_bands"].get(arch, {}).get(op, ())
+        )
+        and not row_chunked(sum_m, pitch, c)
+        and stage_served(name, "main_sw", arch)
+    )
+
+
 def wide_ts22(
     op: str,
     n: int,
@@ -1798,11 +1850,16 @@ def select_row_stage(
     ``wide_main_bands`` for the wide stage so chosen (``wide_main_band``, ``ldc`` as
     above) takes ``main`` with ``block_n``, and so does a call whose wide stage's floor
     (``wide_min_reduction``) passes the reduction.  Where
-    ``staged_main`` holds, ``main_stg`` takes the place of ``main``."""
+    ``staged_main`` holds, ``main_stg`` takes the place of ``main``; else where
+    ``swapped_tails`` holds, ``main_sw`` does.  A call whose wide stage is chosen, outside
+    the bands of ``wide_main_bands``, takes ``main_sw`` with ``block_n`` where
+    ``swapped_tails`` holds for it and that stage."""
     c = constants or host_plan_constants()
-    main = (
-        "main_stg" if staged_main(name, op, n, k, arch, sum_m, c, ldc=ldc) else "main"
-    )
+    main = "main"
+    if staged_main(name, op, n, k, arch, sum_m, c, ldc=ldc):
+        main = "main_stg"
+    elif swapped_tails(name, op, n, k, arch, sum_m, num_groups, c, ldc=ldc):
+        main = "main_sw"
     tile_n = fwd_dgrad_tile_n(op, n, k, arch, c)
     if tile_n != int(c["block_n"]) and stage_served(name, "main_wide", arch):
         stage = "main_wide"
@@ -1823,6 +1880,10 @@ def select_row_stage(
             stage = "main_wide_ts33"
         if wide_main_band(op, n, k, arch, sum_m, num_groups, c, stage=stage, ldc=ldc):
             return main, int(c["block_n"])
+        if swapped_tails(
+            name, op, n, k, arch, sum_m, num_groups, c, ldc=ldc, stage=stage
+        ):
+            return "main_sw", int(c["block_n"])
         if wide_takes_reduction(op, n, k, arch, stage, c):
             return stage, tile_n
     return main, int(c["block_n"])
@@ -3691,7 +3752,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_dgrad(
     ``E`` and the row stride of ``out``, or ``wide_ts22_box`` holds for ``N``, ``K``,
     ``sum_m`` and ``E``; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).  The programs are copies of the deterministic
+    of ``wide_main_bands``; the 256-column tile is the swapped-tail build,
+    ``main_sw``, where ``swapped_tails`` holds for ``N``, ``K``, ``sum_m``, ``E``
+    and the row stride of ``out``).  The programs are copies of the deterministic
     package's and give its bits.
     """
     return _prepare_row_op("dgrad", g, w, offs, out)
