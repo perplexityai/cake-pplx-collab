@@ -421,7 +421,8 @@ short-reduction band of `wide_main_bands` (`wide_main_band`: sm_100a, reductions
 448 to 512 of both ops and forward `K` 1024 with at most 1024 rows per group;
 sm_103a, reductions 384 to 512 of both ops, except a forward pass at `K` 448 that
 takes `main_wide_ts33` in row chunks, and data-gradient `N` 768 to 2048 with at most
-512 rows per group), checked once the wide stage is chosen. A call that takes the 256-column tile launches
+512 rows per group, or `N` 576 to 2560 with at most 512 rows per group in one launch),
+checked once the wide stage is chosen. A call that takes the 256-column tile launches
 the posted build with staged stores (`main_stg`) in place of `main` as in the
 deterministic package (`staged_main`: the sm_107a forward `K` 64 to 128 of
 `staged_main_bands`, one launch), with the bits of `main`. A forward
