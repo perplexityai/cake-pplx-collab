@@ -423,9 +423,10 @@ def test_program_choice_follows_the_host_plan_constants():
     leftover tiles as 256-column half tiles
     (``main_halves_k256t``) where ``wgrad_k256_tail`` holds.  Each listed
     architecture's routes serve the stage the constant selects."""
-    # The short-reduction bands (``wide_main_bands``) are left out: ``cake_moe_row_rules``
+    # The short-reduction bands (``wide_main_bands``) and the boxes of
+    # ``main_wide_ts22`` (``wide_ts22_boxes``) are left out: ``cake_moe_row_rules``
     # checks them.
-    c = dict(HOST_PLAN_CONSTANTS, wide_main_bands={})
+    c = dict(HOST_PLAN_CONSTANTS, wide_main_bands={}, wide_ts22_boxes={})
     block_n, wide_n = int(c["block_n"]), int(c["wide_block_n"])
     assert wide_n == 2 * block_n
     for key in ("wide_fwd_archs", "wide_dgrad_archs", "k512_archs"):
@@ -619,8 +620,10 @@ def test_bench_rows_take_the_measured_wide_ts33_stage(arch):
     """Over the MoE benchmark rows (``BENCH_ROWS`` x ``BENCH_PROJ``, both ops): sm_103a
     takes ``main_wide_ts33`` for the down forward pass at E32 and the gate/up data
     gradient at E4, E8 and E16 (9 rows with the E4 variants); sm_100a and sm_107a
-    for none.  Every other row keeps its stage without the rule."""
-    c = HOST_PLAN_CONSTANTS
+    for none.  Every other row keeps its stage without the rule.  The sm_100a boxes
+    of the 2 / 2 twin (``wide_ts22_boxes``) are left out (``cake_moe_row_rules``
+    checks them)."""
+    c = dict(HOST_PLAN_CONSTANTS, wide_ts22_boxes={})
     taken = set()
     for op in ("fwd", "dgrad"):
         name = cake_jit.record_name(op)
@@ -660,8 +663,10 @@ def test_bench_rows_take_the_measured_evict_first_stage(arch):
     at E4 and E8 (``sum_m // E >= 16384``) and E16 (the band of
     ``dgrad_evict_first_band``), and the down forward pass (``K`` 2048) on
     sm_107a; no down data gradient, and no sm_103a data gradient (the 3 / 3 head /
-    tail rule keeps its rows).  Every row takes the stage its rules select."""
-    c = HOST_PLAN_CONSTANTS
+    tail rule keeps its rows).  Every row takes the stage its rules select.  The sm_100a
+    boxes of the 2 / 2 twin (``wide_ts22_boxes``) are left out
+    (``cake_moe_row_rules`` checks them)."""
+    c = dict(HOST_PLAN_CONSTANTS, wide_ts22_boxes={})
     taken = set()
     for op in ("fwd", "dgrad"):
         name = cake_jit.record_name(op)
@@ -747,14 +752,16 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
     take the listed stages, sm_107a has none of the rules, and over a grid of shapes
     every stage the rules change is one of those three swaps, at a reduction of at
     most 1024 (sm_100a) or of 512 to 1024 (sm_103a).  The 2 / 2 head / tail rule, the
-    sm_107a evict-first band, the reduction floors and the short-reduction bands are left
-    out (``cake_moe_row_rules`` checks them)."""
+    sm_107a evict-first band, the reduction floors, the short-reduction bands and the
+    sm_100a boxes of the 2 / 2 twin are left out (``cake_moe_row_rules`` checks
+    them)."""
     c = dict(
         HOST_PLAN_CONSTANTS,
         wide_ts22_regions={},
         dgrad_evict_first_band={},
         wide_min_reduction={},
         wide_main_bands={},
+        wide_ts22_boxes={},
     )
     assert set(c["dgrad_evict_first_skip_max_n"]) <= set(c["dgrad_evict_first_archs"])
     assert set(c["dgrad_wide_ts33_short_n"]) <= set(c["dgrad_wide_ts33_archs"])
@@ -1913,6 +1920,9 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
     the output bits are those of the wide tile and of the 256-column tile."""
     device = _require_program("dgrad")
     c = HOST_PLAN_CONSTANTS
+    # The call (N 1088, K 4096) lies in the sm_100a boxes of wide_ts22_boxes: clear
+    # them, so the call takes the stage this test checks.
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_ts22_boxes", {})
     arch = SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
     # A reduction over every architecture's ``dgrad_evict_first_skip_max_n``.
     n, k = 1088, int(c["dgrad_evict_first_min_k"])
@@ -1981,6 +1991,9 @@ def test_wide_ts33_gives_the_wide_tile_bits(op, monkeypatch, record_property):
     # The data gradient's reduction 512 lies in a short-reduction band on sm_100a: clear
     # the bands, so the wide tile serves it.
     monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_main_bands", {})
+    # The forward call (K 2048, 816 rows per group) lies in the sm_100a boxes of
+    # wide_ts22_boxes: clear them, so the call takes the stage this test checks.
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_ts22_boxes", {})
     arch = SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
     if op == "dgrad":  # the gate/up data gradient over few groups, at a reduction
         # N of one wide tile, above the floor of every wide stage (wide_min_reduction)

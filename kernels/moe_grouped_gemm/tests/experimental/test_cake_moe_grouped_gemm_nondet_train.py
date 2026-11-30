@@ -755,9 +755,10 @@ def test_program_choice_follows_the_host_plan_constants():
     evict-first twin of the ``dgrad`` wide tile where ``dgrad_evict_first`` holds, and
     ``fwd_lwh_ef_archs`` / ``fwd_evict_first_archs`` that of the ``fwd`` wide tile
     where ``fwd_lwh_ef`` / ``fwd_evict_first`` holds."""
-    # The short-reduction bands (``wide_main_bands``) are left out: ``cake_moe_row_rules``
+    # The short-reduction bands (``wide_main_bands``) and the boxes of
+    # ``main_wide_ts22`` (``wide_ts22_boxes``) are left out: ``cake_moe_row_rules``
     # checks them.
-    c = dict(HOST_PLAN_CONSTANTS, wide_main_bands={})
+    c = dict(HOST_PLAN_CONSTANTS, wide_main_bands={}, wide_ts22_boxes={})
     block_n, wide_n = int(c["block_n"]), int(c["wide_block_n"])
     assert set(c["dgrad_evict_first_archs"]) <= set(c["wide_dgrad_archs"])
     assert set(c["dgrad_evict_first_archs"]) <= set(c["dgrad_evict_first_min_rows"])
@@ -893,8 +894,9 @@ def test_bench_and_expert_rows_take_the_measured_fwd_stage(arch):
     sm_103a at every group count (``fwd_evict_first``); the down projection (``K``
     2048) takes the last-wave-halves evict-first twin on sm_107a (``fwd_lwh_ef``) and
     the 3 / 3 head / tail wide tile on sm_103a at 4096 rows per group (32 groups); every
-    other row the plain wide tile."""
-    c = HOST_PLAN_CONSTANTS
+    other row the plain wide tile.  The sm_100a boxes of the 2 / 2 twin
+    (``wide_ts22_boxes``) are left out (``cake_moe_row_rules`` checks them)."""
+    c = dict(HOST_PLAN_CONSTANTS, wide_ts22_boxes={})
     name = cake_jit.record_name("fwd")
     rows = [(label, sum(sizes), len(sizes)) for label, sizes in BENCH_WGRAD_ROWS]
     rows += [(f"expert_e{groups}", EXPERT_ROWS, groups) for groups in EXPERT_GROUPS]
@@ -971,14 +973,16 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
     take the listed stages, sm_107a has none of the rules, and over a grid of shapes
     every stage the rules change is one of those three swaps, at a reduction of at
     most 1024 (sm_100a) or of 512 to 1024 (sm_103a).  The 2 / 2 head / tail rule, the
-    sm_107a evict-first band, the reduction floors and the short-reduction bands are left
-    out (``cake_moe_row_rules`` checks them)."""
+    sm_107a evict-first band, the reduction floors, the short-reduction bands and the
+    sm_100a boxes of the 2 / 2 twin are left out (``cake_moe_row_rules`` checks
+    them)."""
     c = dict(
         HOST_PLAN_CONSTANTS,
         wide_ts22_regions={},
         dgrad_evict_first_band={},
         wide_min_reduction={},
         wide_main_bands={},
+        wide_ts22_boxes={},
     )
     assert set(c["dgrad_evict_first_skip_max_n"]) <= set(c["dgrad_evict_first_archs"])
     assert set(c["dgrad_wide_ts33_short_n"]) <= set(c["dgrad_wide_ts33_archs"])
@@ -1607,6 +1611,9 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
     256-column tile."""
     device = _require_program("dgrad")
     c = HOST_PLAN_CONSTANTS
+    # The call (N 1088, K 4096) lies in the sm_100a boxes of wide_ts22_boxes: clear
+    # them, so the call takes the stage this test checks.
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_ts22_boxes", {})
     arch = _arch(device)
     # A reduction over every architecture's ``dgrad_evict_first_skip_max_n``.
     n, k = 1088, int(c["dgrad_evict_first_min_k"])

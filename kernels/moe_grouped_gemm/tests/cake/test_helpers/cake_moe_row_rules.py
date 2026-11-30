@@ -13,7 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-Checks of two forward / data-gradient stage rules, shared by the deterministic and the
+Checks of the forward / data-gradient stage rules, shared by the deterministic and the
 non-deterministic suites (both packages carry the same host plan):
 
 * the 2 / 2 head / tail twin of the domain-scheduled wide tile (``main_wide_ts22``,
@@ -26,6 +26,15 @@ non-deterministic suites (both packages carry the same host plan):
   call the rule names binds the stage on the route and on its lead twin (meta tensors; the stage is
   a stand-in on a registry rendered without it, ``cake_moe_device_slice.ensure_ts22_registry``); on
   a GPU the twin gives the bits of the stage the call takes without the rule;
+* the 2 / 2 head / tail twin in the boxes of ``wide_ts22_boxes`` (``cake_backend.wide_ts22_box``,
+  sm_100a: ranges of the reduction, output width, group count and rows per group, ``take`` boxes
+  minus ``skip`` boxes): the constants (:data:`TS22_BOXES`), the boxes at their edges
+  (:data:`TS22_BOX_EDGES`; a call in a short-reduction band keeps ``main``), over a grid of shapes
+  and row strides the boxes change only the calls they hold (to ``main_wide_ts22``), and such a call
+  binds the stage on the route and on its lead twin in one launch, in row chunks and at a row-padded
+  ``out`` (meta tensors, :data:`TS22_BOX_CALLS`); on a GPU it gives the bits of the stage the call
+  takes without the boxes (:data:`TS22_BOX_BITS`; the checks of the rectangles above leave the boxes
+  out);
 * the sm_107a data-gradient evict-first band (``dgrad_evict_first_band``,
   ``cake_backend.dgrad_evict_first``): the constants, the band's edges (:data:`BAND_EDGES`), and
   over a grid of shapes the band changes only sm_107a data gradients inside it, from ``main_wide``
@@ -86,7 +95,8 @@ TS22_EDGES = (
     ("d103_r960_w1536", "sm_103a", "dgrad", 960, 1536, 8, 65536, False),
     ("d103_r2112_w1536", "sm_103a", "dgrad", 2112, 1536, 8, 65536, False),
     ("d103_r1024_w4096", "sm_103a", "dgrad", 1024, 4096, 8, 65536, False),
-    # No rule: sm_100a (both ops), the sm_103a forward pass and sm_107a.
+    # No rectangle: sm_100a (both ops; its rule is :data:`TS22_BOXES`), the sm_103a
+    # forward pass and sm_107a.
     ("f100_r1024_w4096", "sm_100a", "fwd", 1024, 4096, 8, 65536, False),
     ("f100_r1536_w3072", "sm_100a", "fwd", 1536, 3072, 8, 65536, False),
     ("d100_r1024_w1024", "sm_100a", "dgrad", 1024, 1024, 8, 65536, False),
@@ -224,6 +234,12 @@ def _band_oracle(arch: str, rows: int, n, k: int, groups: int) -> bool:
     )
 
 
+def _regions_only(P: ds.Package) -> dict:
+    """The package's constants without the boxes of ``main_wide_ts22`` (``wide_ts22_boxes``):
+    the checks of the rectangles and the envelope."""
+    return dict(P.constants, wide_ts22_boxes={})
+
+
 def _stage(
     P: ds.Package, op: str, arch: str, red: int, width: int, groups: int, sum_m: int, c
 ):
@@ -257,7 +273,7 @@ def check_ts22_edge(monkeypatch, P: ds.Package, case) -> None:
     stage served (stand-in where the registry has none) the call takes ``main_wide_ts22`` with the
     wide tile exactly where the rule holds, else the stage it takes without the rule."""
     label, arch, op, red, width, groups, sum_m, want = case
-    c = P.constants
+    c = _regions_only(P)
     n, k = _dims(op, red, width)
     assert P.cb.wide_ts22(op, n, k, arch, sum_m, groups, c) == want, label
     assert _ts22_oracle(arch, op, red, width, groups, sum_m) == want, label
@@ -329,7 +345,7 @@ def check_ts22_grid(monkeypatch, P: ds.Package, arch: str) -> None:
     its stage without it exactly where the oracle holds, and there it is ``main_wide_ts22`` with
     the wide tile; sm_100a, the sm_103a forward pass and sm_107a never change."""
     ds.ensure_ts22_registry(monkeypatch, P)
-    c = P.constants
+    c = _regions_only(P)
     plain = dict(c, wide_ts22_regions={})
     changed = {op: 0 for op in ROW_OPS}
     for op in ROW_OPS:
@@ -800,3 +816,384 @@ def check_main_band_bits(P: ds.Package, op: str) -> None:
                 )
                 checked += 1
     assert checked
+
+
+# ---------------------------------------------------------------------------
+# main_wide_ts22 in the boxes of wide_ts22_boxes (sm_100a)
+# ---------------------------------------------------------------------------
+
+#: The box fields: ``[min, max]`` ranges, both ends included, of the reduction (the forward ``K``,
+#: the data-gradient ``N``), the output width (the forward ``N``, the data-gradient ``K``), the group
+#: count and the rows per group (``sum_m // E``).
+BOX_FIELDS = {"reduction", "width", "groups", "rows_per_group"}
+#: The measured boxes of ``main_wide_ts22``: per architecture and op, a call takes the twin where a
+#: box of ``take`` holds it and no box of ``skip`` does; a field a box leaves out holds any value.
+TS22_BOXES = {
+    "sm_100a": {
+        "fwd": {
+            "take": [
+                {"reduction": [1024, 1024]},
+                {
+                    "reduction": [1088, 1984],
+                    "width": [2560, 3584],
+                    "groups": [17, 32],
+                    "rows_per_group": [4097, 8192],
+                },
+                {"reduction": [2048, 2048], "rows_per_group": [0, 1024]},
+            ],
+            "skip": [
+                {
+                    "reduction": [1024, 1024],
+                    "width": [4096, 4096],
+                    "groups": [17, 32],
+                    "rows_per_group": [8193, 16384],
+                },
+                {
+                    "reduction": [1024, 1024],
+                    "width": [4096, 4096],
+                    "groups": [33, 64],
+                    "rows_per_group": [4097, 8192],
+                },
+            ],
+        },
+        "dgrad": {
+            "take": [
+                {"reduction": [1024, 1984]},
+                {"reduction": [2048, 2048], "width": [4096, 2147483647]},
+                {"reduction": [2048, 2048], "rows_per_group": [0, 1024]},
+            ],
+            "skip": [
+                {"reduction": [1088, 1984], "width": [0, 2048]},
+                {
+                    "reduction": [2048, 2048],
+                    "width": [4608, 8192],
+                    "groups": [9, 16],
+                },
+                {"reduction": [2048, 2048], "rows_per_group": [65537, 2147483647]},
+            ],
+        },
+    },
+}
+
+#: The boxes at their edges: (label, architecture, op, reduction, output width, groups, sum_m, takes
+#: ``main_wide_ts22``).  One 64-column k step past each reduction end, one row per group, one group
+#: and one 512-column width past each end of a box or skip box, a call in a short-reduction band (it
+#: keeps ``main``), the evict-first twin a box replaces, and the other architectures.
+TS22_BOX_EDGES = (
+    ("f100_r1024_e8", "sm_100a", "fwd", 1024, 4096, 8, 65536, True),
+    ("f100_r960", "sm_100a", "fwd", 960, 4096, 8, 65536, False),
+    ("f100_r1088_w4096", "sm_100a", "fwd", 1088, 4096, 8, 65536, False),
+    ("f100_r1024_e32_rpg8192", "sm_100a", "fwd", 1024, 4096, 32, 262144, True),
+    ("f100_r1024_e32_rpg8193", "sm_100a", "fwd", 1024, 4096, 32, 262176, False),
+    ("f100_r1024_e32_rpg16384", "sm_100a", "fwd", 1024, 4096, 32, 524288, False),
+    ("f100_r1024_e32_rpg16385", "sm_100a", "fwd", 1024, 4096, 32, 524320, True),
+    ("f100_r1024_e16_rpg16384", "sm_100a", "fwd", 1024, 4096, 16, 262144, True),
+    ("f100_r1024_e17_rpg16384", "sm_100a", "fwd", 1024, 4096, 17, 278528, False),
+    ("f100_r1024_w3584_e32_rpg16384", "sm_100a", "fwd", 1024, 3584, 32, 524288, True),
+    ("f100_r1024_w4608_e32_rpg16384", "sm_100a", "fwd", 1024, 4608, 32, 524288, True),
+    ("f100_r1024_e64_rpg4096", "sm_100a", "fwd", 1024, 4096, 64, 262144, True),
+    ("f100_r1024_e64_rpg4097", "sm_100a", "fwd", 1024, 4096, 64, 262208, False),
+    ("f100_r1024_e64_rpg8192", "sm_100a", "fwd", 1024, 4096, 64, 524288, False),
+    ("f100_r1024_e64_rpg8193", "sm_100a", "fwd", 1024, 4096, 64, 524352, True),
+    ("f100_r1024_e33_rpg8192", "sm_100a", "fwd", 1024, 4096, 33, 270336, False),
+    ("f100_r1024_e65_rpg5120", "sm_100a", "fwd", 1024, 4096, 65, 332800, True),
+    ("f100_r1024_rpg1024_band", "sm_100a", "fwd", 1024, 4096, 64, 65536, False),
+    ("f100_r1088_w2560_e17_rpg4097", "sm_100a", "fwd", 1088, 2560, 17, 69649, True),
+    ("f100_r1984_w3584_e32_rpg8192", "sm_100a", "fwd", 1984, 3584, 32, 262144, True),
+    ("f100_r1536_w2048_e32_rpg8192", "sm_100a", "fwd", 1536, 2048, 32, 262144, False),
+    ("f100_r1536_w4096_e32_rpg8192", "sm_100a", "fwd", 1536, 4096, 32, 262144, False),
+    ("f100_r1536_w3072_e16_rpg8192", "sm_100a", "fwd", 1536, 3072, 16, 131072, False),
+    ("f100_r1536_w3072_e33_rpg8192", "sm_100a", "fwd", 1536, 3072, 33, 270336, False),
+    ("f100_r1536_w3072_e32_rpg4096", "sm_100a", "fwd", 1536, 3072, 32, 131072, False),
+    ("f100_r1536_w3072_e32_rpg8193", "sm_100a", "fwd", 1536, 3072, 32, 262176, False),
+    ("f100_r2048_rpg1024", "sm_100a", "fwd", 2048, 4096, 32, 32768, True),
+    ("f100_r2048_rpg1025", "sm_100a", "fwd", 2048, 4096, 32, 32800, False),
+    ("f100_r2048_w512_e1_rpg512", "sm_100a", "fwd", 2048, 512, 1, 512, True),
+    ("f100_r2112_rpg512", "sm_100a", "fwd", 2112, 4096, 32, 16384, False),
+    ("d100_r1024_w1024", "sm_100a", "dgrad", 1024, 1024, 32, 262144, True),
+    ("d100_r960", "sm_100a", "dgrad", 960, 4096, 8, 65536, False),
+    ("d100_r1088_w2048", "sm_100a", "dgrad", 1088, 2048, 32, 262144, False),
+    ("d100_r1088_w2560", "sm_100a", "dgrad", 1088, 2560, 32, 262144, True),
+    ("d100_r1088_ef", "sm_100a", "dgrad", 1088, 4096, 8, 65536, True),
+    ("d100_r1984_w4096_e16", "sm_100a", "dgrad", 1984, 4096, 16, 262144, True),
+    ("d100_r1984_w2048", "sm_100a", "dgrad", 1984, 2048, 16, 262144, False),
+    ("d100_r2048_w4096_e16", "sm_100a", "dgrad", 2048, 4096, 16, 262144, True),
+    ("d100_r2048_w3584_rpg8192", "sm_100a", "dgrad", 2048, 3584, 32, 262144, False),
+    ("d100_r2048_w2048_rpg1024", "sm_100a", "dgrad", 2048, 2048, 32, 32768, True),
+    ("d100_r2048_w2048_rpg1025", "sm_100a", "dgrad", 2048, 2048, 32, 32800, False),
+    ("d100_r2048_w4608_e16", "sm_100a", "dgrad", 2048, 4608, 16, 262144, False),
+    ("d100_r2048_w4608_e17", "sm_100a", "dgrad", 2048, 4608, 17, 278528, True),
+    ("d100_r2048_w4608_e8", "sm_100a", "dgrad", 2048, 4608, 8, 131072, True),
+    ("d100_r2048_w8192_e16", "sm_100a", "dgrad", 2048, 8192, 16, 262144, False),
+    ("d100_r2048_w8704_e16", "sm_100a", "dgrad", 2048, 8704, 16, 262144, True),
+    ("d100_r2048_w4096_rpg65536", "sm_100a", "dgrad", 2048, 4096, 4, 262144, True),
+    ("d100_r2048_w4096_rpg65537", "sm_100a", "dgrad", 2048, 4096, 4, 262148, False),
+    ("d100_r2048_w1024_rpg512_e128", "sm_100a", "dgrad", 2048, 1024, 128, 65536, True),
+    ("d100_r2112", "sm_100a", "dgrad", 2112, 4096, 8, 65536, False),
+    ("f103_r1024", "sm_103a", "fwd", 1024, 4096, 8, 65536, False),
+    ("d103_r1024_w4096", "sm_103a", "dgrad", 1024, 4096, 8, 65536, False),
+    ("f107_r1024", "sm_107a", "fwd", 1024, 4096, 8, 65536, False),
+    ("d107_r1536", "sm_107a", "dgrad", 1536, 4096, 8, 65536, False),
+)
+
+#: Calls in the boxes for the meta-tensor binding check: (reduction, output width, groups, rows,
+#: padding of each row of ``out``) per op on sm_100a; one launch, row chunks past 2^31 output
+#: elements and row chunks by the pitch of a row-padded ``out``.
+TS22_BOX_CALLS = {
+    "fwd": (
+        (1024, 4096, 8, 65536, 0),
+        (1024, 4096, 64, 655360, 0),
+        (1024, 4096, 8, 524000, 64),
+        (1088, 3072, 32, 262144, 0),
+        (1984, 2560, 17, 69649, 0),
+        (2048, 4096, 32, 32768, 0),
+    ),
+    "dgrad": (
+        (1024, 4096, 8, 65536, 0),
+        (1984, 4096, 64, 655360, 0),
+        (1024, 4096, 8, 524000, 64),
+        (2048, 4096, 8, 65536, 0),
+        (2048, 2048, 32, 32768, 0),
+        (2048, 8192, 32, 262144, 0),
+    ),
+}
+
+#: GPU calls for the bits check: (label, reduction, output width, group sizes) per op on sm_100a,
+#: one per box at its reduction ends; ragged groups with an empty one.
+_SIZES8 = (3000, 0, 1025, 4100, 2048, 1777, 5003, 2440)
+_SMALL8 = (1000, 0, 1025, 900, 1024, 777, 1003, 440)
+_MID17 = (0, 8000, 4100, 5000, 3000, 4097, 6000, 4500, 4200)
+_MID17 += (4400, 4300, 4600, 4700, 4800, 4900, 5100, 5200)
+TS22_BOX_BITS = {
+    "fwd": (
+        ("r1024", 1024, 1536, _SIZES8),
+        ("r1088_w2560_e17", 1088, 2560, _MID17),
+        ("r1984_w3584_e17", 1984, 3584, _MID17),
+        ("r2048_rpg771", 2048, 1536, _SMALL8),
+    ),
+    "dgrad": (
+        ("r1024_w1536", 1024, 1536, _SIZES8),
+        ("r1984_w2560", 1984, 2560, _SIZES8),
+        ("r2048_w4096", 2048, 4096, _SIZES8),
+        ("r2048_rpg771", 2048, 1536, _SMALL8),
+    ),
+}
+
+
+def _ts22_box_oracle(
+    arch: str, op: str, red: int, width: int, groups: int, sum_m: int
+) -> bool:
+    """The measured boxes, written out as conditions (not read from :data:`TS22_BOXES`)."""
+    if arch != "sm_100a":
+        return False
+    rows = sum_m // max(groups, 1)
+    if op == "fwd":
+        if red == 1024:
+            return not (
+                width == 4096
+                and (
+                    (17 <= groups <= 32 and 8193 <= rows <= 16384)
+                    or (33 <= groups <= 64 and 4097 <= rows <= 8192)
+                )
+            )
+        if 1088 <= red <= 1984:
+            return 2560 <= width <= 3584 and 17 <= groups <= 32 and 4097 <= rows <= 8192
+        return red == 2048 and rows <= 1024
+    if 1024 <= red <= 1984:
+        return red == 1024 or width > 2048
+    if red != 2048 or rows > 65536 or (4608 <= width <= 8192 and 9 <= groups <= 16):
+        return False
+    return width >= 4096 or rows <= 1024
+
+
+def check_ts22_box_constants(P: ds.Package) -> None:
+    """The constants are the measured boxes, named only for architectures and ops with a wide tile
+    whose routes serve ``main_wide_ts22`` there; every box names known fields with ordered ends,
+    every ``take`` box a reduction at or above the twin's reduction floor."""
+    c = P.constants
+    assert c["wide_ts22_boxes"] == TS22_BOXES
+    for arch, ops in c["wide_ts22_boxes"].items():
+        for op, rule in ops.items():
+            assert op in ROW_OPS and arch in c[f"wide_{op}_archs"], (arch, op)
+            assert set(rule) <= {"take", "skip"} and rule["take"], (arch, op, rule)
+            for box in rule["take"] + rule.get("skip", []):
+                assert box and set(box) <= BOX_FIELDS, (arch, op, box)
+                assert all(0 <= lo <= hi for lo, hi in box.values()), (arch, op, box)
+            for box in rule["take"]:
+                assert box["reduction"][0] >= FLOOR[arch][TS22], (arch, op, box)
+            name = P.jit.record_name(op)
+            for route in (name, P.jit.lead_route(name)):
+                assert P.jit.stage_served(route, TS22, arch), (route, arch)
+
+
+def check_ts22_box_edge(P: ds.Package, case) -> None:
+    """One :data:`TS22_BOX_EDGES` case: ``wide_ts22_box`` agrees with the oracle; the call takes
+    ``main_wide_ts22`` with the wide tile exactly where the table says (the oracle holds, no
+    short-reduction band holds and the call takes the wide tile without the boxes), else the stage
+    it takes without them."""
+    label, arch, op, red, width, groups, sum_m, want = case
+    c = P.constants
+    wide_n = int(c["wide_block_n"])
+    n, k = _dims(op, red, width)
+    oracle = _ts22_box_oracle(arch, op, red, width, groups, sum_m)
+    assert P.cb.wide_ts22_box(op, n, k, arch, sum_m, groups, c) == oracle, label
+    plain = dict(c, wide_ts22_boxes={})
+    got = _stage(P, op, arch, red, width, groups, sum_m, c)
+    base = _stage(P, op, arch, red, width, groups, sum_m, plain)
+    expect = (
+        oracle
+        and not _main_band_oracle(arch, op, red, groups, sum_m)
+        and base[1] == wide_n
+    )
+    assert expect == want, (label, base)
+    if want:
+        assert got == (TS22, wide_n), (label, got)
+        assert base[0] != TS22, (label, base)
+    else:
+        assert got == base, (label, got, base)
+
+
+def check_ts22_box_grid(P: ds.Package, arch: str) -> None:
+    """Over the grid (:data:`GRID_WIDTHS` x :data:`GRID_REDUCTIONS` x :data:`GRID_GROUPS` x
+    :data:`GRID_ROWS`, both ops, a dense ``out`` and one padded by 64 elements a row): a call's stage
+    with the boxes differs from its stage without them exactly where the oracle holds and the call
+    takes a wide stage other than ``main_wide_ts22`` without them, and there it is
+    ``main_wide_ts22`` with the wide tile; on an architecture with boxes the grid holds calls that
+    change and calls in the boxes' reductions that a skip box or a missing take box keeps; an
+    architecture without boxes never changes."""
+    c = P.constants
+    plain = dict(c, wide_ts22_boxes={})
+    wide_n = int(c["wide_block_n"])
+    changed = {op: 0 for op in ROW_OPS}
+    kept = {op: 0 for op in ROW_OPS}
+    for op in ROW_OPS:
+        name = P.jit.record_name(op)
+        for width in GRID_WIDTHS:
+            for red in GRID_REDUCTIONS:
+                n, k = _dims(op, red, width)
+                for groups in GRID_GROUPS:
+                    for rows in GRID_ROWS:
+                        sum_m = rows * groups
+                        for ldc in (None, width + 64):
+                            got, base = (
+                                P.cb.select_row_stage(
+                                    name,
+                                    op,
+                                    n,
+                                    k,
+                                    arch,
+                                    consts,
+                                    sum_m=sum_m,
+                                    num_groups=groups,
+                                    ldc=ldc,
+                                )
+                                for consts in (c, plain)
+                            )
+                            wide = base[1] == wide_n and base[0] != TS22
+                            oracle = _ts22_box_oracle(
+                                arch, op, red, width, groups, sum_m
+                            )
+                            what = (op, arch, red, width, groups, rows, ldc, got, base)
+                            if wide and oracle:
+                                assert got == (TS22, wide_n), what
+                                changed[op] += 1
+                            else:
+                                assert got == base, what
+                                kept[op] += wide and 1024 <= red <= 2048
+    expect = {op: op in TS22_BOXES.get(arch, {}) for op in ROW_OPS}
+    assert {op: n > 0 for op, n in changed.items()} == expect, (arch, changed)
+    assert {op: kept[op] > 0 and expect[op] for op in ROW_OPS} == expect, (arch, kept)
+
+
+def check_ts22_box_binding(monkeypatch, P: ds.Package) -> None:
+    """On meta tensors: each call of :data:`TS22_BOX_CALLS` binds ``main_wide_ts22`` with the wide
+    tile on the route for an ``[E]`` table and on its lead twin for an ``m_indptr`` table, in one
+    launch, in row chunks past 2^31 output elements and in row chunks at a row-padded ``out`` whose
+    span passes 2^31 elements; with the boxes cleared the same call takes no ``main_wide_ts22``."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    meta = torch.device("meta")
+    bf16 = torch.bfloat16
+    c = P.constants
+    wide_n, span = int(c["wide_block_n"]), int(c["int32_elems"])
+    checked = 0
+    for arch, ops in TS22_BOXES.items():
+        for op in ops:
+            name = P.jit.record_name(op)
+            for red, width, groups, rows, pad in TS22_BOX_CALLS[op]:
+                assert _ts22_box_oracle(arch, op, red, width, groups, rows), (op, red)
+                n, k = _dims(op, red, width)
+                chunked = rows * (width + pad) > span
+                for rule_on in (True, False):
+                    with monkeypatch.context() as scope:
+                        if not rule_on:
+                            scope.setitem(c, "wide_ts22_boxes", {})
+                        ds.fake_device(scope, P, arch, 148)
+                        binds = ds.record_binds(scope, P)
+                        cols = k if op == "fwd" else n
+                        a = torch.empty(rows, cols, dtype=bf16, device=meta)
+                        w = torch.empty(groups, n, k, dtype=bf16, device=meta)
+                        out = torch.empty(rows, width + pad, dtype=bf16, device=meta)
+                        out = out[:, :width]
+                        for lead in (False, True):
+                            binds.clear()
+                            entries = groups + 1 if lead else groups
+                            table = torch.empty(entries, dtype=torch.int32, device=meta)
+                            launch = P.prepare[op](a, w, table, out=out)
+                            route = P.jit.lead_route(name) if lead else name
+                            count = int(launch.plan["launches"])
+                            what = (arch, op, red, width, groups, rows, pad, lead)
+                            what += (rule_on, launch.stages, count)
+                            assert binds, what
+                            assert all(b == route for b, _, _ in binds), what
+                            assert (count > 1) == chunked, what
+                            assert launch.plan["tile_n"] == wide_n, what
+                            if rule_on:
+                                assert launch.stages == (TS22,) * count, what
+                            else:
+                                assert TS22 not in launch.stages, what
+                            checked += 1
+    assert checked, "no boxes"
+
+
+def check_ts22_box_bits(P: ds.Package, op: str) -> None:
+    """GPU: each call of :data:`TS22_BOX_BITS` for the device architecture (one per box at its
+    reduction ends) takes ``main_wide_ts22`` and gives the bits of the same call with the boxes
+    cleared (the stage it takes without them), for an ``[E]`` table and an ``m_indptr`` slice;
+    ragged groups with an empty one."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    if op not in TS22_BOXES.get(arch, {}):
+        pytest.skip(f"no main_wide_ts22 boxes for {op} on {arch}")
+    c = P.constants
+    for label, red, width, sizes in TS22_BOX_BITS[op]:
+        rows = sum(sizes)
+        assert _ts22_box_oracle(arch, op, red, width, len(sizes), rows), label
+        n, k = _dims(op, red, width)
+        gen = torch.Generator(device="cpu").manual_seed(red + width + 22)
+        a = torch.randn(rows, k if op == "fwd" else n, generator=gen).to(
+            device, torch.bfloat16
+        )
+        w = (torch.randn(len(sizes), n, k, generator=gen) / 16).to(
+            device, torch.bfloat16
+        )
+        ends = (
+            torch.tensor(sizes, dtype=torch.int32)
+            .cumsum(0, dtype=torch.int32)
+            .to(device)
+        )
+        indptr = torch.cat([torch.zeros(1, dtype=torch.int32, device=device), ends])
+        for table in (ends, indptr):
+            launch = P.prepare[op](a, w, table)
+            assert launch.stages == (TS22,), (label, launch.stages)
+            launch.launch()
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setitem(c, "wide_ts22_boxes", {})
+                ref = P.prepare[op](a, w, table)
+            assert ref.stages[0] != TS22, (label, ref.stages)
+            ref.launch()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(
+                launch.out,
+                ref.out,
+                f"{op} {arch} {label} {launch.stages} {ref.stages}",
+            )

@@ -434,8 +434,8 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   per group) and at `K` 1024 with 512 rows per group (one shape: `N` 4096, 64
   groups). `main` was faster beyond the A/A noise of the GPU in 118 of the
   120 timed groups, and no group was slower. Both tiles give the same bits.
-- `dgrad` 2 / 2 head / tail twin (`wide_ts22`), checked before the
-  other twins below: the wide tile is the route's `main_wide_ts22` stage, the
+- `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
+  checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item
   split around the release of the accumulator's two halves instead of four
   and three, where one rectangle of `wide_ts22_regions` for the architecture
@@ -454,11 +454,39 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   call was slower beyond the A/A noise of the GPU, and a reduction or width
   between two timed ones takes their rule. The `sm_103a` `fwd` twin was
   faster at one timed shape only, so `sm_103a` `fwd` keeps its stage. On
-  148-SM `sm_100a` the release timing found calls slower than the 0.3.5
+  148-SM `sm_100a` the 0.3.6 timing found calls slower than the 0.3.5
   stage inside every `fwd` and `dgrad` region the earlier timing had given
-  it, so `sm_100a` keeps the 0.3.5 stages of both ops. Every element still
-  accumulates its k steps in order, so its output is bitwise that of
-  `main_wide`.
+  it, so `sm_100a` has no rectangle. Instead a call takes the twin where a box
+  of the `take` list of `wide_ts22_boxes` for its architecture and op holds it
+  and no box of its `skip` list does (`wide_ts22_box`: a box gives ranges, both
+  ends included, of some of the reduction, the output width, the group count
+  `E` and the rows per group `sum_m // E`), at any row stride of `out`, in row
+  chunks too (`wide_ts22_envelope` does not apply; a call in a band of
+  `wide_main_bands` keeps `main`). The boxes, `sm_100a`:
+  - `fwd`: reduction 1024, except at width 4096 with 17 to 32 groups and 8193
+    to 16384 rows per group or with 33 to 64 groups and 4097 to 8192 rows per
+    group; reductions 1088 to 1984 at widths 2560 to 3584 with 17 to 32 groups
+    and 4097 to 8192 rows per group; reduction 2048 at up to 1024 rows per
+    group.
+  - `dgrad`: reductions 1024 to 1984, at widths up to 2048 only reduction
+    1024; reduction 2048 at widths from 4096 or at up to 1024 rows per group,
+    except at widths 4608 to 8192 with 9 to 16 groups, and except above 65536
+    rows per group.
+
+  Timed against the stage each call takes without the rule (`main_wide` or
+  `main_wide_ef`) on 148-SM `sm_100a`, both row tables, eager and in CUDA
+  graphs, over 115 shapes at reductions 1024 to 2048 (output widths 512 to
+  8192, 1 to 128 groups, 512 to 131,072 rows per group, balanced and skewed
+  rows, row chunks and a row-padded `out`), per class of reduction (1024, 1088
+  to 1984, 2048), output width (512 to 2048, 2560 to 3584, 4096, 4608 to 8192),
+  groups (1, 2 to 8, 9 to 16, 17 to 32, 33 to 64, 65 and up) and rows per group
+  (up to 1024, 1025 to 4096, 4097 to 8192, 8193 to 16384, 16385 to 65536, above
+  65536): the boxes hold the 37 classes where no group was slower (two GPUs
+  slower beyond the A/A noise of the GPU, or one slower and one faster) and the
+  twin was faster beyond that noise in at least one group (72 shapes, faster in
+  372 of their 576 groups), and leave out the 7 classes with a slower group and
+  the 10 where no group was faster. Every element still accumulates its k steps
+  in order, so its output is bitwise that of `main_wide`.
 - `dgrad` L2 evict-first twin (`dgrad_evict_first`): on the architectures
   listed in `dgrad_evict_first_archs`, when the groups average at least the
   architecture's `dgrad_evict_first_min_rows` rows (`sum_m // E`; 4096 on
@@ -759,7 +787,7 @@ fused one.
 | feature | sm_100a | sm_103a | sm_107a |
 | --- | --- | --- | --- |
 | `wgrad` k512 half-release stages | `main_halves` (planned walk), `main_wave_halves` (wave period 8), `main_halves_queue` (queue walk) | `main_halves` (planned walk), `main_wave_halves` (wave period 8), `main_halves_queue` (queue walk) | `main_halves`, `main_halves_k256t` |
-| `fwd` / `dgrad` L2 evict-first twin launched (`main_wide_ef`) | `fwd` (`K >= 6144`); `dgrad` (`K >= 4096`, `N > 1024`, `sum_m // E >= 4096`) | `fwd` (`K >= 6144`) | `fwd` (`256 <= K <= 2048`); `dgrad` (`K >= 4096`, `N >= 256`, `sum_m // E >= 16384`; or `4096 <= K <= 7168`, `1536 <= N <= 4096`, `5120 <= sum_m // E <= 16383`, `8 <= E <= 64`) |
+| `fwd` / `dgrad` L2 evict-first twin launched (`main_wide_ef`) | `fwd` (`K >= 6144`); `dgrad` (`K >= 4096`, `N > 1024`, `sum_m // E >= 4096`, outside the boxes of `wide_ts22_boxes`) | `fwd` (`K >= 6144`) | `fwd` (`256 <= K <= 2048`); `dgrad` (`K >= 4096`, `N >= 256`, `sum_m // E >= 16384`; or `4096 <= K <= 7168`, `1536 <= N <= 4096`, `5120 <= sum_m // E <= 16383`, `8 <= E <= 64`) |
 | `wgrad` accumulate, fused (`_acc` builds, fp32 `out` only) | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_halves_k256t`, `tail_reduce` |
 | `wgrad` accumulate, composed | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main`; misaligned `out`; `_acc` library not loadable |
 | CUDA toolkit floor (`min_cuda`) | 12.8 | 12.9 | 13.5 |
@@ -767,7 +795,7 @@ fused one.
 
 The programs are exact-architecture tcgen05 payloads built for the exact
 targets `sm_100a`, `sm_103a` and `sm_107a` (`build.json` `arch_flags`).
-`cake_jit.PROGRAMS` lists thirty-three libraries, one per kernel and build,
+`cake_jit.PROGRAMS` lists thirty-four libraries, one per kernel and build,
 each a kernel and a host-binding translation unit under
 `csrc/cake_moe_grouped_det_gemm/` shared by the architectures it is built for (an
 architecture-dependent line is folded under `__CUDA_ARCH__`):
@@ -781,8 +809,9 @@ architecture-dependent line is folded under `__CUDA_ARCH__`):
   `dgrad` twin for `sm_100a`); plus the 3 / 3 head / tail twin of the
   domain-scheduled A-collector 512-column build for `fwd` and `dgrad` on
   `sm_103a` (`main_wide_ts33`), and the 2 / 2 head / tail twin of the
-  domain-scheduled 512-column build (`main_wide_ts22`) for `dgrad` on
-  `sm_103a`, the one architecture and op `wide_ts22_regions` names. A route
+  domain-scheduled 512-column build (`main_wide_ts22`) for `fwd` on
+  `sm_100a` and for `dgrad` on `sm_100a` and `sm_103a`, the architectures and
+  ops `wide_ts22_regions` and `wide_ts22_boxes` name. A route
   spells the two builds of a stage as two stages of one name on disjoint
   architectures, and `cake_jit.stage_binding(name, stage, arch)` returns the
   one built for the architecture.
@@ -928,8 +957,9 @@ on a device with too little free memory (up to 72 GiB for the block).
 data-gradient stage rules of the host plan (above): on the CPU the
 constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
 at a row-padded `out`, a grid of shapes on which each rule changes only its
-own calls, the binding of `main_wide_ts22` on the route and its lead twin,
-the stage of each forced wide stage at and below its reduction floor, and
+own calls, the binding of `main_wide_ts22` on the route and its lead twin
+(with the `sm_100a` boxes also in row chunks and at a row-padded
+`out`), the stage of each forced wide stage at and below its reduction floor, and
 the binding of `main` for a call in a short-reduction band (meta tensors, row
 chunks included); on a GPU, that `main_wide_ts22` gives the bits of the stage
 the call takes without the rule, and that a call in a short-reduction band
