@@ -44,8 +44,10 @@ of the band).  The pipelined forwards (the deterministic package's forward
 programs with a gate that does not flush: ``fwd_pipe``, ``fwd_pipe_packed``
 of packed rows on SM107, ``fwd_keep_pipe`` on SM100 and
 ``fwd_keep_pipe_packed`` on SM107 with ``x`` and ``z`` loaded with the L2's
-default policy, ``fwd_layout_pipe`` with the per-layout L2 prefetch walk and
-``fwd_layout_keep_pipe`` with both, on SM100 and SM107) launch one
+default policy, ``fwd_layout_pipe`` with the per-layout L2 prefetch walk,
+``fwd_layout_keep_pipe`` with both, on SM100 and SM107, and
+``fwd_layout_xef_pipe`` on SM100, ``fwd_layout_pipe`` with ``z`` loaded with
+the L2's default policy) launch one
 128-thread CTA per block of 16 rows below the deterministic package's cut of
 rows per SM and from there whole waves of 6 CTAs per SM that each walk at
 most 2 blocks (the cut of the architecture: on rows the kernel reads as
@@ -70,7 +72,8 @@ and the band of ``STRIDED_FORWARD_BANDS`` where its band runs a forward of
 packed rows at their linear offsets (a tiny forward, ``fwd_pipe_packed`` or
 ``fwd_keep_pipe_packed``).  Projection rows (of more than one head) on SM100
 run the mid forward up to 140 rows per SM, the long forward up to 400, the
-extra-long forward up to 599, ``fwd_layout_pipe`` up to 2000,
+extra-long forward up to 579 (version 0.2.20: 599), ``fwd_layout_xef_pipe``
+up to 599 (since version 0.2.21), ``fwd_layout_pipe`` up to 2000,
 ``fwd_layout_keep_pipe`` up to 3000 and the plain forward past it; on SM103
 the mid forward up to 250, the extra-long forward up to 623,
 ``fwd_layout_pipe`` up to 2000 and the plain forward past it; on SM107
@@ -98,9 +101,10 @@ order, with no workspace: the short backward of a BF16 weight gradient
 (256-thread CTAs of 16-row blocks, 6144 bytes of dynamic
 shared memory each) and the exact tiny backward (512-thread CTAs of 4 teams
 of 8-row blocks, 19584 bytes each).  The chunked backwards (the static
-backward of an FP32 weight gradient on SM100 and SM103, past 64 and up to
-128 rows per SM; the static and the claimed backward of a BF16 weight
-gradient, which no band runs) cut the rows into
+backward of an FP32 weight gradient on SM100 and SM103, which since version
+0.2.21 no band runs, and in version 0.2.20 ran past 64 and up to 128 rows per
+SM; the static and the claimed backward of a BF16 weight gradient, which no
+band runs) cut the rows into
 blocks of 8 rows and the blocks into ``C = ceil(blocks / B)`` chunks of
 ``B = max(1, ceil(blocks / 8192))`` consecutive blocks, and launch
 ``G = min(C, 8 * SMs)`` CTAs of 128 threads, at most one wave (8 CTAs per
@@ -131,7 +135,10 @@ the CTAs claim runs of blocks from the workspace's claim counter, in halving
 rounds and then single blocks, so a CTA that starts late takes fewer blocks;
 each CTA adds its FP32 column sums into 8 FP32 replicas of the workspace
 with FP32 atomic adds and takes a ticket, and the CTA that arrives last sums
-the replicas in FP32 and rounds the sum once into ``dw``.  The repeatable
+the replicas in FP32 and rounds the sum once into ``dw``; so does the fused
+backward of an FP32 weight gradient (``bwd_f32_fused``, since version 0.2.21
+on SM100 and SM103 past 64 and up to 1500 rows per SM: that build with an
+FP32 ``dw``).  The repeatable
 backward (``bwd_bf16_rep``, a BF16 weight gradient past the fused band on
 every architecture and on sm_107a also before it; grid kind
 ``claimed_row_blocks``: the deterministic package's BF16 backward program) has
@@ -141,8 +148,10 @@ plain FP32 words and each CTA's FP32 column words exactly into fixed-point
 digits of the workspace, so its ``dw`` depends on the rows and
 the SM count only.  The repeatable backward of an FP32 weight gradient
 (``bwd_f32_rep``, past its small-row band on every architecture: from 513
-rows, but on SM100 and SM103 past 64 and up to 128 rows per SM, where the
-static backward runs; the deterministic package's FP32 backward program)
+rows, but on SM100 and SM103 past 64 and up to 1500 rows per SM, where the
+fused backward of an FP32 weight gradient runs since version 0.2.21, version
+0.2.20 the static backward up to 128; the deterministic package's FP32
+backward program)
 has the same grid,
 block schedule and workspace, adding each thread's FP32 runs of at most 16
 rows into plain FP32 words of its chunk and each CTA's FP32 column words
@@ -184,7 +193,7 @@ launch record's ``dynamic_smem_bytes``: the two halves of the 8 x 128 FP32
 fold buffer, 8192 bytes, the 7 64-bit windows of each of the 128 columns,
 7168 bytes, and the run cell, the arrival flag and the 8-entry claim table,
 160 bytes, 15520 bytes rounded up), each CTA of the row-claims backwards
-12544 bytes, each CTA of the fused backward 12544 bytes and each CTA of the
+12544 bytes, each CTA of the fused backwards 12544 bytes and each CTA of the
 repeatable backwards and of their long roles (of either weight gradient)
 18176 bytes, so a side kernel
 holding every SM with a
@@ -230,9 +239,11 @@ band (a static backward's band that holds rows with more chunks than its
 grid has CTAs) of either weight-gradient dtype, at its first such whole
 tokens and at the most tokens whose rows give each CTA the band end's whole
 row blocks a CTA (the band's last whole tokens where that is not past the
-first; a weight-gradient dtype with no such band skips: a BF16 one, whose
-static backward no band runs, and an FP32 one on SM107); in each row-claims
-band (where a band runs a row-claims backward), in the fused band and in each
+first; a weight-gradient dtype with no such band skips: since version 0.2.21
+both, whose static backwards no band runs); in each row-claims
+band (where a band runs a row-claims backward), in each fused band (of a
+BF16 weight gradient on every architecture, of an FP32 one on SM100 and
+SM103) and in each
 repeatable band (of a BF16 weight gradient on every architecture, two on
 sm_107a, and of an FP32 one, two on sm_100a and sm_103a; their CTAs claim
 16-row blocks at run time where the rows have more blocks than the grid has
@@ -965,10 +976,11 @@ def _rep(name: str) -> bool:
 
 
 def _fused(name: str) -> bool:
-    """Whether the backward module ``name`` is the fused backward
-    (``bwd_bf16_fused``), the deterministic package's fused backward's
+    """Whether the backward module ``name`` is a fused backward
+    (``bwd_bf16_fused``, and since version 0.2.21 ``bwd_f32_fused`` of an
+    FP32 weight gradient), the deterministic package's fused backward's
     schedule and row arithmetic."""
-    return loader.MODULES[name]["role"] == "bwd_bf16_fused"
+    return loader.MODULES[name]["role"] in ("bwd_bf16_fused", "bwd_f32_fused")
 
 
 def _backward_with(module: str, dy, x, z, w, dw, workspace):
@@ -1119,7 +1131,8 @@ def _band_kind(name: str) -> str:
     small-row backward), ``"static"`` (a chunked backward of a call role: CTA
     ``b`` runs the chunks ``b``, ``b + grid``, ...), ``"claimed"`` (another
     chunked backward: its CTAs claim runs of chunks), ``"row_claims"``,
-    ``"fused"`` (``bwd_bf16_fused``, of grid kind ``row_claims`` too: the
+    ``"fused"`` (``bwd_bf16_fused`` and ``bwd_f32_fused``, of grid kind
+    ``row_claims`` too: the
     deterministic package's row arithmetic and block schedule, whose CTAs
     claim runs of 16-row blocks where the rows have more blocks than the grid
     has CTAs) or ``"repeatable"`` (``bwd_bf16_rep`` and ``bwd_f32_rep`` and
@@ -1270,11 +1283,13 @@ def test_backward_slows_in_proportion_to_the_sms_held(
 # give each CTA of that grid the band end's whole row blocks a CTA
 # (``floor(band end / (wave * rows_per_block))``), or the band's last whole
 # tokens where those are not past "first" (a band that ends below 2 whole row
-# blocks a CTA).  The one static multi-chunk band is the static band of an
-# FP32 weight gradient on sm_100a and sm_103a, past 64 and up to 128 rows per
-# SM (one wave of one-block chunks is 64 rows per SM, so its CTAs end at 2 row
-# blocks each); a BF16 weight gradient has none, nor an FP32 one on sm_107a,
-# and their probes skip.  A row-claims band, the fused band and a repeatable
+# blocks a CTA).  Since version 0.2.21 no band runs a static backward, so
+# there is no static multi-chunk band and those cases skip (version
+# 0.2.20's one was the static band of an FP32 weight gradient on sm_100a and
+# sm_103a, past 64 and up to 128 rows per SM, where one wave of one-block
+# chunks is 64 rows per SM, so its CTAs ended at 2 row blocks each; the
+# fused backward of an FP32 weight gradient runs those rows since 0.2.21).
+# A row-claims band, the fused band and a repeatable
 # band of either weight gradient (whose CTAs claim 16-row blocks at run time
 # where the rows have more blocks than its grid has CTAs): "first" and "last"
 # are its first and its last whole tokens; in a band without an end (the last
@@ -1874,7 +1889,9 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # whole waves.  On projection rows "last" runs in the band of
 # ``fwd_layout_keep_pipe`` on sm_100a (2001 to 3000); the bands of
 # ``fwd_layout_pipe`` (sm_100a 600 to 2000, sm_103a 624 to 2000) lie past the
-# cut and hold their first and last rows only, and so does its band of
+# cut and hold their first and last rows only, so does the band of
+# ``fwd_layout_xef_pipe`` (sm_100a 580 to 599, since version 0.2.21), and so
+# does its band of
 # ``both_sliced`` rows on sm_100a and sm_103a (601 to 2000 and 631 to 1850:
 # past "first", 576 rows per SM, and below "last", 2304), while on sm_107a
 # that band (481 to 1001) holds "first" too; on sm_107a
@@ -1890,8 +1907,9 @@ PIPELINED_FORWARD_EDGES = ("band_first", "band_last", "below", "first", "last", 
 PIPELINED_FORWARD_LAYOUTS = (*FORWARD_LAYOUTS, "broadcast")
 # The pipelined forwards and the role of the deterministic package's program
 # each is built from, whose grid rule it takes: ``fwd_pipe`` and
-# ``fwd_layout_pipe`` on sm_100a and sm_103a and ``fwd_keep_pipe`` and
-# ``fwd_layout_keep_pipe`` on sm_100a that package's forward of rows of any
+# ``fwd_layout_pipe`` on sm_100a and sm_103a and ``fwd_keep_pipe``,
+# ``fwd_layout_keep_pipe`` and ``fwd_layout_xef_pipe`` (since version 0.2.21)
+# on sm_100a that package's forward of rows of any
 # layout (``fwd``), on sm_107a ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe``
 # its sm_107a forward of rows of any layout (``fwd``) and ``fwd_pipe_packed``
 # and ``fwd_keep_pipe_packed`` its sm_107a forward of packed rows
@@ -1901,6 +1919,7 @@ _PIPELINED_COUNTERPARTS = {
     "fwd_keep_pipe": "fwd",
     "fwd_layout_pipe": "fwd",
     "fwd_layout_keep_pipe": "fwd",
+    "fwd_layout_xef_pipe": "fwd",
     "fwd_pipe_packed": "fwd_packed",
     "fwd_keep_pipe_packed": "fwd_packed",
 }

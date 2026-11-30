@@ -17,14 +17,12 @@ Benchmark of the Cake SiLU-gated RMSNorm training kernels
 (``RMSNorm(x) * w * SiLU(z)`` over ``[T, H, 128]``) of the non-deterministic
 package (``cake_pplx.cake_rmsnorm_silu_gate_nondet_train``: a forward with
 approximate FP32 intrinsics, and one backward kernel: past its one-cluster
-bands, for a BF16 weight gradient in its fused band, the deterministic
-package's fused backward's schedule and row arithmetic adding FP32 runs of
-rows into FP32 words and the CTAs' FP32 column sums into FP32 replicas with
-FP32 atomic adds, and past that band, and for an FP32 weight gradient past
-512 rows, its copy of the deterministic package's backward, but on SM100 and
-SM103 for an FP32 weight gradient past 64 and up to 128 rows per SM a static
-backward whose CTAs add the weight-gradient partials exactly as 64-bit
-integer windows, the last CTA rounding the sum once) beside the
+bands, in its fused bands (a BF16 weight gradient, and on SM100 and SM103 an
+FP32 one past 64 and up to 1500 rows per SM), the deterministic package's
+fused backward's schedule and row arithmetic adding FP32 runs of rows into
+FP32 words and the CTAs' FP32 column sums into FP32 replicas with FP32
+atomic adds, and past those bands, and for an FP32 weight gradient past 512
+rows elsewhere, its copy of the deterministic package's backward) beside the
 deterministic package
 (``cake_pplx.cake_rmsnorm_silu_gate_det_train``: its one-kernel backward with
 FP32 chunk words added exactly in fixed point), each called through its own
@@ -66,9 +64,10 @@ band too (``cake_jit.PACKED_LONG_BANDS``), so no packed row past the fused
 band runs the repeatable backward itself.
 An FP32 weight gradient runs the exact tiny backward up to 512 rows and the
 repeatable backward of an FP32 weight gradient (its copy of the
-deterministic package's FP32 backward) past that, but on SM100 and SM103 the
-static backward past 64 and up to 128 rows per SM, and the repeatable
-backward's long program on packed rows from the same cuts.  At
+deterministic package's FP32 backward) past that, but on SM100 and SM103 its
+fused backward (the BF16 one's build with an FP32 weight gradient) past 64
+and up to 1500 rows per SM, and the repeatable backward's long program on
+packed rows from the same cuts.  At
 ``--heads 48`` the default token counts reach every forward kernel of packed
 rows that a band of a 148-SM B200 runs but the mid one (86 to 160 rows per
 SM, 263 to 493 tokens) and the extra-long one (401 to 520 rows per SM, 1234

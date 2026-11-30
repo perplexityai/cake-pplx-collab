@@ -368,8 +368,8 @@ def test_the_two_modes_are_separate_modules() -> None:
     # banded roles and backward roles of a BF16 weight gradient that no band
     # runs; a backward call role has no module where its bands, whose last has
     # no end, take every row count: the BF16 one on sm_100a and sm_103a, the
-    # FP32 one (its static backward, which a band runs on sm_100a and sm_103a)
-    # on sm_107a
+    # FP32 one (its static backward, routed on sm_100a and sm_103a, where
+    # since version 0.2.21 no band runs it) on sm_107a
     loader = nd_backend.cake_jit
     roles = {record["role"] for record in loader.MODULES.values()}
     forward_tables = (

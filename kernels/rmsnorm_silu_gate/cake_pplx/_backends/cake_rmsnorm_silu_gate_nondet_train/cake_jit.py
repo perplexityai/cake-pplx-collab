@@ -48,7 +48,8 @@ either weight gradient, the deterministic package's fused backward, add
 each thread's FP32 runs of rows into plain FP32 words and each CTA's FP32
 column words exactly into fixed-point digits, so every output is the same bits
 for the rows and the SM count; the fused and the row-claims
-programs of a BF16 weight gradient add each CTA's FP32 column sums, one
+programs of a BF16 weight gradient, and the fused program of an FP32 one
+(sm_100a and sm_103a), add each CTA's FP32 column sums, one
 plain FP32 word a column, into FP32 replicas with FP32 atomic adds, which the
 CTA that arrives last sums, so only their weight gradient may vary in its
 last bits from run to run).
@@ -63,9 +64,10 @@ with ``x`` and ``z`` loaded with the L2's default policy on sm_100a, its
 program of packed rows and that build of it on sm_107a, and its build with the
 per-layout L2 prefetch walk on every architecture (on sm_107a of its program
 of any layout) and that build with the L2's default policy on sm_100a and
-sm_107a; the repeatable backwards and their long
-programs of both weight-gradient dtypes, the deterministic package's fused backward
-programs, are delivered and routed on every architecture).
+sm_107a and with ``z`` alone loaded so on sm_100a; the repeatable backwards and
+their long programs of both weight-gradient dtypes, the deterministic package's
+fused backward programs, are delivered and routed on every architecture, and
+the fused backward of an FP32 weight gradient on sm_100a and sm_103a).
 :func:`module_for_rows` picks a call's module from the rows, the device's SM
 count and the layout of the inputs: the forward of packed rows (``x`` and ``z``
 hold row ``n`` at element ``128 n``, fewer than ``PACKED_ROWS`` rows) by
@@ -88,18 +90,19 @@ short forward, ``FORWARD_TINY_GAP``); the backward by ``BACKWARD_BANDS``, bands
 of rows or of rows per SM: its small-row roles (``BAND_ROLES``: the solo
 backward ``bwd_bf16_solo`` of a call that computes the weight gradient, the
 short backward ``bwd_bf16_short`` and the exact tiny backward ``_t512``, each
-up to a count of rows), its fused role (``_fused``: a BF16 weight gradient, in
-a band of rows per SM) and its repeatable role (``_rep``: a BF16 weight
+up to a count of rows), its fused role (``_fused``: in a band of rows per SM,
+of a BF16 weight gradient on every architecture and of an FP32 one on sm_100a
+and sm_103a) and its repeatable role (``_rep``: a BF16 weight
 gradient past the fused band, and on sm_107a also before it; an FP32 weight
-gradient past its small-row band but in the band of its call role on sm_100a
+gradient past its small-row band but in its fused band on sm_100a
 and sm_103a; on packed rows from ``LONG_BACKWARD_ROWS_PER_SM`` rows per SM, and
 for a BF16 weight gradient on other rows from
 ``LONG_BACKWARD_STRIDED_ROWS_PER_SM``, its long role ``_rep_long`` in its
 place, and on such packed rows of a BF16 weight gradient also in the fused
 band's place, ``PACKED_LONG_BANDS``), its call role (the static backward,
 where an architecture routes one for the role: an FP32 weight gradient on
-sm_100a and sm_103a, in a band of rows per SM; a BF16 one on sm_107a, which
-no band runs), for a BF16 weight gradient
+sm_100a and sm_103a and a BF16 one on sm_107a, which no band runs), for a
+BF16 weight gradient
 its row-claims roles (``_rc``, ``_rc_mid``) and its mid role (the claimed
 backward), which no band runs.
 The forward's programs: the tiny forward (16 threads to a row, one 8-row
@@ -135,8 +138,10 @@ the L2's default policy (``fwd_keep_pipe``, on sm_100a;
 ``fwd_keep_pipe_packed``), with the deterministic package's per-layout L2
 prefetch walk for rows that are not packed (``fwd_layout_pipe``; on sm_107a a
 build of the deterministic package's sm_107a program of any layout, with the
-same four sum chains, ``rsqrt.approx.ftz`` and late ``w``) and with both
-(``fwd_layout_keep_pipe``, on sm_100a and sm_107a), which change no value, so
+same four sum chains, ``rsqrt.approx.ftz`` and late ``w``), with both
+(``fwd_layout_keep_pipe``, on sm_100a and sm_107a) and with the per-layout
+walk and ``z`` alone loaded with the L2's default policy
+(``fwd_layout_xef_pipe``, on sm_100a), which change no value, so
 each gives the bits of ``fwd_pipe`` (sm_100a and sm_103a) or
 ``fwd_pipe_packed`` (sm_107a).  Each program's
 arithmetic is fixed; the programs associate a row's sum of squares differently
@@ -167,10 +172,12 @@ one wave at most, and the claimed backward warms the block two ahead.  The
 call role of an FP32 weight gradient is the static backward on sm_100a and
 sm_103a (``bwd_f32``: no prefetch, its CTA that arrives last reading each
 window by an atomic exchange with 0, the same sums in fewer instructions),
-which its band runs past ``F32_REP_LAST`` and up to ``F32_STATIC_LAST``
-rows per SM; it routes no module on sm_107a, and no claimed backward of an
-FP32 weight gradient ships: elsewhere past its small-row band an FP32
-weight gradient runs the repeatable backward (``bwd_f32_rep``).  The
+routed, and since version 0.2.21 no band runs it (version 0.2.20's band ran
+it past ``F32_REP_LAST`` and up to ``F32_STATIC_LAST`` rows per SM); it
+routes no module on sm_107a, and no claimed backward of an FP32 weight
+gradient ships: past its small-row band an FP32 weight gradient runs its
+fused backward (``bwd_f32_fused``, sm_100a and sm_103a, below) and the
+repeatable backward (``bwd_f32_rep``).  The
 row-claims backwards of a BF16 weight gradient,
 on sm_100a and sm_103a (256 threads, 16-row blocks, the CTAs past one wave
 claiming blocks from the claim counter; ``_rc_mid``: 5 CTAs per SM, thread
@@ -213,7 +220,15 @@ added into 8 FP32 replicas in ``dw_sums`` and the
 CTA that arrives last summing the replicas in FP32, so its last bits may
 vary from run to run.
 Its kernel parameters, grid rule and workspace buffers are the row-claims
-backward's (with 8 replicas, not 4).  The repeatable backward of a BF16
+backward's (with 8 replicas, not 4).  The fused backward of an FP32 weight
+gradient (``bwd_f32_fused``, sm_100a and sm_103a; build ``{"math": "ax",
+"min_blocks": 4, "out": "f32", "prefetch_share": None, "slots": 8}``) is
+that build with an FP32 weight gradient: its kernel text but the weight
+gradient's type (the ``dw`` pointer, the read of the weight gradient it
+accumulates into and the final store FP32, the FP32 sum of the replicas
+stored without a rounding to BF16), the same grid rule, workspace buffers
+and replicas, so its weight gradient's last bits may vary from run to run
+too.  The repeatable backward of a BF16
 weight gradient on every
 architecture (``bwd_bf16_rep``) is a build of the deterministic package's
 fused backward kernel file under this package's name (its build
@@ -261,10 +276,12 @@ smaller), and since version 0.2.20 also where its measurement against
 0.2.19 found the backward and the step faster than with 0.2.19's programs
 (the comment of ``BACKWARD_BANDS``); an FP32 weight gradient
 runs the repeatable backward past its small-row band (512 rows), but on
-sm_100a and sm_103a the static backward past one and up to two of the
-repeatable backward's waves of 64 rows per SM, where the band-selection
-measurement found the static backward saving about 2 to 7 % (B200) and
-5 to 8 % (GB300) of the checkpointed training step.
+sm_100a and sm_103a, since version 0.2.21, the fused backward past one of the
+repeatable backward's waves of 64 rows per SM and up to ``F32_FUSED_LAST``
+(1500) rows per SM, where version 0.2.20 ran the static backward up to two
+of those waves (the band-selection measurement found it saving about 2 to 7 %
+(B200) and 5 to 8 % (GB300) of the checkpointed training step) and the
+repeatable backward past them.
 ``BACKWARD_BANDS`` gives each backward its rows on each architecture.
 A backward that computes no weight gradient (``compute_grad_weight=False``)
 takes the BF16 bands (on sm_107a the fused band only up to 256 rows per SM
@@ -349,7 +366,7 @@ SM), CTA ``b`` walking the blocks ``b``, ``b + G``, ... with no claim.
 Every backward is correct at any grid, every
 chunked or small-row one gives the same bits at any grid and the
 repeatable ones the same bits for the rows and the SM count; the cuts between
-them are a matter of speed and of the varying BF16 weight gradient of the
+them are a matter of speed and of the varying weight gradient of the
 row-claims and the fused programs.  No module is cooperative.  A kernel
 resident on another stream delays a call roughly in proportion to the SM
 slots it holds, and one that holds resources a kernel needs on every SM can
@@ -364,7 +381,7 @@ words), ``dw_spec``, 128 FP32 class words for infinite and NaN partials,
 and ``dw_done``, two 32-bit words (the arrival ticket and the claim counter);
 that of a row-claims or a fused backward is ``dw_sums``, its FP32
 replicas (one FP32 sum for each of 128 columns, 4 replicas for a
-row-claims backward, 8 for the fused one), and ``dw_done`` (2056 and 4104
+row-claims backward, 8 for the fused ones), and ``dw_done`` (2056 and 4104
 bytes); that of a repeatable
 backward and its long program (either weight gradient) is ``acc``, its
 fixed-point digits (2304
@@ -1003,6 +1020,72 @@ MODULES: dict[str, dict[str, Any]] = {
             "z_tok": "z_tok",
         },
         "role": "fwd_layout_pipe",
+    },
+    # fwd_layout_pipe's build with z loaded with the L2's default policy in
+    # place of evict_first (z_evict_normal 1; x keeps evict_first), so
+    # fwd_pipe's bits (build {"min_blocks": 6, "packed_rows": 0,
+    # "prefetch_ahead": 1, "prefetch_wave": 1, "rsqrt_ftz": 0, "split_gate":
+    # 1, "split_layout_prefetch": 1, "store_width": 128, "sum_pairs": 0,
+    # "threads": 128, "w_late": 0, "z_evict_normal": 1}); shipped and routed
+    # on sm_100a only, with fwd_pipe's grid rule there;
+    # PROJECTION_FORWARD_BANDS gives it its rows.
+    "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "x"],
+            ["buffer", "z"],
+            ["buffer", "w"],
+            ["buffer", "y"],
+            ["parameter", "rows"],
+            ["parameter", "heads"],
+            ["parameter", "x_tok"],
+            ["parameter", "x_head"],
+            ["parameter", "z_tok"],
+            ["parameter", "z_head"],
+            ["parameter", "eps"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas_per_sm": 6,
+            "kind": "persistent_row_blocks",
+            "max_blocks_per_cta": 2,
+            "persistent_from_rows_per_sm": {
+                "sm_100a": 8192,
+            },
+            "persistent_from_rows_per_sm_strided": {
+                "sm_100a": 500,
+            },
+            "rows_per_block": 16,
+        },
+        "kernel": "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875",
+        "kernel_symbol": "kernel_cake_rmsnorm_silu_gate_train_3c196442cf99dd186875",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875",
+        "logical": {
+            "eps": "eps",
+            "heads": "heads",
+            "rows": "rows",
+            "w": "w",
+            "x": "x",
+            "x_head": "x_head",
+            "x_tok": "x_tok",
+            "y": "y",
+            "z": "z",
+            "z_head": "z_head",
+            "z_tok": "z_tok",
+        },
+        "role": "fwd_layout_xef_pipe",
     },
     # The sm_107a pipelined forward of rows of other layouts: the deterministic
     # package's sm_107a forward of any layout (four sum chains,
@@ -1915,9 +1998,10 @@ MODULES: dict[str, dict[str, Any]] = {
     # claim and no prefetch, the chunk partials summed exactly in integer
     # windows, the CTA that arrives last reading each window by an atomic
     # exchange with 0 (the same sums in fewer instructions), the weight
-    # gradient rounded once to FP32; BACKWARD_BANDS gives it its rows, past 64
-    # and up to 128 rows per SM (F32_REP_LAST, F32_STATIC_LAST; at most 2 row
-    # blocks a CTA of its grid of 8 CTAs per SM) (build {"bulk": 0,
+    # gradient rounded once to FP32; routed (the call role), and since
+    # version 0.2.21 no band of BACKWARD_BANDS runs it (version 0.2.20's
+    # band: past 64 and up to 128 rows per SM, F32_REP_LAST, F32_STATIC_LAST;
+    # at most 2 row blocks a CTA of its grid of 8 CTAs per SM) (build {"bulk": 0,
     # "chunks_per_step": 0, "finish": "exch", "min_blocks": 8, "out": "f32",
     # "prefetch_ahead": 0, "schedule": "static", "slots": 4, "sparse": 0}).
     "cake_rmsnorm_silu_gate_train_421e73578399336342e3": {
@@ -2158,6 +2242,89 @@ MODULES: dict[str, dict[str, Any]] = {
             "z_tok": "z_tok",
         },
         "role": "bwd_bf16_fused",
+        "workspace": {
+            "dw_done": 2,
+            "dw_sums": 1024,
+        },
+    },
+    # The fused backward into a FP32 weight gradient on sm_100a and sm_103a:
+    # the fused backward above built with an FP32 weight gradient (the dw
+    # pointer, the read of the weight gradient it accumulates into and the
+    # final store FP32, the sum of the 8 FP32 replicas stored without a
+    # rounding to BF16; every other line its kernel text's), so the weight
+    # gradient's last bits may vary from run to run; the row-claims
+    # backward's kernel parameters, grid rule and workspace buffers;
+    # BACKWARD_BANDS gives it its rows (build {"math": "ax", "min_blocks": 4,
+    # "out": "f32", "prefetch_share": None, "slots": 8}).
+    "cake_rmsnorm_silu_gate_train_2b5997051e722f263af2": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "dy"],
+            ["buffer", "x"],
+            ["buffer", "z"],
+            ["buffer", "w"],
+            ["buffer", "dx"],
+            ["buffer", "dz"],
+            ["buffer", "dw_sums"],
+            ["buffer", "dw_done"],
+            ["buffer", "dw"],
+            ["parameter", "rows"],
+            ["parameter", "heads"],
+            ["parameter", "dy_tok"],
+            ["parameter", "dy_head"],
+            ["parameter", "x_tok"],
+            ["parameter", "x_head"],
+            ["parameter", "z_tok"],
+            ["parameter", "z_head"],
+            ["parameter", "eps"],
+            ["parameter", "accumulate"],
+            ["parameter", "weight_grad"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas_per_sm": 4,
+            "kind": "row_claims",
+            "rows_per_cta": 16,
+        },
+        "kernel": "cake_rmsnorm_silu_gate_train_2b5997051e722f263af2",
+        "kernel_symbol": "kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 12544,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_silu_gate_train_2b5997051e722f263af2",
+        "logical": {
+            "accumulate": "accumulate",
+            "dw": "dw",
+            "dw_done": "dw_done",
+            "dw_sums": "dw_sums",
+            "dx": "dx",
+            "dy": "dy",
+            "dy_head": "dy_head",
+            "dy_tok": "dy_tok",
+            "dz": "dz",
+            "eps": "eps",
+            "heads": "heads",
+            "rows": "rows",
+            "w": "w",
+            "weight_grad": "weight_grad",
+            "x": "x",
+            "x_head": "x_head",
+            "x_tok": "x_tok",
+            "z": "z",
+            "z_head": "z_head",
+            "z_tok": "z_tok",
+        },
+        "role": "bwd_f32_fused",
         "workspace": {
             "dw_done": 2,
             "dw_sums": 1024,
@@ -3363,6 +3530,7 @@ ROUTES: dict[str, dict[str, str]] = {
         "fwd_l32_tiny": "cake_rmsnorm_silu_gate_train_b9af069174152aae5f62",
         "fwd_pipe": "cake_rmsnorm_silu_gate_train_e6e0bf4c758851cabc99",
         "fwd_layout_pipe": "cake_rmsnorm_silu_gate_train_f99efa1083ef8ff2189a",
+        "fwd_layout_xef_pipe": "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875",
         "fwd_layout_keep_pipe": "cake_rmsnorm_silu_gate_train_92eca43778aed20f8f96",
         "fwd_keep_pipe": "cake_rmsnorm_silu_gate_train_978d2fa31ffda703d8bd",
         "bwd_bf16_mid": "cake_rmsnorm_silu_gate_train_2a3bbf332a501a11ca31",
@@ -3383,6 +3551,7 @@ ROUTES: dict[str, dict[str, str]] = {
         "bwd_bf16_rep_nodw_long": "cake_rmsnorm_silu_gate_train_d8dd2e7dae0ca8233241",
         "bwd_f32": "cake_rmsnorm_silu_gate_train_421e73578399336342e3",
         "bwd_f32_t512": "cake_rmsnorm_silu_gate_train_348a297be36a61e8f015",
+        "bwd_f32_fused": "cake_rmsnorm_silu_gate_train_2b5997051e722f263af2",
         "bwd_f32_rep": "cake_rmsnorm_silu_gate_train_ae2073f31d0923e61736",
         "bwd_f32_rep_long": "cake_rmsnorm_silu_gate_train_be861a132bbc76cb6433",
     },
@@ -3411,6 +3580,7 @@ ROUTES: dict[str, dict[str, str]] = {
         "bwd_bf16_rep_nodw_long": "cake_rmsnorm_silu_gate_train_d8dd2e7dae0ca8233241",
         "bwd_f32": "cake_rmsnorm_silu_gate_train_421e73578399336342e3",
         "bwd_f32_t512": "cake_rmsnorm_silu_gate_train_348a297be36a61e8f015",
+        "bwd_f32_fused": "cake_rmsnorm_silu_gate_train_2b5997051e722f263af2",
         "bwd_f32_rep": "cake_rmsnorm_silu_gate_train_ae2073f31d0923e61736",
         "bwd_f32_rep_long": "cake_rmsnorm_silu_gate_train_be861a132bbc76cb6433",
     },
@@ -3666,15 +3836,26 @@ STRIDED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # rows per SM (16, 48 and 64 heads, and 48 heads of ``z`` sliced from a tensor
 # four times the row width; the forward 0.8971 to 0.9134 of 0.2.19's time),
 # and passed them at 619.68 to 620.00 too, but the cut stays above 619.79,
-# where the release measurement of 0.2.19 found 64 heads slower.  Past the
-# last pipelined band the plain forward runs.  Host plan only, as the other
-# tables.
+# where the release measurement of 0.2.19 found 64 heads slower.  Version
+# 0.2.21 ends the extra-long forward's band at 579 rows per SM on sm_100a and
+# runs ``fwd_layout_xef_pipe`` from there up to 599, where
+# ``fwd_layout_pipe`` starts: ``fwd_layout_pipe``'s build with ``z`` loaded
+# with the L2's default policy (``x`` keeps ``evict_first``), which changes no
+# value, so ``fwd_pipe``'s bits, shipped and routed on sm_100a only.  Its
+# measurement against 0.2.19 on B200 (two runs; a gate of 16, 48 and 64 heads
+# sliced from a projection and of 48 heads sliced from a tensor four times the
+# row width) passed every form from 580 to 599 rows per SM in both runs and
+# failed at 520 and 560, so the cut lies between the last failing point,
+# 560.11 rows per SM, and the first passing one, 579.89.  sm_103a and sm_107a
+# keep their bands.  Past the last pipelined band the plain forward runs.
+# Host plan only, as the other tables.
 PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (599, "fwd_xlong"),
+        (579, "fwd_xlong"),
+        (599, "fwd_layout_xef_pipe"),
         (2000, "fwd_layout_pipe"),
         (3000, "fwd_layout_keep_pipe"),
         (None, "fwd"),
@@ -4163,17 +4344,29 @@ FORWARD_TINY_GAP: dict[str, tuple[int, int, str]] = {"sm_107a": (16, 32, "fwd_sh
 # small-row band (512 rows), the repeatable backward (``_rep``: the
 # deterministic package's FP32 backward program, at most 4 CTAs per SM
 # claiming 16-row blocks, so a wave is 64 rows per SM), but on sm_100a and
-# sm_103a the static backward (the call role: 8 CTAs per SM, CTA ``b``
-# running the chunks ``b``, ``b + grid``, ... of 8-row blocks) past
-# ``F32_REP_LAST`` and up to ``F32_STATIC_LAST`` rows per SM: past one wave
-# and up to two the repeatable backward's CTAs take a second round of
-# blocks, the static backward splits those rows more evenly, and the
+# sm_103a, since version 0.2.21, the fused backward (``_fused``: the BF16
+# weight gradient's fused backward built with an FP32 weight gradient, whose
+# last bits may vary from run to run) past ``F32_REP_LAST`` and up to
+# ``F32_FUSED_LAST`` rows per SM, where version 0.2.20 ran the static
+# backward up to ``F32_STATIC_LAST`` rows per SM and the repeatable backward
+# past it; the measurement that chose the band (against 0.2.19 on B200 and
+# GB300, two runs) passed at every point it measured in the band.  Until
+# version 0.2.20 the static backward (the call role: 8 CTAs per SM, CTA ``b``
+# running the chunks ``b``, ``b + grid``, ... of 8-row blocks) ran past
+# ``F32_REP_LAST`` and up to ``F32_STATIC_LAST`` rows per SM there: past one
+# wave and up to two the repeatable backward's CTAs take blocks a second
+# time, the static backward splits those rows more evenly, and the
 # band-selection measurement found it saving about 2-7 % (B200) and 5-8 %
 # (GB300) of the checkpointed training step (both cuts on the repeatable
 # backward's waves of 64 rows per SM); elsewhere, where it measured, it
 # found the repeatable backward faster in the step or tying it, and faster
-# in the backward alone.  No claimed FP32 backward ships, nor a static one
-# on sm_107a.  A BF16 weight gradient runs, past
+# in the backward alone.  Since version 0.2.21 the static backward stays
+# routed on sm_100a and sm_103a and no band runs it; a table of an
+# architecture whose fused band starts past ``F32_REP_LAST`` keeps version
+# 0.2.20's bands below that start (the static band up to
+# ``F32_STATIC_LAST``, or up to the start, and the repeatable band from
+# there).  No claimed FP32 backward ships, nor a static or a fused one on
+# sm_107a.  A BF16 weight gradient runs, past
 # its small-row bands, the fused backward (``_fused``, whose CTAs claim their
 # blocks) and the repeatable backward (``_rep``, the same schedule with the
 # deterministic package's exact weight-gradient sum): the fused backward's
@@ -4219,9 +4412,13 @@ SOLO = "_solo"
 SM107A_BF16_REP_LAST = 64
 SM107A_BF16_FUSED_LAST = 2000
 # The sm_100a and sm_103a FP32 cuts in rows per SM: the end of the first
-# repeatable band and the end of the static band.
+# repeatable band, the end of version 0.2.20's static band (no band of
+# version 0.2.21 ends there: an architecture whose fused band starts past
+# ``F32_REP_LAST`` puts the static band back below that start, as above)
+# and the end of the fused band.
 F32_REP_LAST = 64
 F32_STATIC_LAST = 128
+F32_FUSED_LAST = 1500
 BACKWARD_BANDS: dict[
     str, dict[str, tuple[tuple[tuple[str, int] | float | None, str], ...]]
 ] = {
@@ -4236,7 +4433,7 @@ BACKWARD_BANDS: dict[
         "bwd_f32": (
             ((ROWS, 512), "bwd_f32_t512"),
             (F32_REP_LAST, "bwd_f32_rep"),
-            (F32_STATIC_LAST, "bwd_f32"),
+            (F32_FUSED_LAST, "bwd_f32_fused"),
             (None, "bwd_f32_rep"),
         ),
     },
@@ -4250,7 +4447,7 @@ BACKWARD_BANDS: dict[
         "bwd_f32": (
             ((ROWS, 512), "bwd_f32_t512"),
             (F32_REP_LAST, "bwd_f32_rep"),
-            (F32_STATIC_LAST, "bwd_f32"),
+            (F32_FUSED_LAST, "bwd_f32_fused"),
             (None, "bwd_f32_rep"),
         ),
     },
@@ -4279,7 +4476,7 @@ BACKWARD_BANDS: dict[
 # FP32 backward), the same for both weight-gradient dtypes: 2560 rows per SM
 # on sm_100a and sm_103a and 1536 on sm_107a; of an FP32 weight gradient only
 # its last repeatable band reaches it (on sm_100a and sm_103a past
-# ``F32_STATIC_LAST``), and of a BF16 one, since version 0.2.20, the fused band
+# ``F32_FUSED_LAST``), and of a BF16 one, since version 0.2.20, the fused band
 # (``PACKED_LONG_BANDS``, below; the repeatable band past it starts past the
 # cut).  Other layouts run the band's module, except a BF16 weight gradient
 # from ``LONG_BACKWARD_STRIDED_ROWS_PER_SM`` (below); fewer rows always.  Host
@@ -4419,17 +4616,19 @@ ARCH_BY_CAPABILITY: dict[tuple[int, int], str] = {
 # The kernels of a call.  The forward runs on every architecture, its other
 # roles (``fwd_tiny``, ``fwd_l32_tiny`` on sm_100a and sm_103a, ``fwd_short``,
 # ``fwd_mid``, ``fwd_long``, ``fwd_xlong``, the pipelined forwards ``fwd_pipe``
-# and ``fwd_layout_pipe`` on sm_100a and sm_103a, ``fwd_keep_pipe`` and
-# ``fwd_layout_keep_pipe`` on sm_100a, ``fwd_pipe_packed``,
+# and ``fwd_layout_pipe`` on sm_100a and sm_103a, ``fwd_keep_pipe``,
+# ``fwd_layout_keep_pipe`` and ``fwd_layout_xef_pipe`` on sm_100a,
+# ``fwd_pipe_packed``,
 # ``fwd_keep_pipe_packed``, ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe`` on
 # sm_107a) in the rows of their bands of ``FORWARD_BANDS``,
 # ``STRIDED_FORWARD_BANDS`` and the class tables of ``LAYOUT_FORWARD_BANDS``;
 # a backward role (its own module, the static backward, where an architecture
-# routes one: ``bwd_bf16`` on sm_107a, which no band runs; ``bwd_f32`` on
-# sm_100a and sm_103a, in a band of rows per SM), its small-row roles
+# routes one: ``bwd_bf16`` on sm_107a and ``bwd_f32`` on sm_100a and sm_103a,
+# which no band runs), its small-row roles
 # (``BAND_ROLES``), its fused and repeatable roles
 # (``<role>_fused``, ``<role>_rep``: ``bwd_bf16_fused``, ``bwd_bf16_rep``
-# and ``bwd_f32_rep``, every architecture) and the repeatable roles' long
+# and ``bwd_f32_rep``, every architecture, and ``bwd_f32_fused``, sm_100a and
+# sm_103a) and the repeatable roles' long
 # roles (``bwd_bf16_rep_long`` and ``bwd_f32_rep_long``, every
 # architecture, on packed rows from ``LONG_BACKWARD_ROWS_PER_SM`` rows per
 # SM, ``bwd_bf16_rep_long`` there also in the fused band's place,
