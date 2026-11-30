@@ -34,8 +34,10 @@ The forward, the statistics replay, the residual mixing and
 ``backward_finish`` runs a copy of the deterministic token-owner pass, the
 atomic fn split (beside the token-owner pass, as its programmatic dependent)
 and the column slab (see :mod:`.cake_jit`; its dynamic-schedule form over the
-deterministic package's token chunks: the host rule's two-size tail schedule
-is calibrated for no device) and no final reduction kernel.  The column slab
+deterministic package's token chunks, but on B200 at hidden 7168 from 4033 to
+4096 tokens, where it runs the host rule's two-size tail schedule of one
+geometry: five chunks of 768 tokens, then two of 128) and no final reduction
+kernel.  The column slab
 folds ``dscale`` and ``dbase`` from the token-owner pass's parameter rows in a
 fixed order.  It stores the FP32 ``dfn`` sum of every (column slab, token
 chunk) unit in its chunk's slots of the backward workspace, and once the
@@ -46,7 +48,8 @@ sum from +0.0, the caller's
 |x_p|)`` of the exact sum (``n`` the additions, ``gamma_n = n u / (1 - n u)``,
 ``u = 2^-24``), no addition flushing a subnormal.  The grid adds them once
 every unit has stored its sums; the after-loop records ``dynr_late_cf``
-(``cake_jit.BWD_SLAB_FOLD_AT_OVERRIDES``) and ``dynr_os_late_cf_w3``
+(``cake_jit.BWD_SLAB_FOLD_AT_OVERRIDES``, with its copies ``_fs`` and
+``_sd0``) and ``dynr_os_late_cf_w3``
 (``cake_jit.BWD_SLAB_ARRIVAL_OVERRIDES``: B200 at hidden 5120 on the
 ``bwd_finish`` route, where the CTA's spare warp 3 makes each unit's arrival
 on the slab's count) add a slab's partials in the CTA that ran the slab's
@@ -1074,9 +1077,9 @@ _CALL_VALUES: dict[str, tuple[str, ...]] = {
 # same region, exactly like the source launcher binds an unused parameter.  The
 # backward's atomic fn split takes the transposed layout only; the column slab's
 # fold stores its per-chunk ``dfn`` sums in ``dfn_slot`` and counts the grid's
-# finished units and CTAs in ``slab_cnt`` (its after-loop forms ``dynr_late_cf``
-# and ``dynr_os_late_cf_w3`` count each slab's arrived units there, one word per
-# slab); its reduction form (sm_107a,
+# finished units and CTAs in ``slab_cnt`` (its after-loop forms ``dynr_late_cf``,
+# with its copies ``_fs`` and ``_sd0``, and ``dynr_os_late_cf_w3`` count each
+# slab's arrived units there, one word per slab); its reduction form (sm_107a,
 # ``cake_jit.BWD_SLAB_DFN``) binds neither.
 _FWD_WORKSPACE_VALUES = (
     ("fnp", "fnp"),
@@ -2131,11 +2134,16 @@ def _backward_finish(
     # "slab", each as its late-draw _late copy where bwd_slab_draw names "late",
     # and dynr_late as its after-loop _cf copy where bwd_slab_fold_at names
     # "cta_end"; dynr_os as its warp-3 arrival copy _late_cf_w3 where
-    # bwd_slab_arrival names "w3" on bwd_finish, the handoff backward never; no
-    # two-size lpt record ships)
+    # bwd_slab_arrival names "w3" on bwd_finish, the handoff backward never;
+    # dynr_late_cf as its static-first-unit _fs copy where bwd_slab_first_unit
+    # names "static", and the dynr fold as its _sd<ns> copy where
+    # bwd_slab_store_delay names a dX-store delay; the two-size lpt record where
+    # lpt_chunks gives a geometry: B200 at hidden 7168 from 4033 to 4096 tokens)
     # describes the ``[T, 4, H]`` tensors as ``[T, 4H]``, reads the first
     # ``T`` rows of the padded ``dz'`` record, draws its work units from the
-    # workspace's self-resetting ticket word, stores each unit's FP32
+    # workspace's self-resetting ticket word (the _fs copy starts each CTA on
+    # unit bid without a draw and draws only its later units, none at one unit
+    # per CTA), stores each unit's FP32
     # dfn sums in its chunk's slots, folds the slots into dfn across the grid once
     # every unit is done (the self-resetting slab_cnt words count the units and
     # the CTAs; the after-loop _cf copies fold each slab in the CTA that ran the
