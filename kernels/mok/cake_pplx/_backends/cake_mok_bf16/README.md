@@ -894,21 +894,24 @@ across communication-SM splits and under CUDA Graph replay.
   | GB300 (152 SMs) | H 4096 / I 1024 / top 10 | `(16, 32)` | 56 / 56 | 20 / 24 | 0.4.11 |
   | GB300 (152 SMs) | H 4096 / I 1024 / top 10 | `(32, 16)` | 56 / 56 | 20 / 24 | 0.4.11 |
   | GB300 (152 SMs) | H 4096 / I 1024 / top 10 | `(64, 8)` | 56 / 56 | 20 / 24 | 0.4.12 |
+  | GB300 (152 SMs) | H 3584 / I 3072 / top 16, SiTU-GLU | `(32, 28)` | 20 / 20 | 20 / 24 | 0.4.13 |
   | GB200 (152 SMs) | H 4096 / I 1024 / top 10 | `(8, 64)` | 56 / 48 | 40 / 40 | 0.4.5 |
   | GB200 (152 SMs) | H 4096 / I 1024 / top 10 | `(16, 32)` | 56 / 48 | 40 / 40 | 0.4.12 |
   | GB200 (152 SMs) | H 4096 / I 1024 / top 10 | `(32, 16)` | 64 / 48 | 40 / 40 | 0.4.12 |
   | B300 (148 SMs) | H 4096 / I 1024 / top 10 | `(8, 64)` | 56 / 40 | 24 / 40 | 0.4.5 |
+  | B200 (148 SMs) | H 4096 / I 1024 / top 10 | `(8, 64)` | 56 / 40 | 40 / 40 | 0.4.13 |
   | B200 (148 SMs) | H 5120 / I 2304 / top 6, router weight before the down projection | `(8, 48)` | 20 / 40 | 40 / 40 | 0.4.5 |
   | Rubin (VR200, 212 SMs) | H 4096 / I 1024 / top 10 | `(8, 64)` | 72 / 60 | 40 / 40 | 0.4.12 |
 
   On B200 the imbalance split (24 / 28 from 4.0x) still replaces the `(8, 48)`
-  row under skew, and the source split (16) still applies below it. B300 has
-  no `(8, 48)` row and keeps 24 / 40: with 20 / 40 its backward right after a
-  forward at 5.6x measured slower in the steady window. The Rubin row applies
-  to BF16 routed weights; MXFP8 launches keep the `COMM_SMS` row (60 / 60 at
-  EP8). Every other device, shape, precision and group size has no shape row
-  (for example B200 at every 512-expert layout, B300 at the 512-expert
-  layouts other than `(8, 64)`, GB200 at `(64, 8)`).
+  and `(8, 64)` rows under skew, and the source split (16) still applies below
+  the `(8, 48)` row. B300 has no `(8, 48)` row and keeps 24 / 40: with 20 / 40
+  its backward right after a forward at 5.6x measured slower in the steady
+  window. The Rubin row applies to BF16 routed weights; MXFP8 launches keep
+  the `COMM_SMS` row (60 / 60 at EP8). Every other device, shape, precision
+  and group size has no shape row (for example B200 and B300 at the 512-expert
+  layouts other than `(8, 64)`, GB200 at `(64, 8)`, every device at the
+  896-expert layouts except GB300 at `(32, 28)`).
 
   Row: GB300 (152 SMs) BF16 EP8, H 4096 / I 1024 / top 10 (the 512-expert
   layout `(8, 64)`): 56 / 48. The `COMM_SMS` row 20 / 24 was chosen at I 2048
@@ -1379,6 +1382,167 @@ across communication-SM splits and under CUDA Graph replay.
   The GB200 EP16 56 / 48 and EP32 64 / 48 rows are kept by an explicit owner
   decision with these four rows slower. A split that depends on the token
   count is a follow-up for EP32.
+
+  Rows: B200 (148 SMs) BF16 EP8, H 4096 / I 1024 / top 10 (the 512-expert
+  layout `(8, 64)`): 56 / 40, where 0.4.12 launches the factory 40 / 40; GB300
+  (152 SMs) BF16 EP32, H 3584 / I 3072 / top 16 (the 896-expert layout
+  `(32, 28)`, SiTU-GLU): 20 / 20, where 0.4.12 launches the `COMM_SMS` row
+  20 / 24 (the backward count only; the forward keeps 20). Selection: a screen
+  per device and layout like the one of the 0.4.12 rows (four rounds), then a
+  six-round confirmation of the leading counts by the rule of the 0.4.5 rows.
+  Each count was set as a shape row of 0.4.11 (inserted into `SHAPE_COMM_SMS`
+  at the layout's group size; 0.4.11 and 0.4.12 launch the same split for
+  these shapes) and measured against the split 0.4.11 launches, on one 8-GPU
+  B200 node and on eight GB300 trays of one NVLink domain; B200 at 16,384 and
+  32,768 tokens per rank, GB300 at 8,190 and 16,380, each uniform and with
+  rank 0's experts at 1.75x (B200) or 1.13x (GB300) the mean routed rows (BF16
+  routed weights, FP32 weight gradients, macro batch 32,768). One process per
+  line; the counts, the previous split and a second process of it interleaved
+  on the same GPUs, the order reversed in every second round; eager, 3 warm-up
+  and 60 timed repetitions; value = the slowest rank's median of repetitions
+  1-20.
+
+  B200 screen: 32 / 40, 40 / 48, 48 / 40, 48 / 48, 56 / 40 and 56 / 48. A line
+  was left out when the median of repetitions 41-60 of one of its operations
+  differed from that value by more than 2 % (44 of the 128 lines, mostly the
+  context recompute at 16,384 and the backward and the checkpointed step at
+  32,768 tokens per rank, both with the hot rank), which left every count with
+  too few rounds in some cell; 32 / 40 was slower than 40 / 40 in nine rows
+  (the forward by 11 to 13 %, the checkpointed step by 2.3 to 3.3 %), and the
+  other five counts went to the confirmation. GB300 screen: 32 / 32, 40 / 40,
+  40 / 48, 48 / 48 and 56 / 56, then 12 / 24, 16 / 24, 16 / 20 and 20 / 20.
+  The forward with 24 or fewer forward communication SMs, 20 / 24 included,
+  stalls for several milliseconds in some windows (lines with a jump of more
+  than 10 % between the two windows: 8 of the 16 lines of each 20 / 24
+  process, none of the 80 lines with 32 or more forward SMs), so the 2 % rule
+  left too few rounds in most rows. Read with only the affected operations
+  left out, every count but 20 / 20 was slower in the forward and the
+  checkpointed step; 20 / 20 had no slower row.
+
+  Confirmation, six rounds: ratio = the geometric mean over the rounds of
+  count / reference (reference = the mean of the two previous-split processes
+  in a round), from at least four rounds; band = the largest of 2 %, the
+  difference of the two previous-split processes and their round spread (2 %
+  on every row except three B200 rows: the context recompute at 16,384
+  uniform, 2.46 %, and the backward at 32,768 uniform and 1.75x, 2.56 % and
+  2.64 %). A count qualifies when every row has a ratio, no row is slower than
+  the previous split beyond the band and at least one row is faster; the
+  lowest geometric mean of the checkpointed-step ratios over the four cells
+  wins (a tie within 2 % goes to the lower forward geometric mean). On B200 an
+  operation's value of a round is left out when its median of repetitions
+  41-60 differs by more than 2 % (44 of the 840 values of the 168 lines). On
+  GB300 the value is the lower of the two medians when they differ by more
+  than 2 % (16 values of 14 of the 144 lines); a value still more than 2 %
+  above the median of its row over the rounds would be left out (none was).
+
+  B200: 40 / 48, 48 / 40, 48 / 48, 56 / 40 and 56 / 48. 56 / 40 is the only
+  count that qualifies: the forward (with and without the schedule) is faster
+  in three of the four cells and no row is slower (checkpointed-step geometric
+  mean 0.9936, forward 0.9677); each of the other four has one row with fewer
+  than four rounds and no slower row. GB300: 20 / 20 and 32 / 32 from the
+  screen, and 24 / 20 and 20 / 16 next to 20 / 20. 20 / 20 and 24 / 20 qualify
+  (the backward at 16,380 tokens per rank and 1.13x is faster beyond the band)
+  and tie on the checkpointed step (0.9864 and 0.9880); 20 / 20 has the lower
+  forward geometric mean (0.9997 against 1.0014). 20 / 16 has no faster row
+  and 32 / 32 is slower in the forward, the backward and the checkpointed step
+  of every cell. Counting both windows of every line in proportion instead (a
+  record reading), 20 / 20 reads slower in three rows, each from one window of
+  20 / 20 that stalled: the context recompute at 16,380 tokens per rank
+  uniform (ratio 1.0270), the forward without context at 16,380 and 1.13x
+  (1.0206) and the schedule and forward without context at 8,190 and 1.13x
+  (1.0237). Every rank's output digests are the same with every count and with
+  the previous split in all four cells of both confirmations.
+
+  Tables: 0.4.11 with the 0.4.13 row inserted against 0.4.11 from those
+  confirmations; previous split = the reference (median over the rounds), row
+  = the median over its kept rounds (both marked when fewer than six); ratio
+  and band as above. Forward without context = the forward alone on a built
+  schedule; backward = a backward right after an untimed forward that saves
+  its context; checkpointed step = schedule, forward without context, context
+  recompute and backward.
+
+  B200 (148 SMs) EP8, `(8, 64)`:
+
+  | routing | tokens per rank | operation | 40 / 40 (ms) | 56 / 40 (ms) | ratio |
+  | --- | --- | --- | --- | --- | --- |
+  | uniform | 16,384 | schedule and forward without context | 5.559 | 5.404 | 0.9731 (faster) |
+  | uniform | 16,384 | forward without context | 5.432 | 5.284 | 0.9726 (faster) |
+  | uniform | 16,384 | context recompute | 0.813 | 0.815 (5 rounds) | 1.0039 (within the band) |
+  | uniform | 16,384 | backward | 14.008 | 14.014 | 1.0008 (within the band) |
+  | uniform | 16,384 | checkpointed step | 20.254 | 20.078 | 0.9917 (within the band) |
+  | 1.75x hot rank | 16,384 | schedule and forward without context | 8.457 | 8.368 | 0.9899 (within the band) |
+  | 1.75x hot rank | 16,384 | forward without context | 8.329 | 8.244 | 0.9896 (within the band) |
+  | 1.75x hot rank | 16,384 | context recompute | 0.804 (5 rounds) | 0.815 (4 rounds) | 1.0102 (within the band) |
+  | 1.75x hot rank | 16,384 | backward | 22.167 | 22.133 | 0.9999 (within the band) |
+  | 1.75x hot rank | 16,384 | checkpointed step | 31.399 | 31.266 | 0.9956 (within the band) |
+  | uniform | 32,768 | schedule and forward without context | 10.960 | 10.252 | 0.9355 (faster) |
+  | uniform | 32,768 | forward without context | 10.700 | 10.002 | 0.9349 (faster) |
+  | uniform | 32,768 | context recompute | 0.998 | 0.988 (5 rounds) | 0.9955 (within the band) |
+  | uniform | 32,768 | backward | 28.849 | 28.621 | 0.9955 (within the band) |
+  | uniform | 32,768 | checkpointed step | 41.157 | 40.569 | 0.9860 (within the band) |
+  | 1.75x hot rank | 32,768 | schedule and forward without context | 16.513 | 16.088 | 0.9743 (faster) |
+  | 1.75x hot rank | 32,768 | forward without context | 16.232 | 15.824 | 0.9748 (faster) |
+  | 1.75x hot rank | 32,768 | context recompute | 1.002 | 1.001 | 0.9968 (within the band) |
+  | 1.75x hot rank | 32,768 | backward | 46.055 | 46.038 | 0.9992 (within the band) |
+  | 1.75x hot rank | 32,768 | checkpointed step | 63.353 (5 rounds) | 63.573 (5 rounds) | 1.0013 (within the band) |
+
+  GB300 (152 SMs) EP32, `(32, 28)`:
+
+  | routing | tokens per rank | operation | 20 / 24 (ms) | 20 / 20 (ms) | ratio |
+  | --- | --- | --- | --- | --- | --- |
+  | uniform | 8,190 | schedule and forward without context | 6.549 | 6.547 | 0.9996 (within the band) |
+  | uniform | 8,190 | forward without context | 6.340 | 6.338 | 0.9997 (within the band) |
+  | uniform | 8,190 | context recompute | 1.155 | 1.156 | 1.0005 (within the band) |
+  | uniform | 8,190 | backward | 18.156 | 17.837 | 0.9820 (within the band) |
+  | uniform | 8,190 | checkpointed step | 25.627 | 25.309 | 0.9876 (within the band) |
+  | 1.13x hot rank | 8,190 | schedule and forward without context | 6.927 | 6.924 | 0.9997 (within the band) |
+  | 1.13x hot rank | 8,190 | forward without context | 6.714 | 6.705 | 0.9997 (within the band) |
+  | 1.13x hot rank | 8,190 | context recompute | 1.154 | 1.155 | 1.0013 (within the band) |
+  | 1.13x hot rank | 8,190 | backward | 19.705 | 19.350 | 0.9818 (within the band) |
+  | 1.13x hot rank | 8,190 | checkpointed step | 27.500 | 27.149 | 0.9873 (within the band) |
+  | uniform | 16,380 | schedule and forward without context | 12.676 | 12.666 | 0.9993 (within the band) |
+  | uniform | 16,380 | forward without context | 12.300 | 12.285 | 0.9994 (within the band) |
+  | uniform | 16,380 | context recompute | 1.156 | 1.154 | 0.9995 (within the band) |
+  | uniform | 16,380 | backward | 36.448 | 35.836 | 0.9847 (within the band) |
+  | uniform | 16,380 | checkpointed step | 50.322 | 49.702 | 0.9875 (within the band) |
+  | 1.13x hot rank | 16,380 | schedule and forward without context | 13.869 | 13.866 | 1.0001 (within the band) |
+  | 1.13x hot rank | 16,380 | forward without context | 13.485 | 13.470 | 0.9998 (within the band) |
+  | 1.13x hot rank | 16,380 | context recompute | 1.156 | 1.158 | 1.0016 (within the band) |
+  | 1.13x hot rank | 16,380 | backward | 40.188 | 39.241 | 0.9765 (faster) |
+  | 1.13x hot rank | 16,380 | checkpointed step | 55.078 | 54.164 | 0.9832 (within the band) |
+
+  Edge cells, timed after the pick and not used by it: the 0.4.13 rows against
+  the previous split in all seven operations (adding the forward with saved
+  context and the checkpointed step with the context-saving forward), ten
+  rounds; every round has the row and two processes of the previous split;
+  value = the slowest rank's median of repetitions 41-60 of 60; ratio = the
+  median over the rounds of row / mean of the two previous-split processes;
+  band = the larger of 2 % and twice the median relative difference of those
+  two processes; slower (faster) = the ratio beyond the band with the row
+  slower (faster) in at least 8 of the 10 rounds. Every rank's output digests
+  are the same with the row and with the previous split in every edge cell. No
+  row is slower.
+
+  - B200 56 / 40, at 0 and 1 token per rank, at 32,736 tokens per rank
+    (uniform) and with ragged routing (one rank at 0 tokens, the others from
+    8,191 to 32,767): at 32,736 faster in the forward (with and without the
+    schedule, and with saved context), every other operation within the band;
+    within the band in every operation at 0 and 1 token per rank and with
+    ragged routing. At 0 and 1 token per rank the two previous-split processes
+    differ by a median of up to 14 % in a round (the forward switches between
+    two timing levels in every process), so the band is 6.8 % to 28.5 % on six
+    rows there. Closest to its band: the forward with saved context at 1 token
+    per rank, 0.4069 ms (second process 0.4095 ms) -> 0.4171 ms, ratio 1.0187,
+    band 2.30 %, the row slower in 8 of 10 rounds.
+  - GB300 20 / 20, at 0 and 1 token per rank, at 1 token per rank with all 16
+    experts of every token on rank 0, and with ragged routing (rank 31 at 0
+    tokens, the others from 8,190 to 16,380): within the band in every
+    operation. With ragged routing the backward 25.9719 ms (25.9579 ms) ->
+    25.5307 ms, ratio 0.9825, and the checkpointed step 36.1862 ms
+    (36.1960 ms) -> 35.8161 ms, ratio 0.9899, the row faster in 10 of 10
+    rounds. The largest ratio: the checkpointed step at 0 tokens per rank,
+    0.7875 ms (0.7897 ms) -> 0.7933 ms, ratio 1.0074, band 2 %, the row slower
+    in 7 of 10 rounds.
 
 - Mini-batches are multiples of 256; macro-batches are multiples of the
   mini-batch. Schedule capacity must hold every padded route; overflow traps.
