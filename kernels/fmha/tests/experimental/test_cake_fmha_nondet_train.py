@@ -74,13 +74,13 @@ other: the one-launch record alone, without a host sequence, or the three record
 Python) and without a host sequence (the stage launchers).  Where ``torch.profiler`` records no kernel of a plain torch
 operation on the device (a CUPTI that does not support it), the tests that observe kernels run every other check, then
 skip the observation.  The public backward is also judged on the shipped tables on the least call with fewer queries
-than keys within the bounds of the pair route (the pair route on SM103 and SM107, the 1-CTA route on SM100), and on
-the least causal call of the long-sequence causal region of SM103 (``B * H`` 32, 8192 queries and keys: the pair route
-on SM103 and SM107, the 1-CTA route on SM100), and on a causal call inside the causal one-launch region of every
-architecture at each head dimension (``B * H`` 8, 1024 queries and keys: the causal one-launch record alone), and on
-one call of each ``q_split`` inside a split piece of every architecture (one head, 8192 queries against 4096 keys and
-against 8192 keys), through the host sequence's ``run`` and its ``run_with_workspace``, launching the three records of
-its split variant.
+than keys within the bounds of the pair route and on such a call of ``B * H`` 8 (the pair route on SM103 and SM107,
+the 1-CTA route on SM100), and on the least causal call of the long-sequence causal region of SM103 (``B * H`` 32,
+8192 queries and keys: the pair route on SM103 and SM107, the 1-CTA route on SM100), and on a causal call inside the
+causal one-launch region of every architecture at each head dimension (``B * H`` 8, 1024 queries and keys: the causal
+one-launch record alone), and on one call of each ``q_split`` inside a split piece of every architecture (one head,
+8192 queries against 4096 keys and against 8192 keys), through the host sequence's ``run`` and its
+``run_with_workspace``, launching the three records of its split variant.
 
 The suite names its package once, through the shared alias helper, and imports nothing else from ``cake_pplx``.
 """
@@ -220,15 +220,18 @@ CAUSAL_PAIR_CALLS = (
 # The shipped bounds of the pair route for a call without the mask with fewer queries than keys, per architecture:
 # ``(least B * H, least Sq, least Skv, most Skv / Sq)``, or None (no such call on the pair route).
 # ``PAIR_FEWER_QUERIES`` must be this table.
-SHIPPED_PAIR_FEWER_QUERIES = {"sm_100a": None, "sm_103a": (8, 4096, 8192, 2), "sm_107a": (8, 4096, 8192, 2)}
+SHIPPED_PAIR_FEWER_QUERIES = {"sm_100a": None, "sm_103a": (2, 4096, 8192, 2), "sm_107a": (2, 4096, 8192, 2)}
 # Calls with fewer queries than keys on both sides of each shipped bound, as ((B * H, Sq, Skv), routed where the
-# architecture has the bounds (8, 4096, 8192, 2)): the least call inside; B * H at 7; 3968 queries (then 8192 keys are
-# also more than twice the queries); 7936 keys; keys at twice the queries and 256 past it (4096 and 6144 queries); 8320
-# keys, not a multiple of 256 (against 4224 queries), and 8448 keys there; then more heads, more keys and fewer keys per
-# query inside, fewer heads and fewer queries outside.
+# architecture has the bounds (2, 4096, 8192, 2)): the least call inside; B * H at 1; the least call of the earlier
+# bounds (B * H 8) and B * H at 7, both inside; 3968 queries (then 8192 keys are also more than twice the queries); 7936
+# keys; keys at twice the queries and 256 past it (4096 and 6144 queries); 8320 keys, not a multiple of 256 (against
+# 4224 queries), and 8448 keys there; then more heads, more keys and fewer keys per query inside, four heads inside and
+# fewer queries outside.
 FEWER_QUERIES_CALLS = (
+    ((2, 4096, 8192), True),
+    ((1, 4096, 8192), False),
     ((8, 4096, 8192), True),
-    ((7, 4096, 8192), False),
+    ((7, 4096, 8192), True),
     ((8, 3968, 8192), False),
     ((8, 4096, 7936), False),
     ((8, 4096, 8448), False),
@@ -239,18 +242,30 @@ FEWER_QUERIES_CALLS = (
     ((256, 4096, 8192), True),
     ((8, 8192, 16384), True),
     ((16, 6144, 8192), True),
-    ((4, 4096, 8192), False),
+    ((4, 4096, 8192), True),
     ((32, 2048, 8192), False),
 )
 # The decided route of the measured calls with fewer queries than keys (head dimension 128, no mask), as ((B, H, Sq,
 # Skv), routed where the architecture has the bounds: ``sm_103a`` and ``sm_107a``).  This is the decision taken from the
-# measurement, not a measurement: the routed calls were faster than 0.1.8 (the 1-CTA route) in both replicate runs on
-# SM103 and SM107; 32 heads of 1024 queries against 4096 keys and four heads of 2048 queries against 8192 keys were
+# measurements, not a measurement: the routed calls of ``B * H`` 32 or more were faster than 0.1.8 (the 1-CTA route) in
+# both replicate runs on SM103 and SM107, and the routed calls of ``B * H`` 2 to 7, measured later, were faster than the
+# 1-CTA route there in both replicate runs of the CUDA-graph timing (the comment of ``PAIR_FEWER_QUERIES`` gives their
+# eager readings); 32 heads of 1024 queries against 4096 keys and four heads of 2048 queries against 8192 keys were
 # not, and stay on the 1-CTA route.  ``PAIR_FEWER_QUERIES`` must reproduce it.
 DECIDED_FEWER_QUERIES = (
     ((1, 32, 4096, 8192), True),
     ((2, 32, 4096, 8192), True),
     ((4, 32, 4096, 8192), True),
+    ((1, 2, 4096, 8192), True),
+    ((2, 2, 4096, 8192), True),
+    ((1, 4, 4096, 8192), True),
+    ((1, 3, 4096, 8192), True),
+    ((1, 5, 4096, 8192), True),
+    ((1, 6, 4096, 8192), True),
+    ((1, 7, 4096, 8192), True),
+    ((1, 2, 8192, 16384), True),
+    ((1, 4, 8192, 16384), True),
+    ((1, 7, 8192, 16384), True),
     ((1, 32, 1024, 4096), False),
     ((1, 4, 2048, 8192), False),
 )
@@ -573,7 +588,7 @@ def test_the_route_of_a_call() -> None:
         # Fewer queries than keys: each call on its side of each bound where the architecture has the bounds, and no
         # call on the pair route with the mask, at head dimension 64 or where the architecture has no bounds.
         for (count, Sq, Skv), routed in FEWER_QUERIES_CALLS:
-            inside = Skv % step == 0 and _inside_fewer_queries((8, 4096, 8192, 2), count, Sq, Skv)
+            inside = Skv % step == 0 and _inside_fewer_queries((2, 4096, 8192, 2), count, Sq, Skv)
             assert Sq < Skv and routed == inside, (count, Sq, Skv)
             assert pair(arch, False, count, Sq, Skv) == (bounds is not None and routed), (arch, count, Sq, Skv)
             assert not pair(arch, True, count, Sq, Skv), (arch, count, Sq, Skv)
@@ -2315,9 +2330,9 @@ def test_the_backward_matches_the_reference(D, causal, pair, case, fused, device
 
 
 # The backward's calls with fewer queries than keys on the shipped tables (no pin): the least call within the bounds of
-# ``PAIR_FEWER_QUERIES`` (``B * H`` 8, 4096 queries, 8192 keys), on the pair route where the architecture has the bounds
-# and on the 1-CTA route where it has none; outside every one-launch piece.
-FEWER_QUERIES_CASES = (Case(1, 8, 4096, 8192),)
+# ``PAIR_FEWER_QUERIES`` (``B * H`` 2, 4096 queries, 8192 keys) and the call of ``B * H`` 8 there, on the pair route
+# where the architecture has the bounds and on the 1-CTA route where it has none; outside every one-launch piece.
+FEWER_QUERIES_CASES = (Case(1, 2, 4096, 8192), Case(1, 8, 4096, 8192))
 
 
 @pytest.mark.parametrize("case", FEWER_QUERIES_CASES, ids=[f"d128-{case.id}" for case in FEWER_QUERIES_CASES])

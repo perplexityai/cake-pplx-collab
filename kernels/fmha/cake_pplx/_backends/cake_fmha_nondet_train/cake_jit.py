@@ -517,14 +517,23 @@ PAIR_LEAST: dict[str, dict[bool, int | None]] = {
 # Architecture -> the bounds of the pair route for a call without the mask with fewer queries than keys, or None (no
 # such call takes it): ``(least_count, least_q, least_kv, most_per_q)``.  :func:`variant` routes such a call (head
 # dimension 128, a key length that is a multiple of 256) to the pair route when ``B * H >= least_count``, ``Sq >=
-# least_q``, ``Skv >= least_kv`` and ``Skv <= most_per_q * Sq``.  Every measured call inside the bounds was faster than
+# least_q``, ``Skv >= least_kv`` and ``Skv <= most_per_q * Sq``.  Every bound is a measured value (``B * H`` 2, 4096
+# queries, 8192 keys, twice the queries).  Every measured call of ``B * H`` 8 or more inside the bounds was faster than
 # 0.1.8 (the 1-CTA route) in every counted round of both replicate runs of the CUDA-graph timing, beyond the
-# identical-kernel controls' noise, and every bound is a measured value (``B * H`` 8, 4096 queries, 8192 keys, twice
-# the queries).  ``sm_100a`` has none: no measured call was faster there in both replicate runs.
+# identical-kernel controls' noise.  Two later timings against the 1-CTA route measured the calls ``(B, H, Sq, Skv)``
+# (1, 2, 4096, 8192), (2, 2, 4096, 8192) and (1, 4, 4096, 8192), then (1, H, 4096, 8192) for ``H`` 3, 5, 6 and 7 and
+# (1, H, 8192, 16384) for ``H`` 2, 4 and 7, on ``sm_103a`` and ``sm_107a``: each was faster with the pair route in
+# every counted round of both replicate runs of the CUDA-graph timing (per call and per kernel), beyond the
+# identical-kernel controls' noise.  In eager calls none of them was slower beyond that noise and each was faster in
+# every counted round; each was also faster beyond that noise in both runs, except on ``sm_103a`` (1, 6, 4096, 8192)
+# and (1, 7, 4096, 8192), in one run each.  For (1, 7, 4096, 8192) that eager reading kept an identical-kernel spread
+# wider than 3 % after one repeat (a repeat replaced its other eager readings wider than 3 %), and the bound was kept
+# by a decision made after that result.  ``sm_100a`` has none: no measured call was faster there in both replicate
+# runs.
 PAIR_FEWER_QUERIES: dict[str, tuple[int, int, int, int] | None] = {
     "sm_100a": None,
-    "sm_103a": (8, 4096, 8192, 2),
-    "sm_107a": (8, 4096, 8192, 2),
+    "sm_103a": (2, 4096, 8192, 2),
+    "sm_107a": (2, 4096, 8192, 2),
 }
 # Architecture -> the region of the split route (the ``RECORD_OF`` keys ``(128, False, True, q_split)``): one or more
 # pieces, each ``(q_split, least_kv, most_kv, least_q, most_q, before_fused)``.  A call is a candidate when it has no
