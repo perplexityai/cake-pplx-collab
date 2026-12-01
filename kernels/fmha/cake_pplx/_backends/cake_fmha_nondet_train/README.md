@@ -234,13 +234,15 @@ to run.  `dk`, `dv` and the preprocess outputs have one fixed order (on the
 split route the postprocess adds the S FP32 partials in their order and
 rounds each element to BF16 once).  On the
 one-launch route `dq`, `dk` and `dv` each have one fixed order; the package
-stays non-deterministic all the same.  No deterministic
-package of these kernels exists; the module name carries `nondet` and no entry
+stays non-deterministic all the same.  The deterministic package of these
+kernels is `cake_pplx._backends.cake_fmha_det_train` (module
+`cake_pplx.cake_fmha_det_train`); the module name carries `nondet` and no entry
 takes a `deterministic` keyword.  Under `torch.use_deterministic_algorithms(True)`
 the call raises PyTorch's `RuntimeError` (`cake_fmha_nondet_train_backward does
-not have a deterministic implementation ...`) before it allocates or launches
-anything, on every route; with `warn_only=True` it warns once (`UserWarning`)
-and runs.  A call with `B == 0` returns empty gradients and does not alert.
+not have a deterministic implementation ...`, naming the deterministic module)
+before it allocates or launches anything, on every route; with
+`warn_only=True` it warns once (`UserWarning`) and runs.  A call with
+`B == 0` returns empty gradients and does not alert.
 
 ## Limitations
 

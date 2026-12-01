@@ -15,8 +15,8 @@ limitations under the License.
 
 Names of the non-deterministic dense multi-head attention backward module ``cake_pplx.cake_fmha_nondet_train``.
 
-The family has one mode: the main stage adds the FP32 dQ tiles of every key block in arrival order, and no
-deterministic package exists (no ``cake_fmha_det_train`` module, facade or backend).  The public names are the
+The family has two modes: here the main stage adds the FP32 dQ tiles of every key block in arrival order; the
+deterministic module ``cake_fmha_det_train`` has its own names suite.  The public names are the
 facade's ``__all__`` and the backend object it forwards to (``cake_pplx._backends.cake_fmha_nondet_train``): each
 carries the mode (``nondet``) as a token right after the op, and no entry point takes a ``deterministic`` keyword.
 The rules shared by every family are checked with ``tests.cake.test_helpers.cake_mode_names``; the checks here are this
@@ -42,7 +42,6 @@ import cake_pplx.cake_fmha_nondet_train as public
 from tests.cake.test_helpers.cake_mode_names import (
     assert_mode_names,
     assert_no_deterministic_keyword,
-    assert_old_names_fail,
     assert_same_object_same_name,
 )
 
@@ -53,12 +52,6 @@ ENTRY = "cake_fmha_nondet_train_backward"
 ENTRIES = (ENTRY,)
 # The backend objects the facade forwards to (``cake_backend``, also exported by the package).
 FORWARDED = ENTRIES
-# Module paths of a deterministic package, which this family does not have.
-NO_DET_MODULES = (
-    "cake_pplx.cake_fmha_det_train",
-    "cake_pplx._backends.cake_fmha_det_train",
-    "cake_pplx._backends.cake_fmha_det_train.cake_backend",
-)
 # Internal helpers of the backend (the stage launchers and the device helpers): not package attributes.
 INTERNAL = (
     "launch_bwd_pre",
@@ -102,26 +95,19 @@ def test_facade_all_is_the_entry():
     assert getattr(_backend(), ENTRY) is getattr(_backend("cake_backend"), ENTRY)
 
 
-@pytest.mark.parametrize("name", NO_DET_MODULES)
-def test_there_is_no_deterministic_module(name):
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(name)
-
-
-def test_the_namespaces_list_the_nondet_package_only():
-    """In a fresh interpreter: ``cake_pplx`` and ``cake_pplx._backends`` list ``cake_fmha_nondet_train`` and no
-    ``cake_fmha_det_train``; the deterministic module paths do not import."""
+def test_the_namespaces_list_both_packages():
+    """In a fresh interpreter: ``cake_pplx`` and ``cake_pplx._backends`` each list ``cake_fmha_nondet_train`` and
+    ``cake_fmha_det_train``, and both facades import."""
     code = (
         "import json, pkgutil\n"
         "import cake_pplx, cake_pplx._backends\n"
-        "spaces = (cake_pplx, cake_pplx._backends)\n"
-        "names = {m.name for p in spaces for m in pkgutil.iter_modules(p.__path__)}\n"
-        "names |= {n for p in spaces for n in dir(p)}\n"
-        "print(json.dumps(dict(det=sorted(n for n in names if n.startswith('cake_fmha_det')),\n"
-        "    listed='cake_fmha_nondet_train' in names)))\n"
+        "import cake_pplx.cake_fmha_det_train, cake_pplx.cake_fmha_nondet_train\n"
+        "listed = [sorted(m.name for m in pkgutil.iter_modules(p.__path__) if m.name.startswith('cake_fmha_'))\n"
+        "    for p in (cake_pplx, cake_pplx._backends)]\n"
+        "print(json.dumps(listed))\n"
     )
-    assert _fresh(code) == dict(det=[], listed=True)
-    assert_old_names_fail(NO_DET_MODULES, cwd=Path(__file__).resolve().parents[2])
+    modules = ["cake_fmha_det_train", "cake_fmha_nondet_train"]
+    assert _fresh(code) == [modules, modules]
 
 
 def test_the_shared_mode_rules_hold():

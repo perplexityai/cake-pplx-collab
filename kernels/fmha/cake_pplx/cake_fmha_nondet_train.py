@@ -24,14 +24,14 @@ example FlashAttention's ``out`` and ``softmax_lse``) and calls the backward
 from its own ``torch.autograd.Function``.
 
 The mode is part of the name: the entry takes no ``deterministic`` keyword
-(passing one is a ``TypeError``).  The family has no deterministic module:
-on the three-kernel routes the dQ tiles of the key blocks of one head are
-added into an FP32 accumulator in arrival order, so ``dq`` may differ in its
-last bits run to run; ``dk`` and ``dv`` have one fixed order.  On the
-one-launch route (few CTAs, without the mask or with it) ``dq``, ``dk`` and
+(passing one is a ``TypeError``).  The deterministic module is
+:mod:`cake_pplx.cake_fmha_det_train`.  On the three-kernel routes the dQ
+tiles of the key blocks of one head are added into an FP32 accumulator in
+arrival order, so ``dq`` may differ in its last bits run to run; ``dk`` and
+``dv`` have one fixed order.  On the one-launch route (few CTAs, without the mask or with it) ``dq``, ``dk`` and
 ``dv`` each have one fixed order; the module stays non-deterministic.  Under
-``torch.use_deterministic_algorithms(True)`` the entry raises PyTorch's alert
-before it launches.
+``torch.use_deterministic_algorithms(True)`` the entry raises PyTorch's alert,
+naming the deterministic module, before it launches.
 
 A stable API (``@cake_api``; no ``ExperimentalWarning``) of a thin wrapper:
 the checks, the launch plan and the generated kernels live in the backend
@@ -137,8 +137,9 @@ def cake_fmha_nondet_train_backward(
     kernel in which ``dq``, ``dk`` and ``dv`` each have one fixed order; the module makes no bit promise either way.
     Under ``torch.use_deterministic_algorithms(True)`` the call raises PyTorch's ``RuntimeError`` (``... does not
     have a deterministic implementation ...``) before it allocates or launches; with ``warn_only=True`` it warns once
-    (``UserWarning``) and runs.  There is no deterministic module to fall back to.  The kernels run on the current
-    stream of the operands' device (made current for the launches); nothing synchronizes.
+    (``UserWarning``) and runs.  The alert names the deterministic module, :mod:`cake_pplx.cake_fmha_det_train`.
+    The kernels run on the current stream of the operands' device (made current for the launches); nothing
+    synchronizes.
     """
     return _pkg().cake_fmha_nondet_train_backward(
         q,

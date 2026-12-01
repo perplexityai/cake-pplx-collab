@@ -85,8 +85,8 @@ main kernel, which the launch itself schedules together.  Nothing here
 reads an environment variable, reads device memory or synchronizes; grids and
 buffer sizes come from tensor shapes.
 
-This is the non-deterministic package of its family, and the family has no
-deterministic package: on the three-kernel routes the dQ tiles of the key
+This is the non-deterministic package of its family (the deterministic package
+is :mod:`cake_pplx.cake_fmha_det_train`): on the three-kernel routes the dQ tiles of the key
 blocks of one head reach the FP32 accumulator in scheduling order, so ``dq``
 may differ in its last bits run to run.  ``dk``, ``dv`` and the preprocess
 outputs have one fixed order (on the split route each partial element has one
@@ -147,6 +147,8 @@ _MAX_ELEMENTS = 2**31
 
 # The entry named by the deterministic-algorithms alert.
 _ENTRY = "cake_fmha_nondet_train_backward"
+# The deterministic module the alert names.
+_DET_MODULE = "cake_pplx.cake_fmha_det_train"
 
 # This package's module prefix (the vendored name of a vendored copy).
 _PACKAGE = __name__.rpartition(".")[0]
@@ -585,22 +587,23 @@ def _alert_nondeterministic(entry: str) -> None:
     are enabled: a ``RuntimeError``, or a ``UserWarning`` under ``torch.use_deterministic_algorithms(True,
     warn_only=True)`` after which the backward runs; nothing otherwise.  Called by every backward call that launches,
     after the checks and before it allocates or launches anything.  A backward with an empty batch launches nothing
-    and does not alert.  There is no fallback: the family has no deterministic package.  The alert is raised here
+    and does not alert.  The message names the deterministic module, :data:`_DET_MODULE`.  The alert is raised here
     because PyTorch exposes no public Python entry for it."""
     if not torch.are_deterministic_algorithms_enabled():
         return
     if torch.is_deterministic_algorithms_warn_only_enabled():
         warnings.warn(
             f"{entry} does not have a deterministic implementation, but you set "
-            "'torch.use_deterministic_algorithms(True, warn_only=True)'",
+            "'torch.use_deterministic_algorithms(True, warn_only=True)'; "
+            f"{_DET_MODULE} is the deterministic module",
             UserWarning,
             stacklevel=_caller_stacklevel(),
         )
         return
     raise RuntimeError(
         f"{entry} does not have a deterministic implementation, but you set "
-        "'torch.use_deterministic_algorithms(True)'; use the 'warn_only=True' option if that is acceptable for your "
-        "application"
+        f"'torch.use_deterministic_algorithms(True)'; {_DET_MODULE} is the deterministic module, or use the "
+        "'warn_only=True' option if that is acceptable for your application"
     )
 
 
