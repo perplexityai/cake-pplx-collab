@@ -78,6 +78,10 @@ VARIANTS = (
 )
 VARIANT_IDS = ["d128", "d128_causal", "d64", "d64_causal", "d128_pair", "d128_pair_causal"]
 PAIR_MAINS = ("bwd_main_2cta", "bwd_main_2cta_causal")
+ONE_CTA_MAINS = ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_causal")
+# The 1-CTA main records' delayed turn-release forms, and their RECORD_OF keys.
+DELAYED_MAINS = tuple(f"{name}_delayed" for name in ONE_CTA_MAINS)
+DELAYED_VARIANTS = tuple((*variant, "delayed") for variant in VARIANTS if not variant[2])
 VERBATIM = (
     "bwd_post",
     "bwd_post_hd64",
@@ -159,7 +163,7 @@ def test_registry_records_are_well_formed() -> None:
     the turn words, the work ticket and (the main kernels) the ticket sections, then the key-block count (1-CTA) or the
     pair count (2-CTA, clusters of two CTAs); the postprocess and one-launch records are the non-deterministic
     package's records."""
-    assert set(cake_jit.MODULES) == {name for name in nondet_jit.MODULES if "qsplit" not in name}
+    assert set(cake_jit.MODULES) == {name for name in nondet_jit.MODULES if "qsplit" not in name} | set(DELAYED_MAINS)
     for name, rec in cake_jit.MODULES.items():
         assert rec["stage"] in STAGES, name
         assert name == rec["stage"] or name.startswith(rec["stage"] + "_"), name
@@ -171,7 +175,7 @@ def test_registry_records_are_well_formed() -> None:
         assert rec["kernel_symbol"] == "kernel_" + rec["library"], name
     for name in ("bwd_pre", "bwd_pre_hd64"):
         assert _plan(name) == PRE_PLAN, name
-    for name in ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_causal"):
+    for name in (*ONE_CTA_MAINS, *DELAYED_MAINS):
         assert _plan(name) == (*MAIN_PLAN, "det_kv_blocks"), name
         assert tuple(cake_jit.MODULES[name]["launch"]["cluster"]) == (1, 1, 1), name
     for name in PAIR_MAINS:
@@ -185,17 +189,19 @@ def test_registry_records_are_well_formed() -> None:
 
 @pytest.mark.cpu_only
 def test_routing_table_names_three_records_per_variant() -> None:
-    """``RECORD_OF`` holds the six variants of the non-deterministic package without its split variants (and the
-    delayed release forms the registry ships, if any); a 2-CTA main stage goes with the pair-row postprocess and no
-    other; each host sequence runs its variant's records; no variant names a one-launch record."""
-    plain = [key for key in cake_jit.RECORD_OF if len(key) == 3]
-    assert plain == list(VARIANTS)
+    """``RECORD_OF`` holds the six variants of the non-deterministic package without its split variants, then the
+    delayed release form of each 1-CTA variant; a 2-CTA main stage goes with the pair-row postprocess and no other;
+    each host sequence runs its variant's records; no variant names a one-launch record."""
+    assert list(cake_jit.RECORD_OF) == [*VARIANTS, *DELAYED_VARIANTS]
+    assert cake_jit.DELAYED == {(D, causal) for D, causal, _, _ in DELAYED_VARIANTS}
     for key, (pre, main, post) in cake_jit.RECORD_OF.items():
         stages = tuple(cake_jit.MODULES[name]["stage"] for name in (pre, main, post))
         assert stages == ("bwd_pre", "bwd_main", "bwd_post"), key
         assert (main in PAIR_MAINS) == (post == "bwd_post_pair"), key
         if len(key) == 4:
-            assert key[2] is False and key[3] == "delayed", key
+            # the immediate variant's records with the main record's delayed form
+            immediate = cake_jit.RECORD_OF[key[:3]]
+            assert (pre, main, post) == (immediate[0], f"{immediate[1]}_delayed", immediate[2]), key
         else:
             assert (pre, main, post) == nondet_jit.RECORD_OF[key], key
     assert set(cake_jit.SEQUENCES) == set(cake_jit.RECORD_OF)
@@ -265,6 +271,25 @@ def test_the_release_form_rule(monkeypatch) -> None:
         )
     assert cake_jit.delayed_release(1, 1, (limit + 1) * cake_jit.BLOCK, sms)
     assert not cake_jit.delayed_release(1, 1, limit * cake_jit.BLOCK, sms)
+
+
+@pytest.mark.cpu_only
+def test_each_one_cta_variant_takes_its_delayed_form_beyond_one_wave(monkeypatch) -> None:
+    """Head dimension 128 and 64, non-causal and causal: a 1-CTA call whose main grid holds more than one wave of
+    resident CTAs takes the variant's delayed form; a call of one wave or less takes the immediate form."""
+    sms = 148
+    limit = cake_jit.DELAYED_RELEASE_WAVES * cake_jit.MAIN_CTAS_PER_SM * sms
+    S = 1024
+    blocks = S // cake_jit.BLOCK
+    for arch in ARCHES:
+        monkeypatch.setitem(cake_jit.PAIR_REGIONS, arch, {False: (), True: ()})
+        monkeypatch.setitem(cake_jit.PAIR_LEAST, arch, {False: None, True: None})
+        for D, causal, pair, form in DELAYED_VARIANTS:
+            for heads, want in ((limit // blocks, (D, causal, pair)), (limit // blocks + 1, (D, causal, pair, form))):
+                got = cake_jit.variant(
+                    D, causal, batch=1, heads=heads, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms
+                )
+                assert got == want, (arch, D, causal, heads, got)
 
 
 def _sections(B: int, H: int, S: int, D: int) -> tuple[int, int, int]:

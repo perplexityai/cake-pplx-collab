@@ -228,12 +228,17 @@ def test_the_verbatim_records_are_the_nondet_programs():
 
 
 def test_the_records_are_the_nondet_records_without_the_split():
-    """The registry's records and variants are the non-deterministic package's without the split route: no
-    ``q_split`` record, no four-part ``RECORD_OF`` key of a split, and each shared variant names the same records."""
+    """The registry's records and variants are the non-deterministic package's without the split route, plus the
+    delayed release form of each 1-CTA main record and variant: no ``q_split`` record, no four-part ``RECORD_OF`` key
+    of a split, and each shared variant names the same records."""
     det, nondet = _backend("cake_jit"), importlib.import_module(f"{NONDET_BACKEND}.cake_jit")
-    assert set(det.MODULES) == {name for name in nondet.MODULES if "qsplit" not in name}
+    delayed = {f"{name}_delayed" for name in ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_causal")}
+    assert set(det.MODULES) == {name for name in nondet.MODULES if "qsplit" not in name} | delayed
     split = {key for key in nondet.RECORD_OF if len(key) == 4}
     assert set(det.RECORD_OF) - {key for key in det.RECORD_OF if len(key) == 4} == set(nondet.RECORD_OF) - split
+    # each 1-CTA variant also has its delayed release form
+    one_cta = {key for key in det.RECORD_OF if len(key) == 3 and key[2] is False}
+    assert {key for key in det.RECORD_OF if len(key) == 4} == {(*key, "delayed") for key in one_cta}
     for key, records in det.RECORD_OF.items():
         if len(key) == 3:
             assert records == nondet.RECORD_OF[key], key

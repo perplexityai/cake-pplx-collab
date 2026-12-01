@@ -42,6 +42,10 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 128 | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal` / `bwd_post` |
 | 64 | none | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64` / `bwd_post_hd64` |
 | 64 | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal` / `bwd_post_hd64` |
+| 128, delayed release | none | yes | yes | yes | `bwd_pre` / `bwd_main_delayed` / `bwd_post` |
+| 128, delayed release | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_delayed` / `bwd_post` |
+| 64, delayed release | none | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_delayed` / `bwd_post_hd64` |
+| 64, delayed release | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed` / `bwd_post_hd64` |
 | 128, pair route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta` / `bwd_post_pair` |
 | 128, pair route | causal | built, not routed | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
 | 128, one-launch route | none | yes | yes | yes | `bwd_fused` |
@@ -60,7 +64,12 @@ in `cake_jit.py`, or a causal call inside any piece of
 `FUSED_CAUSAL_REGION[(arch, D)]`.  Every other call takes the route of
 `cake_jit.variant`: the pair route inside a region of `PAIR_REGIONS` (at least
 as many queries as keys) or within the bounds of `PAIR_FEWER_QUERIES` (no
-mask, fewer queries than keys), the 1-CTA route otherwise.  The postprocess
+mask, fewer queries than keys), the 1-CTA route otherwise.  A 1-CTA call whose
+main grid `(Skv / 128, H, B)` holds more CTAs than `DELAYED_RELEASE_WAVES`
+waves of `MAIN_CTAS_PER_SM` CTAs per SM (`cake_jit.delayed_release`) takes the
+main kernel's delayed release form: a CTA passes a query tile's turn on behind
+its first adds of the next tile, not right after the tile's adds.  The adds
+keep their order, so the bits are those of the immediate form.  The postprocess
 and the one-launch kernels are the programs of the non-deterministic package
 (they already run in one fixed order); the preprocess and the main kernels are
 their deterministic builds.
