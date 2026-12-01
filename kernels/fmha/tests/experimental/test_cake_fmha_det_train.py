@@ -68,7 +68,14 @@ ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 STAGES = ("bwd_pre", "bwd_main", "bwd_post", "bwd_fused")
 HEAD_DIMS = (128, 64)
 # (head dim, causal, pair) of every variant of RECORD_OF, in its order.
-VARIANTS = ((128, False, False), (128, True, False), (64, False, False), (64, True, False), (128, False, True), (128, True, True))
+VARIANTS = (
+    (128, False, False),
+    (128, True, False),
+    (64, False, False),
+    (64, True, False),
+    (128, False, True),
+    (128, True, True),
+)
 VARIANT_IDS = ["d128", "d128_causal", "d64", "d64_causal", "d128_pair", "d128_pair_causal"]
 PAIR_MAINS = ("bwd_main_2cta", "bwd_main_2cta_causal")
 VERBATIM = (
@@ -228,7 +235,8 @@ def test_the_route_of_a_call_is_the_nondet_route_without_the_split(monkeypatch) 
                         continue
                     count += 1
                     det_fused = cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal)
-                    assert det_fused == nondet_jit.fused_record(arch, B, H, Sq, Skv, D, causal), (arch, D, causal, B, H, Sq, Skv)
+                    nondet_fused = nondet_jit.fused_record(arch, B, H, Sq, Skv, D, causal)
+                    assert det_fused == nondet_fused, (arch, D, causal, B, H, Sq, Skv)
                     want = nondet_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
                     got = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch, sms=sms)
                     assert got == want, (arch, D, causal, B, H, Sq, Skv)
@@ -423,7 +431,9 @@ def _route(monkeypatch, pair: bool | None) -> None:
     """Pin the route of a bit test: the one-launch route (``pair`` None: every call fused where ``FUSED_OF`` has a
     record), else no one-launch route and the pair or 1-CTA route."""
     if pair is None:
-        monkeypatch.setattr(cake_jit, "fused_record", lambda arch, B, H, Sq, Skv, D, causal: cake_jit.FUSED_OF[(D, causal)])
+        monkeypatch.setattr(
+            cake_jit, "fused_record", lambda arch, B, H, Sq, Skv, D, causal: cake_jit.FUSED_OF[(D, causal)]
+        )
         return
     monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
     _pin_route(monkeypatch, pair)
@@ -495,7 +505,9 @@ def test_the_backward_matches_the_reference(D, causal, pair, case, device, monke
     monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
     arch = cake_backend.device_arch(device.index)
     sms = cake_backend.device_sms(device.index)
-    found = cake_jit.variant(D, causal, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.kv, arch=arch, sms=sms)
+    found = cake_jit.variant(
+        D, causal, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.kv, arch=arch, sms=sms
+    )
     assert found[:3] == (D, causal, pair and case.S >= case.kv), (arch, found)
 
     def draw(seed: int):
