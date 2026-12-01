@@ -139,11 +139,19 @@ the L2's default policy (``fwd_keep_pipe``, on sm_100a;
 prefetch walk for rows that are not packed (``fwd_layout_pipe``; on sm_107a a
 build of the deterministic package's sm_107a program of any layout, with the
 same four sum chains, ``rsqrt.approx.ftz`` and late ``w``), with both
-(``fwd_layout_keep_pipe``, on sm_100a and sm_107a) and with the per-layout
+(``fwd_layout_keep_pipe``, on sm_100a and sm_107a), with the per-layout
 walk and ``z`` alone loaded with the L2's default policy
-(``fwd_layout_xef_pipe``, on sm_100a), which change no value, so
+(``fwd_layout_xef_pipe``, on sm_100a and sm_103a) and with the per-layout
+walk and ``z`` loaded with the L2's default policy in the row blocks that
+start in the first half of the rows (``fwd_layout_znp2_pipe``, on sm_100a
+and sm_103a), which change no value, so
 each gives the bits of ``fwd_pipe`` (sm_100a and sm_103a) or
-``fwd_pipe_packed`` (sm_107a).  Each program's
+``fwd_pipe_packed`` (sm_107a).  Since version 0.2.21 two pipelined forwards
+are builds of the deterministic package's forward with its own gate
+(``split_gate`` 0), which gives ``y`` = +-0 where ``z`` is about -87.34 or
+below: ``fwd_layout_flush_pipe`` (``fwd_layout_pipe``'s build, on sm_103a)
+and ``fwd_flush_pipe`` (``fwd_pipe``'s build of packed rows, on sm_100a and
+sm_103a); they give the deterministic package's forward bits.  Each program's
 arithmetic is fixed; the programs associate a row's sum of squares differently
 (the tiny and the short forward: four 2-term FMA chains of 16 lanes added in
 pairs, then folded by XOR shuffles 1, 2, 4, 8, and the 32-lane tiny forward
@@ -881,6 +889,73 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "role": "fwd_pipe",
     },
+    # The deterministic package's forward build of packed rows under this
+    # package's name (layout_prefetch 0, split_gate 0: the deterministic
+    # gate, which gives y = +-0 where z is about -87.34 or below), with
+    # fwd_pipe's record and grid rule; shipped and routed on sm_100a, where
+    # FORWARD_BANDS gives it its rows, and on sm_103a, where
+    # PACKED_CONT_FORWARD_BANDS does.
+    "cake_rmsnorm_silu_gate_train_0e6868892e44b84984d7": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "x"],
+            ["buffer", "z"],
+            ["buffer", "w"],
+            ["buffer", "y"],
+            ["parameter", "rows"],
+            ["parameter", "heads"],
+            ["parameter", "x_tok"],
+            ["parameter", "x_head"],
+            ["parameter", "z_tok"],
+            ["parameter", "z_head"],
+            ["parameter", "eps"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas_per_sm": 6,
+            "kind": "persistent_row_blocks",
+            "max_blocks_per_cta": 2,
+            "persistent_from_rows_per_sm": {
+                "sm_100a": 8192,
+                "sm_103a": 5600,
+            },
+            "persistent_from_rows_per_sm_strided": {
+                "sm_100a": 500,
+                "sm_103a": 400,
+            },
+            "rows_per_block": 16,
+        },
+        "kernel": "cake_rmsnorm_silu_gate_train_0e6868892e44b84984d7",
+        "kernel_symbol": "kernel_cake_rmsnorm_silu_gate_train_0e6868892e44b84984d7",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_silu_gate_train_0e6868892e44b84984d7",
+        "logical": {
+            "eps": "eps",
+            "heads": "heads",
+            "rows": "rows",
+            "w": "w",
+            "x": "x",
+            "x_head": "x_head",
+            "x_tok": "x_tok",
+            "y": "y",
+            "z": "z",
+            "z_head": "z_head",
+            "z_tok": "z_tok",
+        },
+        "role": "fwd_flush_pipe",
+    },
     # The sm_107a pipelined forward of packed rows (x and z hold row n at
     # element 128 n, fewer than PACKED_ROWS rows): the deterministic package's
     # sm_107a forward of packed rows with a gate that does not flush, the
@@ -1021,17 +1096,16 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "role": "fwd_layout_pipe",
     },
-    # fwd_layout_pipe's build with z loaded with the L2's default policy in
-    # place of evict_first (z_evict_normal 1; x keeps evict_first), so
-    # fwd_pipe's bits (build {"min_blocks": 6, "packed_rows": 0,
-    # "prefetch_ahead": 1, "prefetch_wave": 1, "rsqrt_ftz": 0, "split_gate":
-    # 1, "split_layout_prefetch": 1, "store_width": 128, "sum_pairs": 0,
-    # "threads": 128, "w_late": 0, "z_evict_normal": 1}); shipped and routed
-    # on sm_100a only, with fwd_pipe's grid rule there;
-    # PROJECTION_FORWARD_BANDS gives it its rows.
-    "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875": {
+    # fwd_layout_pipe's build with z loaded at the L2's evict_normal policy
+    # in the row blocks that start in the first half of the rows and at
+    # evict_first in the others, x keeping evict_first (z_normal_prefix 2);
+    # the same loads and arithmetic, so fwd_pipe's bits; fwd_layout_pipe's
+    # grid rule; shipped and routed on sm_100a and sm_103a, where the refined
+    # forward tables give it its rows.
+    "cake_rmsnorm_silu_gate_train_81697922cd4dadda790e": {
         "arches": [
             "sm_100a",
+            "sm_103a",
         ],
         "arg_plan": [
             ["buffer", "x"],
@@ -1056,9 +1130,144 @@ MODULES: dict[str, dict[str, Any]] = {
             "max_blocks_per_cta": 2,
             "persistent_from_rows_per_sm": {
                 "sm_100a": 8192,
+                "sm_103a": 5600,
             },
             "persistent_from_rows_per_sm_strided": {
                 "sm_100a": 500,
+                "sm_103a": 400,
+            },
+            "rows_per_block": 16,
+        },
+        "kernel": "cake_rmsnorm_silu_gate_train_81697922cd4dadda790e",
+        "kernel_symbol": "kernel_cake_rmsnorm_silu_gate_train_81697922cd4dadda790e",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_silu_gate_train_81697922cd4dadda790e",
+        "logical": {
+            "eps": "eps",
+            "heads": "heads",
+            "rows": "rows",
+            "w": "w",
+            "x": "x",
+            "x_head": "x_head",
+            "x_tok": "x_tok",
+            "y": "y",
+            "z": "z",
+            "z_head": "z_head",
+            "z_tok": "z_tok",
+        },
+        "role": "fwd_layout_znp2_pipe",
+    },
+    # The deterministic package's forward build under this package's name
+    # (split_gate 0: the deterministic gate, which gives y = +-0 where z is
+    # about -87.34 or below), with fwd_layout_pipe's record and grid rule;
+    # shipped and routed on sm_103a only, where tables of rows that are not
+    # packed give it its rows.
+    "cake_rmsnorm_silu_gate_train_5abfafc9f29816b26d33": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "x"],
+            ["buffer", "z"],
+            ["buffer", "w"],
+            ["buffer", "y"],
+            ["parameter", "rows"],
+            ["parameter", "heads"],
+            ["parameter", "x_tok"],
+            ["parameter", "x_head"],
+            ["parameter", "z_tok"],
+            ["parameter", "z_head"],
+            ["parameter", "eps"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas_per_sm": 6,
+            "kind": "persistent_row_blocks",
+            "max_blocks_per_cta": 2,
+            "persistent_from_rows_per_sm": {
+                "sm_103a": 5600,
+            },
+            "persistent_from_rows_per_sm_strided": {
+                "sm_103a": 400,
+            },
+            "rows_per_block": 16,
+        },
+        "kernel": "cake_rmsnorm_silu_gate_train_5abfafc9f29816b26d33",
+        "kernel_symbol": "kernel_cake_rmsnorm_silu_gate_train_5abfafc9f29816b26d33",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_silu_gate_train_5abfafc9f29816b26d33",
+        "logical": {
+            "eps": "eps",
+            "heads": "heads",
+            "rows": "rows",
+            "w": "w",
+            "x": "x",
+            "x_head": "x_head",
+            "x_tok": "x_tok",
+            "y": "y",
+            "z": "z",
+            "z_head": "z_head",
+            "z_tok": "z_tok",
+        },
+        "role": "fwd_layout_flush_pipe",
+    },
+    # fwd_layout_pipe's build with z loaded with the L2's default policy in
+    # place of evict_first (z_evict_normal 1; x keeps evict_first), so
+    # fwd_pipe's bits (build {"min_blocks": 6, "packed_rows": 0,
+    # "prefetch_ahead": 1, "prefetch_wave": 1, "rsqrt_ftz": 0, "split_gate":
+    # 1, "split_layout_prefetch": 1, "store_width": 128, "sum_pairs": 0,
+    # "threads": 128, "w_late": 0, "z_evict_normal": 1}); shipped and routed
+    # on sm_100a and sm_103a, with fwd_pipe's grid rule there;
+    # SLICED_FORWARD_BANDS and refined forward tables give it its rows on
+    # sm_100a, MIXED_HI_FORWARD_BANDS on sm_103a.
+    "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "x"],
+            ["buffer", "z"],
+            ["buffer", "w"],
+            ["buffer", "y"],
+            ["parameter", "rows"],
+            ["parameter", "heads"],
+            ["parameter", "x_tok"],
+            ["parameter", "x_head"],
+            ["parameter", "z_tok"],
+            ["parameter", "z_head"],
+            ["parameter", "eps"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas_per_sm": 6,
+            "kind": "persistent_row_blocks",
+            "max_blocks_per_cta": 2,
+            "persistent_from_rows_per_sm": {
+                "sm_100a": 8192,
+                "sm_103a": 5600,
+            },
+            "persistent_from_rows_per_sm_strided": {
+                "sm_100a": 500,
+                "sm_103a": 400,
             },
             "rows_per_block": 16,
         },
@@ -1162,7 +1371,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # 1, "rsqrt_ftz": 0, "split_gate": 1, "split_layout_prefetch": 1,
     # "store_width": 128, "sum_pairs": 0, "threads": 128, "w_late": 0,
     # "xz_evict_first": 0}); shipped and routed on sm_100a only, with
-    # fwd_pipe's grid rule there; PROJECTION_FORWARD_BANDS gives it its rows.
+    # fwd_pipe's grid rule there; PROJECTION_FORWARD_BANDS and the refined
+    # projection tables give it its rows.
     "cake_rmsnorm_silu_gate_train_92eca43778aed20f8f96": {
         "arches": [
             "sm_100a",
@@ -3531,6 +3741,8 @@ ROUTES: dict[str, dict[str, str]] = {
         "fwd_pipe": "cake_rmsnorm_silu_gate_train_e6e0bf4c758851cabc99",
         "fwd_layout_pipe": "cake_rmsnorm_silu_gate_train_f99efa1083ef8ff2189a",
         "fwd_layout_xef_pipe": "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875",
+        "fwd_layout_znp2_pipe": "cake_rmsnorm_silu_gate_train_81697922cd4dadda790e",
+        "fwd_flush_pipe": "cake_rmsnorm_silu_gate_train_0e6868892e44b84984d7",
         "fwd_layout_keep_pipe": "cake_rmsnorm_silu_gate_train_92eca43778aed20f8f96",
         "fwd_keep_pipe": "cake_rmsnorm_silu_gate_train_978d2fa31ffda703d8bd",
         "bwd_bf16_mid": "cake_rmsnorm_silu_gate_train_2a3bbf332a501a11ca31",
@@ -3564,6 +3776,10 @@ ROUTES: dict[str, dict[str, str]] = {
         "fwd_l32_tiny": "cake_rmsnorm_silu_gate_train_b9af069174152aae5f62",
         "fwd_pipe": "cake_rmsnorm_silu_gate_train_e6e0bf4c758851cabc99",
         "fwd_layout_pipe": "cake_rmsnorm_silu_gate_train_f99efa1083ef8ff2189a",
+        "fwd_layout_xef_pipe": "cake_rmsnorm_silu_gate_train_3c196442cf99dd186875",
+        "fwd_layout_znp2_pipe": "cake_rmsnorm_silu_gate_train_81697922cd4dadda790e",
+        "fwd_layout_flush_pipe": "cake_rmsnorm_silu_gate_train_5abfafc9f29816b26d33",
+        "fwd_flush_pipe": "cake_rmsnorm_silu_gate_train_0e6868892e44b84984d7",
         "bwd_bf16_mid": "cake_rmsnorm_silu_gate_train_2a3bbf332a501a11ca31",
         "bwd_bf16_rc": "cake_rmsnorm_silu_gate_train_58f1ac96c476c73ec5c8",
         "bwd_bf16_rc_mid": "cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d",
@@ -3674,7 +3890,13 @@ ROUTES: dict[str, dict[str, str]] = {
 # on the rows of ``FORWARD_TINY_GAP``.  A call of ``x`` or ``z`` broadcast over
 # more than one token runs ``fwd_pipe`` where its band runs ``fwd_keep_pipe``
 # (measured on contiguous rows only; the program of 0.2.16 there, with the same
-# bits).  Host plan only: a new cut needs no new program.
+# bits).  Version 0.2.21 runs on sm_100a, in bands past the extra-long
+# forward, ``fwd_flush_pipe`` (the deterministic package's forward of packed
+# rows, with its gate) in the place of ``fwd_pipe`` (the README's "What
+# moved"), chosen as the moved bands of ``PROJECTION_FORWARD_BANDS``; packed
+# rows run the table of their refined class (``PACKED_LAYOUT_FORWARD_BANDS``)
+# where it has the architecture (sm_103a: ``PACKED_CONT_FORWARD_BANDS``), else
+# this table.  Host plan only: a new cut needs no new program.
 FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (4, "fwd_l32_tiny"),
@@ -3683,6 +3905,11 @@ FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (160, "fwd_mid"),
         (400, "fwd_long"),
         (520, "fwd_xlong"),
+        (700, "fwd_flush_pipe"),
+        (775, "fwd_pipe"),
+        (2125, "fwd_flush_pipe"),
+        (2375, "fwd_pipe"),
+        (3500, "fwd_flush_pipe"),
         (None, "fwd_pipe"),
     ),
     "sm_103a": (
@@ -3837,25 +4064,22 @@ STRIDED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # four times the row width; the forward 0.8971 to 0.9134 of 0.2.19's time),
 # and passed them at 619.68 to 620.00 too, but the cut stays above 619.79,
 # where the release measurement of 0.2.19 found 64 heads slower.  Version
-# 0.2.21 ends the extra-long forward's band at 579 rows per SM on sm_100a and
-# runs ``fwd_layout_xef_pipe`` from there up to 599, where
-# ``fwd_layout_pipe`` starts: ``fwd_layout_pipe``'s build with ``z`` loaded
-# with the L2's default policy (``x`` keeps ``evict_first``), which changes no
-# value, so ``fwd_pipe``'s bits, shipped and routed on sm_100a only.  Its
-# measurement against 0.2.19 on B200 (two runs; a gate of 16, 48 and 64 heads
-# sliced from a projection and of 48 heads sliced from a tensor four times the
-# row width) passed every form from 580 to 599 rows per SM in both runs and
-# failed at 520 and 560, so the cut lies between the last failing point,
-# 560.11 rows per SM, and the first passing one, 579.89.  sm_103a and sm_107a
-# keep their bands.  Past the last pipelined band the plain forward runs.
-# Host plan only, as the other tables.
+# 0.2.21 moves bands of this table on sm_100a and sm_103a (sm_107a keeps its
+# bands): rows of a gate sliced from a projection run, by
+# :func:`forward_class`, the table of their refined class (by the width of
+# the projection and by heads) where it has the architecture, and this table
+# where it has not.  Every moved band (the README's "What moved") was chosen
+# by a measurement against 0.2.20 on the same GPU (B200, GB300; two runs)
+# where no op whose programs differ from 0.2.20's was slower than 0.2.20's
+# beyond noise, closing calls where 0.2.20 was slower than the deterministic
+# package.  Past the last pipelined band the plain forward runs.  Host plan
+# only, as the other tables.
 PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (579, "fwd_xlong"),
-        (599, "fwd_layout_xef_pipe"),
         (2000, "fwd_layout_pipe"),
         (3000, "fwd_layout_keep_pipe"),
         (None, "fwd"),
@@ -3863,8 +4087,12 @@ PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (623, "fwd_xlong"),
-        (2000, "fwd_layout_pipe"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
@@ -3880,8 +4108,10 @@ PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # ``HEAD_MAJOR_LAYOUT``: ``x`` and ``z`` of token stride 128 and head stride ``T
 # * 128``, a ``[H, T, 128]`` tensor viewed as ``[T, H, 128]``), by architecture,
 # by rows per SM as ``FORWARD_BANDS``; an architecture without a table here
-# (sm_100a and sm_103a, where neither pipelined forward with the per-layout walk
-# made the step faster) runs ``STRIDED_FORWARD_BANDS``.  On sm_107a version
+# (sm_100a, where neither pipelined forward with the per-layout walk made the
+# step faster, and sm_103a until version 0.2.21) runs
+# ``STRIDED_FORWARD_BANDS``.  Version 0.2.21 gives sm_103a a table, chosen as
+# the moved bands of ``PROJECTION_FORWARD_BANDS``.  On sm_107a version
 # 0.2.17's measurement (as ``PROJECTION_FORWARD_BANDS``; 16 and 48 heads) found
 # ``fwd_layout_keep_pipe`` at 100 rows per SM 9 to 10 % faster alone and the
 # step 3 to 4 % faster than the mid forward of ``STRIDED_FORWARD_BANDS``.  The
@@ -3893,6 +4123,14 @@ PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # forward up to 480, the plain forward past it), the programs of 0.2.16.  Host
 # plan only, as the other tables.
 HEAD_MAJOR_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (700, "fwd_xlong"),
+        (725, "fwd"),
+        (1175, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
     "sm_107a": (
         (59, "fwd_short"),
         (100, "fwd_layout_keep_pipe"),
@@ -3950,13 +4188,19 @@ HEAD_MAJOR_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # weight gradient) is slower than 0.2.19's beyond noise; a band also takes a
 # point where every op passes so but the forward of a form stays slower than
 # the deterministic package's in a run (those rows are named in the notes of
-# 0.2.20).  Host plan only, as the other tables.
+# 0.2.20).
+# Version 0.2.21 moves bands of this table on sm_100a (the
+# README's "What moved"), chosen as the moved bands of
+# ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
+# (:func:`forward_class`) run their own table where it has the architecture.
+# Host plan only, as the other tables.
 SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (700, "fwd_xlong"),
+        (675, "fwd_xlong"),
+        (700, "fwd_layout_xef_pipe"),
         (1500, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -4044,22 +4288,33 @@ SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # forward of one form stayed slower than the deterministic package's in one run
 # (``x`` and ``z`` both sliced of 4 heads at 1750.03 on sm_103a, padded rows of
 # 4 heads at 600 on sm_107a), and so did ``x`` sliced of 2 heads at 620.00 on
-# sm_103a, where the extra-long forward runs.  Host plan only, as the other
-# tables.
+# sm_103a, where the extra-long forward runs.
+# Version 0.2.21 moves bands of this table on sm_100a and sm_103a (the
+# README's "What moved"), chosen as the moved bands of
+# ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
+# (:func:`forward_class`) run their own table where it has the architecture.
+# Host plan only, as the other tables.
 SLICED_HEADS_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (600, "fwd_xlong"),
+        (594, "fwd_xlong"),
         (2000, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (630, "fwd_xlong"),
-        (1850, "fwd_layout_pipe"),
+        (615, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (620, "fwd_xlong"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
@@ -4089,13 +4344,19 @@ SLICED_HEADS_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # (the forward 0.9287 to 0.9484 of 0.2.19's time; no point below 640 compared
 # ``fwd_layout_pipe``), and past the band, at 1500.01, the forward was not
 # faster than 0.2.19's beyond noise in a run, so the band still ends at 1500.
+# Version 0.2.21 moves bands of this table on sm_103a (the
+# README's "What moved"), chosen as the moved bands of
+# ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
+# (:func:`forward_class`) run their own table where it has the architecture.
 # Host plan only, as the other tables.
 SLICED_FEW_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (590, "fwd_xlong"),
+        (639, "fwd_layout_pipe"),
+        (1500, "fwd_layout_flush_pipe"),
+        (1750, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -4115,21 +4376,25 @@ SLICED_FEW_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # 640.01 to 699.99 (the forward 0.9248 to 0.9395) and at 1500.02 and 1599.99
 # (0.9717 to 0.9735), and at 1749.99 the checkpointed step took 1.0051 to
 # 1.0060 of 0.2.19's time, so it runs from 640 to 1600 (2 heads: to 1500).
+# Version 0.2.21 moves bands of this table on sm_100a and sm_103a (the
+# README's "What moved"), chosen as the moved bands of
+# ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
+# (:func:`forward_class`) run their own table where it has the architecture.
 # Host plan only, as the other tables.
 SLICED_FEW3_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (700, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (574, "fwd_xlong"),
+        (1781, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1600, "fwd_layout_pipe"),
+        (565, "fwd_xlong"),
+        (1675, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -4168,15 +4433,19 @@ SLICED_FEW3_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # below 701, from 640 to 700, 16 and 48 heads failed, so it still starts at
 # 701).  On sm_107a every form passed from 480.91 to 649.00 (the forward 0.8079
 # to 0.8780) and from 1500.01 to 2000.00 (0.8130 to 0.9034), so it runs from 481
-# to 2000 (no point past 2000 was measured).  Host plan only, as the other
-# tables.
+# to 2000 (no point past 2000 was measured).
+# Version 0.2.21 moves bands of this table on sm_100a and sm_103a (the
+# README's "What moved"), chosen as the moved bands of
+# ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
+# (:func:`forward_class`) run their own table where it has the architecture.
+# Host plan only, as the other tables.
 BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (700, "fwd_xlong"),
-        (1199, "fwd"),
+        (1050, "fwd"),
         (1600, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -4184,8 +4453,8 @@ BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (700, "fwd_xlong"),
-        (1750, "fwd_layout_pipe"),
-        (None, "fwd"),
+        (1487, "fwd_layout_flush_pipe"),
+        (None, "fwd_layout_pipe"),
     ),
     "sm_107a": (
         (59, "fwd_short"),
@@ -4236,13 +4505,20 @@ BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # weight gradient and 1.0039 and 1.0030 with an FP32 one in its two runs,
 # slower beyond noise in each run (the forward 0.9253 and 0.9248), so the band
 # starts at 681 and up to 680 rows per SM the extra-long forward runs, as in
-# 0.2.19.  Host plan only, as the other tables.
+# 0.2.19.
+# Version 0.2.21 moves bands of this table on sm_103a (the
+# README's "What moved"), chosen as the moved bands of
+# ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
+# (:func:`forward_class`) run their own table where it has the architecture.
+# Host plan only, as the other tables.
 MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (680, "fwd_xlong"),
-        (1400, "fwd_layout_pipe"),
+        (619, "fwd_xlong"),
+        (680, "fwd_layout_pipe"),
+        (1220, "fwd_layout_flush_pipe"),
+        (1425, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -4264,14 +4540,18 @@ MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # every form passed from 640.00 to 700.00 rows per SM (the forward 0.9141 to
 # 0.9388 of 0.2.19's time; no point below 640 compared ``fwd_layout_pipe``),
 # and past the band, at 1500.32, the forward of 48 heads was not faster than
-# 0.2.19's beyond noise in a run, so the band still ends at 1500.  Host plan
-# only, as the other tables.
+# 0.2.19's beyond noise in a run, so the band still ends at 1500.
+# Version 0.2.21 moves bands of this table on sm_103a (the
+# README's "What moved"), chosen as the moved bands of
+# ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
+# (:func:`forward_class`) run their own table where it has the architecture.
+# Host plan only, as the other tables.
 PADH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (619, "fwd_xlong"),
+        (1750, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -4288,6 +4568,406 @@ SLICED_FEW3_LAYOUT = "sliced_few3"
 BCASTH_LAYOUT = "bcasth"
 MIXED_LAYOUT = "mixed"
 PADH_LAYOUT = "padh"
+# The refined forward classes (:func:`forward_class`): the rows of each class
+# that are not packed split by the call's form and heads, rows of no class
+# split the same way, and packed rows split by whether x or z is broadcast
+# over tokens.  A refined class runs its own table where it has an entry for
+# the architecture, else its parent class's table (``LAYOUT_PARENT``; packed
+# rows ``FORWARD_BANDS``).  ``_hi`` classes have REFINE_MIN_HEADS heads or
+# more; ``_w4`` classes a z token stride of REFINE_W4_ROWS rows or more.
+REFINE_MIN_HEADS = 16
+REFINE_W4_ROWS = 3
+PACKED_CONT_LAYOUT = "packed_cont"
+PACKED_BCAST_LAYOUT = "packed_bcast"
+PROJECTION_W2_LO_LAYOUT = "projection_w2_lo"
+PROJECTION_W2_HI_LAYOUT = "projection_w2_hi"
+PROJECTION_W4_LO_LAYOUT = "projection_w4_lo"
+PROJECTION_W4_HI_LAYOUT = "projection_w4_hi"
+SLICED_W4_LAYOUT = "sliced_w4"
+SLICED_REST_LAYOUT = "sliced_rest"
+SLICED_HEADS_XS_LO_LAYOUT = "sliced_heads_xs_lo"
+SLICED_HEADS_XS_HI_LAYOUT = "sliced_heads_xs_hi"
+SLICED_HEADS_PAD_LO_LAYOUT = "sliced_heads_pad_lo"
+SLICED_HEADS_PAD_HI_LAYOUT = "sliced_heads_pad_hi"
+SLICED_HEADS_BOTH_LO_LAYOUT = "sliced_heads_both_lo"
+SLICED_HEADS_BOTH_HI_LAYOUT = "sliced_heads_both_hi"
+BCASTH_LO_LAYOUT = "bcasth_lo"
+BCASTH_HI_LAYOUT = "bcasth_hi"
+MIXED_LO_LAYOUT = "mixed_lo"
+MIXED_HI_LAYOUT = "mixed_hi"
+STRIDED_BTOK_LAYOUT = "strided_btok"
+STRIDED_LO_LAYOUT = "strided_lo"
+STRIDED_HI_LAYOUT = "strided_hi"
+# The parent class of each refined class of rows that are not packed (None:
+# rows of no class, which run STRIDED_FORWARD_BANDS).
+LAYOUT_PARENT: dict[str, str | None] = {
+    PROJECTION_W2_LO_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W2_HI_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W4_LO_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W4_HI_LAYOUT: PROJECTION_LAYOUT,
+    SLICED_W4_LAYOUT: SLICED_LAYOUT,
+    SLICED_REST_LAYOUT: SLICED_LAYOUT,
+    SLICED_HEADS_XS_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_XS_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_PAD_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_PAD_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_BOTH_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_BOTH_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    BCASTH_LO_LAYOUT: BCASTH_LAYOUT,
+    BCASTH_HI_LAYOUT: BCASTH_LAYOUT,
+    MIXED_LO_LAYOUT: MIXED_LAYOUT,
+    MIXED_HI_LAYOUT: MIXED_LAYOUT,
+    STRIDED_BTOK_LAYOUT: None,
+    STRIDED_LO_LAYOUT: None,
+    STRIDED_HI_LAYOUT: None,
+}
+# The refined classes' forward tables (rows per SM, as FORWARD_BANDS).  A
+# refined class with no entry for an architecture runs its parent class's
+# table there (LAYOUT_PARENT; the packed classes FORWARD_BANDS).
+PACKED_CONT_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_103a": (
+        (12, "fwd_l32_tiny"),
+        (36, "fwd_tiny"),
+        (240, "fwd_mid"),
+        (600, "fwd_xlong"),
+        (2560, "fwd_pipe"),
+        (2780, "fwd_flush_pipe"),
+        (6000, "fwd_pipe"),
+        (8192, "fwd_mid"),
+        (None, "fwd_pipe"),
+    ),
+}
+PACKED_BCAST_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+PROJECTION_W2_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+PROJECTION_W2_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (550, "fwd_xlong"),
+        (565, "fwd_layout_xef_pipe"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2780, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (5500, "fwd"),
+        (6000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+PROJECTION_W4_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+PROJECTION_W4_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (605, "fwd_layout_pipe"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2125, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_W4_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+SLICED_REST_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (599, "fwd_xlong"),
+        (675, "fwd_layout_pipe"),
+        (700, "fwd_layout_xef_pipe"),
+        (1500, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (675, "fwd_layout_flush_pipe"),
+        (1781, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_XS_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2309, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_XS_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_PAD_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2001, "fwd_layout_xef_pipe"),
+        (2530, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (615, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_PAD_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (615, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (620, "fwd_xlong"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2530, "fwd"),
+        (3462, "fwd_layout_znp2_pipe"),
+        (6000, "fwd"),
+        (None, "fwd_layout_znp2_pipe"),
+    ),
+}
+SLICED_HEADS_BOTH_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2530, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2309, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_BOTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (4500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3462, "fwd_layout_znp2_pipe"),
+        (5500, "fwd"),
+        (None, "fwd_layout_znp2_pipe"),
+    ),
+}
+BCASTH_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (700, "fwd_xlong"),
+        (975, "fwd"),
+        (1000, "fwd_layout_pipe"),
+        (1050, "fwd"),
+        (1600, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+BCASTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (700, "fwd_xlong"),
+        (1050, "fwd"),
+        (2075, "fwd_layout_pipe"),
+        (2200, "fwd"),
+        (3400, "fwd_layout_pipe"),
+        (3900, "fwd"),
+        (None, "fwd_layout_pipe"),
+    ),
+}
+MIXED_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+MIXED_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (619, "fwd_xlong"),
+        (680, "fwd_layout_pipe"),
+        (1220, "fwd_layout_flush_pipe"),
+        (1425, "fwd_layout_pipe"),
+        (1475, "fwd"),
+        (1737, "fwd_layout_pipe"),
+        (1987, "fwd"),
+        (2125, "fwd_layout_pipe"),
+        (5500, "fwd"),
+        (6000, "fwd_layout_znp2_pipe"),
+        (None, "fwd_layout_xef_pipe"),
+    ),
+}
+STRIDED_BTOK_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+STRIDED_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+STRIDED_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (700, "fwd_xlong"),
+        (950, "fwd"),
+        (1175, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+PACKED_LAYOUT_FORWARD_BANDS: dict[
+    str, dict[str, tuple[tuple[int | None, str], ...]]
+] = {
+    PACKED_CONT_LAYOUT: PACKED_CONT_FORWARD_BANDS,
+    PACKED_BCAST_LAYOUT: PACKED_BCAST_FORWARD_BANDS,
+}
 LAYOUT_FORWARD_BANDS: dict[str, dict[str, tuple[tuple[int | None, str], ...]]] = {
     PROJECTION_LAYOUT: PROJECTION_FORWARD_BANDS,
     HEAD_MAJOR_LAYOUT: HEAD_MAJOR_FORWARD_BANDS,
@@ -4298,6 +4978,25 @@ LAYOUT_FORWARD_BANDS: dict[str, dict[str, tuple[tuple[int | None, str], ...]]] =
     BCASTH_LAYOUT: BCASTH_FORWARD_BANDS,
     MIXED_LAYOUT: MIXED_FORWARD_BANDS,
     PADH_LAYOUT: PADH_FORWARD_BANDS,
+    PROJECTION_W2_LO_LAYOUT: PROJECTION_W2_LO_FORWARD_BANDS,
+    PROJECTION_W2_HI_LAYOUT: PROJECTION_W2_HI_FORWARD_BANDS,
+    PROJECTION_W4_LO_LAYOUT: PROJECTION_W4_LO_FORWARD_BANDS,
+    PROJECTION_W4_HI_LAYOUT: PROJECTION_W4_HI_FORWARD_BANDS,
+    SLICED_W4_LAYOUT: SLICED_W4_FORWARD_BANDS,
+    SLICED_REST_LAYOUT: SLICED_REST_FORWARD_BANDS,
+    SLICED_HEADS_XS_LO_LAYOUT: SLICED_HEADS_XS_LO_FORWARD_BANDS,
+    SLICED_HEADS_XS_HI_LAYOUT: SLICED_HEADS_XS_HI_FORWARD_BANDS,
+    SLICED_HEADS_PAD_LO_LAYOUT: SLICED_HEADS_PAD_LO_FORWARD_BANDS,
+    SLICED_HEADS_PAD_HI_LAYOUT: SLICED_HEADS_PAD_HI_FORWARD_BANDS,
+    SLICED_HEADS_BOTH_LO_LAYOUT: SLICED_HEADS_BOTH_LO_FORWARD_BANDS,
+    SLICED_HEADS_BOTH_HI_LAYOUT: SLICED_HEADS_BOTH_HI_FORWARD_BANDS,
+    BCASTH_LO_LAYOUT: BCASTH_LO_FORWARD_BANDS,
+    BCASTH_HI_LAYOUT: BCASTH_HI_FORWARD_BANDS,
+    MIXED_LO_LAYOUT: MIXED_LO_FORWARD_BANDS,
+    MIXED_HI_LAYOUT: MIXED_HI_FORWARD_BANDS,
+    STRIDED_BTOK_LAYOUT: STRIDED_BTOK_FORWARD_BANDS,
+    STRIDED_LO_LAYOUT: STRIDED_LO_FORWARD_BANDS,
+    STRIDED_HI_LAYOUT: STRIDED_HI_FORWARD_BANDS,
 }
 # x, z both past the row: SLICED_HEADS_LAYOUT from 4 heads (measured slower at
 # 1, 2; 2 heads sliced from projections: SLICED_FEW_LAYOUT, 3 heads:
@@ -4616,12 +5315,14 @@ ARCH_BY_CAPABILITY: dict[tuple[int, int], str] = {
 # The kernels of a call.  The forward runs on every architecture, its other
 # roles (``fwd_tiny``, ``fwd_l32_tiny`` on sm_100a and sm_103a, ``fwd_short``,
 # ``fwd_mid``, ``fwd_long``, ``fwd_xlong``, the pipelined forwards ``fwd_pipe``
-# and ``fwd_layout_pipe`` on sm_100a and sm_103a, ``fwd_keep_pipe``,
-# ``fwd_layout_keep_pipe`` and ``fwd_layout_xef_pipe`` on sm_100a,
-# ``fwd_pipe_packed``,
+# and ``fwd_layout_pipe`` on sm_100a and sm_103a, ``fwd_keep_pipe`` and
+# ``fwd_layout_keep_pipe`` on sm_100a, ``fwd_layout_xef_pipe``,
+# ``fwd_layout_znp2_pipe`` and ``fwd_flush_pipe`` on sm_100a and sm_103a,
+# ``fwd_layout_flush_pipe`` on sm_103a, ``fwd_pipe_packed``,
 # ``fwd_keep_pipe_packed``, ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe`` on
 # sm_107a) in the rows of their bands of ``FORWARD_BANDS``,
-# ``STRIDED_FORWARD_BANDS`` and the class tables of ``LAYOUT_FORWARD_BANDS``;
+# ``STRIDED_FORWARD_BANDS``, the class tables of ``LAYOUT_FORWARD_BANDS`` and
+# the packed classes' tables of ``PACKED_LAYOUT_FORWARD_BANDS``;
 # a backward role (its own module, the static backward, where an architecture
 # routes one: ``bwd_bf16`` on sm_107a and ``bwd_f32`` on sm_100a and sm_103a,
 # which no band runs), its small-row roles
@@ -4804,8 +5505,9 @@ def module_for_rows(
     bands of the table of the rows' class ``layout`` (the caller's
     :func:`forward_layout`; ``LAYOUT_FORWARD_BANDS``) where it has one for
     ``arch``, else ``STRIDED_FORWARD_BANDS[arch]``, which also runs packed
-    rows of ``PACKED_ROWS`` rows or more (``layout`` is not read where
-    ``packed`` holds); for a
+    rows of ``PACKED_ROWS`` rows or more; packed rows read ``layout`` in
+    ``PACKED_LAYOUT_FORWARD_BANDS``; a refined class without an arch entry
+    runs its parent's table (``LAYOUT_PARENT``); for a
     backward role the module of the first of its ``BACKWARD_BANDS[arch]``
     bands whose ``last`` holds: ``(ROWS, n)`` with ``rows <= n``, a number
     with ``rows <= last * sm_count``, or ``None`` (a band of a solo role,
@@ -4829,10 +5531,21 @@ def module_for_rows(
             gap = FORWARD_TINY_GAP.get(arch)
             if gap is not None and gap[0] < int(rows) <= gap[1]:
                 return route_module(arch, gap[2])
-            bands = FORWARD_BANDS.get(arch, ())
+            bands = PACKED_LAYOUT_FORWARD_BANDS.get(layout, {}).get(
+                arch
+            ) or FORWARD_BANDS.get(arch, ())
         else:
             by_arch = {} if packed else LAYOUT_FORWARD_BANDS.get(layout, {})
-            bands = by_arch.get(arch) or STRIDED_FORWARD_BANDS.get(arch, ())
+            parent = (
+                {}
+                if packed
+                else LAYOUT_FORWARD_BANDS.get(LAYOUT_PARENT.get(layout), {})
+            )
+            bands = (
+                by_arch.get(arch)
+                or parent.get(arch)
+                or STRIDED_FORWARD_BANDS.get(arch, ())
+            )
         for last, band in bands:
             if last is None or int(rows) <= int(last) * int(sm_count):
                 return route_module(arch, band)
@@ -5127,6 +5840,55 @@ def forward_layout(
             # x and z of one padded head stride, the heads of a token adjacent
             return PADH_LAYOUT
     return None
+
+
+def forward_class(
+    tokens: int,
+    heads: int,
+    x_tok: int,
+    x_head: int,
+    z_tok: int,
+    z_head: int,
+    packed: bool,
+) -> str | None:
+    """The refined forward class of a call.  Packed rows (``packed``, the
+    caller's test): ``packed_bcast`` where x or z is broadcast over more than
+    one token, else ``packed_cont``.  Other rows: :func:`forward_layout`'s
+    class split by form and heads (``_hi`` from ``REFINE_MIN_HEADS`` heads);
+    rows of no class ``strided_btok`` (x or z broadcast over tokens),
+    ``strided_hi`` or ``strided_lo``; ``head_major``, ``padh``,
+    ``sliced_few`` and ``sliced_few3`` stay as they are."""
+
+    row = heads * HEAD_DIM
+    if packed:
+        if tokens > 1 and (x_tok == 0 or z_tok == 0):
+            return PACKED_BCAST_LAYOUT
+        return PACKED_CONT_LAYOUT
+    parent = forward_layout(tokens, heads, x_tok, x_head, z_tok, z_head)
+    hi = heads >= REFINE_MIN_HEADS
+    if parent == SLICED_HEADS_LAYOUT:
+        if z_tok == row:
+            return SLICED_HEADS_XS_HI_LAYOUT if hi else SLICED_HEADS_XS_LO_LAYOUT
+        if x_tok >= 2 * row and z_tok >= 2 * row:
+            return SLICED_HEADS_BOTH_HI_LAYOUT if hi else SLICED_HEADS_BOTH_LO_LAYOUT
+        return SLICED_HEADS_PAD_HI_LAYOUT if hi else SLICED_HEADS_PAD_LO_LAYOUT
+    if parent == PROJECTION_LAYOUT:
+        if z_tok >= REFINE_W4_ROWS * row:
+            return PROJECTION_W4_HI_LAYOUT if hi else PROJECTION_W4_LO_LAYOUT
+        return PROJECTION_W2_HI_LAYOUT if hi else PROJECTION_W2_LO_LAYOUT
+    if parent == SLICED_LAYOUT:
+        if x_tok == row and z_tok >= REFINE_W4_ROWS * row:
+            return SLICED_W4_LAYOUT
+        return SLICED_REST_LAYOUT
+    if parent == BCASTH_LAYOUT:
+        return BCASTH_HI_LAYOUT if hi else BCASTH_LO_LAYOUT
+    if parent == MIXED_LAYOUT:
+        return MIXED_HI_LAYOUT if hi else MIXED_LO_LAYOUT
+    if parent is None:
+        if tokens > 1 and (x_tok == 0 or z_tok == 0):
+            return STRIDED_BTOK_LAYOUT
+        return STRIDED_HI_LAYOUT if hi else STRIDED_LO_LAYOUT
+    return parent
 
 
 def forward_packed(

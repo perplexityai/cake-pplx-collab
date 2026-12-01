@@ -347,7 +347,7 @@ in 140 of 150 compared cases on SM100, 282 of 297 on SM103 and 180 of 192 on
 SM107, and every output of the fused band passed its accuracy against a
 float64 reference.
 Every other call kept 0.2.19's bits.
-Version 0.2.21 adds two programs and changes host bands of SM100 and SM103
+Version 0.2.21 adds five programs and changes host bands of SM100 and SM103
 only (every SM107 band, the bands of a BF16 weight gradient and those of a
 call with ``compute_grad_weight=False`` are 0.2.20's).  On SM100 and SM103 an
 FP32 weight gradient of more than 512 rows runs, past 64 and up to 1500 rows
@@ -358,14 +358,24 @@ rows per SM and the repeatable backward past it.  There the FP32 weight
 gradient no longer repeats bit for bit: its last bits may vary from run to
 run, and the call alerts under ``torch.use_deterministic_algorithms(True)``;
 ``dx`` and ``dz`` are the fused backward's bits, which can differ in their
-last bits from 0.2.20's.  On SM100 a gate of more than one head sliced from
-a projection runs, past 579 and up to 599 rows per SM, a build of the
-pipelined forward that warms rows by their layout with ``z`` loaded with
-the L2's default policy (``x`` keeps ``evict_first``), where 0.2.20 ran the
-extra-long forward: the build changes no value, so ``y`` is that pipelined
-forward's bits and can differ there from 0.2.20's in its last bits.  Every
-other call runs the program of 0.2.20.  A measurement against 0.2.19 on the
-same GPU (B200 and GB300, two runs) chose both bands.
+last bits from 0.2.20's.  The forward routes rows by a refined class
+(packed rows by whether ``x`` or ``z`` is broadcast over more than one
+token, other rows by their layout's class refined by form and heads), whose
+tables move forward bands on SM100 and SM103 (the package README's "What
+moved"): to two builds of the pipelined forward that warms rows by their
+layout with ``z`` loaded with the L2's default policy (in every row block,
+or in those of the first half of the rows; ``x`` keeps ``evict_first``),
+which change no value, so ``y`` is that pipelined forward's bits; to that
+pipelined forward; and to builds of the deterministic package's forward
+with that package's gate (of packed rows on SM100 and SM103, of rows of any
+layout on SM103), which give that package's bits, so ``y`` is +-0 there
+where ``z`` is about -87.34 or below.  Where a band moved, ``y`` can differ
+from 0.2.20's in its last bits.  Every other call runs the program of
+0.2.20.  A measurement against 0.2.19 on the same GPU (B200 and GB300, two
+runs) chose the fused band of an FP32 weight gradient; a measurement against
+0.2.20 on the same GPU (B200, GB300; two runs) chose every moved forward
+band, where no op whose programs differ from 0.2.20's was slower beyond
+noise.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)
@@ -380,8 +390,10 @@ passed every point it measured.  The kernels are those of the standalone package
 - The forward computes ``rstd`` with ``rsqrt.approx`` and the SiLU gate with
   ``ex2.approx`` of ``-z log2(e)`` and ``rcp.approx`` of a scaled ``1 + e``
   (the deterministic forward's split gate: a nonzero sigmoid down to ``z``
-  about -88.72, where ``ex2.approx`` overflows); its bits need not be the
-  deterministic package's.
+  about -88.72, where ``ex2.approx`` overflows; since version 0.2.21 but in
+  the bands that run builds of the deterministic package's forward with its
+  own gate, which is -0 where ``z`` is about -87.34 or below); its bits need
+  not be the deterministic package's.
   Where ``x`` and ``z`` hold packed rows (row ``n`` at element ``128 n``) a
   forward with 32 threads to a row runs up to 4 rows per SM on SM100 and 12
   on SM103, and a forward with 16 threads to a row from there up to 36 rows
@@ -390,7 +402,8 @@ passed every point it measured.  The kernels are those of the standalone package
   forward with 16 threads to a row up to 12 rows per SM on SM100 and SM103
   (59 on SM107); and past that, in bands of rows per SM, the pipelined
   forwards (builds of the deterministic package's forward program with a gate
-  that does not flush), forwards whose CTAs each walk several row blocks and,
+  that does not flush, and since version 0.2.21 two with that package's own
+  gate), forwards whose CTAs each walk several row blocks and,
   for other layouts past 700 rows per SM on SM100 and SM103 (480 on SM107),
   a forward with 8 threads to a row and one CTA per 8-row block.  Rows that
   are not packed take the bands of their class where the architecture has
@@ -403,8 +416,8 @@ passed every point it measured.  The kernels are those of the standalone package
   of one head broadcast over the heads, head-major ``x`` beside a sliced
   ``z`` (SM103) and a padded head stride (SM103) have bands of their own,
   which run pipelined forwards that warm rows of any layout in L2 by their
-  layout (the projection's past 579 rows per SM on SM100, up to 599 a build
-  that loads ``z`` with the L2's default policy, and past 623 on SM103
+  layout (in version 0.2.20: the projection's past 599 rows per SM on SM100
+  and past 623 on SM103
   and past 59 on SM107 but from 301 to 442; the head-major one from 60 to
   100 rows per SM; the whole-token one of one head from 701 to 1500; that of
   more heads from 601 to 2000 on SM100, from 631 to 1850 on SM103 and from
@@ -414,7 +427,10 @@ passed every point it measured.  The kernels are those of the standalone package
   that of 3 sliced heads from 701 to 1500 on SM100 and from 640 to 1600 on
   SM103) and otherwise the bands of other layouts (the 8-thread forward past
   their pipelined bands); past 100 rows per SM head-major rows run the
-  bands of other layouts.  An ``x`` or ``z``
+  bands of other layouts.  Since version 0.2.21 the class of the rows is
+  refined by form and heads, and the tables of the classes move bands on
+  SM100 and SM103 (above; head-major rows run a table of their own on SM103
+  too).  An ``x`` or ``z``
   broadcast over more than one token (token stride 0) counts as packed rows,
   but where the band of packed rows runs a forward that reads rows at their
   linear offsets (the 32- and 16-thread forwards of packed rows, and on SM107

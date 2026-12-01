@@ -492,27 +492,35 @@ def _packed(T: int, H: int, layout: str = "contiguous") -> bool:
 
 
 def _layout_class(T: int, H: int, layout: str = "contiguous") -> str | None:
-    """The class ``forward_layout`` gives ``make(T, H, layout=layout)``'s ``x``
-    and ``z`` where they do not hold packed rows (:func:`_packed`): the gate
-    columns of a wider projection with packed ``x`` of more than one head
-    (``projection``), head-major ``x`` and ``z`` (``head_major``),
-    whole-token rows (``projection`` of one head; ``both_sliced``: ``x`` and
-    ``z`` both sliced from wider projections, of at least
-    ``SLICED_MIN_HEADS`` heads) and ``x`` and ``z`` both sliced of 2 heads
-    (``SLICED_FEW_LAYOUT``) and of 3 heads (``SLICED_FEW3_LAYOUT``;
-    ``both_sliced``, whose token strides are past twice the row); of one head
-    ``both_sliced`` None."""
+    """The refined class ``forward_class`` gives ``make(T, H, layout=layout)``'s
+    ``x`` and ``z`` (version 0.2.21): packed rows (:func:`_packed`; no layout
+    of ``make`` broadcasts over tokens) PACKED_CONT_LAYOUT; the gate columns
+    of a projection ``2 * H * 128 + 16`` wide with packed ``x``
+    (``projection``) of more than one head PROJECTION_W2_HI_LAYOUT from
+    REFINE_MIN_HEADS heads, else PROJECTION_W2_LO_LAYOUT, of one head
+    whole-token rows of no wider projection (SLICED_REST_LAYOUT); head-major
+    ``x`` and ``z`` (``head_major``) HEAD_MAJOR_LAYOUT; ``x`` and ``z`` both
+    sliced from wider projections (``both_sliced``, whose token strides are
+    past twice the row) SLICED_HEADS_BOTH_HI_LAYOUT from REFINE_MIN_HEADS
+    heads, SLICED_HEADS_BOTH_LO_LAYOUT from ``SLICED_MIN_HEADS``,
+    SLICED_FEW3_LAYOUT of 3 heads, SLICED_FEW_LAYOUT of 2 and
+    STRIDED_LO_LAYOUT of one."""
     if _packed(T, H, layout):
-        return None
+        return PACKED_CONT_LAYOUT
+    hi = H >= REFINE_MIN_HEADS
     if layout == "projection":
-        return PROJECTION_LAYOUT if H > 1 else SLICED_LAYOUT
+        if H == 1:
+            return SLICED_REST_LAYOUT
+        return PROJECTION_W2_HI_LAYOUT if hi else PROJECTION_W2_LO_LAYOUT
     if layout == "both_sliced":
         if H >= SLICED_MIN_HEADS:
-            return SLICED_HEADS_LAYOUT
+            return SLICED_HEADS_BOTH_HI_LAYOUT if hi else SLICED_HEADS_BOTH_LO_LAYOUT
         if H == 3:
             return SLICED_FEW3_LAYOUT
-        return SLICED_FEW_LAYOUT if H > 1 else None
-    return {"head_major": HEAD_MAJOR_LAYOUT}.get(layout)
+        return SLICED_FEW_LAYOUT if H > 1 else STRIDED_LO_LAYOUT
+    if layout == "head_major":
+        return HEAD_MAJOR_LAYOUT
+    raise ValueError(layout)
 
 
 def _backward_packed(T: int, H: int, layout: str = "contiguous") -> bool:
@@ -536,9 +544,11 @@ def _backward_packed(T: int, H: int, layout: str = "contiguous") -> bool:
 
 def _forward_module(rows: int, packed: bool = True, layout: str | None = None) -> str:
     """The forward module ``module_for_rows`` runs for ``rows`` rows on this
-    device (the program of the architecture's ``FORWARD_BANDS`` band, where
-    the rows are not ``packed`` of the band of the table of their class
-    ``layout``, :func:`_forward_table`)."""
+    device (the program of the band of the table of the rows' class
+    ``layout``, :func:`_forward_table`; packed rows of no named class are
+    PACKED_CONT_LAYOUT, contiguous ``x`` and ``z``)."""
+    if packed and layout is None:
+        layout = PACKED_CONT_LAYOUT
     return _module("fwd", rows, packed=packed, layout=layout)
 
 
@@ -3200,6 +3210,9 @@ def test_registry_records_reference_the_build_manifest():
             "fwd_layout_pipe",
             "fwd_layout_keep_pipe",
             "fwd_layout_xef_pipe",
+            "fwd_layout_znp2_pipe",
+            "fwd_layout_flush_pipe",
+            "fwd_flush_pipe",
         ):
             assert record["grid_rule"]["kind"] == "persistent_row_blocks"
             assert record.get("workspace") is None
@@ -3489,7 +3502,11 @@ def test_repeatable_backward_cta_rule(rows, sm_count, blocks, ctas4, _ctas5):
 # past which it is slower than the tiny forward, then the tiny forward up to
 # 36; the pipelined forward with ``x`` and ``z`` loaded with the L2's default
 # policy, ``fwd_keep_pipe``, on sm_100a from 37 to 85 rows per SM, and
-# ``fwd_keep_pipe_packed`` on sm_107a past 8192).
+# ``fwd_keep_pipe_packed`` on sm_107a past 8192).  Version 0.2.21 moves bands
+# of this table on sm_100a to ``fwd_flush_pipe``, the deterministic package's
+# forward build of packed rows (``V0220_FORWARD_BANDS`` holds 0.2.20's), and
+# packed rows of a class of PACKED_LAYOUT_FORWARD_BANDS run its table where
+# it has one for the architecture.
 # The forward's band roles, the call role ``fwd`` among them (the plain
 # forward, the last band of other layouts); the backward's are
 # ``BACKWARD_BANDS``.
@@ -3501,6 +3518,11 @@ FORWARD_BANDS = {
         (160, "fwd_mid"),
         (400, "fwd_long"),
         (520, "fwd_xlong"),
+        (700, "fwd_flush_pipe"),
+        (775, "fwd_pipe"),
+        (2125, "fwd_flush_pipe"),
+        (2375, "fwd_pipe"),
+        (3500, "fwd_flush_pipe"),
         (None, "fwd_pipe"),
     ),
     "sm_103a": (
@@ -3533,11 +3555,13 @@ FORWARD_TINY_GAP = {"sm_107a": (16, 32, "fwd_short")}
 # stride 128 with both token strides past the row of one head, or of 2 or 3
 # heads with a token stride below twice the row, as padded rows; and a class
 # whose table has no entry for the architecture: head-major rows on sm_100a
-# and sm_103a, whole-token rows of one head on sm_107a, SLICED_FEW_LAYOUT on
-# sm_100a and sm_107a, MIXED_LAYOUT and PADH_LAYOUT on sm_100a and sm_107a,
-# SLICED_FEW3_LAYOUT on sm_107a; the tiny forwards read packed rows only), and
-# of packed rows from
-# PACKED_ROWS on, as FORWARD_BANDS.
+# (and on sm_103a up to version 0.2.20), whole-token rows of one head on
+# sm_107a, SLICED_FEW_LAYOUT on sm_100a and sm_107a, MIXED_LAYOUT and
+# PADH_LAYOUT on sm_100a and sm_107a, SLICED_FEW3_LAYOUT on sm_107a; the
+# refined classes of such rows, STRIDED_BTOK_LAYOUT, STRIDED_LO_LAYOUT and
+# STRIDED_HI_LAYOUT, where they have no table of their own; the tiny
+# forwards read packed rows only), and of packed rows from PACKED_ROWS on,
+# as FORWARD_BANDS.
 STRIDED_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -3567,18 +3591,18 @@ STRIDED_FORWARD_BANDS = {
 # policy; on sm_100a and sm_107a), in the place of parts of the extra-long
 # and the plain forward of STRIDED_FORWARD_BANDS on sm_100a and sm_103a, and
 # of parts of its mid forward and all of its plain forward on sm_107a.
-# The extra-long forward ends at 579 rows per SM on sm_100a and 623 on sm_103a
+# The extra-long forward ends at 579 rows per SM on sm_100a and 605 on sm_103a
 # (version 0.2.21; 0.2.20: 599 and 623; 0.2.19: 599 and 624; 0.2.18: 599 and
-# 629; 0.2.17: 650 and 699); since version 0.2.21 ``fwd_layout_xef_pipe``
-# (``fwd_layout_pipe``'s build with ``z`` loaded with the L2's default
-# policy, sm_100a only) runs from 580 to 599 rows per SM on sm_100a.
+# 629; 0.2.17: 650 and 699); since version 0.2.21 ``fwd_layout_flush_pipe``
+# (the deterministic package's ``fwd_layout_pipe`` build) runs bands of
+# sm_103a, and the refined classes of these rows (LAYOUT_PARENT) run their
+# own tables where they have one (``V0220_FORWARD_BANDS`` holds 0.2.20's).
 PROJECTION_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (579, "fwd_xlong"),
-        (599, "fwd_layout_xef_pipe"),
         (2000, "fwd_layout_pipe"),
         (3000, "fwd_layout_keep_pipe"),
         (None, "fwd"),
@@ -3586,8 +3610,12 @@ PROJECTION_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (623, "fwd_xlong"),
-        (2000, "fwd_layout_pipe"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
@@ -3600,10 +3628,21 @@ PROJECTION_FORWARD_BANDS = {
 }
 # The forward bands of head-major rows (``x`` and ``z`` of token stride 128
 # and head stride ``T * 128``: ``forward_layout`` gives HEAD_MAJOR_LAYOUT), by
-# architecture; an architecture without an entry (sm_100a, sm_103a) runs
-# STRIDED_FORWARD_BANDS.  On sm_107a ``fwd_layout_keep_pipe`` runs up to 100
-# rows per SM; past it the bands of STRIDED_FORWARD_BANDS.
+# architecture; an architecture without an entry (sm_100a; sm_103a up to
+# version 0.2.20) runs STRIDED_FORWARD_BANDS.  On sm_107a
+# ``fwd_layout_keep_pipe`` runs up to 100 rows per SM; past it the bands of
+# STRIDED_FORWARD_BANDS.  Since version 0.2.21 sm_103a runs
+# STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 726 to 1175 rows
+# per SM.
 HEAD_MAJOR_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (700, "fwd_xlong"),
+        (725, "fwd"),
+        (1175, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
     "sm_107a": (
         (59, "fwd_short"),
         (100, "fwd_layout_keep_pipe"),
@@ -3618,13 +3657,16 @@ HEAD_MAJOR_FORWARD_BANDS = {
 # architecture (versions 0.2.19 and 0.2.20 keep 0.2.18's bands,
 # V0218_SLICED_BANDS): on sm_100a and sm_103a STRIDED_FORWARD_BANDS but for
 # ``fwd_layout_pipe`` from 701 to 1500 rows per SM; an architecture without
-# an entry (sm_107a) runs STRIDED_FORWARD_BANDS.
+# an entry (sm_107a) runs STRIDED_FORWARD_BANDS.  Version 0.2.21 moves bands
+# of this table on sm_100a (``V0220_FORWARD_BANDS`` holds 0.2.20's), and the
+# refined classes of these rows run their own tables where they have one.
 SLICED_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (700, "fwd_xlong"),
+        (675, "fwd_xlong"),
+        (700, "fwd_layout_xef_pipe"),
         (1500, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3641,25 +3683,34 @@ SLICED_FORWARD_BANDS = {
 # PROJECTION_LAYOUT, and either the other ``H * 128`` or at least
 # SLICED_MIN_HEADS heads: ``forward_layout`` gives SLICED_HEADS_LAYOUT; ``x``
 # sliced beside packed ``z``, and from 4 heads ``x`` and ``z`` both sliced and
-# padded rows), by architecture (version 0.2.20, also 0.2.21's; 0.2.19 ran
-# other bands on sm_103a and sm_107a, on sm_100a these):
-# ``fwd_layout_pipe`` from 601 to 2000 rows per SM on sm_100a (the extra-long
-# forward up to 600), from 631 to 1850 on sm_103a and from 481 to 1001 on
-# sm_107a.
+# padded rows), by architecture (version 0.2.20; 0.2.19 ran other bands on
+# sm_103a and sm_107a, on sm_100a these): ``fwd_layout_pipe`` from 601 to
+# 2000 rows per SM on sm_100a (the extra-long forward up to 600), from 631 to
+# 1850 on sm_103a and from 481 to 1001 on sm_107a.  Version 0.2.21 moves
+# bands of this table on sm_100a and sm_103a (``V0220_FORWARD_BANDS`` holds
+# 0.2.20's), and the refined classes of these rows run their own tables
+# where they have one.
 SLICED_HEADS_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (600, "fwd_xlong"),
+        (594, "fwd_xlong"),
         (2000, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (630, "fwd_xlong"),
-        (1850, "fwd_layout_pipe"),
+        (615, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (620, "fwd_xlong"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
@@ -3675,13 +3726,16 @@ SLICED_HEADS_FORWARD_BANDS = {
 # architecture (version 0.2.20; 0.2.19: the same class of 2 or 3 heads with
 # the extra-long forward up to 700 rows per SM; 0.2.18: no class): on sm_103a
 # STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 640 to 1500 rows per
-# SM; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.
+# SM; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.  Version 0.2.21 moves
+# bands of this table on sm_103a (``V0220_FORWARD_BANDS`` holds 0.2.20's).
 SLICED_FEW_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (590, "fwd_xlong"),
+        (639, "fwd_layout_pipe"),
+        (1500, "fwd_layout_flush_pipe"),
+        (1750, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3690,21 +3744,23 @@ SLICED_FEW_FORWARD_BANDS = {
 # by architecture (version 0.2.20; 0.2.19 ran these rows by
 # SLICED_FEW_FORWARD_BANDS of 0.2.19): STRIDED_FORWARD_BANDS but for
 # ``fwd_layout_pipe`` from 701 to 1500 rows per SM on sm_100a and from 640 to
-# 1600 on sm_103a; sm_107a runs STRIDED_FORWARD_BANDS.
+# 1600 on sm_103a; sm_107a runs STRIDED_FORWARD_BANDS.  Version 0.2.21 moves
+# bands of this table on sm_100a and sm_103a (``V0220_FORWARD_BANDS`` holds
+# 0.2.20's).
 SLICED_FEW3_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (700, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (574, "fwd_xlong"),
+        (1781, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1600, "fwd_layout_pipe"),
+        (565, "fwd_xlong"),
+        (1675, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3714,13 +3770,16 @@ SLICED_FEW3_FORWARD_BANDS = {
 # BCASTH_LAYOUT), by architecture (version 0.2.20; 0.2.18: no class):
 # STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 1200 to 1600 rows per
 # SM on sm_100a, from 701 to 1750 on sm_103a and from 481 to 2000 on sm_107a.
+# Version 0.2.21 moves bands of this table on sm_100a and sm_103a
+# (``V0220_FORWARD_BANDS`` holds 0.2.20's), and the refined classes of these
+# rows run their own tables where they have one.
 BCASTH_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (700, "fwd_xlong"),
-        (1199, "fwd"),
+        (1050, "fwd"),
         (1600, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3728,8 +3787,8 @@ BCASTH_FORWARD_BANDS = {
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (700, "fwd_xlong"),
-        (1750, "fwd_layout_pipe"),
-        (None, "fwd"),
+        (1487, "fwd_layout_flush_pipe"),
+        (None, "fwd_layout_pipe"),
     ),
     "sm_107a": (
         (59, "fwd_short"),
@@ -3742,13 +3801,18 @@ BCASTH_FORWARD_BANDS = {
 # token stride past ``H * 128`` (more than one head: ``forward_layout`` gives
 # MIXED_LAYOUT), by architecture (version 0.2.20; 0.2.18: no class):
 # STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 681 to 1400 rows per
-# SM on sm_103a; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.
+# SM on sm_103a; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.  Version
+# 0.2.21 moves bands of this table on sm_103a (``V0220_FORWARD_BANDS`` holds
+# 0.2.20's), and the refined classes of these rows run their own tables
+# where they have one.
 MIXED_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (680, "fwd_xlong"),
-        (1400, "fwd_layout_pipe"),
+        (619, "fwd_xlong"),
+        (680, "fwd_layout_pipe"),
+        (1220, "fwd_layout_flush_pipe"),
+        (1425, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3757,13 +3821,14 @@ MIXED_FORWARD_BANDS = {
 # ``forward_layout`` gives PADH_LAYOUT), by architecture (version 0.2.20;
 # 0.2.18: no class): on sm_103a STRIDED_FORWARD_BANDS but for
 # ``fwd_layout_pipe`` from 640 to 1500 rows per SM; sm_100a and sm_107a run
-# STRIDED_FORWARD_BANDS.
+# STRIDED_FORWARD_BANDS.  Version 0.2.21 moves bands of this table on sm_103a
+# (``V0220_FORWARD_BANDS`` holds 0.2.20's).
 PADH_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (619, "fwd_xlong"),
+        (1750, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3783,7 +3848,402 @@ PADH_LAYOUT = "padh"
 # number of heads, rows with packed ``x`` at one head only (more heads:
 # PROJECTION_LAYOUT).
 SLICED_MIN_HEADS = 4
-# The table of each class of ``forward_layout``.
+# The refined forward classes (``forward_class``; version 0.2.21): the
+# rows of each class that are not packed split by the call's form and
+# heads (``_hi``: REFINE_MIN_HEADS heads or more; ``_w4``: a ``z`` token
+# stride of REFINE_W4_ROWS rows or more), rows of no class split the same
+# way, and packed rows split by whether ``x`` or ``z`` is broadcast over
+# tokens.
+REFINE_MIN_HEADS = 16
+REFINE_W4_ROWS = 3
+PACKED_CONT_LAYOUT = "packed_cont"
+PACKED_BCAST_LAYOUT = "packed_bcast"
+PROJECTION_W2_LO_LAYOUT = "projection_w2_lo"
+PROJECTION_W2_HI_LAYOUT = "projection_w2_hi"
+PROJECTION_W4_LO_LAYOUT = "projection_w4_lo"
+PROJECTION_W4_HI_LAYOUT = "projection_w4_hi"
+SLICED_W4_LAYOUT = "sliced_w4"
+SLICED_REST_LAYOUT = "sliced_rest"
+SLICED_HEADS_XS_LO_LAYOUT = "sliced_heads_xs_lo"
+SLICED_HEADS_XS_HI_LAYOUT = "sliced_heads_xs_hi"
+SLICED_HEADS_PAD_LO_LAYOUT = "sliced_heads_pad_lo"
+SLICED_HEADS_PAD_HI_LAYOUT = "sliced_heads_pad_hi"
+SLICED_HEADS_BOTH_LO_LAYOUT = "sliced_heads_both_lo"
+SLICED_HEADS_BOTH_HI_LAYOUT = "sliced_heads_both_hi"
+BCASTH_LO_LAYOUT = "bcasth_lo"
+BCASTH_HI_LAYOUT = "bcasth_hi"
+MIXED_LO_LAYOUT = "mixed_lo"
+MIXED_HI_LAYOUT = "mixed_hi"
+STRIDED_BTOK_LAYOUT = "strided_btok"
+STRIDED_LO_LAYOUT = "strided_lo"
+STRIDED_HI_LAYOUT = "strided_hi"
+LAYOUT_PARENT = {
+    PROJECTION_W2_LO_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W2_HI_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W4_LO_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W4_HI_LAYOUT: PROJECTION_LAYOUT,
+    SLICED_W4_LAYOUT: SLICED_LAYOUT,
+    SLICED_REST_LAYOUT: SLICED_LAYOUT,
+    SLICED_HEADS_XS_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_XS_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_PAD_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_PAD_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_BOTH_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_BOTH_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    BCASTH_LO_LAYOUT: BCASTH_LAYOUT,
+    BCASTH_HI_LAYOUT: BCASTH_LAYOUT,
+    MIXED_LO_LAYOUT: MIXED_LAYOUT,
+    MIXED_HI_LAYOUT: MIXED_LAYOUT,
+    STRIDED_BTOK_LAYOUT: None,
+    STRIDED_LO_LAYOUT: None,
+    STRIDED_HI_LAYOUT: None,
+}
+# The refined classes' tables: a refined class with no entry for an
+# architecture runs its parent class's table there (LAYOUT_PARENT; the
+# packed classes FORWARD_BANDS).
+PACKED_CONT_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_l32_tiny"),
+        (36, "fwd_tiny"),
+        (240, "fwd_mid"),
+        (600, "fwd_xlong"),
+        (2560, "fwd_pipe"),
+        (2780, "fwd_flush_pipe"),
+        (6000, "fwd_pipe"),
+        (8192, "fwd_mid"),
+        (None, "fwd_pipe"),
+    ),
+}
+PACKED_BCAST_FORWARD_BANDS = {}
+PROJECTION_W2_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+PROJECTION_W2_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (550, "fwd_xlong"),
+        (565, "fwd_layout_xef_pipe"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2780, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (5500, "fwd"),
+        (6000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+PROJECTION_W4_LO_FORWARD_BANDS = {}
+PROJECTION_W4_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (605, "fwd_layout_pipe"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2125, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_W4_FORWARD_BANDS = {}
+SLICED_REST_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (599, "fwd_xlong"),
+        (675, "fwd_layout_pipe"),
+        (700, "fwd_layout_xef_pipe"),
+        (1500, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (675, "fwd_layout_flush_pipe"),
+        (1781, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_XS_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2309, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_XS_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_PAD_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2001, "fwd_layout_xef_pipe"),
+        (2530, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (615, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_PAD_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (615, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (620, "fwd_xlong"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2530, "fwd"),
+        (3462, "fwd_layout_znp2_pipe"),
+        (6000, "fwd"),
+        (None, "fwd_layout_znp2_pipe"),
+    ),
+}
+SLICED_HEADS_BOTH_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2530, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2309, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_BOTH_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (4500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3462, "fwd_layout_znp2_pipe"),
+        (5500, "fwd"),
+        (None, "fwd_layout_znp2_pipe"),
+    ),
+}
+BCASTH_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (700, "fwd_xlong"),
+        (975, "fwd"),
+        (1000, "fwd_layout_pipe"),
+        (1050, "fwd"),
+        (1600, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+BCASTH_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (700, "fwd_xlong"),
+        (1050, "fwd"),
+        (2075, "fwd_layout_pipe"),
+        (2200, "fwd"),
+        (3400, "fwd_layout_pipe"),
+        (3900, "fwd"),
+        (None, "fwd_layout_pipe"),
+    ),
+}
+MIXED_LO_FORWARD_BANDS = {}
+MIXED_HI_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (619, "fwd_xlong"),
+        (680, "fwd_layout_pipe"),
+        (1220, "fwd_layout_flush_pipe"),
+        (1425, "fwd_layout_pipe"),
+        (1475, "fwd"),
+        (1737, "fwd_layout_pipe"),
+        (1987, "fwd"),
+        (2125, "fwd_layout_pipe"),
+        (5500, "fwd"),
+        (6000, "fwd_layout_znp2_pipe"),
+        (None, "fwd_layout_xef_pipe"),
+    ),
+}
+STRIDED_BTOK_FORWARD_BANDS = {}
+STRIDED_LO_FORWARD_BANDS = {}
+STRIDED_HI_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (700, "fwd_xlong"),
+        (950, "fwd"),
+        (1175, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+PACKED_LAYOUT_FORWARD_BANDS = {
+    PACKED_CONT_LAYOUT: PACKED_CONT_FORWARD_BANDS,
+    PACKED_BCAST_LAYOUT: PACKED_BCAST_FORWARD_BANDS,
+}
+# The table of each class of ``forward_layout`` and of each refined class.
 LAYOUT_FORWARD_BANDS = {
     PROJECTION_LAYOUT: PROJECTION_FORWARD_BANDS,
     HEAD_MAJOR_LAYOUT: HEAD_MAJOR_FORWARD_BANDS,
@@ -3794,6 +4254,25 @@ LAYOUT_FORWARD_BANDS = {
     BCASTH_LAYOUT: BCASTH_FORWARD_BANDS,
     MIXED_LAYOUT: MIXED_FORWARD_BANDS,
     PADH_LAYOUT: PADH_FORWARD_BANDS,
+    PROJECTION_W2_LO_LAYOUT: PROJECTION_W2_LO_FORWARD_BANDS,
+    PROJECTION_W2_HI_LAYOUT: PROJECTION_W2_HI_FORWARD_BANDS,
+    PROJECTION_W4_LO_LAYOUT: PROJECTION_W4_LO_FORWARD_BANDS,
+    PROJECTION_W4_HI_LAYOUT: PROJECTION_W4_HI_FORWARD_BANDS,
+    SLICED_W4_LAYOUT: SLICED_W4_FORWARD_BANDS,
+    SLICED_REST_LAYOUT: SLICED_REST_FORWARD_BANDS,
+    SLICED_HEADS_XS_LO_LAYOUT: SLICED_HEADS_XS_LO_FORWARD_BANDS,
+    SLICED_HEADS_XS_HI_LAYOUT: SLICED_HEADS_XS_HI_FORWARD_BANDS,
+    SLICED_HEADS_PAD_LO_LAYOUT: SLICED_HEADS_PAD_LO_FORWARD_BANDS,
+    SLICED_HEADS_PAD_HI_LAYOUT: SLICED_HEADS_PAD_HI_FORWARD_BANDS,
+    SLICED_HEADS_BOTH_LO_LAYOUT: SLICED_HEADS_BOTH_LO_FORWARD_BANDS,
+    SLICED_HEADS_BOTH_HI_LAYOUT: SLICED_HEADS_BOTH_HI_FORWARD_BANDS,
+    BCASTH_LO_LAYOUT: BCASTH_LO_FORWARD_BANDS,
+    BCASTH_HI_LAYOUT: BCASTH_HI_FORWARD_BANDS,
+    MIXED_LO_LAYOUT: MIXED_LO_FORWARD_BANDS,
+    MIXED_HI_LAYOUT: MIXED_HI_FORWARD_BANDS,
+    STRIDED_BTOK_LAYOUT: STRIDED_BTOK_FORWARD_BANDS,
+    STRIDED_LO_LAYOUT: STRIDED_LO_FORWARD_BANDS,
+    STRIDED_HI_LAYOUT: STRIDED_HI_FORWARD_BANDS,
 }
 # The class version 0.2.20 added, a layout that 0.2.19 classed as
 # SLICED_FEW_LAYOUT (``x`` and ``z`` both sliced of 3 heads).
@@ -3818,10 +4297,23 @@ V0218_SLICED_BANDS = {
     ),
 }
 # Version 0.2.20's bands of the tables version 0.2.21 changed, by table name
-# and architecture (every other table and architecture is unchanged): the
-# extra-long forward of a gate sliced from a projection up to 599 rows per SM
-# on sm_100a, ``fwd_layout_pipe`` past it.
+# and architecture (every other table and architecture is unchanged): an
+# entry None is one version 0.2.20 did not have (a refined class's table, or
+# HEAD_MAJOR_FORWARD_BANDS on sm_103a), whose rows ran the table of their
+# parent class (LAYOUT_PARENT), FORWARD_BANDS (packed rows) or
+# STRIDED_FORWARD_BANDS.
 V0220_FORWARD_BANDS = {
+    "FORWARD_BANDS": {
+        "sm_100a": (
+            (4, "fwd_l32_tiny"),
+            (36, "fwd_tiny"),
+            (85, "fwd_keep_pipe"),
+            (160, "fwd_mid"),
+            (400, "fwd_long"),
+            (520, "fwd_xlong"),
+            (None, "fwd_pipe"),
+        ),
+    },
     "PROJECTION_FORWARD_BANDS": {
         "sm_100a": (
             (12, "fwd_short"),
@@ -3832,6 +4324,160 @@ V0220_FORWARD_BANDS = {
             (3000, "fwd_layout_keep_pipe"),
             (None, "fwd"),
         ),
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (623, "fwd_xlong"),
+            (2000, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "HEAD_MAJOR_FORWARD_BANDS": {
+        "sm_103a": None,
+    },
+    "SLICED_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (700, "fwd_xlong"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "SLICED_HEADS_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (600, "fwd_xlong"),
+            (2000, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (630, "fwd_xlong"),
+            (1850, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "SLICED_FEW_FORWARD_BANDS": {
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (639, "fwd_xlong"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "SLICED_FEW3_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (700, "fwd_xlong"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (639, "fwd_xlong"),
+            (1600, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "BCASTH_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (700, "fwd_xlong"),
+            (1199, "fwd"),
+            (1600, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (700, "fwd_xlong"),
+            (1750, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "MIXED_FORWARD_BANDS": {
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (680, "fwd_xlong"),
+            (1400, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "PADH_FORWARD_BANDS": {
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (639, "fwd_xlong"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "PACKED_CONT_FORWARD_BANDS": {
+        "sm_103a": None,
+    },
+    "PROJECTION_W2_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "PROJECTION_W2_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "PROJECTION_W4_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_REST_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_XS_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_XS_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_PAD_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_PAD_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_BOTH_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_BOTH_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "BCASTH_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+    },
+    "BCASTH_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+    },
+    "MIXED_HI_FORWARD_BANDS": {
+        "sm_103a": None,
+    },
+    "STRIDED_HI_FORWARD_BANDS": {
+        "sm_103a": None,
     },
 }
 # The rows per SM ``(lo, hi]`` whose forward module version 0.2.20 moved, by
@@ -3873,13 +4519,220 @@ V0220_MOVED_BANDS = {
     ("sm_103a", PADH_LAYOUT): ((639, 700, "fwd_xlong", "fwd_layout_pipe"),),
 }
 # The rows per SM ``(lo, hi]`` whose forward module version 0.2.21 moved, by
-# architecture and ``forward_layout`` class of rows that are not packed: each
-# ``(lo, hi, 0.2.20 role, 0.2.21 role)``.  A gate of more than one head sliced
-# from a projection on sm_100a past 579 rows per SM up to 599 runs
-# ``fwd_layout_xef_pipe`` in the place of the extra-long forward; every other
-# class, architecture and row count, packed rows among them, moves nowhere.
+# architecture and refined class (``forward_class``; packed rows fewer than
+# PACKED_ROWS by their packed class): each ``(lo, hi, 0.2.20 role, 0.2.21
+# role)``, ``hi`` None for a band with no end (the decided bands of version
+# 0.2.21 on sm_100a and sm_103a).  Every other class, architecture (sm_107a
+# among them) and row count moves nowhere.
 V0221_MOVED_BANDS = {
-    ("sm_100a", PROJECTION_LAYOUT): ((579, 599, "fwd_xlong", "fwd_layout_xef_pipe"),),
+    ("sm_100a", PACKED_CONT_LAYOUT): (
+        (520, 700, "fwd_pipe", "fwd_flush_pipe"),
+        (775, 2125, "fwd_pipe", "fwd_flush_pipe"),
+        (2375, 3500, "fwd_pipe", "fwd_flush_pipe"),
+    ),
+    ("sm_100a", PACKED_BCAST_LAYOUT): (
+        (520, 700, "fwd_pipe", "fwd_flush_pipe"),
+        (775, 2125, "fwd_pipe", "fwd_flush_pipe"),
+        (2375, 3500, "fwd_pipe", "fwd_flush_pipe"),
+    ),
+    ("sm_100a", PROJECTION_W2_LO_LAYOUT): (
+        (579, 599, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+        (2530, 3000, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", PROJECTION_W2_HI_LAYOUT): (
+        (550, 565, "fwd_xlong", "fwd_layout_xef_pipe"),
+        (579, 599, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+        (2780, 3000, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", PROJECTION_W4_LO_LAYOUT): ((579, 599, "fwd_xlong", "fwd_layout_pipe"),),
+    ("sm_100a", PROJECTION_W4_HI_LAYOUT): (
+        (579, 599, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+        (2530, 3000, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_W4_LAYOUT): ((675, 700, "fwd_xlong", "fwd_layout_xef_pipe"),),
+    ("sm_100a", SLICED_REST_LAYOUT): (
+        (599, 675, "fwd_xlong", "fwd_layout_pipe"),
+        (675, 700, "fwd_xlong", "fwd_layout_xef_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_XS_LO_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_XS_HI_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2051, "fwd", "fwd_layout_pipe"),
+        (2051, 2375, "fwd", "fwd_layout_znp2_pipe"),
+        (2530, 3500, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_PAD_LO_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2001, "fwd", "fwd_layout_xef_pipe"),
+        (2001, 2530, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_PAD_HI_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2051, "fwd", "fwd_layout_pipe"),
+        (2051, 3500, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_BOTH_LO_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2530, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_BOTH_HI_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2051, "fwd", "fwd_layout_pipe"),
+        (2051, 4500, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", BCASTH_LO_LAYOUT): (
+        (975, 1000, "fwd", "fwd_layout_pipe"),
+        (1050, 1199, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_100a", BCASTH_HI_LAYOUT): (
+        (1050, 1199, "fwd", "fwd_layout_pipe"),
+        (1600, 2075, "fwd", "fwd_layout_pipe"),
+        (2200, 3400, "fwd", "fwd_layout_pipe"),
+        (3900, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_100a", SLICED_FEW3_LAYOUT): (
+        (574, 700, "fwd_xlong", "fwd_layout_pipe"),
+        (1500, 1781, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", PACKED_CONT_LAYOUT): ((2560, 2780, "fwd_pipe", "fwd_flush_pipe"),),
+    ("sm_103a", PROJECTION_W2_LO_LAYOUT): (
+        (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (2000, 2375, "fwd", "fwd_layout_znp2_pipe"),
+        (2780, 3500, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", PROJECTION_W2_HI_LAYOUT): (
+        (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (2000, 2125, "fwd", "fwd_layout_znp2_pipe"),
+        (2780, 3500, "fwd", "fwd_layout_znp2_pipe"),
+        (5500, 6000, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", PROJECTION_W4_LO_LAYOUT): (
+        (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+    ),
+    ("sm_103a", PROJECTION_W4_HI_LAYOUT): (
+        (590, 605, "fwd_xlong", "fwd_layout_pipe"),
+        (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (2000, 2125, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_REST_LAYOUT): (
+        (590, 619, "fwd_xlong", "fwd_layout_pipe"),
+        (619, 675, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (675, 700, "fwd_xlong", "fwd_layout_pipe"),
+        (1500, 1781, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_XS_LO_LAYOUT): (
+        (590, 620, "fwd_xlong", "fwd_layout_pipe"),
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2309, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_XS_HI_LAYOUT): (
+        (590, 620, "fwd_xlong", "fwd_layout_pipe"),
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_PAD_LO_LAYOUT): (
+        (615, 619, "fwd_xlong", "fwd_layout_pipe"),
+        (619, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_PAD_HI_LAYOUT): (
+        (615, 619, "fwd_xlong", "fwd_layout_pipe"),
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+        (2530, 3462, "fwd", "fwd_layout_znp2_pipe"),
+        (6000, None, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_BOTH_LO_LAYOUT): (
+        (590, 620, "fwd_xlong", "fwd_layout_pipe"),
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2309, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_BOTH_HI_LAYOUT): (
+        (605, 619, "fwd_xlong", "fwd_layout_pipe"),
+        (619, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+        (2780, 3462, "fwd", "fwd_layout_znp2_pipe"),
+        (5500, None, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", BCASTH_LO_LAYOUT): (
+        (700, 1487, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1750, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", BCASTH_HI_LAYOUT): (
+        (700, 1487, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1750, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", MIXED_LO_LAYOUT): (
+        (619, 680, "fwd_xlong", "fwd_layout_pipe"),
+        (680, 1220, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1400, 1425, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", MIXED_HI_LAYOUT): (
+        (619, 680, "fwd_xlong", "fwd_layout_pipe"),
+        (680, 1220, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1400, 1425, "fwd", "fwd_layout_pipe"),
+        (1475, 1737, "fwd", "fwd_layout_pipe"),
+        (1987, 2125, "fwd", "fwd_layout_pipe"),
+        (5500, 6000, "fwd", "fwd_layout_znp2_pipe"),
+        (6000, None, "fwd", "fwd_layout_xef_pipe"),
+    ),
+    ("sm_103a", STRIDED_HI_LAYOUT): ((950, 1175, "fwd", "fwd_layout_pipe"),),
+    ("sm_103a", HEAD_MAJOR_LAYOUT): ((725, 1175, "fwd", "fwd_layout_pipe"),),
+    ("sm_103a", PADH_LAYOUT): (
+        (619, 639, "fwd_xlong", "fwd_layout_pipe"),
+        (1500, 1750, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_FEW_LAYOUT): (
+        (590, 639, "fwd_xlong", "fwd_layout_pipe"),
+        (639, 1500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1500, 1750, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_FEW3_LAYOUT): (
+        (565, 639, "fwd_xlong", "fwd_layout_pipe"),
+        (1600, 1675, "fwd", "fwd_layout_pipe"),
+    ),
 }
 # The ``fwd_layout_pipe`` band ``(lo, hi]`` of rows per SM of each class table
 # but PROJECTION_FORWARD_BANDS and HEAD_MAJOR_FORWARD_BANDS, by class and
@@ -3973,10 +4826,11 @@ NODW_BAND_LAST = {
 # package's forward of rows of any layout with the gate that does not flush
 # (``fwd_layout_pipe``, ``fwd_layout_keep_pipe``) or of ``fwd_pipe_packed``
 # (``fwd_keep_pipe_packed``), with the y bits of ``fwd_pipe`` (sm_100a,
-# sm_103a) or ``fwd_pipe_packed`` (sm_107a); and the one of 0.2.21,
-# ``fwd_layout_xef_pipe`` (sm_100a only): ``fwd_layout_pipe``'s build with
-# ``z`` loaded with the L2's default policy, with the y bits of
-# ``fwd_layout_pipe``: ``{role: {arch: base role}}``.
+# sm_103a) or ``fwd_pipe_packed`` (sm_107a); and those of 0.2.21 on sm_100a
+# and sm_103a, ``fwd_layout_xef_pipe`` and ``fwd_layout_znp2_pipe``:
+# ``fwd_layout_pipe``'s builds with ``z`` loaded with the L2's default
+# policy, in every row block or in those of the first half of the rows, with
+# the y bits of ``fwd_layout_pipe``: ``{role: {arch: base role}}``.
 NEW_PIPE_BASES = {
     "fwd_layout_pipe": {
         "sm_100a": "fwd_pipe",
@@ -3989,9 +4843,28 @@ NEW_PIPE_BASES = {
     },
     "fwd_keep_pipe": {"sm_100a": "fwd_pipe"},
     "fwd_keep_pipe_packed": {"sm_107a": "fwd_pipe_packed"},
-    "fwd_layout_xef_pipe": {"sm_100a": "fwd_layout_pipe"},
+    "fwd_layout_xef_pipe": {
+        "sm_100a": "fwd_layout_pipe",
+        "sm_103a": "fwd_layout_pipe",
+    },
+    "fwd_layout_znp2_pipe": {
+        "sm_100a": "fwd_layout_pipe",
+        "sm_103a": "fwd_layout_pipe",
+    },
 }
 NEW_PIPE_ROLES = tuple(NEW_PIPE_BASES)
+# The deterministic package's forward builds version 0.2.21 runs under this
+# package's names (the deterministic gate, whose ``y`` is +-0 where ``z`` is
+# about -87.34 or below), with the record and grid rule of the role they take
+# the place of: ``fwd_flush_pipe`` of packed rows on sm_100a and sm_103a
+# (``fwd_pipe``'s), ``fwd_layout_flush_pipe`` of rows of any layout on
+# sm_103a (``fwd_layout_pipe``'s): ``{role: {arch: base role}}``.  Their
+# ``y`` bits are not their base's.
+FLUSH_PIPE_BASES = {
+    "fwd_flush_pipe": {"sm_100a": "fwd_pipe", "sm_103a": "fwd_pipe"},
+    "fwd_layout_flush_pipe": {"sm_103a": "fwd_layout_pipe"},
+}
+FLUSH_ROLES = tuple(FLUSH_PIPE_BASES)
 # The pipelined forwards of packed rows only (no cut of rows not read as
 # packed; token stride ``H * 128``).
 PACKED_ONLY_PIPES = ("fwd_pipe_packed", "fwd_keep_pipe_packed")
@@ -4006,6 +4879,7 @@ FORWARD_ROLES = (
     "fwd_pipe",
     "fwd_pipe_packed",
     *NEW_PIPE_ROLES,
+    *FLUSH_ROLES,
 )
 # The first ``FORWARD_BANDS`` band of each architecture (packed rows): the
 # 32-lane tiny forward on sm_100a and sm_103a, the tiny forward on sm_107a.
@@ -4065,38 +4939,93 @@ def _band_module(arch, role, rows, sm_count, packed=True):
 
 
 def _forward_table(arch, packed=True, layout=None):
-    """The forward bands of ``arch`` for rows ``packed`` (``FORWARD_BANDS``)
-    or not: the table of the rows' class ``layout`` (``LAYOUT_FORWARD_BANDS``)
-    where it has an entry for ``arch``, else ``STRIDED_FORWARD_BANDS``."""
+    """The forward bands of ``arch`` for rows ``packed`` or not of the class
+    ``layout`` (``forward_class``): packed rows the table of their packed
+    class (``PACKED_LAYOUT_FORWARD_BANDS``) where it has an entry for
+    ``arch``, else ``FORWARD_BANDS``; other rows the table of their class
+    (``LAYOUT_FORWARD_BANDS``) where it has an entry for ``arch``, else its
+    parent class's (``LAYOUT_PARENT``), else ``STRIDED_FORWARD_BANDS``."""
     if packed:
-        return FORWARD_BANDS[arch]
-    return LAYOUT_FORWARD_BANDS.get(layout, {}).get(arch) or STRIDED_FORWARD_BANDS[arch]
+        packed_table = PACKED_LAYOUT_FORWARD_BANDS.get(layout, {})
+        return packed_table.get(arch) or FORWARD_BANDS[arch]
+    parent = LAYOUT_FORWARD_BANDS.get(LAYOUT_PARENT.get(layout), {})
+    return (
+        LAYOUT_FORWARD_BANDS.get(layout, {}).get(arch)
+        or parent.get(arch)
+        or STRIDED_FORWARD_BANDS[arch]
+    )
 
 
 def _forward_tables(arch):
     """Every forward table of ``arch``: ``FORWARD_BANDS``,
-    ``STRIDED_FORWARD_BANDS`` and the class tables with an entry for it."""
+    ``STRIDED_FORWARD_BANDS`` and the class tables (of
+    ``LAYOUT_FORWARD_BANDS`` and ``PACKED_LAYOUT_FORWARD_BANDS``) with an
+    entry for it."""
     tables = [FORWARD_BANDS[arch], STRIDED_FORWARD_BANDS[arch]]
     tables += [t[arch] for t in LAYOUT_FORWARD_BANDS.values() if arch in t]
+    tables += [t[arch] for t in PACKED_LAYOUT_FORWARD_BANDS.values() if arch in t]
     return tables
 
 
 def _loader_forward_tables(arch):
     """Every forward table of ``arch`` the registry holds now:
     ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS`` and the class tables of
-    ``LAYOUT_FORWARD_BANDS`` with an entry for it."""
+    ``LAYOUT_FORWARD_BANDS`` and ``PACKED_LAYOUT_FORWARD_BANDS`` with an
+    entry for it."""
     tables = [loader.FORWARD_BANDS[arch], loader.STRIDED_FORWARD_BANDS[arch]]
-    for table in loader.LAYOUT_FORWARD_BANDS.values():
+    for table in (
+        *loader.LAYOUT_FORWARD_BANDS.values(),
+        *loader.PACKED_LAYOUT_FORWARD_BANDS.values(),
+    ):
         if arch in table:
             tables.append(table[arch])
     return tables
 
 
+def _table_name(table):
+    """The name of the suite's forward table ``table`` (a mirror of the
+    registry's table of that name)."""
+    (name,) = (
+        name
+        for name, value in globals().items()
+        if name.endswith("_FORWARD_BANDS") and value is table
+    )
+    return name
+
+
+def _v0220_table(table):
+    """Version 0.2.20's entries of the suite's forward table ``table``: its
+    entries with those of ``V0220_FORWARD_BANDS`` put back (an entry None
+    removed)."""
+    entries = dict(table)
+    for arch, bands in V0220_FORWARD_BANDS.get(_table_name(table), {}).items():
+        if bands is None:
+            entries.pop(arch, None)
+        else:
+            entries[arch] = bands
+    return entries
+
+
+def _put_back_0_2_20_forward_tables(monkeypatch):
+    """Put version 0.2.20's bands back in the registry's forward tables
+    (``V0220_FORWARD_BANDS``: an entry None is removed, so its rows run the
+    table of their parent class, ``FORWARD_BANDS`` or
+    ``STRIDED_FORWARD_BANDS``, as 0.2.20 ran them), restored by
+    ``monkeypatch``."""
+    for name, by_arch in V0220_FORWARD_BANDS.items():
+        current = getattr(loader, name)
+        for arch, bands in by_arch.items():
+            if bands is None:
+                monkeypatch.delitem(current, arch)
+            else:
+                monkeypatch.setitem(current, arch, bands)
+
+
 def _tier_module(arch, role, rows, sm_count, packed=True, layout=None):
-    """The module of ``role`` for ``rows`` rows: the forward's by
-    ``FORWARD_BANDS`` (where the rows are not ``packed``, by the table of
-    their class ``layout``, :func:`_forward_table`; packed rows of
-    ``PACKED_ROWS`` or more by ``STRIDED_FORWARD_BANDS``), the module of the
+    """The module of ``role`` for ``rows`` rows: the forward's by the table
+    of the rows' class ``layout``, packed or not (:func:`_forward_table`;
+    packed rows of ``PACKED_ROWS`` or more by ``STRIDED_FORWARD_BANDS``,
+    whatever their class), the module of the
     first forward band whose rows per SM hold ``rows``, but on packed rows in
     the architecture's ``FORWARD_TINY_GAP`` the module of its role; a
     backward role's by :func:`_band_module` (its long roles of ``packed``
@@ -4106,8 +5035,8 @@ def _tier_module(arch, role, rows, sm_count, packed=True, layout=None):
         small = packed and rows < PACKED_ROWS
         if small and gap is not None and gap[0] < rows <= gap[1]:
             return loader.ROUTES[arch][gap[2]]
-        if packed:
-            # packed rows read no class: STRIDED_FORWARD_BANDS from PACKED_ROWS
+        if packed and not small:
+            # packed rows from PACKED_ROWS on: STRIDED_FORWARD_BANDS
             layout = None
         table = _forward_table(arch, small, layout)
         for last, band in table:
@@ -4118,15 +5047,18 @@ def _tier_module(arch, role, rows, sm_count, packed=True, layout=None):
 
 
 @pytest.mark.parametrize("sm_count", [148, 152, 212, 216])
-def test_forward_and_backward_modules_run_in_their_bands(sm_count):
-    """``module_for_rows``: the forward's module of the first
-    ``FORWARD_BANDS`` band (where the rows are not packed, of the table of
-    their class ``layout``, ``LAYOUT_FORWARD_BANDS``: ``PROJECTION_FORWARD_BANDS``,
+def test_forward_and_backward_modules_run_in_their_bands(sm_count, monkeypatch):
+    """``module_for_rows``: the forward's module of the first band of the
+    table of the rows' class (:func:`_forward_table`: packed rows the table
+    of their packed class, ``PACKED_LAYOUT_FORWARD_BANDS``, where the
+    architecture has one, else ``FORWARD_BANDS``; other rows the table of
+    their class, ``LAYOUT_FORWARD_BANDS``: ``PROJECTION_FORWARD_BANDS``,
     ``HEAD_MAJOR_FORWARD_BANDS``, ``SLICED_FORWARD_BANDS``,
     ``SLICED_HEADS_FORWARD_BANDS``, ``SLICED_FEW_FORWARD_BANDS``,
     ``SLICED_FEW3_FORWARD_BANDS``, ``BCASTH_FORWARD_BANDS``,
-    ``MIXED_FORWARD_BANDS`` and
-    ``PADH_FORWARD_BANDS`` where the architecture has one, else
+    ``MIXED_FORWARD_BANDS``, ``PADH_FORWARD_BANDS`` and the refined classes'
+    tables of version 0.2.21, where the architecture has one, else the table
+    of the class's parent, ``LAYOUT_PARENT``, else
     ``STRIDED_FORWARD_BANDS``) with
     ``rows <= last * sm_count`` (rows per SM; the tiny forwards of 32 lanes a
     row, sm_100a and sm_103a, and of 16, the
@@ -4165,7 +5097,11 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     rows per SM or a chunks-per-SM cut (the pipelined forwards'
     ``persistent_from_rows_per_sm`` shapes their grid only): the bands and
     the long roles' cuts are host plan only.  Packed rows of
-    ``PACKED_ROWS`` or more run by ``STRIDED_FORWARD_BANDS``."""
+    ``PACKED_ROWS`` or more run by ``STRIDED_FORWARD_BANDS``.  The lists of
+    each architecture's bands below are version 0.2.20's, checked with its
+    tables put back (:func:`_put_back_0_2_20_forward_tables`); the bands
+    version 0.2.21 moved (``V0221_MOVED_BANDS``) and every cut of its tables
+    on both sides (``V0221_CUTS``) are checked by the API tests."""
     assert loader.PACKED_ROWS == PACKED_ROWS == 2**31 // D
     assert loader.FORWARD_BANDS == FORWARD_BANDS
     assert loader.FORWARD_TINY_GAP == FORWARD_TINY_GAP
@@ -4189,8 +5125,34 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     assert loader.MIXED_LAYOUT == MIXED_LAYOUT
     assert loader.PADH_LAYOUT == PADH_LAYOUT
     assert loader.SLICED_MIN_HEADS == SLICED_MIN_HEADS
+    # the refined classes of version 0.2.21 (``forward_class``): their
+    # constants, parents and tables, none on sm_107a
+    assert loader.REFINE_MIN_HEADS == REFINE_MIN_HEADS
+    assert loader.REFINE_W4_ROWS == REFINE_W4_ROWS
+    for layout in (*LAYOUT_PARENT, *PACKED_LAYOUT_FORWARD_BANDS):
+        (name,) = (
+            name
+            for name, value in globals().items()
+            if name.endswith("_LAYOUT") and value == layout
+        )
+        assert getattr(loader, name) == layout, name
+    assert loader.LAYOUT_PARENT == LAYOUT_PARENT
+    assert len(LAYOUT_PARENT) == 19
+    assert set(LAYOUT_PARENT.values()) - {None} <= set(LAYOUT_FORWARD_BANDS)
+    assert loader.PACKED_LAYOUT_FORWARD_BANDS == PACKED_LAYOUT_FORWARD_BANDS
     assert loader.LAYOUT_FORWARD_BANDS == LAYOUT_FORWARD_BANDS
-    assert len(set(LAYOUT_FORWARD_BANDS)) == 9
+    assert len(set(LAYOUT_FORWARD_BANDS)) == 9 + len(LAYOUT_PARENT)
+    assert set(LAYOUT_PARENT) <= set(LAYOUT_FORWARD_BANDS)
+    for layouts, tables in (
+        (LAYOUT_FORWARD_BANDS, loader.LAYOUT_FORWARD_BANDS),
+        (PACKED_LAYOUT_FORWARD_BANDS, loader.PACKED_LAYOUT_FORWARD_BANDS),
+    ):
+        for layout, table in layouts.items():
+            name = _table_name(table)
+            assert tables[layout] is getattr(loader, name), (layout, name)
+            assert getattr(loader, name) == table, name
+            if layout in LAYOUT_PARENT or layout in PACKED_LAYOUT_FORWARD_BANDS:
+                assert "sm_107a" not in table, layout
     for layout, table in (
         (PROJECTION_LAYOUT, loader.PROJECTION_FORWARD_BANDS),
         (HEAD_MAJOR_LAYOUT, loader.HEAD_MAJOR_FORWARD_BANDS),
@@ -4204,7 +5166,7 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     ):
         assert loader.LAYOUT_FORWARD_BANDS[layout] is table, layout
     assert set(PROJECTION_FORWARD_BANDS) == set(loader.ARCHES)
-    assert set(HEAD_MAJOR_FORWARD_BANDS) == {"sm_107a"}
+    assert set(HEAD_MAJOR_FORWARD_BANDS) == {"sm_103a", "sm_107a"}
     assert set(SLICED_FORWARD_BANDS) == {"sm_100a", "sm_103a"}
     assert set(SLICED_HEADS_FORWARD_BANDS) == set(loader.ARCHES)
     assert set(SLICED_FEW_FORWARD_BANDS) == {"sm_103a"}
@@ -4212,11 +5174,12 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     assert set(BCASTH_FORWARD_BANDS) == set(loader.ARCHES)
     assert set(MIXED_FORWARD_BANDS) == {"sm_103a"}
     assert set(PADH_FORWARD_BANDS) == {"sm_103a"}
-    # whole-token rows of one head run 0.2.18's bands
-    assert SLICED_FORWARD_BANDS == V0218_SLICED_BANDS
-    # the class 0.2.20 added: every class with a table but 0.2.19's eight; the
-    # classes of the moved bands: every class but whole-token rows of one head
-    # and head-major rows, which move nowhere
+    # whole-token rows of one head ran 0.2.18's bands up to version 0.2.20
+    assert _v0220_table(SLICED_FORWARD_BANDS) == V0218_SLICED_BANDS
+    # the class 0.2.20 added: every class with a table but 0.2.19's eight and
+    # the refined classes of 0.2.21; the classes of 0.2.20's moved bands:
+    # every class of 0.2.20 but whole-token rows of one head and head-major
+    # rows, which moved nowhere
     new_classes = set(V0220_NEW_CLASSES)
     assert len(new_classes) == len(V0220_NEW_CLASSES) == 1
     old_classes = {
@@ -4229,10 +5192,10 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         MIXED_LAYOUT,
         PADH_LAYOUT,
     }
-    assert set(LAYOUT_FORWARD_BANDS) - old_classes == new_classes
+    assert set(LAYOUT_FORWARD_BANDS) - old_classes - set(LAYOUT_PARENT) == new_classes
     moved_classes = {layout for _, layout in V0220_MOVED_BANDS}
     assert new_classes <= moved_classes
-    assert moved_classes == set(LAYOUT_FORWARD_BANDS) - {
+    assert moved_classes == set(LAYOUT_FORWARD_BANDS) - set(LAYOUT_PARENT) - {
         SLICED_LAYOUT,
         HEAD_MAJOR_LAYOUT,
     }
@@ -4256,8 +5219,9 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
             assert isinstance(last, int) and isinstance(before, int), (arch, band)
             assert before < end < last, (arch, band, end)
 
-    # every class table but PROJECTION_FORWARD_BANDS and
-    # HEAD_MAJOR_FORWARD_BANDS runs, at every number of rows per SM, the
+    # every class table of version 0.2.20 (its bands put back,
+    # :func:`_v0220_table`) but PROJECTION_FORWARD_BANDS and
+    # HEAD_MAJOR_FORWARD_BANDS ran, at every number of rows per SM, the
     # module of STRIDED_FORWARD_BANDS
     # of its architecture but for ``fwd_layout_pipe`` in its band ``(lo, hi]``
     # of V0220_PIPE_BANDS, with no two adjacent bands of one role
@@ -4265,9 +5229,10 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         return next(role for top, role in bands if top is None or per_sm <= top)
 
     for layout, by_arch in V0220_PIPE_BANDS.items():
-        assert set(by_arch) == set(LAYOUT_FORWARD_BANDS[layout]), layout
+        table = _v0220_table(LAYOUT_FORWARD_BANDS[layout])
+        assert set(by_arch) == set(table), layout
         for arch, (lo, hi) in by_arch.items():
-            bands = LAYOUT_FORWARD_BANDS[layout][arch]
+            bands = table[arch]
             assert bands[-1] == (None, "fwd"), (layout, arch)
             for left, right in pairwise(bands):
                 assert left[1] != right[1], (layout, arch, left, right)
@@ -4297,8 +5262,15 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     assert set(loader.BACKWARD_BANDS) == set(loader.ARCHES)
     for arch in loader.ARCHES:
         forward = {"fwd"}
+        # the tables of packed rows (FORWARD_BANDS and the packed classes'
+        # tables) start with the tiny forward's band
+        packed_tables = [FORWARD_BANDS[arch]]
+        packed_tables += [
+            t[arch] for t in PACKED_LAYOUT_FORWARD_BANDS.values() if arch in t
+        ]
         for bands in _forward_tables(arch):
-            first = FIRST_FORWARD_BAND[arch] if bands is FORWARD_BANDS[arch] else None
+            packed = any(bands is t for t in packed_tables)
+            first = FIRST_FORWARD_BAND[arch] if packed else None
             lasts = [last for last, _ in bands[:-1]]
             assert lasts == sorted(set(lasts)) and bands[-1][0] is None, arch
             if first is None:
@@ -4415,7 +5387,12 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         for role in loader.BACKWARD_BANDS[arch]:
             for _, _, end in _backward_bands(arch, role, sm_count)[:-1]:
                 edges |= {end - 1, end, end + 1}
-        tables = (FORWARD_BANDS, STRIDED_FORWARD_BANDS, *LAYOUT_FORWARD_BANDS.values())
+        tables = (
+            FORWARD_BANDS,
+            STRIDED_FORWARD_BANDS,
+            *LAYOUT_FORWARD_BANDS.values(),
+            *PACKED_LAYOUT_FORWARD_BANDS.values(),
+        )
         for table in tables:
             for bands in table.values():
                 for last, _ in bands[:-1]:
@@ -4448,12 +5425,23 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                         arch, role, rows, sm_count, packed=False, layout=layout
                     )
                     assert got == want, (arch, role, rows, layout)
-                    # a call of packed rows reads no class
+                    # a call of packed rows reads no class but a packed one
                     want = _tier_module(arch, role, rows, sm_count)
                     got = loader.module_for_rows(
                         arch, role, rows, sm_count, packed=True, layout=layout
                     )
                     assert got == want, (arch, role, rows, layout, "packed")
+                for layout in PACKED_LAYOUT_FORWARD_BANDS:
+                    want = _tier_module(arch, role, rows, sm_count, layout=layout)
+                    got = loader.module_for_rows(
+                        arch, role, rows, sm_count, packed=True, layout=layout
+                    )
+                    assert got == want, (arch, role, rows, layout, "packed")
+    # the lists of each architecture's bands below: version 0.2.20's, with
+    # its tables put back (version 0.2.21 moves the bands of
+    # V0221_MOVED_BANDS on sm_100a and sm_103a, and the API tests check every
+    # cut of its tables on both sides, V0221_CUTS; sm_107a keeps 0.2.20's)
+    _put_back_0_2_20_forward_tables(monkeypatch)
     # the forward on sm_100a: packed rows the 32-lane tiny forward up to 4
     # rows per SM, the tiny forward up to 36, the pipelined forward with the
     # L2's default policy up to 85 (the pipelined forward until version
@@ -4588,10 +5576,7 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     assert "fwd_long" not in routes and "fwd_pipe" not in routes
     assert "fwd_keep_pipe" not in routes and "fwd_l32_tiny" not in routes
     # the classes of rows that are not packed, at each cut of their tables
-    # (versions 0.2.19's, 0.2.20's and 0.2.21's cuts on both sides; 0.2.21
-    # cuts the extra-long forward of a gate sliced from a projection at 579
-    # rows per SM on sm_100a, ``fwd_layout_xef_pipe`` from 580 to 599): a gate
-    # sliced from a
+    # (versions 0.2.19's and 0.2.20's cuts on both sides): a gate sliced from a
     # projection (PROJECTION_FORWARD_BANDS), whole-token rows of one head
     # (SLICED_FORWARD_BANDS) and of more heads (SLICED_HEADS_FORWARD_BANDS),
     # ``x`` and ``z`` both sliced of 2 heads (SLICED_FEW_FORWARD_BANDS) and of
@@ -4614,10 +5599,10 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 (400 * sm_count + 1, "fwd_xlong"),
                 (579 * sm_count - 1, "fwd_xlong"),
                 (579 * sm_count, "fwd_xlong"),
-                (579 * sm_count + 1, "fwd_layout_xef_pipe"),
-                (580 * sm_count, "fwd_layout_xef_pipe"),
-                (599 * sm_count - 1, "fwd_layout_xef_pipe"),
-                (599 * sm_count, "fwd_layout_xef_pipe"),
+                (579 * sm_count + 1, "fwd_xlong"),
+                (580 * sm_count, "fwd_xlong"),
+                (599 * sm_count - 1, "fwd_xlong"),
+                (599 * sm_count, "fwd_xlong"),
                 (599 * sm_count + 1, "fwd_layout_pipe"),
                 (600 * sm_count, "fwd_layout_pipe"),
                 (650 * sm_count, "fwd_layout_pipe"),
@@ -5041,9 +6026,11 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 arch, "fwd", rows, sm_count, packed=False, layout=layout
             )
             assert got == routes[role], (arch, layout, rows, role)
-            # the same rows of packed x and z run FORWARD_BANDS
+            # the same rows of packed x and z run the table of packed rows
+            # (a class of rows that are not packed is no packed class)
             got = loader.module_for_rows(arch, "fwd", rows, sm_count, layout=layout)
-            assert got == _tier_module(arch, "fwd", rows, sm_count), (arch, rows)
+            want = loader.module_for_rows(arch, "fwd", rows, sm_count)
+            assert got == want, (arch, rows)
     # head-major rows on sm_107a past 100 rows per SM run the programs of
     # STRIDED_FORWARD_BANDS
     for rows in (101, 120, 442, 443, 480, 481, 1000, 1001):
@@ -5053,19 +6040,21 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         )
         want = loader.module_for_rows("sm_107a", "fwd", rows, sm_count, packed=False)
         assert got == want, rows
-    # a class whose table has no entry for the architecture runs the programs
-    # of STRIDED_FORWARD_BANDS: head-major rows on sm_100a and sm_103a,
+    # version 0.2.21's tables from here on
+    monkeypatch.undo()
+    # a class of ``forward_layout`` whose table has no entry for the
+    # architecture runs the programs of STRIDED_FORWARD_BANDS: head-major rows
+    # on sm_100a (since version 0.2.21; on sm_103a too up to 0.2.20),
     # whole-token rows of one head on sm_107a, SLICED_FEW_LAYOUT, MIXED_LAYOUT
     # and PADH_LAYOUT on sm_100a and sm_107a, SLICED_FEW3_LAYOUT on sm_107a
     no_table = {
         (arch, layout)
         for arch in loader.ARCHES
         for layout, table in LAYOUT_FORWARD_BANDS.items()
-        if arch not in table
+        if arch not in table and layout not in LAYOUT_PARENT
     }
     assert no_table == {
         ("sm_100a", HEAD_MAJOR_LAYOUT),
-        ("sm_103a", HEAD_MAJOR_LAYOUT),
         ("sm_107a", SLICED_LAYOUT),
         ("sm_100a", SLICED_FEW_LAYOUT),
         ("sm_107a", SLICED_FEW_LAYOUT),
@@ -5086,8 +6075,35 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 )
                 want = loader.module_for_rows(arch, "fwd", rows, sm_count, packed=False)
                 assert got == want, (arch, layout, rows)
-    # a class table of V0220_PIPE_BANDS runs apart from STRIDED_FORWARD_BANDS
-    # only in its ``fwd_layout_pipe`` band, there ``fwd_layout_pipe``
+    # a refined class whose table has no entry for the architecture runs the
+    # table of its parent class (LAYOUT_PARENT; a refined class of rows of no
+    # class STRIDED_FORWARD_BANDS), a packed class FORWARD_BANDS, at every cut
+    # of that table and a row either side
+    for layout, table in (
+        *LAYOUT_FORWARD_BANDS.items(),
+        *PACKED_LAYOUT_FORWARD_BANDS.items(),
+    ):
+        packed = layout in PACKED_LAYOUT_FORWARD_BANDS
+        if not packed and layout not in LAYOUT_PARENT:
+            continue
+        parent = None if packed else LAYOUT_PARENT[layout]
+        for arch in loader.ARCHES:
+            if arch in table:
+                continue
+            cuts = {last for last, _ in _forward_table(arch, packed, parent)[:-1]}
+            for per_sm in sorted(cuts | set(per_sm_edges)):
+                for rows in range(per_sm * sm_count - 1, per_sm * sm_count + 2):
+                    got = loader.module_for_rows(
+                        arch, "fwd", rows, sm_count, packed=packed, layout=layout
+                    )
+                    want = loader.module_for_rows(
+                        arch, "fwd", rows, sm_count, packed=packed, layout=parent
+                    )
+                    assert got == want, (arch, layout, rows)
+    # a class table of V0220_PIPE_BANDS ran (version 0.2.20's tables put
+    # back) apart from STRIDED_FORWARD_BANDS only in its ``fwd_layout_pipe``
+    # band, there ``fwd_layout_pipe``
+    _put_back_0_2_20_forward_tables(monkeypatch)
     for layout, by_arch in V0220_PIPE_BANDS.items():
         for arch, (lo, hi) in by_arch.items():
             routes = loader.ROUTES[arch]
@@ -5103,6 +6119,7 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                     assert (got != want) == apart, (layout, arch, rows)
                     if apart:
                         assert got == routes["fwd_layout_pipe"], (layout, arch, rows)
+    monkeypatch.undo()
     for arch in ("sm_100a", "sm_103a"):
         for rows in (PACKED_ROWS, 2**31 - 1):
             # packed rows from PACKED_ROWS on: STRIDED_FORWARD_BANDS
@@ -6742,6 +7759,100 @@ def test_forward_layout_classes(strides, want):
     assert loader.forward_layout(*strides) == want, strides
 
 
+# Calls of ``FORWARD_CLASS_CASES``: (tokens, heads, ``x``'s token and head
+# strides, ``z``'s token and head strides, whether the host reads the rows
+# as packed) and the refined class ``forward_class`` gives them (version
+# 0.2.21).
+FORWARD_CLASS_CASES = [
+    pytest.param((64, 16, 2048, 128, 2048, 128, True), PACKED_CONT_LAYOUT, id="packed"),
+    pytest.param((1, 16, 0, 128, 0, 128, True), PACKED_CONT_LAYOUT, id="one_token"),
+    pytest.param(
+        (64, 16, 0, 128, 2048, 128, True), PACKED_BCAST_LAYOUT, id="packed_x_bcast"
+    ),
+    pytest.param(
+        (64, 16, 2048, 128, 0, 128, True), PACKED_BCAST_LAYOUT, id="packed_z_bcast"
+    ),
+    pytest.param(
+        (64, 16, 2048, 128, 4112, 128, False), PROJECTION_W2_HI_LAYOUT, id="w2_hi"
+    ),
+    pytest.param(
+        (64, 2, 256, 128, 528, 128, False), PROJECTION_W2_LO_LAYOUT, id="w2_lo"
+    ),
+    pytest.param(
+        (64, 4, 512, 128, 1520, 128, False), PROJECTION_W2_LO_LAYOUT, id="w2_lo_wide"
+    ),
+    pytest.param(
+        (64, 16, 2048, 128, 8192, 128, False), PROJECTION_W4_HI_LAYOUT, id="w4_hi"
+    ),
+    pytest.param(
+        (64, 4, 512, 128, 1536, 128, False), PROJECTION_W4_LO_LAYOUT, id="w4_lo"
+    ),
+    pytest.param((64, 1, 128, 128, 384, 128, False), SLICED_W4_LAYOUT, id="sliced_w4"),
+    pytest.param(
+        (64, 1, 128, 128, 272, 128, False), SLICED_REST_LAYOUT, id="sliced_rest"
+    ),
+    pytest.param(
+        (64, 1, 272, 128, 128, 128, False), SLICED_REST_LAYOUT, id="sliced_rest_x"
+    ),
+    pytest.param(
+        (64, 16, 4112, 128, 2048, 128, False), SLICED_HEADS_XS_HI_LAYOUT, id="xs_hi"
+    ),
+    pytest.param(
+        (64, 2, 528, 128, 256, 128, False), SLICED_HEADS_XS_LO_LAYOUT, id="xs_lo"
+    ),
+    pytest.param(
+        (64, 16, 2064, 128, 2064, 128, False), SLICED_HEADS_PAD_HI_LAYOUT, id="pad_hi"
+    ),
+    pytest.param(
+        (64, 4, 528, 128, 528, 128, False), SLICED_HEADS_PAD_LO_LAYOUT, id="pad_lo"
+    ),
+    pytest.param(
+        (64, 16, 4112, 128, 4112, 128, False), SLICED_HEADS_BOTH_HI_LAYOUT, id="both_hi"
+    ),
+    pytest.param(
+        (64, 4, 1040, 128, 1040, 128, False), SLICED_HEADS_BOTH_LO_LAYOUT, id="both_lo"
+    ),
+    pytest.param((64, 16, 128, 0, 2048, 128, False), BCASTH_HI_LAYOUT, id="bcasth_hi"),
+    pytest.param((64, 2, 128, 0, 256, 128, False), BCASTH_LO_LAYOUT, id="bcasth_lo"),
+    pytest.param((64, 16, 128, 8192, 4112, 128, False), MIXED_HI_LAYOUT, id="mixed_hi"),
+    pytest.param((64, 2, 128, 8192, 528, 128, False), MIXED_LO_LAYOUT, id="mixed_lo"),
+    pytest.param(
+        (64, 16, 0, 128, 4112, 128, False), STRIDED_BTOK_LAYOUT, id="strided_btok"
+    ),
+    pytest.param(
+        (64, 16, 128, 16384, 128, 16384, False), STRIDED_HI_LAYOUT, id="strided_hi"
+    ),
+    pytest.param(
+        (64, 1, 272, 128, 272, 128, False), STRIDED_LO_LAYOUT, id="strided_lo"
+    ),
+    pytest.param(
+        (64, 16, 128, 8192, 128, 8192, False), HEAD_MAJOR_LAYOUT, id="head_major"
+    ),
+    pytest.param((64, 2, 528, 128, 528, 128, False), SLICED_FEW_LAYOUT, id="few"),
+    pytest.param((64, 3, 784, 128, 784, 128, False), SLICED_FEW3_LAYOUT, id="few3"),
+    pytest.param((64, 2, 288, 144, 288, 144, False), PADH_LAYOUT, id="padh"),
+]
+
+
+@pytest.mark.parametrize(("strides", "want"), FORWARD_CLASS_CASES)
+def test_forward_classes_refine_the_classes_of_forward_layout(strides, want):
+    """``forward_class`` (host only) gives each call of
+    ``FORWARD_CLASS_CASES`` its refined class: packed rows ``packed_bcast``
+    where ``x`` or ``z`` is broadcast over more than one token, else
+    ``packed_cont``; other rows the class of ``forward_layout`` refined by
+    heads (``_hi`` from REFINE_MIN_HEADS heads), by the width of a
+    projection (``_w4`` where ``z``'s token stride is REFINE_W4_ROWS rows or
+    more) and by form (``x`` sliced beside packed ``z``, padded rows, both
+    sliced), rows of no class ``strided_btok``, ``strided_hi`` or
+    ``strided_lo``, and the classes it keeps; the parent of each refined
+    class (``LAYOUT_PARENT``) is the class of ``forward_layout``."""
+    *call, packed = strides
+    assert loader.forward_class(*strides) == want, strides
+    if not packed:
+        parent = LAYOUT_PARENT.get(want, want)
+        assert loader.forward_layout(*call) == parent, strides
+
+
 def _host_forward(monkeypatch, arch: str, sm_count: int) -> list:
     """Run the backend's forward on CPU tensors with no device and no kernel:
     the device's architecture ``arch`` and ``sm_count`` SMs, each launch
@@ -6815,57 +7926,75 @@ def _host_inputs(T: int, H: int, layout: str):
     return x, z, torch.ones(D, dtype=torch.bfloat16)
 
 
-# The heads of the forms of ``HOST_FORM_CLASSES``: SLICED_MIN_HEADS and fewer.
-HOST_FORM_HEADS = (4, 3, 2, 1)
-# The forward class the host gives each form of ``_host_inputs`` of each of
-# ``HOST_FORM_HEADS`` heads (more than one token): "packed" (rows the host
-# reads as packed, which take no class), or the class of ``forward_layout``.
-# ``x`` and ``z`` both sliced (token strides ``2 * H * 128 + 16``) are
-# SLICED_HEADS_LAYOUT from 4 heads, SLICED_FEW3_LAYOUT of 3 and
-# SLICED_FEW_LAYOUT of 2; padded rows (token strides ``H * 128 + 16``)
-# SLICED_HEADS_LAYOUT from 4 heads and
-# of no class below; ``x`` sliced beside packed ``z`` SLICED_HEADS_LAYOUT;
-# a gate of one head sliced from a projection, ``x`` of one head sliced beside
-# packed ``z`` and a head-major ``x`` of one head beside such a gate (one input
-# of packed rows) SLICED_LAYOUT; padded heads PADH_LAYOUT and of one head
-# (token strides 144) no class; head-major ``x`` beside a gate sliced from a
-# projection MIXED_LAYOUT; ``x`` broadcast over heads BCASTH_LAYOUT; one head
-# of head-major rows, of padded head-major planes or broadcast over heads is
-# packed.
+# The heads of the forms of ``HOST_FORM_CLASSES``: REFINE_MIN_HEADS,
+# SLICED_MIN_HEADS and fewer.
+HOST_FORM_HEADS = (16, 4, 3, 2, 1)
+# The refined forward class (``forward_class``, version 0.2.21) the host gives
+# each form of ``_host_inputs`` of each of ``HOST_FORM_HEADS`` heads (more
+# than one token): a class of ``forward_layout`` refined by heads (``_hi``
+# from 16) and form.  Rows the host reads as packed are PACKED_CONT_LAYOUT;
+# a gate sliced from a projection ``2 * H * 128 + 16`` wide
+# PROJECTION_W2_HI_LAYOUT or PROJECTION_W2_LO_LAYOUT, of one head (and a
+# head-major ``x`` of one head beside such a gate) SLICED_REST_LAYOUT; ``x``
+# and ``z`` both sliced (token strides ``2 * H * 128 + 16``) the ``both``
+# classes of SLICED_HEADS_LAYOUT from 4 heads, SLICED_FEW3_LAYOUT of 3,
+# SLICED_FEW_LAYOUT of 2 and STRIDED_LO_LAYOUT of one; padded rows (token
+# strides ``H * 128 + 16``) the ``pad`` classes from 4 heads and
+# STRIDED_LO_LAYOUT below; ``x`` sliced beside packed ``z`` the ``xs``
+# classes, of one head SLICED_REST_LAYOUT; padded heads PADH_LAYOUT and of
+# one head (token strides 144) STRIDED_LO_LAYOUT; padded head-major planes
+# STRIDED_HI_LAYOUT or STRIDED_LO_LAYOUT; head-major ``x`` beside a gate
+# sliced from a projection the MIXED classes; ``x`` broadcast over heads the
+# BCASTH classes; ``x`` or ``z`` broadcast over tokens beside rows that are
+# not packed STRIDED_BTOK_LAYOUT; one head of head-major rows, of padded
+# head-major planes or broadcast over heads is packed.
 HOST_FORM_CLASSES = {
-    "contiguous": ("packed", "packed", "packed", "packed"),
+    "contiguous": (PACKED_CONT_LAYOUT,) * 5,
     "projection": (
-        PROJECTION_LAYOUT,
-        PROJECTION_LAYOUT,
-        PROJECTION_LAYOUT,
-        SLICED_LAYOUT,
+        PROJECTION_W2_HI_LAYOUT,
+        PROJECTION_W2_LO_LAYOUT,
+        PROJECTION_W2_LO_LAYOUT,
+        PROJECTION_W2_LO_LAYOUT,
+        SLICED_REST_LAYOUT,
     ),
-    "head_major": (HEAD_MAJOR_LAYOUT, HEAD_MAJOR_LAYOUT, HEAD_MAJOR_LAYOUT, "packed"),
+    "head_major": (HEAD_MAJOR_LAYOUT,) * 4 + (PACKED_CONT_LAYOUT,),
     "both_sliced": (
-        SLICED_HEADS_LAYOUT,
+        SLICED_HEADS_BOTH_HI_LAYOUT,
+        SLICED_HEADS_BOTH_LO_LAYOUT,
         SLICED_FEW3_LAYOUT,
         SLICED_FEW_LAYOUT,
-        None,
+        STRIDED_LO_LAYOUT,
     ),
-    "padded": (SLICED_HEADS_LAYOUT, None, None, None),
+    "padded": (
+        SLICED_HEADS_PAD_HI_LAYOUT,
+        SLICED_HEADS_PAD_LO_LAYOUT,
+        STRIDED_LO_LAYOUT,
+        STRIDED_LO_LAYOUT,
+        STRIDED_LO_LAYOUT,
+    ),
     "x_sliced": (
-        SLICED_HEADS_LAYOUT,
-        SLICED_HEADS_LAYOUT,
-        SLICED_HEADS_LAYOUT,
-        SLICED_LAYOUT,
+        SLICED_HEADS_XS_HI_LAYOUT,
+        SLICED_HEADS_XS_LO_LAYOUT,
+        SLICED_HEADS_XS_LO_LAYOUT,
+        SLICED_HEADS_XS_LO_LAYOUT,
+        SLICED_REST_LAYOUT,
     ),
-    "padded_heads": (PADH_LAYOUT, PADH_LAYOUT, PADH_LAYOUT, None),
-    "padded_head_major": (None, None, None, "packed"),
-    "mixed": (MIXED_LAYOUT, MIXED_LAYOUT, MIXED_LAYOUT, SLICED_LAYOUT),
-    "x_broadcast_heads": (BCASTH_LAYOUT, BCASTH_LAYOUT, BCASTH_LAYOUT, "packed"),
-    "x_broadcast_projection": (None, None, None, None),
-    "z_broadcast_x_sliced": (None, None, None, None),
+    "padded_heads": (PADH_LAYOUT,) * 4 + (STRIDED_LO_LAYOUT,),
+    "padded_head_major": (STRIDED_HI_LAYOUT,)
+    + (STRIDED_LO_LAYOUT,) * 3
+    + (PACKED_CONT_LAYOUT,),
+    "mixed": (MIXED_HI_LAYOUT,) + (MIXED_LO_LAYOUT,) * 3 + (SLICED_REST_LAYOUT,),
+    "x_broadcast_heads": (BCASTH_HI_LAYOUT,)
+    + (BCASTH_LO_LAYOUT,) * 3
+    + (PACKED_CONT_LAYOUT,),
+    "x_broadcast_projection": (STRIDED_BTOK_LAYOUT,) * 5,
+    "z_broadcast_x_sliced": (STRIDED_BTOK_LAYOUT,) * 5,
 }
 
 
 def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
     """Without a device or a kernel (``_host_forward``, 2 SMs): the backend's
-    forward of every form of ``HOST_FORM_CLASSES`` of 4, 3, 2 and 1 heads
+    forward of every form of ``HOST_FORM_CLASSES`` of 16, 4, 3, 2 and 1 heads
     (packed rows, a gate sliced from a projection, head-major rows, ``x`` and
     ``z`` both sliced, padded rows, ``x`` sliced beside packed ``z``, padded
     heads, padded head-major planes, a mixed layout, ``x`` broadcast over
@@ -6873,16 +8002,18 @@ def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
     and ``z`` broadcast over tokens beside a sliced ``x``) at each cut of every
     forward table of the architecture and a row either side launches the
     module of the table of the rows' class (:func:`_tier_module`):
-    ``forward_layout`` of the host's strides reaches ``module_for_rows``.  The
-    rows of a class run another module than the same rows of no class at
-    some row count exactly on the architectures where the class's table has
-    an entry (``LAYOUT_FORWARD_BANDS``, version 0.2.20): a gate sliced from a
-    projection and SLICED_HEADS_LAYOUT and BCASTH_LAYOUT rows on every
-    architecture, head-major rows on sm_107a only, whole-token rows of one
-    head and SLICED_FEW3_LAYOUT rows on sm_100a and sm_103a only, and
-    SLICED_FEW_LAYOUT, MIXED_LAYOUT and PADH_LAYOUT rows on sm_103a only;
-    padded rows of 1 to 3 heads and ``x``
-    and ``z`` both sliced of one head run the table of no class."""
+    ``forward_class`` of the host's strides reaches ``module_for_rows``.  The
+    rows of a class that are not packed run another module than the same
+    rows of no class at some row count exactly on the architectures where
+    the table of the class or of its parent (``LAYOUT_PARENT``) has an entry
+    (``LAYOUT_FORWARD_BANDS``): a gate sliced from a projection and the
+    classes of SLICED_HEADS_LAYOUT and BCASTH_LAYOUT on every architecture,
+    head-major rows on sm_103a (since version 0.2.21) and sm_107a, whole-token
+    rows of one head and SLICED_FEW3_LAYOUT rows on sm_100a and sm_103a
+    only, SLICED_FEW_LAYOUT, PADH_LAYOUT and the MIXED classes on sm_103a
+    only, and padded head-major planes of 16 heads (STRIDED_HI_LAYOUT) on
+    sm_103a only; padded rows of 1 to 3 heads and ``x`` and ``z`` both
+    sliced of one head run the table of no class."""
     sm_count = 2
     for arch in loader.ARCHES:
         calls = _host_forward(monkeypatch, arch, sm_count)
@@ -6890,7 +8021,7 @@ def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
         for bands in _forward_tables(arch):
             for last, _ in bands[:-1]:
                 edges |= {last * sm_count + d for d in (-1, 0, 1)}
-        apart = dict.fromkeys(LAYOUT_FORWARD_BANDS, 0)
+        apart = {}
         for edge in sorted(edges):
             for layout, classes in HOST_FORM_CLASSES.items():
                 for heads, cls in zip(HOST_FORM_HEADS, classes, strict=True):
@@ -6899,23 +8030,22 @@ def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
                     x, z, w = _host_inputs(T, heads, layout)
                     calls.clear()
                     pkg._forward(x, z, w, EPS, out=None)
-                    packed = cls == "packed"
-                    layout_class = None if packed else cls
-                    want = _tier_module(
-                        arch, "fwd", rows, sm_count, packed, layout_class
-                    )
+                    packed = cls in PACKED_LAYOUT_FORWARD_BANDS
+                    want = _tier_module(arch, "fwd", rows, sm_count, packed, cls)
                     assert [name for name, _ in calls] == [want], (
                         arch,
                         layout,
                         heads,
                         rows,
                     )
-                    if layout_class is not None:
+                    if not packed:
                         other = _tier_module(arch, "fwd", rows, sm_count, False)
-                        apart[layout_class] += want != other
-        for layout_class, table in LAYOUT_FORWARD_BANDS.items():
-            assert bool(apart[layout_class]) == (arch in table), (arch, layout_class)
-        assert apart[PROJECTION_LAYOUT], arch
+                        apart[cls] = apart.get(cls, 0) + (want != other)
+        for layout_class, count in apart.items():
+            parent = LAYOUT_FORWARD_BANDS.get(LAYOUT_PARENT.get(layout_class), {})
+            tabled = arch in LAYOUT_FORWARD_BANDS[layout_class] or arch in parent
+            assert bool(count) == tabled, (arch, layout_class)
+        assert apart[PROJECTION_W2_LO_LAYOUT], arch
 
 
 # Calls in the bands of the pipelined forwards with the L2's default policy:
@@ -6980,13 +8110,16 @@ def test_forward_of_rows_broadcast_over_tokens_keeps_its_program_in_the_keep_ban
 
 
 def test_new_pipelined_forward_records_keep_their_base_grid_rule():
-    """Each pipelined forward of 0.2.17 and of 0.2.21 (``NEW_PIPE_BASES``) is
-    routed on the architectures of its entry there (``fwd_keep_pipe`` and
-    ``fwd_layout_keep_pipe`` not on sm_103a, ``fwd_layout_xef_pipe`` on
-    sm_100a only), built for those it is routed on, and launches as its base
-    (128 threads, the same arguments): on sm_100a and sm_103a ``fwd_pipe``'s
-    grid rule (``fwd_layout_xef_pipe``: ``fwd_layout_pipe``'s, which is
-    ``fwd_pipe``'s there), both cuts, keyed by the record's architectures;
+    """Each pipelined forward of 0.2.17 and of 0.2.21 (``NEW_PIPE_BASES``)
+    and each build of the deterministic package's forward of 0.2.21
+    (``FLUSH_PIPE_BASES``) is routed on the architectures of its entry there
+    (``fwd_keep_pipe`` and ``fwd_layout_keep_pipe`` not on sm_103a,
+    ``fwd_layout_flush_pipe`` on sm_103a only), built for those it is routed
+    on, and launches as its base (128 threads, the same arguments): on
+    sm_100a and sm_103a ``fwd_pipe``'s grid rule (``fwd_layout_xef_pipe``,
+    ``fwd_layout_znp2_pipe`` and ``fwd_layout_flush_pipe``:
+    ``fwd_layout_pipe``'s, which is ``fwd_pipe``'s there), both cuts, keyed
+    by the record's architectures;
     on sm_107a ``fwd_keep_pipe_packed`` ``fwd_pipe_packed``'s
     (packed rows only, no cut of rows not read as packed) and
     ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe`` that rule with the cut of
@@ -6996,7 +8129,7 @@ def test_new_pipelined_forward_records_keep_their_base_grid_rule():
     packed or not, but on sm_107a ``fwd_layout_pipe`` and
     ``fwd_layout_keep_pipe`` on rows read as packed only: their cut of other
     rows is not their base's)."""
-    for role, bases in NEW_PIPE_BASES.items():
+    for role, bases in {**NEW_PIPE_BASES, **FLUSH_PIPE_BASES}.items():
         for arch in loader.ARCHES:
             name = loader.ROUTES[arch].get(role)
             assert (name is not None) == (arch in bases), (role, arch)
@@ -7392,7 +8525,7 @@ PIPE_GRID_LAYOUTS = (
     "one_token",
 )
 PIPE_GRID_HEADS = 47
-PIPE_GRID_ROLES = ("pipe", *NEW_PIPE_ROLES)
+PIPE_GRID_ROLES = ("pipe", *NEW_PIPE_ROLES, *FLUSH_ROLES)
 
 
 def _pipe_grid_tokens(arch: str, sm_count: int, role: str | None = None) -> list[int]:

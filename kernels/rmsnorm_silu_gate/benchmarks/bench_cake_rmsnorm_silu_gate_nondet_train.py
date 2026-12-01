@@ -43,8 +43,10 @@ non-deterministic forward of packed rows (the benchmark's inputs) runs its
 32-lane tiny forward up to 4 rows per SM on SM100 and 12 on SM103, its tiny
 forward from there up to 36 rows per SM on SM100 and SM103 and up to 65 on
 SM107, and past that its mid, long, extra-long or pipelined forward (its copy
-of the deterministic forward) by bands of rows per SM
-(``cake_jit.FORWARD_BANDS``).
+of the deterministic forward; since version 0.2.21 in some bands of SM100 and
+SM103 the deterministic package's forward build with that package's gate) by
+bands of rows per SM (``cake_jit.FORWARD_BANDS``; since version 0.2.21 on
+SM103 ``cake_jit.PACKED_CONT_FORWARD_BANDS``).
 Its backward runs one CTA or one cluster of 16 CTAs for few rows, else one
 kernel by bands of rows per SM (``cake_jit.BACKWARD_BANDS``).  A BF16 weight
 gradient (the one timed here) runs the solo backward (one CTA, the bits of the

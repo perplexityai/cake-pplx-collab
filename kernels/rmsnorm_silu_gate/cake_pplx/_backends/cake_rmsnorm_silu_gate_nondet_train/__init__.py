@@ -409,7 +409,7 @@ band's weight gradient was the same bits in the two runs of 0.2.20 in
 on sm_107a, and every output of a call in the fused band passed its accuracy
 against the float64 reference (52, 52 and 54 cases).  Every other call kept
 0.2.19's bits.
-Version 0.2.21 adds two programs and changes host tables of sm_100a and
+Version 0.2.21 adds five programs and changes host tables of sm_100a and
 sm_103a only (every sm_107a table, the bands of a BF16 weight gradient and
 those of a call without the weight gradient are 0.2.20's, and the
 deterministic package is that of 0.2.20).  On sm_100a and sm_103a an FP32
@@ -424,17 +424,30 @@ longer repeats bit for bit: its last bits may vary from run to run, and the
 call alerts under ``torch.use_deterministic_algorithms(True)``; ``dx`` and
 ``dz`` are the fused backward's bits, which can differ in their last bits
 from 0.2.20's.  The static backward stays routed on sm_100a and sm_103a,
-and no band runs it.  On sm_100a a gate of more than one head sliced from a
-projection (``cake_jit.PROJECTION_FORWARD_BANDS``) runs, past 579 and up to
-599 rows per SM, ``fwd_layout_xef_pipe``, where 0.2.20 ran the extra-long
-forward: ``fwd_layout_pipe``'s build with ``z`` loaded with the L2's default
-policy in place of ``evict_first`` (``x`` keeps ``evict_first``), which
-changes no value, so it gives ``fwd_pipe``'s bits, and ``y`` can differ
-there from 0.2.20's in its last bits (the programs associate a row's sum of
-squares differently).  Every other call runs the program of 0.2.20.  A
-measurement against 0.2.19 on the same GPU (B200 and GB300, two runs) chose
-both bands (the comments of ``cake_jit.BACKWARD_BANDS`` and
-``cake_jit.PROJECTION_FORWARD_BANDS``).
+and no band runs it.  The forward routes rows by a refined class
+(``cake_jit.forward_class``: packed rows by whether ``x`` or ``z`` is
+broadcast over more than one token, other rows by the class of
+``cake_jit.forward_layout`` refined by form and heads), whose tables
+(``cake_jit.PACKED_LAYOUT_FORWARD_BANDS``, ``cake_jit.LAYOUT_FORWARD_BANDS``;
+a class without an entry runs its parent's, ``cake_jit.LAYOUT_PARENT``) move
+forward bands on sm_100a and sm_103a (the README's "What moved") to
+``fwd_layout_xef_pipe`` and ``fwd_layout_znp2_pipe`` (``fwd_layout_pipe``'s
+builds with ``z`` loaded with the L2's default policy, in every row block or
+in those of the first half of the rows; ``x`` keeps ``evict_first``), which
+change no value, so they give ``fwd_pipe``'s bits, to ``fwd_layout_pipe``,
+and to ``fwd_flush_pipe`` (sm_100a, sm_103a) and ``fwd_layout_flush_pipe``
+(sm_103a), builds of the deterministic package's forward of packed rows and
+of rows of any layout with that package's gate, which give its bits: ``y``
+is +-0 there where ``z`` is about -87.34 or below.  Where a moved band runs,
+``y`` can differ from 0.2.20's in its last bits (the programs associate a
+row's sum of squares differently).  Every other call runs the program of
+0.2.20.  A measurement against 0.2.19 on the same GPU (B200 and GB300, two
+runs) chose the fused band of an FP32 weight gradient (the comment of
+``cake_jit.BACKWARD_BANDS``); every moved forward band was chosen by a
+measurement against 0.2.20 on the same GPU (B200, GB300; two runs) where no
+op whose programs differ from 0.2.20's was slower than 0.2.20's beyond
+noise, closing calls where 0.2.20 was slower than the deterministic package
+(the comments of the forward tables of ``cake_jit``).
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)
@@ -447,9 +460,12 @@ sm_100a and sm_103a, where the measurement that chose its fused band
 The forward computes ``rstd`` with ``rsqrt.approx`` and the SiLU gate with
 ``ex2.approx`` and ``rcp.approx`` (the deterministic forward's split gate:
 the reciprocal of a scaled ``1 + e``, a nonzero sigmoid down to where
-``ex2.approx`` overflows, ``z`` about -88.72), rounding ``y`` to BF16 once;
-its bits are the deterministic package's only from the pipelined forwards
-where that package's gate does not flush.  Each forward program's arithmetic is fixed,
+``ex2.approx`` overflows, ``z`` about -88.72; since version 0.2.21 but in
+``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``, which take that package's
+own gate, -0 where ``z`` is about -87.34 or below), rounding ``y`` to BF16
+once; its bits are the deterministic package's only from the pipelined
+forwards where that package's gate does not flush, and from
+``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``.  Each forward program's arithmetic is fixed,
 but the programs may associate a row's sum of squares differently (the row
 count and the SM count pick the program), so ``y`` repeats bit for bit for the
 same inputs on the same device.  Each backward program repeats ``dx`` and
@@ -679,12 +695,16 @@ Host design (the input layout rules are the deterministic package's):
 - Grids (``cake_jit.module_for_rows`` picks the module from the rows and the
   device's SM count, the forward's by the bands of rows per SM of
   ``cake_jit.FORWARD_BANDS`` where ``x`` and ``z`` hold packed rows, row ``n``
-  at element ``128 n``, else of the table of the rows' class
-  (``cake_jit.forward_layout``): ``cake_jit.PROJECTION_FORWARD_BANDS`` where
+  at element ``128 n`` (since version 0.2.21 the table of their packed class,
+  ``cake_jit.PACKED_LAYOUT_FORWARD_BANDS``, where it has the architecture),
+  else of the table of the rows' class (``cake_jit.forward_layout``; since
+  version 0.2.21 the table of its refined class, ``cake_jit.forward_class``,
+  where it has the architecture, else its parent's,
+  ``cake_jit.LAYOUT_PARENT``): ``cake_jit.PROJECTION_FORWARD_BANDS`` where
   ``x`` holds packed rows of more than one head and ``z`` the gate columns of
   a wider projection, and on an architecture with a table of the class
   (``cake_jit.LAYOUT_FORWARD_BANDS``) ``cake_jit.HEAD_MAJOR_FORWARD_BANDS``
-  where ``x`` and ``z`` are head-major (sm_107a),
+  where ``x`` and ``z`` are head-major (sm_103a, sm_107a),
   ``cake_jit.SLICED_FORWARD_BANDS`` where the rows are whole tokens of wider
   tensors of one head (packed ``z`` or packed ``x``; sm_100a, sm_103a),
   ``cake_jit.SLICED_HEADS_FORWARD_BANDS`` where they are of more heads
@@ -729,13 +749,18 @@ Host design (the input layout rules are the deterministic package's):
   ``_kernel_view``), the long forward (3 CTAs per SM, at most 6 blocks of 32
   rows each; sm_100a), the extra-long forward (the long forward whose thread
   0 also warms the CTA's next block in L2) and the pipelined forwards (the
-  deterministic package's forward programs with a gate that does not flush:
+  deterministic package's forward programs with a gate that does not flush,
+  and since version 0.2.21 ``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``
+  with that package's own gate:
   the mid forward's schedule and L2 prefetches with the L2 ``evict_first``
   policy on the loads of x and z, or the L2's default policy in
   ``fwd_keep_pipe``, ``fwd_keep_pipe_packed`` and ``fwd_layout_keep_pipe``
-  and on the loads of z alone in ``fwd_layout_xef_pipe`` (sm_100a), and in
-  ``fwd_layout_pipe``, ``fwd_layout_keep_pipe`` and ``fwd_layout_xef_pipe``
-  the L2 prefetches of rows of any layout by their layout; one CTA per block
+  and on the loads of z alone in ``fwd_layout_xef_pipe`` and, in the row
+  blocks of the first half of the rows, ``fwd_layout_znp2_pipe`` (sm_100a,
+  sm_103a), and in ``fwd_layout_pipe``, ``fwd_layout_keep_pipe``,
+  ``fwd_layout_xef_pipe``, ``fwd_layout_znp2_pipe`` and
+  ``fwd_layout_flush_pipe`` the L2 prefetches of rows of any layout by their
+  layout; one CTA per block
   below that package's
   cut of rows per SM of the architecture and whole waves from there, their
   records' ``persistent_from_rows_per_sm``, and in a program of rows of any
@@ -745,7 +770,9 @@ Host design (the input layout rules are the deterministic package's):
   ``fwd_keep_pipe_packed`` read packed rows only).  The bands past the tiny
   forwards' (packed rows; measured with the pipelined forwards' grid of
   0.2.13, one CTA per block below 8192 rows per SM, but those of version
-  0.2.17, measured with its grids): on sm_100a ``fwd_keep_pipe`` up to 85 rows
+  0.2.17, measured with its grids; these and the bands below are version
+  0.2.20's, of which version 0.2.21 moves some on sm_100a and sm_103a, the
+  README's "What moved"): on sm_100a ``fwd_keep_pipe`` up to 85 rows
   per SM, the mid forward up to 160, the long forward up to 400, the
   extra-long forward up to 520 and the pipelined forward past it (to version
   0.2.16 up to 6500, and the mid forward past it); on sm_103a the mid forward
@@ -755,7 +782,7 @@ Host design (the input layout rules are the deterministic package's):
   up to 8192 and ``fwd_keep_pipe_packed`` past it.  Past the short forward's,
   for a gate of more than one head sliced from a projection: on sm_100a the
   mid forward up to 140, the long forward up to 400, the extra-long forward up
-  to 579, ``fwd_layout_xef_pipe`` up to 599, ``fwd_layout_pipe`` up to 2000,
+  to 599, ``fwd_layout_pipe`` up to 2000,
   ``fwd_layout_keep_pipe`` up to 3000
   and the plain forward past it; on sm_103a the mid forward up to 250, the
   extra-long forward up to 623, ``fwd_layout_pipe`` up to 2000 and the plain
@@ -906,7 +933,7 @@ from .cake_jit import (
     backward_ctas,
     current_raw_stream,
     device_sm_count,
-    forward_layout,
+    forward_class,
     module_for_rows,
     nodw_module,
     workspace_bytes,
@@ -1252,15 +1279,12 @@ def _forward(
         and (z_tok == 0 or z_tok == packed_tok)
     )
     sms = device_sm_count(index)
-    # rows that are not packed run the table of their layout's class: the
-    # gate columns of a wider projection of more than one head, head-major
-    # rows, whole-token rows of wider tensors, the other classes of
-    # forward_layout, or another layout
-    layout = (
-        None
-        if packed
-        else forward_layout(tokens, heads, x_tok, x_head, z_tok, z_head)
-    )
+    # the rows run the table of their refined class (forward_class): packed
+    # rows by a broadcast over tokens, other rows by the class of their
+    # layout (the gate columns of a wider projection of more than one head,
+    # head-major rows, whole-token rows of wider tensors, the other classes
+    # of forward_layout, or another layout) refined by form and heads
+    layout = forward_class(tokens, heads, x_tok, x_head, z_tok, z_head, packed)
     name = module_for_rows(arch, "fwd", rows, sms, packed=packed, layout=layout)
     if packed and (x_tok == 0 or z_tok == 0) and rows != heads:
         # x or z broadcast over more than one token

@@ -175,7 +175,7 @@ A weight gradient in a **fused band** adds each CTA's FP32 column sums into FP32
 | Name | Signature | Inputs | Returns / notes |
 |---|---|---|---|
 | `cake_rmsnorm_silu_gate_nondet` | `(x, z, weight, eps=1e-6)` | As above | Autograd. Saves `x`, `z` and `weight`. The backward alerts for a BF16 `dw` where the fused backward runs (not on the fused band's packed rows from the long cut). |
-| `cake_rmsnorm_silu_gate_nondet_train_forward` | `(x, z, weight, eps=1e-6, *, out=None)` | As above | Returns BF16 `y`. Repeats for the same inputs on the same device, but the bits can differ between row bands and from det. Never alerts. |
+| `cake_rmsnorm_silu_gate_nondet_train_forward` | `(x, z, weight, eps=1e-6, *, out=None)` | As above | Returns BF16 `y`. Repeats for the same inputs on the same device, but the bits can differ between row bands and from det. Since version 0.2.21, some row bands on SM100 and SM103 run builds of the det forward (`fwd_flush_pipe`, `fwd_layout_flush_pipe`); there the gate is -0 for finite `z` below about -87.3, as in det. Never alerts. |
 | `cake_rmsnorm_silu_gate_nondet_train_backward` | `(grad_out, x, z, weight, eps=1e-6, *, grad_x=None, grad_z=None, grad_weight=None, accumulate_grad_weight=False, compute_grad_weight=True, workspace=None)` | As det; `workspace` is a zero-filled `torch.uint8` buffer from the nondet factory | Returns `(grad_x, grad_z, grad_weight)`. One kernel is chosen by rows, SM count and `dw` dtype. Each kernel repeats `dx`/`dz` bit for bit; their last bits can differ between row bands. The package tests hold every output to the error of the PyTorch BF16 naive implementation (against float64, 32 random draws). Under deterministic algorithms, a call that computes `dw` with a fused backward (a BF16 `dw`, or an FP32 `dw` on SM100 and SM103) raises `RuntimeError` just before launch (`UserWarning` with `warn_only`). The check runs at CUDA Graph capture, not at replay. `compute_grad_weight=False` never alerts. It gives the `dx` and `dz` bits of the call with a BF16 `dw`, except on SM100 and SM103 for packed rows (and a single token) up to 128 rows per SM and on SM107 from 257 to 2000 rows per SM, where it gives the repeatable backward's bits. A det FP32 workspace raises `ValueError`. |
 
 Other public names:
@@ -187,7 +187,7 @@ Other public names:
 
 **Options and environment.** All controls are keywords. This family has no environment variables of its own. Without a workspace, the nondet backward keeps one buffer per device, stream and backward kernel that uses one (a backward without the weight gradient uses none in the one-cluster bands, on SM100 and SM103 on packed rows up to 128 rows per SM, and where it runs the strided program: on SM100 in the fused band up to 512 rows per SM, on SM103 up to 448, and on SM107 in every band but where the look-ahead program runs). It also keeps a reserve of 64 zero-filled buffers per device for CUDA Graph capture (about 1.8 MiB on SM100/SM103 and 2.2 MiB on SM107).
 
-**Cross-family.** None. The det and nondet packages never run each other's kernels, and each refuses the other's workspace (det FP32 vs nondet uint8) with `ValueError`.
+**Cross-family.** None. Each package runs only its own builds and never calls the other. Since version 0.2.21, two nondet forward builds are compiled from the det forward's source under nondet names. Each package refuses the other's workspace (det FP32 vs nondet uint8) with `ValueError`.
 
 **Example.**
 
@@ -214,7 +214,7 @@ ya.backward(dy)  # xa.grad == dx, za.grad == dz, wa.grad == dw
 **Caveats.**
 
 - The normalized dimension is fixed at 128. Other dtypes or shapes raise `ValueError`.
-- Approximate FP32 rsqrt/ex2/rcp means `y` can differ from the correctly rounded FP32 formula by one BF16 ulp near rounding boundaries. In the det forward, the gate is -0 for finite `z` below about -87.3.
+- Approximate FP32 rsqrt/ex2/rcp means `y` can differ from the correctly rounded FP32 formula by one BF16 ulp near rounding boundaries. In the det forward, the gate is -0 for finite `z` below about -87.3. Since version 0.2.21, so is the gate of the nondet forward in the row bands that run builds of the det forward (on SM100 and SM103); elsewhere the nondet gate does not flush to 0 where the FP32 sigmoid is a nonzero subnormal.
 - The default weight gradient is BF16. For FP32 main-grad accumulation, pass an FP32 `grad_weight`, optionally with `accumulate_grad_weight=True`.
 - A workspace that did not come from the factory, or that anything else wrote to, must be reset before its next backward. Use one buffer per concurrently running stream.
 

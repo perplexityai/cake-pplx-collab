@@ -17,18 +17,24 @@ Stall regression of the Cake SiLU-gated RMSNorm training forward and the
 non-deterministic (``nondet``) backward beside a kernel resident
 on another stream (the concurrent-launch contract).
 
-The forward runs the program of its architecture's band of rows per SM:
-of ``FORWARD_BANDS`` where ``x`` and ``z`` hold packed rows (row ``n`` at
-element ``128 n``, fewer than ``PACKED_ROWS`` rows), else of the table of
-the rows' class (``forward_layout``): ``PROJECTION_FORWARD_BANDS`` where
-``x`` holds packed rows of more than one head and ``z`` the gate columns of
-a wider projection, ``HEAD_MAJOR_FORWARD_BANDS`` for head-major rows on
-SM107, ``SLICED_HEADS_FORWARD_BANDS`` for whole-token rows of more than one
-head (``x`` and ``z`` both sliced from wider projections of at least 4
-heads), and ``STRIDED_FORWARD_BANDS`` for other rows (head-major rows on
-SM100 and SM103, and a broadcast over tokens that its band of packed rows
-does not run, below); the other class tables of the package
-(``LAYOUT_FORWARD_BANDS``) run no layout of this file.
+The forward runs the program of its architecture's band of rows per SM in
+the table of the rows' class (``forward_class``, since version 0.2.21):
+packed rows (row ``n`` at element ``128 n``, fewer than ``PACKED_ROWS``
+rows) the table of their class (``PACKED_LAYOUT_FORWARD_BANDS``) where the
+architecture has one, else ``FORWARD_BANDS``; other rows the table of their
+refined class (``LAYOUT_FORWARD_BANDS``) where the architecture has one,
+else the table of its parent class (``LAYOUT_PARENT``):
+``PROJECTION_FORWARD_BANDS`` where ``x`` holds packed rows of more than one
+head and ``z`` the gate columns of a wider projection,
+``HEAD_MAJOR_FORWARD_BANDS`` for head-major rows on SM103 and SM107,
+``SLICED_HEADS_FORWARD_BANDS`` for whole-token rows of more than one head
+(``x`` and ``z`` both sliced from wider projections of at least 4 heads),
+else ``STRIDED_FORWARD_BANDS`` (head-major rows on SM100, and a broadcast
+over tokens that its band of packed rows does not run, below).  The rows of
+this file's layouts have 16 heads or more (``REFINE_MIN_HEADS``), so a gate
+sliced from a projection and ``x`` and ``z`` both sliced are of their
+``_hi`` classes (``FORWARD_LAYOUT_CLASSES``); the other class tables of the
+package run no layout of this file.
 The plain forward
 launches a grid of independent
 CTAs, one 64-thread CTA per block of 8 rows.  Packed rows up to 4 rows per SM
@@ -45,9 +51,13 @@ programs with a gate that does not flush: ``fwd_pipe``, ``fwd_pipe_packed``
 of packed rows on SM107, ``fwd_keep_pipe`` on SM100 and
 ``fwd_keep_pipe_packed`` on SM107 with ``x`` and ``z`` loaded with the L2's
 default policy, ``fwd_layout_pipe`` with the per-layout L2 prefetch walk,
-``fwd_layout_keep_pipe`` with both, on SM100 and SM107, and
-``fwd_layout_xef_pipe`` on SM100, ``fwd_layout_pipe`` with ``z`` loaded with
-the L2's default policy) launch one
+``fwd_layout_keep_pipe`` with both, on SM100 and SM107, since version
+0.2.21 ``fwd_layout_xef_pipe`` and ``fwd_layout_znp2_pipe`` on SM100 and
+SM103, ``fwd_layout_pipe`` with ``z`` loaded with the L2's default policy in
+every row block or in the row blocks of the first half of the rows, and the
+deterministic package's own forward builds, ``fwd_flush_pipe`` of packed
+rows on SM100 and SM103 and ``fwd_layout_flush_pipe`` on SM103, with the
+grid rules of ``fwd_pipe`` and ``fwd_layout_pipe``) launch one
 128-thread CTA per block of 16 rows below the deterministic package's cut of
 rows per SM and from there whole waves of 6 CTAs per SM that each walk at
 most 2 blocks (the cut of the architecture: on rows the kernel reads as
@@ -72,8 +82,7 @@ and the band of ``STRIDED_FORWARD_BANDS`` where its band runs a forward of
 packed rows at their linear offsets (a tiny forward, ``fwd_pipe_packed`` or
 ``fwd_keep_pipe_packed``).  Projection rows (of more than one head) on SM100
 run the mid forward up to 140 rows per SM, the long forward up to 400, the
-extra-long forward up to 579 (version 0.2.20: 599), ``fwd_layout_xef_pipe``
-up to 599 (since version 0.2.21), ``fwd_layout_pipe`` up to 2000,
+extra-long forward up to 599, ``fwd_layout_pipe`` up to 2000,
 ``fwd_layout_keep_pipe`` up to 3000 and the plain forward past it; on SM103
 the mid forward up to 250, the extra-long forward up to 623,
 ``fwd_layout_pipe`` up to 2000 and the plain forward past it; on SM107
@@ -90,7 +99,12 @@ rows of more than one head (``SLICED_HEADS_FORWARD_BANDS``, version 0.2.20)
 run those bands but on SM100 the extra-long forward up to 600 and
 ``fwd_layout_pipe`` from 601 to 2000 rows per SM, on SM103 the extra-long
 forward up to 630 and ``fwd_layout_pipe`` from 631 to 1850, and on SM107
-``fwd_layout_pipe`` from 481 to 1001.
+``fwd_layout_pipe`` from 481 to 1001.  These are version 0.2.20's bands.
+Since version 0.2.21 the tables of the classes of this file's layouts move
+some of them on SM100 and SM103 to ``fwd_flush_pipe``,
+``fwd_layout_flush_pipe``, ``fwd_layout_xef_pipe``, ``fwd_layout_znp2_pipe``
+or ``fwd_layout_pipe`` (the README's "What moved"); SM107 keeps them.  The
+tests read every band from the registry's tables.
 
 The backward runs the program of its architecture's ``BACKWARD_BANDS`` band
 of the weight gradient's dtype (a call without a weight gradient takes the
@@ -1568,24 +1582,27 @@ def test_repeatable_backward_long_role_slows_in_proportion_to_the_sms_held(
 FORWARD_EDGES = ("band_first", "first", "last", "band_last")
 FORWARD_LAYOUTS = ("packed", "both_sliced", "projection", "head_major")
 # The class of the rows of each layout of ``_inputs`` (with more than one
-# token, head-major with more than one head and both-sliced with at least
-# SLICED_MIN_HEADS: ``H``, or 4 at "cut") as the host routes them: "packed"
-# for packed rows, else ``forward_layout``'s class.
+# token, of ``H`` heads, or 16 at "cut") as the host routes them
+# (``forward_class``, since version 0.2.21): packed rows PACKED_CONT_LAYOUT,
+# ``x`` and ``z`` broadcast over tokens PACKED_BCAST_LAYOUT, ``x`` and ``z``
+# both sliced and a gate sliced from a projection twice the row wide their
+# ``_hi`` classes (from REFINE_MIN_HEADS heads), head-major rows
+# HEAD_MAJOR_LAYOUT.
 FORWARD_LAYOUT_CLASSES = {
-    "packed": "packed",
-    "broadcast": "packed",
-    "both_sliced": loader.SLICED_HEADS_LAYOUT,
-    "projection": loader.PROJECTION_LAYOUT,
+    "packed": loader.PACKED_CONT_LAYOUT,
+    "broadcast": loader.PACKED_BCAST_LAYOUT,
+    "both_sliced": loader.SLICED_HEADS_BOTH_HI_LAYOUT,
+    "projection": loader.PROJECTION_W2_HI_LAYOUT,
     "head_major": loader.HEAD_MAJOR_LAYOUT,
 }
 
 
 def _rows_class(x: torch.Tensor, z: torch.Tensor) -> str | None:
-    """The class of a forward's rows as the host routes them, from the token
-    and head strides of ``[T, H, 128]`` ``x`` and ``z`` as the kernels get
-    them (a single token's passed as 0, a single head's as 128): "packed"
-    where both head strides are 128 and both token strides 0 or ``H * 128``,
-    else ``loader.forward_layout``'s class."""
+    """The class of a forward's rows as the host routes them
+    (``loader.forward_class``), from the token and head strides of
+    ``[T, H, 128]`` ``x`` and ``z`` as the kernels get them (a single token's
+    passed as 0, a single head's as 128): packed rows where both head strides
+    are 128 and both token strides 0 or ``H * 128``."""
     tokens, heads, _ = x.shape
 
     def strides(t):
@@ -1596,9 +1613,8 @@ def _rows_class(x: torch.Tensor, z: torch.Tensor) -> str | None:
 
     (x_tok, x_head), (z_tok, z_head) = strides(x), strides(z)
     row = heads * D
-    if x_head == D and z_head == D and x_tok in (0, row) and z_tok in (0, row):
-        return "packed"
-    return loader.forward_layout(tokens, heads, x_tok, x_head, z_tok, z_head)
+    packed = x_head == D and z_head == D and x_tok in (0, row) and z_tok in (0, row)
+    return loader.forward_class(tokens, heads, x_tok, x_head, z_tok, z_head, packed)
 
 
 def _broadcast_bands(
@@ -1621,21 +1637,27 @@ def _broadcast_bands(
 
 def _forward_bands(layout: str) -> dict:
     """The forward bands the rows of ``layout`` run by, by architecture:
-    ``FORWARD_BANDS`` for packed rows, and for rows broadcast over tokens as
-    such a call runs them (``_broadcast_bands``; its pipelined forward reads
-    the token stride), else the table of the layout's class
-    (``FORWARD_LAYOUT_CLASSES``, ``LAYOUT_FORWARD_BANDS``) where the
-    architecture has one, else ``STRIDED_FORWARD_BANDS``."""
-    if layout == "packed":
-        return loader.FORWARD_BANDS
-    if layout == "broadcast":
-        return {
-            arch: _broadcast_bands(bands)
+    for packed rows the table of their class (``FORWARD_LAYOUT_CLASSES``,
+    ``PACKED_LAYOUT_FORWARD_BANDS``) where the architecture has one, else
+    ``FORWARD_BANDS``, and for rows broadcast over tokens as such a call runs
+    them (``_broadcast_bands``; its pipelined forward reads the token
+    stride); else the table of the layout's class (``LAYOUT_FORWARD_BANDS``)
+    where the architecture has one, else its parent class's
+    (``LAYOUT_PARENT``), else ``STRIDED_FORWARD_BANDS``."""
+    layout_class = FORWARD_LAYOUT_CLASSES[layout]
+    if layout in ("packed", "broadcast"):
+        packed = loader.PACKED_LAYOUT_FORWARD_BANDS.get(layout_class, {})
+        tables = {
+            arch: packed.get(arch) or bands
             for arch, bands in loader.FORWARD_BANDS.items()
         }
-    tables = loader.LAYOUT_FORWARD_BANDS.get(FORWARD_LAYOUT_CLASSES[layout], {})
+        if layout == "packed":
+            return tables
+        return {arch: _broadcast_bands(bands) for arch, bands in tables.items()}
+    tables = loader.LAYOUT_FORWARD_BANDS.get(layout_class, {})
+    parent = loader.LAYOUT_FORWARD_BANDS.get(loader.LAYOUT_PARENT.get(layout_class), {})
     return {
-        arch: tables.get(arch) or bands
+        arch: tables.get(arch) or parent.get(arch) or bands
         for arch, bands in loader.STRIDED_FORWARD_BANDS.items()
     }
 
@@ -1647,13 +1669,14 @@ def _forward_module(arch: str, rows: int, sms: int, layout: str) -> str:
     ``fwd_keep_pipe`` and the module of other rows (``packed=False``, no
     layout) in the place of a forward of packed rows at their linear offsets
     (a tiny forward, ``fwd_pipe_packed``, ``fwd_keep_pipe_packed``), else
-    ``module_for_rows``' module with ``layout`` the layout's class."""
+    ``module_for_rows``' module with ``layout`` the layout's class
+    (``FORWARD_LAYOUT_CLASSES``, packed rows' too)."""
+    layout_class = FORWARD_LAYOUT_CLASSES[layout]
     if layout not in ("packed", "broadcast"):
-        layout_class = FORWARD_LAYOUT_CLASSES[layout]
         return loader.module_for_rows(
             arch, "fwd", rows, sms, packed=False, layout=layout_class
         )
-    name = loader.module_for_rows(arch, "fwd", rows, sms)
+    name = loader.module_for_rows(arch, "fwd", rows, sms, layout=layout_class)
     if layout == "packed":
         return name
     role = loader.MODULES[name]["role"]
@@ -1852,7 +1875,7 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # "band_last"; the last band has no last), at the probes of the
 # deterministic package's own test, the most whole blocks per slot below the
 # cut ("below"), the fewest whole waves at or above it ("first") and four times
-# that ("last"), and at the cut itself ("cut": tokens of one head, of 4 heads
+# that ("last"), and at the cut itself ("cut": tokens of one head, of 16 heads
 # of projection, head-major and both-sliced rows, so that the rows are exactly
 # the cut times the SMs, the first row count of whole waves).  The cut is the
 # record's
@@ -1889,9 +1912,7 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # whole waves.  On projection rows "last" runs in the band of
 # ``fwd_layout_keep_pipe`` on sm_100a (2001 to 3000); the bands of
 # ``fwd_layout_pipe`` (sm_100a 600 to 2000, sm_103a 624 to 2000) lie past the
-# cut and hold their first and last rows only, so does the band of
-# ``fwd_layout_xef_pipe`` (sm_100a 580 to 599, since version 0.2.21), and so
-# does its band of
+# cut and hold their first and last rows only, and so does its band of
 # ``both_sliced`` rows on sm_100a and sm_103a (601 to 2000 and 631 to 1850:
 # past "first", 576 rows per SM, and below "last", 2304), while on sm_107a
 # that band (481 to 1001) holds "first" too; on sm_107a
@@ -1903,13 +1924,16 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 # only.  On head-major rows (sm_107a) the band of ``fwd_layout_keep_pipe`` (60
 # to 100) holds its first and last rows only, and no band runs
 # ``fwd_layout_pipe``.  A probe outside the band skips.
+# The rows per SM above are version 0.2.20's bands; since version 0.2.21
+# the rows run the tables of their refined classes (``_forward_bands``), and
+# an edge outside its band skips.
 PIPELINED_FORWARD_EDGES = ("band_first", "band_last", "below", "first", "last", "cut")
 PIPELINED_FORWARD_LAYOUTS = (*FORWARD_LAYOUTS, "broadcast")
 # The pipelined forwards and the role of the deterministic package's program
-# each is built from, whose grid rule it takes: ``fwd_pipe`` and
-# ``fwd_layout_pipe`` on sm_100a and sm_103a and ``fwd_keep_pipe``,
-# ``fwd_layout_keep_pipe`` and ``fwd_layout_xef_pipe`` (since version 0.2.21)
-# on sm_100a that package's forward of rows of any
+# each is built from, whose grid rule it takes: ``fwd_pipe``,
+# ``fwd_layout_pipe`` and, since version 0.2.21, ``fwd_layout_xef_pipe`` and
+# ``fwd_layout_znp2_pipe`` on sm_100a and sm_103a and ``fwd_keep_pipe`` and
+# ``fwd_layout_keep_pipe`` on sm_100a that package's forward of rows of any
 # layout (``fwd``), on sm_107a ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe``
 # its sm_107a forward of rows of any layout (``fwd``) and ``fwd_pipe_packed``
 # and ``fwd_keep_pipe_packed`` its sm_107a forward of packed rows
@@ -1920,18 +1944,17 @@ _PIPELINED_COUNTERPARTS = {
     "fwd_layout_pipe": "fwd",
     "fwd_layout_keep_pipe": "fwd",
     "fwd_layout_xef_pipe": "fwd",
+    "fwd_layout_znp2_pipe": "fwd",
     "fwd_pipe_packed": "fwd_packed",
     "fwd_keep_pipe_packed": "fwd_packed",
 }
-# Heads of the tokens of the "cut" probe: one, but 4 for head-major rows,
-# whose one-head rows are packed, for projection rows, whose one-head rows
-# are whole-token rows of one head (SLICED_FORWARD_BANDS where the
-# architecture has it, else STRIDED_FORWARD_BANDS), and for ``x`` and ``z``
-# both sliced, whose rows of fewer than SLICED_MIN_HEADS (4) heads are of
-# another class (SLICED_FEW_LAYOUT of 2 heads, SLICED_FEW3_LAYOUT of 3, none of
-# one; 4 divides
-# 148, 152 and 212 SMs).
-_CUT_HEADS = {"head_major": 4, "projection": 4, "both_sliced": 4}
+# Heads of the tokens of the "cut" edge: one, but 16 (REFINE_MIN_HEADS) for
+# head-major rows, whose one-head rows are packed, for projection rows, whose
+# one-head rows are whole-token rows of one head, and for ``x`` and ``z``
+# both sliced, whose rows of fewer heads are of other classes: 16 heads keep
+# the class of the rows of ``H`` heads (``FORWARD_LAYOUT_CLASSES``; every cut
+# is a multiple of 4 rows per SM, and 4 divides 148, 152, 212 and 216 SMs).
+_CUT_HEADS = {"head_major": 16, "projection": 16, "both_sliced": 16}
 
 
 def _pipelined_cases() -> list:
