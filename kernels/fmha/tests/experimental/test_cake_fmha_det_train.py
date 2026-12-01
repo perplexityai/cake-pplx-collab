@@ -1,0 +1,693 @@
+"""
+Copyright (c) 2026, NVIDIA CORPORATION.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Backend suite of the Cake deterministic (``det``) dense multi-head attention backward package
+(``cake_pplx._backends.cake_fmha_det_train``, the backend of ``cake_pplx.cake_fmha_det_train``): head dimension 64 or
+128, any head count, query and key lengths multiples of 128, causal (top-left, ``Sq == Skv``) or not, on SM100, SM103
+and SM107.  The package promises bits: for the same inputs, shape, mask and scale on one GPU architecture and build,
+``dq``, ``dk`` and ``dv`` are bitwise identical from run to run, on every route and every workspace path.
+
+Without a device: the registry (the deterministic records of the preprocess and the two main kernels, their argument
+plans with the turn words, the work ticket and the ticket sections; the postprocess and one-launch records of the
+non-deterministic package), the routing table and its host sequences, the route of a call (``variant`` and
+``fused_record`` are the non-deterministic package's without its split route), the release-form rule of the 1-CTA
+main kernel, the ticket sections (``det_sections``), the workspace sizes, the stage launchers' positional launch of
+every record (the FFI arguments and grid), the build manifest, and no environment read.
+
+On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
+every variant and of the one-launch route; the bits of every route the same over twenty calls in one process and in a
+second process, through the host sequence, ``run_with_workspace`` and the stage launchers, on a side stream, in a
+CUDA-graph replay, under ``torch.use_deterministic_algorithms(True)``, with the caching allocator's blocks poisoned,
+with one caller-owned turn workspace reused (it reads 0 after every call), and while another stream keeps the GPU
+busy; calls with more (head, batch) pairs or key blocks than SMs finish within a process timeout.
+
+The suite names its package once, through the shared alias helper, and imports nothing else from ``cake_pplx``.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from tests.cake.test_helpers.cake_fmha_naive import (
+    Case,
+    assert_backward_contract,
+    judge_draws,
+    judged_backward,
+    make_inputs,
+)
+from tests.cake.test_helpers.cake_package import cake_package
+
+pkg = cake_package("cake.cake_fmha_det_train")
+cake_backend = cake_package("cake.cake_fmha_det_train", "cake_backend")
+cake_jit = cake_package("cake.cake_fmha_det_train", "cake_jit")
+nondet_jit = cake_package("cake.cake_fmha_nondet_train", "cake_jit")
+
+PACKAGE_DIR = Path(cake_jit.__file__).resolve().parent
+PACKAGE_IMPORT = cake_jit.PACKAGE
+ARCHES = ("sm_100a", "sm_103a", "sm_107a")
+STAGES = ("bwd_pre", "bwd_main", "bwd_post", "bwd_fused")
+HEAD_DIMS = (128, 64)
+# (head dim, causal, pair) of every variant of RECORD_OF, in its order.
+VARIANTS = ((128, False, False), (128, True, False), (64, False, False), (64, True, False), (128, False, True), (128, True, True))
+VARIANT_IDS = ["d128", "d128_causal", "d64", "d64_causal", "d128_pair", "d128_pair_causal"]
+PAIR_MAINS = ("bwd_main_2cta", "bwd_main_2cta_causal")
+VERBATIM = (
+    "bwd_post",
+    "bwd_post_hd64",
+    "bwd_post_pair",
+    "bwd_fused",
+    "bwd_fused_hd64",
+    "bwd_fused_causal",
+    "bwd_fused_hd64_causal",
+)
+# The kernel parameters of the deterministic records, in order (before the grid).
+PRE_PLAN = ("O", "dO", "LSE", "LSE_log2", "dPsum", "dQ_accum", "dQ_turn", "dQ_ticket", "seqlen_q", "num_heads")
+MAIN_PLAN = (
+    "dQ_accum",
+    "dQ_turn",
+    "dQ_ticket",
+    "LSE_log2_gmem",
+    "dPsum_gmem",
+    "dK_gmem",
+    "dV_gmem",
+    "Q",
+    "K",
+    "V",
+    "dO",
+    "dK",
+    "dV",
+    "seqlen_q",
+    "seqlen_kv",
+    "softmax_scale",
+    "softmax_scale_log2",
+    "num_m_blocks",
+    "num_heads",
+    "det_wide_heads",
+    "det_wide_width",
+    "det_width",
+)
+# The bytes of a head's Q, dO and dQ accumulator rows one L2 section keeps (the kernels' rule).
+SECTION_BYTES = 50 * 2**20
+REPEATS = 20
+
+
+def _device_or_skip() -> torch.device:
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is not available")
+    capability = torch.cuda.get_device_capability(0)
+    if cake_backend.arch_for_capability(capability) is None:
+        pytest.skip(f"the package ships {ARCHES}; this device is {capability}")
+    if not (PACKAGE_DIR / "build.json").is_file():
+        pytest.skip("the package has no build.json yet (not exported)")
+    return torch.device("cuda:0")
+
+
+@pytest.fixture(scope="module")
+def device() -> torch.device:
+    dev = _device_or_skip()
+    # Build the local architecture's libraries before the first judged call.
+    for spec in cake_backend.specs_for_arch(cake_backend.device_arch(dev.index)):
+        spec.build_and_load()
+    return dev
+
+
+def _manifest_or_skip() -> dict:
+    path = PACKAGE_DIR / "build.json"
+    if not path.is_file():
+        pytest.skip("the package has no build.json yet (not exported)")
+    return json.loads(path.read_text())
+
+
+def _plan(name: str) -> tuple[str, ...]:
+    return tuple(key for kind, key in cake_jit.MODULES[name]["arg_plan"] if kind != "grid")
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Registry and routes (no device)
+
+
+@pytest.mark.cpu_only
+def test_registry_records_are_well_formed() -> None:
+    """Every record serves one stage on the three architectures with a plain launch; the deterministic records take
+    the turn words, the work ticket and (the main kernels) the ticket sections, then the key-block count (1-CTA) or the
+    pair count (2-CTA, clusters of two CTAs); the postprocess and one-launch records are the non-deterministic
+    package's records."""
+    assert set(cake_jit.MODULES) == {name for name in nondet_jit.MODULES if "qsplit" not in name}
+    for name, rec in cake_jit.MODULES.items():
+        assert rec["stage"] in STAGES, name
+        assert name == rec["stage"] or name.startswith(rec["stage"] + "_"), name
+        assert tuple(rec["arches"]) == ARCHES, name
+        assert rec["ffi_entry"] == "run", name
+        assert rec["launch"]["cooperative"] is False and rec["launch"]["use_pdl"] is False, name
+        assert [kind for kind, _ in rec["arg_plan"]][-3:] == ["grid", "grid", "grid"], name
+        assert rec["library"].startswith(cake_jit.LIBRARY_PREFIX + "_"), name
+        assert rec["kernel_symbol"] == "kernel_" + rec["library"], name
+    for name in ("bwd_pre", "bwd_pre_hd64"):
+        assert _plan(name) == PRE_PLAN, name
+    for name in ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_causal"):
+        assert _plan(name) == (*MAIN_PLAN, "det_kv_blocks"), name
+        assert tuple(cake_jit.MODULES[name]["launch"]["cluster"]) == (1, 1, 1), name
+    for name in PAIR_MAINS:
+        assert _plan(name) == (*MAIN_PLAN, "det_pairs"), name
+        assert tuple(cake_jit.MODULES[name]["launch"]["cluster"]) == (2, 1, 1), name
+    for name in VERBATIM:
+        mine, theirs = cake_jit.MODULES[name], nondet_jit.MODULES[name]
+        assert mine["library"][-20:] == theirs["library"][-20:], name
+        assert mine["arg_plan"] == theirs["arg_plan"] and mine["launch"] == theirs["launch"], name
+
+
+@pytest.mark.cpu_only
+def test_routing_table_names_three_records_per_variant() -> None:
+    """``RECORD_OF`` holds the six variants of the non-deterministic package without its split variants (and the
+    delayed release forms the registry ships, if any); a 2-CTA main stage goes with the pair-row postprocess and no
+    other; each host sequence runs its variant's records; no variant names a one-launch record."""
+    plain = [key for key in cake_jit.RECORD_OF if len(key) == 3]
+    assert plain == list(VARIANTS)
+    for key, (pre, main, post) in cake_jit.RECORD_OF.items():
+        stages = tuple(cake_jit.MODULES[name]["stage"] for name in (pre, main, post))
+        assert stages == ("bwd_pre", "bwd_main", "bwd_post"), key
+        assert (main in PAIR_MAINS) == (post == "bwd_post_pair"), key
+        if len(key) == 4:
+            assert key[2] is False and key[3] == "delayed", key
+        else:
+            assert (pre, main, post) == nondet_jit.RECORD_OF[key], key
+    assert set(cake_jit.SEQUENCES) == set(cake_jit.RECORD_OF)
+    for key, seq in cake_jit.SEQUENCES.items():
+        assert tuple(seq["records"]) == tuple(cake_jit.RECORD_OF[key]), key
+        assert tuple(seq["arches"]) == ARCHES, key
+    assert cake_jit.FUSED_OF == nondet_jit.FUSED_OF
+    used = {name for records in cake_jit.RECORD_OF.values() for name in records} | set(cake_jit.FUSED_OF.values())
+    assert used == set(cake_jit.MODULES)
+
+
+def _calls():
+    """A grid of calls over the route tables' bounds: (B, H, Sq, Skv) at both masks and head dimensions."""
+    lengths = (128, 256, 384, 512, 1024, 2048, 3072, 4096, 7936, 8192, 16384)
+    for B, H in ((1, 1), (1, 2), (1, 4), (1, 8), (2, 4), (1, 16), (1, 32), (4, 32), (1, 64), (1, 128), (2, 128)):
+        for Sq in lengths:
+            for Skv in lengths:
+                if 2 * Sq < Skv or Sq > 4 * Skv:
+                    continue
+                yield B, H, Sq, Skv
+
+
+@pytest.mark.cpu_only
+def test_the_route_of_a_call_is_the_nondet_route_without_the_split(monkeypatch) -> None:
+    """``fused_record`` and ``variant`` give every call the route of the non-deterministic package's tables with no
+    split piece (``QSPLIT_REGION`` empty): the same one-launch record, else the same 1-CTA or pair variant.  A call the
+    non-deterministic package splits takes the det one-launch route where its region holds it, else the pair or 1-CTA
+    route."""
+    monkeypatch.setattr(nondet_jit, "QSPLIT_REGION", {})
+    sms = 10**6  # one wave: the release-form rule keeps the immediate form
+    count = 0
+    for arch in ARCHES:
+        for D in HEAD_DIMS:
+            for causal in (False, True):
+                for B, H, Sq, Skv in _calls():
+                    if causal and Sq != Skv:
+                        continue
+                    count += 1
+                    det_fused = cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal)
+                    assert det_fused == nondet_jit.fused_record(arch, B, H, Sq, Skv, D, causal), (arch, D, causal, B, H, Sq, Skv)
+                    want = nondet_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
+                    got = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch, sms=sms)
+                    assert got == want, (arch, D, causal, B, H, Sq, Skv)
+    assert count > 1000
+
+
+@pytest.mark.cpu_only
+def test_the_release_form_rule(monkeypatch) -> None:
+    """A 1-CTA call of a (head dim, causal) with a delayed-form key in ``RECORD_OF`` takes it exactly when its main
+    grid ``(Skv / 128, H, B)`` holds more CTAs than ``DELAYED_RELEASE_WAVES`` waves of resident CTAs; the pair route
+    and the variants without a delayed form keep their keys."""
+    assert cake_jit.MAIN_CTAS_PER_SM >= 1 and cake_jit.DELAYED_RELEASE_WAVES >= 1
+    monkeypatch.setattr(cake_jit, "DELAYED", frozenset({(128, False)}))
+    sms = 148
+    limit = cake_jit.DELAYED_RELEASE_WAVES * cake_jit.MAIN_CTAS_PER_SM * sms
+    for B, H, S in ((1, 1, 1024), (1, 18, 8192), (1, 19, 8192), (2, 8, 8192), (4, 32, 8192)):
+        monkeypatch.setitem(cake_jit.PAIR_REGIONS, "sm_103a", {False: (), True: ()})
+        monkeypatch.setitem(cake_jit.PAIR_LEAST, "sm_103a", {False: None, True: None})
+        got = cake_jit.variant(128, False, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch="sm_103a", sms=sms)
+        ctas = B * H * (S // cake_jit.BLOCK)
+        assert got == ((128, False, False, "delayed") if ctas > limit else (128, False, False)), (B, H, S, got)
+        assert cake_jit.variant(128, True, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch="sm_103a", sms=sms) == (
+            128,
+            True,
+            False,
+        )
+    assert cake_jit.delayed_release(1, 1, (limit + 1) * cake_jit.BLOCK, sms)
+    assert not cake_jit.delayed_release(1, 1, limit * cake_jit.BLOCK, sms)
+
+
+def _sections(B: int, H: int, S: int, D: int) -> tuple[int, int, int]:
+    """The ticket sections by the kernels' rule, spelled here on its own."""
+    heads = B * H
+    fit = SECTION_BYTES // (8 * D * S)
+    most = 1
+    while most * 2 <= fit:
+        most *= 2
+    most = max(1, min(most, heads))
+    count = (heads + most - 1) // most
+    width = heads // count
+    wide = heads - width * count
+    return wide * (width + 1), width + 1, width
+
+
+@pytest.mark.cpu_only
+def test_the_ticket_sections() -> None:
+    """``det_sections`` splits the ``B * H`` heads into sections of at most G heads (G the largest power of two whose
+    rows fit the section budget), the wide sections first, no section more than one head wider than another."""
+    for B in (1, 2, 3, 4, 8):
+        for H in (1, 2, 3, 5, 8, 16, 32, 48, 64, 96, 128):
+            for S in (128, 256, 1024, 4096, 8192, 16384, 32768):
+                for D in HEAD_DIMS:
+                    got = cake_jit.det_sections(B, H, S, D)
+                    assert got == _sections(B, H, S, D), (B, H, S, D, got)
+                    wide_heads, wide_width, width = got
+                    assert wide_width == width + 1 and width >= 1
+                    assert wide_heads % wide_width == 0
+                    assert (B * H - wide_heads) % width == 0
+
+
+@pytest.mark.cpu_only
+def test_the_workspace_sizes() -> None:
+    """``dq_turn`` holds four int32 words per query tile of each (head, batch); ``dq_ticket`` one word."""
+    assert cake_jit.TURN_SLOT_WORDS == 4 and cake_jit.TICKET_WORDS == 1
+    for B, H, Sq in ((1, 1, 128), (2, 5, 384), (4, 32, 8192)):
+        assert cake_backend.turn_words(B, H, Sq) == 4 * B * H * (Sq // 128)
+
+
+@pytest.mark.cpu_only
+def test_grids_cover_every_tile() -> None:
+    for B, H, Sq, Skv in ((1, 1, 128, 128), (2, 3, 384, 640), (3, 5, 1024, 256)):
+        assert cake_jit.grid("bwd_pre", B, H, Sq, Skv) == (Sq // 128, H, B)
+        assert cake_jit.grid("bwd_main", B, H, Sq, Skv) == (Skv // 128, H, B)
+        assert cake_jit.grid("bwd_post", B, H, Sq, Skv) == (Sq // 128, H, B)
+        assert cake_jit.grid("bwd_fused", B, H, Sq, Skv) == (Sq // 128 + Skv // 128, H, B)
+    with pytest.raises(ValueError):
+        cake_jit.grid("bwd_fold", 1, 1, 128, 128)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(("D", "causal", "pair"), VARIANTS, ids=VARIANT_IDS)
+def test_stage_launchers_pass_the_registry_arguments_positionally(D, causal, pair, monkeypatch) -> None:
+    """Each stage launcher passes its record's parameters in the order of the argument plan, then the grid: the
+    preprocess the turn words and the ticket after the accumulator; the main kernel its ticket sections
+    (``det_sections``) and its key-block or pair count."""
+    calls = []
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: "sm_103a")
+    monkeypatch.setattr(cake_backend, "_entry", lambda name, arch: lambda *args: calls.append((name, args)))
+    B, H, S = 2, 3, 512
+    q = torch.zeros(B, S, H, D, dtype=torch.bfloat16)
+    lse = torch.zeros(B, H, S)
+    acc = torch.zeros(B * H * S * D)
+    rows = torch.zeros(B * H, S)
+    turn = torch.zeros(cake_backend.turn_words(B, H, S), dtype=torch.int32)
+    ticket = torch.zeros(1, dtype=torch.int32)
+    pre, main, post = cake_jit.RECORD_OF[(D, causal, pair)]
+    cake_backend.launch_bwd_pre(
+        pre, out=q, dout=q, lse=lse, lse_log2=rows, dpsum=rows, dq_accum=acc, dq_turn=turn, dq_ticket=ticket
+    )
+    cake_backend.launch_bwd_main(
+        main, q=q, k=q, v=q, dout=q, lse_log2=rows, dpsum=rows, dq_accum=acc, dq_turn=turn, dq_ticket=ticket, dk=q,
+        dv=q, softmax_scale=0.125,
+    )
+    cake_backend.launch_bwd_post(post, dq_accum=acc, dq=q, softmax_scale=0.125)
+    assert [name for name, _ in calls] == [pre, main, post]
+    pre_args, main_args, post_args = (args for _, args in calls)
+    assert pre_args[6] is turn and pre_args[7] is ticket and pre_args[-3:] == (S // 128, H, B)
+    assert main_args[1] is turn and main_args[2] is ticket
+    sections = cake_jit.det_sections(B, H, S, D)
+    blocks = S // 256 if pair else S // 128
+    assert tuple(main_args[19:23]) == (*sections, blocks), main_args[19:23]
+    assert main_args[-3:] == (S // 128, H, B)
+    assert len(main_args) == len(_plan(main)) + 3
+    assert len(pre_args) == len(_plan(pre)) + 3 and len(post_args) == len(_plan(post)) + 3
+
+
+@pytest.mark.cpu_only
+def test_the_package_reads_no_environment_variable() -> None:
+    """No hand-written module of the package reads the environment (the JIT shim and the pinned loader read only the
+    cache directory, as in every package)."""
+    for name in ("__init__.py", "cake_backend.py", "cake_jit.py"):
+        tree = ast.parse((PACKAGE_DIR / name).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                assert node.attr not in ("environ", "getenv", "environb"), (name, node.lineno)
+            if isinstance(node, ast.Name):
+                assert node.id not in ("environ", "getenv"), (name, node.lineno)
+
+
+@pytest.mark.cpu_only
+def test_manifest_covers_every_record_and_its_sources() -> None:
+    manifest = _manifest_or_skip()
+    assert manifest["schema"] == "cake-build/1"
+    assert manifest["package"] == PACKAGE_IMPORT
+    entries = {entry["name"]: entry for entry in manifest["libraries"]}
+    libraries = (*cake_jit.MODULES.values(), *cake_jit.SEQUENCES.values())
+    assert set(entries) == {f"{rec['library']}_{arch}" for rec in libraries for arch in rec["arches"]}
+    for name, entry in entries.items():
+        assert entry["arch"] in ARCHES and name.endswith("_" + entry["arch"]), name
+        assert entry["entry"] == "run", name
+        for rel, digest in entry["sha256"].items():
+            assert hashlib.sha256((PACKAGE_DIR / rel).read_bytes()).hexdigest() == digest, (name, rel)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The backward on a device
+
+
+def _pin_route(monkeypatch, pin: bool | None) -> None:
+    """The pair regions a test runs under: True, one region holding every call (the pair route wherever the head
+    dimension, the key length and ``Sq >= Skv`` allow it); False, none (the 1-CTA route); None, the shipped tables."""
+    if pin is None:
+        return
+    regions = ((1, None, 2 * cake_jit.BLOCK),) if pin else ()
+    least = 2 * cake_jit.BLOCK if pin else None
+    for arch in ARCHES:
+        monkeypatch.setitem(cake_jit.PAIR_REGIONS, arch, {False: regions, True: regions})
+        monkeypatch.setitem(cake_jit.PAIR_LEAST, arch, {False: least, True: least})
+        monkeypatch.setitem(cake_jit.PAIR_FEWER_QUERIES, arch, None)
+
+
+def _main_cases(causal: bool, pair: bool) -> list[Case]:
+    if pair:
+        if causal:
+            return [Case(1, 4, 256), Case(2, 4, 512), Case(1, 4, 768), Case(2, 1, 512), Case(2, 5, 512)]
+        return [Case(1, 4, 256), Case(2, 4, 512), Case(1, 4, 384, 512), Case(2, 4, 768, 256), Case(2, 5, 512)]
+    uneven = Case(1, 4, 640) if causal else Case(1, 4, 384, 640)
+    return [Case(1, 4, 128), Case(2, 4, 256), uneven, Case(3, 4, 1024), Case(3, 1, 256), Case(2, 5, 640)]
+
+
+BACKWARD_PARAMS = [
+    pytest.param(D, causal, pair, case, id=f"{VARIANT_IDS[VARIANTS.index((D, causal, pair))]}-{case.id}")
+    for D, causal, pair in VARIANTS
+    for case in _main_cases(causal, pair)
+]
+FUSED_CASES = (Case(1, 1, 128), Case(1, 4, 128), Case(2, 4, 256), Case(1, 4, 384, 640), Case(3, 4, 1024))
+# One call per route for the bit tests: (D, causal, pair or None for the one-launch route, case).
+BIT_PARAMS = [
+    pytest.param(128, False, None, Case(1, 2, 256), id="fused-d128"),
+    pytest.param(64, True, None, Case(1, 2, 256), id="fused-d64_causal"),
+    pytest.param(128, False, False, Case(2, 3, 1024), id="d128"),
+    pytest.param(128, True, False, Case(2, 3, 1024), id="d128_causal"),
+    pytest.param(64, False, False, Case(2, 3, 1024), id="d64"),
+    pytest.param(64, True, False, Case(2, 3, 1024), id="d64_causal"),
+    pytest.param(128, False, True, Case(2, 3, 1024), id="d128_pair"),
+    pytest.param(128, True, True, Case(2, 3, 1024), id="d128_pair_causal"),
+    pytest.param(128, False, False, Case(1, 3, 384, 1280), id="d128-Skv1280"),
+]
+
+
+def _route(monkeypatch, pair: bool | None) -> None:
+    """Pin the route of a bit test: the one-launch route (``pair`` None: every call fused where ``FUSED_OF`` has a
+    record), else no one-launch route and the pair or 1-CTA route."""
+    if pair is None:
+        monkeypatch.setattr(cake_jit, "fused_record", lambda arch, B, H, Sq, Skv, D, causal: cake_jit.FUSED_OF[(D, causal)])
+        return
+    monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
+    _pin_route(monkeypatch, pair)
+
+
+def _call(x, causal: bool) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return cake_backend.cake_fmha_det_train_backward(
+        x.q, x.k, x.v, x.out, x.lse, x.dout, softmax_scale=x.softmax_scale, causal=causal
+    )
+
+
+def _bits(grads) -> tuple[torch.Tensor, ...]:
+    return tuple(g.view(torch.int16).clone() for g in grads)
+
+
+def _same_bits(first, second, label: str) -> None:
+    for name, a, b in zip(("dq", "dk", "dv"), first, second, strict=True):
+        assert torch.equal(a, b), f"{label}: {name} bits differ ({int((a != b).sum())} elements)"
+
+
+def _digest(grads) -> list[str]:
+    return [hashlib.sha256(g.contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest() for g in grads]
+
+
+# The fresh interpreter of the second-process and wide-call tests: it pins the route as ``_route`` does (no one-launch
+# route; every call in a pair region, or none), makes the inputs of CASE at head dimension D with SEED, runs the
+# backward RUNS times and prints the digests of each run's ``dq``, ``dk`` and ``dv`` as JSON.
+_FRESH = """\
+import hashlib, json, torch
+from tests.cake.test_helpers.cake_package import cake_package
+from tests.cake.test_helpers.cake_fmha_naive import Case, make_inputs
+jit = cake_package("cake.cake_fmha_det_train", "cake_jit")
+be = cake_package("cake.cake_fmha_det_train", "cake_backend")
+jit.fused_record = lambda *args: None
+least = 256 if {pin} else None
+regions = ((1, None, 256),) if {pin} else ()
+for arch in jit.ARCHES:
+    jit.PAIR_REGIONS[arch] = {{False: regions, True: regions}}
+    jit.PAIR_LEAST[arch] = {{False: least, True: least}}
+    jit.PAIR_FEWER_QUERIES[arch] = None
+x = make_inputs(Case{case}, {D}, causal={causal}, seed={seed}, device=torch.device("cuda:0"))
+runs = []
+for _ in range({runs}):
+    g = be.cake_fmha_det_train_backward(
+        x.q, x.k, x.v, x.out, x.lse, x.dout, softmax_scale=x.softmax_scale, causal={causal}
+    )
+    torch.cuda.synchronize()
+    runs.append([hashlib.sha256(t.view(torch.uint8).cpu().numpy().tobytes()).hexdigest() for t in g])
+print(json.dumps(runs))
+"""
+
+
+def _fresh(D: int, causal: bool, pair: bool, case: Case, *, seed: int, runs: int, timeout: float) -> list:
+    """The digests of ``runs`` backward calls in a fresh interpreter (``_FRESH``), bounded by ``timeout``."""
+    code = _FRESH.format(pin=bool(pair), case=tuple(case), D=D, causal=causal, seed=seed, runs=runs)
+    repo = str(Path(__file__).resolve().parents[2])
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, cwd=repo, timeout=timeout, check=False
+    )
+    assert out.returncode == 0, out.stderr[-4000:]
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BACKWARD_PARAMS)
+def test_the_backward_matches_the_reference(D, causal, pair, case, device, monkeypatch, record_property) -> None:
+    """``dq``, ``dk`` and ``dv`` hold the contract and meet the naive BF16 tier on the cases of each variant, each
+    call on that variant's route with the one-launch route turned off."""
+    _pin_route(monkeypatch, pair)
+    monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
+    arch = cake_backend.device_arch(device.index)
+    sms = cake_backend.device_sms(device.index)
+    found = cake_jit.variant(D, causal, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.kv, arch=arch, sms=sms)
+    assert found[:3] == (D, causal, pair and case.S >= case.kv), (arch, found)
+
+    def draw(seed: int):
+        x = make_inputs(case, D, causal=causal, seed=seed, device=device)
+        dq, dk, dv = _call(x, causal)
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)
+
+
+@pytest.mark.parametrize("D", HEAD_DIMS)
+@pytest.mark.parametrize("case", FUSED_CASES, ids=[case.id for case in FUSED_CASES])
+def test_the_one_launch_backward_matches_the_reference(D, case, device, monkeypatch, record_property) -> None:
+    _route(monkeypatch, None)
+
+    def draw(seed: int):
+        x = make_inputs(case, D, causal=False, seed=seed, device=device)
+        dq, dk, dv = _call(x, False)
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)
+def test_the_bits_repeat_run_to_run(D, causal, pair, case, device, monkeypatch) -> None:
+    """Twenty calls on the same inputs give the same bits of ``dq``, ``dk`` and ``dv``, every element finite."""
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=11, device=device)
+    first = _call(x, causal)
+    assert_backward_contract("first", x, dict(zip(("dq", "dk", "dv"), first, strict=True)))
+    first = _bits(first)
+    for i in range(REPEATS):
+        _same_bits(first, _bits(_call(x, causal)), f"call {i + 2}")
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)
+def test_the_bits_do_not_depend_on_the_workspace_path(D, causal, pair, case, device, monkeypatch) -> None:
+    """The host sequence's ``run`` (the environment allocator), its ``run_with_workspace`` (the backward's own
+    buffers) and the stage launchers give the same bits."""
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=13, device=device)
+    runs = {"run": _bits(_call(x, causal))}
+    if pair is not None:
+        real = cake_backend._sequence
+
+        def no_allocator(variant, arch):
+            found = real(variant, arch)
+            return None if found is None else (found[0], lambda *args: False, found[2])
+
+        monkeypatch.setattr(cake_backend, "_sequence", no_allocator)
+        runs["run_with_workspace"] = _bits(_call(x, causal))
+        monkeypatch.setattr(cake_backend, "_sequence", lambda variant, arch: None)
+        runs["stage launchers"] = _bits(_call(x, causal))
+    for label, got in runs.items():
+        _same_bits(runs["run"], got, label)
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS[2:4] + BIT_PARAMS[6:7])
+def test_the_bits_repeat_in_a_second_process(D, causal, pair, case, device, monkeypatch) -> None:
+    """A fresh interpreter computes the same bits on the same inputs (the digests of ``dq``, ``dk`` and ``dv``)."""
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=17, device=device)
+    here = _digest(_call(x, causal))
+    assert _fresh(D, causal, pair, case, seed=17, runs=1, timeout=1800) == [here]
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)
+def test_the_bits_under_torch_deterministic_mode(D, causal, pair, case, device, monkeypatch) -> None:
+    """Under ``torch.use_deterministic_algorithms(True)`` the call neither raises nor warns and gives the bits it gives
+    outside the mode."""
+    import warnings
+
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=19, device=device)
+    outside = _bits(_call(x, causal))
+    was, warn_only = torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled()
+    torch.use_deterministic_algorithms(True)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            inside = _bits(_call(x, causal))
+    finally:
+        torch.use_deterministic_algorithms(was, warn_only=warn_only)
+    _same_bits(outside, inside, "deterministic mode")
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)
+def test_the_bits_on_a_side_stream_and_in_a_graph_replay(D, causal, pair, case, device, monkeypatch) -> None:
+    """A call on a side stream, two calls in flight on two streams (each with its own workspace), and the replays of a
+    CUDA graph captured on a side stream give the bits of a call on the default stream."""
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=23, device=device)
+    want = _bits(_call(x, causal))
+    side, other = torch.cuda.Stream(device), torch.cuda.Stream(device)
+    side.wait_stream(torch.cuda.current_stream(device))
+    other.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(side):
+        a = _call(x, causal)
+    with torch.cuda.stream(other):
+        b = _call(x, causal)
+    torch.cuda.synchronize(device)
+    _same_bits(want, _bits(a), "side stream")
+    _same_bits(want, _bits(b), "second stream")
+    _call(x, causal)  # warm the libraries before the capture
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(side):
+        with torch.cuda.graph(graph, stream=side):
+            captured = _call(x, causal)
+    for i in range(3):
+        graph.replay()
+        torch.cuda.synchronize(device)
+        _same_bits(want, _bits(captured), f"graph replay {i + 1}")
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)
+def test_the_bits_with_poisoned_scratch(D, causal, pair, case, device, monkeypatch) -> None:
+    """With every free block of the caching allocator filled with 0xFF before each call (an FP32 accumulator of NaN,
+    turn words of -1), each call gives the bits of a clean call: the preprocess clears what the main kernel reads."""
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=29, device=device)
+    want = _bits(_call(x, causal))
+    for i in range(3):
+        free = torch.cuda.mem_get_info(device)[0]
+        poison = torch.empty(min(free // 2, 1 << 30), dtype=torch.uint8, device=device)
+        poison.fill_(0xFF)
+        del poison
+        _same_bits(want, _bits(_call(x, causal)), f"poisoned call {i + 1}")
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), [p for p in BIT_PARAMS if p.values[2] is not None])
+def test_one_turn_workspace_serves_calls_one_after_another(D, causal, pair, case, device, monkeypatch) -> None:
+    """One caller-owned ``dq_turn`` / ``dq_ticket`` pair through ``run_with_workspace`` for twenty calls in a row: the
+    same bits each time, and every word reads 0 after every call."""
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=31, device=device)
+    want = _bits(_call(x, causal))
+    arch = cake_backend.device_arch(device.index)
+    variant = cake_jit.variant(
+        D, causal, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.kv, arch=arch,
+        sms=cake_backend.device_sms(device.index),
+    )
+    found = cake_backend._sequence(variant, arch)
+    assert found is not None, variant
+    B, H, Sq, D_ = x.q.shape[0], x.q.shape[2], x.q.shape[1], x.q.shape[3]
+    lse_log2, dpsum, dq_accum, dq_turn, dq_ticket = cake_backend._workspace(B, H, Sq, D_, device)
+    sections = cake_jit.det_sections(B, H, Sq, D_)
+    scale_log2 = cake_backend._fp32(x.softmax_scale * cake_backend.LOG2_E)
+    for i in range(REPEATS):
+        dq, dk, dv = (torch.empty_like(t) for t in (x.q, x.k, x.v))
+        found[2](
+            x.q, x.k, x.v, x.out, x.lse, x.dout, dq, dk, dv, lse_log2, dpsum, dq_accum, dq_turn, dq_ticket,
+            x.softmax_scale, scale_log2, *sections,
+        )
+        torch.cuda.synchronize(device)
+        assert int(dq_turn.abs().sum()) == 0 and int(dq_ticket.abs().sum()) == 0, f"call {i + 1}: turn words left"
+        _same_bits(want, _bits((dq, dk, dv)), f"reused workspace, call {i + 1}")
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)
+def test_the_bits_while_another_stream_keeps_the_gpu_busy(D, causal, pair, case, device, monkeypatch) -> None:
+    """Calls issued while matrix products on another stream occupy a varying share of the SMs give the bits of a call
+    on an idle GPU."""
+    _route(monkeypatch, pair)
+    x = make_inputs(case, D, causal=causal, seed=37, device=device)
+    want = _bits(_call(x, causal))
+    busy = torch.cuda.Stream(device)
+    for n in (512, 2048, 4096):
+        a = torch.randn(n, n, device=device, dtype=torch.bfloat16)
+        with torch.cuda.stream(busy):
+            for _ in range(8):
+                a = a @ a
+                a = a / a.abs().amax().clamp_min(1)
+        got = _bits(_call(x, causal))
+        torch.cuda.synchronize(device)
+        _same_bits(want, got, f"busy GPU, {n}^2 products")
+
+
+# Calls with more (head, batch) pairs, or more key blocks, than any shipped device has SMs.
+DEADLOCK_PARAMS = [
+    pytest.param(128, False, False, Case(2, 160, 1024), id="d128-BH320"),
+    pytest.param(128, True, False, Case(2, 160, 1024), id="d128_causal-BH320"),
+    pytest.param(64, False, False, Case(2, 160, 1024), id="d64-BH320"),
+    pytest.param(128, False, True, Case(2, 160, 1024), id="d128_pair-BH320"),
+    pytest.param(128, False, False, Case(1, 2, 32768), id="d128-S32768"),
+    pytest.param(64, True, False, Case(1, 2, 32768), id="d64_causal-S32768"),
+    pytest.param(128, True, True, Case(1, 2, 32768), id="d128_pair_causal-S32768"),
+]
+
+
+@pytest.mark.parametrize(("D", "causal", "pair", "case"), DEADLOCK_PARAMS)
+def test_calls_wider_than_the_gpu_finish(D, causal, pair, case, device) -> None:
+    """A call whose grid holds more CTAs than the GPU keeps resident finishes, twice with the same bits, in a fresh
+    interpreter bounded by a timeout (a turn wait that never ends fails the item, not the session)."""
+    first, second = _fresh(D, causal, pair, case, seed=41, runs=2, timeout=900)
+    assert first == second
