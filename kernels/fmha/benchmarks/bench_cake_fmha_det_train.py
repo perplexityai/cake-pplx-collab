@@ -379,7 +379,7 @@ def identity(device: torch.device) -> dict[str, Any]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Benchmark of the Cake non-deterministic dense attention backward.")
+    ap = argparse.ArgumentParser(description="Benchmark of the Cake deterministic dense attention backward.")
     ap.add_argument("--shapes", default=",".join(SHAPES))
     ap.add_argument("--arms", default=None, help=f"comma list of {', '.join(ARMS)} (default: every importable arm)")
     ap.add_argument("--inputs", default=None, help="directory of <shape>.pt input files (q, k, v, out, lse, dout)")
