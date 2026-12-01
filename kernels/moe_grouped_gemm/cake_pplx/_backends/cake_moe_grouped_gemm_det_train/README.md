@@ -86,7 +86,9 @@ at a time, without copying rows or reading the table on the host.
 # m_indptr: [E_all + 1] int32 on the device; x: [R, K], g: [R, N]: all routed rows
 chunk = m_indptr[e0 : e1 + 1]  # a view; chunk[0] may be above 0
 y = torch.empty(R, N, dtype=torch.bfloat16, device=x.device)
-cake_moe_grouped_gemm_det_train_forward(x, w[e0:e1], chunk, out=y)  # writes rows chunk[0] .. chunk[-1] - 1 of y
+cake_moe_grouped_gemm_det_train_forward(
+    x, w[e0:e1], chunk, out=y
+)  # writes rows chunk[0] .. chunk[-1] - 1 of y
 dw = cake_moe_grouped_gemm_det_train_wgrad(g, x, chunk, num_groups=e1 - e0)
 ```
 
@@ -210,19 +212,25 @@ from cake_pplx.cake_moe_grouped_gemm_det_train import (
 E, N, K = 4, 4096, 6144
 sizes = [28128, 28128, 28128, 28192]
 sum_m = sum(sizes)
-offs = torch.tensor(sizes, dtype=torch.int32, device="cuda").cumsum(0, dtype=torch.int32)
+offs = torch.tensor(sizes, dtype=torch.int32, device="cuda").cumsum(
+    0, dtype=torch.int32
+)
 x = torch.randn(sum_m, K, dtype=torch.bfloat16, device="cuda")
 w = torch.randn(E, N, K, dtype=torch.bfloat16, device="cuda")
 g = torch.randn(sum_m, N, dtype=torch.bfloat16, device="cuda")
 
-y = cake_moe_grouped_gemm_det_train_forward(x, w, offs)  # one-shot: prepares and launches
+y = cake_moe_grouped_gemm_det_train_forward(
+    x, w, offs
+)  # one-shot: prepares and launches
 dx = cake_moe_grouped_gemm_det_train_dgrad(g, w, offs)
 dw = cake_moe_grouped_gemm_det_train_wgrad(g, x, offs, out_dtype=torch.float32)
 y = cake_moe_grouped_gemm_det(x, w, offs)  # autograd wrapper: dX and dW in backward
 
 # Prepare once, launch many (CUDA-graph capturable; new offs / values may be
 # written into the bound tensors between launches):
-dw_launch = cake_moe_grouped_gemm_det_train_prepare_wgrad(g, x, offs, out_dtype=torch.float32)
+dw_launch = cake_moe_grouped_gemm_det_train_prepare_wgrad(
+    g, x, offs, out_dtype=torch.float32
+)
 dw = dw_launch.launch()
 print(dw_launch.record_name, dw_launch.plan)
 ```
@@ -421,7 +429,9 @@ for x, g in micro_batches:
 
 # Low level: add into any fp32 / bf16 buffer
 cake_moe_grouped_gemm_det_train_wgrad(g, x, offs, out=main_grad, accumulate=True)
-launch = cake_moe_grouped_gemm_det_train_prepare_wgrad(g, x, offs, out=main_grad, accumulate=True)
+launch = cake_moe_grouped_gemm_det_train_prepare_wgrad(
+    g, x, offs, out=main_grad, accumulate=True
+)
 launch.launch()  # main_grad += dW; launch.plan["accumulate"]: "fused" or "composed"
 ```
 
@@ -537,18 +547,24 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   whose clusters compute the last 256-row tile of a group, when it holds fewer
   than 256 rows, with the operands swapped (the weight's 256 columns as the
   MMA's M side, the tile's rows rounded up to 16 as its N side) on the same
-  pair of CTAs. The band: `sm_103a` `dgrad` at `N` 576 to 2624, `K` 2048 to
-  7168, at most 768 rows per group, replacing `main` and `main_wide`. Timed at
-  the kernel level on one 152-SM GB300 GPU (CUDA graphs, median of 31
-  rounds): where a group ends in a tile of fewer than 256 rows, `main_sw` took
-  0.86 to 0.97 times the time of `main` at 64 to 512 rows per group, and 0.81
-  to 0.98 times the time of the posted twin of `main_wide` at 513 to 768 rows
-  per group; where every group is a multiple of 256 rows it took the time of
-  `main`. At `N` 4096 and 6144 with 4096 to 28144 rows per group it was 1 to
-  2.4 % slower than `main`, and from 1024 rows per group the posted 2 / 2 twin
-  was as fast or faster, so the band stops at `N` 2624 and 768 rows per group.
-  Both builds accumulate every element's k steps in the same order and give
-  the same bits.
+  pair of CTAs. The bands: `sm_103a` `dgrad` at `N` 576 to 2624 with `K` 1280
+  to 7168, and at `N` 576 to 3584 with `K` 2048 to 7168, at most 768 rows per
+  group, replacing `main` and `main_wide`. Timed at the kernel level on one
+  152-SM GB300 GPU (CUDA graphs, median of 31 rounds): where a group ends in a
+  tile of fewer than 256 rows, `main_sw` took 0.86 to 0.97 times the time of
+  `main` at 64 to 512 rows per group, and 0.81 to 0.98 times the time of the
+  posted twin of `main_wide` at 513 to 768 rows per group; where every group
+  is a multiple of 256 rows it took the time of `main`. Through the package
+  on two GB300 GPUs (eager and CUDA graphs, both packages, 12 rounds), it took
+  0.86 to 0.98 times the time of the stage it replaces at `N` 1024 and `K`
+  1280 to 1792, and 0.79 to 0.99 times at `K` 4096 and `N` 2688 to 3584; at
+  `K` 1024 with 256 rows per group it took up to 1.006 times the time of
+  `main`, and at `N` 4096 with 512 rows per group up to 1.010 times the time
+  of the posted twin, so the bands start at `K` 1280 and stop at `N` 3584. At
+  `N` 4096 and 6144 with 4096 to 28144 rows per group it was 1 to 2.4 % slower
+  than `main`, and from 1024 rows per group the posted 2 / 2 twin was as fast
+  or faster, so the bands stop at 768 rows per group. Both builds accumulate
+  every element's k steps in the same order and give the same bits.
 - `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
   checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item

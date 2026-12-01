@@ -3734,17 +3734,32 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # main at 64 to 512 rows per group and N 576 to 2560, and 0.81 to 0.98 times the
     # time of main_wide's posted twin (the stage it replaces) at 513 to 768 rows per
     # group and N 576 to 2624; where every group is a multiple of 256 rows it took 1.00
-    # times the time of main. At N 4096 and 6144 with 4096 to 28144 rows per group it
+    # times the time of main. Through the package on two 152-SM sm_103a GPUs (eager and
+    # CUDA graphs, both packages, 12 rounds, 64 and 128 groups, balanced and skewed
+    # rows, at most 768 rows per group), main_sw took 0.86 to 0.98 times the time of
+    # the stage it replaces at N 1024 and K 1280 to 1792, and 0.79 to 0.99 times at
+    # K 4096 and N 2688 to 3584; at K 1024 with 256 rows per group it took up to 1.006
+    # times the time of main, and at N 4096 with 512 rows per group up to 1.010 times
+    # the time of main_wide's posted twin, so the first band starts at K 1280 and the
+    # second stops at N 3584. At N 4096 and 6144 with 4096 to 28144 rows per group it
     # was 1 to 2.4 % slower than main, and at 1024 to 1537 rows per group the posted
     # twin with two head and two tail k steps (main_wide_ts22_pw) was as fast or faster,
-    # so the band stops at N 2624 and 768 rows per group. Every element accumulates its
-    # k steps in the order of main, so the band changes no output bit.
+    # so the bands stop at 768 rows per group. Every element accumulates its k steps in
+    # the order of main, so the bands change no output bit.
     "swap_tail_bands": {
         "sm_103a": {
             "dgrad": [
                 {
                     "min_reduction": 576,
                     "max_reduction": 2624,
+                    "min_width": 1280,
+                    "max_width": 7168,
+                    "max_rows_per_group": 768,
+                    "stages": ["main_wide"],
+                },
+                {
+                    "min_reduction": 576,
+                    "max_reduction": 3584,
                     "min_width": 2048,
                     "max_width": 7168,
                     "max_rows_per_group": 768,

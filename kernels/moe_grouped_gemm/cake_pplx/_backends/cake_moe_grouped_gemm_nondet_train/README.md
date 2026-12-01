@@ -39,7 +39,9 @@ at a time, without copying rows or reading the table on the host.
 # m_indptr: [E_all + 1] int32 on the device; x: [R, K], g: [R, N]: all routed rows
 chunk = m_indptr[e0 : e1 + 1]  # a view; chunk[0] may be above 0
 y = torch.empty(R, N, dtype=torch.bfloat16, device=x.device)
-cake_moe_grouped_gemm_nondet_train_forward(x, w[e0:e1], chunk, out=y)  # writes rows chunk[0] .. chunk[-1] - 1 of y
+cake_moe_grouped_gemm_nondet_train_forward(
+    x, w[e0:e1], chunk, out=y
+)  # writes rows chunk[0] .. chunk[-1] - 1 of y
 dw = cake_moe_grouped_gemm_nondet_train_wgrad(g, x, chunk, num_groups=e1 - e0)
 ```
 
@@ -318,7 +320,9 @@ for x, g in micro_batches:
     y.backward(g)  # w.main_grad[e] += G[e].T @ X[e]; x.grad as usual
 
 # Low level: add into any fp32 / bf16 buffer
-launch = cake_moe_grouped_gemm_nondet_train_prepare_wgrad(g, x, offs, out=main_grad, accumulate=True)
+launch = cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
+    g, x, offs, out=main_grad, accumulate=True
+)
 launch.launch()  # main_grad += dW; launch.plan["accumulate"] is "fused" or "composed"
 ```
 
@@ -335,7 +339,9 @@ from cake_pplx.cake_moe_grouped_gemm_nondet_train import (
 E, N, K = 4, 4096, 6144
 sizes = [28128, 28128, 28128, 28192]
 sum_m = sum(sizes)
-offs = torch.tensor(sizes, dtype=torch.int32, device="cuda").cumsum(0, dtype=torch.int32)
+offs = torch.tensor(sizes, dtype=torch.int32, device="cuda").cumsum(
+    0, dtype=torch.int32
+)
 x = torch.randn(sum_m, K, dtype=torch.bfloat16, device="cuda")
 w = torch.randn(E, N, K, dtype=torch.bfloat16, device="cuda")
 g = torch.randn(sum_m, N, dtype=torch.bfloat16, device="cuda")
@@ -428,9 +434,9 @@ deterministic package (`staged_main`: the sm_107a forward `K` 64 to 128 of
 `staged_main_bands`, one launch), with the bits of `main`.
 A data gradient that takes the 256-column tile launches the swapped-tail build
 (`main_sw`) in place of `main` as in the deterministic package (`swapped_tails`: the
-sm_103a data gradient at `N` 576 to 2624, `K` 2048 to 7168 and at most 768 rows per
-group of `swap_tail_bands`, one launch; in place of `main_wide` too), with the bits
-of `main`. A forward
+sm_103a data gradient at `N` 576 to 2624 with `K` 1280 to 7168, or `N` 576 to 3584
+with `K` 2048 to 7168, and at most 768 rows per group, of `swap_tail_bands`, one
+launch; in place of `main_wide` too), with the bits of `main`. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,
 `sm_107a`) as in

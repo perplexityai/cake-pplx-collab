@@ -2033,6 +2033,14 @@ SWAP_BANDS = {
             {
                 "min_reduction": 576,
                 "max_reduction": 2624,
+                "min_width": 1280,
+                "max_width": 7168,
+                "max_rows_per_group": 768,
+                "stages": ["main_wide"],
+            },
+            {
+                "min_reduction": 576,
+                "max_reduction": 3584,
                 "min_width": 2048,
                 "max_width": 7168,
                 "max_rows_per_group": 768,
@@ -2055,9 +2063,9 @@ SWAP_BAND_KEYS = {
 
 #: The bands at their edges: (label, architecture, op, reduction, output width, groups, sum_m, takes
 #: ``main_sw``).  A reduction one 64-column k step past each end, an output width one 256-column step
-#: past each end, a group of one row past the rows-per-group bound, calls that take ``main`` and
-#: ``main_wide`` without the bands, one group, a span past ``int32_elems`` (row chunks), the forward
-#: pass and the other architectures.
+#: past each end, a group of one row past the rows-per-group bound, the corners where the two bands
+#: meet, calls that take ``main`` and ``main_wide`` without the bands, one group, a span past
+#: ``int32_elems`` (row chunks), the forward pass and the other architectures.
 SWAP_EDGES = (
     ("d103_r576_rows512", "sm_103a", "dgrad", 576, 4096, 64, 32768, True),
     ("d103_r512_rows512", "sm_103a", "dgrad", 512, 4096, 64, 32768, False),
@@ -2069,8 +2077,22 @@ SWAP_EDGES = (
     ("d103_r704_rows513", "sm_103a", "dgrad", 704, 4096, 64, 32832, True),
     ("d103_r2560_rows320", "sm_103a", "dgrad", 2560, 4096, 64, 20480, True),
     ("d103_r2624_rows257", "sm_103a", "dgrad", 2624, 4096, 64, 16448, True),
-    ("d103_r2688_rows257", "sm_103a", "dgrad", 2688, 4096, 64, 16448, False),
-    ("d103_w1792", "sm_103a", "dgrad", 1024, 1792, 64, 16448, False),
+    ("d103_r2688_rows257", "sm_103a", "dgrad", 2688, 4096, 64, 16448, True),
+    ("d103_r3072_rows768", "sm_103a", "dgrad", 3072, 4096, 64, 49152, True),
+    ("d103_r3072_rows769", "sm_103a", "dgrad", 3072, 4096, 64, 49216, False),
+    ("d103_r3584_rows257", "sm_103a", "dgrad", 3584, 4096, 64, 16448, True),
+    ("d103_r3648_rows257", "sm_103a", "dgrad", 3648, 4096, 64, 16448, False),
+    ("d103_r3584_w2048", "sm_103a", "dgrad", 3584, 2048, 64, 16448, True),
+    ("d103_r3584_w7168", "sm_103a", "dgrad", 3584, 7168, 64, 16448, True),
+    ("d103_r3584_w7424", "sm_103a", "dgrad", 3584, 7424, 64, 16448, False),
+    ("d103_r2688_w1792", "sm_103a", "dgrad", 2688, 1792, 64, 16448, False),
+    ("d103_r2624_w1280", "sm_103a", "dgrad", 2624, 1280, 64, 16448, True),
+    ("d103_r576_w1280", "sm_103a", "dgrad", 576, 1280, 64, 16448, True),
+    ("d103_w1792", "sm_103a", "dgrad", 1024, 1792, 64, 16448, True),
+    ("d103_w1280", "sm_103a", "dgrad", 1024, 1280, 64, 16448, True),
+    ("d103_w1280_rows768", "sm_103a", "dgrad", 1024, 1280, 64, 49152, True),
+    ("d103_w1280_rows769", "sm_103a", "dgrad", 1024, 1280, 64, 49216, False),
+    ("d103_w1024", "sm_103a", "dgrad", 1024, 1024, 64, 16448, False),
     ("d103_w2048", "sm_103a", "dgrad", 704, 2048, 128, 16384, True),
     ("d103_w2304", "sm_103a", "dgrad", 1024, 2304, 64, 16448, True),
     ("d103_w7168", "sm_103a", "dgrad", 2112, 7168, 64, 16448, True),
@@ -2083,9 +2105,24 @@ SWAP_EDGES = (
     ("d107_r1024_rows257", "sm_107a", "dgrad", 1024, 4096, 64, 16448, False),
 )
 
-#: The grid: reductions and rows per group at and around the band's ends and the bounds of
+#: The grid: reductions and rows per group at and around the bands' ends and the bounds of
 #: ``wide_main_bands`` (the widths and groups of the other grids).
-SWAP_REDUCTIONS = (512, 576, 640, 704, 1024, 2048, 2112, 2560, 2624, 2688, 4096)
+SWAP_REDUCTIONS = (
+    512,
+    576,
+    640,
+    704,
+    1024,
+    2048,
+    2112,
+    2560,
+    2624,
+    2688,
+    3072,
+    3584,
+    3648,
+    4096,
+)
 SWAP_GRID_ROWS = (1, 64, 128, 255, 256, 257, 512, 513, 640, 768, 769, 1024, 4097)
 
 
@@ -2163,8 +2200,9 @@ def check_swap_edge(P: ds.Package, case) -> None:
 
 
 def check_swap_bases(P: ds.Package) -> None:
-    """Without the bands, the in-band edges take ``main`` (at most 512 rows per group, N 576 to
-    2560) and ``main_wide`` (513 to 768 rows per group, or N past 2560): the band replaces both."""
+    """Without the bands, the in-band edges take ``main`` (at most 512 rows per group at N 576 to
+    2560, or an output width that is no multiple of 512) and ``main_wide`` (513 to 768 rows per
+    group, or N past 2560, at an output width that is a multiple of 512): the bands replace both."""
     c = _plain(P.constants)
     bases = {}
     for label, arch, op, red, width, groups, sum_m, want in SWAP_EDGES:
@@ -2175,6 +2213,9 @@ def check_swap_bases(P: ds.Package) -> None:
     assert bases["d103_r1024_rows513"] == "main_wide", bases
     assert bases["d103_r1024_rows768"] == "main_wide", bases
     assert bases["d103_r2624_rows257"] == "main_wide", bases
+    assert bases["d103_r3584_rows257"] == "main_wide", bases
+    assert bases["d103_w1280"] == "main", bases
+    assert bases["d103_w1280_rows768"] == "main", bases
     assert set(bases.values()) == {"main", "main_wide"}, bases
 
 
@@ -2233,6 +2274,8 @@ SWAP_BIND_CALLS = (
     ("main_r2560", 2560, 4096, 64, 20480),
     ("wide_r1024_rows768", 1024, 4096, 64, 49152),
     ("wide_r2624", 2624, 4096, 64, 16448),
+    ("main_w1280", 1024, 1280, 64, 16448),
+    ("wide_r3584", 3584, 4096, 64, 16448),
     ("chunked_rows750", 1024, 7168, 400, 300000),
 )
 
@@ -2291,8 +2334,8 @@ SWAP_BITS_SIZES = (
     (1025, 0, 513, 767, 640, 300, 1, 768, 257, 639, 1023),
 )
 
-#: The (reduction, output width) of the GPU check: the ends of the band and a reduction between.
-SWAP_BITS_DIMS = ((576, 2048), (1024, 4096), (2624, 2048))
+#: The (reduction, output width) of the GPU check: the ends of the bands and a reduction between.
+SWAP_BITS_DIMS = ((576, 2048), (1024, 4096), (2624, 2048), (1024, 1280), (3584, 2048))
 
 
 def check_swap_bits(P: ds.Package, op: str) -> None:
