@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cake-pplx-fmha"
 dynamic = ["version"]
-description = "Cake fmha training kernels (nondet) for Perplexity"
+description = "Cake fmha training kernels (det, nondet) for Perplexity"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 dependencies = [

@@ -32,7 +32,7 @@ The facades load their backends (`cake_pplx._backends.*`, which are private) laz
 | engram_gate | Same kernels as det. `out`, `dX`, `dK`, `dV` have one fixed order; no bit promise for `dq_weight` / `dk_weight`. | No alert |
 | attn_res | The same forward. The backward of 3 to 9 values adds each CTA's `dw` sums with FP32 atomics; that of 1 or 2 values is det's: no bit promise for `dw`. `out` and every `dv_j` have one fixed order. | Backward alerts for `T > 0`, any `n` (raises; warns with `warn_only=True`). The forward never alerts |
 | gqa | No atomics. No promise that an output repeats bit for bit, run to run or across workspace budgets and host boundaries. | No alert |
-| fmha | Has no det module. On the three-kernel routes `dq` sums FP32 tiles in arrival order; `dk`/`dv` have one fixed order. On the one-launch route all three have one fixed order. | Raises before launch |
+| fmha | On the three-kernel routes `dq` sums FP32 tiles in arrival order; `dk`/`dv` have one fixed order. On the one-launch route all three have one fixed order. Not compared bitwise with det. | Raises before launch, naming the det module |
 | dsa_indexer | Each row holds its selected set in no specified slot order | Raises before launch |
 | dsa_sparse_attention | `dkv` uses unordered FP32 atomics. No output is promised to repeat bit for bit. The opt-in `with_o_lo=False` forms `delta` from the BF16 `out` alone. | Backward raises |
 | dense_gemm | Some routes add partials in arrival order. No run-to-run guarantee. | Alerts only for order-varying launches (explicit split counts) |
@@ -1215,15 +1215,23 @@ out.backward(dout)                        # BF16 q.grad, k.grad, v.grad
 - Every operand is contiguous and on one CUDA device. BF16 operands start on a 16-byte boundary, `lse` on a 4-byte boundary.
 - `B` and `H` are each at most 65535, and `B * H * max(Sq, Skv) * D` is below 2^31.
 
+### `cake_pplx.cake_fmha_det_train`
+
+The deterministic module. For the same inputs, shape, mask and scale on one GPU architecture, with the same package version and build, `dq`, `dk` and `dv` are bitwise identical run to run on every route: the main kernels add the `dQ` tiles of the key blocks of one head in the order of the key blocks, taking turns in an int32 workspace that the preprocess clears. The bits may change between package versions. It has no split route. Under `torch.use_deterministic_algorithms(True)` the backward neither raises nor warns. Source: [`kernels/fmha/cake_pplx/cake_fmha_det_train.py`](../kernels/fmha/cake_pplx/cake_fmha_det_train.py).
+
+| Name | Signature | Inputs | Returns / notes |
+|---|---|---|---|
+| `cake_fmha_det_train_backward` | `(q, k, v, out, lse, dout, *, softmax_scale=None, causal=False)` | As above. `softmax_scale` defaults to `D**-0.5`, must be finite, and must be the forward's. | Returns contiguous BF16 `(dq, dk, dv)`: `dq [B, Sq, H, D]`, `dk`/`dv [B, Skv, H, D]`. Not autograd. `B == 0` returns empty gradients without a launch. A malformed call raises `ValueError` before any launch. A call on the three-kernel routes allocates its outputs, an FP32 workspace of `B * H * Sq * (D + 2)` elements and an int32 workspace of `4 * B * H * Sq / 128 + 1` words; a call on the one-launch route allocates its outputs only. |
+
 ### `cake_pplx.cake_fmha_nondet_train`
 
-The only module of the family. On the three-kernel routes the `dQ` tiles of the key blocks of one head are added into an FP32 accumulator in arrival order, so `dq` may differ in its last bits run to run, and `dk` and `dv` are summed in one fixed order. On the one-launch route `dq`, `dk` and `dv` each have one fixed order; the module stays non-deterministic all the same. Under `torch.use_deterministic_algorithms(True)` the backward raises PyTorch's `RuntimeError` before it allocates or launches; with `warn_only=True` it warns once and runs. Source: [`kernels/fmha/cake_pplx/cake_fmha_nondet_train.py`](../kernels/fmha/cake_pplx/cake_fmha_nondet_train.py).
+The non-deterministic module. On the three-kernel routes the `dQ` tiles of the key blocks of one head are added into an FP32 accumulator in arrival order, so `dq` may differ in its last bits run to run, and `dk` and `dv` are summed in one fixed order. On the one-launch route `dq`, `dk` and `dv` each have one fixed order; the module stays non-deterministic all the same. Under `torch.use_deterministic_algorithms(True)` the backward raises PyTorch's `RuntimeError`, naming the det module, before it allocates or launches; with `warn_only=True` it warns once and runs. Source: [`kernels/fmha/cake_pplx/cake_fmha_nondet_train.py`](../kernels/fmha/cake_pplx/cake_fmha_nondet_train.py).
 
 | Name | Signature | Inputs | Returns / notes |
 |---|---|---|---|
 | `cake_fmha_nondet_train_backward` | `(q, k, v, out, lse, dout, *, softmax_scale=None, causal=False)` | As above. `softmax_scale` defaults to `D**-0.5`, must be finite, and must be the forward's. | Returns contiguous BF16 `(dq, dk, dv)`: `dq [B, Sq, H, D]`, `dk`/`dv [B, Skv, H, D]`. Not autograd. `B == 0` returns empty gradients without a launch or an alert. A malformed call raises `ValueError` before any launch. A call on the three-kernel routes allocates its outputs and an FP32 workspace of `B * H * Sq * (D + 2)` elements, on the split route also two FP32 partials of `B * q_split * Skv * H * D` elements each; a call on the one-launch route allocates its outputs only. |
 
-**Options and environment.** `softmax_scale` and `causal` are the only keywords. The facade reads no environment variable.
+**Options and environment.** `softmax_scale` and `causal` are the only keywords. The facades read no environment variable.
 
 **Cross-family.** None.
 
@@ -1250,7 +1258,7 @@ dq, dk, dv = cake_fmha_nondet_train_backward(q, k, v, out, lse, dout, softmax_sc
 **Caveats.**
 
 - Backward only: there is no forward kernel and no autograd entry.
-- There is no det module, and `dq` is not bitwise reproducible run to run.
+- `cake_fmha_nondet_train`'s `dq` is not bitwise reproducible run to run; `cake_fmha_det_train` gives the same bits run to run.
 - No grouped-query or multi-query attention, variable-length segments, dropout, sliding window, softcap or attention bias.
 - The causal mask is top-left and needs `Sq == Skv`.
 
