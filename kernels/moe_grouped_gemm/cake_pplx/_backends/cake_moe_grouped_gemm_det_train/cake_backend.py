@@ -540,7 +540,9 @@ _PTX_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 _PTX_WRITE = re.compile(
     r"(?<![\w.])(st|red|atom|multimem\.st|multimem\.red|cp\.async\.bulk|cp\.reduce\.async\.bulk)((?:\.[\w:]+)+)"
 )
-_CXX_CAST = re.compile(r"reinterpret_cast<\s*((?:[A-Za-z_]\w*\s*)+?)\s*\*\s*>\s*\(")
+_CXX_CAST = re.compile(
+    r"reinterpret_cast<\s*([A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)*)\s*\*\s*>\s*\("
+)
 _CXX_STORE_AFTER = re.compile(r"\s*(?:\[[^\[\]]*\]\s*)?=(?!=)")
 _DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\s*(.*?)\s*$")
 _DEFINE_FLAG = re.compile(r"^-D([A-Za-z_]\w*)(?:=(.*))?$")
