@@ -99,18 +99,23 @@ Output alignment.  A program stores ``out`` in vectors of up to 32 bytes
 (``st.global.v8.b32``; ``float4`` stores, ``red.global.v4.f32`` and the TMA
 stores: 16 bytes), which need the base of ``out`` and each of its pitches (the
 row pitch; the expert pitch of a weight gradient) aligned to the vector's
-bytes.  :func:`build_store_bytes` reads the widest store of each build from its
-kernel source as ``build.json`` compiles it (its ``-D`` flags and its
-architecture; ``C_STORE_MAX`` when it cannot tell).  An overwrite whose ``out``
-is less aligned than one of its bound stages needs (:func:`stage_store_bytes`,
-:func:`_out_aligned`) is prepared into a contiguous scratch of the shape and
+bytes.  :func:`build_store_bytes` reads, from each build's kernel source as
+``build.json`` compiles it (its ``-D`` flags and its architecture), the widest
+store that may write ``out`` (the kernel's ``OUT_PARAM`` buffer; a store into a
+workspace, such as the split-tail slots, does not count) and that a plan with
+tail splits, or one without, reaches (an fp32 ``main_halves`` build stores an
+empty group's exact zeros in vectors of 32 bytes only on a plan with tail
+splits); ``C_STORE_MAX`` when it cannot tell.  An overwrite whose ``out`` is
+less aligned than one of its bound stages needs on its plan
+(:func:`stage_store_bytes`, :func:`_out_aligned`) is prepared into a contiguous scratch of the shape and
 dtype of ``out`` (its stage, plan and bits are those of a contiguous ``out``;
 the launch's ``copy_from``), and the launch then copies the scratch into
 ``out`` on the same stream: a weight gradient whole with ``out.copy_``, a
 forward or data gradient by the rows of its row table only (``_RowCopy``: two
 atomic integer reductions that leave every other element of ``out`` as it is,
 so slices of disjoint rows may still share an ``out``).  The accumulate builds
-need ``ACC_ALIGN`` (accumulate mode).  An aligned ``out`` binds as before.
+need ``ACC_ALIGN`` (accumulate mode).  An ``out`` aligned to the stores of its
+stages binds as before.
 
 Program choice.  ``fwd`` and ``dgrad`` launch the 512-column output tile (the
 route's ``main_wide`` stage) when the output columns are a multiple of
@@ -326,6 +331,7 @@ every CUDA graph replay.
 from __future__ import annotations
 
 import ast
+import bisect
 import functools
 import inspect
 import math
@@ -446,6 +452,90 @@ _PTX_SPACES = ("global", "shared", "local", "param", "const")
 _UNDEFINED_MACROS = frozenset({"__CUDACC_RTC__", "_MSC_VER"})
 # The prefix of the package's own macros (``CAKE_WGRAD_OUT``, ...): defined only by a build's flags or its source.
 _PACKAGE_MACRO_PREFIX = "CAKE_"
+# Output alignment (module docstring): the kernel parameter a stage's ``out`` binds to (``C=`` of every
+# launch's arguments), whose writes the reader counts, and the parameter of a plan's tail-split count
+# (``tail_splits=``).
+OUT_PARAM = "C"
+TAIL_SPLITS_PARAM = "tail_splits"
+# The reader's C tokens (:func:`_source_stores`): literals and comments; literals and the punctuation of the
+# block and statement structure; literals and parentheses; literals and the separators of a list.
+_C_COMMENT = re.compile(
+    r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|//[^\n]*|/\*.*?\*/', re.DOTALL
+)
+_C_STRUCTURE = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|[{}();]')
+_C_PARENS = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|[()]')
+_C_SPLIT = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|[()\[\]{},:]')
+_C_TOKEN = re.compile(
+    r"\s*(0[xX][0-9a-fA-F]+[uUlL]*|\d+[uUlL]*|[A-Za-z_]\w*(?:\s*\[\s*\d+\s*\])?|&&|\|\||==|!=|<=|>=|<<|>>|->"
+    r"|[-+*/%()!<>~&|^?:,.\[\]])"
+)
+# The integer type words of a cast or a declaration, the words of a pointer cast, the keywords before a
+# parenthesis that is not a call.
+_C_TYPE_WORDS = frozenset(
+    (
+        "const",
+        "unsigned",
+        "signed",
+        "int",
+        "long",
+        "short",
+        "char",
+        "bool",
+        "size_t",
+        *(f"{s}int{b}_t" for s in ("", "u") for b in (8, 16, 32, 64)),
+    )
+)
+_C_CAST_WORDS = _C_TYPE_WORDS | {"void", "float", "double", "volatile", "uintptr_t"}
+_C_KEYWORDS = frozenset(
+    ("if", "while", "for", "switch", "return", "sizeof", "do", "else", "case")
+)
+# The binary operators of a C expression, loosest first, and their values.
+_C_BINARY = (
+    ("||",),
+    ("&&",),
+    ("|",),
+    ("^",),
+    ("&",),
+    ("==", "!="),
+    ("<", "<=", ">", ">="),
+    ("<<", ">>"),
+    ("+", "-"),
+    ("*", "/", "%"),
+)
+_C_OPERATIONS = {
+    "|": operator.or_,
+    "^": operator.xor,
+    "&": operator.and_,
+    "==": lambda a, b: int(a == b),
+    "!=": lambda a, b: int(a != b),
+    "<": lambda a, b: int(a < b),
+    "<=": lambda a, b: int(a <= b),
+    ">": lambda a, b: int(a > b),
+    ">=": lambda a, b: int(a >= b),
+    "<<": operator.lshift,
+    ">>": operator.rshift,
+    "+": operator.add,
+    "-": operator.sub,
+    "*": operator.mul,
+    "/": operator.floordiv,
+    "%": operator.mod,
+}
+# An inline-PTX statement; a plain assignment ``[type] name[k] = value`` (type words, name, value); a write
+# of a name in any other way (``++``, ``--``, a compound or nested assignment); a name whose address is taken;
+# a call; a declaration with a constructor's parentheses.
+_ASM_HEAD = re.compile(r"\s*(?:asm|__asm__)\s*(?:volatile|__volatile__)?\s*\(")
+_C_ASSIGN = re.compile(
+    r"\s*((?:[A-Za-z_]\w*\b\s*(?:\*+\s*)?)*?)\b([A-Za-z_]\w*(?:\s*\[\s*\d+\s*\])?)\s*=(?!=)(.*)$",
+    re.DOTALL,
+)
+_C_WRITE = re.compile(
+    r"(?:\+\+|--)\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*(?:\[[^\[\]]*\]\s*)?(?:\+\+|--|(?:<<|>>|[-+*/%&|^])?=(?!=))"
+)
+_C_ADDRESS = re.compile(r"(?<!&)&(?!&)\s*([A-Za-z_]\w*)")
+_C_CALL = re.compile(r"([A-Za-z_]\w*)\s*\(")
+_C_CONSTRUCT = re.compile(
+    r"^\s*(?:(?:" + "|".join(sorted(_C_TYPE_WORDS)) + r")\s+)+([A-Za-z_]\w*)\s*\("
+)
 _PTX_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 _PTX_WRITE = re.compile(
     r"(?<![\w.])(st|red|atom|multimem\.st|multimem\.red|cp\.async\.bulk|cp\.reduce\.async\.bulk)((?:\.[\w:]+)+)"
@@ -2952,7 +3042,8 @@ def _integer_expression(node: ast.AST) -> int | None:
 def _live_source(text: str, defines: dict[str, str]) -> str:
     """The lines of a translation unit the preprocessor keeps under ``defines`` (``#if`` / ``#ifdef`` /
     ``#ifndef`` / ``#elif`` / ``#else`` / ``#endif``; the object-like ``#define`` / ``#undef`` of the kept
-    lines update ``defines``).  Every branch of a condition :func:`_condition` cannot evaluate is kept."""
+    lines update ``defines``), every other line and each directive blank, so a line keeps its number.  Every
+    branch of a condition :func:`_condition` cannot evaluate is kept."""
     kept: list[str] = []
     # One entry per open conditional: whether its enclosing region is kept, and whether one of its branches
     # was taken so far (True / False; None when that is not known).
@@ -2961,9 +3052,9 @@ def _live_source(text: str, defines: dict[str, str]) -> str:
     for line in text.splitlines():
         match = _DIRECTIVE.match(line)
         if match is None:
-            if live:
-                kept.append(line)
+            kept.append(line if live else "")
             continue
+        kept.append("")
         word, rest = match.group(1), match.group(2)
         if word in ("if", "ifdef", "ifndef"):
             if word == "if":
@@ -3028,14 +3119,15 @@ def _ptx_write_bytes(operation: str, qualifiers: list[str]) -> int:
 def _cxx_write_bytes(text: str) -> int:
     """The widest C++ store through a cast pointer in ``text`` (``*reinterpret_cast<T*>(p) = v`` or
     ``reinterpret_cast<T*>(p)[i] = v``): the bytes of ``T``."""
-    widest = 0
+    return max((nbytes for nbytes, _ in _cxx_writes(text)), default=0)
+
+
+def _cxx_writes(text: str) -> list[tuple[int, str]]:
+    """``(bytes of T, the pointer expression p)`` of each C++ store through a cast pointer in ``text``
+    (``*reinterpret_cast<T*>(p) = v`` or ``reinterpret_cast<T*>(p)[i] = v``)."""
+    writes = []
     for match in _CXX_CAST.finditer(text):
-        depth, end = 0, -1
-        for at in range(match.end() - 1, min(len(text), match.end() + 4000)):
-            depth += {"(": 1, ")": -1}.get(text[at], 0)
-            if depth == 0:
-                end = at
-                break
+        end = _closing(text, match.end() - 1)
         if end < 0:
             continue
         after = _CXX_STORE_AFTER.match(text, end + 1)
@@ -3044,22 +3136,426 @@ def _cxx_write_bytes(text: str) -> int:
         deref = text[max(0, match.start() - 8) : match.start()].rstrip().endswith("*")
         if deref or "[" in after.group(0):
             name = " ".join(match.group(1).split())
-            widest = max(widest, _CXX_TYPE_BYTES.get(name, C_STORE_MAX))
-    return widest
+            writes.append(
+                (_CXX_TYPE_BYTES.get(name, C_STORE_MAX), text[match.end() : end])
+            )
+    return writes
+
+
+def _closing(text: str, start: int) -> int:
+    """The index of the parenthesis that closes the one at ``start`` (literals skipped), or -1."""
+    depth = 0
+    for match in _C_PARENS.finditer(text, start):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth == 0:
+                return match.start()
+    return -1
+
+
+def _top_level_split(text: str, separator: str) -> list[str]:
+    """``text`` split at each ``separator`` outside parentheses, brackets, braces and literals."""
+    parts, depth, start = [], 0, 0
+    for match in _C_SPLIT.finditer(text):
+        token = match.group(0)
+        if token in "([{":
+            depth += 1
+        elif token in ")]}":
+            depth -= 1
+        elif token == separator and depth == 0:
+            parts.append(text[start : match.start()])
+            start = match.end()
+    parts.append(text[start:])
+    return parts
+
+
+def _call_arguments(text: str) -> set[str]:
+    """The names passed whole (``name`` or ``name[k]``) to a call in ``text`` (a call may write them)."""
+    names = set()
+    for call in _C_CALL.finditer(text):
+        if call.group(1) in _C_KEYWORDS:
+            continue
+        close = _closing(text, call.end() - 1)
+        for item in _top_level_split(text[call.end() : close], ","):
+            whole = re.fullmatch(r"\s*&?\s*([A-Za-z_]\w*)\s*(?:\[[^\[\]]*\])?\s*", item)
+            if whole is not None:
+                names.add(whole.group(1))
+    return names
 
 
 @functools.cache
-def build_store_bytes(name: str) -> int:
-    """The bytes the build ``name`` (a ``build.json`` entry) writes to global memory at a time: the widest
-    global store, reduction or atomic, bulk or TMA copy into global memory, or C++ store through a cast
-    pointer in its kernel source (the ``*_kernel.cu`` sources of the entry) as the build compiles it (the
-    ``-D`` defines of the architecture's and the entry's nvcc flags, ``__CUDA_ARCH__`` of its architecture;
-    a condition this reader cannot evaluate keeps every branch).  ``C_STORE_MAX`` when the entry or a
-    source cannot be read, or no store is found.  The base and the pitches of an ``out`` the build writes
-    must be aligned to it (module docstring, output alignment)."""
+def _c_tokens(expression: str) -> tuple[str, ...] | None:
+    """The tokens of a C expression (:func:`_c_value`; ``name [ k ]`` one token ``name[k]``), or None."""
+    tokens: list[str] = []
+    position = 0
+    while position < len(expression):
+        match = _C_TOKEN.match(expression, position)
+        if match is None:
+            return None if expression[position:].strip() else tuple(tokens)
+        tokens.append(re.sub(r"\s+", "", match.group(1)))
+        position = match.end()
+    return tuple(tokens)
+
+
+def _c_value(expression: str, env: dict[str, int]) -> int | None:
+    """The value of a C integer expression whose names (and ``name[k]`` slots) have the values of ``env``:
+    literals, ``! - +``, casts to integer types, ``* / % + - << >>``, comparisons, ``& ^ |``, ``&& ||``
+    (a known false operand of ``&&``, a known true one of ``||`` decides) and ``?:``; None when the value
+    depends on anything else (another name, a call, a member, an index, a negative value)."""
+    tokens = _c_tokens(expression)
+    if not tokens:
+        return None
+    at = 0
+
+    def peek() -> str:
+        return tokens[at] if at < len(tokens) else ""
+
+    def take() -> str:
+        nonlocal at
+        at += 1
+        return tokens[at - 1] if at <= len(tokens) else ""
+
+    def known(value: int | None) -> int | None:
+        return None if value is None or value < 0 else value
+
+    def primary() -> int | None:
+        nonlocal at
+        token = take()
+        if token == "(":
+            close = at
+            while close < len(tokens) and tokens[close] in _C_TYPE_WORDS:
+                close += 1
+            if at < close < len(tokens) and tokens[close] == ")":
+                at = close + 1
+                return known(unary())
+            value = ternary()
+            return value if take() == ")" else None
+        if token[:1].isdigit():
+            return int(token.rstrip("uUlL"), 0)
+        if token[:1].isalpha() or token[:1] == "_":
+            if peek() in ("(", ".", "->", "["):
+                return None
+            return env.get(token)
+        return None
+
+    def unary() -> int | None:
+        if peek() in ("!", "-", "+"):
+            op = take()
+            value = known(unary())
+            if value is None:
+                return None
+            return {"!": int(not value), "-": -value, "+": value}[op]
+        return primary()
+
+    def level(index: int) -> int | None:
+        if index == len(_C_BINARY):
+            return unary()
+        left = level(index + 1)
+        while peek() in _C_BINARY[index]:
+            op = take()
+            right = level(index + 1)
+            a, b = known(left), known(right)
+            if op == "&&":
+                left = 0 if 0 in (a, b) else (1 if None not in (a, b) else None)
+            elif op == "||":
+                true = (a is not None and a != 0) or (b is not None and b != 0)
+                left = 1 if true else (0 if None not in (a, b) else None)
+            elif a is None or b is None or (op in ("/", "%") and b == 0):
+                left = None
+            else:
+                left = known(_C_OPERATIONS[op](a, b))
+        return left
+
+    def ternary() -> int | None:
+        condition = level(0)
+        if peek() != "?":
+            return condition
+        take()
+        first = ternary()
+        if take() != ":":
+            return None
+        second = ternary()
+        condition = known(condition)
+        if condition is None:
+            return first if first is not None and first == second else None
+        return first if condition else second
+
+    value = ternary()
+    return known(value) if at == len(tokens) else None
+
+
+@dataclass(frozen=True)
+class _Store:
+    """A global write of a kernel source (:func:`_source_stores`): the first and last line of its
+    statement (1-based), its bytes, whether it may write the ``OUT_PARAM`` buffer, and whether only a plan
+    with tail splits reaches it."""
+
+    first: int
+    last: int
+    nbytes: int
+    out: bool
+    split_only: bool
+
+
+def _kernel_params(code: str) -> dict[str, str] | None:
+    """The parameters (name: type words) of the ``__global__`` function of ``code``, or None."""
+    at = code.find("__global__")
+    while at >= 0:
+        match = re.compile(r"[A-Za-z_]\w*\s*\(").search(code, at)
+        if match is None:
+            return None
+        close = _closing(code, match.end() - 1)
+        if close < 0:
+            return None
+        if code[close + 1 :].lstrip().startswith("{"):
+            params = {}
+            for item in _top_level_split(code[match.end() : close], ","):
+                words = re.findall(r"[A-Za-z_]\w*|\*", item)
+                if words and words[-1] != "*":
+                    params[words[-1]] = " ".join(words[:-1])
+            return params
+        at = close + 1
+    return None
+
+
+def _source_stores(text: str) -> list[_Store]:
+    """The global writes of a kernel source as the preprocessor keeps it (``text``, from
+    :func:`_live_source`): each inline-PTX store, reduction, atomic and bulk or TMA copy into global memory
+    (with the operand of its address) and each C++ store through a cast pointer.
+
+    A write may write ``out`` unless its address is formed from another pointer parameter of the
+    ``__global__`` function (a workspace: ``partials``, ``tail_sums``, ``tensormap_workspace``, ...) or from
+    a local pointer whose every definition is; every write may when the function has no ``OUT_PARAM``.
+
+    Tail splits: when the function takes ``TAIL_SPLITS_PARAM`` and never writes it, only a plan with tail
+    splits reaches a write in a braced ``if`` / ``else`` block whose condition is false for
+    ``tail_splits == 1``, given the names and slots (``name[k]``) that are 0 on such a plan: a greatest
+    fixed point of the names whose every write is a plain ``name = value`` that is 0 where a plan without
+    tail splits runs it (a name written in any other way, by an ``asm`` output, through its address, at a
+    non-constant index, passed whole to a call, or a parameter, is not one).  The source's own protocol is
+    taken as given: a variable or slot is read after one of its writes, and distinct names do not alias."""
+    code = _C_COMMENT.sub(
+        lambda m: (
+            m.group(0) if m.group(0)[0] in "\"'" else re.sub(r"[^\n]", " ", m.group(0))
+        ),
+        text,
+    )
+    starts = [0] + [m.end() for m in re.finditer(r"\n", code)]
+    # Blocks (parent, guard: (condition, truth it needs) pairs), statements and block headers.
+    blocks: list[tuple[int, tuple[tuple[str, bool], ...]]] = [(-1, ())]
+    statements: list[tuple[int, int, int]] = []
+    headers: list[tuple[int, int]] = []
+    chains: dict[int, list[str] | None] = {}
+    follows: dict[int, list[str] | None] = {}
+    stack, start, depth = [0], 0, 0
+    for match in _C_STRUCTURE.finditer(code):
+        token, at = match.group(0), match.start()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif depth != 0 or token[0] in "\"'":
+            continue
+        elif token == "{":
+            header = code[start:at].strip()
+            headers.append((start, at))
+            parent, chain = stack[-1], chains.get(stack[-1])
+            guard: tuple[tuple[str, bool], ...] = ()
+            follow = None
+            head = re.match(r"(else\s+)?if\s*(?:constexpr\s*)?\(", header)
+            if head is not None and _closing(header, head.end() - 1) == len(header) - 1:
+                condition = header[head.end() : -1]
+                if head.group(1) is None:
+                    guard, follow = ((condition, True),), [condition]
+                elif chain is not None:
+                    guard = tuple((c, False) for c in chain) + ((condition, True),)
+                    follow = [*chain, condition]
+            elif header == "else" and chain is not None:
+                guard = tuple((c, False) for c in chain)
+            blocks.append((parent, guard))
+            chains[parent] = None
+            follows[len(blocks) - 1] = follow
+            stack.append(len(blocks) - 1)
+            start = at + 1
+        elif token == "}" and len(stack) > 1:
+            if code[start:at].strip():
+                statements.append((start, at, stack[-1]))
+            closed = stack.pop()
+            chains[stack[-1]] = follows.get(closed)
+            start = at + 1
+        elif token == ";":
+            statements.append((start, at, stack[-1]))
+            chains[stack[-1]] = None
+            start = at + 1
+    params = _kernel_params(code)
+    pointer_params = {n for n, kind in (params or {}).items() if "*" in kind}
+    # Every plain assignment (value, block), the names written any other way, local pointers' definitions.
+    assigned: dict[str, list[tuple[str, int]]] = {}
+    tainted: set[str] = set(params or ())
+    pointers: dict[str, list[str]] = {}
+    pieces = [(code[s:e], b, False) for s, e, b in statements]
+    pieces += [(code[s:e], -1, True) for s, e in headers]
+    owns: list[int] = []
+    for piece, block, header in pieces:
+        asm = None if header else _ASM_HEAD.match(piece)
+        if asm is not None:
+            parts = _top_level_split(
+                piece[asm.end() : _closing(piece, asm.end() - 1)], ":"
+            )
+            tainted.update(
+                re.findall(r"[A-Za-z_]\w*", parts[1] if len(parts) > 1 else "")
+            )
+            owns.append(-1)
+            continue
+        simple = None if header else _C_ASSIGN.match(piece)
+        own = -1
+        if simple is not None:
+            target = re.sub(r"\s+", "", simple.group(2))
+            assigned.setdefault(target, []).append((simple.group(3), block))
+            if "*" in simple.group(1):
+                pointers.setdefault(target, []).append(simple.group(3))
+            own = simple.start(2)
+        for write in _C_WRITE.finditer(piece):
+            if write.group(2) is None or write.start(2) != own:
+                tainted.add(write.group(1) or write.group(2))
+        tainted.update(m.group(1) for m in _C_ADDRESS.finditer(piece))
+        tainted.update(_call_arguments(piece))
+        if not header:
+            tainted.update(m.group(1) for m in _C_CONSTRUCT.finditer(piece))
+        owns.append(own)
+    # A slot (name[k]) counts only while its name is used at constant indices alone (but its definition).
+    slots = {name.split("[")[0] for name in assigned if "[" in name}
+    if slots:
+        use = re.compile(
+            r"\b(" + "|".join(map(re.escape, sorted(slots))) + r")\b(\s*\[\s*\d+\s*\])?"
+        )
+        for (piece, _, _), own in zip(pieces, owns):
+            for match in use.finditer(piece):
+                if match.group(2) is None and match.start() != own:
+                    tainted.add(match.group(1))
+        tainted.update(name for name in slots if len(assigned.get(name, ())) > 1)
+
+    def base(expression: str, seen: frozenset = frozenset()) -> str | None:
+        """The pointer parameter ``expression`` is formed from, or None when not known."""
+        rest = expression.strip()
+        while rest:
+            cast = re.match(
+                r"(?:reinterpret_cast|static_cast|const_cast)\s*<[^<>]*>\s*\(", rest
+            )
+            if cast is not None:
+                rest = rest[cast.end() : _closing(rest, cast.end() - 1)].strip()
+                continue
+            paren = re.match(r"\(\s*([A-Za-z_][\w\s]*?)\s*(\**)\s*\)", rest)
+            if paren is not None and (
+                paren.group(2) or set(paren.group(1).split()) <= _C_CAST_WORDS
+            ):
+                rest = rest[paren.end() :].strip()
+                continue
+            if rest[0] in "&*":
+                rest = rest[1:].strip()
+                continue
+            if rest[0] == "(":
+                rest = rest[1 : _closing(rest, 0)].strip()
+                continue
+            break
+        word = re.match(r"[A-Za-z_]\w*", rest)
+        if word is None:
+            return None
+        name = word.group(0)
+        if params is not None and name in params:
+            return name if name in pointer_params else None
+        definitions = pointers.get(name)
+        if name in seen or not definitions or len(definitions) != len(assigned[name]):
+            return None
+        found = {base(d, seen | {name}) for d in definitions}
+        return found.pop() if len(found) == 1 else None
+
+    def may_write_out(expression: str | None) -> bool:
+        if params is None or OUT_PARAM not in params or expression is None:
+            return True
+        return base(expression) in (None, OUT_PARAM)
+
+    # The names that are 0 on a plan without tail splits (greatest fixed point), and the blocks it skips.
+    dead: set[int] = set()
+    if (
+        params is not None
+        and TAIL_SPLITS_PARAM in params
+        and TAIL_SPLITS_PARAM not in assigned
+        and not any(
+            TAIL_SPLITS_PARAM in (w.group(1), w.group(2))
+            for piece, _, _ in pieces
+            for w in _C_WRITE.finditer(piece)
+        )
+    ):
+        zero = {
+            n for n in assigned if n not in tainted and n.split("[")[0] not in tainted
+        }
+        while True:
+            env = dict.fromkeys(zero, 0)
+            env[TAIL_SPLITS_PARAM] = 1
+            dead = set()
+            for index, (parent, guard) in enumerate(blocks):
+                if parent in dead or any(
+                    _c_value(c, env) == int(not truth) for c, truth in guard
+                ):
+                    dead.add(index)
+            keep = {
+                n
+                for n in zero
+                if all(b in dead or _c_value(v, env) == 0 for v, b in assigned[n])
+            }
+            if keep == zero:
+                break
+            zero = keep
+
+    stores: list[_Store] = []
+    for first, end, block in statements:
+        piece = code[first:end]
+        lead = first + len(piece) - len(piece.lstrip())
+        lines = (bisect.bisect_right(starts, lead), bisect.bisect_right(starts, end))
+        split_only = block in dead
+        asm = _ASM_HEAD.match(piece)
+        if asm is not None:
+            parts = _top_level_split(
+                piece[asm.end() : _closing(piece, asm.end() - 1)], ":"
+            )
+            template = "".join(m.group(1) for m in _PTX_STRING.finditer(parts[0]))
+            operands: list[str | None] = []
+            for part in parts[1:3]:
+                for item in _top_level_split(part, ","):
+                    if not item.strip():
+                        continue
+                    open_ = item.find("(")
+                    close = _closing(item, open_) if open_ >= 0 else -1
+                    operands.append(item[open_ + 1 : close] if close > open_ else None)
+            for write in _PTX_WRITE.finditer(template):
+                nbytes = _ptx_write_bytes(write.group(1), write.group(2).split(".")[1:])
+                if nbytes == 0:
+                    continue
+                address = re.match(r"[^\[;]*\[\s*%(\d+)", template[write.end() :])
+                index = int(address.group(1)) if address is not None else -1
+                expression = operands[index] if 0 <= index < len(operands) else None
+                stores.append(
+                    _Store(*lines, nbytes, may_write_out(expression), split_only)
+                )
+            continue
+        for nbytes, expression in _cxx_writes(piece):
+            stores.append(_Store(*lines, nbytes, may_write_out(expression), split_only))
+    return stores
+
+
+@functools.cache
+def _build_stores(name: str) -> tuple[_Store, ...] | None:
+    """The global writes (:func:`_source_stores`) of the kernel sources of the build ``name`` (a
+    ``build.json`` entry: its ``*_kernel.cu`` sources) as it compiles them (the ``-D`` defines of the
+    architecture's and the entry's nvcc flags, ``__CUDA_ARCH__`` of its architecture; a condition the
+    reader cannot evaluate keeps every branch); None when the entry or a source cannot be read."""
     entry = libraries_by_name().get(name)
     if entry is None:
-        return C_STORE_MAX
+        return None
     arch = entry["arch"]
     defines = {
         "__CUDACC__": "1",
@@ -3073,26 +3569,41 @@ def build_store_bytes(name: str) -> int:
     sources = [s for s in entry["sources"] if s.endswith("_kernel.cu")] or list(
         entry["sources"]
     )
-    widest = 0
+    stores: list[_Store] = []
     for relative in sources:
         try:
             text = (_PACKAGE_DIR / relative).read_text(encoding="utf-8")
         except OSError:
-            return C_STORE_MAX
-        live = _live_source(text, dict(defines))
-        for literal in _PTX_STRING.finditer(live):
-            for write in _PTX_WRITE.finditer(literal.group(1)):
-                qualifiers = write.group(2).split(".")[1:]
-                widest = max(widest, _ptx_write_bytes(write.group(1), qualifiers))
-        widest = max(widest, _cxx_write_bytes(live))
-    return widest or C_STORE_MAX
+            return None
+        stores += _source_stores(_live_source(text, dict(defines)))
+    return tuple(stores)
 
 
-def stage_store_bytes(name: str, stage: str, arch: str) -> int:
-    """:func:`build_store_bytes` of the build that ``stage`` of route ``name`` binds on ``arch``."""
+@functools.cache
+def build_store_bytes(name: str, tail_splits: bool = False) -> int:
+    """The bytes the build ``name`` (a ``build.json`` entry) writes to ``out`` at a time: the widest global
+    store, reduction or atomic, or bulk / TMA copy into global memory (16, the alignment it needs), of its
+    kernel sources (:func:`_build_stores`) that may write ``out`` (the ``OUT_PARAM`` buffer, not a
+    workspace) and that a plan reaches: with tail splits (``tail_splits``, ``plan["tail_splits"] > 1``)
+    or without.  ``C_STORE_MAX`` when the entry or a source cannot be read, or no such store is found.
+    The base and the pitches of an ``out`` the build writes must be aligned to it (module docstring,
+    output alignment)."""
+    widths = [
+        store.nbytes
+        for store in _build_stores(name) or ()
+        if store.out and (tail_splits or not store.split_only)
+    ]
+    return max(widths, default=0) or C_STORE_MAX
+
+
+def stage_store_bytes(
+    name: str, stage: str, arch: str, tail_splits: bool = False
+) -> int:
+    """:func:`build_store_bytes` of the build that ``stage`` of route ``name`` binds on ``arch``, on a plan
+    with tail splits (``tail_splits``) or without."""
     binding = stage_binding(name, stage, arch)
     return build_store_bytes(
-        library_name(binding["program"], arch, binding["specializations"])
+        library_name(binding["program"], arch, binding["specializations"]), tail_splits
     )
 
 
@@ -3351,9 +3862,14 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     elif mode == "off":
         # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
         # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
-        need = stage_store_bytes(bound, queue_stage if queue else main_stage, arch)
+        need = stage_store_bytes(
+            bound, queue_stage if queue else main_stage, arch, tail_splits=splits > 1
+        )
         if splits > 1:
-            need = max(need, stage_store_bytes(bound_reduce, TAIL_REDUCE, arch))
+            need = max(
+                need,
+                stage_store_bytes(bound_reduce, TAIL_REDUCE, arch, tail_splits=True),
+            )
         if not _out_aligned(out, need):
             copy_from = target = torch.empty(
                 num_groups, n, k, dtype=out.dtype, device=device

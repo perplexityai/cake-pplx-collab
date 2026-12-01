@@ -20,7 +20,8 @@ scratch that the launch copies into ``out``.  On the CPU: the source reader of t
 the widths of every build, the rule on every architecture (meta tensors), facts of the shipped
 builds, and the row copy.  On a GPU: every ``out`` layout of each op, row-table form and dtype
 against the naive BF16 tier, bitwise the contiguous ``out``, the rest of its buffer untouched, a
-second launch and graph replays bitwise.
+second launch and graph replays bitwise; each program class (a split tail over trailing empty groups,
+the 512-wide k tile's k256 tail, row chunks) forced at a moderate shape, likewise, binding its class.
 """
 
 import pytest
@@ -73,3 +74,10 @@ def test_row_copy_writes_the_rows_of_the_table_only():
 )
 def test_out_layout(case, record_property):
     al.check_layout(P, *case, record_property)
+
+
+@pytest.mark.parametrize(
+    "case", al.CLASS_CASES, ids=[al.class_case_id(c) for c in al.CLASS_CASES]
+)
+def test_program_class(case, monkeypatch, record_property):
+    al.check_class(monkeypatch, P, *case, record_property)
