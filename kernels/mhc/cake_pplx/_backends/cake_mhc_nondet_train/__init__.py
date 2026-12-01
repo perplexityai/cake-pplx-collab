@@ -2136,8 +2136,10 @@ def _backward_finish(
     # "cta_end"; dynr_os as its warp-3 arrival copy _late_cf_w3 where
     # bwd_slab_arrival names "w3" on bwd_finish, the handoff backward never;
     # dynr_late_cf as its static-first-unit _fs copy where bwd_slab_first_unit
-    # names "static", and the dynr fold as its _sd<ns> copy where
-    # bwd_slab_store_delay names a dX-store delay; the two-size lpt record where
+    # names "static", the dynr fold as its warp-3 dX-store _dxw copy where
+    # bwd_slab_dx_store names "w3" (GB300 at hidden 7168), and the dynr fold as
+    # its _sd<ns> copy where bwd_slab_store_delay names a dX-store delay; the
+    # two-size lpt record where
     # lpt_chunks gives a geometry: B200 at hidden 7168 from 4033 to 4096 tokens)
     # describes the ``[T, 4, H]`` tensors as ``[T, 4H]``, reads the first
     # ``T`` rows of the padded ``dz'`` record, draws its work units from the

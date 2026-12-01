@@ -55,9 +55,9 @@
     }
   },
   "generator": {
-    "cake_revision": "914a184c002200f3f210d0e4a104a18e98fc59a3",
+    "cake_revision": "9efdc7a8aa8fce8ba50370a7dd10d6ff103a366c",
     "cuda": "13.5.37",
-    "rendered_at": "2026-11-30T06:41:53Z"
+    "rendered_at": "2026-12-01T08:12:51Z"
   },
   "libraries": [
     {
@@ -478,6 +478,30 @@
       "sources": [
         "csrc/cake_mhc_train_bwd_slab_fold__dynr__h7168_kernel.cu",
         "csrc/cake_mhc_train_bwd_slab_fold__dynr__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "f9536fa509256a9431511fa1fe416437a592f47478c033af34a96f2d4787964b",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168_sm_103a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168_sm_103a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168_binding.cu": "7be3f99095e7cd130d55aea0217406f22e5861e78985e7f7326313200299a13b",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168_kernel.cu": "3d88e6901378af169aba248693df3b413f12c5f2e5b6f96212c39f7215b814b5"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168_binding.cu"
       ]
     },
     {
