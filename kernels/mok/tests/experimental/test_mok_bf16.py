@@ -2172,10 +2172,10 @@ def test_comm_split_follows_the_routed_precision():
     [
         ((10, 3), 152, "bf16", 8, {(4096, 1024, 10): (56, 48)}),  # GB300 EP8
         ((10, 3), 152, "bf16", 16, {(4096, 1024, 10): (56, 56)}),  # GB300 EP16
-        ((10, 3), 152, "bf16", 32, {(4096, 1024, 10): (56, 56)}),  # GB300 EP32
+        ((10, 3), 152, "bf16", 32, {(3584, 3072, 16): (20, 20), (4096, 1024, 10): (56, 56)}),  # GB300 EP32
         ((10, 3), 152, "bf16", 64, {(4096, 1024, 10): (56, 56)}),  # GB300 EP64
         ((10, 3), 148, "bf16", 8, {(4096, 1024, 10): (56, 40)}),  # B300 EP8
-        ((10, 0), 148, "bf16", 8, {(5120, 2304, 6): (20, 40)}),  # B200 EP8
+        ((10, 0), 148, "bf16", 8, {(4096, 1024, 10): (56, 40), (5120, 2304, 6): (20, 40)}),  # B200 EP8
         ((10, 0), 152, "bf16", 8, {(4096, 1024, 10): (56, 48)}),  # GB200 EP8
         ((10, 0), 152, "bf16", 16, {(4096, 1024, 10): (56, 48)}),  # GB200 EP16
         ((10, 0), 152, "bf16", 32, {(4096, 1024, 10): (64, 48)}),  # GB200 EP32
@@ -2204,8 +2204,10 @@ def test_comm_split_follows_the_routed_precision():
         ((10, 0), 148, "bf16", 64, None),
         ((10, 7), 212, "bf16", 4, None),
         ((10, 7), 212, "bf16", 16, None),
+        ((10, 7), 212, "bf16", 32, None),
         ((10, 3), 160, "bf16", 8, None),  # other SM count
         ((10, 3), 160, "bf16", 16, None),
+        ((10, 3), 160, "bf16", 32, None),
         ((10, 3), 160, "bf16", 64, None),
         ((10, 0), 132, "bf16", 8, None),
         ((10, 0), 132, "bf16", 16, None),
@@ -2240,7 +2242,9 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
 
     assert api.SHAPE_COMM_SMS == {
         (10, 0): {
-            148: {"bf16": {8: {(5120, 2304, 6): (20, 40)}}},
+            148: {
+                "bf16": {8: {(4096, 1024, 10): (56, 40), (5120, 2304, 6): (20, 40)}}
+            },
             152: {
                 "bf16": {
                     8: {(4096, 1024, 10): (56, 48)},
@@ -2255,7 +2259,7 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
                 "bf16": {
                     8: {(4096, 1024, 10): (56, 48)},
                     16: {(4096, 1024, 10): (56, 56)},
-                    32: {(4096, 1024, 10): (56, 56)},
+                    32: {(3584, 3072, 16): (20, 20), (4096, 1024, 10): (56, 56)},
                     64: {(4096, 1024, 10): (56, 56)},
                 }
             },
@@ -2276,12 +2280,19 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
     rows = api.resolve_shape_comm_sms("bf16", 8)
     rows[(4096, 1024, 10)] = (2, 2)
     assert api.resolve_shape_comm_sms("bf16", 8) == {(4096, 1024, 10): (56, 48)}
-    for ep_size in (16, 32, 64):
+    for ep_size in (16, 64):
         rows = api.resolve_shape_comm_sms("bf16", ep_size)
         rows[(4096, 1024, 10)] = (2, 2)
         assert api.resolve_shape_comm_sms("bf16", ep_size) == {
             (4096, 1024, 10): (56, 56)
         }
+    rows = api.resolve_shape_comm_sms("bf16", 32)
+    rows[(3584, 3072, 16)] = (2, 2)
+    rows[(4096, 1024, 10)] = (2, 2)
+    assert api.resolve_shape_comm_sms("bf16", 32) == {
+        (3584, 3072, 16): (20, 20),
+        (4096, 1024, 10): (56, 56),
+    }
     for capability, sm_count, ep_size, split in (
         ((10, 0), 152, 16, (56, 48)),  # GB200 EP16
         ((10, 0), 152, 32, (64, 48)),  # GB200 EP32
@@ -2300,6 +2311,19 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
         assert api.resolve_shape_comm_sms("bf16", ep_size) == {
             (4096, 1024, 10): split
         }
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (10, 0))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device=None: SimpleNamespace(multi_processor_count=148),
+    )
+    rows = api.resolve_shape_comm_sms("bf16", 8)  # B200 EP8
+    rows[(4096, 1024, 10)] = (2, 2)
+    rows[(5120, 2304, 6)] = (2, 2)
+    assert api.resolve_shape_comm_sms("bf16", 8) == {
+        (4096, 1024, 10): (56, 40),
+        (5120, 2304, 6): (20, 40),
+    }
 
 
 @pytest.mark.parametrize(
@@ -2307,23 +2331,27 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
     [
         ((10, 3), 152, 8, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB300 EP8
         ((10, 3), 152, 16, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP16
-        ((10, 3), 152, 32, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP32
+        ((10, 3), 152, 32, (("bf16", 3584, 3072, 16, 20, 20), ("bf16", 4096, 1024, 10, 56, 56))),  # GB300 EP32
         ((10, 3), 152, 64, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP64
         ((10, 3), 148, 8, (("bf16", 4096, 1024, 10, 56, 40),)),  # B300 EP8
         ((10, 3), 152, 4, None),
         ((10, 3), 148, 4, None),
-        ((10, 0), 148, 8, (("bf16", 5120, 2304, 6, 20, 40),)),  # B200 EP8
+        ((10, 0), 148, 8, (("bf16", 4096, 1024, 10, 56, 40), ("bf16", 5120, 2304, 6, 20, 40))),  # B200 EP8
         ((10, 0), 152, 8, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB200 EP8
         ((10, 0), 152, 16, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB200 EP16
         ((10, 0), 152, 32, (("bf16", 4096, 1024, 10, 64, 48),)),  # GB200 EP32
         ((10, 0), 148, 4, None),
+        ((10, 0), 148, 16, None),
+        ((10, 0), 148, 32, None),
         ((10, 0), 152, 4, None),
         ((10, 0), 152, 64, None),
         ((10, 3), 148, 16, None),
+        ((10, 3), 148, 32, None),
         ((10, 3), 148, 64, None),
         ((10, 7), 212, 8, (("bf16", 4096, 1024, 10, 72, 60),)),  # Rubin EP8
         ((10, 7), 212, 4, None),
         ((10, 7), 212, 16, None),
+        ((10, 7), 212, 32, None),
     ],
 )
 def test_comm_sms_auto_sets_the_shape_rows(
@@ -2395,8 +2423,8 @@ def test_comm_split_takes_each_shape_row_and_the_imbalance_split(monkeypatch):
     backward launch takes the row of its own shape, and the context recompute
     launch (no width given), an MXFP8 launch and another width keep the
     routed-precision row. With an imbalance split (B200 BF16 24 / 28 from
-    4.0x), a skewed observation replaces the shape row; no observation and a
-    balanced one keep it."""
+    4.0x, the B200 rows of both shapes), a skewed observation replaces either
+    shape row; no observation and a balanced one keep it."""
     from types import SimpleNamespace
 
     split = backend.MoKFunctional._comm_split
@@ -2424,7 +2452,10 @@ def test_comm_split_takes_each_shape_row_and_the_imbalance_split(monkeypatch):
         bwd_num_comm_sms=40,
         bf16_comm_sms=(40, 40),
         mxfp8_comm_sms=(40, 40),
-        shape_comm_sms=(("bf16", 5120, 2304, 6, 20, 40),),
+        shape_comm_sms=(
+            ("bf16", 4096, 1024, 10, 56, 40),
+            ("bf16", 5120, 2304, 6, 20, 40),
+        ),
         imbalance_comm_sms=(24, 28),
         imbalance_threshold=4.0,
     )
@@ -2435,12 +2466,47 @@ def test_comm_split_takes_each_shape_row_and_the_imbalance_split(monkeypatch):
     )
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     assert split(functional, b200, p384, False, 2304) == (20, 40)
+    assert split(functional, b200, p512, False, 1024) == (56, 40)
     entry["loads"] = [100] * 8
     assert split(functional, b200, p384, False, 2304) == (20, 40)
+    assert split(functional, b200, p512, False, 1024) == (56, 40)
     assert split(functional, b200, p384, False) == (40, 40)
+    assert split(functional, b200, p512, False) == (40, 40)
+    assert split(functional, b200, p512, True, 1024) == (40, 40)
     entry["loads"] = [560, 100, 100, 40, 0, 0, 0, 0]  # 5.6x the mean
     assert split(functional, b200, p384, False, 2304) == (24, 28)
+    assert split(functional, b200, p512, False, 1024) == (24, 28)
     assert split(functional, b200, p384, False) == (24, 28)
+
+
+def test_comm_split_takes_the_gb300_ep32_rows_of_both_shapes():
+    """Host-only: the GB300 EP32 rows (the 896-expert layout 20 / 20 and the
+    512-expert layout 56 / 56 over the routed-precision rows 20 / 24 and
+    44 / 36, as ``"auto"`` resolves them): each forward or backward launch
+    takes the row of its own shape; the context recompute launch (no width
+    given), an MXFP8 launch and another width keep the routed-precision row."""
+    from types import SimpleNamespace
+
+    split = backend.MoKFunctional._comm_split
+    rows = MoKConfig(
+        fwd_num_comm_sms=20,
+        bwd_num_comm_sms=24,
+        bf16_comm_sms=(20, 24),
+        mxfp8_comm_sms=(44, 36),
+        shape_comm_sms=(
+            ("bf16", 3584, 3072, 16, 20, 20),
+            ("bf16", 4096, 1024, 10, 56, 56),
+        ),
+        imbalance_comm_sms=None,
+    )
+    p896 = SimpleNamespace(hidden_size=3584, topk=16)
+    p512 = SimpleNamespace(hidden_size=4096, topk=10)
+    assert split(None, rows, p896, False, 3072) == (20, 20)
+    assert split(None, rows, p512, False, 1024) == (56, 56)
+    assert split(None, rows, p896, False) == (20, 24)
+    assert split(None, rows, p896, True, 3072) == (44, 36)
+    assert split(None, rows, p896, False, 1024) == (20, 24)
+    assert split(None, rows, p512, False, 3072) == (20, 24)
 
 
 def test_routed_precision_splits_are_validated():
