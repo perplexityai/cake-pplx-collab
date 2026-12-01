@@ -126,7 +126,7 @@ void Run(TensorView a_Z, TensorView a_ROWS, TensorView a_LAB, TensorView a_X, Te
   cudaLaunchConfig_t config{};
   config.gridDim = dim3(static_cast<unsigned>(grid_x), static_cast<unsigned>(grid_y), static_cast<unsigned>(grid_z));
   config.blockDim = dim3(256, 1, 1);
-  config.dynamicSmemBytes = 512;
+  config.dynamicSmemBytes = 1024;
   config.stream = stream;
   CheckCuda(cudaLaunchKernelExC(&config, reinterpret_cast<const void*>(kernel_cake_lm_head_loss_16ad7c2d5bbc9f682ad7), kernel_args),
             "cudaLaunchKernelExC");

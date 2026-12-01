@@ -36,7 +36,9 @@ and its outputs are not compared bitwise with the deterministic package's.
 stores the FP32 ``dfn`` sum of every (column slab, token chunk) unit in its
 chunk's slots of the backward workspace, and once the units of a column slab
 have stored their sums it adds that slab's slots (``P <= 32`` token chunks, the deterministic
-package's chunks per token count and device) per element in ascending chunk
+package's chunks per token count and device, but on SM100 with 148 SMs at
+hidden 7168 from 4033 to 4096 tokens: five chunks of 768 tokens, then two of
+128) per element in ascending chunk
 order as one FP32 sum from +0.0, the caller's ``dfn`` last under
 ``accumulate=True``: within ``gamma_n (|start| + sum |x_p|)`` of the exact
 sum (``x_p`` the partials, ``n`` the additions, ``gamma_n = n u / (1 - n

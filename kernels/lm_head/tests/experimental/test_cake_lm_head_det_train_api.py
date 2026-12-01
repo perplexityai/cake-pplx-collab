@@ -375,17 +375,45 @@ def test_compact_rows_default_env(monkeypatch):
     assert _knobs()["compact_rows"] is True  # "0" is the only off value
 
 
+def _launched(fuse_dw_cast: bool) -> tuple:
+    """The stages a two-chunk loss plan of the knob's ``fuse_dw_cast`` launches (:attr:`cake_backend.Plan.stages`, in the
+    host's order with the dW fold programs, :data:`cake_backend.STAGE_ORDER`)."""
+    problem = cake_backend.Problem(
+        num_rows=48,
+        hidden=256,
+        vocab=512,
+        chunk=32,
+        ld_x=256,
+        x_copy=False,
+        objective="ce",
+        loss_div=1.0,
+        grad_weight_dtype=torch.bfloat16,
+        entry="loss",
+    )
+    return cake_backend.make_plan(
+        problem, need_dx=True, need_dw=True, fuse_dw_cast=fuse_dw_cast
+    ).stages
+
+
 def test_fuse_dw_cast_default_env(monkeypatch):
     _clear(monkeypatch)
     assert _knobs()["fuse_dw_cast"] is True
+    # the registry's base stages of the entry name the plain fused cast; the plan launches its ``_fold`` form (the
+    # dW label residual fold), and an unfused plan the in-place fold before the flat cast
     assert "gemm_dw_cast_bf16" in stages_for_entry(
         "loss", fuse_dw_cast=_knobs()["fuse_dw_cast"]
     )
+    launched = _launched(_knobs()["fuse_dw_cast"])
+    assert "gemm_dw_cast_bf16_fold" in launched and "gemm_dw_cast_bf16" not in launched
+    assert "dw_label_fold" not in launched
     monkeypatch.setenv(knobs.FUSE_DW_CAST_ENV, "0")
     assert _knobs()["fuse_dw_cast"] is False
     assert "gemm_dw_cast_bf16" not in stages_for_entry(
         "loss", fuse_dw_cast=_knobs()["fuse_dw_cast"]
     )
+    launched = _launched(_knobs()["fuse_dw_cast"])
+    assert "dw_label_fold" in launched and "scale_cast_bf16" in launched
+    assert not {"gemm_dw_cast_bf16", "gemm_dw_cast_bf16_fold"} & set(launched)
     assert _knobs(fuse_dw_cast=True)["fuse_dw_cast"] is True  # the keyword wins
     monkeypatch.setenv(knobs.FUSE_DW_CAST_ENV, "1")
     assert _knobs()["fuse_dw_cast"] is True
@@ -581,7 +609,8 @@ def test_device_env_switches_reach_the_backend(monkeypatch):
     """Through the public entry on the generated program: ``CAKE_PPLX_LM_HEAD_LOSS_DW_STREAM=0`` moves the
     per-chunk weight-gradient accumulates back to the caller's stream (one stream entered instead of two on a
     three-chunk call) and ``CAKE_PPLX_LM_HEAD_LOSS_FUSE_DW_CAST=0`` binds the accumulate + flat cast instead of
-    the fused cast GEMM (its TMA-store form where :func:`dw_cast_tma_rule` routes the short last chunk); an explicit
+    the fused cast GEMM (the ``_fold`` form of its TMA-store form where :func:`dw_cast_tma_rule` routes the short
+    last chunk); an explicit
     keyword wins over the variable; ``loss`` / ``logp`` / ``dX`` / ``dW`` are bitwise (integer views) the same under
     every setting.  The calls pin ``memory_mode="fast"`` (the default call of this shape takes a budget form, whose
     stages differ)."""
@@ -633,14 +662,16 @@ def test_device_env_switches_reach_the_backend(monkeypatch):
         out = dict(loss=loss.detach(), logp=logp, dX=X.grad, dW=W.grad)
         return out, len(set(streams)), list(bound)
 
-    # the fused cast's form on the deferred last chunk (73 rows): the TMA store where dw_cast_tma_rule routes it
+    # the fused cast's form on the deferred last chunk (73 rows): the TMA store where dw_cast_tma_rule routes it, as
+    # its _fold form (the deferred cast folds the dW label residuals)
     _, record = cake_backend.record_for(CUDA)
-    cast = (
+    cast = cake_backend.dw_fold_twin(
         "gemm_dw_cast_bf16_tma"
         if cake_backend.dw_cast_tma_rule(3, 8265 - 2 * 4096, record["arch"])
         else "gemm_dw_cast_bf16"
     )
     casts = {"gemm_dw_cast_bf16", "gemm_dw_cast_bf16_tma"}
+    casts |= {cake_backend.dw_fold_twin(c) for c in casts}
     base, base_streams, base_bound = run()
     assert base_streams == 2 and casts & set(base_bound) == {cast}  # the defaults
     monkeypatch.setenv(knobs.DW_STREAM_ENV, "0")

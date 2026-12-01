@@ -2171,22 +2171,30 @@ def test_comm_split_follows_the_routed_precision():
     "capability,sm_count,precision,ep_size,expected",
     [
         ((10, 3), 152, "bf16", 8, {(4096, 1024, 10): (56, 48)}),  # GB300 EP8
+        ((10, 3), 152, "bf16", 16, {(4096, 1024, 10): (56, 56)}),  # GB300 EP16
+        ((10, 3), 152, "bf16", 32, {(4096, 1024, 10): (56, 56)}),  # GB300 EP32
         ((10, 3), 148, "bf16", 8, {(4096, 1024, 10): (56, 40)}),  # B300 EP8
         ((10, 0), 148, "bf16", 8, {(5120, 2304, 6): (20, 40)}),  # B200 EP8
         ((10, 0), 152, "bf16", 8, {(4096, 1024, 10): (56, 48)}),  # GB200 EP8
         ((10, 3), 152, "mxfp8", 8, None),  # no MXFP8 shape row
+        ((10, 3), 152, "mxfp8", 16, None),
+        ((10, 3), 152, "mxfp8", 32, None),
         ((10, 3), 148, "mxfp8", 8, None),
         ((10, 0), 148, "mxfp8", 8, None),
         ((10, 0), 152, "mxfp8", 8, None),
         ((10, 3), 152, "bf16", 4, None),  # other group sizes keep COMM_SMS
-        ((10, 3), 152, "bf16", 16, None),
+        ((10, 3), 152, "bf16", 64, None),
         ((10, 3), 148, "bf16", 4, None),
         ((10, 3), 148, "bf16", 16, None),
         ((10, 0), 148, "bf16", 4, None),
         ((10, 0), 148, "bf16", 16, None),
         ((10, 0), 152, "bf16", 4, None),
         ((10, 0), 152, "bf16", 16, None),
+        ((10, 3), 148, "bf16", 32, None),
+        ((10, 0), 148, "bf16", 32, None),
+        ((10, 0), 152, "bf16", 32, None),
         ((10, 3), 160, "bf16", 8, None),  # other SM count
+        ((10, 3), 160, "bf16", 16, None),
         ((10, 0), 132, "bf16", 8, None),
         ((10, 7), 212, "bf16", 8, None),
         ((10, 7), 212, "mxfp8", 8, None),
@@ -2225,7 +2233,13 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
         },
         (10, 3): {
             148: {"bf16": {8: {(4096, 1024, 10): (56, 40)}}},
-            152: {"bf16": {8: {(4096, 1024, 10): (56, 48)}}},
+            152: {
+                "bf16": {
+                    8: {(4096, 1024, 10): (56, 48)},
+                    16: {(4096, 1024, 10): (56, 56)},
+                    32: {(4096, 1024, 10): (56, 56)},
+                }
+            },
         },
     }
     with pytest.raises(ValueError, match="precision must be one of"):
@@ -2242,19 +2256,30 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
     rows = api.resolve_shape_comm_sms("bf16", 8)
     rows[(4096, 1024, 10)] = (2, 2)
     assert api.resolve_shape_comm_sms("bf16", 8) == {(4096, 1024, 10): (56, 48)}
+    for ep_size in (16, 32):
+        rows = api.resolve_shape_comm_sms("bf16", ep_size)
+        rows[(4096, 1024, 10)] = (2, 2)
+        assert api.resolve_shape_comm_sms("bf16", ep_size) == {
+            (4096, 1024, 10): (56, 56)
+        }
 
 
 @pytest.mark.parametrize(
     "capability,sm_count,ep_size,expected",
     [
         ((10, 3), 152, 8, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB300 EP8
+        ((10, 3), 152, 16, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP16
+        ((10, 3), 152, 32, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP32
         ((10, 3), 148, 8, (("bf16", 4096, 1024, 10, 56, 40),)),  # B300 EP8
         ((10, 3), 152, 4, None),
+        ((10, 3), 152, 64, None),
         ((10, 3), 148, 4, None),
         ((10, 0), 148, 8, (("bf16", 5120, 2304, 6, 20, 40),)),  # B200 EP8
         ((10, 0), 152, 8, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB200 EP8
         ((10, 0), 148, 4, None),
         ((10, 0), 152, 4, None),
+        ((10, 3), 148, 16, None),
+        ((10, 0), 152, 32, None),
         ((10, 7), 212, 8, None),
     ],
 )

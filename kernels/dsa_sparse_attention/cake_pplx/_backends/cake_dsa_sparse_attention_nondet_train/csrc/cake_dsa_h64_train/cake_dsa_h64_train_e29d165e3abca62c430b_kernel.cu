@@ -19,7 +19,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -3673,19 +3673,23 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap q_latent, const __grid_c
                             int _min_6 = ((upos_0 + 3) < (topk - 1) ? (upos_0 + 3) : (topk - 1));
                             vals[3] = indices[row_base + (long long)_min_6];
 #else
-                            int sv_3_0 = indices[row_base + (long long)pos];
+                            int _min_3 = ((pos) < (topk - 1) ? (pos) : (topk - 1));
+                            int sv_3_0 = indices[row_base + (long long)_min_3];
                             if (sv_3_0 >= 0 && sv_3_0 < num_kv && active > pos) {
                                 best = pos;
                             }
-                            int sv_3_1 = indices[row_base + (long long)(pos + 1)];
+                            int _min_4 = ((pos + 1) < (topk - 1) ? (pos + 1) : (topk - 1));
+                            int sv_3_1 = indices[row_base + (long long)_min_4];
                             if (sv_3_1 >= 0 && sv_3_1 < num_kv && active > pos + 1) {
                                 best = pos + 1;
                             }
-                            int sv_3_2 = indices[row_base + (long long)(pos + 2)];
+                            int _min_5 = ((pos + 2) < (topk - 1) ? (pos + 2) : (topk - 1));
+                            int sv_3_2 = indices[row_base + (long long)_min_5];
                             if (sv_3_2 >= 0 && sv_3_2 < num_kv && active > pos + 2) {
                                 best = pos + 2;
                             }
-                            int sv_3_3 = indices[row_base + (long long)(pos + 3)];
+                            int _min_6 = ((pos + 3) < (topk - 1) ? (pos + 3) : (topk - 1));
+                            int sv_3_3 = indices[row_base + (long long)_min_6];
                             if (sv_3_3 >= 0 && sv_3_3 < num_kv && active > pos + 3) {
                                 best = pos + 3;
                             }
@@ -3830,9 +3834,9 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap q_latent, const __grid_c
                     asm volatile("redux.sync.max.s32 %0, %1, 0xFFFFFFFF;" : "=r"(_warp_redux_22) : "r"(best));
                     best = _warp_redux_22;
 #else
-                    int _warp_redux_3;
-                    asm volatile("redux.sync.max.s32 %0, %1, 0xFFFFFFFF;" : "=r"(_warp_redux_3) : "r"(best));
-                    best = _warp_redux_3;
+                    int _warp_redux_7;
+                    asm volatile("redux.sync.max.s32 %0, %1, 0xFFFFFFFF;" : "=r"(_warp_redux_7) : "r"(best));
+                    best = _warp_redux_7;
 #endif
                     if (best >= 0) {
                         last_valid = best;
@@ -3866,14 +3870,14 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap q_latent, const __grid_c
                                 uint32_t _iv_23_6;
                                 uint32_t _iv_23_7;
 #else
-                                uint32_t _iv_4_0;
-                                uint32_t _iv_4_1;
-                                uint32_t _iv_4_2;
-                                uint32_t _iv_4_3;
-                                uint32_t _iv_4_4;
-                                uint32_t _iv_4_5;
-                                uint32_t _iv_4_6;
-                                uint32_t _iv_4_7;
+                                uint32_t _iv_8_0;
+                                uint32_t _iv_8_1;
+                                uint32_t _iv_8_2;
+                                uint32_t _iv_8_3;
+                                uint32_t _iv_8_4;
+                                uint32_t _iv_8_5;
+                                uint32_t _iv_8_6;
+                                uint32_t _iv_8_7;
 #endif
                                 asm volatile("ld.global.nc.L1::evict_first.L2::evict_normal.L2::256B.v8.b32 {%0, %1, %2, %3, %4, %5, %6, %7}, [%8];"
 #if __CUDA_ARCH__ == 1070
@@ -3887,15 +3891,15 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap q_latent, const __grid_c
                                 _vec_load_1[0 + 6] = (int32_t)_iv_23_6;
                                 _vec_load_1[0 + 7] = (int32_t)_iv_23_7;
 #else
-                                    : "=r"(_iv_4_0), "=r"(_iv_4_1), "=r"(_iv_4_2), "=r"(_iv_4_3), "=r"(_iv_4_4), "=r"(_iv_4_5), "=r"(_iv_4_6), "=r"(_iv_4_7) : "l"((const void*)(indices + (row_base + (long long)position) + (0))) : "memory");
-                                _vec_load_1[0 + 0] = (int32_t)_iv_4_0;
-                                _vec_load_1[0 + 1] = (int32_t)_iv_4_1;
-                                _vec_load_1[0 + 2] = (int32_t)_iv_4_2;
-                                _vec_load_1[0 + 3] = (int32_t)_iv_4_3;
-                                _vec_load_1[0 + 4] = (int32_t)_iv_4_4;
-                                _vec_load_1[0 + 5] = (int32_t)_iv_4_5;
-                                _vec_load_1[0 + 6] = (int32_t)_iv_4_6;
-                                _vec_load_1[0 + 7] = (int32_t)_iv_4_7;
+                                    : "=r"(_iv_8_0), "=r"(_iv_8_1), "=r"(_iv_8_2), "=r"(_iv_8_3), "=r"(_iv_8_4), "=r"(_iv_8_5), "=r"(_iv_8_6), "=r"(_iv_8_7) : "l"((const void*)(indices + (row_base + (long long)position) + (0))) : "memory");
+                                _vec_load_1[0 + 0] = (int32_t)_iv_8_0;
+                                _vec_load_1[0 + 1] = (int32_t)_iv_8_1;
+                                _vec_load_1[0 + 2] = (int32_t)_iv_8_2;
+                                _vec_load_1[0 + 3] = (int32_t)_iv_8_3;
+                                _vec_load_1[0 + 4] = (int32_t)_iv_8_4;
+                                _vec_load_1[0 + 5] = (int32_t)_iv_8_5;
+                                _vec_load_1[0 + 6] = (int32_t)_iv_8_6;
+                                _vec_load_1[0 + 7] = (int32_t)_iv_8_7;
 #endif
                             }
                             values[0] = _vec_load_1[0];

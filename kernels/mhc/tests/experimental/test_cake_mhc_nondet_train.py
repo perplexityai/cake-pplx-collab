@@ -25,8 +25,11 @@ its atomic fn split and its column-slab pass, which stores the FP32 ``dfn``
 sum of every (column slab, token chunk) unit in its chunk's slots of the
 workspace and adds the slots of each element into ``dfn`` once the units of
 its column slab are done (the grid once every unit is done; the after-loop
-records ``dynr_late_cf`` in the CTA that ran the slab's last unit, after its
-unit loop; on SM107 with the default ``accumulation="fp32"``, outside
+records ``dynr_late_cf`` (and its copies ``_fs`` / ``_sd0``) and
+``dynr_os_late_cf_w3`` in the CTA that ran the
+slab's last unit, after its unit loop, the latter with each unit's arrival on
+its slab made by the CTA's spare warp 3; on SM107 with the default
+``accumulation="fp32"``, outside
 ``torch.use_deterministic_algorithms(True)``, its reduction form adds every
 unit's FP32 ``dfn`` sums into ``dfn`` with relaxed reductions instead:
 ``cake_jit.BWD_SLAB_DFN``); there is no reduction kernel.  The mode is part of the names: no entry
@@ -190,20 +193,26 @@ T_ACCURACY_CELL = {5120: (8000, 8064, 8065, 9280, 9281), 7168: (13568, 13569)}
 # 7168 and 147456 tokens it runs out of the 278.5 GiB of one R200 device).
 T_ACCURACY_CELL_CAP = (131072, 131073)
 R200_CELL_CAP_BOARD = ("sm_107a", 212, 7168)
-# Both sides of band edges of the draw cells (BWD_SLAB_DRAW_OVERRIDES), the fold-at cells (BWD_SLAB_FOLD_AT_OVERRIDES)
-# and the chain cells (FN_SPLIT_CHAIN_OVERRIDES), judged on every device (where a board has no cell its records of
-# record run): at 4096 the B200 (148 SMs) draw edges 1664 / 1665, 2048 / 2049 and 5248 / 5249 and the GB300 (152 SMs)
-# edge 1920 / 1921, at 7168 the B200 edge 1024 / 1025 and the GB300 edge 576 / 577; the fold-at edges of B200 at 4096
-# (1664 / 1665, 1728 / 1729, 2047 / 2048) and 7168 (576 / 577, 640 / 641, 704 / 705, 768 / 769, 832 / 833,
-# 960 / 961, 1024 / 1025) and of GB300 at 4096 (384 / 385, 448 / 449, 768 / 769, 1023 / 1024, 1152 / 1153); the B200
+# Both sides of band edges of the draw cells (BWD_SLAB_DRAW_OVERRIDES), the fold-at cells (BWD_SLAB_FOLD_AT_OVERRIDES),
+# the arrival cells (BWD_SLAB_ARRIVAL_OVERRIDES), the first-unit cells (BWD_SLAB_FIRST_UNIT_OVERRIDES), the store-delay
+# cells (BWD_SLAB_STORE_DELAY_OVERRIDES), the two-size cells (BWD_SLAB_LPT_OVERRIDES) and the chain cells
+# (FN_SPLIT_CHAIN_OVERRIDES), judged on every device
+# (where a board has no cell its records of record run): at 4096 the B200 (148 SMs) draw edges 1664 / 1665,
+# 2048 / 2049 and 5248 / 5249 and the GB300 (152 SMs) edge 1920 / 1921, at 7168 the B200 edge 1024 / 1025 and the
+# GB300 edge 576 / 577; the fold-at edges of B200 at 4096 (1664 / 1665, 1728 / 1729, 2047 / 2048) and 7168
+# (576 / 577, 640 / 641, 704 / 705, 768 / 769, 832 / 833, 960 / 961, 1024 / 1025) and of GB300 at 4096 (384 / 385,
+# 448 / 449, 768 / 769, 1023 / 1024, 1152 / 1153); the B200 arrival edges 448 / 449 and 576 / 577 at 5120; the B200
+# first-unit edges 127 / 128 and 1664 / 1665 at 4096; the B200 store-delay edges 127 / 128, 576 / 577, 4096 / 4097 and
+# 4160 / 4161 and two-size edges 4032 / 4033 and 4096 / 4097 at 7168 (the two-size record from 4033 to 4096); the B200
 # chain edges 1664 / 1665 and 1728 / 1729 at 4096, 4096 / 4097 at 4096 and 7168, 2047 / 2048 and 4096 / 4097 at 5120,
 # and the GB300 chain edges 4095 / 4096 and 8192 / 8193 at 4096 and 1023 / 1024 and 49152 / 49153 at 7168 (the token
 # counts T_ACCURACY / T_ACCURACY_NEW already judge at the size are not repeated).
 T_ACCURACY_DRAW = {
-    4096: (384, 385, 448, 449, 768, 769, 1023, 1152, 1153, 1664, 1665, 1728, 1729, 1920, 1921, 2047, 2048, 4095,
-           4097, 5248, 5249, 8193),
-    5120: (2047, 2048, 4097),
-    7168: (576, 577, 640, 641, 704, 705, 768, 769, 832, 833, 960, 961, 1023, 1024, 1025, 4097, 49152, 49153),
+    4096: (127, 128, 384, 385, 448, 449, 768, 769, 1023, 1152, 1153, 1664, 1665, 1728, 1729, 1920, 1921, 2047, 2048,
+           4095, 4097, 5248, 5249, 8193),
+    5120: (448, 449, 576, 577, 2047, 2048, 4097),
+    7168: (127, 128, 576, 577, 640, 641, 704, 705, 768, 769, 832, 833, 960, 961, 1023, 1024, 1025, 4032, 4033, 4097,
+           4160, 4161, 49152, 49153),
 }  # fmt: skip
 # The 19 benchmark token counts of the performance tables.
 T_BENCH = (1024, 1536, 2048, 2304, 2560, 3072, 3584, 4096, 8192, 14928, 15288, 15566, 15590, 16114, 16132, 16164,
@@ -228,6 +237,15 @@ SLAB_LATE = "cake_mhc_train_bwd_slab_fold__dynr_late"
 SLAB_OS_LATE = "cake_mhc_train_bwd_slab_fold__dynr_os_late"
 # The after-loop copy of dynr_late (program key ``dynr_late_cf``; cake_jit.BWD_SLAB_FOLD_AT_OVERRIDES).
 SLAB_LATE_CF = "cake_mhc_train_bwd_slab_fold__dynr_late_cf"
+# The warp-3 arrival copy of dynr_os (program key ``dynr_os_late_cf_w3``: the late draw, the after-loop fold and each
+# unit's arrival made by the CTA's spare warp 3; cake_jit.BWD_SLAB_ARRIVAL_OVERRIDES, on ``bwd_finish`` alone).
+SLAB_OS_LATE_CF_W3 = "cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3"
+# The static-first-unit copy of dynr_late_cf (program key ``dynr_late_cf_fs``; cake_jit.BWD_SLAB_FIRST_UNIT_OVERRIDES)
+# and the copies of dynr / dynr_late_cf without the dX-store delay (program keys ``dynr_sd0`` / ``dynr_late_cf_sd0``;
+# cake_jit.BWD_SLAB_STORE_DELAY_OVERRIDES).
+SLAB_LATE_CF_FS = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_fs"
+SLAB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_sd0"
+SLAB_LATE_CF_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0"
 # The column-slab record of each program key (the size suffix appended at 5120 and 7168).
 SLAB_RECORDS = {
     "dynr": SLAB,
@@ -239,6 +257,10 @@ SLAB_RECORDS = {
     "dynr_late": SLAB_LATE,
     "dynr_os_late": SLAB_OS_LATE,
     "dynr_late_cf": SLAB_LATE_CF,
+    "dynr_os_late_cf_w3": SLAB_OS_LATE_CF_W3,
+    "dynr_late_cf_fs": SLAB_LATE_CF_FS,
+    "dynr_sd0": SLAB_SD0,
+    "dynr_late_cf_sd0": SLAB_LATE_CF_SD0,
 }
 # The lpt record's chunk scalars (cake_jit.slab_plan), in kernel-parameter order (P, rpc, p_big, rpc_small).
 LPT_HOST_KEYS = (
@@ -336,10 +358,13 @@ def _require_lpt(hidden: int, order: str = "chunk") -> int:
     ``bwd_finish`` route of the size holds no such record (``lpt``, or ``lpt_os`` for ``"slab"``): where neither the
     size's table nor a board cell of ``BWD_SLAB_LPT_OVERRIDES`` at the size has a two-size calibration of the
     architecture, or for ``"slab"`` where neither its ``BWD_SLAB_ORDER`` of the size nor a board cell of
-    ``BWD_SLAB_ORDER_OVERRIDES`` at the size has a ``"slab"`` band; a calibrated size without the record fails.  The
-    registry calibrates the two-size schedule nowhere today (``BWD_SLAB_LPT`` and ``BWD_SLAB_LPT_HIDDEN`` are None on
-    every architecture and hidden size, and ``BWD_SLAB_LPT_OVERRIDES`` is empty), so no route holds ``lpt`` or
-    ``lpt_os`` and every case that calls this skips on every architecture."""
+    ``BWD_SLAB_ORDER_OVERRIDES`` at the size has a ``"slab"`` band (a band of a board cell other than ``None`` counts
+    only where it meets a ``"slab"`` band of its own board's unit order); a calibrated size without the record fails.
+    No table of record calibrates the two-size schedule (``BWD_SLAB_LPT`` and ``BWD_SLAB_LPT_HIDDEN`` are None on
+    every architecture and hidden size); the one board cell of ``BWD_SLAB_LPT_OVERRIDES``, B200 (sm_100a with 148
+    SMs) at 7168, names one geometry from 4033 to 4096 tokens, where its unit order is ``"chunk"``.  So the sm_100a
+    route of 7168 holds ``lpt__h7168``, no route holds ``lpt_os``, and the cases that call this run on sm_100a at 7168
+    in the chunk order and skip everywhere else."""
     _require_hidden(hidden)
     arch = _arch()
     name = (LPT_OS if order == "slab" else LPT) + _suffix(hidden)
@@ -349,21 +374,33 @@ def _require_lpt(hidden: int, order: str = "chunk") -> int:
             if hidden == HIDDEN
             else loader.BWD_SLAB_LPT_HIDDEN[hidden]
         )
-        entries = [table[arch]] + [
-            cell
-            for (a, _sm, h), cell in loader.BWD_SLAB_LPT_OVERRIDES.items()
-            if (a, h) == (arch, hidden)
-        ]
         orders = [loader.BWD_SLAB_ORDER[hidden][arch]] + [
             cell
             for (a, _sm, h), cell in loader.BWD_SLAB_ORDER_OVERRIDES.items()
             if (a, h) == (arch, hidden)
         ]
-        calibrated = any(entry is not None for entry in entries)
+
+        def band(T: int, bands: tuple):
+            return next(value for t_upper, value in bands if t_upper is None or t_upper >= T)
+
+        def meets(cell, board_order: tuple) -> bool:
+            # a band of the cell other than None in the order asked for, on the cell's own board
+            if cell is None or not isinstance(cell[0], tuple):
+                cell = ((None, cell),)
+            edges = sorted({t for t, _ in (*cell, *board_order) if t is not None})
+            return any(
+                band(T, cell) is not None and (order == "chunk" or band(T, board_order) == "slab")
+                for T in (1, *(t + 1 for t in edges))
+            )
+
         slab_band = any(o == "slab" for bands in orders for _, o in bands)
-        assert not (calibrated and (order == "chunk" or slab_band)), (
-            f"the {arch} route of hidden {hidden} holds no {name}"
+        calibrated = table[arch] is not None and (order == "chunk" or slab_band)
+        calibrated = calibrated or any(
+            meets(cell, loader.BWD_SLAB_ORDER_OVERRIDES.get(key, orders[0]))
+            for key, cell in loader.BWD_SLAB_LPT_OVERRIDES.items()
+            if (key[0], key[2]) == (arch, hidden)
         )
+        assert not calibrated, f"the {arch} route of hidden {hidden} holds no {name}"
         pytest.skip(f"hidden {hidden} has no {name} on {arch}")
     return hidden
 
@@ -714,10 +751,16 @@ def test_nondeterministic_backward_matches_fp64(
 def test_draw_and_chain_cell_edges_match_fp64(
     hidden: int, T: int, record_property
 ) -> None:
-    """Both sides of the band edges of the draw, fold-at and chain cells (:data:`T_ACCURACY_DRAW`), judged as
+    """Both sides of the band edges of the draw, fold-at, arrival, first-unit, store-delay, two-size and chain cells
+    (:data:`T_ACCURACY_DRAW`), judged as
     :func:`test_nondeterministic_backward_matches_fp64` judges each case: on B200 (148 SMs) and GB300 (152 SMs) the
     late-draw column slab on one side of a draw edge and the fold's draw on the other, the after-loop fold
-    (``dynr_late_cf``) on one side of a fold-at edge and the late-draw fold on the other, and the ``"dep1"`` fn split in
+    (``dynr_late_cf``) on one side of a fold-at edge and the late-draw fold on the other, on B200 at 5120 the warp-3
+    arrival fold (``dynr_os_late_cf_w3``, 449 to 576 tokens) on one side of an arrival edge and ``dynr_os`` on the
+    other, on B200 at 4096 the static-first-unit fold (``dynr_late_cf_fs``, 128 to 1664 tokens) on one side of a
+    first-unit edge, on B200 at 7168 the folds without the dX-store delay (``dynr_late_cf_sd0``, 128 to 576 tokens;
+    ``dynr_sd0``, 4097 to 4160) on one side of a store-delay edge and the two-size record (``lpt__h7168``, 4033 to 4096
+    tokens) on one side of a two-size edge, and the ``"dep1"`` fn split in
     the ``"dep1"`` bands of the chain cells (B200: to 4096 tokens at 4096, but not from 1665 to 1728, and at 7168, from
     2048 to 4096 tokens at 5120; GB300: from 4096 to 8192 tokens at 4096, from 1024 to 49152 tokens at 7168) and the
     ``"dep"`` one elsewhere; every other device runs its records of record."""
@@ -1023,10 +1066,10 @@ def test_benchmark_token_counts_at_the_new_hidden_sizes(
 ) -> None:
     """At hidden 5120 and 7168 on the 19 benchmark token counts (their copies of the deterministic programs are
     renders of their own; H 4096 is the cases above): the forward entry points, the backward prepare and two
-    ``backward_finish`` launches (the column slab's form of the call: ``lpt`` where the size's table fires on this
-    device, else ``dynr``; each as its ``_os`` copy where the size's ``BWD_SLAB_ORDER`` band is ``"slab"``; on SM107
-    its reduction form ``dynr_red``), the second on a poisoned caller workspace whose zero prefix is zero after it,
-    judged against the naive BF16 tier over 32 inputs."""
+    ``backward_finish`` launches (the column slab's form of the call: ``lpt`` where the size's table or the board's
+    two-size cell fires on this device, else ``dynr``; each as its ``_os`` copy where the size's ``BWD_SLAB_ORDER``
+    band is ``"slab"``; on SM107 its reduction form ``dynr_red``), the second on a poisoned caller workspace whose
+    zero prefix is zero after it, judged against the naive BF16 tier over 32 inputs."""
     _require_hidden(hidden)
     _judge_nd(
         lambda s: _make_inputs(T, hidden=hidden, seed=s), record_property, seed=SEED + 14, launches=2,
@@ -1042,8 +1085,9 @@ def test_launches_are_this_packages_records(monkeypatch, hidden: int) -> None:
     (its launch paths refuse); ``backward_finish`` loads exactly its ``bwd_finish`` selection, in launch order: one
     token-owner record, the atomic fn split of the architecture and size (its ``"dep1"`` copy where
     ``fn_split_bwd_program`` names it) and the column slab's form of the call (``bwd_slab_atomic_program``: the
-    size's ``dynr``, ``lpt``, ``dynr_os`` or ``lpt_os`` record, the late-draw copy of a fold or the after-loop copy of
-    ``dynr_late``, on SM107 the reduction form ``dynr_red`` / ``dynr_os_red``)."""
+    size's ``dynr``, ``lpt``, ``dynr_os`` or ``lpt_os`` record, the late-draw copy of a fold, the after-loop copy of
+    ``dynr_late``, its static-first-unit copy, a copy without the dX-store delay or the warp-3 arrival copy of
+    ``dynr_os``, on SM107 the reduction form ``dynr_red`` / ``dynr_os_red``)."""
     _require_hidden(hidden)
 
     def refuse(*_args, **_kwargs):
@@ -1113,7 +1157,9 @@ def test_deterministic_algorithms_launch_the_fold(
     entry the route plans call is recorded under its record's name; fresh plan caches).  At 576, 1152, 2049, 16263
     and 40960 tokens (40960: a "slab" band of the R200 board's cell at every hidden size; 576 and 1152: "late" bands of
     the B200 and GB300 draw cells at 4096, 576 at 7168 too, and "cta_end" bands of the B200 and GB300 fold-at cells at
-    4096 and of the B200 one at 7168),
+    4096 and of the B200 one at 7168, on B200 also the "static" band of the first-unit cell at 4096 and a 0-ns band
+    of the store-delay cell at 7168 (576 only); 576 at 5120: the "w3" band of the B200 arrival cell, whose warp-3
+    arrival copy keeps the fold under the mode too),
     ``backward_finish`` with the mode off launches its ``bwd_finish`` selection of record -- the token-owner record,
     the atomic fn split and the column slab's record (``bwd_slab_atomic_program``; on an architecture whose
     ``BWD_SLAB_DFN`` form is ``"red"``, SM107, the reduction form ``cake_mhc_train_bwd_slab_red__*``) -- and under
@@ -1383,9 +1429,12 @@ def test_accumulate_four_times(hidden: int, T: int, record_property) -> None:
     """Four consecutive ``accumulate=True`` passes on four input sets into caller buffers that start from non-zero
     values (at 4096 also at 1152 tokens, at 5120 and 7168 at 576 and 40960 tokens; 1152 at 4096 and 576 at 7168 lie
     in a "late" band of the B200 and GB300 draw cells, a "cta_end" band of the B200 fold-at cells (at 4096 of the
-    GB300 one too) and a "dep1" band of the B200 chain cells, 576 at 5120 in no
-    draw cell (5120 has none) and below the "dep1" band of the B200 chain cell; 4096 tokens lie in a "dep1" band of
-    the B200 chain cells at every size and of the GB300 chain cells at 4096 and 7168; 40960 in a "slab" band of the
+    GB300 one too), the "static" band of the B200 first-unit cell (at 4096) or a 0-ns band of the B200 store-delay
+    cell (at 7168) and a "dep1" band of the B200 chain cells, 576 at 5120 in no
+    draw cell (5120 has none), in the "w3" band of the B200 arrival cell and below the "dep1" band of the B200 chain
+    cell; 4096 tokens lie in a "dep1" band of
+    the B200 chain cells at every size and of the GB300 chain cells at 4096 and 7168, at 7168 also in the geometry
+    band of the B200 two-size cell; 40960 in a "slab" band of the
     R200 board's cell at both sizes and at 7168 in the "dep1" band of the GB300 chain cell): the returned
     tensors are the caller's buffers; ``dfn``, ``dscale``, ``dbase`` after the four passes are
     judged against the naive BF16 tier over 32 draws of the four-fold chain (the oracle: the carried-in values plus

@@ -906,9 +906,10 @@ The rope entry points above are unchanged; the NoPE entries are additive.
 
 Slot-count rule: the host accepts every int32 `indices [T, K_slots]` with
 `K_slots >= 1` (any width, odd widths included; `topk_length` may be shorter
-per row) and rejects `K_slots <= 0`, a non-int32 dtype and a row stride below
-`K_slots` explicitly (`validate_dsa_nope_inputs`); the kernels bound the per-row
-work by `topk_length` and read no slot beyond `K_slots`.
+per row) and rejects `K_slots <= 0`, a non-int32 dtype and, with `T > 1`, a row
+stride below `K_slots` explicitly (`validate_dsa_nope_inputs`); one row (`T == 1`)
+is read at stride `K_slots` whatever its own stride.  The kernels bound the
+per-row work by `topk_length` and read no slot beyond `K_slots`.
 
 ```python
 from cake_pplx.cake_dsa_sparse_attention_nondet_train import (

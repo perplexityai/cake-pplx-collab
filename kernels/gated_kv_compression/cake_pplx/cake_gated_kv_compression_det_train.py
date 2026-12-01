@@ -310,10 +310,11 @@ def cake_gated_kv_compression_det_train_memory_bytes(
     -------
     ``dict`` with
 
-    * ``forward_workspace``: ``4 (S + 1)``, the pair table an explicit forward allocates and frees, plus
-      ``4 ceil(S / chunk)``, the chunk totals of a pair table in two phases (a separate int32 tensor, freed on
-      return), for ``131072 <= S <= 16777216`` on SM100 / SM103 (chunks of 8192 documents) and ``65537 <= S <=
-      16777216`` on SM107 (chunks of 1024);
+    * ``forward_workspace``: ``4 (S + 1)``, the pair table an explicit forward allocates and frees, plus the
+      chunk totals of a pair table in two phases (a separate int32 tensor, freed on return): ``4 ceil(S / 8192)``
+      for ``131072 <= S <= 16777216`` on SM100 / SM103 (chunks of 8192 documents) and ``4 ceil(S / 1024)`` for
+      ``65537 <= S <= 16777216`` on SM107 (chunks of 1024 documents up to ``S = 4194304`` and of 8192 from
+      ``4194305``, which use the first ``ceil(S / 8192)`` of those words);
     * ``backward_workspace``: the same, the pair table an explicit backward without ``pair_offsets`` allocates
       and frees, with its chunk totals.  The autograd backward allocates none, except a ``1024 G``-byte contiguous
       copy of an incoming gradient that is not contiguous and 16-byte aligned (for example the expanded gradient of
