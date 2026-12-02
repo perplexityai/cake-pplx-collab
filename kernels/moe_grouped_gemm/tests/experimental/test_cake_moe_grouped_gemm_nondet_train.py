@@ -1631,11 +1631,14 @@ def test_workspace_arguments_of_the_argument_plans():
     counters, is its last argument before the grid); ``wave_sync`` by ``wave_mode``; ``tail_sums`` by
     ``tail_tickets``.  The 512-wide k tile's stages take the split tail's slots and
     tickets and no partials; every other program takes no tail slots."""
+    # The queue walk's stage, its accumulate stage and that stage's unaligned-C build.
+    queue_acc = cb.QUEUE_STAGE + cb.ACC_SUFFIX
+    queue_stages = {cb.QUEUE_STAGE, queue_acc, queue_acc + cb.ACC_C4_SUFFIX}
     queue_programs = {
         stage["program"]
         for route in ROUTES.values()
         for stage in route["stages"]
-        if stage["name"].removesuffix(cb.ACC_SUFFIX) == cb.QUEUE_STAGE
+        if stage["name"] in queue_stages
     }
     for program_name, program in PROGRAMS.items():
         plan = [tuple(item) for item in program["arg_plan"]]

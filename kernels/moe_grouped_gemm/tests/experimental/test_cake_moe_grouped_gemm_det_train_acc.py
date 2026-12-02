@@ -133,6 +133,23 @@ SHIPPED_ACC_STAGES = {
     BF16_K512: K512_ACC_STAGES,
     BF16_K256: K256_ACC_STAGES,
 }
+# The unaligned-C builds (each accumulate build's name with ``C4``): the fp32 routes serve
+# one beside each of their accumulate builds, for an fp32 ``out`` the accumulate builds
+# cannot take (``cb.ACC_C4_ALIGN``); the bf16 routes serve none
+# (``test_c4_bindings_are_the_shipped_set``).
+C4 = cb.ACC_C4_SUFFIX
+# The architectures with unaligned-C builds; sm_107a ships none, so such an ``out``
+# composes there (``"alignment"``).
+C4_ARCHS = ("sm_100a", "sm_103a")
+K512_C4_STAGES = {
+    arch: tuple(stage + C4 for stage in stages)
+    for arch, stages in K512_ACC_STAGES.items()
+    if arch in C4_ARCHS
+}
+# The 256-wide routes serve none: their tail reduce's unaligned-C build ships only beside the k256
+# tail's, which sm_107a alone builds.
+K256_C4_STAGES: dict[str, tuple[str, ...]] = {}
+SHIPPED_C4_STAGES = {F32_K512: K512_C4_STAGES, F32_K256: K256_C4_STAGES}
 # The output dtypes with accumulate builds (the fused cases run these).
 FUSED_DTYPES = tuple(
     dtype
@@ -321,13 +338,17 @@ def _assert_twin_launch(ovw, acc, arch, rows):
     if not ovw.stages:  # no row: nothing launches either way
         assert acc.stages == () and acc.add_from is None and not acc.bump_version
         return mode
+    aligned = cb._accumulate_aligned(acc.out)
+    # An fp32 ``out`` the accumulate builds cannot take binds the unaligned-C builds.
+    suffix = ACC if aligned else ACC + C4
     want = cb.wgrad_accumulate_mode(
         ovw.record_name,
         ovw.stages[0],
         ovw.plan["tile_k"],
         arch,
         reduce_name=_tail_route(ovw.plan, acc.out.dtype),
-        aligned=cb._accumulate_aligned(acc.out),
+        aligned=aligned,
+        c4=not aligned and cb._accumulate_c4(acc.out),
     )
     assert (mode, acc.plan.get("accumulate_reason")) == want, (ovw.stages, arch)
     assert len(acc.launches) == len(ovw.launches)
@@ -335,7 +356,7 @@ def _assert_twin_launch(ovw, acc, arch, rows):
         # The fused accumulate binds the twin's accumulate stage, or the queue walk's where a
         # ``queue_walk`` rule names the fused accumulate (``wgrad_queue_walk``).
         stages = ovw.stages
-        queue_acc = cb.QUEUE_STAGE + ACC
+        queue_acc = cb.QUEUE_STAGE + suffix
         selected, e = ovw.stages[0], acc.out.shape[0]
         sms = cb.sm_count(acc.out.device)
         shape = _queue_shape(acc.out, rows)
@@ -355,7 +376,7 @@ def _assert_twin_launch(ovw, acc, arch, rows):
                 and cake_jit.stage_served(acc.record_name, queue_acc, arch)
                 and cb.acc_library_loadable(acc.record_name, queue_acc, arch)
             ), (selected, arch, acc.stages)
-        assert acc.stages == tuple(stage + ACC for stage in stages)
+        assert acc.stages == tuple(stage + suffix for stage in stages)
         assert acc.add_from is None and acc.bump_version
     else:
         assert acc.stages == ovw.stages and not acc.bump_version
@@ -1205,12 +1226,25 @@ def _alignment_cases(e, n, k, out_dtype):
     return out
 
 
+def _c4_case(out):
+    """Whether ``out`` is an fp32 tensor the accumulate builds cannot take (not 32-byte
+    aligned) but the unaligned-C builds can: its base 4-byte and its row and (more than one
+    expert) expert pitch 16-byte aligned (``cb.ACC_C4_ALIGN``), restated here."""
+    if out.dtype != torch.float32 or cb._accumulate_aligned(out):
+        return False
+    base_align, pitch = cb.ACC_C4_ALIGN
+    if out.data_ptr() % base_align or out.stride(1) * 4 % pitch:
+        return False
+    return out.shape[0] <= 1 or out.stride(0) * 4 % pitch == 0
+
+
 def test_misaligned_out_composes_with_one_warning(monkeypatch):
     """An fp32 or bf16 ``out`` whose base, row pitch or expert pitch is not
     ``ACC_ALIGN``-byte aligned (``cb._accumulate_aligned``) takes the composed route
     (``"alignment"``) with the overwrite plan, and the first such preparation in the process
     warns once (``UserWarning`` naming the caller); an aligned ``out`` of either dtype is
-    fused."""
+    fused.  An fp32 ``out`` of ``cb.ACC_C4_ALIGN`` (``_c4_case``) binds the unaligned-C
+    builds instead (``test_unaligned_f32_out_binds_the_c4_builds``)."""
     arch = "sm_100a"
     _fake_device(monkeypatch, arch, 148)
     monkeypatch.setitem(HOST_PLAN_CONSTANTS["k512_min_rows_per_group"], arch, 1)
@@ -1231,20 +1265,154 @@ def test_misaligned_out_composes_with_one_warning(monkeypatch):
             )
             for what, out, ok in _alignment_cases(e, n, k, out_dtype):
                 assert cb._accumulate_aligned(out) == ok, (out_dtype, what)
+                if _c4_case(out):
+                    continue
                 ovw, acc = _prepare_pair(g, x, offs, out)
                 _assert_twin_launch(ovw, acc, arch, g.shape[0])
                 want = ("fused", None) if ok else ("composed", "alignment")
                 got = (acc.plan["accumulate"], acc.plan.get("accumulate_reason"))
                 assert got == want, (out_dtype, what)
                 (fused_seen if ok else composed_seen).add((out_dtype, what.split()[0]))
-    # Every case off the 32-byte vectors composes, for both dtypes.
-    want = {(dt, w) for dt in FUSED_DTYPES for w in ("base", "row", "expert")}
+    # Every case off the 32-byte vectors composes, for both dtypes, but an fp32 ``out`` of
+    # ``cb.ACC_C4_ALIGN``: every fp32 base case (4 and 16 bytes off) is one.
+    want = {
+        (dt, w)
+        for dt in FUSED_DTYPES
+        for w in ("base", "row", "expert")
+        if not (dt == torch.float32 and w == "base")
+    }
     assert want <= composed_seen
     assert not fused_seen
     user = [w for w in rec if w.category is UserWarning]
     assert len(user) == 1, [str(w.message) for w in user]
     assert "aligned" in str(user[0].message) and "composed" in str(user[0].message)
     assert os.path.samefile(user[0].filename, __file__), user[0].filename
+
+
+def test_unaligned_f32_out_binds_the_c4_builds(monkeypatch):
+    """An fp32 ``out`` off the 32-byte vectors of the accumulate builds whose base is
+    4-byte and whose row and expert pitch are 16-byte aligned (``cb.ACC_C4_ALIGN``,
+    ``_c4_case``) binds the unaligned-C builds (each accumulate build's name with
+    ``"_c4"``) with the overwrite plan, on every architecture of ``C4_ARCHS``, and warns
+    nothing; elsewhere it composes (``"alignment"``).
+    ``wgrad_accumulate_mode`` composes such an ``out`` (``"alignment"``) without ``c4``
+    and on the bf16 route, fuses it with a split tail's ``tail_reduce_acc_c4``, and
+    composes it where an unaligned-C build cannot load (``"min_cuda"``)."""
+    assert cb.ACC_C4_ALIGN == (4, 16) and C4 == "_c4"
+    sizes, n, k = [64, 0, 64], 256, 512
+    e = len(sizes)
+    seen = set()
+    for arch in cake_jit.ARCHES:
+        if arch not in C4_ARCHS:
+            # No unaligned-C build: an fp32 ``out`` of ``ACC_C4_ALIGN`` composes.
+            for stage in K512_ACC_STAGES[arch]:
+                main = stage.removesuffix(ACC)
+                if main == stage or main.startswith("tail_reduce"):
+                    continue
+                assert not cb.stage_served(F32_K512, stage + C4, arch), (arch, stage)
+                assert cb.wgrad_accumulate_mode(
+                    F32_K512, main, 512, arch, aligned=False, c4=True
+                ) == ("composed", "alignment"), (arch, stage)
+            continue
+        _fake_device(monkeypatch, arch, SM_COUNTS[arch][0])
+        monkeypatch.setitem(HOST_PLAN_CONSTANTS["k512_min_rows_per_group"], arch, 1)
+        g, x, offs, _out = _operands(sizes, n, k, torch.float32, torch.device("cpu"))
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            for what, out, _ok in _alignment_cases(e, n, k, torch.float32):
+                if not _c4_case(out):
+                    continue
+                assert cb._accumulate_c4(out), (arch, what)
+                ovw, acc = _prepare_pair(g, x, offs, out)
+                assert _assert_twin_launch(ovw, acc, arch, g.shape[0]) == "fused", (
+                    arch,
+                    what,
+                    acc.plan,
+                )
+                assert acc.stages[0] in K512_C4_STAGES[arch], (arch, what, acc.stages)
+                assert all(stage.endswith(ACC + C4) for stage in acc.stages), acc.stages
+                seen.add(what.split()[0])
+        assert not [w for w in rec if w.category is UserWarning], arch
+        stage = ovw.stages[0]
+        mode = cb.wgrad_accumulate_mode
+        assert mode(F32_K512, stage, 512, arch, aligned=False) == (
+            "composed",
+            "alignment",
+        )
+        assert mode(F32_K512, stage, 512, arch, aligned=False, c4=True) == (
+            "fused",
+            None,
+        )
+        assert mode(
+            F32_K512, stage, 512, arch, reduce_name=F32_K512, aligned=False, c4=True
+        ) == ("fused", None)
+        assert mode(BF16_K512, stage, 512, arch, aligned=False, c4=True) == (
+            "composed",
+            "alignment",
+        )
+        monkeypatch.setattr(
+            cb, "acc_library_loadable", lambda name, build, a: not build.endswith(C4)
+        )
+        assert mode(F32_K512, stage, 512, arch, aligned=False, c4=True) == (
+            "composed",
+            "min_cuda",
+        )
+    assert seen == {"base", "row", "expert"}, seen
+
+
+def test_c4_bindings_are_the_shipped_set():
+    """The registry serves exactly the unaligned-C builds of ``SHIPPED_C4_STAGES``: the
+    fp32 routes serve ``<build>_c4`` beside each of their accumulate builds (the tail
+    reduce's ``tail_reduce_acc_c4`` included), the bf16 routes none.  Each is another
+    build with its accumulate build's argument plan, launch shape, FFI entry and
+    specializations, bound by the same host binding."""
+    found = []
+    for name, route in ROUTES.items():
+        if cake_jit.is_lead_route(name):
+            continue
+        for item in route["stages"]:
+            if not item["name"].endswith(C4):
+                continue
+            for arch in route["arches"]:
+                if arch in PROGRAMS[item["program"]]["arches"]:
+                    found.append((name, item["name"], arch))
+    want = [
+        (name, stage, arch)
+        for name, arches in SHIPPED_C4_STAGES.items()
+        for arch, stages in arches.items()
+        for stage in stages
+    ]
+    assert sorted(found) == sorted(want)
+    for name, stage, arch in found:
+        twin = stage[: -len(C4)]
+        acc = cake_jit.stage_binding(name, twin, arch)
+        c4 = cake_jit.stage_binding(name, stage, arch)
+        assert c4["specializations"] == acc["specializations"], (name, stage, arch)
+        assert c4["program"] != acc["program"], (name, stage)
+        c4_program, acc_program = PROGRAMS[c4["program"]], PROGRAMS[acc["program"]]
+        assert c4_program["library"] != acc_program["library"]
+        for key in ("arg_plan", "launch", "ffi_entry"):
+            assert c4_program[key] == acc_program[key], (name, stage, key)
+        assert cb.host_binding("wgrad", stage) == cb.host_binding("wgrad", twin)
+
+
+def test_docs_list_the_shipped_c4_builds():
+    """The README feature-matrix row ``wgrad accumulate, fused into an unaligned fp32 out``
+    names, per architecture, the builds of ``K512_C4_STAGES``."""
+    readme = os.path.join(os.path.dirname(os.path.abspath(cb.__file__)), "README.md")
+    row = _doc_matrix_row(readme, "`wgrad` accumulate, fused into an unaligned fp32")
+    cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
+    per_arch = cells[1:]
+    assert len(per_arch) == len(cake_jit.ARCHES), row
+    for arch, cell in zip(cake_jit.ARCHES, per_arch, strict=True):
+        if arch not in K512_C4_STAGES:
+            assert cell.startswith("none"), (arch, cell)
+            continue
+        forms = {
+            name + ACC + C4
+            for name in cell.replace("`", "").replace(" ", "").split(",")
+        }
+        assert forms == set(K512_C4_STAGES[arch]), (arch, cell)
 
 
 def test_unloadable_acc_build_composes_with_one_warning(monkeypatch):
@@ -3294,3 +3462,150 @@ def test_autograd_fuse_checkpoint_early_stop_skips_the_forward_launch(
     assert n0 == 1 and n1 == (1 if early_stop else 2)
     for a, b in zip(checkpointed, plain, strict=True):
         assert torch.equal(a, b)
+
+
+# fp32 ``out`` layouts the accumulate builds cannot take and the unaligned-C builds can
+# (``cb.ACC_C4_ALIGN``): (label, first element's offset into its buffer, row padding,
+# expert padding), in elements.  "base4" is a dense ``out`` 4 bytes into a flat buffer (a
+# ``main_grad`` viewed off a flat gradient buffer); "base12-row16" also starts each row 16
+# bytes after the one before it would; "row48-expert16" starts on a 32-byte boundary with
+# rows 48 bytes and experts 16 bytes longer than dense.
+C4_LAYOUTS = (
+    ("base4", 1, 0, 0),
+    ("base12-row16", 3, 4, 0),
+    ("row48-expert16", 0, 12, 4),
+)
+# The words around a ``C4_LAYOUTS`` view: a NaN with a payload.
+C4_FILL = 0x7FA5A5A5
+
+
+def _c4_out(e, n, k, device, lead, row_pad, expert_pad):
+    """An fp32 ``[e, n, k]`` view ``lead`` elements into a buffer holding ``C4_FILL`` in
+    every word, its rows ``k + row_pad`` and its experts ``n (k + row_pad) + expert_pad``
+    elements apart; returns ``(out, buffer, view)``, ``view`` the buffer's words the view
+    covers."""
+    ldc = k + row_pad
+    stride_e = n * ldc + expert_pad
+    size = lead + e * stride_e + 8
+    buffer = torch.empty(size, dtype=torch.float32, device=device)
+    _bits(buffer).fill_(C4_FILL)
+    view = torch.zeros(size, dtype=torch.bool, device=device)
+    view.as_strided((e, n, k), (stride_e, ldc, 1), lead).fill_(True)
+    return buffer.as_strided((e, n, k), (stride_e, ldc, 1), lead), buffer, view
+
+
+@pytest.mark.parametrize("layout", C4_LAYOUTS, ids=[c[0] for c in C4_LAYOUTS])
+@pytest.mark.parametrize("case", ("unsplit", "split_tail", "empty_last"))
+@pytest.mark.parametrize("form", TWIN_FORMS)
+def test_unaligned_f32_out_fused_equals_composed_bitwise(
+    form, case, layout, monkeypatch
+):
+    """An fp32 ``out`` off the 32-byte vectors of the accumulate builds but of
+    ``cb.ACC_C4_ALIGN`` (``C4_LAYOUTS``) binds the unaligned-C builds of the form (and of
+    a split tail's reduce: ``stages`` the overwrite's with ``"_acc_c4"``), and every launch
+    has the bits of the composed route of the same call (forced: the accumulate builds
+    counted as not loadable) and of the oracle ``out0.add_(dW)``: on a split and an
+    unsplit tail and the planned walk with empty groups last, each route repeating its bits
+    over ``FUSED_REPEATS`` launches from fresh copies of ``out0``, every word of the buffer
+    around the view untouched; two CUDA graph replays give ``out0.add_(dW).add_(dW)``."""
+    out_dtype = torch.float32
+    device = base._require_program("wgrad", out_dtype)
+    base._fresh_stream_workspaces(monkeypatch)
+    arch, sms = _arch(device), cb.sm_count(device)
+    if not _force_form(monkeypatch, form, arch):
+        pytest.skip(f"no {form} weight gradient on {arch}")
+    assert _promised(arch, form, out_dtype), (form, arch)
+    if arch not in C4_ARCHS:
+        pytest.skip(f"no unaligned-C build on {arch}: such an out composes")
+    assert form + ACC + C4 in K512_C4_STAGES[arch], (form, arch)
+    if case in ("unsplit", "split_tail"):
+        found = _find_case(arch, sms, form, case == "split_tail", out_dtype)
+        assert found is not None, (form, case)
+        sizes, n, k = found
+    else:
+        sizes = EMPTY_TAIL_SIZES[0]
+        shape = _shape_of(arch, sms, form, sizes, out_dtype)
+        assert shape is not None, (form, case)
+        n, k = shape
+    sizes = list(sizes)
+    label, lead, row_pad, expert_pad = layout
+    x, _w, g, offs = base._inputs(sizes, n, k, device, seed=75)
+    _zero_column(x)
+    ovw = prepare_wgrad(g, x, offs, out_dtype=out_dtype)
+    dw = ovw.launch().clone()
+    split = ovw.plan["tail_splits"] > 1
+    builds = [(F32_K512, form + ACC + C4)]
+    if split:
+        builds.append((_tail_route(ovw.plan, out_dtype), TAIL_REDUCE_ACC + C4))
+    for route, build in builds:
+        if not cb.acc_library_loadable(route, build, arch):
+            pytest.skip(
+                f"the {build} library of {route} cannot load here (not prebuilt, and the "
+                "JIT shim cannot build it at its build.json min_cuda): the call composes"
+            )
+    gen = torch.Generator(device=device).manual_seed(76)
+    out0 = _planted_out0(dw, sizes, gen)
+    assert not bool(torch.isnan(out0).any())
+    oracle = out0.clone().add_(dw)
+    out, buffer, view = _c4_out(len(sizes), n, k, device, lead, row_pad, expert_pad)
+    assert not cb._accumulate_aligned(out) and cb._accumulate_c4(out), label
+    out.copy_(out0)
+    around = _bits(buffer)[~view].clone()
+    fused = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    if case == "split_tail":
+        assert split
+    if case == "unsplit":
+        assert not split
+    want = tuple(stage + ACC + C4 for stage in ovw.stages)
+    assert fused.plan["accumulate"] == "fused" and fused.stages == want, (
+        fused.stages,
+        fused.plan,
+    )
+    with monkeypatch.context() as mp:
+        _force_composed(mp)
+        composed = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    assert (composed.plan["accumulate"], composed.plan["accumulate_reason"]) == (
+        "composed",
+        "min_cuda",
+    )
+    runs = {}
+    for name, launch in (("fused", fused), ("composed", composed)):
+        first = None
+        for repeat in range(FUSED_REPEATS):
+            out.copy_(out0)
+            launch.launch()
+            torch.cuda.synchronize()
+            assert torch.equal(_bits(buffer)[~view], around), (
+                f"{name} {label}: a word around the view was written"
+            )
+            if first is None:
+                first = _bits(out).clone()
+            else:
+                differ = int((_bits(out) != first).sum())
+                assert differ == 0, (
+                    f"{name}: {differ} elements differ at repeat {repeat}"
+                )
+        runs[name] = first
+    differ = int((runs["fused"] != runs["composed"]).sum())
+    assert differ == 0, f"fused differs from composed in {differ} elements ({label})"
+    assert torch.equal(runs["fused"], _bits(oracle)), "fused differs from out0.add_(dW)"
+    side = torch.cuda.Stream(device)
+    side.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(side):
+        fused.launch()  # the first launch on a stream outside the capture
+    torch.cuda.current_stream(device).wait_stream(side)
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        fused.launch()
+    out.copy_(out0)
+    graph.replay()
+    graph.replay()
+    torch.cuda.synchronize()
+    _assert_bitwise(out, oracle.clone().add_(dw), f"{form} {label}: two replays")
+    assert torch.equal(_bits(buffer)[~view], around), "a replay wrote around the view"
+    print(
+        f"C4EQ form={form} case={case} layout={label} arch={arch} E={len(sizes)} n={n} "
+        f"k={k} splits={fused.plan['tail_splits']} stages={','.join(fused.stages)} "
+        f"repeats={FUSED_REPEATS}"
+    )

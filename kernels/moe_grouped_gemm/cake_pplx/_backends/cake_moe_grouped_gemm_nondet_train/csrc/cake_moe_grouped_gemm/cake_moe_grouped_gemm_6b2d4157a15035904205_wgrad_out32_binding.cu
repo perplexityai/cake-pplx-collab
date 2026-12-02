@@ -66,6 +66,12 @@ int64_t NumelAbove(const TensorView& t, int trailing) {
                             << " has no int64 value in a host check";
 }
 
+int64_t CheckedMul(int64_t a, int64_t b) {
+  int64_t product;
+  if (__builtin_mul_overflow(a, b, &product)) NoInt64(a, "*", b);
+  return product;
+}
+
 int64_t CDiv(int64_t a, int64_t b) {
   if (b == 0 || (a == INT64_MIN && b == -1)) NoInt64(a, "/", b);
   return a / b;
@@ -220,6 +226,18 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, Tens
       << KERNEL_NAME << ": requires (CMod(N, 256) == 0)";
   TVM_FFI_CHECK((CMod(a_K, 512LL) == 0LL), ValueError)
       << KERNEL_NAME << ": requires (CMod(K, 512) == 0)";
+  TVM_FFI_CHECK((a_N <= 1048576LL), ValueError)
+      << KERNEL_NAME << ": requires (N <= 1048576)";
+  TVM_FFI_CHECK((a_K <= 1048576LL), ValueError)
+      << KERNEL_NAME << ": requires (K <= 1048576)";
+  TVM_FFI_CHECK((a_num_groups >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (num_groups >= 0)";
+  TVM_FFI_CHECK((a_tail_splits >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (tail_splits >= 1)";
+  TVM_FFI_CHECK((a_tail_splits <= 256LL), ValueError)
+      << KERNEL_NAME << ": requires (tail_splits <= 256)";
+  TVM_FFI_CHECK((CheckedMul(CheckedMul(static_cast<int64_t>(static_cast<uint32_t>(a_num_groups)), CheckedMul(static_cast<int64_t>(static_cast<uint32_t>(CDiv(a_N, 256LL))), static_cast<int64_t>(static_cast<uint32_t>(CDiv(a_K, 512LL))))), static_cast<int64_t>(static_cast<uint32_t>(a_tail_splits))) <= 2147483647LL), ValueError)
+      << KERNEL_NAME << ": requires (((static_cast<int64_t>(static_cast<uint32_t>(num_groups)) * (static_cast<int64_t>(static_cast<uint32_t>(CDiv(N, 256))) * static_cast<int64_t>(static_cast<uint32_t>(CDiv(K, 512))))) * static_cast<int64_t>(static_cast<uint32_t>(tail_splits))) <= 2147483647)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)

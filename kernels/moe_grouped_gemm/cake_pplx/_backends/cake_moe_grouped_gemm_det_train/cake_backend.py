@@ -384,7 +384,12 @@ adds the sum into C once; every such build's library can load by the loader's
 static rule (its prebuilt file under ``aot/``, else the JIT shim's toolkit with
 ``nvcc``, JIT not disabled, at its ``build.json`` ``min_cuda``:
 :func:`acc_library_loadable`, nothing built or probed), and C is
-``ACC_ALIGN``-byte aligned (its base, row pitch and expert pitch).  The programs
+``ACC_ALIGN``-byte aligned (its base, row pitch and expert pitch).  An f32 ``out``
+that is not, but whose base is 4-byte and whose row and expert pitch are 16-byte
+aligned (``ACC_C4_ALIGN``), binds the unaligned-C builds instead (the names of
+those builds with ``ACC_C4_SUFFIX``, for the main stage and a split tail's
+reduce, served and loadable): they read C's alignment from the pointer and add
+each element once in smaller pieces, the same bits.  The programs
 write ``out`` in place; no scratch.  A bf16 build adds the bf16 overwrite's
 result: it rounds the fp32 accumulator to bf16, then adds that into C in fp32
 and rounds once more, the bits of the composed route.  ``"composed"``
@@ -392,7 +397,8 @@ and rounds once more, the bits of the composed route.  ``"composed"``
 ``"tile_k"`` the 256-wide k tile, ``"stage"`` a main stage without an
 accumulate build (``main``, ``main_wave``), ``"tail"`` a split tail whose route
 serves no ``TAIL_REDUCE_ACC``, ``"min_cuda"`` a build that cannot load,
-``"alignment"``; the last two with one ``UserWarning`` per process each): the
+``"alignment"``, an ``out`` neither aligned nor taken by the unaligned-C builds; the
+last two with one ``UserWarning`` per process each): the
 bound programs write the overwrite into a contiguous scratch of ``out.dtype``
 (``E * N * K`` elements) that the preparation allocates and the launch owns, and
 the launch adds it with ``out.add_`` on the same stream.  Both routes give
@@ -494,6 +500,12 @@ F32_OFF32_STAGES = {"sm_100a": "main_wave_halves", "sm_103a": "main_wave_halves"
 # against the queue walk; at six groups and 131072 rows the queue walk was faster (1996.4 against 2018.2
 # us in a CUDA graph), so a call with more groups keeps it.
 F32_OFF32_MAX_GROUPS = {"sm_103a": 4}
+# An f32 ``out`` the accumulate builds cannot take (not ``ACC_ALIGN``-byte aligned) binds the unaligned-C
+# build of the accumulate stage where the route serves it: the stage of the accumulate stage's name with
+# this suffix, whose build needs C's base ``ACC_C4_ALIGN[0]``-byte and its row and expert pitch
+# ``ACC_C4_ALIGN[1]``-byte aligned (module docstring, accumulate mode).
+ACC_C4_SUFFIX = "_c4"
+ACC_C4_ALIGN = (4, 16)
 # ``plan["accumulate"]`` of a weight gradient: an overwrite, the accumulate builds adding into ``out`` in
 # place, or the overwrite into a scratch and an add (module docstring, accumulate mode).
 ACCUMULATE_MODES = ("off", "fused", "composed")
@@ -2037,6 +2049,7 @@ def wgrad_accumulate_mode(
     *,
     reduce_name: Optional[str] = None,
     aligned: bool = True,
+    c4: bool = False,
 ) -> tuple[str, Optional[str]]:
     """``(plan["accumulate"], plan["accumulate_reason"])`` of a weight gradient that adds into its output,
     for the route ``name``, main stage ``stage`` and k tile ``tile_k`` the overwrite of the same output dtype
@@ -2050,7 +2063,10 @@ def wgrad_accumulate_mode(
     ``arch``), ``"tail"`` (a split tail whose route serves no ``TAIL_REDUCE_ACC`` on ``arch``: the
     overwriting tail reduce would store over C), ``"min_cuda"`` (the library of one of those builds cannot
     load, :func:`acc_library_loadable`) or ``"alignment"`` (``out`` is not ``ACC_ALIGN``-byte aligned,
-    ``aligned``)."""
+    ``aligned``).  An ``out`` that is not aligned is fused where ``c4`` holds (an f32 ``out`` of
+    ``ACC_C4_ALIGN``, :func:`_accumulate_c4`) and the routes serve the unaligned-C builds of those stages
+    (their names with ``ACC_C4_SUFFIX``) on ``arch`` (else ``"alignment"``), whose libraries must load too
+    (else ``"min_cuda"``)."""
     if tile_k != 512:
         return "composed", "tile_k"
     acc_stage = stage + ACC_SUFFIX
@@ -2064,7 +2080,15 @@ def wgrad_accumulate_mode(
     if not all(acc_library_loadable(route, build, arch) for route, build in builds):
         return "composed", "min_cuda"
     if not aligned:
-        return "composed", "alignment"
+        c4_builds = [(route, build + ACC_C4_SUFFIX) for route, build in builds]
+        if not (
+            c4 and all(stage_served(route, build, arch) for route, build in c4_builds)
+        ):
+            return "composed", "alignment"
+        if not all(
+            acc_library_loadable(route, build, arch) for route, build in c4_builds
+        ):
+            return "composed", "min_cuda"
     return "fused", None
 
 
@@ -2198,7 +2222,7 @@ HOST_ARGUMENTS: dict[str, frozenset[str]] = {
 def host_binding(op: str, stage: str) -> str:
     """The host binding (a key of ``HOST_ARGUMENTS``) that binds ``stage`` of a route of ``op``: the tail
     reduce's for ``TAIL_REDUCE`` and its accumulate build, else the weight gradient's or the row op's."""
-    if stage in (TAIL_REDUCE, TAIL_REDUCE_ACC):
+    if stage in (TAIL_REDUCE, TAIL_REDUCE_ACC, TAIL_REDUCE_ACC + ACC_C4_SUFFIX):
         return "tail_reduce"
     return "wgrad" if op == "wgrad" else "row_op"
 
@@ -4221,6 +4245,19 @@ def _off32_fits(route: str, stage: str, alt: str, arch: str) -> bool:
     return tails[0] == tails[1]
 
 
+def _accumulate_c4(out: torch.Tensor) -> bool:
+    """Whether ``out`` is an f32 tensor whose base is ``ACC_C4_ALIGN[0]``-byte and whose row pitch and (more
+    than one expert) expert pitch are ``ACC_C4_ALIGN[1]``-byte aligned, as the unaligned-C accumulate builds
+    need."""
+    if out.dtype != torch.float32:
+        return False
+    base, pitch = ACC_C4_ALIGN
+    size = out.element_size()
+    if int(out.data_ptr()) % base or int(out.stride(1)) * size % pitch:
+        return False
+    return out.shape[0] <= 1 or int(out.stride(0)) * size % pitch == 0
+
+
 def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     g: torch.Tensor,
     x: torch.Tensor,
@@ -4382,17 +4419,22 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     )
     plan["wave_mode"] = int(c["wave_sync_mode"][arch]) if wave else 0
     mode, reason = "off", None
+    aligned = True
     if accumulate:
         # The route, the tile, the stage and the plan are the overwrite's (the twin's); only the
         # binding differs (module docstring, accumulate mode).
-        # The builds the launch binds: the lead twins' for an m_indptr row table.
+        # The builds the launch binds: the lead twins' for an m_indptr row table.  An out the
+        # accumulate builds cannot take binds the unaligned-C builds where they can (an f32 out of
+        # ACC_C4_ALIGN).
+        aligned = _accumulate_aligned(out)
         mode, reason = wgrad_accumulate_mode(
             bound,
             main_stage,
             tile_k,
             arch,
             reduce_name=bound_reduce if plan["tail_splits"] > 1 else None,
-            aligned=_accumulate_aligned(out),
+            aligned=aligned,
+            c4=not aligned and _accumulate_c4(out),
         )
         if reason == "min_cuda":
             _warn_once(
@@ -4410,7 +4452,9 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
             _warn_once(
                 "accumulate_alignment",
                 "cake_moe_grouped_gemm_det_train_prepare_wgrad(accumulate=True): out is not "
-                f"{ACC_ALIGN}-byte aligned (base, row pitch or expert pitch), so the weight "
+                f"{ACC_ALIGN}-byte aligned (base, row pitch or expert pitch) and no unaligned-C build "
+                f"takes it (a float32 out with a {ACC_C4_ALIGN[0]}-byte base and {ACC_C4_ALIGN[1]}-byte "
+                "row and expert pitch), so the weight "
                 "gradient is written to a scratch and added with out.add_ (the composed route, same "
                 'bits, plan["accumulate"] == "composed"); this warning is issued once per process',
             )
@@ -4421,7 +4465,9 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     # plan (the queue programs take no wave arguments); an m_indptr row table binds the queue stage of the
     # lead route, as every other stage.  A rule's optional bounds read the host-known shape: sum_m (every
     # row of g and x, for an m_indptr row table too) and N and K of dW[e].
-    suffix = ACC_SUFFIX if mode == "fused" else ""
+    suffix = (
+        (ACC_SUFFIX + ("" if aligned else ACC_C4_SUFFIX)) if mode == "fused" else ""
+    )
     queue_stage = QUEUE_STAGE + suffix
     queue_rule = wgrad_queue_rule(
         main_stage,

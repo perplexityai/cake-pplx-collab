@@ -489,6 +489,10 @@ def _one_launch_plan(arg_plan):
     return out
 
 
+#: The suffixes of the accumulate stages and of their unaligned-C builds.
+ACCUMULATE_SUFFIXES = (cb.ACC_SUFFIX, cb.ACC_SUFFIX + cb.ACC_C4_SUFFIX)
+
+
 def test_routes_mirror_the_deterministic_package():
     """The routes are the deterministic package's with ``det`` removed from their names,
     over the same architectures and, per architecture, the same stages bound to
@@ -502,8 +506,8 @@ def test_routes_mirror_the_deterministic_package():
     (``cake_backend.ROW_BASES``: the same tensors again), which a deterministic build
     of an older kernel does not.  A wave-synchronised stage may be missing on an
     architecture whose host plan never selects it (not in ``wave_sync_archs`` for the
-    route's k tile).  The accumulate stages (``<stage>_acc``) are left out of the
-    mirror on both sides; their twins are mirrored, and ``test_cake_moe_grouped_gemm_nondet_train_acc.py`` checks them against
+    route's k tile).  The accumulate stages (``<stage>_acc``, and their unaligned-C
+    builds ``<stage>_acc_c4``) are left out of the mirror on both sides; their twins are mirrored, and ``test_cake_moe_grouped_gemm_nondet_train_acc.py`` checks them against
     their twins.  The queue walk's stages (``QUEUE_STAGES``) are each package's own
     builds and left out on both sides (``test_queue_stages_take_the_half_release_arguments``).  The L2 evict-first twins of the wide tile (``main_wide_ef``) are
     copies like every other fwd / dgrad stage.  (A CPU check; it lives here because
@@ -534,14 +538,14 @@ def test_routes_mirror_the_deterministic_package():
                 s["name"]
                 for s in det_route["stages"]
                 if arch in det_programs[s["program"]]["arches"]
-                and not s["name"].endswith(cb.ACC_SUFFIX)
+                and not s["name"].endswith(ACCUMULATE_SUFFIXES)
                 and s["name"] not in QUEUE_STAGES
             }
             stages = {
                 s["name"]
                 for s in route["stages"]
                 if arch in programs[s["program"]]["arches"]
-                and not s["name"].endswith(cb.ACC_SUFFIX)
+                and not s["name"].endswith(ACCUMULATE_SUFFIXES)
                 and s["name"] not in QUEUE_STAGES
             }
             expected_stages = det_stages - {"tail_reduce"} if one_launch else det_stages

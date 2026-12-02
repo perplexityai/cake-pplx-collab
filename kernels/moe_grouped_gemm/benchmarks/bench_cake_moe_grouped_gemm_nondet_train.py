@@ -725,12 +725,14 @@ def _accumulate_mode(t, main_grad):
     stage, _wave = cb.select_wgrad_stage(
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
+    aligned = cb._accumulate_aligned(main_grad)
     return cb.wgrad_accumulate_mode(
         name,
         stage,
         tile_k,
         arch,
-        aligned=cb._accumulate_aligned(main_grad),
+        aligned=aligned,
+        c4=not aligned and cb._accumulate_c4(main_grad),
         output=DTYPE_NAMES[main_grad.dtype],
         sm_count=cb.sm_count(main_grad.device),
         num_groups=e,
