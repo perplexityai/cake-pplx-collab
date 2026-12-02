@@ -2511,15 +2511,16 @@ def _raw_k_operands(
 ) -> tuple[tuple, tuple]:
     """The pv dv_lo scans' raw-k operands ``(k_raw, rstd_k)`` and trailing ``(k_rows,)``: the tape's ``k`` (the
     forward's input view, read in place when its rows are whole heads at a 16-byte aligned base, else a contiguous
-    copy) as u32 words; a tape without ``k`` (one the caller built without it) passes ``kn`` with a unit rstd, which
-    is the scans' operand before they read raw k (kn widened)."""
+    copy at such a base, :func:`_aligned`: the scans load k in 16-byte words, which a contiguous view off that
+    boundary would fault on) as u32 words; a tape without ``k`` (one the caller built without it) passes ``kn`` with a
+    unit rstd, which is the scans' operand before they read raw k (kn widened)."""
     k = forward.get("k")
     if k is None:
         ones = torch.ones(rstd_k.shape, dtype=torch.float32, device=kn.device)
         return (kn.view(torch.uint32), ones), (kn.shape[-2],)
     pitch = _v_rows(k)
     if pitch is None:
-        k = k.contiguous()
+        k = _aligned(k, ROW_ALIGN_BYTES)
         pitch = k.shape[-2]
     return (k.view(torch.uint32), rstd_k), (int(pitch),)
 
