@@ -195,7 +195,8 @@ T_ACCURACY_CELL_CAP = (131072, 131073)
 R200_CELL_CAP_BOARD = ("sm_107a", 212, 7168)
 # Both sides of band edges of the draw cells (BWD_SLAB_DRAW_OVERRIDES), the fold-at cells (BWD_SLAB_FOLD_AT_OVERRIDES),
 # the arrival cells (BWD_SLAB_ARRIVAL_OVERRIDES), the first-unit cells (BWD_SLAB_FIRST_UNIT_OVERRIDES), the dX-store
-# cells (BWD_SLAB_DX_STORE_OVERRIDES), the store-delay cells (BWD_SLAB_STORE_DELAY_OVERRIDES), the two-size cells
+# cells (BWD_SLAB_DX_STORE_OVERRIDES), the X-stage cells (BWD_SLAB_X_STAGE_OVERRIDES), the store-delay cells
+# (BWD_SLAB_STORE_DELAY_OVERRIDES), the two-size cells
 # (BWD_SLAB_LPT_OVERRIDES) and the chain cells (FN_SPLIT_CHAIN_OVERRIDES), judged on every device
 # (where a board has no cell its records of record run): at 4096 the B200 (148 SMs) draw edges 1664 / 1665,
 # 2048 / 2049 and 5248 / 5249 and the GB300 (152 SMs) edge 1920 / 1921, at 7168 the B200 edge 1024 / 1025 and the
@@ -204,8 +205,9 @@ R200_CELL_CAP_BOARD = ("sm_107a", 212, 7168)
 # 448 / 449, 768 / 769, 1023 / 1024, 1152 / 1153); the B200 arrival edges 448 / 449 and 576 / 577 at 5120; the B200
 # first-unit edges 127 / 128 and 1664 / 1665 at 4096; the B200 store-delay edges 127 / 128, 576 / 577, 4096 / 4097 and
 # 4160 / 4161 and two-size edges 4032 / 4033 and 4096 / 4097 at 7168 (the two-size record from 4033 to 4096); the GB300
-# dX-store and store-delay edges 384 / 385, 512 / 513, 1023 / 1024 and 1536 / 1537 at 7168 (the warp-3 dX-store record
-# dynr_dxw_sd0 from 385 to 512 and from 1024 to 1536); the B200
+# dX-store and store-delay edges 384 / 385, 512 / 513, 640 / 641 and 1600 / 1601 and X-stage edges 1023 / 1024 and
+# 1536 / 1537 at 7168 (the warp-3 dX-store record dynr_dxw_sd0 from 385 to 512 and from 641 to 1600, its per-box
+# X-stage record dynr_dxw_xrb_xfb_sd0 from 1024 to 1536); the B200
 # chain edges 1664 / 1665 and 1728 / 1729 at 4096, 4096 / 4097 at 4096 and 7168, 2047 / 2048 and 4096 / 4097 at 5120,
 # and the GB300 chain edges 4095 / 4096 and 8192 / 8193 at 4096 and 1023 / 1024 and 49152 / 49153 at 7168 (the token
 # counts T_ACCURACY / T_ACCURACY_NEW already judge at the size are not repeated).
@@ -214,7 +216,7 @@ T_ACCURACY_DRAW = {
            4095, 4097, 5248, 5249, 8193),
     5120: (448, 449, 576, 577, 2047, 2048, 4097),
     7168: (127, 128, 384, 385, 512, 513, 576, 577, 640, 641, 704, 705, 768, 769, 832, 833, 960, 961, 1023, 1024, 1025,
-           1536, 1537, 4032, 4033, 4097, 4160, 4161, 49152, 49153),
+           1536, 1537, 1600, 1601, 4032, 4033, 4097, 4160, 4161, 49152, 49153),
 }  # fmt: skip
 # The 19 benchmark token counts of the performance tables.
 T_BENCH = (1024, 1536, 2048, 2304, 2560, 3072, 3584, 4096, 8192, 14928, 15288, 15566, 15590, 16114, 16132, 16164,
@@ -244,12 +246,14 @@ SLAB_LATE_CF = "cake_mhc_train_bwd_slab_fold__dynr_late_cf"
 SLAB_OS_LATE_CF_W3 = "cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3"
 # The static-first-unit copy of dynr_late_cf (program key ``dynr_late_cf_fs``; cake_jit.BWD_SLAB_FIRST_UNIT_OVERRIDES),
 # the copies of dynr / dynr_late_cf without the dX-store delay (program keys ``dynr_sd0`` / ``dynr_late_cf_sd0``;
-# cake_jit.BWD_SLAB_STORE_DELAY_OVERRIDES) and the warp-3 dX-store copy of dynr without the dX-store delay (program
-# key ``dynr_dxw_sd0``; cake_jit.BWD_SLAB_DX_STORE_OVERRIDES with BWD_SLAB_STORE_DELAY_OVERRIDES).
+# cake_jit.BWD_SLAB_STORE_DELAY_OVERRIDES), the warp-3 dX-store copy of dynr without the dX-store delay (program
+# key ``dynr_dxw_sd0``; cake_jit.BWD_SLAB_DX_STORE_OVERRIDES with BWD_SLAB_STORE_DELAY_OVERRIDES) and its per-box
+# X-stage copy (program key ``dynr_dxw_xrb_xfb_sd0``; cake_jit.BWD_SLAB_X_STAGE_OVERRIDES).
 SLAB_LATE_CF_FS = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_fs"
 SLAB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_sd0"
 SLAB_LATE_CF_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0"
 SLAB_DXW_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0"
+SLAB_DXW_XRB_XFB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0"
 # The column-slab record of each program key (the size suffix appended at 5120 and 7168).
 SLAB_RECORDS = {
     "dynr": SLAB,
@@ -266,6 +270,7 @@ SLAB_RECORDS = {
     "dynr_sd0": SLAB_SD0,
     "dynr_late_cf_sd0": SLAB_LATE_CF_SD0,
     "dynr_dxw_sd0": SLAB_DXW_SD0,
+    "dynr_dxw_xrb_xfb_sd0": SLAB_DXW_XRB_XFB_SD0,
 }
 # The lpt record's chunk scalars (cake_jit.slab_plan), in kernel-parameter order (P, rpc, p_big, rpc_small).
 LPT_HOST_KEYS = (
@@ -756,8 +761,8 @@ def test_nondeterministic_backward_matches_fp64(
 def test_draw_and_chain_cell_edges_match_fp64(
     hidden: int, T: int, record_property
 ) -> None:
-    """Both sides of the band edges of the draw, fold-at, arrival, first-unit, store-delay, two-size and chain cells
-    (:data:`T_ACCURACY_DRAW`), judged as
+    """Both sides of the band edges of the draw, fold-at, arrival, first-unit, dX-store, X-stage, store-delay, two-size
+    and chain cells (:data:`T_ACCURACY_DRAW`), judged as
     :func:`test_nondeterministic_backward_matches_fp64` judges each case: on B200 (148 SMs) and GB300 (152 SMs) the
     late-draw column slab on one side of a draw edge and the fold's draw on the other, the after-loop fold
     (``dynr_late_cf``) on one side of a fold-at edge and the late-draw fold on the other, on B200 at 5120 the warp-3
@@ -766,7 +771,8 @@ def test_draw_and_chain_cell_edges_match_fp64(
     first-unit edge, on B200 at 7168 the folds without the dX-store delay (``dynr_late_cf_sd0``, 128 to 576 tokens;
     ``dynr_sd0``, 4097 to 4160) on one side of a store-delay edge and the two-size record (``lpt__h7168``, 4033 to 4096
     tokens) on one side of a two-size edge, on GB300 at 7168 the warp-3 dX-store fold without the dX-store delay
-    (``dynr_dxw_sd0``, 385 to 512 and 1024 to 1536 tokens) on one side of a dX-store edge, and the ``"dep1"`` fn
+    (``dynr_dxw_sd0``, 385 to 512 and 641 to 1600 tokens) on one side of a dX-store edge and its per-box X-stage fold
+    (``dynr_dxw_xrb_xfb_sd0``, 1024 to 1536 tokens) on one side of an X-stage edge, and the ``"dep1"`` fn
     split in the ``"dep1"`` bands of the chain cells (B200: to 4096 tokens at 4096, but not from 1665 to 1728, and at
     7168, from 2048 to 4096 tokens at 5120; GB300: from 4096 to 8192 tokens at 4096, from 1024 to 49152 tokens at
     7168) and the ``"dep"`` one elsewhere; every other device runs its records of record."""
@@ -1092,8 +1098,9 @@ def test_launches_are_this_packages_records(monkeypatch, hidden: int) -> None:
     token-owner record, the atomic fn split of the architecture and size (its ``"dep1"`` copy where
     ``fn_split_bwd_program`` names it) and the column slab's form of the call (``bwd_slab_atomic_program``: the
     size's ``dynr``, ``lpt``, ``dynr_os`` or ``lpt_os`` record, the late-draw copy of a fold, the after-loop copy of
-    ``dynr_late``, its static-first-unit copy, a copy without the dX-store delay, the warp-3 dX-store copy of ``dynr``
-    or the warp-3 arrival copy of ``dynr_os``, on SM107 the reduction form ``dynr_red`` / ``dynr_os_red``)."""
+    ``dynr_late``, its static-first-unit copy, a copy without the dX-store delay, the warp-3 dX-store copy of ``dynr``,
+    its per-box X-stage copy or the warp-3 arrival copy of ``dynr_os``, on SM107 the reduction form ``dynr_red`` /
+    ``dynr_os_red``)."""
     _require_hidden(hidden)
 
     def refuse(*_args, **_kwargs):
@@ -1165,7 +1172,8 @@ def test_deterministic_algorithms_launch_the_fold(
     the B200 and GB300 draw cells at 4096, 576 at 7168 too, and "cta_end" bands of the B200 and GB300 fold-at cells at
     4096 and of the B200 one at 7168, on B200 also the "static" band of the first-unit cell at 4096 and a 0-ns band
     of the store-delay cell at 7168 (576 only); 576 at 5120: the "w3" band of the B200 arrival cell, whose warp-3
-    arrival copy keeps the fold under the mode too),
+    arrival copy keeps the fold under the mode too; 1152 at 7168: the "box" band of the GB300 X-stage cell, inside a
+    "w3" band of its dX-store cell),
     ``backward_finish`` with the mode off launches its ``bwd_finish`` selection of record -- the token-owner record,
     the atomic fn split and the column slab's record (``bwd_slab_atomic_program``; on an architecture whose
     ``BWD_SLAB_DFN`` form is ``"red"``, SM107, the reduction form ``cake_mhc_train_bwd_slab_red__*``) -- and under
