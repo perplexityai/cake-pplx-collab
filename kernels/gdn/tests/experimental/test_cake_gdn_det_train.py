@@ -7912,11 +7912,12 @@ def test_fwd_routes_tape_off_keeps_the_output_bits(route, device, monkeypatch) -
 def test_fwd_routes_saved_list_keeps_its_arity(
     route, save_state, device, monkeypatch
 ) -> None:
-    # every forward saves 13 entries: qn, kn, rstd_q, rstd_k, v, g_cs, beta32, A, the initial state, then w, u, h and
+    # every forward saves 14 entries: qn, kn, rstd_q, rstd_k, v, g_cs, beta32, A, the initial state, then w, u, h and
     # v_new with the shapes, dtypes and device of the prep forward's state: the state of the device's tape level
     # (T_full: w, h and v_new) under save_state, a storage-free placeholder (every stride 0) for the rest (u always),
-    # so a checkpoint's two passes save lists of the same metadata; the backward reads only the kept state, with the
-    # bits of the same call through _run.  "prep": the switches of PREP_FORWARD_OFF off, on the layout of "a"
+    # so a checkpoint's two passes save lists of the same metadata, then raw k (a placeholder of k's shape and dtype
+    # for a call without the final state); the backward reads only the kept state, with the bits of the same call
+    # through _run.  "prep": the switches of PREP_FORWARD_OFF off, on the layout of "a"
     if route == "prep":
         _fwd_a_or_skip(device)
         heads, seq_lens = FWD_A_CASES["g3"]
@@ -7936,14 +7937,16 @@ def test_fwd_routes_saved_list_keeps_its_arity(
     else:
         _assert_fwd_route(stages, route)
     saved = _saved_list(o)
-    assert len(saved) == 9 + len(cake_plan.STATE_NAMES) == 13, len(saved)
+    assert len(saved) == 10 + len(cake_plan.STATE_NAMES) == 14, len(saved)
     assert saved[8] is None  # no initial state
+    assert cake_plan.is_placeholder(saved[13]), saved[13].stride()
+    assert saved[13].shape == leaves["k"].shape and saved[13].dtype == leaves["k"].dtype
     kept = cake_plan.tape_state(arch, save_state)
     total, hv = sum(seq_lens), heads[1]
     chunks = sum(-(-n // 64) for n in seq_lens)
     shapes = {"w": (total, hv, HEAD_DIM), "u": (1, total, hv, HEAD_DIM), "h": (chunks, hv, HEAD_DIM, HEAD_DIM),
               "v_new": (1, total, hv, HEAD_DIM)}  # fmt: skip
-    for name, t in zip(cake_plan.STATE_NAMES, saved[9:], strict=True):
+    for name, t in zip(cake_plan.STATE_NAMES, saved[9:13], strict=True):
         placeholder = (
             all(s == 0 for s in t.stride())
             and t.untyped_storage().nbytes() == t.element_size()
@@ -8029,6 +8032,174 @@ def test_fwd_routes_checkpoint_writes_the_tape_once(
         "dh0": leaves["h0"].grad,
     }
     _assert_bitwise(got, want, names)
+
+
+# the forward routes of a call with a final-state gradient: the prep forward and FWD_ROUTES
+FINAL_STATE_ROUTES = ("prep",) + FWD_ROUTES
+FINAL_STATE_FORWARD = {
+    "prep": "fwd_ho",
+    "a": "fwd_ho_a",
+    "split_a": "fwd_split",
+    "split_w": "fwd_split",
+}
+
+
+def _final_state_route(
+    route, device, monkeypatch
+) -> tuple[tuple[int, int], tuple[int, ...]]:
+    """The layout of ``route`` (:func:`_fwd_route`; "prep": the switches of PREP_FORWARD_OFF off, on the layout of
+    "a")."""
+    if route == "prep":
+        _fwd_a_or_skip(device)
+        _prep_forward_off(monkeypatch)
+        return FWD_A_CASES["g3"]
+    return _fwd_route(route, device, monkeypatch)
+
+
+def _checkpointed_call(inputs, seq_lens, h0, dht, device, reentrant: bool) -> dict:
+    """o, the final state and every gradient (the initial state's too) of a call with a final-state gradient under
+    torch.utils.checkpoint."""
+    leaves = {
+        n: inputs[n].detach().clone().requires_grad_(True)
+        for n in ("q", "k", "v", "g", "beta")
+    }
+    leaves["h0"] = h0.detach().clone().requires_grad_(True)
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+
+    def layer(q, k, v, g, beta, h):
+        return cake_gdn_det(q, k, v, g, beta, scale=1.0 / math.sqrt(HEAD_DIM), initial_state=h,
+                            output_final_state=True, cu_seqlens=cu_seqlens, cu_seqlens_cpu=cu_seqlens_cpu,
+                            use_qk_l2norm_in_kernel=True)  # fmt: skip
+
+    o, final = checkpoint(layer, *leaves.values(), use_reentrant=reentrant)
+    torch.autograd.backward((o, final), (inputs["do"], dht))
+    torch.cuda.synchronize()
+    return {
+        "o": o.detach(),
+        "final_state": final.detach(),
+        **{"d" + n: leaves[n].grad for n in ("q", "k", "v", "g", "beta")},
+        "dh0": leaves["h0"].grad,
+    }
+
+
+@pytest.mark.parametrize("route", FINAL_STATE_ROUTES)
+def test_a_final_state_call_saves_a_reference_to_k(route, device, monkeypatch) -> None:
+    # a call that outputs the final state saves raw k itself as the last of its 14 entries (the pv dv_lo scans of a
+    # backward with a final-state gradient read it in place), no copy
+    heads, seq_lens = _final_state_route(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=416)
+    leaves = {
+        n: inputs[n].detach().clone().requires_grad_(True)
+        for n in ("q", "k", "v", "g", "beta")
+    }
+    o, final = _call(leaves, seq_lens, device, output_final_state=True)
+    saved = _saved_list(o)
+    assert len(saved) == 10 + len(cake_plan.STATE_NAMES) == 14, len(saved)
+    assert not cake_plan.is_placeholder(saved[13])
+    assert (
+        saved[13].data_ptr() == leaves["k"].data_ptr()
+        and saved[13].shape == leaves["k"].shape
+    )
+
+
+@pytest.mark.parametrize("reentrant", [False, True], ids=["non-reentrant", "reentrant"])
+@pytest.mark.parametrize("route", FINAL_STATE_ROUTES)
+def test_checkpoint_of_a_final_state_gradient_call_is_the_plain_call(
+    route, reentrant, device, monkeypatch
+) -> None:
+    # a call with a final-state gradient under torch.utils.checkpoint reads raw k in its pv dv_lo scans as the plain
+    # call does (non-reentrant: autograd's context comes from the first pass, which keeps no tape; reentrant: from the
+    # recompute): o, the final state and every gradient (the initial state's too) are the plain call's bits
+    heads, seq_lens = _final_state_route(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=417)
+    h0, dht = _state_pair(seq_lens, heads, device, 418)
+    want = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht)
+    for _ in range(2):  # the first call of the layout and a replayed one
+        got = _checkpointed_call(inputs, seq_lens, h0, dht, device, reentrant)
+        _assert_bitwise(got, want, OUTPUT_NAMES + ("final_state", "dh0"))
+
+
+def _low_level_final_state_call(
+    inputs, seq_lens, heads, h0, dht, device, options, *, keep_k=True
+) -> dict:
+    """o, the final state and every gradient (the initial state's too) of a call with a final-state gradient through
+    the low-level forward and backward on the table the autograd call takes (``keep_k=False``: a tape without
+    ``"k"``, whose scans read kn)."""
+    index = cake_chain._device_index(device)
+    arch = cake_backend.device_arch(index)
+    q, k, v, g, beta, do = (inputs[n] for n in ("q", "k", "v", "g", "beta", "do"))
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    a_inputs = cake_chain._wy_a_inputs(heads[0], heads[1], beta.dtype, True, options)
+    meta = cake_chain._chunk_meta(cu_seqlens, cu_seqlens_cpu, 1, sum(seq_lens), index, heads[1], options,
+                                  num_heads=heads[0], a_inputs=a_inputs)  # fmt: skip
+    fwd = cake_chain.cake_gdn_det_train_forward(q, k, v, g, beta, meta=meta, arch=arch, initial_state=h0,
+                                                output_final_state=True, options=options)  # fmt: skip
+    if keep_k:
+        assert fwd["k"] is k
+    else:
+        del fwd["k"]
+    grads = cake_chain.cake_gdn_det_train_backward(
+        fwd, do, dht, initial_state=h0, dbeta_dtype=beta.dtype
+    )
+    torch.cuda.synchronize()
+    return {
+        "forward": fwd["forward"],
+        "o": fwd["output"],
+        "final_state": fwd["final_state"],
+        **{name: grads[name] for name in GRAD_NAMES},
+        "dh0": grads["dinitial_state"],
+    }
+
+
+@pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
+@pytest.mark.parametrize("route", FINAL_STATE_ROUTES)
+def test_low_level_final_state_gradient_call_is_the_autograd_call(
+    route, save_state, device, monkeypatch
+) -> None:
+    # the low-level forward of a call that outputs the final state keeps a reference to k in its tape ("k") beside its
+    # route ("forward"), and its backward with a final-state gradient gives the bits of the autograd call that keeps
+    # the same state: o, the final state and every gradient (the initial state's too)
+    heads, seq_lens = _final_state_route(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=419)
+    h0, dht = _state_pair(seq_lens, heads, device, 420)
+    want = _run(
+        inputs,
+        seq_lens,
+        initial_state=h0,
+        output_final_state=True,
+        dht=dht,
+        save_state=save_state,
+    )
+    options = cake_chain.make_options(save_state=save_state)
+    got = _low_level_final_state_call(inputs, seq_lens, heads, h0, dht, device, options)
+    assert got["forward"] == FINAL_STATE_FORWARD[route], got["forward"]
+    for name in OUTPUT_NAMES + ("final_state", "dh0"):
+        assert torch.equal(got[name].reshape(want[name].shape), want[name]), name
+
+
+@pytest.mark.parametrize("route", FINAL_STATE_ROUTES)
+def test_a_nan_in_k_reaches_the_outputs_the_kn_operand_reaches(
+    route, device, monkeypatch
+) -> None:
+    # a NaN in one element of k of a call with a final-state gradient: the pv dv_lo scans' raw-k operand
+    # (rna_tf32(float(k) rstd_k)) leaves NaN in every element of o, the final state and the gradients (the initial
+    # state's too) where the operand they read before raw k (kn widened, a tape without "k") leaves it, and nowhere
+    # else
+    heads, seq_lens = _final_state_route(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=421)
+    inputs["k"][0, seq_lens[0] + 70, 0, 5] = float("nan")
+    h0, dht = _state_pair(seq_lens, heads, device, 422)
+    options = cake_chain.make_options()
+    raw = _low_level_final_state_call(inputs, seq_lens, heads, h0, dht, device, options)
+    kn = _low_level_final_state_call(
+        inputs, seq_lens, heads, h0, dht, device, options, keep_k=False
+    )
+    names = OUTPUT_NAMES + ("final_state", "dh0")
+    assert any(bool(kn[name].isnan().any()) for name in names)
+    differing = [
+        name for name in names if not torch.equal(raw[name].isnan(), kn[name].isnan())
+    ]
+    assert not differing, f"NaN elsewhere than the kn operand leaves it: {differing}"
 
 
 @pytest.mark.parametrize(

@@ -3032,10 +3032,10 @@ def _v_rows(v: torch.Tensor) -> int | None:
 def _raw_k_operands(
     forward: dict, kn: torch.Tensor, rstd_k: torch.Tensor
 ) -> tuple[tuple, tuple]:
-    """The pv dv_lo scans' raw-k operands ``(k_raw, rstd_k)`` and trailing ``(k_rows,)``: the tape's
-    ``k`` (the forward's input view, read in place when its rows are whole heads at a 16-byte aligned base, else a
-    contiguous copy) as u32 words; a tape without ``k`` (the functional API) passes ``kn`` with a unit rstd, which is
-    the scans' operand before they read raw k (kn widened)."""
+    """The pv dv_lo scans' raw-k operands ``(k_raw, rstd_k)`` and trailing ``(k_rows,)``: the tape's ``k`` (the
+    forward's input view, read in place when its rows are whole heads at a 16-byte aligned base, else a contiguous
+    copy) as u32 words; a tape without ``k`` (one the caller built without it) passes ``kn`` with a unit rstd, which
+    is the scans' operand before they read raw k (kn widened)."""
     k = forward.get("k")
     if k is None:
         ones = torch.ones(rstd_k.shape, dtype=torch.float32, device=kn.device)
@@ -4537,11 +4537,17 @@ def cake_gdn_nondet_train_forward(q, k, v, g, beta, *, meta, arch, scale=None, i
     """The forward chain over flattened ``[T, H, 128]`` / ``[T, HV, 128]`` inputs and one chunk table; returns the
     output and the tape the backward reads (the tape carries this package's tag, ``"mode": "nondet"``).  ``tape``
     (``False``: a call that records no backward) lets the forward of :func:`fwd_a_route` skip the state of the tape
-    (placeholders stand for it).  The forward runs fixed-order programs only today: it raises no determinism alert
-    under PyTorch's deterministic algorithms."""
-    return _train_forward(q, k, v, g, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
-                          output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
-                          tape=tape, ex=_DIRECT)  # fmt: skip
+    (placeholders stand for it).  A tape of a call that outputs the final state (PV_TF32 on) also carries ``"k"``, a
+    reference to ``k``.  The forward runs fixed-order programs only today: it raises no determinism alert under
+    PyTorch's deterministic algorithms."""
+    fwd = _train_forward(q, k, v, g, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
+                         output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
+                         tape=tape, ex=_DIRECT)  # fmt: skip
+    if tape and output_final_state and PV_TF32:
+        # the pv dv_lo scans of a backward with a final-state gradient read raw k (:func:`_raw_k_operands`): the tape
+        # keeps a reference to the input, as the autograd forward does
+        fwd["k"] = k
+    return fwd
 
 
 def _train_forward(q, k, v, g, beta, *, meta, arch, scale, initial_state, output_final_state, normalize_qk, options,
@@ -5701,7 +5707,7 @@ SAME_ROUTE_FORWARDS = ("fwd_ho", "fwd_ho_a", "fwd_split")
 
 
 def _same_route_rebuild(forward, dht) -> bool:
-    """Whether the backward of ``forward`` rebuilds the state on the forward's route (see :data:`SAME_ROUTE_REBUILD`)."""
+    """Whether the backward of ``forward`` rebuilds the state on its forward's route (:data:`SAME_ROUTE_REBUILD`)."""
     return (
         SAME_ROUTE_REBUILD
         and PV_TF32
@@ -5868,10 +5874,24 @@ def cake_gdn_nondet_train_backward(
     return tensors of their own).  With PyTorch's deterministic algorithms enabled it runs as usual: every launch is
     fixed-order today.  A call with ``dht`` runs the pv_tf32 programs where its route has them (:data:`PV_TF32`) and a
     call without it the 0.2.8 ones; the tape entry ``final_state_grad`` (set by the autograd functions,
-    :func:`_grads_of`) overrides ``dht is not None``."""
+    :func:`_grads_of`) overrides ``dht is not None``.  The tape of a call that keeps none or part of the state
+    (``save_state`` off; the forwards on wy_a's A keep no u) holds placeholders for the rest
+    (:func:`cake_plan.placeholder`): the backward rebuilds what they stand for, as the autograd backward rebuilds the
+    state its saved list does not keep."""
+    absent = [
+        name for name in cake_plan.STATE_NAMES if _is_placeholder(forward.get(name))
+    ]
+    if absent:
+        forward = {**forward, **dict.fromkeys(absent)}
     return _backward_chain(
         forward, do, dht, initial_state, dbeta_dtype, grad_qkv, _DIRECT
     )
+
+
+def _is_placeholder(t) -> bool:
+    """Whether the tape entry ``t`` is a :func:`cake_plan.placeholder` (every stride 0), from its metadata, never its
+    values: a state tensor the forward made has a unit last stride (its 128 channels)."""
+    return isinstance(t, torch.Tensor) and t.dim() > 0 and not any(t.stride())
 
 
 def _backward_chain(
@@ -6762,10 +6782,11 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
         m_share = cake_plan.placeholder(
             fwd.get("m_share_shape") or (0,), torch.float32, fwd["qn"].device
         )
-    # the pv dv_lo scans read raw k; the reference is kept only by a forward that outputs the final
-    # state and records a backward (PV_TF32 on), a placeholder otherwise (the saved list's last entry before the device
-    # route's table)
-    keep_k = bool(tape) and bool(output_final_state) and PV_TF32
+    # the pv dv_lo scans read raw k: a forward that outputs the final state and records a backward (PV_TF32 on) saves
+    # a reference to it, a placeholder otherwise (the saved list's last entry before the device route's table).
+    # Decided by the recording, not by the tape: the backward of a non-reentrant checkpoint reads the context of its
+    # first pass (which keeps no tape), and the recompute supplies the k that pass saved
+    keep_k = _RECORDS_BACKWARD.get() and bool(output_final_state) and PV_TF32
     ctx.keep_k = keep_k
     # whether the forward kept u in FP32 (fwd_ho_a, the A split): the vn32 rebuild's u
     ctx.u_fp32 = bool(fwd.get("u_fp32"))

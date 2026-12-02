@@ -2509,10 +2509,10 @@ def _v_rows(v: torch.Tensor) -> int | None:
 def _raw_k_operands(
     forward: dict, kn: torch.Tensor, rstd_k: torch.Tensor
 ) -> tuple[tuple, tuple]:
-    """The pv dv_lo scans' raw-k operands ``(k_raw, rstd_k)`` and trailing ``(k_rows,)``: the tape's
-    ``k`` (the forward's input view, read in place when its rows are whole heads at a 16-byte aligned base, else a
-    contiguous copy) as u32 words; a tape without ``k`` (the functional API) passes ``kn`` with a unit rstd, which is
-    the scans' operand before they read raw k (kn widened)."""
+    """The pv dv_lo scans' raw-k operands ``(k_raw, rstd_k)`` and trailing ``(k_rows,)``: the tape's ``k`` (the
+    forward's input view, read in place when its rows are whole heads at a 16-byte aligned base, else a contiguous
+    copy) as u32 words; a tape without ``k`` (one the caller built without it) passes ``kn`` with a unit rstd, which
+    is the scans' operand before they read raw k (kn widened)."""
     k = forward.get("k")
     if k is None:
         ones = torch.ones(rstd_k.shape, dtype=torch.float32, device=kn.device)
@@ -3934,10 +3934,16 @@ def cake_gdn_det_train_forward(q, k, v, g, beta, *, meta, arch, scale=None, init
     of :func:`fwd_split_route` runs the split forward, one of :func:`fwd_a_route` the forward on wy_a's A, every
     other call the prep forward.  The forwards on wy_a's A put in the tape only the state the architecture's tape level
     keeps (:func:`cake_plan.tape_state`; ``None`` for the rest, u always), and none when ``tape`` is ``False`` (a call
-    that records no backward); the backward rebuilds what the tape lacks.  The prep forward's tape carries all four."""
-    return _train_forward(q, k, v, g, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
-                          output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
-                          tape=tape, ex=_DIRECT)  # fmt: skip
+    that records no backward); the backward rebuilds what the tape lacks.  The prep forward's tape carries all four.
+    A tape of a call that outputs the final state (PV_TF32 on) also carries ``"k"``, a reference to ``k``."""
+    fwd = _train_forward(q, k, v, g, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
+                         output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
+                         tape=tape, ex=_DIRECT)  # fmt: skip
+    if tape and output_final_state and PV_TF32:
+        # the pv dv_lo scans of a backward with a final-state gradient read raw k (:func:`_raw_k_operands`): the tape
+        # keeps a reference to the input, as the autograd forward does
+        fwd["k"] = k
+    return fwd
 
 
 def _train_forward(q, k, v, g, beta, *, meta, arch, scale, initial_state, output_final_state, normalize_qk, options,
@@ -5252,7 +5258,7 @@ SAME_ROUTE_FORWARDS = ("fwd_ho", "fwd_ho_a", "fwd_split")
 
 
 def _same_route_rebuild(forward, dht) -> bool:
-    """Whether the backward of ``forward`` rebuilds the state on the forward's route (see :data:`SAME_ROUTE_REBUILD`)."""
+    """Whether the backward of ``forward`` rebuilds the state on its forward's route (:data:`SAME_ROUTE_REBUILD`)."""
     return (
         SAME_ROUTE_REBUILD
         and PV_TF32
@@ -6118,9 +6124,11 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
                 strict=True,
             )
         ]
-    # the pv dv_lo scans read raw k; the reference is kept only by a forward that outputs the final
-    # state and records a backward (PV_TF32 on), a placeholder otherwise
-    keep_k = bool(tape) and bool(output_final_state) and PV_TF32
+    # the pv dv_lo scans read raw k: a forward that outputs the final state and records a backward (PV_TF32 on) saves
+    # a reference to it, a placeholder otherwise.  Decided by the recording, not by the tape: the backward of a
+    # non-reentrant checkpoint reads the context of its first pass (which keeps no tape), and the recompute supplies
+    # the k that pass saved
+    keep_k = _RECORDS_BACKWARD.get() and bool(output_final_state) and PV_TF32
     ctx.keep_k = keep_k
     k_saved = k if keep_k else cake_plan.placeholder(k.shape, k.dtype, k.device)
     ctx.save_for_backward(fwd["qn"], fwd["kn"], fwd["rstd_q"], fwd["rstd_k"], fwd["v"], fwd["g_cs"],
