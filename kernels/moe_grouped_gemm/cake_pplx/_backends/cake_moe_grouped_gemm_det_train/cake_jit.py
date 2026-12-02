@@ -3741,10 +3741,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # K 4096 and N 2688 to 3584; at K 1024 with 256 rows per group it took up to 1.006
     # times the time of main, and at N 4096 with 512 rows per group up to 1.010 times
     # the time of main_wide's posted twin, so the first band starts at K 1280 and the
-    # second stops at N 3584. At N 4096 and 6144 with 4096 to 28144 rows per group it
-    # was 1 to 2.4 % slower than main, and at 1024 to 1537 rows per group the posted
-    # twin with two head and two tail k steps (main_wide_ts22_pw) was as fast or faster,
-    # so the bands stop at 768 rows per group. Every element accumulates its k steps in
+    # second stops at N 3584. Through the package on eight 152-SM sm_103a GPUs of two  # O12G(800)  # O11G(F4)
+    # nodes (eager and CUDA graphs, 24 rounds, [E] and m_indptr tables), at N 3648 with  # O12G(800)  # O11G(F4)
+    # 256 groups of 767 or 768 rows main_sw took 1.02 times the time of main_wide's  # O12G(800)  # O11G(F4)
+    # posted twin in CUDA graphs at K 4096 and 1.03 times at K 6144. At N 4096  # O12G(800)  # O11G(F4)
+    # and 6144 with 4096 to 28144 rows per group it was 1 to 2.4 % slower than main,
+    # and at 1024 to 1537 rows per group the posted twin with two head and two tail
+    # k steps (main_wide_ts22_pw) was as fast or faster; at 769 to 800 rows per  # O12G(800)
+    # group (64 groups, N 1024 to 3584, K 1280 to 7168, balanced and skewed rows)  # O12G(800)
+    # main_sw took 0.87 to 0.99 times the time of the stage it replaces, so the  # O12G(800)
+    # bands stop at 800 rows per group. Every element accumulates its k steps in  # O12G(800)
     # the order of main, so the bands change no output bit.
     "swap_tail_bands": {
         "sm_103a": {
@@ -3754,7 +3760,7 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                     "max_reduction": 2624,
                     "min_width": 1280,
                     "max_width": 7168,
-                    "max_rows_per_group": 768,
+                    "max_rows_per_group": 800,  # O12G(800)
                     "stages": ["main_wide"],
                 },
                 {
@@ -3762,7 +3768,7 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                     "max_reduction": 3584,
                     "min_width": 2048,
                     "max_width": 7168,
-                    "max_rows_per_group": 768,
+                    "max_rows_per_group": 800,  # O12G(800)
                     "stages": ["main_wide"],
                 },
             ],

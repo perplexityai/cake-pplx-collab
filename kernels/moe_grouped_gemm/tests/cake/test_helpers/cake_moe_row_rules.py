@@ -1712,7 +1712,9 @@ def check_posted_bits(monkeypatch, P: ds.Package, op: str, form: str) -> None:
     """GPU: stage ``form`` forced (``force_row_form``) at a reduction of 1024 over ragged groups with an
     empty one, for an ``[E]`` table and an ``m_indptr`` table: the call binds the posted twin of the
     stage and gives the bits of the same call with ``wide_posted_stages`` emptied (the stage), on a
-    second launch and from two replays of one CUDA graph that captured it."""
+    second launch and from two replays of one CUDA graph that captured it.  The swapped-tail bands
+    are cleared: the sm_103a data-gradient call (794 rows per group, width 2048) is in them and
+    takes ``main_sw`` (:func:`check_swap_bits`)."""
     device = ds.require(P, op)
     arch = ds.arch_of(P, device)
     if not ds.force_row_form(monkeypatch, P, op, form, arch):
@@ -1721,6 +1723,7 @@ def check_posted_bits(monkeypatch, P: ds.Package, op: str, form: str) -> None:
     twin = POSTED_STAGES.get(arch, {}).get(form)
     if twin is None or not P.jit.stage_served(name, twin, arch):
         pytest.skip(f"no posted twin of {form} for {op} on {arch}")
+    monkeypatch.setitem(P.constants, "swap_tail_bands", {})  # O12G(800)
     sizes = [900, 0, 1025, 700, 1300, 333, 1100, 1000]
     rows, red, width = sum(sizes), 1024, 2048
     n, k = _dims(op, red, width)
@@ -2035,7 +2038,7 @@ SWAP_BANDS = {
                 "max_reduction": 2624,
                 "min_width": 1280,
                 "max_width": 7168,
-                "max_rows_per_group": 768,
+                "max_rows_per_group": 800,  # O12G(800)
                 "stages": ["main_wide"],
             },
             {
@@ -2043,7 +2046,7 @@ SWAP_BANDS = {
                 "max_reduction": 3584,
                 "min_width": 2048,
                 "max_width": 7168,
-                "max_rows_per_group": 768,
+                "max_rows_per_group": 800,  # O12G(800)
                 "stages": ["main_wide"],
             },
         ],
@@ -2073,13 +2076,19 @@ SWAP_EDGES = (
     ("d103_r1024_rows257", "sm_103a", "dgrad", 1024, 4096, 64, 16448, True),
     ("d103_r1024_rows513", "sm_103a", "dgrad", 1024, 4096, 64, 32832, True),
     ("d103_r1024_rows768", "sm_103a", "dgrad", 1024, 4096, 64, 49152, True),
-    ("d103_r1024_rows769", "sm_103a", "dgrad", 1024, 4096, 64, 49216, False),
+    # O12G(800)
+    ("d103_r1024_rows769", "sm_103a", "dgrad", 1024, 4096, 64, 49216, True),
+    ("d103_r1024_rows800", "sm_103a", "dgrad", 1024, 4096, 64, 51200, True),
+    ("d103_r1024_rows801", "sm_103a", "dgrad", 1024, 4096, 64, 51264, False),
     ("d103_r704_rows513", "sm_103a", "dgrad", 704, 4096, 64, 32832, True),
     ("d103_r2560_rows320", "sm_103a", "dgrad", 2560, 4096, 64, 20480, True),
     ("d103_r2624_rows257", "sm_103a", "dgrad", 2624, 4096, 64, 16448, True),
     ("d103_r2688_rows257", "sm_103a", "dgrad", 2688, 4096, 64, 16448, True),
     ("d103_r3072_rows768", "sm_103a", "dgrad", 3072, 4096, 64, 49152, True),
-    ("d103_r3072_rows769", "sm_103a", "dgrad", 3072, 4096, 64, 49216, False),
+    # O12G(800)
+    ("d103_r3072_rows769", "sm_103a", "dgrad", 3072, 4096, 64, 49216, True),
+    ("d103_r3072_rows800", "sm_103a", "dgrad", 3072, 4096, 64, 51200, True),
+    ("d103_r3072_rows801", "sm_103a", "dgrad", 3072, 4096, 64, 51264, False),
     ("d103_r3584_rows257", "sm_103a", "dgrad", 3584, 4096, 64, 16448, True),
     ("d103_r3648_rows257", "sm_103a", "dgrad", 3648, 4096, 64, 16448, False),
     ("d103_r3584_w2048", "sm_103a", "dgrad", 3584, 2048, 64, 16448, True),
@@ -2091,7 +2100,10 @@ SWAP_EDGES = (
     ("d103_w1792", "sm_103a", "dgrad", 1024, 1792, 64, 16448, True),
     ("d103_w1280", "sm_103a", "dgrad", 1024, 1280, 64, 16448, True),
     ("d103_w1280_rows768", "sm_103a", "dgrad", 1024, 1280, 64, 49152, True),
-    ("d103_w1280_rows769", "sm_103a", "dgrad", 1024, 1280, 64, 49216, False),
+    # O12G(800)
+    ("d103_w1280_rows769", "sm_103a", "dgrad", 1024, 1280, 64, 49216, True),
+    ("d103_w1280_rows800", "sm_103a", "dgrad", 1024, 1280, 64, 51200, True),
+    ("d103_w1280_rows801", "sm_103a", "dgrad", 1024, 1280, 64, 51264, False),
     ("d103_w1024", "sm_103a", "dgrad", 1024, 1024, 64, 16448, False),
     ("d103_w2048", "sm_103a", "dgrad", 704, 2048, 128, 16384, True),
     ("d103_w2304", "sm_103a", "dgrad", 1024, 2304, 64, 16448, True),
@@ -2123,7 +2135,23 @@ SWAP_REDUCTIONS = (
     3648,
     4096,
 )
-SWAP_GRID_ROWS = (1, 64, 128, 255, 256, 257, 512, 513, 640, 768, 769, 1024, 4097)
+SWAP_GRID_ROWS = (
+    1,
+    64,
+    128,
+    255,
+    256,
+    257,
+    512,
+    513,
+    640,
+    768,
+    769,
+    800,  # O12G(800)
+    801,  # O12G(800)
+    1024,
+    4097,
+)
 
 
 def _plain(c) -> dict:
@@ -2214,6 +2242,8 @@ def check_swap_bases(P: ds.Package) -> None:
     assert bases["d103_r1024_rows768"] == "main_wide", bases
     assert bases["d103_r2624_rows257"] == "main_wide", bases
     assert bases["d103_r3584_rows257"] == "main_wide", bases
+    assert bases["d103_r1024_rows800"] == "main_wide", bases  # O12G(800)
+    assert bases["d103_w1280_rows800"] == "main", bases  # O12G(800)
     assert bases["d103_w1280"] == "main", bases
     assert bases["d103_w1280_rows768"] == "main", bases
     assert set(bases.values()) == {"main", "main_wide"}, bases
@@ -2276,6 +2306,7 @@ SWAP_BIND_CALLS = (
     ("wide_r2624", 2624, 4096, 64, 16448),
     ("main_w1280", 1024, 1280, 64, 16448),
     ("wide_r3584", 3584, 4096, 64, 16448),
+    ("wide_r1024_rows800", 1024, 4096, 64, 51200),  # O12G(800)
     ("chunked_rows750", 1024, 7168, 400, 300000),
 )
 
@@ -2328,10 +2359,11 @@ def check_swap_binding(monkeypatch, P: ds.Package) -> None:
 
 
 #: Ragged group sizes of the GPU check (one empty group, groups that end in a tail tile of 1 to 255
-#: rows and groups of whole 256-row tiles): averages of 297 and 593 rows per group.
+#: rows and groups of whole 256-row tiles): averages of 297, 539 and 777 rows per group.
 SWAP_BITS_SIZES = (
     (513, 0, 257, 1, 256, 383, 129, 511, 255, 768, 200),
     (1025, 0, 513, 767, 640, 300, 1, 768, 257, 639, 1023),
+    (1025, 0, 513, 767, 1600, 300, 1, 768, 1281, 1279, 1023),  # O12G(800)
 )
 
 #: The (reduction, output width) of the GPU check: the ends of the bands and a reduction between.

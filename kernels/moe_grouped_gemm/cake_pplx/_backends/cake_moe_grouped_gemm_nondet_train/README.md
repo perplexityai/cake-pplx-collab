@@ -435,7 +435,7 @@ deterministic package (`staged_main`: the sm_107a forward `K` 64 to 128 of
 A data gradient that takes the 256-column tile launches the swapped-tail build
 (`main_sw`) in place of `main` as in the deterministic package (`swapped_tails`: the
 sm_103a data gradient at `N` 576 to 2624 with `K` 1280 to 7168, or `N` 576 to 3584
-with `K` 2048 to 7168, and at most 768 rows per group, of `swap_tail_bands`, one
+with `K` 2048 to 7168, and at most 800 rows per group, of `swap_tail_bands`, one
 launch; in place of `main_wide` too), with the bits of `main`. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,

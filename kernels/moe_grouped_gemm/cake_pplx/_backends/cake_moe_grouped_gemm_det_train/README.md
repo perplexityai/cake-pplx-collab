@@ -548,7 +548,7 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   than 256 rows, with the operands swapped (the weight's 256 columns as the
   MMA's M side, the tile's rows rounded up to 16 as its N side) on the same
   pair of CTAs. The bands: `sm_103a` `dgrad` at `N` 576 to 2624 with `K` 1280
-  to 7168, and at `N` 576 to 3584 with `K` 2048 to 7168, at most 768 rows per
+  to 7168, and at `N` 576 to 3584 with `K` 2048 to 7168, at most 800 rows per
   group, replacing `main` and `main_wide`. Timed at the kernel level on one
   152-SM GB300 GPU (CUDA graphs, median of 31 rounds): where a group ends in a
   tile of fewer than 256 rows, `main_sw` took 0.86 to 0.97 times the time of
@@ -560,11 +560,18 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   1280 to 1792, and 0.79 to 0.99 times at `K` 4096 and `N` 2688 to 3584; at
   `K` 1024 with 256 rows per group it took up to 1.006 times the time of
   `main`, and at `N` 4096 with 512 rows per group up to 1.010 times the time
-  of the posted twin, so the bands start at `K` 1280 and stop at `N` 3584. At
-  `N` 4096 and 6144 with 4096 to 28144 rows per group it was 1 to 2.4 % slower
+  of the posted twin, so the bands start at `K` 1280 and stop at `N` 3584.
+  Through the package on eight GPUs of two nodes (eager and CUDA graphs, 24
+  rounds), at `N` 3648 with 256 groups of 767 or 768 rows it took 1.02 times
+  the time of the posted twin in CUDA graphs at `K` 4096 and 1.03 times at `K`
+  6144. At `N`
+  4096 and 6144 with 4096 to 28144 rows per group it was 1 to 2.4 % slower
   than `main`, and from 1024 rows per group the posted 2 / 2 twin was as fast
-  or faster, so the bands stop at 768 rows per group. Both builds accumulate
-  every element's k steps in the same order and give the same bits.
+  or faster; at 769 to 800 rows per group (64 groups, `N` 1024 to 3584, `K`
+  1280 to 7168, balanced and skewed rows) it took 0.87 to 0.99 times the time
+  of the stage it replaces, so the bands stop at 800 rows per group. Both
+  builds accumulate every element's k steps in the same order and give the
+  same bits.
 - `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
   checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item
