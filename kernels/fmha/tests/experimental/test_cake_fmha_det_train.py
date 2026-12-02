@@ -21,11 +21,11 @@ and SM107.  The package promises bits: for the same inputs, shape, mask and scal
 
 Without a device: the registry (the deterministic records of the preprocess and the two main kernels, their argument
 plans with the turn words, the work ticket and the ticket sections; the postprocess and one-launch records of the
-non-deterministic package), the routing table and its host sequences, the route of a call (on ``sm_100a`` and
-``sm_107a`` ``variant`` and ``fused_record`` are the non-deterministic package's without its split route; on
-``sm_103a`` they give each call of a list measured on GB300 its measured route), the release bands of the 1-CTA main
-kernel, the ticket sections (``det_sections``), the workspace sizes, the stage launchers' positional launch of every
-record (the FFI arguments and grid), the build manifest, and no environment read.
+non-deterministic package), the routing table and its host sequences, the route of a call (on ``sm_100a``
+``variant`` and ``fused_record`` are the non-deterministic package's without its split route; on ``sm_103a`` and
+``sm_107a`` they give each call of a list measured on GB300 and on VR200 its measured route), the release bands of the
+1-CTA main kernel by value and at their edges, the ticket sections (``det_sections``), the workspace sizes, the stage
+launchers' positional launch of every record (the FFI arguments and grid), the build manifest, and no environment read.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route; the bits of every route the same over twenty calls in one process and in a
@@ -70,9 +70,11 @@ ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 STAGES = ("bwd_pre", "bwd_main", "bwd_post", "bwd_fused")
 HEAD_DIMS = (128, 64)
 # The architectures whose route tables are the non-deterministic package's without its split route.
-NONDET_TABLE_ARCHES = ("sm_100a", "sm_107a")
+NONDET_TABLE_ARCHES = ("sm_100a",)
 # The SM count of GB300, the device of the ``sm_103a`` measurements.
 GB300_SMS = 152
+# The SM count of VR200, the device of the ``sm_107a`` measurements.
+VR200_SMS = 212
 # (head dim, causal, pair) of every variant of RECORD_OF, in its order.
 VARIANTS = (
     (128, False, False),
@@ -230,9 +232,10 @@ def _calls():
                 yield B, H, Sq, Skv
 
 
-# Calls measured on GB300 (152 SMs) whose measured route is the route of the ``sm_103a`` tables, inside and next to the
-# bounds of their regions and release bands: (B, H, Sq, Skv, D, causal, route), the route one of ``fused`` (the
-# one-launch route), ``pair``, ``1cta`` (the 1-CTA immediate form) and ``delayed`` (the 1-CTA delayed form).
+# Calls measured on GB300 (152 SMs) whose measured route is the route of the ``sm_103a`` tables, inside the ``sm_103a``
+# regions and release bands and next to some of their bounds: (B, H, Sq, Skv, D, causal, route), the route one of
+# ``fused`` (the one-launch route), ``pair``, ``1cta`` (the 1-CTA immediate form) and ``delayed`` (the 1-CTA delayed
+# form).
 SM103A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
     (1, 1, 128, 256, 128, False, "fused"),
     (1, 1, 128, 1024, 128, False, "fused"),
@@ -352,6 +355,156 @@ SM103A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
     (8, 32, 8192, 8192, 64, True, "delayed"),
 )
 
+# Calls measured on VR200 (212 SMs) whose latest measured route is the route of the ``sm_107a`` tables, inside the
+# ``sm_107a`` regions and release bands and next to some of their bounds: (B, H, Sq, Skv, D, causal, route), the route
+# one of ``fused``, ``pair``, ``1cta`` and ``delayed`` (as for ``SM103A_ROUTES``).
+SM107A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
+    (1, 1, 128, 128, 128, False, "fused"),
+    (1, 1, 128, 2048, 128, False, "fused"),
+    (1, 1, 128, 2176, 128, False, "fused"),
+    (1, 1, 128, 4096, 128, False, "fused"),
+    (1, 1, 128, 8192, 128, False, "fused"),
+    (1, 1, 128, 8320, 128, False, "fused"),
+    (1, 1, 128, 16384, 128, False, "fused"),
+    (1, 1, 1792, 1792, 128, False, "fused"),
+    (1, 1, 2048, 128, 128, False, "fused"),
+    (1, 1, 2048, 2048, 128, False, "fused"),
+    (1, 1, 2048, 2176, 128, False, "fused"),
+    (1, 1, 2048, 4096, 128, False, "fused"),
+    (1, 1, 2176, 128, 128, False, "fused"),
+    (1, 1, 2176, 2048, 128, False, "fused"),
+    (1, 1, 4096, 128, 128, False, "fused"),
+    (1, 1, 4096, 4096, 128, False, "fused"),
+    (1, 1, 4096, 4224, 128, False, "fused"),
+    (1, 1, 4224, 128, 128, False, "fused"),
+    (1, 1, 4224, 4096, 128, False, "fused"),
+    (1, 1, 8192, 128, 128, False, "fused"),
+    (1, 1, 8192, 8192, 128, False, "fused"),
+    (1, 1, 8192, 8320, 128, False, "fused"),
+    (1, 1, 8320, 128, 128, False, "fused"),
+    (1, 1, 8320, 8192, 128, False, "fused"),
+    (1, 1, 16384, 128, 128, False, "fused"),
+    (1, 1, 16384, 16384, 128, False, "fused"),
+    (1, 2, 128, 3840, 128, False, "fused"),
+    (1, 2, 128, 4096, 128, False, "fused"),
+    (1, 2, 128, 16384, 128, False, "fused"),
+    (1, 2, 1920, 4096, 128, False, "fused"),
+    (1, 2, 2048, 3840, 128, False, "fused"),
+    (1, 2, 2048, 4096, 128, False, "fused"),
+    (1, 2, 2048, 8192, 128, False, "fused"),
+    (1, 2, 2048, 8448, 128, False, "fused"),
+    (1, 2, 8192, 8448, 128, False, "fused"),
+    (1, 2, 8192, 16384, 128, False, "fused"),
+    (1, 3, 128, 16384, 128, False, "fused"),
+    (1, 3, 16384, 128, 128, False, "fused"),
+    (1, 4, 8192, 8192, 128, False, "fused"),
+    (1, 7, 8192, 128, 128, False, "fused"),
+    (1, 12, 4096, 4096, 128, False, "fused"),
+    (1, 13, 4096, 4096, 128, False, "fused"),
+    (1, 23, 4096, 128, 128, False, "fused"),
+    (1, 24, 4096, 128, 128, False, "fused"),
+    (1, 25, 4096, 128, 128, False, "fused"),
+    (1, 32, 2048, 2048, 128, False, "fused"),
+    (1, 45, 128, 2048, 128, False, "fused"),
+    (1, 46, 128, 2048, 128, False, "fused"),
+    (1, 48, 128, 2048, 128, False, "fused"),
+    (1, 49, 128, 2048, 128, False, "fused"),
+    (1, 60, 128, 2048, 128, False, "fused"),
+    (1, 60, 2048, 128, 128, False, "fused"),
+    (2, 120, 128, 128, 128, False, "fused"),
+    (2, 121, 128, 128, 128, False, "fused"),
+    (2, 128, 128, 128, 128, False, "fused"),
+    (3, 86, 128, 128, 128, False, "fused"),
+    (3, 128, 128, 128, 128, False, "fused"),
+    (4, 104, 128, 128, 128, False, "fused"),
+    (4, 105, 128, 128, 128, False, "fused"),
+    (4, 128, 128, 128, 128, False, "fused"),
+    (5, 77, 128, 128, 128, False, "fused"),
+    (1, 1, 128, 128, 128, True, "fused"),
+    (1, 1, 1792, 1792, 128, True, "fused"),
+    (1, 1, 2048, 2048, 128, True, "fused"),
+    (1, 1, 2176, 2176, 128, True, "fused"),
+    (1, 1, 4096, 4096, 128, True, "fused"),
+    (1, 1, 4224, 4224, 128, True, "fused"),
+    (1, 1, 16384, 16384, 128, True, "fused"),
+    (1, 8, 4096, 4096, 128, True, "fused"),
+    (1, 9, 4096, 4096, 128, True, "fused"),
+    (1, 64, 2048, 2048, 128, True, "fused"),
+    (1, 65, 2048, 2048, 128, True, "fused"),
+    (2, 66, 128, 128, 128, True, "fused"),
+    (2, 128, 128, 128, 128, True, "fused"),
+    (3, 86, 128, 128, 128, True, "fused"),
+    (3, 96, 128, 128, 128, True, "fused"),
+    (5, 58, 128, 128, 128, True, "fused"),
+    (7, 19, 128, 128, 128, True, "fused"),
+    (8, 128, 128, 128, 128, True, "fused"),
+    (8, 130, 128, 128, 128, True, "fused"),
+    (1, 1, 128, 128, 64, False, "fused"),
+    (1, 1, 128, 8192, 64, False, "fused"),
+    (1, 1, 128, 8320, 64, False, "fused"),
+    (1, 1, 128, 16384, 64, False, "fused"),
+    (1, 1, 8192, 128, 64, False, "fused"),
+    (1, 1, 8192, 8192, 64, False, "fused"),
+    (1, 1, 8192, 8320, 64, False, "fused"),
+    (1, 1, 8320, 128, 64, False, "fused"),
+    (1, 1, 8320, 8192, 64, False, "fused"),
+    (1, 1, 16384, 128, 64, False, "fused"),
+    (1, 1, 16384, 16384, 64, False, "fused"),
+    (1, 5, 128, 16384, 64, False, "fused"),
+    (1, 5, 16384, 128, 64, False, "fused"),
+    (1, 8, 8192, 8192, 64, False, "fused"),
+    (1, 9, 8192, 8192, 64, False, "fused"),
+    (1, 15, 128, 8192, 64, False, "fused"),
+    (1, 15, 8192, 128, 64, False, "fused"),
+    (1, 16, 128, 8192, 64, False, "fused"),
+    (1, 16, 8192, 128, 64, False, "fused"),
+    (1, 17, 128, 8192, 64, False, "fused"),
+    (1, 17, 8192, 128, 64, False, "fused"),
+    (3, 128, 128, 128, 64, False, "fused"),
+    (4, 128, 128, 128, 64, False, "fused"),
+    (5, 77, 128, 128, 64, False, "fused"),
+    (5, 103, 128, 128, 64, False, "fused"),
+    (6, 96, 128, 128, 64, False, "fused"),
+    (1, 1, 128, 128, 64, True, "fused"),
+    (1, 1, 2048, 2048, 64, True, "fused"),
+    (1, 1, 2176, 2176, 64, True, "fused"),
+    (1, 1, 16384, 16384, 64, True, "fused"),
+    (1, 2, 16384, 16384, 64, True, "fused"),
+    (1, 3, 16384, 16384, 64, True, "fused"),
+    (1, 6, 8192, 8192, 64, True, "fused"),
+    (1, 12, 4096, 4096, 64, True, "fused"),
+    (1, 32, 2048, 2048, 64, True, "fused"),
+    (1, 33, 2048, 2048, 64, True, "fused"),
+    (1, 64, 256, 256, 64, True, "fused"),
+    (2, 128, 128, 128, 64, True, "fused"),
+    (3, 86, 128, 128, 64, True, "fused"),
+    (3, 128, 128, 128, 64, True, "fused"),
+    (4, 128, 128, 128, 64, True, "fused"),
+    (5, 77, 128, 128, 64, True, "fused"),
+    (5, 103, 128, 128, 64, True, "fused"),
+    (6, 88, 128, 128, 64, True, "fused"),
+    (1, 2, 16384, 16384, 128, False, "pair"),
+    (1, 14, 4096, 4096, 128, False, "pair"),
+    (1, 24, 2304, 2304, 128, False, "pair"),
+    (2, 128, 2048, 2048, 128, False, "pair"),
+    (2, 128, 2048, 4096, 128, False, "pair"),
+    (2, 128, 2048, 8192, 128, False, "pair"),
+    (2, 128, 8192, 8448, 128, False, "pair"),
+    (2, 128, 8192, 16384, 128, False, "pair"),
+    (2, 128, 16384, 16384, 128, False, "pair"),
+    (2, 128, 2048, 2048, 128, True, "pair"),
+    (2, 128, 16384, 16384, 128, True, "pair"),
+    (1, 64, 6784, 6784, 128, False, "1cta"),
+    (1, 64, 6784, 6784, 128, True, "1cta"),
+    (1, 4, 16384, 16384, 64, False, "1cta"),
+    (1, 10, 8192, 8192, 64, False, "1cta"),
+    (8, 106, 256, 256, 64, False, "1cta"),
+    (8, 106, 1024, 1024, 64, True, "1cta"),
+    (8, 32, 8192, 8192, 64, False, "delayed"),
+    (5, 59, 2944, 2944, 64, True, "delayed"),
+    (8, 32, 8192, 8192, 64, True, "delayed"),
+)
+
 
 def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool, sms: int) -> str:
     """The route of a call by ``fused_record`` and ``variant``: ``fused``, ``pair``, ``1cta`` or ``delayed``."""
@@ -365,10 +518,10 @@ def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bo
 
 @pytest.mark.cpu_only
 def test_the_route_of_a_call_is_the_nondet_route_without_the_split(monkeypatch) -> None:
-    """On ``sm_100a`` and ``sm_107a`` ``fused_record`` and ``variant`` give every call the route of the
-    non-deterministic package's tables with no split piece (``QSPLIT_REGION`` empty): the same one-launch record, else
-    the same 1-CTA or pair variant.  A call the non-deterministic package splits takes the det one-launch route where
-    its region holds it, else the pair or 1-CTA route."""
+    """On ``sm_100a`` ``fused_record`` and ``variant`` give every call the route of the non-deterministic package's
+    tables with no split piece (``QSPLIT_REGION`` empty): the same one-launch record, else the same 1-CTA or pair
+    variant.  A call the non-deterministic package splits takes the det one-launch route where its region holds it,
+    else the pair or 1-CTA route."""
     monkeypatch.setattr(nondet_jit, "QSPLIT_REGION", {})
     sms = 10**6  # one wave: the release-form rule keeps the immediate form
     count = 0
@@ -391,12 +544,23 @@ def test_the_route_of_a_call_is_the_nondet_route_without_the_split(monkeypatch) 
 @pytest.mark.cpu_only
 def test_the_sm_103a_route_of_a_measured_call_is_its_measured_route() -> None:
     """On ``sm_103a`` (GB300, 152 SMs) ``fused_record`` and ``variant`` give each call of ``SM103A_ROUTES`` the route
-    its measurement picked: the one-launch, pair, 1-CTA immediate and 1-CTA delayed routes, inside and next to the
-    bounds of the ``sm_103a`` regions and release bands."""
+    its measurement picked: the one-launch, pair, 1-CTA immediate and 1-CTA delayed routes, inside the ``sm_103a``
+    regions and release bands and next to some of their bounds."""
     for B, H, Sq, Skv, D, causal, route in SM103A_ROUTES:
         got = _route_name("sm_103a", B, H, Sq, Skv, D, causal, GB300_SMS)
         assert got == route, (B, H, Sq, Skv, D, causal, got)
     assert {route for *_, route in SM103A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
+
+
+@pytest.mark.cpu_only
+def test_the_sm_107a_route_of_a_measured_call_is_its_measured_route() -> None:
+    """On ``sm_107a`` (VR200, 212 SMs) ``fused_record`` and ``variant`` give each call of ``SM107A_ROUTES`` the route
+    its latest measurement picked: the one-launch, pair, 1-CTA immediate and 1-CTA delayed routes, inside the
+    ``sm_107a`` regions and release bands and next to some of their bounds."""
+    for B, H, Sq, Skv, D, causal, route in SM107A_ROUTES:
+        got = _route_name("sm_107a", B, H, Sq, Skv, D, causal, VR200_SMS)
+        assert got == route, (B, H, Sq, Skv, D, causal, got)
+    assert {route for *_, route in SM107A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
 
 
 @pytest.mark.cpu_only
@@ -441,7 +605,7 @@ def test_each_one_cta_variant_takes_its_delayed_form_inside_its_release_band(mon
     """Head dimension 128 and 64, non-causal and causal, on every architecture: a 1-CTA call whose main grid holds
     more than ``least`` and at most ``most`` waves of resident CTAs (the variant's ``release_band``) takes the
     variant's delayed form; a call of ``least`` waves or fewer, or of more than ``most`` waves, takes the immediate
-    form."""
+    form.  An infinite ``least`` (no band) keeps every call on the immediate form."""
     sms = GB300_SMS
     wave = cake_jit.MAIN_CTAS_PER_SM * sms
     S = 1024
@@ -451,6 +615,11 @@ def test_each_one_cta_variant_takes_its_delayed_form_inside_its_release_band(mon
         monkeypatch.setitem(cake_jit.PAIR_LEAST, arch, {False: None, True: None})
         for D, causal, pair, form in DELAYED_VARIANTS:
             least, most = cake_jit.release_band(arch, D, causal)
+            if math.isinf(least):
+                for heads in (1, wave, 10**4 * wave):
+                    got = cake_jit.variant(D, causal, batch=1, heads=heads, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms)
+                    assert got == (D, causal, pair), (arch, D, causal, heads, got)
+                continue
             low = math.floor(least * wave) // blocks
             cases = [(low, (D, causal, pair)), (low + 1, (D, causal, pair, form))]
             if most is not None:
@@ -459,6 +628,45 @@ def test_each_one_cta_variant_takes_its_delayed_form_inside_its_release_band(mon
             for heads, want in cases:
                 got = cake_jit.variant(D, causal, batch=1, heads=heads, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms)
                 assert got == want, (arch, D, causal, heads, got)
+
+
+# (architecture, head dim, causal, least, most, SM count of the measuring device, main-grid CTA counts that take the
+# delayed form, counts that take the immediate form): one CTA on each side of ``least`` and of ``most`` waves.
+RELEASE_PINS: tuple[tuple[str, int, bool, float, float | None, int, tuple[int, ...], tuple[int, ...]], ...] = (
+    ("sm_100a", 128, False, 1, None, 148, (149, 1480000), (148,)),
+    ("sm_100a", 128, True, 1, None, 148, (149, 1480000), (148,)),
+    ("sm_100a", 64, False, 1, None, 148, (149, 1480000), (148,)),
+    ("sm_100a", 64, True, 1, None, 148, (149, 1480000), (148,)),
+    ("sm_103a", 128, False, 3, 855.579, GB300_SMS, (457, 130048), (456, 130049)),
+    ("sm_103a", 128, True, 3, 855.579, GB300_SMS, (457, 130048), (456, 130049)),
+    ("sm_103a", 64, False, 4, 862.316, GB300_SMS, (609, 131072), (608, 131073)),
+    ("sm_103a", 64, True, 8, 862.316, GB300_SMS, (1217, 131072), (1216, 131073)),
+    ("sm_107a", 128, False, float("inf"), None, VR200_SMS, (), (213, 6785, 131072, 2120000)),
+    ("sm_107a", 128, True, float("inf"), None, VR200_SMS, (), (213, 6785, 131072, 2120000)),
+    ("sm_107a", 64, False, 8, 618.265, VR200_SMS, (1697, 131072), (1696, 131073)),
+    ("sm_107a", 64, True, 32, 618.265, VR200_SMS, (6785, 131072), (6784, 131073)),
+)
+
+
+@pytest.mark.cpu_only
+def test_the_release_bands_by_value() -> None:
+    """The ``release_band`` of every (architecture, head dim, causal) by value, and the form of a 1-CTA main grid one
+    CTA on each side of its ``least`` and ``most`` waves on the SM count of the measuring device: ``sm_100a`` from one
+    wave with no upper bound; the measured ``sm_103a`` (GB300, 152 SMs) and ``sm_107a`` (VR200, 212 SMs) bands end at
+    the largest measured grid, 131072 CTAs or fewer; ``sm_107a`` head dim 128 has no band (the immediate form only)."""
+    assert cake_jit.MAIN_CTAS_PER_SM == 1  # the pins count one resident main CTA per SM
+    keys = {(arch, D, causal) for arch in ARCHES for D in HEAD_DIMS for causal in (False, True)}
+    assert sorted(row[:3] for row in RELEASE_PINS) == sorted(keys)
+    for arch, D, causal, least, most, sms, delayed, immediate in RELEASE_PINS:
+        assert cake_jit.release_band(arch, D, causal) == (least, most), (arch, D, causal)
+        for ctas in delayed + immediate:
+            got = cake_jit.delayed_release(arch, D, causal, 1, 1, ctas * cake_jit.BLOCK, sms)
+            assert got == (ctas in delayed), (arch, D, causal, ctas)
+    for causal in (False, True):  # 16 waves on VR200, a key length that is not a multiple of 256: the 1-CTA route
+        key = cake_jit.variant(
+            128, causal, batch=1, heads=64, seqlen_q=6784, seqlen_kv=6784, arch="sm_107a", sms=VR200_SMS
+        )
+        assert key == (128, causal, False), (causal, key)
 
 
 def _sections(B: int, H: int, S: int, D: int) -> tuple[int, int, int]:
@@ -919,6 +1127,8 @@ DEADLOCK_PARAMS = [
     pytest.param(128, False, False, Case(1, 2, 32768), id="d128-S32768"),
     pytest.param(64, True, False, Case(1, 2, 32768), id="d64_causal-S32768"),
     pytest.param(128, True, True, Case(1, 2, 32768), id="d128_pair_causal-S32768"),
+    # 8192 main CTAs: the causal head-dim-64 delayed form on every architecture (above 148, 8 x 152 and 32 x 212 CTAs)
+    pytest.param(64, True, False, Case(8, 128, 1024), id="d64_causal-BH1024"),
 ]
 
 
