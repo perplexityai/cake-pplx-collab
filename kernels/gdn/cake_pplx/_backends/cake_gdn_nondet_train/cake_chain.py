@@ -457,6 +457,8 @@ LAUNCH_ARGS.update(
         )
     }
 )
+# the dvlo walk's seed_lo build (MODES_SEED_LO_WALK) takes the dvlo walk's arguments
+LAUNCH_ARGS["dhu_tc2_dvl32_modes_dvlo_slo"] = LAUNCH_ARGS["dhu_tc2_dvl32_modes_dvlo"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1900,18 +1902,27 @@ MODES_DV_LO_TAILS: dict[str, str] = {
     "tail_g3_f32x_bf16": "tail_g3_f32x_bf16_dvlo",
 }
 MODES_DV_LO_WALK = "dhu_tc2_dvl32_modes_dvlo"
+# The dvlo walk's seed_lo build: a seeded entry (dht, or the end adjoint a composition wrote) also reads its FP32 seed
+# as a second BF16 word in its first step (the low word's product added to P_v in FP32), which brings dv within the
+# BF16 naive tier on split tables where the dvlo walk misses it.  Every split route but M-share walks it in the dvlo
+# walk's place (:func:`_adjoint_split_walk`): the rule depends on a piece's seed alone, so the one-wave and the
+# two-wave route keep equal bits.  M-share (:func:`_m_share_split_walk`) keeps the dvlo walk, its time and its bits:
+# its dv meets the tier without the low word.
+MODES_SEED_LO_WALK = "dhu_tc2_dvl32_modes_dvlo_slo"
 
 
 def modes_dv_lo_stages(arch: str, tail: str) -> tuple[str, str] | None:
     """The ``(walk, tail)`` stages of the one-wave split of a call with a final-state gradient on ``arch`` whose tail
-    stage is ``tail``: the dvlo walk and ``tail``'s dvlo twin; ``None`` when :data:`PV_TF32` or :data:`MODES_DV_LO` is
-    off, ``arch`` is not in ``PV_TF32_ARCHS`` or the walk or the tail has no dvlo record there (the call keeps the
-    0.2.8 programs)."""
+    stage is ``tail``: the dvlo walk and ``tail``'s dvlo twin (a split route other than M-share walks the dvlo walk's
+    seed_lo build, :data:`MODES_SEED_LO_WALK`); ``None`` when :data:`PV_TF32` or :data:`MODES_DV_LO` is off, ``arch``
+    is not in ``PV_TF32_ARCHS`` or a walk or the tail has no record there (the call keeps the 0.2.8 programs)."""
     if not (PV_TF32 and MODES_DV_LO) or arch not in PV_TF32_ARCHS:
         return None
     lo_tail = MODES_DV_LO_TAILS.get(tail)
     if lo_tail is None or not (
-        _available(MODES_DV_LO_WALK, arch) and _available(lo_tail, arch)
+        _available(MODES_DV_LO_WALK, arch)
+        and _available(MODES_SEED_LO_WALK, arch)
+        and _available(lo_tail, arch)
     ):
         return None
     return MODES_DV_LO_WALK, lo_tail
@@ -5558,7 +5569,7 @@ def _adjoint_split_walk(split1: AdjointSplit, segs: SegmentTable, meta: ChunkMet
     (:data:`_DIRECT` when ``None``).  ``m_share``: the forward's segment state (M-share, :data:`M_SHARE_ARCHS`): where
     the table has middle pieces and the stitch composes, :func:`_m_share_split_walk` instead (no summary).  ``walk``:
     the stage of every walk (:func:`modes_dv_lo_stages`: dhu_tc2_dvl32_modes_dvlo, which takes ``lo_x``, dv2's low
-    word, right after ``dv2``)."""
+    word, right after ``dv2``; walked here as its seed_lo build :data:`MODES_SEED_LO_WALK`, M-share keeps it)."""
     ex = ex or _DIRECT
     hv = num_v_heads
     if (
@@ -5571,6 +5582,9 @@ def _adjoint_split_walk(split1: AdjointSplit, segs: SegmentTable, meta: ChunkMet
                             num_heads, hv, scale, table, workspaces, index, device, ex, m_share, walk,
                             lo_x)  # fmt: skip
         return
+    if walk == MODES_DV_LO_WALK:
+        # every other route walks the dvlo walk's seed_lo build (the same arguments)
+        walk = MODES_SEED_LO_WALK
     store0 = 1 if has_initial_state else 0
     common = (meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq, meta.seq_chunk_start, num_heads,
               hv)  # fmt: skip
@@ -5642,7 +5656,8 @@ def _m_share_split_walk(split1: AdjointSplit, segs: SegmentTable, meta: ChunkMet
     stream with ``one_stream``; with :data:`M_SHARE_ONE_LAUNCH`, one launch of ``pass1``), into the forward's segment
     state beside the M halves its summary stored; ``stitch_mt`` composes the end adjoints with the host ``seg_flag``,
     reading those M halves transposed (the forward applies M, the adjoint its transpose); wave 2, the other pieces'
-    walks from them.  ``walk`` / ``lo_x``: as :func:`_adjoint_split_walk`'s (every launch here is a walk)."""
+    walks from them.  ``walk`` / ``lo_x``: as :func:`_adjoint_split_walk`'s (every launch here is a walk); the dvlo
+    walk stays the dvlo walk here, not its seed_lo build (:data:`MODES_SEED_LO_WALK`)."""
     hv = num_v_heads
     seg_state = m_share
     store0 = 1 if has_initial_state else 0

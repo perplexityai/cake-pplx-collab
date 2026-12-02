@@ -124,7 +124,7 @@ __device__ __forceinline__ void tcgen05_commit_leader(
 extern "C" {
 
 __global__ __launch_bounds__(128, LAUNCH_MIN_BLOCKS) void
-kernel_cake_gdn_train_9302a2796e3d58a24303(__nv_bfloat16* __restrict__ A, __nv_bfloat16* __restrict__ v, float* __restrict__ beta, __nv_bfloat16* __restrict__ w, __nv_bfloat16* __restrict__ h, float* __restrict__ vn32, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int num_v_heads, int v_row_heads, int round_u)
+kernel_cake_gdn_train_3328e66d97379afad2ce(__nv_bfloat16* __restrict__ A, __nv_bfloat16* __restrict__ v, float* __restrict__ beta, __nv_bfloat16* __restrict__ w, __nv_bfloat16* __restrict__ h, float* __restrict__ vn32, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int num_v_heads, int v_row_heads, int round_u)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);

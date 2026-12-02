@@ -445,6 +445,7 @@ PDL_STAGES = frozenset(
         "tail_g2_f32x_bf16_dvlo",
         "tail_g3_f32x_dvlo",
         "tail_g3_f32x_bf16_dvlo",
+        "dhu_tc2_dvl32_modes_dvlo_slo",
     }
 )
 
@@ -5432,7 +5433,12 @@ def test_one_wave_table_on_the_4x4096_hv16_rows(name, monkeypatch) -> None:
 SPLIT_LAYOUT = (700, 1500, 230)
 SPLIT_HEADS = (2, 4)
 SPLIT_SMS = 40
-_SPLIT_STAGES = ("dhu_tc2_dvl32_modes", "dhu_tc2_dvl32_gm", "dhu_tc2_dvl32_modes_dvlo")
+_SPLIT_STAGES = (
+    "dhu_tc2_dvl32_modes",
+    "dhu_tc2_dvl32_gm",
+    "dhu_tc2_dvl32_modes_dvlo",
+    "dhu_tc2_dvl32_modes_dvlo_slo",
+)
 
 
 def _split_device(monkeypatch, device, *, split: bool, chain: str | None = None) -> str:
@@ -7664,6 +7670,7 @@ M_SHARE_ROWS = {
 _ADJOINT_WALK_STAGES = (
     "dhu_tc2_dvl32_modes",
     "dhu_tc2_dvl32_modes_dvlo",
+    "dhu_tc2_dvl32_modes_dvlo_slo",
     "dhu_tc2_dvl32_gm",
     "stitch",
     "stitch_mt",
@@ -7858,7 +7865,8 @@ def test_m_share_matches_the_fp64_recurrence(
         )
         _assert_pv_split_route(stages, twins, arch)
         # the arm "lo" (judged too): the pv_tf32 split route patched off (a table whose segments exceed the pre-scan's
-        # chunks), so the call keeps M-share's walks and tail as their dvlo twins
+        # chunks), so the call keeps M-share's walks and tail as their dvlo twins (the dvlo walk, not its seed_lo
+        # build: M-share keeps the dvlo walk's bits)
         stages.clear()
         with monkeypatch.context() as m:
             m.setattr(cake_chain, "PV_TF32", True)
@@ -7868,6 +7876,7 @@ def test_m_share_matches_the_fp64_recurrence(
             )
         walk = cake_chain.MODES_DV_LO_WALK
         assert _adjoint_walk(stages) == [walk, walk, "stitch_mt", walk], stages
+        assert cake_chain.MODES_SEED_LO_WALK not in stages, stages
         tail = cake_chain.MODES_DV_LO_TAILS[cake_chain.tail_form(*heads, arch=arch)]
         assert tail in stages and "dhu_tc2_dvl32_modes" not in stages, stages
         oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
@@ -10168,17 +10177,23 @@ def _pv_stages() -> set[str]:
 
 
 def _lo_route_stages() -> set[str]:
-    """The dvlo walk and tails of the one-wave split (:func:`cake_chain.modes_dv_lo_stages`)."""
-    return {cake_chain.MODES_DV_LO_WALK, *cake_chain.MODES_DV_LO_TAILS.values()}
+    """The dvlo walk, its seed_lo build and the dvlo tails of the one-wave split
+    (:func:`cake_chain.modes_dv_lo_stages`)."""
+    return {
+        cake_chain.MODES_DV_LO_WALK,
+        cake_chain.MODES_SEED_LO_WALK,
+        *cake_chain.MODES_DV_LO_TAILS.values(),
+    }
 
 
 def _pv_swap(off_stages) -> dict[str, str]:
     """The stages a call with a final-state gradient launches, PV_TF32 on, in place of those it launches with the flag
-    off (``off_stages``): the one-wave split's walk and tail by their dvlo twins where it walks the split, else the
-    tcgen05 scan and the tail by their pv_tf32 twins."""
+    off (``off_stages``): the one-wave split's walk and tail by their dvlo twins where it walks the split (the walk's
+    seed_lo build: the calls here run no split forward, so no M-share), else the tcgen05 scan and the tail by their
+    pv_tf32 twins."""
     if "dhu_tc2_dvl32_modes" in off_stages:
         return {
-            "dhu_tc2_dvl32_modes": cake_chain.MODES_DV_LO_WALK,
+            "dhu_tc2_dvl32_modes": cake_chain.MODES_SEED_LO_WALK,
             **cake_chain.MODES_DV_LO_TAILS,
         }
     return {**cake_chain.PV_TF32_SCANS, **cake_chain.PV_TF32_TAILS}
@@ -10401,6 +10416,27 @@ def test_dv_lo_records_are_their_twins_with_the_low_word() -> None:
             assert rec["library"] != sib["library"], (lo, arch)
 
 
+def test_seed_lo_walk_is_the_dvlo_walk_with_the_seed_low_word() -> None:
+    # The dvlo walk's seed_lo build (cake_chain.MODES_SEED_LO_WALK): a stage of the registry with one record per
+    # architecture, the dvlo walk's call site, arguments, block, cluster and PDL, a program of its own (its dynamic
+    # shared memory holds one more barrier); the split routes walk it, M-share keeps the dvlo walk
+    walk, slo = cake_chain.MODES_DV_LO_WALK, cake_chain.MODES_SEED_LO_WALK
+    assert slo == walk + "_slo" and slo in cake_jit.STAGES and slo in PDL_STAGES
+    assert cake_chain.LAUNCH_ARGS[slo] == cake_chain.LAUNCH_ARGS[walk]
+    for arch in ARCHES:
+        assert cake_chain._available(slo, arch), arch
+        rec = cake_jit.MODULES[cake_backend.stage_record(slo, arch)]
+        sib = cake_jit.MODULES[cake_backend.stage_record(walk, arch)]
+        assert rec["arg_plan"] == sib["arg_plan"], arch
+        assert {
+            k: v for k, v in rec["launch"].items() if k != "dynamic_smem_bytes"
+        } == {k: v for k, v in sib["launch"].items() if k != "dynamic_smem_bytes"}, arch
+        assert (
+            rec["launch"]["dynamic_smem_bytes"] >= sib["launch"]["dynamic_smem_bytes"]
+        ), arch
+        assert rec["library"] != sib["library"], arch
+
+
 def test_modes_dv_lo_stages_follow_the_one_switch(monkeypatch) -> None:
     # the dvlo route of the one-wave split for each tail with a twin; None for a tail without one (the unfused tail,
     # the fixed-order cluster tails), outside PV_TF32_ARCHS, with MODES_DV_LO off, and with PV_TF32 off (one switch:
@@ -10508,7 +10544,13 @@ def test_dv_lo_rides_every_launch_of_the_dv2_tape(case, device, monkeypatch) -> 
             writers = {cake_chain.PV_TF32_SCANS[cake_chain.dhu_tc2_stage(arch)]}
             reader = cake_chain.PV_TF32_TAILS[form]
         else:
-            writers = {cake_chain.MODES_DV_LO_WALK}
+            # the split routes walk the dvlo walk's seed_lo build; M-share keeps the dvlo walk
+            walk = (
+                cake_chain.MODES_SEED_LO_WALK
+                if route == "modes"
+                else cake_chain.MODES_DV_LO_WALK
+            )
+            writers = {walk}
             reader = cake_chain.MODES_DV_LO_TAILS[form]
             assert "dhu_tc2_dvl32_modes" not in stages, stages
             assert cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"] not in stages, stages
@@ -10587,7 +10629,7 @@ def test_modes_dv_lo_route_naive_tier_verdict(
             walk, tail = "dhu_tc2_dvl32_modes", form
             if lo_on:
                 walk, tail = (
-                    cake_chain.MODES_DV_LO_WALK,
+                    cake_chain.MODES_SEED_LO_WALK,
                     cake_chain.MODES_DV_LO_TAILS[form],
                 )
             assert stages.count(walk) >= 2 and tail in stages, (label, stages)

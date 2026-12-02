@@ -179,6 +179,9 @@ STAGES = (
     # the FP32 rebuild of v_new (vn32 = u - w hs^T) the pv_tf32 walk's e reads, run ahead of it by a backward whose
     # final state receives a gradient
     "vn32",
+    # the dvlo walk that also reads a seeded entry's first-step seed in two BF16 words, walked by every route of the
+    # one-wave split but M-share (cake_chain.MODES_SEED_LO_WALK)
+    "dhu_tc2_dvl32_modes_dvlo_slo",
 )
 
 MODULES: dict[str, dict[str, Any]] = {
@@ -1655,6 +1658,48 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_gdn_train_86de1b9ed96d786c254b",
         "stage": "dhu_tc2_dvl32_modes_dvlo",
     },
+    "dhu_tc2_dvl32_modes_dvlo_slo": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [
+            ["buffer", "qn_tma"],
+            ["buffer", "kn_tma"],
+            ["buffer", "w_tma"],
+            ["buffer", "do_tma"],
+            ["buffer", "g_cs"],
+            ["buffer", "dht"],
+            ["buffer", "dh_out"],
+            ["buffer", "dv2"],
+            ["buffer", "dv2_lo"],
+            ["buffer", "dh0"],
+            ["buffer", "seg_state"],
+            ["buffer", "chunk_start"],
+            ["buffer", "chunk_len"],
+            ["buffer", "seg_chunk_start"],
+            ["buffer", "seg_seq"],
+            ["buffer", "seq_chunk_start"],
+            ["parameter", "num_heads"],
+            ["parameter", "num_v_heads"],
+            ["parameter", "use_final_state_grad"],
+            ["parameter", "store_initial_state_grad"],
+            ["parameter", "scale"],
+            ["buffer", "seg_index"],
+            ["buffer", "seg_mode"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_gdn_train_19c9565ec35913dd35a3",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 223104,
+            "use_pdl": True,
+        },
+        "library": "cake_gdn_train_19c9565ec35913dd35a3",
+        "stage": "dhu_tc2_dvl32_modes_dvlo_slo",
+    },
     "dhu_tc2_dvl32_gm": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [
@@ -2994,7 +3039,7 @@ MODULES: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_gdn_train_9302a2796e3d58a24303",
+        "kernel_symbol": "kernel_cake_gdn_train_3328e66d97379afad2ce",
         "launch": {
             "block": (128, 1, 1),
             "cluster": (1, 1, 1),
@@ -3002,7 +3047,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 74112,
             "use_pdl": False,
         },
-        "library": "cake_gdn_train_9302a2796e3d58a24303",
+        "library": "cake_gdn_train_3328e66d97379afad2ce",
         "stage": "vn32",
     },
 }
