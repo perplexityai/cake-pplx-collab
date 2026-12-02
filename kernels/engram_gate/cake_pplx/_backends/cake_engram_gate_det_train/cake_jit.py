@@ -406,8 +406,8 @@ ROUTE_FWD_MAX_TOKENS = 2**30
 # ``route_min`` is twice the units of the form the device holds with a token
 # mask (B300: 125 clusters).
 ROUTE_FWD_MIN_TOKENS: dict[tuple[str, int, str], int] = {
-    ("sm_103a", 148, "cluster"): 4096,
-    ("sm_103a", 152, "cluster"): 4096,
+    ("sm_103a", 148, "cluster"): 8192,
+    ("sm_103a", 152, "cluster"): 8192,
 }
 ROUTE_FWD_ARGUMENTS: dict[tuple[str, int, str], tuple[int, int]] = {
     ("sm_103a", 148, "cluster"): (250, 3),

@@ -87,8 +87,8 @@ RECORD_ARCHES = {
 # (cake_jit.ROUTE_FWD_MIN_TOKENS).
 ROUTE_FWD_MAX = 2**30
 ROUTE_FWD: dict = {
-    ("sm_103a", 148, "cluster"): 4096,
-    ("sm_103a", 152, "cluster"): 4096,
+    ("sm_103a", 148, "cluster"): 8192,
+    ("sm_103a", 152, "cluster"): 8192,
 }
 # The summations of the dot product each stage ships: the forward both, the backward the compensated one only.
 ACC_MODES = {"fwd": ("f32", "dot2"), "bwd": ("dot2",)}
