@@ -82,7 +82,9 @@ checkpointed step keeps, the registry's routes (a
 module for every call, which the support query requires; none of the programs
 the package no longer ships, the claimed backwards of an FP32 weight
 gradient and its static backward of sm_107a among them), bands, chunks and
-grids (the forward's tables: ``FORWARD_BANDS`` of packed rows, and of rows
+grids (the forward's tables: ``FORWARD_BANDS`` of packed rows (since
+version 0.2.21 the table of their packed class,
+``PACKED_LAYOUT_FORWARD_BANDS``, where the architecture has one), and of rows
 that are not packed the table of their class, ``forward_layout``, where
 the architecture has one: a gate sliced from a wider projection, head-major
 rows, whole-token rows of one head and of more heads, ``x`` and ``z`` both
@@ -7105,7 +7107,9 @@ def test_support_query_needs_a_route_for_every_call(monkeypatch):
     every call (the role of every band of its ``FORWARD_BANDS``,
     ``STRIDED_FORWARD_BANDS``, the class tables of ``LAYOUT_FORWARD_BANDS`` (a
     role only they run, the pipelined forwards with the per-layout walk,
-    among them) and ``BACKWARD_BANDS``, and the long role of
+    among them), the packed classes' tables of
+    ``PACKED_LAYOUT_FORWARD_BANDS`` (a role only they run, ``fwd_flush_pipe``
+    on sm_103a, among them) and ``BACKWARD_BANDS``, and the long role of
     every band role of its ``LONG_BACKWARD_ROWS_PER_SM`` and
     ``LONG_BACKWARD_STRIDED_ROWS_PER_SM``; a role whose bands
     end without a ``None`` band, its own module), so the support query is
@@ -8983,18 +8987,20 @@ def test_tiny_forward_gives_the_short_forwards_bits(
 ):
     """The tiny forwards have the short forward's arithmetic (the 32-lane
     one its sum of squares on the lane pairs of the 16-lane row): on the same
-    rows, ``z`` once packed (the tiny forward of the rows'
-    ``FORWARD_BANDS`` band) and once the gate columns of a wider projection
-    (the short forward), ``y`` is the same bits.  On sm_100a and sm_103a,
-    which route both tiny forwards, the packed rows run once more with the
-    other tiny forward as the one band of packed rows (the bands of other
-    layouts unchanged): the same bits."""
+    rows, ``z`` once packed (the tiny forward of the rows' band of packed
+    rows: ``FORWARD_BANDS``, or the table of their packed class,
+    ``PACKED_LAYOUT_FORWARD_BANDS``, where the architecture has one) and once
+    the gate columns of a wider projection (the short forward), ``y`` is the
+    same bits.  On sm_100a and sm_103a, which route both tiny forwards, the
+    packed rows run once more with the other tiny forward as the one band of
+    packed rows (of ``FORWARD_BANDS`` and of each packed class's table; the
+    bands of other layouts unchanged): the same bits."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     rows, end = T * H, _short_end(arch, loader.device_sm_count(device_index))
     if rows > end:
         pytest.skip(f"{rows} rows are past the short forward's band on {arch}")
-    tiny = _module("fwd", rows)
+    tiny = _forward_module(rows)
     role = loader.MODULES[tiny]["role"]
     assert role in ("fwd_l32_tiny", "fwd_tiny"), (arch, tiny)
     x, z, w, _ = make(max(T, 2), H, layout="projection", seed=90)
@@ -9012,6 +9018,11 @@ def test_tiny_forward_gives_the_short_forwards_bits(
     if other in routes:
         bands = {**loader.FORWARD_BANDS, arch: ((None, other),)}
         monkeypatch.setattr(loader, "FORWARD_BANDS", bands)
+        packed = {
+            layout: {**by_arch, arch: ((None, other),)}
+            for layout, by_arch in loader.PACKED_LAYOUT_FORWARD_BANDS.items()
+        }
+        monkeypatch.setattr(loader, "PACKED_LAYOUT_FORWARD_BANDS", packed)
         launches.clear()
         y_other = forward(x, z.contiguous(), w, EPS)
         assert launches == [routes[other]], launches
@@ -10418,8 +10429,9 @@ def test_deterministic_workspace_is_refused_naming_both_modes():
 
 # The libraries (a module record built for one architecture, ``build.json``'s
 # ``<library>_<arch>``) that no band of their architecture selects: no
-# ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS`` or
-# ``BACKWARD_BANDS`` band names their role, they are no long role of
+# ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS``,
+# ``PACKED_LAYOUT_FORWARD_BANDS`` or ``BACKWARD_BANDS`` band names their role,
+# they are no long role of
 # ``LONG_BACKWARD_ROWS_PER_SM`` and no role whose bands end without a ``None``
 # band falls back to them, so no call of the public API runs them and the band
 # tests skip them.  ``(module role,
@@ -10480,8 +10492,8 @@ FORCED_BACKWARD_ROLES = (
 def _unbanded_libraries() -> set[tuple[str, str]]:
     """``(module role, architecture)`` of every module record built for an
     architecture whose bands never select it: not the route of a role of its
-    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS`` or
-    ``BACKWARD_BANDS`` bands,
+    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS``,
+    ``PACKED_LAYOUT_FORWARD_BANDS`` or ``BACKWARD_BANDS`` bands,
     of a long role of ``LONG_BACKWARD_ROWS_PER_SM``, of a backward role
     whose bands end without a ``None`` band (:func:`module_for_rows` falls
     back to its own module), or of a program without the weight gradient
@@ -10534,8 +10546,9 @@ def _forced_module(role: str) -> str:
 def _force_route(monkeypatch: pytest.MonkeyPatch, role: str, name: str) -> None:
     """Route every call of ``role``'s kind on this device's architecture to
     module ``name``: ``ROUTES[arch][role]`` names it, and the forward's
-    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS`` and the tables of
-    ``LAYOUT_FORWARD_BANDS`` (a forward role) or the
+    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, the tables of
+    ``LAYOUT_FORWARD_BANDS`` and the packed classes' tables of
+    ``PACKED_LAYOUT_FORWARD_BANDS`` (a forward role) or the
     ``BACKWARD_BANDS`` of the role's weight-gradient dtype (a backward role:
     a ``bwd_f32`` role's the FP32 table, any other the BF16 table, also the
     bands of ``compute_grad_weight=False``) are the one band ``(None,
@@ -10553,11 +10566,12 @@ def _force_route(monkeypatch: pytest.MonkeyPatch, role: str, name: str) -> None:
             bands = dict(getattr(loader, table))
             bands[arch] = ((None, role),)
             monkeypatch.setattr(loader, table, bands)
-        layouts = {
-            layout: {**by_arch, arch: ((None, role),)}
-            for layout, by_arch in loader.LAYOUT_FORWARD_BANDS.items()
-        }
-        monkeypatch.setattr(loader, "LAYOUT_FORWARD_BANDS", layouts)
+        for table in ("LAYOUT_FORWARD_BANDS", "PACKED_LAYOUT_FORWARD_BANDS"):
+            layouts = {
+                layout: {**by_arch, arch: ((None, role),)}
+                for layout, by_arch in getattr(loader, table).items()
+            }
+            monkeypatch.setattr(loader, table, layouts)
     else:
         bands = {a: dict(by_role) for a, by_role in loader.BACKWARD_BANDS.items()}
         table = "bwd_f32" if role.startswith("bwd_f32") else "bwd_bf16"

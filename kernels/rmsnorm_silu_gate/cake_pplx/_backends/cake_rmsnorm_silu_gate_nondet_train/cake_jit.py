@@ -71,7 +71,9 @@ the fused backward of an FP32 weight gradient on sm_100a and sm_103a).
 :func:`module_for_rows` picks a call's module from the rows, the device's SM
 count and the layout of the inputs: the forward of packed rows (``x`` and ``z``
 hold row ``n`` at element ``128 n``, fewer than ``PACKED_ROWS`` rows) by
-``FORWARD_BANDS``, of rows that are not packed by the table of their class
+``FORWARD_BANDS`` (since version 0.2.21 by the table of their packed class,
+``PACKED_LAYOUT_FORWARD_BANDS``, where it has the architecture), of rows
+that are not packed by the table of their class
 (:func:`forward_layout`): the gate columns of a wider projection, of more than
 one head, by ``PROJECTION_FORWARD_BANDS``, head-major rows by
 ``HEAD_MAJOR_FORWARD_BANDS``, whole-token rows of wider tensors by
@@ -5436,14 +5438,16 @@ def route_module(arch: str, role: str) -> str:
 
 def routes_every_call(arch: str) -> bool:
     """Whether ``arch`` routes a module for every call of every role: every
-    band of the forward's ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS`` and
+    band of the forward's ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``,
     the class tables of ``LAYOUT_FORWARD_BANDS`` (``PROJECTION_FORWARD_BANDS``,
     ``HEAD_MAJOR_FORWARD_BANDS``, ``SLICED_FORWARD_BANDS``,
     ``SLICED_HEADS_FORWARD_BANDS``, ``SLICED_FEW_FORWARD_BANDS``,
     ``SLICED_FEW3_FORWARD_BANDS``, ``BCASTH_FORWARD_BANDS``,
     ``MIXED_FORWARD_BANDS``,
-    ``PADH_FORWARD_BANDS``) and of each
-    backward role's ``BACKWARD_BANDS`` names a role ``ROUTES[arch]``
+    ``PADH_FORWARD_BANDS`` and the refined classes' tables), the packed
+    classes' tables of ``PACKED_LAYOUT_FORWARD_BANDS``
+    (``PACKED_CONT_FORWARD_BANDS``, ``PACKED_BCAST_FORWARD_BANDS``) and of
+    each backward role's ``BACKWARD_BANDS`` names a role ``ROUTES[arch]``
     routes, a role whose bands do not end with a ``None`` band routes its
     own module (:func:`module_for_rows` falls back to it past the bands), and
     every band role ``LONG_BACKWARD_ROWS_PER_SM[arch]`` or
@@ -5455,6 +5459,8 @@ def routes_every_call(arch: str) -> bool:
     ]
     tables.append(("fwd", STRIDED_FORWARD_BANDS.get(arch, ())))
     for layout_bands in LAYOUT_FORWARD_BANDS.values():
+        tables.append(("fwd", layout_bands.get(arch, ())))
+    for layout_bands in PACKED_LAYOUT_FORWARD_BANDS.values():
         tables.append(("fwd", layout_bands.get(arch, ())))
     for role in ROLES:
         if role != "fwd":

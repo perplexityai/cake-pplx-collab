@@ -872,8 +872,8 @@ each program repeats `y` bit for bit for the same inputs on the same device.
 
 | role | program | runs |
 | --- | --- | --- |
-| `fwd_tiny` | forward of packed rows, 128 threads, 16 lanes a row, one CTA per 8-row block (not persistent), the short forward's arithmetic and bits | its band of `FORWARD_BANDS` (packed rows), but not the rows of `FORWARD_TINY_GAP` |
-| `fwd_l32_tiny` (`sm_100a`, `sm_103a`) | the tiny forward with 32 lanes a row (two lanes to each group of 8 elements, each lane the outputs of its 4), 128 threads, one CTA per 4-row block (not persistent), the tiny forward's sum of squares, so the short forward's bits | its band of `FORWARD_BANDS` (packed rows) |
+| `fwd_tiny` | forward of packed rows, 128 threads, 16 lanes a row, one CTA per 8-row block (not persistent), the short forward's arithmetic and bits | its bands of `FORWARD_BANDS` and of the packed classes' tables of `PACKED_LAYOUT_FORWARD_BANDS` (packed rows), but not the rows of `FORWARD_TINY_GAP` |
+| `fwd_l32_tiny` (`sm_100a`, `sm_103a`) | the tiny forward with 32 lanes a row (two lanes to each group of 8 elements, each lane the outputs of its 4), 128 threads, one CTA per 4-row block (not persistent), the tiny forward's sum of squares, so the short forward's bits | its bands of `FORWARD_BANDS` and of the packed classes' tables of `PACKED_LAYOUT_FORWARD_BANDS` (packed rows) |
 | `fwd_short` | forward, 256 threads, 16 lanes a row, one CTA per 16-row block (not persistent) | its bands of `STRIDED_FORWARD_BANDS` and of the class tables of `LAYOUT_FORWARD_BANDS` (rows that are not packed); on `sm_107a` packed rows of 17 to 32 rows (`FORWARD_TINY_GAP`) |
 | `fwd` | plain forward, 64 threads, 8 lanes a row, one CTA per 8-row block (not persistent) | the call role; its bands of `STRIDED_FORWARD_BANDS` and of the class tables of `LAYOUT_FORWARD_BANDS` (rows that are not packed: past the persistent forwards' bands, and on `sm_100a` and `sm_107a` some bands below a pipelined one) |
 | `fwd_mid` | whole waves of 6 CTAs per SM (as many waves as the rows need), each CTA at most 2 blocks of 16 rows | its forward bands |

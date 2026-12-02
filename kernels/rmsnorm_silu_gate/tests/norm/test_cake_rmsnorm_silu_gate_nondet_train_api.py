@@ -94,8 +94,10 @@ checks:
   accumulated ``dw`` from the same starting value too) but a ``dw`` in the
   fused bands of either dtype and the row-claims bands, and every output is
   judged; so are
-  the forward around the ends of its ``FORWARD_BANDS`` bands (packed rows;
-  and of ``FORWARD_TINY_GAP``), ``PROJECTION_FORWARD_BANDS`` bands (``z``
+  the forward around the ends of its ``FORWARD_BANDS`` bands (packed rows,
+  since version 0.2.21 the table of their packed class,
+  ``PACKED_LAYOUT_FORWARD_BANDS``, where the architecture has one; and of
+  ``FORWARD_TINY_GAP``), ``PROJECTION_FORWARD_BANDS`` bands (``z``
   the gate columns of a wider projection), ``HEAD_MAJOR_FORWARD_BANDS``
   bands (head-major rows; ``STRIDED_FORWARD_BANDS`` where the architecture
   has no such table), ``SLICED_HEADS_FORWARD_BANDS`` bands (whole-token
