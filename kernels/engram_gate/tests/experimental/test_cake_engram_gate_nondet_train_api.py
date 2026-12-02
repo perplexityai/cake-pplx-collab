@@ -410,7 +410,8 @@ def test_a_call_from_the_cta1_threshold_launches_the_cta1_forward_with_the_same_
 
 def test_every_call_launches_the_record_and_the_grid_of_cake_jit(monkeypatch) -> None:
     """A forward call (each ``dot_sum``) and a backward call, each without a token mask and with one, launch, at 1, 2
-    and 129 tokens and on both sides of every ``cake_jit.token_bounds`` count of the device, the record
+    and 129 tokens and on both sides of every ``cake_jit.token_bounds`` count of the device up to
+    ``ROUTE_FWD_MAX_TOKENS`` (the one past it is past any device's memory), the record
     ``cake_jit.forward_record`` / ``backward_record`` names on the grid ``cake_jit.grid`` gives for the call's mask
     choice, and ``dw_reduce`` on its grid (``_entry`` replaced by a recorder: nothing is launched, the outputs are not
     read)."""
@@ -426,7 +427,8 @@ def test_every_call_launches_the_record_and_the_grid_of_cake_jit(monkeypatch) ->
 
     monkeypatch.setattr(backend, "_entry", recorder)
     bf16 = dict(dtype=torch.bfloat16, device=device)
-    for T in sorted({1, 2, 129} | {t for least in cake_jit.token_bounds(arch, sms) for t in (least - 1, least)}):
+    bounds = [least for least in cake_jit.token_bounds(arch, sms) if least <= cake_jit.ROUTE_FWD_MAX_TOKENS]
+    for T in sorted({1, 2, 129} | {t for least in bounds for t in (least - 1, least)}):
         x = torch.empty(T, STREAMS, HIDDEN, **bf16)
         kv = torch.empty(T, KV_WIDTH, **bf16)
         key, value = kv[:, : STREAMS * HIDDEN].unflatten(1, (STREAMS, HIDDEN)), kv[:, STREAMS * HIDDEN :]
@@ -435,7 +437,7 @@ def test_every_call_launches_the_record_and_the_grid_of_cake_jit(monkeypatch) ->
             for dot_sum, acc in DOT_SUMS.items():
                 launched.clear()
                 api.cake_engram_gate_nondet_train_forward(x, key, value, qw, kw, mask, dot_sum=dot_sum)
-                name = cake_jit.forward_record(arch, sms, acc, T)
+                name = cake_jit.forward_record(arch, sms, acc, T, mask is not None)
                 grid = cake_jit.grid(name, T, arch, sms, mask is not None)[0]
                 assert launched == [(name, grid)], (T, dot_sum, mask is None)
             launched.clear()
