@@ -3380,7 +3380,8 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # swapped-tail build (main_sw) where a band of swap_tail_bands for its architecture
     # and op holds the call (cake_backend.swapped_tails): its reduction N from
     # min_reduction to max_reduction, its output width K from min_width to max_width and
-    # at most max_rows_per_group rows per group (sum_m // E), every end included; the
+    # at most max_rows_per_group rows per group (sum_m // E), and at least  # O12B(rb)
+    # min_rows_per_group where the band names it, every end included; the  # O12B(rb)
     # call launches in one piece and the route serves main_sw. A call in a band whose
     # wide stage is chosen outside wide_main_bands takes main_sw in place of that stage
     # where the band's stages name it. main_sw is main whose clusters compute the last
@@ -3412,6 +3413,28 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # bands stop at 800 rows per group. Every element accumulates its k steps in  # O12G(800)
     # the order of main, so the bands change no output bit.
     "swap_tail_bands": {
+        # On sm_100a the band holds data gradients of K 4096 at N 576 to 1024  # O12B(rb)
+        # with 257 to 385 rows per group (main_wide below N 1024, main_wide_ts22  # O12B(rb)
+        # at N 1024).  Through both packages on eight 148-SM sm_100a GPUs of two  # O12B(rb)
+        # nodes (eager and CUDA graphs, [E] and m_indptr tables, 64 groups,  # O12B(rb)
+        # balanced and skewed rows), main_sw took 0.88 to 0.98 times the time of  # O12B(rb)
+        # the stage it replaces at 257 to 385 rows per group; at 512 rows per  # O12B(rb)
+        # group it took 1.01 to 1.02 times, and at 256 rows per group (whole  # O12B(rb)
+        # tiles) the reading was not complete, so the band holds 257 to 385 rows  # O12B(rb)
+        # per group at the timed K and N.  # O12B(rb)
+        "sm_100a": {  # O12B(rb)
+            "dgrad": [  # O12B(rb)
+                {  # O12B(rb)
+                    "min_reduction": 576,  # O12B(rb)
+                    "max_reduction": 1024,  # O12B(rb)
+                    "min_width": 4096,  # O12B(rb)
+                    "max_width": 4096,  # O12B(rb)
+                    "min_rows_per_group": 257,  # O12B(rb)
+                    "max_rows_per_group": 385,  # O12B(rb)
+                    "stages": ["main_wide", "main_wide_ts22"],  # O12B(rb)
+                },  # O12B(rb)
+            ],  # O12B(rb)
+        },  # O12B(rb)
         "sm_103a": {
             "dgrad": [
                 {

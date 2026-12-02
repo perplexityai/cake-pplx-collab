@@ -2031,6 +2031,19 @@ SW = "main_sw"
 #: group; every end included) that take ``main_sw`` in place of ``main`` in one launch, and in place
 #: of the wide stages the band's ``stages`` name.
 SWAP_BANDS = {
+    "sm_100a": {  # O12B(rb)
+        "dgrad": [  # O12B(rb)
+            {  # O12B(rb)
+                "min_reduction": 576,  # O12B(rb)
+                "max_reduction": 1024,  # O12B(rb)
+                "min_width": 4096,  # O12B(rb)
+                "max_width": 4096,  # O12B(rb)
+                "min_rows_per_group": 257,  # O12B(rb)
+                "max_rows_per_group": 385,  # O12B(rb)
+                "stages": ["main_wide", "main_wide_ts22"],  # O12B(rb)
+            },  # O12B(rb)
+        ],  # O12B(rb)
+    },  # O12B(rb)
     "sm_103a": {
         "dgrad": [
             {
@@ -2113,7 +2126,19 @@ SWAP_EDGES = (
     ("d103_e8_rows128", "sm_103a", "dgrad", 640, 4096, 8, 1024, True),
     ("d103_rows750_chunked", "sm_103a", "dgrad", 1024, 7168, 400, 300000, False),
     ("f103_r1024_rows257", "sm_103a", "fwd", 1024, 4096, 64, 16448, False),
-    ("d100_r1024_rows257", "sm_100a", "dgrad", 1024, 4096, 64, 16448, False),
+    # O12B(rb)
+    ("d100_r1024_rows257", "sm_100a", "dgrad", 1024, 4096, 64, 16448, True),
+    ("d100_r576_rows257", "sm_100a", "dgrad", 576, 4096, 64, 16448, True),
+    ("d100_r512_rows257", "sm_100a", "dgrad", 512, 4096, 64, 16448, False),
+    ("d100_r1088_rows257", "sm_100a", "dgrad", 1088, 4096, 64, 16448, False),
+    ("d100_r1024_rows256", "sm_100a", "dgrad", 1024, 4096, 64, 16384, False),
+    ("d100_r1024_rows385", "sm_100a", "dgrad", 1024, 4096, 64, 24640, True),
+    ("d100_r1024_rows386", "sm_100a", "dgrad", 1024, 4096, 64, 24704, False),
+    ("d100_r576_rows385", "sm_100a", "dgrad", 576, 4096, 64, 24640, True),
+    ("d100_w3840_rows257", "sm_100a", "dgrad", 1024, 3840, 64, 16448, False),
+    ("d100_w4352_rows257", "sm_100a", "dgrad", 1024, 4352, 64, 16448, False),
+    ("d100_e1_rows385", "sm_100a", "dgrad", 576, 4096, 1, 385, True),
+    ("d100_e128_rows320", "sm_100a", "dgrad", 768, 4096, 128, 40960, True),
     ("d107_r1024_rows257", "sm_107a", "dgrad", 1024, 4096, 64, 16448, False),
 )
 
@@ -2125,6 +2150,7 @@ SWAP_REDUCTIONS = (
     640,
     704,
     1024,
+    1088,  # O12B(rb)
     2048,
     2112,
     2560,
@@ -2142,6 +2168,9 @@ SWAP_GRID_ROWS = (
     255,
     256,
     257,
+    320,  # O12B(rb)
+    385,  # O12B(rb)
+    386,  # O12B(rb)
     512,
     513,
     640,
@@ -2230,7 +2259,8 @@ def check_swap_edge(P: ds.Package, case) -> None:
 def check_swap_bases(P: ds.Package) -> None:
     """Without the bands, the in-band edges take ``main`` (at most 512 rows per group at N 576 to
     2560, or an output width that is no multiple of 512) and ``main_wide`` (513 to 768 rows per
-    group, or N past 2560, at an output width that is a multiple of 512): the bands replace both."""
+    group, or N past 2560, at an output width that is a multiple of 512): the bands replace both.
+    The sm_100a edges take ``main_wide`` below N 1024 and ``main_wide_ts22`` at N 1024."""
     c = _plain(P.constants)
     bases = {}
     for label, arch, op, red, width, groups, sum_m, want in SWAP_EDGES:
@@ -2246,7 +2276,13 @@ def check_swap_bases(P: ds.Package) -> None:
     assert bases["d103_w1280_rows800"] == "main", bases  # O12G(800)
     assert bases["d103_w1280"] == "main", bases
     assert bases["d103_w1280_rows768"] == "main", bases
-    assert set(bases.values()) == {"main", "main_wide"}, bases
+    sm103 = {v for label, v in bases.items() if label.startswith("d103")}  # O12B(rb)
+    assert sm103 == {"main", "main_wide"}, bases  # O12B(rb)
+    assert bases["d100_r576_rows257"] == "main_wide", bases  # O12B(rb)
+    assert bases["d100_r1024_rows257"] == "main_wide_ts22", bases  # O12B(rb)
+    assert bases["d100_r1024_rows385"] == "main_wide_ts22", bases  # O12B(rb)
+    sm100 = {v for label, v in bases.items() if label.startswith("d100")}  # O12B(rb)
+    assert sm100 == {"main_wide", "main_wide_ts22"}, bases  # O12B(rb)
 
 
 def check_swap_grid(P: ds.Package, arch: str) -> None:
@@ -2310,9 +2346,20 @@ SWAP_BIND_CALLS = (
     ("chunked_rows750", 1024, 7168, 400, 300000),
 )
 
+# O12B(rb)
+#: The sm_100a calls of the binding check (148 SMs): the band's corners at 64 groups, taking the
+#: posted twins of ``main_wide`` (N 576) and ``main_wide_ts22`` (N 1024) without it.
+SWAP_BIND_CALLS_SM100 = (  # O12B(rb)
+    ("wide_r576_rows257", 576, 4096, 64, 16448),  # O12B(rb)
+    ("ts22_r1024_rows257", 1024, 4096, 64, 16448),  # O12B(rb)
+    ("wide_r576_rows385", 576, 4096, 64, 24640),  # O12B(rb)
+    ("ts22_r1024_rows385", 1024, 4096, 64, 24640),  # O12B(rb)
+)  # O12B(rb)
+
 
 def check_swap_binding(monkeypatch, P: ds.Package) -> None:
-    """On meta tensors (a 152-SM sm_103a device): each :data:`SWAP_BIND_CALLS` call in one launch
+    """On meta tensors (a 152-SM sm_103a device for :data:`SWAP_BIND_CALLS`, a 148-SM sm_100a device
+    for :data:`SWAP_BIND_CALLS_SM100`): each call in one launch
     binds ``main_sw`` with the 256-column tile on the route for an ``[E]`` table and on its lead twin
     for an ``m_indptr`` table; with the bands cleared it binds the
     stage it takes without them (``main``, or the posted twin of ``main_wide``); the call over 2^31
@@ -2322,10 +2369,16 @@ def check_swap_binding(monkeypatch, P: ds.Package) -> None:
     bf16 = torch.bfloat16
     c = P.constants
     block_n = int(c["block_n"])
-    op, arch = "dgrad", "sm_103a"
+    op = "dgrad"  # O12B(rb)
     name = P.jit.record_name(op)
     checked = {True: 0, False: 0}
-    for label, red, width, groups, rows in SWAP_BIND_CALLS:
+    # O12B(rb)
+    devices = (
+        ("sm_103a", 152, SWAP_BIND_CALLS),
+        ("sm_100a", 148, SWAP_BIND_CALLS_SM100),
+    )
+    calls = [(arch, sms, *call) for arch, sms, group in devices for call in group]
+    for arch, sms, label, red, width, groups, rows in calls:  # O12B(rb)
         n, k = _dims(op, red, width)
         chunked = rows * width > int(c["int32_elems"])
         base = _stage(P, op, arch, red, width, groups, rows, _plain(c))
@@ -2334,7 +2387,7 @@ def check_swap_binding(monkeypatch, P: ds.Package) -> None:
                 scope.setitem(c, "rows64_stages", {})
                 if not bands_on:
                     scope.setitem(c, "swap_tail_bands", {})
-                ds.fake_device(scope, P, arch, 152)
+                ds.fake_device(scope, P, arch, sms)  # O12B(rb)
                 binds = ds.record_binds(scope, P)
                 a = torch.empty(rows, n, dtype=bf16, device=meta)
                 w = torch.empty(groups, n, k, dtype=bf16, device=meta)
@@ -2359,15 +2412,23 @@ def check_swap_binding(monkeypatch, P: ds.Package) -> None:
 
 
 #: Ragged group sizes of the GPU check (one empty group, groups that end in a tail tile of 1 to 255
-#: rows and groups of whole 256-row tiles): averages of 297, 539 and 777 rows per group.
+#: rows and groups of whole 256-row tiles): averages of 297, 539, 777 and 350 rows per group (O12B(rb)).
 SWAP_BITS_SIZES = (
     (513, 0, 257, 1, 256, 383, 129, 511, 255, 768, 200),
     (1025, 0, 513, 767, 640, 300, 1, 768, 257, 639, 1023),
     (1025, 0, 513, 767, 1600, 300, 1, 768, 1281, 1279, 1023),  # O12G(800)
+    (385, 0, 300, 1, 512, 385, 129, 640, 255, 768, 475),  # O12B(rb)
 )
 
 #: The (reduction, output width) of the GPU check: the ends of the bands and a reduction between.
-SWAP_BITS_DIMS = ((576, 2048), (1024, 4096), (2624, 2048), (1024, 1280), (3584, 2048))
+SWAP_BITS_DIMS = (
+    (576, 2048),
+    (576, 4096),  # O12B(rb)
+    (1024, 4096),
+    (2624, 2048),
+    (1024, 1280),
+    (3584, 2048),
+)
 
 
 def check_swap_bits(P: ds.Package, op: str) -> None:

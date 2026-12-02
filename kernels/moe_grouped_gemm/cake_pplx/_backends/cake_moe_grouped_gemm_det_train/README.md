@@ -541,7 +541,8 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   a band of `swap_tail_bands` for its architecture holds its reduction `N`
   (`min_reduction` to `max_reduction`), its output width `K` (`min_width` to
   `max_width`) and its rows per group (`sum_m // E`, at most
-  `max_rows_per_group`), the call launches in one piece and the route serves
+  `max_rows_per_group`, and at least `min_rows_per_group` where the band names
+  it), the call launches in one piece and the route serves
   the stage; a call in a band whose wide stage is chosen takes `main_sw` in
   place of that stage where the band's `stages` name it. `main_sw` is `main`
   whose clusters compute the last 256-row tile of a group, when it holds fewer
@@ -572,6 +573,14 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   of the stage it replaces, so the bands stop at 800 rows per group. Both
   builds accumulate every element's k steps in the same order and give the
   same bits.
+- `dgrad` swapped-tail band of `sm_100a`: one band at `K` 4096 and `N` 576 to
+  1024 with 257 to 385 rows per group, replacing the posted twins of
+  `main_wide` (`N` below 1024) and `main_wide_ts22` (`N` 1024). Through both
+  packages on eight B200 GPUs of two nodes (eager and CUDA graphs, `[E]` and
+  `m_indptr` tables, 64 groups, balanced and skewed rows), `main_sw` took 0.88
+  to 0.98 times the time of the stage it replaces at 257 to 385 rows per
+  group and 1.01 to 1.02 times at 512 rows per group; at 256 rows per group
+  (whole tiles) the reading was not complete. Both builds give the same bits.
 - `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
   checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item
