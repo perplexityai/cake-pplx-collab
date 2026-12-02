@@ -1645,9 +1645,9 @@ Version 0.3.32 keeps every table of this package.  A forward call with an FP32 o
 operands K-major) stays on the deterministic plan, with no knobs of this package, so it runs the two programs the
 deterministic package registers in its version 0.3.32 on `sm_100a`, `sm_103a` and `sm_107a` (see that package's
 README); up to version 0.3.30 such a call raised `NotImplementedError`.  Measured parts:
-[[TBD0332_ND_MEASURED_PARTS]].  [[TBD0332_ND_TESTED_RESULT]]  No bit rule applies to this package.  The other parts of
+B200, GB200, GB300 and VR200.  On each of them the rows `7168 -> 32` and `7168 -> 896` at 16380 tokens and `6144 -> 576` at 257 tokens meet the naive BF16 tier against the FP64 oracle for the seeds 758, 1, 2, 3 and 20260930; the rows `7168 -> 32` and `7168 -> 896` also meet the tier at 1, 17, 129, 1001, 4100, 16380, 16381 and 32768 tokens and in CUDA graph replay, and in steady state they make no host synchronization and allocate nothing on the device.  No bit rule applies to this package.  The other parts of
 these architectures and the forward shapes with an FP32 output other than the tested rows run the same programs
-unmeasured.  [[TBD0332_ND_EXISTING_ROWS]]
+unmeasured.  Every other row, architecture and SM count plans as in version 0.3.30.
 
 ## Helpers of this package
 
