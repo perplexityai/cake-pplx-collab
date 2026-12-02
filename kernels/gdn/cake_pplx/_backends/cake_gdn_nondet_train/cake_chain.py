@@ -397,10 +397,21 @@ def _with_after(
 # other record keeps its call site.
 _DHU_TC2_PV_ARGS = (
     *_with_after(
-        _DHU_TC2_ARGS, "dh_out", ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k")
+        _DHU_TC2_ARGS,
+        "dh_out",
+        ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k", "vn32"),
     ),
     "k_rows",
 )
+# the vn32 stage: vn32 = u - w hs^T in FP32 per (chunk, value head), grid (chunks, HV), the v_new the pv dv_lo walk's e
+# term reads.  A backward with a segmented pre-scan runs the vn32 rebuild on the caller's stream while the pre-scan and
+# the stitch run on the side stream from VN32_OV_MIN_TILES (chunk, value head) tiles inside a CUDA graph capture and
+# from VN32_OV_MIN_TILES_EAGER outside one (below them the rebuild runs first, on the caller's stream: the fork and
+# join cost an eager call more than the overlap saves)
+VN32_OV_MIN_TILES = 2048
+VN32_OV_MIN_TILES_EAGER = 4096
+LAUNCH_ARGS["vn32"] = ("A", "v", "beta", "w", "h", "vn32", "chunk_start", "chunk_len", "num_v_heads", "v_row_heads",
+                       "round_u")  # fmt: skip
 _TAIL_PV_ARGS = _with_after(_TAIL_ARGS, "dh", ("hdh32", "e32"))
 _TAIL_WS_PV_ARGS = (
     *_TAIL_PV_ARGS[:20],
@@ -3863,6 +3874,7 @@ def _forward_a(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, output
         "w": w, "u": u, "v": v_dense if copy_v else v, "beta32": beta32, "meta": meta, "scale": float(scale),
         "output": o, "final_state": final_state if output_final_state else None, "initial_state": initial_state,
         "h": h, "v_new": v_new, "options": options, "mode": _TAPE_MODE, "forward": "fwd_ho_a",
+        "u_fp32": True,
     }  # fmt: skip
 
 
@@ -4512,6 +4524,7 @@ def _forward_split_a(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, 
         "w": w, "u": u, "v": v_in, "beta32": beta32, "meta": meta, "scale": float(scale),
         "output": o, "final_state": final_state if output_final_state else None, "initial_state": initial_state,
         "h": h, "v_new": v_new, "options": options, "mode": _TAPE_MODE, "forward": "fwd_split",
+        "u_fp32": True,
         "m_share": seg_state if m_share else None,
         "m_share_shape": tuple(seg_state.shape) if meta.m_share else None,
     }  # fmt: skip
@@ -4699,7 +4712,7 @@ _FWD_PLAN_ROOTS = ("_train_forward", "_forward_a", "_forward_split", "_forward_s
 _FWD_PLAN_GLOBALS: Any = None  # their getter, made at the first call
 # the entries of the forward's result that :func:`_function_forward` reads, the ones a forward plan returns
 _FWD_OUTPUTS = ("qn", "kn", "rstd_q", "rstd_k", "v", "g_cs", "beta32", "A", "w", "u", "h", "v_new", "output",
-                "final_state", "m_share", "m_share_shape", "mode")  # fmt: skip
+                "final_state", "m_share", "m_share_shape", "mode", "u_fp32")  # fmt: skip
 
 
 class _DirectExecutor:
@@ -5842,6 +5855,9 @@ def _backward_chain(
     # the walks write every row a tail reads)
     lo_x: tuple = ()
     walk = "dhu_tc2_dvl32_modes"
+    vn32_go = (
+        None  # the bound vn32 launch, fired before the first launch that reads vn32
+    )
     if pv is not None:
         tc_stage, tail_stage = pv
         hdh32 = workspaces.take(
@@ -5852,7 +5868,16 @@ def _backward_chain(
         )
         scan_x, tail_x = (h, v_new, hdh32, e32), (hdh32, e32)
         k_ops, scan_k = _raw_k_operands(forward, kn, forward["rstd_k"])
-        scan_x = (*scan_x, *k_ops)
+        # e reads vn32, the FP32 v_new rebuilt from the tensors this backward holds (u kept in FP32 where the forward
+        # kept it: fwd_ho_a and the A split, not a rebuilt state); a fresh allocation, freed with the backward's other
+        # temporaries.  The launch is bound here and fired on the caller's stream while the segmented pre-scan and
+        # stitch run on the side stream (the greater priority: the scan's path), or right before the walk where the
+        # call has no pre-scan
+        vn32 = ex.empty((total_tokens, num_v_heads, HEAD_DIM), torch.float32, device)
+        round_u = 0 if (bool(forward.get("u_fp32")) and not rebuild_state) else 1
+        vn32_go = ex.bind("vn32", meta.num_chunks, num_v_heads, 1, A, v, beta32, w, h, vn32, meta.chunk_start,
+                          meta.chunk_len, num_v_heads, v_rows, round_u)  # fmt: skip
+        scan_x = (*scan_x, *k_ops, vn32)
         lo_x = (workspaces.take(table, "b_dv2_lo", token_hv, v.dtype, device),)
     elif pv_call and split1 is not None:
         lo = modes_dv_lo_stages(arch, tail_stage)
@@ -5866,6 +5891,9 @@ def _backward_chain(
                             lo_x=lo_x)  # fmt: skip
     elif use_tc and groups is None:
         # dv_local fused into the tcgen05 serial scan: the same dh / dv2 / dh0 (seg_state is not read)
+        if vn32_go is not None:
+            vn32_go()
+            vn32_go = None
         ex.launch(tc_stage, segs.num_segments, num_v_heads, 1, qn, kn, w, do, g_cs, dht32, dh, *scan_x, dv2, *lo_x, dh0,
                   dh0, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq, meta.seq_chunk_start,
                   num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale, *scan_k)  # fmt: skip
@@ -5882,22 +5910,49 @@ def _backward_chain(
         seg_flag = workspaces.take(
             table, "b_seg_flag", (segs.num_segments, num_v_heads), torch.int32, device
         )
-        if split_tc:
-            # the pre-scan with the dv_local tiles of its chunks computed in the CTA (the same seg_state / seg_flag)
-            ex.launch(sdt_prescan(arch), segs.num_segments, num_v_heads, 2 * HEAD_DIM // vb, qn, kn, w, do, g_cs,
-                      dht32, dh, dv2, dh0, seg_state, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start,
-                      segs.seg_seq, meta.seq_chunk_start, num_heads, num_v_heads, use_dht, 0, scale, seg_flag,
-                      warmup_thresh_log2(options))  # fmt: skip
-        else:
-            ex.launch(pre, segs.num_segments, num_v_heads, 2 * HEAD_DIM // vb, qn, kn, w, do, dv_local, g_cs, dht32,
-                      dh, dv2, dh0, seg_state, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq,
-                      meta.seq_chunk_start, num_heads, num_v_heads, use_dht, 0, scale, seg_flag,
-                      warmup_thresh_log2(options))  # fmt: skip
         dh_end = workspaces.take(table, "b_dh_end", (segs.num_segments, num_v_heads, HEAD_DIM, HEAD_DIM),
                                  torch.float32, device)  # fmt: skip
-        ex.launch("stitch", meta.num_seqs, num_v_heads, STITCH_VSPLIT, seg_state, dht32, dh_end, segs.seq_seg_start,
-                  seg_flag, num_v_heads, use_dht, 1)  # fmt: skip
+
+        def pre_and_stitch():
+            if split_tc:
+                # the pre-scan with the dv_local tiles of its chunks computed in the CTA (the same seg_state / seg_flag)
+                ex.launch(sdt_prescan(arch), segs.num_segments, num_v_heads, 2 * HEAD_DIM // vb, qn, kn, w, do, g_cs,
+                          dht32, dh, dv2, dh0, seg_state, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start,
+                          segs.seg_seq, meta.seq_chunk_start, num_heads, num_v_heads, use_dht, 0, scale, seg_flag,
+                          warmup_thresh_log2(options))  # fmt: skip
+            else:
+                ex.launch(pre, segs.num_segments, num_v_heads, 2 * HEAD_DIM // vb, qn, kn, w, do, dv_local, g_cs,
+                          dht32, dh, dv2, dh0, seg_state, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start,
+                          segs.seg_seq, meta.seq_chunk_start, num_heads, num_v_heads, use_dht, 0, scale, seg_flag,
+                          warmup_thresh_log2(options))  # fmt: skip
+            ex.launch("stitch", meta.num_seqs, num_v_heads, STITCH_VSPLIT, seg_state, dht32, dh_end,
+                      segs.seq_seg_start, seg_flag, num_v_heads, use_dht, 1)  # fmt: skip
+
+        if vn32_go is None:
+            pre_and_stitch()
+        elif meta.num_chunks * num_v_heads < (
+            VN32_OV_MIN_TILES if _capturing(index) else VN32_OV_MIN_TILES_EAGER
+        ):
+            # a small rebuild runs before the pre-scan on the caller's stream
+            vn32_go()
+            vn32_go = None
+            pre_and_stitch()
+        else:
+            # the pre-scan and stitch (the scan's path) on the side stream, the vn32 rebuild on the caller's stream
+            # meanwhile; every tensor either reads or writes exists before the fork
+            main_s, side_s = ex.fork(index)
+            try:
+                with ex.on(side_s):
+                    pre_and_stitch()
+                vn32_go()
+                vn32_go = None
+            finally:
+                ex.join(main_s, side_s)  # the join
         dht32, use_dht = dh_end, 1
+    if vn32_go is not None:
+        # any other path (the walks below): fired before the walks that read vn32
+        vn32_go()
+        vn32_go = None
     if split_tc and groups is None:
         # pass 2 on the tcgen05 scan: segment ``seg`` starts from dht[seg], the stitched dh_end[seg]; the first segment
         # of a sequence stores its dh0 (the register pass 2's contract)
@@ -6530,6 +6585,8 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
     # route's table)
     keep_k = bool(tape) and bool(output_final_state) and PV_TF32
     ctx.keep_k = keep_k
+    # whether the forward kept u in FP32 (fwd_ho_a, the A split): the vn32 rebuild's u
+    ctx.u_fp32 = bool(fwd.get("u_fp32"))
     k_saved = k if keep_k else cake_plan.placeholder(k.shape, k.dtype, k.device)
     ctx.save_for_backward(fwd["qn"], fwd["kn"], fwd["rstd_q"], fwd["rstd_k"], fwd["v"], fwd["g_cs"],
                           fwd["beta32"], fwd["A"], initial_state, *state_tensors, m_share, k_saved)  # fmt: skip
@@ -6705,6 +6762,7 @@ def _general_backward(ctx, saved, do, dht, grad_qkv, key, final_state_grad):
         tape["m_share"] = m_share
     if getattr(ctx, "k_raw", None) is not None:
         tape["k"] = ctx.k_raw
+    tape["u_fp32"] = getattr(ctx, "u_fp32", False)
     do = _aligned_rows(do)
     recorder = None
     if key is not None and dht is None:

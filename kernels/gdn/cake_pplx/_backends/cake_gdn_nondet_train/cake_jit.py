@@ -176,6 +176,9 @@ STAGES = (
     "tail_g3_f32x_bf16_dvlo",
     "tail_dvlo",
     "tail_bf16_dvlo",
+    # the FP32 rebuild of v_new (vn32 = u - w hs^T) the pv_tf32 walk's e reads, run ahead of it by a backward whose
+    # final state receives a gradient
+    "vn32",
 )
 
 MODULES: dict[str, dict[str, Any]] = {
@@ -1537,6 +1540,7 @@ MODULES: dict[str, dict[str, Any]] = {
             ["buffer", "e_out"],
             ["buffer", "k_raw"],
             ["buffer", "rstd_k"],
+            ["buffer", "vn32"],
             ["buffer", "dv2"],
             ["buffer", "dv2_lo"],
             ["buffer", "dh0"],
@@ -1557,7 +1561,7 @@ MODULES: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_gdn_train_b96adc2ca692c6179a4c",
+        "kernel_symbol": "kernel_cake_gdn_train_1316921e1f046000b0ef",
         "launch": {
             "block": (384, 1, 1),
             "cluster": (1, 1, 1),
@@ -1565,7 +1569,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 229760,
             "use_pdl": True,
         },
-        "library": "cake_gdn_train_b96adc2ca692c6179a4c",
+        "library": "cake_gdn_train_1316921e1f046000b0ef",
         "stage": "dhu_tc2_dvl32_pv_tf32",
     },
     "dhu_tc2_dvl32_modes": {
@@ -2970,6 +2974,36 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "library": "cake_gdn_train_3ca7bfea4a84fd1e0c17",
         "stage": "tail_bf16_dvlo",
+    },
+    "vn32": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [
+            ["buffer", "A"],
+            ["buffer", "v"],
+            ["buffer", "beta"],
+            ["buffer", "w"],
+            ["buffer", "h"],
+            ["buffer", "vn32"],
+            ["buffer", "chunk_start"],
+            ["buffer", "chunk_len"],
+            ["parameter", "num_v_heads"],
+            ["parameter", "v_row_heads"],
+            ["parameter", "round_u"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_gdn_train_9302a2796e3d58a24303",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 74112,
+            "use_pdl": False,
+        },
+        "library": "cake_gdn_train_9302a2796e3d58a24303",
+        "stage": "vn32",
     },
 }
 

@@ -194,7 +194,7 @@ __device__ __forceinline__ void tcgen05_commit_leader(
 extern "C" {
 
 __global__ __launch_bounds__(384, LAUNCH_MIN_BLOCKS) void
-kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap qn_tma, const __grid_constant__ CUtensorMap kn_tma, const __grid_constant__ CUtensorMap w_tma, const __grid_constant__ CUtensorMap do_tma, float* __restrict__ g_cs, float* __restrict__ dht, __nv_bfloat16* __restrict__ dh_out, __nv_bfloat16* __restrict__ h, __nv_bfloat16* __restrict__ v_new, float* __restrict__ hdh32_out, float* __restrict__ e_out, unsigned int* __restrict__ k_raw, float* __restrict__ rstd_k, __nv_bfloat16* __restrict__ dv2, __nv_bfloat16* __restrict__ dv2_lo, float* __restrict__ dh0, float* __restrict__ seg_state, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int* __restrict__ seg_chunk_start, int* __restrict__ seg_seq, int* __restrict__ seq_chunk_start, int num_heads, int num_v_heads, int use_final_state_grad, int store_initial_state_grad, float scale, int k_rows)
+kernel_cake_gdn_train_1316921e1f046000b0ef(const __grid_constant__ CUtensorMap qn_tma, const __grid_constant__ CUtensorMap kn_tma, const __grid_constant__ CUtensorMap w_tma, const __grid_constant__ CUtensorMap do_tma, float* __restrict__ g_cs, float* __restrict__ dht, __nv_bfloat16* __restrict__ dh_out, __nv_bfloat16* __restrict__ h, __nv_bfloat16* __restrict__ v_new, float* __restrict__ hdh32_out, float* __restrict__ e_out, unsigned int* __restrict__ k_raw, float* __restrict__ rstd_k, float* __restrict__ vn32, __nv_bfloat16* __restrict__ dv2, __nv_bfloat16* __restrict__ dv2_lo, float* __restrict__ dh0, float* __restrict__ seg_state, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int* __restrict__ seg_chunk_start, int* __restrict__ seg_seq, int* __restrict__ seq_chunk_start, int num_heads, int num_v_heads, int use_final_state_grad, int store_initial_state_grad, float scale, int k_rows)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);
@@ -478,6 +478,7 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                 int tok_c = last_tok0 - r * 64;
                 long long vn_base = ((long long)tok_c * (long long)num_v_heads + (long long)hv) * 128ll + (long long)vrow;
                 __nv_bfloat16* vn_ptr = v_new + vn_base;
+                float* vn32_ptr = vn32 + vn_base;
                 int par = r % 2;
                 tmem_ld_x16(&snap[0], ta_state + 0);
                 tmem_ld_x16(&snap[16], ta_state + 16);
@@ -644,19 +645,16 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                 if (n_c < 64) {
                     #pragma unroll
                     for (int t = 0; t < 32; t++) {
+                        int _min_2 = ((t) < (n_c - 1) ? (t) : (n_c - 1));
                         {
-                            unsigned short _pred_bits_2 = 0;
-                            asm volatile("{\n\t.reg .pred p;\n\tsetp.ne.s32 p, %2, 0;\n\t@p ld.global.u16 %0, [%1];\n\t}" : "+h"(_pred_bits_2) : "l"(vn_ptr + (long long)t * vn_step + 0), "r"((int)(t < n_c)) : "memory");
-                            __nv_bfloat16 _bf16_2 = __ushort_as_bfloat16(_pred_bits_2);
-                            vn[t] = __bfloat162float(_bf16_2);
+                            vn[t] = *reinterpret_cast<const float*>(vn32_ptr + (long long)_min_2 * vn_step + 0);
                         }
                     }
                 } else {
                     #pragma unroll
                     for (int t_1 = 0; t_1 < 32; t_1++) {
                         {
-                            __nv_bfloat16 _bf16_3 = *reinterpret_cast<const __nv_bfloat16*>(vn_ptr + (long long)t_1 * vn_step + 0);
-                            vn[t_1] = __bfloat162float(_bf16_3);
+                            vn[t_1] = *reinterpret_cast<const float*>(vn32_ptr + (long long)t_1 * vn_step + 0);
                         }
                     }
                 }
@@ -717,13 +715,13 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                         }
                         #pragma unroll
                         for (int pp = 0; pp < 2; pp++) {
-                            uint32_t _stmatrix_addr_4 = static_cast<uint32_t>(s_bdvT_addr + (unsigned int)((p * 32 + pp * 16 + st_t) / 64 * 16384 + ((warp_c * 32 + lh2 * 16 + st_v) * 128 + (p * 32 + pp * 16 + st_t) % 64 * 2 ^ ((warp_c * 32 + lh2 * 16 + st_v) * 128 + (p * 32 + pp * 16 + st_t) % 64 * 2 >> 7 & 7) << 4)));
+                            uint32_t _stmatrix_addr_3 = static_cast<uint32_t>(s_bdvT_addr + (unsigned int)((p * 32 + pp * 16 + st_t) / 64 * 16384 + ((warp_c * 32 + lh2 * 16 + st_v) * 128 + (p * 32 + pp * 16 + st_t) % 64 * 2 ^ ((warp_c * 32 + lh2 * 16 + st_v) * 128 + (p * 32 + pp * 16 + st_t) % 64 * 2 >> 7 & 7) << 4)));
                             asm volatile("stmatrix.sync.aligned.m8n8.x4.shared.b16 [%0], {%1, %2, %3, %4};\n"
-                                :: "r"(_stmatrix_addr_4), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4])), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4 + 3]))
+                                :: "r"(_stmatrix_addr_3), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4])), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&ndv_pk[pp * 4 + 3]))
                                 : "memory");
-                            uint32_t _stmatrix_addr_5 = static_cast<uint32_t>(s_bdvs_addr + (unsigned int)((warp_c * 32 + lh2 * 16 + stT_v) / 64 * 8192 + ((p * 32 + pp * 16 + stT_t) * 128 + (warp_c * 32 + lh2 * 16 + stT_v) % 64 * 2 ^ ((p * 32 + pp * 16 + stT_t) * 128 + (warp_c * 32 + lh2 * 16 + stT_v) % 64 * 2 >> 7 & 7) << 4)));
+                            uint32_t _stmatrix_addr_4 = static_cast<uint32_t>(s_bdvs_addr + (unsigned int)((warp_c * 32 + lh2 * 16 + stT_v) / 64 * 8192 + ((p * 32 + pp * 16 + stT_t) * 128 + (warp_c * 32 + lh2 * 16 + stT_v) % 64 * 2 ^ ((p * 32 + pp * 16 + stT_t) * 128 + (warp_c * 32 + lh2 * 16 + stT_v) % 64 * 2 >> 7 & 7) << 4)));
                             asm volatile("stmatrix.sync.aligned.m8n8.x4.trans.shared.b16 [%0], {%1, %2, %3, %4};\n"
-                                :: "r"(_stmatrix_addr_5), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4 + 3]))
+                                :: "r"(_stmatrix_addr_4), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[pp * 4 + 3]))
                                 : "memory");
                         }
                         #pragma unroll
@@ -738,9 +736,9 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                         }
                         #pragma unroll
                         for (int lpp = 0; lpp < 2; lpp++) {
-                            uint32_t _stmatrix_addr_6 = static_cast<uint32_t>(lo_base + (unsigned int)(stT_t * 32 + (lane_c / 8 % 2 ^ lane_c % 8 / 4) * 16) + (unsigned int)(lpp * 512));
+                            uint32_t _stmatrix_addr_5 = static_cast<uint32_t>(lo_base + (unsigned int)(stT_t * 32 + (lane_c / 8 % 2 ^ lane_c % 8 / 4) * 16) + (unsigned int)(lpp * 512));
                             asm volatile("stmatrix.sync.aligned.m8n8.x4.trans.shared.b16 [%0], {%1, %2, %3, %4};\n"
-                                :: "r"(_stmatrix_addr_6), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4 + 3]))
+                                :: "r"(_stmatrix_addr_5), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4 + 1])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4 + 2])), "r"(*reinterpret_cast<const uint32_t*>(&dv_pk[lpp * 4 + 3]))
                                 : "memory");
                         }
                         __syncwarp();
@@ -765,19 +763,16 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                 if (n_c < 64) {
                     #pragma unroll
                     for (int t_2 = 0; t_2 < 32; t_2++) {
+                        int _min_6 = ((32 + t_2) < (n_c - 1) ? (32 + t_2) : (n_c - 1));
                         {
-                            unsigned short _pred_bits_7 = 0;
-                            asm volatile("{\n\t.reg .pred p;\n\tsetp.ne.s32 p, %2, 0;\n\t@p ld.global.u16 %0, [%1];\n\t}" : "+h"(_pred_bits_7) : "l"(vn_ptr + (long long)(32 + t_2) * vn_step + 0), "r"((int)(32 + t_2 < n_c)) : "memory");
-                            __nv_bfloat16 _bf16_7 = __ushort_as_bfloat16(_pred_bits_7);
-                            vn[32 + t_2] = __bfloat162float(_bf16_7);
+                            vn[32 + t_2] = *reinterpret_cast<const float*>(vn32_ptr + (long long)_min_6 * vn_step + 0);
                         }
                     }
                 } else {
                     #pragma unroll
                     for (int t_3 = 0; t_3 < 32; t_3++) {
                         {
-                            __nv_bfloat16 _bf16_8 = *reinterpret_cast<const __nv_bfloat16*>(vn_ptr + (long long)(32 + t_3) * vn_step + 0);
-                            vn[32 + t_3] = __bfloat162float(_bf16_8);
+                            vn[32 + t_3] = *reinterpret_cast<const float*>(vn32_ptr + (long long)(32 + t_3) * vn_step + 0);
                         }
                     }
                 }
@@ -795,62 +790,62 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                 for (int i6_0 = 0; i6_0 < 8; i6_0++) {
                     float keep_0 = ((lane_c / 16 % 2 != 0) ? ep[8 + i6_0] : ep[i6_0]);
                     float give_0 = ((lane_c / 16 % 2 != 0) ? ep[i6_0] : ep[8 + i6_0]);
-                    float _shfl_xor_sync_9 = __shfl_xor_sync(0xFFFFFFFF, give_0, 16);
-                    ep[i6_0] = keep_0 + _shfl_xor_sync_9;
+                    float _shfl_xor_sync_7 = __shfl_xor_sync(0xFFFFFFFF, give_0, 16);
+                    ep[i6_0] = keep_0 + _shfl_xor_sync_7;
                 }
                 #pragma unroll
                 for (int i6_1 = 0; i6_1 < 8; i6_1++) {
                     float keep_1 = ((lane_c / 16 % 2 != 0) ? ep[24 + i6_1] : ep[16 + i6_1]);
                     float give_1 = ((lane_c / 16 % 2 != 0) ? ep[16 + i6_1] : ep[24 + i6_1]);
-                    float _shfl_xor_sync_10 = __shfl_xor_sync(0xFFFFFFFF, give_1, 16);
-                    ep[16 + i6_1] = keep_1 + _shfl_xor_sync_10;
+                    float _shfl_xor_sync_8 = __shfl_xor_sync(0xFFFFFFFF, give_1, 16);
+                    ep[16 + i6_1] = keep_1 + _shfl_xor_sync_8;
                 }
                 #pragma unroll
                 for (int i6_2 = 0; i6_2 < 4; i6_2++) {
                     float keep_2 = ((lane_c / 8 % 2 != 0) ? ep[4 + i6_2] : ep[i6_2]);
                     float give_2 = ((lane_c / 8 % 2 != 0) ? ep[i6_2] : ep[4 + i6_2]);
-                    float _shfl_xor_sync_11 = __shfl_xor_sync(0xFFFFFFFF, give_2, 8);
-                    ep[i6_2] = keep_2 + _shfl_xor_sync_11;
+                    float _shfl_xor_sync_9 = __shfl_xor_sync(0xFFFFFFFF, give_2, 8);
+                    ep[i6_2] = keep_2 + _shfl_xor_sync_9;
                 }
                 #pragma unroll
                 for (int i6_3 = 0; i6_3 < 4; i6_3++) {
                     float keep_3 = ((lane_c / 8 % 2 != 0) ? ep[20 + i6_3] : ep[16 + i6_3]);
                     float give_3 = ((lane_c / 8 % 2 != 0) ? ep[16 + i6_3] : ep[20 + i6_3]);
-                    float _shfl_xor_sync_12 = __shfl_xor_sync(0xFFFFFFFF, give_3, 8);
-                    ep[16 + i6_3] = keep_3 + _shfl_xor_sync_12;
+                    float _shfl_xor_sync_10 = __shfl_xor_sync(0xFFFFFFFF, give_3, 8);
+                    ep[16 + i6_3] = keep_3 + _shfl_xor_sync_10;
                 }
                 #pragma unroll
                 for (int i6_4 = 0; i6_4 < 2; i6_4++) {
                     float keep_4 = ((lane_c / 4 % 2 != 0) ? ep[2 + i6_4] : ep[i6_4]);
                     float give_4 = ((lane_c / 4 % 2 != 0) ? ep[i6_4] : ep[2 + i6_4]);
-                    float _shfl_xor_sync_13 = __shfl_xor_sync(0xFFFFFFFF, give_4, 4);
-                    ep[i6_4] = keep_4 + _shfl_xor_sync_13;
+                    float _shfl_xor_sync_11 = __shfl_xor_sync(0xFFFFFFFF, give_4, 4);
+                    ep[i6_4] = keep_4 + _shfl_xor_sync_11;
                 }
                 #pragma unroll
                 for (int i6_5 = 0; i6_5 < 2; i6_5++) {
                     float keep_5 = ((lane_c / 4 % 2 != 0) ? ep[18 + i6_5] : ep[16 + i6_5]);
                     float give_5 = ((lane_c / 4 % 2 != 0) ? ep[16 + i6_5] : ep[18 + i6_5]);
-                    float _shfl_xor_sync_14 = __shfl_xor_sync(0xFFFFFFFF, give_5, 4);
-                    ep[16 + i6_5] = keep_5 + _shfl_xor_sync_14;
+                    float _shfl_xor_sync_12 = __shfl_xor_sync(0xFFFFFFFF, give_5, 4);
+                    ep[16 + i6_5] = keep_5 + _shfl_xor_sync_12;
                 }
                 #pragma unroll
                 for (int i6_6 = 0; i6_6 < 1; i6_6++) {
                     float keep_6 = ((lane_c / 2 % 2 != 0) ? ep[1 + i6_6] : ep[i6_6]);
                     float give_6 = ((lane_c / 2 % 2 != 0) ? ep[i6_6] : ep[1 + i6_6]);
-                    float _shfl_xor_sync_15 = __shfl_xor_sync(0xFFFFFFFF, give_6, 2);
-                    ep[i6_6] = keep_6 + _shfl_xor_sync_15;
+                    float _shfl_xor_sync_13 = __shfl_xor_sync(0xFFFFFFFF, give_6, 2);
+                    ep[i6_6] = keep_6 + _shfl_xor_sync_13;
                 }
                 #pragma unroll
                 for (int i6_7 = 0; i6_7 < 1; i6_7++) {
                     float keep_7 = ((lane_c / 2 % 2 != 0) ? ep[17 + i6_7] : ep[16 + i6_7]);
                     float give_7 = ((lane_c / 2 % 2 != 0) ? ep[16 + i6_7] : ep[17 + i6_7]);
-                    float _shfl_xor_sync_16 = __shfl_xor_sync(0xFFFFFFFF, give_7, 2);
-                    ep[16 + i6_7] = keep_7 + _shfl_xor_sync_16;
+                    float _shfl_xor_sync_14 = __shfl_xor_sync(0xFFFFFFFF, give_7, 2);
+                    ep[16 + i6_7] = keep_7 + _shfl_xor_sync_14;
                 }
-                float _shfl_xor_sync_17 = __shfl_xor_sync(0xFFFFFFFF, ep[0], 1);
-                ep[0] = ep[0] + _shfl_xor_sync_17;
-                float _shfl_xor_sync_18 = __shfl_xor_sync(0xFFFFFFFF, ep[16], 1);
-                ep[16] = ep[16] + _shfl_xor_sync_18;
+                float _shfl_xor_sync_15 = __shfl_xor_sync(0xFFFFFFFF, ep[0], 1);
+                ep[0] = ep[0] + _shfl_xor_sync_15;
+                float _shfl_xor_sync_16 = __shfl_xor_sync(0xFFFFFFFF, ep[16], 1);
+                ep[16] = ep[16] + _shfl_xor_sync_16;
                 if (lane_c % 2 == 0) {
                     s_ered[par * 256 + warp_c * 64 + lane_c / 2] = ep[0];
                     s_ered[par * 256 + warp_c * 64 + 16 + lane_c / 2] = ep[16];
@@ -869,62 +864,62 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                 for (int i6_8 = 0; i6_8 < 8; i6_8++) {
                     float keep_8 = ((lane_c / 16 % 2 != 0) ? ep[8 + i6_8] : ep[i6_8]);
                     float give_8 = ((lane_c / 16 % 2 != 0) ? ep[i6_8] : ep[8 + i6_8]);
-                    float _shfl_xor_sync_19 = __shfl_xor_sync(0xFFFFFFFF, give_8, 16);
-                    ep[i6_8] = keep_8 + _shfl_xor_sync_19;
+                    float _shfl_xor_sync_17 = __shfl_xor_sync(0xFFFFFFFF, give_8, 16);
+                    ep[i6_8] = keep_8 + _shfl_xor_sync_17;
                 }
                 #pragma unroll
                 for (int i6_9 = 0; i6_9 < 8; i6_9++) {
                     float keep_9 = ((lane_c / 16 % 2 != 0) ? ep[24 + i6_9] : ep[16 + i6_9]);
                     float give_9 = ((lane_c / 16 % 2 != 0) ? ep[16 + i6_9] : ep[24 + i6_9]);
-                    float _shfl_xor_sync_20 = __shfl_xor_sync(0xFFFFFFFF, give_9, 16);
-                    ep[16 + i6_9] = keep_9 + _shfl_xor_sync_20;
+                    float _shfl_xor_sync_18 = __shfl_xor_sync(0xFFFFFFFF, give_9, 16);
+                    ep[16 + i6_9] = keep_9 + _shfl_xor_sync_18;
                 }
                 #pragma unroll
                 for (int i6_10 = 0; i6_10 < 4; i6_10++) {
                     float keep_10 = ((lane_c / 8 % 2 != 0) ? ep[4 + i6_10] : ep[i6_10]);
                     float give_10 = ((lane_c / 8 % 2 != 0) ? ep[i6_10] : ep[4 + i6_10]);
-                    float _shfl_xor_sync_21 = __shfl_xor_sync(0xFFFFFFFF, give_10, 8);
-                    ep[i6_10] = keep_10 + _shfl_xor_sync_21;
+                    float _shfl_xor_sync_19 = __shfl_xor_sync(0xFFFFFFFF, give_10, 8);
+                    ep[i6_10] = keep_10 + _shfl_xor_sync_19;
                 }
                 #pragma unroll
                 for (int i6_11 = 0; i6_11 < 4; i6_11++) {
                     float keep_11 = ((lane_c / 8 % 2 != 0) ? ep[20 + i6_11] : ep[16 + i6_11]);
                     float give_11 = ((lane_c / 8 % 2 != 0) ? ep[16 + i6_11] : ep[20 + i6_11]);
-                    float _shfl_xor_sync_22 = __shfl_xor_sync(0xFFFFFFFF, give_11, 8);
-                    ep[16 + i6_11] = keep_11 + _shfl_xor_sync_22;
+                    float _shfl_xor_sync_20 = __shfl_xor_sync(0xFFFFFFFF, give_11, 8);
+                    ep[16 + i6_11] = keep_11 + _shfl_xor_sync_20;
                 }
                 #pragma unroll
                 for (int i6_12 = 0; i6_12 < 2; i6_12++) {
                     float keep_12 = ((lane_c / 4 % 2 != 0) ? ep[2 + i6_12] : ep[i6_12]);
                     float give_12 = ((lane_c / 4 % 2 != 0) ? ep[i6_12] : ep[2 + i6_12]);
-                    float _shfl_xor_sync_23 = __shfl_xor_sync(0xFFFFFFFF, give_12, 4);
-                    ep[i6_12] = keep_12 + _shfl_xor_sync_23;
+                    float _shfl_xor_sync_21 = __shfl_xor_sync(0xFFFFFFFF, give_12, 4);
+                    ep[i6_12] = keep_12 + _shfl_xor_sync_21;
                 }
                 #pragma unroll
                 for (int i6_13 = 0; i6_13 < 2; i6_13++) {
                     float keep_13 = ((lane_c / 4 % 2 != 0) ? ep[18 + i6_13] : ep[16 + i6_13]);
                     float give_13 = ((lane_c / 4 % 2 != 0) ? ep[16 + i6_13] : ep[18 + i6_13]);
-                    float _shfl_xor_sync_24 = __shfl_xor_sync(0xFFFFFFFF, give_13, 4);
-                    ep[16 + i6_13] = keep_13 + _shfl_xor_sync_24;
+                    float _shfl_xor_sync_22 = __shfl_xor_sync(0xFFFFFFFF, give_13, 4);
+                    ep[16 + i6_13] = keep_13 + _shfl_xor_sync_22;
                 }
                 #pragma unroll
                 for (int i6_14 = 0; i6_14 < 1; i6_14++) {
                     float keep_14 = ((lane_c / 2 % 2 != 0) ? ep[1 + i6_14] : ep[i6_14]);
                     float give_14 = ((lane_c / 2 % 2 != 0) ? ep[i6_14] : ep[1 + i6_14]);
-                    float _shfl_xor_sync_25 = __shfl_xor_sync(0xFFFFFFFF, give_14, 2);
-                    ep[i6_14] = keep_14 + _shfl_xor_sync_25;
+                    float _shfl_xor_sync_23 = __shfl_xor_sync(0xFFFFFFFF, give_14, 2);
+                    ep[i6_14] = keep_14 + _shfl_xor_sync_23;
                 }
                 #pragma unroll
                 for (int i6_15 = 0; i6_15 < 1; i6_15++) {
                     float keep_15 = ((lane_c / 2 % 2 != 0) ? ep[17 + i6_15] : ep[16 + i6_15]);
                     float give_15 = ((lane_c / 2 % 2 != 0) ? ep[16 + i6_15] : ep[17 + i6_15]);
-                    float _shfl_xor_sync_26 = __shfl_xor_sync(0xFFFFFFFF, give_15, 2);
-                    ep[16 + i6_15] = keep_15 + _shfl_xor_sync_26;
+                    float _shfl_xor_sync_24 = __shfl_xor_sync(0xFFFFFFFF, give_15, 2);
+                    ep[16 + i6_15] = keep_15 + _shfl_xor_sync_24;
                 }
-                float _shfl_xor_sync_27 = __shfl_xor_sync(0xFFFFFFFF, ep[0], 1);
-                ep[0] = ep[0] + _shfl_xor_sync_27;
-                float _shfl_xor_sync_28 = __shfl_xor_sync(0xFFFFFFFF, ep[16], 1);
-                ep[16] = ep[16] + _shfl_xor_sync_28;
+                float _shfl_xor_sync_25 = __shfl_xor_sync(0xFFFFFFFF, ep[0], 1);
+                ep[0] = ep[0] + _shfl_xor_sync_25;
+                float _shfl_xor_sync_26 = __shfl_xor_sync(0xFFFFFFFF, ep[16], 1);
+                ep[16] = ep[16] + _shfl_xor_sync_26;
                 if (lane_c % 2 == 0) {
                     s_ered[par * 256 + warp_c * 64 + 32 + lane_c / 2] = ep[0];
                     s_ered[par * 256 + warp_c * 64 + 48 + lane_c / 2] = ep[16];
@@ -938,8 +933,8 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
             }
             if (store_initial_state_grad != 0) {
                 if (is_first != 0) {
-                    int _max_29 = ((seq) > (0) ? (seq) : (0));
-                    long long out_base = ((long long)_max_29 * (long long)num_v_heads + (long long)hv) * 16384ll + (long long)vrow;
+                    int _max_27 = ((seq) > (0) ? (seq) : (0));
+                    long long out_base = ((long long)_max_27 * (long long)num_v_heads + (long long)hv) * 16384ll + (long long)vrow;
                     #pragma unroll
                     for (int blk3 = 0; blk3 < 8; blk3++) {
                         tmem_ld_x16(&init_row[0], ta_state + (unsigned int)(blk3 * 16));
@@ -1715,8 +1710,8 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                     asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" :: "l"(h + ((long long)(c_end_2 - 1 - j_1) * (long long)num_v_heads + (long long)hv_2) * 16384ll), "r"((uint32_t)(32768)) : "memory");
                 }
                 #pragma unroll
-                for (int e2 = 0; e2 < 4; e2++) {
-                    if (lane_l / 2 + e2 * 16 < n_l) { asm volatile("prefetch.global.L2 [%0];" :: "l"((uint64_t)(v_new + (((long long)(tok_l + lane_l / 2 + e2 * 16) * (long long)num_v_heads + (long long)hv_2) * 128ll + (long long)(lane_l % 2 * 64))))); }
+                for (int e2 = 0; e2 < 8; e2++) {
+                    if (lane_l / 4 + e2 * 8 < n_l) { asm volatile("prefetch.global.L2 [%0];" :: "l"((uint64_t)(vn32 + (((long long)(tok_l + lane_l / 4 + e2 * 8) * (long long)num_v_heads + (long long)hv_2) * 128ll + (long long)(lane_l % 4 * 32))))); }
                 }
                 #pragma unroll
                 for (int e3 = 0; e3 < 4; e3++) {

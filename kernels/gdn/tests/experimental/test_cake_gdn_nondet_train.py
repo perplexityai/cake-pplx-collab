@@ -515,15 +515,18 @@ def test_the_wy_stage_follows_the_architecture() -> None:
 def test_the_stages_that_read_v_by_rows_take_its_pitch() -> None:
     # wy_tc2, wy_bwd, the package tail and the fixed-order cluster tails read v in place through its token pitch in
     # heads (their last parameter); the FP32-partial cluster tails take v's token-row stride in elements; a pv_tf32
-    # or dvlo stage reads v as the stage it is named after
+    # or dvlo stage reads v as the stage it is named after; the vn32 rebuild reads v in place as well, its pitch
+    # before its u rounding word
     in_place = ("wy_tc2", "wy_bwd", "wy_bwd_bf16", "tail", "tail_bf16", "tail_g2", "tail_g2_bf16", "tail_g3",
                 "tail_g3_bf16")  # fmt: skip
     for stage in cake_jit.STAGES:
         args = cake_chain.LAUNCH_ARGS[stage]
         base = stage.removesuffix("_dvlo").removesuffix("_pv_tf32")
-        assert ("v_row_heads" in args) == (base in in_place), stage
+        assert ("v_row_heads" in args) == (base in in_place or stage == "vn32"), stage
         if base in in_place:
             assert args[-1] == "v_row_heads" and "v" in args, stage
+    vn32 = cake_chain.LAUNCH_ARGS["vn32"]
+    assert vn32[-2:] == ("v_row_heads", "round_u") and "v" in vn32
     for stage in cake_chain.F32X_TAILS:
         assert "v_row_stride" in cake_chain.LAUNCH_ARGS[stage]
 
@@ -10052,7 +10055,8 @@ def test_pv_tf32_runs_only_for_a_final_state_gradient(
 ) -> None:
     # PV_TF32 on against off, per call kind on one draw (BWD_PLAN off: the general path of every call): a call
     # without a final-state gradient makes the launches of the flag off (the 0.2.8 programs); a call with one launches
-    # the pv_tf32 scan and tail in place of the 0.2.8 ones and every other stage as the flag off does
+    # the pv_tf32 scan and tail in place of the 0.2.8 ones, the vn32 rebuild once ahead of the first pv_tf32 scan
+    # (none on the one-wave split's dvlo walks), and every other stage as the flag off does
     _pv_or_skip()
     heads, seq_lens = FWD_A_CASES[case]
     inputs = _inputs(seq_lens, heads, torch.float32, device, seed=41)
@@ -10069,11 +10073,19 @@ def test_pv_tf32_runs_only_for_a_final_state_gradient(
         swap = _pv_swap(off)
         if grad:
             stages = [entry[0] for entry in launched[True]]
-            assert stages == [swap.get(stage, stage) for stage in off], (kind, stages)
-            assert set(swap.values()) & set(stages), (kind, stages)
+            pv_scans = set(cake_chain.PV_TF32_SCANS.values())
+            scans = [i for i, stage in enumerate(stages) if stage in pv_scans]
+            rebuilds = [i for i, stage in enumerate(stages) if stage == "vn32"]
+            if scans:
+                assert len(rebuilds) == 1 and rebuilds[0] < scans[0], (kind, stages)
+            else:
+                assert not rebuilds, (kind, stages)
+            rest = [stage for stage in stages if stage != "vn32"]
+            assert rest == [swap.get(stage, stage) for stage in off], (kind, stages)
+            assert set(swap.values()) & set(rest), (kind, stages)
         else:
             assert launched[True] == launched[False], kind
-            twins = _pv_stages() | _lo_route_stages()
+            twins = _pv_stages() | _lo_route_stages() | {"vn32"}
             assert not twins & {e[0] for e in launched[True]}, kind
 
 
@@ -10142,8 +10154,8 @@ def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
     # On by default on every architecture of the package: each pv_tf32 stage is a stage of the registry with
     # one record per architecture (the pdl builds where the sibling is one), and its call site is its sibling's with
     # the FP32 dg state operands inserted (the scan's h, v_new, hdh32_out, e_out after dh_out, then raw k and its rstd,
-    # k_raw and rstd_k, with k's row count k_rows last; the tail's hdh32, e32 after dh) and dv2's low word dv2_lo after
-    # dv2
+    # k_raw and rstd_k, and the FP32 rebuild of v_new its e term reads, vn32, with k's row count k_rows last; the
+    # tail's hdh32, e32 after dh) and dv2's low word dv2_lo after dv2
     assert cake_chain.PV_TF32 is True and cake_chain.PV_TF32_ARCHS == ARCHES
     pairs = {**cake_chain.PV_TF32_SCANS, **cake_chain.PV_TF32_TAILS}
     assert set(pairs.values()) == {s for s in cake_jit.STAGES if s.endswith("_pv_tf32")}
@@ -10151,7 +10163,7 @@ def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
         assert pv == base + "_pv_tf32" and base in cake_jit.STAGES, (base, pv)
         assert (pv in PDL_STAGES) is (base in PDL_STAGES), pv
         extra = (
-            ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k")
+            ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k", "vn32")
             if base in cake_chain.PV_TF32_SCANS
             else ("hdh32", "e32")
         )
