@@ -167,9 +167,28 @@ The deterministic column-slab records (``bwd_slab``) and final-reduction records
   :func:`bwd_slab_atomic_program` appends ``_dxw`` to ``dynr`` where
   :func:`bwd_slab_dx_store` (the board's cell of
   ``BWD_SLAB_DX_STORE_OVERRIDES``: GB300 with 152 SMs at hidden 7168, from 385
-  to 512 and from 1024 to 1536 tokens) names ``"w3"``, then ``_sd0``, as
+  to 512 and from 641 to 1600 tokens) names ``"w3"``, then ``_sd0``, as
   :func:`bwd_slab_store_delay` (that board's cell of
   ``BWD_SLAB_STORE_DELAY_OVERRIDES``) names 0 ns in the same bands, also under
+  ``torch.use_deterministic_algorithms(True)``;
+* ``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168`` (sm_103a;
+  program key ``dynr_dxw_xrb_xfb_sd0``): the warp-3 dX-store record
+  ``dynr_dxw_sd0__h7168`` with its X stage released and consumed per box.  A
+  tile's X stage holds one box of 64 tokens by 64 columns per stream (four
+  boxes of 8192 bytes), into which the epilogue writes the tile's ``dX``.
+  Warp 3 commits the tile's 16 ``dX`` bulk stores as four groups, one per box
+  (its four stores, in the same issue order), waits until each group has read
+  its box and frees that box alone, so the load warp loads the next tile's X
+  into a box as soon as the stores of that box have read it.  Each box lands
+  on its own barrier: the MMA warp waits for boxes 0 and 1 before the ``dfn``
+  MMAs that read them and for boxes 2 and 3 before the others (the MMA order
+  is the same), and each epilogue warp waits for its own two boxes.  The
+  units, their MMAs and MMA order, the ``dX`` stores and every fold are
+  ``dynr_dxw_sd0``'s, so every output is the same bits.
+  :func:`bwd_slab_atomic_program` appends ``_xrb_xfb`` after ``_dxw`` where
+  :func:`bwd_slab_x_stage` (the board's cell of
+  ``BWD_SLAB_X_STAGE_OVERRIDES``: GB300 with 152 SMs at hidden 7168, from 1024
+  to 1536 tokens) names ``"box"``, also under
   ``torch.use_deterministic_algorithms(True)``;
 * ``cake_mhc_train_bwd_slab_fold__lpt__h7168`` (sm_100a; program key
   ``lpt``): the record ``dynr__h7168`` over the two-size chunks of
@@ -246,8 +265,10 @@ sm_100a / sm_103a also ship ``cake_mhc_train_fn_split_atomic__tv128_dep1__h7168`
 ``cake_mhc_train_bwd_slab_fold__lpt__h7168`` (by
 ``BWD_SLAB_LPT_OVERRIDES``), and sm_103a the warp-3 dX-store record
 ``cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168`` (by
-``BWD_SLAB_DX_STORE_OVERRIDES`` with ``BWD_SLAB_STORE_DELAY_OVERRIDES``); at
-5120 sm_100a also ships
+``BWD_SLAB_DX_STORE_OVERRIDES`` with ``BWD_SLAB_STORE_DELAY_OVERRIDES``) and
+its per-box X-stage record
+``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168`` (by
+``BWD_SLAB_X_STAGE_OVERRIDES``); at 5120 sm_100a also ships
 ``cake_mhc_train_fn_split_atomic__tv128_dep1__h5120`` (the ``_dep1`` chain)
 and the warp-3 arrival form
 ``cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3__h5120`` (by
@@ -359,12 +380,14 @@ backward does not), and ``_fs`` after ``_cf`` where
 ``dynr_late_cf`` token counts alone), and ``_dxw`` after ``dynr`` where
 :func:`bwd_slab_dx_store` names the warp-3 dX store
 (``BWD_SLAB_DX_STORE_OVERRIDES``, whose ``"w3"`` bands hold ``dynr`` token
-counts alone), and ``_sd<ns>`` last after a ``dynr``
+counts alone), and ``_xrb_xfb`` after ``_dxw`` where :func:`bwd_slab_x_stage`
+names the per-box X stage (``BWD_SLAB_X_STAGE_OVERRIDES``, whose ``"box"``
+bands hold ``dynr_dxw`` token counts alone), and ``_sd<ns>`` last after a ``dynr``
 program where :func:`bwd_slab_store_delay` names a dX-store delay
 (``BWD_SLAB_STORE_DELAY_OVERRIDES``, whose bands of 0 ns hold ``dynr``,
-``dynr_dxw`` and ``dynr_late_cf`` token counts alone); the
-backward fn split's chain is :func:`fn_split_bwd_program` where a form ships
-in both chains (``FN_SPLIT_CHAIN_OVERRIDES``); the residual
+``dynr_dxw``, ``dynr_dxw_xrb_xfb`` and ``dynr_late_cf`` token counts
+alone); the backward fn split's chain is :func:`fn_split_bwd_program`
+where a form ships in both chains (``FN_SPLIT_CHAIN_OVERRIDES``); the residual
 mixing's program of record is per architecture
 too (``FWD_FINISH_PROGRAM`` / :func:`fwd_finish_program`, its
 launch grid :func:`k4_grid_of_record`), and the token-owner band
@@ -391,7 +414,8 @@ also the ``_dep1`` split and the late draw ``dynr_late__h7168`` on sm_100a /
 sm_103a and its after-loop fold ``dynr_late_cf__h7168``, the copies
 ``dynr_sd0__h7168`` / ``dynr_late_cf_sd0__h7168`` without the dX-store delay
 and the two-size record ``lpt__h7168`` on sm_100a, the warp-3 dX-store record
-``dynr_dxw_sd0__h7168`` on sm_103a, at 5120 the ``_dep1``
+``dynr_dxw_sd0__h7168`` and its per-box X-stage record
+``dynr_dxw_xrb_xfb_sd0__h7168`` on sm_103a, at 5120 the ``_dep1``
 split and the warp-3 arrival form ``dynr_os_late_cf_w3__h5120`` on sm_100a),
 and (sm_107a) the
 reduction forms ``dynr__h<H>`` and ``dynr_os__h<H>`` of the
@@ -404,8 +428,9 @@ order ``BWD_SLAB_ORDER`` instead, and a board's cells of
 ``BWD_SLAB_LPT_OVERRIDES`` / ``BWD_SLAB_ORDER_OVERRIDES`` /
 ``BWD_SLAB_DRAW_OVERRIDES`` / ``BWD_SLAB_FOLD_AT_OVERRIDES`` /
 ``BWD_SLAB_ARRIVAL_OVERRIDES`` / ``BWD_SLAB_FIRST_UNIT_OVERRIDES`` /
-``BWD_SLAB_DX_STORE_OVERRIDES`` / ``BWD_SLAB_STORE_DELAY_OVERRIDES`` /
-``FN_SPLIT_CHAIN_OVERRIDES``, whose keys name the hidden size), and
+``BWD_SLAB_DX_STORE_OVERRIDES`` / ``BWD_SLAB_X_STAGE_OVERRIDES`` /
+``BWD_SLAB_STORE_DELAY_OVERRIDES`` / ``FN_SPLIT_CHAIN_OVERRIDES``, whose keys
+name the hidden size), and
 the workspace regions sized by the flattened token (``fnp``, ``fnTp``,
 ``dfn_slot``) are spelled in ``n = 4 H``.
 
@@ -8400,6 +8425,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dxw_xrb_xfb_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__dynr_late__h7168": {
         "arches": [
             "sm_100a",
@@ -11459,7 +11565,8 @@ MODULES: dict[str, dict[str, Any]] = {
 # ``BWD_SLAB_STORE_DELAY_OVERRIDES``), the latter then by the two-size record ``lpt``
 # (``BWD_SLAB_LPT_OVERRIDES``).  On sm_103a at 7168 ``dynr`` is followed by its warp-3
 # dX-store record without the dX-store delay (``_dxw_sd0``: ``BWD_SLAB_DX_STORE_OVERRIDES``
-# with ``BWD_SLAB_STORE_DELAY_OVERRIDES``).  On sm_100a
+# with ``BWD_SLAB_STORE_DELAY_OVERRIDES``), that by its per-box X-stage record
+# (``_dxw_xrb_xfb_sd0``: ``BWD_SLAB_X_STAGE_OVERRIDES``).  On sm_100a
 # at 5120 ``bwd_finish`` holds ``dynr_os`` followed by its warp-3 arrival record
 # (``_late_cf_w3``: ``BWD_SLAB_ARRIVAL_OVERRIDES``); ``bwd_finish_handoff`` does not hold
 # it (the handoff backward reads no arrival cell).  On sm_107a each
@@ -11793,6 +11900,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_fn_split_atomic__tv128_dep1__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_late__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h7168",
         ],
@@ -13304,18 +13412,43 @@ BWD_SLAB_FIRST_UNIT_OVERRIDES: dict[
 # and their boxes are the epilogue's, so the outputs are the same bits. bwd_slab_atomic_program appends "_dxw" to the
 # fold "dynr" in a "w3" band, before the delay's "_sd<ns>", with or without torch.use_deterministic_algorithms(True);
 # every "w3" band holds token counts where the program is "dynr" alone. The one cell holds GB300 (sm_103a with 152 SMs)
-# at hidden 7168: the warp-3 dX store from 385 to 512 tokens and from 1024 to 1536 (each band measured at both ends,
-# each no slower than dynr; 384 and 513 run dynr_late, 1023 and 1537 dynr). Other token counts, every other board and
-# hidden size and a call without an SM count issue the dX stores from the epilogue.
+# at hidden 7168: the warp-3 dX store from 385 to 512 tokens and from 641 to 1600 (each band measured at both ends,
+# each no slower than dynr; 384 and 513 run dynr_late, 640 and 1601 dynr), from 1024 to 1536 with the per-box X stage
+# of BWD_SLAB_X_STAGE_OVERRIDES. Other token counts, every other board and hidden size and a call without an SM count
+# issue the dX stores from the epilogue.
 BWD_SLAB_DX_STORE_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, str], ...]
 ] = {
     ("sm_103a", 152, 7168): (
         (384, "epi"),
         (512, "w3"),
-        (1023, "epi"),
-        (1536, "w3"),
+        (640, "epi"),
+        (1600, "w3"),
         (None, "epi"),
+    ),
+}
+# BWD_SLAB_X_STAGE_OVERRIDES: how the warp-3 dX-store fold hands on each tile's X stage per board (keys as
+# BWD_SLAB_DRAW_OVERRIDES) -> token-count bands of "tile" or "box", read by bwd_slab_x_stage at the device's SM count.
+# Every record but one hands on the X stage whole ("tile"): the tile's X lands on one barrier, and the stage is freed
+# once all of the tile's 16 dX stores have read it. The per-box X stage ("box"; the record
+# cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168, program key "dynr_dxw_xrb_xfb_sd0") is
+# dynr_dxw_sd0__h7168 with the stage's four X boxes (one per stream, 64 tokens by 64 columns) handed on one by one:
+# warp 3 commits the tile's dX stores as four groups, one per box, and frees each box once its own group has read it,
+# so the load warp refills a box without waiting for the others; each box lands on its own barrier, and the MMA warp
+# and each epilogue warp wait only for the boxes they read. The units, the MMAs and their order, the stores and every
+# fold are dynr_dxw_sd0's, so the outputs are the same bits. bwd_slab_atomic_program appends "_xrb_xfb" to the fold
+# "dynr_dxw" in a "box" band, before the delay's "_sd<ns>", with or without torch.use_deterministic_algorithms(True);
+# every "box" band holds token counts where the program is "dynr_dxw" alone. The one cell holds GB300 (sm_103a with
+# 152 SMs) at hidden 7168: the per-box X stage from 1024 to 1536 tokens (measured at 1024, 1280 and 1536, each no
+# slower than dynr_dxw_sd0; 1023 and 1537 run dynr_dxw_sd0). Other token counts, every other board and hidden size
+# and a call without an SM count hand on the X stage whole.
+BWD_SLAB_X_STAGE_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, str], ...]
+] = {
+    ("sm_103a", 152, 7168): (
+        (1023, "tile"),
+        (1536, "box"),
+        (None, "tile"),
     ),
 }
 # BWD_SLAB_STORE_DELAY_OVERRIDES: the column slab fold's dX-store delay per board (keys as BWD_SLAB_DRAW_OVERRIDES) ->
@@ -13324,18 +13457,19 @@ BWD_SLAB_DX_STORE_OVERRIDES: dict[
 # and dynr_late_cf__h7168 on sm_100a and for dynr__h7168 on sm_103a) after the tile's FP32 promotion, so that the
 # producer's refill loads of the stage the epilogue released reach the bulk-copy engine first. A delay names the
 # record's copy built with that delay (0 ns: the records cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168 and
-# __dynr_late_cf_sd0__h7168, program keys "dynr_sd0" / "dynr_late_cf_sd0", and the warp-3 dX-store record
-# __dynr_dxw_sd0__h7168, program key "dynr_dxw_sd0", which store at once). The delay changes no value, so the outputs
-# are the same bits. bwd_slab_atomic_program appends "_sd<ns>" as the last suffix to a fold of the dynamic form "dynr"
-# (never to an lpt or a reduction program) in a band of a delay, with or without
-# torch.use_deterministic_algorithms(True); every such band holds token counts where the program is "dynr",
-# "dynr_late_cf" or "dynr_dxw" alone. The B200 cell (sm_100a with
+# __dynr_late_cf_sd0__h7168, program keys "dynr_sd0" / "dynr_late_cf_sd0", the warp-3 dX-store record
+# __dynr_dxw_sd0__h7168, program key "dynr_dxw_sd0", and its per-box X-stage record __dynr_dxw_xrb_xfb_sd0__h7168,
+# program key "dynr_dxw_xrb_xfb_sd0", which store at once). The delay changes no value, so the outputs are the same
+# bits. bwd_slab_atomic_program appends "_sd<ns>" as the last suffix to a fold of the dynamic form "dynr" (never to an
+# lpt or a reduction program) in a band of a delay, with or without torch.use_deterministic_algorithms(True); every
+# such band holds token counts where the program is "dynr", "dynr_late_cf", "dynr_dxw" or "dynr_dxw_xrb_xfb" alone.
+# The B200 cell (sm_100a with
 # 148 SMs) at hidden 7168: 0 ns from 128 to 576 tokens (dynr_late_cf; measured at 128, 512 and 576, each no slower than
 # the record; below 128 is not measured) and from 4097 to 4160 (dynr; the copy measured no slower at 4033, 4096 and
 # 4160, and from 4033 to 4096 the two-size record of BWD_SLAB_LPT_OVERRIDES runs). The GB300 cell (sm_103a with 152
-# SMs) at hidden 7168: 0 ns in the two "w3" bands of its BWD_SLAB_DX_STORE_OVERRIDES cell, 385 to 512 and 1024 to 1536
-# tokens (dynr_dxw_sd0; sm_103a carries no dynr_sd0 record). Other token counts, every other board and hidden size and
-# a call without an SM count run the records' own delay.
+# SMs) at hidden 7168: 0 ns in the two "w3" bands of its BWD_SLAB_DX_STORE_OVERRIDES cell, 385 to 512 and 641 to 1600
+# tokens (dynr_dxw_sd0, from 1024 to 1536 dynr_dxw_xrb_xfb_sd0; sm_103a carries no dynr_sd0 record). Other token
+# counts, every other board and hidden size and a call without an SM count run the records' own delay.
 BWD_SLAB_STORE_DELAY_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, int | None], ...]
 ] = {
@@ -13349,8 +13483,8 @@ BWD_SLAB_STORE_DELAY_OVERRIDES: dict[
     ("sm_103a", 152, 7168): (
         (384, None),
         (512, 0),
-        (1023, None),
-        (1536, 0),
+        (640, None),
+        (1600, 0),
         (None, None),
     ),
 }
@@ -13995,6 +14129,23 @@ def bwd_slab_dx_store(
     return dx_store
 
 
+def bwd_slab_x_stage(
+    T, arch, hidden=HIDDEN, *, sm_count=None
+):  # -> how the warp-3 dX-store fold hands on each tile's X stage at T tokens: "tile" or "box" (the board's
+    # BWD_SLAB_X_STAGE_OVERRIDES cell; "tile" on every other board and without an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_X_STAGE_OVERRIDES, arch, sm_count, hidden)
+    if board is None:
+        return "tile"
+    key, bands = board
+    table = f"BWD_SLAB_X_STAGE_OVERRIDES[{key!r}]"
+    x_stage = _band(T, bands, table)
+    if x_stage not in ("tile", "box"):
+        raise ValueError(f"{table} names the X stage {x_stage!r}: 'tile' or 'box'")
+    return x_stage
+
+
 def bwd_slab_store_delay(
     T, arch, hidden=HIDDEN, *, sm_count=None
 ):  # -> the column slab fold's dX-store delay at T tokens: None (the record's own) or a delay in ns (the board's
@@ -14032,8 +14183,9 @@ def bwd_slab_atomic_program(
     # (at the device's SM count), then "_cf" where bwd_slab_fold_at is "cta_end" (the after-loop fold; its bands hold
     # "dynr_late" token counts alone); "_fs" appended to the after-loop fold "dynr_late_cf" where bwd_slab_first_unit is
     # "static", "_dxw" to the fold "dynr" where bwd_slab_dx_store is "w3" (the warp-3 dX store; its bands hold "dynr"
-    # token counts alone), and last "_sd<ns>" to a "dynr" fold where bwd_slab_store_delay names a delay (each at the
-    # device's SM count, with or without ``deterministic_algorithms``)
+    # token counts alone), "_xrb_xfb" to "dynr_dxw" where bwd_slab_x_stage is "box" (the per-box X stage; its bands
+    # hold "dynr_dxw" token counts alone), and last "_sd<ns>" to a "dynr" fold where bwd_slab_store_delay names a delay
+    # (each at the device's SM count, with or without ``deterministic_algorithms``)
     if hidden not in HIDDEN_SIZES:
         raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
     base = "dynr" if lpt_chunks(T, sm_count, arch, hidden=hidden) is None else "lpt"
@@ -14067,6 +14219,7 @@ def bwd_slab_atomic_program(
         and not late
         and bwd_slab_dx_store(T, arch, hidden, sm_count=sm_count) == "w3"
     )
+    xbox = dxw and bwd_slab_x_stage(T, arch, hidden, sm_count=sm_count) == "box"
     delay = (
         bwd_slab_store_delay(T, arch, hidden, sm_count=sm_count)
         if base == "dynr" and not red
@@ -14081,6 +14234,7 @@ def bwd_slab_atomic_program(
         + ("_w3" if w3 else "")
         + ("_fs" if fs else "")
         + ("_dxw" if dxw else "")
+        + ("_xrb_xfb" if xbox else "")
         + ("" if delay is None else f"_sd{delay}")
     )
 
@@ -14764,8 +14918,8 @@ def selected_modules(
     deterministic package's selection on every route but the column slab's,
     this package's column-slab rule at every hidden size, at the call's SM
     count: on sm_103a at 5120 / 7168, whose route holds the ``dynr__h<H>`` and
-    ``dynr_os__h<H>`` records (at 7168 also the late-draw and warp-3 dX-store
-    records below), the rule names one of these at every token
+    ``dynr_os__h<H>`` records (at 7168 also the late-draw, warp-3 dX-store and
+    per-box X-stage records below), the rule names one of these at every token
     count, and on sm_107a, whose route holds each fold record beside its
     reduction record (``dynr`` / ``dynr_red`` and ``dynr_os`` / ``dynr_os_red``
     at every hidden size), it names the reduction form unless ``deterministic_algorithms``
@@ -14790,7 +14944,9 @@ def selected_modules(
     on sm_103a at 7168 the route holds ``dynr`` beside its warp-3 dX-store
     record without the dX-store delay (``dynr_dxw_sd0``), which the rule names
     in the ``"w3"`` bands of ``BWD_SLAB_DX_STORE_OVERRIDES`` (the 0-ns bands of
-    that board's ``BWD_SLAB_STORE_DELAY_OVERRIDES`` cell);
+    that board's ``BWD_SLAB_STORE_DELAY_OVERRIDES`` cell), and that beside its
+    per-box X-stage record (``dynr_dxw_xrb_xfb_sd0``), which the rule names in
+    the ``"box"`` bands of ``BWD_SLAB_X_STAGE_OVERRIDES``;
     the fn split of ``bwd_finish`` is one
     record per architecture and hidden size, except on sm_100a at every hidden
     size and on sm_103a at 4096 and 7168: there the route holds the ``_dep`` and
@@ -14802,6 +14958,7 @@ def selected_modules(
     ``BWD_SLAB_ORDER_OVERRIDES``, ``BWD_SLAB_DRAW_OVERRIDES``,
     ``BWD_SLAB_FOLD_AT_OVERRIDES``, ``BWD_SLAB_ARRIVAL_OVERRIDES``,
     ``BWD_SLAB_FIRST_UNIT_OVERRIDES``, ``BWD_SLAB_DX_STORE_OVERRIDES``,
+    ``BWD_SLAB_X_STAGE_OVERRIDES``,
     ``BWD_SLAB_STORE_DELAY_OVERRIDES``) has no record on the route is a
     ``ValueError``, never a backward without the column slab.  With
     ``accumulation="fp32x2"`` (:func:`check_accumulation`) the records of the
@@ -15370,6 +15527,7 @@ __all__ = [
     "BWD_SLAB_ARRIVAL_KINDS",
     "BWD_SLAB_FIRST_UNIT_OVERRIDES",
     "BWD_SLAB_DX_STORE_OVERRIDES",
+    "BWD_SLAB_X_STAGE_OVERRIDES",
     "BWD_SLAB_STORE_DELAY_OVERRIDES",
     "FN_SPLIT_CHAIN_OVERRIDES",
     "BWD_TOKEN_BANDS",
@@ -15409,6 +15567,7 @@ __all__ = [
     "bwd_slab_fold_at",
     "bwd_slab_order",
     "bwd_slab_store_delay",
+    "bwd_slab_x_stage",
     "bwd_token_program",
     "device_arch",
     "enable_pdl",
