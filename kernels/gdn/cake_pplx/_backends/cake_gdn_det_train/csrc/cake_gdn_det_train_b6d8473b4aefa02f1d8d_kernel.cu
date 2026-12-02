@@ -199,6 +199,22 @@ __device__ __forceinline__ void tcgen05_commit_leader(
 }
 
 
+
+__device__ __forceinline__ unsigned int __as_u32(float v) {
+    unsigned int u;
+    asm("mov.b32 %0, %1;" : "=r"(u) : "f"(v));
+    return u;
+}
+__device__ __forceinline__ unsigned int __as_u32(__nv_bfloat162 v) {
+    return *reinterpret_cast<const unsigned int*>(&v);
+}
+__device__ __forceinline__ unsigned int __as_u32(unsigned int v) { return v; }
+__device__ __forceinline__ unsigned int __as_u32(int v) {
+    unsigned int u;
+    asm("mov.b32 %0, %1;" : "=r"(u) : "r"(v));
+    return u;
+}
+
 extern "C" {
 
 __global__ __launch_bounds__(384, LAUNCH_MIN_BLOCKS) void
@@ -2152,26 +2168,42 @@ kernel_cake_gdn_det_train_b6d8473b4aefa02f1d8d(const __grid_constant__ CUtensorM
                     }
                     long long rs_at = (long long)row_w * (long long)num_heads + (long long)hq_s;
                     float rs = rstd_k[rs_at];
-                    unsigned int keep = 4294967295u;
+                    unsigned int km = 4294959104u;
                     if (tid_s >= n_w) {
-                        keep = 0;
+                        km = 0;
                     }
                     #pragma unroll
                     for (int c8 = 0; c8 < 16; c8++) {
-                        kf[0] = __uint_as_float(hold[c8 * 4] << 16) * rs;
-                        kf[1] = __uint_as_float(hold[c8 * 4] & 4294901760u) * rs;
-                        kf[2] = __uint_as_float(hold[c8 * 4 + 1] << 16) * rs;
-                        kf[3] = __uint_as_float(hold[c8 * 4 + 1] & 4294901760u) * rs;
-                        kf[4] = __uint_as_float(hold[c8 * 4 + 2] << 16) * rs;
-                        kf[5] = __uint_as_float(hold[c8 * 4 + 2] & 4294901760u) * rs;
-                        kf[6] = __uint_as_float(hold[c8 * 4 + 3] << 16) * rs;
-                        kf[7] = __uint_as_float(hold[c8 * 4 + 3] & 4294901760u) * rs;
+                        kf[0] = __uint_as_float(hold[c8 * 4] << 16);
+                        kf[1] = __uint_as_float(hold[c8 * 4] & 4294901760u);
+                        kf[2] = __uint_as_float(hold[c8 * 4 + 1] << 16);
+                        kf[3] = __uint_as_float(hold[c8 * 4 + 1] & 4294901760u);
+                        kf[4] = __uint_as_float(hold[c8 * 4 + 2] << 16);
+                        kf[5] = __uint_as_float(hold[c8 * 4 + 2] & 4294901760u);
+                        kf[6] = __uint_as_float(hold[c8 * 4 + 3] << 16);
+                        kf[7] = __uint_as_float(hold[c8 * 4 + 3] & 4294901760u);
+                        const float2 _scale2_3 = {rs, rs};
                         #pragma unroll
-                        for (int _lp = 0; _lp < 8; _lp++) {
-                            asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(kt[_lp]) : "f"(kf[_lp + 0]));
-                        }
-                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)(c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 ^ (c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 >> 7 & 7) << 4))), "r"(kt[0] & keep), "r"(kt[1] & keep), "r"(kt[2] & keep), "r"(kt[3] & keep) : "memory");
-                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 ^ ((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 >> 7 & 7) << 4))), "r"(kt[4] & keep), "r"(kt[5] & keep), "r"(kt[6] & keep), "r"(kt[7] & keep) : "memory");
+                        for (int _ls = 0; _ls < 4; _ls++)
+                            mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(kf)[_ls], _scale2_3);
+                        unsigned int ku_0 = __as_u32(kf[0]);
+                        kt[0] = ((kf[0] != kf[0]) ? ku_0 : ku_0 + 4096) & km;
+                        unsigned int ku_1 = __as_u32(kf[1]);
+                        kt[1] = ((kf[1] != kf[1]) ? ku_1 : ku_1 + 4096) & km;
+                        unsigned int ku_2 = __as_u32(kf[2]);
+                        kt[2] = ((kf[2] != kf[2]) ? ku_2 : ku_2 + 4096) & km;
+                        unsigned int ku_3 = __as_u32(kf[3]);
+                        kt[3] = ((kf[3] != kf[3]) ? ku_3 : ku_3 + 4096) & km;
+                        unsigned int ku_4 = __as_u32(kf[4]);
+                        kt[4] = ((kf[4] != kf[4]) ? ku_4 : ku_4 + 4096) & km;
+                        unsigned int ku_5 = __as_u32(kf[5]);
+                        kt[5] = ((kf[5] != kf[5]) ? ku_5 : ku_5 + 4096) & km;
+                        unsigned int ku_6 = __as_u32(kf[6]);
+                        kt[6] = ((kf[6] != kf[6]) ? ku_6 : ku_6 + 4096) & km;
+                        unsigned int ku_7 = __as_u32(kf[7]);
+                        kt[7] = ((kf[7] != kf[7]) ? ku_7 : ku_7 + 4096) & km;
+                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)(c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 ^ (c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 >> 7 & 7) << 4))), "r"(kt[0]), "r"(kt[1]), "r"(kt[2]), "r"(kt[3]) : "memory");
+                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 ^ ((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 >> 7 & 7) << 4))), "r"(kt[4]), "r"(kt[5]), "r"(kt[6]), "r"(kt[7]) : "memory");
                     }
                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
                     mbarrier_arrive(kn32_full_addr);
