@@ -21,10 +21,11 @@ and SM107.  The package promises bits: for the same inputs, shape, mask and scal
 
 Without a device: the registry (the deterministic records of the preprocess and the two main kernels, their argument
 plans with the turn words, the work ticket and the ticket sections; the postprocess and one-launch records of the
-non-deterministic package), the routing table and its host sequences, the route of a call (``variant`` and
-``fused_record`` are the non-deterministic package's without its split route), the release-form rule of the 1-CTA
-main kernel, the ticket sections (``det_sections``), the workspace sizes, the stage launchers' positional launch of
-every record (the FFI arguments and grid), the build manifest, and no environment read.
+non-deterministic package), the routing table and its host sequences, the route of a call (on ``sm_100a`` and
+``sm_107a`` ``variant`` and ``fused_record`` are the non-deterministic package's without its split route; on
+``sm_103a`` they give each call of a list measured on GB300 its measured route), the release bands of the 1-CTA main
+kernel, the ticket sections (``det_sections``), the workspace sizes, the stage launchers' positional launch of every
+record (the FFI arguments and grid), the build manifest, and no environment read.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route; the bits of every route the same over twenty calls in one process and in a
@@ -41,6 +42,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -67,6 +69,10 @@ PACKAGE_IMPORT = cake_jit.PACKAGE
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 STAGES = ("bwd_pre", "bwd_main", "bwd_post", "bwd_fused")
 HEAD_DIMS = (128, 64)
+# The architectures whose route tables are the non-deterministic package's without its split route.
+NONDET_TABLE_ARCHES = ("sm_100a", "sm_107a")
+# The SM count of GB300, the device of the ``sm_103a`` measurements.
+GB300_SMS = 152
 # (head dim, causal, pair) of every variant of RECORD_OF, in its order.
 VARIANTS = (
     (128, False, False),
@@ -224,16 +230,149 @@ def _calls():
                 yield B, H, Sq, Skv
 
 
+# Calls measured on GB300 (152 SMs) whose measured route is the route of the ``sm_103a`` tables, inside and next to the
+# bounds of their regions and release bands: (B, H, Sq, Skv, D, causal, route), the route one of ``fused`` (the
+# one-launch route), ``pair``, ``1cta`` (the 1-CTA immediate form) and ``delayed`` (the 1-CTA delayed form).
+SM103A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
+    (1, 1, 128, 256, 128, False, "fused"),
+    (1, 1, 128, 1024, 128, False, "fused"),
+    (1, 1, 128, 1152, 128, False, "fused"),
+    (1, 1, 128, 4096, 128, False, "fused"),
+    (1, 1, 128, 8448, 128, False, "fused"),
+    (1, 1, 128, 8576, 128, False, "fused"),
+    (1, 1, 128, 16512, 128, False, "fused"),
+    (1, 1, 768, 768, 128, False, "fused"),
+    (1, 1, 1024, 128, 128, False, "fused"),
+    (1, 1, 1024, 1024, 128, False, "fused"),
+    (1, 1, 1024, 1152, 128, False, "fused"),
+    (1, 1, 1152, 128, 128, False, "fused"),
+    (1, 1, 1152, 1024, 128, False, "fused"),
+    (1, 1, 1792, 1792, 128, False, "fused"),
+    (1, 1, 2048, 2048, 128, False, "fused"),
+    (1, 1, 2048, 4096, 128, False, "fused"),
+    (1, 1, 16384, 128, 128, False, "fused"),
+    (1, 1, 16384, 256, 128, False, "fused"),
+    (1, 1, 16384, 8448, 128, False, "fused"),
+    (1, 1, 16384, 8576, 128, False, "fused"),
+    (1, 1, 16384, 16384, 128, False, "fused"),
+    (1, 1, 16384, 16512, 128, False, "fused"),
+    (1, 1, 16512, 128, 128, False, "fused"),
+    (1, 1, 16512, 8448, 128, False, "fused"),
+    (1, 1, 16512, 16384, 128, False, "fused"),
+    (1, 2, 128, 3840, 128, False, "fused"),
+    (1, 2, 128, 4096, 128, False, "fused"),
+    (1, 2, 1920, 4096, 128, False, "fused"),
+    (1, 2, 2048, 3840, 128, False, "fused"),
+    (1, 2, 2048, 4096, 128, False, "fused"),
+    (1, 2, 2048, 8192, 128, False, "fused"),
+    (1, 2, 2048, 8448, 128, False, "fused"),
+    (1, 2, 8192, 8448, 128, False, "fused"),
+    (1, 2, 16384, 128, 128, False, "fused"),
+    (1, 3, 16384, 128, 128, False, "fused"),
+    (1, 33, 1024, 1024, 128, False, "fused"),
+    (1, 58, 128, 1024, 128, False, "fused"),
+    (1, 58, 1024, 128, 128, False, "fused"),
+    (1, 128, 128, 128, 128, False, "fused"),
+    (2, 72, 128, 128, 128, False, "fused"),
+    (2, 96, 128, 128, 128, False, "fused"),
+    (2, 97, 128, 128, 128, False, "fused"),
+    (3, 43, 128, 128, 128, False, "fused"),
+    (3, 88, 128, 128, 128, False, "fused"),
+    (5, 29, 128, 128, 128, False, "fused"),
+    (1, 1, 128, 128, 128, True, "fused"),
+    (1, 1, 256, 256, 128, True, "fused"),
+    (1, 1, 384, 384, 128, True, "fused"),
+    (1, 1, 2048, 2048, 128, True, "fused"),
+    (1, 1, 2176, 2176, 128, True, "fused"),
+    (1, 1, 3840, 3840, 128, True, "fused"),
+    (1, 1, 4096, 4096, 128, True, "fused"),
+    (1, 1, 16256, 16256, 128, True, "fused"),
+    (1, 1, 16384, 16384, 128, True, "fused"),
+    (1, 1, 16512, 16512, 128, True, "fused"),
+    (1, 2, 16384, 16384, 128, True, "fused"),
+    (1, 17, 2048, 2048, 128, True, "fused"),
+    (2, 65, 128, 128, 128, True, "fused"),
+    (3, 43, 128, 128, 128, True, "fused"),
+    (3, 91, 128, 128, 128, True, "fused"),
+    (4, 68, 128, 128, 128, True, "fused"),
+    (4, 114, 128, 128, 128, True, "fused"),
+    (8, 76, 256, 256, 128, True, "fused"),
+    (8, 152, 128, 128, 128, True, "fused"),
+    (1, 1, 128, 4096, 64, False, "fused"),
+    (1, 1, 128, 4224, 64, False, "fused"),
+    (1, 1, 128, 16512, 64, False, "fused"),
+    (1, 1, 4096, 128, 64, False, "fused"),
+    (1, 1, 4096, 4096, 64, False, "fused"),
+    (1, 1, 4096, 4224, 64, False, "fused"),
+    (1, 1, 4224, 128, 64, False, "fused"),
+    (1, 1, 4224, 4096, 64, False, "fused"),
+    (1, 1, 16512, 128, 64, False, "fused"),
+    (1, 1, 16512, 16512, 64, False, "fused"),
+    (1, 8, 4096, 4096, 64, False, "fused"),
+    (1, 16, 128, 4096, 64, False, "fused"),
+    (1, 16, 4096, 128, 64, False, "fused"),
+    (2, 65, 128, 128, 64, False, "fused"),
+    (3, 43, 128, 128, 64, False, "fused"),
+    (3, 88, 128, 128, 64, False, "fused"),
+    (1, 1, 16512, 16512, 64, True, "fused"),
+    (1, 2, 16512, 16512, 64, True, "fused"),
+    (1, 128, 256, 256, 64, True, "fused"),
+    (3, 128, 128, 128, 64, True, "fused"),
+    (1, 2, 16384, 8448, 128, False, "pair"),
+    (1, 2, 16384, 16384, 128, False, "pair"),
+    (1, 34, 16384, 16384, 128, False, "pair"),
+    (1, 64, 1792, 1792, 128, False, "pair"),
+    (1, 64, 2048, 1024, 128, False, "pair"),
+    (1, 64, 3584, 1792, 128, False, "pair"),
+    (1, 128, 1024, 1024, 128, False, "pair"),
+    (1, 128, 1792, 1792, 128, False, "pair"),
+    (1, 128, 2048, 1024, 128, False, "pair"),
+    (1, 128, 3584, 1792, 128, False, "pair"),
+    (2, 128, 2048, 2048, 128, False, "pair"),
+    (2, 128, 2048, 4096, 128, False, "pair"),
+    (2, 128, 2048, 8192, 128, False, "pair"),
+    (2, 128, 8192, 8448, 128, False, "pair"),
+    (2, 128, 8192, 16384, 128, False, "pair"),
+    (2, 128, 16384, 16384, 128, False, "pair"),
+    (3, 85, 16384, 16384, 128, False, "pair"),
+    (1, 3, 16384, 16384, 128, True, "pair"),
+    (2, 128, 4096, 4096, 128, True, "pair"),
+    (2, 128, 16384, 16384, 128, True, "pair"),
+    (4, 114, 128, 128, 128, False, "1cta"),
+    (1, 2, 16512, 16512, 64, False, "1cta"),
+    (1, 9, 4096, 4096, 64, False, "1cta"),
+    (8, 76, 128, 128, 64, False, "1cta"),
+    (1, 192, 1024, 1024, 128, False, "delayed"),
+    (2, 127, 1024, 1024, 128, False, "delayed"),
+    (2, 128, 1024, 1024, 128, False, "delayed"),
+    (3, 51, 384, 384, 128, False, "delayed"),
+    (4, 32, 8320, 8320, 128, False, "delayed"),
+    (1, 32, 8320, 8320, 128, True, "delayed"),
+    (8, 32, 8192, 8192, 64, False, "delayed"),
+    (8, 32, 8192, 8192, 64, True, "delayed"),
+)
+
+
+def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool, sms: int) -> str:
+    """The route of a call by ``fused_record`` and ``variant``: ``fused``, ``pair``, ``1cta`` or ``delayed``."""
+    if cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal) is not None:
+        return "fused"
+    key = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch, sms=sms)
+    if key[2]:
+        return "pair"
+    return "delayed" if len(key) == 4 else "1cta"
+
+
 @pytest.mark.cpu_only
 def test_the_route_of_a_call_is_the_nondet_route_without_the_split(monkeypatch) -> None:
-    """``fused_record`` and ``variant`` give every call the route of the non-deterministic package's tables with no
-    split piece (``QSPLIT_REGION`` empty): the same one-launch record, else the same 1-CTA or pair variant.  A call the
-    non-deterministic package splits takes the det one-launch route where its region holds it, else the pair or 1-CTA
-    route."""
+    """On ``sm_100a`` and ``sm_107a`` ``fused_record`` and ``variant`` give every call the route of the
+    non-deterministic package's tables with no split piece (``QSPLIT_REGION`` empty): the same one-launch record, else
+    the same 1-CTA or pair variant.  A call the non-deterministic package splits takes the det one-launch route where
+    its region holds it, else the pair or 1-CTA route."""
     monkeypatch.setattr(nondet_jit, "QSPLIT_REGION", {})
     sms = 10**6  # one wave: the release-form rule keeps the immediate form
     count = 0
-    for arch in ARCHES:
+    for arch in NONDET_TABLE_ARCHES:
         for D in HEAD_DIMS:
             for causal in (False, True):
                 for B, H, Sq, Skv in _calls():
@@ -250,45 +389,75 @@ def test_the_route_of_a_call_is_the_nondet_route_without_the_split(monkeypatch) 
 
 
 @pytest.mark.cpu_only
-def test_the_release_form_rule(monkeypatch) -> None:
-    """A 1-CTA call of a (head dim, causal) with a delayed-form key in ``RECORD_OF`` takes it exactly when its main
-    grid ``(Skv / 128, H, B)`` holds more CTAs than ``DELAYED_RELEASE_WAVES`` waves of resident CTAs; the pair route
-    and the variants without a delayed form keep their keys."""
-    assert cake_jit.MAIN_CTAS_PER_SM >= 1 and cake_jit.DELAYED_RELEASE_WAVES >= 1
-    monkeypatch.setattr(cake_jit, "DELAYED", frozenset({(128, False)}))
-    sms = 148
-    limit = cake_jit.DELAYED_RELEASE_WAVES * cake_jit.MAIN_CTAS_PER_SM * sms
-    for B, H, S in ((1, 1, 1024), (1, 18, 8192), (1, 19, 8192), (2, 8, 8192), (4, 32, 8192)):
-        monkeypatch.setitem(cake_jit.PAIR_REGIONS, "sm_103a", {False: (), True: ()})
-        monkeypatch.setitem(cake_jit.PAIR_LEAST, "sm_103a", {False: None, True: None})
-        got = cake_jit.variant(128, False, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch="sm_103a", sms=sms)
-        ctas = B * H * (S // cake_jit.BLOCK)
-        assert got == ((128, False, False, "delayed") if ctas > limit else (128, False, False)), (B, H, S, got)
-        assert cake_jit.variant(128, True, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch="sm_103a", sms=sms) == (
-            128,
-            True,
-            False,
-        )
-    assert cake_jit.delayed_release(1, 1, (limit + 1) * cake_jit.BLOCK, sms)
-    assert not cake_jit.delayed_release(1, 1, limit * cake_jit.BLOCK, sms)
+def test_the_sm_103a_route_of_a_measured_call_is_its_measured_route() -> None:
+    """On ``sm_103a`` (GB300, 152 SMs) ``fused_record`` and ``variant`` give each call of ``SM103A_ROUTES`` the route
+    its measurement picked: the one-launch, pair, 1-CTA immediate and 1-CTA delayed routes, inside and next to the
+    bounds of the ``sm_103a`` regions and release bands."""
+    for B, H, Sq, Skv, D, causal, route in SM103A_ROUTES:
+        got = _route_name("sm_103a", B, H, Sq, Skv, D, causal, GB300_SMS)
+        assert got == route, (B, H, Sq, Skv, D, causal, got)
+    assert {route for *_, route in SM103A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
 
 
 @pytest.mark.cpu_only
-def test_each_one_cta_variant_takes_its_delayed_form_beyond_one_wave(monkeypatch) -> None:
-    """Head dimension 128 and 64, non-causal and causal: a 1-CTA call whose main grid holds more than one wave of
-    resident CTAs takes the variant's delayed form; a call of one wave or less takes the immediate form."""
+def test_the_release_form_rule(monkeypatch) -> None:
+    """A 1-CTA call of a (head dim, causal) with a delayed-form key in ``RECORD_OF`` takes it exactly when its main
+    grid ``(Skv / 128, H, B)`` holds more than ``least`` and at most ``most`` waves of resident CTAs, ``(least, most)``
+    the ``RELEASE_WAVES`` band of its architecture, head dim and mask (``most`` None bounds nothing); a ``(arch, D,
+    causal)`` entry comes before the ``(arch, D)`` entry; the pair route and the variants without a delayed form keep
+    their keys."""
+    assert cake_jit.MAIN_CTAS_PER_SM >= 1
+    for arch in ARCHES:
+        for D in HEAD_DIMS:
+            for causal in (False, True):
+                least, most = cake_jit.release_band(arch, D, causal)
+                assert least >= 1 and (most is None or most > least), (arch, D, causal, least, most)
+    monkeypatch.setattr(cake_jit, "DELAYED", frozenset({(128, False)}))
+    monkeypatch.setattr(cake_jit, "RELEASE_WAVES", {("sm_103a", 128): (2, 5)})
+    monkeypatch.setitem(cake_jit.PAIR_REGIONS, "sm_103a", {False: (), True: ()})
+    monkeypatch.setitem(cake_jit.PAIR_LEAST, "sm_103a", {False: None, True: None})
     sms = 148
-    limit = cake_jit.DELAYED_RELEASE_WAVES * cake_jit.MAIN_CTAS_PER_SM * sms
+    wave = cake_jit.MAIN_CTAS_PER_SM * sms
+    forms = set()
+    for B, H, S in ((1, 1, 1024), (1, 4, 8192), (1, 5, 8192), (1, 11, 8192), (1, 12, 8192), (4, 32, 8192)):
+        got = cake_jit.variant(128, False, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch="sm_103a", sms=sms)
+        ctas = B * H * (S // cake_jit.BLOCK)
+        want = (128, False, False, "delayed") if 2 * wave < ctas <= 5 * wave else (128, False, False)
+        assert got == want, (B, H, S, got)
+        forms.add(len(got))
+        masked = cake_jit.variant(128, True, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch="sm_103a", sms=sms)
+        assert masked == (128, True, False), (B, H, S, masked)
+    assert forms == {3, 4}
+    for ctas, delayed in ((2 * wave, False), (2 * wave + 1, True), (5 * wave, True), (5 * wave + 1, False)):
+        assert cake_jit.delayed_release("sm_103a", 128, False, 1, 1, ctas * cake_jit.BLOCK, sms) == delayed, ctas
+    monkeypatch.setitem(cake_jit.RELEASE_WAVES, ("sm_103a", 128, True), (1, None))
+    assert cake_jit.release_band("sm_103a", 128, True) == (1, None)
+    assert cake_jit.release_band("sm_103a", 128, False) == (2, 5)
+    assert cake_jit.delayed_release("sm_103a", 128, True, 1, 1, 10**4 * wave * cake_jit.BLOCK, sms)
+
+
+@pytest.mark.cpu_only
+def test_each_one_cta_variant_takes_its_delayed_form_inside_its_release_band(monkeypatch) -> None:
+    """Head dimension 128 and 64, non-causal and causal, on every architecture: a 1-CTA call whose main grid holds
+    more than ``least`` and at most ``most`` waves of resident CTAs (the variant's ``release_band``) takes the
+    variant's delayed form; a call of ``least`` waves or fewer, or of more than ``most`` waves, takes the immediate
+    form."""
+    sms = GB300_SMS
+    wave = cake_jit.MAIN_CTAS_PER_SM * sms
     S = 1024
     blocks = S // cake_jit.BLOCK
     for arch in ARCHES:
         monkeypatch.setitem(cake_jit.PAIR_REGIONS, arch, {False: (), True: ()})
         monkeypatch.setitem(cake_jit.PAIR_LEAST, arch, {False: None, True: None})
         for D, causal, pair, form in DELAYED_VARIANTS:
-            for heads, want in ((limit // blocks, (D, causal, pair)), (limit // blocks + 1, (D, causal, pair, form))):
-                got = cake_jit.variant(
-                    D, causal, batch=1, heads=heads, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms
-                )
+            least, most = cake_jit.release_band(arch, D, causal)
+            low = math.floor(least * wave) // blocks
+            cases = [(low, (D, causal, pair)), (low + 1, (D, causal, pair, form))]
+            if most is not None:
+                high = math.floor(most * wave) // blocks
+                cases += [(high, (D, causal, pair, form)), (high + 1, (D, causal, pair))]
+            for heads, want in cases:
+                got = cake_jit.variant(D, causal, batch=1, heads=heads, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms)
                 assert got == want, (arch, D, causal, heads, got)
 
 
@@ -362,8 +531,19 @@ def test_stage_launchers_pass_the_registry_arguments_positionally(D, causal, pai
         pre, out=q, dout=q, lse=lse, lse_log2=rows, dpsum=rows, dq_accum=acc, dq_turn=turn, dq_ticket=ticket
     )
     cake_backend.launch_bwd_main(
-        main, q=q, k=q, v=q, dout=q, lse_log2=rows, dpsum=rows, dq_accum=acc, dq_turn=turn, dq_ticket=ticket, dk=q,
-        dv=q, softmax_scale=0.125,
+        main,
+        q=q,
+        k=q,
+        v=q,
+        dout=q,
+        lse_log2=rows,
+        dpsum=rows,
+        dq_accum=acc,
+        dq_turn=turn,
+        dq_ticket=ticket,
+        dk=q,
+        dv=q,
+        softmax_scale=0.125,
     )
     cake_backend.launch_bwd_post(post, dq_accum=acc, dq=q, softmax_scale=0.125)
     assert [name for name, _ in calls] == [pre, main, post]
@@ -638,9 +818,8 @@ def test_the_bits_on_a_side_stream_and_in_a_graph_replay(D, causal, pair, case, 
     _same_bits(want, _bits(b), "second stream")
     _call(x, causal)  # warm the libraries before the capture
     graph = torch.cuda.CUDAGraph()
-    with torch.cuda.stream(side):
-        with torch.cuda.graph(graph, stream=side):
-            captured = _call(x, causal)
+    with torch.cuda.stream(side), torch.cuda.graph(graph, stream=side):
+        captured = _call(x, causal)
     for i in range(3):
         graph.replay()
         torch.cuda.synchronize(device)
@@ -671,7 +850,13 @@ def test_one_turn_workspace_serves_calls_one_after_another(D, causal, pair, case
     want = _bits(_call(x, causal))
     arch = cake_backend.device_arch(device.index)
     variant = cake_jit.variant(
-        D, causal, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.kv, arch=arch,
+        D,
+        causal,
+        batch=case.B,
+        heads=case.H,
+        seqlen_q=case.S,
+        seqlen_kv=case.kv,
+        arch=arch,
         sms=cake_backend.device_sms(device.index),
     )
     found = cake_backend._sequence(variant, arch)
@@ -683,8 +868,23 @@ def test_one_turn_workspace_serves_calls_one_after_another(D, causal, pair, case
     for i in range(REPEATS):
         dq, dk, dv = (torch.empty_like(t) for t in (x.q, x.k, x.v))
         found[2](
-            x.q, x.k, x.v, x.out, x.lse, x.dout, dq, dk, dv, lse_log2, dpsum, dq_accum, dq_turn, dq_ticket,
-            x.softmax_scale, scale_log2, *sections,
+            x.q,
+            x.k,
+            x.v,
+            x.out,
+            x.lse,
+            x.dout,
+            dq,
+            dk,
+            dv,
+            lse_log2,
+            dpsum,
+            dq_accum,
+            dq_turn,
+            dq_ticket,
+            x.softmax_scale,
+            scale_log2,
+            *sections,
         )
         torch.cuda.synchronize(device)
         assert int(dq_turn.abs().sum()) == 0 and int(dq_ticket.abs().sum()) == 0, f"call {i + 1}: turn words left"

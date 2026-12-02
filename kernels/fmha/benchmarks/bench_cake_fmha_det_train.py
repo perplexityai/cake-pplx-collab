@@ -175,7 +175,9 @@ class CakeArm:
         if deterministic:
             from cake_pplx.cake_fmha_det_train import cake_fmha_det_train_backward as f
         else:
-            from cake_pplx.cake_fmha_nondet_train import cake_fmha_nondet_train_backward as f
+            from cake_pplx.cake_fmha_nondet_train import (
+                cake_fmha_nondet_train_backward as f,
+            )
         self.f = f
         self.deterministic = deterministic
 

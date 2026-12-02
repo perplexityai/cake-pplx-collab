@@ -65,11 +65,14 @@ in `cake_jit.py`, or a causal call inside any piece of
 `cake_jit.variant`: the pair route inside a region of `PAIR_REGIONS` (at least
 as many queries as keys) or within the bounds of `PAIR_FEWER_QUERIES` (no
 mask, fewer queries than keys), the 1-CTA route otherwise.  A 1-CTA call whose
-main grid `(Skv / 128, H, B)` holds more CTAs than `DELAYED_RELEASE_WAVES`
-waves of `MAIN_CTAS_PER_SM` CTAs per SM (`cake_jit.delayed_release`) takes the
-main kernel's delayed release form: a CTA passes a query tile's turn on behind
-its first adds of the next tile, not right after the tile's adds.  The adds
-keep their order, so the bits are those of the immediate form.  The postprocess
+main grid `(Skv / 128, H, B)` lies in its release band of `RELEASE_WAVES` (more
+than `least` and at most `most` waves of `MAIN_CTAS_PER_SM` CTAs per SM;
+`cake_jit.delayed_release`) takes the main kernel's delayed release form: a CTA
+passes a query tile's turn on behind its first adds of the next tile, not right
+after the tile's adds.  The adds keep their order, so the bits are those of the
+immediate form.  The `sm_103a` regions and bands are measured with this
+package's programs on GB300; the `sm_100a` and `sm_107a` tables are the
+non-deterministic package's without its split route.  The postprocess
 and the one-launch kernels are the programs of the non-deterministic package
 (they already run in one fixed order); the preprocess and the main kernels are
 their deterministic builds.
