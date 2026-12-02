@@ -23,7 +23,7 @@
 
 #include <cstdint>
 
-extern "C" __global__ void kernel_cake_gdn_det_train_ef793b7f51bc0e122f5d(const __grid_constant__ CUtensorMap qn_tma, const __grid_constant__ CUtensorMap kn_tma, const __grid_constant__ CUtensorMap w_tma, const __grid_constant__ CUtensorMap do_tma, float* __restrict__ g_cs, float* __restrict__ dht, __nv_bfloat16* __restrict__ dh_out, __nv_bfloat16* __restrict__ h, __nv_bfloat16* __restrict__ v_new, float* __restrict__ hdh32_out, float* __restrict__ e_out, __nv_bfloat16* __restrict__ dv2, __nv_bfloat16* __restrict__ dv2_lo, float* __restrict__ dh0, float* __restrict__ seg_state, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int* __restrict__ seg_chunk_start, int* __restrict__ seg_seq, int* __restrict__ seq_chunk_start, int num_heads, int num_v_heads, int use_final_state_grad, int store_initial_state_grad, float scale);
+extern "C" __global__ void kernel_cake_gdn_det_train_ef793b7f51bc0e122f5d(const __grid_constant__ CUtensorMap qn_tma, const __grid_constant__ CUtensorMap kn_tma, const __grid_constant__ CUtensorMap w_tma, const __grid_constant__ CUtensorMap do_tma, float* __restrict__ g_cs, float* __restrict__ dht, __nv_bfloat16* __restrict__ dh_out, __nv_bfloat16* __restrict__ h, __nv_bfloat16* __restrict__ v_new, float* __restrict__ hdh32_out, float* __restrict__ e_out, unsigned int* __restrict__ k_raw, float* __restrict__ rstd_k, __nv_bfloat16* __restrict__ dv2, __nv_bfloat16* __restrict__ dv2_lo, float* __restrict__ dh0, float* __restrict__ seg_state, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int* __restrict__ seg_chunk_start, int* __restrict__ seg_seq, int* __restrict__ seq_chunk_start, int num_heads, int num_v_heads, int use_final_state_grad, int store_initial_state_grad, float scale, int k_rows);
 
 namespace cake_binding_kernel_cake_gdn_det_train_ef793b7f51bc0e122f5d {
 
@@ -214,7 +214,7 @@ CUtensorMap EncodeTma_do_tma(const TensorView& t) {
   return map;
 }
 
-void Run(TensorView a_qn_tma, TensorView a_kn_tma, TensorView a_w_tma, TensorView a_do_tma, TensorView a_g_cs, TensorView a_dht, TensorView a_dh_out, TensorView a_h, TensorView a_v_new, TensorView a_hdh32_out, TensorView a_e_out, TensorView a_dv2, TensorView a_dv2_lo, TensorView a_dh0, TensorView a_seg_state, TensorView a_chunk_start, TensorView a_chunk_len, TensorView a_seg_chunk_start, TensorView a_seg_seq, TensorView a_seq_chunk_start, int64_t a_num_heads, int64_t a_num_v_heads, int64_t a_use_final_state_grad, int64_t a_store_initial_state_grad, double a_scale, int64_t grid_x, int64_t grid_y, int64_t grid_z) {
+void Run(TensorView a_qn_tma, TensorView a_kn_tma, TensorView a_w_tma, TensorView a_do_tma, TensorView a_g_cs, TensorView a_dht, TensorView a_dh_out, TensorView a_h, TensorView a_v_new, TensorView a_hdh32_out, TensorView a_e_out, TensorView a_k_raw, TensorView a_rstd_k, TensorView a_dv2, TensorView a_dv2_lo, TensorView a_dh0, TensorView a_seg_state, TensorView a_chunk_start, TensorView a_chunk_len, TensorView a_seg_chunk_start, TensorView a_seg_seq, TensorView a_seq_chunk_start, int64_t a_num_heads, int64_t a_num_v_heads, int64_t a_use_final_state_grad, int64_t a_store_initial_state_grad, double a_scale, int64_t a_k_rows, int64_t grid_x, int64_t grid_y, int64_t grid_z) {
   DLDevice dev = a_qn_tma.device();
   tvm::ffi::CUDADeviceGuard device_guard(dev.device_id);
   check_cuda_tensor(a_qn_tma, "qn_tma");
@@ -239,6 +239,10 @@ void Run(TensorView a_qn_tma, TensorView a_kn_tma, TensorView a_w_tma, TensorVie
   check_dtype(a_hdh32_out, DLDataType{kDLFloat, 32, 1}, "hdh32_out");
   check_cuda_tensor(a_e_out, "e_out");
   check_dtype(a_e_out, DLDataType{kDLFloat, 32, 1}, "e_out");
+  check_cuda_tensor(a_k_raw, "k_raw");
+  check_dtype(a_k_raw, DLDataType{kDLUInt, 32, 1}, "k_raw");
+  check_cuda_tensor(a_rstd_k, "rstd_k");
+  check_dtype(a_rstd_k, DLDataType{kDLFloat, 32, 1}, "rstd_k");
   check_cuda_tensor(a_dv2, "dv2");
   check_dtype(a_dv2, DLDataType{kDLBfloat, 16, 1}, "dv2");
   check_cuda_tensor(a_dv2_lo, "dv2_lo");
@@ -269,6 +273,9 @@ void Run(TensorView a_qn_tma, TensorView a_kn_tma, TensorView a_w_tma, TensorVie
   TVM_FFI_CHECK(a_store_initial_state_grad >= -2147483648LL && a_store_initial_state_grad <= 2147483647LL, ValueError)
       << KERNEL_NAME << ": 'store_initial_state_grad' = " << a_store_initial_state_grad
       << " is outside the i32 range [-2147483648, 2147483647]";
+  TVM_FFI_CHECK(a_k_rows >= -2147483648LL && a_k_rows <= 2147483647LL, ValueError)
+      << KERNEL_NAME << ": 'k_rows' = " << a_k_rows
+      << " is outside the i32 range [-2147483648, 2147483647]";
   check_contiguous(a_qn_tma, "qn_tma");
   check_contiguous(a_kn_tma, "kn_tma");
   check_same_device(a_kn_tma, a_qn_tma, "kn_tma", "qn_tma");
@@ -290,6 +297,9 @@ void Run(TensorView a_qn_tma, TensorView a_kn_tma, TensorView a_w_tma, TensorVie
   check_same_device(a_hdh32_out, a_qn_tma, "hdh32_out", "qn_tma");
   check_contiguous(a_e_out, "e_out");
   check_same_device(a_e_out, a_qn_tma, "e_out", "qn_tma");
+  check_same_device(a_k_raw, a_qn_tma, "k_raw", "qn_tma");
+  check_contiguous(a_rstd_k, "rstd_k");
+  check_same_device(a_rstd_k, a_qn_tma, "rstd_k", "qn_tma");
   check_contiguous(a_dv2, "dv2");
   check_same_device(a_dv2, a_qn_tma, "dv2", "qn_tma");
   check_contiguous(a_dv2_lo, "dv2_lo");
@@ -340,6 +350,8 @@ void Run(TensorView a_qn_tma, TensorView a_kn_tma, TensorView a_w_tma, TensorVie
   void* v_v_new = DataPtr(a_v_new);
   void* v_hdh32_out = DataPtr(a_hdh32_out);
   void* v_e_out = DataPtr(a_e_out);
+  void* v_k_raw = DataPtr(a_k_raw);
+  void* v_rstd_k = DataPtr(a_rstd_k);
   void* v_dv2 = DataPtr(a_dv2);
   void* v_dv2_lo = DataPtr(a_dv2_lo);
   void* v_dh0 = DataPtr(a_dh0);
@@ -354,7 +366,8 @@ void Run(TensorView a_qn_tma, TensorView a_kn_tma, TensorView a_w_tma, TensorVie
   int32_t v_use_final_state_grad = static_cast<int32_t>(a_use_final_state_grad);
   int32_t v_store_initial_state_grad = static_cast<int32_t>(a_store_initial_state_grad);
   float v_scale = static_cast<float>(a_scale);
-  void* kernel_args[] = {&v_qn_tma, &v_kn_tma, &v_w_tma, &v_do_tma, &v_g_cs, &v_dht, &v_dh_out, &v_h, &v_v_new, &v_hdh32_out, &v_e_out, &v_dv2, &v_dv2_lo, &v_dh0, &v_seg_state, &v_chunk_start, &v_chunk_len, &v_seg_chunk_start, &v_seg_seq, &v_seq_chunk_start, &v_num_heads, &v_num_v_heads, &v_use_final_state_grad, &v_store_initial_state_grad, &v_scale};
+  int32_t v_k_rows = static_cast<int32_t>(a_k_rows);
+  void* kernel_args[] = {&v_qn_tma, &v_kn_tma, &v_w_tma, &v_do_tma, &v_g_cs, &v_dht, &v_dh_out, &v_h, &v_v_new, &v_hdh32_out, &v_e_out, &v_k_raw, &v_rstd_k, &v_dv2, &v_dv2_lo, &v_dh0, &v_seg_state, &v_chunk_start, &v_chunk_len, &v_seg_chunk_start, &v_seg_seq, &v_seq_chunk_start, &v_num_heads, &v_num_v_heads, &v_use_final_state_grad, &v_store_initial_state_grad, &v_scale, &v_k_rows};
   cudaLaunchConfig_t config{};
   config.gridDim = dim3(static_cast<unsigned>(grid_x), static_cast<unsigned>(grid_y), static_cast<unsigned>(grid_z));
   config.blockDim = dim3(384, 1, 1);

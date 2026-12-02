@@ -395,8 +395,11 @@ def _with_after(
 # ``dh`` in place of their BF16 sum(h dh) and K1 . kn terms (the package tail's workspace operands then follow the
 # first 20 operands instead of 18).  These records serve stages of their own (the stage + ``_pv_tf32``), so every
 # other record keeps its call site.
-_DHU_TC2_PV_ARGS = _with_after(
-    _DHU_TC2_ARGS, "dh_out", ("h", "v_new", "hdh32_out", "e_out")
+_DHU_TC2_PV_ARGS = (
+    *_with_after(
+        _DHU_TC2_ARGS, "dh_out", ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k")
+    ),
+    "k_rows",
 )
 _TAIL_PV_ARGS = _with_after(_TAIL_ARGS, "dh", ("hdh32", "e32"))
 _TAIL_WS_PV_ARGS = (
@@ -3013,6 +3016,24 @@ def _v_rows(v: torch.Tensor) -> int | None:
         if v.size(axis) > 1 and v.stride(axis) != expected:
             return None
     return pitch // HEAD_DIM
+
+
+def _raw_k_operands(
+    forward: dict, kn: torch.Tensor, rstd_k: torch.Tensor
+) -> tuple[tuple, tuple]:
+    """The pv dv_lo scans' raw-k operands ``(k_raw, rstd_k)`` and trailing ``(k_rows,)``: the tape's
+    ``k`` (the forward's input view, read in place when its rows are whole heads at a 16-byte aligned base, else a
+    contiguous copy) as u32 words; a tape without ``k`` (the functional API) passes ``kn`` with a unit rstd, which is
+    the scans' operand before they read raw k (kn widened)."""
+    k = forward.get("k")
+    if k is None:
+        ones = torch.ones(rstd_k.shape, dtype=torch.float32, device=kn.device)
+        return (kn.view(torch.uint32), ones), (kn.shape[-2],)
+    pitch = _v_rows(k)
+    if pitch is None:
+        k = k.contiguous()
+        pitch = k.shape[-2]
+    return (k.view(torch.uint32), rstd_k), (int(pitch),)
 
 
 def _prep_inputs(
@@ -5814,6 +5835,7 @@ def _backward_chain(
         pv = pv_tf32_stages(arch, tc_stage, tail_stage)
     hdh32 = e32 = None
     scan_x: tuple = ()
+    scan_k: tuple = ()
     tail_x: tuple = ()
     # dv2's low word (the pv_tf32 section) after dv2 on every launch that writes or reads the dv2 tape: the pv_tf32 scan
     # and tail, or the dvlo walks and tail of the one-wave split (modes_dv_lo_stages); never zero filled (the scan or
@@ -5829,6 +5851,8 @@ def _backward_chain(
             table, "b_e32", (total_tokens, num_v_heads), torch.float32, device
         )
         scan_x, tail_x = (h, v_new, hdh32, e32), (hdh32, e32)
+        k_ops, scan_k = _raw_k_operands(forward, kn, forward["rstd_k"])
+        scan_x = (*scan_x, *k_ops)
         lo_x = (workspaces.take(table, "b_dv2_lo", token_hv, v.dtype, device),)
     elif pv_call and split1 is not None:
         lo = modes_dv_lo_stages(arch, tail_stage)
@@ -5844,7 +5868,7 @@ def _backward_chain(
         # dv_local fused into the tcgen05 serial scan: the same dh / dv2 / dh0 (seg_state is not read)
         ex.launch(tc_stage, segs.num_segments, num_v_heads, 1, qn, kn, w, do, g_cs, dht32, dh, *scan_x, dv2, *lo_x, dh0,
                   dh0, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq, meta.seq_chunk_start,
-                  num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale)  # fmt: skip
+                  num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale, *scan_k)  # fmt: skip
     elif segs.segment_len > 0 and segs.num_segments > meta.num_seqs:
         if pre is None or not _available("stitch", arch):
             raise NotImplementedError(f"the segmented dhu scan needs {scan_stage.replace('dhu_r', 'dhu_pre_r')} and "
@@ -5879,7 +5903,7 @@ def _backward_chain(
         # of a sequence stores its dh0 (the register pass 2's contract)
         ex.launch(tc_stage, segs.num_segments, num_v_heads, 1, qn, kn, w, do, g_cs, dht32, dh, *scan_x, dv2, *lo_x, dh0,
                   dh0, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq, meta.seq_chunk_start,
-                  num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale)  # fmt: skip
+                  num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale, *scan_k)  # fmt: skip
     elif not (use_tc or split_tc or split1 is not None):
         ex.launch(scan_stage, segs.num_segments, num_v_heads, HEAD_DIM // vb, qn, kn, w, do, dv_local, g_cs, dht32, dh,
                   dv2, dh0, dh0, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq,
@@ -5904,7 +5928,7 @@ def _backward_chain(
                                dht32[s0:s1] if use_dht else dht32, dh, *scan_x, dv2, *lo_x, dh0, dh0,
                                meta.chunk_start, meta.chunk_len, segs.seg_chunk_start[s0:s1 + 1], segs.seg_seq[s0:s1],
                                meta.seq_chunk_start, num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0,
-                               scale)  # fmt: skip
+                               scale, *scan_k)  # fmt: skip
 
             if groups.early:
                 walk_a, walk_b = dhu_tc2(0, na), dhu_tc2(na, segs.num_segments)
@@ -6501,8 +6525,14 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
         m_share = cake_plan.placeholder(
             fwd.get("m_share_shape") or (0,), torch.float32, fwd["qn"].device
         )
+    # the pv dv_lo scans read raw k; the reference is kept only by a forward that outputs the final
+    # state and records a backward (PV_TF32 on), a placeholder otherwise (the saved list's last entry before the device
+    # route's table)
+    keep_k = bool(tape) and bool(output_final_state) and PV_TF32
+    ctx.keep_k = keep_k
+    k_saved = k if keep_k else cake_plan.placeholder(k.shape, k.dtype, k.device)
     ctx.save_for_backward(fwd["qn"], fwd["kn"], fwd["rstd_q"], fwd["rstd_k"], fwd["v"], fwd["g_cs"],
-                          fwd["beta32"], fwd["A"], initial_state, *state_tensors, m_share)  # fmt: skip
+                          fwd["beta32"], fwd["A"], initial_state, *state_tensors, m_share, k_saved)  # fmt: skip
     ctx.meta, ctx.arch, ctx.scale = meta, arch, float(scale)
     ctx.grad_shapes = (g.shape, beta.shape)
     ctx.normalize_qk = bool(use_qk_l2norm_in_kernel)
@@ -6614,6 +6644,9 @@ def _function_backward(ctx, do, dht, grad_qkv=None):
         # the device route: its table is the last saved tensor (see _function_forward)
         saved, table = saved[:-1], saved[-1]
         ctx.meta = _device_meta(table, layout)[0]
+    # raw k off the saved list (the plans keep their slots)
+    saved, k_saved = saved[:-1], saved[-1]
+    ctx.k_raw = k_saved if getattr(ctx, "keep_k", False) else None
     plan, key = ctx.plan, ctx.plan_key
     # _capturing(device) inline, key[1]: the forward's _stream_key (device, stream)
     if (
@@ -6670,6 +6703,8 @@ def _general_backward(ctx, saved, do, dht, grad_qkv, key, final_state_grad):
     )
     if ctx.m_share:
         tape["m_share"] = m_share
+    if getattr(ctx, "k_raw", None) is not None:
+        tape["k"] = ctx.k_raw
     do = _aligned_rows(do)
     recorder = None
     if key is not None and dht is None:

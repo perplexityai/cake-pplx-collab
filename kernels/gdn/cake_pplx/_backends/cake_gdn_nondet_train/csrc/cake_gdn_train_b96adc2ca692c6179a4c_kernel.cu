@@ -194,7 +194,7 @@ __device__ __forceinline__ void tcgen05_commit_leader(
 extern "C" {
 
 __global__ __launch_bounds__(384, LAUNCH_MIN_BLOCKS) void
-kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap qn_tma, const __grid_constant__ CUtensorMap kn_tma, const __grid_constant__ CUtensorMap w_tma, const __grid_constant__ CUtensorMap do_tma, float* __restrict__ g_cs, float* __restrict__ dht, __nv_bfloat16* __restrict__ dh_out, __nv_bfloat16* __restrict__ h, __nv_bfloat16* __restrict__ v_new, float* __restrict__ hdh32_out, float* __restrict__ e_out, __nv_bfloat16* __restrict__ dv2, __nv_bfloat16* __restrict__ dv2_lo, float* __restrict__ dh0, float* __restrict__ seg_state, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int* __restrict__ seg_chunk_start, int* __restrict__ seg_seq, int* __restrict__ seq_chunk_start, int num_heads, int num_v_heads, int use_final_state_grad, int store_initial_state_grad, float scale)
+kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap qn_tma, const __grid_constant__ CUtensorMap kn_tma, const __grid_constant__ CUtensorMap w_tma, const __grid_constant__ CUtensorMap do_tma, float* __restrict__ g_cs, float* __restrict__ dht, __nv_bfloat16* __restrict__ dh_out, __nv_bfloat16* __restrict__ h, __nv_bfloat16* __restrict__ v_new, float* __restrict__ hdh32_out, float* __restrict__ e_out, unsigned int* __restrict__ k_raw, float* __restrict__ rstd_k, __nv_bfloat16* __restrict__ dv2, __nv_bfloat16* __restrict__ dv2_lo, float* __restrict__ dh0, float* __restrict__ seg_state, int* __restrict__ chunk_start, int* __restrict__ chunk_len, int* __restrict__ seg_chunk_start, int* __restrict__ seg_seq, int* __restrict__ seq_chunk_start, int num_heads, int num_v_heads, int use_final_state_grad, int store_initial_state_grad, float scale, int k_rows)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);
@@ -1718,6 +1718,10 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                 for (int e2 = 0; e2 < 4; e2++) {
                     if (lane_l / 2 + e2 * 16 < n_l) { asm volatile("prefetch.global.L2 [%0];" :: "l"((uint64_t)(v_new + (((long long)(tok_l + lane_l / 2 + e2 * 16) * (long long)num_v_heads + (long long)hv_2) * 128ll + (long long)(lane_l % 2 * 64))))); }
                 }
+                #pragma unroll
+                for (int e3 = 0; e3 < 4; e3++) {
+                    if (lane_l / 2 + e3 * 16 < n_l) { asm volatile("prefetch.global.L2 [%0];" :: "l"((uint64_t)(k_raw + (((long long)(tok_l + lane_l / 2 + e3 * 16) * (long long)k_rows + (long long)hq_2) * 64ll + (long long)(lane_l % 2 * 32))))); }
+                }
                 lc += 1;
                 if (lc == 2) { lc = 0; _phase_e_empty ^= 1; }
             }
@@ -2093,6 +2097,9 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
             int last_len_4 = chunk_len[c_last_4];
             unsigned int sc = 0;
             unsigned int knw[4];
+            float kf[8];
+            unsigned int kt[8];
+            int hq_s = (blockIdx.x + blockIdx.y * gridDim.x) / (num_v_heads / num_heads * gridDim.x);
             float ev[2];
             float hp[2];
             int tid_s = tid - 320;
@@ -2125,13 +2132,45 @@ kernel_cake_gdn_train_b96adc2ca692c6179a4c(const __grid_constant__ CUtensorMap q
                         mbarrier_wait(acc_full_addr, _phase_acc_full_0_2);
                         _phase_acc_full_0_2 ^= 1;
                     }
+                    int n_w = 64;
+                    if (r_w == 0) {
+                        n_w = last_len_4;
+                    }
+                    int _min_1 = ((tid_s) < (n_w - 1) ? (tid_s) : (n_w - 1));
+                    int row_w = last_tok0_4 - r_w * 64 + _min_1;
+                    long long k_at = ((long long)row_w * (long long)k_rows + (long long)hq_s) * 64ll;
+                    #pragma unroll
+                    for (int c4 = 0; c4 < 16; c4++) {
+                        {
+                            uint4 _uv4_2 = *reinterpret_cast<const uint4*>(k_raw + (k_at + (long long)(c4 * 4)) + 0);
+                            hold[c4 * 4 + 0] = _uv4_2.x;
+                            hold[c4 * 4 + 1] = _uv4_2.y;
+                            hold[c4 * 4 + 2] = _uv4_2.z;
+                            hold[c4 * 4 + 3] = _uv4_2.w;
+                        }
+                    }
+                    long long rs_at = (long long)row_w * (long long)num_heads + (long long)hq_s;
+                    float rs = rstd_k[rs_at];
+                    unsigned int keep = 4294967295u;
+                    if (tid_s >= n_w) {
+                        keep = 0;
+                    }
                     #pragma unroll
                     for (int c8 = 0; c8 < 16; c8++) {
-                        asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
-                            : "=r"(*reinterpret_cast<uint32_t*>(&knw[0])), "=r"(*reinterpret_cast<uint32_t*>(&knw[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&knw[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&knw[(0) + 3]))
-                            : "r"(s_kn_addr + sc * 65536 + (unsigned int)(c8 * 8 / 64 * 8192 + (tid_s * 128 + c8 * 8 % 64 * 2 ^ (tid_s * 128 + c8 * 8 % 64 * 2 >> 7 & 7) << 4))));
-                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)(c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 ^ (c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 >> 7 & 7) << 4))), "r"(knw[0] << 16), "r"(knw[0] & 4294901760u), "r"(knw[1] << 16), "r"(knw[1] & 4294901760u) : "memory");
-                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 ^ ((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 >> 7 & 7) << 4))), "r"(knw[2] << 16), "r"(knw[2] & 4294901760u), "r"(knw[3] << 16), "r"(knw[3] & 4294901760u) : "memory");
+                        kf[0] = __uint_as_float(hold[c8 * 4] << 16) * rs;
+                        kf[1] = __uint_as_float(hold[c8 * 4] & 4294901760u) * rs;
+                        kf[2] = __uint_as_float(hold[c8 * 4 + 1] << 16) * rs;
+                        kf[3] = __uint_as_float(hold[c8 * 4 + 1] & 4294901760u) * rs;
+                        kf[4] = __uint_as_float(hold[c8 * 4 + 2] << 16) * rs;
+                        kf[5] = __uint_as_float(hold[c8 * 4 + 2] & 4294901760u) * rs;
+                        kf[6] = __uint_as_float(hold[c8 * 4 + 3] << 16) * rs;
+                        kf[7] = __uint_as_float(hold[c8 * 4 + 3] & 4294901760u) * rs;
+                        #pragma unroll
+                        for (int _lp = 0; _lp < 8; _lp++) {
+                            asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(kt[_lp]) : "f"(kf[_lp + 0]));
+                        }
+                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)(c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 ^ (c8 * 8 / 32 * 8192 + tid_s * 128 + c8 * 8 % 32 * 4 >> 7 & 7) << 4))), "r"(kt[0] & keep), "r"(kt[1] & keep), "r"(kt[2] & keep), "r"(kt[3] & keep) : "memory");
+                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"((s_kn32_addr + (unsigned int)((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 ^ ((c8 * 8 + 4) / 32 * 8192 + tid_s * 128 + (c8 * 8 + 4) % 32 * 4 >> 7 & 7) << 4))), "r"(kt[4] & keep), "r"(kt[5] & keep), "r"(kt[6] & keep), "r"(kt[7] & keep) : "memory");
                     }
                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
                     mbarrier_arrive(kn32_full_addr);

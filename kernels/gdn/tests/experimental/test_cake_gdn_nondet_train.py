@@ -10141,8 +10141,9 @@ def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
 def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
     # On by default on every architecture of the package: each pv_tf32 stage is a stage of the registry with
     # one record per architecture (the pdl builds where the sibling is one), and its call site is its sibling's with
-    # the FP32 dg state operands inserted (the scan's h, v_new, hdh32_out, e_out after dh_out; the tail's hdh32, e32
-    # after dh) and dv2's low word dv2_lo after dv2
+    # the FP32 dg state operands inserted (the scan's h, v_new, hdh32_out, e_out after dh_out, then raw k and its rstd,
+    # k_raw and rstd_k, with k's row count k_rows last; the tail's hdh32, e32 after dh) and dv2's low word dv2_lo after
+    # dv2
     assert cake_chain.PV_TF32 is True and cake_chain.PV_TF32_ARCHS == ARCHES
     pairs = {**cake_chain.PV_TF32_SCANS, **cake_chain.PV_TF32_TAILS}
     assert set(pairs.values()) == {s for s in cake_jit.STAGES if s.endswith("_pv_tf32")}
@@ -10150,7 +10151,7 @@ def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
         assert pv == base + "_pv_tf32" and base in cake_jit.STAGES, (base, pv)
         assert (pv in PDL_STAGES) is (base in PDL_STAGES), pv
         extra = (
-            ("h", "v_new", "hdh32_out", "e_out")
+            ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k")
             if base in cake_chain.PV_TF32_SCANS
             else ("hdh32", "e32")
         )
@@ -10158,6 +10159,8 @@ def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
         args = cake_chain.LAUNCH_ARGS[base]
         i = args.index(after) + 1
         args = (*args[:i], *extra, *args[i:])
+        if base in cake_chain.PV_TF32_SCANS:
+            args = (*args, "k_rows")
         i = args.index("dv2") + 1
         assert cake_chain.LAUNCH_ARGS[pv] == (*args[:i], "dv2_lo", *args[i:]), pv
         for arch in ARCHES:

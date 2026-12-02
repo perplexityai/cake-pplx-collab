@@ -392,8 +392,11 @@ def _with_after(
 # ``dh`` in place of their BF16 sum(h dh) and K1 . kn terms (the package tail's workspace operands then follow the
 # first 20 operands instead of 18).  These records serve stages of their own (the stage + ``_pv_tf32``), so every
 # other record keeps its call site.
-_DHU_TC2_PV_ARGS = _with_after(
-    _DHU_TC2_ARGS, "dh_out", ("h", "v_new", "hdh32_out", "e_out")
+_DHU_TC2_PV_ARGS = (
+    *_with_after(
+        _DHU_TC2_ARGS, "dh_out", ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k")
+    ),
+    "k_rows",
 )
 _DQKWG_PV_ARGS = _with_after(_DQKWG_ARGS, "dh", ("hdh32", "e32"))
 _TAIL_PV_ARGS = _with_after(_TAIL_ARGS, "dh", ("hdh32", "e32"))
@@ -2501,6 +2504,24 @@ def _v_rows(v: torch.Tensor) -> int | None:
         if v.size(axis) > 1 and v.stride(axis) != expected:
             return None
     return pitch // HEAD_DIM
+
+
+def _raw_k_operands(
+    forward: dict, kn: torch.Tensor, rstd_k: torch.Tensor
+) -> tuple[tuple, tuple]:
+    """The pv dv_lo scans' raw-k operands ``(k_raw, rstd_k)`` and trailing ``(k_rows,)``: the tape's
+    ``k`` (the forward's input view, read in place when its rows are whole heads at a 16-byte aligned base, else a
+    contiguous copy) as u32 words; a tape without ``k`` (the functional API) passes ``kn`` with a unit rstd, which is
+    the scans' operand before they read raw k (kn widened)."""
+    k = forward.get("k")
+    if k is None:
+        ones = torch.ones(rstd_k.shape, dtype=torch.float32, device=kn.device)
+        return (kn.view(torch.uint32), ones), (kn.shape[-2],)
+    pitch = _v_rows(k)
+    if pitch is None:
+        k = k.contiguous()
+        pitch = k.shape[-2]
+    return (k.view(torch.uint32), rstd_k), (int(pitch),)
 
 
 # The plain prep loads q / k 4 elements (8 bytes) at a time; the stages that read v and do load 16-byte rows.
@@ -5388,6 +5409,7 @@ def cake_gdn_det_train_backward(
         dht32, use_dht = dh0, 0
     hdh32 = e32 = None
     scan_x: tuple = ()
+    scan_k: tuple = ()
     tail_x: tuple = ()
     lo_x: tuple = ()
     if pv is not None:
@@ -5402,13 +5424,15 @@ def cake_gdn_det_train_backward(
             table, "b_e32", (total_tokens, num_v_heads), torch.float32, device
         )
         scan_x, tail_x = (h, v_new, hdh32, e32), (hdh32, e32)
+        k_ops, scan_k = _raw_k_operands(forward, kn, forward["rstd_k"])
+        scan_x = (*scan_x, *k_ops)
         lo_x = (workspaces.take(table, "b_dv2_lo", token_hv, v.dtype, device),)
     if use_tc and groups is None and not wavefront:
         # dv_local fused into the tcgen05 serial scan (seg_state is not read): on dhu_tc2 the register scan's dh / dv2 /
         # dh0; dhu_tc2_dvl32 rounds dv2 once (other dh / dv2 / dh0 bits)
         _launch(tc_stage, segs.num_segments, num_v_heads, 1, qn, kn, w, do, g_cs, dht32, dh, *scan_x, dv2, *lo_x, dh0,
                 dh0, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq, meta.seq_chunk_start,
-                num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale)  # fmt: skip
+                num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale, *scan_k)  # fmt: skip
     elif segs.segment_len > 0 and segs.num_segments > meta.num_seqs:
         # (the refusals above checked the pre-scan, the stitch and the segment length)
         seg_state = workspaces.take(table, "b_seg_state", (segs.num_segments, num_v_heads, HEAD_DIM, 2 * HEAD_DIM),
@@ -5456,7 +5480,7 @@ def cake_gdn_det_train_backward(
         # of a sequence stores its dh0 (the register pass 2's contract)
         _launch(tc_stage, segs.num_segments, num_v_heads, 1, qn, kn, w, do, g_cs, dht32, dh, *scan_x, dv2, *lo_x, dh0,
                 dh0, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq, meta.seq_chunk_start,
-                num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale)  # fmt: skip
+                num_heads, num_v_heads, use_dht, 1 if has_initial_state else 0, scale, *scan_k)  # fmt: skip
     elif not (use_tc or split_tc):
         _launch(scan_stage, segs.num_segments, num_v_heads, HEAD_DIM // vb, qn, kn, w, do, dv_local, g_cs, dht32, dh,
                 dv2, dh0, dh0, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq,
@@ -5478,7 +5502,7 @@ def cake_gdn_det_train_backward(
                 _launch(tc_stage, s1 - s0, num_v_heads, 1, qn, kn, w, do, g_cs, dht32[s0:s1] if use_dht else dht32,
                         dh, *scan_x, dv2, *lo_x, dh0, dh0, meta.chunk_start, meta.chunk_len,
                         segs.seg_chunk_start[s0:s1 + 1], segs.seg_seq[s0:s1], meta.seq_chunk_start, num_heads,
-                        num_v_heads, use_dht, 1 if has_initial_state else 0, scale)  # fmt: skip
+                        num_v_heads, use_dht, 1 if has_initial_state else 0, scale, *scan_k)  # fmt: skip
 
             dhu_tc2(0, na)
         stride = None
@@ -5972,8 +5996,13 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
                 strict=True,
             )
         ]
+    # the pv dv_lo scans read raw k; the reference is kept only by a forward that outputs the final
+    # state and records a backward (PV_TF32 on), a placeholder otherwise
+    keep_k = bool(tape) and bool(output_final_state) and PV_TF32
+    ctx.keep_k = keep_k
+    k_saved = k if keep_k else cake_plan.placeholder(k.shape, k.dtype, k.device)
     ctx.save_for_backward(fwd["qn"], fwd["kn"], fwd["rstd_q"], fwd["rstd_k"], fwd["v"], fwd["g_cs"],
-                          fwd["beta32"], fwd["A"], initial_state, *state_tensors)  # fmt: skip
+                          fwd["beta32"], fwd["A"], initial_state, *state_tensors, k_saved)  # fmt: skip
     ctx.meta, ctx.arch, ctx.scale = meta, arch, float(scale)
     ctx.grad_shapes = (g.shape, beta.shape)
     ctx.normalize_qk = bool(use_qk_l2norm_in_kernel)
@@ -6019,15 +6048,27 @@ def _function_backward(ctx, do, dht, grad_qkv=None):
     """The backward of both autograd functions: the gradients of q, k, v, g, beta and the initial state, in the
     dtypes of g and beta (``grad_qkv``: see :func:`cake_gdn_det_train_backward`)."""
     do, dht, final_state_grad = _grads_of(ctx, do, dht)
-    qn, kn, rstd_q, rstd_k, v_flat, g_cs, beta32, A, saved_state, *state_tensors = (
-        ctx.saved_tensors
-    )
+    (
+        qn,
+        kn,
+        rstd_q,
+        rstd_k,
+        v_flat,
+        g_cs,
+        beta32,
+        A,
+        saved_state,
+        *state_tensors,
+        k_saved,
+    ) = ctx.saved_tensors
     g_shape, beta_shape = ctx.grad_shapes
     g_dtype, beta_dtype = ctx.dtypes
     tape = {"arch": ctx.arch, "qn": qn, "kn": kn, "rstd_q": rstd_q, "rstd_k": rstd_k, "v": v_flat, "g_cs": g_cs,
             "beta32": beta32, "A": A, "meta": ctx.meta, "scale": ctx.scale, "normalize_qk": ctx.normalize_qk,
             "g_shape": g_shape, "beta_shape": beta_shape, "options": ctx.options, "mode": ctx.mode,
             "final_state_grad": final_state_grad}  # fmt: skip
+    if getattr(ctx, "keep_k", False):
+        tape["k"] = k_saved
     # the state of the architecture's tape level under save_state (a checkpoint's recomputed forward keeps it even
     # where its first pass kept none); every other entry is a placeholder, never read: the backward rebuilds that
     # state (as it does for a level entry that is a placeholder, judged from its strides alone)
