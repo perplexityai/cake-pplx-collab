@@ -7707,7 +7707,7 @@ def test_fwd_split_a_tape_matches_the_w_form(device, monkeypatch, record_propert
             for n in ("q", "k", "v", "g", "beta")
         }
         o, _ = _call(leaves, seq_lens, device)
-        state = dict(zip(cake_plan.STATE_NAMES, _saved_list(o)[9:], strict=True))
+        state = dict(zip(cake_plan.STATE_NAMES, _saved_list(o)[9:13], strict=True))
         state["w"] = state["w"].clone()
         (o.float() * inputs["do"].float()).sum().backward()
         torch.cuda.synchronize()
