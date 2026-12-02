@@ -28785,3 +28785,273 @@ def test_gpu_0330_part_keys_meet_the_naive_tier_and_repeat_bitwise(case, monkeyp
             generic_note = "kept"
     print(f"ROWS_0330 {_case_id_0328(case)}: {prepared.template}, generic {generic_note}")
     cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+
+
+def test_0332_fp32_forward_plans():
+    """The forward with an FP32 output of version 0.3.32 (``X[T, K] @ W[N, K].T``, both operands K-major), planned on
+    every part of sm_100a (148 and 152 SMs), sm_103a (148, 152 and 160 SMs) and sm_107a (208, 212, 216 and 224 SMs)
+    at three L2 sizes: the two rows ``7168 -> 32`` and ``7168 -> 896`` at 1, 17, 129, 1001, 4100, 16380, 16381 and
+    32768 tokens, and the ``6144 -> 576`` row at 257 tokens.  At 16380 tokens the planner's own plan
+    (``_fallback=False``) of the two rows is the row's program, ``kk_n128_hen_f32_tma1_pro7`` for 32 columns and
+    ``kk_n256_f32_tma1_pro7`` for 896, and the plan with the registry fallback is the same program.  At every point
+    the plan with the fallback names a program this checkout registers for the architecture, of the class (K-major
+    operands, FP32 output, direct store).  The points where the fallback moves the plan are printed."""
+    rows = {
+        (7168, 32): ("dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
+        (7168, 896): ("dense_proj_det_gemm_kk_n256_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
+        (6144, 576): (None, (257,)),
+    }
+    parts = {"sm_100a": (148, 152), "sm_103a": (148, 152, 160), "sm_107a": (208, 212, 216, 224)}
+    points, moved = 0, {}
+    for arch, sm_counts in parts.items():
+        registered = _registered(arch)
+        named = {template for template, _tokens in rows.values() if template}
+        assert named <= registered, (arch, sorted(named - registered))
+        for sm_count in sm_counts:
+            for (K, N), (template, tokens) in rows.items():
+                for T in tokens:
+                    X = torch.empty(T, K, dtype=torch.bfloat16)
+                    W = torch.empty(N, K, dtype=torch.bfloat16)
+                    out = torch.empty(T, N, dtype=torch.float32)
+                    for l2_bytes in (132120576, 132644864, 135528448):
+                        kw = dict(sm_count=sm_count, l2_bytes=l2_bytes, arch=arch)
+                        where = (arch, sm_count, K, N, T, l2_bytes)
+                        mirror, *_ = cake_dense_gemm_det_train_projection_plan(X, W.t(), out, _fallback=False, **kw)
+                        plan, *_ = cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+                        assert plan.template in registered, (where, mirror.template, plan.template)
+                        assert cake_jit.select_module(arch, plan.template), (where, plan.template)
+                        assert cake_backend._template_class(cake_backend._template_tokens(plan.template)) == (
+                            "kk",
+                            True,
+                            False,
+                        ), (where, plan.template)
+                        if template is not None and T == 16380:
+                            assert mirror.template == template, (where, mirror.template)
+                            assert plan.template == template, (where, plan.template, _fallbacks_0328(plan))
+                        if plan.template != mirror.template:
+                            moved.setdefault((arch, sm_count, K, N), set()).add(
+                                (T, l2_bytes, mirror.template, plan.template, tuple(_fallbacks_0328(plan)))
+                            )
+                        points += 1
+    assert points == 9 * (2 * 8 + 1) * 3, points
+    for key, cells in sorted(moved.items()):
+        print(f"FALLBACK_0332 {key}: {sorted(cells)}")
+    print(f"PLANS_0332: {points} points, {sum(len(c) for c in moved.values())} moved by the fallback")
+
+
+@pytest.mark.parametrize(
+    "row",
+    [("7168x32", 16380, 7168, 32), ("7168x896", 16380, 7168, 896), ("6144x576", 257, 6144, 576)],
+    ids=lambda row: row[0],
+)
+def test_gpu_0332_fp32_forward_rows_meet_the_naive_tier_and_repeat_bitwise(row, record_property):
+    """The forward with an FP32 output of version 0.3.32 on this device: the rows ``7168 -> 32`` and ``7168 -> 896``
+    at 16380 tokens and the ``6144 -> 576`` row at 257 tokens.  The prepared launch plans a program this device
+    registers, of the class (K-major operands, FP32 output, direct store): for the two 7168 rows the row's program
+    (``kk_n128_hen_f32_tma1_pro7``, ``kk_n256_f32_tma1_pro7``) without a fallback.  For each seed 758, 1, 2, 3 and
+    ``SEED`` its output is judged against the FP64 oracle beside the naive BF16 tier over the draws (written in place
+    into the bound operands), and three more launches into NaN return the same bits.  The convenience forward plans
+    the same plan, returns the same bits on the last draw's operands and is judged against the naive BF16 tier over
+    the draws of ``SEED``.  Skips only on a device this checkout registers no program for."""
+    name, T, K, N = row
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered generated instance (compute capability {_registered_capabilities()})"
+        )
+    device = torch.device("cuda")
+    arch = arch_for(device)
+    want = {
+        (7168, 32): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+        (7168, 896): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+    }.get((K, N))
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    plan = prepared.plan
+    where = (name, arch, _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    assert cake_backend._template_class(cake_backend._template_tokens(prepared.template)) == ("kk", True, False), where
+    if want is not None:
+        assert prepared.template == want, where
+        assert not _fallbacks_0328(plan), (where, _fallbacks_0328(plan))
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def launch_convenience(_inputs):
+        nan_fill([out])
+        cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out)
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, SEED):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+        first = out.clone()
+        for _ in range(3):
+            nan_fill([out])
+            prepared.launch()
+            torch.cuda.synchronize()
+            assert torch.equal(out.view(torch.int32), first.view(torch.int32)), (where, seed)
+    nan_fill([out])
+    cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out)
+    torch.cuda.synchronize()
+    assert [entry.plan for entry in cake_backend._K1_CACHE.values()] == [plan], where
+    assert torch.equal(out.view(torch.int32), first.view(torch.int32)), where
+    judge_gemm(record_property, seed=SEED, draw=draw, launch=launch_convenience, product=product)
+    print(f"ROWS_0332 {name} {arch} {_sm_count()} SMs: {prepared.template}, fallbacks {_fallbacks_0328(plan)}")
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+
+
+@pytest.mark.parametrize("T", [1, 17, 129, 1001, 4100, 16380, 16381, 32768])
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_dynamic_t(N, T, record_property):
+    """The rows ``7168 -> N`` (N 32 and 896) of the forward with an FP32 output of version 0.3.32 at a token count of
+    the sweep: the prepared launch plans a program this device registers (no "not registered" refusal), of the class
+    (K-major operands, FP32 output, direct store); its output is judged against the FP64 oracle beside the naive BF16
+    tier over the draws of ``SEED``, and three more launches into NaN return the same bits.  The planned program and
+    its fallback flags are printed.  Skips only on a device this checkout registers no program for."""
+    K = 7168
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered generated instance (compute capability {_registered_capabilities()})"
+        )
+    device = torch.device("cuda")
+    arch = arch_for(device)
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    where = (arch, _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    assert cake_backend._template_class(cake_backend._template_tokens(prepared.template)) == ("kk", True, False), where
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    judge_gemm(record_property, seed=SEED, draw=draw, launch=launch, product=product)
+    first = out.clone()
+    for _ in range(3):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        assert torch.equal(out.view(torch.int32), first.view(torch.int32)), where
+    print(f"DYNAMIC_T_0332 {where}: fallbacks {_fallbacks_0328(prepared.plan)}")
+
+
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_graph_replay(N, record_property):
+    """The prepared launch of the row ``7168 -> N`` (N 32 and 896, 16380 tokens) of the forward with an FP32 output of
+    version 0.3.32, captured into a CUDA graph, replays on new values written into the bound operands: every replay
+    into NaN is one draw, judged against the FP64 oracle beside the naive BF16 tier over the draws of ``SEED``; on
+    the last draw's operands three more replays into NaN return the bits of the first.  Skips only on a device this
+    checkout registers no program for."""
+    T, K = 16380, 7168
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered generated instance (compute capability {_registered_capabilities()})"
+        )
+    device = torch.device("cuda")
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    where = (arch_for(device), _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    prepared.launch()
+    torch.cuda.synchronize()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        prepared.launch()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        graph.replay()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    judge_gemm(record_property, seed=SEED, draw=draw, launch=launch, product=product)
+    first = out.clone()
+    for _ in range(3):
+        nan_fill([out])
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(out.view(torch.int32), first.view(torch.int32)), where
+    print(f"GRAPH_0332 {where}")
+
+
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_no_host_sync(N):
+    """In steady state (after one warm-up call of each) the prepared launch and the convenience forward of the row
+    ``7168 -> N`` (N 32 and 896, 16380 tokens) of the forward with an FP32 output of version 0.3.32 make no host
+    synchronization (``torch.cuda.set_sync_debug_mode("error")`` around five calls of each) and allocate nothing on
+    the device; the two write the same bits.  Skips only on a device this checkout registers no program for."""
+    T, K = 16380, 7168
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered generated instance (compute capability {_registered_capabilities()})"
+        )
+    device = torch.device("cuda")
+    g = torch.Generator(device=device).manual_seed(SEED + 32)
+    X = torch.randn(T, K, device=device, generator=g).to(torch.bfloat16)
+    W = (torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    out2 = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    where = (arch_for(device), _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    prepared.launch()
+    cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out2)
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_stats()["allocation.all.allocated"]
+    mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for _ in range(5):
+            prepared.launch()
+            cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out2)
+    finally:
+        torch.cuda.set_sync_debug_mode(mode)
+    torch.cuda.synchronize()
+    assert torch.cuda.memory_stats()["allocation.all.allocated"] == before, where
+    assert torch.equal(out.view(torch.int32), out2.view(torch.int32)), where
+    assert not bool(out.isnan().any()), where
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
