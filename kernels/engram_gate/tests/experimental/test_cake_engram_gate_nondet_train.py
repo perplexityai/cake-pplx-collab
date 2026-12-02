@@ -22,13 +22,16 @@ sizes and the resident cluster table they come from, and the B300 forward grids;
 record and grid from give the registry's record and grid at every token count and mask choice; every stage launcher
 passes every kernel parameter of its records in plan order (the FFI entry replaced by a recorder); ``build.json``
 covers every record on every architecture and its source digests; the loader imports standalone; a prebuilt library
-is preferred; the package reads no environment variable but the JIT shim's.
+is preferred; the package reads no environment variable but the JIT shim's; the route tables name delivered bound
+records; the routed forward launcher passes every kernel parameter of its records, and a bound record its unrouted
+record's.
 
 On SM100 / SM103 / SM107: every record loads; each forward record writes every element of a NaN-filled ``out`` and
 meets the naive BF16 tier against an FP64 oracle (``tests/cake_naive.py``, 32 draws); the backward meets the tier for
 ``dx``, ``dkey``, ``dvalue``, ``dq_weight`` and ``dk_weight``; ``dw_reduce`` alone meets the tier on random partial
 rows, with FP32 and BF16 weights; its BF16 weight gradients hold the bits of torch's ``.to(torch.bfloat16)`` of its
-FP32 ones over 2^24 FP32 patterns.
+FP32 ones over 2^24 FP32 patterns.  The routed forward records (forced to each walk) and their bound records write
+the bits of their unrouted records.
 """
 
 from __future__ import annotations
@@ -55,7 +58,38 @@ cake_jit = cake_package(PACKAGE, "cake_jit")
 PACKAGE_DIR = Path(cake_jit.__file__).resolve().parent
 PACKAGE_IMPORT = cake_jit.PACKAGE
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
-RECORDS = ("bwd_dot2", "bwd_dot2_order", "bwd_dot2_stage", "dw_reduce", "fwd_dot2", "fwd_f32", "fwd_f32_cta1")
+# The bound records of this build: name -> (routed record, route_min, route_shift).
+BOUND = {
+    "fwd_f32_cta1_route_424_3": ("fwd_f32_cta1_route", 424, 3),
+    "fwd_f32_route_250_3": ("fwd_f32_route", 250, 3),
+    "fwd_f32_route_284_3": ("fwd_f32_route", 284, 3),
+    "fwd_f32_route_296_3": ("fwd_f32_route", 296, 3),
+    "fwd_f32_route_368_3": ("fwd_f32_route", 368, 3),
+}
+RECORDS = (
+    "bwd_dot2",
+    "bwd_dot2_order",
+    "bwd_dot2_stage",
+    "dw_reduce",
+    "fwd_dot2",
+    "fwd_f32",
+    "fwd_f32_cta1",
+    "fwd_f32_cta1_route",
+    "fwd_f32_route",
+    *BOUND,
+)
+# The records delivered for some of the architectures only (every other record: all of ARCHES).
+RECORD_ARCHES = {
+    "fwd_f32_cta1_route": ("sm_107a",),
+    "fwd_f32_cta1_route_424_3": ("sm_107a",),
+}
+# The routed forward's window end of this build (cake_jit.ROUTE_FWD_MAX_TOKENS) and its window starts
+# (cake_jit.ROUTE_FWD_MIN_TOKENS).
+ROUTE_FWD_MAX = 2**30
+ROUTE_FWD: dict = {
+    ("sm_103a", 148, "cluster"): 4096,
+    ("sm_103a", 152, "cluster"): 4096,
+}
 # The summations of the dot product each stage ships: the forward both, the backward the compensated one only.
 ACC_MODES = {"fwd": ("f32", "dot2"), "bwd": ("dot2",)}
 FWD_ACCS = ACC_MODES["fwd"]
@@ -109,12 +143,14 @@ def test_registry_records_are_well_formed() -> None:
     assert cake_jit.ACC_MODES == ACC_MODES
     assert sorted(cake_jit.MODULES) == sorted(RECORDS)
     for name, rec in cake_jit.MODULES.items():
-        assert rec["arches"] == list(ARCHES), name
+        assert rec["arches"] == list(RECORD_ARCHES.get(name, ARCHES)), name
         assert rec["ffi_entry"] == "run", name
         assert rec["stage"] in cake_jit.STAGES, name
         assert name == rec["stage"] or name.startswith(rec["stage"] + "_"), name
         assert rec["library"].startswith(cake_jit.LIBRARY_PREFIX + "_"), name
-        assert rec["kernel_symbol"] == f"kernel_{rec['library']}", name
+        # a bound record launches its routed record's kernel
+        own = cake_jit.MODULES[BOUND[name][0]] if name in BOUND else rec
+        assert rec["kernel_symbol"] == f"kernel_{own['library']}", name
         launch = rec["launch"]
         assert set(launch) == {"block", "cluster", "cooperative", "dynamic_smem_bytes", "use_pdl"}, name
         assert launch["cooperative"] is False, name
@@ -125,10 +161,38 @@ def test_registry_records_are_well_formed() -> None:
             assert cake_jit.unit_ctas(name) == launch["cluster"][0], name
             if cta1:
                 assert tuple(launch["block"]) == (640, 1, 1), name
-                assert rec["arg_plan"] == cake_jit.MODULES[name.removesuffix("_cta1")]["arg_plan"], name
+            if cta1 and name not in BOUND:
+                assert rec["arg_plan"] == cake_jit.MODULES[name.replace("_cta1", "")]["arg_plan"], name
         kinds = [kind for kind, _ in rec["arg_plan"]]
         assert kinds[-3:] == ["grid", "grid", "grid"], name
         assert cake_backend.parameters(name), name
+    # one library a record
+    assert len({rec["library"] for rec in cake_jit.MODULES.values()}) == len(cake_jit.MODULES)
+
+
+def test_each_bound_record_is_its_routed_kernel_with_the_unrouted_parameters() -> None:
+    """Each bound record (a record with a ``bound`` entry, ``BOUND_RECORDS``) is named
+    ``<routed>_<route_min>_<route_shift>`` after its routed record and the two values its binding holds
+    (``route_arguments``), launches the routed record's kernel with its launch on its architectures under a library of
+    its own, has its form, and takes its unrouted record's parameters; a record that is not bound has no route
+    arguments."""
+    assert cake_jit.BOUND_RECORDS == {name: routed for name, (routed, _, _) in BOUND.items()}
+    unrouted = {routed: name for name, routed in cake_jit.ROUTE_RECORDS.items()}
+    for name, (routed, least, shift) in BOUND.items():
+        rec, own = cake_jit.MODULES[name], cake_jit.MODULES[routed]
+        assert rec["bound"] == {"record": routed, "route_min": least, "route_shift": shift}, name
+        assert cake_jit.bound_record(routed, least, shift) == name
+        assert cake_jit.route_arguments(name) == (least, shift)
+        assert rec["kernel_symbol"] == own["kernel_symbol"] and rec["launch"] == own["launch"], name
+        assert rec["arches"] == own["arches"] and rec["stage"] == own["stage"] == "fwd", name
+        assert rec["library"] != own["library"], name
+        assert rec["arg_plan"] == cake_jit.MODULES[unrouted[routed]]["arg_plan"], name
+        assert cake_backend.parameters(name) == cake_backend.parameters(unrouted[routed]), name
+        assert cake_jit.route_form(name) == cake_jit.route_form(routed), name
+    for name in cake_jit.MODULES:
+        if name not in BOUND:
+            with pytest.raises(KeyError):
+                cake_jit.route_arguments(name)
 
 
 def test_each_dot_sum_has_a_forward_record_and_one_backward_serves_both() -> None:
@@ -167,17 +231,31 @@ def test_each_dot_sum_has_a_forward_record_and_one_backward_serves_both() -> Non
     assert "bwd_f32" not in cake_jit.MODULES
     # fwd_f32's cta1 form (the same bits; fwd_dot2 has none): a call launches it from CTA1_FWD_MIN_TOKENS tokens on
     # the devices (architecture, SM count) and summations that table holds, the cluster program everywhere else
-    assert cake_jit.CTA1_RECORDS == {"fwd_f32_cta1"}
+    assert cake_jit.CTA1_RECORDS == {
+        "fwd_f32_cta1",
+        "fwd_f32_cta1_route",
+        "fwd_f32_cta1_route_424_3",
+    }
     assert "fwd_dot2_cta1" not in cake_jit.MODULES
     assert cake_jit.CTA1_FWD_MIN_TOKENS == {("sm_107a", 212, "f32"): 16384}
     for arch in ARCHES:
         for sms in (148, 152, 160, 212, 216):
             for acc in FWD_ACCS:
                 least = cake_jit.CTA1_FWD_MIN_TOKENS.get((arch, sms, acc))
-                for T in sorted({1, 4096, 16384, 65536, 2**31 - 1} | ({least - 1, least} if least else set())):
+                edges = {e for (a, n, _), t in ROUTE_FWD.items() if (a, n) == (arch, sms) for e in (t - 1, t)}
+                edges |= {ROUTE_FWD_MAX, ROUTE_FWD_MAX + 1}
+                for T in sorted({1, 4096, 16384, 65536, 2**31 - 1} | ({least - 1, least} if least else set()) | edges):
                     want = f"fwd_{acc}_cta1" if least is not None and T >= least else f"fwd_{acc}"
                     assert cake_jit.forward_record(arch, sms, acc, T) == want, (arch, sms, acc, T)
+                    assert cake_jit.forward_record(arch, sms, acc, T, masked=False) == want, (arch, sms, acc, T)
                     assert cake_jit.MODULES[want]["stage"] == "fwd"
+                    # with a token mask: in its device's and form's window, the bound form of the routed record at the
+                    # device's arguments
+                    key = (arch, sms, cake_jit.route_form(want))
+                    if want in cake_jit.ROUTE_RECORDS and key in ROUTE_FWD and ROUTE_FWD[key] <= T <= ROUTE_FWD_MAX:
+                        want = cake_jit.bound_record(cake_jit.ROUTE_RECORDS[want], *cake_jit.ROUTE_FWD_ARGUMENTS[key])
+                        assert want in BOUND and arch in cake_jit.MODULES[want]["arches"], (arch, sms, T, want)
+                    assert cake_jit.forward_record(arch, sms, acc, T, masked=True) == want, (arch, sms, acc, T)
     with pytest.raises(ValueError):
         cake_jit.forward_record("sm_107a", 212, "f64", 65536)
     with pytest.raises(ValueError, match=r"unknown acc 'f32' for 'bwd'; it ships \['dot2'\]"):
@@ -191,10 +269,41 @@ def test_each_dot_sum_has_a_forward_record_and_one_backward_serves_both() -> Non
         cake_jit.record("main", "f32")
 
 
+def test_the_route_tables_name_delivered_bound_records() -> None:
+    """The routed form of ``fwd_f32`` and of ``fwd_f32_cta1`` (``ROUTE_RECORDS``) takes its record's parameters
+    and then ``route_min`` and ``route_shift``, is delivered for no architecture its record is not, and has its
+    record's form; ``ROUTE_FWD_MIN_TOKENS`` and ``ROUTE_FWD_ARGUMENTS`` hold the same keys (device and form), each a
+    window start of two to ``ROUTE_FWD_MAX_TOKENS`` (2^30) tokens; every ``ROUTE_FWD_ARGUMENTS`` entry is ``(twice
+    the units of the form the device holds with a token mask, a shift of 0 to 31)`` and names a bound record of the
+    form's routed record delivered for the device's architecture."""
+    assert cake_jit.ROUTE_RECORDS == {"fwd_f32": "fwd_f32_route", "fwd_f32_cta1": "fwd_f32_cta1_route"}
+    assert cake_jit.ROUTE_FWD_MIN_TOKENS == ROUTE_FWD
+    assert cake_jit.ROUTE_FWD_MAX_TOKENS == ROUTE_FWD_MAX
+    for name, routed in cake_jit.ROUTE_RECORDS.items():
+        assert cake_jit.MODULES[routed]["stage"] == "fwd", routed
+        assert cake_jit.route_form(routed) == cake_jit.route_form(name), routed
+        assert set(cake_jit.MODULES[routed]["arches"]) <= set(cake_jit.MODULES[name]["arches"]), routed
+        assert cake_backend.parameters(routed) == (*cake_backend.parameters(name), "route_min", "route_shift")
+    assert sorted(cake_jit.ROUTE_FWD_MIN_TOKENS) == sorted(cake_jit.ROUTE_FWD_ARGUMENTS)
+    for (arch, sms, form), least in cake_jit.ROUTE_FWD_MIN_TOKENS.items():
+        assert form in ("cluster", "cta1") and 2 <= least <= cake_jit.ROUTE_FWD_MAX_TOKENS, (arch, sms, form)
+    for (arch, sms, form), (least, shift) in cake_jit.ROUTE_FWD_ARGUMENTS.items():
+        name = "fwd_f32_cta1" if form == "cta1" else "fwd_f32"
+        units = sms if form == "cta1" else cake_jit.persistent_clusters(name, arch, sms, 2**31 - 1, True)
+        assert least == 2 * units and 0 <= shift <= 31, (arch, sms, form)
+        bound = cake_jit.bound_record(cake_jit.ROUTE_RECORDS[name], least, shift)
+        assert bound in BOUND and arch in cake_jit.MODULES[bound]["arches"], (arch, sms, form, bound)
+        assert cake_jit.route_arguments(bound) == (least, shift)
+
+
 def test_no_record_is_delivered_outside_the_architectures() -> None:
     for name in cake_jit.MODULES:
         for arch in ARCHES:
-            assert cake_backend.library_name(name, arch) == f"{cake_jit.MODULES[name]['library']}_{arch}"
+            if arch in RECORD_ARCHES.get(name, ARCHES):
+                assert cake_backend.library_name(name, arch) == f"{cake_jit.MODULES[name]['library']}_{arch}"
+            else:
+                with pytest.raises(RuntimeError):
+                    cake_backend.library_name(name, arch)
         with pytest.raises(RuntimeError):
             cake_backend.library_name(name, "sm_90a")
     with pytest.raises(KeyError):
@@ -223,7 +332,15 @@ MEASURED = {
     ("sm_107a", 212, "bwd_dot2_stage"): 138,
     ("sm_107a", 212, "bwd_dot2_order"): 138,
 }
-PERSISTENT_RECORDS = ("bwd_dot2", "bwd_dot2_order", "bwd_dot2_stage", "fwd_dot2", "fwd_f32")
+PERSISTENT_RECORDS = (
+    "bwd_dot2",
+    "bwd_dot2_order",
+    "bwd_dot2_stage",
+    "fwd_dot2",
+    "fwd_f32",
+    "fwd_f32_route",
+    *(name for name, (routed, _, _) in BOUND.items() if routed == "fwd_f32_route"),
+)
 
 
 def test_the_resident_cluster_table_holds_the_measured_devices() -> None:
@@ -316,7 +433,7 @@ def test_b300_forward_runs_one_wave_and_its_held_grid_without_a_mask() -> None:
     few = (1, 2, 125, 126, 129, 141, 142)
     many = {143, 144, 200, 256, 1024, 2047, 2048, 4095, 4096, 6144, 8191, 8192, 16383, 16384, 65536, 2**31 - 1}
     many = sorted(T for T in many | {least - 1, least} if T > 142)
-    for name in ("fwd_dot2", "fwd_f32"):
+    for name in ("fwd_dot2", "fwd_f32", "fwd_f32_route", "fwd_f32_route_250_3"):
         for masked in (False, True):
             assert [cake_jit.clusters(name, T, "sm_103a", 148, masked) for T in few] == list(few)
             assert [cake_jit.grid(name, T, "sm_103a", 148, masked)[0] for T in few] == [4 * T for T in few]
@@ -364,10 +481,10 @@ PLAN_TOKENS = (126, 129, 142, 143, 2048, 4096, 6144, 8191, 8192, 16384)
 
 
 def _plan_tokens(bounds: tuple[int, ...]) -> list[int]:
-    """Every token count from 1 to twice the largest bound (at least 16384), each bound, each count of
-    ``PLAN_TOKENS`` and their neighbours, and every power of two up to 2^30 with its neighbours and 2^31 - 1, the
-    largest count."""
-    top = max((16384, *(2 * least for least in bounds)))
+    """Every token count from 1 to twice the largest bound up to ``ROUTE_FWD_MAX_TOKENS`` (at least 16384), each
+    bound, each count of ``PLAN_TOKENS`` and their neighbours, and every power of two up to 2^30 with its neighbours
+    and 2^31 - 1, the largest count."""
+    top = max((16384, *(2 * least for least in bounds if least <= cake_jit.ROUTE_FWD_MAX_TOKENS)))
     tokens = set(range(1, top + 1)) | {2**31 - 1}
     for least in (*bounds, *PLAN_TOKENS, *(2**e for e in range(31))):
         tokens |= {least - 1, least, least + 1}
@@ -385,26 +502,33 @@ def _launch(plan, T: int) -> tuple[str, int]:
 def _check_plans(arch: str, sms: int) -> None:
     """Every forward plan (each summation, with and without a token mask) and backward plan (with and without a token
     mask) of device 0 gives, for every token count of :func:`_plan_tokens`, the record of ``cake_jit.forward_record``
-    / ``backward_record`` and the grid of ``cake_jit.grid``; the bounds are ``cake_jit.token_bounds`` (ascending, each
-    above one token).  On a device without a ``HELD_FWD_CLUSTERS`` entry the two forward plans of a summation are
-    one plan."""
+    / ``backward_record`` and the grid of ``cake_jit.grid``, with a record delivered for ``arch``; the bounds are
+    ``cake_jit.token_bounds`` (ascending, each above one token), with the route bounds only in a forward plan with a
+    token mask summing as FP32 (the plans that may launch a routed record).  On a device without a
+    ``HELD_FWD_CLUSTERS`` or ``ROUTE_FWD_MIN_TOKENS`` entry the two forward plans of a summation are one plan."""
     bounds = cake_jit.token_bounds(arch, sms)
     assert list(bounds) == sorted(set(bounds)) and all(least > 1 for least in bounds), bounds
     tokens = _plan_tokens(bounds)
     for acc in FWD_ACCS:
         for masked in (False, True):
             plan = cake_backend._forward_classes(arch, 0, acc, masked)
-            assert plan[0] == bounds and len(plan[1]) == len(bounds) + 1, (arch, sms, acc, masked)
+            routed = masked and cake_jit.record("fwd", acc) in cake_jit.ROUTE_RECORDS
+            assert plan[0] == cake_jit.token_bounds(arch, sms, routed), (arch, sms, acc, masked)
+            assert set(plan[0]) <= set(bounds) and len(plan[1]) == len(plan[0]) + 1, (arch, sms, acc, masked)
+            for name, _, _ in plan[1]:
+                assert arch in cake_jit.MODULES[name]["arches"], (arch, sms, name)
             for T in tokens:
-                name = cake_jit.forward_record(arch, sms, acc, T)
+                name = cake_jit.forward_record(arch, sms, acc, T, masked)
                 grid = cake_jit.grid(name, T, arch, sms, masked)[0]
                 assert _launch(plan, T) == (name, grid), (arch, sms, acc, masked, T)
-        if (arch, sms) not in cake_jit.HELD_FWD_CLUSTERS:
+        routes = any((at, n) == (arch, sms) for at, n, _ in cake_jit.ROUTE_FWD_MIN_TOKENS)
+        if (arch, sms) not in cake_jit.HELD_FWD_CLUSTERS and not routes:
             masked_plan = cake_backend._forward_classes(arch, 0, acc, True)
             assert masked_plan == cake_backend._forward_classes(arch, 0, acc, False), (arch, sms, acc)
     for masked in (False, True):
         plan = cake_backend._backward_classes(arch, 0, masked)
-        assert plan[0] == bounds and len(plan[1]) == len(bounds) + 1, (arch, sms, masked)
+        assert plan[0] == cake_jit.token_bounds(arch, sms, False), (arch, sms, masked)
+        assert set(plan[0]) <= set(bounds) and len(plan[1]) == len(plan[0]) + 1, (arch, sms, masked)
         for T in tokens:
             name = cake_jit.backward_record(arch, masked, T)
             assert _launch(plan, T) == (name, cake_jit.grid(name, T, arch, sms, masked)[0]), (arch, sms, masked, T)
@@ -416,8 +540,8 @@ def test_the_launch_plan_gives_the_record_and_the_grid_of_cake_jit(monkeypatch) 
     and the grid the ``cake_jit`` functions give for every token count up to twice the largest bound and around every
     bound and power of two; the workspace query gives ``cake_jit.clusters`` of the backward.  A plan is built from the
     tables: after a table changes (a ``cta1`` entry, an ordered or staged threshold, a backward grid of many tokens, a
-    held forward grid and its threshold without a token mask) and the plans are cleared, the plans follow the changed
-    tables, and the shipped ones again after the undo."""
+    held forward grid and its threshold without a token mask, a routed forward's window start and arguments) and the
+    plans are cleared, the plans follow the changed tables, and the shipped ones again after the undo."""
     workspace = cake_backend.cake_engram_gate_nondet_train_workspace_bytes
     try:
         for arch, sms in PLAN_DEVICES:
@@ -436,9 +560,19 @@ def test_the_launch_plan_gives_the_record_and_the_grid_of_cake_jit(monkeypatch) 
         monkeypatch.setitem(cake_jit.HELD_FWD_CLUSTERS, ("sm_100a", 148), 140)
         monkeypatch.setattr(cake_jit, "STAGE_BWD_MIN_TOKENS", 6000)
         monkeypatch.setattr(cake_jit, "HELD_FWD_UNMASKED_MIN_TOKENS", 7000)
+        monkeypatch.setitem(cake_jit.ROUTE_FWD_MIN_TOKENS, ("sm_100a", 148, "cluster"), 2500)
+        monkeypatch.setitem(cake_jit.ROUTE_FWD_ARGUMENTS, ("sm_100a", 148, "cluster"), (284, 3))
         _clear_plans()
-        assert cake_jit.token_bounds("sm_100a", 148) == (141, 2048, 3000, 5000, 6000, 7000)
+        assert cake_jit.token_bounds("sm_100a", 148) == (141, 2048, 2500, 3000, 5000, 6000, 7000, 2**30 + 1)
+        assert cake_jit.token_bounds("sm_100a", 148, False) == (141, 2048, 3000, 5000, 6000, 7000)
+        assert cake_backend._forward_classes("sm_100a", 0, "f32", False)[0] == (141, 2048, 3000, 5000, 6000, 7000)
+        assert cake_backend._forward_classes("sm_100a", 0, "dot2", True)[0] == (141, 2048, 3000, 5000, 6000, 7000)
+        assert cake_backend._backward_classes("sm_100a", 0, True)[0] == (141, 2048, 3000, 5000, 6000, 7000)
         assert _launch(cake_backend._forward_classes("sm_100a", 0, "f32", True), 3000) == ("fwd_f32_cta1", 148)
+        assert _launch(cake_backend._forward_classes("sm_100a", 0, "f32", True), 2499) == ("fwd_f32", 568)
+        assert _launch(cake_backend._forward_classes("sm_100a", 0, "f32", True), 2500) == ("fwd_f32_route_284_3", 568)
+        assert _launch(cake_backend._forward_classes("sm_100a", 0, "f32", False), 2500) == ("fwd_f32", 568)
+        assert cake_jit.route_arguments("fwd_f32_route_284_3") == (284, 3)
         assert _launch(cake_backend._backward_classes("sm_100a", 0, True), 5000) == ("bwd_dot2_order", 400)
         assert _launch(cake_backend._forward_classes("sm_100a", 0, "dot2", True), 140) == ("fwd_dot2", 560)
         assert _launch(cake_backend._forward_classes("sm_100a", 0, "dot2", True), 7000) == ("fwd_dot2", 568)
@@ -585,6 +719,60 @@ def test_stage_launchers_pass_every_kernel_parameter(acc, masked, monkeypatch) -
         if name == "dw_reduce":
             assert named["dq"] is dq and named["dk"] is dk
             assert (named["wmode"], named["NP"]) == (0b0101, rows)
+
+
+@pytest.mark.parametrize("masked", (False, True), ids=("no-mask", "mask"))
+def test_the_routed_launcher_passes_every_kernel_parameter(masked, monkeypatch) -> None:
+    """``launch_fwd`` of a routed record passes its unrouted record's arguments, then ``route_min`` and
+    ``route_shift``, then the same grid, and refuses a routed record without the two or an unrouted one with them; a
+    bound record takes its unrouted record's arguments and grid and refuses the two (``_entry`` replaced by a recorder;
+    nothing is launched)."""
+    recorder = _Recorder()
+    monkeypatch.setattr(cake_backend, "_entry", recorder.entry)
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: "sm_107a")
+    ops = _cpu_operands(1)
+    mask = torch.ones(1, dtype=torch.bool) if masked else None
+    common = {
+        "x": ops["x"],
+        "key": ops["key"],
+        "value": ops["value"],
+        "q_weight": ops["q_words"],
+        "k_weight": ops["k_words"],
+        "wmode": 1,
+        "mask": mask,
+        "out": torch.empty_like(ops["x"]),
+        "eps": 1e-20,
+        "clamp_value": 1e-6,
+        "clusters": 2,
+    }
+    for name, routed in sorted(cake_jit.ROUTE_RECORDS.items()):
+        recorder.calls.clear()
+        cake_backend.launch_fwd(routed, **common, route=(7, 31))
+        cake_backend.launch_fwd(name, **common)
+        (got_name, got), (base_name, base) = recorder.calls
+        assert (got_name, base_name) == (routed, name)
+        params = cake_backend.parameters(routed)
+        assert len(got) == len(params) + 3 and params[-2:] == ("route_min", "route_shift"), params
+        assert dict(zip(params, got, strict=False))["route_min"] == 7 and got[len(params) - 1] == 31
+        assert got[-3:] == base[-3:] == (cake_jit.unit_ctas(name) * 2, 1, 1)
+        for mine, theirs in zip(got[: len(base) - 3], base[:-3], strict=True):
+            assert mine is theirs or (not isinstance(mine, torch.Tensor) and mine == theirs)
+        with pytest.raises(ValueError, match="route arguments"):
+            cake_backend.launch_fwd(routed, **common)
+        with pytest.raises(ValueError, match="route arguments"):
+            cake_backend.launch_fwd(name, **common, route=(7, 31))
+    unrouted = {routed: name for name, routed in cake_jit.ROUTE_RECORDS.items()}
+    for name, (routed, _, _) in sorted(BOUND.items()):
+        recorder.calls.clear()
+        cake_backend.launch_fwd(name, **common)
+        cake_backend.launch_fwd(unrouted[routed], **common)
+        (got_name, got), (base_name, base) = recorder.calls
+        assert (got_name, base_name) == (name, unrouted[routed])
+        assert len(got) == len(base) and got[-3:] == base[-3:] == (cake_jit.unit_ctas(name) * 2, 1, 1)
+        for mine, theirs in zip(got[:-3], base[:-3], strict=True):
+            assert mine is theirs or (not isinstance(mine, torch.Tensor) and mine == theirs)
+        with pytest.raises(ValueError, match="route arguments"):
+            cake_backend.launch_fwd(name, **common, route=(7, 31))
 
 
 @pytest.mark.parametrize("T", (0, 1, 2, 3))
@@ -754,8 +942,9 @@ def test_the_package_reads_no_environment_variable() -> None:
 
 def test_every_record_loads(device) -> None:
     arch = cake_backend.device_arch(device.index)
-    for name in cake_jit.MODULES:
-        assert callable(cake_backend.load(name, arch).run), name
+    for name, rec in cake_jit.MODULES.items():
+        if arch in rec["arches"]:
+            assert callable(cake_backend.load(name, arch).run), name
 
 
 # (T, weights, mask, layout): one token, two, a token count past one wave of clusters, an odd count.
@@ -833,6 +1022,78 @@ def test_the_backward_matches_the_reference(T, weights, mask, layout, device, re
         return make_inputs(T, seed=seed, device=device, weights=weights, mask=mask, layout=layout)
 
     _record_failures(*judge_draws(run, make, seed=23 + T), record_property)
+
+
+def _bits(t: torch.Tensor) -> torch.Tensor:
+    """The bit pattern of a BF16 or FP32 tensor (int16 / int32 view of a contiguous copy)."""
+    t = t.contiguous()
+    return t.view(torch.int16 if t.element_size() == 2 else torch.int32)
+
+
+def _forward_out(name: str, ns, mask, clusters: int, route: tuple[int, ...]) -> torch.Tensor:
+    """``out`` of the forward record ``name`` launched directly on ``clusters`` units (NaN-filled first)."""
+    out = torch.full_like(ns.x, math.nan)
+    cake_backend.launch_fwd(
+        name,
+        x=ns.x,
+        key=ns.key,
+        value=ns.value,
+        q_weight=cake_backend._words(ns.q_weight),
+        k_weight=cake_backend._words(ns.k_weight),
+        wmode=cake_backend._wmode(ns.q_weight.dtype, ns.k_weight.dtype),
+        mask=mask,
+        out=out,
+        eps=1e-20,
+        clamp_value=1e-6,
+        clusters=clusters,
+        route=route,
+    )
+    return out
+
+
+def _bit_masks(T: int, device: torch.device) -> dict[str, torch.Tensor]:
+    """Token masks of ``T`` tokens: every fourth token masked, a random half, every token kept, none kept."""
+    generator = torch.Generator().manual_seed(T)
+    masks = {
+        "every4": torch.arange(T) % 4 != 0,
+        "half": torch.rand(T, generator=generator) < 0.5,
+        "kept": torch.ones(T, dtype=torch.bool),
+        "none-kept": torch.zeros(T, dtype=torch.bool),
+    }
+    return {label: mask.to(device) for label, mask in masks.items()}
+
+
+@pytest.mark.parametrize("T", (129, 4096))
+def test_the_routed_forward_gives_the_bits_of_its_record(T, device) -> None:
+    """Each routed record delivered for the device's architecture, forced to each walk (``route_min`` 2^31 - 1: no
+    kept-first walk; ``route_min`` 1 with ``route_shift`` 31: a mask with a masked token walks its kept tokens first),
+    and each of its bound records (the values its binding holds) write the bits of its unrouted record on the same
+    grid, with FP32 and BF16 weights and every mask of :func:`_bit_masks` (every token kept: the walk with no mask
+    byte read a token)."""
+    arch, sms = cake_backend.device_arch(device.index), cake_backend.sm_count(device.index)
+    checked = 0
+    for name, routed in sorted(cake_jit.ROUTE_RECORDS.items()):
+        if arch not in cake_jit.MODULES[routed]["arches"]:
+            continue
+        forced = [(2**31 - 1, 0), (1, 31)]
+        bound = sorted(held for held, of in cake_jit.BOUND_RECORDS.items() if of == routed)
+        units = cake_jit.clusters(name, T, arch, sms, True)
+        for weights in ("fp32", "bf16"):
+            ns = make_inputs(T, seed=101 + T, device=device, weights=weights, mask="none", layout="kv")
+            for label, mask in _bit_masks(T, device).items():
+                want = _forward_out(name, ns, mask, units, ())
+                for route in forced:
+                    got = _forward_out(routed, ns, mask, units, route)
+                    torch.cuda.synchronize(device)
+                    assert torch.equal(_bits(got), _bits(want)), (routed, weights, label, route)
+                    checked += 1
+                for held in bound:
+                    got = _forward_out(held, ns, mask, units, ())
+                    torch.cuda.synchronize(device)
+                    assert torch.equal(_bits(got), _bits(want)), (held, weights, label)
+                    checked += 1
+    if not checked:
+        pytest.skip(f"no routed record is delivered for {arch}")
 
 
 @pytest.mark.parametrize("weights", ("fp32", "bf16"))

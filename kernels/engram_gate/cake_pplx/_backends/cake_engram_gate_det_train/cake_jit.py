@@ -82,6 +82,25 @@ four-CTA clusters leave some idle (VR200: 184 clusters on 212 SMs).  A
 forward call launches it from the :data:`CTA1_FWD_MIN_TOKENS` tokens of its
 architecture, SM count and summation, every other call the cluster program
 (:func:`forward_record`).  ``fwd_dot2`` has no ``cta1`` form.
+
+``fwd_f32`` and its ``cta1`` form each have a routed form for a call with a
+token mask, ``fwd_f32_route`` and ``fwd_f32_cta1_route`` (sm_107a only),
+which take two more parameters, ``route_min`` and ``route_shift``: the
+kernel counts the masked tokens ``z``; with ``z`` at least ``max(route_min,
+ceil(T / 2^route_shift))`` each unit serves its kept tokens first, then its
+masked ones, and otherwise it walks the tokens as the unrouted program does
+(with no mask byte read a token when ``z == 0``).  Each token's ``out``
+takes the same sums in the same order on every walk, so the same bits.  A
+routed program takes at most :data:`ROUTE_FWD_MAX_TOKENS` tokens.  A record
+with a ``bound`` entry is a bound form of a routed record, named
+``<routed>_<route_min>_<route_shift>`` (:func:`bound_record`): the routed
+record's kernel with the two values held in its binding, so it takes its
+unrouted record's parameters (:data:`BOUND_RECORDS`,
+:func:`route_arguments`).  A call with a token mask of
+:data:`ROUTE_FWD_MIN_TOKENS` to :data:`ROUTE_FWD_MAX_TOKENS` tokens on a
+device and form that table holds launches the bound form of the routed form
+of its record at the device's :data:`ROUTE_FWD_ARGUMENTS`
+(:func:`forward_record`).
 """
 
 from __future__ import annotations
@@ -211,14 +230,138 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_engram_gate_det_train_ac9ccca56ddc1ebd50d5",
         "stage": "fwd",
     },
+    "fwd_f32_cta1_route": {
+        "arches": ["sm_107a"],
+        "arg_plan": [["buffer", "x"], ["buffer", "key"], ["buffer", "value"], ["buffer", "q_weight"], ["buffer", "k_weight"], ["buffer", "mask"], ["buffer", "out"], ["parameter", "T"], ["parameter", "eps"], ["parameter", "clamp"], ["parameter", "wmode"], ["parameter", "route_min"], ["parameter", "route_shift"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_engram_gate_det_train_b10f025a23ba668a4eb6",
+        "launch": {
+            "block": (640, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 87936,
+            "use_pdl": False,
+        },
+        "library": "cake_engram_gate_det_train_b10f025a23ba668a4eb6",
+        "stage": "fwd",
+    },
+    "fwd_f32_cta1_route_424_3": {
+        "arches": ["sm_107a"],
+        "arg_plan": [["buffer", "x"], ["buffer", "key"], ["buffer", "value"], ["buffer", "q_weight"], ["buffer", "k_weight"], ["buffer", "mask"], ["buffer", "out"], ["parameter", "T"], ["parameter", "eps"], ["parameter", "clamp"], ["parameter", "wmode"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "bound": {"record": "fwd_f32_cta1_route", "route_min": 424, "route_shift": 3},
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_engram_gate_det_train_b10f025a23ba668a4eb6",
+        "launch": {
+            "block": (640, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 87936,
+            "use_pdl": False,
+        },
+        "library": "cake_engram_gate_det_train_67ac1b697d9a797d7578",
+        "stage": "fwd",
+    },
+    "fwd_f32_route": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "x"], ["buffer", "key"], ["buffer", "value"], ["buffer", "q_weight"], ["buffer", "k_weight"], ["buffer", "mask"], ["buffer", "out"], ["parameter", "T"], ["parameter", "eps"], ["parameter", "clamp"], ["parameter", "wmode"], ["parameter", "route_min"], ["parameter", "route_shift"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_engram_gate_det_train_a3c46403ff000ab229d6",
+        "launch": {
+            "block": (160, 1, 1),
+            "cluster": (4, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 27392,
+            "use_pdl": False,
+        },
+        "library": "cake_engram_gate_det_train_a3c46403ff000ab229d6",
+        "stage": "fwd",
+    },
+    "fwd_f32_route_250_3": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "x"], ["buffer", "key"], ["buffer", "value"], ["buffer", "q_weight"], ["buffer", "k_weight"], ["buffer", "mask"], ["buffer", "out"], ["parameter", "T"], ["parameter", "eps"], ["parameter", "clamp"], ["parameter", "wmode"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "bound": {"record": "fwd_f32_route", "route_min": 250, "route_shift": 3},
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_engram_gate_det_train_a3c46403ff000ab229d6",
+        "launch": {
+            "block": (160, 1, 1),
+            "cluster": (4, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 27392,
+            "use_pdl": False,
+        },
+        "library": "cake_engram_gate_det_train_a8e018dae674c66dc393",
+        "stage": "fwd",
+    },
+    "fwd_f32_route_284_3": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "x"], ["buffer", "key"], ["buffer", "value"], ["buffer", "q_weight"], ["buffer", "k_weight"], ["buffer", "mask"], ["buffer", "out"], ["parameter", "T"], ["parameter", "eps"], ["parameter", "clamp"], ["parameter", "wmode"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "bound": {"record": "fwd_f32_route", "route_min": 284, "route_shift": 3},
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_engram_gate_det_train_a3c46403ff000ab229d6",
+        "launch": {
+            "block": (160, 1, 1),
+            "cluster": (4, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 27392,
+            "use_pdl": False,
+        },
+        "library": "cake_engram_gate_det_train_75213a9997c8bf5b55eb",
+        "stage": "fwd",
+    },
+    "fwd_f32_route_296_3": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "x"], ["buffer", "key"], ["buffer", "value"], ["buffer", "q_weight"], ["buffer", "k_weight"], ["buffer", "mask"], ["buffer", "out"], ["parameter", "T"], ["parameter", "eps"], ["parameter", "clamp"], ["parameter", "wmode"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "bound": {"record": "fwd_f32_route", "route_min": 296, "route_shift": 3},
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_engram_gate_det_train_a3c46403ff000ab229d6",
+        "launch": {
+            "block": (160, 1, 1),
+            "cluster": (4, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 27392,
+            "use_pdl": False,
+        },
+        "library": "cake_engram_gate_det_train_cfaa017dc25aa9e056da",
+        "stage": "fwd",
+    },
+    "fwd_f32_route_368_3": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "x"], ["buffer", "key"], ["buffer", "value"], ["buffer", "q_weight"], ["buffer", "k_weight"], ["buffer", "mask"], ["buffer", "out"], ["parameter", "T"], ["parameter", "eps"], ["parameter", "clamp"], ["parameter", "wmode"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "bound": {"record": "fwd_f32_route", "route_min": 368, "route_shift": 3},
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_engram_gate_det_train_a3c46403ff000ab229d6",
+        "launch": {
+            "block": (160, 1, 1),
+            "cluster": (4, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 27392,
+            "use_pdl": False,
+        },
+        "library": "cake_engram_gate_det_train_597c063ed918ee6a127a",
+        "stage": "fwd",
+    },
 }
 
+# The bound records (each with a ``bound`` entry: a routed record and its
+# ``route_min`` and ``route_shift``) -> their routed record.  A bound record
+# launches its routed record's kernel with the two values held in its
+# binding, so it takes its unrouted record's parameters.
+BOUND_RECORDS: dict[str, str] = {name: rec["bound"]["record"] for name, rec in MODULES.items() if "bound" in rec}
 # CTAs of one cluster; a token's columns are split over them.
 CLUSTER_CTAS = 4
 # CTAs per SM each ``fwd`` / ``bwd`` program holds at once: the launch bound of
 # its build, which its register count reaches on every architecture (its
 # threads and shared memory would allow more).
-CTAS_PER_SM = {"fwd_f32": 4, "fwd_dot2": 4, "bwd_dot2": 3, "bwd_dot2_stage": 3, "bwd_dot2_order": 3}
+CTAS_PER_SM = {
+    "fwd_f32": 4,
+    "fwd_dot2": 4,
+    "fwd_f32_route": 4,
+    "bwd_dot2": 3,
+    "bwd_dot2_stage": 3,
+    "bwd_dot2_order": 3,
+}
+# A bound record holds what its routed record holds (the same kernel).
+CTAS_PER_SM.update({name: CTAS_PER_SM[routed] for name, routed in BOUND_RECORDS.items() if routed in CTAS_PER_SM})
 # The backward program a call launches (:func:`backward_record`): the two give the
 # same bits; ``bwd_dot2_stage`` is the faster one in a call without a token mask
 # of at least ``STAGE_BWD_MIN_TOKENS`` tokens on these architectures, and the
@@ -243,8 +386,33 @@ ORDER_BWD_MIN_TOKENS: dict[str, int] = {"sm_100a": 4096, "sm_103a": 6144, "sm_10
 # is slower with a random half of the tokens masked.  Its CTA of 640 threads
 # takes a whole SM (its launch bound), so the device holds one a SM.
 CTA1_FWD_MIN_TOKENS: dict[tuple[str, int, str], int] = {("sm_107a", 212, "f32"): 16384}
-# The ``cta1`` form of the ``fwd`` records (``fwd_dot2`` has none).
-CTA1_RECORDS: frozenset[str] = frozenset({"fwd_f32_cta1"})
+# The ``cta1`` form of the ``fwd`` records (``fwd_dot2`` has none), its
+# routed form and the bound forms of that.
+CTA1_RECORDS: frozenset[str] = frozenset(
+    ("fwd_f32_cta1", "fwd_f32_cta1_route", *(name for name, of in BOUND_RECORDS.items() if of == "fwd_f32_cta1_route"))
+)
+# The routed form of each ``fwd`` record that has one.
+ROUTE_RECORDS: dict[str, str] = {"fwd_f32": "fwd_f32_route", "fwd_f32_cta1": "fwd_f32_cta1_route"}
+# The most tokens a routed program takes (its kernel requires ``T <= 2^30``).
+ROUTE_FWD_MAX_TOKENS = 2**30
+# A call with a token mask of ``ROUTE_FWD_MIN_TOKENS[(arch, sm_count, form)]``
+# to :data:`ROUTE_FWD_MAX_TOKENS` tokens on a device (its architecture and SM
+# count) and form (``"cluster"`` for a four-CTA record, ``"cta1"`` for a
+# ``cta1`` one) the table holds launches the bound form of the routed form of
+# its record at the device's ``ROUTE_FWD_ARGUMENTS`` (``route_min`` and
+# ``route_shift``, :func:`bound_record`), and the unrouted record everywhere
+# else.  The routed kernel walks a call's kept tokens first when its masked
+# count ``z`` is at least ``max(route_min, ceil(T / 2^route_shift))``.
+# ``route_min`` is twice the units of the form the device holds with a token
+# mask (B300: 125 clusters).
+ROUTE_FWD_MIN_TOKENS: dict[tuple[str, int, str], int] = {
+    ("sm_103a", 148, "cluster"): 4096,
+    ("sm_103a", 152, "cluster"): 4096,
+}
+ROUTE_FWD_ARGUMENTS: dict[tuple[str, int, str], tuple[int, int]] = {
+    ("sm_103a", 148, "cluster"): (250, 3),
+    ("sm_103a", 152, "cluster"): (296, 3),
+}
 # Whole four-CTA clusters one device holds at once, by the CTAs per SM of a
 # program: (architecture, SM count) -> {CTAs per SM: clusters}, as
 # ``cudaOccupancyMaxActiveClusters`` reported them (spread cluster scheduling,
@@ -325,35 +493,81 @@ def backward_record(arch: str, masked: bool, T: int) -> str:
     return "bwd_dot2_stage" if staged else "bwd_dot2"
 
 
-def forward_record(arch: str, sm_count: int, acc: str, T: int) -> str:
+def forward_record(arch: str, sm_count: int, acc: str, T: int, masked: bool = False) -> str:
     """The ``fwd`` record a forward call of ``T`` tokens summing ``P`` as
-    ``acc`` launches on a device of ``arch`` with ``sm_count`` SMs:
-    ``fwd_<acc>_cta1`` from the :data:`CTA1_FWD_MIN_TOKENS` tokens of
-    ``(arch, sm_count, acc)`` when the table holds it, else ``fwd_<acc>``.
-    Both give the same bits."""
+    ``acc`` with a token mask (``masked``) or without one launches on a
+    device of ``arch`` with ``sm_count`` SMs: ``fwd_<acc>_cta1`` from the
+    :data:`CTA1_FWD_MIN_TOKENS` tokens of ``(arch, sm_count, acc)`` when the
+    table holds it, else ``fwd_<acc>``; with a token mask, from the
+    :data:`ROUTE_FWD_MIN_TOKENS` tokens of ``(arch, sm_count, form)`` to
+    :data:`ROUTE_FWD_MAX_TOKENS` when that table holds it, the bound form of
+    that record's routed form (:data:`ROUTE_RECORDS`) at the
+    :data:`ROUTE_FWD_ARGUMENTS` of ``(arch, sm_count, form)``
+    (:func:`bound_record`).  Every one gives the same bits."""
     name = record("fwd", acc)
     least = CTA1_FWD_MIN_TOKENS.get((arch, sm_count, acc))
-    return f"{name}_cta1" if least is not None and T >= least else name
+    if least is not None and T >= least:
+        name = f"{name}_cta1"
+    if masked:
+        routed = ROUTE_RECORDS.get(name)
+        if routed is not None:
+            key = (arch, sm_count, route_form(name))
+            least = ROUTE_FWD_MIN_TOKENS.get(key)
+            if least is not None and least <= T <= ROUTE_FWD_MAX_TOKENS:
+                return bound_record(routed, *ROUTE_FWD_ARGUMENTS[key])
+    return name
 
 
-def token_bounds(arch: str, sm_count: int) -> tuple[int, ...]:
+def route_form(record_name: str) -> str:
+    """The form of the ``fwd`` record ``record_name`` the route tables key on:
+    ``"cta1"`` for a ``cta1`` record (:data:`CTA1_RECORDS`), else
+    ``"cluster"``."""
+    return "cta1" if record_name in CTA1_RECORDS else "cluster"
+
+
+def bound_record(record_name: str, route_min: int, route_shift: int) -> str:
+    """The bound form of the routed ``fwd`` record ``record_name`` at
+    ``route_min`` and ``route_shift``:
+    ``<record_name>_<route_min>_<route_shift>``, the ``MODULES`` record whose
+    ``bound`` entry names the three."""
+    return f"{record_name}_{route_min}_{route_shift}"
+
+
+def route_arguments(record_name: str) -> tuple[int, int]:
+    """``(route_min, route_shift)`` the binding of the bound record
+    ``record_name`` holds: its ``bound`` entry (``KeyError`` for a record that
+    is not bound)."""
+    bound = MODULES[record_name]["bound"]
+    return bound["route_min"], bound["route_shift"]
+
+
+def token_bounds(arch: str, sm_count: int, routed: bool = True) -> tuple[int, ...]:
     """The token counts, in ascending order, from which a call on a device of
     ``arch`` with ``sm_count`` SMs may launch another record or another grid:
     :data:`LARGE_BWD_MIN_TOKENS`, :data:`STAGE_BWD_MIN_TOKENS`, the
     :data:`ORDER_BWD_MIN_TOKENS` of ``arch``, the :data:`CTA1_FWD_MIN_TOKENS`
-    of the device and, on a device of :data:`HELD_FWD_CLUSTERS`, one token
+    of the device, with ``routed`` the :data:`ROUTE_FWD_MIN_TOKENS` of the
+    device and one token more than :data:`ROUTE_FWD_MAX_TOKENS` on a device
+    of that table and, on a device of :data:`HELD_FWD_CLUSTERS`, one token
     more than its entry and :data:`HELD_FWD_UNMASKED_MIN_TOKENS` (those above
     one token).  Below the first, between two neighbours and from the last,
     :func:`forward_record`, :func:`backward_record` and
     :func:`persistent_clusters` give one answer for every token count of a
     mask choice, so the host looks a call's record and grid up once per
-    device, mask choice and token class (:mod:`.cake_backend`).  A rule on
-    another token count adds it here."""
+    device, mask choice and token class (:mod:`.cake_backend`).  Only a
+    forward call with a token mask summing as FP32 can launch a routed
+    record, so the plans of every other call leave the route bounds out
+    (``routed`` False): they read the bounds of a device without a route.
+    A rule on another token count adds it here."""
     found = {LARGE_BWD_MIN_TOKENS, STAGE_BWD_MIN_TOKENS}
     order = ORDER_BWD_MIN_TOKENS.get(arch)
     if order is not None:
         found.add(order)
     found.update(least for (at, sms, _), least in CTA1_FWD_MIN_TOKENS.items() if (at, sms) == (arch, sm_count))
+    if routed:
+        found.update(least for (at, sms, _), least in ROUTE_FWD_MIN_TOKENS.items() if (at, sms) == (arch, sm_count))
+        if any((at, sms) == (arch, sm_count) for at, sms, _ in ROUTE_FWD_MIN_TOKENS):
+            found.add(ROUTE_FWD_MAX_TOKENS + 1)
     held = HELD_FWD_CLUSTERS.get((arch, sm_count))
     if held is not None:
         found.update((held + 1, HELD_FWD_UNMASKED_MIN_TOKENS))
