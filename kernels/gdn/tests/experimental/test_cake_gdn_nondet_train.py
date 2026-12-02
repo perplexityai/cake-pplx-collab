@@ -7377,11 +7377,14 @@ def test_fwd_ho_a_without_a_tape_matches_the_fp64_recurrence(
     route, device, monkeypatch, record_property
 ) -> None:
     # save_state=False on the forwards that run fwd_ho_a: fwd_ho_a stores no tape (word 0) and keeps u in FP32 for o
-    # and the final state, and the backward rebuilds w, h and v_new with the WY stage on the tape's A (which rounds u
-    # to BF16) and the forward scan; o, the final state and every gradient (the initial state's too) are judged
+    # and the final state, and the backward of a call with a final-state gradient rebuilds w, h and v_new on the
+    # forward's route (fwd_ho_a with the taped word on the tape's A, u in FP32 as the forward forms it; the
+    # split's summary and stitch; no WY stage, no forward register scan); o, the final state and every gradient (the
+    # initial state's too) are judged
     (heads, seq_lens), _marker = _route_or_skip(route, device, monkeypatch)
     arch = cake_backend.device_arch(cake_chain._device_index(device))
     per_call = 1 if route == "a" else 2
+    taped = _fwd_ho_a_taped_word(device)
     launches = _record_launch_values(monkeypatch)
 
     def draw(j, s):
@@ -7391,11 +7394,12 @@ def test_fwd_ho_a_without_a_tape_matches_the_fp64_recurrence(
         got = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht, save_state=False)  # fmt: skip
         stages = [stage for stage, _values in launches]
         assert stages.count("wy_a") == 1, stages
-        assert stages.count("fwd_ho_a") == per_call, stages
-        assert _tape_words(launches) == [0] * per_call, _tape_words(launches)
-        backward = stages[len(_forward_stages(stages)) :]
-        assert cake_chain.wy_stage(arch) in backward, backward
-        assert any(stage.startswith("fwd_h_") for stage in backward), backward
+        assert stages.count("fwd_ho_a") == 2 * per_call, stages
+        assert _tape_words(launches) == [0] * per_call + [taped] * per_call, (
+            _tape_words(launches)
+        )
+        assert cake_chain.wy_stage(arch) not in stages, stages
+        assert not any(stage.startswith("fwd_h_") for stage in stages), stages
         launches.clear()
         oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
         return _judged({"": got}, oracle, STATE_OUTPUTS)

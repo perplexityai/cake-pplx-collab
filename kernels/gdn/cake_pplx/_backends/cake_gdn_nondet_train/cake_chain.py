@@ -4702,7 +4702,9 @@ _OP_VIEW, _OP_CALL, _OP_SIGNAL, _OP_WAIT, _OP_USE = range(7, 12)
 # the backward functions whose module globals decide a plan's steps (:func:`_plan_globals`), and the ones a plan never
 # reaches (the state rebuild of a tape without the state)
 _PLAN_ROOTS = ("_backward_chain", "_adjoint_split_walk")
-_PLAN_SKIP = frozenset({"_launch_wy", "_launch_fwd_h", "_table_rows"})
+_PLAN_SKIP = frozenset(
+    {"_launch_wy", "_launch_fwd_h", "_table_rows", "_rebuild_state_on_route"}
+)
 _PLAN_GLOBALS: Any = None  # their getter, made at the first call
 # the forward functions a forward plan stands for (the direct executor's steps reach some of them only through
 # ``_DIRECT``): a plan replays only while they and the module globals they read are the recorded objects
@@ -4712,7 +4714,7 @@ _FWD_PLAN_ROOTS = ("_train_forward", "_forward_a", "_forward_split", "_forward_s
 _FWD_PLAN_GLOBALS: Any = None  # their getter, made at the first call
 # the entries of the forward's result that :func:`_function_forward` reads, the ones a forward plan returns
 _FWD_OUTPUTS = ("qn", "kn", "rstd_q", "rstd_k", "v", "g_cs", "beta32", "A", "w", "u", "h", "v_new", "output",
-                "final_state", "m_share", "m_share_shape", "mode", "u_fp32")  # fmt: skip
+                "final_state", "m_share", "m_share_shape", "mode", "u_fp32", "forward")  # fmt: skip
 
 
 class _DirectExecutor:
@@ -5684,6 +5686,174 @@ def _m_share_split_walk(split1: AdjointSplit, segs: SegmentTable, meta: ChunkMet
     bound(walk, split1.front, split1.num_front, dh_end, 1, store0)()
 
 
+# The state rebuild of a call with a final-state gradient on a tape without the state (``save_state = False``): the
+# backward runs the state-producing launches of the forward's own route (the tape's ``"forward"``) on
+# the tape's A, qn, kn, g_cs and beta32, with the tape word of the architecture's tape level, so w, h and v_new are the
+# bits the same call keeps under ``save_state = True`` (``fwd_ho_a`` keeps u in FP32 there, where the WY stage rounds it
+# to BF16) and every gradient equals that call's: ``fwd_ho`` (the WY stage with ``recompute = 1``, then
+# :func:`_launch_fwd_ho` on the plan's forward table), ``fwd_ho_a`` (``fwd_ho_a`` on the serial table) and
+# ``fwd_split`` (the split forward's waves, summary and stitch in their A or W form).  The output and the final state
+# those launches also compute go to a scratch output and the zero-row workspace.  A call without a final-state
+# gradient, PV_TF32 off, or a tape without its route keeps the 0.2.11 rebuild (the WY stage and the register forward
+# scan).  The rebuild runs on the general path only (a tape without the state refuses a plan).
+SAME_ROUTE_REBUILD = True
+SAME_ROUTE_FORWARDS = ("fwd_ho", "fwd_ho_a", "fwd_split")
+
+
+def _same_route_rebuild(forward, dht) -> bool:
+    """Whether the backward of ``forward`` rebuilds the state on the forward's route (see :data:`SAME_ROUTE_REBUILD`)."""
+    return (
+        SAME_ROUTE_REBUILD
+        and PV_TF32
+        and bool(forward.get("final_state_grad", dht is not None))
+        and forward.get("forward") in SAME_ROUTE_FORWARDS
+    )
+
+
+def _rebuild_state_on_route(forward, qn, kn, v, v_rows, g_cs, beta32, A, initial_state, meta, arch, num_heads,
+                            num_v_heads, total_tokens, table, workspaces, options):  # fmt: skip
+    """``(w, h, v_new)`` of a tape without the state, rebuilt by the launches of the forward's route
+    (:func:`_same_route_rebuild`), as that forward writes them under ``save_state = True``."""
+    route = forward["forward"]
+    scale = float(forward["scale"])
+    device = kn.device
+    index = _tensor_index(kn)
+    hv = num_v_heads
+    f32, bf16 = torch.float32, kn.dtype
+    level = cake_plan.LEVEL_STATE[cake_plan.TAPE_LEVELS[arch]]
+    initial_rows = _table_rows(initial_state, meta)
+    if route == "fwd_ho":
+        w, u = _launch_wy(arch, kn, v, g_cs, beta32, A, meta, num_heads, hv, total_tokens, recompute=True,
+                          v_rows=v_rows)  # fmt: skip
+        h, v_new, _final, _o = _launch_fwd_ho(arch, qn, kn, w, u, g_cs, initial_rows, meta, num_heads, hv,
+                                              store_final_state=False, table=table, workspaces=workspaces,
+                                              options=options, scale=scale)  # fmt: skip
+        return w, h, v_new
+    w = torch.empty((total_tokens, hv, HEAD_DIM), dtype=bf16, device=device)
+    h = torch.empty(
+        (meta.num_chunks, hv, HEAD_DIM, HEAD_DIM), dtype=bf16, device=device
+    )
+    v_new = torch.empty(v.shape, dtype=v.dtype, device=device)
+    o = torch.empty(v.shape, dtype=v.dtype, device=device)
+    final_state = workspaces.take(
+        table, "f_zero_state", (0, hv, HEAD_DIM, HEAD_DIM), f32, device
+    )
+    if initial_rows is not None:
+        h0 = initial_rows.contiguous()
+        if h0.dtype != f32:
+            h0 = h0.float()
+        use_init = 1
+    else:
+        h0, use_init = final_state, 0
+    if route == "fwd_ho_a":
+        word = sum(FWD_A_TAPE[name] for name in level if name in FWD_A_TAPE)
+        segs = meta.fwd_segments
+        walk = _walk(device, segs, options)
+        _launch("fwd_ho_a", segs.num_segments * hv, 1, 1, qn, kn, v, A, g_cs, beta32, h0, final_state, h, h, v_new,
+                v_new, o, o, final_state, w, w, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq,
+                meta.seq_chunk_start, walk, num_heads, hv, use_init, 0, 0, scale, word)  # fmt: skip
+        return w, h, v_new
+    split = cast("ForwardSplit", meta.fwd_split)
+    seg_state = workspaces.take(
+        table,
+        "f_seg_state",
+        (split.num_segments, hv, HEAD_DIM, 2 * HEAD_DIM),
+        f32,
+        device,
+    )
+    seg_flag = workspaces.take(
+        table, "f_seg_flag", (split.num_segments, hv), torch.int32, device
+    )
+    seg_start = workspaces.take(
+        table, "f_seg_start", (split.num_segments, hv, HEAD_DIM, HEAD_DIM), f32, device
+    )
+
+    def first_wave(summary, wave1):
+        if summary is None or wave1 is None or split.one_stream:
+            for launch in (summary, wave1):
+                if launch is not None:
+                    launch()
+            return
+        main, side = _DIRECT.fork(index)
+        try:
+            with _DIRECT.on(side):
+                summary()
+            wave1()
+        finally:
+            _DIRECT.join(main, side)  # the join
+
+    if _fwd_split_a(arch, split.length):
+        word = sum(FWD_A_TAPE[name] for name in level if name in FWD_A_TAPE)
+        first_final = workspaces.take(
+            table, "f_first_final", (meta.num_seqs, hv, HEAD_DIM, HEAD_DIM), f32, device
+        )
+
+        def wave(walk, count, ends, init, use_seg, store_final, final):
+            _launch("fwd_ho_a", count * hv, 1, 1, qn, kn, v, A, g_cs, beta32, h0, seg_start, h, h, v_new, v_new, o,
+                    o, final, w, w, meta.chunk_start, meta.chunk_len, split.seg_chunk_start, split.seg_seq, ends,
+                    walk, num_heads, hv, init, store_final, use_seg, scale, word)  # fmt: skip
+
+        def summary_a():
+            _launch("fwd_summary_a", split.num_middle * hv, 1, 1, kn, v, A, g_cs, beta32, seg_state, seg_state,
+                    seg_flag, meta.chunk_start, meta.chunk_len, split.seg_chunk_start, split.middle, split.slot,
+                    num_heads, hv, *_SUMMARY_LAYOUT)  # fmt: skip
+
+        if split.num_first:
+            seg_flag.index_fill_(0, split.first_index, 0)
+        first_wave(
+            summary_a if split.num_middle else None,
+            (
+                lambda: wave(
+                    split.first,
+                    split.num_first,
+                    split.first_end,
+                    use_init,
+                    0,
+                    1,
+                    first_final,
+                )
+            )
+            if split.num_first
+            else None,
+        )
+        if split.num_first:
+            ends = (
+                first_final
+                if split.first_seq is None
+                else first_final.index_select(0, split.first_seq)
+            )
+            seg_state.narrow(3, 0, HEAD_DIM).index_copy_(0, split.first_index, ends)
+        _launch("stitch", meta.num_seqs, hv, STITCH_VSPLIT, seg_state, h0, seg_start, split.seq_seg_start, seg_flag,
+                hv, use_init, 0)  # fmt: skip
+        wave(split.rest, split.num_rest, meta.seq_chunk_start, 0, 1, 0, final_state)
+        return w, h, v_new
+    word = sum(FWD_FUSED_TAPE[name] for name in level if name in FWD_FUSED_TAPE)
+    u = torch.empty(v.shape, dtype=v.dtype, device=device)
+    _launch("wy_tc2", meta.num_chunks, hv, 1, kn, v, g_cs, beta32, A, w, u, meta.chunk_start, meta.chunk_len,
+            num_heads, hv, 1, v_rows)  # fmt: skip
+
+    def fused(walk, count, ends, use_seg, store_final, split_out):
+        _launch("fwd_fused", count * hv, 1, 1, qn, kn, w, u, g_cs, h0, seg_start, h, v_new, v_new, o, o, final_state,
+                meta.chunk_start, meta.chunk_len, split.seg_chunk_start, split.seg_seq, ends, walk, num_heads, hv,
+                use_init, store_final, use_seg, scale, word, seg_state, seg_flag, split_out)  # fmt: skip
+
+    def summary():
+        _launch("fwd_summary", split.num_middle * hv, 1, 1, kn, w, u, g_cs, seg_state, seg_state, seg_flag,
+                meta.chunk_start, meta.chunk_len, split.seg_chunk_start, split.middle, split.slot, num_heads, hv,
+                *_SUMMARY_LAYOUT)  # fmt: skip
+
+    first_wave(
+        summary if split.num_middle else None,
+        (lambda: fused(split.first, split.num_first, split.first_end, 0, 1, 1))
+        if split.num_first
+        else None,
+    )
+    _launch("stitch", meta.num_seqs, hv, STITCH_VSPLIT, seg_state, h0, seg_start, split.seq_seg_start, seg_flag, hv,
+            use_init, 0)  # fmt: skip
+    fused(split.rest, split.num_rest, meta.seq_chunk_start, 1, 0, 0)
+    return w, h, v_new
+
+
 def cake_gdn_nondet_train_backward(
     forward, do, dht=None, *, initial_state=None, dbeta_dtype=None, grad_qkv=None
 ) -> dict[str, Any]:
@@ -5743,7 +5913,13 @@ def _backward_chain(
     rebuild_state = forward.get("h") is None or forward.get("v_new") is None
     if rebuild_state or forward.get("w") is None:
         ex.refuse("the tape rebuilds the state")
-    if forward.get("w") is None or (rebuild_state and forward.get("u") is None):
+    # a call with a final-state gradient rebuilds the state on its forward's route (:func:`_same_route_rebuild`)
+    same_route = rebuild_state and _same_route_rebuild(forward, dht)
+    if same_route:
+        w, h, v_new = _rebuild_state_on_route(forward, qn, kn, v, v_rows, g_cs, beta32, A, initial_state, meta, arch,
+                                              num_heads, num_v_heads, total_tokens, table, workspaces,
+                                              options)  # fmt: skip
+    elif forward.get("w") is None or (rebuild_state and forward.get("u") is None):
         w, u = _launch_wy(
             arch,
             kn,
@@ -5760,7 +5936,9 @@ def _backward_chain(
         )
     else:
         w, u = forward["w"], forward.get("u")
-    if rebuild_state:
+    if same_route:
+        pass
+    elif rebuild_state:
         h, v_new, _ = _launch_fwd_h(arch, kn, w, u, g_cs, _table_rows(initial_state, meta), meta, num_heads,
                                     num_v_heads,
                                     store_final_state=False, table=table, workspaces=workspaces,
@@ -5869,12 +6047,16 @@ def _backward_chain(
         scan_x, tail_x = (h, v_new, hdh32, e32), (hdh32, e32)
         k_ops, scan_k = _raw_k_operands(forward, kn, forward["rstd_k"])
         # e reads vn32, the FP32 v_new rebuilt from the tensors this backward holds (u kept in FP32 where the forward
-        # kept it: fwd_ho_a and the A split, not a rebuilt state); a fresh allocation, freed with the backward's other
-        # temporaries.  The launch is bound here and fired on the caller's stream while the segmented pre-scan and
-        # stitch run on the side stream (the greater priority: the scan's path), or right before the walk where the
-        # call has no pre-scan
+        # kept it, fwd_ho_a and the A split, also when the state is rebuilt on the forward's route; u rounded to BF16
+        # under the WY stage's rebuild); a fresh allocation, freed with the backward's other temporaries.  The launch
+        # is bound here and fired on the caller's stream while the segmented pre-scan and stitch run on the side
+        # stream (the greater priority: the scan's path), or right before the walk where the call has no pre-scan
         vn32 = ex.empty((total_tokens, num_v_heads, HEAD_DIM), torch.float32, device)
-        round_u = 0 if (bool(forward.get("u_fp32")) and not rebuild_state) else 1
+        round_u = (
+            0
+            if bool(forward.get("u_fp32")) and (not rebuild_state or same_route)
+            else 1
+        )
         vn32_go = ex.bind("vn32", meta.num_chunks, num_v_heads, 1, A, v, beta32, w, h, vn32, meta.chunk_start,
                           meta.chunk_len, num_v_heads, v_rows, round_u)  # fmt: skip
         scan_x = (*scan_x, *k_ops, vn32)
@@ -6598,6 +6780,8 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
     ctx.options = options
     # the forward tape's tag; the backward reads only a tape of its own
     ctx.mode = fwd["mode"]
+    # the forward's route, which a backward that rebuilds the state runs again (:func:`_same_route_rebuild`)
+    ctx.forward_route = fwd.get("forward")
     # the backward's plan (:class:`_BackwardPlan`) for a layout of the host table cache with a kept tape: its key,
     # and the plan when one was recorded (the backward checks that it still applies before replaying it).  A forward
     # plan holds the key of its calls (every field of it follows the forward plan's key); whether a call takes the
@@ -6751,7 +6935,7 @@ def _general_backward(ctx, saved, do, dht, grad_qkv, key, final_state_grad):
     tape = {"arch": ctx.arch, "qn": qn, "kn": kn, "rstd_q": rstd_q, "rstd_k": rstd_k, "v": v_flat, "g_cs": g_cs,
             "beta32": beta32, "A": A, "meta": ctx.meta, "scale": ctx.scale, "normalize_qk": ctx.normalize_qk,
             "g_shape": g_shape, "beta_shape": beta_shape, "options": ctx.options, "mode": ctx.mode,
-            "final_state_grad": final_state_grad}  # fmt: skip
+            "final_state_grad": final_state_grad, "forward": getattr(ctx, "forward_route", None)}  # fmt: skip
     kept = cake_plan.tape_state(ctx.arch, ctx.options.save_state)
     tape.update(
         (name, t)

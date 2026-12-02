@@ -7530,12 +7530,16 @@ FWD_HO_A_ROUTES = ("a", "split_a")
 def test_fwd_ho_a_without_a_tape_matches_the_fp64_recurrence(
     route, device, monkeypatch, record_property
 ) -> None:
-    # save_state=False on the forwards that run fwd_ho_a: fwd_ho_a stores no tape (word 0), and the backward rebuilds
-    # w, h and v_new with the WY stage on the tape's A (u rounded to BF16, as in fwd_ho_a) and the forward scan; o,
-    # the final state and every gradient (the initial state's too) judged
+    # save_state=False on the forwards that run fwd_ho_a: fwd_ho_a stores no tape (word 0), and the backward of a call
+    # with a final-state gradient rebuilds w, h and v_new on the forward's route (fwd_ho_a with the taped word on
+    # the tape's A, the split's summary and stitch; no WY stage, no forward register scan); o, the final state and
+    # every gradient (the initial state's too) judged
     heads, seq_lens = _fwd_route(route, device, monkeypatch)
     arch = _current_arch()
     launches = _record_launch_scalars(monkeypatch)
+    per_call = 1 if route == "a" else 2
+    tape = cake_chain.FWD_A_TAPE
+    taped = sum(tape[name] for name in cake_plan.tape_state(arch, True) if name in tape)
 
     def draw(j, s):
         inputs = _inputs(seq_lens, heads, torch.float32, device, seed=s)
@@ -7543,12 +7547,11 @@ def test_fwd_ho_a_without_a_tape_matches_the_fp64_recurrence(
         launches.clear()
         got = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht, save_state=False)  # fmt: skip
         stages = [stage for stage, _values in launches]
-        _assert_fwd_route(stages, route)
+        assert stages.count("wy_a") == 1, stages
         words = _tape_words(launches, "fwd_ho_a")
-        assert words == [0] * (1 if route == "a" else 2), words
-        backward = stages[len(_forward_stages(stages)) :]
-        assert cake_chain.wy_stage(arch) in backward, backward
-        assert any(stage.startswith("fwd_h_") for stage in backward), backward
+        assert words == [0] * per_call + [taped] * per_call, words
+        assert cake_chain.wy_stage(arch) not in stages, stages
+        assert not any(stage.startswith("fwd_h_") for stage in stages), stages
         return {"": got}, inputs, seq_lens, {"initial_state": h0, "dht": dht}
 
     _judge(record_property, draw, OUTPUT_NAMES + ("final_state", "dh0"), seed=491)
@@ -8982,6 +8985,10 @@ FWD_FILL_STORES = frozenset(("_WALKS",))
 # the name of the executor's pool (``workspaces = ex.workspaces(options)``, or a parameter every caller passes it to):
 # the forward takes its pooled workspaces from it as from the pool itself, and a recorder's pool records each take
 FWD_POOLS = frozenset(("workspaces",))
+# the backward's rebuild of a tape without the state on its forward's route (save_state=False with a final-state
+# gradient, cake_chain._same_route_rebuild): it runs the forward functions on the direct executor with the backward's
+# pool, outside any forward recording (as _launch_fwd_h's takes do), so it may hand them that pool
+FWD_BACKWARD_REBUILDS = frozenset(("_rebuild_state_on_route",))
 # the pool and its getter, which a forward function never names (its pool is the executor's)
 FWD_POOL_NAMES = frozenset(
     ("_workspaces", "_POOLED", "_FRESH", "Workspaces", "FreshWorkspaces")
@@ -9124,7 +9131,8 @@ def _pools_outside_the_executor(fn) -> list[str]:
 def _pool_arguments() -> list[str]:
     """Every call in the module of a forward function with a parameter of :data:`FWD_POOLS`, as ``"caller: callee"``
     unless the argument it passes there is that name in a forward function (its pool is then the executor's, by
-    :func:`_pools_outside_the_executor`)."""
+    :func:`_pools_outside_the_executor`) or the caller is a backward rebuild of :data:`FWD_BACKWARD_REBUILDS` (its
+    executors: :func:`_rebuild_executors`)."""
     params = {
         name: [
             p.name
@@ -9135,7 +9143,10 @@ def _pool_arguments() -> list[str]:
     tree = ast.parse(Path(cake_chain.__file__).read_text())
     found = []
     for caller in tree.body:
-        if not isinstance(caller, ast.FunctionDef):
+        if (
+            not isinstance(caller, ast.FunctionDef)
+            or caller.name in FWD_BACKWARD_REBUILDS
+        ):
             continue
         for node in ast.walk(caller):
             callee = _dotted(node.func) if isinstance(node, ast.Call) else None
@@ -9149,6 +9160,25 @@ def _pool_arguments() -> list[str]:
                     passed = node.args[index]
                 if caller.name not in FWD_EXECUTOR_FUNCTIONS or _dotted(passed) != pool:
                     found.append(f"{caller.name}: {callee}")
+    return found
+
+
+def _rebuild_executors(name: str) -> list[str]:
+    """The executor each call of a forward function with an ``ex`` parameter in ``name``'s source passes, as
+    ``"callee: executor"`` (``default`` where the call leaves it out)."""
+    tree = ast.parse(inspect.getsource(getattr(cake_chain, name)))
+    found = []
+    for node in ast.walk(tree):
+        callee = _dotted(node.func) if isinstance(node, ast.Call) else None
+        if callee not in FWD_EXECUTOR_FUNCTIONS:
+            continue
+        params = list(inspect.signature(getattr(cake_chain, callee)).parameters)
+        if "ex" not in params:
+            continue
+        passed = next((kw.value for kw in node.keywords if kw.arg == "ex"), None)
+        if passed is None and params.index("ex") < len(node.args):
+            passed = node.args[params.index("ex")]
+        found.append(f"{callee}: {'default' if passed is None else _dotted(passed)}")
     return found
 
 
@@ -9177,8 +9207,17 @@ def test_the_forward_steps_go_through_the_executor() -> None:
             name,
             outside,
         )
-    # every forward function that takes a pool gets the executor's
+    # every forward function that takes a pool gets the executor's, but in a backward rebuild, which takes no executor
+    # and runs every forward function it calls on the direct one
     assert not _pool_arguments(), _pool_arguments()
+    for name in FWD_BACKWARD_REBUILDS:
+        assert name not in FWD_EXECUTOR_FUNCTIONS
+        assert "ex" not in inspect.signature(getattr(cake_chain, name)).parameters
+        executors = {step.split(": ", 1)[1] for step in _rebuild_executors(name)}
+        assert "_DIRECT" in executors and executors <= {"_DIRECT", "default"}, (
+            name,
+            executors,
+        )
     assert "torch.arange" in inspect.getsource(cake_chain._walk)
     outside = _steps_outside_the_executor(cake_chain._launch_fwd_h)
     assert sum(".take" in step for step in outside) == 3, outside
