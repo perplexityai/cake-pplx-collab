@@ -2064,6 +2064,41 @@ FORM_CLASSES = {
 }
 
 
+# The moved bands of ``suite.V0221_MOVED_BANDS`` that hold no whole token of a
+# form of ``FORM_CLASSES`` of so many heads on so few SMs (the fewest whole
+# tokens, at least 2, past the band's start end past it), by SM count of
+# ``PLAN_SM_COUNTS``: ``(arch, form, heads, lo, hi)``, written out once from
+# ``suite.V0221_MOVED_BANDS`` by that rule.  None from 7 SMs: every moved band
+# holds a whole token of each form of its class there.
+V0221_TOKENLESS: dict[int, set] = {
+    1: {
+        ("sm_100a", "both_sliced", 16, 594, 600),
+        ("sm_100a", "padded", 4, 2000, 2001),
+        ("sm_100a", "padded", 16, 594, 600),
+        ("sm_100a", "x_sliced", 16, 594, 600),
+        ("sm_103a", "both_sliced", 4, 620, 623),
+        ("sm_103a", "both_sliced", 16, 619, 623),
+        ("sm_103a", "padded", 16, 615, 619),
+        ("sm_103a", "padded", 16, 620, 623),
+        ("sm_103a", "projection", 16, 615, 623),
+        ("sm_103a", "projw4", 16, 615, 623),
+        ("sm_103a", "x_sliced", 4, 620, 623),
+        ("sm_103a", "x_sliced", 16, 620, 623),
+    },
+    2: {
+        ("sm_100a", "padded", 4, 2000, 2001),
+        ("sm_103a", "both_sliced", 16, 619, 623),
+        ("sm_103a", "padded", 16, 620, 623),
+        ("sm_103a", "x_sliced", 16, 620, 623),
+    },
+    7: set(),
+    148: set(),
+    152: set(),
+    212: set(),
+    216: set(),
+}
+
+
 @pytest.mark.parametrize("sm_count", PLAN_SM_COUNTS)
 def test_forward_plan_of_every_form_differs_from_0_2_20_only_in_the_moved_bands(
     sm_count: int, monkeypatch: pytest.MonkeyPatch
@@ -2078,8 +2113,10 @@ def test_forward_plan_of_every_form_differs_from_0_2_20_only_in_the_moved_bands(
     class's table, as 0.2.20 ran its rows) but where 0.2.21 moved it
     (``suite.V0221_MOVED_BANDS``), and each band of the form's class on each
     architecture moves the form where it holds a whole token of the form
-    (the fewest whole tokens past its start end in it).  Every other form and
-    every other architecture of a class run what 0.2.20 ran."""
+    (the fewest whole tokens past its start end in it); the bands that hold
+    none are exactly those of ``V0221_TOKENLESS`` (on 1 and 2 SMs; none
+    from 148 SMs).  Every other form and every other architecture of a class
+    run what 0.2.20 ran."""
     cases = []
     for form, classes in FORM_CLASSES.items():
         for heads, cls in zip(FORM_HEADS, classes, strict=True):
@@ -2134,15 +2171,24 @@ def test_forward_plan_of_every_form_differs_from_0_2_20_only_in_the_moved_bands(
         assert (was, name) == (routes[old_role], routes[new_role]), case
         moved.add((arch, form, heads, lo, hi))
     # every band of the form's class moves the form where it holds a whole
-    # token of it (the fewest whole tokens past its start end in it)
-    want_moved = set()
+    # token of it (the fewest whole tokens past its start end in it); the
+    # bands that hold none are those of ``V0221_TOKENLESS``, none from 148 SMs
+    want_moved, tokenless = set(), set()
     for form, classes in FORM_CLASSES.items():
         for heads, cls in zip(FORM_HEADS, classes, strict=True):
             for arch in loader.ARCHES:
                 for lo, hi, _, _ in suite.V0221_MOVED_BANDS.get((arch, cls), ()):
                     first = max(2, -(-(lo * sm_count + 1) // heads)) * heads
+                    band = (arch, form, heads, lo, hi)
                     if hi is None or first <= hi * sm_count:
-                        want_moved.add((arch, form, heads, lo, hi))
+                        want_moved.add(band)
+                    else:
+                        tokenless.add(band)
+    assert set(V0221_TOKENLESS) == set(PLAN_SM_COUNTS)
+    want_tokenless = V0221_TOKENLESS[sm_count]
+    assert tokenless == want_tokenless, sorted(tokenless ^ want_tokenless)
+    if sm_count >= 148:
+        assert not tokenless, sorted(tokenless)
     assert want_moved, sm_count
     assert moved == want_moved, sorted(moved ^ want_moved)
 

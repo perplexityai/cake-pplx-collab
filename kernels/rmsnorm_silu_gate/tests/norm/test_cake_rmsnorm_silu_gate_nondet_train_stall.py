@@ -296,10 +296,12 @@ and both-sliced rows) and 3 and 7 (the rows of ``STRIDED_FORWARD_BANDS``),
 on SM107 2 (packed rows).  The pipelined
 forwards (``fwd_pipe``, ``fwd_keep_pipe``, ``fwd_layout_pipe``,
 ``fwd_layout_keep_pipe``, ``fwd_pipe_packed`` and ``fwd_keep_pipe_packed``,
-each with the grid rule of the deterministic package's program it is built
-from) by the same bound, in each of their bands, on packed rows, on
-projection rows, on head-major rows (SM107), on ``x`` and ``z`` both
-sliced (``fwd_layout_pipe`` of ``SLICED_HEADS_FORWARD_BANDS``, from 601 to
+and since version 0.2.21 ``fwd_layout_xef_pipe``, ``fwd_layout_znp2_pipe``,
+``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``, each with the grid rule
+of the deterministic package's program it is built from) by the same bound,
+in each of their bands, on packed rows, on projection rows, on head-major
+rows (SM107), on ``x`` and ``z`` both sliced (``fwd_layout_pipe`` of
+``SLICED_HEADS_FORWARD_BANDS``, from 601 to
 2000 rows per SM on SM100, from 631 to 1850 on SM103 and from 481 to 1001
 on SM107, version 0.2.20) and, on SM100 and SM103, broadcast over
 tokens, at its first and last rows per
@@ -1867,7 +1869,9 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 
 
 # The pipelined forwards (the deterministic package's forward programs with
-# a gate that does not flush: CTA slots of 6 per SM, row blocks of 16 rows,
+# a gate that does not flush and, since version 0.2.21, two builds of that
+# package's forward with its own gate, ``fwd_flush_pipe`` and
+# ``fwd_layout_flush_pipe``: CTA slots of 6 per SM, row blocks of 16 rows,
 # one CTA a block below their cut of rows per SM, then whole waves whose CTAs
 # walk at most 2 blocks; each role's grid rule is that of the deterministic
 # program it is built from, ``_PIPELINED_COUNTERPARTS``) in their ``nth``
@@ -1937,7 +1941,10 @@ PIPELINED_FORWARD_LAYOUTS = (*FORWARD_LAYOUTS, "broadcast")
 # layout (``fwd``), on sm_107a ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe``
 # its sm_107a forward of rows of any layout (``fwd``) and ``fwd_pipe_packed``
 # and ``fwd_keep_pipe_packed`` its sm_107a forward of packed rows
-# (``fwd_packed``).
+# (``fwd_packed``), and, since version 0.2.21, ``fwd_flush_pipe`` (sm_100a,
+# sm_103a) and ``fwd_layout_flush_pipe`` (sm_103a), builds of that package's
+# forward with its own gate, its forward of rows of any layout (``fwd``, with
+# the cuts of the architectures each build is routed on).
 _PIPELINED_COUNTERPARTS = {
     "fwd_pipe": "fwd",
     "fwd_keep_pipe": "fwd",
@@ -1945,6 +1952,8 @@ _PIPELINED_COUNTERPARTS = {
     "fwd_layout_keep_pipe": "fwd",
     "fwd_layout_xef_pipe": "fwd",
     "fwd_layout_znp2_pipe": "fwd",
+    "fwd_flush_pipe": "fwd",
+    "fwd_layout_flush_pipe": "fwd",
     "fwd_pipe_packed": "fwd_packed",
     "fwd_keep_pipe_packed": "fwd_packed",
 }
