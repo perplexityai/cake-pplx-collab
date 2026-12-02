@@ -8068,8 +8068,8 @@ MODULES: dict[str, dict[str, Any]] = {
             "sum_bytes": 49152,
         },
     },
-    # sm_107a H2048 f32 weight: (1024, 16384] the deterministic package's one-row-per-stage det pair main kernel c83c314c with its fixed-order dw reduce.
-    "cake_rmsnorm_train_c83c314c6dcf28ad7369__1024_16384": {
+    # sm_107a H2048 f32 weight: (1024, 14336] the deterministic package's one-row-per-stage det pair main kernel c83c314c with its fixed-order dw reduce.
+    "cake_rmsnorm_train_c83c314c6dcf28ad7369__1024_14336": {
         "arches": [
             "sm_107a",
         ],
@@ -8092,7 +8092,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "bwd_mid_w32",
         "select_rule": {
             "above": 1024,
-            "at_most": 16384,
+            "at_most": 14336,
             "kind": "rows_between",
         },
         "workspace_rule": {
@@ -15143,8 +15143,8 @@ MODULES: dict[str, dict[str, Any]] = {
             "kind": "chunk_partials",
         },
     },
-    # sm_107a H2048 bf16 weight: (1024, 16384] the deterministic package's one-row-per-stage det pair main kernel cc26e316 with its fixed-order dw reduce.
-    "cake_rmsnorm_train_cc26e316ae40d683a118__1024_16384": {
+    # sm_107a H2048 bf16 weight: (1024, 14336] the deterministic package's one-row-per-stage det pair main kernel cc26e316 with its fixed-order dw reduce.
+    "cake_rmsnorm_train_cc26e316ae40d683a118__1024_14336": {
         "arches": [
             "sm_107a",
         ],
@@ -15167,7 +15167,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "bwd_mid",
         "select_rule": {
             "above": 1024,
-            "at_most": 16384,
+            "at_most": 14336,
             "kind": "rows_between",
         },
         "workspace_rule": {
@@ -15175,8 +15175,8 @@ MODULES: dict[str, dict[str, Any]] = {
             "kind": "chunk_partials",
         },
     },
-    # sm_107a H2048 bf16 weight: (16384, 32768] the deterministic package's one-row-per-stage det pair main kernel c2fb3bd9 (four slots per SM, the next row read ahead, no L2 copy hint) with its fixed-order dw reduce.
-    "cake_rmsnorm_train_c2fb3bd94c8fb01529f7__16384_32768": {
+    # sm_107a H2048 bf16 weight: (14336, 32768] the deterministic package's one-row-per-stage det pair main kernel c2fb3bd9 (four slots per SM, the next row read ahead, no L2 copy hint) with its fixed-order dw reduce.
+    "cake_rmsnorm_train_c2fb3bd94c8fb01529f7__14336_32768": {
         "arches": [
             "sm_107a",
         ],
@@ -15198,7 +15198,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_rmsnorm_train_c2fb3bd94c8fb01529f7",
         "role": "bwd_main",
         "select_rule": {
-            "above": 16384,
+            "above": 14336,
             "at_most": 32768,
             "kind": "rows_between",
         },
@@ -15207,7 +15207,40 @@ MODULES: dict[str, dict[str, Any]] = {
             "kind": "chunk_partials",
         },
     },
-    "cake_rmsnorm_train_845cdcd8145ada631461__32768_inf": {
+    # sm_107a H2048 bf16 weight: (32768, 98305] the deterministic package's one-row-per-stage det pair main kernel c2fb3bd9 (four slots per SM, one SM left out, the next row read ahead, no L2 copy hint) with its fixed-order dw reduce.
+    "cake_rmsnorm_train_c2fb3bd94c8fb01529f7__32768_98305": {
+        "arches": [
+            "sm_107a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 4,
+            "free_sms": 1,
+            "grid_factor": 4,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 4,
+            "max_halving": 0,
+            "rows_per_issue": 1,
+            "tail_div": 1,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_c2fb3bd94c8fb01529f7",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_c2fb3bd94c8fb01529f7",
+        "role": "bwd_main",
+        "select_rule": {
+            "above": 32768,
+            "at_most": 98305,
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 64,
+            "kind": "chunk_partials",
+        },
+    },
+    "cake_rmsnorm_train_845cdcd8145ada631461__98305_inf": {
         "arches": [
             "sm_107a",
         ],
@@ -15229,7 +15262,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_rmsnorm_train_845cdcd8145ada631461",
         "role": "bwd_large",
         "select_rule": {
-            "above": 32768,
+            "above": 98305,
             "at_most": None,
             "kind": "rows_between",
         },
@@ -15279,12 +15312,12 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "bwd_reduce",
         "select_rule": {
             "above": 1024,
-            "at_most": 16384,
+            "at_most": 14336,
             "kind": "rows_between",
         },
         "workspace_rule": None,
     },
-    "cake_rmsnorm_train_c4d8be677fa70b841877__16384_32768": {
+    "cake_rmsnorm_train_c4d8be677fa70b841877__14336_32768": {
         "arches": [
             "sm_107a",
         ],
@@ -15301,13 +15334,13 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_rmsnorm_train_c4d8be677fa70b841877",
         "role": "bwd_reduce",
         "select_rule": {
-            "above": 16384,
+            "above": 14336,
             "at_most": 32768,
             "kind": "rows_between",
         },
         "workspace_rule": None,
     },
-    "cake_rmsnorm_train_c4d8be677fa70b841877__32768_inf": {
+    "cake_rmsnorm_train_c4d8be677fa70b841877__32768_98305": {
         "arches": [
             "sm_107a",
         ],
@@ -15325,6 +15358,29 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "bwd_reduce",
         "select_rule": {
             "above": 32768,
+            "at_most": 98305,
+            "kind": "rows_between",
+        },
+        "workspace_rule": None,
+    },
+    "cake_rmsnorm_train_c4d8be677fa70b841877__98305_inf": {
+        "arches": [
+            "sm_107a",
+        ],
+        "grid_rule": {
+            "ctas": 64,
+            "kind": "fixed",
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_c4d8be677fa70b841877",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": True,
+        },
+        "library": "cake_rmsnorm_train_c4d8be677fa70b841877",
+        "role": "bwd_reduce",
+        "select_rule": {
+            "above": 98305,
             "at_most": None,
             "kind": "rows_between",
         },
@@ -15361,8 +15417,8 @@ MODULES: dict[str, dict[str, Any]] = {
             "kind": "chunk_partials",
         },
     },
-    # sm_107a H2048 f32 weight: (16384, 32768] the deterministic package's one-row-per-stage det pair main kernel 291e3f7b (four slots per SM, the next row read ahead, no L2 copy hint) with its fixed-order dw reduce.
-    "cake_rmsnorm_train_291e3f7beab5be29efeb__16384_32768": {
+    # sm_107a H2048 f32 weight: (14336, 32768] the deterministic package's one-row-per-stage det pair main kernel 291e3f7b (four slots per SM, the next row read ahead, no L2 copy hint) with its fixed-order dw reduce.
+    "cake_rmsnorm_train_291e3f7beab5be29efeb__14336_32768": {
         "arches": [
             "sm_107a",
         ],
@@ -15384,7 +15440,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_rmsnorm_train_291e3f7beab5be29efeb",
         "role": "bwd_main_w32",
         "select_rule": {
-            "above": 16384,
+            "above": 14336,
             "at_most": 32768,
             "kind": "rows_between",
         },
@@ -15393,7 +15449,40 @@ MODULES: dict[str, dict[str, Any]] = {
             "kind": "chunk_partials",
         },
     },
-    "cake_rmsnorm_train_838a9a4054731f7942af__32768_inf": {
+    # sm_107a H2048 f32 weight: (32768, 98305] the deterministic package's one-row-per-stage det pair main kernel 291e3f7b (four slots per SM, one SM left out, the next row read ahead, no L2 copy hint) with its fixed-order dw reduce.
+    "cake_rmsnorm_train_291e3f7beab5be29efeb__32768_98305": {
+        "arches": [
+            "sm_107a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 4,
+            "free_sms": 1,
+            "grid_factor": 4,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 4,
+            "max_halving": 0,
+            "rows_per_issue": 1,
+            "tail_div": 1,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_291e3f7beab5be29efeb",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_291e3f7beab5be29efeb",
+        "role": "bwd_main_w32",
+        "select_rule": {
+            "above": 32768,
+            "at_most": 98305,
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 64,
+            "kind": "chunk_partials",
+        },
+    },
+    "cake_rmsnorm_train_838a9a4054731f7942af__98305_inf": {
         "arches": [
             "sm_107a",
         ],
@@ -15415,7 +15504,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_rmsnorm_train_838a9a4054731f7942af",
         "role": "bwd_large_w32",
         "select_rule": {
-            "above": 32768,
+            "above": 98305,
             "at_most": None,
             "kind": "rows_between",
         },
@@ -25625,26 +25714,30 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_518cf16a7bf8e88042ee__16_31",
             "cake_rmsnorm_train_6720b4a159be2b84b325__31_256",
             "cake_rmsnorm_train_845cdcd8145ada631461__256_1024",
-            "cake_rmsnorm_train_cc26e316ae40d683a118__1024_16384",
-            "cake_rmsnorm_train_c2fb3bd94c8fb01529f7__16384_32768",
-            "cake_rmsnorm_train_845cdcd8145ada631461__32768_inf",
+            "cake_rmsnorm_train_cc26e316ae40d683a118__1024_14336",
+            "cake_rmsnorm_train_c2fb3bd94c8fb01529f7__14336_32768",
+            "cake_rmsnorm_train_c2fb3bd94c8fb01529f7__32768_98305",
+            "cake_rmsnorm_train_845cdcd8145ada631461__98305_inf",
             "cake_rmsnorm_train_271082c56c222bf10d77",
             "cake_rmsnorm_train_c4d8be677fa70b841877",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__16384_32768",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__32768_inf",
+            "cake_rmsnorm_train_c4d8be677fa70b841877__14336_32768",
+            "cake_rmsnorm_train_c4d8be677fa70b841877__32768_98305",
+            "cake_rmsnorm_train_c4d8be677fa70b841877__98305_inf",
         ],
         "bwd_w32_h2048": [
             "cake_rmsnorm_train_0017ab41f68d8689ebc2",
             "cake_rmsnorm_train_65e5f2024d26a36f2e18__4_16",
             "cake_rmsnorm_train_23c900134dc889302136__16_256",
             "cake_rmsnorm_train_838a9a4054731f7942af__256_1024",
-            "cake_rmsnorm_train_c83c314c6dcf28ad7369__1024_16384",
-            "cake_rmsnorm_train_291e3f7beab5be29efeb__16384_32768",
-            "cake_rmsnorm_train_838a9a4054731f7942af__32768_inf",
+            "cake_rmsnorm_train_c83c314c6dcf28ad7369__1024_14336",
+            "cake_rmsnorm_train_291e3f7beab5be29efeb__14336_32768",
+            "cake_rmsnorm_train_291e3f7beab5be29efeb__32768_98305",
+            "cake_rmsnorm_train_838a9a4054731f7942af__98305_inf",
             "cake_rmsnorm_train_271082c56c222bf10d77",
             "cake_rmsnorm_train_c4d8be677fa70b841877",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__16384_32768",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__32768_inf",
+            "cake_rmsnorm_train_c4d8be677fa70b841877__14336_32768",
+            "cake_rmsnorm_train_c4d8be677fa70b841877__32768_98305",
+            "cake_rmsnorm_train_c4d8be677fa70b841877__98305_inf",
         ],
         "bwd_h4096": [
             "cake_rmsnorm_train_945a0afdb82ab47eb643",
