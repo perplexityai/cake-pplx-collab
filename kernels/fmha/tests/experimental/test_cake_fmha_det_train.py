@@ -98,6 +98,10 @@ VERBATIM = (
     "bwd_fused_hd64",
     "bwd_fused_causal",
     "bwd_fused_hd64_causal",
+    "bwd_fused_lpt",
+    "bwd_fused_hd64_k3v2_lpt",
+    "bwd_fused_causal_lpt",
+    "bwd_fused_hd64_causal_lpt",
 )
 # The kernel parameters of the deterministic records, in order (before the grid).
 PRE_PLAN = ("O", "dO", "LSE", "LSE_log2", "dPsum", "dQ_accum", "dQ_turn", "dQ_ticket", "seqlen_q", "num_heads")
@@ -217,7 +221,9 @@ def test_routing_table_names_three_records_per_variant() -> None:
         assert tuple(seq["records"]) == tuple(cake_jit.RECORD_OF[key]), key
         assert tuple(seq["arches"]) == ARCHES, key
     assert cake_jit.FUSED_OF == nondet_jit.FUSED_OF
-    used = {name for records in cake_jit.RECORD_OF.values() for name in records} | set(cake_jit.FUSED_OF.values())
+    assert cake_jit.FUSED_LPT_OF == nondet_jit.FUSED_LPT_OF
+    used = {name for records in cake_jit.RECORD_OF.values() for name in records}
+    used |= set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
     assert used == set(cake_jit.MODULES)
 
 
@@ -550,6 +556,54 @@ def test_the_sm_103a_route_of_a_measured_call_is_its_measured_route() -> None:
         got = _route_name("sm_103a", B, H, Sq, Skv, D, causal, GB300_SMS)
         assert got == route, (B, H, Sq, Skv, D, causal, got)
     assert {route for *_, route in SM103A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
+
+
+# One-launch calls on ``sm_103a`` and the record each takes, inside and next to the ``FUSED_LPT_REGION`` pieces:
+# (B, H, Sq, Skv, D, causal, record).
+SM103A_LPT: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
+    (1, 2, 8192, 4096, 128, False, "bwd_fused_lpt"),  # 192 CTAs, Sq = 2 Skv
+    (1, 19, 1024, 256, 128, False, "bwd_fused_lpt"),  # 190 CTAs, Sq = 4 Skv
+    (1, 1, 8192, 4096, 128, False, "bwd_fused"),  # 96 CTAs, Sq = 2 Skv: one wave
+    (1, 2, 8192, 8192, 128, False, "bwd_fused"),  # 256 CTAs, Sq = Skv
+    (1, 3, 4096, 8192, 128, False, "bwd_fused"),  # 288 CTAs, Skv = 2 Sq
+    (1, 1, 4096, 8192, 128, False, "bwd_fused_lpt"),  # 96 CTAs, Skv = 2 Sq
+    (1, 4, 4096, 4096, 128, True, "bwd_fused_causal_lpt"),  # 256 CTAs
+    (1, 2, 4096, 4096, 128, True, "bwd_fused_causal"),  # 128 CTAs
+    (1, 4, 4096, 4096, 64, True, "bwd_fused_hd64_causal_lpt"),  # 256 CTAs
+    (1, 2, 4096, 4096, 64, True, "bwd_fused_hd64_causal"),  # 128 CTAs
+    (1, 16, 128, 4096, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 528 CTAs
+    (1, 1, 128, 128, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 2 CTAs
+)
+
+
+@pytest.mark.cpu_only
+def test_the_longest_walk_first_record_serves_its_pieces_only() -> None:
+    """``fused_record`` gives ``FUSED_LPT_OF[(D, causal)]`` to a one-launch call inside a piece of
+    ``FUSED_LPT_REGION[(arch, D, causal)]`` and ``FUSED_OF[(D, causal)]`` to every other one-launch call; the
+    non-deterministic package holds the same records and pieces; ``sm_100a`` and ``sm_107a`` have no piece; and each
+    call of ``SM103A_LPT`` takes its record.  The pieces read the shapes only, so the record never depends on the SM
+    count."""
+    assert cake_jit.FUSED_LPT_REGION == nondet_jit.FUSED_LPT_REGION
+    assert set(cake_jit.FUSED_LPT_REGION) == {(a, D, c) for a in ARCHES for D in HEAD_DIMS for c in (False, True)}
+    assert all(cake_jit.FUSED_LPT_REGION[(a, D, c)] is None for a in NONDET_TABLE_ARCHES for D in HEAD_DIMS for c in (False, True))
+    count = 0
+    for arch in ARCHES:
+        for D in HEAD_DIMS:
+            for causal in (False, True):
+                pieces = cake_jit.FUSED_LPT_REGION[(arch, D, causal)] or ()
+                for B, H, Sq, Skv in _calls():
+                    if causal and Sq != Skv:
+                        continue
+                    got = cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal)
+                    if got is None:
+                        continue
+                    ctas = B * H * (Sq // 128 + Skv // 128)
+                    inside = any(lo <= ctas <= hi and Sq >= q * Skv and Skv >= k * Sq for lo, hi, q, k in pieces)
+                    assert got == (cake_jit.FUSED_LPT_OF if inside else cake_jit.FUSED_OF)[(D, causal)], (arch, D, B, H, Sq, Skv, causal)
+                    count += inside
+    assert count > 0
+    for B, H, Sq, Skv, D, causal, record in SM103A_LPT:
+        assert cake_jit.fused_record("sm_103a", B, H, Sq, Skv, D, causal) == record, (B, H, Sq, Skv, D, causal)
 
 
 @pytest.mark.cpu_only

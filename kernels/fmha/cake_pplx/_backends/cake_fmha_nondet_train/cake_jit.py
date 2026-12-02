@@ -91,7 +91,12 @@ one-launch route for a call without the mask inside one of the pieces of
 ``FUSED_REGION`` that no piece of ``QSPLIT_REGION`` read before it holds,
 and for a causal call (``Sq == Skv``) inside one of the pieces of
 ``FUSED_CAUSAL_REGION``; every other call takes the route of
-:func:`variant`.  No ``RECORD_OF`` variant and no host sequence names a
+:func:`variant`.  Inside a piece of ``FUSED_LPT_REGION`` the call takes the
+``FUSED_LPT_OF`` record instead (``bwd_fused_lpt``,
+``bwd_fused_hd64_k3v2_lpt``, ``bwd_fused_causal_lpt``,
+``bwd_fused_hd64_causal_lpt``): the same CTAs launched longest walk first,
+each over the same blocks in the same order, so it writes the bits of the
+``FUSED_OF`` record.  No ``RECORD_OF`` variant and no host sequence names a
 ``bwd_fused`` record.
 """
 
@@ -535,6 +540,19 @@ FUSED_OF: dict[tuple[int, bool], str] = {
     (64, True): "bwd_fused_hd64_causal",
 }
 
+# (head dim, causal) -> the record of the one-launch backward that starts the
+# longest walks first: the same CTAs, each over the same blocks in the same
+# order as the ``FUSED_OF`` record, launched in another order, so its bits are
+# that record's.  Without the mask at head dimension 64 it is the build with
+# a K ring of 3 stages and a V ring of 2 stages in the Q-owner (each load is
+# issued a block earlier; the same arithmetic in the same order).
+FUSED_LPT_OF: dict[tuple[int, bool], str] = {
+    (128, False): "bwd_fused_lpt",
+    (64, False): "bwd_fused_hd64_k3v2_lpt",
+    (128, True): "bwd_fused_causal_lpt",
+    (64, True): "bwd_fused_hd64_causal_lpt",
+}
+
 
 def grid(stage: str, batch: int, heads: int, seqlen_q: int, seqlen_kv: int) -> tuple[int, int, int]:
     """The launch grid of ``stage``: one CTA per 128-row block of one (head,
@@ -834,6 +852,44 @@ FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...]
     ("sm_107a", 64): ((0, 128, 0, 4096), (512, 512, 256, 256)),
 }
 
+# (architecture, head dimension, causal) -> the pieces of the one-launch
+# region where a call takes the ``FUSED_LPT_OF`` record, or None (no call
+# takes it): each (least_ctas, most_ctas, sq_per_skv, skv_per_sq).  A call
+# inside the region of its mask is inside a piece when ``least_ctas <= B * H *
+# (Sq / 128 + Skv / 128) <= most_ctas`` (the CTAs of the one-launch grid),
+# ``Sq >= sq_per_skv * Skv`` and ``Skv >= skv_per_sq * Sq`` (a bound of 0
+# bounds nothing).  The ``sm_103a`` pieces are measured on GB300; the other
+# architectures have none yet.  The pieces may overlap, and their order does
+# not change the route.
+FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int], ...] | None] = {
+    ("sm_100a", 128, False): None,
+    ("sm_100a", 64, False): None,
+    ("sm_100a", 128, True): None,
+    ("sm_100a", 64, True): None,
+    ("sm_103a", 128, False): ((153, 528, 2, 0), (0, 152, 0, 2)),
+    ("sm_103a", 64, False): ((0, 528, 0, 0),),
+    ("sm_103a", 128, True): ((153, 2432, 0, 0),),
+    ("sm_103a", 64, True): ((153, 768, 0, 0),),
+    ("sm_107a", 128, False): None,
+    ("sm_107a", 64, False): None,
+    ("sm_107a", 128, True): None,
+    ("sm_107a", 64, True): None,
+}
+
+
+def _lpt(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> bool:
+    """Whether a call inside the one-launch region is inside a piece of
+    ``FUSED_LPT_REGION[(arch, D, causal)]``.  Reads the shapes and the
+    architecture only."""
+    region = FUSED_LPT_REGION.get((arch, D, bool(causal)))
+    if region is None:
+        return False
+    ctas = B * H * (Sq // BLOCK + Skv // BLOCK)
+    for least_ctas, most_ctas, sq_per_skv, skv_per_sq in region:
+        if least_ctas <= ctas <= most_ctas and Sq >= sq_per_skv * Skv and Skv >= skv_per_sq * Sq:
+            return True
+    return False
+
 
 def fused_record(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> str | None:
     """The ``bwd_fused`` record of a call on ``arch`` (one of ``ARCHES``), or
@@ -850,7 +906,9 @@ def fused_record(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
     None and the call is inside any of its pieces: with ``(least_ctas,
     most_ctas, least_s, most_s)`` the bounds of a piece, ``least_ctas <= B * H
     * (Sq // BLOCK + Skv // BLOCK) <= most_ctas`` and ``least_s <= Sq <=
-    most_s``.  Reads the shapes and the architecture only."""
+    most_s``.  Inside a piece of ``FUSED_LPT_REGION[(arch, D, causal)]`` the
+    record is ``FUSED_LPT_OF[(D, causal)]`` instead, the build that starts the
+    longest walks first.  Reads the shapes and the architecture only."""
     record = FUSED_OF.get((D, bool(causal)))
     if record is None:
         return None
@@ -861,7 +919,7 @@ def fused_record(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
         ctas = B * H * (Sq // BLOCK + Skv // BLOCK)
         for least_ctas, most_ctas, least_s, most_s in region:
             if least_ctas <= ctas <= most_ctas and least_s <= Sq <= most_s:
-                return record
+                return FUSED_LPT_OF[(D, True)] if _lpt(arch, B, H, Sq, Skv, D, True) else record
         return None
     region = FUSED_REGION.get((arch, D))
     if region is None:
@@ -874,5 +932,5 @@ def fused_record(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
         if B * H * (Sq // BLOCK + Skv // BLOCK) > max_ctas or max(Sq, Skv) > s_max:
             continue
         if Skv <= skv_any or Skv <= skv_per_sq * Sq:
-            return record
+            return FUSED_LPT_OF[(D, False)] if _lpt(arch, B, H, Sq, Skv, D, False) else record
     return None

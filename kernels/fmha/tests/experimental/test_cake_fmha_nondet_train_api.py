@@ -209,7 +209,7 @@ def _route(label: str, case: Case, device: torch.device, monkeypatch, D: int = 1
         assert record is None, (label, record)
         _assert_route(device, case, label == "pair")
     else:
-        assert record == cake_jit.FUSED_OF[(D, False)], (case, D, record)
+        assert record in (cake_jit.FUSED_OF[(D, False)], cake_jit.FUSED_LPT_OF[(D, False)]), (case, D, record)
     launches = []
     launch = backend.launch_bwd_fused
 

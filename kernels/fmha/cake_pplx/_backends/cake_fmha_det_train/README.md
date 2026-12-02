@@ -52,6 +52,10 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 64, one-launch route | none | yes | yes | yes | `bwd_fused_hd64` |
 | 128, one-launch route | causal | yes | yes | yes | `bwd_fused_causal` |
 | 64, one-launch route | causal | yes | yes | yes | `bwd_fused_hd64_causal` |
+| 128, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_lpt` |
+| 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
+| 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
+| 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
 
 Every variant takes any head count `H >= 1` (the same `H` for `q` and
 `k` / `v`) and query and key lengths that are positive multiples of 128 (the
@@ -61,7 +65,10 @@ and `Skv` are independent; the causal mask needs `Sq == Skv`.
 A call takes the one-launch route when `cake_jit.fused_record` gives it a
 record: a call without the mask inside any piece of `FUSED_REGION[(arch, D)]`
 in `cake_jit.py`, or a causal call inside any piece of
-`FUSED_CAUSAL_REGION[(arch, D)]`.  Every other call takes the route of
+`FUSED_CAUSAL_REGION[(arch, D)]`; inside a piece of
+`FUSED_LPT_REGION[(arch, D, causal)]` the record is `FUSED_LPT_OF[(D, causal)]`,
+the same CTAs launched longest walk first (the same bits).  Every other call
+takes the route of
 `cake_jit.variant`: the pair route inside a region of `PAIR_REGIONS` (at least
 as many queries as keys) or within the bounds of `PAIR_FEWER_QUERIES` (no
 mask, fewer queries than keys), the 1-CTA route otherwise.  A 1-CTA call whose

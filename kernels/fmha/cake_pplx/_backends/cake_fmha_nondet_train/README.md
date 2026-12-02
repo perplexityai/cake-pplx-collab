@@ -48,6 +48,10 @@ dq, dk, dv = cake_fmha_nondet_train_backward(
 | 64, one-launch route | none | yes | yes | yes | `bwd_fused_hd64` |
 | 128, one-launch route | causal | yes | yes | yes | `bwd_fused_causal` |
 | 64, one-launch route | causal | yes | yes | yes | `bwd_fused_hd64_causal` |
+| 128, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_lpt` |
+| 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
+| 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
+| 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
 | 128, split route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta_qsplit2` / `bwd_post_pair_qsplit2` (`q_split` 2), or `bwd_pre` / `bwd_main_2cta_qsplit4` / `bwd_post_pair_qsplit4` (`q_split` 4) |
 
 Every variant takes any head count `H >= 1` (the same `H` for `q` and
@@ -67,7 +71,12 @@ for the call inside any piece of the causal region
 from below and above and the length `S = Sq = Skv` from below and above.
 Each region is the measured region of its architecture and head dimension,
 where the one-launch route measured faster than the three-kernel routes (the
-one-launch tables below).  Every other head-dimension 128 call
+one-launch tables below).  Inside a piece of
+`FUSED_LPT_REGION[(arch, D, causal)]` (the CTAs of the grid bounded from below
+and above, `Sq` and `Skv` each at least a multiple of the other) the call
+takes the build of `FUSED_LPT_OF[(D, causal)]` instead: the same CTAs launched
+longest walk first, each over the same blocks in the same order, so the bits
+are the same.  Every other head-dimension 128 call
 whose key length is a multiple of 256 takes the pair route where
 `cake_jit.variant` gives it: with a key length not longer than its query
 length, where a region of `PAIR_REGIONS` in `cake_jit.py` holds its `B * H`
