@@ -1658,10 +1658,12 @@ def _band_of(arch: str, role: str, rows: int, sms: int) -> tuple[str, int]:
 
 def _start_rows(arch: str, name: str, sms: int, packed: bool = True) -> int:
     """The fewest rows the routed module ``name`` runs for on ``arch`` with
-    ``sms`` SMs: for a forward module the first row of its first
-    ``FORWARD_BANDS`` band (``STRIDED_FORWARD_BANDS``, the bands of rows of
-    no class of their own, where the rows are not ``packed``; one more than
-    the previous band's ``last * SMs``), for a
+    ``sms`` SMs: for a forward module the first row of its first band of
+    contiguous packed rows (:func:`_forward_table` of ``PACKED_CONT_LAYOUT``:
+    ``PACKED_CONT_FORWARD_BANDS`` where the architecture has one, else
+    ``FORWARD_BANDS``; ``STRIDED_FORWARD_BANDS``, the bands of rows of no
+    class of their own, where the rows are not ``packed``; one more than the
+    previous band's ``last * SMs``), for a
     backward module the first row of its ``BACKWARD_BANDS`` band
     (:func:`_band_modules`; where the rows are ``packed``, of its packed rows
     that run its module, :func:`_packed_band_modules`), for a long role's
@@ -1676,8 +1678,11 @@ def _start_rows(arch: str, name: str, sms: int, packed: bool = True) -> int:
                 return first
         raise AssertionError(f"{arch} has no backward band of {role}")
     first = 1
-    table = loader.FORWARD_BANDS if packed else loader.STRIDED_FORWARD_BANDS
-    for last, band in table[arch]:
+    if packed:
+        table = _forward_table(arch, 1, True, loader.PACKED_CONT_LAYOUT)
+    else:
+        table = loader.STRIDED_FORWARD_BANDS[arch]
+    for last, band in table:
         if band == role:
             return first
         assert last is not None, (arch, role)
@@ -4934,7 +4939,9 @@ def test_launch_placeholder_converts_a_legacy_dlpack_capsule(monkeypatch) -> Non
 # The modules that warm rows in L2, by role: the mid and the extra-long
 # forward (row blocks of packed rows; one row past the start of their
 # ``STRIDED_FORWARD_BANDS`` band, where the one-head layouts with packed rows
-# run the forward of that row count's ``FORWARD_BANDS`` band), the
+# run the forward of that row count's band of ``FORWARD_BANDS``, or of the
+# table of their packed class where it has the architecture,
+# ``PACKED_CONT_FORWARD_BANDS`` on sm_103a), the
 # row-claims mid backward (sm_100a and sm_103a: thread 0 warms the next block
 # of packed rows), the claimed backward (on sm_100a and sm_103a a CTA's
 # next block, with a bulk prefetch per tensor where the rows are packed; on

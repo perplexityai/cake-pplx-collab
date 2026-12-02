@@ -271,7 +271,9 @@ persistent forwards beside the same side kernels: busy / alone is at most
 ``N / (N - k)``, plus the share of one CTA's blocks in the call (a CTA whose
 slot the side kernel
 holds walks all of its blocks once it starts), plus ``PROPORTIONAL_SLACK``,
-in each band of the module, of packed rows (``FORWARD_BANDS``), of
+in each band of the module, of packed rows (``FORWARD_BANDS``, or the
+table of their packed class where it has the architecture,
+``PACKED_CONT_FORWARD_BANDS`` on SM103), of
 projection rows (``PROJECTION_FORWARD_BANDS``), of head-major rows
 (``HEAD_MAJOR_FORWARD_BANDS`` on SM107, ``STRIDED_FORWARD_BANDS`` on SM100
 and SM103) and of ``x`` and ``z`` both sliced from wider projections
@@ -1556,6 +1558,8 @@ def test_repeatable_backward_long_role_slows_in_proportion_to_the_sms_held(
 # long and the extra-long forward (3 per SM) get row blocks of 32 rows, the mid
 # forward's (6 per SM) row blocks of 16 rows, in the module's ``nth`` band of
 # the forward bands of ``layout`` (``_forward_bands``: "packed", packed rows,
+# the table of their packed class where it has the architecture
+# (PACKED_CONT_FORWARD_BANDS on sm_103a), else
 # FORWARD_BANDS; "projection", ``z`` the gate columns of a wider projection,
 # PROJECTION_FORWARD_BANDS; "head_major", HEAD_MAJOR_FORWARD_BANDS on
 # sm_107a, STRIDED_FORWARD_BANDS on sm_100a and sm_103a; "both_sliced", ``x``
@@ -1622,8 +1626,11 @@ def _rows_class(x: torch.Tensor, z: torch.Tensor) -> str | None:
 def _broadcast_bands(
     bands: tuple[tuple[int | None, str], ...],
 ) -> tuple[tuple[int | None, str], ...]:
-    """``FORWARD_BANDS`` bands of one architecture as a call of ``x`` and
-    ``z`` broadcast over tokens runs them for the pipelined forwards:
+    """The bands of packed rows of one architecture (the table of their
+    packed class, ``PACKED_LAYOUT_FORWARD_BANDS``, where it has the
+    architecture, else ``FORWARD_BANDS``: :func:`_forward_bands`) as a call
+    of ``x`` and ``z`` broadcast over tokens runs them for the pipelined
+    forwards:
     ``fwd_pipe`` in the place of ``fwd_keep_pipe`` (measured on packed rows
     only; the program of 0.2.16 there, the same bits), neighbouring bands of
     one role joined."""

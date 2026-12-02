@@ -490,7 +490,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # tensor (build {"early": false, "lanes": 8, "min_blocks": 3,
     # "prefetch_ahead": 1, "prefetch_wave": 0, "split_gate": 1, "threads":
     # 256}); whole waves of at most 6 blocks per CTA; FORWARD_BANDS gives it
-    # its rows.
+    # its rows, or the table of their packed class where it has the
+    # architecture (PACKED_CONT_FORWARD_BANDS on sm_103a).
     "cake_rmsnorm_silu_gate_train_ff8010718cbdf7cfa830": {
         "arches": [
             "sm_100a",
@@ -610,7 +611,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # of the CTA one wave later in L2 (build {"early": false, "lanes": 8,
     # "min_blocks": 6, "prefetch_ahead": 1, "prefetch_wave": 1, "split_gate":
     # 1, "threads": 128}); whole waves of at most 2 blocks per CTA;
-    # FORWARD_BANDS gives it its rows.
+    # FORWARD_BANDS gives it its rows, or the table of their packed class
+    # where it has the architecture (PACKED_CONT_FORWARD_BANDS on sm_103a).
     "cake_rmsnorm_silu_gate_train_33ef19a28735b3e470b3": {
         "arches": [
             "sm_100a",
@@ -724,7 +726,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # The tiny forward: 128 threads, 16 lanes per row (8-row blocks), one
     # block per CTA, packed rows only (row n at element 128 n), the short
     # forward's bits (build {"split_gate": 1, "threads": 128}); FORWARD_BANDS
-    # gives it its rows.
+    # gives it its rows, or the table of their packed class where it has the
+    # architecture (PACKED_CONT_FORWARD_BANDS on sm_103a).
     "cake_rmsnorm_silu_gate_train_242b29d118997473fc3e": {
         "arches": [
             "sm_100a",
@@ -773,7 +776,9 @@ MODULES: dict[str, dict[str, Any]] = {
     # 128 n), the tiny forward's sum of squares (each group's on its two
     # chains, the groups folded by XOR shuffles 2, 4, 8, 16), so the short
     # forward's bits (build {"lanes": 32, "split_gate": 1, "threads": 128});
-    # FORWARD_BANDS gives it its rows on sm_100a and sm_103a.
+    # FORWARD_BANDS gives it its rows on sm_100a and sm_103a, or the table of
+    # their packed class where it has the architecture
+    # (PACKED_CONT_FORWARD_BANDS on sm_103a).
     "cake_rmsnorm_silu_gate_train_b9af069174152aae5f62": {
         "arches": [
             "sm_100a",
@@ -829,7 +834,9 @@ MODULES: dict[str, dict[str, Any]] = {
     # one CTA per block below the deterministic package's cut of rows per SM
     # on each architecture (persistent_from_rows_per_sm; on rows it does not
     # read as packed persistent_from_rows_per_sm_strided), whole waves of at
-    # most 2 blocks per CTA from there; FORWARD_BANDS gives it its rows.
+    # most 2 blocks per CTA from there; FORWARD_BANDS gives it its rows, or
+    # the table of their packed class where it has the architecture
+    # (PACKED_CONT_FORWARD_BANDS on sm_103a).
     "cake_rmsnorm_silu_gate_train_e6e0bf4c758851cabc99": {
         "arches": [
             "sm_100a",

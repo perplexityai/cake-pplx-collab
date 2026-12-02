@@ -4914,10 +4914,12 @@ def _short_end(arch, sm_count):
 def _tiny_band(arch, sm_count, role="fwd_tiny"):
     """``(first, last)``: the fewest and the most rows the tiny forward
     ``role`` (``fwd_tiny``, or ``fwd_l32_tiny`` on sm_100a and sm_103a) runs
-    on ``arch`` by ``FORWARD_BANDS``, whose first bands are the tiny
-    forwards'."""
+    on ``arch`` by the table of contiguous packed rows (:func:`_forward_table`
+    of PACKED_CONT_LAYOUT: ``PACKED_CONT_FORWARD_BANDS`` where the
+    architecture has one, else ``FORWARD_BANDS``), whose first bands are the
+    tiny forwards'."""
     first = 1
-    for last, band in FORWARD_BANDS[arch]:
+    for last, band in _forward_table(arch, True, PACKED_CONT_LAYOUT):
         assert band in ("fwd_tiny", "fwd_l32_tiny"), (arch, role, band)
         if band == role:
             return first, last * sm_count
@@ -7250,7 +7252,9 @@ def test_long_forward_grid_is_whole_waves_of_at_most_six_blocks_a_cta(
 def test_extra_long_forward_is_the_long_forwards_grid():
     # the extra-long forward: the long forward's grid rule (32-row blocks,
     # whole waves of 3 CTAs per SM walking at most 6 blocks), 256 threads, no
-    # PDL, routed on every architecture (FORWARD_BANDS gives it its rows)
+    # PDL, routed on every architecture (FORWARD_BANDS gives it its rows, or
+    # the table of their packed class where it has the architecture:
+    # PACKED_CONT_FORWARD_BANDS on sm_103a)
     name = loader.ROUTES["sm_103a"]["fwd_xlong"]
     assert loader.ROUTES["sm_107a"]["fwd_xlong"] == name
     assert loader.ROUTES["sm_100a"]["fwd_xlong"] == name
@@ -8906,10 +8910,11 @@ TINY_ARGUMENTS = ["x", "z", "w", "y", "rows", "eps", "grid_x", "grid_y", "grid_z
 @pytest.mark.parametrize("sm_count", [148, 152, 212, 216])
 def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
     """The 32-lane tiny forward, delivered and routed on sm_100a and sm_103a
-    only, in the first band of packed rows there, for packed rows only: one
-    128-thread CTA per 4-row block whatever the SMs, reading no stride (the
-    tiny forward's arguments: ``x``, ``z``, ``w``, ``y``, the rows and
-    ``eps``); the tiny forward runs the rows past its band."""
+    only, in the first band of packed rows there (:func:`_tiny_band`; rows of
+    the class of contiguous packed rows, PACKED_CONT_LAYOUT), for packed rows
+    only: one 128-thread CTA per 4-row block whatever the SMs, reading no
+    stride (the tiny forward's arguments: ``x``, ``z``, ``w``, ``y``, the rows
+    and ``eps``); the tiny forward runs the rows past its band."""
     name = loader.ROUTES["sm_100a"]["fwd_l32_tiny"]
     record = loader.MODULES[name]
     assert record["role"] == "fwd_l32_tiny"
@@ -8927,7 +8932,10 @@ def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
         first, end = _tiny_band(arch, sm_count, "fwd_l32_tiny")
         assert first == 1, (arch, first)
         for rows in (1, 3, 4, 5, 7, 8, 9, end - 1, end):
-            assert loader.module_for_rows(arch, "fwd", rows, sm_count) == name
+            got = loader.module_for_rows(
+                arch, "fwd", rows, sm_count, layout=PACKED_CONT_LAYOUT
+            )
+            assert got == name, (arch, rows)
             got = loader.module_for_rows(arch, "fwd", rows, sm_count, packed=False)
             assert got != name, (arch, rows)
             grid = loader.launch_grid(record, rows=rows, sm_count=sm_count, arch=arch)
@@ -8936,7 +8944,9 @@ def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
                 record, rows=rows, sm_count=sm_count, ctas=7, arch=arch
             )
             assert got == grid
-        got = loader.module_for_rows(arch, "fwd", end + 1, sm_count)
+        got = loader.module_for_rows(
+            arch, "fwd", end + 1, sm_count, layout=PACKED_CONT_LAYOUT
+        )
         assert got == loader.ROUTES[arch]["fwd_tiny"], (arch, got)
 
 
@@ -8944,9 +8954,10 @@ def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
 def test_tiny_forward_runs_packed_rows_one_cta_an_8_row_block(sm_count):
     """The tiny forward, delivered and routed on every architecture for packed
     rows only (on sm_100a and sm_103a in the band past the 32-lane tiny
-    forward's, on sm_107a in the first band): one 128-thread CTA per 8-row
-    block whatever the SMs, reading no stride (its arguments are ``x``,
-    ``z``, ``w``, ``y``, the rows and ``eps``)."""
+    forward's, on sm_107a in the first band, :func:`_tiny_band`; rows of the
+    class of contiguous packed rows, PACKED_CONT_LAYOUT): one 128-thread CTA
+    per 8-row block whatever the SMs, reading no stride (its arguments are
+    ``x``, ``z``, ``w``, ``y``, the rows and ``eps``)."""
     name = loader.ROUTES["sm_100a"]["fwd_tiny"]
     record = loader.MODULES[name]
     assert record["grid_rule"] == {"kind": "row_blocks", "rows_per_cta": 8}
@@ -8959,10 +8970,15 @@ def test_tiny_forward_runs_packed_rows_one_cta_an_8_row_block(sm_count):
         first, end = _tiny_band(arch, sm_count)
         assert (first == 1) == (arch == "sm_107a"), (arch, first)
         if first > 1:
-            got = loader.module_for_rows(arch, "fwd", first - 1, sm_count)
+            got = loader.module_for_rows(
+                arch, "fwd", first - 1, sm_count, layout=PACKED_CONT_LAYOUT
+            )
             assert got != name, (arch, first)
         for rows in sorted({first, first + 6, first + 7, first + 8, end}):
-            assert loader.module_for_rows(arch, "fwd", rows, sm_count) == name
+            got = loader.module_for_rows(
+                arch, "fwd", rows, sm_count, layout=PACKED_CONT_LAYOUT
+            )
+            assert got == name, (arch, rows)
             got = loader.module_for_rows(arch, "fwd", rows, sm_count, packed=False)
             assert got != name, (arch, rows)
             grid = loader.launch_grid(record, rows=rows, sm_count=sm_count, arch=arch)
@@ -8971,7 +8987,10 @@ def test_tiny_forward_runs_packed_rows_one_cta_an_8_row_block(sm_count):
                 record, rows=rows, sm_count=sm_count, ctas=7, arch=arch
             )
             assert got == grid
-        assert loader.module_for_rows(arch, "fwd", end + 1, sm_count) != name
+        got = loader.module_for_rows(
+            arch, "fwd", end + 1, sm_count, layout=PACKED_CONT_LAYOUT
+        )
+        assert got != name, (arch, end)
 
 
 # (T, H) whose rows both a tiny forward (packed rows) and the short forward
@@ -9781,34 +9800,82 @@ def test_no_entry_point_takes_a_mode_keyword(launches):
     assert not bool(ws.any())
 
 
+# The forms of ``make`` whose forward :func:`_forward_rows` runs: ``(layout,
+# heads)``.  Contiguous rows of one head are packed (PACKED_CONT_LAYOUT); the
+# others, of 2 tokens or more, are not packed and run the table of their class
+# (:func:`_layout_class`): a gate sliced from a wider projection of 2 heads
+# (PROJECTION_W2_LO_LAYOUT) and of REFINE_MIN_HEADS heads
+# (PROJECTION_W2_HI_LAYOUT), head-major rows of 2 heads (HEAD_MAJOR_LAYOUT),
+# and ``x`` and ``z`` both sliced from wider projections of SLICED_MIN_HEADS
+# heads (SLICED_HEADS_BOTH_LO_LAYOUT) and of REFINE_MIN_HEADS heads
+# (SLICED_HEADS_BOTH_HI_LAYOUT).
+FORWARD_ROWS_FORMS = (
+    ("contiguous", 1),
+    ("projection", 2),
+    ("projection", REFINE_MIN_HEADS),
+    ("head_major", 2),
+    ("both_sliced", SLICED_MIN_HEADS),
+    ("both_sliced", REFINE_MIN_HEADS),
+)
+# The roles of an architecture's forward tables that no form of
+# ``FORWARD_ROWS_FORMS`` runs, each with the classes whose tables alone run it
+# there: on sm_103a ``fwd_layout_xef_pipe``, which only
+# MIXED_HI_FORWARD_BANDS runs (past 6000 rows per SM), the class of a
+# head-major ``x`` beside a gate sliced from a projection, of
+# REFINE_MIN_HEADS heads or more, which ``make`` does not build (its route:
+# test_forward_runs_the_table_of_the_rows_class, on the host).
+FORWARD_ROWS_UNREACHED = {"sm_103a": {"fwd_layout_xef_pipe": (MIXED_HI_LAYOUT,)}}
+
+
 def _forward_rows() -> dict[str, tuple[int, int, str]]:
-    """One shape of each forward module this device's bands run: the first
-    row of the module's first band of ``FORWARD_BANDS`` (contiguous rows),
-    else of ``PROJECTION_FORWARD_BANDS`` (two heads, ``z`` sliced from a
-    wider projection), of ``HEAD_MAJOR_FORWARD_BANDS`` where the
-    architecture has one (two heads, head-major) or of
-    ``SLICED_HEADS_FORWARD_BANDS`` (``SLICED_MIN_HEADS`` heads, ``x`` and
-    ``z`` both sliced: whole-token rows; every architecture has an entry,
-    and the other class tables run no other forward module), at least 2
-    tokens so that the rows of the last three are not
-    packed: ``{module: (T, H, make's layout)}``."""
+    """One shape of each forward module the forms of ``FORWARD_ROWS_FORMS``
+    run on this device: each form's rows at the first row of every band of
+    the table they run by (:func:`_forward_table` of their class: for the
+    contiguous rows, packed, ``PACKED_CONT_FORWARD_BANDS`` where the
+    architecture has one, else ``FORWARD_BANDS``; for the others the table of
+    their class where the architecture has one, else its parent class's, else
+    ``STRIDED_FORWARD_BANDS``), at least 2 tokens for the forms of more than
+    one head, so that their rows are not packed: ``{module: (T, H, make's
+    layout)}``.  These are every forward module of this device's forward
+    tables but those of :func:`_forward_rows_unreached`."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     sm_count = loader.device_sm_count(device_index)
     found: dict[str, tuple[int, int, str]] = {}
-    for layout, heads, bands in (
-        ("contiguous", 1, loader.FORWARD_BANDS[arch]),
-        ("projection", 2, loader.PROJECTION_FORWARD_BANDS[arch]),
-        ("head_major", 2, loader.HEAD_MAJOR_FORWARD_BANDS.get(arch, ())),
-        ("both_sliced", SLICED_MIN_HEADS, loader.SLICED_HEADS_FORWARD_BANDS[arch]),
-    ):
-        start = 1 if layout == "contiguous" else 2 * heads
+    for layout, heads in FORWARD_ROWS_FORMS:
+        packed = _packed(2, heads, layout)
+        bands = _forward_table(arch, packed, _layout_class(2, heads, layout))
+        start = 1 if packed else 2 * heads
         for last, _role in bands:
             T = -(-start // heads)
             found.setdefault(_made_forward_module(T, heads, layout), (T, heads, layout))
             if last is not None:
                 start = last * sm_count + 1
     return found
+
+
+def _forward_rows_unreached(arch: str) -> set[str]:
+    """The modules on ``arch`` of the roles of ``FORWARD_ROWS_UNREACHED``,
+    each role checked to be run, of every forward table of the registry
+    (``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS``
+    and ``PACKED_LAYOUT_FORWARD_BANDS``), by the tables of its named classes
+    only."""
+    tables = {
+        "FORWARD_BANDS": loader.FORWARD_BANDS,
+        "STRIDED_FORWARD_BANDS": loader.STRIDED_FORWARD_BANDS,
+        **loader.LAYOUT_FORWARD_BANDS,
+        **loader.PACKED_LAYOUT_FORWARD_BANDS,
+    }
+    modules = set()
+    for role, classes in FORWARD_ROWS_UNREACHED.get(arch, {}).items():
+        running = {
+            name
+            for name, table in tables.items()
+            if any(band == role for _, band in table.get(arch, ()))
+        }
+        assert running == set(classes), (arch, role, running)
+        modules.add(loader.ROUTES[arch][role])
+    return modules
 
 
 @pytest.mark.parametrize("warn_only", [False, True], ids=["strict", "warn_only"])
@@ -9818,7 +9885,10 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     ``torch.use_deterministic_algorithms(True)`` (strict and
     ``warn_only``) with every warning an error, those calls run without an
     alert and return the bits they return with the setting off, launching the
-    same modules: the forward on every forward module this device routes; at
+    same modules: the forward on every forward module of this device's
+    forward tables (:func:`_forward_rows`, the modules of every table's roles
+    but those of ``FORWARD_ROWS_UNREACHED``, which no layout of ``make``
+    runs); at
     the fewest rows of every ``BACKWARD_BANDS`` band of this device and of
     every long role's packed rows (:func:`_range_shape`), where the band
     repeats an FP32 weight gradient (:func:`_dw_varies`: every band but, since
@@ -9847,7 +9917,15 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     weight gradient runs it (no call here launches the fused backward of an
     FP32 weight gradient)."""
     forward_rows = _forward_rows()
-    assert len(forward_rows) >= 3, forward_rows
+    arch = loader.device_arch(torch.cuda.current_device())
+    every = {
+        loader.ROUTES[arch][band]
+        for bands in _loader_forward_tables(arch)
+        for _, band in bands
+    }
+    unreached = _forward_rows_unreached(arch)
+    assert unreached <= every, (arch, unreached)
+    assert set(forward_rows) == every - unreached, (arch, forward_rows)
     ranges = [
         (band, first, last, "contiguous")
         for role in ("bwd_bf16", "bwd_f32")
