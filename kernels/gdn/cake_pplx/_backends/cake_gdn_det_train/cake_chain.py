@@ -6105,7 +6105,7 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
         fwd = _train_forward(q, k, v, g, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
                              output_final_state=output_final_state, normalize_qk=use_qk_l2norm_in_kernel,
                              options=options, tape=tape, ex=_DIRECT)  # fmt: skip
-    # a fixed saved list of 13: the state the architecture's tape level keeps under save_state
+    # a fixed saved list of 14: the state the architecture's tape level keeps under save_state
     # (cake_plan.tape_state: w, h and v_new under T_full), a placeholder of the same shape, dtype and device for
     # the rest (a checkpoint's first pass compares the two passes' saved lists); the backward reads only the state
     # the level keeps (_function_backward).  A forward without a tape (a checkpoint's first pass, whose saved list is
