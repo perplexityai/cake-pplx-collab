@@ -453,8 +453,11 @@ deterministic package (the comments of the forward tables of ``cake_jit``).
 The release measurement of 0.2.21 against 0.2.20 on B200 and GB300 (the
 same protocol, two runs) then put 0.2.20's program back in the rows per SM where such an op (the
 forward, or the checkpointed step with either weight gradient) was slower
-than 0.2.20's beyond noise in both runs; a band keeps its program where such
-an op was slower in one run only.
+than 0.2.20's beyond noise in both runs; a second release measurement, which
+also measured the rows per SM next to those, put it back in more rows per SM
+the same way, each range reaching the next measured rows per SM that keep the
+band (the rows per SM between were not measured); a band keeps its program
+where such an op was slower in one run only.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)
