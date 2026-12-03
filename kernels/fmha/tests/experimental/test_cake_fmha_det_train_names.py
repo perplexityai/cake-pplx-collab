@@ -20,8 +20,8 @@ The public names are the facade's ``__all__`` and the backend object it forwards
 entry point takes a ``deterministic`` keyword.  The rules shared by every family are checked with
 ``tests.cake.test_helpers.cake_mode_names``; the checks here are this family's own.  The package raises no
 deterministic-algorithms alert.  Build identities (program and library stems ``cake_fmha_det_train_<hex>``, kernel
-symbols, csrc file names) keep their names; the postprocess and one-launch records carry the hex digits of the
-non-deterministic package's programs.  The package serves capabilities (10, 0), (10, 3) and (10, 7) only.
+symbols, csrc file names) keep their names; the accumulator postprocess and one-launch records carry the hex digits of
+the non-deterministic package's programs.  The package serves capabilities (10, 0), (10, 3) and (10, 7) only.
 """
 
 import importlib
@@ -217,8 +217,9 @@ def test_package_identity_and_build_identity():
 
 
 def test_the_verbatim_records_are_the_nondet_programs():
-    """The postprocess and one-launch records are the non-deterministic package's programs: the same twenty hex
-    digits, kernel launch facts and argument plan under the det prefix; every other record is a program of its own."""
+    """The accumulator postprocess and one-launch records (``VERBATIM``) are the non-deterministic package's programs:
+    the same twenty hex digits, kernel launch facts and argument plan under the det prefix; every other record (the
+    planes route's included) is a program of its own."""
     det, nondet = _backend("cake_jit"), importlib.import_module(f"{NONDET_BACKEND}.cake_jit")
     digits = re.compile(r"_([0-9a-f]{20})$")
     for name in VERBATIM:
@@ -233,13 +234,19 @@ def test_the_verbatim_records_are_the_nondet_programs():
 
 def test_the_records_are_the_nondet_records_without_the_split():
     """The registry's records and variants are the non-deterministic package's without the split route, plus the
-    delayed release form of each 1-CTA main record and variant: no ``q_split`` record, no four-part ``RECORD_OF`` key
-    of a split, and each shared variant names the same records."""
+    delayed release form of each 1-CTA main record and variant, plus the planes route's records and variants (this
+    package ships the planes route, the non-deterministic package does not): no record of the split route, no
+    four-part ``RECORD_OF`` key of a split, and each shared variant names the same records."""
     det, nondet = _backend("cake_jit"), importlib.import_module(f"{NONDET_BACKEND}.cake_jit")
     delayed = {f"{name}_delayed" for name in ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_causal")}
-    assert set(det.MODULES) == {name for name in nondet.MODULES if "qsplit" not in name} | delayed
+    planes = {name for name in det.MODULES if "_dqplanes" in name}
+    assert not planes & set(nondet.MODULES)
+    assert set(det.MODULES) == {name for name in nondet.MODULES if "qsplit" not in name} | delayed | planes
+    planes_keys = {key for key in det.RECORD_OF if len(key) == 6 and key[3] == "planes"}
+    assert {name for key in planes_keys for name in det.RECORD_OF[key]} == planes
     split = {key for key in nondet.RECORD_OF if len(key) == 4}
-    assert set(det.RECORD_OF) - {key for key in det.RECORD_OF if len(key) == 4} == set(nondet.RECORD_OF) - split
+    own = {key for key in det.RECORD_OF if len(key) == 4} | planes_keys
+    assert set(det.RECORD_OF) - own == set(nondet.RECORD_OF) - split
     # each 1-CTA variant also has its delayed release form
     one_cta = {key for key in det.RECORD_OF if len(key) == 3 and key[2] is False}
     assert {key for key in det.RECORD_OF if len(key) == 4} == {(*key, "delayed") for key in one_cta}
