@@ -678,9 +678,10 @@ def _judge_nd(
     ``dbase``) of ``launches`` backward launches, each launch's error recorded (a draw keeps the largest).  The
     launches alternate: even launches on the default workspace with fresh outputs (launch 2 passes ``B=None``, whose
     contribution is in the gradient statistics, with ``without_b``), odd launches on one caller workspace whose bytes
-    past the zero prefix are 0xFF before the launch, into NaN-filled outputs, the zero prefix checked zero after it
-    (``caller_workspace``).  With ``accumulate`` every launch adds into a fresh copy of the draw's carried-in values
-    (the oracle: those values plus the FP64 gradients; the tier: the BF16 values plus the BF16 gradients).
+    past the zero prefix are 0xFF before the launch, into NaN-filled outputs, the zero prefix checked after it: zero
+    but arrival-count word 127, which holds :func:`_unit_count` (``caller_workspace``).  With ``accumulate`` every
+    launch adds into a fresh copy of the draw's carried-in values (the oracle: those values plus the FP64 gradients;
+    the tier: the BF16 values plus the BF16 gradients).
     ``check(i, outs, expected)`` runs on every draw (``outs`` the backward launches' outputs)."""
 
     def case(j: int, s: int):

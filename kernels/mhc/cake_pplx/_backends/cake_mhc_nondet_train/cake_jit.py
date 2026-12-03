@@ -12421,7 +12421,7 @@ TOKEN_GROUP = 8  # tokens per group row
 # from word 32, and each leaves its word 0 again; the static forms leave them unread
 TICKET_WORDS = 64
 # SLAB_CNT_WORDS: the column slab's arrival counts, zero on first use.  The grid fold counts the grid's finished units
-# on word 0 and the CTAs past the wait for them on word 1, and the last CTA of every grid-fold launch leaves both 0
+# on word 0 and the CTAs past the wait for them on word 1, and the last CTA of each such launch leaves both 0
 # again; the after-loop folds (``dynr_late_cf`` with its copies ``_fs`` and ``_sd0``, and ``dynr_os_late_cf_w3``,
 # whose spare warp 3 makes each unit's arrival) count each column slab's arrived units on its own word (0 to
 # H / 64 - 1), and the slab's last unit leaves it 0 again (the reduction forms of sm_107a leave every word unread).

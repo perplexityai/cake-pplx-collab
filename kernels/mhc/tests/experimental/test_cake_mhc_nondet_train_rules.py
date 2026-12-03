@@ -580,8 +580,10 @@ FOLD_TAIL = [["buffer", "dfn_slot"], ["buffer", "slab_cnt"], ["parameter", "prow
 FOLD_KEYS = ("prow", "param_rows", "slot_parts")
 # The column slab's arrival counts (room for one uint32 per column slab, at most H / 64 = 112: the after-loop folds
 # dynr_late_cf (with its copies _fs and _sd0) and dynr_os_late_cf_w3 count each slab on its own word, the grid fold
-# uses words 0 and 1) and the workspace prefix every call must find zero and leaves zero: the ticket region (256
-# bytes) and the arrival counts (512 bytes).
+# uses words 0 and 1, the grid fold without departures (_srs) word 127 alone) and the workspace prefix, zero on first
+# use: the ticket region (256 bytes) and the arrival counts (512 bytes).  Every call finds the prefix zero and leaves
+# it zero but word 127, which holds the unit count of the latest _srs launch on the buffer until the _srs fn split of
+# the next such call stores 0 there; no other program reads the word.
 SLAB_CNT_WORDS = 128
 ZERO_PREFIX_BYTES = 768
 # The column slab's tables of record: the unit order per hidden size and architecture (BWD_SLAB_ORDER: on sm_100a

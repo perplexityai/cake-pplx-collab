@@ -84,7 +84,10 @@ STREAMS, HIDDEN, MAPPING_ROWS = 4, 4096, 24
 HIDDEN_SIZES = (4096, 5120, 7168)
 SEED = 2032
 # The backward workspace's zero prefix: the ticket region (256 bytes) and the column slab's arrival counts (512 bytes),
-# first for every token count and hidden size; every call finds it zero and leaves it zero.
+# first for every token count and hidden size; every call finds it zero and leaves it zero but arrival-count word 127
+# (bytes 764 to 767), where the column slab that counts its units there (program key with "_srs": GB300 at hidden 7168
+# from 385 to 512 tokens) leaves the unit count of its launch until the fn split of the next such call stores 0 there.
+# The token counts of this module are outside that band.
 ZERO_PREFIX_BYTES = 768
 BF16, F32, F64 = torch.bfloat16, torch.float32, torch.float64
 _OUTPUTS = ("dX", "dfn", "dscale", "dbase")
