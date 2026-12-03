@@ -22,10 +22,15 @@ backend selection, autotuning or trace-apply.  Its libraries are loaded
 prebuilt from `aot/` when the package ships them and JIT-built through the
 package's JIT shim from `build.json` otherwise (see "Layout of this package").
 
+Timings, memory peaks and device runs quoted without a version come from
+version 0.3.11 or earlier, before the `dW` fold of version 0.4.0.  Version
+0.4.0 has been tested on B200, GB300 and R200 and on the CPU (see
+"Tests").
+
 ## Mode rules
 
-The mode is part of the module name (issue #8928): no entry of either package
-takes a `deterministic` keyword, and passing one is Python's own `TypeError`.
+The mode is part of the module name: no entry of either package takes a
+`deterministic` keyword, and passing one is Python's own `TypeError`.
 
 | | deterministic | non-deterministic (this package) |
 | --- | --- | --- |
@@ -38,7 +43,7 @@ takes a `deterministic` keyword, and passing one is Python's own `TypeError`.
 | log-probability rows with `dlogp == 0` | ordered last; the dz arm and the weight-gradient GEMMs skip their work (the dX GEMM computes every row), from 1946 valid rows on sm_100a, 3891 on sm_103a and 4097 elsewhere (sm_107a included); not in the opt-in forms (`memory_mode="budget"`, `num_valid_rows`) or a default call's automatic budget form | ordered last; the backward's GEMMs skip their work, from 1946 valid rows on sm_107a (the other floors are the deterministic package's), also in a default call that the deterministic package runs in a budget form, so `dW` bits may differ from the deterministic package's (see "Zero-gradient rows of the log-probability backward") |
 | `dW` | chunk order, bitwise run to run | chunk order (the same programs); no run-to-run promise; the vocabulary-major log-probability backward forms each block in one GEMM (see "Vocabulary-major log-probability backward"); a one-pass cross-entropy call and a one-row log-probability call of `set_logprob_one_pass` write `dW` once from their kept logits, not the deterministic package's bits |
 | `dX` of a K-sliced chunk | slice 0 stored, slices `>= 1` in FP32 slabs added in slab order | every slice in an FP32 slab; one slab-sum launch per chunk stores the slices' sum, in slice order, into the FP32 accumulator rows (one fixed order, no run-to-run bit promise); its bits may differ from the deterministic package's; a one-slice chunk stores its rows as the deterministic package does; the slab sum then folds the rows' FP32 label residuals (the fold alone after one slice, unless the dX cast folds them) |
-| precision boundaries | BF16 logits and `dlogits`, FP32 loss arithmetic, FP32 `dX` / `dW` accumulation, one final cast each; the `dX` of the loss and log-probability entries also folds each row's FP32 label residual (what the BF16 `dz` store dropped from the label column's FP32 gradient), so `dX`, `ForwardResult.dx_acc` and the `dx_cast=False` accumulator round differently from version 0.2.1 (the change of version 0.3.0; the other outputs' arithmetic is unchanged; the candidate-support entries fold nothing) | the same |
+| precision boundaries | BF16 logits and `dlogits`, FP32 loss arithmetic, FP32 `dX` / `dW` accumulation, one final cast each; the `dX` of the loss and log-probability entries also folds each row's FP32 label residual (what the BF16 `dz` store dropped from the label column's FP32 gradient), so `dX`, `ForwardResult.dx_acc` and the `dx_cast=False` accumulator round differently from version 0.2.1 (the change of version 0.3.0); since version 0.4.0 `dW` folds the same residuals before its single cast, so it can round differently from version 0.3.11 (the arithmetic of `loss`, `logp`, `lse` and `dX` is unchanged); the candidate-support entries fold nothing | the same |
 | under `torch.use_deterministic_algorithms(True)` | runs, never alerts | raises PyTorch's alert before a K-sliced dX launch (below); with `warn_only=True` it warns and runs this package; nothing falls back to the deterministic package |
 
 ## Public entry points (`cake_pplx/cake_lm_head_nondet_train.py`)
@@ -73,10 +78,11 @@ compaction, the policy objective and its clip, the opt-in forms
 entry's `temperature` / `check_temperature` and the returned dtypes are those
 of the deterministic entries (`cake_lm_head_det_train_loss` /
 `cake_lm_head_det_train_logprob`), except the short-tail fold of the chunk
-plan below.  Statements there that two forms of a call give "bitwise the
-same" output compare the same operations in one run; this package makes no
-run-to-run bit-equality promise for any output, and its K-sliced dX reduction
-may round differently from the deterministic package's.
+plan below and the `dW` fold's kept labels and memory-report keys (see "FP32
+label residual of `dW`").  Statements there that two forms of a call give
+"bitwise the same" output compare the same operations in one run; this
+package makes no run-to-run bit-equality promise for any output, and its
+K-sliced dX reduction may round differently from the deterministic package's.
 
 ### Short-tail fold of the chunk plan
 
@@ -102,8 +108,8 @@ zero-gradient row skip of a chunk-loop log-probability backward
 folds too: its live-row count follows the folded chunk.  The kept logits
 (`memory_mode="keep_logits"`) fold by the same rule, so they keep the
 default path's chunks (`cake_backend.loop_chunks` is the one rule): `logp`
-and `lse` are the default path's bits, while `dW` and `dX` can round
-differently (see "Kept log-probability logits").  Calls of
+and `lse` are the default path's bits (except a one-row call's), while `dW`
+and `dX` can round differently (see "Kept log-probability logits").  Calls of
 three chunks or more (the hidden valid-row count's calls) and the opt-in
 module's own plans (`memory_mode="budget"`, `num_valid_rows`) keep the
 chunks of `chunk_size` rows (`cake_backend.tail_fold_eligible`,
@@ -248,8 +254,9 @@ logsumexp_v(q_v)` with `q = RN(f32(z) / tau_t)`, the upstream `dlogp_t` divided
 once per row, `dX` / `dW` reached only through `dz`; a bad value stops the
 stream with a device-side assertion, `check_temperature=True` raises
 `ValueError`), the same kernel forms under this package's prefix
-(`gemm_logits_lbl_tau`, `gemm_logits_dz_tau`, `gemm_logits_mcnt_tau`,
-`row_finalize_tau`) and the same separate entry points in both backend modules
+(`gemm_logits_lbl_tau`, `gemm_logits_dz_tau`, `gemm_logits_dz_dcnt_tau`,
+`gemm_logits_mcnt_tau`, `row_finalize_tau`) and the same separate
+entry points in both backend modules
 (`cake_lm_head_nondet_train_logprob_temperature`, `forward_logprob_temperature`,
 `backward_logprob_temperature`, `prepare_lm_head_loss_temperature`,
 `memory_report_temperature`; the public entry calls them only for a
@@ -342,9 +349,9 @@ are outside every cell and run one slice):
 By architecture: `sm_100a` (B200) is tested on the device.  On
 `sm_103a` (GB300) the rule has no cell, so the dense dX runs one slice
 everywhere (one store and block-order adds); the support tests, forced two to four
-slices included, pass on GB300.  On `sm_107a` (R200) the rule has no cell
-either: the dense dX runs one slice everywhere, with the split tail as on
-`sm_103a`.
+slices included, passed on GB300 with version 0.1.0.  On `sm_107a` (R200)
+the rule has no cell either: the dense dX runs one slice everywhere, with
+the split tail as on `sm_103a`.
 
 A historical measurement, made before the tests judged the naive tier (no
 test checks these numbers): accuracy on B200, worst of 20 runs against the
@@ -405,10 +412,10 @@ the previous value; an entry call reads them once):
 | `cake_backend.set_zero_dlogp_temperature_dz_counted` | `True` | under the zero-gradient row skip a call with a temperature runs the counted temperature form of the dz arm (`gemm_logits_dz_dcnt_tau`); `False` runs the uncounted one over every row (the same outputs); part of the backward binding key |
 | `cake_backend.set_gradient_placement` | `"auto"` | where the loss entries (`cake_lm_head_nondet_train_loss` of both modules, every form) run the dX / dW GEMMs. `"auto"`: a call no backward can follow (grad mode off, or neither `X` nor `W` trainable) computes the loss (and `logp`) only; inside a non-reentrant `torch.utils.checkpoint` (its own saved-tensor hooks innermost) the checkpointed forward computes the loss only and saves its inputs, and the recomputation in the backward runs the fused forward and hands the gradient accumulators to the checkpointed call's backward, so a checkpointed step forms them once and keeps no FP32 accumulator from the forward to the backward (paired per checkpoint frame and graph by call order and checked against the inputs' metadata and the call's options; without a handed result the backward runs the fused forward itself, with a `RuntimeWarning`); other hooks innermost (CPU offload), torch's deterministic algorithms, or a torch whose checkpoint lacks those hooks keep the fused forward. Under selective activation checkpointing (`context_fn` of `create_selective_checkpoint_contexts`, whose recomputation replays the checkpointed forward's operators by position) every entry of this package -- the loss, log-probability (default, budget, kept logits, with a temperature) and candidate-support entries -- runs its forward with all active torch dispatch modes popped, the checkpoint's and any user mode on the stack (a `FlopCounterMode` does not see the entry's operators; a tracing mode such as `FakeTensorMode` or a `torch.compile` trace gets real launches on fake inputs and fails loudly), and behaves as in a plain non-reentrant checkpoint; the per-device constant cells and the calling thread's count cells and `arange` constant are formed outside active dispatch modes. `"forward"`: every call with a trainable input forms the gradients in its forward (the previous behavior). The same kernels on the same operands either way (one fixed order; no run-to-run bit promise; the K-sliced dX reduction sums its slices in slice order either way), except a one-pass call of `set_one_pass_split_rows` (by default two rows): under `"auto"` its checkpointed forward runs the forward without `dX` and the two-row merge, so the step returns that merge's loss and `logp` with the per-row recomputation's `dX` and `dW` (the loss and `logp` can differ from the plain step's in the last bits; all are judged against the naive tier). `cake_lm_head_nondet_train_logprob` (with or without a temperature; not its budget or kept-logits forms, including a call of at most 256 rows without a temperature that `set_small_t_keep` sends to the kept-logits Function, whose checkpointed forward and recomputation each run the logits GEMM; and not a one-row call of `set_logprob_one_pass`, whose checkpointed forward runs the one-pass forward with the head-row sums and keeps its kept state -- the row's BF16 logits, row results, label and FP32 `dX` accumulator, about 0.33 MB at `V` 154880 -- in the checkpoint frame until the backward, so the recomputation launches nothing and the backward runs `one_pass_dw` once) forms no gradient in its forward; under `"auto"` inside a non-reentrant `torch.utils.checkpoint` its checkpointed forward keeps the call's row results (`logp`, the FP32 `lse`, the valid-row index and the compact temperature: O(T) bytes until the backward), and the recomputation in the backward returns a copy of that `logp` and saves those results instead of running the logits GEMMs again, so a checkpointed step runs them once, as an uncheckpointed one (paired per checkpoint frame and graph by call order; taken only for the same input tensors, unchanged since -- version counters -- and the same options, else the recomputation runs the forward). The backward reads those saved row results. |
 | `cake_backend.set_kept_logits_form` | `tail_fold=True, one_pass=True, one_pass_rows=0, dx_one_pass=False, dx_side=False, hidden_count=True` | the kept-logits form of `memory_mode="keep_logits"` (see "Kept log-probability logits"): the short-tail fold, the first backward's one weight-gradient GEMM over the contiguous kept buffer up to `one_pass_rows` rows (`0`: 65535) with dX in the forward's chunks (`dx_side`: on the side stream; `dx_one_pass`: one dX GEMM over every row), and the kept entry's `hidden_count` default (`True`: the hidden count where eligible); `one_pass=False` (with `tail_fold` on) gives the default chunk loop's `dW` bits |
-| `cake_backend.set_uncompacted_max_rows` | `256` | a call of the loss, log-probability or temperature entry on CUDA (`backend="cake"`) of `0 < T <= min(rows, chunk_size)` rows that would compact its valid rows (and that the zero-weight split does not serve) runs the uncompacted path on staged rows: no valid-row count, so no host synchronization. The entry copies `X` into one buffer with its ignored rows (`labels < 0`) zeroed (policy `infer_logp` / `loss_weights` likewise) right before the call's first launch, after its plan and binding lookup (a call with a per-token temperature tensor stages when its temperature is resolved, before the plan, because the temperature check reads the staged rows; the staging uses a cached zero cell of the device); the call saves that buffer for its backward, so a non-finite value in an ignored row of `X`, of the policy operands or of the incoming gradient reaches no output (the kernels write `+0` `dz` on ignored rows). A call whose rows are all ignored launches its kernels (zeros out) instead of returning zeros without a launch; an explicit `compact_rows=False`, the kept-logits entry and the low-level `forward_*` / `backward_*` functions keep their own resolution; a call of a one-pass route (`set_one_pass_rows`, `set_logprob_one_pass`) runs unstaged; `0` = off |
+| `cake_backend.set_uncompacted_max_rows` | `256` | a call of the loss, log-probability or temperature entry on CUDA (`backend="cake"`) of `0 < T <= min(rows, chunk_size)` rows that would compact its valid rows (and that the zero-weight split does not serve) runs the uncompacted path on staged rows: no valid-row count, so no host synchronization. The entry copies `X` into one buffer with its ignored rows (`labels < 0`) zeroed (policy `infer_logp` / `loss_weights` likewise) right before the call's first launch, after its plan and binding lookup (a call with a per-token temperature tensor stages when its temperature is resolved, before the plan, because the temperature check reads the staged rows; the staging uses a cached zero cell of the device); the call saves that buffer for its backward, so a non-finite value in an ignored row of `X`, of the policy operands or of the incoming gradient reaches no output (the kernels write `+0` `dz` on ignored rows). A loss call whose `dW` cast is deferred also keeps its loop labels for that cast's fold: the labels the call staged or copied, else a private copy (see "FP32 label residual of `dW`"). A call whose rows are all ignored launches its kernels (zeros out) instead of returning zeros without a launch; an explicit `compact_rows=False`, the kept-logits entry and the low-level `forward_*` / `backward_*` functions keep their own resolution; a call of a one-pass route (`set_one_pass_rows`, `set_logprob_one_pass`) runs unstaged; `0` = off |
 | `cake_backend.set_small_t_keep` | `True` | a log-probability call (`cake_lm_head_nondet_train_logprob`) of at most 256 rows where a backward can follow runs the kept-logits Function (a small call on its staged rows): the backward forms `dz` from the BF16 logits kept from the forward (`2 * T * V` bytes, at most 79 MB at `V = 154880`) instead of recomputing them; the same `logp` bits, `dX` the same products, and the same `dW` bits for a call of one chunk (`T <= chunk_size`; with more chunks the kept form's one weight-gradient GEMM over every row groups `dW` differently from the default Function's; both are judged against the naive tier); a one-row call of the one-pass route (`set_logprob_one_pass`) runs neither Function's chunked path; `False` runs the default Function |
 | `cake_backend.set_small_pad_rows` | `None`: `16` rows; on sm_107a `256` rows for the log-probability entries (plain and with a temperature; `SMALL_PAD_ROWS_LOGPROB_BY_ARCH`) and for the loss entry's calls of at most 128 rows (`SMALL_PAD_ROWS_LOSS_BY_ARCH`, `SMALL_PAD_LOSS_MAX_ROWS_BY_ARCH`: its forward + backward step runs faster at 256 rows there, its backward alone slower -- its weight-gradient GEMM reads the call's `roundup(T, 16)` staged rows, `set_small_pad_dw_entries`; longer loss calls keep their rows, where the checkpointed step measured slower at 256 rows; its `loss` / `dW` bits may differ from the 16-row call, judged against the naive tier; such a call holds its deferred weight gradient's BF16 `[256, V]` `dz` rows from the forward to the backward, 79 MB at `V` 154880 where a 16-row call holds 5 MB; a call's first forward, a binding-cache miss, allocates no `[V, H]` weight-gradient output for the binding's template) | `rows > 0`: a small call (`set_uncompacted_max_rows`) of `T < rows` rows stages `rows` rows when `rows <= min(uncompacted_max_rows, chunk_size)`: its own, then `rows - T` ignored rows (zero `X` rows, label `-100`, zero weights / reference log-probabilities, temperature 1), and returns the first `T` rows of its per-row outputs (the one-row logits GEMMs run well below the bandwidth of the same programs at 16 rows and more; on R200 a log-probability call and a loss step of 256 rows run below one of 16 to 64 rows); every staged tensor of a call is a view of one allocation, so a repeated call meets its remembered bindings; the valid rows' outputs are unchanged; an int applies to every entry, `0` = off, `None` = the defaults (`small_pad_rows(entry, device, rows)` reads the value in effect) |
-| `cake_backend.set_small_pad_dw_entries` | `{"loss", "logprob"}` (`SMALL_PAD_DW_ENTRIES_DEFAULT`) | a padded small call (`set_small_pad_rows`) of an entry in the set (a subset of `SMALL_PAD_DW_NAMES`) of at most 128 rows (`SMALL_PAD_DW_MAX_ROWS`; with the default pads the longer calls are sm_107a log-probability calls of 129 to 240 rows, which keep every staged row) whose `T` rows are staged as more than `K = roundup(T, 16)` rows runs its weight-gradient GEMM over its first `K` staged rows: the loss entry's deferred `gemm_dw_cast_bf16` (`fuse_dw_cast` on) and the kept log-probability backward's `dW`-only GEMM (`set_small_t_keep`; not its `W`-only, `dx_one_pass` or chunked forms or a retained graph's second backward) -- the same program and grid over fewer rows (R200: 211.4-212.2 us at 16 / 32 rows against 250.3-251.2 us at 256); the rows past `K` are padded rows (`+0` `dz`), so `dW` sums the same products (judged against the naive tier); with the default pads only sm_107a stages more rows; the staged `dz` buffer stays alive with the views (no memory change); the default log-probability Function and the temperature entry keep every staged row; empty = off |
+| `cake_backend.set_small_pad_dw_entries` | `{"loss", "logprob"}` (`SMALL_PAD_DW_ENTRIES_DEFAULT`) | a padded small call (`set_small_pad_rows`) of an entry in the set (a subset of `SMALL_PAD_DW_NAMES`) of at most 128 rows (`SMALL_PAD_DW_MAX_ROWS`; with the default pads the longer calls are sm_107a log-probability calls of 129 to 240 rows, which keep every staged row) whose `T` rows are staged as more than `K = roundup(T, 16)` rows runs its weight-gradient GEMM over its first `K` staged rows: the loss entry's deferred `gemm_dw_cast_bf16_fold` (`fuse_dw_cast` on; its fold reads the labels and residuals of the same first `K` rows) and the kept log-probability backward's `dW`-only GEMM (`set_small_t_keep`; not its `W`-only, `dx_one_pass` or chunked forms or a retained graph's second backward) -- the same program and grid over fewer rows (R200, measured with version 0.3.11, before the `dW` fold: 211.4-212.2 us at 16 / 32 rows against 250.3-251.2 us at 256); the rows past `K` are padded rows (`+0` `dz`), so `dW` sums the same products (judged against the naive tier); with the default pads only sm_107a stages more rows; the staged `dz` buffer stays alive with the views (no memory change); the default log-probability Function and the temperature entry keep every staged row; empty = off |
 | `cake_backend.set_one_pass_rows` | `{1, 2}` | a cross-entropy loss entry call (`cake_lm_head_nondet_train_loss`) of a row count in the set (`1`, `2`), `H = 6144`, one chunk, `backend="cake"`, compacted rows and no explicit `gemm_tuning` runs the one-pass programs before any small-call staging: the forward reads `W` once (the kept BF16 logits, the online softmax statistics and the softmax-weighted head-row sums per CTA), a merge forms `lse`, `logp`, the loss and the FP32 `dX` accumulator, and the backward writes `dW` once from the kept logits (no FP32 `dW` accumulator); `z` is the chunked path's; `lse` and the loss sum in another fixed order, so `loss`, `logp`, `lse`, `dz` and `dW` are not the deterministic package's bits (they are judged against the naive tier); `dX` from the FP32 softmax weights; a two-row call that forms `dX` runs per row (`set_one_pass_split_rows`); empty = off |
 | `cake_backend.set_one_pass_split_rows` | `{2}` | a one-pass call (`set_one_pass_rows`) of a row count in the set (row counts above one: `2`) that forms `dX` runs `one_pass_fwd_t1` and the merge once per row instead of `one_pass_fwd_t2` and one merge (GB300: `one_pass_fwd_t2` 764.67 us, `one_pass_fwd_t1` about 292 us): row `t` reads `X` row `t` and writes row `t` of the two-row kept state, the rows reuse one row's partials in stream order, the loss is the rows' losses summed in row order (one FP32 add), and the backward is the two-row `one_pass_dw`; the forward without `dX` (frozen `X`, no grad, a checkpointed forward) keeps `one_pass_fwd_nodx_t2` and the two-row merge; `logp`, `lse` and the `dX` accumulator rows are the one-row call's bits; empty = the two-row forward program (the slow one above, not the chunked path); which calls run one-pass stays `set_one_pass_rows`'s rule: `set_one_pass_rows({1})` runs two-row calls on the chunked path |
 | `cake_backend.set_logprob_one_pass` | `True` | a log-probability entry call (`cake_lm_head_nondet_train_logprob`, also through the opt-in module's default and `"fast"` forms and the public facade; not the temperature, kept-logits-with-backward, `memory_mode="budget"` or `num_valid_rows` forms) of one row that the one-pass rule of `set_one_pass_rows` would take as a cross-entropy call (`H = 6144`, one chunk, `backend="cake"`, compacted rows, no explicit `gemm_tuning`, independent of that switch's set) runs the one-pass programs before any small-call staging: `one_pass_fwd_t1` (`one_pass_fwd_nodx_t1` with a frozen `X` or where no backward can follow) and the merge with the divisor `-1` (`d = +1`), then one `one_pass_dw` launch with `dlogp` as the upstream scalar (`+0` on an ignored row, so a non-finite `dlogp`, `X` or head row there reaches no output): `W` is read twice per step instead of three times; the returned `logp` is a fresh tensor; `logp`, `dX` and `dW` are not the chunked path's bits (judged against the naive tier); under `torch.use_deterministic_algorithms(True)` such a call raises no alert (no K-sliced dX); the chunked switches do not apply to it; `False` runs the chunked path |
@@ -572,6 +579,15 @@ it handles these rows on the device, without a host synchronization:
   counted forms above).  Only the eager skip path runs them: a runner of
   `prepare_lm_head_loss(dcnt=...)` keeps the counted forms above, so its
   `dw_acc` keeps holding the sum of the chunks before the last.
+  Since version 0.4.0 each program named above that writes `dW` runs as
+  its `_fold` form (`_fold` after `_tma` and `_lc`, before `_dcnt`): the
+  counted casts `gemm_dw_cast_bf16_fold_dcnt` and
+  `gemm_dw_cast_bf16_tma_fold_dcnt`, and, on the eager skip path, the
+  last-live-chunk forms `gemm_dw_acc_lc_fold_dcnt`,
+  `gemm_dw_acc_gn_lc_fold_dcnt`, `gemm_dw_cast_bf16_lc_fold_dcnt` and
+  `gemm_dw_cast_bf16_tma_lc_fold_dcnt`.  Each folds the FP32 label
+  residuals before the scale where it writes `dW` (see "FP32 label
+  residual of `dW`").
 
 Non-finite values: a NaN `dlogp` keeps its row live (NaN in its `dX` row and
 in `dW`, as without the skip).  A non-finite `X` row of a zero-gradient row
@@ -639,8 +655,10 @@ rule, no switch), which keeps no such buffer:
 * Per block `[v0, v1)`, in block order: the dz arm of the logits GEMM
   recomputes `dz[rows, v1 - v0]` from the forward's `lse` (the labels shifted
   into the block); one weight-gradient GEMM over `K = rows` writes the block's
-  BF16 `dW` rows (FP32 accumulation inside the GEMM, one cast: the bf16 fused
-  cast's one-chunk form) on the dW side stream; the dX GEMM adds
+  BF16 `dW` rows (FP32 accumulation inside the GEMM, one cast: since version
+  0.4.0 the `_fold` form of the bf16 fused cast's one-chunk form, which
+  folds the label residuals of the rows whose label lies in the block) on
+  the dW side stream; the dX GEMM adds
   `dz @ W[v0:v1]` into the FP32 `dX` accumulator (the first block stores,
   each later block adds with one K slice: one writer per element).  The two
   gradient GEMMs of a block join before the next block's recompute.  The dX
@@ -719,14 +737,20 @@ policy objectives; it takes no temperature) and the log-probability entry
   plans a caller's `num_valid_rows` on that count, and splits the
   zero-weight policy rows when it counts the valid rows itself (see
   "Zero-weight policy rows").
+* Since version 0.4.0 `memory_plan` also counts the `dW` fold's label index
+  and the operands the fused loss form keeps for its deferred cast's fold
+  (see "FP32 label residual of `dW`"), so a budget near a form's edge can
+  pick a different form than version 0.3.11 did.
 
 ## Kernel structure of one token chunk
 
 The stages and their order are the deterministic package's: `gemm_logits`
 (and its forms), `row_finalize`, `loss_reduce`, `row_grad`, the dX GEMM,
-`gemm_dw_acc`, `gemm_dw_cast_bf16` / `gemm_dw_cast_f32`, the scale casts,
-`scale_cast_scatter_bf16`, the casts' fold programs (`scale_cast_fold_bf16`,
-`scale_cast_scatter_fold_bf16`) and `gather_rows_bf16`, rendered from the same kernel
+`gemm_dw_acc`, `gemm_dw_cast_bf16` / `gemm_dw_cast_f32` and their `_fold`
+twins, `label_index`, `dw_label_fold`, the scale casts,
+`scale_cast_scatter_bf16`, the `dX` casts' fold programs
+(`scale_cast_fold_bf16`, `scale_cast_scatter_fold_bf16`) and
+`gather_rows_bf16`, rendered from the same kernel
 modules with the same configurations under this package's prefix.  As in the
 deterministic package, a call of at most `HOST_COUNT_MAX_ROWS` (1024) rows
 keeps the valid-row (or gradient-row) mask it read back to the host, and the
@@ -754,8 +778,10 @@ scan).  The one stage that differs is the dX GEMM (`dX_c = dz_c @ W`):
   context (outside a checkpoint, an in-place write to `W` before the
   backward raises PyTorch's saved-tensor version error; a checkpointed call
   takes `W` from its recomputation, as in 0.3.2); a backward that frees the
-  graph drops the labels and `rlab` there, before the weight gradient's
-  buffers exist.  A loss call whose `W` is not a leaf or requires no
+  graph releases the dX finalize's hold on the labels and `rlab` there; a
+  deferred `dW` cast (`fuse_dw_cast`, the default) keeps both for its fold
+  until that cast, after the weight gradient's output exists (see "FP32 label
+  residual of `dW`").  A loss call whose `W` is not a leaf or requires no
   gradient, or a call under other saved-tensor hooks (CPU offload such as
   `save_on_cpu`, which would copy `W` each step), folds every row in the
   forward's slab sums and keeps no reference to `W` (a checkpointed call
@@ -810,10 +836,100 @@ The host plans and binds every dX GEMM launch through one helper section of
 `_dx_slab_sum_slots`),
 shared by `cake_backend_opt_in.py`.
 
+## FP32 label residual of `dW` (version 0.4.0)
+
+`dW` folds each loop row's FP32 label residual with the deterministic
+package's fold step (its README, "FP32 label residual of `dW`").  Per
+element `(v, h)`, after the FP32 value `val` is formed and before the
+multiply by `g` and the single cast: when `|val| <= FLT_MAX` (tested once,
+before the fold; a NaN or infinite value is never folded),
+`val = fma(rlab[j], f32(X[row_j, h]), val)` for each loop row `j` whose
+label is `v` (`row_j`: the row of `X` that loop row `j` reads), in
+ascending row order, where `rlab[j]` and the `X` element are nonzero.
+Every fused GEMM cast that writes the final `dW` of the loss and
+log-probability entries is its `_fold` twin; FP32-accumulator routes run
+`dw_label_fold` on the accumulator before the plain cast.  A call of more
+than 256 loop rows runs `label_index` (int32 `[V + 1]` offsets, int32
+`[2 n]` entries over its `n` loop rows) ahead of the programs that read it
+(in a chunk loop, before the first `dz` producer); shorter calls scan the
+labels.  Per route:
+
+* Loss entry, deferred cast (`fuse_dw_cast`, the default): the last
+  chunk's cast runs in the backward as its `_fold` twin, from the forward's
+  `rlab`, `X` and, when compacted, row index.  With `fuse_dw_cast=False`,
+  `dw_label_fold` runs on the FP32 accumulator after the last
+  `gemm_dw_acc`, in the forward, so `ForwardResult.dw_acc` holds the folded
+  sum.
+* One-pass calls (`set_one_pass_rows`, `set_logprob_one_pass`):
+  `one_pass_dw` folds inside its kernel (the same program name; 1024 bytes
+  of dynamic shared memory) with the labels of the call's kept state; there
+  is no host fold operand.
+* Log-probability chunk loop: the final cast is its `_fold` form
+  (`_fold_dcnt` under the zero-gradient row skip, an `_lc_fold` form at the
+  last live chunk); without the fused cast, `dw_label_fold` runs after the
+  backward loop's last accumulate.
+* Vocabulary-major backward: each block's cast is a `_fold` form from the
+  block's first vocabulary row, with one label index per call above 256
+  rows.
+* Kept logits: the casts fold as in the chunk loop; the one weight-gradient
+  GEMM over the kept buffer folds the residuals of the `row_grad` that
+  formed its `dz` (the dX pass when `X` is trainable).
+* `memory_mode="budget"`: `"fused"` and `"vocab_major"` fold as the routes
+  above, `"unfused"` with `dw_label_fold`.  `"partial"` runs `dw_label_fold`
+  on its accumulated rows `[0, dw_rows)` before their plain cast and folds
+  each recomputed vocabulary block in that block's `_fold` cast, from the
+  block's first row; `"recompute"` folds in each block's cast.
+
+Labels.  An eager or autograd loss call whose cast is deferred keeps its
+loop labels until the cast: the labels the call made (a compact copy, the
+contiguous copy of non-contiguous labels, a padded small call's staged
+block), else, when they share the caller's storage, one private int64 copy
+taken at the end of the forward.  A backward that frees the graph drops
+them; a retained graph keeps them.  An uncompacted loss call of the default
+route still reads neither the caller's labels nor the head in its backward,
+and a labels write between a loss call's forward and backward, compacted or
+not, changes no bit of `dX` or `dW` (not the budget recompute forms or a
+prepared runner, below).  The log-probability entries keep their labels as
+in version 0.3.11 (where a call saves the caller's tensor, an in-place write
+between the forward and the backward raises PyTorch's saved-tensor version
+error).  New in 0.4.0: the loss entry's budget recompute forms (`"partial"`,
+`"recompute"`) save the row-state labels their recompute and `dW` fold read.
+On an uncompacted call with contiguous labels these are the caller's tensor,
+so an in-place write between the forward and the backward raises the version
+error (version 0.3.11 kept them unchecked).  A compacted call's row-state
+labels are its private compact copy, so a write to the caller's labels does
+not raise there.  An uncompacted loss runner with contiguous int64 labels
+binds the caller's labels, and with the deferred cast its backward now reads
+them too (`label_index`, the `_fold` cast), as it already read the bound
+`X`; a compacted runner, or one with non-contiguous labels, binds a
+prepare-time copy.  Bound buffers may change between steps and CUDA graph
+replays, but not between a step's forward and backward.  A runner that
+folds over more than 256 loop rows allocates its label index at prepare,
+outside its workspace, and rebuilds it every step; an eager call allocates
+it per call.
+
+Memory.  `memory_report` and `memory_report_temperature` add
+`temporary["dw_fold_index"]` (`4 (V + 1) + 8 n` bytes when the call forms
+`dW` over `n > 256` loop rows) and `temporary["dw_fold_labels"]` (8 bytes a
+loop row for every deferred loss call: the one labels tensor its fold
+keeps).  `cake_backend_opt_in.memory_plan` counts the label index in each
+phase whose program folds.  It counts the fused loss form's kept fold
+operands -- the labels (8 bytes a row: the compact labels, or an
+uncompacted call's private copy), the residuals (4 bytes a row) and, when
+compacted, the int64 row index (8 bytes a row) -- once in each of its
+forward, held and cast phases; there its row-vector estimate leaves out the
+slots it already held (the residuals and, when compacted, the compact
+labels and the row index).
+
+Bits: `dW` can round differently from version 0.3.11 on every loss and
+log-probability form with a valid label row.  The arithmetic of `loss`,
+`logp`, `lse` and `dX` is unchanged.  The candidate-support entries fold
+nothing.
+
 ## Name map
 
-Old names (before issue #8928) and the names that replace them.  The old
-names are gone: importing them fails, and no alias is left.
+Old names (before the mode moved into the module name) and their replacements.
+The old names are gone: importing them fails, and no alias is left.
 
 | Old | New |
 | --- | --- |
@@ -847,13 +963,13 @@ prefix before its `det` naming is reused.
 ## Layout of this package
 
 * `cake_jit.py` -- the `MODULES` registry (one record per architecture,
-  expanded from the compact tables the generated-program export writes between
+  expanded from the compact tables the generator writes between
   the `generated registry` markers; a stage's physical record names its program
   and the library stem `cake_lm_head_loss_<unit>`), stage names, record
   selection (`select_module`) and the loader glue (`library_name`,
   `load_cake_lm_head_loss_module`, `specs_for_arch`,
   `toolchain_runs_hidden_count`).
-* `cake_build.py` + `build.json` -- the loader shared by every Cake-exported
+* `cake_build.py` + `build.json` -- the loader shared by every generated Cake
   package (byte-identical copies) and this package's build manifest (schema
   `cake-build/1`, `package` = `cake_pplx._backends.cake_lm_head_nondet_train`).
 * `cake_backend.py` -- validation, PyTorch's deterministic-algorithms alert, chunk plans,
@@ -878,8 +994,10 @@ The package imports only itself, `torch` and `tvm_ffi`; the JIT fallback of
   package's prefix, except the K-sliced dX GEMM: its `gemm_dx_red*` forms and
   this package's slab sum (`dx_slab_sum`, its counted form and the support
   path's accumulating form `dx_slab_sum_acc`) replace the deterministic sliced
-  forms and `slab_sum`.  The `sm_103a`
-  reduction forms pass this package's support tests on GB300.
+  forms and `slab_sum`.  The `sm_103a` reduction forms passed this package's
+  support tests on GB300 with version 0.1.0.  The records also register this
+  package's casts at the last live chunk of the zero-gradient row skip (`_lc`,
+  with their `_lc_fold` twins since version 0.4.0) and its one-pass programs.
 * `sm_107a`: the `sm_107a` record registers every stage of the `sm_103a`
   record, each program built for `sm_107a` (the deterministic family's
   `sm_107a` programs under this package's prefix, the `sm_103a` reduction
@@ -903,16 +1021,29 @@ The package imports only itself, `torch` and `tvm_ffi`; the JIT fallback of
   chunk, the `sm_103a` programs built for `sm_107a`) as well: its skip
   casts at the last live chunk, with the `dW` bits of the counted forms.
 * Temperature of the log-probability entry: the
-  deterministic package's four temperature forms per architecture (the row
+  deterministic package's five temperature forms per architecture (the row
   finalize one program for both) under this package's prefix, on `sm_100a`,
   `sm_103a` and `sm_107a` (the `sm_103a` programs).  The loss entry takes no
   temperature, as in the deterministic package.
+* Registry (version 0.4.0): 22 base stages (`cake_jit.BASE_STAGES`,
+  `label_index` and `dw_label_fold` included) and 62 stage names
+  (`cake_jit.STAGES`; 67 with the five temperature forms).  Among them are
+  the ten `_fold` forms that write the final `dW`
+  (`cake_backend.DW_FOLD_STAGES`: the deterministic package's six and the
+  four `_lc_fold` forms).  The fourteen candidate-support programs
+  (`cake_support.SUPPORT_STAGES`), `dx_slab_sum_acc` and the six one-pass
+  programs come on top.  The records register 60 of the `STAGES` names on
+  `sm_100a` (all but the two `_swab` forms) and all 62 on `sm_103a` and
+  `sm_107a` (`cake_jit.registered_stages`); besides the base stages
+  `gemm_dx` and `gemm_dx_red`, the rules reach 13, 15 and 11 structural
+  forms there.
 
 Tests: `tests/experimental/test_cake_lm_head_nondet_train.py` (the backend:
 the alert, the reference backend, and on a registered device the accuracy
 over repeated runs, the zero-weight policy rows, changing shapes on reused
 scratch, checkpoint replay, gradient accumulation, a retained graph,
-concurrent streams, a CUDA graph of the prepared runner and the kept logits),
+concurrent streams, a CUDA graph of the prepared runner, the kept logits and
+the `dW` fold),
 `test_cake_lm_head_nondet_train_api.py` (the public module),
 `test_cake_lm_head_nondet_train_names.py` (the names of the module and its
 backend objects),
@@ -942,8 +1073,8 @@ option against another on the same inputs); no accuracy test asserts
 run-to-run bit equality (the label-residual fill tests compare repeated calls
 of the chunk loop, whose outputs are summed in one fixed order, bit for bit).
 No test compares an output with the deterministic package.  Each
-verdict prints a `TIER` line in pytest's terminal summary.  The outputs that
-miss the tier today are listed per architecture in
+verdict prints a `TIER` line in pytest's terminal summary.  The outputs known
+to miss the tier are listed per architecture in
 `tests/experimental/test_helpers/cake_lm_head_known_misses.py`, each with a
 cap for each norm it misses: the largest ratio of its median or largest error
 over the tier's measured in that norm, rounded up to four decimals.  A test
@@ -954,10 +1085,17 @@ norm without a cap, or a draw where the tier's error is 0 and its own is not),
 that meets the tier, or that a test passing its other checks did not judge.
 The entries of a test that is not collected (a renamed or removed
 parametrization, or a run over other test ids) or that skips are not
-checked.  Since version 0.3.0 every listed output is a weight gradient (`dW`;
-81 outputs of 30 tests of both packages): the FP32 label residual folded into
-`dX` brought every `dX` output that version 0.2.1 listed within the tier, and
-those entries are removed.
+checked.  Version 0.3.0 folds each row's FP32 label residual into `dX`,
+which brought within the tier every `dX` output of both packages that
+version 0.2.1 listed (61 on each of `sm_100`, `sm_103` and `sm_107`, 3 on
+the CPU); their entries are removed.  Version 0.4.0 folds the residual into
+`dW` and removes the `dW` entries of the loss and log-probability tests of
+both packages (80 outputs of 29 tests on each of `sm_100`, `sm_103` and
+`sm_107`, 2 on the CPU).  Test runs on B200 (`sm_100`), GB300 (`sm_103`),
+R200 (`sm_107`) and on the CPU checked the 0.4.0 removals.  One output
+stays listed: the `dW` of the deterministic package's candidate-support
+test `test_numerics_against_oracle[packed k_cap > V]` on the CPU (the
+candidate-support entries fold nothing).
 
 Toolchain: the deterministic package's rules apply unchanged (CUDA 12.9 or
 newer; the `sm_100a` 2-CTA producer loops issue the stage's

@@ -25,7 +25,10 @@ Build identities (program and library stems ``cake_gated_kv_compression_det_trai
 names) keep their names.  The package serves capabilities (10, 0), (10, 3) and (10, 7) only; each role has one record
 per architecture, and the forwards' records follow the architecture (``fwd`` on sm_100a / sm_103a, ``fwd_unfused`` on
 sm_100a and ``fwd_unfused_sm_103a`` on sm_103a, 128-bit lanes; ``fwd_sm_107a`` and ``fwd_unfused_sm_107a``, 256-bit
-lanes, on sm_107a).
+lanes, on sm_107a; ``fwd_wide`` on sm_100a and ``fwd_wide_sm_103a`` on sm_103a, the 256-bit program of
+``fwd_unfused_sm_107a``).  The roles served on some architectures only are ``fwd_wide`` (sm_100a, sm_103a), the tail
+backward ``bwd_tail`` (``bwd_tail`` on sm_100a, ``bwd_tail_sm_107a`` on sm_107a) and the two-phase pair table of chunks
+of 1024 documents (``pair_table_totals1``, ``pair_table_scan1``, on sm_107a).
 """
 
 import importlib
@@ -217,7 +220,8 @@ def test_the_package_raises_no_deterministic_alert():
 def test_capabilities_map_to_the_three_architectures(monkeypatch):
     """Capabilities (10, 0), (10, 3) and (10, 7) map to ``sm_100a``, ``sm_103a`` and ``sm_107a``; every other
     capability maps to no target.  A device of capability (10, 7) is served as ``sm_107a``, and a device of another
-    capability is a ``RuntimeError`` naming the delivered architectures."""
+    capability is a ``RuntimeError`` naming the delivered architectures.  Each role is served by one record on each
+    architecture of its ``ROLE_ARCHES`` entry (all three for a role it does not name) and by none elsewhere."""
     jit, backend = _backend("cake_jit"), _backend("cake_backend")
     assert tuple(jit.ARCHES) == ARCHES and tuple(backend.ARCHES) == ARCHES and tuple(public.ARCHES) == ARCHES
     assert dict(jit.ARCH_BY_CAPABILITY) == ARCH_BY_CAPABILITY
@@ -230,6 +234,13 @@ def test_capabilities_map_to_the_three_architectures(monkeypatch):
         for arch in ARCHES:
             serving = [name for name, rec in jit.MODULES.items() if rec["role"] == role and arch in rec["arches"]]
             assert len(serving) == (1 if arch in jit.ROLE_ARCHES.get(role, ARCHES) else 0), (role, arch, serving)
+    assert dict(jit.ROLE_ARCHES) == {
+        "fwd_wide": ("sm_100a", "sm_103a"),
+        "bwd_tail": ("sm_100a", "sm_107a"),
+        "pair_table_totals1": ("sm_107a",),
+        "pair_table_scan1": ("sm_107a",),
+    }
+    assert [jit.role_record("bwd_tail", arch) for arch in ("sm_100a", "sm_107a")] == ["bwd_tail", "bwd_tail_sm_107a"]
     assert {arch for rec in jit.MODULES.values() for arch in rec["arches"]} == set(ARCHES)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (10, 7))
     jit.device_arch.cache_clear()
@@ -253,8 +264,10 @@ def test_package_identity_and_build_identity():
     ``cake_gated_kv_compression_det_train`` program built for ``sm_100a``, ``sm_103a`` and ``sm_107a``, and the
     registry's library names are the stems of ``build.json``.  Each record names its own program, but the records of
     each backward role (``bwd`` and ``bwd_sm_107a``, ``bwd_small`` and ``bwd_small_sm_107a``, ``bwd_warp``,
-    ``bwd_warp_sm_103a`` and ``bwd_warp_sm_107a``), each one program on disjoint architectures, and no library is built
-    twice for one architecture."""
+    ``bwd_warp_sm_103a`` and ``bwd_warp_sm_107a``, ``bwd_tail`` and ``bwd_tail_sm_107a``), of the unfused forward on
+    sm_100a and sm_103a, of the sm_107a unfused forward and the 8-channel forward, of the one-kernel pair table and of
+    each phase of the two-phase pair table of chunks of 8192 documents, each one program on disjoint architectures,
+    and no library is built twice for one architecture."""
     jit = _backend("cake_jit")
     assert jit.PACKAGE == BACKEND
     assert jit.LIBRARY_PREFIX == "cake_gated_kv_compression_det_train"
@@ -269,13 +282,18 @@ def test_package_identity_and_build_identity():
     assert all(re.fullmatch(pattern, name) for name in names), sorted(names)
     assert {entry["arch"] for entry in manifest["libraries"]} == set(ARCHES)
     stems = {rec["library"] for rec in jit.MODULES.values()}
-    assert len(stems) == len(jit.MODULES) - 9 and len(names) == sum(len(rec["arches"]) for rec in jit.MODULES.values())
+    assert len(stems) == len(jit.MODULES) - 14 and len(names) == sum(len(rec["arches"]) for rec in jit.MODULES.values())
     for first, second in (
         ("bwd", "bwd_sm_107a"),
         ("bwd_small", "bwd_small_sm_107a"),
         ("bwd_warp", "bwd_warp_sm_103a"),
         ("bwd_warp", "bwd_warp_sm_107a"),
         ("fwd_unfused", "fwd_unfused_sm_103a"),
+        ("fwd_unfused_sm_107a", "fwd_wide"),
+        ("fwd_unfused_sm_107a", "fwd_wide_sm_103a"),
+        ("bwd_tail", "bwd_tail_sm_107a"),
+        ("pair_table_totals8", "pair_table_totals8_sm_107a"),
+        ("pair_table_scan8", "pair_table_scan8_sm_107a"),
     ):
         assert jit.MODULES[first]["library"] == jit.MODULES[second]["library"], first
 
@@ -283,25 +301,28 @@ def test_package_identity_and_build_identity():
 # The forward record of each architecture and the width of its C / Z loads: 128-bit (4 FP32 channels a lane, 128 lanes
 # a row) on sm_100a and sm_103a, 256-bit (8 channels, 64 lanes) on sm_107a, the faster schedule of each.
 FORWARD = {"sm_100a": ("fwd", 128, "v4"), "sm_103a": ("fwd", 128, "v4"), "sm_107a": ("fwd_sm_107a", 64, "v8")}
-# The same for the forward of more than fuse_docs documents, which builds no pair table: a record an architecture, the
-# sm_100a one (``fwd_unfused``) on the capped grid.
+# The same for the forward of more than fuse_docs documents, which builds no pair table: a record an architecture, each
+# on the capped grid.
 UNFUSED = {
     "sm_100a": ("fwd_unfused", 128, "v4"),
     "sm_103a": ("fwd_unfused_sm_103a", 128, "v4"),
     "sm_107a": ("fwd_unfused_sm_107a", 64, "v8"),
 }
-# The unfused forward records on the capped grid (``rows_capped``); the others keep the ``rows`` grid.
-CAPPED_UNFUSED = ("fwd_unfused",)
+# The 8-channel forward of sm_100a and sm_103a, the program of ``fwd_unfused_sm_107a``, on the capped grid.
+WIDE = {"sm_100a": ("fwd_wide", 64, "v8"), "sm_103a": ("fwd_wide_sm_103a", 64, "v8")}
+# The unfused and 8-channel forward records on the capped grid (``rows_capped``); the others keep the ``rows`` grid.
+CAPPED_UNFUSED = ("fwd_unfused", "fwd_unfused_sm_103a", "fwd_unfused_sm_107a", "fwd_wide", "fwd_wide_sm_103a")
 
 
 def test_the_forward_record_follows_the_architecture(monkeypatch):
     """The ``fwd`` role resolves to ``fwd`` on sm_100a and sm_103a and to ``fwd_sm_107a`` on sm_107a (also from the
     device capability), and the ``fwd_unfused`` role to ``fwd_unfused``, ``fwd_unfused_sm_103a`` (the same program)
-    and ``fwd_unfused_sm_107a``; each role's sm_100a and sm_107a records are two distinct programs whose rendered
+    and ``fwd_unfused_sm_107a``, and the ``fwd_wide`` role to ``fwd_wide`` and ``fwd_wide_sm_103a`` (the program of
+    ``fwd_unfused_sm_107a``); each role's sm_100a and sm_107a records are two distinct programs whose rendered
     kernels read ``C`` and ``Z`` with 128-bit and 256-bit loads, and whose grid rules give a row 128 and 64 lanes
     (``rows_capped`` for the records of ``CAPPED_UNFUSED``)."""
     jit = _backend("cake_jit")
-    for role, records in (("fwd", FORWARD), ("fwd_unfused", UNFUSED)):
+    for role, records in (("fwd", FORWARD), ("fwd_unfused", UNFUSED), ("fwd_wide", WIDE)):
         for arch, (name, lanes, _) in records.items():
             assert jit.role_record(role, arch) == name, (role, arch)
             kind = "rows_capped" if name in CAPPED_UNFUSED else "rows"
@@ -309,6 +330,7 @@ def test_the_forward_record_follows_the_architecture(monkeypatch):
     assert jit.MODULES["fwd"]["library"] != jit.MODULES["fwd_sm_107a"]["library"]
     assert jit.MODULES["fwd_unfused"]["library"] != jit.MODULES["fwd_unfused_sm_107a"]["library"]
     assert jit.MODULES["fwd_unfused"]["library"] == jit.MODULES["fwd_unfused_sm_103a"]["library"]
+    assert jit.MODULES["fwd_wide"]["library"] == jit.MODULES["fwd_unfused_sm_107a"]["library"]
     for capability, arch in ARCH_BY_CAPABILITY.items():
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None, capability=capability: capability)
         jit.device_arch.cache_clear()
@@ -320,7 +342,7 @@ def test_the_forward_record_follows_the_architecture(monkeypatch):
     csrc = Path(jit.__file__).resolve().parent / "csrc"
     if not (csrc.parent / "build.json").is_file():
         pytest.skip("the package's programs are not rendered in this checkout")
-    for arch, (name, _, width) in (*FORWARD.items(), *UNFUSED.items()):
+    for arch, (name, _, width) in (*FORWARD.items(), *UNFUSED.items(), *WIDE.items()):
         source = (csrc / f"{jit.MODULES[name]['library']}_kernel.cu").read_text()
         loads = set(re.findall(r"ld\.global[\w:.]*\.(v[48])\.b32", source))
         assert loads == {width}, (arch, name, loads)

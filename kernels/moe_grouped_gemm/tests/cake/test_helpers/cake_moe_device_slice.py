@@ -429,9 +429,14 @@ TS22_STAND_IN = "_ts22_stand_in"
 
 
 def ts22_arches(P: Package, op: str) -> tuple[str, ...]:
-    """The architectures whose ``wide_ts22_regions`` name ``op``."""
+    """The architectures whose ``wide_ts22_regions`` or ``wide_ts22_boxes`` name ``op``."""
     regions = P.constants["wide_ts22_regions"]
-    return tuple(arch for arch in ARCHES if op in regions.get(arch, {}))
+    boxes = P.constants["wide_ts22_boxes"]
+    return tuple(
+        arch
+        for arch in ARCHES
+        if op in regions.get(arch, {}) or op in boxes.get(arch, {})
+    )
 
 
 def ensure_ts22_registry(monkeypatch, P: Package) -> bool:
@@ -614,8 +619,8 @@ ROW_FORMS = ("main", "main_wide", "main_wide_ef", "main_wide_ts33", "main_wide_t
 def row_form_cases(P: Package, ops: Sequence[str]) -> list[tuple[str, str]]:
     """The ``(op, form)`` cases of the forced-stage checks: every op of ``ops`` with every form
     of :data:`ROW_FORMS`, ``main_wide_ts22`` only for an op whose rule some architecture's
-    ``wide_ts22_regions`` names (:func:`ts22_arches`; :func:`force_row_form` forces it nowhere
-    else)."""
+    ``wide_ts22_regions`` or ``wide_ts22_boxes`` names (:func:`ts22_arches`;
+    :func:`force_row_form` forces it nowhere else)."""
     return [
         (op, form)
         for op in ops
@@ -639,16 +644,18 @@ WGRAD_FORMS = (
 def force_row_form(monkeypatch, P: Package, op: str, form: str, arch: str) -> bool:
     """Host constants under which ``op`` on ``arch`` takes stage ``form`` (:data:`ROW_FORMS`) at any
     shape whose output columns are a multiple of ``wide_block_n``; False where ``arch`` has no such
-    form (``main_wide_ts22``: where ``wide_ts22_regions`` names no rule of ``op``; its envelope is
-    opened, ``one_launch`` included, so a call in row chunks takes it too).  Every other wide
-    form clears ``wide_ts22_regions``.  (The registry must also serve the stage:
-    ``cake_jit.stage_served``.)"""
+    form (``main_wide_ts22``: where neither ``wide_ts22_regions`` nor ``wide_ts22_boxes``
+    names a rule of ``op``; its envelope is opened, ``one_launch`` included, so a call in row
+    chunks takes it too).  Every other wide form clears ``wide_ts22_regions`` and
+    ``wide_ts22_boxes``, and every wide form clears the short-reduction bands of
+    ``wide_main_bands``.  (The registry must also serve the stage: ``cake_jit.stage_served``.)"""
     c = P.constants
     if form == "main":
         monkeypatch.setitem(c, f"wide_{op}_archs", [])
         return True
     if arch not in c[f"wide_{op}_archs"]:
         return False
+    monkeypatch.setitem(c, "wide_main_bands", {})
     if form == TS22_STAGE:
         if arch not in ts22_arches(P, op):
             return False
@@ -666,6 +673,7 @@ def force_row_form(monkeypatch, P: Package, op: str, form: str, arch: str) -> bo
         )
         return True
     monkeypatch.setitem(c, "wide_ts22_regions", {})
+    monkeypatch.setitem(c, "wide_ts22_boxes", {})
     ef, ts33 = form == "main_wide_ef", form == "main_wide_ts33"
     if op == "dgrad":
         if ef:

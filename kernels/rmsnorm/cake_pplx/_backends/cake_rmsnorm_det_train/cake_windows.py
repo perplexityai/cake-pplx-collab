@@ -735,15 +735,19 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (0, 1, "cake_rmsnorm_det_train_92def3f97ddcec9165f0"),
             (1, 256, "cake_rmsnorm_det_train_6720b4a159be2b84b325"),
             (256, 1024, "cake_rmsnorm_det_train_845cdcd8145ada631461"),
-            (1024, 18432, "cake_rmsnorm_det_train_cc26e316ae40d683a118"),
-            (18432, None, "cake_rmsnorm_det_train_845cdcd8145ada631461"),
+            (1024, 14336, "cake_rmsnorm_det_train_cc26e316ae40d683a118"),
+            (14336, 32768, "cake_rmsnorm_det_train_c2fb3bd94c8fb01529f7"),
+            (32768, 98305, "cake_rmsnorm_det_train_c2fb3bd94c8fb01529f7"),
+            (98305, None, "cake_rmsnorm_det_train_845cdcd8145ada631461"),
         ),
         "bwd_w32_h2048": (
             (0, 1, "cake_rmsnorm_det_train_5e3034bbb4032d8b7ad9"),
             (1, 256, "cake_rmsnorm_det_train_23c900134dc889302136"),
             (256, 1024, "cake_rmsnorm_det_train_838a9a4054731f7942af"),
-            (1024, 18432, "cake_rmsnorm_det_train_c83c314c6dcf28ad7369"),
-            (18432, None, "cake_rmsnorm_det_train_838a9a4054731f7942af"),
+            (1024, 14336, "cake_rmsnorm_det_train_c83c314c6dcf28ad7369"),
+            (14336, 32768, "cake_rmsnorm_det_train_291e3f7beab5be29efeb"),
+            (32768, 98305, "cake_rmsnorm_det_train_291e3f7beab5be29efeb"),
+            (98305, None, "cake_rmsnorm_det_train_838a9a4054731f7942af"),
         ),
         "bwd_h256": (
             (0, 1572864, "cake_rmsnorm_det_train_a385ae1681a2c078344e"),
@@ -1492,13 +1496,17 @@ EDGES: dict[str, dict[str, tuple[tuple[int, str], ...]]] = {
             (1, "unmeasured"),
             (256, "unmeasured"),
             (1024, "ulp"),
-            (18432, "same"),
+            (14336, "unmeasured"),
+            (32768, "unmeasured"),
+            (98305, "unmeasured"),
         ),
         "bwd_w32_h2048": (
             (1, "unmeasured"),
             (256, "unmeasured"),
             (1024, "ulp"),
-            (18432, "same"),
+            (14336, "unmeasured"),
+            (32768, "unmeasured"),
+            (98305, "unmeasured"),
         ),
         "bwd_h256": ((1572864, "same"),),
         "bwd_w32_h256": ((1572864, "same"),),
@@ -2084,7 +2092,8 @@ its own windows.
   = (1024, 12288] 88510c60 = (12288, 16384] 6a428da2 = (16384, 45056] 56d26996 =
   (45056, inf) 411e270c
 * ``sm_107a`` ``bwd_h2048``: (0, 1] 92def3f9 ? (1, 256] 6720b4a1 ? (256, 1024] 845cdcd8
-  ~ (1024, 18432] cc26e316 = (18432, inf) 845cdcd8
+  ~ (1024, 14336] cc26e316 ? (14336, 32768] c2fb3bd9 ? (32768, 98305] c2fb3bd9 ?
+  (98305, inf) 845cdcd8
 * ``sm_107a`` ``bwd_h256``: (0, 1572864] a385ae16 = (1572864, inf) a385ae16
 * ``sm_107a`` ``bwd_h4096``: (0, 256] c1de7e41 ? (256, 1024] a647fccc =
   (1024, 4096] d41a514f = (4096, 24064] ee4a9053 ? (24064, 50176] a647fccc ?

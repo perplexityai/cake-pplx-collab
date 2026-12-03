@@ -15,16 +15,19 @@ limitations under the License.
 
 The pre-handoff records and routes of the two mHC training registries, on the host rules alone (no device).
 
-The handoff routes (``HANDOFF_KINDS``) are the standard routes with one swap each, so a handoff call launches the
-programs a standard call launches, with the same grids (on sm_107a the collapse's own grid, below), PDL arguments
-and workspaces:
+The handoff routes (``HANDOFF_KINDS``) are the standard routes with one swap each (``bwd_finish_handoff`` also
+without the records of :data:`BWD_FINISH_ONLY`), so a handoff call launches the programs a standard call launches
+(in place of a record of :data:`BWD_FINISH_ONLY` the record it maps to), with the same grids (on sm_107a the
+collapse's own grid, below), PDL arguments and workspaces:
 
 * ``fwd_prepare_handoff`` is ``fwd_prepare`` with the collapse ``fwd_collapse__pi_pn`` (it reads ``pre_in`` in place
   of the coefficient pass's ``pre`` and writes ``pre_next``) in place of ``fwd_collapse``;
 * ``bwd_finish_handoff`` is ``bwd_finish`` with each token-owner form ``bwd_token__<form>`` replaced by its
   ``bwd_token__<form>_ho`` twin (the base record with ``pre_in``, ``dpre_next`` and ``dpre_in`` after the parameter
   record, before ``T``; its launch, dynamic shared memory included, is the base record's: ``dpre_in`` is one FP32
-  word per stream, reduced in the kernel's own order);
+  word per stream, reduced in the kernel's own order), without the records of :data:`BWD_FINISH_ONLY` (the
+  nondeterministic column slab's warp-3 arrival copy of ``dynr_os`` on sm_100a, which the column-slab rule names on
+  ``bwd_finish`` alone: a handoff call runs ``dynr_os`` there);
 * ``collapse_forward`` / ``collapse_backward`` run the records ``collapse_fwd`` / ``collapse_bwd__vjpwa_pf0`` on
   sm_100a / sm_103a, with their own library stems and no workspace (on sm_100a / sm_103a ``collapse_backward`` is a
   token-count band of six records on sm_100a and of eight on sm_103a, ``collapse_bwd__vjpwa_pf0`` from 1024 tokens to
@@ -108,6 +111,16 @@ HANDOFF_KINDS = (
     "collapse_backward",
 )
 HANDOFF_ARCHES = ("sm_100a", "sm_103a", "sm_107a")
+# The records of a registry's bwd_finish route (mode, arch) that its handoff twin does not hold, each with the record a
+# handoff call selects where a standard call selects it: the nondeterministic column slab's warp-3 arrival copy of
+# dynr_os (its rule names it on bwd_finish alone: BWD_SLAB_ARRIVAL_KINDS) on sm_100a.
+BWD_FINISH_ONLY = {
+    ("nondet", "sm_100a"): {
+        f"cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3__h{HIDDEN}": (
+            f"cake_mhc_train_bwd_slab_fold__dynr_os__h{HIDDEN}"
+        ),
+    },
+}
 # The collapse records of the handoff routes per architecture: (sublayer collapse of fwd_prepare_handoff, standalone
 # collapse of collapse_forward, its VJP of collapse_backward), record names without the prefix and the hidden suffix.
 COLLAPSE_RECORDS = {
@@ -771,11 +784,15 @@ def test_handoff_routes_are_the_standard_routes_with_the_swaps(
     mode: str, arch: str
 ) -> None:
     reg, p, swaps = REGISTRIES[mode], PREFIX[mode], _swaps(mode, arch)
+    only = BWD_FINISH_ONLY.get((mode, arch), {})
     routes = reg.ROUTES[arch]
     fwd = routes[f"fwd_prepare_h{HIDDEN}"]
     bwd = routes[f"bwd_finish_h{HIDDEN}"]
+    assert set(only) <= set(bwd) and set(only.values()) <= set(bwd), (arch, only)
     assert routes[f"fwd_prepare_handoff_h{HIDDEN}"] == [swaps.get(n, n) for n in fwd]
-    assert routes[f"bwd_finish_handoff_h{HIDDEN}"] == [swaps.get(n, n) for n in bwd]
+    assert routes[f"bwd_finish_handoff_h{HIDDEN}"] == [
+        swaps.get(n, n) for n in bwd if n not in only
+    ]
     # every collapse / token-owner record of the standard routes has its twin (no base form left in a handoff route)
     assert [
         n for n in fwd if REGISTRIES[mode].MODULES[n]["role"] == "fwd_collapse"
@@ -802,21 +819,29 @@ def test_a_handoff_call_selects_the_standard_programs_with_the_swaps(
     mode: str, arch: str, sm: int, iters: int
 ) -> None:
     swaps = _swaps(mode, arch)
+    only = BWD_FINISH_ONLY.get((mode, arch), {})
+    held = set()
     for rows in ROWS:
         for kind, standard in (
             ("fwd_prepare_handoff", "fwd_prepare"),
             ("bwd_finish_handoff", "bwd_finish"),
         ):
-            want = tuple(
-                swaps.get(n, n)
-                for n in _selected(mode, arch, standard, rows, sm, iters)
-            )
+            names = _selected(mode, arch, standard, rows, sm, iters)
+            held |= {rows for n in names if n in only}
+            want = tuple(swaps.get(only.get(n, n), only.get(n, n)) for n in names)
             assert _selected(mode, arch, kind, rows, sm, iters) == want, (kind, rows)
         for kind, name in (
             ("collapse_forward", _collapse_forward(mode, arch, rows)),
             ("collapse_backward", _collapse_backward(mode, arch, rows)),
         ):
             assert _selected(mode, arch, kind, rows, sm, iters) == (name,), (kind, rows)
+    # B200 (148 SMs) runs the warp-3 arrival copy at 460 and 461 tokens on bwd_finish
+    assert held == ({460, 461} if only and sm == 148 else set()), (
+        mode,
+        arch,
+        sm,
+        sorted(held),
+    )
 
 
 @pytest.mark.cpu_only

@@ -445,11 +445,64 @@ knob-free `_w8`), and for `sm_107a` the start-path `_w8rel` / `_w8relf` and the 
 `sm_100a` and `sm_103a`; the 212-SM token ranges of version 0.3.17 name the two 128 x 128 programs, those of
 version 0.3.20 `_w8relf` and the 64-element 128 x 128 program, and no `sm_107a` rule names `_w8rel` (it runs
 there only when a caller forces its form, as `_w8relf` did up to version 0.3.19); every program the measured
-`sm_100a` / `sm_103a` rules name is registered, so the registry fallback only
-serves a caller that forces a template no export generated.  An entry point raises
+`sm_100a` / `sm_103a` rules name is registered, so the registry fallback
+serves a caller that forces a template no export generated and, from version 0.3.32, a forward call with an FP32
+output whose own plan names a template no export generated (below).  An entry point raises
 `NotImplementedError` naming the missing instance for a template that no
 export has generated and for every template on a device whose architecture the
 registry does not list.
+
+Version 0.3.32 registers the forward with an FP32 output (`X[T, K] @ W[N, K].T`, both operands K-major, an FP32
+`out`) on `sm_100a`, `sm_103a` and `sm_107a`.  It adds two programs, each with a one-slot TMA store:
+`dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7` (the 128-column tile with the evict-first hint on `X`) and
+`dense_proj_det_gemm_kk_n256_f32_tma1_pro7` (the 256-column tile).  Up to version 0.3.30 a forward call with an FP32
+output raised `NotImplementedError` on every device.  Every forward shape with an FP32 output reaches one of the two
+programs, directly or through the registry fallback of the class (K-major operands, FP32 output, direct store).  On
+every part of the three architectures the planner's own plan is as follows.  For `7168 -> 896` it is the 256-column
+program at 1, 17, 129, 1001, 4100, 16379, 16380, 16381, 32736 and 32768 tokens.  For `7168 -> 32` it is the hinted
+program at 16379, 16380, 16381, 32736 and 32768 tokens; at 1, 17, 129, 1001 and 4100 tokens it is the 128-column tile
+without the hint, which no export generated, and the registry fallback serves the hinted program.  For `6144 -> 576`
+at 256, 257 and 258 tokens it is a 192-column tile, which no export generated, and the registry fallback serves the
+256-column program.  No planner table or rule changes.
+
+Measured parts: B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs).  On each of these parts the package tests pass: the rows `7168 -> 32` and `7168 -> 896` at 16380 tokens and `6144 -> 576` at 257 tokens meet the naive BF16 tier against the FP64 oracle for the seeds 758, 1, 2, 3 and 20260930, and repeated launches return the same bits; the rows `7168 -> 32` and `7168 -> 896` also meet the tier and repeat their bits at 1, 17, 129, 1001, 4100, 16380, 16381 and 32768 tokens and in CUDA graph replay, and in steady state they make no host synchronization and allocate nothing on the device.  On B200, GB300 and VR200 the speed runs judge the two rows at 16380 tokens again: Cake and every timed library meet the same tier over 32 draws of each seed, and 3 runs of Cake return equal bits.  The other parts of these architectures (B300
+and the 160-SM part of `sm_103a`; the 208-, 216- and 224-SM parts of `sm_107a`) run the same programs unmeasured: B300
+is measured after this version (record only), and the 216-SM `sm_107a` part waits for its own measurement.  Every
+forward shape with an FP32 output other than the tested rows also runs these programs unmeasured, directly or through
+the registry fallback.  Speed is measured for the two rows at 16380 tokens only; `6144 -> 576`, which the registry
+fallback serves, is tested for the naive BF16 tier and its bits at 257 tokens, and its speed is not measured.
+Every row that version 0.3.30 serves keeps its plan and its bits on every part of the three architectures: the planner gives the same plans, and the programs rendered again for this version have identical machine code.  The package tests pass at this version on B200, GB200, GB300 and VR200.  Timing controls of the 83 units whose plan is the same in both versions, against version 0.3.30: on B200 two runs on two nodes; run 2 accepts 83 / 83 after its one re-time, and in run 1 one unit stays below the bar after its one re-time (`4096 -> 12288` weight gradient, BF16, 32736 tokens, the `G.T @ X` call in a CUDA graph: paired median 0.9946, bar 0.995); the maintainers ship this version with that unit disclosed.  On VR200 two runs on two nodes accept 83 / 83 each.  On GB300 two runs on two nodes are record only: on both nodes the 4 units of the 96-head MLA projections `128 -> 512` and `512 -> 128` (forward and input gradient, BF16, 16380 tokens) miss the bar, and another 2 units on one node and 4 on the other miss it on that node only.  GB200 is covered by the plan identity and the package tests only.
+
+Speed of the two rows at 16380 tokens (no speed gate).  Each cell gives the absolute time and, beside it, the speedup
+of Cake (library time / Cake time); the first two speedup columns are the fastest library within the naive BF16 tier
+and cuBLAS.
+
+| GPU | row | launch | Cake (us) | fastest library in the tier (us) | speedup | cuBLAS (us) | speedup | cuDNN frontend (us) | speedup | cuBLASLt, best of 8 (us) | speedup |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| B200 | `7168 -> 32` | eager | 44.1915 | cuBLASLt 48.688 | 1.1018 | 49.344 | 1.1166 | 48.928 | 1.1072 | 48.688 | 1.1018 |
+| B200 | `7168 -> 32` | CUDA graph | 44.3995 | cuBLASLt 48.864 | 1.1006 | 49.472 | 1.1142 | 49.136 | 1.1067 | 48.864 | 1.1006 |
+| B200 | `7168 -> 896` | eager | 158.8955 | cuBLASLt 134.496 | 0.8464 | 159.2795 | 1.0024 | 151.7115 | 0.9548 | 134.496 | 0.8464 |
+| B200 | `7168 -> 896` | CUDA graph | 158.624 | cuBLASLt 134.2555 | 0.8464 | 158.432 | 0.9988 | 151.328 | 0.954 | 134.2555 | 0.8464 |
+| GB200 | `7168 -> 32` | eager | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
+| GB200 | `7168 -> 32` | CUDA graph | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
+| GB200 | `7168 -> 896` | eager | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
+| GB200 | `7168 -> 896` | CUDA graph | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured | not measured |
+| GB300 | `7168 -> 32` | eager | 43.1365 | cuBLAS 47.216 | 1.0946 | 47.216 | 1.0946 | 47.232 | 1.0949 | 47.248 | 1.0953 |
+| GB300 | `7168 -> 32` | CUDA graph | 43.4245 | cuDNN frontend 47.4085 | 1.0917 | 47.472 | 1.0932 | 47.4085 | 1.0917 | 47.4565 | 1.0929 |
+| GB300 | `7168 -> 896` | eager | 146.208 | cuBLASLt 128.128 | 0.8763 | 142.144 | 0.9722 | 129.793 | 0.8877 | 128.128 | 0.8763 |
+| GB300 | `7168 -> 896` | CUDA graph | 146.848 | cuBLASLt 128.32 | 0.8738 | 142.433 | 0.9699 | 131.872 | 0.898 | 128.32 | 0.8738 |
+| VR200 | `7168 -> 32` | eager | 25.024 | cuDNN frontend 23.456 | 0.9373 | 26.368 | 1.0537 | 23.456 | 0.9373 | 25.664 | 1.0256 |
+| VR200 | `7168 -> 32` | CUDA graph | 25.184 | cuDNN frontend 23.648 | 0.939 | 26.56 | 1.0546 | 23.648 | 0.939 | 25.472 | 1.0114 |
+| VR200 | `7168 -> 896` | eager | 89.1045 | cuBLAS 75.777 | 0.8504 | 75.777 | 0.8504 | 75.8405 | 0.8511 | 75.904 | 0.8519 |
+| VR200 | `7168 -> 896` | CUDA graph | 89.1845 | cuBLAS 76.7365 | 0.8604 | 76.7365 | 0.8604 | 76.8645 | 0.8619 | 76.849 | 0.8617 |
+
+*Table: Kernel time in us (CUPTI): the median over 21 paired rounds of each program's round medians, with the persisting L2 cache reset and the L2 flushed twice before every timed iteration, per GPU, row and launch mode (driver 580.82.07 (B200), 580.159.03 (GB300) and 620.70.06 (VR200); CUDA runtime 13040 (libcudart.so.13 13050 loaded); PyTorch 2.14.1+cu130 (CUDA 13.0); cuBLASLt 131000; cuDNN frontend 1.33.0 from main e341436356657f797742f58d6b4c731536c7d859 (cuDNN 9.28.1);
+NVRTC 13.0 (B200), 13.0 (GB300) and 13.5 (VR200)).  A library outside the naive BF16
+tier is shown for information only and marked; it is never the fastest library of the row.  Up to version 0.3.30 this
+package refused these calls; the non-deterministic package runs the same programs.*
+
+A row where Cake is slower than cuBLAS or than the fastest library in the tier stays an open optimization item:
+B200 `7168 -> 896` eager (slower than the cuDNN frontend and cuBLASLt) and CUDA graph (slower than cuBLAS, the cuDNN frontend and cuBLASLt); GB300 `7168 -> 896` eager and CUDA graph (slower than cuBLAS, the cuDNN frontend and cuBLASLt); VR200 `7168 -> 32` eager and CUDA graph (slower than the cuDNN frontend); VR200 `7168 -> 896` eager and CUDA graph (slower than cuBLAS, the cuDNN frontend and cuBLASLt).
 
 CUDA Graphs: prepare outside capture and replay the prepared launch
 (`*_prepare` once, `launch` many times).  The convenience entry points

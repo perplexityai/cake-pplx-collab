@@ -33,7 +33,29 @@ Alignment: `fwd` needs `N % 256 == 0` and `K % 64 == 0`; `dgrad` needs
 `K % 256 == 0` and `N % 64 == 0`; `wgrad` needs `N % 256 == 0` and `K` a
 multiple of its k tile (256, or 512 when selected, see below). Outputs may be
 row-padded (any leading strides, unit stride along the last dimension); the
-padding is never written.
+padding is never written. An output may start at any address and have any row
+or expert pitch. The programs store it in vectors of 16 or 32 bytes: the host
+reads, from each build's kernel source, the widest store that may write the
+output on the call's plan (a store into a workspace does not count; a float32
+`main_halves` build stores an empty group's exact zeros in 32-byte vectors
+only on a plan with tail splits). An output whose base, row pitch or expert
+pitch (also with one expert) is less aligned than that is written into a
+contiguous scratch that the launch copies into it (`copy_from`; for `fwd` /
+`dgrad` only the rows of the row table, so slices of disjoint rows may still
+share an output), with the plan and bits of a contiguous output; an output
+aligned to it binds as before. On the shipped builds the scratch is taken for
+an output of `fwd` / `dgrad` or a bfloat16 `wgrad` output not 32-byte aligned,
+and a float32 `wgrad` output not 16-byte aligned or not 32-byte aligned on
+`main_halves` with tail splits (sm_100a, sm_103a; sm_107a in the
+non-deterministic package) or on the deterministic sm_107a
+`main_halves_k256t`. Such a call needs more device memory than the same call
+into an aligned output, for as long as the prepared launch lives (in the
+graph's pool when prepared under capture): `E * N * K * s` bytes for `wgrad`
+(`s` = 2 for bfloat16, 4 for float32), `sum_m * (2 * C + 10 + w)` bytes for
+`fwd` / `dgrad` (`C` output columns: the bfloat16 scratch, an int64 row index,
+two bool row masks and a row word of `w` = 2, 4 or 8 bytes, the widest word
+the output is aligned to). A tensor torch allocates is aligned; a view of one
+(a base offset, a column slice, a padded row) may not be.
 
 Numerics: fp32 tensor-core accumulation with one bf16 rounding at the store
 (the fp32 weight-gradient variant stores the accumulator); bitwise
@@ -208,7 +230,9 @@ allocates only the stream workspaces (scheduler and wave buffers; see the
 `cake_backend` module docstring): the first launch on a CUDA stream allocates
 that stream's buffers and later launches on it allocate nothing, while a launch
 during a CUDA-graph capture, or for a device other than the current one, takes
-a set of its own (from the graph's pool under capture). Prepare a new launch
+a set of its own (from the graph's pool under capture), except that a captured
+launch takes its scheduler workspace from the capture reserve when one is ready
+(below; eager launches keep that reserve filled). Prepare a new launch
 when a shape, dtype or tensor binding changes; the one-shot helpers prepare on
 every call.
 
@@ -416,8 +440,24 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   except one slower B200 call (`N` 64, 128 groups, skewed rows, eager); on
   VR200 it was about 1.5 % slower at `K` 64 and 128 (`fwd`) and `N` 256
   (`dgrad`). Both tiles give the same bits.
-- `dgrad` 2 / 2 head / tail twin (`wide_ts22`), checked before the
-  other twins below: the wide tile is the route's `main_wide_ts22` stage, the
+- `fwd` / `dgrad` short-reduction bands (`wide_main_band`), checked before
+  every wide stage: a call whose reduction (`K` of `fwd`, `N` of `dgrad`) lies
+  in a band of `wide_main_bands` for its architecture and op, from the band's
+  `min_reduction` to its `max_reduction`, and whose groups average at most the
+  band's `max_rows_per_group` rows (`sum_m // E`) where the band has one, takes
+  the 256-column tile (`main`) in place of its wide stage. The bands: `sm_100a`
+  `fwd` and `dgrad` at reductions 448 to 512 (`N` and `K` are multiples of 64,
+  so 448 and 512), and `sm_100a` `fwd` at `K` 1024 with at most 1024 rows per
+  group. Timed against the stage each call takes without the bands
+  (`main_wide`) on 148-SM `sm_100a`, both row tables, eager and in CUDA
+  graphs: `dgrad` at `N` 448 and 512 (11 shapes: `K` 4096 and 8192, 2 to 64
+  groups, 1024 to 131072 rows per group, balanced and skewed rows), `fwd` at
+  `K` 448 and 512 (3 shapes: `N` 4096, 8 and 16 groups, 8192 and 16384 rows
+  per group) and at `K` 1024 with 512 rows per group (one shape: `N` 4096, 64
+  groups). `main` was faster beyond the A/A noise of the GPU in 118 of the
+  120 timed groups, and no group was slower. Both tiles give the same bits.
+- `fwd` / `dgrad` 2 / 2 head / tail twin (`wide_ts22`, `wide_ts22_box`),
+  checked before the other twins below: the wide tile is the route's `main_wide_ts22` stage, the
   domain-scheduled program with two head and two tail k steps of an item
   split around the release of the accumulator's two halves instead of four
   and three, where one rectangle of `wide_ts22_regions` for the architecture
@@ -436,11 +476,39 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   call was slower beyond the A/A noise of the GPU, and a reduction or width
   between two timed ones takes their rule. The `sm_103a` `fwd` twin was
   faster at one timed shape only, so `sm_103a` `fwd` keeps its stage. On
-  148-SM `sm_100a` the release timing found calls slower than the 0.3.5
+  148-SM `sm_100a` the 0.3.6 timing found calls slower than the 0.3.5
   stage inside every `fwd` and `dgrad` region the earlier timing had given
-  it, so `sm_100a` keeps the 0.3.5 stages of both ops. Every element still
-  accumulates its k steps in order, so its output is bitwise that of
-  `main_wide`.
+  it, so `sm_100a` has no rectangle. Instead a call takes the twin where a box
+  of the `take` list of `wide_ts22_boxes` for its architecture and op holds it
+  and no box of its `skip` list does (`wide_ts22_box`: a box gives ranges, both
+  ends included, of some of the reduction, the output width, the group count
+  `E` and the rows per group `sum_m // E`), at any row stride of `out`, in row
+  chunks too (`wide_ts22_envelope` does not apply; a call in a band of
+  `wide_main_bands` keeps `main`). The boxes, `sm_100a`:
+  - `fwd`: reduction 1024, except at width 4096 with 17 to 32 groups and 8193
+    to 16384 rows per group or with 33 to 64 groups and 4097 to 8192 rows per
+    group; reductions 1088 to 1984 at widths 2560 to 3584 with 17 to 32 groups
+    and 4097 to 8192 rows per group; reduction 2048 at up to 1024 rows per
+    group.
+  - `dgrad`: reductions 1024 to 1984, at widths up to 2048 only reduction
+    1024; reduction 2048 at widths from 4096 or at up to 1024 rows per group,
+    except at widths 4608 to 8192 with 9 to 16 groups, and except above 65536
+    rows per group.
+
+  Timed against the stage each call takes without the rule (`main_wide` or
+  `main_wide_ef`) on 148-SM `sm_100a`, both row tables, eager and in CUDA
+  graphs, over 115 shapes at reductions 1024 to 2048 (output widths 512 to
+  8192, 1 to 128 groups, 512 to 131,072 rows per group, balanced and skewed
+  rows, row chunks and a row-padded `out`), per class of reduction (1024, 1088
+  to 1984, 2048), output width (512 to 2048, 2560 to 3584, 4096, 4608 to 8192),
+  groups (1, 2 to 8, 9 to 16, 17 to 32, 33 to 64, 65 and up) and rows per group
+  (up to 1024, 1025 to 4096, 4097 to 8192, 8193 to 16384, 16385 to 65536, above
+  65536): the boxes hold the 37 classes where no group was slower (two GPUs
+  slower beyond the A/A noise of the GPU, or one slower and one faster) and the
+  twin was faster beyond that noise in at least one group (72 shapes, faster in
+  372 of their 576 groups), and leave out the 7 classes with a slower group and
+  the 10 where no group was faster. Every element still accumulates its k steps
+  in order, so its output is bitwise that of `main_wide`.
 - `dgrad` L2 evict-first twin (`dgrad_evict_first`): on the architectures
   listed in `dgrad_evict_first_archs`, when the groups average at least the
   architecture's `dgrad_evict_first_min_rows` rows (`sum_m // E`; 4096 on
@@ -529,11 +597,13 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   rounds of one CTA per SM timing an add-zero atomic on a line of each chunk,
   majority per SM pair) and copies the counts to pinned host memory behind an
   event; later launches pass them once the event has completed, and nothing
-  waits for it. Until then, under CUDA graph capture, for another device,
-  without a CUDA compiler (the probe kernel is built once per compute
-  capability with `tvm_ffi.cpp.load_inline` at preparation) or when the probe
-  does not see every SM and both dies, the launch passes the even split. The
-  output bits do not depend on the split.
+  waits for it. Until then, for another device, without a CUDA compiler (the
+  probe kernel is built once per compute capability with
+  `tvm_ffi.cpp.load_inline` at preparation) or when the probe does not see
+  every SM and both dies, the launch passes the even split. A captured launch
+  passes the split probed for its reserved scheduler workspace where the
+  capture reserve probes them (stream workspaces, below), else the even split.
+  The output bits do not depend on the split.
   `stream_queue_split(device, stream=None)` returns the split a stream's
   probed launches pass, or `None` while it is the even split.
 - Weight-gradient k tile (`select_wgrad_tile`): 512 when `K % 512 == 0`, the
@@ -695,9 +765,33 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   every kernel leaves it at its rest state, so launches on one stream share it
   and launches on two streams never do. A launch under CUDA graph capture, or
   for a device that is not the current one, takes buffers of its own, set to
-  their rest state at the launch. `stream_workspace(kind, device, stream=None)`
+  their rest state at the launch, except the scheduler workspace of a captured
+  launch (next item). `stream_workspace(kind, device, stream=None)`
   returns the buffer kept for a stream, or `None` before a launch on it needed
   one.
+- Capture reserve: a set recorded into a CUDA graph runs at every replay (for
+  `sched`, a zero fill and a fill of its second rest word: two kernels ahead of
+  the program). So the eager launches that take `sched` keep, per device, a
+  reserve of scheduler workspaces set to their rest state outside any capture
+  (`_CAPTURE_RESERVE_SIZE`, 64, at a time from one allocation; each ready once a
+  later eager launch has seen its set complete). The first launch of a capture
+  on a capture stream takes a ready workspace for good and records no set: the
+  first replay finds it at rest, every launch leaves it at rest (the last
+  cluster of a queue program to retire writes the three rest words back; the
+  static programs never write it), CUDA orders each launch of a graph behind
+  the previous launch of the same graph, and no other graph or eager launch
+  gets it. Later launches of the same capture on the same capture stream share
+  it (capture ids from cuda-python; without it each captured launch takes its
+  own). No graph reports its destruction, so the reserve is kept for the
+  process: at most `_CAPTURE_RESERVE_LIMIT` (1024) workspaces of `sched_words`
+  u32 words per device. With none ready, a captured launch sets a workspace of
+  its own in the graph. With `_CAPTURE_PROBED_SPLIT` the reserve also probes
+  each workspace it sets on the architectures of `domain_split_archs`, and a
+  captured `"probed"` launch passes that workspace's split (else the even
+  split); the output bits depend on neither. `fill_capture_reserve(device=None)`
+  sets the reserve outside a capture and waits for it;
+  `capture_reserve_stats(device=None)` returns its counts (`ready`, `pending`,
+  `carved`, `taken`, `shared`, `fallback`, `probed`).
 
 `CakeMoEGroupedGemmDetLaunch.plan` exposes `grid`, `tile_k`, `tail_splits`,
 `raster_rows`, `launches` and, for `fwd` / `dgrad`, `tile_n`, `clusters`, `c0`,
@@ -715,7 +809,7 @@ fused one.
 | feature | sm_100a | sm_103a | sm_107a |
 | --- | --- | --- | --- |
 | `wgrad` k512 half-release stages | `main_halves` (planned walk), `main_wave_halves` (wave period 8), `main_halves_queue` (queue walk) | `main_halves` (planned walk), `main_wave_halves` (wave period 8), `main_halves_queue` (queue walk) | `main_halves`, `main_halves_k256t` |
-| `fwd` / `dgrad` L2 evict-first twin launched (`main_wide_ef`) | `fwd` (`K >= 6144`); `dgrad` (`K >= 4096`, `N > 1024`, `sum_m // E >= 4096`) | `fwd` (`K >= 6144`) | `fwd` (`256 <= K <= 2048`); `dgrad` (`K >= 4096`, `N >= 256`, `sum_m // E >= 16384`; or `4096 <= K <= 7168`, `1536 <= N <= 4096`, `5120 <= sum_m // E <= 16383`, `8 <= E <= 64`) |
+| `fwd` / `dgrad` L2 evict-first twin launched (`main_wide_ef`) | `fwd` (`K >= 6144`); `dgrad` (`K >= 4096`, `N > 1024`, `sum_m // E >= 4096`, outside the boxes of `wide_ts22_boxes`) | `fwd` (`K >= 6144`) | `fwd` (`256 <= K <= 2048`); `dgrad` (`K >= 4096`, `N >= 256`, `sum_m // E >= 16384`; or `4096 <= K <= 7168`, `1536 <= N <= 4096`, `5120 <= sum_m // E <= 16383`, `8 <= E <= 64`) |
 | `wgrad` accumulate, fused (`_acc` builds, fp32 `out` only) | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_halves_k256t`, `tail_reduce` |
 | `wgrad` accumulate, composed | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | bf16 `out`; k256 tile; `main`; misaligned `out`; `_acc` library not loadable |
 | CUDA toolkit floor (`min_cuda`) | 12.8 | 12.9 | 13.5 |
@@ -723,7 +817,7 @@ fused one.
 
 The programs are exact-architecture tcgen05 payloads built for the exact
 targets `sm_100a`, `sm_103a` and `sm_107a` (`build.json` `arch_flags`).
-`cake_jit.PROGRAMS` lists thirty-three libraries, one per kernel and build,
+`cake_jit.PROGRAMS` lists thirty-four libraries, one per kernel and build,
 each a kernel and a host-binding translation unit under
 `csrc/cake_moe_grouped_det_gemm/` shared by the architectures it is built for (an
 architecture-dependent line is folded under `__CUDA_ARCH__`):
@@ -737,8 +831,9 @@ architecture-dependent line is folded under `__CUDA_ARCH__`):
   `dgrad` twin for `sm_100a`); plus the 3 / 3 head / tail twin of the
   domain-scheduled A-collector 512-column build for `fwd` and `dgrad` on
   `sm_103a` (`main_wide_ts33`), and the 2 / 2 head / tail twin of the
-  domain-scheduled 512-column build (`main_wide_ts22`) for `dgrad` on
-  `sm_103a`, the one architecture and op `wide_ts22_regions` names. A route
+  domain-scheduled 512-column build (`main_wide_ts22`) for `fwd` on
+  `sm_100a` and for `dgrad` on `sm_100a` and `sm_103a`, the architectures and
+  ops `wide_ts22_regions` and `wide_ts22_boxes` name. A route
   spells the two builds of a stage as two stages of one name on disjoint
   architectures, and `cake_jit.stage_binding(name, stage, arch)` returns the
   one built for the architecture.
@@ -884,10 +979,13 @@ on a device with too little free memory (up to 72 GiB for the block).
 data-gradient stage rules of the host plan (above): on the CPU the
 constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
 at a row-padded `out`, a grid of shapes on which each rule changes only its
-own calls, the binding of `main_wide_ts22` on the route and its lead twin,
-and the stage of each forced wide stage at and below its reduction floor; on
-a GPU, that `main_wide_ts22` gives the bits of the stage the call takes
-without the rule.
+own calls, the binding of `main_wide_ts22` on the route and its lead twin
+(with the `sm_100a` boxes also in row chunks and at a row-padded
+`out`), the stage of each forced wide stage at and below its reduction floor, and
+the binding of `main` for a call in a short-reduction band (meta tensors, row
+chunks included); on a GPU, that `main_wide_ts22` gives the bits of the stage
+the call takes without the rule, and that a call in a short-reduction band
+gives the bits of the wide stage it takes without the band.
 `test_cake_moe_grouped_gemm_det_train_acceptance.py` repeats every output of
 the reproducibility table five times into a zeroed and five times into a
 filled output under concurrent copy streams, over changing offsets, and

@@ -23,12 +23,15 @@ hidden size the device's architecture routes, its buffers sized with
 
 The backward workspace of this package starts with a zero prefix of 768 bytes
 at every token count and hidden size: the ticket words the column-slab pass
-draws its work units from and the token owner's group-row form its groups from
+draws its work units from (its static-first-unit form ``_fs`` all but each
+CTA's first) and the token owner's group-row form its groups from
 (self-resetting ``atom.inc``; a word that is not zero at launch makes the launch
 skip units or end away from zero), then the column slab's arrival counts
 (``slab_cnt``: the grid's finished units and the CTAs past the wait for them;
-the last CTA of a launch leaves both words zero; under the after-loop fold
-``dynr_late_cf`` one word per column slab counts the slab's arrived units, and
+the last CTA of a launch leaves both words zero; under the after-loop folds
+``dynr_late_cf`` (with its copies ``_fs`` and ``_sd0``) and
+``dynr_os_late_cf_w3`` (whose spare warp 3 makes each unit's arrival) one word
+per column slab counts the slab's arrived units, and
 the slab's last unit leaves it zero).  The deterministic regions
 follow (the token owner's records and parameter rows: the per-CTA partials, or
 the group rows inside ``BWD_ROW_BANDS``), then the column slab's per-chunk
@@ -117,8 +120,9 @@ BF16, F32, F64 = torch.bfloat16, torch.float32, torch.float64
 SEED = 7046
 # Token-count sequences of one buffer (the largest first: the buffer is sized for it).  The first two are the
 # sequences of the deterministic suite's dynamic-schedule column-slab rows on sm_103a / sm_100a (this package's
-# column slab draws its units from the ticket word on every architecture); the third is the per-step token count of a
-# GLM-style training run.
+# column slab draws its units from the ticket word on every architecture, but its static-first-unit form, on B200 at
+# hidden 4096 from 128 to 1664 tokens, starts each CTA on unit bid without a draw); the third is the per-step token
+# count of a GLM-style training run.
 SEQUENCES = {
     "slab_dynamic_sm103": (4096, 3000, 1024, 4096, 2049, 3000),
     "slab_dynamic_sm100": (8192, 6000, 4500, 8192, 5000),

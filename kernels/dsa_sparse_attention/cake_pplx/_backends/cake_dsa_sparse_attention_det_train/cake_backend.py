@@ -224,11 +224,13 @@ SUPPORTED_COMPUTE_CAPABILITIES = {
     (10, 3): "sm_103a",
     (10, 7): "sm_107a",
 }
-# Raw-pointer operands are read in 16-byte vectors: eight int32 index slots,
-# eight BF16 rope elements.  ``indices`` may start anywhere (the kernels take
-# the element offset below a vector-aligned base and fall back to scalar loads
-# when the row stride or the offset is not a multiple of eight); ``k_rope``
-# rows and their start must be vector aligned.
+# Raw-pointer operands are read in vectors where their layout allows it.  ``indices`` rows (int32 slots) are read
+# in 32-byte loads (eight slots) when the row stride and the element offset are multiples of eight (the index tiles
+# and row scans) and in 16-byte loads (four slots) by the forward's producers (multiples of eight; of four in the
+# single-pass forward), the backward's last-valid index scan and bound stages (multiples of four) and the index
+# preparation (multiples of four, top-k included); every other index load is scalar.  ``indices`` may start anywhere:
+# the kernels add the element offset to a base aligned to POINTER_GRANULE elements.  ``k_rope`` rows are read in
+# 16-byte vectors (eight BF16 elements), so its rows and their start must be vector aligned.
 POINTER_GRANULE = 8
 # The head-dimension operands (q_latent, q_rope, dout, dq_*) reach the kernels
 # through 4-D TMA descriptors whose global strides are the tensor's own head and
@@ -877,8 +879,8 @@ def validate_dsa_nope_inputs(
     ``q_latent``: BF16 ``[T, 64, 512]`` (:func:`_check_head_tensor`: strided token / head views are consumed in
     place); ``kv_latent``: BF16 ``[S, 512]`` (:func:`_check_key_tensor`: contiguous rows, any admissible row
     stride); ``indices``: int32 ``[T, K_slots]`` global key rows with contiguous rows (any row stride; ``-1`` or
-    ``>= S`` invalid), any ``K_slots >= 1`` -- no width alignment is required (rows whose stride and start are
-    multiples of eight elements take the kernels' vector index path, the others the scalar path);
+    ``>= S`` invalid), any ``K_slots >= 1`` -- no width alignment is required (the kernels read a row in 16- or
+    32-byte vectors where its stride and start allow it and in scalar loads otherwise, see :data:`POINTER_GRANULE`);
     ``topk_length``: contiguous int32 ``[T]`` or ``None`` (the kernel-level entries read the rows as given; without
     it the public autograd entries compact rows with ``-1`` holes through the index-preparation stage first at or
     above :data:`NOPE_CONVERT_SLOT_LIMIT` slots and read them as given below it; with it the varlen entry runs the
@@ -1787,7 +1789,8 @@ def _pointer_operand(
     """``(view, element offset)`` of a raw-pointer operand.
 
     The kernels' vector loads are gated on the row stride and the element
-    offset they receive (``((stride | offset) & 7) == 0``) and assume a vector
+    offset they receive (both multiples of eight, or of four for some 16-byte
+    loads; see the comment above :data:`POINTER_GRANULE`) and assume a vector
     aligned pointer.  A tensor that starts inside its storage is therefore
     passed as the zero-copy view that starts at the nearest aligned element
     below it, plus the offset the kernel adds; a tensor whose start is aligned
@@ -2345,7 +2348,10 @@ def _plan(
     T, S = num_queries, num_kv
     constants: dict[str, Any] = dict(
         indices_offset=indices.storage_offset() % POINTER_GRANULE,
-        idx_stride=int(indices.stride(0)),
+        # one row (T == 1) is read at its top-k width whatever its stride (the rule of _index_storage_alias):
+        # its stride addresses no other row, and a multiple of four (0 for one row of an ``expand`` view) would
+        # select the 16-byte index scan, whose last quad reaches past a top-k that is not a multiple of four
+        idx_stride=int(indices.stride(0)) if T > 1 else topk,
         k_rope_stride=int(k_rope.stride(0)),
         k_rope_offset=0,  # k_rope starts vector aligned (validated)
         num_queries=T,
@@ -4275,7 +4281,10 @@ def _plan_nope(
     T, S = num_queries, num_kv
     constants: dict[str, Any] = dict(
         indices_offset=indices.storage_offset() % POINTER_GRANULE,
-        idx_stride=int(indices.stride(0)),
+        # one row (T == 1) is read at its top-k width whatever its stride (the rule of _index_storage_alias):
+        # its stride addresses no other row, and a multiple of four (0 for one row of an ``expand`` view) would
+        # select the 16-byte index scan, whose last quad reaches past a top-k that is not a multiple of four
+        idx_stride=int(indices.stride(0)) if T > 1 else topk,
         num_queries=T,
         num_kv=S,
         topk=topk,

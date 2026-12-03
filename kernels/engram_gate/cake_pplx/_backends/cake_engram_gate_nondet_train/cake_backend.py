@@ -73,7 +73,13 @@ any grid is correct, so the token count is a run-time value (no
 recompilation, no shape list).  From :data:`.cake_jit.CTA1_FWD_MIN_TOKENS`
 tokens on the devices that table names, a forward call launches the ``cta1``
 form of its record instead (:func:`.cake_jit.forward_record`): one CTA of 640
-threads a token, one CTA an SM, the same bits.  Every launch is a plain
+threads a token, one CTA an SM, the same bits.  A forward call with a token
+mask of :data:`.cake_jit.ROUTE_FWD_MIN_TOKENS` to
+:data:`.cake_jit.ROUTE_FWD_MAX_TOKENS` tokens on the devices and forms that
+table names launches the routed form of its record bound to the device's
+``route_min`` and ``route_shift`` (:func:`.cake_jit.forward_record`): its
+binding holds the two, so the call passes the record's arguments; the same
+bits.  Every launch is a plain
 stream-ordered launch on the current torch stream of the operands' device:
 nothing cooperative.  Nothing here reads an environment variable, reads
 device memory or synchronizes; grids and buffer sizes come from tensor
@@ -169,6 +175,9 @@ _ROW_BYTES = STREAMS * HIDDEN * 4
 _UNIT_CTAS: dict[str, int] = {name: cake_jit.unit_ctas(name) for name in cake_jit.MODULES}
 _DW_REDUCE_RECORD: str = cake_jit.record("dw_reduce")
 _DW_REDUCE_GRID: tuple[int, int, int] = cake_jit.dw_reduce_grid()
+# The routed forward records, which take ``route_min`` and ``route_shift`` after ``wmode`` (a bound form of one
+# takes neither: its binding holds the two).
+_ROUTE_RECORDS: frozenset[str] = frozenset(cake_jit.ROUTE_RECORDS.values())
 
 # This package's module prefix (the vendored name of a vendored copy).
 _PACKAGE = __name__.rpartition(".")[0]
@@ -231,10 +240,10 @@ def _forward_classes(arch: str, device_index: int, acc: str, masked: bool) -> _P
     architecture, device, summation and mask choice from the :mod:`.cake_jit` tables (after a table changes, or a
     device is faked, ``cache_clear()`` it)."""
     sms = sm_count(device_index)
-    bounds = cake_jit.token_bounds(arch, sms)
+    bounds = cake_jit.token_bounds(arch, sms, masked and cake_jit.record("fwd", acc) in cake_jit.ROUTE_RECORDS)
     tokens = (1, *bounds)
     return bounds, tuple(
-        _token_class(cake_jit.forward_record(arch, sms, acc, t), arch, sms, t, masked) for t in tokens
+        _token_class(cake_jit.forward_record(arch, sms, acc, t, masked), arch, sms, t, masked) for t in tokens
     )
 
 
@@ -245,7 +254,7 @@ def _backward_classes(arch: str, device_index: int, masked: bool) -> _Plan:
     device and mask choice from the :mod:`.cake_jit` tables (after a table changes, or a device is faked,
     ``cache_clear()`` it)."""
     sms = sm_count(device_index)
-    bounds = cake_jit.token_bounds(arch, sms)
+    bounds = cake_jit.token_bounds(arch, sms, False)
     tokens = (1, *bounds)
     return bounds, tuple(
         _token_class(cake_jit.backward_record(arch, masked, t), arch, sms, t, masked) for t in tokens
@@ -360,18 +369,25 @@ _STAGE_PARAMETERS: dict[str, tuple[str, ...]] = {
     ),
     "dw_reduce": ("dw_part", "q_weight", "k_weight", "dq", "dk", "NP", "wmode"),
 }
+# The records whose parameters are not their stage's, in order (then the grid): a routed forward takes ``route_min``
+# and ``route_shift`` after ``wmode``.
+_RECORD_PARAMETERS: dict[str, tuple[str, ...]] = {
+    "fwd_f32_route": (*_STAGE_PARAMETERS["fwd"], "route_min", "route_shift"),
+    "fwd_f32_cta1_route": (*_STAGE_PARAMETERS["fwd"], "route_min", "route_shift"),
+}
 
 
 @functools.cache
 def _plan(name: str, stage: str) -> None:
     """Check, once per record, that record ``name`` serves ``stage`` and that its argument plan takes the parameters
-    :data:`_STAGE_PARAMETERS` lists for the stage, in that order: the launchers pass their arguments by position."""
+    :data:`_RECORD_PARAMETERS` lists for the record, else :data:`_STAGE_PARAMETERS` for the stage, in that order: the
+    launchers pass their arguments by position."""
     found = record(name)
     if found["stage"] != stage:
         raise ValueError(f"record {name} serves stage {found['stage']}, not {stage}")
-    if parameters(name) != _STAGE_PARAMETERS[stage]:
-        passed = list(_STAGE_PARAMETERS[stage])
-        raise ValueError(f"record {name} takes {list(parameters(name))}; the {stage} launcher passes {passed}")
+    wanted = _RECORD_PARAMETERS.get(name, _STAGE_PARAMETERS[stage])
+    if parameters(name) != wanted:
+        raise ValueError(f"record {name} takes {list(parameters(name))}; the {stage} launcher passes {list(wanted)}")
 
 
 def _run(name: str, stage: str, device_index: int, args: tuple[Any, ...]) -> None:
@@ -401,16 +417,20 @@ def launch_fwd(
     eps: float,
     clamp_value: float,
     clusters: int,
+    route: tuple[int, ...] = (),
 ) -> None:
     """Launch the forward record ``name`` over ``T = x.shape[0] >= 1`` tokens on ``clusters`` four-CTA clusters
     (``clusters`` CTAs for a ``cta1`` record):
     ``out = bf16(x + gate * value)`` from ``x`` (BF16 ``[T, 4, 5120]``, contiguous), ``key`` (BF16 ``[T, 4, 5120]``,
     token stride a multiple of 8), ``value`` (BF16 ``[T, 5120]``, same), the weights' 32-bit words ``q_weight`` and
     ``k_weight`` (:func:`_words`) with their mode ``wmode`` (:func:`_wmode`, bits 0 and 1) and ``mask`` (bool ``[T]``
-    or None)."""
+    or None; a routed record needs one).  ``route``: a routed record's ``(route_min, route_shift)``, empty for every
+    other record (a bound record's binding holds its own, :func:`.cake_jit.route_arguments`)."""
+    if len(route) != (2 if name in _ROUTE_RECORDS else 0):
+        raise ValueError(f"record {name} takes {2 if name in _ROUTE_RECORDS else 0} route arguments, got {route!r}")
     grid = _UNIT_CTAS[name] * int(clusters)
     args = (x, key, value, q_weight, k_weight, mask, out, int(x.shape[0]), float(eps), float(clamp_value), int(wmode))
-    _run(name, "fwd", x.get_device(), (*args, grid, 1, 1))
+    _run(name, "fwd", x.get_device(), (*args, *(int(v) for v in route), grid, 1, 1))
 
 
 def launch_bwd(

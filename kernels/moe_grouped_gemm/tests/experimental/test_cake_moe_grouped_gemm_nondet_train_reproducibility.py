@@ -722,6 +722,9 @@ def test_dgrad_evict_first_gives_the_bits_of_the_plain_tiles(
     case = Case(f"dgrad_ef_{label}", "dgrad", n, k, tuple(sizes), torch.bfloat16)
     _require_programs(case, device)
     c = HOST_PLAN_CONSTANTS
+    # The cases at N 1088 (K 4096, 4608) lie in the sm_100a boxes of wide_ts22_boxes:
+    # clear them, so the call takes the evict-first twin this test checks.
+    monkeypatch.setitem(c, "wide_ts22_boxes", {})
     arch = cb.arch_for(device)
     sum_m, groups = sum(sizes), len(sizes)
     # Every case is over the rule's thresholds: the rule holds on its architectures.
