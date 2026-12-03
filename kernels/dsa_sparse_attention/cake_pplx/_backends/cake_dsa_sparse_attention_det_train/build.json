@@ -55,9 +55,9 @@
     }
   },
   "generator": {
-    "cake_revision": "78e56db844b7604d41398b4b929bebc06acfee7c",
+    "cake_revision": "0387d7ce500ef1ba7f9c216f6651b4d621d285b2",
     "cuda": "13.5.37",
-    "rendered_at": "2026-12-03T19:27:09Z"
+    "rendered_at": "2026-12-03T23:38:56Z"
   },
   "libraries": [
     {
@@ -2276,7 +2276,7 @@
     },
     {
       "arch": "sm_100a",
-      "closure_sha256": "9147ca35c978123175d0a08b7de4e9cf90cf5a6c480edd08d198847a5efa5e45",
+      "closure_sha256": "cc25b71f70c424ae45117ca0b7d3a9ef1fd5fc2933463814b3741051b254383a",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
       "min_cuda": "12.9",
@@ -2287,8 +2287,8 @@
       "nvcc_flags_if": [],
       "path": "aot/cake_dsa_h64_det_train_f2912bada9840c99c4da_sm_100a.so",
       "sha256": {
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_binding.cu": "c6a33c584a4c88d8be4a32bf2b5be134edb3a0ed29557f8645a8bc8086233ffd",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu": "0b85e785862f469857d02f5ba7b9947af4269c2d8afe4fd34244e555fd6a0109"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_binding.cu": "7ca86d0f3c2547f7d4da9fe6df833a97a5c11dc424baf050a37ee5e51bb35a84",
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu": "e77ba83a9740e0b995f87d0150a4269cdeea47200f7d657a37e67cf602cdcb2d"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu",
@@ -2297,7 +2297,7 @@
     },
     {
       "arch": "sm_103a",
-      "closure_sha256": "63e31fa7bfd936400a3083761d9ae9670e8b5549aa16ad80f84d77a1a43b1db0",
+      "closure_sha256": "34a9f5a1ea1fcfedc14948cbbe0c1ade5c5d7afd1645a8873d5263d75e5ebe84",
       "entry": "run",
       "gencode": "-gencode=arch=compute_103a,code=sm_103a",
       "min_cuda": "12.9",
@@ -2306,8 +2306,8 @@
       "nvcc_flags_if": [],
       "path": "aot/cake_dsa_h64_det_train_f2912bada9840c99c4da_sm_103a.so",
       "sha256": {
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_binding.cu": "c6a33c584a4c88d8be4a32bf2b5be134edb3a0ed29557f8645a8bc8086233ffd",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu": "0b85e785862f469857d02f5ba7b9947af4269c2d8afe4fd34244e555fd6a0109"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_binding.cu": "7ca86d0f3c2547f7d4da9fe6df833a97a5c11dc424baf050a37ee5e51bb35a84",
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu": "e77ba83a9740e0b995f87d0150a4269cdeea47200f7d657a37e67cf602cdcb2d"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu",
@@ -2316,7 +2316,7 @@
     },
     {
       "arch": "sm_107a",
-      "closure_sha256": "ea4027ca4e013e525a120af61acae1ae39a46343285a6fb5d3b79de6a0e13dbb",
+      "closure_sha256": "f8aa82779d37d13e36409186ff1191371b04cbe214a19dd2f585c95e07d32cd7",
       "entry": "run",
       "gencode": "-gencode=arch=compute_107a,code=sm_107a",
       "min_cuda": "13.5",
@@ -2325,12 +2325,12 @@
       "nvcc_flags_if": [],
       "path": "aot/cake_dsa_h64_det_train_f2912bada9840c99c4da_sm_107a.so",
       "sha256": {
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_binding.cu": "c6a33c584a4c88d8be4a32bf2b5be134edb3a0ed29557f8645a8bc8086233ffd",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu": "0b85e785862f469857d02f5ba7b9947af4269c2d8afe4fd34244e555fd6a0109"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu": "e77ba83a9740e0b995f87d0150a4269cdeea47200f7d657a37e67cf602cdcb2d",
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_sm_107a_binding.cu": "c6a33c584a4c88d8be4a32bf2b5be134edb3a0ed29557f8645a8bc8086233ffd"
       },
       "sources": [
         "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_kernel.cu",
-        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_binding.cu"
+        "csrc/cake_dsa_h64_det_train/cake_dsa_h64_det_train_f2912bada9840c99c4da_sm_107a_binding.cu"
       ]
     },
     {
