@@ -78,9 +78,10 @@ than keys within the bounds of the pair route and on such a call of ``B * H`` 8 
 the 1-CTA route on SM100), and on the least causal call of the long-sequence causal region of SM103 (``B * H`` 32,
 8192 queries and keys: the pair route on SM103 and SM107, the 1-CTA route on SM100), and on a causal call inside the
 causal one-launch region of every architecture at each head dimension (``B * H`` 8, 1024 queries and keys: the causal
-one-launch record alone), and on one call of each ``q_split`` inside a split piece of every architecture (one head,
-8192 queries against 4096 keys and against 8192 keys), through the host sequence's ``run`` and its
-``run_with_workspace``, launching the three records of its split variant.
+one-launch record alone), and on calls of each ``q_split`` inside a split piece of every architecture read before
+``FUSED_REGION`` (one head: 8192 queries against 4096 keys and 4096 queries and keys with ``q_split`` 4, 8192 queries
+and keys with ``q_split`` 2), through the host sequence's ``run`` and its ``run_with_workspace``, launching the three
+records of its split variant.
 
 The suite names its package once, through the shared alias helper, and imports nothing else from ``cake_pplx``.
 """
@@ -638,9 +639,10 @@ def test_the_route_of_a_call() -> None:
                             assert type(found[1]) is bool and type(found[2]) is bool, found
                             assert found in cake_jit.RECORD_OF, found
             # A longer call stays on the pair route; a call with more queries than keys takes the route of its key
-            # length and one with twice as many keys as queries the pair route exactly within the bounds; an unmeasured
-            # B * H or length is on the pair route exactly where its measured neighbours are (the largest measured value
-            # stands for every larger one).
+            # length (or, with one head inside a split piece, the split variant, whose ``pair`` is True) and one with
+            # twice as many keys as queries the pair route exactly within the bounds; an unmeasured B * H or length is
+            # on the pair route exactly where its measured neighbours are (the largest measured value stands for every
+            # larger one).
             for count in range(1, 300):
                 below = max(c for c in MEASURED_COUNTS if c <= count)
                 above = min((c for c in MEASURED_COUNTS if c >= count), default=below)
@@ -653,7 +655,8 @@ def test_the_route_of_a_call() -> None:
                     if on:
                         assert pair(arch, causal, count, S + step, S + step), (arch, causal, count, S)
                     if not causal:
-                        assert pair(arch, causal, count, 2 * S, S) == on, (arch, count, S)
+                        split = count == 1 and held(arch, 1, 1, 2 * S, S, 128, False) is not None
+                        assert pair(arch, causal, count, 2 * S, S) == on or split, (arch, count, S)
                         fewer = _inside_fewer_queries(bounds, count, S, 2 * S)
                         assert pair(arch, causal, count, S, 2 * S) == fewer, (arch, count, S)
 
@@ -1534,8 +1537,18 @@ def test_the_shipped_causal_one_launch_regions() -> None:
 # The shipped split region of each architecture: its pieces ``(q_split, least_kv, most_kv, least_q, most_q,
 # before_fused)``.  ``QSPLIT_REGION`` must be this table.
 SHIPPED_QSPLIT_REGION = {
-    "sm_100a": ((4, 1, 32, 8192, 8192, True), (2, 33, 64, 8192, 16384, True), (2, 33, 64, 4096, 4096, False)),
-    "sm_103a": ((4, 1, 32, 8192, 8192, True), (2, 33, 64, 8192, 16384, True), (2, 33, 64, 4096, 4096, False)),
+    "sm_100a": (
+        (4, 1, 32, 8192, 8192, True),
+        (2, 33, 64, 8192, 16384, True),
+        (2, 33, 64, 4096, 4096, False),
+        (4, 1, 32, 4096, 4096, True),
+    ),
+    "sm_103a": (
+        (4, 1, 32, 8192, 8192, True),
+        (2, 33, 64, 8192, 16384, True),
+        (2, 33, 64, 4096, 4096, False),
+        (4, 1, 32, 4096, 4096, True),
+    ),
     "sm_107a": (
         (4, 1, 32, 4096, 8192, True),
         (2, 33, 64, 4096, 4096, False),
@@ -1550,10 +1563,13 @@ SHIPPED_QSPLIT_REGION = {
 # reaches (beside the 512 key blocks of the last ``sm_107a`` piece: 510 and 516, as no candidate of 16384 queries has
 # 514); a candidate with ``Sq >= 4096`` has ``kv >= 16`` (the keys are at least half the queries); a query bound is
 # probed 128 queries past it, and the least queries of the second ``sm_107a`` piece, 4097 (one past the 4096 queries
-# of the piece before it), also at 4097 queries.  On every architecture the piece of 4096 queries is read after
-# ``FUSED_REGION``, which holds 36 and 64 key blocks at two heads first; on ``sm_107a`` the piece after it is read
-# before ``FUSED_REGION``, which holds 36 key blocks at two heads with 4097 and 4224 queries too.  On ``sm_107a`` also
-# the measured call of 384 key blocks that the last piece leaves out (three heads, 16384 queries and keys).
+# of the piece before it), also at 4097 queries.  On every architecture the piece of 4096 queries and 33 to 64 key
+# blocks is read after ``FUSED_REGION``, which holds 36 and 64 key blocks at two heads first; on ``sm_107a`` the piece
+# after it is read before ``FUSED_REGION``, which holds 36 key blocks at two heads with 4097 and 4224 queries too.  On
+# ``sm_100a`` and ``sm_103a`` the piece of 4096 queries and at most 32 key blocks is read before ``FUSED_REGION``, which
+# holds its calls of one head with 2048 and 4096 keys and of two heads with 2048 keys too; it is probed 128 queries
+# below and past 4096 at one head.  On ``sm_107a`` also the measured call of 384 key blocks that the last piece leaves
+# out (three heads, 16384 queries and keys).
 _SM100_QSPLIT_CALLS = (
     ((1, 1, 8192, 4096), 4),
     ((1, 1, 8064, 4096), 0),
@@ -1566,8 +1582,11 @@ _SM100_QSPLIT_CALLS = (
     ((1, 1, 16384, 8448), 0),
     ((1, 2, 8064, 4096), 0),
     ((1, 1, 16512, 8448), 0),
-    ((1, 1, 4096, 4096), 0),
-    ((1, 2, 4096, 2048), 0),
+    ((1, 1, 4096, 4096), 4),
+    ((1, 2, 4096, 2048), 4),
+    ((1, 1, 4096, 2048), 4),
+    ((1, 1, 3968, 2048), 0),
+    ((1, 1, 4224, 2304), 0),
     ((1, 2, 4096, 2304), 2),
     ((1, 3, 4096, 2048), 2),
     ((1, 4, 4096, 2048), 2),
@@ -1641,21 +1660,26 @@ REFUSED_QSPLIT_CALLS = (
 # ``1cta``, ``split2`` or ``split4``.  This is the decision taken from the measurement, not a measurement: a call takes
 # the split where the split was faster than its route without it in every counted round of both replicate runs of the
 # CUDA-graph timing, per call and per kernel, beyond the identical-kernel controls' noise, and not slower beyond that
-# noise in eager calls.  On ``sm_100a`` and ``sm_103a`` the one-launch calls of 4096 queries were slower with the split
-# in eager calls and keep the one-launch route; so does the ``sm_107a`` call of two heads with 4096 queries and keys,
-# measured by a later timing: slower with the split than on the one-launch route in eager calls on one node in every
-# counted round, while faster in CUDA-graph replays.  On ``sm_107a`` also the call of three heads with 16384 queries
-# and keys, measured by a later timing: slower with the split than without it in every counted round, in eager calls
-# and in CUDA-graph replays; it keeps the pair route.  ``QSPLIT_REGION`` must reproduce it.
+# noise in eager calls (a call measured twice counts by the later measurement).  On ``sm_100a`` and ``sm_103a`` the
+# one-launch call of two heads with 4096 queries and keys was slower with the split in eager calls and keeps the
+# one-launch route; so does the ``sm_107a`` call of two heads with 4096 queries and keys, measured by a later timing:
+# slower with the split than on the one-launch route in eager calls on one node in every counted round, while faster
+# in CUDA-graph replays.  On ``sm_100a`` and ``sm_103a`` the one-launch calls of one head with 4096 queries and 2048
+# and 4096 keys and of two heads with 4096 queries and 2048 keys were slower with the split in eager calls in the
+# split's measurement too; a later measurement on the shipped call path read them faster with it in every counted
+# round of both replicate runs, in eager calls and in CUDA-graph replays, beyond the identical-kernel controls' noise,
+# and they take the split.  On ``sm_107a`` also the call of three heads with 16384 queries and keys, measured by a
+# later timing: slower with the split than without it in every counted round, in eager calls and in CUDA-graph
+# replays; it keeps the pair route.  ``QSPLIT_REGION`` must reproduce it.
 _SM100_GRID = {
-    (1, 1, 4096, 4096): ("fused", "fused"),
-    (1, 1, 4096, 2048): ("fused", "fused"),
+    (1, 1, 4096, 4096): ("fused", "split4"),
+    (1, 1, 4096, 2048): ("fused", "split4"),
     (1, 1, 8192, 8192): ("fused", "split2"),
     (1, 1, 8192, 4096): ("fused", "split4"),
     (1, 1, 16384, 16384): ("pair", "pair"),
     (1, 1, 16384, 8192): ("pair", "split2"),
     (1, 2, 4096, 4096): ("fused", "fused"),
-    (1, 2, 4096, 2048): ("fused", "fused"),
+    (1, 2, 4096, 2048): ("fused", "split4"),
     (1, 2, 16384, 16384): ("pair", "pair"),
     (1, 2, 16384, 8192): ("pair", "pair"),
     (1, 4, 8192, 8192): ("pair", "pair"),
@@ -2433,10 +2457,11 @@ def test_the_causal_one_launch_backward_matches_the_reference(D, case, device, m
 
 
 # The backward's calls on the split route on the shipped tables (no pin): one head of 8192 queries against 4096 keys
-# (``q_split`` 4 on every architecture) and against 8192 keys (``q_split`` 2 on every architecture), inside a piece read
+# (``q_split`` 4 on every architecture) and against 8192 keys (``q_split`` 2 on every architecture), and one head of
+# 4096 queries and keys (``q_split`` 4 on every architecture), each inside a piece read
 # before ``FUSED_REGION``; each through the host sequence's ``run`` and through its ``run_with_workspace`` (``run``
 # returning False: the workspace and the FP32 partials from Python).
-QSPLIT_CASES = ((Case(1, 1, 8192, 4096), 4), (Case(1, 1, 8192, 8192), 2))
+QSPLIT_CASES = ((Case(1, 1, 8192, 4096), 4), (Case(1, 1, 8192, 8192), 2), (Case(1, 1, 4096, 4096), 4))
 QSPLIT_PARAMS = [
     pytest.param(case, q_split, path, id=f"d128_split{q_split}-{case.id}-{path}")
     for case, q_split in QSPLIT_CASES
