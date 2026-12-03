@@ -26,7 +26,9 @@ owner rows at every SM count, the fused / composed route choice (the 256-wide k 
 two-launch tail-reduce tail, a stage without an accumulate build, a build that cannot
 load by the loader's static rule, the alignment; the ordered and the unordered
 one-launch tail both fuse), the refusal of an architecture listed in both tail lists or
-in neither where no ``tail_reduce`` stage serves it, the checks of ``out``, the dormant
+in neither where no ``tail_reduce`` stage serves it, the deterministic copies (the
+shipped set, their rules, the calls that bind them with the two-launch plan and those
+that do not), the checks of ``out``, the dormant
 alert (only before an order-varying launch, whatever the route: a split tail planned
 under ``unordered_tail_archs``, which the shipped constants leave empty, so no shipped
 plan varies), the signatures, the facade's handoff (no deterministic route) and the
@@ -38,8 +40,10 @@ against the naive BF16 tier over ``cake_naive.DRAWS`` inputs
 rows as planned, bitwise run to run with the stream's tail slots garbage-filled before
 every launch, the composed route
 against ``out.add_``, empty groups, padding, ``sum_m == 0``, short groups, concurrent
-streams and graph replay (bitwise an isolated eager launch), allocations, the version
-counter, the autograd flag, and a fused split-tail backward under torch's deterministic
+streams and graph replay (bitwise an isolated eager launch), the deterministic copies
+(run to run and graph replay bitwise, an unsplit tail bitwise ``out0.add_(dW)``, the
+naive tier, the benchmark rows they bind), allocations, the version counter, the
+autograd flag, and a fused split-tail backward under torch's deterministic
 mode (no alert, the bits of the mode-off run).  A fused case the shipped set promises
 fails unless the call is fused; it skips (``"cannot load"`` in the reason) only where the
 build's library cannot load in this environment (neither prebuilt nor a JIT toolkit at
@@ -113,6 +117,52 @@ K512_C4_STAGES = {
     if arch in C4_ARCHS
 }
 SHIPPED_C4_STAGES = {F32_K512: K512_C4_STAGES}
+# The deterministic copies (``cake_backend`` module docstring, accumulate mode) this release
+# ships, route -> architecture -> stages: on the bf16 512-wide k tile route the copies of
+# the deterministic package's accumulate builds of ``COPY_FORMS`` (``<form>`` + ``COPY``),
+# those of ``DET_COPY_FORMS`` on sm_107a and of ``main_halves``, the queue walk and (sm_100a
+# only) ``main_wave_halves`` on sm_100a and sm_103a, and the copy of its tail reduce's
+# (``TAIL_REDUCE_ACC``) on all three; the same program also on the bf16 256-wide k tile
+# route (the split tail of ``main_halves_k256t``, on all three: one program builds both
+# tiles).  The registry serves exactly these (``test_det_copies_are_the_shipped_set``).
+BF16_K256 = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=256)
+COPY = ACC + cb.DET_COPY_SUFFIX
+DET_COPY_FORMS = ("main_halves", "main_halves_k256t")
+# The stages the shipped stage rules of ``det_copy_accumulate_rules`` name on ``DET_COPY_PART``
+# (the copies of the other forms ship too, but no shipped rule binds them).
+DET_COPY_RULE_FORMS = ("main_halves",)
+COPY_FORMS = DET_COPY_FORMS + ("main_wave_halves", cb.QUEUE_STAGE)
+SHIPPED_DET_COPIES = {
+    BF16_K512: {
+        "sm_100a": tuple(
+            form + COPY for form in ("main_halves", "main_wave_halves", cb.QUEUE_STAGE)
+        )
+        + (cb.TAIL_REDUCE_ACC,),
+        "sm_103a": tuple(form + COPY for form in ("main_halves", cb.QUEUE_STAGE))
+        + (cb.TAIL_REDUCE_ACC,),
+        "sm_107a": tuple(form + COPY for form in DET_COPY_FORMS)
+        + (cb.TAIL_REDUCE_ACC,),
+    },
+    BF16_K256: {
+        arch: (cb.TAIL_REDUCE_ACC,) for arch in ("sm_100a", "sm_103a", "sm_107a")
+    },
+}
+# The part the shipped stage rules of ``det_copy_accumulate_rules`` name
+# (``cb.wgrad_det_copy_rule``: any group count and shape of a stage of ``DET_COPY_RULE_FORMS``).
+DET_COPY_PART = ("sm_107a", 212)
+# The single shapes the other shipped rules name, each with the stage the call selects and
+# whether its copy is the queue walk's: (arch, SM count, groups, rows, N, K, stage, queue).
+DET_COPY_SHAPES = (
+    ("sm_100a", 148, 33, 135168, 4096, 2048, "main_halves", False),
+    ("sm_100a", 148, 16, 131073, 4096, 4096, "main_wave_halves", True),
+    ("sm_100a", 148, 16, 327680, 6144, 2048, "main_halves", True),
+    ("sm_100a", 148, 32, 131072, 4096, 6144, "main_wave_halves", False),
+    ("sm_100a", 148, 4, 112576, 6144, 2048, "main_halves", False),
+    ("sm_103a", 152, 32, 131072, 4096, 2048, "main_halves", False),
+    ("sm_103a", 152, 16, 327680, 6144, 2048, "main_halves", True),
+    ("sm_103a", 152, 32, 131072, 4096, 6144, "main_wave_halves", True),
+    ("sm_103a", 152, 4, 112576, 6144, 2048, "main_halves", False),
+)
 # The output dtypes with accumulate builds (the fused cases run these).
 FUSED_DTYPES = tuple(
     dtype
@@ -141,13 +191,14 @@ def _plan_without(plan, *keys):
 
 def _acc_bindings():
     """``(route, stage, arch)`` of every accumulate stage the registry's public routes serve
-    (the lead twin routes mirror them: ``test_lead_routes_mirror_their_routes``)."""
+    (the lead twin routes mirror them: ``test_lead_routes_mirror_their_routes``), the
+    deterministic copy of the tail reduce aside (``_det_copy_bindings``)."""
     found = []
     for name, route in ROUTES.items():
         if cake_jit.is_lead_route(name):
             continue
         for item in route["stages"]:
-            if not item["name"].endswith(ACC):
+            if not item["name"].endswith(ACC) or base._det_copy(item["name"]):
                 continue
             for arch in route["arches"]:
                 if arch in PROGRAMS[item["program"]]["arches"]:
@@ -155,14 +206,56 @@ def _acc_bindings():
     return found
 
 
-def _shipped_bindings():
-    """``(route, stage, arch)`` of every accumulate build of ``SHIPPED_ACC_STAGES``."""
+def _shipped_bindings(shipped=None):
+    """``(route, stage, arch)`` of every accumulate build of ``SHIPPED_ACC_STAGES`` (or of
+    ``shipped``)."""
     return [
         (name, stage, arch)
-        for name, arches in SHIPPED_ACC_STAGES.items()
+        for name, arches in (SHIPPED_ACC_STAGES if shipped is None else shipped).items()
         for arch, stages in arches.items()
         for stage in stages
     ]
+
+
+def _det_copy_bindings():
+    """``(route, stage, arch)`` of every deterministic copy the registry's public routes
+    serve (``base._det_copy``)."""
+    found = []
+    for name, route in ROUTES.items():
+        if cake_jit.is_lead_route(name):
+            continue
+        for item in route["stages"]:
+            if not base._det_copy(item["name"]):
+                continue
+            for arch in route["arches"]:
+                if arch in PROGRAMS[item["program"]]["arches"]:
+                    found.append((name, item["name"], arch))
+    return found
+
+
+def _tail_route(name, stage, out_dtype):
+    """The route whose tail reduce sums the two-launch split tail of ``stage`` on the route
+    ``name`` (a public route or its lead twin) into ``out_dtype``: the 256-wide k tile's
+    for ``main_halves_k256t``, else ``name``."""
+    if stage != "main_halves_k256t":
+        return name
+    route = cake_jit.record_name("wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=256)
+    return cake_jit.lead_route(route) if cake_jit.is_lead_route(name) else route
+
+
+def _no_copies(mp):
+    """No ``det_copy_accumulate_rules`` rule in ``HOST_PLAN_CONSTANTS``: every call
+    binds the builds of this package and plans its tail by the tail lists."""
+    mp.setitem(HOST_PLAN_CONSTANTS, "det_copy_accumulate_rules", [])
+
+
+def _no_rules(mp, *, copies=True):
+    """No ``composed_accumulate_rules`` rule in ``HOST_PLAN_CONSTANTS`` and, with
+    ``copies``, no ``det_copy_accumulate_rules`` rule either: a call whose stage has an
+    accumulate build is fused with the one-launch tail on every part."""
+    mp.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [])
+    if copies:
+        _no_copies(mp)
 
 
 def _promised(arch, form, out_dtype):
@@ -262,16 +355,92 @@ def _queue_shape(out, rows):
     return {"total_rows": int(rows), "n": int(out.shape[1]), "k": int(out.shape[2])}
 
 
+def _selected_stage(ovw, arch, rows):
+    """The main stage the host selected for ``ovw``'s call before the queue walk: ``ovw``'s
+    first stage, or where the overwrite walks the queue the stage ``select_wgrad_stage``
+    gives the call.  ``rows`` is the rows of the call's ``g``."""
+    stage = ovw.stages[0]
+    if stage != cb.QUEUE_STAGE:
+        return stage
+    e, n, k = (int(v) for v in ovw.out.shape)
+    selected, _wave = cb.select_wgrad_stage(
+        ovw.record_name,
+        k,
+        ovw.plan["tile_k"],
+        arch,
+        HOST_PLAN_CONSTANTS,
+        sum_m=int(rows),
+        num_groups=e,
+        n=n,
+    )
+    assert selected in cb.QUEUE_SELECTED_STAGES, (selected, arch)
+    return selected
+
+
+def _assert_det_copy_launch(ovw, acc, arch, rows):
+    """``acc`` binds the deterministic copies of ``ovw``'s call (``cake_backend`` module
+    docstring, accumulate mode): the overwrite's route, k tile and selected stage, the
+    fused route (``out`` written in place) with the deterministic package's two-launch
+    plan of the same call (``plan_wgrad`` with neither one-launch tail and the tail
+    reduce copy's thread count; the tile order of that plan, no ``queue_walk`` rule's),
+    the copy the call's ``det_copy_accumulate_rules`` rule names (the selected stage's or
+    the queue walk's accumulate build: ``wgrad_det_copy_stage``) and, when the tail is
+    split, the copy of the tail reduce's on the route of that tail."""
+    stage = _selected_stage(ovw, arch, rows)
+    plan = acc.plan
+    e, n, k = (int(v) for v in acc.out.shape)
+    rule = cb.wgrad_det_copy_rule(
+        stage,
+        DTYPE_NAMES[acc.out.dtype],
+        arch,
+        cb.sm_count(acc.out.device),
+        e,
+        HOST_PLAN_CONSTANTS,
+        total_rows=int(rows),
+        n=n,
+        k=k,
+    )
+    assert rule is not None, (stage, arch)
+    copy = cb.wgrad_det_copy_stage(stage, rule)
+    assert copy.removesuffix(COPY) in COPY_FORMS, (copy, arch)
+    assert plan["accumulate"] == "fused" and "accumulate_reason" not in plan, plan
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    split = plan["tail_splits"] > 1
+    assert acc.stages == (copy,) + ((cb.TAIL_REDUCE_ACC,) if split else ())
+    assert len(acc.launches) == plan["launches"] == len(acc.stages), plan
+    tail = _tail_route(ovw.record_name, stage, acc.out.dtype)
+    reduce = cake_jit.stage_binding(tail, cb.TAIL_REDUCE_ACC, arch)["program"]
+    want = cb.plan_wgrad(
+        sum_m=int(rows),
+        num_groups=e,
+        n=n,
+        k=k,
+        tile_k=ovw.plan["tile_k"],
+        sm_count=cb.sm_count(acc.out.device),
+        reduce_threads=int(PROGRAMS[reduce]["launch"]["block"][0]),
+        k256_tail=stage == "main_halves_k256t",
+    )
+    assert _plan_without(plan, "accumulate", "wave_mode") == want, (plan, want)
+    wave = int(HOST_PLAN_CONSTANTS["wave_sync_mode"][arch]) if "wave" in stage else 0
+    assert plan["wave_mode"] == ovw.plan["wave_mode"] == wave, plan
+    assert acc.add_from is None and acc.copy_from is None and acc.bump_version
+    partials = [w for w in acc.workspaces if w.dtype == torch.float32]
+    assert len(partials) == 1, [(w.dtype, tuple(w.shape)) for w in acc.workspaces]
+
+
 def _assert_twin_launch(ovw, acc, arch, rows):
     """``acc`` is ``ovw`` in accumulate mode: the same route and plan apart from the
     accumulate keys, and the binding of its route; a fused launch is one launch with no
-    tail-reduce stage, planned with the ordered one-launch tail (shipped constants).
-    ``rows`` is the rows of the call's ``g`` (the queue walk's ``total_rows``)."""
+    tail-reduce stage, planned with the ordered one-launch tail (shipped constants), but
+    for the deterministic copies (``_assert_det_copy_launch``).  ``rows`` is the rows of
+    the call's ``g`` (the queue walk's ``total_rows``)."""
     assert ovw.plan["accumulate"] == "off" and "accumulate_reason" not in ovw.plan
     assert acc.record_name == ovw.record_name
-    assert _plan_without(acc.plan, "accumulate", "accumulate_reason") == _plan_without(
-        ovw.plan, "accumulate"
-    )
+    copy = bool(acc.stages) and acc.stages[0].endswith(cb.DET_COPY_SUFFIX)
+    if not copy:
+        assert _plan_without(
+            acc.plan, "accumulate", "accumulate_reason"
+        ) == _plan_without(ovw.plan, "accumulate")
     tile_k = ovw.plan["tile_k"]
     stage = ovw.stages[0] if ovw.stages else None
     mode = acc.plan["accumulate"]
@@ -280,23 +449,35 @@ def _assert_twin_launch(ovw, acc, arch, rows):
     # An fp32 ``out`` the accumulate builds cannot take binds the unaligned-C build.
     suffix = ACC if aligned else ACC + C4
     if stage is not None:
+        selected = _selected_stage(ovw, arch, rows)
+        call = {
+            "aligned": aligned,
+            "output": DTYPE_NAMES[acc.out.dtype],
+            "sm_count": cb.sm_count(acc.out.device),
+            "num_groups": int(acc.out.shape[0]),
+            **_queue_shape(acc.out, rows),
+        }
+        tail = _tail_route(ovw.record_name, selected, acc.out.dtype)
         want = cb.wgrad_accumulate_mode(
             ovw.record_name,
-            stage,
+            selected,
             tile_k,
             arch,
-            aligned=aligned,
+            reduce_name=tail,
             c4=not aligned and cb._accumulate_c4(acc.out),
-            output=DTYPE_NAMES[acc.out.dtype],
-            sm_count=cb.sm_count(acc.out.device),
-            num_groups=int(acc.out.shape[0]),
-            **_queue_shape(acc.out, rows),
+            **call,
         )
         assert (mode, acc.plan.get("accumulate_reason")) == want, (stage, arch)
+        copies = cb.wgrad_det_copy(
+            ovw.record_name, tail, selected, tile_k, arch, **call
+        )
+        assert copy == copies, (stage, arch, acc.stages)
     if not ovw.stages:  # no row: nothing launches either way
         assert acc.stages == () and acc.add_from is None and not acc.zero_fill
         return
-    if mode == "fused":
+    if copy:
+        _assert_det_copy_launch(ovw, acc, arch, rows)
+    elif mode == "fused":
         # The fused accumulate binds the twin's accumulate stage, or the queue walk's where a
         # ``queue_walk`` rule names the fused accumulate (``wgrad_queue_walk``).
         queue_acc = cb.QUEUE_STAGE + suffix
@@ -420,6 +601,379 @@ def test_acc_stages_are_builds_of_their_twins():
             else "bfloat16"
         )
         assert cb.acc_stage_served(dtype, arch)
+
+
+def test_det_copies_are_the_shipped_set():
+    """The registry serves exactly the deterministic copies of ``SHIPPED_DET_COPIES`` (the
+    lead twin routes mirror them: ``test_lead_routes_mirror_their_routes``).  A main
+    stage's copy (``<form>`` + ``COPY``) is served where its form is (same route and
+    architecture) and the copy of the tail reduce's accumulate build on the route of the
+    form's split tail; each copy takes the two-launch tail's ``partials`` and no slots or
+    tickets; no new name contains ``det`` (the reproducibility suite checks each copy
+    against the deterministic package's build it copies).  Every
+    ``det_copy_accumulate_rules`` rule names a selected stage (a form of
+    ``DET_COPY_FORMS`` or a stage the queue walk replaces) on an architecture and output
+    whose routes serve both of the copies it binds (``wgrad_det_copy_stage``), and only
+    the keys of a ``queue_walk`` rule and ``"queue"``."""
+    assert sorted(_det_copy_bindings()) == sorted(_shipped_bindings(SHIPPED_DET_COPIES))
+    for name, stage, arch in _det_copy_bindings():
+        binding = cake_jit.stage_binding(name, stage, arch)
+        program = PROGRAMS[binding["program"]]
+        plan = [tuple(item) for item in program["arg_plan"]]
+        assert ("buffer", "partials") in plan, (name, stage, arch)
+        assert ("buffer", "tail_sums") not in plan, (name, stage, arch)
+        assert ("buffer", "tail_tickets") not in plan, (name, stage, arch)
+        for label in (name, stage, binding["program"], program["library"]):
+            assert "det" not in label.lower(), label
+        if stage != cb.TAIL_REDUCE_ACC:
+            form = stage.removesuffix(COPY)
+            assert form in COPY_FORMS, (name, stage)
+            assert cake_jit.stage_served(name, form, arch), (name, stage, arch)
+            tail = _tail_route(name, form, torch.bfloat16)
+            assert cake_jit.stage_served(tail, cb.TAIL_REDUCE_ACC, arch), (tail, arch)
+    rules = HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]
+    assert rules, "no det_copy_accumulate_rules rule"
+    keys = {"arch", "sm_counts", "stage", "outputs", "groups"}
+    optional = set(cb.QUEUE_RULE_BOUNDS) | {"queue"}
+    for rule in rules:
+        assert keys <= set(rule) and set(rule) - keys <= optional, rule
+        assert rule["stage"] in DET_COPY_FORMS + cb.QUEUE_SELECTED_STAGES, rule
+        assert rule.get("queue", False) in (True, False), rule
+        low, high = rule["groups"]
+        assert 1 <= low and (high is None or low <= high), rule
+        assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
+        for output in rule["outputs"]:
+            name = cake_jit.record_name("wgrad", out_dtype=output, tile_k=512)
+            tail = _tail_route(name, rule["stage"], getattr(torch, output))
+            copy = cb.wgrad_det_copy_stage(rule["stage"], rule)
+            assert cake_jit.stage_served(name, copy, rule["arch"]), rule
+            assert cake_jit.stage_served(tail, cb.TAIL_REDUCE_ACC, rule["arch"]), rule
+
+
+def test_det_copy_rules_name_exactly_their_calls():
+    """The shipped ``det_copy_accumulate_rules`` rules name the bf16 accumulate on the
+    212-SM sm_107a part (``DET_COPY_PART``) whose selected stage is a form of
+    ``DET_COPY_RULE_FORMS``, at any group count and shape, and the single shapes of
+    ``DET_COPY_SHAPES`` with their stage: ``wgrad_det_copy_rule`` names such a call and
+    no call of another stage, output, SM count, architecture, group count, rows, N or K,
+    nor one that leaves the output, the SM count, the group count or a bounded shape
+    value as None; a shape rule binds the queue walk's copy exactly where
+    ``DET_COPY_SHAPES`` says.  A rule's optional bound reads the shape as a
+    ``queue_walk`` rule does (a bound whose value is None fails).  (A CPU check.)"""
+    c = HOST_PLAN_CONSTANTS
+    arch, sms = DET_COPY_PART
+    rules = c["det_copy_accumulate_rules"]
+    stage_rules = [r for r in rules if (r["arch"], r["sm_counts"]) == (arch, [sms])]
+    shape_rules = [r for r in rules if r not in stage_rules]
+    assert sorted(rule["stage"] for rule in stage_rules) == sorted(DET_COPY_RULE_FORMS)
+    for rule in stage_rules:
+        what = (rule["arch"], rule["sm_counts"], rule["outputs"], rule["groups"])
+        assert what == (arch, [sms], ["bfloat16"], [1, None]), rule
+        assert set(rule) == {"arch", "sm_counts", "stage", "outputs", "groups"}, rule
+    named = []
+    for rule in shape_rules:
+        bounds = [rule[key] for key in ("groups", "rows", "n", "k")]
+        assert all(low == high for low, high in bounds) and rule["outputs"] == [
+            "bfloat16"
+        ]
+        assert len(rule["sm_counts"]) == 1, rule
+        named.append(
+            (rule["arch"], rule["sm_counts"][0], *(low for low, _high in bounds))
+            + (rule["stage"], rule.get("queue", False))
+        )
+    assert named == list(DET_COPY_SHAPES), named
+    rule = cb.wgrad_det_copy_rule
+    for part, count, groups, rows, n, k, stage, queue in DET_COPY_SHAPES:
+        shape = {"total_rows": rows, "n": n, "k": k}
+        got = rule(stage, "bfloat16", part, count, groups, c, **shape)
+        assert got is not None, (part, groups, rows, n, k)
+        copy = cb.wgrad_det_copy_stage(stage, got)
+        assert copy == (cb.QUEUE_STAGE if queue else stage) + COPY, (part, got)
+        other = "main_halves" if stage == "main_wave_halves" else "main_wave_halves"
+        for args in (
+            (other, "bfloat16", part, count, groups),
+            (stage, "float32", part, count, groups),
+            (stage, "bfloat16", part, count - 4, groups),
+            (stage, "bfloat16", part, count + 4, groups),
+            (stage, "bfloat16", "sm_107a", count, groups),
+            (stage, "bfloat16", part, count, groups - 1),
+            (stage, "bfloat16", part, count, groups + 1),
+        ):
+            assert rule(*args, c, **shape) is None, (part, args)
+        for key, values in (
+            ("total_rows", (rows - 1, rows + 1, None)),
+            ("n", (n - 256, n + 256, None)),
+            ("k", (k - 512, k + 512, None)),
+        ):
+            for value in values:
+                moved = {**shape, key: value}
+                got = rule(stage, "bfloat16", part, count, groups, c, **moved)
+                assert got is None, (part, groups, moved)
+    shape = {"total_rows": 131072, "n": 4096, "k": 4096}
+    for stage in DET_COPY_RULE_FORMS:
+        for groups in (1, 4, 32, 1 << 20):
+            got = rule(stage, "bfloat16", arch, sms, groups, c, **shape)
+            assert got is not None and got["stage"] == stage, (stage, groups)
+        assert rule(stage, "bfloat16", arch, sms, 4, c) is not None, stage
+        for args in (
+            ("float32", arch, sms),
+            ("bfloat16", arch, 208),
+            ("bfloat16", arch, 216),
+            ("bfloat16", "sm_100a", sms),
+            ("bfloat16", "sm_103a", 152),
+        ):
+            assert rule(stage, *args, 4, c, **shape) is None, (stage, args)
+        for args in ((None, sms, 4), ("bfloat16", None, 4), ("bfloat16", sms, None)):
+            output, count, groups = args
+            assert rule(stage, output, arch, count, groups, c, **shape) is None, args
+    for stage in ("main", "main_wave", "main_wave_halves", cb.QUEUE_STAGE):
+        assert rule(stage, "bfloat16", arch, sms, 4, c, **shape) is None, stage
+    bounded = {
+        **c,
+        "det_copy_accumulate_rules": [
+            dict(stage_rules[0], k=[4096, 4096], groups=[2, 8])
+        ],
+    }
+    stage = stage_rules[0]["stage"]
+    assert rule(stage, "bfloat16", arch, sms, 4, bounded, **shape) is not None
+    for groups, k in ((1, 4096), (9, 4096), (4, 4608), (4, None)):
+        got = rule(stage, "bfloat16", arch, sms, groups, bounded, **{**shape, "k": k})
+        assert got is None, (groups, k)
+
+
+def _det_copy_calls():
+    """Weight gradients on ``DET_COPY_PART`` whose bf16 accumulate binds the deterministic
+    copies with the shipped rules: (groups, rows, N, K, skewed rows); the rows of
+    ``OWNER_ROWS`` are prepared as well."""
+    return tuple(call[:5] for call in COMPOSED_RULE_STAGE_CALLS) + (
+        (8, 131072, 4096, 2048, True),
+        (16, 65536, 7168, 2048, False),
+        (1, 131072, 4096, 6144, False),
+    )
+
+
+def test_det_copies_bind_where_they_can(monkeypatch):
+    """On ``DET_COPY_PART``, a bf16 accumulate whose overwrite selects a form of
+    ``DET_COPY_RULE_FORMS`` binds the deterministic copies with the two-launch plan of the call
+    (``_assert_twin_launch``), for ``[E]`` end offsets (the routes' programs) and an
+    ``m_indptr`` row table (their lead twins), with a split tail (the tail reduce's copy
+    on the route of the split tail) and without; the calls of ``_det_copy_calls`` and the
+    rows of ``OWNER_ROWS`` reach every form and both.  Where the copies cannot bind the call keeps the
+    route it has without them: libraries that cannot load (``main_halves``: composed by
+    the second ``composed_accumulate_rules`` rule; ``main_halves_k256t``: its fused
+    one-launch build), no ``det_copy_accumulate_rules`` rule (the same) and a misaligned
+    ``out`` (composed, ``"alignment"``).  An fp32 ``out``, an overwrite and the 208- and
+    216-SM parts never bind a copy.  ``wgrad_accumulate_mode`` gives ``("fused", None)``
+    for such a call only with ``reduce_name``.  (A CPU check.)"""
+    c = HOST_PLAN_CONSTANTS
+    arch, sms = DET_COPY_PART
+    _fake_device(monkeypatch, arch, sms, checks=False)
+    calls = [
+        (_rule_sizes(rows, groups, skewed), n, k)
+        for groups, rows, n, k, skewed in _det_copy_calls()
+    ] + [
+        (sizes, *base.BENCH_PROJ[proj])
+        for _label, sizes in OWNER_ROWS
+        for proj in base.BENCH_PROJ
+    ]
+
+    def prepare(sizes, n, k, out_dtype, *, indptr=False, part=DET_COPY_PART, **patch):
+        g, x, offs, out = _meta_operands(sizes, n, k, out_dtype)
+        num_groups = None
+        if indptr:
+            offs = torch.empty(len(sizes) + 1, dtype=torch.int32, device=offs.device)
+            num_groups = len(sizes)
+        with monkeypatch.context() as mp:
+            _fake_device(mp, *part, checks=False)
+            for key, value in patch.items():
+                if key == "loadable":
+                    mp.setattr(cb, "acc_library_loadable", value)
+                elif key == "aligned":
+                    mp.setattr(
+                        cb, "_accumulate_aligned", lambda out, value=value: value
+                    )
+                else:
+                    mp.setitem(c, key, value)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return _prepare_pair(g, x, offs, out, num_groups), int(g.shape[0])
+
+    def route(launch):
+        return launch.plan["accumulate"], launch.plan.get("accumulate_reason")
+
+    def copy_unloadable(name, stage, arch):
+        return not base._det_copy(stage)
+
+    seen = set()
+    for sizes, n, k in calls:
+        for indptr in (False, True):
+            (ovw, acc), rows = prepare(sizes, n, k, torch.bfloat16, indptr=indptr)
+            what = (len(sizes), rows, n, k, indptr, ovw.stages, acc.stages)
+            _assert_twin_launch(ovw, acc, arch, rows)
+            form = ovw.stages[0]
+            copied = form in DET_COPY_RULE_FORMS
+            assert acc.stages[0].endswith(cb.DET_COPY_SUFFIX) == copied, what
+            if not copied:
+                continue
+            seen.add((form, acc.plan["tail_splits"] > 1))
+            lead = [cake_jit.is_lead_route(r) for r in acc.bound_routes]
+            assert lead == [indptr] * len(acc.launches), (what, acc.bound_routes)
+            for program in acc.bound_programs:
+                assert ("twin_of" in PROGRAMS[program]) == indptr, (what, program)
+            assert not ovw.stages[0].endswith(cb.DET_COPY_SUFFIX), what
+            for patch in (
+                {"loadable": copy_unloadable},
+                {"det_copy_accumulate_rules": []},
+            ):
+                (_ovw, kept), _rows = prepare(
+                    sizes, n, k, torch.bfloat16, indptr=indptr, **patch
+                )
+                if form == COMPOSED_RULE_STAGE:
+                    assert route(kept) == ("composed", "rule"), (what, patch)
+                    assert kept.stages == ovw.stages, (what, patch)
+                else:
+                    assert route(kept) == ("fused", None), (what, patch)
+                    assert kept.stages == (form + ACC,), (what, patch, kept.stages)
+                    assert kept.plan["ordered_tail"], (what, patch)
+            (_ovw, misaligned), _rows = prepare(
+                sizes, n, k, torch.bfloat16, indptr=indptr, aligned=False
+            )
+            assert route(misaligned) == ("composed", "alignment"), what
+            (_ovw, f32), _rows = prepare(sizes, n, k, torch.float32, indptr=indptr)
+            assert not f32.stages[0].endswith(cb.DET_COPY_SUFFIX), (what, f32.stages)
+            for other in ((arch, 208), (arch, 216)):
+                (_ovw, plain), _rows = prepare(
+                    sizes, n, k, torch.bfloat16, indptr=indptr, part=other
+                )
+                assert not plain.stages[0].endswith(cb.DET_COPY_SUFFIX), (what, other)
+            name = acc.record_name
+            tail = _tail_route(name, form, torch.bfloat16)
+            call = {"output": "bfloat16", "sm_count": sms, "num_groups": len(sizes)}
+            shape = {"total_rows": rows, "n": n, "k": k}
+            with monkeypatch.context() as mp:
+                _fake_device(mp, arch, sms, checks=False)
+                mode = cb.wgrad_accumulate_mode
+                assert mode(
+                    name, form, 512, arch, reduce_name=tail, **call, **shape
+                ) == (
+                    "fused",
+                    None,
+                ), what
+                assert mode(name, form, 512, arch, **call, **shape) == (
+                    ("composed", "rule")
+                    if form == COMPOSED_RULE_STAGE
+                    else ("fused", None)
+                ), what
+                assert mode(
+                    name, form, 512, arch, reduce_name=tail, aligned=False, **call
+                ) == ("composed", "alignment"), what
+    for form in DET_COPY_RULE_FORMS:
+        assert any((form, split) in seen for split in (False, True)), (form, seen)
+    assert {split for _form, split in seen} == {False, True}, seen
+
+
+def test_det_copy_shapes_bind_their_copies(monkeypatch):
+    """On the part of each shape of ``DET_COPY_SHAPES``, the bf16 accumulate of the shape
+    binds the copy its rule names with the deterministic package's two-launch plan of the
+    call (``_assert_twin_launch``), for balanced and skewed rows, ``[E]`` end offsets (the
+    routes' programs) and an ``m_indptr`` row table (their lead twins).  Where the copies
+    cannot bind (libraries that cannot load, no ``det_copy_accumulate_rules`` rule) the
+    call keeps the route it has without them: on sm_100a its fused one-launch build, on
+    sm_103a the composed route of the first ``composed_accumulate_rules`` rule.  A
+    misaligned ``out`` composes (``"alignment"``); an fp32 ``out``, an overwrite, another
+    SM count and a shape one step off in groups, rows, N or K bind no copy.  (A CPU
+    check.)"""
+    c = HOST_PLAN_CONSTANTS
+
+    def prepare(sizes, n, k, out_dtype, part, *, indptr=False, **patch):
+        g, x, offs, out = _meta_operands(sizes, n, k, out_dtype)
+        num_groups = None
+        if indptr:
+            offs = torch.empty(len(sizes) + 1, dtype=torch.int32, device=offs.device)
+            num_groups = len(sizes)
+        with monkeypatch.context() as mp:
+            _fake_device(mp, *part, checks=False)
+            for key, value in patch.items():
+                if key == "loadable":
+                    mp.setattr(cb, "acc_library_loadable", value)
+                elif key == "aligned":
+                    mp.setattr(
+                        cb, "_accumulate_aligned", lambda out, value=value: value
+                    )
+                else:
+                    mp.setitem(c, key, value)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ovw, acc = _prepare_pair(g, x, offs, out, num_groups)
+            rows = int(g.shape[0])
+            if not patch:
+                _assert_twin_launch(ovw, acc, part[0], rows)
+            return ovw, acc
+
+    def route(launch):
+        return launch.plan["accumulate"], launch.plan.get("accumulate_reason")
+
+    def copied(launch):
+        return bool(launch.stages) and launch.stages[0].endswith(cb.DET_COPY_SUFFIX)
+
+    def copy_unloadable(name, stage, arch):
+        return not base._det_copy(stage)
+
+    for arch, sms, groups, rows, n, k, stage, queue in DET_COPY_SHAPES:
+        part = (arch, sms)
+        copy = (cb.QUEUE_STAGE if queue else stage) + COPY
+        for skewed in (False, True):
+            sizes = _rule_sizes(rows, groups, skewed)
+            for indptr in (False, True):
+                what = (arch, groups, rows, n, k, skewed, indptr)
+                ovw, acc = prepare(sizes, n, k, torch.bfloat16, part, indptr=indptr)
+                assert acc.stages[0] == copy and not copied(ovw), (what, acc.stages)
+                lead = [cake_jit.is_lead_route(r) for r in acc.bound_routes]
+                assert lead == [indptr] * len(acc.launches), (what, acc.bound_routes)
+                kept = [
+                    prepare(sizes, n, k, torch.bfloat16, part, indptr=indptr, **patch)[
+                        1
+                    ]
+                    for patch in (
+                        {"loadable": copy_unloadable},
+                        {"det_copy_accumulate_rules": []},
+                    )
+                ]
+                for other in kept:
+                    assert not copied(other), (what, other.stages)
+                    assert other.stages == kept[0].stages, (what, other.stages)
+                    want = (
+                        ("composed", "rule") if arch == "sm_103a" else ("fused", None)
+                    )
+                    assert route(other) == want, (what, other.plan)
+                misaligned = prepare(
+                    sizes, n, k, torch.bfloat16, part, indptr=indptr, aligned=False
+                )[1]
+                assert route(misaligned) == ("composed", "alignment"), what
+                f32 = prepare(sizes, n, k, torch.float32, part, indptr=indptr)[1]
+                assert not copied(f32), (what, f32.stages)
+        sizes = _rule_sizes(rows, groups, False)
+        for moved in (
+            (sizes, n, k, (arch, sms + 4)),
+            (sizes, n, k, (arch, sms - 4)),
+            (_rule_sizes(rows, groups + 1, False), n, k, part),
+            (_rule_sizes(rows, groups - 1, False), n, k, part),
+            (_rule_sizes(rows + 32, groups, False), n, k, part),
+            (_rule_sizes(rows - 32, groups, False), n, k, part),
+            (sizes, n + 256, k, part),
+            (sizes, n - 256, k, part),
+            (sizes, n, k + 512, part),
+        ):
+            other = prepare(*moved[:3], torch.bfloat16, moved[3])[1]
+            assert not copied(other), (
+                arch,
+                groups,
+                rows,
+                n,
+                k,
+                moved[1:],
+                other.stages,
+            )
 
 
 def test_overwrite_routes_never_bind_an_acc_stage():
@@ -718,7 +1272,12 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
     ``COMPOSED_RULE_CALLS`` that selects that stage there composes (``"rule"``) with the
     overwrite's route, plan and stages, and every other call there (another stage, or an
     fp32 ``out``) prepares as with no rule; ``wgrad_composed_rule`` names that stage only,
-    at that SM count only.  (A CPU check.)"""
+    at that SM count only.  The calls on both parts prepare with no
+    ``det_copy_accumulate_rules`` rule: with the shipped ones the calls the second rule
+    names, and the calls of the first at the shapes of ``DET_COPY_SHAPES``, bind the
+    deterministic copies (``test_det_copies_bind_where_they_can``,
+    ``test_det_copy_shapes_bind_their_copies``), and the rules name only a call whose
+    copies cannot bind.  (A CPU check.)"""
     c = HOST_PLAN_CONSTANTS
     rules = c["composed_accumulate_rules"]
     assert rules, "no composed_accumulate_rules rule"
@@ -733,7 +1292,9 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
         bounds = set(rule) - {"arch", "sm_counts", "stage", "outputs", "groups"}
         assert bounds <= set(cb.QUEUE_RULE_BOUNDS), rule
 
-    def prepare(arch, sms, sizes, n, k, out_dtype, *, indptr=False, rules=None):
+    def prepare(
+        arch, sms, sizes, n, k, out_dtype, *, indptr=False, rules=None, copies=None
+    ):
         g, x, offs, out = _meta_operands(sizes, n, k, out_dtype)
         num_groups = None
         if indptr:
@@ -743,6 +1304,8 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
             _fake_device(mp, arch, sms, checks=False)
             if rules is not None:
                 mp.setitem(c, "composed_accumulate_rules", rules)
+            if copies is not None:
+                mp.setitem(c, "det_copy_accumulate_rules", copies)
             return _prepare_pair(g, x, offs, out, num_groups)
 
     def route(launch):
@@ -753,9 +1316,19 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
         sizes = _rule_sizes(rows, groups, skewed)
         for indptr in (False, True):
             what = (arch, sms, groups, rows, n, k, skewed, indptr)
-            ovw, acc = prepare(arch, sms, sizes, n, k, torch.bfloat16, indptr=indptr)
+            ovw, acc = prepare(
+                arch, sms, sizes, n, k, torch.bfloat16, indptr=indptr, copies=[]
+            )
             _ovw, fused = prepare(
-                arch, sms, sizes, n, k, torch.bfloat16, indptr=indptr, rules=[]
+                arch,
+                sms,
+                sizes,
+                n,
+                k,
+                torch.bfloat16,
+                indptr=indptr,
+                rules=[],
+                copies=[],
             )
             assert route(acc) == ("composed", "rule"), what
             assert route(fused) == ("fused", None), what
@@ -787,7 +1360,14 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
         for indptr in (False, True):
             what = (stage_arch, stage_sms, groups, rows, n, k, skewed, indptr)
             ovw, acc = prepare(
-                stage_arch, stage_sms, sizes, n, k, torch.bfloat16, indptr=indptr
+                stage_arch,
+                stage_sms,
+                sizes,
+                n,
+                k,
+                torch.bfloat16,
+                indptr=indptr,
+                copies=[],
             )
             _ovw, fused = prepare(
                 stage_arch,
@@ -798,6 +1378,7 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
                 torch.bfloat16,
                 indptr=indptr,
                 rules=[],
+                copies=[],
             )
             named = ovw.stages[0] == COMPOSED_RULE_STAGE
             if selects is not None:
@@ -815,9 +1396,11 @@ def test_composed_accumulate_rules_bind_exactly_their_calls(monkeypatch):
                 assert route(acc) == route(fused), what
                 assert route(acc)[1] != "rule", what
                 assert acc.stages == fused.stages, what
-        _ovw, acc = prepare(stage_arch, stage_sms, sizes, n, k, torch.float32)
+        _ovw, acc = prepare(
+            stage_arch, stage_sms, sizes, n, k, torch.float32, copies=[]
+        )
         _ovw, plain = prepare(
-            stage_arch, stage_sms, sizes, n, k, torch.float32, rules=[]
+            stage_arch, stage_sms, sizes, n, k, torch.float32, rules=[], copies=[]
         )
         assert route(acc) == route(plain), (groups, rows, "fp32", stage_arch)
         assert route(acc)[1] != "rule", (groups, rows, "fp32", stage_arch)
@@ -891,10 +1474,13 @@ def test_accumulate_plans_equal_the_overwrite_plans(arch, sm_count, monkeypatch)
     equal) and binds ``<stage>_acc``: owner rows take a halves stage whose build the
     shipped set has for both dtypes, so every owner row is fused, fp32 and bf16, with no
     tail-reduce stage, except the bf16 rows on the part the first shipped
-    ``composed_accumulate_rules`` rule names (``COMPOSED_RULE_PART``) and the bf16 rows
-    whose overwrite selects ``COMPOSED_RULE_STAGE`` on the part the second names
-    (``COMPOSED_RULE_STAGE_PART``), which compose (``"rule"``) with the overwrite's stages.
-    The overwrite plans of the two output dtypes are equal."""
+    ``composed_accumulate_rules`` rule names (``COMPOSED_RULE_PART``), which compose
+    (``"rule"``) with the overwrite's stages, and the bf16 rows the shipped
+    ``det_copy_accumulate_rules`` rules name (a stage of ``DET_COPY_RULE_FORMS`` on
+    ``DET_COPY_PART``, a shape of ``DET_COPY_SHAPES`` on its part), which bind the
+    deterministic copies with the two-launch plan of the call
+    (``_assert_det_copy_launch``) and are not composed.  The overwrite plans of the two
+    output dtypes are equal."""
     _fake_device(monkeypatch, arch, sm_count, checks=False)
     for label, sizes in OWNER_ROWS:
         for proj, (n, k) in base.BENCH_PROJ.items():
@@ -906,16 +1492,25 @@ def test_accumulate_plans_equal_the_overwrite_plans(arch, sm_count, monkeypatch)
                 assert ovw.plan["tile_k"] == 512, (label, proj, ovw.plan)
                 assert "halves" in ovw.stages[0], (label, proj, ovw.stages)
                 assert _promised(arch, ovw.stages[0], out_dtype), (label, proj)
-                ruled = out_dtype == torch.bfloat16 and (
-                    (arch, sm_count) == COMPOSED_RULE_PART
-                    or (
-                        (arch, sm_count) == COMPOSED_RULE_STAGE_PART
-                        and ovw.stages[0] == COMPOSED_RULE_STAGE
+                bf16 = out_dtype == torch.bfloat16
+                selected = _selected_stage(ovw, arch, g.shape[0])
+                key = (arch, sm_count, len(sizes), int(g.shape[0]), n, k, selected)
+                copied = bf16 and (
+                    (
+                        (arch, sm_count) == DET_COPY_PART
+                        and selected in DET_COPY_RULE_FORMS
                     )
+                    or key in {shape[:7] for shape in DET_COPY_SHAPES}
                 )
+                ruled = bf16 and (arch, sm_count) == COMPOSED_RULE_PART and not copied
                 assert (acc.plan["accumulate"], acc.plan.get("accumulate_reason")) == (
                     ("composed", "rule") if ruled else ("fused", None)
                 ), (label, proj, acc.plan)
+                assert acc.stages[0].endswith(cb.DET_COPY_SUFFIX) == copied, (
+                    label,
+                    proj,
+                    acc.stages,
+                )
                 plans[out_dtype] = ovw.plan
             assert plans[torch.bfloat16] == plans[torch.float32], (label, proj)
 
@@ -1071,8 +1666,11 @@ def test_preparation_refuses_a_two_launch_tail_without_a_tail_reduce_stage(
     ``unordered_tail_archs`` takes the two-launch tail on the 512-wide k tile, whose
     routes serve no ``tail_reduce`` stage: the preparation of a ``main_halves`` weight
     gradient refuses it (``ValueError`` naming the route, before anything is bound),
-    overwrite and accumulate, into a bf16 and an fp32 ``out``."""
+    overwrite and accumulate, into a bf16 and an fp32 ``out``.  No
+    ``det_copy_accumulate_rules`` rule: a deterministic copy plans its own two-launch
+    tail, whatever the tail lists (``test_det_copies_bind_where_they_can``)."""
     _fake_device(monkeypatch, arch, 148 if arch != "sm_107a" else 212, checks=False)
+    _no_copies(monkeypatch)
     bound = []
     monkeypatch.setattr(cb, "_bind", lambda *args, **kwargs: bound.append(args))
     assert base._force_form(monkeypatch, "main_halves", arch)
@@ -1111,9 +1709,12 @@ def test_preparation_refuses_a_one_launch_build_planned_as_two_launches(monkeypa
     two-launch tail would be summed by the 256-wide k tile's route, which does serve a
     ``tail_reduce`` stage: with sm_107a in neither tail list the preparation still
     refuses it (``ValueError`` naming the one-launch build, before anything is bound),
-    overwrite and accumulate, into a bf16 and an fp32 ``out``."""
+    overwrite and accumulate, into a bf16 and an fp32 ``out``.  No
+    ``det_copy_accumulate_rules`` rule: a deterministic copy plans its own two-launch
+    tail, whatever the tail lists (``test_det_copies_bind_where_they_can``)."""
     arch = "sm_107a"
     _fake_device(monkeypatch, arch, 212, checks=False)
+    _no_copies(monkeypatch)
     bound = []
     monkeypatch.setattr(cb, "_bind", lambda *args, **kwargs: bound.append(args))
     assert base._force_form(monkeypatch, "main_halves_k256t", arch)
@@ -1698,16 +2299,31 @@ def test_order_varying_follows_the_plan(arch, sm_count, monkeypatch):
     at every SM count and none of them varies; with the architecture listed in
     ``unordered_tail_archs`` instead of ``ordered_tail_archs`` (an override: no such
     build ships) the same calls plan the same split, unordered, and every one varies.
-    The 256-wide k tile (two-launch ordered tail reduce) and no rows never vary."""
+    The bf16 accumulate on ``DET_COPY_PART`` whose selected stage the shipped rules name
+    (``DET_COPY_RULE_FORMS``) binds the deterministic copies instead: their two-launch
+    plan never varies, whatever the tail lists.  The 256-wide k tile
+    (two-launch ordered tail reduce) and no rows never vary."""
     _fake_device(monkeypatch, arch, sm_count, checks=False)
     shipped = {}
+    copies = {}
+    rows = sum(base.K512_E3)
     for n, k in base.CHANGED_SHAPES:
         for out_dtype in (torch.bfloat16, torch.float32):
             g, x, offs, out = _meta_operands(base.K512_E3, n, k, out_dtype)
-            for mode, launch in zip(
-                ("overwrite", "accumulate"), _prepare_pair(g, x, offs, out), strict=True
-            ):
+            ovw, acc = _prepare_pair(g, x, offs, out)
+            for mode, launch in (("overwrite", ovw), ("accumulate", acc)):
                 plan = launch.plan
+                copied = (
+                    mode == "accumulate"
+                    and out_dtype == torch.bfloat16
+                    and (arch, sm_count) == DET_COPY_PART
+                    and _selected_stage(ovw, arch, rows) in DET_COPY_RULE_FORMS
+                )
+                if copied:
+                    _assert_det_copy_launch(ovw, launch, arch, rows)
+                    assert not launch.order_varying, (n, k, out_dtype, mode, plan)
+                    copies[n, k] = plan
+                    continue
                 assert plan["ordered_tail"] and not plan["unordered_tail"], plan
                 assert plan["tail_splits"] > 1, (n, k, out_dtype, mode, plan)
                 assert not launch.order_varying, (n, k, out_dtype, mode, plan)
@@ -1724,6 +2340,11 @@ def test_order_varying_follows_the_plan(arch, sm_count, monkeypatch):
             assert plan["unordered_tail"] and not plan["ordered_tail"], plan
             assert _plan_without(plan, *forms) == _plan_without(want, *forms), mode
             assert launch.order_varying, (n, k, out_dtype, mode, plan)
+        for (n, k), want in copies.items():
+            g, x, offs, out = _meta_operands(base.K512_E3, n, k, torch.bfloat16)
+            ovw, acc = _prepare_pair(g, x, offs, out)
+            _assert_det_copy_launch(ovw, acc, arch, rows)
+            assert acc.plan == want and not acc.order_varying, (n, k, acc.plan)
     for sizes, (n, k) in (
         (base.K256_WAVE_SIZES, base.K256_WAVE_SHAPE),
         ([0, 0], base.CHANGED_SHAPES[0]),
@@ -2137,11 +2758,12 @@ def _acc_route(device, form, out_dtype, monkeypatch):
     shipped build whose library cannot load here (neither prebuilt nor a JIT toolkit at
     its ``min_cuda``) skips with "cannot load" in the reason: that call composes
     (``"min_cuda"``), which the CPU tests and the composed GPU cases cover.  The case runs
-    with no ``composed_accumulate_rules`` rule, so a shipped build is launched as the fused
-    route on every part (a rule's composed calls: ``test_composed_rule_is_the_overwrite_plus_add``
-    and the CPU test of the shipped rule)."""
+    with no ``composed_accumulate_rules`` and no ``det_copy_accumulate_rules`` rule, so a
+    shipped build is launched as the fused route on every part (a rule's composed calls:
+    ``test_composed_rule_is_the_overwrite_plus_add`` and the CPU test of the shipped rule;
+    the deterministic copies: ``test_det_copies_accumulate``)."""
     arch = base._arch(device)
-    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [])
+    _no_rules(monkeypatch)
     if not base._force_form(monkeypatch, form, arch):
         pytest.skip(f"no {form} build on {arch}")
     if not _promised(arch, form, out_dtype):
@@ -2270,6 +2892,14 @@ def _fused_oracle(out0, dw):
     return out0.clone().add_(dw)
 
 
+def _empty_group_add(out0):
+    """The bits the deterministic package's accumulate leaves in an empty group (its
+    README): ``out0.add_`` of the group's exact zeros, so a -0.0 becomes +0.0 and a NaN
+    the canonical NaN.  The deterministic copies are its builds and leave the same bits;
+    this package's own fused builds leave ``out[e]`` untouched."""
+    return out0.clone().add_(torch.zeros_like(out0))
+
+
 def _judge_accumulate(
     record_property,
     launch,
@@ -2307,7 +2937,9 @@ def _judge_accumulate(
             return _out0(kind, overwrite.launch().float(), sizes, out.dtype, gen)
 
     def draw(d):
-        nx, _nw, ng, _ = base._inputs(sizes, n, k, x.device, seed=draw_seed(seed, d.index))
+        nx, _nw, ng, _ = base._inputs(
+            sizes, n, k, x.device, seed=draw_seed(seed, d.index)
+        )
         x.copy_(nx)
         g.copy_(ng)
         gen = torch.Generator(device=x.device).manual_seed(draw_seed(gen_seed, d.index))
@@ -2715,14 +3347,16 @@ def test_fused_bf16_accumulate_on_the_benchmark_rows(
     before the launch, its tickets at rest after it); judged against the naive BF16 tier
     of ``out0 + dW`` over the draws (sampled rows:
     ``cake_moe_judge.FULL_ORACLE_MACS``).  The calls run with no
-    ``composed_accumulate_rules`` rule: the shipped rules compose them on the 152-SM
-    sm_103a part and, at the main_halves stage, on the 212-SM sm_107a part, with the
-    same bits on the groups with rows (``out0.add_(dW)``,
-    ``test_composed_rule_is_the_overwrite_plus_add``)."""
+    ``composed_accumulate_rules`` and no ``det_copy_accumulate_rules`` rule: the shipped
+    rules compose them on the 152-SM sm_103a part, with the same bits on the groups with
+    rows (``out0.add_(dW)``, ``test_composed_rule_is_the_overwrite_plus_add``), and bind
+    the deterministic copies at the main_halves stage on the 212-SM
+    sm_107a part and at the shapes of ``DET_COPY_SHAPES`` on their parts
+    (``test_det_copy_accumulate_on_the_benchmark_rows``)."""
     out_dtype = torch.bfloat16
     device = base._require_program("wgrad", out_dtype)
     base._fresh_stream_workspaces(monkeypatch)
-    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [])
+    _no_rules(monkeypatch)
     arch = base._arch(device)
     n, k = base.BENCH_PROJ[proj]
     x, _w, g, offs = base._inputs(sizes, n, k, device, seed=63)
@@ -2783,6 +3417,210 @@ def test_fused_bf16_accumulate_on_the_benchmark_rows(
     print(
         f"BENCHROW {label} {proj} bfloat16 {arch} stage={launch.stages[0]} "
         f"splits={plan['tail_splits']} num_tail={plan['num_tail']} differing_tiles={len(tiles)}"
+    )
+
+
+def _check_det_copy_launch(launch, out, out0, sizes):
+    """Launch ``launch``, prepared into ``out`` and bound to the deterministic copies,
+    ``base.REPEATS`` times from ``out0`` and twice more as a CUDA graph replay from
+    ``out0``: the copies' stages (the tail reduce's copy exactly when the tail is split)
+    on the fused route with the two-launch plan, never ``order_varying``; every run has
+    the first run's bits, and an empty group has the bits of ``_empty_group_add(out0)``
+    (the copies add an empty group's exact zeros, as the deterministic package does).
+    Returns the first run's ``out``."""
+    plan = launch.plan
+    form = launch.stages[0].removesuffix(COPY)
+    split = plan["tail_splits"] > 1
+    assert form in COPY_FORMS, launch.stages
+    assert launch.stages == (form + COPY,) + ((cb.TAIL_REDUCE_ACC,) if split else ())
+    assert plan["accumulate"] == "fused" and not plan["ordered_tail"], plan
+    assert not launch.order_varying and launch.bump_version, plan
+    device = out.device
+    added = _empty_group_add(out0)
+    first = None
+    for repeat in range(base.REPEATS):
+        out.copy_(out0)
+        launch.launch()
+        torch.cuda.synchronize()
+        for group, rows in enumerate(sizes):
+            if not rows:
+                assert torch.equal(_bits(out[group]), _bits(added[group])), group
+        if first is None:
+            first = out.clone()
+        else:
+            base._assert_same_bits(out, first, f"{launch.stages} repeat {repeat}")
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        launch.launch()
+    for replay in range(2):
+        out.copy_(out0)
+        graph.replay()
+        torch.cuda.synchronize(device)
+        base._assert_same_bits(out, first, f"{launch.stages} graph replay {replay}")
+    return first
+
+
+def _det_copy_case(device, form, split):
+    """``(sizes, n, k)``: group sizes of ``SPLIT_SIZES`` and a shape on which ``device``
+    selects ``form`` on the 512-wide k tile (the constants as the test set them) and the
+    deterministic copies' two-launch plan splits the tail (``split``) or splits neither
+    it nor the overwrite's; None when no candidate does."""
+    arch, sms = base._arch(device), cb.sm_count(device)
+    tail = _tail_route(BF16_K512, form, torch.bfloat16)
+    reduce = cake_jit.stage_binding(tail, cb.TAIL_REDUCE_ACC, arch)["program"]
+    threads = int(PROGRAMS[reduce]["launch"]["block"][0])
+    span = int(HOST_PLAN_CONSTANTS["int32_elems"])
+    for sizes in SPLIT_SIZES:
+        for k in base._form_ks(form):
+            for blocks in range(1, 65):
+                n = 256 * blocks
+                if len(sizes) * (n + 2) * (k + 32) > span:
+                    break
+                stage, plan = base._wgrad_plan(sizes, n, k, arch, sms)
+                if stage != form or plan["tile_k"] != 512:
+                    continue
+                copy = cb.plan_wgrad(
+                    sum_m=sum(sizes),
+                    num_groups=len(sizes),
+                    n=n,
+                    k=k,
+                    tile_k=512,
+                    sm_count=sms,
+                    reduce_threads=threads,
+                    k256_tail=form == "main_halves_k256t",
+                )
+                if split and copy["tail_splits"] > 1:
+                    return list(sizes), n, k
+                if not split and copy["tail_splits"] == plan["tail_splits"] == 1:
+                    return list(sizes), n, k
+    return None
+
+
+# The copies the GPU cases bind: (selected form, whether the rule binds the queue walk's copy).
+DET_COPY_GPU_CASES = [(form, False) for form in COPY_FORMS[:3]] + [
+    ("main_halves", True)
+]
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["unsplit", "split"])
+@pytest.mark.parametrize(
+    "form,queue",
+    DET_COPY_GPU_CASES,
+    ids=[f"{form}{'-queue' if queue else ''}" for form, queue in DET_COPY_GPU_CASES],
+)
+def test_det_copies_accumulate(form, queue, split, monkeypatch, record_property):
+    """The deterministic copy of ``form``, or of the queue walk with ``queue``
+    (``SHIPPED_DET_COPIES``; skips on an architecture without it), bound by a
+    ``det_copy_accumulate_rules`` rule forced for the device's SM count and the forced
+    ``form`` (with ``"queue"``), into a row- and expert-padded bf16
+    ``out``, with a split tail and without (``_det_copy_case``): ``_check_det_copy_launch``
+    (run to run and graph replay bitwise, an empty group an add of exact zeros), the
+    padding untouched;
+    on an unsplit tail every tile is bitwise ``out0.add_(dW)`` with the bf16 overwrite of
+    the call (README numerical contract), and the launch is judged against the naive
+    BF16 tier of ``out0 + dW`` over the draws."""
+    out_dtype = torch.bfloat16
+    device = base._require_program("wgrad", out_dtype)
+    base._fresh_stream_workspaces(monkeypatch)
+    arch = base._arch(device)
+    copy = (cb.QUEUE_STAGE if queue else form) + COPY
+    if not cake_jit.stage_served(BF16_K512, copy, arch):
+        pytest.skip(f"no deterministic copy {copy} on {arch}")
+    _no_rules(monkeypatch)
+    if not base._force_form(monkeypatch, form, arch):
+        pytest.skip(f"no {form} build on {arch}")
+    tail = _tail_route(BF16_K512, form, out_dtype)
+    for route, stage in ((BF16_K512, copy), (tail, cb.TAIL_REDUCE_ACC)):
+        if not cb.acc_library_loadable(route, stage, arch):
+            pytest.skip(
+                f"the {stage} library cannot load here: the call does not bind it"
+            )
+    rule = {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "stage": form,
+        "outputs": ["bfloat16"],
+        "groups": [1, None],
+    }
+    if queue:
+        rule["queue"] = True
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "det_copy_accumulate_rules", [rule])
+    case = _det_copy_case(device, form, split)
+    assert case is not None, (
+        f"no candidate shape {'splits' if split else 'leaves'} the tail"
+    )
+    sizes, n, k = case
+    x, _w, g, offs = base._inputs(sizes, n, k, device, seed=71)
+    dw32, dw = _overwrites(g, x, offs, out_dtype)
+    gen = torch.Generator(device=device).manual_seed(72)
+    out0 = _out0("randn", dw32, sizes, out_dtype, gen)
+    out, buffer = _padded_out(len(sizes), n, k, out_dtype, device, 0x7FA5)
+    padding = _bits(buffer).clone()
+    padding[:, :n, :k] = 0
+    launch = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    assert (launch.plan["tail_splits"] > 1) == split, launch.plan
+    assert launch.stages[0] == copy, launch.stages
+    first = _check_det_copy_launch(launch, out, out0, sizes)
+    rest = _bits(buffer).clone()
+    rest[:, :n, :k] = 0
+    assert torch.equal(rest, padding), "the padding was written"
+    if not split:
+        rows = torch.tensor([r > 0 for r in sizes], device=device)
+        _assert_bitwise(first[rows], _fused_oracle(out0, dw)[rows], f"{form} unsplit")
+    del dw32, dw
+    _judge_accumulate(
+        record_property, launch, out, x, g, offs, sizes, seed=71, gen_seed=72
+    )
+    print(
+        f"DETCOPY form={form} queue={queue} split={split} {arch} sizes={sizes} n={n} k={k} "
+        f"splits={launch.plan['tail_splits']} stages={launch.stages}"
+    )
+
+
+@pytest.mark.parametrize(
+    "label,sizes,proj", BENCH_ROWS, ids=[f"{lab}-{p}" for lab, _s, p in BENCH_ROWS]
+)
+def test_det_copy_accumulate_on_the_benchmark_rows(
+    label, sizes, proj, monkeypatch, record_property
+):
+    """The benchmark rows into a bf16 ``out`` as the planner plans them with the shipped
+    rules: where the call binds the deterministic copies (``DET_COPY_PART``, and the shapes
+    of ``DET_COPY_SHAPES`` on their parts; elsewhere the case skips),
+    ``_check_det_copy_launch`` (run to run and graph replay bitwise, an empty
+    group an add of exact zeros) and the naive BF16 tier of ``out0 + dW`` over the
+    draws (sampled rows: ``cake_moe_judge.FULL_ORACLE_MACS``)."""
+    out_dtype = torch.bfloat16
+    device = base._require_program("wgrad", out_dtype)
+    base._fresh_stream_workspaces(monkeypatch)
+    n, k = base.BENCH_PROJ[proj]
+    x, _w, g, offs = base._inputs(sizes, n, k, device, seed=65)
+
+    def make_out0(gen, g, x):
+        rms = _rms(product("wgrad", g[:4096], x[:4096], [4096], torch.float64))
+        out0 = torch.randn(len(sizes), n, k, generator=gen, device=device) * rms
+        return out0.to(out_dtype)
+
+    out0 = make_out0(torch.Generator(device=device).manual_seed(66), g, x)
+    out = out0.clone()
+    launch = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    if not (launch.stages and launch.stages[0].endswith(cb.DET_COPY_SUFFIX)):
+        pytest.skip(f"no deterministic copy binds here ({launch.stages})")
+    _check_det_copy_launch(launch, out, out0, sizes)
+    _judge_accumulate(
+        record_property,
+        launch,
+        out,
+        x,
+        g,
+        offs,
+        sizes,
+        seed=65,
+        gen_seed=66,
+        make_out0=make_out0,
+    )
+    print(
+        f"DETCOPYROW {label} {proj} {base._arch(device)} stages={launch.stages} "
+        f"splits={launch.plan['tail_splits']} num_tail={launch.plan['num_tail']}"
     )
 
 
@@ -3306,7 +4144,10 @@ def test_autograd_accumulates_into_main_grad(
         dws64 = [product("wgrad", g, x0, sizes, torch.float64) for g in (g1, g2)]
         dws16 = [product("wgrad", g, x0, sizes, torch.bfloat16) for g in (g1, g2)]
         d.output(
-            "main_grad", got.main_grad, oracle_sum(start, dws64), naive_sum(start, dws16)
+            "main_grad",
+            got.main_grad,
+            oracle_sum(start, dws64),
+            naive_sum(start, dws16),
         )
 
     # draw 0 (the last) restores the case's own inputs for the check of ``after``
@@ -3528,7 +4369,11 @@ def _sanitize():
     with rows (the
     README numerical contract) and untouched on the empty groups; fails when such a build
     is missing or cannot load.  The launches run with no ``composed_accumulate_rules``
-    rule, so every shipped build is launched."""
+    and no ``det_copy_accumulate_rules`` rule, so every shipped build is launched.  Then
+    one launch of the deterministic copies of every form of ``DET_COPY_FORMS`` the
+    architecture serves (a rule forced for the device's SM count), unsplit and split
+    (``_det_copy_case``): the unsplit one bitwise against ``out0.add_(dW)``, both an
+    add of exact zeros on the empty groups (``_empty_group_add``)."""
     device = torch.device("cuda", 0)
     arch = base._arch(device)
     ran, missing = 0, []
@@ -3543,7 +4388,7 @@ def _sanitize():
             assert cb.acc_library_loadable(name, form + ACC, arch), (form, arch)
             for split in (False, True):
                 with pytest.MonkeyPatch.context() as mp:
-                    mp.setitem(HOST_PLAN_CONSTANTS, "composed_accumulate_rules", [])
+                    _no_rules(mp)
                     if not base._force_form(mp, form, arch):
                         continue
                     # The small groups never split a tail; the split case takes
@@ -3575,7 +4420,9 @@ def _sanitize():
                     oracle = _fused_oracle(out0, dw)
                     for group, rows in enumerate(sizes):
                         if rows:
-                            _assert_bitwise(out[group], oracle[group], f"sanitize {form}")
+                            _assert_bitwise(
+                                out[group], oracle[group], f"sanitize {form}"
+                            )
                         else:
                             assert torch.equal(_bits(out[group]), _bits(out0[group]))
                     ran += 1
@@ -3583,6 +4430,52 @@ def _sanitize():
                         f"SANITIZE {arch} {form}{ACC} {out_dtype} n={n} k={k} "
                         f"splits={launch.plan['tail_splits']} ok"
                     )
+    for form in DET_COPY_FORMS:
+        if not cake_jit.stage_served(BF16_K512, form + COPY, arch):
+            continue
+        tail = _tail_route(BF16_K512, form, torch.bfloat16)
+        for route, stage in ((BF16_K512, form + COPY), (tail, cb.TAIL_REDUCE_ACC)):
+            assert cb.acc_library_loadable(route, stage, arch), (stage, arch)
+        for split in (False, True):
+            with pytest.MonkeyPatch.context() as mp:
+                _no_rules(mp)
+                if not base._force_form(mp, form, arch):
+                    continue
+                rule = {
+                    "arch": arch,
+                    "sm_counts": [cb.sm_count(device)],
+                    "stage": form,
+                    "outputs": ["bfloat16"],
+                    "groups": [1, None],
+                }
+                mp.setitem(HOST_PLAN_CONSTANTS, "det_copy_accumulate_rules", [rule])
+                case = _det_copy_case(device, form, split)
+                if case is None:
+                    print(f"SANITIZE skip {form}{COPY} split={split}: no shape")
+                    missing.append((form + COPY, torch.bfloat16, split))
+                    continue
+                sizes, n, k = case
+                x, _w, g, offs = base._inputs(sizes, n, k, device, seed=58)
+                out0 = torch.randn(len(sizes), n, k, device=device).to(torch.bfloat16)
+                out = out0.clone()
+                launch = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+                want = (form + COPY,) + ((cb.TAIL_REDUCE_ACC,) if split else ())
+                assert launch.stages == want, (launch.stages, launch.plan)
+                launch.launch()
+                torch.cuda.synchronize()
+                dw = _overwrites(g, x, offs, torch.bfloat16)[1]
+                oracle = _fused_oracle(out0, dw)
+                added = _empty_group_add(out0)
+                for group, rows in enumerate(sizes):
+                    if not rows:
+                        assert torch.equal(_bits(out[group]), _bits(added[group]))
+                    elif not split:
+                        _assert_bitwise(out[group], oracle[group], f"sanitize {form}")
+                ran += 1
+                print(
+                    f"SANITIZE {arch} {launch.stages} n={n} k={k} "
+                    f"splits={launch.plan['tail_splits']} ok"
+                )
     print(f"SANITIZE cases={ran} missing={len(missing)}")
     return 0 if ran and not missing else 1
 

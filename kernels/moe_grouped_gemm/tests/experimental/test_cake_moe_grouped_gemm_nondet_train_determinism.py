@@ -359,7 +359,9 @@ def _operands(case, device, seed):
         return t.mul_(scale).to(torch.bfloat16)
 
     if case.op == "fwd":
-        return randn(sum_m, case.k, scale=scale), randn(num_groups, case.n, case.k, scale=scale)
+        return randn(sum_m, case.k, scale=scale), randn(
+            num_groups, case.n, case.k, scale=scale
+        )
     if case.op == "dgrad":
         return randn(sum_m, case.n), randn(num_groups, case.n, case.k, scale=scale)
     return randn(sum_m, case.n), randn(sum_m, case.k, scale=scale)
@@ -489,11 +491,35 @@ def _assert_split_ordered(launch):
     assert not launch.order_varying, plan
 
 
+def _det_copy_launch(launch):
+    """Whether ``launch`` binds the deterministic copies (``cake_backend`` module docstring,
+    accumulate mode: a bf16 accumulate that a shipped ``det_copy_accumulate_rules`` rule
+    names: on the 212-SM sm_107a part a stage, on the 148-SM sm_100a and 152-SM sm_103a
+    parts single shapes)."""
+    return bool(launch.stages) and launch.stages[0].endswith(cb.DET_COPY_SUFFIX)
+
+
+def _assert_split_tail(launch):
+    """``_assert_split_ordered``, but for a launch that binds the deterministic copies,
+    which plan the deterministic package's two-launch tail: not ordered, the copy of the
+    tail reduce exactly when the tail is split, not order-varying."""
+    if not _det_copy_launch(launch):
+        _assert_split_ordered(launch)
+        return
+    plan = launch.plan
+    split = plan["tail_splits"] > 1
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    assert launch.stages[1:] == ((cb.TAIL_REDUCE_ACC,) if split else ()), launch.stages
+    assert plan["launches"] == len(launch.stages), plan
+    assert not launch.order_varying, plan
+
+
 def _assert_acc_route(plan, out_dtype):
     """An fp32 or a bf16 ``out`` takes the fused route (or composes with ``"min_cuda"``
     where its build's library cannot load here, and a bf16 ``out`` with ``"rule"`` where
-    a shipped ``composed_accumulate_rules`` rule names the call: the 152-SM sm_103a part,
-    and the main_halves stage on the 212-SM sm_107a part)."""
+    a shipped ``composed_accumulate_rules`` rule names the call: on the 152-SM sm_103a
+    part and, for the main_halves stage, the 212-SM sm_107a part a call whose
+    deterministic copies cannot bind)."""
     assert out_dtype in (torch.float32, torch.bfloat16), out_dtype
     reason = plan.get("accumulate_reason")
     assert (
@@ -753,7 +779,9 @@ def test_repeat_launches_give_identical_bits(label, arm, record_property):
 
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("form", base.K512_FORMS)
-def test_forced_forms_give_identical_bits(form, out_dtype, monkeypatch, record_property):
+def test_forced_forms_give_identical_bits(
+    form, out_dtype, monkeypatch, record_property
+):
     """Every 512-wide k tile form the device's architecture serves (forced through the host
     plan constants, ``base._force_form``) on a ``K512_E3`` shape whose plan splits its
     ordered tail (``base._split_tail_shape``): the launches of both pre-states give
@@ -805,8 +833,9 @@ def test_forced_forms_give_identical_bits(form, out_dtype, monkeypatch, record_p
 @pytest.mark.parametrize("label", list(ACC_CASE_BY_LABEL))
 def test_accumulate_sequences_give_identical_bits(label, record_property):
     """A prepared accumulate (``accumulate=True``, the fused route into fp32, the composed
-    one into bf16) of a benchmark row, run ``ACC_SEQUENCES`` times as a sequence of 1 and
-    of 4 launches into the same ``out`` from the same ``out0``, the stream's slots filled
+    one into bf16, or the deterministic copies where they bind) of a benchmark row, run
+    ``ACC_SEQUENCES`` times as a sequence of 1 and of 4 launches into the same ``out``
+    from the same ``out0``, the stream's slots filled
     with zero bytes (first run) or ``FILL_BYTE`` (the others) before every launch: every
     run gives the first run's bits after each launch (after the first and the last where
     ``out`` is large), the 1-launch result is the first launch of the 4-launch sequence,
@@ -821,7 +850,8 @@ def test_accumulate_sequences_give_identical_bits(label, record_property):
     out.copy_(out0)
     launch = _prepare(case, a, b, offs, out, accumulate=True)
     plan = launch.plan
-    assert plan["tile_k"] == 512 and plan["ordered_tail"], plan
+    assert plan["tile_k"] == 512, plan
+    assert plan["ordered_tail"] or _det_copy_launch(launch), (plan, launch.stages)
     assert not plan["unordered_tail"] and not launch.order_varying, plan
     _assert_acc_route(plan, case.out_dtype)
     split_tail = _split_ordered(plan)
@@ -952,7 +982,7 @@ def test_main_grad_accumulation_gives_identical_bits(
         out_dtype
     )
     planned = base.prepare_wgrad(g1, x0, offs, out=mg0.clone(), accumulate=True)
-    _assert_split_ordered(planned)
+    _assert_split_tail(planned)
     _assert_acc_route(planned.plan, out_dtype)
     del planned
     fn = lambda a, b: pkg.cake_moe_grouped_gemm_nondet(
@@ -1036,7 +1066,7 @@ def test_graph_replays_give_the_eager_bits(kind, monkeypatch, record_property):
             _assert_acc_route(launch.plan, out_dtype)
         else:
             launch = base.prepare_wgrad(g, x, offs, out_dtype=out_dtype)
-        _assert_split_ordered(launch)
+        _assert_split_tail(launch)
     out = launch.out
     _settle_probe(launch, device)
     eager = {}
@@ -1166,7 +1196,7 @@ def test_two_concurrent_streams_give_the_quiet_stream_bits(
             _assert_acc_route(launch.plan, out_dtype)
         else:
             launch = base.prepare_wgrad(g, x, offs, out_dtype=out_dtype)
-        _assert_split_ordered(launch)
+        _assert_split_tail(launch)
         return launch
 
     def reset(launch):
@@ -1243,7 +1273,9 @@ def test_two_concurrent_streams_give_the_quiet_stream_bits(
         g.copy_(ng)
         start = None
         if accumulate:
-            gen_draw = torch.Generator(device=device).manual_seed(draw_seed(10, d.index))
+            gen_draw = torch.Generator(device=device).manual_seed(
+                draw_seed(10, d.index)
+            )
             start = torch.randn(len(sizes), n, k, generator=gen_draw, device=device)
             start = start.mul_(ACC_OUT0_SCALE).to(out_dtype)
             isolated.out.copy_(start)
@@ -1251,7 +1283,15 @@ def test_two_concurrent_streams_give_the_quiet_stream_bits(
             quiet.wait_stream(main)
             isolated.launch()
         main.wait_stream(quiet)
-        d.op("dW" if start is None else "out", isolated.out, "wgrad", g, x, sizes, start=start)
+        d.op(
+            "dW" if start is None else "out",
+            isolated.out,
+            "wgrad",
+            g,
+            x,
+            sizes,
+            start=start,
+        )
 
     judge_draws(record_property, draw, seed=12)
 

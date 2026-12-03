@@ -85,6 +85,9 @@ units arrive, so every output of this package repeats bit for bit for the same
 inputs, shapes, device SM count and configuration.  The k512 weight gradient's
 bits depend on the SM count and the tail split; a split tail tile can differ
 from the deterministic package's bits, whose tail plan and group order differ.
+An accumulate that binds the deterministic copies (accumulate mode) runs the
+deterministic package's programs with its plan and two-launch tail, so it
+gives the deterministic package's bits.
 The operands (bf16), the accumulation (fp32), the one round-to-nearest
 rounding to bf16 (or the fp32 store), the layouts, the ``offs`` contract and
 the exact zeros of empty groups are the deterministic package's; the tests
@@ -108,7 +111,9 @@ deterministic package: this package has no handoff.
 Every program launch is one persistent cluster kernel (one CTA pair per SM
 pair); the 256-wide k tile's weight gradient adds one ordered fp32 tail-reduce
 kernel when the tiles of its last partial wave are split over the clusters, the
-512-wide k tile's finishes its split tail in the same launch (one kernel), and
+512-wide k tile's finishes its split tail in the same launch (one kernel; the
+deterministic copies of accumulate mode add the tail reduce as the 256-wide k
+tile does), and
 a wide forward or data gradient (wide outputs) launches its program once per
 row chunk, each right after the small row-table kernels of its chunk (one for
 the first chunk, two for each later one: 2n - 1 for n chunks).
@@ -453,7 +458,8 @@ max_splits * 256 * 512`` floats (the tail tiles of one partial wave, at most
 at 76 clusters and about 840 MiB at 106.  A launch whose tail is not split
 (``tail_splits == 1``) passes one-element placeholders that the kernel does
 not touch.  The weight gradient keeps no per-preparation partials on the
-512-wide k tile.
+512-wide k tile, but for the deterministic copies (accumulate mode), whose
+two-launch tail takes the deterministic package's ``partials``.
 
 Accumulate mode.  ``cake_moe_grouped_gemm_nondet_train_prepare_wgrad(..., out=out, accumulate=True)``
 (also ``cake_moe_grouped_gemm_nondet_train_wgrad`` and the autograd wrapper's
@@ -478,6 +484,31 @@ too): it reads C's alignment from the pointer and adds each element once in
 scalar, v2 and v4 pieces, the same bits.  A bf16
 build adds the bf16 overwrite's result: it rounds the fp32 accumulator to
 bf16, then adds that into C in fp32 and rounds once more.
+The deterministic copies are ``"fused"`` too, and the host checks them first
+(:func:`wgrad_det_copy`): where a ``det_copy_accumulate_rules`` rule names the
+call (:func:`wgrad_det_copy_rule`: the architecture, the SM count, the dtype of
+``out``, the selected stage, the group count and optional shape bounds; the
+shipped rules name the bf16 accumulate on 212-SM sm_107a whose stage is
+``main_halves``, and single shapes on 148-SM sm_100a
+and 152-SM sm_103a, each by its group count, rows, N and K), the route serves
+this package's copy of the deterministic package's accumulate build that the
+rule names (:func:`wgrad_det_copy_stage`: ``stage + ACC_SUFFIX +
+DET_COPY_SUFFIX``, or the queue walk's, ``QUEUE_STAGE + ACC_SUFFIX +
+DET_COPY_SUFFIX``, for a rule whose ``"queue"`` key is true) and the route of
+the split tail (the 256-wide k tile's for ``main_halves_k256t``) the copy of its
+tail reduce's accumulate build (``TAIL_REDUCE_ACC``), both libraries can load
+and C is 32-byte aligned, the host plans the deterministic package's two-launch
+tail (``tail_plan``; ``plan["ordered_tail"]`` is False) and binds the copies.
+As the deterministic package's builds, the copies add an empty group's exact
+zeros (``out.add_``'s bits: a ``-0.0`` becomes ``+0.0``, a NaN the canonical
+NaN), where this package's own fused builds leave ``out[e]`` untouched.
+The rule alone decides the queue walk of a copy: no ``queue_walk`` rule is read
+for it.  The main launch adds the whole tiles into C and stores the split
+tail's fp32 partials into a ``partials`` buffer the preparation allocates; when
+the tail is split (``tail_splits > 1``) the tail reduce sums them in their
+fixed order and adds the sum into C once.  The stages are
+``(wgrad_det_copy_stage(stage, rule), TAIL_REDUCE_ACC)`` (the first alone when
+the tail is not split), and ``out`` gets the deterministic package's bits.
 ``"composed"`` (``plan["accumulate_reason"]``, checked in this order:
 ``"tile_k"`` the 256-wide k tile, ``"tail"`` a two-launch tail (a
 ``tail_reduce`` stage after the main launch), ``"stage"`` a
@@ -558,6 +589,13 @@ ACC_SUFFIX = "_acc"
 # The byte alignment of C's base, row pitch and expert pitch the accumulate builds need (their C accesses
 # are 32-byte vectors); a less aligned ``out`` takes the composed route.
 ACC_ALIGN = 32
+# The two-launch tail reduce's stage, and the stage of its accumulate build: on sm_107a's bf16 routes the
+# deterministic copy of the tail reduce (module docstring, accumulate mode).
+TAIL_REDUCE = "tail_reduce"
+TAIL_REDUCE_ACC = TAIL_REDUCE + ACC_SUFFIX
+# A deterministic copy's main stage (module docstring, accumulate mode) is the accumulate stage's name
+# (``stage + ACC_SUFFIX``) with this suffix, on the same weight-gradient route.
+DET_COPY_SUFFIX = "_st"
 # The byte alignment of C's base and pitches of the 16-byte vector stores (the TMA stores of the 512-wide k
 # tile's fp32 builds, the register drains of the 256-wide one's): an fp32 overwrite on ``F32_OFF32_FROM``
 # with tail splits whose ``out`` has it binds ``F32_OFF32_STAGES`` or the queue walk (into ``out`` where
@@ -863,7 +901,8 @@ def _require_flag(value: object, keyword: str, entry: str) -> None:
 
 def _acc_stages(out_dtype: str, arch: str) -> tuple[str, tuple[str, ...]]:
     """``(route, stages)``: the 512-wide k tile weight-gradient route of ``out_dtype`` (``"bfloat16"`` /
-    ``"float32"``) and the accumulate stages (``<twin>`` + ``ACC_SUFFIX``) it serves on ``arch``."""
+    ``"float32"``) and the accumulate stages (``<twin>`` + ``ACC_SUFFIX``) it serves on ``arch``: the builds
+    of its main stages, not the deterministic copy of the tail reduce's (``TAIL_REDUCE_ACC``)."""
     name = record_name("wgrad", out_dtype=out_dtype, tile_k=512)
     route = ROUTES.get(name)
     if route is None or arch not in route["arches"]:
@@ -871,7 +910,9 @@ def _acc_stages(out_dtype: str, arch: str) -> tuple[str, tuple[str, ...]]:
     return name, tuple(
         item["name"]
         for item in route["stages"]
-        if item["name"].endswith(ACC_SUFFIX) and stage_served(name, item["name"], arch)
+        if item["name"].endswith(ACC_SUFFIX)
+        and item["name"] != TAIL_REDUCE_ACC
+        and stage_served(name, item["name"], arch)
     )
 
 
@@ -2298,12 +2339,112 @@ def wgrad_composed_rule(
     return None
 
 
+def wgrad_det_copy_rule(
+    stage: str,
+    output: str | None,
+    arch: str,
+    sm_count: int | None,
+    num_groups: int | None,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> dict[str, Any] | None:
+    """The first rule of ``det_copy_accumulate_rules`` that names an accumulating weight gradient, or None
+    where none does (module docstring, accumulate mode): the rule names ``arch``, the device's ``sm_count``,
+    the ``output`` (``"bfloat16"`` / ``"float32"``, the dtype of ``out``), the main stage ``stage`` the host
+    selected (before the queue walk) and a group range ``[min, max]`` that holds ``num_groups`` (a None
+    ``max`` leaves it open above), and the call meets every optional bound of the rule
+    (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule).  A call that leaves ``output``, ``sm_count``
+    or ``num_groups`` as None matches no rule, and a bound whose value is None fails."""
+    c = constants or host_plan_constants()
+    if output is None or sm_count is None or num_groups is None:
+        return None
+    for rule in c.get("det_copy_accumulate_rules", ()):
+        low, high = rule["groups"]
+        if (
+            rule["arch"] == arch
+            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and int(low) <= int(num_groups)
+            and (high is None or int(num_groups) <= int(high))
+            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+        ):
+            return rule
+    return None
+
+
+def wgrad_det_copy_stage(stage: str, rule: dict[str, Any]) -> str:
+    """The stage of the deterministic copy that a ``det_copy_accumulate_rules`` ``rule`` binds for the
+    selected main stage ``stage`` (module docstring, accumulate mode): the queue walk's copy
+    (``QUEUE_STAGE + ACC_SUFFIX + DET_COPY_SUFFIX``) where the rule's ``"queue"`` key is true, else the
+    stage's (``stage + ACC_SUFFIX + DET_COPY_SUFFIX``)."""
+    copied = QUEUE_STAGE if rule.get("queue") else stage
+    return copied + ACC_SUFFIX + DET_COPY_SUFFIX
+
+
+def wgrad_det_copy(
+    name: str,
+    reduce_name: str,
+    stage: str,
+    tile_k: int,
+    arch: str,
+    *,
+    aligned: bool = True,
+    constants: dict[str, Any] | None = None,
+    output: str | None = None,
+    sm_count: int | None = None,
+    num_groups: int | None = None,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> bool:
+    """Whether a weight gradient that adds into its output binds the deterministic copies (module docstring,
+    accumulate mode), for the route ``name``, main stage ``stage`` and k tile ``tile_k`` the overwrite of the
+    same output dtype selects on ``arch``.  ``reduce_name`` is the route whose tail reduce sums the split
+    tail (the 256-wide k tile's for ``main_halves_k256t``).  Both are the routes the launch binds: their lead
+    twins for an ``m_indptr`` row table, whose builds must load.
+
+    True when every condition holds: the 512-wide k tile; a ``det_copy_accumulate_rules`` rule names the
+    call (:func:`wgrad_det_copy_rule`, with the arguments :func:`wgrad_composed_rule` takes); ``name``
+    serves the copy the rule binds (:func:`wgrad_det_copy_stage`) and ``reduce_name`` the copy of the tail
+    reduce's accumulate build (``TAIL_REDUCE_ACC``) on ``arch``, whether the plan splits the tail or not;
+    both libraries can load (:func:`acc_library_loadable`); and ``out`` is ``ACC_ALIGN``-byte aligned
+    (``aligned``)."""
+    if tile_k != 512 or not aligned:
+        return False
+    rule = wgrad_det_copy_rule(
+        stage,
+        output,
+        arch,
+        sm_count,
+        num_groups,
+        constants,
+        total_rows=total_rows,
+        n=n,
+        k=k,
+    )
+    if rule is None:
+        return False
+    builds = (
+        (name, wgrad_det_copy_stage(stage, rule)),
+        (reduce_name, TAIL_REDUCE_ACC),
+    )
+    return all(
+        stage_served(route, build, arch) and acc_library_loadable(route, build, arch)
+        for route, build in builds
+    )
+
+
 def wgrad_accumulate_mode(
     name: str,
     stage: str,
     tile_k: int,
     arch: str,
     *,
+    reduce_name: str | None = None,
     aligned: bool = True,
     c4: bool = False,
     constants: Optional[dict[str, Any]] = None,
@@ -2318,8 +2459,13 @@ def wgrad_accumulate_mode(
     for the route ``name``, main stage ``stage`` and k tile ``tile_k`` the overwrite of the same output dtype
     selects on ``arch`` (module docstring, accumulate mode).  ``name`` is the route the launch binds: its
     lead twin for an ``m_indptr`` row table (module docstring, row tables), whose build must load.
+    ``reduce_name``, the route the launch binds for the tail reduce of a two-launch split tail (the 256-wide
+    k tile's for ``main_halves_k256t``), asks for the deterministic copies too; None leaves them out.
 
-    ``("fused", None)`` when every condition holds; else ``("composed", reason)`` with the first that fails:
+    ``("fused", None)`` when the call binds the deterministic copies (``reduce_name`` given and
+    :func:`wgrad_det_copy` with the same arguments, checked after ``"tile_k"``: their two-launch tail adds
+    the split tiles into C), or when every condition holds; else ``("composed", reason)`` with the first
+    that fails:
     ``"tile_k"`` (not the 512-wide k tile), ``"tail"`` (the tile's split tail is not finished in the same
     launch, neither :func:`wgrad_ordered_tail` nor :func:`wgrad_unordered_tail`: a two-launch tail-reduce
     stage would overwrite the split tiles of C), ``"stage"`` (the route serves no ``stage + ACC_SUFFIX`` on
@@ -2334,6 +2480,22 @@ def wgrad_accumulate_mode(
     too (else ``"min_cuda"``)."""
     if tile_k != 512:
         return "composed", "tile_k"
+    if reduce_name is not None and wgrad_det_copy(
+        name,
+        reduce_name,
+        stage,
+        tile_k,
+        arch,
+        aligned=aligned,
+        constants=constants,
+        output=output,
+        sm_count=sm_count,
+        num_groups=num_groups,
+        total_rows=total_rows,
+        n=n,
+        k=k,
+    ):
+        return "fused", None
     if not (
         wgrad_ordered_tail(tile_k, arch, constants)
         or wgrad_unordered_tail(tile_k, arch, constants)
@@ -2501,8 +2663,9 @@ GRID_ARGUMENTS = ("grid_x", "grid_y", "grid_z")
 
 
 def host_binding(op: str, stage: str) -> str:
-    """The host binding (a key of ``HOST_ARGUMENTS``) that binds ``stage`` of a route of ``op``."""
-    if stage == "tail_reduce":
+    """The host binding (a key of ``HOST_ARGUMENTS``) that binds ``stage`` of a route of ``op``: the tail
+    reduce's for ``TAIL_REDUCE`` and its accumulate build, else the weight gradient's or the row op's."""
+    if stage in (TAIL_REDUCE, TAIL_REDUCE_ACC):
         return "tail_reduce"
     return "wgrad" if op == "wgrad" else "row_op"
 
@@ -4708,11 +4871,57 @@ def _prepare_wgrad(
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=num_groups, n=n
     )
     k256_tail = main_stage == "main_halves_k256t"
+    # The route whose tail-reduce stage sums a two-launch split tail: a k256-tail stage's split tail is
+    # the 256-wide k tile's, summed by the tail-reduce stage of that tile's route.
+    tail_name = (
+        select_module(
+            "wgrad",
+            arch,
+            out_dtype=_DTYPE_NAMES[out_dtype],
+            tile_k=K256_TAIL_TILE_K,
+        )
+        if k256_tail
+        else name
+    )
+    # The stages and the plan are the routes'; an m_indptr row table binds their lead twins, the
+    # main stage's and a two-launch tail reduce's alike (module docstring, row tables).
+    bound_route = _bound_route(name, m_begin, arch)
+    sms = sm_count(device)
+    # An accumulate that a det_copy_accumulate_rules rule names binds the deterministic copies, with the
+    # deterministic package's two-launch split tail (module docstring, accumulate mode).  The builds that
+    # must load are those of the routes the launch binds.  The rule names the copy (the queue walk's or
+    # the selected stage's): no queue_walk rule is read for it.
+    copy_rule = wgrad_det_copy_rule(
+        main_stage,
+        _DTYPE_NAMES[out_dtype],
+        arch,
+        sms,
+        num_groups,
+        c,
+        total_rows=sum_m,
+        n=n,
+        k=k,
+    )
+    det_copy = accumulate and wgrad_det_copy(
+        bound_route,
+        _bound_route(tail_name, m_begin, arch),
+        main_stage,
+        tile_k,
+        arch,
+        aligned=_accumulate_aligned(out),
+        constants=c,
+        output=_DTYPE_NAMES[out_dtype],
+        sm_count=sms,
+        num_groups=num_groups,
+        total_rows=sum_m,
+        n=n,
+        k=k,
+    )
     # The 512-wide k tile's programs finish their split tail in the same launch (they
     # take ``tail_sums`` and ``tail_tickets``): in slot order (``ordered_tail_archs``,
     # the shipped builds) or with unordered reductions (``unordered_tail_archs``, an
-    # empty list).  The deterministic programs' split tail is summed in order by the
-    # tail-reduce stage, a second launch.
+    # empty list).  The deterministic programs' split tail (and the deterministic
+    # copies') is summed in order by the tail-reduce stage, a second launch.
     unordered = wgrad_unordered_tail(tile_k, arch, c)
     ordered = wgrad_ordered_tail(tile_k, arch, c)
     if unordered and ordered:
@@ -4721,23 +4930,15 @@ def _prepare_wgrad(
             "ordered_tail_archs and unordered_tail_archs of the host plan constants; a weight "
             "gradient takes one tail form"
         )
+    if det_copy:
+        unordered = ordered = False
     one_launch = unordered or ordered
     reduce_name = None
+    reduce_stage = TAIL_REDUCE_ACC if det_copy else TAIL_REDUCE
     reduce_threads = 0
     if not one_launch:
-        # A k256-tail stage's two-launch split tail is the 256-wide k tile's: the
-        # tail-reduce stage of that tile's route sums its partials.
-        reduce_name = (
-            select_module(
-                "wgrad",
-                arch,
-                out_dtype=_DTYPE_NAMES[out_dtype],
-                tile_k=K256_TAIL_TILE_K,
-            )
-            if k256_tail
-            else name
-        )
-        if not stage_served(reduce_name, "tail_reduce", arch):
+        reduce_name = tail_name
+        if not stage_served(reduce_name, reduce_stage, arch):
             raise ValueError(
                 f"cake_moe_grouped_gemm_nondet_train_prepare_wgrad: the {tile_k}-wide k tile on "
                 f"{arch} takes the two-launch split tail (the architecture is in neither "
@@ -4746,12 +4947,9 @@ def _prepare_wgrad(
                 "ordered_tail_archs"
             )
         reduce_program = PROGRAMS[
-            stage_binding(reduce_name, "tail_reduce", arch)["program"]
+            stage_binding(reduce_name, reduce_stage, arch)["program"]
         ]
         reduce_threads = int(reduce_program["launch"]["block"][0])
-    # The stages and the plan are the routes'; an m_indptr row table binds their lead twins, the
-    # main stage's and a two-launch tail reduce's alike (module docstring, row tables).
-    bound_route = _bound_route(name, m_begin, arch)
     bound_reduce = (
         None if reduce_name is None else _bound_route(reduce_name, m_begin, arch)
     )
@@ -4759,17 +4957,18 @@ def _prepare_wgrad(
     # one-launch tail, fp32 partials for the two-launch tail reduce.  (A constants override
     # can list an architecture in neither list while its route binds a one-launch build
     # whose reduce route serves a ``tail_reduce`` stage: sm_107a's ``main_halves_k256t``.)
-    main_args = PROGRAMS[stage_binding(name, main_stage, arch)["program"]]["arg_plan"]
+    copy_stage = wgrad_det_copy_stage(main_stage, copy_rule) if det_copy else None
+    checked = copy_stage if det_copy else main_stage
+    main_args = PROGRAMS[stage_binding(name, checked, arch)["program"]]["arg_plan"]
     takes_slots = any(tuple(item) == ("buffer", "tail_sums") for item in main_args)
     if takes_slots != one_launch:
         raise ValueError(
             f"cake_moe_grouped_gemm_nondet_train_prepare_wgrad: route {name!r} binds a "
             f"{'one-launch' if takes_slots else 'two-launch'} split-tail build for stage "
-            f"{main_stage!r} on {arch}, but the host plan constants give it the "
+            f"{checked!r} on {arch}, but the host plan constants give it the "
             f"{'one-launch' if one_launch else 'two-launch'} tail (ordered_tail_archs / "
             "unordered_tail_archs)"
         )
-    sms = sm_count(device)
     plan = plan_wgrad(
         sum_m=sum_m,
         num_groups=num_groups,
@@ -4786,7 +4985,9 @@ def _prepare_wgrad(
     plan["wave_mode"] = int(c["wave_sync_mode"][arch]) if wave else 0
     mode, reason = "off", None
     acc_suffix = ACC_SUFFIX
-    if accumulate:
+    if det_copy:
+        mode = "fused"
+    elif accumulate:
         # The route, the tile, the stage and the plan are the overwrite's (the twin's); only the
         # binding differs (module docstring, accumulate mode).  The builds that must load are those of
         # the route the launch binds (its lead twin for an m_indptr row table).  A
@@ -4854,8 +5055,10 @@ def _prepare_wgrad(
         n=n,
         k=k,
     )
+    # A deterministic copy's rule sets its queue walk (wgrad_det_copy_stage).
     queue = (
-        queue_rule is not None
+        not det_copy
+        and queue_rule is not None
         and stage_served(name, queue_stage, arch)
         and (not fused or acc_library_loadable(bound_route, queue_stage, arch))
     )
@@ -4969,7 +5172,9 @@ def _prepare_wgrad(
         )
         main_kwargs["partials"] = partials
         workspaces.append(partials)
-    if queue:
+    if det_copy:
+        bound = copy_stage
+    elif queue:
         bound = queue_stage
     else:
         bound = main_stage + acc_suffix if fused else main_stage
@@ -4994,8 +5199,8 @@ def _prepare_wgrad(
         )
         if m_begin is not None:
             reduce_kwargs[M_BEGIN] = m_begin
-        stages.append("tail_reduce")
-        launches.append(_bind(bound_reduce, "tail_reduce", reduce_kwargs, arch))
+        stages.append(reduce_stage)
+        launches.append(_bind(bound_reduce, reduce_stage, reduce_kwargs, arch))
     return _finish(
         "wgrad",
         name,
@@ -5044,8 +5249,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
     ``out[e] <- out[e] + G[e].T @ X[e]`` into the caller's ``out`` (required, bf16
     or fp32; ``out_dtype`` None or ``out.dtype``; rows and experts that do not
     overlap, no memory shared with ``g``, ``x`` or ``offs``; ``ValueError``
-    otherwise).  Empty groups are not written by the fused route, and no row
-    (``sum_m == 0``) launches nothing and leaves ``out`` unchanged; an
+    otherwise).  Empty groups are not written by this package's own fused builds
+    (the deterministic copies add their exact zeros, as the composed route does),
+    and no row (``sum_m == 0``) launches nothing and leaves ``out`` unchanged; an
     ``m_indptr`` slice with no row launches (on the composed route its add of
     zeros turns a ``-0.0`` of ``out`` into ``+0.0``: module docstring, row
     tables).

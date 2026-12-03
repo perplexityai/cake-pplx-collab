@@ -248,6 +248,13 @@ def _tile_k(name):
     return 512 if base.endswith("_k512") else 256
 
 
+def _det_copy(stage):
+    """Whether ``stage`` (a stage name) is a deterministic copy (``cake_backend`` module
+    docstring, accumulate mode): a main stage's (``DET_COPY_SUFFIX``) or the tail
+    reduce's (``TAIL_REDUCE_ACC``), which take the two-launch tail's ``partials``."""
+    return stage.endswith(cb.DET_COPY_SUFFIX) or stage == cb.TAIL_REDUCE_ACC
+
+
 def _operands(op, x, w, g):
     """The operands of ``op``: fwd (x, w), dgrad (g, w), wgrad (g, x)."""
     return {"fwd": (x, w), "dgrad": (g, w), "wgrad": (g, x)}[op]
@@ -287,7 +294,9 @@ def _assert_empty_groups_zero(out, sizes):
             )
 
 
-def _judge_launch(record_property, op, launch, case, *, launches=1, name=None, then=None):
+def _judge_launch(
+    record_property, op, launch, case, *, launches=1, name=None, then=None
+):
     """Judge the prepared ``launch`` of ``op`` on ``case`` over the draws of ``case.seed``:
     each draw refills the inputs, then ``launches`` launches into an output refilled with
     NaN each judge it and give the bits of the draw's first launch (run to run).
@@ -736,7 +745,9 @@ def test_ordered_tail_archs_bind_the_ordered_k512_builds():
     ``tail_reduce`` stage): every architecture of the k512 routes.
     ``unordered_tail_archs`` is empty (the registry holds no unordered build), and no
     architecture is in both lists.  ``wgrad_ordered_tail`` and ``wgrad_unordered_tail``
-    follow the lists, and the 256-wide k tile always binds the deterministic programs."""
+    follow the lists, and the 256-wide k tile always binds the deterministic programs.
+    The deterministic copies (``_det_copy``) take the two-launch tail's ``partials``
+    and no slots or tickets on every route."""
     c = HOST_PLAN_CONSTANTS
     supported = set(SUPPORTED_COMPUTE_CAPABILITIES.values())
     assert c["unordered_tail_archs"] == []
@@ -760,6 +771,11 @@ def test_ordered_tail_archs_bind_the_ordered_k512_builds():
                 if arch not in program["arches"] or stage["name"] == "tail_reduce":
                     continue
                 plan = [tuple(item) for item in program["arg_plan"]]
+                if _det_copy(stage["name"]):
+                    assert ("buffer", "partials") in plan, (name, arch, stage["name"])
+                    assert ("buffer", "tail_sums") not in plan, (name, arch)
+                    assert ("buffer", "tail_tickets") not in plan, (name, arch)
+                    continue
                 assert (("buffer", "tail_sums") in plan) == ordered, (name, arch)
                 assert (("buffer", "tail_tickets") in plan) == ordered, (name, arch)
                 assert (("buffer", "partials") in plan) == (not ordered), (name, arch)
@@ -1628,12 +1644,20 @@ def test_wgrad_queue_walk_bounds_combine():
 
 def test_workspace_arguments_of_the_argument_plans():
     """``sched`` is followed by ``c0``, ``c1`` (a queue-walk program's ``sched``, its tile
-    counters, is its last argument before the grid); ``wave_sync`` by ``wave_mode``; ``tail_sums`` by
+    counters, is its last argument before the grid, as is the deterministic copy's of
+    the queue walk); ``wave_sync`` by ``wave_mode``; ``tail_sums`` by
     ``tail_tickets``.  The 512-wide k tile's stages take the split tail's slots and
-    tickets and no partials; every other program takes no tail slots."""
-    # The queue walk's stage, its accumulate stage and that stage's unaligned-C build.
+    tickets and no partials, but for the deterministic copies (``_det_copy``), which take
+    the partials; every other program takes no tail slots."""
+    # The queue walk's stage, its accumulate stage, that stage's unaligned-C build and its
+    # deterministic copy.
     queue_acc = cb.QUEUE_STAGE + cb.ACC_SUFFIX
-    queue_stages = {cb.QUEUE_STAGE, queue_acc, queue_acc + cb.ACC_C4_SUFFIX}
+    queue_stages = {
+        cb.QUEUE_STAGE,
+        queue_acc,
+        queue_acc + cb.ACC_C4_SUFFIX,
+        queue_acc + cb.DET_COPY_SUFFIX,
+    }
     queue_programs = {
         stage["program"]
         for route in ROUTES.values()
@@ -1660,10 +1684,14 @@ def test_workspace_arguments_of_the_argument_plans():
             program = PROGRAMS[stage["program"]]
             plan = [tuple(item) for item in program["arg_plan"]]
             tile_k = _tile_k(name)
-            one_launch = route["op"] == "wgrad" and any(
-                cb.wgrad_ordered_tail(tile_k, arch)
-                or cb.wgrad_unordered_tail(tile_k, arch)
-                for arch in program["arches"]
+            one_launch = (
+                route["op"] == "wgrad"
+                and not _det_copy(stage["name"])
+                and any(
+                    cb.wgrad_ordered_tail(tile_k, arch)
+                    or cb.wgrad_unordered_tail(tile_k, arch)
+                    for arch in program["arches"]
+                )
             )
             assert (("buffer", "tail_sums") in plan) == one_launch, (name, stage)
             if one_launch:
@@ -1759,7 +1787,9 @@ def test_bind_accepts_row_strided_operands_of_the_row_base_programs(monkeypatch)
                     operand = kwargs[cb.ROW_BASES[arg]]
                     assert value.data_ptr() == operand.data_ptr(), (name, arch, arg)
                     if arch in cb.ROW_BASE_READ_ARCHS:
-                        span = (operand.size(0) - 1) * operand.stride(0) + operand.size(1)
+                        span = (operand.size(0) - 1) * operand.stride(0) + operand.size(
+                            1
+                        )
                         assert value.shape == (span,) and value.is_contiguous()
                     else:
                         assert value.shape == (1,) and value.is_contiguous()
@@ -2141,7 +2171,9 @@ def test_wgrad_group_counts_match_reference(out_dtype, monkeypatch, record_prope
 
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("form", K512_FORMS)
-def test_ordered_tail_forms_match_reference(form, out_dtype, monkeypatch, record_property):
+def test_ordered_tail_forms_match_reference(
+    form, out_dtype, monkeypatch, record_property
+):
     """Every 512-wide k tile form the device's architecture serves, on a shape whose plan
     splits its tail: the launch is one kernel with the ordered one-launch tail, the first
     launch of every draw meets the naive tier with the empty group exact zeros, every
@@ -2222,7 +2254,9 @@ def test_bench_row_ops_match_reference(op, proj, label, sizes, record_property):
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("label,sizes", ACCURACY_ROWS)
 @pytest.mark.parametrize("proj", list(BENCH_PROJ))
-def test_bench_wgrad_rows_match_reference(proj, label, sizes, out_dtype, record_property):
+def test_bench_wgrad_rows_match_reference(
+    proj, label, sizes, out_dtype, record_property
+):
     """The #5678 MoE projection rows (gate/up K 6144, down K 2048; the benchmark rows
     and the E1 / E8-32 customer rows) of the weight gradient: the first launch of every
     draw judged against the naive tier (on sampled rows:
@@ -2325,7 +2359,9 @@ RACE6570_SHAPE = (1024, 6144)
 
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("form", (*K512_FORMS, "race6570"))
-def test_short_groups_on_two_concurrent_streams(form, out_dtype, monkeypatch, record_property):
+def test_short_groups_on_two_concurrent_streams(
+    form, out_dtype, monkeypatch, record_property
+):
     """Two prepared weight gradients launched interleaved on two streams in flight
     together while a long-running kernel stays resident on a third stream and copies and
     GEMMs run on a fourth (correctness must not depend on other streams being idle): the mixed short / long groups with the 512-wide
@@ -2482,7 +2518,9 @@ def test_cuda_graph_replay_with_changed_offsets(op, monkeypatch, record_property
             if key[0] in cb.SIZED_STREAM_WORKSPACES:
                 # A graph that used them would read the sentinel into its sums.
                 buffer.view(torch.int32).fill_(SENTINEL_WORD)
-        snapshot = {key: buffer.view(torch.int32).clone() for key, buffer in kept.items()}
+        snapshot = {
+            key: buffer.view(torch.int32).clone() for key, buffer in kept.items()
+        }
         captured = []
         launch_workspace = cb._launch_workspace
 
@@ -2631,7 +2669,9 @@ def test_changed_shapes_reuse_and_garbage_filled_scratch(monkeypatch, record_pro
 
 
 @pytest.mark.parametrize("op", ["dgrad", "wgrad"])
-def test_prepared_launches_allocate_nothing_after_the_first(op, monkeypatch, record_property):
+def test_prepared_launches_allocate_nothing_after_the_first(
+    op, monkeypatch, record_property
+):
     """After the first launch on a stream (which creates its stream workspaces), a
     prepared launch allocates no device memory: dgrad, and the weight gradient with a
     split ordered one-launch tail."""
@@ -2793,7 +2833,9 @@ def test_wgrad_refuses_row_pitches_off_16_bytes(operand, out_dtype):
     operands = {"g": g, "x": x}
     dense = operands[operand]
     cols = dense.size(1)
-    wide = torch.zeros(dense.size(0), cols + PITCH_OFF_16, dtype=dense.dtype, device=device)
+    wide = torch.zeros(
+        dense.size(0), cols + PITCH_OFF_16, dtype=dense.dtype, device=device
+    )
     wide[:, :cols] = dense
     operands[operand] = wide[:, :cols]
     pitch = operands[operand].stride(0) * operands[operand].element_size()
@@ -3408,7 +3450,9 @@ def test_reentrant_and_nested_checkpoints(structure, monkeypatch):
     _assert_same_step(checkpointed, plain)
 
 
-def test_checkpointed_gradient_accumulation_and_retain_graph(monkeypatch, record_property):
+def test_checkpointed_gradient_accumulation_and_retain_graph(
+    monkeypatch, record_property
+):
     """``test_gradient_accumulation`` with each step under a non-reentrant checkpoint: one
     forward launch per step, ``x.grad`` the bf16 sum of the two data gradients and
     ``w.grad`` that of the two weight gradients (bitwise), each weight gradient with the

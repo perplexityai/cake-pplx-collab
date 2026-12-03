@@ -1594,8 +1594,17 @@ def check_bind_mismatch(monkeypatch, P: Package) -> None:
 def check_bfloat16_accumulate_builds(P: Package) -> None:
     """Every BF16 weight-gradient route and its lead twin serve exactly the accumulate stages of
     the FP32 route of the same k tile, on the same architectures, so :data:`ACC_CASES` has a fused
-    BF16 case (a registry that drops or adds such a build fails here until the cases follow)."""
+    BF16 case (a registry that drops or adds such a build fails here until the cases follow).  The
+    non-deterministic package's deterministic copies (``DET_COPY_SUFFIX``, and its tail reduce's
+    ``TAIL_REDUCE_ACC``), which only the BF16 routes serve, are left out."""
     jit, cb = P.jit, P.cb
+    suffix = getattr(cb, "DET_COPY_SUFFIX", None)
+
+    def copy(stage):
+        return suffix is not None and (
+            stage.endswith(suffix) or stage == cb.TAIL_REDUCE_ACC
+        )
+
     for arch in ARCHES:
         assert cb.acc_stage_served("bfloat16", arch) == cb.acc_stage_served(
             "float32", arch
@@ -1610,6 +1619,7 @@ def check_bfloat16_accumulate_builds(P: Package) -> None:
                     item["name"]
                     for item in jit.ROUTES[b]["stages"]
                     if item["name"].endswith(cb.ACC_SUFFIX)
+                    and not copy(item["name"])
                     and jit.stage_served(b, item["name"], arch)
                 }
                 want = {
@@ -1909,12 +1919,14 @@ def accumulate_route(
     ``form`` (one of :data:`ACC_FORMS`; the fused route binds that stage's accumulate build) at any
     rows per group, and for ``composed`` accumulate builds that cannot load; skips where the device
     has no such form or route.  Returns ``(tile_k, main stage, the stage the launch binds)``.  A
-    package with ``composed_accumulate_rules`` (non-deterministic) runs the case with no such rule,
-    so the fused case binds the fused build on every part (a rule's calls compose: the composed
-    case)."""
+    package with ``composed_accumulate_rules`` and ``det_copy_accumulate_rules`` (non-deterministic)
+    runs the case with no such rule, so the fused case binds the fused build on every part (a
+    rule's calls compose: the composed case; or bind the deterministic copies, which the package's
+    accumulate tests cover)."""
     arch = arch_of(P, device)
-    if "composed_accumulate_rules" in P.constants:
-        monkeypatch.setitem(P.constants, "composed_accumulate_rules", [])
+    for key in ("composed_accumulate_rules", "det_copy_accumulate_rules"):
+        if key in P.constants:
+            monkeypatch.setitem(P.constants, key, [])
     forced = force_wgrad_form(monkeypatch, P, form, arch)
     if forced is None:
         pytest.skip(f"no {form} weight gradient on {arch}")

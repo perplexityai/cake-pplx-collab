@@ -315,7 +315,10 @@ def build_rows():
 # data gradient of a model of hidden size 4096 and expert width 1024 (``[rows, 4096]`` outputs), at the
 # typical receive of 327,680 rows and the receive buffer of 655,360 rows (2^31 - 1 elements pass at
 # 524,288 rows: the call launches in two row chunks), 64 and 32 groups, balanced and skewed.
-WIDE_ROWS_OPS = {"fwd": ("down_h4096", 4096, 1024), "dgrad": ("gate_up_h4096", 1024, 4096)}
+WIDE_ROWS_OPS = {
+    "fwd": ("down_h4096", 4096, 1024),
+    "dgrad": ("gate_up_h4096", 1024, 4096),
+}
 WIDE_ROWS_COUNTS = (327_680, 655_360)
 WIDE_ROWS_EXPERTS = (64, 32)
 WIDE_ROWS_DISTS = ("balanced", "skewed")
@@ -726,11 +729,21 @@ def _accumulate_mode(t, main_grad):
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
     aligned = cb._accumulate_aligned(main_grad)
+    # The route of a two-launch split tail (the deterministic copies' tail reduce).
+    tail = name
+    if stage == "main_halves_k256t":
+        tail = cb.select_module(
+            "wgrad",
+            arch,
+            out_dtype=DTYPE_NAMES[main_grad.dtype],
+            tile_k=cb.K256_TAIL_TILE_K,
+        )
     return cb.wgrad_accumulate_mode(
         name,
         stage,
         tile_k,
         arch,
+        reduce_name=tail,
         aligned=aligned,
         c4=not aligned and cb._accumulate_c4(main_grad),
         output=DTYPE_NAMES[main_grad.dtype],
@@ -916,7 +929,9 @@ _ITERATION_MARK = "cake_bench_iteration"
 
 def _l2_flush_buffer():
     """A byte buffer twice the L2 size of the current device; zeroing it evicts the L2."""
-    l2_bytes = torch.cuda.get_device_properties(torch.cuda.current_device()).L2_cache_size
+    l2_bytes = torch.cuda.get_device_properties(
+        torch.cuda.current_device()
+    ).L2_cache_size
     return torch.empty(
         max(2 * l2_bytes, 1 << 20), dtype=torch.int8, device=torch.cuda.current_device()
     )
@@ -986,14 +1001,12 @@ def bench_gpu_time(
     windows = sorted(
         (e.time_range.start, e.time_range.end)
         for e in events
-        if e.name == _ITERATION_MARK
-        and e.device_type == torch.autograd.DeviceType.CPU
+        if e.name == _ITERATION_MARK and e.device_type == torch.autograd.DeviceType.CPU
     )
     activity = sorted(
         (e.time_range.start, e.time_range.end)
         for e in events
-        if e.device_type == torch.autograd.DeviceType.CUDA
-        and e.name != _ITERATION_MARK
+        if e.device_type == torch.autograd.DeviceType.CUDA and e.name != _ITERATION_MARK
     )
     times = []
     for lo, hi in windows:

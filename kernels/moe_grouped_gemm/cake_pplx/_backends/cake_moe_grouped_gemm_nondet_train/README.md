@@ -75,8 +75,9 @@ dw = cake_moe_grouped_gemm_nondet_train_wgrad(g, x, chunk, num_groups=e1 - e0)
   same. Both results repeat bit for bit and meet the same accuracy bar.
 - A slice with no row and `accumulate=True` (`m_indptr[0] == m_indptr[E]`)
   still launches, as the host does not read the table. On the composed route its add of the scratch's exact zeros turns a `-0.0` in
-  `out` into `+0.0`; the fused route does not write empty groups. The values are
-  equal. The host-offset call with no row launches nothing.
+  `out` into `+0.0`, as do the deterministic copies (they add an empty group's
+  exact zeros); this package's own fused builds do not write empty groups. The
+  values are equal. The host-offset call with no row launches nothing.
 - Autograd: `cake_moe_grouped_gemm_nondet(x, w, chunk)` writes only the slice's rows of
   `Y` and of the gradient of `x`; the other rows of these new tensors are
   uninitialized (`torch.empty`). Summing the `x` gradients of several slices
@@ -137,7 +138,9 @@ What differs from the deterministic module:
   build adds the sum into C once). The slot order does not depend on the
   order in which the units arrive. The deterministic package writes the
   units' fp32 partials and sums them in slot order in a second launch; this
-  package launches one kernel and keeps no per-preparation partials.
+  package launches one kernel and keeps no per-preparation partials, but for
+  the deterministic copies of accumulate mode (below), which run the
+  deterministic package's builds with its two-launch tail and give its bits.
 
 Numerical contract: every output (`Y`, `dX`, `dW` in bf16 or fp32, and the
 accumulated `out` or `w.main_grad`) repeats bit for bit for the same inputs,
@@ -148,7 +151,8 @@ the 512-wide k tile does not split its tail. Every whole tile is reduced by
 one CTA pair over the group's rows in a fixed order, and a split tail tile
 sums its units in slot order. The bits of the 512-wide k tile's `dW` depend
 on the SM count and on `tail_splits`. They can differ from the deterministic
-package's bits, whose tail plan and group order differ. bf16 operands, fp32
+package's bits, whose tail plan and group order differ; an accumulate that
+binds the deterministic copies gives the deterministic package's bits. bf16 operands, fp32
 accumulation, one round-to-nearest rounding to bf16 (or the fp32 store), the
 layouts, the offsets contract (no host synchronisation, no caller padding) and
 the exact zeros of empty groups in overwrite mode are unchanged; the tests
@@ -191,8 +195,9 @@ adds in `plan["accumulate"]`:
 
 | `plan["accumulate"]` | when | what runs |
 | --- | --- | --- |
+| `"fused"` (deterministic copies) | checked first: the 512-wide k tile, a rule of `HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]` names the call (below), the route serves this package's copy of the deterministic package's accumulate build the rule names (the selected stage's, `stage + "_acc_st"`, or the queue walk's, `"main_halves_queue_acc_st"`, for a rule with `"queue": True`) and the route of the split tail (the 256-wide k tile's for `main_halves_k256t`) the copy of its tail reduce's (`"tail_reduce_acc"`), both libraries can load, and `out` is 32-byte aligned | the deterministic package's two-launch plan (`tail_plan`, `plan["ordered_tail"]` False): the main launch adds the whole tiles into C and stores the split tail's fp32 partials into a `partials` buffer the preparation allocates, and when the tail is split the tail reduce sums them in their fixed order and adds the sum into C once (`stages == (copy, "tail_reduce_acc")`, the copy alone without a split tail); the deterministic package's bits |
 | `"fused"` | the 512-wide k tile with its ordered one-launch split tail (`plan["ordered_tail"]`), the route serves the selected stage's accumulate build (`stages == (stage + "_acc",)`) on the architecture, that build's library can load (below), and `out` is 32-byte aligned (base, row pitch, expert pitch); or an fp32 `out` that is not, with a 4-byte base and 16-byte row and expert pitch (`ACC_C4_ALIGN`), where the route serves the unaligned-C build (`stages == (stage + "_acc_c4",)`) and its library can load | one launch whose epilogue reads C and adds the tile into it (the unaligned-C build reads C's alignment from the pointer and adds each element once in scalar, v2 and v4 pieces: the same bits); no new workspace, nothing allocated after the first launch on a stream |
-| `"composed"` | otherwise; `plan["accumulate_reason"]` is the first condition that fails: `"tile_k"` (the 256-wide k tile), `"tail"` (a two-launch tail: a `tail_reduce` stage after the main launch, which this release never plans for the 512-wide k tile), `"stage"` (no accumulate build of the stage for the dtype and architecture: the `main` / `main_wave` forms), `"min_cuda"` (the build cannot load), `"alignment"` (a bf16 `out` that is not 32-byte aligned, or an fp32 `out` that is neither 32-byte aligned nor of `ACC_C4_ALIGN`), the last two warning once per process, or `"rule"` (a call that would be fused but a rule of `HOST_PLAN_CONSTANTS["composed_accumulate_rules"]` names, below) | the overwrite into a contiguous scratch of `out.dtype`, then `out.add_(scratch)` on the same stream |
+| `"composed"` | otherwise; `plan["accumulate_reason"]` is the first condition that fails: `"tile_k"` (the 256-wide k tile), `"tail"` (a two-launch tail: a `tail_reduce` stage after the main launch, which this release plans for the 512-wide k tile only with the deterministic copies), `"stage"` (no accumulate build of the stage for the dtype and architecture: the `main` / `main_wave` forms), `"min_cuda"` (the build cannot load), `"alignment"` (a bf16 `out` that is not 32-byte aligned, or an fp32 `out` that is neither 32-byte aligned nor of `ACC_C4_ALIGN`), the last two warning once per process, or `"rule"` (a call that would be fused but a rule of `HOST_PLAN_CONSTANTS["composed_accumulate_rules"]` names, below) | the overwrite into a contiguous scratch of `out.dtype`, then `out.add_(scratch)` on the same stream |
 
 The route is chosen by a static rule (nothing is compiled, loaded or
 test-built to decide it): an accumulate build is bound when its prebuilt
@@ -229,8 +234,41 @@ composed route of the previous release (eight cells over two hosts per group),
 the fused build was slower in all 8 groups at `N` 4096, `K` 4096 and 6144, E32
 and 131072 rows, e.g. 2526 against 2435 us in a CUDA graph at `K` 6144, while
 the deterministic package's fused build was faster there; the scratch is
-1.5 GiB at that call. The deterministic package keeps its fused builds, and
-every other call keeps its route.
+1.5 GiB at that call. A call that a rule of
+`HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]` names binds the
+deterministic copies where they can bind, so the second rule, and the first at
+the four sm_103a shapes the copy rules name, name only such a call whose
+copies cannot (a library that cannot load, a route without them).
+The deterministic package keeps its fused builds, and every other call keeps
+its route.
+
+A rule of `HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]`
+(`wgrad_det_copy_rule`) sends a call to the deterministic copies. It names the
+device's architecture and SM count, the dtype of `out`, the selected stage
+(before the queue walk) and a range `[min, max]` holding the group count, and
+may bound the rows, the mean rows per group, `N` and `K` as a `queue_walk` rule
+does. A rule with `"queue": True` binds the copy of the queue walk's build; the
+rule alone decides the queue walk of a copy (no `queue_walk` rule is read for
+it). The shipped rules name the bf16 accumulate:
+
+- on 212-SM sm_107a (VR200) whose selected stage is `main_halves` (any group
+  count and shape);
+- on 148-SM sm_100a (B200) at five shapes (E, rows, `N`, `K`): 33, 135168,
+  4096, 2048; 16, 131073, 4096, 4096 (queue walk); 16, 327680, 6144, 2048
+  (queue walk); 32, 131072, 4096, 6144; 4, 112576, 6144, 2048;
+- on 152-SM sm_103a (GB300) at four shapes: 32, 131072, 4096, 2048; 16,
+  327680, 6144, 2048 (queue walk); 32, 131072, 4096, 6144 (queue walk); 4,
+  112576, 6144, 2048.
+
+At each of these shapes the deterministic package's fused accumulate was
+faster than this package's route in the same process on every group of that
+shape (eager and CUDA graph, `offs` and `m_indptr` row tables). The host reads
+the shape only, so a skewed split of the same shape binds the same copies.
+Other SM counts and shapes keep their routes. The copies are the deterministic
+package's builds and their lead twins under this package's names, on the bf16
+routes only: `main_halves_acc_st` (sm_100a, sm_103a, sm_107a),
+`main_halves_k256t_acc_st` (sm_107a), `main_halves_queue_acc_st` (sm_100a,
+sm_103a), `main_wave_halves_acc_st` (sm_100a) and `tail_reduce_acc`.
 
 `out` is required (`out_dtype` None or `out.dtype`) and must not overlap
 itself (row stride at least `K`, expert stride at least `N` row strides: an
@@ -264,13 +302,21 @@ Numerical contract:
   `S` to bf16 first, as the bf16 overwrite does). So the tile is also
   `out0.add_(dW)` with the overwrite in `out`'s dtype, and it repeats bit for
   bit as the overwrite does. The slot sum adds without flush to zero (above).
+- Deterministic copies (bf16 `out`): the deterministic package's fused
+  accumulate, `RN_bf16(out + dW_bf16)` with the deterministic bf16 overwrite
+  (a split tail tile's partials summed by the tail reduce in a fixed order):
+  the bits of `cake_moe_grouped_gemm_det_train_wgrad(..., accumulate=True)` on
+  the same device.
 - Composed: the overwrite's `dW` in `out.dtype` added by `out.add_`. For a
   bf16 `out` that is `RN_bf16(out + dW_bf16)`, AccumulateGrad's bits.
-- An empty group's `out[e]` is not read or written on the fused route (its
-  bits, `-0.0` and NaN payloads included, stay). The composed route has the
-  semantics of `out.add_`: the values are kept, but `-0.0` may become `+0.0`
-  and a signaling NaN is quieted. The published contract is the composed one;
-  bitwise-untouched empty groups are a property of the fused route.
+- An empty group's `out[e]` is not read or written by this package's own
+  fused builds (its bits, `-0.0` and NaN payloads included, stay). The
+  deterministic copies add the group's exact zeros, as the deterministic
+  package does: `out.add_`'s bits, so a `-0.0` becomes `+0.0` and a NaN the
+  canonical NaN. The composed route has the semantics of `out.add_`: the values
+  are kept, but `-0.0` may become `+0.0` and a signaling NaN is quieted. The
+  published contract is the composed one; bitwise-untouched empty groups are a
+  property of this package's own fused builds.
 
 `cake_moe_grouped_gemm_nondet(x, w, offs, fuse_wgrad_accumulation=True)`
 follows Megatron and Transformer Engine: `w.main_grad` must be an fp32 or bf16
@@ -481,7 +527,8 @@ Differences:
   (`True` on the 512-wide k tile), `plan["unordered_tail"]` (`False`),
   `plan["tail_splits"]`, `plan["tail_sum_elems"]` and
   `plan["tail_ticket_words"]` show the form of the tail and the workspace it
-  needs. The 256-wide k tile keeps `tail_plan` and the two-launch tail reduce.
+  needs. The 256-wide k tile keeps `tail_plan` and the two-launch tail reduce,
+  and so do the deterministic copies of accumulate mode (`tail_reduce_acc`).
 - Tail workspaces: `tail_sums` (fp32, `num_tail * tail_splits * cluster_m *
   tail_tile_k` elements: one `cluster_m x tail_tile_k` slot per unit) and
   `tail_tickets` (u32, `num_tail * cta_group * TAIL_TICKETS_PER_CTA` words).
@@ -639,6 +686,7 @@ package's prefix (`cake_moe_grouped_gemm_<digest>`, the same digests); the
 | `wgrad` output dtypes | bf16, fp32 | bf16, fp32 | bf16, fp32 |
 | `wgrad` accumulate, fused (`_acc` builds, bf16 and fp32 `out`) | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_halves_k256t` |
 | `wgrad` accumulate, fused into an unaligned fp32 `out` (`_acc_c4` builds: 4-byte base, 16-byte pitches) | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_wave_halves`, `main_halves_queue` | none (no unaligned-C build on this architecture) |
+| `wgrad` accumulate, deterministic copies (bf16 `out`, two-launch tail) | five shapes (148 SM): `main_halves`, `main_wave_halves`, `main_halves_queue` | four shapes (152 SM): `main_halves`, `main_halves_queue` | `main_halves` (212 SM) |
 | `wgrad` accumulate, composed | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable; a `composed_accumulate_rules` call | k256 tile; `main`; misaligned `out`; `_acc` library not loadable; a `composed_accumulate_rules` call |
 | CUDA toolkit floor (`min_cuda`) | 12.8 | 12.9 | 13.5 |
 | CUDA toolkit floor of the fp32 `_acc` builds | 13.4 | 13.4 | 13.5 |
@@ -683,8 +731,9 @@ line per judged output with both errors.
 
 Exact checks beside the judge: every repeat (the output refilled, the
 split-tail slots filled with garbage bytes) gives the first launch's bits;
-empty groups give zeros in overwrite mode and stay untouched on the fused
-route; padding is never written; fused tiles are bitwise `out0.add_(dW)`, with
+empty groups give zeros in overwrite mode, stay untouched on this package's
+own fused builds and are an add of exact zeros on the deterministic copies;
+padding is never written; fused tiles are bitwise `out0.add_(dW)`, with
 `dW` the overwrite in `out`'s dtype.
 
 Known gaps: on B200, GB200, GB300 and VR200 some tests miss the naive tier on a

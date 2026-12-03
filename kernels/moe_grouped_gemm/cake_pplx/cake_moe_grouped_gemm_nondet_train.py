@@ -373,8 +373,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
     ``out[e] <- out[e] + G[e].T @ X[e]`` into the caller's ``out`` (required, bf16
     or fp32; ``out_dtype`` None or ``out.dtype``; rows and experts that do not
     overlap, no memory shared with ``g``, ``x`` or ``offs``; ``ValueError``
-    otherwise).  Empty groups are not written by the fused route, and no row
-    (``sum_m == 0``) launches nothing and leaves ``out`` unchanged; an
+    otherwise).  Empty groups are not written by this package's own fused builds
+    (the deterministic copies add their exact zeros, as the composed route does),
+    and no row (``sum_m == 0``) launches nothing and leaves ``out`` unchanged; an
     ``m_indptr`` slice with no row launches (on the composed route its add of
     zeros turns a ``-0.0`` of ``out`` into ``+0.0``: module docstring, row
     tables).
