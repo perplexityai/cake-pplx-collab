@@ -540,17 +540,19 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   256-column tile launches the route's `main_sw` stage in place of `main` where
   a band of `swap_tail_bands` for its architecture holds its reduction `N`
   (`min_reduction` to `max_reduction`), its output width `K` (`min_width` to
-  `max_width`) and its rows per group (`sum_m // E`, at most
+  `max_width`), its rows per group (`sum_m // E`, at most
   `max_rows_per_group`, and at least `min_rows_per_group` where the band names
-  it), the call launches in one piece and the route serves
+  it) and, where the band names it, its rows (`sum_m`, at most `max_rows`), the
+  call launches in one piece and the route serves
   the stage; a call in a band whose wide stage is chosen takes `main_sw` in
   place of that stage where the band's `stages` name it. `main_sw` is `main`
   whose clusters compute the last 256-row tile of a group, when it holds fewer
   than 256 rows, with the operands swapped (the weight's 256 columns as the
   MMA's M side, the tile's rows rounded up to 16 as its N side) on the same
   pair of CTAs. The bands: `sm_103a` `dgrad` at `N` 576 to 2624 with `K` 1280
-  to 7168, and at `N` 576 to 3584 with `K` 2048 to 7168, at most 800 rows per
-  group, replacing `main` and `main_wide`. Timed at the kernel level on one
+  to 7168, at `N` 576 to 3584 with `K` 2048 to 7168, and at `N` 3648 to 3712
+  with `K` 2048 to 7168 and at most 32768 rows, at most 832 rows per group,
+  replacing `main` and `main_wide`. Timed at the kernel level on one
   152-SM GB300 GPU (CUDA graphs, median of 31 rounds): where a group ends in a
   tile of fewer than 256 rows, `main_sw` took 0.86 to 0.97 times the time of
   `main` at 64 to 512 rows per group, and 0.81 to 0.98 times the time of the
@@ -561,7 +563,8 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   1280 to 1792, and 0.79 to 0.99 times at `K` 4096 and `N` 2688 to 3584; at
   `K` 1024 with 256 rows per group it took up to 1.006 times the time of
   `main`, and at `N` 4096 with 512 rows per group up to 1.010 times the time
-  of the posted twin, so the bands start at `K` 1280 and stop at `N` 3584.
+  of the posted twin, so the first band starts at `K` 1280 and the second
+  stops at `N` 3584.
   Through the package on eight GPUs of two nodes (eager and CUDA graphs, 24
   rounds), at `N` 3648 with 256 groups of 767 or 768 rows it took 1.02 times
   the time of the posted twin in CUDA graphs at `K` 4096 and 1.03 times at `K`
@@ -570,9 +573,17 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   than `main`, and from 1024 rows per group the posted 2 / 2 twin was as fast
   or faster; at 769 to 800 rows per group (64 groups, `N` 1024 to 3584, `K`
   1280 to 7168, balanced and skewed rows) it took 0.87 to 0.99 times the time
-  of the stage it replaces, so the bands stop at 800 rows per group. Both
-  builds accumulate every element's k steps in the same order and give the
-  same bits.
+  of the stage it replaces. Through the package on 16 GPUs of four nodes
+  (eager and CUDA graphs, 24 rounds), at 801 to 832 rows per group (16 to 256
+  groups, `N` 576 to 3584, `K` 1536 to 7168, balanced and skewed rows) it took
+  0.82 to 0.98 times the time of the stage it replaces, so the bands stop at
+  832 rows per group. At `N` 3648 and 3712 (`N` is a multiple of 64) with `K`
+  2048 to 7168 and at most 32768 rows (1 to 512 groups, 64 to 832 rows per
+  group, balanced, skewed and one-empty rows) it took 0.67 to 1.00 times the
+  time of the stage it replaces, and at 65536 to 147456 rows (128 to 512 groups
+  of 256 to 768 rows) up to 1.037 times in CUDA graphs, so the third band stops
+  at 32768 rows. Both builds accumulate every element's k steps in the same
+  order and give the same bits.
 - `dgrad` swapped-tail band of `sm_100a`: one band at `K` 4096 and `N` 576 to
   1024 with 257 to 385 rows per group, replacing the posted twins of
   `main_wide` (`N` below 1024) and `main_wide_ts22` (`N` 1024). Through both

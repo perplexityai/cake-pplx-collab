@@ -4052,9 +4052,10 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # A data gradient that takes the 256-column tile (main) launches, in its place, the
     # swapped-tail build (main_sw) where a band of swap_tail_bands for its architecture
     # and op holds the call (cake_backend.swapped_tails): its reduction N from
-    # min_reduction to max_reduction, its output width K from min_width to max_width and
-    # at most max_rows_per_group rows per group (sum_m // E), and at least  # O12B(rb)
-    # min_rows_per_group where the band names it, every end included; the  # O12B(rb)
+    # min_reduction to max_reduction, its output width K from min_width to max_width,  # O13D(b3)
+    # at most max_rows_per_group rows per group (sum_m // E), at least  # O12B(rb)
+    # min_rows_per_group where the band names it and, where the band names it, at  # O13D(b3)
+    # most max_rows rows (sum_m), every end included; the  # O13D(b3)
     # call launches in one piece and the route serves main_sw. A call in a band whose
     # wide stage is chosen outside wide_main_bands takes main_sw in place of that stage
     # where the band's stages name it. main_sw is main whose clusters compute the last
@@ -4082,9 +4083,19 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # and at 1024 to 1537 rows per group the posted twin with two head and two tail
     # k steps (main_wide_ts22_pw) was as fast or faster; at 769 to 800 rows per  # O12G(800)
     # group (64 groups, N 1024 to 3584, K 1280 to 7168, balanced and skewed rows)  # O12G(800)
-    # main_sw took 0.87 to 0.99 times the time of the stage it replaces, so the  # O12G(800)
-    # bands stop at 800 rows per group. Every element accumulates its k steps in  # O12G(800)
-    # the order of main, so the bands change no output bit.
+    # main_sw took 0.87 to 0.99 times the time of the stage it replaces. Through the  # O13D(b3)
+    # package on 152-SM sm_103a GPUs (four GPUs on each of four nodes, eager and CUDA  # O13D(b3)
+    # graphs, both packages, 24 rounds, [E] and m_indptr tables), at 801 to 832 rows  # O13D(b3)
+    # per group (16 to 256 groups, N 576 to 3584, K 1536 to 7168, balanced and skewed  # O13D(b3)
+    # rows) main_sw took 0.82 to 0.98 times the time of the stage it replaces, so the  # O13D(b3)
+    # bands stop at 832 rows per group. At N 3648 and 3712 (N is a multiple of 64; the  # O13D(b3)
+    # second band stops at 3584) with K 2048 to 7168 and at most 32768 rows (1 to  # O13D(b3)
+    # 512 groups, 64 to 832 rows per group, balanced, skewed and one-empty rows) it  # O13D(b3)
+    # took 0.67 to 1.00 times the time of the stage it replaces, and at 65536 to  # O13D(b3)
+    # 147456 rows (128 to 512 groups of 256 to 768 rows) up to 1.037 times in CUDA  # O13D(b3)
+    # graphs, so the third band holds N 3648 to 3712 at K 2048 to 7168 up to 32768  # O13D(b3)
+    # rows. Every element accumulates its k steps in the order of main, so the bands  # O13D(b3)
+    # change no output bit.  # O13D(b3)
     "swap_tail_bands": {
         # On sm_100a the band holds data gradients of K 4096 at N 576 to 1024  # O12B(rb)
         # with 257 to 385 rows per group (main_wide below N 1024, main_wide_ts22  # O12B(rb)
@@ -4115,7 +4126,7 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                     "max_reduction": 2624,
                     "min_width": 1280,
                     "max_width": 7168,
-                    "max_rows_per_group": 800,  # O12G(800)
+                    "max_rows_per_group": 832,  # O13D(b3)
                     "stages": ["main_wide"],
                 },
                 {
@@ -4123,9 +4134,18 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                     "max_reduction": 3584,
                     "min_width": 2048,
                     "max_width": 7168,
-                    "max_rows_per_group": 800,  # O12G(800)
+                    "max_rows_per_group": 832,  # O13D(b3)
                     "stages": ["main_wide"],
                 },
+                {  # O13D(b3)
+                    "min_reduction": 3648,  # O13D(b3)
+                    "max_reduction": 3712,  # O13D(b3)
+                    "min_width": 2048,  # O13D(b3)
+                    "max_width": 7168,  # O13D(b3)
+                    "max_rows_per_group": 832,  # O13D(b3)
+                    "max_rows": 32768,  # O13D(b3)
+                    "stages": ["main_wide"],  # O13D(b3)
+                },  # O13D(b3)
             ],
         },
     },

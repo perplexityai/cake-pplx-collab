@@ -266,8 +266,9 @@ stores (``main_stg``) in place of ``main`` where a band of ``staged_main_bands``
 the architecture and op holds the reduction, the call launches in one piece and the
 route serves that stage (:func:`staged_main`); it gives the bits of ``main``.  Else a
 data gradient launches the swapped-tail build (``main_sw``) in place of ``main`` where a
-band of ``swap_tail_bands`` for the architecture holds its reduction, output width and
-rows per group, the call launches in one piece and the route serves that stage, and in
+band of ``swap_tail_bands`` for the architecture holds its reduction, output width,
+rows per group and, where the band names them, rows, the call launches in one piece and
+the route serves that stage, and in
 place of its wide stage where such a band says so (:func:`swapped_tails`); it gives the
 bits of ``main``.  On the
 architectures of
@@ -1771,8 +1772,9 @@ def swapped_tails(
     It does where a band of ``swap_tail_bands`` for ``arch`` and ``op`` holds the call: the
     reduction (``n`` of ``dgrad``) from ``min_reduction`` to ``max_reduction``, the output
     width (``k``) from ``min_width`` to ``max_width``, the rows per group (``sum_m //
-    num_groups``) from ``min_rows_per_group`` to ``max_rows_per_group`` where the band names
-    them (every end included) and, for a wide ``stage``, a band whose ``stages`` name it;
+    num_groups``) from ``min_rows_per_group`` to ``max_rows_per_group`` and the rows
+    (``sum_m``) at most ``max_rows`` where the band names them (every end included) and,
+    for a wide ``stage``, a band whose ``stages`` name it;
     the call launches in one piece (:func:`row_chunked` does not hold for
     ``sum_m`` and the row pitch ``ldc`` of ``out``, the output width when ``ldc`` is None)
     and the route serves ``main_sw`` on ``arch``.  The build is ``main`` whose clusters
@@ -1790,6 +1792,7 @@ def swapped_tails(
             and int(band["min_width"]) <= width <= int(band["max_width"])
             and int(band.get("min_rows_per_group", 0)) <= rows
             and rows <= int(band.get("max_rows_per_group", rows))
+            and sum_m <= int(band.get("max_rows", sum_m))  # O13D(b3)
             and (stage == "main" or stage in band.get("stages", ()))
             for band in c["swap_tail_bands"].get(arch, {}).get(op, ())
         )
