@@ -82,7 +82,7 @@ kernel_cake_mhc_train_fn_split(float* __restrict__ fn, __nv_bfloat16* __restrict
     const int cta_rank = 0;
 
     // === Task calls (declaration order) ===
-    int nk[2];
+    alignas(8) int nk[2];
     if (want_t == 0) {
         nk[0] = bid / 8;
         nk[1] = bid % 8 * 2048 + tid * 8;
@@ -92,14 +92,14 @@ kernel_cake_mhc_train_fn_split(float* __restrict__ fn, __nv_bfloat16* __restrict
     }
     int n = nk[0];
     int k0 = nk[1];
-    float p1[8];
-    float p2[8];
-    float p3[8];
+    alignas(8) float p1[8];
+    alignas(8) float p2[8];
+    alignas(8) float p3[8];
     if (n < 24) {
         long long src = (long long)n * 16384ll + (long long)k0;
         #pragma unroll
         for (int q = 0; q < 2; q++) {
-            float _vec_load_0[4];
+            alignas(8) float _vec_load_0[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(fn + (src + (long long)(4 * q)) + 0);
                 _vec_load_0[0 + 0] = _v4.x;
@@ -133,7 +133,7 @@ kernel_cake_mhc_train_fn_split(float* __restrict__ fn, __nv_bfloat16* __restrict
     }
     if (want_t == 0) {
         long long dst_2_0 = (long long)n * 16384ll + (long long)k0;
-        unsigned int _packed_0[4];
+        alignas(8) unsigned int _packed_0[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(p1[_lp*2 + 0], p1[_lp*2+1 + 0]));
@@ -156,7 +156,7 @@ kernel_cake_mhc_train_fn_split(float* __restrict__ fn, __nv_bfloat16* __restrict
         }
         reinterpret_cast<int4*>(fnp + dst_2_0)[0] = reinterpret_cast<int4*>(_packed_0)[0];
         long long dst_2_1 = (long long)(32 + n) * 16384ll + (long long)k0;
-        unsigned int _packed_1[4];
+        alignas(8) unsigned int _packed_1[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(p2[_lp*2 + 0], p2[_lp*2+1 + 0]));
@@ -179,7 +179,7 @@ kernel_cake_mhc_train_fn_split(float* __restrict__ fn, __nv_bfloat16* __restrict
         }
         reinterpret_cast<int4*>(fnp + dst_2_1)[0] = reinterpret_cast<int4*>(_packed_1)[0];
         long long dst_2_2 = (long long)(64 + n) * 16384ll + (long long)k0;
-        unsigned int _packed_2[4];
+        alignas(8) unsigned int _packed_2[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(p3[_lp*2 + 0], p3[_lp*2+1 + 0]));

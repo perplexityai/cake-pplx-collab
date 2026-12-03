@@ -95,21 +95,21 @@ kernel_cake_mhc_train_fwd_coef__st16_w4_tree__h7168(float* __restrict__ spart, f
     float sc = ((lane_0 < 4) ? sc0 : ((lane_0 < 8) ? sc1 : sc2));
     float bs = base[n64];
     int kq = ((lane_0 < p_k) ? lane_0 : 0);
-    int tokr[1];
+    alignas(8) int tokr[1];
     long long tcr[1];
-    float s_acc[1];
+    alignas(8) float s_acc[1];
     int tid_2 = (int)tid;
     int n_groups = (T + 3) / 4;
     int nf4 = 24 * p_k;
     int nq4 = p_k;
-    int tin[1];
+    alignas(8) int tin[1];
     #pragma unroll
     for (int j = 0; j < 1; j++) {
         tin[j] = j * 4 + warp_1;
     }
-    float vbuf[12];
-    float qv4[4];
-    float qvl[1];
+    alignas(8) float vbuf[12];
+    alignas(8) float qv4[4];
+    alignas(8) float qvl[1];
     int g0 = (int)bid;
     if (p_k <= 16) {
         long long sl_row_a = (long long)g0 * 4ll;
@@ -158,7 +158,7 @@ kernel_cake_mhc_train_fwd_coef__st16_w4_tree__h7168(float* __restrict__ spart, f
             qv4[0 + 3] = _v4.w;
         }
     }
-    int it[1];
+    alignas(8) int it[1];
     it[0] = 0;
     int g_stop = g0 + 1;
     #pragma unroll 1
@@ -215,9 +215,9 @@ kernel_cake_mhc_train_fwd_coef__st16_w4_tree__h7168(float* __restrict__ spart, f
                 qvl[j_5] = ((lane_0 < p_k) ? ql_1 : 0.0f);
             }
         }
-        float rr[1];
-        float zz[1];
-        float cc[1];
+        alignas(8) float rr[1];
+        alignas(8) float zz[1];
+        alignas(8) float cc[1];
         float _warp_reduce_7 = qvl[0];
         #pragma unroll
         for (int offset = 16; offset > 0; offset >>= 1)

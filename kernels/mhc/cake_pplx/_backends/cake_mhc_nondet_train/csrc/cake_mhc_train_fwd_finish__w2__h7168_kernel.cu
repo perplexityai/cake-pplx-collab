@@ -105,7 +105,7 @@ kernel_cake_mhc_train_fwd_finish__w2__h7168(__nv_bfloat16* __restrict__ x, __nv_
             long long xbase = row64 * 28672ll + colb;
             long long bbase = row64 * 7168ll + colb;
             long long sbase = row64 * 64ll + 28ll;
-            float coef[24];
+            alignas(8) float coef[24];
             #pragma unroll
             for (int q = 0; q < 6; q++) {
                 {
@@ -116,7 +116,7 @@ kernel_cake_mhc_train_fwd_finish__w2__h7168(__nv_bfloat16* __restrict__ x, __nv_
                     coef[4 * q + 3] = _v4.w;
                 }
             }
-            unsigned int cache[80];
+            alignas(8) unsigned int cache[80];
             #pragma unroll
             for (int v = 0; v < 2; v++) {
                 {
@@ -138,7 +138,7 @@ kernel_cake_mhc_train_fwd_finish__w2__h7168(__nv_bfloat16* __restrict__ x, __nv_
             for (int j = 0; j < 4; j++) {
                 #pragma unroll
                 for (int v_2 = 0; v_2 < 2; v_2++) {
-                    unsigned int yw[8];
+                    alignas(8) unsigned int yw[8];
                     #pragma unroll
                     for (int k = 0; k < 8; k++) {
                         float _cvt_f32_bf16_4;

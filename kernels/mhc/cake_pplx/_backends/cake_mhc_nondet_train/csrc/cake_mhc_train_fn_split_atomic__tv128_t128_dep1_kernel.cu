@@ -87,15 +87,15 @@ kernel_cake_mhc_train_fn_split_atomic__tv128_t128_dep1(float* __restrict__ fn, _
     int warp_1 = tid / 32;
     int n = lane_1 % 4 * 8;
     int k0 = (bid * 4 + warp_1) * 8 + lane_1 / 4;
-    float x[8];
-    float p1[8];
-    float p2[8];
-    float p3[8];
+    alignas(8) float x[8];
+    alignas(8) float p1[8];
+    alignas(8) float p2[8];
+    alignas(8) float p3[8];
     if (n < 24) {
         long long src = (long long)n * 16384ll + (long long)k0;
         #pragma unroll
         for (int j = 0; j < 8; j++) {
-            float _vec_load_0[1];
+            alignas(8) float _vec_load_0[1];
             {
                 _vec_load_0[0] = *reinterpret_cast<const float*>(fn + (src + (long long)(j * 16384)) + 0);
             }
@@ -132,7 +132,7 @@ kernel_cake_mhc_train_fn_split_atomic__tv128_t128_dep1(float* __restrict__ fn, _
         }
     }
     long long dst_0 = (long long)k0 * 32ll + (long long)n;
-    unsigned int _packed_0[4];
+    alignas(8) unsigned int _packed_0[4];
     #pragma unroll
     for (int _lp = 0; _lp < 1; _lp++) {
         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(p1[_lp*2 + 0], p1[_lp*2+1 + 0]));
@@ -155,7 +155,7 @@ kernel_cake_mhc_train_fn_split_atomic__tv128_t128_dep1(float* __restrict__ fn, _
     }
     reinterpret_cast<int4*>(fnTp + dst_0)[0] = reinterpret_cast<int4*>(_packed_0)[0];
     long long dst_1 = (16384ll + (long long)k0) * 32ll + (long long)n;
-    unsigned int _packed_1[4];
+    alignas(8) unsigned int _packed_1[4];
     #pragma unroll
     for (int _lp = 0; _lp < 1; _lp++) {
         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(p2[_lp*2 + 0], p2[_lp*2+1 + 0]));
@@ -178,7 +178,7 @@ kernel_cake_mhc_train_fn_split_atomic__tv128_t128_dep1(float* __restrict__ fn, _
     }
     reinterpret_cast<int4*>(fnTp + dst_1)[0] = reinterpret_cast<int4*>(_packed_1)[0];
     long long dst_2 = (32768ll + (long long)k0) * 32ll + (long long)n;
-    unsigned int _packed_2[4];
+    alignas(8) unsigned int _packed_2[4];
     #pragma unroll
     for (int _lp = 0; _lp < 1; _lp++) {
         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(p3[_lp*2 + 0], p3[_lp*2+1 + 0]));

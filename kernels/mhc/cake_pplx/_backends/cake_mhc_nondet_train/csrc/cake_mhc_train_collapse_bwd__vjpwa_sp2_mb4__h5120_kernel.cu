@@ -110,7 +110,7 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
     unsigned int wst = stage_addr + (unsigned int)(warp_0 * 3840);
     long long wcol = (long long)(warp_0 * 640) + (long long)(lane_1 * 8);
     unsigned int own_b = (unsigned int)(lane_1 * 20 * 2);
-    int gi[1];
+    alignas(8) int gi[1];
     gi[0] = 0;
     #pragma unroll 1
     for (int item = bid; item < T * 2; item += num_bids) {
@@ -118,13 +118,13 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
         int s0 = (item & 1) * 2;
         long long t64 = (long long)row;
         int cur_base = (gi[0] & 1) * 32;
-        float pin[2];
+        alignas(8) float pin[2];
         {
             float2 _v2_0 = *reinterpret_cast<const float2*>(pre_in + (t64 * 4ll + (long long)s0) + 0);
             pin[0] = _v2_0.x;
             pin[0 + 1] = _v2_0.y;
         }
-        float du_row[20];
+        alignas(8) float du_row[20];
         asm volatile(
             "{\n\t"
             ".reg .pred p;\n\t"
@@ -192,11 +192,11 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
         asm volatile("cp.async.commit_group;");
         asm volatile("cp.async.wait_group 1;");
         if (lane_1 < 80) {
-            unsigned int dwa_0[4];
+            alignas(8) unsigned int dwa_0[4];
             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&dwa_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_0[(0) + 3]))
                 : "r"(wst + (unsigned int)(2560 + 16 * lane_1)));
-            float dua_0[8];
+            alignas(8) float dua_0[8];
             dua_0[0] = __uint_as_float(dwa_0[0] << 16);
             dua_0[1] = __uint_as_float(dwa_0[0] & 4294901760u);
             dua_0[2] = __uint_as_float(dwa_0[1] << 16);
@@ -205,13 +205,13 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
             dua_0[5] = __uint_as_float(dwa_0[2] & 4294901760u);
             dua_0[6] = __uint_as_float(dwa_0[3] << 16);
             dua_0[7] = __uint_as_float(dwa_0[3] & 4294901760u);
-            unsigned int dw4_0[4];
+            alignas(8) unsigned int dw4_0[4];
             dw4_0[0] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_0[0]), mul_f32_rn_noftz(pin[0], dua_0[1]))));
             dw4_0[1] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_0[2]), mul_f32_rn_noftz(pin[0], dua_0[3]))));
             dw4_0[2] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_0[4]), mul_f32_rn_noftz(pin[0], dua_0[5]))));
             dw4_0[3] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_0[6]), mul_f32_rn_noftz(pin[0], dua_0[7]))));
             reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(dx + ((t64 * 4ll + (long long)s0) * 5120ll + wcol)))[0] = reinterpret_cast<int4*>(dw4_0)[0];
-            unsigned int dw4_1[4];
+            alignas(8) unsigned int dw4_1[4];
             dw4_1[0] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_0[0]), mul_f32_rn_noftz(pin[1], dua_0[1]))));
             dw4_1[1] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_0[2]), mul_f32_rn_noftz(pin[1], dua_0[3]))));
             dw4_1[2] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_0[4]), mul_f32_rn_noftz(pin[1], dua_0[5]))));
@@ -219,11 +219,11 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
             reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(dx + ((t64 * 4ll + (long long)(s0 + 1)) * 5120ll + wcol)))[0] = reinterpret_cast<int4*>(dw4_1)[0];
         }
         if (lane_1 + 32 < 80) {
-            unsigned int dwa_1[4];
+            alignas(8) unsigned int dwa_1[4];
             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&dwa_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_1[(0) + 3]))
                 : "r"(wst + (unsigned int)(3072 + 16 * lane_1)));
-            float dua_1[8];
+            alignas(8) float dua_1[8];
             dua_1[0] = __uint_as_float(dwa_1[0] << 16);
             dua_1[1] = __uint_as_float(dwa_1[0] & 4294901760u);
             dua_1[2] = __uint_as_float(dwa_1[1] << 16);
@@ -232,13 +232,13 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
             dua_1[5] = __uint_as_float(dwa_1[2] & 4294901760u);
             dua_1[6] = __uint_as_float(dwa_1[3] << 16);
             dua_1[7] = __uint_as_float(dwa_1[3] & 4294901760u);
-            unsigned int dw4_2[4];
+            alignas(8) unsigned int dw4_2[4];
             dw4_2[0] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_1[0]), mul_f32_rn_noftz(pin[0], dua_1[1]))));
             dw4_2[1] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_1[2]), mul_f32_rn_noftz(pin[0], dua_1[3]))));
             dw4_2[2] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_1[4]), mul_f32_rn_noftz(pin[0], dua_1[5]))));
             dw4_2[3] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_1[6]), mul_f32_rn_noftz(pin[0], dua_1[7]))));
             reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(dx + ((t64 * 4ll + (long long)s0) * 5120ll + wcol + 256ll)))[0] = reinterpret_cast<int4*>(dw4_2)[0];
-            unsigned int dw4_3[4];
+            alignas(8) unsigned int dw4_3[4];
             dw4_3[0] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_1[0]), mul_f32_rn_noftz(pin[1], dua_1[1]))));
             dw4_3[1] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_1[2]), mul_f32_rn_noftz(pin[1], dua_1[3]))));
             dw4_3[2] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_1[4]), mul_f32_rn_noftz(pin[1], dua_1[5]))));
@@ -246,11 +246,11 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
             reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(dx + ((t64 * 4ll + (long long)(s0 + 1)) * 5120ll + wcol + 256ll)))[0] = reinterpret_cast<int4*>(dw4_3)[0];
         }
         if (lane_1 + 64 < 80) {
-            unsigned int dwa_2[4];
+            alignas(8) unsigned int dwa_2[4];
             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&dwa_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&dwa_2[(0) + 3]))
                 : "r"(wst + (unsigned int)(3584 + 16 * lane_1)));
-            float dua_2[8];
+            alignas(8) float dua_2[8];
             dua_2[0] = __uint_as_float(dwa_2[0] << 16);
             dua_2[1] = __uint_as_float(dwa_2[0] & 4294901760u);
             dua_2[2] = __uint_as_float(dwa_2[1] << 16);
@@ -259,13 +259,13 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
             dua_2[5] = __uint_as_float(dwa_2[2] & 4294901760u);
             dua_2[6] = __uint_as_float(dwa_2[3] << 16);
             dua_2[7] = __uint_as_float(dwa_2[3] & 4294901760u);
-            unsigned int dw4_4[4];
+            alignas(8) unsigned int dw4_4[4];
             dw4_4[0] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_2[0]), mul_f32_rn_noftz(pin[0], dua_2[1]))));
             dw4_4[1] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_2[2]), mul_f32_rn_noftz(pin[0], dua_2[3]))));
             dw4_4[2] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_2[4]), mul_f32_rn_noftz(pin[0], dua_2[5]))));
             dw4_4[3] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[0], dua_2[6]), mul_f32_rn_noftz(pin[0], dua_2[7]))));
             reinterpret_cast<int4*>(reinterpret_cast<unsigned int*>(dx + ((t64 * 4ll + (long long)s0) * 5120ll + wcol + 512ll)))[0] = reinterpret_cast<int4*>(dw4_4)[0];
-            unsigned int dw4_5[4];
+            alignas(8) unsigned int dw4_5[4];
             dw4_5[0] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_2[0]), mul_f32_rn_noftz(pin[1], dua_2[1]))));
             dw4_5[1] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_2[2]), mul_f32_rn_noftz(pin[1], dua_2[3]))));
             dw4_5[2] = __as_u32(__float22bfloat162_rn(make_float2(mul_f32_rn_noftz(pin[1], dua_2[4]), mul_f32_rn_noftz(pin[1], dua_2[5]))));
@@ -274,7 +274,7 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
         }
         asm volatile("cp.async.wait_group 0;");
         __syncwarp();
-        unsigned int own[10];
+        alignas(8) unsigned int own[10];
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&own[0])), "=r"(*reinterpret_cast<uint32_t*>(&own[(0) + 1]))
             : "r"(wst + 2560 + own_b + 0));
@@ -310,9 +310,9 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
         du_row[17] = __uint_as_float(own[8] & 4294901760u);
         du_row[18] = __uint_as_float(own[9] << 16);
         du_row[19] = __uint_as_float(own[9] & 4294901760u);
-        float dots_p[2];
-        float x_row[20];
-        unsigned int ownx_0[10];
+        alignas(8) float dots_p[2];
+        alignas(8) float x_row[20];
+        alignas(8) unsigned int ownx_0[10];
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ownx_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&ownx_0[(0) + 1]))
             : "r"(wst + 0 + own_b + 0));
@@ -406,7 +406,7 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
         float _fma_19;
         asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_19) : "f"(x_row[19]), "f"(du_row[19]), "f"(dots_p[0]));
         dots_p[0] = _fma_19;
-        unsigned int ownx_1[10];
+        alignas(8) unsigned int ownx_1[10];
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ownx_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&ownx_1[(0) + 1]))
             : "r"(wst + 1280 + own_b + 0));
@@ -524,7 +524,7 @@ kernel_cake_mhc_train_collapse_bwd__vjpwa_sp2_mb4__h5120(__nv_bfloat16* __restri
         }
         __syncthreads();
         if (warp_0 == 0) {
-            float dp[1];
+            alignas(8) float dp[1];
             dp[0] = dpre_part[cur_base + lcs];
             float _add_44;
             asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_44) : "f"(dp[0]), "f"(dpre_part[cur_base + 4 + lcs]));
