@@ -447,7 +447,12 @@ runs) chose the fused band of an FP32 weight gradient (the comment of
 measurement against 0.2.20 on the same GPU (B200, GB300; two runs) where no
 op whose programs differ from 0.2.20's was slower than 0.2.20's beyond
 noise, closing calls where 0.2.20 was slower than the deterministic package
-(the comments of the forward tables of ``cake_jit``).
+(the comments of the forward tables of ``cake_jit``).  The release
+measurement of 0.2.21 against 0.2.20 (the same GPUs and protocol, two runs)
+then put 0.2.20's program back in the rows per SM where such an op (the
+forward, or the checkpointed step with either weight gradient) was slower
+than 0.2.20's beyond noise in both runs; a band keeps its program where such
+an op was slower in one run only.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)

@@ -857,7 +857,9 @@ def test_no_call_alerts_under_deterministic_algorithms(
     want = []
     for rows, _, name, layout in calls:
         if layout == "flat":
-            fwd = loader.module_for_rows(arch, "fwd", rows, sms)
+            fwd = loader.module_for_rows(
+                arch, "fwd", rows, sms, layout=loader.PACKED_CONT_LAYOUT
+            )
         else:
             fwd = suite._made_forward_module(rows, 1, layout)
         want += [fwd, name]
@@ -921,7 +923,9 @@ def test_nondet_entry_points_run_this_package(
     arch = loader.device_arch(torch.cuda.current_device())
     sms = _sm_count()
     modules = [
-        loader.module_for_rows(arch, "fwd", T * H, sms),
+        loader.module_for_rows(
+            arch, "fwd", T * H, sms, layout=loader.PACKED_CONT_LAYOUT
+        ),
         loader.module_for_rows(arch, "bwd_bf16", T * H, sms),
     ]
 
@@ -2085,7 +2089,8 @@ V0221_TOKENLESS: dict[int, set] = {
         ("sm_100a", "x_sliced", 16, 594, 600),
         ("sm_103a", "both_sliced", 4, 620, 623),
         ("sm_103a", "both_sliced", 16, 619, 623),
-        ("sm_103a", "padded", 16, 615, 619),
+        ("sm_103a", "padded", 4, 616, 619),
+        ("sm_103a", "padded", 16, 616, 618),
         ("sm_103a", "padded", 16, 620, 623),
         ("sm_103a", "projection", 16, 615, 623),
         ("sm_103a", "projw4", 16, 615, 623),
@@ -2095,6 +2100,7 @@ V0221_TOKENLESS: dict[int, set] = {
     2: {
         ("sm_100a", "padded", 4, 2000, 2001),
         ("sm_103a", "both_sliced", 16, 619, 623),
+        ("sm_103a", "padded", 16, 616, 618),
         ("sm_103a", "padded", 16, 620, 623),
         ("sm_103a", "x_sliced", 16, 620, 623),
     },
@@ -2781,7 +2787,7 @@ V0221_CUTS = {
         (2051, "fwd_layout_pipe", "fwd_layout_znp2_pipe"),
         (2375, "fwd_layout_znp2_pipe", "fwd"),
         (2530, "fwd", "fwd_layout_znp2_pipe"),
-        (3500, "fwd_layout_znp2_pipe", "fwd"),
+        (3499, "fwd_layout_znp2_pipe", "fwd"),
     ),
     ("sm_100a", loader.SLICED_HEADS_PAD_LO_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
@@ -2819,15 +2825,16 @@ V0221_CUTS = {
         (594, "fwd_xlong", "fwd_layout_pipe"),
         (600, "fwd_layout_pipe", "fwd_layout_pipe"),
         (2000, "fwd_layout_pipe", "fwd_layout_pipe"),
-        (2051, "fwd_layout_pipe", "fwd_layout_znp2_pipe"),
-        (4500, "fwd_layout_znp2_pipe", "fwd"),
+        (2050, "fwd_layout_pipe", "fwd"),
+        (2051, "fwd", "fwd_layout_znp2_pipe"),
+        (3999, "fwd_layout_znp2_pipe", "fwd"),
     ),
     ("sm_100a", loader.BCASTH_LO_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (140, "fwd_mid", "fwd_long"),
         (400, "fwd_long", "fwd_xlong"),
         (700, "fwd_xlong", "fwd"),
-        (975, "fwd", "fwd_layout_pipe"),
+        (976, "fwd", "fwd_layout_pipe"),
         (1000, "fwd_layout_pipe", "fwd"),
         (1050, "fwd", "fwd_layout_pipe"),
         (1199, "fwd_layout_pipe", "fwd_layout_pipe"),
@@ -2898,10 +2905,10 @@ V0221_CUTS = {
         (12, "fwd_short", "fwd_mid"),
         (140, "fwd_mid", "fwd_long"),
         (400, "fwd_long", "fwd_xlong"),
-        (574, "fwd_xlong", "fwd_layout_pipe"),
+        (575, "fwd_xlong", "fwd_layout_pipe"),
         (700, "fwd_layout_pipe", "fwd_layout_pipe"),
         (1500, "fwd_layout_pipe", "fwd_layout_pipe"),
-        (1781, "fwd_layout_pipe", "fwd"),
+        (1780, "fwd_layout_pipe", "fwd"),
     ),
     ("sm_103a", loader.PACKED_CONT_LAYOUT): (
         (12, "fwd_l32_tiny", "fwd_tiny"),
@@ -2930,7 +2937,7 @@ V0221_CUTS = {
         (624, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (627, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (2000, "fwd_layout_flush_pipe", "fwd_layout_znp2_pipe"),
-        (2375, "fwd_layout_znp2_pipe", "fwd"),
+        (2374, "fwd_layout_znp2_pipe", "fwd"),
         (2780, "fwd", "fwd_layout_znp2_pipe"),
         (3500, "fwd_layout_znp2_pipe", "fwd"),
     ),
@@ -2945,8 +2952,8 @@ V0221_CUTS = {
         (2000, "fwd_layout_flush_pipe", "fwd_layout_znp2_pipe"),
         (2125, "fwd_layout_znp2_pipe", "fwd"),
         (2780, "fwd", "fwd_layout_znp2_pipe"),
-        (3500, "fwd_layout_znp2_pipe", "fwd"),
-        (5500, "fwd", "fwd_layout_znp2_pipe"),
+        (3499, "fwd_layout_znp2_pipe", "fwd"),
+        (5501, "fwd", "fwd_layout_znp2_pipe"),
         (6000, "fwd_layout_znp2_pipe", "fwd"),
     ),
     ("sm_103a", loader.PROJECTION_W4_LO_LAYOUT): (
@@ -2962,14 +2969,15 @@ V0221_CUTS = {
     ("sm_103a", loader.PROJECTION_W4_HI_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
-        (590, "fwd_xlong", "fwd_layout_pipe"),
-        (605, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (591, "fwd_xlong", "fwd_layout_pipe"),
+        (604, "fwd_layout_pipe", "fwd_xlong"),
+        (606, "fwd_xlong", "fwd_layout_flush_pipe"),
         (615, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (623, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (624, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (627, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (2000, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
-        (2125, "fwd_layout_pipe", "fwd"),
+        (2124, "fwd_layout_pipe", "fwd"),
     ),
     ("sm_103a", loader.SLICED_W4_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
@@ -2990,7 +2998,7 @@ V0221_CUTS = {
     ("sm_103a", loader.SLICED_HEADS_XS_LO_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
-        (590, "fwd_xlong", "fwd_layout_pipe"),
+        (591, "fwd_xlong", "fwd_layout_pipe"),
         (620, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (623, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (630, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
@@ -3003,7 +3011,7 @@ V0221_CUTS = {
     ("sm_103a", loader.SLICED_HEADS_XS_HI_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
-        (590, "fwd_xlong", "fwd_layout_pipe"),
+        (591, "fwd_xlong", "fwd_layout_pipe"),
         (620, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (623, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (630, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
@@ -3016,7 +3024,7 @@ V0221_CUTS = {
     ("sm_103a", loader.SLICED_HEADS_PAD_LO_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
-        (615, "fwd_xlong", "fwd_layout_pipe"),
+        (616, "fwd_xlong", "fwd_layout_pipe"),
         (619, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (623, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (630, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
@@ -3029,17 +3037,20 @@ V0221_CUTS = {
     ("sm_103a", loader.SLICED_HEADS_PAD_HI_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
-        (615, "fwd_xlong", "fwd_layout_pipe"),
-        (619, "fwd_layout_pipe", "fwd_xlong"),
+        (616, "fwd_xlong", "fwd_layout_pipe"),
+        (618, "fwd_layout_pipe", "fwd_xlong"),
         (620, "fwd_xlong", "fwd_layout_flush_pipe"),
         (623, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (630, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (900, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (1170, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1850, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
-        (1925, "fwd_layout_pipe", "fwd_layout_znp2_pipe"),
+        (1924, "fwd_layout_pipe", "fwd"),
+        (1925, "fwd", "fwd_layout_znp2_pipe"),
         (2125, "fwd_layout_znp2_pipe", "fwd"),
         (2530, "fwd", "fwd_layout_znp2_pipe"),
+        (2560, "fwd_layout_znp2_pipe", "fwd"),
+        (2561, "fwd", "fwd_layout_znp2_pipe"),
         (3462, "fwd_layout_znp2_pipe", "fwd"),
         (6000, "fwd", "fwd_layout_znp2_pipe"),
     ),
@@ -3066,7 +3077,8 @@ V0221_CUTS = {
         (900, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (1170, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1850, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
-        (1925, "fwd_layout_pipe", "fwd_layout_znp2_pipe"),
+        (1924, "fwd_layout_pipe", "fwd"),
+        (1925, "fwd", "fwd_layout_znp2_pipe"),
         (2125, "fwd_layout_znp2_pipe", "fwd"),
         (2780, "fwd", "fwd_layout_znp2_pipe"),
         (3462, "fwd_layout_znp2_pipe", "fwd"),
@@ -3090,8 +3102,11 @@ V0221_CUTS = {
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
         (619, "fwd_xlong", "fwd_layout_pipe"),
-        (680, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
-        (1220, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (680, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (681, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (699, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (700, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1219, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (1400, "fwd_layout_pipe", "fwd_layout_pipe"),
         (1425, "fwd_layout_pipe", "fwd"),
     ),
@@ -3100,13 +3115,15 @@ V0221_CUTS = {
         (250, "fwd_mid", "fwd_xlong"),
         (619, "fwd_xlong", "fwd_layout_pipe"),
         (680, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1099, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (1100, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1220, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
         (1400, "fwd_layout_pipe", "fwd_layout_pipe"),
         (1425, "fwd_layout_pipe", "fwd"),
         (1475, "fwd", "fwd_layout_pipe"),
         (1737, "fwd_layout_pipe", "fwd"),
         (1987, "fwd", "fwd_layout_pipe"),
-        (2125, "fwd_layout_pipe", "fwd"),
+        (2124, "fwd_layout_pipe", "fwd"),
         (5500, "fwd", "fwd_layout_znp2_pipe"),
         (6000, "fwd_layout_znp2_pipe", "fwd_layout_xef_pipe"),
     ),
@@ -3125,14 +3142,14 @@ V0221_CUTS = {
         (250, "fwd_mid", "fwd_xlong"),
         (700, "fwd_xlong", "fwd"),
         (950, "fwd", "fwd_layout_pipe"),
-        (1175, "fwd_layout_pipe", "fwd"),
+        (1174, "fwd_layout_pipe", "fwd"),
     ),
     ("sm_103a", loader.HEAD_MAJOR_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
         (700, "fwd_xlong", "fwd"),
         (725, "fwd", "fwd_layout_pipe"),
-        (1175, "fwd_layout_pipe", "fwd"),
+        (1174, "fwd_layout_pipe", "fwd"),
     ),
     ("sm_103a", loader.PADH_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
@@ -3140,7 +3157,7 @@ V0221_CUTS = {
         (619, "fwd_xlong", "fwd_layout_pipe"),
         (639, "fwd_layout_pipe", "fwd_layout_pipe"),
         (1500, "fwd_layout_pipe", "fwd_layout_pipe"),
-        (1750, "fwd_layout_pipe", "fwd"),
+        (1749, "fwd_layout_pipe", "fwd"),
     ),
     ("sm_103a", loader.SLICED_FEW_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
@@ -3153,7 +3170,7 @@ V0221_CUTS = {
     ("sm_103a", loader.SLICED_FEW3_LAYOUT): (
         (12, "fwd_short", "fwd_mid"),
         (250, "fwd_mid", "fwd_xlong"),
-        (565, "fwd_xlong", "fwd_layout_pipe"),
+        (566, "fwd_xlong", "fwd_layout_pipe"),
         (639, "fwd_layout_pipe", "fwd_layout_pipe"),
         (1600, "fwd_layout_pipe", "fwd_layout_pipe"),
         (1675, "fwd_layout_pipe", "fwd"),
@@ -3557,7 +3574,11 @@ def test_forward_of_inputs_broadcast_over_tokens_runs_the_forward_of_other_layou
     arch = loader.device_arch(torch.cuda.current_device())
     rows = tokens * heads
     linear = _linear_forwards(arch)
-    if loader.module_for_rows(arch, "fwd", rows, sms) not in linear:
+    # contiguous rows of the same count run the table of their packed class
+    contiguous = loader.module_for_rows(
+        arch, "fwd", rows, sms, layout=loader.PACKED_CONT_LAYOUT
+    )
+    if contiguous not in linear:
         pytest.skip(f"{rows} rows on {sms} SMs: packed rows run no such program")
     name = loader.module_for_rows(arch, "fwd", rows, sms, packed=False)
     assert name not in linear, (arch, rows, name)

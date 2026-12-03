@@ -4081,8 +4081,13 @@ STRIDED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # by a measurement against 0.2.20 on the same GPU (B200, GB300; two runs)
 # where no op whose programs differ from 0.2.20's was slower than 0.2.20's
 # beyond noise, closing calls where 0.2.20 was slower than the deterministic
-# package.  Past the last pipelined band the plain forward runs.  Host plan
-# only, as the other tables.
+# package.  The release measurement of 0.2.21 against 0.2.20 (the same GPUs
+# and protocol, two runs) then put 0.2.20's program back in the rows per SM
+# where such an op (the forward, or the checkpointed step with either weight
+# gradient) was slower than 0.2.20's beyond noise in both runs; the comment of
+# each table that runs those rows names them and the ops.  A band keeps its
+# program where such an op was slower in one run only.  Past the last
+# pipelined band the plain forward runs.  Host plan only, as the other tables.
 PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4131,13 +4136,21 @@ PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # past it head-major rows run the bands of ``STRIDED_FORWARD_BANDS`` (the mid
 # forward up to 480, the plain forward past it), the programs of 0.2.16.  Host
 # plan only, as the other tables.
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (1174, 1175] (0.2.20's
+# ``fwd``: the checkpointed step with a BF16 weight gradient of head-major rows
+# of 16 heads at 1174.95 rows per SM took 1.0056 and 1.0054 of 0.2.20's time;
+# the checkpointed step with a BF16 weight gradient of head-major rows of 4
+# heads at 1175.00 rows per SM took 1.0091 and 1.0097 of 0.2.20's time).
 HEAD_MAJOR_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (700, "fwd_xlong"),
         (725, "fwd"),
-        (1175, "fwd_layout_pipe"),
+        (1174, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
@@ -4390,19 +4403,33 @@ SLICED_FEW_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
 # (:func:`forward_class`) run their own table where it has the architecture.
 # Host plan only, as the other tables.
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_100a in (574, 575] (0.2.20's
+# ``fwd_xlong``: the checkpointed step with a BF16 weight gradient of ``x`` and
+# ``z`` both sliced of 3 heads at 574.01 rows per SM took 1.0205 and 1.0197 of
+# 0.2.20's time) and (1780, 1781] (0.2.20's ``fwd``: the checkpointed step with
+# a BF16 weight gradient of ``x`` and ``z`` both sliced of 3 heads at 1780.99
+# rows per SM took 1.0070 and 1.0080 of 0.2.20's time; the checkpointed step
+# with an FP32 weight gradient of ``x`` and ``z`` both sliced of 3 heads at
+# 1780.99 rows per SM took 1.0053 and 1.0059 of 0.2.20's time); on sm_103a in
+# (565, 566] (0.2.20's ``fwd_xlong``: the checkpointed step with a BF16 weight
+# gradient of ``x`` and ``z`` both sliced of 3 heads at 565.01 rows per SM took
+# 1.0337 and 1.0345 of 0.2.20's time).
 SLICED_FEW3_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (574, "fwd_xlong"),
-        (1781, "fwd_layout_pipe"),
+        (575, "fwd_xlong"),
+        (1780, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (565, "fwd_xlong"),
+        (566, "fwd_xlong"),
         (1675, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -4520,13 +4547,27 @@ BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
 # (:func:`forward_class`) run their own table where it has the architecture.
 # Host plan only, as the other tables.
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (680, 681] (0.2.20's
+# ``fwd_layout_pipe``: the checkpointed step with a BF16 weight gradient of
+# head-major ``x`` beside a sliced ``z`` of 2 heads at 681.00 rows per SM took
+# 1.0052 and 1.0065 of 0.2.20's time), (699, 700] (0.2.20's
+# ``fwd_layout_pipe``: the forward of head-major ``x`` beside a sliced ``z`` of
+# 2 heads at 700.00 rows per SM took 1.0021 and 1.0024 of 0.2.20's time) and
+# (1219, 1220] (0.2.20's ``fwd_layout_pipe``: the forward of head-major ``x``
+# beside a sliced ``z`` of 3 heads at 1219.99 rows per SM took 1.0034 and
+# 1.0027 of 0.2.20's time).
 MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (619, "fwd_xlong"),
-        (680, "fwd_layout_pipe"),
-        (1220, "fwd_layout_flush_pipe"),
+        (681, "fwd_layout_pipe"),
+        (699, "fwd_layout_flush_pipe"),
+        (700, "fwd_layout_pipe"),
+        (1219, "fwd_layout_flush_pipe"),
         (1425, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -4555,12 +4596,22 @@ MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
 # (:func:`forward_class`) run their own table where it has the architecture.
 # Host plan only, as the other tables.
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (1749, 1750] (0.2.20's
+# ``fwd``: the checkpointed step with a BF16 weight gradient of padded heads of
+# 4 heads at 1750.00 rows per SM took 1.0074 and 1.0065 of 0.2.20's time; the
+# checkpointed step with an FP32 weight gradient of padded heads of 4 heads at
+# 1750.00 rows per SM took 1.0079 and 1.0058 of 0.2.20's time; the checkpointed
+# step with a BF16 weight gradient of padded heads of 16 heads at 1750.00 rows
+# per SM took 1.0044 and 1.0063 of 0.2.20's time).
 PADH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (619, "fwd_xlong"),
-        (1750, "fwd_layout_pipe"),
+        (1749, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -4647,6 +4698,13 @@ PACKED_CONT_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     ),
 }
 PACKED_BCAST_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (2374, 2375] (0.2.20's
+# ``fwd``: the checkpointed step with an FP32 weight gradient of a gate sliced
+# from a projection of 4 heads at 2375.00 rows per SM took 1.0029 and 1.0026 of
+# 0.2.20's time).
 PROJECTION_W2_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4668,12 +4726,21 @@ PROJECTION_W2_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = 
         (624, "fwd_layout_flush_pipe"),
         (627, "fwd_layout_pipe"),
         (2000, "fwd_layout_flush_pipe"),
-        (2375, "fwd_layout_znp2_pipe"),
+        (2374, "fwd_layout_znp2_pipe"),
         (2780, "fwd"),
         (3500, "fwd_layout_znp2_pipe"),
         (None, "fwd"),
     ),
 }
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (3499, 3500] (0.2.20's
+# ``fwd``: the checkpointed step with an FP32 weight gradient of a gate sliced
+# from a projection of 16 heads at 3500.00 rows per SM took 1.0012 and 1.0024
+# of 0.2.20's time) and (5500, 5501] (0.2.20's ``fwd``: the checkpointed step
+# with an FP32 weight gradient of a gate sliced from a projection of 16 heads
+# at 5500.11 rows per SM took 1.0011 and 1.0022 of 0.2.20's time).
 PROJECTION_W2_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4699,13 +4766,33 @@ PROJECTION_W2_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = 
         (2000, "fwd_layout_flush_pipe"),
         (2125, "fwd_layout_znp2_pipe"),
         (2780, "fwd"),
-        (3500, "fwd_layout_znp2_pipe"),
-        (5500, "fwd"),
+        (3499, "fwd_layout_znp2_pipe"),
+        (5501, "fwd"),
         (6000, "fwd_layout_znp2_pipe"),
         (None, "fwd"),
     ),
 }
 PROJECTION_W4_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (590, 591] (0.2.20's
+# ``fwd_xlong``: the checkpointed step with a BF16 weight gradient of a gate
+# sliced from a projection four rows wide of 32 heads at 590.11 rows per SM
+# took 1.0126 and 1.0127 of 0.2.20's time), (604, 606] (0.2.20's ``fwd_xlong``:
+# the checkpointed step with a BF16 weight gradient of a gate sliced from a
+# projection four rows wide of 32 heads at 604.84 rows per SM took 1.0086 and
+# 1.0078 of 0.2.20's time; the checkpointed step with a BF16 weight gradient of
+# a gate sliced from a projection four rows wide of 32 heads at 605.05 rows per
+# SM took 1.0114 and 1.0100 of 0.2.20's time) and (2124, 2125] (0.2.20's
+# ``fwd``: the checkpointed step with a BF16 weight gradient of a gate sliced
+# from a projection four rows wide of 32 heads at 2124.84 rows per SM took
+# 1.0024 and 1.0020 of 0.2.20's time; the checkpointed step with a BF16 weight
+# gradient of a gate sliced from a projection four rows wide of 48 heads at
+# 2124.95 rows per SM took 1.0045 and 1.0041 of 0.2.20's time; the checkpointed
+# step with an FP32 weight gradient of a gate sliced from a projection four
+# rows wide of 48 heads at 2124.95 rows per SM took 1.0036 and 1.0036 of
+# 0.2.20's time).
 PROJECTION_W4_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4721,14 +4808,15 @@ PROJECTION_W4_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = 
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (590, "fwd_xlong"),
-        (605, "fwd_layout_pipe"),
+        (591, "fwd_xlong"),
+        (604, "fwd_layout_pipe"),
+        (606, "fwd_xlong"),
         (615, "fwd_layout_flush_pipe"),
         (623, "fwd_layout_pipe"),
         (624, "fwd_layout_flush_pipe"),
         (627, "fwd_layout_pipe"),
         (2000, "fwd_layout_flush_pipe"),
-        (2125, "fwd_layout_pipe"),
+        (2124, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -4754,6 +4842,13 @@ SLICED_REST_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (None, "fwd"),
     ),
 }
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (590, 591] (0.2.20's
+# ``fwd_xlong``: the checkpointed step with a BF16 weight gradient of ``x``
+# sliced beside packed ``z`` of 8 heads at 590.05 rows per SM took 1.0087 and
+# 1.0105 of 0.2.20's time).
 SLICED_HEADS_XS_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4767,7 +4862,7 @@ SLICED_HEADS_XS_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (590, "fwd_xlong"),
+        (591, "fwd_xlong"),
         (620, "fwd_layout_pipe"),
         (623, "fwd_layout_flush_pipe"),
         (630, "fwd_layout_pipe"),
@@ -4779,6 +4874,16 @@ SLICED_HEADS_XS_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
         (None, "fwd"),
     ),
 }
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_100a in (3499, 3500] (0.2.20's
+# ``fwd``: the checkpointed step with a BF16 weight gradient of ``x`` sliced
+# beside packed ``z`` of 32 heads at 3499.89 rows per SM took 1.0024 and 1.0022
+# of 0.2.20's time); on sm_103a in (590, 591] (0.2.20's ``fwd_xlong``: the
+# checkpointed step with a BF16 weight gradient of ``x`` sliced beside packed
+# ``z`` of 16 heads at 590.11 rows per SM took 1.0071 and 1.0100 of 0.2.20's
+# time).
 SLICED_HEADS_XS_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4788,13 +4893,13 @@ SLICED_HEADS_XS_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
         (2051, "fwd_layout_pipe"),
         (2375, "fwd_layout_znp2_pipe"),
         (2530, "fwd"),
-        (3500, "fwd_layout_znp2_pipe"),
+        (3499, "fwd_layout_znp2_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (590, "fwd_xlong"),
+        (591, "fwd_xlong"),
         (620, "fwd_layout_pipe"),
         (623, "fwd_layout_flush_pipe"),
         (630, "fwd_layout_pipe"),
@@ -4806,6 +4911,13 @@ SLICED_HEADS_XS_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
         (None, "fwd"),
     ),
 }
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (615, 616] (0.2.20's
+# ``fwd_xlong``: the checkpointed step with a BF16 weight gradient of padded
+# rows of 8 heads at 615.05 rows per SM took 1.0082 and 1.0116 of 0.2.20's
+# time).
 SLICED_HEADS_PAD_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4820,7 +4932,7 @@ SLICED_HEADS_PAD_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]]
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (615, "fwd_xlong"),
+        (616, "fwd_xlong"),
         (619, "fwd_layout_pipe"),
         (623, "fwd_layout_flush_pipe"),
         (630, "fwd_layout_pipe"),
@@ -4832,6 +4944,20 @@ SLICED_HEADS_PAD_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]]
         (None, "fwd"),
     ),
 }
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (615, 616] (0.2.20's
+# ``fwd_xlong``: the checkpointed step with a BF16 weight gradient of padded
+# rows of 32 heads at 615.16 rows per SM took 1.0110 and 1.0125 of 0.2.20's
+# time), (618, 619] (0.2.20's ``fwd_xlong``: the checkpointed step with a BF16
+# weight gradient of padded rows of 32 heads at 618.95 rows per SM took 1.0082
+# and 1.0077 of 0.2.20's time), (1924, 1925] (0.2.20's ``fwd``: the
+# checkpointed step with a BF16 weight gradient of padded rows of 16 heads at
+# 1924.95 rows per SM took 1.0030 and 1.0028 of 0.2.20's time) and (2560, 2561]
+# (0.2.20's ``fwd``: the checkpointed step with an FP32 weight gradient of
+# padded rows of 16 heads at 2560.95 rows per SM took 1.0084 and 1.0062 of
+# 0.2.20's time).
 SLICED_HEADS_PAD_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4845,17 +4971,20 @@ SLICED_HEADS_PAD_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]]
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (615, "fwd_xlong"),
-        (619, "fwd_layout_pipe"),
+        (616, "fwd_xlong"),
+        (618, "fwd_layout_pipe"),
         (620, "fwd_xlong"),
         (623, "fwd_layout_flush_pipe"),
         (630, "fwd_layout_pipe"),
         (900, "fwd_layout_flush_pipe"),
         (1170, "fwd_layout_pipe"),
         (1850, "fwd_layout_flush_pipe"),
-        (1925, "fwd_layout_pipe"),
+        (1924, "fwd_layout_pipe"),
+        (1925, "fwd"),
         (2125, "fwd_layout_znp2_pipe"),
         (2530, "fwd"),
+        (2560, "fwd_layout_znp2_pipe"),
+        (2561, "fwd"),
         (3462, "fwd_layout_znp2_pipe"),
         (6000, "fwd"),
         (None, "fwd_layout_znp2_pipe"),
@@ -4886,14 +5015,40 @@ SLICED_HEADS_BOTH_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]
         (None, "fwd"),
     ),
 }
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_100a in (2050, 2051] (0.2.20's
+# ``fwd``: the checkpointed step with a BF16 weight gradient of ``x`` and ``z``
+# both sliced of 32 heads at 2050.81 rows per SM took 1.0025 and 1.0035 of
+# 0.2.20's time; the checkpointed step with a BF16 weight gradient of ``x`` and
+# ``z`` both sliced of 16 heads at 2050.92 rows per SM took 1.0033 and 1.0056
+# of 0.2.20's time) and (3999, 4500] (0.2.20's ``fwd``: the checkpointed step
+# with a BF16 weight gradient of ``x`` and ``z`` both sliced of 16 heads at
+# 4000.00 rows per SM took 1.0021 and 1.0027 of 0.2.20's time; the checkpointed
+# step with a BF16 weight gradient of ``x`` and ``z`` both sliced of 32 heads
+# at 4499.89 rows per SM took 1.0016 and 1.0022 of 0.2.20's time; the
+# checkpointed step with a BF16 weight gradient of ``x`` and ``z`` both sliced
+# of 16 heads at 4500.00 rows per SM took 1.0018 and 1.0013 of 0.2.20's time;
+# the checkpointed step with an FP32 weight gradient of ``x`` and ``z`` both
+# sliced of 16 heads at 4500.00 rows per SM took 1.0021 and 1.0026 of 0.2.20's
+# time; the checkpointed step with a BF16 weight gradient of ``x`` and ``z``
+# both sliced of 48 heads at 4500.00 rows per SM took 1.0020 and 1.0024 of
+# 0.2.20's time); on sm_103a in (1924, 1925] (0.2.20's ``fwd``: the
+# checkpointed step with a BF16 weight gradient of ``x`` and ``z`` both sliced
+# of 16 heads at 1924.95 rows per SM took 1.0052 and 1.0059 of 0.2.20's time;
+# the checkpointed step with an FP32 weight gradient of ``x`` and ``z`` both
+# sliced of 16 heads at 1924.95 rows per SM took 1.0039 and 1.0037 of 0.2.20's
+# time).
 SLICED_HEADS_BOTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (594, "fwd_xlong"),
-        (2051, "fwd_layout_pipe"),
-        (4500, "fwd_layout_znp2_pipe"),
+        (2050, "fwd_layout_pipe"),
+        (2051, "fwd"),
+        (3999, "fwd_layout_znp2_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
@@ -4906,7 +5061,8 @@ SLICED_HEADS_BOTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]
         (900, "fwd_layout_flush_pipe"),
         (1170, "fwd_layout_pipe"),
         (1850, "fwd_layout_flush_pipe"),
-        (1925, "fwd_layout_pipe"),
+        (1924, "fwd_layout_pipe"),
+        (1925, "fwd"),
         (2125, "fwd_layout_znp2_pipe"),
         (2780, "fwd"),
         (3462, "fwd_layout_znp2_pipe"),
@@ -4914,13 +5070,22 @@ SLICED_HEADS_BOTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]
         (None, "fwd_layout_znp2_pipe"),
     ),
 }
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_100a in (975, 976] (0.2.20's
+# ``fwd``: the checkpointed step with a BF16 weight gradient of ``x`` of one
+# head broadcast over the heads of 4 heads at 975.03 rows per SM took 1.0039
+# and 1.0061 of 0.2.20's time; the checkpointed step with a BF16 weight
+# gradient of ``x`` of one head broadcast over the heads of 8 heads at 975.03
+# rows per SM took 1.0105 and 1.0103 of 0.2.20's time).
 BCASTH_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (700, "fwd_xlong"),
-        (975, "fwd"),
+        (976, "fwd"),
         (1000, "fwd_layout_pipe"),
         (1050, "fwd"),
         (1600, "fwd_layout_pipe"),
@@ -4942,18 +5107,32 @@ BCASTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     ),
 }
 MIXED_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (1099, 1100] (0.2.20's
+# ``fwd_layout_pipe``: the checkpointed step with a BF16 weight gradient of
+# head-major ``x`` beside a sliced ``z`` of 16 heads at 1100.00 rows per SM
+# took 1.0036 and 1.0033 of 0.2.20's time) and (2124, 2125] (0.2.20's ``fwd``:
+# the checkpointed step with a BF16 weight gradient of head-major ``x`` beside
+# a sliced ``z`` of 32 heads at 2124.84 rows per SM took 1.0042 and 1.0046 of
+# 0.2.20's time; the checkpointed step with a BF16 weight gradient of
+# head-major ``x`` beside a sliced ``z`` of 16 heads at 2124.95 rows per SM
+# took 1.0056 and 1.0039 of 0.2.20's time).
 MIXED_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (619, "fwd_xlong"),
         (680, "fwd_layout_pipe"),
+        (1099, "fwd_layout_flush_pipe"),
+        (1100, "fwd_layout_pipe"),
         (1220, "fwd_layout_flush_pipe"),
         (1425, "fwd_layout_pipe"),
         (1475, "fwd"),
         (1737, "fwd_layout_pipe"),
         (1987, "fwd"),
-        (2125, "fwd_layout_pipe"),
+        (2124, "fwd_layout_pipe"),
         (5500, "fwd"),
         (6000, "fwd_layout_znp2_pipe"),
         (None, "fwd_layout_xef_pipe"),
@@ -4961,13 +5140,20 @@ MIXED_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 }
 STRIDED_BTOK_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
 STRIDED_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {}
+# Version 0.2.21's release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
+# of this table, where an op whose programs differ from 0.2.20's was slower
+# than 0.2.20's beyond noise in both runs: on sm_103a in (1174, 1175] (0.2.20's
+# ``fwd``: the checkpointed step with a BF16 weight gradient of padded
+# head-major planes of 16 heads at 1174.95 rows per SM took 1.0087 and 1.0064
+# of 0.2.20's time).
 STRIDED_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (700, "fwd_xlong"),
         (950, "fwd"),
-        (1175, "fwd_layout_pipe"),
+        (1174, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -5416,8 +5602,9 @@ ALIGNMENT_ELEMENTS = 16
 INT32_MAX = 2**31 - 1
 # The pipelined forwards of packed rows take the offset of an element of row
 # ``n`` as ``n * 128 + column`` in 32-bit arithmetic (the tiny forwards, which
-# read packed rows too, take it in 64-bit arithmetic): ``FORWARD_BANDS``
-# serves fewer rows than this (2**31 // HEAD_DIM), a call of more takes
+# read packed rows too, take it in 64-bit arithmetic): ``FORWARD_BANDS`` and
+# the packed classes' tables (``PACKED_LAYOUT_FORWARD_BANDS``) serve fewer rows
+# than this (2**31 // HEAD_DIM), a call of more takes
 # ``STRIDED_FORWARD_BANDS``.
 PACKED_ROWS = 16777216
 
