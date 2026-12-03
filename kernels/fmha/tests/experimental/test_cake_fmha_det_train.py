@@ -558,21 +558,41 @@ def test_the_sm_103a_route_of_a_measured_call_is_its_measured_route() -> None:
     assert {route for *_, route in SM103A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
 
 
-# One-launch calls on ``sm_103a`` and the record each takes, inside and next to the ``FUSED_LPT_REGION`` pieces:
-# (B, H, Sq, Skv, D, causal, record).
-SM103A_LPT: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
+# Calls on ``sm_103a`` and the record ``fused_record`` gives each (None: the route of ``variant``), inside and next to
+# the ``FUSED_LPT_REGION`` and ``FUSED_LPT_BEYOND`` pieces, measured on GB300: (B, H, Sq, Skv, D, causal, record).
+SM103A_LPT: tuple[tuple[int, int, int, int, int, bool, str | None], ...] = (
     (1, 2, 8192, 4096, 128, False, "bwd_fused_lpt"),  # 192 CTAs, Sq = 2 Skv
     (1, 19, 1024, 256, 128, False, "bwd_fused_lpt"),  # 190 CTAs, Sq = 4 Skv
+    (1, 43, 768, 128, 128, False, "bwd_fused_lpt"),  # 301 CTAs, Sq = 6 Skv
+    (1, 40, 1024, 512, 128, False, "bwd_fused"),  # 480 CTAs, Sq = 2 Skv: measured slower
     (1, 1, 8192, 4096, 128, False, "bwd_fused"),  # 96 CTAs, Sq = 2 Skv: one wave
     (1, 2, 8192, 8192, 128, False, "bwd_fused"),  # 256 CTAs, Sq = Skv
     (1, 3, 4096, 8192, 128, False, "bwd_fused"),  # 288 CTAs, Skv = 2 Sq
     (1, 1, 4096, 8192, 128, False, "bwd_fused_lpt"),  # 96 CTAs, Skv = 2 Sq
+    (1, 12, 512, 1024, 128, False, "bwd_fused"),  # 144 CTAs, Skv = 2 Sq: measured slower
     (1, 4, 4096, 4096, 128, True, "bwd_fused_causal_lpt"),  # 256 CTAs
+    (1, 3, 4096, 4096, 128, True, "bwd_fused_causal_lpt"),  # 192 CTAs
+    (1, 16, 1024, 1024, 128, True, "bwd_fused_causal_lpt"),  # 256 CTAs, S = 1024
+    (1, 64, 256, 256, 128, True, "bwd_fused_causal"),  # 256 CTAs, S = 256
     (1, 2, 4096, 4096, 128, True, "bwd_fused_causal"),  # 128 CTAs
     (1, 4, 4096, 4096, 64, True, "bwd_fused_hd64_causal_lpt"),  # 256 CTAs
+    (1, 48, 1024, 1024, 64, True, "bwd_fused_hd64_causal_lpt"),  # 768 CTAs, S = 1024
+    (1, 64, 256, 256, 64, True, "bwd_fused_hd64_causal"),  # 256 CTAs, S = 256: measured slower
     (1, 2, 4096, 4096, 64, True, "bwd_fused_hd64_causal"),  # 128 CTAs
-    (1, 16, 128, 4096, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 528 CTAs
-    (1, 1, 128, 128, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 2 CTAs
+    (1, 16, 128, 4096, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 528 CTAs, Skv = 32 Sq
+    (1, 19, 256, 768, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 152 CTAs, Skv = 3 Sq
+    (1, 26, 256, 512, 64, False, "bwd_fused_hd64"),  # 156 CTAs, Skv = 2 Sq: measured slower
+    (1, 34, 512, 256, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 204 CTAs, Sq = 2 Skv
+    (1, 15, 768, 512, 64, False, "bwd_fused_hd64"),  # 150 CTAs, Sq = 1.5 Skv: measured slower
+    (1, 9, 1024, 1024, 64, False, "bwd_fused_hd64"),  # 144 CTAs, Sq = Skv: measured slower
+    (1, 1, 128, 128, 64, False, "bwd_fused_hd64"),  # 2 CTAs, Sq = Skv: measured slower
+    (1, 8, 128, 9728, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 616 CTAs outside the region: FUSED_LPT_BEYOND
+    (1, 4, 1024, 8192, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 288 CTAs outside the region, Skv = 8 Sq
+    (1, 32, 128, 4096, 64, False, "bwd_fused_hd64_k3v2_lpt"),  # 1056 CTAs outside the region
+    (1, 33, 128, 4096, 64, False, None),  # 1089 CTAs: above the piece
+    (1, 4, 128, 16512, 64, False, None),  # Skv above 16384
+    (1, 4, 4096, 8192, 64, False, None),  # 384 CTAs outside the region, Skv = 2 Sq
+    (1, 8, 128, 9728, 128, False, None),  # head dimension 128 has no FUSED_LPT_BEYOND piece
 )
 
 
@@ -598,7 +618,10 @@ def test_the_longest_walk_first_record_serves_its_pieces_only() -> None:
                     if got is None:
                         continue
                     ctas = B * H * (Sq // 128 + Skv // 128)
-                    inside = any(lo <= ctas <= hi and Sq >= q * Skv and Skv >= k * Sq for lo, hi, q, k in pieces)
+                    inside = any(
+                        lo <= ctas <= hi and Sq >= least_sq and Sq >= q * Skv and Skv >= k * Sq
+                        for lo, hi, least_sq, q, k in pieces
+                    )
                     assert got == (cake_jit.FUSED_LPT_OF if inside else cake_jit.FUSED_OF)[(D, causal)], (arch, D, B, H, Sq, Skv, causal)
                     count += inside
     assert count > 0
@@ -615,6 +638,35 @@ def test_the_sm_107a_route_of_a_measured_call_is_its_measured_route() -> None:
         got = _route_name("sm_107a", B, H, Sq, Skv, D, causal, VR200_SMS)
         assert got == route, (B, H, Sq, Skv, D, causal, got)
     assert {route for *_, route in SM107A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
+
+
+@pytest.mark.cpu_only
+def test_the_longest_walk_first_record_serves_its_pieces_outside_the_region(monkeypatch) -> None:
+    """A call without the mask outside the one-launch region takes ``FUSED_LPT_OF[(D, False)]`` exactly when it is
+    inside a piece of ``FUSED_LPT_BEYOND[(arch, D)]``; only ``(sm_103a, 64)`` has pieces; the non-deterministic package
+    has none (its own routes serve these calls); the pieces read the shapes only."""
+    assert set(cake_jit.FUSED_LPT_BEYOND) == {(a, D) for a in ARCHES for D in HEAD_DIMS}
+    assert {key for key, pieces in cake_jit.FUSED_LPT_BEYOND.items() if pieces is not None} == {("sm_103a", 64)}
+    assert not hasattr(nondet_jit, "FUSED_LPT_BEYOND")
+    lengths = (128, 256, 1024, 2048, 4096, 8192, 9728, 16384, 16512)
+    heads = ((1, 1), (1, 4), (1, 8), (2, 4), (1, 16), (1, 32), (1, 33))
+    calls = [(B, H, Sq, Skv) for B, H in heads for Sq in lengths for Skv in lengths]
+    count = 0
+    for arch in ARCHES:
+        for D in HEAD_DIMS:
+            pieces = cake_jit.FUSED_LPT_BEYOND[(arch, D)] or ()
+            for B, H, Sq, Skv in calls:
+                with monkeypatch.context() as m:
+                    m.setitem(cake_jit.FUSED_LPT_BEYOND, (arch, D), None)
+                    inside_region = cake_jit.fused_record(arch, B, H, Sq, Skv, D, False) is not None
+                got = cake_jit.fused_record(arch, B, H, Sq, Skv, D, False)
+                if inside_region:
+                    continue
+                ctas = B * H * (Sq // 128 + Skv // 128)
+                inside = any(ctas <= c and max(Sq, Skv) <= s and Skv >= k * Sq for c, s, k in pieces)
+                assert got == (cake_jit.FUSED_LPT_OF[(D, False)] if inside else None), (arch, D, B, H, Sq, Skv)
+                count += inside
+    assert count > 0
 
 
 @pytest.mark.cpu_only

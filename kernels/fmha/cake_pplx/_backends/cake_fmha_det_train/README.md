@@ -67,8 +67,12 @@ record: a call without the mask inside any piece of `FUSED_REGION[(arch, D)]`
 in `cake_jit.py`, or a causal call inside any piece of
 `FUSED_CAUSAL_REGION[(arch, D)]`; inside a piece of
 `FUSED_LPT_REGION[(arch, D, causal)]` the record is `FUSED_LPT_OF[(D, causal)]`,
-the same CTAs launched longest walk first (the same bits).  Every other call
-takes the route of
+the same CTAs launched longest walk first (the same bits).  A call without
+the mask outside the region but inside a piece of
+`FUSED_LPT_BEYOND[(arch, D)]` (the CTAs and the longer sequence bounded from
+above, `Skv` at least a multiple of `Sq`) takes that record too, in place of
+its 1-CTA route; the non-deterministic package has no such piece.  Every other
+call takes the route of
 `cake_jit.variant`: the pair route inside a region of `PAIR_REGIONS` (at least
 as many queries as keys) or within the bounds of `PAIR_FEWER_QUERIES` (no
 mask, fewer queries than keys), the 1-CTA route otherwise.  A 1-CTA call whose

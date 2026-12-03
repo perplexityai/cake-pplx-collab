@@ -854,22 +854,22 @@ FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...]
 
 # (architecture, head dimension, causal) -> the pieces of the one-launch
 # region where a call takes the ``FUSED_LPT_OF`` record, or None (no call
-# takes it): each (least_ctas, most_ctas, sq_per_skv, skv_per_sq).  A call
-# inside the region of its mask is inside a piece when ``least_ctas <= B * H *
-# (Sq / 128 + Skv / 128) <= most_ctas`` (the CTAs of the one-launch grid),
-# ``Sq >= sq_per_skv * Skv`` and ``Skv >= skv_per_sq * Sq`` (a bound of 0
-# bounds nothing).  The ``sm_103a`` pieces are measured on GB300; the other
-# architectures have none yet.  The pieces may overlap, and their order does
-# not change the route.
-FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int], ...] | None] = {
+# takes it): each (least_ctas, most_ctas, least_sq, sq_per_skv, skv_per_sq).
+# A call inside the region of its mask is inside a piece when ``least_ctas <=
+# B * H * (Sq / 128 + Skv / 128) <= most_ctas`` (the CTAs of the one-launch
+# grid), ``Sq >= least_sq``, ``Sq >= sq_per_skv * Skv`` and ``Skv >=
+# skv_per_sq * Sq`` (a bound of 0 bounds nothing).  The ``sm_103a`` pieces are
+# measured on GB300; the other architectures have none yet.  The pieces may
+# overlap, and their order does not change the route.
+FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int, int], ...] | None] = {
     ("sm_100a", 128, False): None,
     ("sm_100a", 64, False): None,
     ("sm_100a", 128, True): None,
     ("sm_100a", 64, True): None,
-    ("sm_103a", 128, False): ((153, 528, 2, 0), (0, 152, 0, 2)),
-    ("sm_103a", 64, False): ((0, 528, 0, 0),),
-    ("sm_103a", 128, True): ((153, 2432, 0, 0),),
-    ("sm_103a", 64, True): ((153, 768, 0, 0),),
+    ("sm_103a", 128, False): ((153, 301, 0, 2, 0), (0, 96, 0, 0, 2)),
+    ("sm_103a", 64, False): ((0, 528, 0, 0, 3), (0, 528, 0, 2, 0)),
+    ("sm_103a", 128, True): ((153, 2432, 512, 0, 0),),
+    ("sm_103a", 64, True): ((153, 768, 512, 0, 0),),
     ("sm_107a", 128, False): None,
     ("sm_107a", 64, False): None,
     ("sm_107a", 128, True): None,
@@ -885,8 +885,8 @@ def _lpt(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> 
     if region is None:
         return False
     ctas = B * H * (Sq // BLOCK + Skv // BLOCK)
-    for least_ctas, most_ctas, sq_per_skv, skv_per_sq in region:
-        if least_ctas <= ctas <= most_ctas and Sq >= sq_per_skv * Skv and Skv >= skv_per_sq * Sq:
+    for least_ctas, most_ctas, least_sq, sq_per_skv, skv_per_sq in region:
+        if least_ctas <= ctas <= most_ctas and Sq >= least_sq and Sq >= sq_per_skv * Skv and Skv >= skv_per_sq * Sq:
             return True
     return False
 

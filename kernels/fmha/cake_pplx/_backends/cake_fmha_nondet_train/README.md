@@ -73,7 +73,8 @@ Each region is the measured region of its architecture and head dimension,
 where the one-launch route measured faster than the three-kernel routes (the
 one-launch tables below).  Inside a piece of
 `FUSED_LPT_REGION[(arch, D, causal)]` (the CTAs of the grid bounded from below
-and above, `Sq` and `Skv` each at least a multiple of the other) the call
+and above, `Sq` bounded from below, `Sq` and `Skv` each at least a multiple of
+the other) the call
 takes the build of `FUSED_LPT_OF[(D, causal)]` instead: the same CTAs launched
 longest walk first, each over the same blocks in the same order, so the bits
 are the same.  Every other head-dimension 128 call
