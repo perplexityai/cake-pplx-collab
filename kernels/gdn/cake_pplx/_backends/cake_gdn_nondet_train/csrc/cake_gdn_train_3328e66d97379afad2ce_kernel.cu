@@ -284,19 +284,19 @@ kernel_cake_gdn_train_3328e66d97379afad2ce(__nv_bfloat16* __restrict__ A, __nv_b
         :: "r"(dst0_1 + 6144), "l"(v + (src_row_0 + 48ll * row_stride_0)), "r"((n_valid > r0_1 + 48) ? 16 : 0));
     asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16, %2;"
         :: "r"(dst0_1 + 7168), "l"(v + (src_row_0 + 56ll * row_stride_0)), "r"((n_valid > r0_1 + 56) ? 16 : 0));
-    int ra = tid / 8;
-    int ca = tid % 8 * 8;
-    long long a_stride = (long long)num_v_heads * 64ll;
-    long long a_src = (long long)(tok0 + ra) * a_stride + (long long)hv * 64ll + (long long)ca;
-    unsigned int a_dst = s_a_addr + (unsigned int)(ca / 64 * 8192 + (ra * 128 + ca % 64 * 2 ^ (ra * 128 + ca % 64 * 2 >> 7 & 7) << 4));
+    int r0_2 = tid / 8;
+    int c0_2 = tid % 8 * 8;
+    long long row_stride_1 = (long long)num_v_heads * 64ll;
+    long long src_row_1 = (long long)(tok0 + r0_2) * row_stride_1 + (long long)hv * 64ll + (long long)c0_2;
+    unsigned int dst0_2 = s_a_addr + (unsigned int)(c0_2 / 64 * 8192 + (r0_2 * 128 + c0_2 % 64 * 2 ^ (r0_2 * 128 + c0_2 % 64 * 2 >> 7 & 7) << 4));
     asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16, %2;"
-        :: "r"(a_dst + 0), "l"(A + a_src), "r"((n_valid > ra) ? 16 : 0));
+        :: "r"(dst0_2 + 0), "l"(A + src_row_1), "r"((n_valid > r0_2) ? 16 : 0));
     asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16, %2;"
-        :: "r"(a_dst + 2048), "l"(A + (a_src + 16ll * a_stride)), "r"((n_valid > ra + 16) ? 16 : 0));
+        :: "r"(dst0_2 + 2048), "l"(A + (src_row_1 + 16ll * row_stride_1)), "r"((n_valid > r0_2 + 16) ? 16 : 0));
     asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16, %2;"
-        :: "r"(a_dst + 4096), "l"(A + (a_src + 32ll * a_stride)), "r"((n_valid > ra + 32) ? 16 : 0));
+        :: "r"(dst0_2 + 4096), "l"(A + (src_row_1 + 32ll * row_stride_1)), "r"((n_valid > r0_2 + 32) ? 16 : 0));
     asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16, %2;"
-        :: "r"(a_dst + 6144), "l"(A + (a_src + 48ll * a_stride)), "r"((n_valid > ra + 48) ? 16 : 0));
+        :: "r"(dst0_2 + 6144), "l"(A + (src_row_1 + 48ll * row_stride_1)), "r"((n_valid > r0_2 + 48) ? 16 : 0));
     asm volatile("cp.async.commit_group;");
     if (tid_1 < 64) {
         float beta_val = 0.0f;
