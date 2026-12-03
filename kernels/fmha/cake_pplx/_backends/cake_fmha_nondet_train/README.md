@@ -75,11 +75,12 @@ and `Skv` for its architecture and mask; without the mask and with a longer
 key length, within the bounds of `PAIR_FEWER_QUERIES` for its architecture
 (both pair-route tables below).  A head-dimension 128 call without the mask,
 with one batch (`B == 1`), a key length that is a multiple of 256 and
-`Sq / 2 <= Skv <= Sq`, takes the split route where `cake_jit.qsplit_piece`
-gives it a piece of `QSPLIT_REGION` in `cake_jit.py` (the split-route table
-below): the pair route with its main kernel split along the queries into
-`q_split` 2 or 4 ranges, the `RECORD_OF` variant `(128, False, True,
-q_split)`.  A call inside a piece read before `FUSED_REGION` takes the split
+`Sq / 2 <= Skv <= Sq` (`Sq / 4 <= Skv <= Sq` for a piece of `QSPLIT_QUARTER`
+in `cake_jit.py`, on `sm_100a` and `sm_103a`), takes the split route where
+`cake_jit.qsplit_piece` gives it a piece of `QSPLIT_REGION` in `cake_jit.py`
+(the split-route table below): the pair route with its main kernel split
+along the queries into `q_split` 2 or 4 ranges, the `RECORD_OF` variant
+`(128, False, True, q_split)`.  A call inside a piece read before `FUSED_REGION` takes the split
 route even where that region holds it; the other pieces route only the
 calls that `FUSED_REGION` does not hold.  Every other call takes the records
 of the first four rows.  On `sm_100a` the causal pair build ships and no call takes it.  The
@@ -135,12 +136,13 @@ The bounds of the pair route for a call without the mask whose key length is lon
 | `sm_107a` | `B * H >= 2`, `Sq >= 4096`, `Skv >= 8192`, `Skv <= 2 * Sq` |
 
 The region of the split route (`QSPLIT_REGION`: one or more pieces `(q_split, least_kv, most_kv, least_q, most_q,
-before_fused)`; no mask, head dimension 128, `B == 1`, the key length a multiple of 256 and `Sq / 2 <= Skv <= Sq`; a
-call inside a piece takes the split of its `q_split`), with `kv = B * H * Skv / 128`, the key blocks of all heads:
+before_fused)`; no mask, head dimension 128, `B == 1`, the key length a multiple of 256 and `Sq / 2 <= Skv <= Sq`, or
+`Sq / 4 <= Skv <= Sq` for a piece of `QSPLIT_QUARTER`; a call inside a piece takes the split of its `q_split`), with
+`kv = B * H * Skv / 128`, the key blocks of all heads:
 
 | architecture | pieces |
 |---|---|
-| `sm_100a` | `(4, 1, 32, 8192, 8192, True)`: `kv <= 32`, `Sq == 8192`, `q_split` 4; `(2, 33, 64, 8192, 16384, True)`: `33 <= kv <= 64`, `8192 <= Sq <= 16384`, `q_split` 2; `(2, 33, 64, 4096, 4096, False)`: `33 <= kv <= 64`, `Sq == 4096`, `q_split` 2, read after `FUSED_REGION`; `(4, 1, 32, 4096, 4096, True)`: `kv <= 32`, `Sq == 4096`, `q_split` 4, read before `FUSED_REGION` |
+| `sm_100a` | `(4, 1, 32, 8192, 8192, True)`: `kv <= 32`, `Sq == 8192`, `q_split` 4, also `Sq / 4 <= Skv < Sq / 2` (`QSPLIT_QUARTER`); `(2, 33, 64, 8192, 16384, True)`: `33 <= kv <= 64`, `8192 <= Sq <= 16384`, `q_split` 2; `(2, 33, 64, 4096, 4096, False)`: `33 <= kv <= 64`, `Sq == 4096`, `q_split` 2, read after `FUSED_REGION`; `(4, 1, 32, 4096, 4096, True)`: `kv <= 32`, `Sq == 4096`, `q_split` 4, read before `FUSED_REGION` |
 | `sm_103a` | the pieces of `sm_100a` |
 | `sm_107a` | `(4, 1, 32, 4096, 8192, True)`: `kv <= 32`, `4096 <= Sq <= 8192`, `q_split` 4; `(2, 33, 64, 4096, 4096, False)`: `33 <= kv <= 64`, `Sq == 4096`, `q_split` 2, read after `FUSED_REGION`; `(2, 33, 64, 4097, 16384, True)`: `33 <= kv <= 64`, `4097 <= Sq <= 16384`, `q_split` 2; `(4, 65, 256, 16384, 16384, True)`: `65 <= kv <= 256`, `Sq == 16384`, `q_split` 4; `(2, 512, 512, 16384, 16384, True)`: `kv == 512`, `Sq == 16384`, `q_split` 2 |
 
@@ -163,6 +165,14 @@ measured the call of 384 key blocks (three heads, 16384 queries and keys) slower
 CUDA-graph replays: the last piece holds only the 512 key blocks of its measured calls, and split candidates of 16384
 queries with 257 to 511 key blocks keep their 0.1.11 route.  No piece routes a measured call that was not faster.
 
+On `sm_100a` and `sm_103a` the piece `(4, 1, 32, 8192, 8192, True)` also holds the calls with `Sq / 4 <= Skv < Sq / 2`
+(`QSPLIT_QUARTER`); every other piece holds only calls with `Sq / 2 <= Skv`.  Later timings measured one head with
+8192 queries and 2048, 3072 and 3840 keys (on `sm_103a` also 2304 keys), on the one-launch route without the split,
+and two heads with 8192 queries and 2048 keys, on the 1-CTA route of `sm_100a` and the pair route of `sm_103a`: each
+was faster with the split in every counted round of both replicate runs, in eager calls and in CUDA-graph replays (per
+call and per kernel), beyond the identical-kernel controls' noise.  The bound `Sq / 4 <= Skv` is the 2048 keys of the
+measured calls of 8192 queries.
+
 On `sm_100a` and `sm_103a` the piece `(4, 1, 32, 4096, 4096, True)` moves ten calls from the one-launch route to the
 split route: one head with 4096 queries and 2048 to 4096 keys (nine calls) and two heads with 4096 queries and 2048
 keys.  On the one-launch route `dq`, `dk` and `dv` each had one fixed order, and the call needed no workspace.  On the
@@ -170,7 +180,11 @@ split route the `dq` tiles reach the FP32 accumulator in arrival order, so `dq` 
 `dk` and `dv` keep one fixed order (the postprocess adds the four FP32 partials in their order); and the call takes
 the FP32 workspace of the split route (below): `B * H * Sq * D` elements for `dq_accum`, `B * H * Sq` each for
 `lse_log2` and `dpsum`, and `B * 4 * Skv * H * D` each for the two partials, 18,907,136 bytes for one head with 4096
-queries and keys.
+queries and keys.  The quarter of the piece `(4, 1, 32, 8192, 8192, True)` moves nine more calls on `sm_100a` and
+`sm_103a`: one head with 8192 queries and 2048 to 3840 keys (eight calls) from the one-launch route to the split
+route, with the same changes (12,648,448 bytes of workspace for 2048 keys), and two heads with 8192 queries and 2048
+keys from a three-kernel route (the 1-CTA route on `sm_100a`, the pair route on `sm_103a`), whose `dq` already
+reached the accumulator in arrival order; that call now also takes the two partials.
 
 ## Kernels
 

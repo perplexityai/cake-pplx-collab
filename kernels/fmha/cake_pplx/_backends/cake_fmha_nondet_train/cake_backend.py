@@ -57,7 +57,9 @@ in the pair-row order, and its postprocess is the build that reads that order.
 The kernel parameters, grids and workspace are the same on both three-kernel
 routes.  A call without the mask inside a piece of ``cake_jit.QSPLIT_REGION``
 for its architecture (head dimension 128, one batch, a key length that is a
-multiple of 256 and between half the query length and the query length;
+multiple of 256 and between half the query length and the query length, or
+between a quarter of it and the query length in a piece of
+``cake_jit.QSPLIT_QUARTER``, which ``sm_100a`` and ``sm_103a`` have;
 :func:`.cake_jit.qsplit_piece`) takes the split route: the pair route split
 along the queries into ``q_split`` S of 2 or 4, its ``RECORD_OF`` variant
 ``(128, False, True, S)``.  Its main stage writes S unscaled FP32 dK / dV
