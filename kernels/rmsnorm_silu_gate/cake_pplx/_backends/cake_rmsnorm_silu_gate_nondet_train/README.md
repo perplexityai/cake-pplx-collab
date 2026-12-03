@@ -415,10 +415,10 @@ on `sm_103a` and 180 of 192 on `sm_107a`, and every output of a call in the
 fused band (`y`, `dx`, `dz` and `dw`) passed its accuracy against the
 float64 reference in every case: 52 on `sm_100a`, 52 on `sm_103a` and 54 on
 `sm_107a`.
-Version 0.2.21 adds five programs and changes host tables of `sm_100a` and
-`sm_103a` only (every `sm_107a` table, the bands of a BF16 `dw` and those of
-a call with `compute_grad_weight=False` are 0.2.20's, and the deterministic
-package is that of 0.2.20).  An FP32 `dw` runs a fused backward of its own,
+Version 0.2.21 adds seven programs and changes host tables of every
+architecture (the backward tables of `sm_107a`, the bands of a BF16 `dw` and
+those of a call with `compute_grad_weight=False` are 0.2.20's, and the
+deterministic package is that of 0.2.20).  An FP32 `dw` runs a fused backward of its own,
 `bwd_f32_fused` (`sm_100a`, `sm_103a`: the build of `bwd_bf16_fused` with
 `"out": "f32"`), past 64 and up to 1500 rows per SM
 (`cake_jit.F32_REP_LAST`, `cake_jit.F32_FUSED_LAST`), where 0.2.20 ran the
@@ -446,7 +446,20 @@ the row blocks that start in the first half of the rows and at
 deterministic package's forward under this package's names with that
 package's gate (`"split_gate": 0`), `fwd_flush_pipe` of packed rows
 (`fwd_pipe`'s record and grid rule) and `fwd_layout_flush_pipe` of rows of
-any layout (`sm_103a` only; `fwd_layout_pipe`'s record and grid rule).
+any layout (`sm_103a`; `fwd_layout_pipe`'s record and grid rule).  On
+`sm_107a` two more builds of the deterministic package's forward with its
+gate: its `sm_107a` program of rows of any layout for `fwd_layout_flush_pipe`
+(`{"rsqrt_ftz": 1, "sum_pairs": 1, "w_late": 1}`; `fwd_layout_pipe`'s
+`sm_107a` record and grid rule) and its `sm_107a` program of packed rows for
+the new role `fwd_flush_pipe_packed` (`{"packed_rows": 1, "rsqrt_ftz": 1,
+"store_width": 256, "sum_pairs": 1, "w_late": 1}`; `fwd_pipe_packed`'s
+record and grid rule, packed rows only).  The `sm_107a` forward tables move
+bands to these two, to `fwd_layout_pipe` and to `fwd_layout_keep_pipe`, and
+give `SLICED_FEW_FORWARD_BANDS`, `SLICED_FEW3_FORWARD_BANDS`,
+`MIXED_FORWARD_BANDS` and seven refined classes (`packed_cont`, `mixed_hi`,
+and `sliced_heads_xs_lo`, `_xs_hi`, `_pad_lo`, `_pad_hi` and `_both_hi`) an
+`sm_107a` entry; `mixed_lo` and `sliced_heads_both_lo` run their parent's
+table there.
 What moved, in rows per SM (every other call runs the program of 0.2.20;
 an FP32 `dw` of more than 512 rows only):
 
@@ -601,16 +614,76 @@ an FP32 `dw` of more than 512 rows only):
 | `sm_103a` | `sliced_few` | (1500, 1750] | `fwd` | `fwd_layout_pipe` |
 | `sm_103a` | `sliced_few3` | (566, 639] | `fwd_xlong` | `fwd_layout_pipe` |
 | `sm_103a` | `sliced_few3` | (1600, 1675] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `packed_cont` | (280, 825] | `fwd_pipe_packed` | `fwd_flush_pipe_packed` |
+| `sm_107a` | `packed_cont` | (950, 1536] | `fwd_pipe_packed` | `fwd_flush_pipe_packed` |
+| `sm_107a` | `packed_cont` | (1643, 1875] | `fwd_pipe_packed` | `fwd_flush_pipe_packed` |
+| `sm_107a` | `packed_cont` | (2000, 8192] | `fwd_pipe_packed` | `fwd_flush_pipe_packed` |
+| `sm_107a` | `sliced_heads_xs_lo` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_lo` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_xs_lo` | (480, 500] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `sliced_heads_xs_lo` | (1001, 1113] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_xs_lo` | (1313, 1500] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_lo` | (1519, 1643] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (255, 278] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (480, 500] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (1001, 1113] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (1313, 1500] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | past 1519 | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_pad_lo` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_pad_lo` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_pad_lo` | (480, 500] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `sliced_heads_pad_lo` | (1001, 1113] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_pad_lo` | (1313, 1500] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_pad_lo` | (1519, 1643] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (255, 278] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (480, 500] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (1001, 1113] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (1313, 1500] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | past 1519 | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_both_lo` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_both_lo` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_both_lo` | (480, 500] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `sliced_heads_both_lo` | (1001, 1113] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_both_lo` | (1519, 1643] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (256, 278] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (480, 500] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (1001, 1113] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (1313, 1500] | `fwd` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | past 1519 | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `bcasth_lo` | (255, 256] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `bcasth_lo` | (375, 480] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `bcasth_lo` | past 2000 | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `bcasth_hi` | (255, 256] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `bcasth_hi` | (375, 480] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `bcasth_hi` | past 2000 | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `mixed_lo` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `mixed_lo` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `mixed_lo` | (480, 565] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `mixed_hi` | (375, 410] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `mixed_hi` | (410, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `mixed_hi` | (480, 565] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `mixed_hi` | (565, 660] | `fwd` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `mixed_hi` | (950, 1050] | `fwd` | `fwd_layout_flush_pipe` |
+| `sm_107a` | `sliced_few` | (375, 480] | `fwd_mid` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_few` | (480, 565] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_few3` | (950, 1050] | `fwd` | `fwd_layout_keep_pipe` |
 
 Why: a measurement against 0.2.19 on the same GPU (B200 and GB300, two runs)
 passed the fused backward of an FP32 `dw` at every point it measured in its
 band (the comment of `cake_jit.BACKWARD_BANDS`); every moved forward band
-was chosen by a measurement against 0.2.20 on the same GPU (B200, GB300; two
-runs) where no op whose programs differ from 0.2.20's was slower than
-0.2.20's beyond noise, closing calls where 0.2.20 was slower than the
-deterministic package (the comments of the forward tables of `cake_jit`).
-The release measurement of 0.2.21 against 0.2.20 (the same GPUs and
-protocol, two runs) then put 0.2.20's program back in the rows per SM where
+was chosen by a measurement against 0.2.20 on the same GPU (B200, GB300, and
+for `sm_107a` VR200 with driver 620.70.06; two runs) where no op whose
+programs differ from 0.2.20's was slower than 0.2.20's beyond noise, closing
+calls where 0.2.20 was slower than the deterministic package (the comments
+of the forward tables of `cake_jit`).  The release measurement of 0.2.21
+against 0.2.20 on B200 and GB300 (the same protocol, two runs) then put
+0.2.20's program back in the rows per SM where
 such an op (the forward, or the checkpointed step with either weight
 gradient) was slower than 0.2.20's beyond noise in both runs: on `sm_100a`
 6 ranges of 4 tables, on `sm_103a` 23 ranges of 14 tables (the table above
@@ -624,8 +697,10 @@ raises PyTorch's alert (below); `dx` and `dz` there are the fused backward's
 bits, which can differ in their last bits from 0.2.20's.  Where
 `fwd_layout_xef_pipe`, `fwd_layout_znp2_pipe` or `fwd_layout_pipe` runs in
 the place of another program, `y` is the bits of `fwd_pipe` (the builds
-change no value), which can differ in their last bits from those of the
-program 0.2.20 ran.  Where `fwd_flush_pipe` or `fwd_layout_flush_pipe` runs,
+change no value; on `sm_107a` `fwd_layout_pipe` and `fwd_layout_keep_pipe`
+give the bits of `fwd_pipe_packed`), which can differ in their last bits
+from those of the program 0.2.20 ran.  Where `fwd_flush_pipe`,
+`fwd_flush_pipe_packed` or `fwd_layout_flush_pipe` runs,
 `y` is the deterministic package's forward bits: its gate is -0 where `z` is
 about -87.34 or below, so `y` is +-0 there (0.2.20's gate is a nonzero
 sigmoid down to about -88.72), and elsewhere `y` can differ in its last bits
@@ -749,15 +824,15 @@ the step with the row-claims backward takes 18.7 % .. 24.5 % longer than
 with the exact tiny backward, so `sm_107a` runs the exact tiny backward
 from 257 to 512 rows.
 
-Every forward program but `fwd_flush_pipe` and `fwd_layout_flush_pipe`
-takes the deterministic forward's split gate (the reciprocal of a scaled
+Every forward program but `fwd_flush_pipe`, `fwd_flush_pipe_packed` and
+`fwd_layout_flush_pipe` takes the deterministic forward's split gate (the reciprocal of a scaled
 `1 + e`: a nonzero sigmoid down to `z` about -88.72, where `ex2.approx`
 overflows).  `y` is the deterministic package's bits only from the pipelined
 forwards: they are the deterministic package's forward programs with that
 gate, which does not flush to 0 where that package's gate does (`z` from
 about -87.34 down), and they give that package's bits elsewhere; since
-version 0.2.21 `fwd_flush_pipe` and `fwd_layout_flush_pipe` are that
-package's forward programs with its own gate, so they give its bits, and
+version 0.2.21 `fwd_flush_pipe`, `fwd_flush_pipe_packed` and
+`fwd_layout_flush_pipe` are that package's forward programs with its own gate, so they give its bits, and
 `y` is +-0 where `z` is about -87.34 or below.  Each backward program repeats `dx` and `dz` bit for bit for the
 same inputs on the same device; the programs' `.f32x2` FMA chains for a
 row's sums differ by program and by architecture, so the last bits of `dx`
@@ -859,8 +934,9 @@ rows the same way).
 SM count and, for the forward, whether `x` and `z` hold packed rows and the
 class of the rows (`forward_class`: the class of their layout,
 `forward_layout`, refined by form and heads since version 0.2.21).  Each
-program's arithmetic is fixed; every forward program but `fwd_flush_pipe`
-and `fwd_layout_flush_pipe` takes the deterministic forward's split gate.  The backward
+program's arithmetic is fixed; every forward program but `fwd_flush_pipe`,
+`fwd_flush_pipe_packed` and `fwd_layout_flush_pipe` takes the deterministic
+forward's split gate.  The backward
 programs' `.f32x2` FMA chains for a row's sums differ by program and by
 architecture, so `dx`'s and `dz`'s last bits can differ between the backward
 bands; each program repeats them bit for bit for the same inputs on the same
@@ -891,15 +967,16 @@ each program repeats `y` bit for bit for the same inputs on the same device.
 | `fwd_long` | whole waves of 3 CTAs per SM (as many waves as the rows need), each CTA at most 6 blocks of 32 rows | its forward bands (`sm_100a`) |
 | `fwd_xlong` | the long forward's grid, also prefetching the next block with one bulk prefetch | its forward bands |
 | `fwd_pipe` (`sm_100a`, `sm_103a`) | pipelined forward, the program of 0.2.14: a build of the deterministic package's forward kernel (the same grid) with a gate that does not flush (`split_gate`), which warms in L2 only rows packed in both `x` and `z`: 128 threads, 8 lanes a row, one CTA per 16-row block below a cut of rows per SM (the deterministic package's): on rows the kernel reads as packed (`x` and `z` of head stride 128 and token stride `H * 128`, which get its L2 prefetches; `persistent_from_rows_per_sm`) 8192 on `sm_100a` and 5600 on `sm_103a`, on other rows (`x` or `z` broadcast over tokens, or one token; `persistent_from_rows_per_sm_strided`) 500 on `sm_100a` and 400 on `sm_103a`; from there whole waves of 6 CTAs per SM, each CTA at most 2 blocks, a thread loading its row of the CTA's next block while it computes the current one, `x` and `z` loaded with the L2 `evict_first` policy | its forward bands |
-| `fwd_pipe_packed` (`sm_107a`) | the pipelined forward of packed rows (the deterministic package's packed-rows program on `sm_107a` with a gate that does not flush: the pipelined forward's schedule with four sum chains, `rsqrt.approx.ftz` and one 32-byte store a lane; one CTA per 16-row block below 8192 rows per SM, whole waves from there) | its band of `FORWARD_BANDS` (packed rows, fewer than `PACKED_ROWS`) |
+| `fwd_pipe_packed` (`sm_107a`) | the pipelined forward of packed rows (the deterministic package's packed-rows program on `sm_107a` with a gate that does not flush: the pipelined forward's schedule with four sum chains, `rsqrt.approx.ftz` and one 32-byte store a lane; one CTA per 16-row block below 8192 rows per SM, whole waves from there) | its bands of `FORWARD_BANDS` and `PACKED_CONT_FORWARD_BANDS` (packed rows, fewer than `PACKED_ROWS`) |
 | `fwd_keep_pipe` (`sm_100a`) | `fwd_pipe` with `x` and `z` loaded with the L2's default policy in place of `evict_first` (its build and `"xz_evict_first": 0`): its grid, cuts and L2 prefetches, so its bits | its band of `FORWARD_BANDS` (packed rows; an `x` or `z` broadcast over more than one token runs `fwd_pipe` there) |
-| `fwd_keep_pipe_packed` (`sm_107a`) | `fwd_pipe_packed` with `x` and `z` loaded with the L2's default policy in place of `evict_first` (its build and `"xz_evict_first": 0`): its grid, so its bits | its band of `FORWARD_BANDS` (packed rows past 8192 rows per SM, fewer than `PACKED_ROWS`) |
-| `fwd_layout_pipe` | the pipelined forward of rows of any layout with the deterministic package's per-layout L2 prefetch walk (`"split_layout_prefetch": 1`): on `sm_100a` and `sm_103a` `fwd_pipe`'s build, on `sm_107a` the deterministic package's forward of rows of any layout (four sum chains, `rsqrt.approx.ftz`), each with the gate that does not flush; it warms the CTA's next block and the first block of the CTA a wave later in L2, `x` and `z` each by its own layout (as the deterministic package's forward of 0.2.15), `x` and `z` loaded with the L2 `evict_first` policy; `fwd_pipe`'s cuts (on rows the kernel reads as packed 8192 on `sm_100a` and `sm_107a` and 5600 on `sm_103a`, on other rows 500 on `sm_100a` and 400 on `sm_103a` and `sm_107a`); the bits of `fwd_pipe`, on `sm_107a` of `fwd_pipe_packed` | its bands of `PROJECTION_FORWARD_BANDS`, `SLICED_FORWARD_BANDS`, `SLICED_HEADS_FORWARD_BANDS`, `SLICED_FEW_FORWARD_BANDS`, `SLICED_FEW3_FORWARD_BANDS`, `BCASTH_FORWARD_BANDS`, `MIXED_FORWARD_BANDS` and `PADH_FORWARD_BANDS` |
-| `fwd_layout_keep_pipe` (`sm_100a`, `sm_107a`) | `fwd_layout_pipe` with `x` and `z` loaded with the L2's default policy in place of `evict_first` (its build and `"xz_evict_first": 0`): its grid, cuts and L2 prefetches, so its bits | its bands of `PROJECTION_FORWARD_BANDS` and `HEAD_MAJOR_FORWARD_BANDS` |
+| `fwd_keep_pipe_packed` (`sm_107a`) | `fwd_pipe_packed` with `x` and `z` loaded with the L2's default policy in place of `evict_first` (its build and `"xz_evict_first": 0`): its grid, so its bits | its band of `FORWARD_BANDS` and of `PACKED_CONT_FORWARD_BANDS` (packed rows past 8192 rows per SM, fewer than `PACKED_ROWS`) |
+| `fwd_layout_pipe` | the pipelined forward of rows of any layout with the deterministic package's per-layout L2 prefetch walk (`"split_layout_prefetch": 1`): on `sm_100a` and `sm_103a` `fwd_pipe`'s build, on `sm_107a` the deterministic package's forward of rows of any layout (four sum chains, `rsqrt.approx.ftz`), each with the gate that does not flush; it warms the CTA's next block and the first block of the CTA a wave later in L2, `x` and `z` each by its own layout (as the deterministic package's forward of 0.2.15), `x` and `z` loaded with the L2 `evict_first` policy; `fwd_pipe`'s cuts (on rows the kernel reads as packed 8192 on `sm_100a` and `sm_107a` and 5600 on `sm_103a`, on other rows 500 on `sm_100a` and 400 on `sm_103a` and `sm_107a`); the bits of `fwd_pipe`, on `sm_107a` of `fwd_pipe_packed` | its bands of `PROJECTION_FORWARD_BANDS`, `SLICED_FORWARD_BANDS`, `SLICED_HEADS_FORWARD_BANDS`, `SLICED_FEW_FORWARD_BANDS`, `SLICED_FEW3_FORWARD_BANDS`, `BCASTH_FORWARD_BANDS`, `MIXED_FORWARD_BANDS`, `PADH_FORWARD_BANDS` and of refined classes' tables |
+| `fwd_layout_keep_pipe` (`sm_100a`, `sm_107a`) | `fwd_layout_pipe` with `x` and `z` loaded with the L2's default policy in place of `evict_first` (its build and `"xz_evict_first": 0`): its grid, cuts and L2 prefetches, so its bits | its bands of `PROJECTION_FORWARD_BANDS` and `HEAD_MAJOR_FORWARD_BANDS`, on `sm_107a` of `SLICED_HEADS_FORWARD_BANDS`, `SLICED_FEW3_FORWARD_BANDS`, `BCASTH_FORWARD_BANDS` and `MIXED_FORWARD_BANDS` too, and of refined classes' tables |
 | `fwd_layout_xef_pipe` (`sm_100a`, `sm_103a`) | `fwd_layout_pipe` with `z` loaded with the L2's default policy in place of `evict_first`, `x` still `evict_first` (its build and `"z_evict_normal": 1`): its grid, cuts and L2 prefetches, so its bits | its bands of `SLICED_FORWARD_BANDS` and of the refined classes' tables (rows that are not packed) |
 | `fwd_layout_znp2_pipe` (`sm_100a`, `sm_103a`) | `fwd_layout_pipe` with `z` loaded at the L2's `evict_normal` policy in the row blocks that start in the first half of the rows and at `evict_first` in the others, `x` still `evict_first` (its build and `"z_normal_prefix": 2`): its grid, cuts and L2 prefetches, so its bits | its bands of the refined classes' tables (rows that are not packed) |
 | `fwd_flush_pipe` (`sm_100a`, `sm_103a`) | the deterministic package's forward of packed rows under this package's name, with that package's gate (`"layout_prefetch": 0, "split_gate": 0`: `y` is +-0 where `z` is about -87.34 or below): `fwd_pipe`'s record, grid and cuts; that package's bits | its bands of `FORWARD_BANDS` (`sm_100a`) and `PACKED_CONT_FORWARD_BANDS` (`sm_103a`) (packed rows) |
-| `fwd_layout_flush_pipe` (`sm_103a`) | the deterministic package's forward of rows of any layout under this package's name, with that package's gate (`"split_gate": 0`): `fwd_layout_pipe`'s record, grid and cuts; that package's bits | its bands of the class tables of `LAYOUT_FORWARD_BANDS` (rows that are not packed) |
+| `fwd_flush_pipe_packed` (`sm_107a`) | the deterministic package's `sm_107a` forward of packed rows under this package's name, with that package's gate (`{"packed_rows": 1, "rsqrt_ftz": 1, "store_width": 256, "sum_pairs": 1, "w_late": 1}`, `"split_gate": 0`: `y` is +-0 where `z` is about -87.34 or below): `fwd_pipe_packed`'s record and grid, packed rows only; that package's bits | its bands of `PACKED_CONT_FORWARD_BANDS` (packed rows) |
+| `fwd_layout_flush_pipe` (`sm_103a`, `sm_107a`) | the deterministic package's forward of rows of any layout under this package's name, with that package's gate (`"split_gate": 0`; on `sm_107a` its `sm_107a` program of any layout, `{"rsqrt_ftz": 1, "sum_pairs": 1, "w_late": 1}`): `fwd_layout_pipe`'s record, grid and cuts; that package's bits | its bands of the class tables of `LAYOUT_FORWARD_BANDS` (rows that are not packed) |
 | `bwd_bf16_solo` | solo backward (a BF16 weight gradient; every architecture): the repeatable backward `bwd_bf16_rep` built for one CTA (its build with `"cluster": 1`), the deterministic package's solo program under this package's name: one CTA of 256 threads, 16 lanes a row, that runs the call's one 16-row block as the repeatable backward runs a block and adds its FP32 column words exactly into its own fixed-point digits, rounding each column's sum once; no ticket, no claim and no workspace word (its workspace parameters unread); `bwd_bf16_rep`'s `dx`, `dz` and `dw` bits | the rows of its band (at most 16) of a call that computes the weight gradient |
 | `bwd_bf16_short` | short backward (a BF16 weight gradient; every architecture): one cluster of 16 CTAs of 256 threads, 16 lanes a row, CTA `r` running the 16-row blocks `r`, `r + 16`, ... with the row-claims backward's row arithmetic; CTA `r` adds every CTA's FP32 partials of the columns `8r` .. `8r + 7` in rank order in FP32 (a fixed order), no workspace | the rows of its band (at most 256) |
 | `bwd_bf16_t512` (`sm_100a`, `sm_107a`), `bwd_f32_t512` | exact tiny backward: one cluster of 16 CTAs of 4 teams of 128 threads, its FP32 weight-gradient terms summed on chip in plain FP32 words in an order of its own, no workspace | the rows of its band (at most 512) |
@@ -943,7 +1020,8 @@ the 20 hex digits shown):
 | `fwd_layout_xef_pipe` | `3c196442cf99dd186875` | `3c196442cf99dd186875` | (none) |
 | `fwd_layout_znp2_pipe` | `81697922cd4dadda790e` | `81697922cd4dadda790e` | (none) |
 | `fwd_flush_pipe` | `0e6868892e44b84984d7` | `0e6868892e44b84984d7` | (none) |
-| `fwd_layout_flush_pipe` | (none) | `5abfafc9f29816b26d33` | (none) |
+| `fwd_flush_pipe_packed` | (none) | (none) | `2411402eb2e8e830cbc0` |
+| `fwd_layout_flush_pipe` | (none) | `5abfafc9f29816b26d33` | `d8b61f80046d1039b891` |
 | `fwd_keep_pipe` | `978d2fa31ffda703d8bd` | (none) | (none) |
 | `fwd_keep_pipe_packed` | (none) | (none) | `0e472c8f137ccde90b25` |
 | `bwd_bf16_solo` | `36a3f270afc1a27290b7` | `36a3f270afc1a27290b7` | `36a3f270afc1a27290b7` |
@@ -1356,14 +1434,14 @@ of packed rows):
 | gate of more than one head sliced from a projection (`PROJECTION_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-579 `xlong`, 580-2000 `layout_pipe`, 2001-3000 `layout_keep_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, past 2000 `fwd` | 1-59 `short`, 60-300 `layout_keep_pipe`, 301-442 `mid`, 443-2999 `layout_pipe`, past 2999 `layout_keep_pipe` |
 | head-major rows (`HEAD_MAJOR_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-725 `fwd`, 726-1174 `layout_pipe`, past 1174 `fwd` | 1-59 `short`, 60-100 `layout_keep_pipe`, 101-480 `mid`, past 480 `fwd` |
 | whole-token rows of one head (`SLICED_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-675 `xlong`, 676-700 `layout_xef_pipe`, 701-1500 `layout_pipe`, past 1500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-1500 `layout_pipe`, past 1500 `fwd` | as other layouts |
-| whole-token rows of more heads (`SLICED_HEADS_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, past 2000 `fwd` (no call runs these bands: each refined class `sliced_heads_*` below has its own table here) | 1-12 `short`, 13-250 `mid`, 251-615 `xlong`, 616-619 `layout_pipe`, 620 `xlong`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, past 1925 `fwd` (no call runs these bands: each refined class `sliced_heads_*` below has its own table here) | 1-59 `short`, 60-480 `mid`, 481-1001 `layout_pipe`, past 1001 `fwd` |
-| `x` and `z` both sliced, 2 heads (`SLICED_FEW_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-590 `xlong`, 591-639 `layout_pipe`, 640-1500 `layout_flush_pipe`, 1501-1750 `layout_pipe`, past 1750 `fwd` | as other layouts |
-| `x` and `z` both sliced, 3 heads (`SLICED_FEW3_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-575 `xlong`, 576-1780 `layout_pipe`, past 1780 `fwd` | 1-12 `short`, 13-250 `mid`, 251-566 `xlong`, 567-1675 `layout_pipe`, past 1675 `fwd` | as other layouts |
-| `x` broadcast over the heads (`BCASTH_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1050 `fwd`, 1051-1600 `layout_pipe`, past 1600 `fwd` (no call runs these bands: `bcasth_lo` and `bcasth_hi` below have their own tables here) | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-1487 `layout_flush_pipe`, past 1487 `layout_pipe` | 1-59 `short`, 60-480 `mid`, 481-2000 `layout_pipe`, past 2000 `fwd` |
-| head-major `x` beside a sliced `z` (`MIXED_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-619 `xlong`, 620-681 `layout_pipe`, 682-699 `layout_flush_pipe`, 700 `layout_pipe`, 701-1219 `layout_flush_pipe`, 1220-1425 `layout_pipe`, past 1425 `fwd` | as other layouts |
+| whole-token rows of more heads (`SLICED_HEADS_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, past 2000 `fwd` (no call runs these bands: each refined class `sliced_heads_*` below has its own table here) | 1-12 `short`, 13-250 `mid`, 251-615 `xlong`, 616-619 `layout_pipe`, 620 `xlong`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, past 1925 `fwd` (no call runs these bands: each refined class `sliced_heads_*` below has its own table here) | 1-59 `short`, 60-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1519 `fwd`, 1520-1643 `layout_keep_pipe`, past 1643 `fwd` |
+| `x` and `z` both sliced, 2 heads (`SLICED_FEW_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-590 `xlong`, 591-639 `layout_pipe`, 640-1500 `layout_flush_pipe`, 1501-1750 `layout_pipe`, past 1750 `fwd` | 1-59 `short`, 60-375 `mid`, 376-565 `layout_pipe`, past 565 `fwd` |
+| `x` and `z` both sliced, 3 heads (`SLICED_FEW3_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-575 `xlong`, 576-1780 `layout_pipe`, past 1780 `fwd` | 1-12 `short`, 13-250 `mid`, 251-566 `xlong`, 567-1675 `layout_pipe`, past 1675 `fwd` | 1-59 `short`, 60-480 `mid`, 481-950 `fwd`, 951-1050 `layout_keep_pipe`, past 1050 `fwd` |
+| `x` broadcast over the heads (`BCASTH_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1050 `fwd`, 1051-1600 `layout_pipe`, past 1600 `fwd` (no call runs these bands: `bcasth_lo` and `bcasth_hi` below have their own tables here) | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-1487 `layout_flush_pipe`, past 1487 `layout_pipe` | 1-59 `short`, 60-255 `mid`, 256 `layout_keep_pipe`, 257-375 `mid`, 376-480 `layout_keep_pipe`, past 480 `layout_pipe` |
+| head-major `x` beside a sliced `z` (`MIXED_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-619 `xlong`, 620-681 `layout_pipe`, 682-699 `layout_flush_pipe`, 700 `layout_pipe`, 701-1219 `layout_flush_pipe`, 1220-1425 `layout_pipe`, past 1425 `fwd` | 1-59 `short`, 60-375 `mid`, 376-410 `layout_keep_pipe`, 411-565 `layout_pipe`, past 565 `fwd` |
 | padded heads (`PADH_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-619 `xlong`, 620-1749 `layout_pipe`, past 1749 `fwd` | as other layouts |
 | other layouts (`STRIDED_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, past 700 `fwd` | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, past 700 `fwd` | 1-59 `short`, 60-480 `mid`, past 480 `fwd` |
-| refined class `packed_cont` (`PACKED_CONT_FORWARD_BANDS`) | as packed rows | 1-12 `l32_tiny`, 13-36 `tiny`, 37-240 `mid`, 241-600 `xlong`, 601-2560 `pipe`, 2561-2780 `flush_pipe`, 2781-6000 `pipe`, 6001-8192 `mid`, past 8192 `pipe` | as packed rows |
+| refined class `packed_cont` (`PACKED_CONT_FORWARD_BANDS`) | as packed rows | 1-12 `l32_tiny`, 13-36 `tiny`, 37-240 `mid`, 241-600 `xlong`, 601-2560 `pipe`, 2561-2780 `flush_pipe`, 2781-6000 `pipe`, 6001-8192 `mid`, past 8192 `pipe` | 1-65 `tiny`, 66-175 `mid`, 176-280 `xlong`, 281-825 `flush_pipe_packed`, 826-950 `pipe_packed`, 951-1536 `flush_pipe_packed`, 1537-1643 `pipe_packed`, 1644-1875 `flush_pipe_packed`, 1876-2000 `pipe_packed`, 2001-8192 `flush_pipe_packed`, past 8192 `keep_pipe_packed` |
 | refined class `packed_bcast` (`PACKED_BCAST_FORWARD_BANDS`) | as packed rows | as packed rows | as packed rows |
 | refined class `projection_w2_lo` (`PROJECTION_W2_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-579 `xlong`, 580-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, 2376-2530 `layout_keep_pipe`, 2531-3000 `layout_znp2_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, 2001-2374 `layout_znp2_pipe`, 2375-2780 `fwd`, 2781-3500 `layout_znp2_pipe`, past 3500 `fwd` | as `projection` |
 | refined class `projection_w2_hi` (`PROJECTION_W2_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-550 `xlong`, 551-565 `layout_xef_pipe`, 566-579 `xlong`, 580-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, 2376-2780 `layout_keep_pipe`, 2781-3000 `layout_znp2_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, 2001-2125 `layout_znp2_pipe`, 2126-2780 `fwd`, 2781-3499 `layout_znp2_pipe`, 3500-5501 `fwd`, 5502-6000 `layout_znp2_pipe`, past 6000 `fwd` | as `projection` |
@@ -1371,16 +1449,16 @@ of packed rows):
 | refined class `projection_w4_hi` (`PROJECTION_W4_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-579 `xlong`, 580-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, 2376-2530 `layout_keep_pipe`, 2531-3000 `layout_znp2_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-591 `xlong`, 592-604 `layout_pipe`, 605-606 `xlong`, 607-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, 2001-2124 `layout_pipe`, past 2124 `fwd` | as `projection` |
 | refined class `sliced_w4` (`SLICED_W4_FORWARD_BANDS`) | as `sliced` | as `sliced` | as `sliced` |
 | refined class `sliced_rest` (`SLICED_REST_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-599 `xlong`, 600-675 `layout_pipe`, 676-700 `layout_xef_pipe`, 701-1500 `layout_pipe`, past 1500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-590 `xlong`, 591-619 `layout_pipe`, 620-675 `layout_flush_pipe`, 676-1781 `layout_pipe`, past 1781 `fwd` | as `sliced` |
-| refined class `sliced_heads_xs_lo` (`SLICED_HEADS_XS_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, past 2375 `fwd` | 1-12 `short`, 13-250 `mid`, 251-591 `xlong`, 592-620 `layout_pipe`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2309 `layout_znp2_pipe`, past 2309 `fwd` | as `sliced_heads` |
-| refined class `sliced_heads_xs_hi` (`SLICED_HEADS_XS_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2051 `layout_pipe`, 2052-2375 `layout_znp2_pipe`, 2376-2530 `fwd`, 2531-3499 `layout_znp2_pipe`, past 3499 `fwd` | 1-12 `short`, 13-250 `mid`, 251-591 `xlong`, 592-620 `layout_pipe`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2125 `layout_znp2_pipe`, past 2125 `fwd` | as `sliced_heads` |
-| refined class `sliced_heads_pad_lo` (`SLICED_HEADS_PAD_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, 2001 `layout_xef_pipe`, 2002-2530 `layout_znp2_pipe`, past 2530 `fwd` | 1-12 `short`, 13-250 `mid`, 251-616 `xlong`, 617-619 `layout_pipe`, 620-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2125 `layout_znp2_pipe`, past 2125 `fwd` | as `sliced_heads` |
-| refined class `sliced_heads_pad_hi` (`SLICED_HEADS_PAD_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2051 `layout_pipe`, 2052-3500 `layout_znp2_pipe`, past 3500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-616 `xlong`, 617-618 `layout_pipe`, 619-620 `xlong`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1924 `layout_pipe`, 1925 `fwd`, 1926-2125 `layout_znp2_pipe`, 2126-2530 `fwd`, 2531-2560 `layout_znp2_pipe`, 2561 `fwd`, 2562-3462 `layout_znp2_pipe`, 3463-6000 `fwd`, past 6000 `layout_znp2_pipe` | as `sliced_heads` |
+| refined class `sliced_heads_xs_lo` (`SLICED_HEADS_XS_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, past 2375 `fwd` | 1-12 `short`, 13-250 `mid`, 251-591 `xlong`, 592-620 `layout_pipe`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2309 `layout_znp2_pipe`, past 2309 `fwd` | 1-59 `short`, 60-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1313 `fwd`, 1314-1500 `layout_keep_pipe`, 1501-1519 `fwd`, 1520-1643 `layout_keep_pipe`, past 1643 `fwd` |
+| refined class `sliced_heads_xs_hi` (`SLICED_HEADS_XS_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2051 `layout_pipe`, 2052-2375 `layout_znp2_pipe`, 2376-2530 `fwd`, 2531-3499 `layout_znp2_pipe`, past 3499 `fwd` | 1-12 `short`, 13-250 `mid`, 251-591 `xlong`, 592-620 `layout_pipe`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2125 `layout_znp2_pipe`, past 2125 `fwd` | 1-59 `short`, 60-255 `mid`, 256-278 `layout_keep_pipe`, 279-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1313 `fwd`, 1314-1500 `layout_keep_pipe`, 1501-1519 `fwd`, past 1519 `layout_pipe` |
+| refined class `sliced_heads_pad_lo` (`SLICED_HEADS_PAD_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, 2001 `layout_xef_pipe`, 2002-2530 `layout_znp2_pipe`, past 2530 `fwd` | 1-12 `short`, 13-250 `mid`, 251-616 `xlong`, 617-619 `layout_pipe`, 620-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2125 `layout_znp2_pipe`, past 2125 `fwd` | 1-59 `short`, 60-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1313 `fwd`, 1314-1500 `layout_keep_pipe`, 1501-1519 `fwd`, 1520-1643 `layout_keep_pipe`, past 1643 `fwd` |
+| refined class `sliced_heads_pad_hi` (`SLICED_HEADS_PAD_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2051 `layout_pipe`, 2052-3500 `layout_znp2_pipe`, past 3500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-616 `xlong`, 617-618 `layout_pipe`, 619-620 `xlong`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1924 `layout_pipe`, 1925 `fwd`, 1926-2125 `layout_znp2_pipe`, 2126-2530 `fwd`, 2531-2560 `layout_znp2_pipe`, 2561 `fwd`, 2562-3462 `layout_znp2_pipe`, 3463-6000 `fwd`, past 6000 `layout_znp2_pipe` | 1-59 `short`, 60-255 `mid`, 256-278 `layout_keep_pipe`, 279-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1313 `fwd`, 1314-1500 `layout_keep_pipe`, 1501-1519 `fwd`, past 1519 `layout_pipe` |
 | refined class `sliced_heads_both_lo` (`SLICED_HEADS_BOTH_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, 2001-2530 `layout_znp2_pipe`, past 2530 `fwd` | 1-12 `short`, 13-250 `mid`, 251-590 `xlong`, 591-620 `layout_pipe`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2309 `layout_znp2_pipe`, past 2309 `fwd` | as `sliced_heads` |
-| refined class `sliced_heads_both_hi` (`SLICED_HEADS_BOTH_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2050 `layout_pipe`, 2051 `fwd`, 2052-3999 `layout_znp2_pipe`, past 3999 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-619 `layout_pipe`, 620-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1924 `layout_pipe`, 1925 `fwd`, 1926-2125 `layout_znp2_pipe`, 2126-2780 `fwd`, 2781-3462 `layout_znp2_pipe`, 3463-5500 `fwd`, past 5500 `layout_znp2_pipe` | as `sliced_heads` |
+| refined class `sliced_heads_both_hi` (`SLICED_HEADS_BOTH_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2050 `layout_pipe`, 2051 `fwd`, 2052-3999 `layout_znp2_pipe`, past 3999 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-619 `layout_pipe`, 620-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1924 `layout_pipe`, 1925 `fwd`, 1926-2125 `layout_znp2_pipe`, 2126-2780 `fwd`, 2781-3462 `layout_znp2_pipe`, 3463-5500 `fwd`, past 5500 `layout_znp2_pipe` | 1-59 `short`, 60-256 `mid`, 257-278 `layout_keep_pipe`, 279-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1313 `fwd`, 1314-1500 `layout_keep_pipe`, 1501-1519 `fwd`, past 1519 `layout_pipe` |
 | refined class `bcasth_lo` (`BCASTH_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-976 `fwd`, 977-1000 `layout_pipe`, 1001-1050 `fwd`, 1051-1600 `layout_pipe`, past 1600 `fwd` | as `bcasth` | as `bcasth` |
 | refined class `bcasth_hi` (`BCASTH_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1050 `fwd`, 1051-2075 `layout_pipe`, 2076-2200 `fwd`, 2201-3400 `layout_pipe`, 3401-3900 `fwd`, past 3900 `layout_pipe` | as `bcasth` | as `bcasth` |
 | refined class `mixed_lo` (`MIXED_LO_FORWARD_BANDS`) | as `mixed` | as `mixed` | as `mixed` |
-| refined class `mixed_hi` (`MIXED_HI_FORWARD_BANDS`) | as `mixed` | 1-12 `short`, 13-250 `mid`, 251-619 `xlong`, 620-680 `layout_pipe`, 681-1099 `layout_flush_pipe`, 1100 `layout_pipe`, 1101-1220 `layout_flush_pipe`, 1221-1425 `layout_pipe`, 1426-1475 `fwd`, 1476-1737 `layout_pipe`, 1738-1987 `fwd`, 1988-2124 `layout_pipe`, 2125-5500 `fwd`, 5501-6000 `layout_znp2_pipe`, past 6000 `layout_xef_pipe` | as `mixed` |
+| refined class `mixed_hi` (`MIXED_HI_FORWARD_BANDS`) | as `mixed` | 1-12 `short`, 13-250 `mid`, 251-619 `xlong`, 620-680 `layout_pipe`, 681-1099 `layout_flush_pipe`, 1100 `layout_pipe`, 1101-1220 `layout_flush_pipe`, 1221-1425 `layout_pipe`, 1426-1475 `fwd`, 1476-1737 `layout_pipe`, 1738-1987 `fwd`, 1988-2124 `layout_pipe`, 2125-5500 `fwd`, 5501-6000 `layout_znp2_pipe`, past 6000 `layout_xef_pipe` | 1-59 `short`, 60-375 `mid`, 376-410 `layout_keep_pipe`, 411-565 `layout_pipe`, 566-660 `layout_flush_pipe`, 661-950 `fwd`, 951-1050 `layout_flush_pipe`, past 1050 `fwd` |
 | refined class `strided_btok` (`STRIDED_BTOK_FORWARD_BANDS`) | as other layouts | as other layouts | as other layouts |
 | refined class `strided_lo` (`STRIDED_LO_FORWARD_BANDS`) | as other layouts | as other layouts | as other layouts |
 | refined class `strided_hi` (`STRIDED_HI_FORWARD_BANDS`) | as other layouts | 1-12 `short`, 13-250 `mid`, 251-700 `xlong`, 701-950 `fwd`, 951-1174 `layout_pipe`, past 1174 `fwd` | as other layouts |

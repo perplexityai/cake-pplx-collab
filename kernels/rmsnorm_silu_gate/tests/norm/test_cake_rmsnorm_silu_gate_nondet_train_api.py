@@ -1870,10 +1870,10 @@ def test_forward_plan_differs_from_0_2_20_only_in_the_moved_bands(
     and at ``PACKED_ROWS`` and ``INT32_MAX``, gives the module it gives with
     version 0.2.20's tables put back (:func:`_put_back_0_2_20_tables`) but in
     the bands of ``suite.V0221_MOVED_BANDS`` (the decided bands of version
-    0.2.21 on sm_100a and sm_103a), where it gives the band's 0.2.21 role in
+    0.2.21 on every architecture), where it gives the band's 0.2.21 role in
     the place of its 0.2.20 role.  Every moved band holds rows of the
-    comparison; every other class, architecture (sm_107a among them) and
-    band runs what 0.2.20 ran."""
+    comparison; every other class, architecture and band runs what 0.2.20
+    ran."""
     for name in (
         "FORWARD_BANDS",
         "STRIDED_FORWARD_BANDS",
@@ -1932,7 +1932,7 @@ def test_forward_plan_differs_from_0_2_20_only_in_the_moved_bands(
         assert (old[key], name) == (routes[was], routes[now]), key
         moved.add((arch, layout, lo, hi))
     assert moved == _moved_bands(), sorted(moved ^ _moved_bands())
-    assert {arch for arch, _, _, _ in moved} == {"sm_100a", "sm_103a"}
+    assert {arch for arch, _, _, _ in moved} == set(loader.ARCHES)
 
 
 def _form_strides(form: str, tokens: int, heads: int) -> tuple[int, int, int, int]:
@@ -2096,6 +2096,7 @@ V0221_TOKENLESS: dict[int, set] = {
         ("sm_103a", "projw4", 16, 615, 623),
         ("sm_103a", "x_sliced", 4, 620, 623),
         ("sm_103a", "x_sliced", 16, 620, 623),
+        ("sm_107a", "x_broadcast_heads", 3, 255, 256),
     },
     2: {
         ("sm_100a", "padded", 4, 2000, 2001),
@@ -2103,6 +2104,7 @@ V0221_TOKENLESS: dict[int, set] = {
         ("sm_103a", "padded", 16, 616, 618),
         ("sm_103a", "padded", 16, 620, 623),
         ("sm_103a", "x_sliced", 16, 620, 623),
+        ("sm_107a", "x_broadcast_heads", 3, 255, 256),
     },
     7: set(),
     148: set(),
@@ -2556,11 +2558,12 @@ def _cut_strides(form: str, tokens: int, heads: int) -> tuple[int, int, int, int
 
 # The cuts of version 0.2.21's forward tables, generated from the decided
 # tables: the forms (with their heads) of each class ``forward_class`` serves
-# (``V0221_CUT_FORMS``), and, on sm_100a with 148 SMs and sm_103a with 152,
-# each cut of the class's table, of every table version 0.2.21 changed and
-# of version 0.2.20's table there, in rows per SM, with the role of the band
-# that ends at the cut and of the band past it (``V0221_CUTS``).
-V0221_CUT_SMS = {"sm_100a": 148, "sm_103a": 152}
+# (``V0221_CUT_FORMS``), and, on sm_100a with 148 SMs, sm_103a with 152 and
+# sm_107a with 212, each cut of the class's table, of every table version
+# 0.2.21 changed and of version 0.2.20's table there, in rows per SM, with
+# the role of the band that ends at the cut and of the band past it
+# (``V0221_CUTS``).
+V0221_CUT_SMS = {"sm_100a": 148, "sm_103a": 152, "sm_107a": 212}
 V0221_CUT_FORMS = {
     loader.BCASTH_HI_LAYOUT: (
         ("bcasth", 16),
@@ -3175,19 +3178,214 @@ V0221_CUTS = {
         (1600, "fwd_layout_pipe", "fwd_layout_pipe"),
         (1675, "fwd_layout_pipe", "fwd"),
     ),
+    ("sm_107a", loader.PACKED_CONT_LAYOUT): (
+        (65, "fwd_tiny", "fwd_mid"),
+        (175, "fwd_mid", "fwd_xlong"),
+        (280, "fwd_xlong", "fwd_flush_pipe_packed"),
+        (825, "fwd_flush_pipe_packed", "fwd_pipe_packed"),
+        (950, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (1536, "fwd_flush_pipe_packed", "fwd_pipe_packed"),
+        (1643, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (1875, "fwd_flush_pipe_packed", "fwd_pipe_packed"),
+        (2000, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (8192, "fwd_flush_pipe_packed", "fwd_keep_pipe_packed"),
+    ),
+    ("sm_107a", loader.PACKED_BCAST_LAYOUT): (
+        (65, "fwd_tiny", "fwd_mid"),
+        (175, "fwd_mid", "fwd_xlong"),
+        (280, "fwd_xlong", "fwd_pipe_packed"),
+        (8192, "fwd_pipe_packed", "fwd_keep_pipe_packed"),
+    ),
+    ("sm_107a", loader.PROJECTION_W2_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_layout_keep_pipe"),
+        (300, "fwd_layout_keep_pipe", "fwd_mid"),
+        (442, "fwd_mid", "fwd_layout_pipe"),
+        (2999, "fwd_layout_pipe", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", loader.PROJECTION_W2_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_layout_keep_pipe"),
+        (300, "fwd_layout_keep_pipe", "fwd_mid"),
+        (442, "fwd_mid", "fwd_layout_pipe"),
+        (2999, "fwd_layout_pipe", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", loader.PROJECTION_W4_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_layout_keep_pipe"),
+        (300, "fwd_layout_keep_pipe", "fwd_mid"),
+        (442, "fwd_mid", "fwd_layout_pipe"),
+        (2999, "fwd_layout_pipe", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", loader.PROJECTION_W4_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_layout_keep_pipe"),
+        (300, "fwd_layout_keep_pipe", "fwd_mid"),
+        (442, "fwd_mid", "fwd_layout_pipe"),
+        (2999, "fwd_layout_pipe", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", loader.SLICED_W4_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+    ),
+    ("sm_107a", loader.SLICED_REST_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+    ),
+    ("sm_107a", loader.SLICED_HEADS_XS_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (500, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (1001, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (1113, "fwd_layout_pipe", "fwd"),
+        (1313, "fwd", "fwd_layout_keep_pipe"),
+        (1500, "fwd_layout_keep_pipe", "fwd"),
+        (1519, "fwd", "fwd_layout_keep_pipe"),
+        (1643, "fwd_layout_keep_pipe", "fwd"),
+    ),
+    ("sm_107a", loader.SLICED_HEADS_XS_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (255, "fwd_mid", "fwd_layout_keep_pipe"),
+        (278, "fwd_layout_keep_pipe", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (500, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (1001, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (1113, "fwd_layout_pipe", "fwd"),
+        (1313, "fwd", "fwd_layout_keep_pipe"),
+        (1500, "fwd_layout_keep_pipe", "fwd"),
+        (1519, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", loader.SLICED_HEADS_PAD_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (500, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (1001, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (1113, "fwd_layout_pipe", "fwd"),
+        (1313, "fwd", "fwd_layout_keep_pipe"),
+        (1500, "fwd_layout_keep_pipe", "fwd"),
+        (1519, "fwd", "fwd_layout_keep_pipe"),
+        (1643, "fwd_layout_keep_pipe", "fwd"),
+    ),
+    ("sm_107a", loader.SLICED_HEADS_PAD_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (255, "fwd_mid", "fwd_layout_keep_pipe"),
+        (278, "fwd_layout_keep_pipe", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (500, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (1001, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (1113, "fwd_layout_pipe", "fwd"),
+        (1313, "fwd", "fwd_layout_keep_pipe"),
+        (1500, "fwd_layout_keep_pipe", "fwd"),
+        (1519, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", loader.SLICED_HEADS_BOTH_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (500, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (1001, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (1113, "fwd_layout_pipe", "fwd"),
+        (1519, "fwd", "fwd_layout_keep_pipe"),
+        (1643, "fwd_layout_keep_pipe", "fwd"),
+    ),
+    ("sm_107a", loader.SLICED_HEADS_BOTH_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (256, "fwd_mid", "fwd_layout_keep_pipe"),
+        (278, "fwd_layout_keep_pipe", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (500, "fwd_layout_flush_pipe", "fwd_layout_pipe"),
+        (1001, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (1113, "fwd_layout_pipe", "fwd"),
+        (1313, "fwd", "fwd_layout_keep_pipe"),
+        (1500, "fwd_layout_keep_pipe", "fwd"),
+        (1519, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", loader.BCASTH_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (255, "fwd_mid", "fwd_layout_keep_pipe"),
+        (256, "fwd_layout_keep_pipe", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (2000, "fwd_layout_pipe", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", loader.BCASTH_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (255, "fwd_mid", "fwd_layout_keep_pipe"),
+        (256, "fwd_layout_keep_pipe", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (2000, "fwd_layout_pipe", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", loader.MIXED_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (565, "fwd_layout_pipe", "fwd"),
+    ),
+    ("sm_107a", loader.MIXED_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, "fwd_layout_keep_pipe", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (565, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (660, "fwd_layout_flush_pipe", "fwd"),
+        (950, "fwd", "fwd_layout_flush_pipe"),
+        (1050, "fwd_layout_flush_pipe", "fwd"),
+    ),
+    ("sm_107a", loader.STRIDED_BTOK_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+    ),
+    ("sm_107a", loader.STRIDED_LO_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+    ),
+    ("sm_107a", loader.STRIDED_HI_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+    ),
+    ("sm_107a", loader.HEAD_MAJOR_LAYOUT): (
+        (59, "fwd_short", "fwd_layout_keep_pipe"),
+        (100, "fwd_layout_keep_pipe", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+    ),
+    ("sm_107a", loader.PADH_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+    ),
+    ("sm_107a", loader.SLICED_FEW_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (375, "fwd_mid", "fwd_layout_pipe"),
+        (480, "fwd_layout_pipe", "fwd_layout_pipe"),
+        (565, "fwd_layout_pipe", "fwd"),
+    ),
+    ("sm_107a", loader.SLICED_FEW3_LAYOUT): (
+        (59, "fwd_short", "fwd_mid"),
+        (480, "fwd_mid", "fwd"),
+        (950, "fwd", "fwd_layout_keep_pipe"),
+        (1050, "fwd_layout_keep_pipe", "fwd"),
+    ),
 }
 
 
 def test_forward_runs_the_decided_roles_on_both_sides_of_every_cut() -> None:
-    """Host plan only, no device: on sm_100a with 148 SMs and sm_103a with
-    152 SMs, for every cut ``c`` of the forward table of every class of
-    ``V0221_CUTS`` and every form and heads ``H`` of the class
+    """Host plan only, no device: on sm_100a with 148 SMs, sm_103a with 152
+    SMs and sm_107a with 212 SMs, for every cut ``c`` of the forward table of
+    every class of ``V0221_CUTS`` and every form and heads ``H`` of the class
     (``V0221_CUT_FORMS``), ``c * SMs // H`` whole tokens and one more are of
     the class (the host's packed-rows test and ``forward_class`` of the
     strides of :func:`_cut_strides`), and ``module_for_rows`` gives the role
     of the band that ends at the cut on the lower side and the role of the
     band past it on the upper side.  Every class ``forward_class`` serves
-    has its cuts on both architectures."""
+    has its cuts on every architecture."""
     seen = set()
     for (arch, cls), cuts in V0221_CUTS.items():
         sms = V0221_CUT_SMS[arch]
@@ -3588,7 +3786,8 @@ def test_forward_of_inputs_broadcast_over_tokens_runs_the_forward_of_other_layou
 def _linear_forwards(arch):
     """The forward modules of ``arch`` that read packed rows at their linear
     offsets: the tiny forwards and the pipelined forwards of packed rows
-    (``fwd_pipe_packed`` and ``fwd_keep_pipe_packed``)."""
+    (``fwd_pipe_packed``, ``fwd_keep_pipe_packed`` and
+    ``fwd_flush_pipe_packed``)."""
     return {
         name
         for role, name in loader.ROUTES[arch].items()
@@ -4962,7 +5161,7 @@ def test_launch_placeholder_converts_a_legacy_dlpack_capsule(monkeypatch) -> Non
 # ``STRIDED_FORWARD_BANDS`` band, where the one-head layouts with packed rows
 # run the forward of that row count's band of ``FORWARD_BANDS``, or of the
 # table of their packed class where it has the architecture,
-# ``PACKED_CONT_FORWARD_BANDS`` on sm_103a), the
+# ``PACKED_CONT_FORWARD_BANDS`` on sm_103a and sm_107a), the
 # row-claims mid backward (sm_100a and sm_103a: thread 0 warms the next block
 # of packed rows), the claimed backward (on sm_100a and sm_103a a CTA's
 # next block, with a bulk prefetch per tensor where the rows are packed; on

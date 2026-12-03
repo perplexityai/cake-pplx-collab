@@ -409,10 +409,10 @@ band's weight gradient was the same bits in the two runs of 0.2.20 in
 on sm_107a, and every output of a call in the fused band passed its accuracy
 against the float64 reference (52, 52 and 54 cases).  Every other call kept
 0.2.19's bits.
-Version 0.2.21 adds five programs and changes host tables of sm_100a and
-sm_103a only (every sm_107a table, the bands of a BF16 weight gradient and
-those of a call without the weight gradient are 0.2.20's, and the
-deterministic package is that of 0.2.20).  On sm_100a and sm_103a an FP32
+Version 0.2.21 adds seven programs and changes host tables of every
+architecture (the backward tables of sm_107a, the bands of a BF16 weight
+gradient and those of a call without the weight gradient are 0.2.20's, and
+the deterministic package is that of 0.2.20).  On sm_100a and sm_103a an FP32
 weight gradient of more than 512 rows runs, past 64 and up to 1500 rows per
 SM (``cake_jit.F32_REP_LAST``, ``cake_jit.F32_FUSED_LAST``), the fused
 backward of an FP32 weight gradient (``bwd_f32_fused``: the fused
@@ -430,13 +430,15 @@ broadcast over more than one token, other rows by the class of
 ``cake_jit.forward_layout`` refined by form and heads), whose tables
 (``cake_jit.PACKED_LAYOUT_FORWARD_BANDS``, ``cake_jit.LAYOUT_FORWARD_BANDS``;
 a class without an entry runs its parent's, ``cake_jit.LAYOUT_PARENT``) move
-forward bands on sm_100a and sm_103a (the README's "What moved") to
-``fwd_layout_xef_pipe`` and ``fwd_layout_znp2_pipe`` (``fwd_layout_pipe``'s
-builds with ``z`` loaded with the L2's default policy, in every row block or
-in those of the first half of the rows; ``x`` keeps ``evict_first``), which
-change no value, so they give ``fwd_pipe``'s bits, to ``fwd_layout_pipe``,
-and to ``fwd_flush_pipe`` (sm_100a, sm_103a) and ``fwd_layout_flush_pipe``
-(sm_103a), builds of the deterministic package's forward of packed rows and
+forward bands on every architecture (the README's "What moved") to
+``fwd_layout_xef_pipe`` and ``fwd_layout_znp2_pipe`` (sm_100a, sm_103a:
+``fwd_layout_pipe``'s builds with ``z`` loaded with the L2's default policy,
+in every row block or in those of the first half of the rows; ``x`` keeps
+``evict_first``), which change no value, so they give ``fwd_pipe``'s bits,
+to ``fwd_layout_pipe``, to ``fwd_layout_keep_pipe`` (sm_107a; the same bits
+as ``fwd_layout_pipe``), and to ``fwd_flush_pipe`` (sm_100a, sm_103a),
+``fwd_flush_pipe_packed`` (sm_107a) and ``fwd_layout_flush_pipe`` (sm_103a,
+sm_107a), builds of the deterministic package's forward of packed rows and
 of rows of any layout with that package's gate, which give its bits: ``y``
 is +-0 there where ``z`` is about -87.34 or below.  Where a moved band runs,
 ``y`` can differ from 0.2.20's in its last bits (the programs associate a
@@ -444,12 +446,12 @@ row's sum of squares differently).  Every other call runs the program of
 0.2.20.  A measurement against 0.2.19 on the same GPU (B200 and GB300, two
 runs) chose the fused band of an FP32 weight gradient (the comment of
 ``cake_jit.BACKWARD_BANDS``); every moved forward band was chosen by a
-measurement against 0.2.20 on the same GPU (B200, GB300; two runs) where no
-op whose programs differ from 0.2.20's was slower than 0.2.20's beyond
-noise, closing calls where 0.2.20 was slower than the deterministic package
-(the comments of the forward tables of ``cake_jit``).  The release
-measurement of 0.2.21 against 0.2.20 (the same GPUs and protocol, two runs)
-then put 0.2.20's program back in the rows per SM where such an op (the
+measurement against 0.2.20 on the same GPU (B200, GB300, and for sm_107a
+VR200; two runs) where no op whose programs differ from 0.2.20's was slower
+than 0.2.20's beyond noise, closing calls where 0.2.20 was slower than the
+deterministic package (the comments of the forward tables of ``cake_jit``).
+The release measurement of 0.2.21 against 0.2.20 on B200 and GB300 (the
+same protocol, two runs) then put 0.2.20's program back in the rows per SM where such an op (the
 forward, or the checkpointed step with either weight gradient) was slower
 than 0.2.20's beyond noise in both runs; a band keeps its program where such
 an op was slower in one run only.
@@ -466,11 +468,12 @@ The forward computes ``rstd`` with ``rsqrt.approx`` and the SiLU gate with
 ``ex2.approx`` and ``rcp.approx`` (the deterministic forward's split gate:
 the reciprocal of a scaled ``1 + e``, a nonzero sigmoid down to where
 ``ex2.approx`` overflows, ``z`` about -88.72; since version 0.2.21 but in
-``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``, which take that package's
-own gate, -0 where ``z`` is about -87.34 or below), rounding ``y`` to BF16
-once; its bits are the deterministic package's only from the pipelined
-forwards where that package's gate does not flush, and from
-``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``.  Each forward program's arithmetic is fixed,
+``fwd_flush_pipe``, ``fwd_flush_pipe_packed`` and ``fwd_layout_flush_pipe``,
+which take that package's own gate, -0 where ``z`` is about -87.34 or
+below), rounding ``y`` to BF16 once; its bits are the deterministic
+package's only from the pipelined forwards where that package's gate does
+not flush, and from ``fwd_flush_pipe``, ``fwd_flush_pipe_packed`` and
+``fwd_layout_flush_pipe``.  Each forward program's arithmetic is fixed,
 but the programs may associate a row's sum of squares differently (the row
 count and the SM count pick the program), so ``y`` repeats bit for bit for the
 same inputs on the same device.  Each backward program repeats ``dx`` and
@@ -755,8 +758,8 @@ Host design (the input layout rules are the deterministic package's):
   rows each; sm_100a), the extra-long forward (the long forward whose thread
   0 also warms the CTA's next block in L2) and the pipelined forwards (the
   deterministic package's forward programs with a gate that does not flush,
-  and since version 0.2.21 ``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``
-  with that package's own gate:
+  and since version 0.2.21 ``fwd_flush_pipe``, ``fwd_flush_pipe_packed`` and
+  ``fwd_layout_flush_pipe`` with that package's own gate:
   the mid forward's schedule and L2 prefetches with the L2 ``evict_first``
   policy on the loads of x and z, or the L2's default policy in
   ``fwd_keep_pipe``, ``fwd_keep_pipe_packed`` and ``fwd_layout_keep_pipe``
@@ -771,12 +774,13 @@ Host design (the input layout rules are the deterministic package's):
   records' ``persistent_from_rows_per_sm``, and in a program of rows of any
   layout, for rows the kernel does not read as packed (x or z broadcast over
   tokens, one token, or not packed: ``cake_jit.forward_packed``),
-  ``persistent_from_rows_per_sm_strided``; on sm_107a ``fwd_pipe_packed`` and
-  ``fwd_keep_pipe_packed`` read packed rows only).  The bands past the tiny
+  ``persistent_from_rows_per_sm_strided``; on sm_107a ``fwd_pipe_packed``,
+  ``fwd_keep_pipe_packed`` and ``fwd_flush_pipe_packed`` read packed rows
+  only).  The bands past the tiny
   forwards' (packed rows; measured with the pipelined forwards' grid of
   0.2.13, one CTA per block below 8192 rows per SM, but those of version
   0.2.17, measured with its grids; these and the bands below are version
-  0.2.20's, of which version 0.2.21 moves some on sm_100a and sm_103a, the
+  0.2.20's, of which version 0.2.21 moves some on every architecture, the
   README's "What moved"): on sm_100a ``fwd_keep_pipe`` up to 85 rows
   per SM, the mid forward up to 160, the long forward up to 400, the
   extra-long forward up to 520 and the pipelined forward past it (to version
@@ -1358,9 +1362,9 @@ def _workspace_bytes(arch: str) -> int:
 def _linear_forwards(arch: str) -> frozenset[str]:
     """The forward modules of ``arch`` that read packed rows at their linear
     offsets (the tiny forwards, of 16 and of 32 lanes a row, and the
-    pipelined forwards of packed rows, ``fwd_pipe_packed`` and
-    ``fwd_keep_pipe_packed``): a broadcast ``x`` or ``z`` runs the band of
-    other layouts instead."""
+    pipelined forwards of packed rows, ``fwd_pipe_packed``,
+    ``fwd_keep_pipe_packed`` and ``fwd_flush_pipe_packed``): a broadcast ``x``
+    or ``z`` runs the band of other layouts instead."""
 
     return frozenset(
         name
@@ -1372,8 +1376,8 @@ def _linear_forwards(arch: str) -> frozenset[str]:
 @functools.cache
 def _packed_only_forwards(arch: str) -> frozenset[str]:
     """The pipelined forward modules of ``arch`` of packed rows only
-    (``fwd_pipe_packed`` and ``fwd_keep_pipe_packed`` on sm_107a), which
-    require the token stride ``H * 128`` of packed rows."""
+    (``fwd_pipe_packed``, ``fwd_keep_pipe_packed`` and ``fwd_flush_pipe_packed``
+    on sm_107a), which require the token stride ``H * 128`` of packed rows."""
 
     return frozenset(
         name

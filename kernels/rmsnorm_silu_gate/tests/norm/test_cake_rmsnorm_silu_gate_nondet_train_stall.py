@@ -56,8 +56,9 @@ default policy, ``fwd_layout_pipe`` with the per-layout L2 prefetch walk,
 SM103, ``fwd_layout_pipe`` with ``z`` loaded with the L2's default policy in
 every row block or in the row blocks of the first half of the rows, and the
 deterministic package's own forward builds, ``fwd_flush_pipe`` of packed
-rows on SM100 and SM103 and ``fwd_layout_flush_pipe`` on SM103, with the
-grid rules of ``fwd_pipe`` and ``fwd_layout_pipe``) launch one
+rows on SM100 and SM103, ``fwd_flush_pipe_packed`` of packed rows on SM107
+and ``fwd_layout_flush_pipe`` on SM103 and SM107, with the grid rules of
+``fwd_pipe``, ``fwd_pipe_packed`` and ``fwd_layout_pipe``) launch one
 128-thread CTA per block of 16 rows below the deterministic package's cut of
 rows per SM and from there whole waves of 6 CTAs per SM that each walk at
 most 2 blocks (the cut of the architecture: on rows the kernel reads as
@@ -103,8 +104,10 @@ forward up to 630 and ``fwd_layout_pipe`` from 631 to 1850, and on SM107
 Since version 0.2.21 the tables of the classes of this file's layouts move
 some of them on SM100 and SM103 to ``fwd_flush_pipe``,
 ``fwd_layout_flush_pipe``, ``fwd_layout_xef_pipe``, ``fwd_layout_znp2_pipe``
-or ``fwd_layout_pipe`` (the README's "What moved"); SM107 keeps them.  The
-tests read every band from the registry's tables.
+or ``fwd_layout_pipe``, and on SM107 to ``fwd_flush_pipe_packed``,
+``fwd_layout_flush_pipe``, ``fwd_layout_keep_pipe`` or ``fwd_layout_pipe``
+(the README's "What moved").  The tests read every band from the registry's
+tables.
 
 The backward runs the program of its architecture's ``BACKWARD_BANDS`` band
 of the weight gradient's dtype (a call without a weight gradient takes the
@@ -273,12 +276,12 @@ slot the side kernel
 holds walks all of its blocks once it starts), plus ``PROPORTIONAL_SLACK``,
 in each band of the module, of packed rows (``FORWARD_BANDS``, or the
 table of their packed class where it has the architecture,
-``PACKED_CONT_FORWARD_BANDS`` on SM103), of
+``PACKED_CONT_FORWARD_BANDS`` on SM103 and SM107), of
 projection rows (``PROJECTION_FORWARD_BANDS``), of head-major rows
 (``HEAD_MAJOR_FORWARD_BANDS`` on SM107, ``STRIDED_FORWARD_BANDS`` on SM100
 and SM103) and of ``x`` and ``z`` both sliced from wider projections
 (``SLICED_HEADS_FORWARD_BANDS``, whose bands up to 400 rows per SM on SM100,
-250 on SM103 and 480 on SM107 are those of ``STRIDED_FORWARD_BANDS``, so the
+250 on SM103 and 59 on SM107 are those of ``STRIDED_FORWARD_BANDS``, so the
 probes of the rows of ``STRIDED_FORWARD_BANDS`` below, and whose extra-long
 forward ends at 600 rows per SM on SM100 and 630 on SM103), at the
 band's first and last rows
@@ -299,8 +302,9 @@ on SM107 2 (packed rows).  The pipelined
 forwards (``fwd_pipe``, ``fwd_keep_pipe``, ``fwd_layout_pipe``,
 ``fwd_layout_keep_pipe``, ``fwd_pipe_packed`` and ``fwd_keep_pipe_packed``,
 and since version 0.2.21 ``fwd_layout_xef_pipe``, ``fwd_layout_znp2_pipe``,
-``fwd_flush_pipe`` and ``fwd_layout_flush_pipe``, each with the grid rule
-of the deterministic package's program it is built from) by the same bound,
+``fwd_flush_pipe``, ``fwd_flush_pipe_packed`` and ``fwd_layout_flush_pipe``,
+each with the grid rule of the deterministic package's program it is built
+from) by the same bound,
 in each of their bands, on packed rows, on projection rows, on head-major
 rows (SM107), on ``x`` and ``z`` both sliced (``fwd_layout_pipe`` of
 ``SLICED_HEADS_FORWARD_BANDS``, from 601 to
@@ -1559,13 +1563,13 @@ def test_repeatable_backward_long_role_slows_in_proportion_to_the_sms_held(
 # forward's (6 per SM) row blocks of 16 rows, in the module's ``nth`` band of
 # the forward bands of ``layout`` (``_forward_bands``: "packed", packed rows,
 # the table of their packed class where it has the architecture
-# (PACKED_CONT_FORWARD_BANDS on sm_103a), else
+# (PACKED_CONT_FORWARD_BANDS on sm_103a and sm_107a), else
 # FORWARD_BANDS; "projection", ``z`` the gate columns of a wider projection,
 # PROJECTION_FORWARD_BANDS; "head_major", HEAD_MAJOR_FORWARD_BANDS on
 # sm_107a, STRIDED_FORWARD_BANDS on sm_100a and sm_103a; "both_sliced", ``x``
 # and ``z`` both sliced from wider projections, whole-token rows of more than
 # one head, SLICED_HEADS_FORWARD_BANDS, whose bands up to 400 rows per SM on
-# sm_100a, 250 on sm_103a and 480 on sm_107a are those of
+# sm_100a, 250 on sm_103a and 59 on sm_107a are those of
 # STRIDED_FORWARD_BANDS, so the probes below of the rows of
 # STRIDED_FORWARD_BANDS, and whose extra-long forward ends at 600 rows per SM
 # on sm_100a and 630 on sm_103a), at the
@@ -1677,7 +1681,8 @@ def _forward_module(arch: str, rows: int, sms: int, layout: str) -> str:
     broadcast over tokens that module but ``fwd_pipe`` in the place of
     ``fwd_keep_pipe`` and the module of other rows (``packed=False``, no
     layout) in the place of a forward of packed rows at their linear offsets
-    (a tiny forward, ``fwd_pipe_packed``, ``fwd_keep_pipe_packed``), else
+    (a tiny forward, ``fwd_pipe_packed``, ``fwd_keep_pipe_packed``,
+    ``fwd_flush_pipe_packed``), else
     ``module_for_rows``' module with ``layout`` the layout's class
     (``FORWARD_LAYOUT_CLASSES``, packed rows' too)."""
     layout_class = FORWARD_LAYOUT_CLASSES[layout]
@@ -1876,9 +1881,10 @@ def test_mid_forward_slows_in_proportion_to_the_sms_held(
 
 
 # The pipelined forwards (the deterministic package's forward programs with
-# a gate that does not flush and, since version 0.2.21, two builds of that
-# package's forward with its own gate, ``fwd_flush_pipe`` and
-# ``fwd_layout_flush_pipe``: CTA slots of 6 per SM, row blocks of 16 rows,
+# a gate that does not flush and, since version 0.2.21, builds of that
+# package's forward with its own gate, ``fwd_flush_pipe``,
+# ``fwd_layout_flush_pipe`` and ``fwd_flush_pipe_packed``: CTA slots of 6 per
+# SM, row blocks of 16 rows,
 # one CTA a block below their cut of rows per SM, then whole waves whose CTAs
 # walk at most 2 blocks; each role's grid rule is that of the deterministic
 # program it is built from, ``_PIPELINED_COUNTERPARTS``) in their ``nth``
@@ -1949,9 +1955,11 @@ PIPELINED_FORWARD_LAYOUTS = (*FORWARD_LAYOUTS, "broadcast")
 # its sm_107a forward of rows of any layout (``fwd``) and ``fwd_pipe_packed``
 # and ``fwd_keep_pipe_packed`` its sm_107a forward of packed rows
 # (``fwd_packed``), and, since version 0.2.21, ``fwd_flush_pipe`` (sm_100a,
-# sm_103a) and ``fwd_layout_flush_pipe`` (sm_103a), builds of that package's
-# forward with its own gate, its forward of rows of any layout (``fwd``, with
-# the cuts of the architectures each build is routed on).
+# sm_103a) and ``fwd_layout_flush_pipe`` (sm_103a, sm_107a), builds of that
+# package's forward with its own gate, its forward of rows of any layout
+# (``fwd``, with the cuts of the architectures each build is routed on), and
+# ``fwd_flush_pipe_packed`` (sm_107a), its sm_107a forward of packed rows with
+# its own gate (``fwd_packed``).
 _PIPELINED_COUNTERPARTS = {
     "fwd_pipe": "fwd",
     "fwd_keep_pipe": "fwd",
@@ -1963,6 +1971,7 @@ _PIPELINED_COUNTERPARTS = {
     "fwd_layout_flush_pipe": "fwd",
     "fwd_pipe_packed": "fwd_packed",
     "fwd_keep_pipe_packed": "fwd_packed",
+    "fwd_flush_pipe_packed": "fwd_packed",
 }
 # Heads of the tokens of the "cut" edge: one, but 16 (REFINE_MIN_HEADS) for
 # head-major rows, whose one-head rows are packed, for projection rows, whose
