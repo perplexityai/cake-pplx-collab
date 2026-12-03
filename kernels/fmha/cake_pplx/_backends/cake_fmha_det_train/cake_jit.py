@@ -23,8 +23,9 @@ device translation unit plus a tvm-ffi binding, compiled once per
 architecture.  A record is keyed by its stage name for the head-dimension 128
 build (non-causal for ``bwd_main``), or ``<stage>_<variant>`` for the other
 builds of the stage (``bwd_main_2cta[_causal]`` and ``bwd_post_pair`` are the
-pair route's), and carries the host plan: the ``stage`` it serves, the
-architectures it is delivered for and the ``run`` entry.  The derived leaves
+pair route's, the ``_dqplanes`` records the planes route's), and carries the
+host plan: the ``stage`` it serves, the architectures it is delivered for and
+the ``run`` entry.  The derived leaves
 (``library``, ``kernel_symbol``, ``launch``, ``arg_plan``) are written by the
 exporter from the rendered binding; ``library`` is the program identity
 (``cake_fmha_det_train_<20 hex>``), so a kernel swap renames it.  ``MODULES``
@@ -467,6 +468,156 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_fmha_det_train_99438ef4c51f1e1d054d",
         "stage": "bwd_fused",
     },
+    "bwd_pre_dqplanes": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "O"], ["buffer", "dO"], ["buffer", "LSE"], ["buffer", "LSE_log2"], ["buffer", "dPsum"], ["buffer", "dQ_arrive"], ["parameter", "seqlen_q"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000001",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_00000000000000000001",
+        "stage": "bwd_pre",
+    },
+    "bwd_main_2cta_dqplanes": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000002",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (2, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 230400,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_00000000000000000002",
+        "stage": "bwd_main",
+    },
+    "bwd_main_2cta_dqplanes_qsplit2": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK_part"], ["buffer", "dV_part"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000003",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (2, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 230400,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_00000000000000000003",
+        "stage": "bwd_main",
+    },
+    "bwd_main_2cta_dqplanes_qsplit4": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK_part"], ["buffer", "dV_part"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000004",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (2, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 230400,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_00000000000000000004",
+        "stage": "bwd_main",
+    },
+    "bwd_main_2cta_dqplanes_qsplit8": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK_part"], ["buffer", "dV_part"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000005",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (2, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 230400,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_00000000000000000005",
+        "stage": "bwd_main",
+    },
+    "bwd_post_dqplanes": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "dQ"], ["parameter", "seqlen_q"], ["parameter", "softmax_scale"], ["parameter", "num_heads"], ["parameter", "num_m_blocks"], ["parameter", "num_bh"], ["parameter", "num_pairs"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000006",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 65536,
+            "use_pdl": True,
+        },
+        "library": "cake_fmha_det_train_00000000000000000006",
+        "stage": "bwd_post",
+    },
+    "bwd_post_dqplanes_slice16": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "dQ"], ["parameter", "seqlen_q"], ["parameter", "softmax_scale"], ["parameter", "num_heads"], ["parameter", "num_m_blocks"], ["parameter", "num_bh"], ["parameter", "num_pairs"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000007",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 65536,
+            "use_pdl": True,
+        },
+        "library": "cake_fmha_det_train_00000000000000000007",
+        "stage": "bwd_post",
+    },
+    "bwd_post_dqplanes_qsplit2": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "dQ"], ["buffer", "dK_part"], ["buffer", "dV_part"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "num_heads"], ["parameter", "num_m_blocks"], ["parameter", "num_bh"], ["parameter", "num_pairs"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000008",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 65536,
+            "use_pdl": True,
+        },
+        "library": "cake_fmha_det_train_00000000000000000008",
+        "stage": "bwd_post",
+    },
+    "bwd_post_dqplanes_qsplit4": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "dQ"], ["buffer", "dK_part"], ["buffer", "dV_part"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "num_heads"], ["parameter", "num_m_blocks"], ["parameter", "num_bh"], ["parameter", "num_pairs"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_00000000000000000009",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 65536,
+            "use_pdl": True,
+        },
+        "library": "cake_fmha_det_train_00000000000000000009",
+        "stage": "bwd_post",
+    },
+    "bwd_post_dqplanes_qsplit8": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_part"], ["buffer", "dQ_arrive"], ["buffer", "dQ"], ["buffer", "dK_part"], ["buffer", "dV_part"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "num_heads"], ["parameter", "num_m_blocks"], ["parameter", "num_bh"], ["parameter", "num_pairs"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_0000000000000000000a",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 65536,
+            "use_pdl": True,
+        },
+        "library": "cake_fmha_det_train_0000000000000000000a",
+        "stage": "bwd_post",
+    },
 }
 
 # (head dim, causal, pair) -> the records of the three stages, in launch order.
@@ -475,7 +626,10 @@ MODULES: dict[str, dict[str, Any]] = {
 # of the 2-CTA main kernels (``pair`` True, head dimension 128 only) or the
 # tile order of the others.  A key (head dim, causal, pair, "delayed") names
 # the 1-CTA route with the main kernel's delayed release form
-# (:func:`variant`).
+# (:func:`variant`).  A key (128, False, True, "planes", S, W) names the
+# planes route: the preprocess that clears the arrival words, the 2-CTA main
+# kernel's planes build of ``q_split`` S and the postprocess's planes build
+# of S that folds W columns per slice (16 for S = 1 only).
 RECORD_OF: dict[tuple[Any, ...], tuple[str, str, str]] = {
     (128, False, False): ("bwd_pre", "bwd_main", "bwd_post"),
     (128, True, False): ("bwd_pre", "bwd_main_causal", "bwd_post"),
@@ -487,6 +641,23 @@ RECORD_OF: dict[tuple[Any, ...], tuple[str, str, str]] = {
     (128, True, False, "delayed"): ("bwd_pre", "bwd_main_causal_delayed", "bwd_post"),
     (64, False, False, "delayed"): ("bwd_pre_hd64", "bwd_main_hd64_delayed", "bwd_post_hd64"),
     (64, True, False, "delayed"): ("bwd_pre_hd64", "bwd_main_hd64_causal_delayed", "bwd_post_hd64"),
+    (128, False, True, "planes", 1, 32): ("bwd_pre_dqplanes", "bwd_main_2cta_dqplanes", "bwd_post_dqplanes"),
+    (128, False, True, "planes", 1, 16): ("bwd_pre_dqplanes", "bwd_main_2cta_dqplanes", "bwd_post_dqplanes_slice16"),
+    (128, False, True, "planes", 2, 32): (
+        "bwd_pre_dqplanes",
+        "bwd_main_2cta_dqplanes_qsplit2",
+        "bwd_post_dqplanes_qsplit2",
+    ),
+    (128, False, True, "planes", 4, 32): (
+        "bwd_pre_dqplanes",
+        "bwd_main_2cta_dqplanes_qsplit4",
+        "bwd_post_dqplanes_qsplit4",
+    ),
+    (128, False, True, "planes", 8, 32): (
+        "bwd_pre_dqplanes",
+        "bwd_main_2cta_dqplanes_qsplit8",
+        "bwd_post_dqplanes_qsplit8",
+    ),
 }
 
 # variant -> the host sequence of the variant: one library whose ``run`` launches the three records
