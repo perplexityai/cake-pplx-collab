@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -100,8 +100,8 @@ kernel_cake_dsa_h64_det_nope_train_da63029a854ea164bdbd(__nv_bfloat16* __restric
     unsigned int kmax = 0;
     unsigned int smax = 0;
 #if __CUDA_ARCH__ == 1070
-    unsigned int words[32];
-    unsigned int sbits[4];
+    alignas(8) unsigned int words[32];
+    alignas(8) unsigned int sbits[4];
     int unit_0 = blockIdx.x * 32 + warp_1 * 4;
 #else
     int unit_0 = blockIdx.x * 16 + warp_1 * 2;
@@ -111,7 +111,7 @@ kernel_cake_dsa_h64_det_nope_train_da63029a854ea164bdbd(__nv_bfloat16* __restric
 #if __CUDA_ARCH__ == 1070
 #else
         float ss_0 = 0.0f;
-        float kv8_0[8];
+        alignas(8) float kv8_0[8];
 #endif
         {
             const uint4* _vptr_0 = reinterpret_cast<const uint4*>(kv_latent + kbase_0 + 0);
@@ -154,7 +154,7 @@ kernel_cake_dsa_h64_det_nope_train_da63029a854ea164bdbd(__nv_bfloat16* __restric
         ss_0 = __fmaf_rn(kv8_0[5], kv8_0[5], ss_0);
         ss_0 = __fmaf_rn(kv8_0[6], kv8_0[6], ss_0);
         ss_0 = __fmaf_rn(kv8_0[7], kv8_0[7], ss_0);
-        float kv8_1[8];
+        alignas(8) float kv8_1[8];
 #endif
         {
 #if __CUDA_ARCH__ == 1070
@@ -354,7 +354,7 @@ kernel_cake_dsa_h64_det_nope_train_da63029a854ea164bdbd(__nv_bfloat16* __restric
         ss_1 = __fmaf_rn(lo_15, lo_15, ss_1);
         ss_1 = __fmaf_rn(hi_15, hi_15, ss_1);
 #else
-        float kv8_2[8];
+        alignas(8) float kv8_2[8];
         {
             const uint4* _vptr_4 = reinterpret_cast<const uint4*>(kv_latent + kbase_1 + 0);
             uint4 _vld_4[1];
@@ -377,7 +377,7 @@ kernel_cake_dsa_h64_det_nope_train_da63029a854ea164bdbd(__nv_bfloat16* __restric
         ss_1 = __fmaf_rn(kv8_2[5], kv8_2[5], ss_1);
         ss_1 = __fmaf_rn(kv8_2[6], kv8_2[6], ss_1);
         ss_1 = __fmaf_rn(kv8_2[7], kv8_2[7], ss_1);
-        float kv8_3[8];
+        alignas(8) float kv8_3[8];
         {
             const uint4* _vptr_5 = reinterpret_cast<const uint4*>(kv_latent + (kbase_1 + 8ll) + 0);
             uint4 _vld_5[1];

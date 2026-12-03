@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -96,7 +96,7 @@ kernel_cake_dsa_h64_det_train_3dd5b7143dd684e308ea(unsigned long long* bound, un
 #else
     if (row < num_rows) {
 #endif
-        int exps[2];
+        alignas(8) int exps[2];
         long long bbase = (long long)row * (long long)(dkv_stride >> 1);
         unsigned long long pairs = bound[bbase + (long long)part_stride * 2ll];
         unsigned long long b0 = bound[bbase];
@@ -232,7 +232,7 @@ kernel_cake_dsa_h64_det_train_3dd5b7143dd684e308ea(unsigned long long* bound, un
     __syncwarp();
     unsigned int zmask = __ballot_sync(0xFFFFFFFF, zero_row != 0);
     if (zmask != 0) {
-        int zero4[4];
+        alignas(8) int zero4[4];
         zero4[0] = 0;
         zero4[1] = 0;
         zero4[2] = 0;
@@ -242,7 +242,7 @@ kernel_cake_dsa_h64_det_train_3dd5b7143dd684e308ea(unsigned long long* bound, un
             long long lbase_0 = (long long)zrow_0 * (long long)dkv_stride;
 #else
         if (zero_acc == 2 || zero_acc == 1 && touched != 0) {
-            int zero4[4];
+            alignas(8) int zero4[4];
             zero4[0] = 0;
             zero4[1] = 0;
             zero4[2] = 0;
