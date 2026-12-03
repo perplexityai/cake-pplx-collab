@@ -96,11 +96,16 @@ program prefixes the names with `nope_`); no stage is chosen by a tensor value:
    12-bit term to one word, and a pair whose 12-bit term is small adds its
    full-resolution term to a second word, so `B_row` keeps the full resolution
    (global word 10 records the packed launch for `bwd_grid`); a larger launch
-   uses one word per part and a count word.
+   uses one word per part and a count word.  Above 64 heads, while
+   `T * topk < 2 ** 26`, the shared-grid build `bwd_bound_shared` runs in its
+   place: one bound for both parts, a pair's term the larger of its latent and
+   rope terms, in one packed reduction (see "96 and 128 query heads").
 4. `bwd_grid`: the row's grid exponent `e = ceil(log2 B_row) - 30 - L` with
    `L = 12` (`cake_backend.GRID_SHIFT`) and the overflow counters' skip
    threshold `2 ** (30 - ceil(log2 N))`; it zeroes the accumulator row and
-   counters of every row a pair touches.
+   counters of every row a pair touches.  Its shared-grid build
+   `bwd_grid_shared` gives the latent and rope parts the exponent of that one
+   bound.
 5. `bwd_main`: dQ, and each pair's contribution `x` added to the int32
    accumulator of its destination row as `n = rni(x * 2 ** -e)`
    (round-to-nearest-even; the scaling by a power of two is exact).  Integer
@@ -377,7 +382,9 @@ The kernels compute 64 query heads of a token per work item.  A rope call over
 `H` = 96 or 128 heads (`cake_backend.SUPPORTED_HEADS`) runs, on `sm_100a`,
 `sm_103a` and `sm_107a` (`cake_backend.HEAD_COUNT_ARCHES`), the head-count
 builds of the record (`cake_jit.HEAD_COUNT_STAGES`,
-`cake_backend.head_count_stages`) in place of five stages; a 64-head call
+`cake_backend.head_count_stages`) in place of five stages, and while
+`T * topk < 2 ** 26` the shared-grid row bound and grid
+(`cake_jit.SHARED_STAGES`; from 0.13.5) in place of two more; a 64-head call
 launches what it launched before (same stages, grids and arguments).  Without
 one of the builds for the device's architecture (or on another architecture)
 such a call raises `NotImplementedError` before any launch (also without query
@@ -391,6 +398,7 @@ rows, on CUDA tensors); the NoPE program refuses 96 and 128 heads with
 | `bwd_main` | `bwd_main_hw` | both 64-head windows of every token: `2 T` work items, item `i` = window `i & 1` of token `i >> 1`, `wsel = -1`, one CTA per item |
 | `bwd_redo` | `bwd_redo_hw` | the redo over both windows of every flagged row's pairs, `redo_launch_grid(2 T, SMs)` |
 | `bwd_main_pass` | `bwd_main_pass_hw` | a key-range pass over the `2 T` items, one FP32 dQ partial block (36,864 elements) per item |
+| `bwd_bound` / `bwd_grid` | `bwd_bound_shared` / `bwd_grid_shared` | while `T * topk < 2 ** 26`: the row bound and its grid with one shared grid (a pair's bound term is the larger of its latent and rope terms, one packed reduction per pair where the pack build issues two; both grid words take that bound's exponent); the arguments, grids and words of the pack builds |
 
 The head-window builds read the caller's `[T, H, *]` tensors through tensor
 maps whose head extent is `H`: the rows of `W1 = [64, 128)` past `H` load
@@ -402,8 +410,8 @@ window to its row, so the builds skip the overflow counter below `tau / 2`:
 the skipped contributions add at most `N tau`, the slack of the redo
 preparation's flag rule, and the counters certify the int32 range as at 64
 heads.  The key norms, the row bound and its grid (over `T * topk` pair
-slots: the pack / pack27 choice reads `T`), the redo preparation, the fold and
-the compaction run over the `T` tokens unchanged.  The accumulator is an
+slots: the pack / pack27 / shared choice reads `T`), the redo preparation, the
+fold and the compaction run over the `T` tokens.  The accumulator is an
 integer sum, so dK / dV repeat bit for bit whatever the grid, the window
 order or the key-pass count.
 

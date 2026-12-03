@@ -137,6 +137,8 @@ def test_backward_stage_order_is_fixed():
     alternates.add(cake_jit.SCAN_STAGES["fwd"])
     # the head-count builds (in place of five stages above 64 query heads)
     alternates |= set(cake_jit.HEAD_COUNT_STAGES.values())
+    # the shared-grid row bound and grid (in place of bwd_bound / bwd_grid above 64 query heads)
+    alternates |= set(cake_jit.SHARED_STAGES.values())
     extra = [s for s in rope if s not in cake_jit.STAGES and s not in alternates]
     assert extra in ([], list(cake_jit.KEY_PASS_STAGES)), extra
     assert not set(cake_jit.KEY_PASS_STAGES) & set(
