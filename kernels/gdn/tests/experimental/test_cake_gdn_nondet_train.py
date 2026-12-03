@@ -2818,12 +2818,12 @@ def _bits_zero(t: torch.Tensor) -> bool:
 
 
 def _assert_tail_counters_zero() -> None:
-    """Every pooled tail counter buffer of the package is zero, bit for bit (the workspace slots are written before
-    they are read)."""
+    """Every pooled tail counter buffer of the package is zero, bit for bit (the workspace slots, zeroed or unfilled,
+    are written before they are read)."""
     torch.cuda.synchronize()
     for key, buffers in cake_chain._POOLED.zeroed.items():
         for role, t in buffers.items():
-            if role != "tail_ws":
+            if role not in ("tail_ws", "tail_rows"):
                 assert _bits_zero(t), (key, role)
 
 
@@ -10392,11 +10392,11 @@ def test_modes_dv_lo_tables_pair_the_walk_with_its_tails() -> None:
 
 
 def test_dv_lo_records_are_their_twins_with_the_low_word() -> None:
-    # The records that take dv2's low word: each pv_tf32 record has dv2_lo right after dv2 in its arg plan; each dvlo
-    # record is its sibling's (the walk or the tail it is named after) with dv2_lo right after dv2, the same block,
-    # cluster, PDL and dynamic shared memory (the low word takes no shared memory of its own), a program of its own;
-    # no other record takes dv2_lo
-    lo_stages = _pv_stages() | _lo_route_stages()
+    # The records that take dv2's low word: each pv_tf32 record (the vtape walk too) has dv2_lo right after dv2 in its
+    # arg plan; each dvlo record is its sibling's (the walk or the tail it is named after) with dv2_lo right after dv2,
+    # the same block, cluster, PDL and dynamic shared memory (the low word takes no shared memory of its own), a program
+    # of its own; no other record takes dv2_lo
+    lo_stages = _pv_stages() | _lo_route_stages() | {cake_chain.PV_VTAPE_SCAN}
     for name, rec in cake_jit.MODULES.items():
         plan = [arg[1] for arg in rec["arg_plan"]]
         assert ("dv2_lo" in plan) is (rec["stage"] in lo_stages), name
@@ -10657,3 +10657,325 @@ def test_pv_tf32_stages_fall_back_to_the_other_programs(monkeypatch) -> None:
     assert cake_chain.pv_tf32_stages("sm_90a", "dhu_tc2_dvl32", "tail") is None
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
     assert cake_chain.pv_tf32_stages(ARCHES[0], "dhu_tc2_dvl32", "tail") is None
+
+
+# --------------------------------------------------------------------------- the final-state gradient's walk and form
+# A call with a final-state gradient of a value-head group outside PV_VN32_GROUPS walks the deterministic package's
+# pv_tf32 walk (PV_VTAPE_SCAN, no vn32), and under PV_DHT_FORMS takes that package's adjoint table and form of its
+# layout (cake_chain._dht_form): the tables of dht_plans, the serial tcgen05 scan or the split pass 2 on it after
+# the segment maps (ADJOINT_MAP_STAGE, or ADJOINT_MAP_SPLIT_STAGE on a one-wave grid) or the fused pre-scan.  The
+# switches' values in the package keep every call on its route; TAIL_WS_ZERO off makes the package tail's slots
+# without a fill.  The layouts: the timed lines, (H, HV) and tokens per sequence (the beta dtype enters no table).
+DHT_LINES = {
+    "L3": ((2, 6), (131071, 87531, 43385)),
+    "L2": ((2, 6), (128147, 131027)),
+    "L6": ((2, 6), (126565, 32714, 33696, 15081, 22979, 10782)),
+    "U64": ((2, 6), (4096,) * 64),
+    "M16a": ((16, 48), (11000, 12000, 9768)),
+    "M8": ((8, 24), (11000, 12000, 9768)),
+    "M4": ((4, 12), (11000, 12000, 9768)),
+    "M2": ((2, 6), (11000, 12000, 9768)),
+    "M1": ((1, 3), (11000, 12000, 9768)),
+    "R01h8": ((8, 16), (4096,) * 4),
+    "G1h16": ((16, 16), (4096,) * 4),
+    "G4h4": ((4, 16), (4096,) * 4),
+    "P1x16": ((1, 16), (4096,) * 4),
+}
+
+
+def _det_registry():
+    return (
+        cake_package("cake_gdn_det_train", "cake_jit"),
+        cake_package("cake_gdn_det_train", "cake_chain"),
+    )
+
+
+def test_the_switches_keep_every_call_on_its_route() -> None:
+    # the package's values: every group walks vn32, no layout takes the deterministic package's table, the tail's
+    # slots are zeroed
+    assert cake_chain.PV_VN32_GROUPS is None and cake_chain.PV_DHT_FORMS is False
+    assert cake_chain.PV_DHT_KEEP == frozenset() and cake_chain.TAIL_WS_ZERO is True
+    assert cake_chain.PV_VTAPE_SCAN == "dhu_tc2_dvl32_pv_tf32_vtape"
+    assert cake_chain.ADJOINT_MAP_SPLIT_STAGE == "dhu_tc2_dvl32_gm2"
+    assert cake_chain.ADJOINT_MAP_STAGE == "dhu_tc2_dvl32_gm"
+
+
+def test_the_vtape_walk_and_gm2_are_the_det_packages_programs() -> None:
+    # no device: the vtape walk is the deterministic package's dhu_tc2_dvl32_pv_tf32 program and the two-CTA maps its
+    # dhu_tc2_dvl32_gm2 program, one record per architecture: the same 20-hex program, arg plan, block, cluster and
+    # dynamic shared memory, no programmatic dependent launch; the walk's call site is the pv_tf32 scan's without vn32
+    # (dv2_lo after dv2, k_rows last), the two-CTA maps' the one-CTA maps'
+    det_jit, _det_chain = _det_registry()
+    pv = cake_chain.LAUNCH_ARGS["dhu_tc2_dvl32_pv_tf32"]
+    vtape = cake_chain.LAUNCH_ARGS[cake_chain.PV_VTAPE_SCAN]
+    assert vtape == tuple(a for a in pv if a != "vn32") and "vn32" in pv
+    assert vtape[vtape.index("dv2") + 1] == "dv2_lo" and vtape[-1] == "k_rows"
+    gm, gm2 = cake_chain.ADJOINT_MAP_STAGE, cake_chain.ADJOINT_MAP_SPLIT_STAGE
+    assert cake_chain.LAUNCH_ARGS[gm2] == cake_chain.LAUNCH_ARGS[gm]
+    twins = {cake_chain.PV_VTAPE_SCAN: "dhu_tc2_dvl32_pv_tf32", gm2: gm2}
+    for stage, det_stage in twins.items():
+        assert stage in cake_jit.STAGES and stage not in PDL_STAGES, stage
+        for arch in ARCHES:
+            assert cake_chain._available(stage, arch), (stage, arch)
+            rec = cake_jit.MODULES[cake_backend.stage_record(stage, arch)]
+            det = det_jit.MODULES[det_backend.stage_record(det_stage, arch)]
+            ours = rec["library"].removeprefix("cake_gdn_train_")
+            theirs = det["library"].removeprefix("cake_gdn_det_train_")
+            assert ours == theirs, (stage, arch)
+            assert rec["arg_plan"] == det["arg_plan"], (stage, arch)
+            assert rec["launch"] == det["launch"], (stage, arch)
+            assert rec["launch"]["use_pdl"] is False, (stage, arch)
+
+
+def _cpu_tables(monkeypatch) -> None:
+    """Let :func:`cake_chain._dht_meta` build its tables on the host (no device): the chunk tables of
+    :func:`cake_chain.build_chunk_meta` on the CPU, no capture, fresh caches."""
+
+    def host(seq_lens, plans, device_index, lpt, summary=False):
+        return cake_chain.build_chunk_meta(
+            seq_lens, "cpu", scan_plans=plans, lpt=lpt, summary=summary
+        )
+
+    monkeypatch.setattr(cake_chain, "_host_chunk_meta", host)
+    monkeypatch.setattr(cake_chain, "_capturing", lambda _index: False)
+    monkeypatch.setattr(cake_chain, "_DHT_META", {})
+    monkeypatch.setattr(cake_chain, "_SDT_AUTO", {})
+
+
+def _det_form(det_chain, arch, sm_count, seq_lens, heads, options):
+    """The deterministic package's adjoint table and form of a host layout (its backward's rules): the table, the
+    serial and split flags, the tcgen05 scan, its pass 2 on the tcgen05 scan and the segment maps' launch."""
+    num_heads, num_v_heads = heads
+    plans, bwd_tc = det_chain.host_plans(
+        seq_lens, num_v_heads, 0, options, num_heads=num_heads
+    )
+    meta = det_chain.build_chunk_meta(
+        seq_lens, "cpu", scan_plans=plans, lpt=options.lpt
+    )
+    segs = meta.bwd_segments
+    serial = not (segs.segment_len > 0 and segs.num_segments > meta.num_seqs)
+    use_tc = serial and (
+        bwd_tc or det_chain._dhu_tc_selected(meta, num_v_heads, 0, options)
+    )
+    split_tc = not serial and (
+        bwd_tc or det_chain._sdt_selected(meta, segs, num_v_heads, 0, options, arch)
+    )
+    maps = (
+        det_chain._split_map_call(det_chain.ADJOINT_MAP_ARCHS, det_chain.DVL32_ARCHS,
+                                  det_chain.ADJOINT_MAP_SPLIT_ARCHS, det_chain.ADJOINT_MAP_ONE_WAVE_PRESCAN_ARCHS,
+                                  arch, num_heads, num_v_heads, segs.num_summary, sm_count)
+        if split_tc and segs.summary is not None
+        else None
+    )  # fmt: skip
+    table = (tuple(plans[1].config), int(plans[1].segment_len), bool(bwd_tc))
+    return table, segs, serial, use_tc, split_tc, maps
+
+
+@pytest.mark.parametrize("name", sorted(DEVICE_CLASSES))
+def test_the_final_state_gradient_table_and_form_are_the_deterministic_packages(
+    name, monkeypatch
+) -> None:
+    # no device: on each device class, for every timed layout, without pins and under a segment and a dhu_scan pin,
+    # dht_plans gives the deterministic package's adjoint table (host_plans, with its bwd_tc); _dht_form takes that
+    # table's scan, pass 2 and segment maps where the deterministic package's backward runs its tcgen05 walk there
+    # (and the pv_tf32 split route serves a split table), and keeps the call's route elsewhere; PV_DHT_KEEP keeps it
+    # for a listed layout; the key tells the timed layouts apart
+    arch, sm_count = _device_class(monkeypatch, name)
+    _det_jit, det_chain = _det_registry()
+    props = (sm_count, 232448, 10)
+    monkeypatch.setattr(det_chain, "_device_props", lambda _index: props)
+    monkeypatch.setattr(det_backend, "device_arch", lambda _index: arch)
+    monkeypatch.setattr(det_chain, "_DHU_AUTO", {})
+    monkeypatch.setattr(det_chain, "_SDT_AUTO", {})
+    _cpu_tables(monkeypatch)
+    keys = {
+        cake_chain.pv_dht_key(arch, sm_count, *heads, seq_lens)
+        for heads, seq_lens in DHT_LINES.values()
+    }
+    assert len(keys) == len(DHT_LINES), keys
+    taken = []
+    for pins in ({}, {"segment_chunks": 0}, {"dhu_scan": "reg"}):
+        options = cake_chain.make_options(**pins)
+        det_options = det_chain.make_options(**pins)
+        for line, (heads, seq_lens) in DHT_LINES.items():
+            table, segs, serial, use_tc, split_tc, maps = _det_form(
+                det_chain, arch, sm_count, seq_lens, heads, det_options
+            )
+            plans, bwd_tc = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+            got = (tuple(plans[1].config), int(plans[1].segment_len), bool(bwd_tc))
+            assert got == table, (name, line, pins)
+            planner = cake_chain.scan_plans(
+                sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens
+            )
+            meta = cake_chain.build_chunk_meta(
+                seq_lens, "cpu", scan_plans=planner, lpt=options.lpt
+            )
+            form = cake_chain._dht_form(meta, *heads, 0, options, arch)
+            routed = (use_tc or split_tc) and (
+                not split_tc or cake_chain._pv_tf32_split_route(arch, segs)
+            )
+            if not routed:
+                assert form is None, (name, line, pins)
+                continue
+            assert form is not None, (name, line, pins)
+            tables, f_serial, f_use_tc, f_split_tc, f_maps = form
+            got_form = (f_serial, f_use_tc, f_split_tc, f_maps)
+            assert got_form == (serial, use_tc, split_tc, maps), (name, line, pins)
+            assert tables.num_chunks == meta.num_chunks and tables.order == meta.order
+            assert tables.bwd_segments.num_segments == segs.num_segments
+            assert tables.bwd_segments.num_summary == segs.num_summary
+            taken.append((line, "serial" if serial else (maps or ("pre", 0))[0]))
+            key = cake_chain.pv_dht_key(arch, sm_count, *heads, seq_lens)
+            with monkeypatch.context() as m:
+                m.setattr(cake_chain, "PV_DHT_KEEP", frozenset({key}))
+                assert cake_chain._dht_form(meta, *heads, 0, options, arch) is None
+    assert taken, name
+
+
+def test_a_device_built_table_keeps_its_route(monkeypatch) -> None:
+    # no device: a table built from cu_seqlens on the device has no layout on the host, so it keeps its route
+    _device_class(monkeypatch, "B200")
+    _cpu_tables(monkeypatch)
+    heads, seq_lens = DHT_LINES["M8"]
+    planner = cake_chain.scan_plans(sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens)
+    meta = cake_chain.build_chunk_meta(seq_lens, "cpu", scan_plans=planner)
+    device_built = dataclasses.replace(meta, seq_lens=None)
+    options = cake_chain.make_options()
+    assert cake_chain._dht_meta(device_built, *heads, 0, options) is device_built
+    assert cake_chain._dht_form(device_built, *heads, 0, options, "sm_100a") is None
+
+
+def test_the_map_entries_are_every_segment_but_each_sequences_first() -> None:
+    # no device: build_chunk_meta with summary lists the adjoint table's map entries (mode SPLIT_WARM) where it splits
+    # a sequence, and none without summary or on a serial table
+    plans = (cake_chain.ScanPlan((64, 1), 0), cake_chain.ScanPlan((64, 1), 4))
+    seq_lens = (64 * 10, 64 * 3, 64 * 9)
+    meta = cake_chain.build_chunk_meta(
+        seq_lens, "cpu", scan_plans=plans, lpt=False, summary=True
+    )
+    segs = meta.bwd_segments
+    assert segs.num_segments == 3 + 1 + 3
+    assert segs.seg_index.tolist() == [1, 2, 5, 6] and segs.num_summary == 4
+    assert segs.seg_mode.tolist() == [cake_chain.SPLIT_WARM] * 4
+    assert segs.summary.shape == (2, 4) and meta.fwd_segments.summary is None
+    plain = cake_chain.build_chunk_meta(seq_lens, "cpu", scan_plans=plans, lpt=False)
+    assert plain.bwd_segments.summary is None and plain.bwd_segments.num_summary == 0
+    assert plain.chunk_start.tolist() == meta.chunk_start.tolist()
+    serial = (plans[0], plans[0])
+    meta = cake_chain.build_chunk_meta(seq_lens, "cpu", scan_plans=serial, summary=True)
+    assert meta.bwd_segments.summary is None and meta.bwd_segments.num_summary == 0
+
+
+def test_the_unfilled_rows_are_made_without_a_fill(monkeypatch) -> None:
+    # no device: TAIL_WS_ZERO off takes the package tail's slots from take_unfilled: torch.empty with
+    # fill_uninitialized_memory off around the allocation, also under torch.use_deterministic_algorithms (restored
+    # after), one buffer per (device, stream) and role, grown to the largest call (letting go of every recorded plan),
+    # and a fresh one per call outside the pool
+    made = []
+    empty = torch.empty
+
+    def recorded(*args, **kwargs):
+        made.append(torch.utils.deterministic.fill_uninitialized_memory)
+        return empty(*args, **kwargs)
+
+    cleared = []
+    stream = [3]
+    monkeypatch.setattr(torch, "empty", recorded)
+    monkeypatch.setattr(cake_chain, "_clear_plans", lambda: cleared.append(1))
+    monkeypatch.setattr(cake_chain, "_stream_key", lambda index: (index, stream[0]))
+    pool = cake_chain.Workspaces()
+    with _deterministic_algorithms(True):
+        a = pool.take_unfilled(0, "tail_rows", 4, (8,), torch.float32, "cpu")
+        assert torch.utils.deterministic.fill_uninitialized_memory
+        b = pool.take_unfilled(0, "tail_rows", 3, (8,), torch.float32, "cpu")
+        c = pool.take_unfilled(0, "tail_rows", 6, (8,), torch.float32, "cpu")
+        stream[0] = 5
+        d = pool.take_unfilled(0, "tail_rows", 2, (8,), torch.float32, "cpu")
+    assert made == [False, False, False] and cleared == [1]
+    assert a.shape == (4, 8) and b.shape == (3, 8) and c.shape == (6, 8)
+    assert b.untyped_storage().data_ptr() == a.untyped_storage().data_ptr()
+    assert c.untyped_storage().data_ptr() != a.untyped_storage().data_ptr()
+    assert d.untyped_storage().data_ptr() != c.untyped_storage().data_ptr()
+    assert set(pool.zeroed) == {(0, 3), (0, 5)}
+    fresh = cake_chain.FreshWorkspaces()
+    e = fresh.take_unfilled(0, "tail_rows", 2, (8,), torch.float32, "cpu")
+    f = fresh.take_unfilled(0, "tail_rows", 2, (8,), torch.float32, "cpu")
+    assert e.untyped_storage().data_ptr() != f.untyped_storage().data_ptr()
+    assert made == [False, False, False, True, True]
+
+
+# the calls of the switch tests: (H, HV), tokens per sequence
+DHT_ROUTE_CASES = {
+    "g2": ((2, 4), (300, 77, 640, 1)),
+    "g3": ((2, 6), (300, 77, 640, 1)),
+    "g3-docs": ((2, 6), (11000, 12000, 9768)),
+    "g4": ((2, 8), (300, 77, 640, 1)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DHT_ROUTE_CASES))
+def test_the_vtape_walk_and_the_det_form_follow_their_switches(
+    case, device, monkeypatch
+) -> None:
+    # Each call kind on one draw (BWD_PLAN off), the package's switch values against PV_VN32_GROUPS = (2,) ("vtape")
+    # and with PV_DHT_FORMS on ("form"): a call without a final-state gradient, and any call of a group of two, keeps
+    # its launches; a call of another group with one launches the vtape walk in place of the pv_tf32 scan and no vn32
+    # ("vtape": every other launch kept), and under "form" the vtape walk, the default route's pv_tf32 tails and no
+    # vn32; every gradient is finite
+    _pv_or_skip()
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    needed = (cake_chain.PV_VTAPE_SCAN, cake_chain.ADJOINT_MAP_SPLIT_STAGE)
+    if not all(cake_chain._available(stage, arch) for stage in needed):
+        pytest.skip(f"this build has no {needed} record on {arch}")
+    heads, seq_lens = DHT_ROUTE_CASES[case]
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=47)
+    monkeypatch.setattr(cake_chain, "BWD_PLAN", False)
+    log = _logged_launches(monkeypatch)
+    settings = {
+        "default": {},
+        "vtape": {"PV_VN32_GROUPS": (2,)},
+        "form": {"PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True},
+    }
+    pv_scan = cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]
+    tails = set(cake_chain.PV_TF32_TAILS.values())
+    for kind, (_h0, _final, grad) in PV_CALLS.items():
+        launched = {}
+        for name, values in settings.items():
+            with monkeypatch.context() as m:
+                for attr, value in values.items():
+                    m.setattr(cake_chain, attr, value)
+                log.clear()
+                res = _pv_call(inputs, seq_lens, heads, kind, device, 48)
+                launched[name] = [entry[0] for entry in log]
+            for out, t in res.items():
+                assert bool(torch.isfinite(t).all()), (kind, name, out)
+        default = launched["default"]
+        if not grad or heads[1] == 2 * heads[0] or pv_scan not in default:
+            assert launched["vtape"] == default == launched["form"], kind
+            continue
+        vtape = [s for s in default if s != "vn32"]
+        vtape = [cake_chain.PV_VTAPE_SCAN if s == pv_scan else s for s in vtape]
+        assert launched["vtape"] == vtape, (kind, launched)
+        form = launched["form"]
+        assert cake_chain.PV_VTAPE_SCAN in form and not {"vn32", pv_scan} & set(form)
+        assert {s for s in form if s in tails} == {s for s in default if s in tails}
+
+
+def test_unfilled_tail_slots_keep_every_output(device, monkeypatch) -> None:
+    # TAIL_WS_ZERO off, under torch.use_deterministic_algorithms (BWD_PLAN off; a value-head group of four, the
+    # package tail): every output has the bits of the zeroed slots, the slots come from the stream's unfilled buffer
+    # and the arrival counters stay zero
+    heads, seq_lens = (2, 8), (300, 77, 640, 1)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=53)
+    monkeypatch.setattr(cake_chain, "BWD_PLAN", False)
+    runs = {}
+    for zero in (True, False):
+        monkeypatch.setattr(cake_chain, "TAIL_WS_ZERO", zero)
+        with _deterministic_algorithms(True):
+            runs[zero] = _run(inputs, seq_lens)
+    for out, t in runs[True].items():
+        bits = runs[False][out].contiguous().view(torch.uint8)
+        assert torch.equal(t.contiguous().view(torch.uint8), bits), out
+    key = cake_chain._stream_key(cake_chain._device_index(device))
+    assert "tail_rows" in cake_chain._POOLED.zeroed.get(key, {})
+    _assert_tail_counters_zero()
