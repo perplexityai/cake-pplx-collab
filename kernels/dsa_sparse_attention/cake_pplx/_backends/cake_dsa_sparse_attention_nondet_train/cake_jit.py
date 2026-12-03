@@ -77,6 +77,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "fwd_hw_no_olo",
             "fwd_h128",
             "fwd_h128_no_olo",
+            "bwd_main_hw_fused_delta",
         ],
         "key_pass_policy": {
             "l2_budget_bytes": 104857600,
@@ -359,6 +360,20 @@ MODULES: dict[str, dict[str, Any]] = {
                 "cooperative": False,
                 "dynamic_smem_bytes": 215808,
                 "use_pdl": True,
+            },
+        },
+        # The fused-delta head-window main build (see the comment above ``FUSED_DELTA_STAGES``): the arguments,
+        # block and grid of ``bwd_main_hw``, on sm_103a.
+        "bwd_main_hw_fused_delta": {
+            "library": "cake_dsa_h64_train_38ea1462073ff074b4f1",
+            "ffi_entry": "run",
+            "arches": ["sm_103a"],
+            "launch": {
+                "block": [640, 1, 1],
+                "cluster": [1, 1, 1],
+                "cooperative": False,
+                "dynamic_smem_bytes": 231680,
+                "use_pdl": False,
             },
         },
     },
@@ -752,6 +767,13 @@ SINGLE_PASS_STAGES = {
 STAGES_OF[PROGRAM] += tuple(
     SINGLE_PASS_STAGES[s] for s in STAGES_OF[PROGRAM] if s in SINGLE_PASS_STAGES
 )
+# The RoPE program's fused-delta head-window main build (0.13.4): a one-pass head-window backward with ``o_lo`` into
+# the private accumulators runs ``FUSED_DELTA_STAGES["bwd_main_hw"]`` in place of ``bwd_main_hw`` where
+# ``cake_backend.fused_delta_stage`` selects it (sm_103a, 128 query heads).  It forms ``delta`` inside its launch, so
+# that backward runs no delta stage; the arguments (``delta`` unread), block and grid are ``bwd_main_hw``'s.  It closes
+# the program's order.
+FUSED_DELTA_STAGES = {"bwd_main_hw": "bwd_main_hw_fused_delta"}
+STAGES_OF[PROGRAM] += tuple(FUSED_DELTA_STAGES.values())
 
 
 def stage_name(stage: str, program: str = PROGRAM) -> str:

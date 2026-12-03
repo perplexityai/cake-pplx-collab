@@ -302,6 +302,49 @@ def single_pass_grid(num_queries: int, sm_count: int) -> tuple[int, int, int]:
     return (SINGLE_PASS_CLUSTER * max(1, min(int(num_queries), pairs)), 1, 1)
 
 
+# The fused-delta head-window main build (0.13.4; ``cake_jit.FUSED_DELTA_STAGES``): on ``FUSED_DELTA_ARCHES`` a
+# one-pass head-window backward with ``o_lo`` over ``FUSED_DELTA_HEADS`` query heads into the private accumulators
+# (``bwd_main_hw``; not a direct binding, not a key-pass plan) runs the ``fused_delta`` build
+# ``bwd_main_hw_fused_delta`` in its place, which forms ``delta`` in its own launch with the delta stage's loads, FMA
+# order and warp reduce, so ``delta`` and ``dq`` keep their bits and the plan launches no delta stage.  Same arguments
+# (``delta`` unread), grid and outputs as ``bwd_main_hw``.  At 96 heads, without ``o_lo`` and on the other
+# architectures the delta stage plus ``bwd_main_hw`` is as fast or faster (the fused build's per-CTA delta latency does
+# not shrink with H as the delta stage does), so those calls keep that plan.  A plan runs the fused-delta build only
+# where the registry carries it for the device's architecture with its generated launcher (:func:`fused_delta_stage`).
+FUSED_DELTA_ARCHES = ("sm_103a",)
+FUSED_DELTA_HEADS = (128,)
+
+
+def fused_delta_stage(
+    main: str | None,
+    arch: str | None,
+    num_heads: int,
+    *,
+    with_o_lo: bool = True,
+) -> str | None:
+    """The fused-delta build (``cake_jit.FUSED_DELTA_STAGES``) that runs the head-window main stage ``main`` of a
+    one-pass backward over ``num_heads`` query heads on ``arch``, or ``None`` when there is none: ``main`` is not
+    ``bwd_main_hw`` (a key-pass or direct plan), the call keeps no ``o_lo`` (``with_o_lo=False``), ``arch`` is outside
+    ``FUSED_DELTA_ARCHES``, ``num_heads`` outside ``FUSED_DELTA_HEADS``, or the registry does not register the build
+    (a record entry among the record's stages, shipping for ``arch``) with its generated launcher and grid
+    (``cake_launch``).  ``None`` keeps the delta stage and ``main``."""
+    stage = cake_jit.FUSED_DELTA_STAGES.get(main) if main is not None else None
+    if (
+        stage is None
+        or not with_o_lo
+        or arch not in FUSED_DELTA_ARCHES
+        or int(num_heads) not in FUSED_DELTA_HEADS
+    ):
+        return None
+    if stage not in cake_jit.record() or stage not in cake_jit.registered_stages():
+        return None
+    if arch not in cake_jit.stage_arches(stage):
+        return None
+    if stage not in cake_launch.LAUNCH or stage not in cake_launch.GRID:
+        return None
+    return stage
+
+
 def head_window_plan(
     num_heads: int,
     arch: Optional[str],
@@ -2842,6 +2885,13 @@ def _plan(
         dkv_direct=direct,
     )
     fused_forward, fused_backward = hw_forward is not None, hw_main is not None
+    # a one-pass head-window backward with o_lo on FUSED_DELTA_ARCHES at FUSED_DELTA_HEADS: the fused-delta main
+    # build, which forms delta in its launch (no delta stage)
+    fused_delta = (
+        fused_delta_stage(hw_main, arch, H, with_o_lo=with_o_lo)
+        if fused_backward and passes == 1
+        else None
+    )
     items_per_token = HEAD_WINDOW_ITEMS if fused_backward else 1
     layout = workspace_layout(
         num_queries,
@@ -2971,10 +3021,10 @@ def _plan(
             order = token_order(items, arch, passes == 1, "rope")
             head_window_token_order(order["token_base"], order["token_step"])
             if passes == 1:
-                main_stage = hw_main
+                main_stage = fused_delta or hw_main
             else:
                 pass_stages = (pass_stages[0], hw_main)
-            stage_values[hw_main] = dict(
+            stage_values[main_stage if passes == 1 else hw_main] = dict(
                 num_queries=items, num_heads=H, wsel=HEAD_WINDOW_BOTH, **order
             )
         # above 64 heads the delta runs once over the T * H (token, head) rows: its grid rule reads the 64-row
@@ -2984,8 +3034,9 @@ def _plan(
             if not windows
             else dict(scalars, num_queries=-(-T * H // HEAD_WINDOW))
         )
-        entries[delta] = _stage_entry(delta, arch, delta_scalars)
-        backward_order.append(delta)
+        if fused_delta is None:
+            entries[delta] = _stage_entry(delta, arch, delta_scalars)
+            backward_order.append(delta)
         if passes == 1:
             entries[main_stage] = _stage_entry(
                 main_stage, arch, item_scalars if fused_backward else scalars
@@ -3081,7 +3132,8 @@ def _window_order(
       on the bridge, per window in launch order (``W1`` then ``W0``), the window launch and its ``"fwd_copy"``;
     * backward: the ``"dout_copy"`` (``dout_copy`` only), the delta stage once over the ``T * H`` rows, then on a
       head-window backward (``fused_backward``: its main stages are the head-window builds) the main launches as
-      they are -- one launch, or per token chunk every pass --, and on the bridge the ``"window_stats"`` and the main
+      they are -- one launch, or per token chunk every pass; a fused-delta main build has no delta stage before it
+      (``backward_order`` starts with it) --, and on the bridge the ``"window_stats"`` and the main
       stage per window -- with key passes, per token chunk every pass of ``W1`` (``bwd_compact``,
       ``bwd_main_pass*``) and then every pass of ``W0`` --; then the cast (absent on a direct binding) once.
     """
