@@ -468,8 +468,9 @@ runner.
   units, one pair per library, compiled once per library and architecture
   (`.clang-format` disables formatting: the sources are identity-checked by
   the digests in `build.json`).  A library whose `sm_107a` binding differs
-  from its other bindings (the NoPE backward's main kernel) also ships its own
-  `sm_107a` binding unit.
+  from its other bindings (the NoPE backward's main kernel and, from 0.13.6,
+  the head-window main `bwd_main_hw`) also ships its own `sm_107a` binding
+  unit.
 
 The package imports only itself, `torch` and `tvm_ffi`; `cake_build.py`
 imports the package's JIT shim (`_cake_pplx_jit.py`) only for the JIT
