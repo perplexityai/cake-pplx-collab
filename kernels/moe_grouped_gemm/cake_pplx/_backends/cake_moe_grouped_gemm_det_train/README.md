@@ -756,6 +756,23 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   power cap the fewer DRAM reads let the clocks run higher: one queue was
   faster at every timed forward shape of 262,144 rows or more. The output bits
   do not depend on the split.
+- Captured one claim queue (`one_queue_fwd_capture`, `plan["capture_queue_split"]`):
+  on the architectures of `one_queue_fwd_capture_min_rows` (`sm_103a`: 131,072
+  rows per launch), a forward pass with the 512-column tile over at least that
+  many rows whose group weight has at most
+  `one_queue_fwd_capture_max_weight_elems` elements (`N * K`: 12,582,912)
+  plans `"die_gated"` (no other plan has the key). Captured into a CUDA graph on a
+  reserved scheduler workspace whose probed split differs by at least
+  `one_queue_fwd_capture_min_pair_gap` SM pairs (4: a die of 80 SMs beside one
+  of 72, 40 / 36 pairs; 78 / 74 SMs differ by 2 and 76 / 76 by 0), such a
+  launch passes `c0 = clusters` and `c1 = 0`, for the reason of the item above.
+  An eager launch, a launch for another device, and a captured launch whose
+  reserved workspace has no probed split or that found none ready keep the
+  plan's split, so eager plans and bits are unchanged and no probe is enqueued
+  for this rule. In CUDA graphs on six 80/72 GB300 GPUs one queue took 0.959 to
+  0.992 times the time of the even split (131,072 to 655,360 rows); on 76/76
+  GPUs it was slower, hence the die gate. The output bits do not depend on the
+  split.
 - Weight-gradient k tile (`select_wgrad_tile`): 512 when `K % 512 == 0`, the
   architecture is listed in `k512_archs` and the average rows per group reach
   the architecture's `k512_min_rows_per_group`, or a rule of
@@ -1039,16 +1056,19 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   its own in the graph. With `_CAPTURE_PROBED_SPLIT` the reserve also probes
   each workspace it sets on the architectures of `domain_split_archs`, and a
   captured `"probed"` launch passes that workspace's split (else the even
-  split); the output bits depend on neither. `fill_capture_reserve(device=None)`
+  split), and a captured `"die_gated"` forward pass passes every cluster to
+  queue 0 where that split differs by at least
+  `one_queue_fwd_capture_min_pair_gap` SM pairs (else the plan's split); the
+  output bits depend on none of them. `fill_capture_reserve(device=None)`
   sets the reserve outside a capture and waits for it;
   `capture_reserve_stats(device=None)` returns its counts (`ready`, `pending`,
   `carved`, `taken`, `shared`, `fallback`, `probed`).
 
 `CakeMoEGroupedGemmDetLaunch.plan` exposes `grid`, `tile_k`, `tail_splits`,
 `raster_rows`, `launches` and, for `fwd` / `dgrad`, `tile_n`, `clusters`, `c0`,
-`c1` (the even split, or every cluster in queue 0 where `one_queue_fwd` holds) and
-`queue_split` (and `row_chunks` and `grids` for a wide
-output), for `wgrad` `tail_tile_k` (the k width of the split tail tiles),
+`c1` (the even split, or every cluster in queue 0 where `one_queue_fwd` holds),
+`queue_split`, `capture_queue_split` (only where `one_queue_fwd_capture` holds)
+(and `row_chunks` and `grids` for a wide output), for `wgrad` `tail_tile_k` (the k width of the split tail tiles),
 `wave_mode`, `accumulate` (`"off"`, `"fused"` or `"composed"`) and, on the
 composed route, `accumulate_reason`, for inspection and tests;
 `CakeMoEGroupedGemmDetLaunch.stages` names the bound stages in launch order,

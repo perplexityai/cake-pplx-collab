@@ -44,6 +44,11 @@ A forward pass with the 512-column tile over at least ``one_queue_fwd_min_rows``
 cluster to claim queue 0: on the CPU the shipped rows, the rule at its edges and the split each call
 binds (meta tensors, every architecture); on a GPU such a call bitwise against the same call with
 the even split (both row tables, eager, a second launch and graph replays).
+A forward pass with the 512-column tile over at least ``one_queue_fwd_capture_min_rows`` rows per
+launch and a weight of at most ``one_queue_fwd_capture_max_weight_elems`` elements plans
+``capture_queue_split == "die_gated"``: on the CPU the shipped rule, the rule at its edges and the
+capture slots each call binds (meta tensors, every architecture);
+``test_cake_moe_grouped_gemm_det_train_capture.py`` checks the split a captured launch passes.
 """
 
 import pytest
@@ -220,3 +225,28 @@ def test_long_wide_forward_binds_one_queue(monkeypatch):
 
 def test_one_queue_gives_the_bits_of_the_even_split(monkeypatch, record_property):
     wr.check_one_queue_bits(monkeypatch, P, record_property)
+
+
+# ---------------------------------------------------------------------------  # O13D(g80)
+# Captured one claim queue (one_queue_fwd_capture_min_rows)  # O13D(g80)
+# ---------------------------------------------------------------------------  # O13D(g80)
+
+
+@pytest.mark.cpu_only  # O13D(g80)
+def test_capture_one_queue_constants():  # O13D(g80)
+    wr.check_capture_one_queue_constants(P)  # O13D(g80)
+
+
+@pytest.mark.cpu_only  # O13D(g80)
+@pytest.mark.parametrize(  # O13D(g80)
+    "case",  # O13D(g80)
+    wr.CAPTURE_ONE_QUEUE_EDGES,  # O13D(g80)
+    ids=[case[0] for case in wr.CAPTURE_ONE_QUEUE_EDGES],  # O13D(g80)
+)  # O13D(g80)
+def test_capture_one_queue_at_its_edges(case, monkeypatch):  # O13D(g80)
+    wr.check_capture_one_queue_edge(monkeypatch, P, case)  # O13D(g80)
+
+
+@pytest.mark.cpu_only  # O13D(g80)
+def test_long_wide_forward_binds_capture_slots(monkeypatch):  # O13D(g80)
+    wr.check_capture_one_queue_binding(monkeypatch, P)  # O13D(g80)

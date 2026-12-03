@@ -442,7 +442,7 @@ and `torch.compile`.
 Every decision is the deterministic package's (`cake_backend.py` carries the
 same planner, constants and stage rules: grid, output tile, evict-first,
 2 / 2 and 3 / 3 head / tail twins, probed queue split, one claim queue
-(`one_queue_fwd`), k tile and its `k512_tile_rules`, wave sync, accumulator
+(`one_queue_fwd`, and `one_queue_fwd_capture` for captured launches), k tile and its `k512_tile_rules`, wave sync, accumulator
 release, k256 tail) and so is the capture reserve of the scheduler workspaces
 of captured launches (`fill_capture_reserve`, `capture_reserve_stats`); see
 that package's README.
@@ -677,6 +677,7 @@ package's prefix (`cake_moe_grouped_gemm_<digest>`, the same digests); the
 | `dgrad` `main_wide_ef` / `main_wide_ts33` / `main_wide_ts22` | yes / - / yes | - / yes / yes | yes / - / - |
 | `dgrad` probed queue split | yes | yes | - |
 | `fwd` one claim queue (wide tile, at least `one_queue_fwd_min_rows` rows) | yes (262,144 rows) | - | - |
+| `fwd` captured one claim queue (wide tile, at least `one_queue_fwd_capture_min_rows` rows, dies differing by `one_queue_fwd_capture_min_pair_gap` SM pairs) | - | yes (131,072 rows, 4 pairs) | - |
 | `wgrad` k256 `main` + two-launch `tail_reduce` | yes | yes | yes |
 | `wgrad` k256 `main_wave` | yes | yes | - |
 | `wgrad` k512 ordered one-launch tail: `main`, `main_halves` | yes (planned walk, slack tail) | yes (planned walk, slack tail) | yes (planned walk, slack tail) |

@@ -81,6 +81,16 @@ forward call binds (meta tensors, every architecture, both row tables) and
 :func:`check_one_queue_bits` such a call on a GPU bitwise against the same call with the rule
 cleared (both row tables, eager, a second launch and two graph replays).
 
+Captured one claim queue (``one_queue_fwd_capture_min_rows``): on the architectures it names, a
+forward pass with the 512-column tile over at least that many rows per launch and a group weight of
+at most ``one_queue_fwd_capture_max_weight_elems`` elements plans ``capture_queue_split ==
+"die_gated"`` and each launch keeps its capture slots; captured on a reserved workspace whose probed
+split differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs, it passes every cluster
+to claim queue 0 (``cake_moe_capture.py`` checks that split).  :func:`check_capture_one_queue_constants`
+holds the shipped rule, :func:`check_capture_one_queue_edge` the rule at its edges and
+:func:`check_capture_one_queue_binding` the slots each forward call binds (meta tensors, every
+architecture, both row tables).
+
 Each GPU check skips when the device has less free memory than it needs (:func:`require_memory`).
 """
 
@@ -2009,3 +2019,172 @@ def check_one_queue_bits(monkeypatch, P: ds.Package, record_property) -> None:
         del one, plain
     del a, w
     record_property("bound", record)
+
+
+# ---------------------------------------------------------------------------  # O13D(g80)
+# Captured one claim queue (one_queue_fwd_capture_min_rows)  # O13D(g80)
+# ---------------------------------------------------------------------------  # O13D(g80)
+
+#: Per architecture, the rule of ``one_queue_fwd_capture``: the least rows per launch,  # O13D(g80)
+#: the least SM-pair gap of a probed split and the largest group weight (``N * K``).  # O13D(g80)
+CAPTURE_ONE_QUEUE = {"sm_103a": (131072, 4, 12582912)}  # O13D(g80)
+
+#: (label, architecture, op, rows, tile, N, K, die-gated): the floor and one row below  # O13D(g80)
+#: it, a long call, the weight bound and a weight above it, the 256-column tile, the  # O13D(g80)
+#: data gradient, the architectures without the rule and no architecture.  # O13D(g80)
+CAPTURE_ONE_QUEUE_EDGES = (  # O13D(g80)
+    ("f103_r131072", "sm_103a", "fwd", 131072, "wide", 4096, 1024, True),  # O13D(g80)
+    ("f103_r131071", "sm_103a", "fwd", 131071, "wide", 4096, 1024, False),  # O13D(g80)
+    ("f103_r655360", "sm_103a", "fwd", 655360, "wide", 4096, 1024, True),  # O13D(g80)
+    ("f103_wmax", "sm_103a", "fwd", 262144, "wide", 6144, 2048, True),  # O13D(g80)
+    ("f103_wover", "sm_103a", "fwd", 262144, "wide", 6144, 2112, False),  # O13D(g80)
+    ("f103_main", "sm_103a", "fwd", 524287, "main", 4096, 1024, False),  # O13D(g80)
+    ("d103_wide", "sm_103a", "dgrad", 524287, "wide", 4096, 1024, False),  # O13D(g80)
+    ("f100_wide", "sm_100a", "fwd", 524287, "wide", 4096, 1024, False),  # O13D(g80)
+    ("f107_wide", "sm_107a", "fwd", 524287, "wide", 4096, 1024, False),  # O13D(g80)
+    ("fnone_wide", None, "fwd", 524287, "wide", 4096, 1024, False),  # O13D(g80)
+)  # O13D(g80)
+
+#: The forward calls of :func:`check_capture_one_queue_binding` (meta tensors): rows,  # O13D(g80)
+#: groups, output columns, reduction and whether the rule holds for every launch on  # O13D(g80)
+#: an architecture that has it.  The floor, one row below it, a call of two row  # O13D(g80)
+#: chunks of 327680 rows and a weight above the bound.  # O13D(g80)
+CAPTURE_ONE_QUEUE_BIND_CASES = (  # O13D(g80)
+    (131072, 32, 4096, 1024, True),  # O13D(g80)
+    (131071, 32, 4096, 1024, False),  # O13D(g80)
+    (655360, 32, 4096, 1024, True),  # O13D(g80)
+    (262144, 32, 7168, 2048, False),  # O13D(g80)
+)  # O13D(g80)
+
+
+def capture_one_queue_oracle(  # O13D(g80)
+    arch,  # O13D(g80)
+    op: str,  # O13D(g80)
+    rows: int,  # O13D(g80)
+    tile_n: int,  # O13D(g80)
+    wide_n: int,  # O13D(g80)
+    n: int,  # O13D(g80)
+    k: int,  # O13D(g80)
+) -> bool:  # O13D(g80)
+    """The rule of :data:`CAPTURE_ONE_QUEUE` written out."""
+    rule = CAPTURE_ONE_QUEUE.get(arch)  # O13D(g80)
+    if op != "fwd" or rule is None or tile_n != wide_n:  # O13D(g80)
+        return False  # O13D(g80)
+    floor, _gap, weight = rule  # O13D(g80)
+    return rows >= floor and n * k <= weight  # O13D(g80)
+
+
+def no_capture_one_queue(scope, P: ds.Package) -> None:  # O13D(g80)
+    """Under ``scope`` (a monkeypatch context) no plan is die-gated."""
+    scope.setitem(P.constants, "one_queue_fwd_capture_min_rows", {})  # O13D(g80)
+
+
+def check_capture_one_queue_constants(P: ds.Package) -> None:  # O13D(g80)
+    """The shipped rule is :data:`CAPTURE_ONE_QUEUE`, named only for architectures whose
+    forward pass takes the wide tile (``wide_fwd_archs``) and whose capture reserve probes
+    its workspaces (``domain_split_archs``), with positive values; the forward is not in
+    ``domain_split_ops``, so no launch is both probed and die-gated."""
+    c = P.constants  # O13D(g80)
+    keys = ("min_rows", "min_pair_gap", "max_weight_elems")  # O13D(g80)
+    tables = [c[f"one_queue_fwd_capture_{key}"] for key in keys]  # O13D(g80)
+    assert all(set(t) == set(CAPTURE_ONE_QUEUE) for t in tables), tables  # O13D(g80)
+    for arch, rule in CAPTURE_ONE_QUEUE.items():  # O13D(g80)
+        assert tuple(int(t[arch]) for t in tables) == rule, (arch, tables)  # O13D(g80)
+        assert arch in c["wide_fwd_archs"], arch  # O13D(g80)
+        assert arch in c["domain_split_archs"], arch  # O13D(g80)
+        assert all(v > 0 for v in rule), (arch, rule)  # O13D(g80)
+    assert "fwd" not in c["domain_split_ops"], c["domain_split_ops"]  # O13D(g80)
+
+
+def check_capture_one_queue_edge(monkeypatch, P: ds.Package, case) -> None:  # O13D(g80)
+    """One :data:`CAPTURE_ONE_QUEUE_EDGES` case: ``one_queue_fwd_capture`` and the oracle
+    agree with the table; at 148 and 152 SMs the plan has ``capture_queue_split ==
+    "die_gated"`` where the rule holds and no such key elsewhere, and is otherwise the plan
+    with the rule cleared (the split an eager launch passes is unchanged)."""
+    label, arch, op, rows, tile, n, k, want = case  # O13D(g80)
+    cb, c = P.cb, P.constants  # O13D(g80)
+    wide_n = int(c["wide_block_n"])  # O13D(g80)
+    tile_n = wide_n if tile == "wide" else int(c["block_n"])  # O13D(g80)
+    got = cb.one_queue_fwd_capture(op, arch, rows, tile_n, n, k, c)  # O13D(g80)
+    assert got == want, label  # O13D(g80)
+    oracle = capture_one_queue_oracle(arch, op, rows, tile_n, wide_n, n, k)  # O13D(g80)
+    assert oracle == want, label  # O13D(g80)
+    for sms in (148, 152):  # O13D(g80)
+        kw = {"sum_m": rows, "num_groups": 32, "n": n, "k": k}  # O13D(g80)
+        kw.update(sm_count=sms, tile_n=tile_n, constants=c, arch=arch)  # O13D(g80)
+        plan = cb.plan_fwd_dgrad(op, **kw)  # O13D(g80)
+        with monkeypatch.context() as off:  # O13D(g80)
+            no_capture_one_queue(off, P)  # O13D(g80)
+            plain = cb.plan_fwd_dgrad(op, **kw)  # O13D(g80)
+        assert "capture_queue_split" not in plain, (label, sms, plain)  # O13D(g80)
+        gated = plan.pop("capture_queue_split", None)  # O13D(g80)
+        expect = "die_gated" if want else None  # O13D(g80)
+        assert gated == expect, (label, sms, gated)  # O13D(g80)
+        assert plan == plain, (label, sms, plan, plain)  # O13D(g80)
+
+
+def _bind_key(bound) -> tuple:  # O13D(g80)
+    """The route, stage, split and grid of one recorded bind (:func:`record_binds`)."""
+    name, stage, kwargs = bound  # O13D(g80)
+    return name, stage, kwargs["c0"], kwargs["c1"], kwargs["grid"]  # O13D(g80)
+
+
+def _gated_call(scope, P: ds.Package, binds, arch, case, lead) -> bool:  # O13D(g80)
+    """One forward call of :func:`check_capture_one_queue_binding`; whether the rule holds
+    for every launch of it."""
+    rows, groups, out_cols, red, _want = case  # O13D(g80)
+    n, k = out_cols, red  # O13D(g80)
+    c = P.constants  # O13D(g80)
+    what = (arch, case, lead)  # O13D(g80)
+    kw = {"lead": lead, "out_cols": out_cols, "reduction": red}  # O13D(g80)
+    binds.clear()  # O13D(g80)
+    launch = meta_call(P, "fwd", rows, groups, **kw)[0]  # O13D(g80)
+    got = [_bind_key(b) for b in binds]  # O13D(g80)
+    binds.clear()  # O13D(g80)
+    with scope.context() as off:  # O13D(g80)
+        no_capture_one_queue(off, P)  # O13D(g80)
+        plain = meta_call(P, "fwd", rows, groups, **kw)[0]  # O13D(g80)
+    want = [_bind_key(b) for b in binds]  # O13D(g80)
+    assert got == want and launch.stages == plain.stages, what  # O13D(g80)
+    assert not any(item.capture_slots for item in plain.launches), what  # O13D(g80)
+    tile_n, wide = int(launch.plan["tile_n"]), int(c["wide_block_n"])  # O13D(g80)
+    chunks = launch.plan.get("row_chunks", ((0, rows),))  # O13D(g80)
+    assert len(chunks) == len(launch.launches) == len(got), what  # O13D(g80)
+    gated = []  # O13D(g80)
+    for item, (_start, r), bound in zip(launch.launches, chunks, got):  # O13D(g80)
+        one = capture_one_queue_oracle(arch, "fwd", r, tile_n, wide, n, k)  # O13D(g80)
+        gated.append(one)  # O13D(g80)
+        if not one:  # O13D(g80)
+            assert item.capture_slots == (), (what, item.capture_slots)  # O13D(g80)
+            continue  # O13D(g80)
+        plan_args = P.jit.PROGRAMS[item.program]["arg_plan"]  # O13D(g80)
+        names = [arg for _kind, arg in plan_args]  # O13D(g80)
+        slots = tuple(names.index(arg) for arg in ("sched", "c0", "c1"))  # O13D(g80)
+        clusters = int(bound[2]) + int(bound[3])  # O13D(g80)
+        gap = CAPTURE_ONE_QUEUE[arch][1]  # O13D(g80)
+        assert item.capture_slots == (*slots, clusters, gap), what  # O13D(g80)
+    key = launch.plan.get("capture_queue_split")  # O13D(g80)
+    assert key == ("die_gated" if all(gated) else None), (what, key)  # O13D(g80)
+    assert "capture_queue_split" not in plain.plan, what  # O13D(g80)
+    return all(gated)  # O13D(g80)
+
+
+def check_capture_one_queue_binding(monkeypatch, P: ds.Package) -> None:  # O13D(g80)
+    """Each :data:`CAPTURE_ONE_QUEUE_BIND_CASES` forward call (meta tensors, every
+    architecture, both row tables) binds the routes, stages, splits and grids of the same call
+    with the rule cleared, in the same launches; each launch keeps the capture slots of the
+    rule (the positions of ``sched``, ``c0`` and ``c1`` among its program's arguments, its
+    clusters and the gap) where the oracle holds for its rows and tile, and none elsewhere,
+    and the plan has ``capture_queue_split`` where every launch has them.  The rule holds
+    for the calls the table names on the architectures of :data:`CAPTURE_ONE_QUEUE` and for
+    none elsewhere."""
+    ds.ensure_lead_registry(monkeypatch, P)  # O13D(g80)
+    for arch in ds.ARCHES:  # O13D(g80)
+        with monkeypatch.context() as scope:  # O13D(g80)
+            ds.fake_device(scope, P, arch, 148)  # O13D(g80)
+            binds = ds.record_binds(scope, P)  # O13D(g80)
+            for case in CAPTURE_ONE_QUEUE_BIND_CASES:  # O13D(g80)
+                want = case[4] and arch in CAPTURE_ONE_QUEUE  # O13D(g80)
+                for lead in (False, True):  # O13D(g80)
+                    got = _gated_call(scope, P, binds, arch, case, lead)  # O13D(g80)
+                    assert got == want, (arch, case, lead, got)  # O13D(g80)

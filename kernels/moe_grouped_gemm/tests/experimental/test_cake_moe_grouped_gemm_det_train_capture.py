@@ -22,7 +22,12 @@ On the CPU: every shipped program that takes ``sched`` leaves it at rest, and th
 bookkeeping with stand-ins for the CUDA queries, events and the queue probe.  On a GPU: captured
 launches take reserved workspaces (no set in their replays, the eager bits, the workspaces at rest
 after the replays), a used-up or empty reserve sets in the graph, one capture shares one workspace,
-the probed split of a reserved workspace, and a capture on a second device.
+the probed split of a reserved workspace, and a capture on a second device.  A die-gated forward
+pass (``capture_queue_split == "die_gated"``): on the CPU the split it passes eager and captured
+for each probed split of its workspace; on a GPU of an architecture of
+``one_queue_fwd_capture_min_rows`` every cluster in queue 0 where its reserved workspace's probed
+split differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs, the plan's split eager,
+in the fallback and for another device, and the eager bits from every replay.
 """
 
 import pytest
@@ -51,6 +56,11 @@ def test_captured_launches_take_reserved_workspaces(monkeypatch):
 @pytest.mark.cpu_only
 def test_eager_launches_refill_the_reserve(monkeypatch):
     cap.check_refill(P, monkeypatch)
+
+
+@pytest.mark.cpu_only  # O13D(g80)
+def test_die_gated_forward_passes_one_queue_when_captured(monkeypatch):  # O13D(g80)
+    cap.check_die_gate_arguments(P, monkeypatch)  # O13D(g80)
 
 
 # ---------------------------------------------------------------------------
@@ -85,3 +95,7 @@ def test_captured_probed_launch_passes_its_workspace_split(
 @pytest.mark.parametrize("op", cap.ROW_OPS)
 def test_capture_on_a_second_device(op, monkeypatch, record_property):
     cap.check_other_device(P, op, monkeypatch, record_property)
+
+
+def test_captured_one_queue_die_gate(monkeypatch, record_property):  # O13D(g80)
+    cap.check_die_gate(P, monkeypatch, record_property)  # O13D(g80)

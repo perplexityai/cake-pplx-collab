@@ -38,7 +38,18 @@ On a GPU (every output judged against the naive BF16 tier over the draws):
 * :func:`check_probed_split`: with ``_CAPTURE_PROBED_SPLIT`` a captured probed data gradient passes the
   split probed for its reserved workspace (without it, the even split of the plan); the bits are the
   eager bits either way;
-* :func:`check_other_device`: a capture on a second device takes that device's reserve.
+* :func:`check_other_device`: a capture on a second device takes that device's reserve;
+* :func:`check_die_gate`: on an architecture of ``one_queue_fwd_capture_min_rows``, a forward call
+  that plans ``capture_queue_split == "die_gated"`` passes the plan's split eager (the kernels of the
+  call with the rule cleared, no queue probe), every cluster in queue 0 when captured on a reserved
+  workspace whose probed split differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs
+  (else the plan's split; with ``_CAPTURE_PROBED_SPLIT`` and without), the plan's split in the
+  fallback (no ready workspace) and for another device, and the eager bits of the call with the
+  rule cleared from every replay.
+
+On the CPU, :func:`check_die_gate_arguments` checks the split such a launch passes (the plan's split
+when it keeps its workspaces, else queue 0 alone where its workspace's split differs by at least the
+gap) with stand-ins for the workspaces and their splits.
 """
 
 from __future__ import annotations
@@ -700,3 +711,255 @@ def check_other_device(P: ds.Package, op: str, monkeypatch, record_property) -> 
             _eager_and_replays(case, launch, [graph], name, d)
 
     judge_draws(record_property, draw, seed=case.seed)
+
+
+# ---------------------------------------------------------------------------  # O13D(g80)
+# Captured one claim queue (one_queue_fwd_capture)  # O13D(g80)
+# ---------------------------------------------------------------------------  # O13D(g80)
+
+#: The forward calls of the captured one claim queue: rows (at least the floor of  # O13D(g80)
+#: ``one_queue_fwd_capture_min_rows``), groups (balanced), N and K.  # O13D(g80)
+CAPTURE_ONE_QUEUE_SHAPE = (131072, 32, 4096, 1024)  # O13D(g80)
+
+
+def _gate_rule(P: ds.Package) -> tuple[str, int, int] | None:  # O13D(g80)
+    """``(architecture, rows, gap)`` of the first architecture of
+    ``one_queue_fwd_capture_min_rows``, or None."""
+    c = P.constants  # O13D(g80)
+    for arch, floor in c["one_queue_fwd_capture_min_rows"].items():  # O13D(g80)
+        gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])  # O13D(g80)
+        return arch, int(floor), gap  # O13D(g80)
+    return None  # O13D(g80)
+
+
+def _split_args(P: ds.Package, launch, args) -> tuple[int, int]:  # O13D(g80)
+    """``(c0, c1)`` among the arguments ``args`` of the one launch of ``launch``."""
+    plan_args = P.jit.PROGRAMS[launch.launches[0].program]["arg_plan"]  # O13D(g80)
+    names = [arg for _kind, arg in plan_args]  # O13D(g80)
+    return int(args[names.index("c0")]), int(args[names.index("c1")])  # O13D(g80)
+
+
+def check_die_gate_arguments(P: ds.Package, monkeypatch) -> None:  # O13D(g80)
+    """On the CPU (meta tensors, :func:`cake_moe_device_slice.fake_device` on the first
+    architecture of ``one_queue_fwd_capture_min_rows``): a die-gated forward launch passes the
+    plan's split when it keeps its workspaces (eager on the current device; the probed split of
+    a kept workspace is never read for it), and otherwise every cluster in queue 0 where the
+    split of its scheduler workspace (``_capture_split``) differs by at least the gap, in either
+    order, and the plan's split where it differs by less or where the workspace has none (not
+    reserved: none ready, another device).  The same call one row below the floor and with the
+    rule cleared passes the plan's split in every case."""
+    cb, c = P.cb, P.constants  # O13D(g80)
+    rule = _gate_rule(P)  # O13D(g80)
+    assert rule is not None, c["one_queue_fwd_capture_min_rows"]  # O13D(g80)
+    arch, floor, gap = rule  # O13D(g80)
+    ds.fake_device(monkeypatch, P, arch, 152)  # O13D(g80)
+    state: dict[str, Any] = {"kept": True, "split": None}  # O13D(g80)
+    workspace = object()  # O13D(g80)
+
+    def launch_workspace(kind, device, index, kept, *rest):  # O13D(g80)
+        return workspace if kind == "sched" else (kind, kept)  # O13D(g80)
+
+    def capture_split(sched, index):  # O13D(g80)
+        assert sched is workspace and not state["kept"], (sched, state)  # O13D(g80)
+        return state["split"]  # O13D(g80)
+
+    def probed(*args):  # O13D(g80)
+        raise AssertionError("a kept workspace's probed split")  # O13D(g80)
+
+    def keeps(index):  # O13D(g80)
+        return state["kept"]  # O13D(g80)
+
+    monkeypatch.setattr(cb, "_keeps_workspaces", keeps)  # O13D(g80)
+    monkeypatch.setattr(cb, "_launch_workspace", launch_workspace)  # O13D(g80)
+    monkeypatch.setattr(cb, "_capture_split", capture_split)  # O13D(g80)
+    monkeypatch.setattr(cb, "_probed_queue_split", probed)  # O13D(g80)
+    _rows, groups, n, k = CAPTURE_ONE_QUEUE_SHAPE  # O13D(g80)
+    meta = torch.device("meta")  # O13D(g80)
+
+    def call(rows):  # O13D(g80)
+        x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)  # O13D(g80)
+        w = torch.empty(groups, n, k, dtype=torch.bfloat16, device=meta)  # O13D(g80)
+        offs = torch.empty(groups, dtype=torch.int32, device=meta)  # O13D(g80)
+        return P.prepare["fwd"](x, w, offs)  # O13D(g80)
+
+    gated, below = call(floor), call(floor - 1)  # O13D(g80)
+    with monkeypatch.context() as off:  # O13D(g80)
+        off.setitem(c, "one_queue_fwd_capture_min_rows", {})  # O13D(g80)
+        plain = call(floor)  # O13D(g80)
+    assert gated.plan.get("capture_queue_split") == "die_gated", gated.plan  # O13D(g80)
+    assert len(gated.launches) == 1 and gated.launches[0].capture_slots  # O13D(g80)
+    for other in (below, plain):  # O13D(g80)
+        assert "capture_queue_split" not in other.plan, other.plan  # O13D(g80)
+    clusters = int(gated.plan["clusters"])  # O13D(g80)
+    even = (int(gated.plan["c0"]), int(gated.plan["c1"]))  # O13D(g80)
+    assert even == (clusters // 2, clusters - clusters // 2), gated.plan  # O13D(g80)
+    one, big = (clusters, 0), 40  # O13D(g80)
+    cases = (  # (kept, split of the workspace, the gated launch's split)  # O13D(g80)
+        (True, (big, big - gap), even),  # O13D(g80)
+        (False, (big, big - gap), one),  # O13D(g80)
+        (False, (big - gap, big), one),  # O13D(g80)
+        (False, (big, big - gap - 1), one),  # O13D(g80)
+        (False, (big, big - gap + 1), even),  # O13D(g80)
+        (False, (big - 2, big - 2), even),  # O13D(g80)
+        (False, None, even),  # O13D(g80)
+    )  # O13D(g80)
+    for kept, split, want in cases:  # O13D(g80)
+        state.update(kept=kept, split=split)  # O13D(g80)
+        what = (kept, split)  # O13D(g80)
+        pairs = ((gated, want), (below, even), (plain, even))  # O13D(g80)
+        for launch, expect in pairs:  # O13D(g80)
+            args = launch._arguments(launch.launches[0])  # O13D(g80)
+            assert _split_args(P, launch, args) == expect, (what, expect)  # O13D(g80)
+    print(f"CAPTURE_ONE_QUEUE_ARGS {P.mode} {arch} gap={gap}")  # O13D(g80)
+
+
+def _recording_split(P: ds.Package, launch, calls):  # O13D(g80)
+    """``launch`` with every program entry wrapped to record ``(c0, c1, sched data
+    pointer)`` of each launch (the argument positions of its program)."""
+
+    def wrap(item):  # O13D(g80)
+        plan_args = P.jit.PROGRAMS[item.program]["arg_plan"]  # O13D(g80)
+        names = [arg for _kind, arg in plan_args]  # O13D(g80)
+        at = [names.index(arg) for arg in ("c0", "c1", "sched")]  # O13D(g80)
+        entry = item.entry  # O13D(g80)
+
+        def recording(*args):  # O13D(g80)
+            c0, c1, sched = (args[i] for i in at)  # O13D(g80)
+            calls.append((int(c0), int(c1), sched.data_ptr()))  # O13D(g80)
+            return entry(*args)  # O13D(g80)
+
+        return dataclasses.replace(item, entry=recording)  # O13D(g80)
+
+    launches = tuple(wrap(item) for item in launch.launches)  # O13D(g80)
+    return dataclasses.replace(launch, launches=launches)  # O13D(g80)
+
+
+def _gate_operands(device: torch.device, rows: int):  # O13D(g80)
+    """``(x, w, offs)`` of :data:`CAPTURE_ONE_QUEUE_SHAPE` with ``rows`` rows on
+    ``device`` (balanced groups, BF16 normal draws scaled by ``1 / sqrt(K)``)."""
+    _rows, groups, n, k = CAPTURE_ONE_QUEUE_SHAPE  # O13D(g80)
+    gen = torch.Generator(device=device).manual_seed(36)  # O13D(g80)
+    scale = k**-0.5  # O13D(g80)
+    x = torch.randn(rows, k, generator=gen, device=device).mul_(scale)  # O13D(g80)
+    w = torch.randn(groups, n, k, generator=gen, device=device).mul_(scale)  # O13D(g80)
+    sizes = [rows // groups + (e < rows % groups) for e in range(groups)]  # O13D(g80)
+    offs = torch.tensor(sizes, dtype=torch.int32, device=device)  # O13D(g80)
+    offs = offs.cumsum(0, dtype=torch.int32)  # O13D(g80)
+    return x.to(torch.bfloat16), w.to(torch.bfloat16), offs  # O13D(g80)
+
+
+def check_die_gate(P: ds.Package, monkeypatch, record_property) -> None:  # O13D(g80)
+    """GPU, on an architecture of ``one_queue_fwd_capture_min_rows``: a forward call of
+    :data:`CAPTURE_ONE_QUEUE_SHAPE` plans ``capture_queue_split == "die_gated"`` with the wide
+    tile and the stages of the call with the rule cleared.  Eager, it passes the plan's split,
+    launches the kernels of the call with the rule cleared (no queue probe) and gives its bits.
+    Captured after ``fill_capture_reserve`` (with ``_CAPTURE_PROBED_SPLIT`` and without), it
+    takes a reserved workspace and passes every cluster to queue 0 where that workspace's
+    probed split differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs, else the
+    plan's split; captured with no ready workspace (the fallback), and launched for another
+    device (with two devices of the architecture), it passes the plan's split.  Every replay
+    gives the eager bits of the call with the rule cleared."""
+    device = ds.require(P, "fwd")  # O13D(g80)
+    arch = ds.arch_of(P, device)  # O13D(g80)
+    c = P.constants  # O13D(g80)
+    floor = c["one_queue_fwd_capture_min_rows"].get(arch)  # O13D(g80)
+    if floor is None:  # O13D(g80)
+        pytest.skip(f"no captured one claim queue on {arch}")  # O13D(g80)
+    require_profiled_kernels(device)  # O13D(g80)
+    gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])  # O13D(g80)
+    rows = max(CAPTURE_ONE_QUEUE_SHAPE[0], int(floor))  # O13D(g80)
+    wide_n = int(c["wide_block_n"])  # O13D(g80)
+    x, w, offs = _gate_operands(device, rows)  # O13D(g80)
+    with monkeypatch.context() as off:  # O13D(g80)
+        off.setitem(c, "one_queue_fwd_capture_min_rows", {})  # O13D(g80)
+        plain = P.prepare["fwd"](x, w, offs)  # O13D(g80)
+    plain.launch()  # O13D(g80)
+    plain_split = (int(plain.plan["c0"]), int(plain.plan["c1"]))  # O13D(g80)
+    notes = []  # O13D(g80)
+
+    def replays(graph, launch, what):  # O13D(g80)
+        for replay in range(REPLAYS):  # O13D(g80)
+            launch.out.fill_(float("nan"))  # O13D(g80)
+            graph.replay()  # O13D(g80)
+            torch.cuda.synchronize()  # O13D(g80)
+            label = f"{what} replay {replay}"  # O13D(g80)
+            ds.assert_same_bits(launch.out, plain.out, label)  # O13D(g80)
+
+    for probe in (True, False):  # O13D(g80)
+        fresh_reserve(monkeypatch, P)  # O13D(g80)
+        monkeypatch.setattr(P.cb, "_CAPTURE_PROBED_SPLIT", probe)  # O13D(g80)
+        one = P.prepare["fwd"](x, w, offs)  # O13D(g80)
+        assert one.plan.get("capture_queue_split") == "die_gated", one.plan  # O13D(g80)
+        assert int(one.plan["tile_n"]) == wide_n, one.stages  # O13D(g80)
+        assert one.stages == plain.stages, (one.stages, plain.stages)  # O13D(g80)
+        clusters = int(one.plan["clusters"])  # O13D(g80)
+        even = (int(one.plan["c0"]), int(one.plan["c1"]))  # O13D(g80)
+        assert even == plain_split, one.plan  # O13D(g80)
+        calls: list[tuple[int, int, int]] = []  # O13D(g80)
+        recording = _recording_split(P, one, calls)  # O13D(g80)
+        for _ in range(2):  # the stream's workspaces first  # O13D(g80)
+            recording.launch()  # O13D(g80)
+        torch.cuda.synchronize()  # O13D(g80)
+        assert calls and all(call[:2] == even for call in calls), calls  # O13D(g80)
+        ds.assert_same_bits(one.out, plain.out, f"eager probe={probe}")  # O13D(g80)
+        s = P.cb.fill_capture_reserve(device)  # O13D(g80)
+        assert s["ready"] >= 1 and s["fallback"] == 0, s  # O13D(g80)
+        eager, ref = kernel_names(one.launch), kernel_names(plain.launch)  # O13D(g80)
+        assert eager == ref, (dict(eager), dict(ref))  # O13D(g80)
+        assert not any("probe" in name for name in eager), dict(eager)  # O13D(g80)
+        recorded = record_workspaces(monkeypatch, P)  # O13D(g80)
+        del calls[:]  # O13D(g80)
+        graph, taken = capture(P, recorded, recording)  # O13D(g80)
+        assert len(calls) == len(taken) == 1, (calls, taken)  # O13D(g80)
+        (c0, c1, ptr), t = calls[0], taken[0]  # O13D(g80)
+        split = P.cb._capture_split(t, device.index)  # O13D(g80)
+        gated = split is not None and abs(split[0] - split[1]) >= gap  # O13D(g80)
+        expect = (clusters, 0) if gated else even  # O13D(g80)
+        assert ptr == t.data_ptr() and (c0, c1) == expect, (c0, c1, split)  # O13D(g80)
+        assert probe or split is None, split  # O13D(g80)
+        assert stats(P, device)["taken"] == 1, stats(P, device)  # O13D(g80)
+        replays(graph, one, f"probe={probe} split={split}")  # O13D(g80)
+        notes.append(f"probe={probe} split={split} passed={(c0, c1)}")  # O13D(g80)
+        del graph  # O13D(g80)
+    # The fallback: an empty reserve (no eager launch since), a workspace set in the graph.  # O13D(g80)
+    fresh_reserve(monkeypatch, P)  # O13D(g80)
+    one = P.prepare["fwd"](x, w, offs)  # O13D(g80)
+    calls = []  # O13D(g80)
+    recorded = record_workspaces(monkeypatch, P)  # O13D(g80)
+    graph, taken = capture(P, recorded, _recording_split(P, one, calls))  # O13D(g80)
+    assert stats(P, device)["fallback"] == 1, stats(P, device)  # O13D(g80)
+    assert [call[:2] for call in calls] == [even], (calls, even)  # O13D(g80)
+    replays(graph, one, "fallback")  # O13D(g80)
+    notes.append(f"fallback passed={calls[0][:2]}")  # O13D(g80)
+    del graph  # O13D(g80)
+    notes.append(_other_device_split(P, x, w, offs, device))  # O13D(g80)
+    line = " | ".join(notes)  # O13D(g80)
+    print(f"CAPTURE_ONE_QUEUE {P.mode} {arch} gap={gap} {line}")  # O13D(g80)
+    record_property("capture_one_queue", notes)  # O13D(g80)
+
+
+def _other_device_split(P: ds.Package, x, w, offs, device) -> str:  # O13D(g80)
+    """A launch for a second device of the architecture of ``device`` (issued with ``device``
+    current) passes the plan's split and gives the bits of a launch on that device; a note."""
+    if torch.cuda.device_count() < 2:  # O13D(g80)
+        return "other_device=none"  # O13D(g80)
+    second = torch.device("cuda", 1 if device.index != 1 else 0)  # O13D(g80)
+    capability = torch.cuda.get_device_capability  # O13D(g80)
+    if capability(second) != capability(device):  # O13D(g80)
+        return "other_device=other_architecture"  # O13D(g80)
+    x2, w2, offs2 = x.to(second), w.to(second), offs.to(second)  # O13D(g80)
+    with torch.cuda.device(second):  # O13D(g80)
+        launch = P.prepare["fwd"](x2, w2, offs2)  # O13D(g80)
+        want = bits(launch.launch()).clone()  # O13D(g80)
+        torch.cuda.synchronize(second)  # O13D(g80)
+    key = launch.plan.get("capture_queue_split")  # O13D(g80)
+    assert key == "die_gated", launch.plan  # O13D(g80)
+    even = (int(launch.plan["c0"]), int(launch.plan["c1"]))  # O13D(g80)
+    calls: list[tuple[int, int, int]] = []  # O13D(g80)
+    launch.out.fill_(float("nan"))  # O13D(g80)
+    with torch.cuda.device(device):  # O13D(g80)
+        _recording_split(P, launch, calls).launch()  # O13D(g80)
+    torch.cuda.synchronize(second)  # O13D(g80)
+    assert [call[:2] for call in calls] == [even], (calls, even)  # O13D(g80)
+    assert torch.equal(bits(launch.out), want), "another device"  # O13D(g80)
+    return f"other_device={second} passed={calls[0][:2]}"  # O13D(g80)

@@ -326,7 +326,8 @@ device other than the current one, takes buffers of its own at their rest
 state, set at the launch (a capture records that set with the launch and
 allocates the buffers from the graph's pool) and the plan's split (the even split,
 or queue 0 alone where :func:`one_queue_fwd` holds), except that a captured launch
-takes its scheduler workspace from the capture reserve (below) when one is ready.  The static
+takes its scheduler workspace from the capture reserve (below) when one is ready,
+and with it the split the reserve gives (below).  The static
 sm_107a forward and data-gradient programs take ``sched``, ``c0`` and ``c1`` and
 ignore them.  The weight gradient's queue-walk programs name their two tile
 counters (the next tile and the clusters retired) ``sched`` too; the host
@@ -362,9 +363,20 @@ own in the graph, as a launch for another device does.  With
 ``_CAPTURE_PROBED_SPLIT`` the reserve also runs the queue probe on each
 workspace it sets, on the architectures of ``domain_split_archs``, and a
 captured launch whose plan has ``queue_split == "probed"`` passes the split
-probed for its reserved workspace; otherwise a captured launch passes the even
-split.  The output bits depend on neither.  ``capture_reserve_stats(device)``
-returns the reserve's counts.
+probed for its reserved workspace.  A captured forward pass whose plan has
+``capture_queue_split == "die_gated"`` (:func:`one_queue_fwd_capture`: the
+512-column tile over at least ``one_queue_fwd_capture_min_rows`` rows of its
+architecture (sm_103a) per launch, a group weight of at most
+``one_queue_fwd_capture_max_weight_elems`` elements) passes every cluster to
+queue 0 (``c0 = clusters``, ``c1 = 0``) where the split probed for its reserved
+workspace differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs:
+two dies of unequal size (80 and 72 SMs of a 152-SM GPU: 40 and 36 pairs),
+where the even split's two walks drift apart and read X from DRAM again, as
+for :func:`one_queue_fwd` (stream workspaces).  Every other captured launch
+passes the plan's split, and so does every eager launch and every launch for
+another device: neither takes a reserved workspace, and an eager launch
+enqueues no probe for this rule.  The output bits depend on none of these
+splits.  ``capture_reserve_stats(device)`` returns the reserve's counts.
 
 Accumulate mode.  ``cake_moe_grouped_gemm_det_train_prepare_wgrad(..., out=out, accumulate=True)``
 (also ``cake_moe_grouped_gemm_det_train_wgrad`` and the autograd wrapper's
@@ -1080,7 +1092,11 @@ def plan_fwd_dgrad(
     clusters over the claim queues, or all of them in queue 0 where :func:`one_queue_fwd` holds
     the launch; ``queue_split`` is ``"probed"`` where a launch of
     ``op`` on ``arch`` passes the probed split of its scheduler workspace instead
-    (module docstring), else ``"even"``."""
+    (module docstring), else ``"even"``.  Where :func:`one_queue_fwd_capture` holds the
+    launch, the plan has ``capture_queue_split == "die_gated"`` (captured on a reserved
+    workspace whose probed split differs by at least ``one_queue_fwd_capture_min_pair_gap``
+    SM pairs, it passes every cluster to queue 0; module docstring, capture reserve);
+    no other plan has that key."""
     c = constants or host_plan_constants()
     cols = n if op == "fwd" else k
     tile_n = int(c["block_n"]) if tile_n is None else int(tile_n)
@@ -1105,7 +1121,7 @@ def plan_fwd_dgrad(
         # A long forward pass with the wide tile: one claim queue for every cluster (module
         # docstring, stream workspaces); the output bits are the even split's.
         c0, c1 = clusters, 0
-    return dict(
+    plan = dict(  # O13D(g80)
         grid=[grid_x, 1, 1],
         clusters=clusters,
         c0=c0,
@@ -1115,6 +1131,11 @@ def plan_fwd_dgrad(
         tile_n=tile_n,
         tile_k=None,
     )
+    if one_queue_fwd_capture(op, arch, sum_m, tile_n, n, k, c):  # O13D(g80)
+        # A long captured forward pass with the wide tile: one claim queue on a GPU  # O13D(g80)
+        # whose dies differ in size (module docstring, capture reserve).  # O13D(g80)
+        plan["capture_queue_split"] = "die_gated"  # O13D(g80)
+    return plan  # O13D(g80)
 
 
 def one_queue_fwd(
@@ -1137,6 +1158,36 @@ def one_queue_fwd(
         and int(tile_n) == int(c["wide_block_n"])
         and int(sum_m) >= int(floor)
     )
+
+
+def one_queue_fwd_capture(  # O13D(g80)
+    op: str,  # O13D(g80)
+    arch: str | None,  # O13D(g80)
+    sum_m: int,  # O13D(g80)
+    tile_n: int,  # O13D(g80)
+    n: int,  # O13D(g80)
+    k: int,  # O13D(g80)
+    constants: dict[str, Any] | None = None,  # O13D(g80)
+) -> bool:  # O13D(g80)
+    """Whether a launch of ``op`` on ``arch`` over ``sum_m`` rows with the ``tile_n``-column tile and
+    group weights ``[N, K]`` plans ``capture_queue_split == "die_gated"``: a forward pass (``op ==
+    "fwd"``) with the 512-column tile (``wide_block_n``) over at least
+    ``one_queue_fwd_capture_min_rows[arch]`` rows whose weight has at most
+    ``one_queue_fwd_capture_max_weight_elems[arch]`` elements (``N * K``).  Captured into a CUDA graph
+    on a reserved scheduler workspace whose probed split differs by at least
+    ``one_queue_fwd_capture_min_pair_gap[arch]`` SM pairs, such a launch passes every cluster to claim
+    queue 0 (``c0 = clusters``, ``c1 = 0``; module docstring, capture reserve); every other launch of
+    it passes the plan's split.  The split only orders the claims, so the output bits do not depend
+    on it."""
+    c = constants or host_plan_constants()  # O13D(g80)
+    floor = c["one_queue_fwd_capture_min_rows"].get(arch) if arch else None  # O13D(g80)
+    return (  # O13D(g80)
+        op == "fwd"  # O13D(g80)
+        and floor is not None  # O13D(g80)
+        and int(tile_n) == int(c["wide_block_n"])  # O13D(g80)
+        and int(sum_m) >= int(floor)  # O13D(g80)
+        and n * k <= int(c["one_queue_fwd_capture_max_weight_elems"][arch])  # O13D(g80)
+    )  # O13D(g80)
 
 
 def row_chunks(sum_m: int, ldc: int, span_elems: int) -> tuple[tuple[int, int], ...]:
@@ -2673,6 +2724,11 @@ class _Launch:
     # (sched, c0, c1) argument positions of a launch that passes the probed queue
     # split of its kept scheduler workspace (module docstring), else empty.
     split_slots: tuple[int, ...] = ()
+    # (sched, c0, c1) argument positions, the cluster count and the least SM-pair  # O13D(g80)
+    # gap of a launch whose plan has capture_queue_split "die_gated": captured on a  # O13D(g80)
+    # reserved workspace whose probed split differs by at least that gap, it passes  # O13D(g80)
+    # every cluster to queue 0 (module docstring, capture reserve); else empty.  # O13D(g80)
+    capture_slots: tuple[int, ...] = ()  # O13D(g80)
     # The route and the program ``_bind`` bound (the lead twin route and program for
     # an ``m_indptr`` row table).
     route: str = ""
@@ -2777,7 +2833,9 @@ class CakeMoEGroupedGemmDetLaunch:
     of its programs for ``m_indptr[E + 1]`` (module docstring, row tables).
     The scheduler and wave workspaces are the
     current stream's (module docstring), resolved at every launch, as is the
-    probed queue split where ``plan["queue_split"]`` is ``"probed"``.
+    probed queue split where ``plan["queue_split"]`` is ``"probed"`` and, for a
+    captured launch, the one claim queue where ``plan["capture_queue_split"]``
+    is ``"die_gated"`` (module docstring, capture reserve).
 
     A weight gradient prepared with ``accumulate=True`` adds into ``out`` at
     every ``launch()`` and every replay of a graph that captured it (it is not
@@ -2893,7 +2951,9 @@ class CakeMoEGroupedGemmDetLaunch:
         """The arguments of ``item`` for a launch on the current stream: its bound arguments with the
         stream workspaces and, where it passes one, the queue split filled in (the split probed for
         its scheduler workspace; captured, the one probed for its reserved workspace) (module
-        docstring)."""
+        docstring); captured with ``plan["capture_queue_split"] == "die_gated"``, every cluster in
+        queue 0 where the probed split of its reserved workspace differs by the gap of
+        ``one_queue_fwd_capture_min_pair_gap`` (module docstring, capture reserve)."""
         if not item.workspace_slots:
             return item.arguments
         bound = list(item.arguments)
@@ -2910,6 +2970,15 @@ class CakeMoEGroupedGemmDetLaunch:
                 split = _capture_split(bound[sched], self.device_index)
             if split is not None:
                 bound[c0], bound[c1] = split
+        elif item.capture_slots and not kept:  # O13D(g80)
+            # Captured: one claim queue where the probed split of the reserved workspace  # O13D(g80)
+            # shows dies that differ by the gap (module docstring, capture reserve).  A  # O13D(g80)
+            # workspace that is not reserved (a launch for another device, a capture  # O13D(g80)
+            # that found none ready) has no probed split: the plan's split.  # O13D(g80)
+            sched, c0, c1, clusters, gap = item.capture_slots  # O13D(g80)
+            split = _capture_split(bound[sched], self.device_index)  # O13D(g80)
+            if split is not None and abs(split[0] - split[1]) >= gap:  # O13D(g80)
+                bound[c0], bound[c1] = clusters, 0  # O13D(g80)
         return bound
 
 
@@ -3069,6 +3138,22 @@ def _bind(
         route=name,
         program=binding["program"],
     )
+
+
+def _capture_gated(item: _Launch, plan: dict, arch: str) -> _Launch:  # O13D(g80)
+    """``item`` (bound for ``plan`` on ``arch``) with its capture slots where
+    ``plan["capture_queue_split"]`` is ``"die_gated"`` (:func:`one_queue_fwd_capture`): the
+    positions of ``sched``, ``c0`` and ``c1`` in its arguments, the plan's cluster count and the
+    least SM-pair gap ``one_queue_fwd_capture_min_pair_gap[arch]`` (module docstring, capture
+    reserve); else ``item``."""
+    if plan.get("capture_queue_split") != "die_gated":  # O13D(g80)
+        return item  # O13D(g80)
+    names = [arg for _kind, arg in PROGRAMS[item.program]["arg_plan"]]  # O13D(g80)
+    slots = tuple(names.index(arg) for arg in ("sched", "c0", "c1"))  # O13D(g80)
+    c = host_plan_constants()  # O13D(g80)
+    gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])  # O13D(g80)
+    clusters = int(plan["clusters"])  # O13D(g80)
+    return replace(item, capture_slots=(*slots, clusters, gap))  # O13D(g80)
 
 
 def _finish(
@@ -3292,6 +3377,7 @@ def _prepare_row_op(
     if m_begin is not None:
         kwargs[M_BEGIN] = m_begin
     launch = _bind(bound, stage, kwargs, arch, split=plan["queue_split"] == "probed")
+    launch = _capture_gated(launch, plan, arch)  # O13D(g80)
     return _finish(op, name, plan, out, (stage,), [launch], [])
 
 
@@ -3316,7 +3402,8 @@ def _prepare_row_chunks(
     :func:`plan_fwd_dgrad` plans for ``rows`` and its row table (``table`` less ``start``, clamped to
     ``[0, rows]``: ``offs`` of an ``[E]`` table, ``m_begin`` and the ends of an ``m_indptr`` (``lead``) for
     the lead twin).  ``plan`` is the whole call's, with ``launches`` (the chunk count), ``row_chunks`` and
-    ``grids`` (each chunk's grid)."""
+    ``grids`` (each chunk's grid); it keeps ``capture_queue_split`` only where every chunk's plan has it
+    (each chunk's launch is die-gated by its own plan)."""
     c = constants
     sum_m, num_groups = int(a.shape[0]), int(w.shape[0])
     n, k = (int(w.shape[1]), int(w.shape[2]))
@@ -3356,13 +3443,15 @@ def _prepare_row_chunks(
         }
         if lead:
             kwargs[M_BEGIN] = buffer[:1]
-        launches.append(
-            _bind(
-                bound, stage, kwargs, arch, split=chunk_plan["queue_split"] == "probed"
-            )
-        )
+        item = _bind(  # O13D(g80)
+            bound, stage, kwargs, arch, split=chunk_plan["queue_split"] == "probed"
+        )  # O13D(g80)
+        launches.append(_capture_gated(item, chunk_plan, arch))  # O13D(g80)
         grids.append(chunk_plan["grid"])
     plan = dict(plan, launches=len(chunks), row_chunks=chunks, grids=tuple(grids))
+    if not all(item.capture_slots for item in launches):  # O13D(g80)
+        # The whole call's key only where every chunk's launch is die-gated.  # O13D(g80)
+        plan.pop("capture_queue_split", None)  # O13D(g80)
     return _finish(
         op,
         name,

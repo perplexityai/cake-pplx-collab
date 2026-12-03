@@ -4268,6 +4268,27 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # every tile is still computed once with its k steps in order, so the output
     # bits do not depend on it.
     "one_queue_fwd_min_rows": {"sm_100a": 262144},
+    # A forward pass with the 512-column tile over at least  # O13D(g80)
+    # one_queue_fwd_capture_min_rows[arch] rows (per launch) whose group weight has at  # O13D(g80)
+    # most one_queue_fwd_capture_max_weight_elems[arch] elements (N * K) plans  # O13D(g80)
+    # capture_queue_split "die_gated" (cake_backend.one_queue_fwd_capture): captured  # O13D(g80)
+    # into a CUDA graph on a reserved scheduler workspace whose probed split differs  # O13D(g80)
+    # by at least one_queue_fwd_capture_min_pair_gap[arch] SM pairs, it passes every  # O13D(g80)
+    # cluster to claim queue 0 (c0 = clusters, c1 = 0).  On a 152-SM sm_103a GPU the  # O13D(g80)
+    # gap is 4 pairs where a die of 80 SMs sits beside one of 72 (40 and 36 pairs),  # O13D(g80)
+    # 2 for 78 and 74 SMs and 0 for 76 and 76.  An eager launch, a launch for  # O13D(g80)
+    # another device and a captured launch without a probed reserved workspace keep  # O13D(g80)
+    # the plan's split.  Timed in CUDA graphs through both packages on six 80/72  # O13D(g80)
+    # GPUs of three nodes (8 rounds; 131072 to 655360 rows, 32 and 64 groups, N 1024  # O13D(g80)
+    # and 4096, K 1024 and 1088), one queue took 0.959 to 0.992 times the time of the  # O13D(g80)
+    # even split.  In an earlier run one queue was 1.012 times slower at 65536 rows  # O13D(g80)
+    # on one 80/72 GPU, and on 76/76 GPUs 1.007 to 1.009 times slower at 262144 and  # O13D(g80)
+    # 327680 rows, hence the floor and the gap.  The weight bound is  # O13D(g80)
+    # domain_split_max_weight_elems (the timed weights had at most 4456448 elements).  # O13D(g80)
+    # The split only orders the claims, so the output bits do not depend on it.  # O13D(g80)
+    "one_queue_fwd_capture_min_rows": {"sm_103a": 131072},  # O13D(g80)
+    "one_queue_fwd_capture_min_pair_gap": {"sm_103a": 4},  # O13D(g80)
+    "one_queue_fwd_capture_max_weight_elems": {"sm_103a": 12582912},  # O13D(g80)
     "wgrad_tail_split": 1,
     "tail_plan": {
         "max_splits": 16,
