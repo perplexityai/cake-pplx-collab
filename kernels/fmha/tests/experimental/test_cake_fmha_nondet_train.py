@@ -28,9 +28,10 @@ no other), the one-launch records of each head dimension, without the mask and c
 serves a variant or ``FUSED_OF``, and no variant or host sequence names a one-launch record) and the host sequence of
 each variant (``SEQUENCES``: its three records), the route of a call (``variant``: the pair route for head dimension
 128, a key length that is a multiple of 256, at least as many queries as keys and ``B * H`` and ``Skv`` in a region of
-``PAIR_REGIONS``; every measured crossover call on its decided route, ``DECIDED_LEAST``; the long-sequence causal region
-of ``sm_103a`` on both sides of each bound, ``CAUSAL_PAIR_CALLS``; the pair route without the mask for fewer queries
-than keys within the bounds ``PAIR_FEWER_QUERIES`` of the architecture, the shipped bounds
+``PAIR_REGIONS``; every measured crossover call on its decided route, ``DECIDED_LEAST``, and the regions bounded by
+later timings, ``BOUNDED_PAIR_REGIONS``; the long-sequence causal regions of ``sm_103a`` on both sides of each bound,
+``CAUSAL_PAIR_CALLS``, and the region ``(8, 8, 2048)`` of ``sm_107a``, ``BOUNDED_PAIR_CALLS``; the pair route without
+the mask for fewer queries than keys within the bounds ``PAIR_FEWER_QUERIES`` of the architecture, the shipped bounds
 ``SHIPPED_PAIR_FEWER_QUERIES``, on both sides of each bound and refused with the mask, and every measured call with
 fewer queries than keys on its decided route, ``DECIDED_FEWER_QUERIES``; ``fused_record``: the one-launch route inside
 any piece of the region of ``FUSED_REGION``, on both sides of each bound of a region of one piece and of two pieces;
@@ -202,15 +203,24 @@ DECIDED_LEAST = {
         True: {1: 2048, 4: 2048, 16: 4096, 32: 8192, 128: 8192},
     },
 }
-# Causal calls (``Sq == Skv``) on both sides of each bound of the long-sequence causal region of ``sm_103a`` (``B * H``
-# 32 or more, 8192 keys or more), as ((B * H, S), routed on ``sm_103a``): the least call inside; ``B * H`` 31, and 16
-# (the measured neighbour); 7936 keys; 8320 keys (not a multiple of 256) and 8448 keys there; then more heads and more
-# keys inside, 4096 keys outside, and both sides of the region of four heads or fewer beside it.
+# The regions of the pair route whose bounds are measured calls of a later timing rather than values of the crossover
+# run (``MEASURED_COUNTS``, ``MEASURED_LENGTHS``), per (architecture, mask): ``(least B * H, most B * H, least Skv)``.
+# Each is a region of ``PAIR_REGIONS``; a call inside one is on the pair route whatever its measured neighbours are.
+BOUNDED_PAIR_REGIONS = {("sm_103a", True): ((32, 64, 7936),), ("sm_107a", False): ((8, 8, 2048),)}
+# Causal calls (``Sq == Skv``) on both sides of each bound of the long-sequence causal regions of ``sm_103a`` (``B * H``
+# 32 or more, 8192 keys or more; ``B * H`` 32 to 64, 7936 keys or more), as ((B * H, S), routed on ``sm_103a``): the
+# least call inside; ``B * H`` 31, and 16 (the measured neighbour); 7936 keys at ``B * H`` 32 and 64 inside, and at 31
+# and 65 outside; 7680 keys; 8320 keys (not a multiple of 256) and 8448 keys there; then more heads and more keys
+# inside, 4096 keys outside, and both sides of the region of four heads or fewer beside it.
 CAUSAL_PAIR_CALLS = (
     ((32, 8192), True),
     ((31, 8192), False),
     ((16, 8192), False),
-    ((32, 7936), False),
+    ((32, 7936), True),
+    ((64, 7936), True),
+    ((31, 7936), False),
+    ((65, 7936), False),
+    ((32, 7680), False),
     ((32, 8320), False),
     ((32, 8448), True),
     ((256, 8192), True),
@@ -219,6 +229,19 @@ CAUSAL_PAIR_CALLS = (
     ((16, 16384), False),
     ((4, 2048), True),
     ((5, 2048), False),
+)
+# Calls without the mask on both sides of each bound of the region ``(8, 8, 2048)`` of ``sm_107a``, as ((B * H, Sq,
+# Skv), routed on ``sm_107a``): ``B * H`` 8 with 2048 keys against 2048, 4096 and 16384 queries and with 3072 keys
+# inside; ``B * H`` 7 and 9, and 1792 keys, outside; then the region of all ``B * H`` from 4096 keys beside it.
+BOUNDED_PAIR_CALLS = (
+    ((8, 4096, 2048), True),
+    ((8, 2048, 2048), True),
+    ((8, 16384, 2048), True),
+    ((8, 4096, 3072), True),
+    ((7, 4096, 2048), False),
+    ((9, 4096, 2048), False),
+    ((8, 4096, 1792), False),
+    ((9, 4096, 4096), True),
 )
 # The shipped bounds of the pair route for a call without the mask with fewer queries than keys, per architecture:
 # ``(least B * H, least Sq, least Skv, most Skv / Sq)``, or None (no such call on the pair route).
@@ -281,6 +304,13 @@ def _inside_fewer_queries(bounds: tuple[int, int, int, int] | None, count: int, 
         return False
     least_count, least_q, least_kv, most_per_q = bounds
     return count >= least_count and Sq >= least_q and least_kv <= Skv <= most_per_q * Sq
+
+
+def _inside_bounded_pair(arch: str, causal: bool, count: int, Skv: int) -> bool:
+    """A call with at least as many queries as keys inside a region of ``BOUNDED_PAIR_REGIONS`` of its architecture and
+    mask, at ``B * H`` ``count`` with ``Skv`` keys; the key length a multiple of 256 is checked apart."""
+    regions = BOUNDED_PAIR_REGIONS.get((arch, causal), ())
+    return any(least <= count <= most and Skv >= length for least, most, length in regions)
 
 
 def _pin_route(monkeypatch, pin: bool | None) -> None:
@@ -393,8 +423,9 @@ ROUTE_PARAMS = [
 # queries and keys at four (head, batch) pairs, on the route ``DECIDED_LEAST`` names for the architecture (the pair
 # route without the mask everywhere, with it on sm_103a and sm_107a); 1024 queries and keys at sixteen (head, batch)
 # pairs, on the 1-CTA route on every architecture; with the mask at 32 (head, batch) pairs, 8192 queries and keys and
-# 7936 (both sides of the length bound of the long-sequence causal region of sm_103a), on the route ``DECIDED_LEAST``
-# names for the architecture.
+# 7936 (both sides of the length bound 8192 of the long-sequence causal regions), on the route ``DECIDED_LEAST`` names
+# for the architecture, except 7936 on sm_103a: the pair route of its region ``(32, 64, 7936)``
+# (``BOUNDED_PAIR_REGIONS``).
 SHIPPED_ROUTE_PARAMS = [
     pytest.param(128, False, Case(1, 4, 8192), None, False, id="d128-S8192"),
     pytest.param(128, True, Case(1, 4, 8192), None, False, id="d128_causal-S8192"),
@@ -532,27 +563,34 @@ def test_the_route_of_a_call() -> None:
     causal, pair)`` with ``pair`` True for head dimension 128, a key length that is a multiple of 256 (an even key-block
     count: the 2-CTA kernel's CTA pairs), and either at least as many queries as keys and ``B * H`` and ``Skv`` in a
     region of ``PAIR_REGIONS[arch][causal]`` (each call of ``CAUSAL_PAIR_CALLS`` on its side of each bound of the
-    long-sequence causal region of ``sm_103a``), or no mask and fewer queries than keys within the bounds
+    long-sequence causal regions of ``sm_103a``, and of ``BOUNDED_PAIR_CALLS`` of the region ``(8, 8, 2048)`` of
+    ``sm_107a``), or no mask and fewer queries than keys within the bounds
     ``PAIR_FEWER_QUERIES[arch]`` (the shipped table ``SHIPPED_PAIR_FEWER_QUERIES``; each call of
     ``FEWER_QUERIES_CALLS`` on its side of each bound), False otherwise (every head-dimension 64 call, every odd
-    key-block count, every other call with more keys than queries).  Every bound is a measured value and ``PAIR_LEAST``
-    the least length of each table; every measured crossover call is on its decided route (``DECIDED_LEAST``), and so
-    is every measured call with fewer queries than keys (``DECIDED_FEWER_QUERIES``); a longer call stays on the pair
-    route; an unmeasured ``B * H`` or length is on it exactly where its measured neighbours are; a call with at least
-    as many queries as keys takes the route of ``PAIR_REGIONS`` alone.  All on the shipped tables: a call that a piece
-    of the shipped split region holds (``qsplit_piece``, which follows the suite's rule on ``SHIPPED_QSPLIT_REGION``)
-    takes the split variant ``(128, False, True, q_split)`` of that piece instead (``test_the_split_route_of_a_call``
-    checks the split rule).  Such a call has one batch, so its key above is read on the call with ``B * H`` batches and
-    one head, which no piece holds unless ``B * H`` is 1 (then the split variant, whose ``pair`` is True)."""
+    key-block count, every other call with more keys than queries).  Every bound is a measured value (outside the
+    regions of ``BOUNDED_PAIR_REGIONS``, a value of the crossover run) and ``PAIR_LEAST`` the least length of each
+    table; every measured crossover call is on its decided route (``DECIDED_LEAST``), and so is every measured call
+    with fewer queries than keys (``DECIDED_FEWER_QUERIES``); a longer call stays on the pair route; an unmeasured
+    ``B * H`` or length is on it exactly where its measured neighbours are or a region of ``BOUNDED_PAIR_REGIONS``
+    holds it; a call with at least as many queries as keys takes the route of ``PAIR_REGIONS`` alone.  All on the
+    shipped tables: a call that a piece of the shipped split region holds (``qsplit_piece``, which follows the suite's
+    rule on ``SHIPPED_QSPLIT_REGION``) takes the split variant ``(128, False, True, q_split)`` of that piece instead
+    (``test_the_split_route_of_a_call`` checks the split rule).  Such a call has one batch, so its key above is read on
+    the call with ``B * H`` batches and one head, which no piece holds unless ``B * H`` is 1 (then the split variant,
+    whose ``pair`` is True)."""
     assert set(cake_jit.PAIR_REGIONS) == set(ARCHES) and set(cake_jit.PAIR_LEAST) == set(ARCHES)
     assert dict(cake_jit.PAIR_FEWER_QUERIES) == SHIPPED_PAIR_FEWER_QUERIES
+    for (arch, causal), bounded in BOUNDED_PAIR_REGIONS.items():
+        assert set(bounded) <= set(cake_jit.PAIR_REGIONS[arch][causal]), (arch, causal, bounded)
     for arch, regions in cake_jit.PAIR_REGIONS.items():
         assert set(regions) == {False, True}, arch
         for causal, boxes in regions.items():
             assert type(boxes) is tuple, (arch, causal)
             for least, most, length in boxes:
-                assert least in MEASURED_COUNTS and (most is None or most in MEASURED_COUNTS), (arch, causal)
                 assert most is None or most >= least, (arch, causal, least, most)
+                if (least, most, length) in BOUNDED_PAIR_REGIONS.get((arch, causal), ()):
+                    continue
+                assert least in MEASURED_COUNTS and (most is None or most in MEASURED_COUNTS), (arch, causal)
                 assert length in MEASURED_LENGTHS, (arch, causal, length)
             assert cake_jit.PAIR_LEAST[arch][causal] == min((box[2] for box in boxes), default=None), (arch, causal)
     with pytest.raises(TypeError):  # every argument after ``causal`` is keyword-only
@@ -586,6 +624,12 @@ def test_the_route_of_a_call() -> None:
         assert pair("sm_103a", True, count, S, S) == routed, (count, S)
         found = cake_jit.variant(64, True, batch=1, heads=count, seqlen_q=S, seqlen_kv=S, arch="sm_103a")
         assert found == (64, True, False), (count, S, found)
+    # The calls without the mask on both sides of each bound of the region (8, 8, 2048) of sm_107a, each on its side,
+    # and the same calls at head dimension 64 on the 1-CTA route.
+    for (count, Sq, Skv), routed in BOUNDED_PAIR_CALLS:
+        assert pair("sm_107a", False, count, Sq, Skv) == routed, (count, Sq, Skv)
+        found = cake_jit.variant(64, False, batch=1, heads=count, seqlen_q=Sq, seqlen_kv=Skv, arch="sm_107a")
+        assert found == (64, False, False), (count, Sq, Skv, found)
     for arch in ARCHES:
         bounds = SHIPPED_PAIR_FEWER_QUERIES[arch]
         # Fewer queries than keys: each call on its side of each bound where the architecture has the bounds, and no
@@ -644,7 +688,7 @@ def test_the_route_of_a_call() -> None:
             # length (or, with one head inside a split piece, the split variant, whose ``pair`` is True) and one with
             # twice as many keys as queries the pair route exactly within the bounds; an unmeasured B * H or length is
             # on the pair route exactly where its measured neighbours are (the largest measured value stands for every
-            # larger one).
+            # larger one) or a region of ``BOUNDED_PAIR_REGIONS`` holds it.
             for count in range(1, 300):
                 below = max(c for c in MEASURED_COUNTS if c <= count)
                 above = min((c for c in MEASURED_COUNTS if c >= count), default=below)
@@ -653,7 +697,7 @@ def test_the_route_of_a_call() -> None:
                     shorter = max(s for s in MEASURED_LENGTHS if s <= S)
                     longer = min((s for s in MEASURED_LENGTHS if s >= S), default=shorter)
                     around = all(pair(arch, causal, c, s, s) for c in (below, above) for s in (shorter, longer))
-                    assert on == around, (arch, causal, count, S)
+                    assert on == (around or _inside_bounded_pair(arch, causal, count, S)), (arch, causal, count, S)
                     if on:
                         assert pair(arch, causal, count, S + step, S + step), (arch, causal, count, S)
                     if not causal:
@@ -1695,8 +1739,10 @@ REFUSED_QSPLIT_CALLS = (
 # timings: faster with the split in every counted round of both replicate runs, in eager calls and in CUDA-graph
 # replays, beyond the identical-kernel controls' noise; they take the split (``QSPLIT_QUARTER``).  On ``sm_107a`` also
 # the call of three heads with 16384 queries and keys, measured by a later timing: slower with the split than without
-# it in every counted round, in eager calls and in CUDA-graph replays; it keeps the pair route.  ``QSPLIT_REGION`` and
-# ``QSPLIT_QUARTER`` must reproduce it.
+# it in every counted round, in eager calls and in CUDA-graph replays; it keeps the pair route.  One call's route
+# without the split is not its route of 0.1.11: on ``sm_107a`` the call of eight heads with 4096 queries and 2048 keys,
+# on the 1-CTA route in 0.1.11, takes the pair route of the later region ``(8, 8, 2048)`` (``BOUNDED_PAIR_REGIONS``)
+# with and without the split.  ``QSPLIT_REGION`` and ``QSPLIT_QUARTER`` must reproduce it.
 _SM100_GRID = {
     (1, 1, 4096, 4096): ("fused", "split4"),
     (1, 1, 4096, 2048): ("fused", "split4"),
@@ -1764,7 +1810,7 @@ DECIDED_QSPLIT = {
         (1, 4, 16384, 16384): ("pair", "split2"),
         (1, 4, 16384, 8192): ("pair", "split4"),
         (1, 8, 4096, 4096): ("pair", "pair"),
-        (1, 8, 4096, 2048): ("1cta", "1cta"),
+        (1, 8, 4096, 2048): ("pair", "pair"),
         (1, 8, 8192, 8192): ("pair", "pair"),
         (1, 8, 8192, 4096): ("pair", "pair"),
         (1, 8, 16384, 16384): ("pair", "pair"),
@@ -2624,15 +2670,17 @@ def test_the_backward_launches_the_records_of_its_variant(
     that ``RECORD_OF`` names for its variant (``variant(D, causal, *, batch, heads, seqlen_q, seqlen_kv, arch)``: at
     head dimension 128 the pair route for 256 keys in a pinned region and the 1-CTA route without one, the 1-CTA route
     for 384 keys, the shipped regions' route for 8192 queries and keys at ``B * H`` 4 and, with the mask, for 8192 and
-    7936 queries and keys at ``B * H`` 32, and the 1-CTA route for 1024 queries and keys at ``B * H`` 16 on every
-    architecture); the kernels one call runs, observed on the device, are those records' kernels; it writes none of
-    its inputs."""
+    7936 queries and keys at ``B * H`` 32 (``DECIDED_LEAST``, and for 7936 on ``sm_103a`` the region
+    ``(32, 64, 7936)`` of ``BOUNDED_PAIR_REGIONS``), and the 1-CTA route for 1024 queries and keys at ``B * H`` 16 on
+    every architecture); the kernels one call runs, observed on the device, are those records' kernels; it writes none
+    of its inputs."""
     _pin_route(monkeypatch, pin)
     variant, record = _route(D, causal, case, fused, device, monkeypatch)
     arch = cake_backend.device_arch(device.index)
     if pin is None:
         least = DECIDED_LEAST[arch][causal][case.B * case.H]
-        assert variant[2] == (least is not None and case.kv >= least), (arch, variant)
+        bounded = _inside_bounded_pair(arch, causal, case.B * case.H, case.kv)
+        assert variant[2] == ((least is not None and case.kv >= least) or bounded), (arch, variant)
         if case.kv == 1024 and case.B * case.H == 16:  # d128-S1024: the 1-CTA route on every architecture
             assert not variant[2], (arch, variant)
     else:
