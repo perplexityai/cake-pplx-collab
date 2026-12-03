@@ -101,6 +101,18 @@ void Run(TensorView a_g, TensorView a_x, TensorView a_w, TensorView a_r, TensorV
       << KERNEL_NAME << ": requires (n_chunks >= 1)";
   TVM_FFI_CHECK((a_rows_per_chunk >= 1LL), ValueError)
       << KERNEL_NAME << ": requires (rows_per_chunk >= 1)";
+  TVM_FFI_CHECK((a_g.stride(0) >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (g_stride_p0 >= 0)";
+  TVM_FFI_CHECK((a_g.stride(0) <= 2147483647LL), ValueError)
+      << KERNEL_NAME << ": requires (g_stride_p0 <= 2147483647)";
+  TVM_FFI_CHECK((a_x.stride(0) >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (x_stride_p0 >= 0)";
+  TVM_FFI_CHECK((a_x.stride(0) <= 2147483647LL), ValueError)
+      << KERNEL_NAME << ": requires (x_stride_p0 <= 2147483647)";
+  TVM_FFI_CHECK((a_g_h.stride(0) >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (g_h_stride_p0 >= 0)";
+  TVM_FFI_CHECK((a_g_h.stride(0) <= 2147483647LL), ValueError)
+      << KERNEL_NAME << ": requires (g_h_stride_p0 <= 2147483647)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)

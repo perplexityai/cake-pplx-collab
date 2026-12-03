@@ -59,6 +59,8 @@ Output rows must not overlap.
 | --- | --- | --- | --- |
 | `fwd` | `fwd_dot2`, `fwd_f32` | `(4 * clusters, 1, 1)`, clusters of 4 CTAs | per token: the four CTAs of a cluster each sum 1280 columns of every stream, exchange the partial sums, and write `out` |
 | `fwd` | `fwd_f32_cta1` | `(ctas, 1, 1)`, one CTA of 640 threads an SM | per token: the warps of the cluster's four CTAs in one CTA, the partial sums exchanged through shared memory in the same order (the same bits), and write `out` |
+| `fwd` | `fwd_f32_route`, `fwd_f32_cta1_route` (`sm_107a` only) | as `fwd_f32` / `fwd_f32_cta1` | with a token mask: count the masked tokens, then walk the tokens as the unrouted program does or serve each unit's kept tokens first, then its masked ones (the same bits), and write `out` |
+| `fwd` | `fwd_f32_route_<route_min>_<route_shift>`, `fwd_f32_cta1_route_<route_min>_<route_shift>` | as their routed record | the routed record's kernel with `route_min` and `route_shift` held in the binding |
 | `bwd` | `bwd_dot2`, `bwd_dot2_stage`, `bwd_dot2_order` | `(4 * clusters, 1, 1)`, clusters of 4 CTAs | per token: recompute the sums (and `sum_d g v`), write `dx`, `dkey`, `dvalue`; sum `c h k` over the cluster's tokens |
 | `dw_reduce` | `dw_reduce` | over the `4 * 5120` weight-gradient columns | sum the partial rows, multiply by `k_weight` / `q_weight` |
 
@@ -118,6 +120,19 @@ bits; with every token kept every output is the output of `bwd_dot2`. Every othe
 idle (VR200 holds 184 clusters on 212 SMs). A forward call with `dot_sum="fp32"` launches it from 16384 tokens on a
 `sm_107a` device of 212 SMs (VR200; `cake_jit.CTA1_FWD_MIN_TOKENS`, keyed on the architecture and the SM count) and the
 cluster program otherwise (`cake_jit.forward_record`). `fwd_dot2` has no `cta1` form.
+
+`fwd_f32` and `fwd_f32_cta1` each have a routed form for a call with a `token_mask`, `fwd_f32_route` and
+`fwd_f32_cta1_route` (`sm_107a` only), with two more kernel parameters, `route_min` and `route_shift`. The kernel counts
+the masked tokens `z`; with `z >= max(route_min, ceil(T / 2^route_shift))` each unit serves its kept tokens first, then
+its masked ones, and otherwise it walks the tokens as the unrouted program does, reading no mask byte a token when
+`z == 0`. Each token's `out` takes the same sums in the same order on every walk, so the same bits. A routed program
+takes at most `cake_jit.ROUTE_FWD_MAX_TOKENS` (2^30) tokens. A bound form of a routed record,
+`<routed>_<route_min>_<route_shift>` (a record with a `bound` entry, `cake_jit.BOUND_RECORDS`), launches the routed
+record's kernel with the two values held in its binding, so it takes the unrouted record's parameters. A forward call
+with a `token_mask` of `cake_jit.ROUTE_FWD_MIN_TOKENS` to `cake_jit.ROUTE_FWD_MAX_TOKENS` tokens on a device
+(architecture and SM count) and form that table names launches the bound form at the device's
+`cake_jit.ROUTE_FWD_ARGUMENTS` (`route_min` is twice the units the device holds of the form), and the unrouted record
+otherwise.
 
 ## Accuracy
 

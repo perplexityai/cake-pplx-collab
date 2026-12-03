@@ -477,6 +477,17 @@ def test_counted_stage_grammar():
         sf("gemm_logits_dz", dcnt=True, temperature=True)
         == cake_backend.LOGPROB_DZ_DCNT_TAU_STAGE
     )
+    # the dW fold's forms of the counted bf16 cast: ``_fold`` before ``_dcnt``
+    assert (
+        sv("gemm_dw_cast_bf16", fold=True, dcnt=True) == "gemm_dw_cast_bf16_fold_dcnt"
+    )
+    assert (
+        sv("gemm_dw_cast_bf16", epi_store="tma", fold=True, dcnt=True)
+        == "gemm_dw_cast_bf16_tma_fold_dcnt"
+    )
+    assert cake_backend.parse_stage("gemm_dw_cast_bf16_tma_fold_dcnt")[1] == dict(
+        cake_backend.parse_stage("gemm_dw_cast_bf16_tma_dcnt")[1], fold=True
+    )
     for base, knobs in (
         ("gemm_dx", {}),
         ("gemm_dx", {"sliced": True}),
@@ -532,11 +543,14 @@ def test_make_plan_counts_the_dz_and_dw_gemms_only(arch, rows):
             assert plan.dw_acc_stage(i) == plain.dw_acc_stage(i) + "_dcnt"
     assert plan.dw_cast_stage == plain.dw_cast_stage + "_dcnt"
     tma = cake_backend.dw_cast_tma_rule(plan.num_chunks, plan.chunks[-1][1], arch)
-    assert (plan.dw_cast_stage == cake_backend.DW_CAST_TMA_DCNT_STAGE) == tma
-    assert old.dw_cast_stage == "gemm_dw_cast_bf16_dcnt"
+    # the deferred cast folds the call's label residuals (``_fold``, before ``_dcnt``)
+    assert (plan.dw_cast_stage == "gemm_dw_cast_bf16_tma_fold_dcnt") == tma
+    assert old.dw_cast_stage == "gemm_dw_cast_bf16_fold_dcnt"
     assert old.variants[:-1] == plan.variants[:-1]
     assert {s.removesuffix("_dcnt") for s in plan.stages} == set(plain.stages)
-    assert list(plan.stages) == [s for s in cake_jit.STAGES if s in plan.stages]
+    assert list(plan.stages) == [
+        s for s in cake_backend.STAGE_ORDER if s in plan.stages
+    ]
     keys = cake_backend.recompute_keys(plan)
     assert [k for k in keys if k[0].startswith("gemm_logits")] == [
         ("gemm_logits_dz_dcnt", i) for i in range(plan.num_chunks)
@@ -590,7 +604,7 @@ def test_make_plan_temperature_counted_and_mixed(arch):
     assert counted.without_temperature().dcnt and not mixed.without_temperature().dcnt
     for p in (counted, mixed):
         assert all(s.endswith("_dcnt") for s in p.stages if s.startswith("gemm_dw"))
-        assert set(p.stages) <= set(cake_jit.STAGES_WITH_TEMPERATURE)
+        assert set(p.stages) <= set(cake_backend.STAGE_ORDER_WITH_TEMPERATURE)
     assert cake_backend.LOGPROB_DZ_DCNT_TAU_STAGE in counted.stages
     assert cake_backend.LOGPROB_DZ_DCNT_TAU_STAGE not in mixed.stages
 

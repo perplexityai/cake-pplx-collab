@@ -33,4 +33,5 @@ testpaths = ["tests"]
 markers = [
     "cpu_only: identifies tests that do not use any GPU; does not change test behavior",
     "no_olo: the with_o_lo=False cases of the accuracy tests; does not change test behavior",
+    "index_rows: the exact-size and single-row index cases (also run under compute-sanitizer memcheck); does not change test behavior",
 ]

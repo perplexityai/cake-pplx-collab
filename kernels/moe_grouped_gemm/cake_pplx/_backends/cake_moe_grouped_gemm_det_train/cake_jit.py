@@ -57,7 +57,8 @@ from . import cake_build
 # serves by ``HOST_PLAN_CONSTANTS``: the forward and data-gradient
 # ``main_wide`` stage is the program with the 512-column output tile
 # (``wide_block_n``), launched on the architectures of ``wide_fwd_archs`` /
-# ``wide_dgrad_archs`` when the output columns are a multiple of it; the
+# ``wide_dgrad_archs`` when the output columns are a multiple of it, except
+# for a call in a band of ``wide_main_bands`` (it takes ``main``); the
 # data-gradient ``main_wide_ef`` stage is its twin that loads G and stores dX
 # with the L2 evict-first policy, so the group's weights stay resident in L2,
 # launched in its place on the architectures of ``dgrad_evict_first_archs``
@@ -82,11 +83,13 @@ from . import cake_build
 # least ``dgrad_wide_ts33_min_k`` columns, and the forward ``main_wide_ts33``
 # stage on the architectures of ``fwd_wide_ts33_archs`` when the reduction K is
 # at most ``fwd_wide_ts33_max_k`` with at most ``fwd_wide_ts33_max_rows`` rows
-# per group; the data-gradient ``main_wide_ts22`` stage (sm_103a; no forward
-# route has one) is the twin of the domain-scheduled ``main_wide`` that splits
-# two head and two tail k steps around that release, launched ahead of the
-# other twins where a rectangle of ``wide_ts22_regions`` holds the call's
-# reduction and output width and the call lies in ``wide_ts22_envelope``; the
+# per group; the forward and data-gradient ``main_wide_ts22`` stage (forward
+# on sm_100a, data gradient on sm_100a and sm_103a) is the twin of the
+# domain-scheduled ``main_wide`` that splits two head and two tail k steps
+# around that release, launched ahead of the other twins where a rectangle of
+# ``wide_ts22_regions`` holds the call's reduction and output width and the
+# call lies in ``wide_ts22_envelope``, or where the boxes of
+# ``wide_ts22_boxes`` hold the call; the
 # weight gradient takes the 512-wide k tile on the architectures of
 # ``k512_archs`` when the groups average at least the architecture's
 # ``k512_min_rows_per_group`` rows;
@@ -667,7 +670,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_103a"],
+        "arches": ["sm_100a", "sm_103a"],
     },
     "cake_moe_grouped_det_gemm_555ff41378e1c40e194e_lead": {
         "library": "cake_moe_grouped_det_gemm_555ff41378e1c40e194e_lead",
@@ -691,7 +694,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_103a"],
+        "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_det_gemm_555ff41378e1c40e194e",
     },
     "cake_moe_grouped_det_gemm_55833be10c8515562245": {
@@ -1648,6 +1651,54 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "arches": ["sm_103a"],
         "twin_of": "cake_moe_grouped_det_gemm_ce655879551e583539e2",
     },
+    "cake_moe_grouped_det_gemm_d71880b87db77ea2b1cb": {
+        "library": "cake_moe_grouped_det_gemm_d71880b87db77ea2b1cb",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+    },
+    "cake_moe_grouped_det_gemm_d71880b87db77ea2b1cb_lead": {
+        "library": "cake_moe_grouped_det_gemm_d71880b87db77ea2b1cb_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["buffer", "sched"],
+            ["parameter", "c0"],
+            ["parameter", "c1"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+        "twin_of": "cake_moe_grouped_det_gemm_d71880b87db77ea2b1cb",
+    },
     "cake_moe_grouped_det_gemm_ed9a74f36ba13a52183d": {
         "library": "cake_moe_grouped_det_gemm_ed9a74f36ba13a52183d",
         "ffi_entry": "run",
@@ -1944,6 +1995,11 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "specializations": {},
             },
             {
+                "name": "main_wide_ts22",
+                "program": "cake_moe_grouped_det_gemm_d71880b87db77ea2b1cb",
+                "specializations": {},
+            },
+            {
                 "name": "main_wide_ef",
                 "program": "cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3",
                 "specializations": {},
@@ -1982,6 +2038,11 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "main_wide_ts33",
                 "program": "cake_moe_grouped_det_gemm_ce655879551e583539e2_lead",
+                "specializations": {},
+            },
+            {
+                "name": "main_wide_ts22",
+                "program": "cake_moe_grouped_det_gemm_d71880b87db77ea2b1cb_lead",
                 "specializations": {},
             },
             {
@@ -2445,10 +2506,10 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # rectangle spans timed reductions and widths where no timed call was slower
     # beyond the A/A noise of the GPU; a reduction or width between two timed ones
     # takes their rule.  The sm_103a forward pass was faster at one timed shape only,
-    # so it keeps its stage.  On 148-SM sm_100a the release timing found calls slower
+    # so it keeps its stage.  On 148-SM sm_100a the 0.3.6 timing found calls slower
     # than the 0.3.5 stage inside every forward and data-gradient rectangle the
-    # earlier timing had given it, so sm_100a keeps the 0.3.5 stages of both ops;
-    # sm_107a has no such twin.
+    # earlier timing had given it, so sm_100a has no rectangle: it takes the twin in
+    # the boxes of wide_ts22_boxes (below).  sm_107a has no such twin.
     "wide_ts22_regions": {
         "sm_103a": {
             "dgrad": [[1024, 2048, 1024, 2048]],
@@ -2459,6 +2520,73 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
         "rows_per_group": [1024, 65536],
         "max_out_elems": 2147483647,
         "one_launch": True,
+    },
+    # A forward pass or data gradient takes main_wide_ts22 too where a box of the
+    # "take" list of wide_ts22_boxes for its architecture and op holds the call and no
+    # box of its "skip" list does (cake_backend.wide_ts22_box).  A box gives [min, max]
+    # ranges, both ends included, of some of: the "reduction" (the forward K, the data
+    # gradient's N), the output "width" (fwd N, dgrad K), the "groups" E and the
+    # "rows_per_group" (sum_m // E); a field it leaves out holds any value.  The rule
+    # holds at any row stride of out, in row chunks too: wide_ts22_envelope does not
+    # apply.  A call in a band of wide_main_bands keeps main.  Timed against the stage
+    # each call takes without the rule (main_wide or main_wide_ef) on 148-SM sm_100a,
+    # both row tables, eager and in CUDA graphs, over 115 shapes at reductions 1024 to
+    # 2048 (output widths 512 to 8192, 1 to 128 groups, 512 to 131072 rows per group,
+    # balanced and skewed rows, row chunks and a row-padded out), per shape class of
+    # reduction (1024, 1088 to 1984, 2048), output width (512 to 2048, 2560 to 3584,
+    # 4096, 4608 to 8192), groups (1, 2 to 8, 9 to 16, 17 to 32, 33 to 64, 65 and up)
+    # and rows per group (up to 1024, 1025 to 4096, 4097 to 8192, 8193 to 16384, 16385
+    # to 65536, above 65536): the boxes hold the 37 classes where no timed group was
+    # slower (two GPUs slower beyond the A/A noise of the GPU, or one slower and one
+    # faster) and main_wide_ts22 was faster beyond that noise in at least one group
+    # (72 shapes, faster in 372 of their 576 groups), and leave out the 7 classes with
+    # a slower group and the 10 where no group was faster.  A value between two timed
+    # ones takes their rule.
+    "wide_ts22_boxes": {
+        "sm_100a": {
+            "fwd": {
+                "take": [
+                    {"reduction": [1024, 1024]},
+                    {
+                        "reduction": [1088, 1984],
+                        "width": [2560, 3584],
+                        "groups": [17, 32],
+                        "rows_per_group": [4097, 8192],
+                    },
+                    {"reduction": [2048, 2048], "rows_per_group": [0, 1024]},
+                ],
+                "skip": [
+                    {
+                        "reduction": [1024, 1024],
+                        "width": [4096, 4096],
+                        "groups": [17, 32],
+                        "rows_per_group": [8193, 16384],
+                    },
+                    {
+                        "reduction": [1024, 1024],
+                        "width": [4096, 4096],
+                        "groups": [33, 64],
+                        "rows_per_group": [4097, 8192],
+                    },
+                ],
+            },
+            "dgrad": {
+                "take": [
+                    {"reduction": [1024, 1984]},
+                    {"reduction": [2048, 2048], "width": [4096, 2147483647]},
+                    {"reduction": [2048, 2048], "rows_per_group": [0, 1024]},
+                ],
+                "skip": [
+                    {"reduction": [1088, 1984], "width": [0, 2048]},
+                    {
+                        "reduction": [2048, 2048],
+                        "width": [4608, 8192],
+                        "groups": [9, 16],
+                    },
+                    {"reduction": [2048, 2048], "rows_per_group": [65537, 2147483647]},
+                ],
+            },
+        },
     },
     # A wide program issues its first head and last tail k steps (64 each) around the
     # release of the accumulator's halves and requires a reduction (the forward K, the
@@ -2475,6 +2603,32 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "main_wide_ts22": 256,
         },
         "sm_107a": {"main_wide": 448, "main_wide_ef": 256},
+    },
+    # A forward pass or data gradient whose call lies in a band of its architecture
+    # and op in wide_main_bands takes the 256-column tile (main) in place of its wide
+    # stage, checked before the wide twins: the band holds the reduction (the forward
+    # K, the data gradient's N) from "min_reduction" to "max_reduction" and, where the
+    # band has "max_rows_per_group", at most that many rows per group (sum_m // E),
+    # every end included.  Timed against the stage each call takes without the bands
+    # (main_wide) on 148-SM sm_100a, both row tables, eager and in CUDA graphs: data
+    # gradients at N 448 and 512 (11 shapes: dX 4096 and 8192 columns, 2 to 64 groups,
+    # 1024 to 131072 rows per group, balanced and skewed rows), forward passes at K 448
+    # and 512 (3 shapes: N 4096, 8 and 16 groups, 8192 and 16384 rows per group) and
+    # at K 1024 with 512 rows per group (one shape: N 4096, 64 groups).  main was
+    # faster beyond the A/A noise of the GPU in 118 of the 120 timed groups and no
+    # group was slower.  Both tiles give the same bits.
+    "wide_main_bands": {
+        "sm_100a": {
+            "fwd": [
+                {"min_reduction": 448, "max_reduction": 512},
+                {
+                    "min_reduction": 1024,
+                    "max_reduction": 1024,
+                    "max_rows_per_group": 1024,
+                },
+            ],
+            "dgrad": [{"min_reduction": 448, "max_reduction": 512}],
+        },
     },
     "block_k": 64,
     "cta_group": 2,

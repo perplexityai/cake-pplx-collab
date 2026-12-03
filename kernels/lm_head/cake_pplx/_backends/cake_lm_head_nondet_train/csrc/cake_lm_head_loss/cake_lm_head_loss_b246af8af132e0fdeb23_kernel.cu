@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -273,6 +273,7 @@ kernel_cake_lm_head_loss_b246af8af132e0fdeb23(__nv_bfloat16* __restrict__ W, __n
                             : "r"(wbuf_addr + slot_1 * 49152 + (unsigned int)(r * 12288 + (c + 256 * j_1) * 16)));
                     }
                 }
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
                 mbarrier_arrive(empty_addr + (slot_1) * 8);
                 float pd[4];
                 #pragma unroll

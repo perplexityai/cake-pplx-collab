@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -4570,32 +4570,76 @@ kernel_cake_dsa_h64_det_train_4487388f2950ac4f97a5(const __grid_constant__ CUten
                                     }
                                 }
                             } else {
-                                int sv_3_0 = indices[row_base + (long long)pos];
+#if __CUDA_ARCH__ == 1070
+                                if (active > pos) {
+                                    int sv_3_0 = indices[row_base + (long long)pos];
+                                    if (sv_3_0 >= 0 && sv_3_0 < num_kv) {
+                                        int m_4 = 1;
+                                        if (m_4 != 0) {
+                                            best = pos;
+                                        }
+#else
+                                int _min_3 = ((pos) < (topk - 1) ? (pos) : (topk - 1));
+                                int sv_3_0 = indices[row_base + (long long)_min_3];
                                 if (sv_3_0 >= 0 && sv_3_0 < num_kv && active > pos) {
                                     int m_4 = 1;
                                     if (m_4 != 0) {
                                         best = pos;
+#endif
                                     }
                                 }
-                                int sv_3_1 = indices[row_base + (long long)(pos + 1)];
+#if __CUDA_ARCH__ == 1070
+                                if (active > pos + 1) {
+                                    int sv_3_1 = indices[row_base + (long long)(pos + 1)];
+                                    if ((unsigned int)sv_3_1 < (unsigned int)num_kv) {
+                                        int m_5 = 1;
+                                        if (m_5 != 0) {
+                                            best = pos + 1;
+                                        }
+#else
+                                int _min_4 = ((pos + 1) < (topk - 1) ? (pos + 1) : (topk - 1));
+                                int sv_3_1 = indices[row_base + (long long)_min_4];
                                 if (sv_3_1 >= 0 && sv_3_1 < num_kv && active > pos + 1) {
                                     int m_5 = 1;
                                     if (m_5 != 0) {
                                         best = pos + 1;
+#endif
                                     }
                                 }
-                                int sv_3_2 = indices[row_base + (long long)(pos + 2)];
+#if __CUDA_ARCH__ == 1070
+                                if (active > pos + 2) {
+                                    int sv_3_2 = indices[row_base + (long long)(pos + 2)];
+                                    if (sv_3_2 >= 0 && sv_3_2 < num_kv) {
+                                        int m_6 = 1;
+                                        if (m_6 != 0) {
+                                            best = pos + 2;
+                                        }
+#else
+                                int _min_5 = ((pos + 2) < (topk - 1) ? (pos + 2) : (topk - 1));
+                                int sv_3_2 = indices[row_base + (long long)_min_5];
                                 if (sv_3_2 >= 0 && sv_3_2 < num_kv && active > pos + 2) {
                                     int m_6 = 1;
                                     if (m_6 != 0) {
                                         best = pos + 2;
+#endif
                                     }
                                 }
-                                int sv_3_3 = indices[row_base + (long long)(pos + 3)];
+#if __CUDA_ARCH__ == 1070
+                                if (active > pos + 3) {
+                                    int sv_3_3 = indices[row_base + (long long)(pos + 3)];
+                                    if (sv_3_3 >= 0 && sv_3_3 < num_kv) {
+                                        int m_7 = 1;
+                                        if (m_7 != 0) {
+                                            best = pos + 3;
+                                        }
+#else
+                                int _min_6 = ((pos + 3) < (topk - 1) ? (pos + 3) : (topk - 1));
+                                int sv_3_3 = indices[row_base + (long long)_min_6];
                                 if (sv_3_3 >= 0 && sv_3_3 < num_kv && active > pos + 3) {
                                     int m_7 = 1;
                                     if (m_7 != 0) {
                                         best = pos + 3;
+#endif
                                     }
                                 }
                             }
@@ -4624,6 +4668,7 @@ kernel_cake_dsa_h64_det_train_4487388f2950ac4f97a5(const __grid_constant__ CUten
                             if (whole_tile != 0) {
                                 int _vec_load_1[8];
                                 {
+#if __CUDA_ARCH__ == 1070
                                     uint32_t _iv_3_0;
                                     uint32_t _iv_3_1;
                                     uint32_t _iv_3_2;
@@ -4632,7 +4677,18 @@ kernel_cake_dsa_h64_det_train_4487388f2950ac4f97a5(const __grid_constant__ CUten
                                     uint32_t _iv_3_5;
                                     uint32_t _iv_3_6;
                                     uint32_t _iv_3_7;
+#else
+                                    uint32_t _iv_7_0;
+                                    uint32_t _iv_7_1;
+                                    uint32_t _iv_7_2;
+                                    uint32_t _iv_7_3;
+                                    uint32_t _iv_7_4;
+                                    uint32_t _iv_7_5;
+                                    uint32_t _iv_7_6;
+                                    uint32_t _iv_7_7;
+#endif
                                     asm volatile("ld.global.nc.L1::evict_first.L2::evict_normal.L2::256B.v8.b32 {%0, %1, %2, %3, %4, %5, %6, %7}, [%8];"
+#if __CUDA_ARCH__ == 1070
                                         : "=r"(_iv_3_0), "=r"(_iv_3_1), "=r"(_iv_3_2), "=r"(_iv_3_3), "=r"(_iv_3_4), "=r"(_iv_3_5), "=r"(_iv_3_6), "=r"(_iv_3_7) : "l"((const void*)(indices + (row_base + (long long)position) + (0))) : "memory");
                                     _vec_load_1[0 + 0] = (int32_t)_iv_3_0;
                                     _vec_load_1[0 + 1] = (int32_t)_iv_3_1;
@@ -4642,6 +4698,17 @@ kernel_cake_dsa_h64_det_train_4487388f2950ac4f97a5(const __grid_constant__ CUten
                                     _vec_load_1[0 + 5] = (int32_t)_iv_3_5;
                                     _vec_load_1[0 + 6] = (int32_t)_iv_3_6;
                                     _vec_load_1[0 + 7] = (int32_t)_iv_3_7;
+#else
+                                        : "=r"(_iv_7_0), "=r"(_iv_7_1), "=r"(_iv_7_2), "=r"(_iv_7_3), "=r"(_iv_7_4), "=r"(_iv_7_5), "=r"(_iv_7_6), "=r"(_iv_7_7) : "l"((const void*)(indices + (row_base + (long long)position) + (0))) : "memory");
+                                    _vec_load_1[0 + 0] = (int32_t)_iv_7_0;
+                                    _vec_load_1[0 + 1] = (int32_t)_iv_7_1;
+                                    _vec_load_1[0 + 2] = (int32_t)_iv_7_2;
+                                    _vec_load_1[0 + 3] = (int32_t)_iv_7_3;
+                                    _vec_load_1[0 + 4] = (int32_t)_iv_7_4;
+                                    _vec_load_1[0 + 5] = (int32_t)_iv_7_5;
+                                    _vec_load_1[0 + 6] = (int32_t)_iv_7_6;
+                                    _vec_load_1[0 + 7] = (int32_t)_iv_7_7;
+#endif
                                 }
                                 values[0] = _vec_load_1[0];
                                 values[1] = _vec_load_1[1];
