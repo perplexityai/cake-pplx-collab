@@ -482,11 +482,14 @@ def test_head_window_build_launches(monkeypatch, name, arch, heads, forward):
     as well (``forward="single_pass"``, ``hl.register_single_pass_builds``) -- one launch of ``fwd_h128``
     (``fwd_h128_no_olo``) over the ``T`` tokens on its persistent grid, writing every query head's ``out`` / ``lse`` /
     ``o_lo`` in the call's ``[T, H]`` tensors; the backward runs the ``"dout_copy"`` aside, one delta launch over the
-    ``T * H`` rows, then the main stage's head-window build -- one launch over the ``2 T`` items (descending from
-    item ``2 T - 1`` on sm_103a / sm_107a), or per token chunk and pass a compaction over the chunk's tokens and the
-    pass build over its items (item-space first item ``2 * token_base``) --, reading the call's ``lse`` and the delta's
-    rows, every query head adding once per pass into one accumulator, then one cast (none when direct); every
-    query head's ``dq`` is its own.  No window launch, window scratch or window statistics."""
+    ``T * H`` rows (none on the fused-delta build, last sentence), then the main stage's head-window build -- one
+    launch over the ``2 T`` items (descending from item ``2 T - 1`` on sm_103a / sm_107a), or per token chunk and pass a
+    compaction over the chunk's tokens and the pass build over its items (item-space first item ``2 * token_base``) --,
+    reading the call's ``lse`` and the delta's rows, every query head adding once per pass into one accumulator,
+    then one cast (none when direct); every query head's ``dq`` is its own.  No window launch, window scratch or
+    window statistics.  On sm_103a at 128 heads a one-pass, non-direct case with ``o_lo`` runs the fused-delta build
+    ``bwd_main_hw_fused_delta`` in place of ``bwd_main_hw``: it forms the delta's rows in its own launch, so there is
+    no delta launch (:func:`hl.check_backward_hw`)."""
     if arch == "sm_107a" and forward == "head_window":
         pytest.skip("sm_107a has no head-window forward (WINDOW_ARCHES)")
     case = HOST_CASES[name]

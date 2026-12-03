@@ -484,7 +484,9 @@ tensor maps by value, so a step is its
 kernels -- at 64 heads and with the head-window builds above 64 (on the
 two-window bridge, see "Query heads above 64 (head windows)") one launch for
 the forward; three for the single-pass backward
-(`bwd_delta`, `bwd_main`, `bwd_cast`); `2 + 2 x chunks x passes` for the
+(`bwd_delta`, `bwd_main`, `bwd_cast`; two, without `bwd_delta`, on the
+fused-delta head-window build: see "Fused-delta head-window backward
+(0.13.4)"); `2 + 2 x chunks x passes` for the
 key-range-pass backward (`bwd_delta`, then `bwd_compact` + `bwd_main_pass` per
 token chunk and pass, `bwd_cast`)
 -- plus the two fills of the FP32 dK/dV accumulators; a direct binding (see
@@ -625,12 +627,15 @@ and `128` run, per phase (forward, backward), one of these plans:
 | plan | where | forward | backward main stage |
 |---|---|---|---|
 | single-pass forward (0.9.0; `sm_107a` from 0.12.0) | the program ships `fwd_h128` for the device's architecture (forward only) | one `fwd_h128` launch over the `T` tokens | - |
-| head-window builds (backward on `sm_107a` from 0.12.0) | the program ships the phase's build for the device's architecture | one `fwd_hw` launch | one launch of its `*_hw` build (per token chunk and pass with key passes) |
+| head-window builds (backward on `sm_107a` from 0.12.0) | the program ships the phase's build for the device's architecture | one `fwd_hw` launch | one launch of its `*_hw` build (per token chunk and pass with key passes), or of the fused-delta build in place of `bwd_main_hw` (below) |
 | two-window bridge | otherwise (0.7.0) | two window launches and their copies | statistics copies, then one launch per window (per token chunk and pass) |
 
 `cake_backend.head_window_plan(H, arch, ...)` returns the stages a call runs in
 place of the bridge (`None` for a phase on the bridge): the forward's is the
-single-pass forward where it ships, else the head-window forward.  A phase
+single-pass forward where it ships, else the head-window forward.  Where
+`cake_backend.fused_delta_stage` names a fused-delta build for its
+`bwd_main_hw`, the call runs that build instead (see "Fused-delta
+head-window backward (0.13.4)").  A phase
 takes a build only where the registry carries it for the architecture, among
 the record's stages and the program's stage order, with its generated launcher
 and grid (`cake_backend.single_pass_stage`, `cake_backend.head_window_stage`),
@@ -713,9 +718,10 @@ skipped by every store.
 * Backward, in launch order:
   1. The `dout` copy, as on the bridge (step 1 below).
   2. One `bwd_delta` (or `bwd_delta_no_olo`) launch over the `T * H` rows, as
-     on the bridge (step 2 below).
+     on the bridge (step 2 below); none before the fused-delta build (below).
   3. The main stage's build over the `2 T` items, reading the call's `lse` and
-     the `delta` rows directly and storing every head's `dq` once.  Its
+     the `delta` rows directly (the fused-delta build forms `delta` itself)
+     and storing every head's `dq` once.  Its
      `token_base` / `token_step` count items and keep both items of a token
      adjacent: ascending from item 0, or descending from item `2 T - 1` where
      the 64-head plan walks its tokens descending (`sm_103a` and `sm_107a`,
@@ -769,8 +775,9 @@ skipped by every store.
   `bwd_delta` on the fused-delta build, below).  The
   runner's launch keys are the build names (`("fwd_hw",)` as
   `forward_stages`, or `("fwd_h128",)` where the single-pass forward ships;
-  `"bwd_main_hw"`, or `("bwd_main_pass_hw", chunk, pass)` pass keys, in
-  `backward_order`); no `WindowLaunch` and no copy step besides
+  `"bwd_main_hw"` (`"bwd_main_hw_fused_delta"` on the fused-delta build), or
+  `("bwd_main_pass_hw", chunk, pass)` pass keys, in `backward_order`); no
+  `WindowLaunch` and no copy step besides
   `HeadStep("dout_copy")`.
 * Workspace: no window scratch (`fwd_lse`, `fwd_o_lo`) and no window
   statistics (`window_lse`, `window_delta`); `delta` and `dout_copy` as on the

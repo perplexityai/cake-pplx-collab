@@ -70,10 +70,10 @@ cover come from the later one), one delta launch over ``T * H`` rows, the window
 ``delta = 0`` on the heads of the first window that the second covers), one shared accumulator to which every query
 head adds once per key pass, and one cast (none on a direct binding).  :func:`check_forward_hw` and
 :func:`check_backward_hw` hold them to the head-window contract: one forward launch over the ``2 T`` items, one delta
-launch, the main build over the ``2 T`` items (per token chunk and pass on a multi-pass backward), every query head's
-outputs and ``dq`` its own, every live head added once per pass, one cast.  :func:`check_forward_sp` holds a call's
-forward to the single-pass contract: one launch of the single-pass build over the ``T`` tokens on its persistent
-grid, every query head's outputs its own.
+launch (none before the fused-delta build, above), the main build over the ``2 T`` items (per token chunk and pass on
+a multi-pass backward), every query head's outputs and ``dq`` its own, every live head added once per pass, one cast.
+:func:`check_forward_sp` holds a call's forward to the single-pass contract: one launch of the single-pass build over
+the ``T`` tokens on its persistent grid, every query head's outputs its own.
 
 :func:`capture_h64_cases` records the launches of :data:`H64_CASES` (64 heads) in the form of the golden file
 ``cake_dsa_sparse_attention_h64_launches.json``: per case, every stage launch (stage, grid and every argument its
