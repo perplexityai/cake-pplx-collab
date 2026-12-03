@@ -91,6 +91,12 @@ __device__ __forceinline__ void mbarrier_wait(int mbar_addr, int phase) {
 }
 
 
+__device__ __forceinline__ void mbarrier_arrive(int mbar_addr) {
+    asm volatile(
+        "mbarrier.arrive.release.cta.shared::cta.b64 _, [%0];"
+        :: "r"(mbar_addr) : "memory");
+}
+
 
 __device__ __forceinline__ void mbarrier_arrive_expect_tx(int mbar_addr, uint32_t bytes) {
     asm volatile(
@@ -129,7 +135,7 @@ __device__ __forceinline__ void cp_async_bulk_gmem2smem(
 
 extern "C" {
 
-__global__ __launch_bounds__(128) void
+__global__ __launch_bounds__(160) void
 kernel_cake_fmha_det_train_8551bcf2ff8bdc6f6825(float* __restrict__ dQ_part, int* __restrict__ dQ_arrive, __nv_bfloat16* __restrict__ dQ, int seqlen_q, float softmax_scale, int num_heads, int num_m_blocks, int num_bh, int num_pairs)
 {
     // Grid-dependency payloads: written while the kernel runs, read with coherent loads only.
@@ -151,6 +157,7 @@ kernel_cake_fmha_det_train_8551bcf2ff8bdc6f6825(float* __restrict__ dQ_part, int
 
     const int mbar_base = smem;
     #define plane_full_addr (mbar_base + 0)
+    #define plane_empty_addr (mbar_base + 64)
 
     const int bid = blockIdx.x;
     const int num_bids = gridDim.x;
@@ -161,11 +168,12 @@ kernel_cake_fmha_det_train_8551bcf2ff8bdc6f6825(float* __restrict__ dQ_part, int
     float* plane_ring = reinterpret_cast<float*>(smem_raw + 1024);
     const int plane_ring_addr = smem + 1024;
 
-    // Mbarrier init (8 barriers at smem_raw[0..64))
+    // Mbarrier init (16 barriers at smem_raw[0..128))
 
     if (warp == 0) {
         uint32_t leader = elect_sync();
         if (leader) {
+            // --- pipeline 'plane_pipe' ---
             // plane_full: 8 barriers, init_count=1
             mbarrier_init(smem + 0, 1);
             mbarrier_init(smem + 8, 1);
@@ -175,127 +183,145 @@ kernel_cake_fmha_det_train_8551bcf2ff8bdc6f6825(float* __restrict__ dQ_part, int
             mbarrier_init(smem + 40, 1);
             mbarrier_init(smem + 48, 1);
             mbarrier_init(smem + 56, 1);
+            // plane_empty: 8 barriers, init_count=128
+            mbarrier_init(smem + 64, 128);
+            mbarrier_init(smem + 72, 128);
+            mbarrier_init(smem + 80, 128);
+            mbarrier_init(smem + 88, 128);
+            mbarrier_init(smem + 96, 128);
+            mbarrier_init(smem + 104, 128);
+            mbarrier_init(smem + 112, 128);
+            mbarrier_init(smem + 120, 128);
             asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
         }
     }
 
     __syncthreads();
 
-    // === Task calls (declaration order) ===
-    if (blockIdx.x < 8 * num_bh * num_m_blocks) {
-        int dq_k = blockIdx.x % 4;
-        int dq_r = blockIdx.x / 4 % 2;
-        int dq_bh = blockIdx.x / 8 % num_bh;
-        int dq_m = blockIdx.x / 8 / num_bh;
-        int arrive_word = 16 * (dq_bh * num_m_blocks + dq_m) + 8 * dq_r + 2 * dq_k;
-        long long slice0 = (long long)((dq_bh * num_m_blocks + dq_m) * 16384 + dq_r * 8192 + dq_k * 2048);
-        long long plane_floats = (long long)(num_bh * num_m_blocks) * 16384ll;
-        if (tid == 0) {
-            {
-                unsigned int _poll_v_0;
-                unsigned long long _poll_t0_0;
-                asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_t0_0) :: "memory");
-                asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_0) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word))) : "memory");
-                while (_poll_v_0 != static_cast<unsigned int>((unsigned int)num_pairs)) {
-                    unsigned long long _poll_now_0;
-                    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_now_0) :: "memory");
-                    if (_poll_now_0 - _poll_t0_0 > 20000000000ull) {
-                        asm volatile("trap;" ::: "memory");
+    // ---- Role: work ----
+    if (warp <= 3) {
+        { // work_main
+            unsigned int _phase_plane_full = 0;
+            if (blockIdx.x < 8 * num_bh * num_m_blocks) {
+                int dq_k = blockIdx.x % 4;
+                int dq_r = blockIdx.x / 4 % 2;
+                int dq_bh = blockIdx.x / 8 % num_bh;
+                int dq_m = blockIdx.x / 8 / num_bh;
+                long long slice0 = (long long)((dq_bh * num_m_blocks + dq_m) * 16384 + dq_r * 8192 + dq_k * 2048);
+                long long plane_floats = (long long)(num_bh * num_m_blocks) * 16384ll;
+                int row64 = tid % 64;
+                unsigned int piece = (unsigned int)((tid / 64 * 1024 + row64 * 4) * 4);
+                float acc[16] = {-0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0};
+                float plane[16];
+                unsigned int stage = 0;
+                #pragma unroll 1
+                for (int x = 0; x < num_pairs; x++) {
+                    mbarrier_wait(plane_full_addr + (stage) * 8, _phase_plane_full);
+                    unsigned int stage_addr = plane_ring_addr + stage * 8192 + piece;
+                    asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                        : "=r"(*reinterpret_cast<uint32_t*>(&plane[0])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(0) + 3]))
+                        : "r"(stage_addr));
+                    asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                        : "=r"(*reinterpret_cast<uint32_t*>(&plane[4])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(4) + 3]))
+                        : "r"(stage_addr + 1024));
+                    asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                        : "=r"(*reinterpret_cast<uint32_t*>(&plane[8])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(8) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(8) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(8) + 3]))
+                        : "r"(stage_addr + 2048));
+                    asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                        : "=r"(*reinterpret_cast<uint32_t*>(&plane[12])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(12) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(12) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(12) + 3]))
+                        : "r"(stage_addr + 3072));
+                    #pragma unroll
+                    for (int _la = 0; _la < 8; _la++) {
+                        reinterpret_cast<float2*>(acc)[_la] = add_f32x2_rn_noftz(reinterpret_cast<float2*>(acc)[_la], reinterpret_cast<const float2*>(plane)[_la]);
                     }
-                    asm volatile("nanosleep.u32 %0;" :: "r"(64));
-                    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_0) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word))) : "memory");
+                    asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                    mbarrier_arrive(plane_empty_addr + (stage) * 8);
+                    stage += 1;
+                    if (stage == 8) { stage = 0; _phase_plane_full ^= 1; }
                 }
-            }
-            {
-                unsigned int _poll_v_1;
-                unsigned long long _poll_t0_1;
-                asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_t0_1) :: "memory");
-                asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_1) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word + 1))) : "memory");
-                while (_poll_v_1 != static_cast<unsigned int>((unsigned int)num_pairs)) {
-                    unsigned long long _poll_now_1;
-                    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_now_1) :: "memory");
-                    if (_poll_now_1 - _poll_t0_1 > 20000000000ull) {
-                        asm volatile("trap;" ::: "memory");
-                    }
-                    asm volatile("nanosleep.u32 %0;" :: "r"(64));
-                    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_1) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word + 1))) : "memory");
+                const float2 _scale2_0 = {softmax_scale, softmax_scale};
+                #pragma unroll
+                for (int _ls = 0; _ls < 8; _ls++)
+                    mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(acc)[_ls], _scale2_0);
+                unsigned int acc_bf16[8];
+                #pragma unroll
+                for (int _lp = 0; _lp < 8; _lp++) {
+                    __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));
+                    acc_bf16[_lp] = *(uint32_t*)&_bf2;
                 }
+                int dq_row = (dq_bh / num_heads * seqlen_q + dq_m * BLOCK_M + dq_r * 64 + row64) * num_heads;
+                reinterpret_cast<int4*>(dQ + ((dq_row + dq_bh % num_heads) * HEAD_DIM + dq_k * 32 + tid / 64 * 16))[0] = reinterpret_cast<int4*>(acc_bf16)[0];
+                reinterpret_cast<int4*>(dQ + ((dq_row + dq_bh % num_heads) * HEAD_DIM + dq_k * 32 + tid / 64 * 16 + 8))[0] = reinterpret_cast<int4*>(acc_bf16 + 4)[0];
             }
-            asm volatile("fence.proxy.async.global;" ::: "memory");
-            asm volatile("st.relaxed.gpu.u32 [%0], %1;" :: "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word))), "r"(static_cast<unsigned int>(0)) : "memory");
-            asm volatile("st.relaxed.gpu.u32 [%0], %1;" :: "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word + 1))), "r"(static_cast<unsigned int>(0)) : "memory");
-            int _min_2 = ((num_pairs) < (8) ? (num_pairs) : (8));
-            #pragma unroll 1
-            for (int x = 0; x < _min_2; x++) {
-                mbarrier_arrive_expect_tx(plane_full_addr + ((int)((unsigned int)x % 8)) * 8, 8192);
-                cp_async_bulk_gmem2smem(plane_ring_addr + (unsigned int)(x % 8 * 8192), dQ_part + ((long long)x * plane_floats + slice0), 8192, plane_full_addr + ((int)((unsigned int)x % 8)) * 8);
-            }
-        }
-        int row64 = tid % 64;
-        unsigned int piece = (unsigned int)((tid / 64 * 1024 + row64 * 4) * 4);
-        float acc[16] = {-0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0};
-        float plane[16];
-        #pragma unroll 1
-        for (int x_1 = 0; x_1 < num_pairs; x_1++) {
-            int _stage_plane_full = (int)((unsigned int)x_1 % 8);
-            int _parity_plane_full = (int)((unsigned int)x_1 / 8 % 2);
-            mbarrier_wait(plane_full_addr + (_stage_plane_full) * 8, _parity_plane_full);
-            unsigned int stage_addr = plane_ring_addr + (unsigned int)(x_1 % 8 * 8192) + piece;
-            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
-                : "=r"(*reinterpret_cast<uint32_t*>(&plane[0])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(0) + 3]))
-                : "r"(stage_addr));
-            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
-                : "=r"(*reinterpret_cast<uint32_t*>(&plane[4])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(4) + 3]))
-                : "r"(stage_addr + 1024));
-            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
-                : "=r"(*reinterpret_cast<uint32_t*>(&plane[8])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(8) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(8) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(8) + 3]))
-                : "r"(stage_addr + 2048));
-            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
-                : "=r"(*reinterpret_cast<uint32_t*>(&plane[12])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(12) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(12) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&plane[(12) + 3]))
-                : "r"(stage_addr + 3072));
-            #pragma unroll
-            for (int _la = 0; _la < 8; _la++) {
-                reinterpret_cast<float2*>(acc)[_la] = add_f32x2_rn_noftz(reinterpret_cast<float2*>(acc)[_la], reinterpret_cast<const float2*>(plane)[_la]);
-            }
-            if (tid < 64) {
-                long long line = (long long)x_1 * plane_floats + slice0 + (long long)(tid * 32);
-                asm volatile("fence.proxy.async.global;" ::: "memory");
-                asm volatile("discard.global.L2 [%0], 128;" :: "l"((uint64_t)(dQ_part + line)) : "memory");
-            }
-            asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-            __syncthreads();
-            if (x_1 + 8 < num_pairs) {
+            if (blockIdx.x == gridDim.x - 1) {
                 if (tid == 0) {
-                    mbarrier_arrive_expect_tx(plane_full_addr + ((int)((unsigned int)(x_1 + 8) % 8)) * 8, 8192);
-                    cp_async_bulk_gmem2smem(plane_ring_addr + (unsigned int)(x_1 % 8 * 8192), dQ_part + ((long long)(x_1 + 8) * plane_floats + slice0), 8192, plane_full_addr + ((int)((unsigned int)(x_1 + 8) % 8)) * 8);
+                    asm volatile("griddepcontrol.wait;" ::: "memory");
+                }
+            }
+            int head_idx = blockIdx.y;
+            int batch_idx = blockIdx.z;
+            int bh = batch_idx * num_heads + head_idx;
+        }
+    }
+    // ---- Role: load ----
+    if (warp == 4) {
+        { // load_main
+            unsigned int _phase_plane_empty = 1;
+            if (blockIdx.x < 8 * num_bh * num_m_blocks) {
+                int dq_k_1 = blockIdx.x % 4;
+                int dq_r_1 = blockIdx.x / 4 % 2;
+                int dq_bh_1 = blockIdx.x / 8 % num_bh;
+                int dq_m_1 = blockIdx.x / 8 / num_bh;
+                int arrive_word = 16 * (dq_bh_1 * num_m_blocks + dq_m_1) + 8 * dq_r_1 + 2 * dq_k_1;
+                long long slice0_1 = (long long)((dq_bh_1 * num_m_blocks + dq_m_1) * 16384 + dq_r_1 * 8192 + dq_k_1 * 2048);
+                long long plane_floats_1 = (long long)(num_bh * num_m_blocks) * 16384ll;
+                unsigned int fill = 0;
+                if (elect_sync()) {
+                    {
+                        unsigned int _poll_v_0;
+                        unsigned long long _poll_t0_0;
+                        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_t0_0) :: "memory");
+                        asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_0) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word))) : "memory");
+                        while (_poll_v_0 != static_cast<unsigned int>((unsigned int)num_pairs)) {
+                            unsigned long long _poll_now_0;
+                            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_now_0) :: "memory");
+                            if (_poll_now_0 - _poll_t0_0 > 20000000000ull) {
+                                asm volatile("trap;" ::: "memory");
+                            }
+                            asm volatile("nanosleep.u32 %0;" :: "r"(64));
+                            asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_0) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word))) : "memory");
+                        }
+                    }
+                    {
+                        unsigned int _poll_v_1;
+                        unsigned long long _poll_t0_1;
+                        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_t0_1) :: "memory");
+                        asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_1) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word + 1))) : "memory");
+                        while (_poll_v_1 != static_cast<unsigned int>((unsigned int)num_pairs)) {
+                            unsigned long long _poll_now_1;
+                            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(_poll_now_1) :: "memory");
+                            if (_poll_now_1 - _poll_t0_1 > 20000000000ull) {
+                                asm volatile("trap;" ::: "memory");
+                            }
+                            asm volatile("nanosleep.u32 %0;" :: "r"(64));
+                            asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(_poll_v_1) : "l"((reinterpret_cast<unsigned int*>(reinterpret_cast<unsigned int*>(dQ_arrive)) + (arrive_word + 1))) : "memory");
+                        }
+                    }
+                    asm volatile("fence.proxy.async.global;" ::: "memory");
+                    #pragma unroll 1
+                    for (int x_1 = 0; x_1 < num_pairs; x_1++) {
+                        mbarrier_wait(plane_empty_addr + (fill) * 8, _phase_plane_empty);
+                        mbarrier_arrive_expect_tx(plane_full_addr + (fill) * 8, 8192);
+                        cp_async_bulk_gmem2smem(plane_ring_addr + fill * 8192, dQ_part + ((long long)x_1 * plane_floats_1 + slice0_1), 8192, plane_full_addr + (fill) * 8);
+                        fill += 1;
+                        if (fill == 8) { fill = 0; _phase_plane_empty ^= 1; }
+                    }
                 }
             }
         }
-        const float2 _scale2_3 = {softmax_scale, softmax_scale};
-        #pragma unroll
-        for (int _ls = 0; _ls < 8; _ls++)
-            mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(acc)[_ls], _scale2_3);
-        unsigned int acc_bf16[8];
-        #pragma unroll
-        for (int _lp = 0; _lp < 8; _lp++) {
-            __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));
-            acc_bf16[_lp] = *(uint32_t*)&_bf2;
-        }
-        int dq_row = (dq_bh / num_heads * seqlen_q + dq_m * BLOCK_M + dq_r * 64 + row64) * num_heads;
-        reinterpret_cast<int4*>(dQ + ((dq_row + dq_bh % num_heads) * HEAD_DIM + dq_k * 32 + tid / 64 * 16))[0] = reinterpret_cast<int4*>(acc_bf16)[0];
-        reinterpret_cast<int4*>(dQ + ((dq_row + dq_bh % num_heads) * HEAD_DIM + dq_k * 32 + tid / 64 * 16 + 8))[0] = reinterpret_cast<int4*>(acc_bf16 + 4)[0];
     }
-    if (blockIdx.x == gridDim.x - 1) {
-        if (tid == 0) {
-            asm volatile("griddepcontrol.wait;" ::: "memory");
-        }
-    }
-    int head_idx = blockIdx.y;
-    int batch_idx = blockIdx.z;
-    int bh = batch_idx * num_heads + head_idx;
 
     // Cleanup
-    __syncthreads();
 }
 
 } // extern "C"

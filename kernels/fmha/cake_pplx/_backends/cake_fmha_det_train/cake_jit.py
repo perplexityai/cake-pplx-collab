@@ -585,7 +585,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "kernel_symbol": "kernel_cake_fmha_det_train_8551bcf2ff8bdc6f6825",
         "launch": {
-            "block": (128, 1, 1),
+            "block": (160, 1, 1),
             "cluster": (1, 1, 1),
             "cooperative": False,
             "dynamic_smem_bytes": 66560,
@@ -600,7 +600,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "kernel_symbol": "kernel_cake_fmha_det_train_3e7157e357180ab1cc06",
         "launch": {
-            "block": (128, 1, 1),
+            "block": (160, 1, 1),
             "cluster": (1, 1, 1),
             "cooperative": False,
             "dynamic_smem_bytes": 66560,
@@ -615,7 +615,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "kernel_symbol": "kernel_cake_fmha_det_train_1425d0ba67ab0810c7d0",
         "launch": {
-            "block": (128, 1, 1),
+            "block": (160, 1, 1),
             "cluster": (1, 1, 1),
             "cooperative": False,
             "dynamic_smem_bytes": 66560,
@@ -630,7 +630,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "kernel_symbol": "kernel_cake_fmha_det_train_9053b45f65f51a890f0b",
         "launch": {
-            "block": (128, 1, 1),
+            "block": (160, 1, 1),
             "cluster": (1, 1, 1),
             "cooperative": False,
             "dynamic_smem_bytes": 66560,
@@ -645,7 +645,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "kernel_symbol": "kernel_cake_fmha_det_train_a9f1a8f7c06a33c7be3b",
         "launch": {
-            "block": (128, 1, 1),
+            "block": (160, 1, 1),
             "cluster": (1, 1, 1),
             "cooperative": False,
             "dynamic_smem_bytes": 66560,

@@ -148,7 +148,7 @@ void Run(TensorView a_dQ_part, TensorView a_dQ_arrive, TensorView a_dQ, TensorVi
   void* kernel_args[] = {&v_dQ_part, &v_dQ_arrive, &v_dQ, &v_dK_part, &v_dV_part, &v_dK, &v_dV, &v_seqlen_q, &v_seqlen_kv, &v_softmax_scale, &v_num_heads, &v_num_m_blocks, &v_num_bh, &v_num_pairs};
   cudaLaunchConfig_t config{};
   config.gridDim = dim3(static_cast<unsigned>(grid_x), static_cast<unsigned>(grid_y), static_cast<unsigned>(grid_z));
-  config.blockDim = dim3(128, 1, 1);
+  config.blockDim = dim3(160, 1, 1);
   config.dynamicSmemBytes = 66560;
   config.stream = stream;
   cudaLaunchAttribute attrs[1] = {};
