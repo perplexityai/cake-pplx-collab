@@ -360,6 +360,29 @@
       ]
     },
     {
+      "arch": "sm_107a",
+      "closure_sha256": "484917b7b0a075083e9490449cc19ab19f22bc973389b23005f8b3eae8a22c34",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_rmsnorm_silu_gate_train_2411402eb2e8e830cbc0_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_rmsnorm_silu_gate_train_2411402eb2e8e830cbc0_sm_107a.so",
+      "sha256": {
+        "csrc/cake_rmsnorm_silu_gate_train_2411402eb2e8e830cbc0_binding.cu": "d505b612405264c0a769f5924141074875322d608e77fc0190bf7282ef23e215",
+        "csrc/cake_rmsnorm_silu_gate_train_2411402eb2e8e830cbc0_kernel.cu": "903c86c8d357b1930fc636aadbc2a586140364c302ee33f795596d4acb1c59d7"
+      },
+      "sources": [
+        "csrc/cake_rmsnorm_silu_gate_train_2411402eb2e8e830cbc0_kernel.cu",
+        "csrc/cake_rmsnorm_silu_gate_train_2411402eb2e8e830cbc0_binding.cu"
+      ]
+    },
+    {
       "arch": "sm_100a",
       "closure_sha256": "9582a49c0e7f6fa365b8415771f2786060755642388b2430fa121df508d6c0e2",
       "entry": "run",
@@ -1852,6 +1875,29 @@
       "sources": [
         "csrc/cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d_kernel.cu",
         "csrc/cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "dbb753806613f589409f8813a69a1328e03cd6fd3ce8b0cf75ed289e71ebd225",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_rmsnorm_silu_gate_train_d8b61f80046d1039b891_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_rmsnorm_silu_gate_train_d8b61f80046d1039b891_sm_107a.so",
+      "sha256": {
+        "csrc/cake_rmsnorm_silu_gate_train_d8b61f80046d1039b891_binding.cu": "f7649b0d649f208376b3de089d64d45d1abd483aa88716c956a9673e16ea65e0",
+        "csrc/cake_rmsnorm_silu_gate_train_d8b61f80046d1039b891_kernel.cu": "e01c726f6eae9c448a12af6aa2ae4ae57d39712546afe9274438d714ace82e93"
+      },
+      "sources": [
+        "csrc/cake_rmsnorm_silu_gate_train_d8b61f80046d1039b891_kernel.cu",
+        "csrc/cake_rmsnorm_silu_gate_train_d8b61f80046d1039b891_binding.cu"
       ]
     },
     {
