@@ -3092,9 +3092,14 @@ class MoKForwardMXFP8:
         y_shared = torch.empty_like(x)
         y_routed = torch.empty((macro_size, hidden), **options)
         rows = g.shared_rows + g.routed_rows
-        # combine_next is the launch-wide task counter: compute CTAs that
-        # finished their GEMM and SwiGLU work claim final-combine tasks
-        # alongside communication CTAs.
+        # combine_next holds two launch-wide words. Word 0 is the final-combine
+        # task counter, which the communication CTAs share with the compute
+        # pairs that join the combine. Word 1 is set once every compute cluster
+        # with work has started or been claimed (padding clusters may still
+        # wait; they exit at once). A compute pair whose last request for work
+        # failed joins the combine only once word 1 is set, so it never waits
+        # on rows that a cluster not yet launched writes (a stream of higher
+        # priority can hold such clusters back); otherwise it exits.
         x_ready, gate_ready, hidden_ready, y_ready, y_done, combine_next = _zero_slab(
             x.device,
             g.minis,
@@ -3102,7 +3107,7 @@ class MoKForwardMXFP8:
             rows,
             g.minis,
             capacity // 128,
-            1,
+            2,
         )
         if layout is None:
             layout = expert_layout(self.layout_module, counts, capacity, peer_rank)
