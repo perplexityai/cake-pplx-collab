@@ -44,7 +44,7 @@ busy; calls with more (head, batch) pairs or key blocks than SMs finish within a
 planes variants, forced on small calls (one key pair, query ranges of unequal lengths, two batches of three heads,
 one query tile): the naive BF16 tier and the same bits over twenty calls; on a side stream, in a CUDA-graph replay,
 under ``torch.use_deterministic_algorithms(True)`` and through ``run_with_workspace`` on a poisoned workspace whose
-arrival words read 0 after every call, the bits of ``run``.
+arrival words read the pair count after every call, the bits of ``run``.
 
 The suite names its package once, through the shared alias helper, and imports nothing else from ``cake_pplx``.
 """
@@ -1769,8 +1769,9 @@ def test_the_planes_bits_under_torch_deterministic_mode(split, width, case, devi
 @pytest.mark.parametrize(("split", "width", "case"), PLANES_ONE)
 def test_the_planes_bits_with_a_poisoned_workspace(split, width, case, device, monkeypatch) -> None:
     """``run_with_workspace`` on one caller-owned workspace (``_planes_workspace``) poisoned before each of three calls
-    (every FP32 buffer NaN, every arrival word -1) gives the bits of ``run``, and every arrival word reads 0 after
-    each call; the backward's own workspace, when ``run`` returns False or raises ``MemoryError``, gives them too."""
+    (every FP32 buffer NaN, every arrival word -1) gives the bits of ``run``, and every arrival word reads the pair
+    count ``Skv / 256`` after each call; the backward's own workspace, when ``run`` returns False or raises
+    ``MemoryError``, gives them too."""
     key = _force_planes(monkeypatch, split, width)
     x = make_inputs(case, 128, causal=False, seed=29, device=device)
     want = _bits(_call(x, False))
@@ -1787,7 +1788,7 @@ def test_the_planes_bits_with_a_poisoned_workspace(split, width, case, device, m
         dq, dk, dv = (torch.empty_like(t) for t in (x.q, x.k, x.v))
         run_with_workspace(x.q, x.k, x.v, x.out, x.lse, x.dout, dq, dk, dv, *workspace, x.softmax_scale, scale_log2)
         torch.cuda.synchronize(device)
-        assert int(torch.count_nonzero(workspace[3])) == 0, f"call {i + 1}: arrival words left"
+        assert bool(torch.all(workspace[3] == Skv // 256)), f"call {i + 1}: arrival words not at the pair count"
         _same_bits(want, _bits((dq, dk, dv)), f"poisoned workspace, call {i + 1}")
 
     def out_of_memory(*args):

@@ -152,7 +152,7 @@ sequence only (no stage launcher):
 |---|---|
 | `bwd_pre_dqplanes` | `dPsum` and `LSE_log2` as `bwd_pre`, and the 16 arrival words of each query tile in `dq_arrive` cleared |
 | `bwd_main_2cta_dqplanes[_qsplit<S>]` | one cluster of two CTAs per 256 keys and per query range (the query tiles walked in S ranges): each CTA pair stores its FP32 dQ partial of a query tile once into its own plane of `dq_part` and counts it in the tile's arrival words; dK and dV as on the pair route, or for S > 1 FP32 partials per range in `dk_part` and `dv_part` |
-| `bwd_post_dqplanes`, `_slice16`, `_qsplit<S>` | a 1-D grid of fold slices of W columns: waits until a tile's words reach the pair count `Np = Skv / 256`, writes `dq = bf16(softmax_scale * ((P_0 + P_1) + ... + P_{Np-1}))`, the planes added in pair order, and stores the words back to 0; for S > 1 it also folds the dK and dV partials in range order |
+| `bwd_post_dqplanes`, `_slice16`, `_qsplit<S>` | a 1-D grid of fold slices of W columns: waits until a tile's words reach the pair count `Np = Skv / 256`, writes `dq = bf16(softmax_scale * ((P_0 + P_1) + ... + P_{Np-1}))`, the planes added in pair order, and leaves the words at the pair count; for S > 1 it also folds the dK and dV partials in range order |
 
 `q_split` S (1, 2, 4 or 8; `cake_jit.planes_split`) and the slice width W
 (16 columns for one query tile, 32 otherwise) come from the shape and the
@@ -179,13 +179,14 @@ backend and passed to `run_with_workspace`.  No buffer needs clearing:
 
 `DD_WORKSPACE_CAP` in `cake_jit.py` is 512 MiB (`2**29` bytes): a call whose
 `dq_part` would need more takes another route.  The planes are the price of a
-dQ without ordered adds: cuDNN's deterministic SDPA backward needs a
-workspace of about 16.8 MB at `B = 1`, `H = 1`, `Sq = 16384`, `Skv = 8192`,
+dQ without ordered adds: the deterministic SDPA backward of cuDNN frontend
+1.33.0 (its split-2 plan) needs a workspace of 16,842,992 bytes at `B = 1`,
+`H = 1`, `Sq = 16384`, `Skv = 8192`,
 where the planes route takes 256 MiB of planes, 16 MiB of dK and dV partials
 (`q_split` 2), 128 KiB of row statistics and 8 KiB of arrival words.
 
 A `dq_arrive` buffer belongs to one call in flight: the preprocess clears it
-and the postprocess leaves every word at 0, so a caller of
+and the postprocess leaves every word at the pair count, so a caller of
 `run_with_workspace` may reuse one for calls that run one after the other on a
 stream, but never shares one between two calls in flight at once.  A CUDA
 graph that captures planes calls keeps the workspace of each captured call in

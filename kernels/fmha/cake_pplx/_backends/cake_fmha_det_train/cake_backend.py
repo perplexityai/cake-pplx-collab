@@ -77,8 +77,8 @@ words (for S > 1 it writes the FP32 partials ``dk_part`` and ``dv_part`` in
 place of ``dk`` and ``dv``); and the postprocess's planes build of fold
 slices of W columns, which adds a tile's planes in pair order once its words
 reach the pair count ``Skv / 256``, writes ``dq = bf16(softmax_scale *
-sum)`` and stores the words back to 0 (for S > 1 it also folds the partials
-into ``dk`` and ``dv``).  Its records launch only through the variant's host
+sum)`` and leaves the words at the pair count (for S > 1 it also folds the
+partials into ``dk`` and ``dv``).  Its records launch only through the variant's host
 sequence, whose ``run`` takes ``lse_log2``, ``dpsum``, ``dq_part`` (FP32
 ``[Skv / 256, B*H*Sq*D]``: ``2 * B * H * Sq * Skv`` bytes), ``dq_arrive``
 (int32, ``cake_jit.ARRIVE_WORDS * B * H * Sq / 128`` words) and, for S > 1,
@@ -102,7 +102,8 @@ A ``dq_turn`` / ``dq_ticket`` pair belongs to one call in flight: it holds 0
 when the main kernel starts (the preprocess clears it, and a complete main
 launch leaves it at 0), so two calls in flight at once never share one.  A
 ``dq_arrive`` buffer of the planes route likewise belongs to one call in
-flight: the preprocess clears it and the postprocess leaves every word at 0.
+flight: the preprocess clears it and the postprocess leaves every word at the
+pair count.
 
 Every launch but the planes route's postprocess is a plain stream-ordered
 launch: nothing cooperative, no PDL, no co-residency requirement beyond the

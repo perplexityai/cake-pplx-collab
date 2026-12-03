@@ -113,7 +113,7 @@ range in place of dK and dV.  The postprocess's planes build
 ``bwd_post_dqplanes_qsplit<S>``: a 1-D grid of fold slices of W columns)
 waits until a tile's words reach the pair count ``Np = Skv / 256``, writes
 ``dQ = BF16(scale * ((P_0 + P_1) + ... + P_{Np-1}))``, the planes added in
-pair order, and stores the words back to 0; for S > 1 it also folds the dK
+pair order, and leaves the words at the pair count; for S > 1 it also folds the dK
 and dV partials in range order.  The postprocess is a programmatic dependent
 launch (PDL: ``launch["use_pdl"]`` True, on these five records only) of the
 main kernel: it may start before the main kernel ends and fold the finished
