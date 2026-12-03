@@ -3704,10 +3704,15 @@ def test_nope_stage_names_and_registry_accessors():
         if s in cake_backend.SINGLE_PASS_STAGES
     )
     assert single_pass_tail == ("fwd_h128", "fwd_h128_no_olo"), single_pass_tail
+    # the fused-delta head-window main build (``cake_jit.FUSED_DELTA_STAGES``) closes it after the single-pass builds,
+    # where the registry registers it
+    fused_delta_tail = tuple(getattr(cake_jit, "FUSED_DELTA_STAGES", {}).values())
+    assert fused_delta_tail in ((), ("bwd_main_hw_fused_delta",))
     assert cake_jit.STAGES_OF[cake_jit.PROGRAM] in (
         rope_order,
         rope_order + head_window_tail,
         rope_order + head_window_tail + single_pass_tail,
+        rope_order + head_window_tail + single_pass_tail + fused_delta_tail,
     ), cake_jit.STAGES_OF[cake_jit.PROGRAM]
     if hasattr(cake_jit, "SINGLE_PASS_STAGES"):
         assert cake_jit.SINGLE_PASS_STAGES == cake_backend.SINGLE_PASS_STAGES
@@ -12040,6 +12045,7 @@ def test_no_olo_twins_are_registered(program):
     head_window = (
         set(cake_backend.HEAD_WINDOW_STAGES.values())
         | set(cake_backend.SINGLE_PASS_STAGES.values())
+        | set(_FUSED_DELTA_BUILDS)
         if program == cake_jit.PROGRAM
         else set()
     )
@@ -12103,8 +12109,9 @@ def test_head_window_builds_are_registered():
         "a partial head-window registration"
     )
     # the single-pass forward builds, where registered, follow the head-window builds
-    # (:func:`test_single_pass_forward_builds_are_registered`)
-    single = set(cake_backend.SINGLE_PASS_STAGES.values())
+    # (:func:`test_single_pass_forward_builds_are_registered`), and the fused-delta build those
+    # (:func:`test_fused_delta_builds_are_registered`)
+    single = set(cake_backend.SINGLE_PASS_STAGES.values()) | set(_FUSED_DELTA_BUILDS)
     order = tuple(s for s in cake_jit.STAGES_OF[cake_jit.PROGRAM] if s not in single)
     tail = tuple(builds[s] for s in order if s in builds)
     assert order[-len(tail) :] == tail
@@ -12188,9 +12195,12 @@ def test_single_pass_forward_builds_are_registered():
         "a partial single-pass registration"
     )
     assert cake_jit.SINGLE_PASS_STAGES == builds
-    order = cake_jit.STAGES_OF[cake_jit.PROGRAM]
+    # (the fused-delta build, where registered, follows them: :func:`test_fused_delta_builds_are_registered`)
+    stages = cake_jit.STAGES_OF[cake_jit.PROGRAM]
+    order = tuple(s for s in stages if s not in _FUSED_DELTA_BUILDS)
+    listed = tuple(s for s in record["stages"] if s not in _FUSED_DELTA_BUILDS)
     tail = ("fwd_h128", "fwd_h128_no_olo")
-    assert order[-2:] == tail and tuple(record["stages"][-2:]) == tail
+    assert order[-2:] == tail and listed[-2:] == tail
     assert set(tail) <= set(cake_jit.registered_stages())
     libraries = {e["name"]: e for e in cake_build.manifest()["libraries"]}
     missing = []
@@ -12224,6 +12234,63 @@ def test_single_pass_forward_builds_are_registered():
             assert libraries[name]["arch"] == arch
             assert libraries[name]["entry"] == record[stage]["ffi_entry"]
     assert not missing, f"build.json lacks {missing}"
+
+
+#: The fused-delta head-window main build the registry may carry (``cake_jit.FUSED_DELTA_STAGES``).
+_FUSED_DELTA_BUILDS = tuple(getattr(cake_jit, "FUSED_DELTA_STAGES", {}).values())
+
+
+@pytest.mark.cpu_only
+def test_fused_delta_builds_are_registered():
+    """The RoPE program's fused-delta head-window main build (``cake_jit.FUSED_DELTA_STAGES`` keyed by
+    ``bwd_main_hw``; skip where the registry carries none): a record entry among the record's ``stages``, closing the
+    program's ``STAGES_OF`` order after the single-pass forward builds; shipping for ``sm_103a`` only
+    (``cake_backend.FUSED_DELTA_ARCHES``) with ``bwd_main_hw``'s FFI entry and launch leaves and a library of its own
+    (``build.json`` names it for ``sm_103a``); ``bwd_main_hw``'s generated launcher, grid and argument list (``delta``
+    among them, unread); :func:`cake_backend.fused_delta_stage` names it on ``sm_103a`` at 128 heads with ``o_lo``
+    only, for ``bwd_main_hw`` only."""
+    record = cake_jit.record()
+    found = [s for s in _FUSED_DELTA_BUILDS if s in record]
+    if not found:
+        pytest.skip("the registry carries no fused-delta builds")
+    assert found == ["bwd_main_hw_fused_delta"], found
+    order = cake_jit.STAGES_OF[cake_jit.PROGRAM]
+    assert order[-1:] == tuple(found) and tuple(record["stages"][-1:]) == tuple(found)
+    assert set(found) <= set(cake_jit.registered_stages())
+    assert cake_backend.FUSED_DELTA_ARCHES == ("sm_103a",)
+    assert cake_backend.FUSED_DELTA_HEADS == (128,)
+    base = "bwd_main_hw"
+    libs = {record[s]["library"] for s in (base, *found)}
+    assert len(libs) == 2, "each build has a library of its own"
+    libraries = {e["name"]: e for e in cake_build.manifest()["libraries"]}
+    missing = []
+    for stage in found:
+        assert cake_jit.stage_arches(stage) == ("sm_103a",), stage
+        assert record[stage]["ffi_entry"] == record[base]["ffi_entry"], stage
+        assert record[stage]["launch"] == record[base]["launch"], stage
+        assert cake_launch.LAUNCH[stage] is cake_launch.LAUNCH[base], stage
+        assert cake_launch.GRID[stage] is cake_launch.GRID[base], stage
+        args = tuple(cake_launch.STAGE_ARGS[stage])
+        assert args == tuple(cake_launch.STAGE_ARGS[base]), stage
+        name = f"{record[stage]['library']}_sm_103a"
+        if name not in libraries:
+            missing.append(name)
+            continue
+        assert libraries[name]["arch"] == "sm_103a"
+        assert libraries[name]["entry"] == record[stage]["ffi_entry"]
+    assert not missing, f"build.json lacks {missing}"
+    stage_of = cake_backend.fused_delta_stage
+    assert stage_of(base, "sm_103a", 128) == found[0]
+    assert stage_of(base, "sm_103a", 128, with_o_lo=False) is None
+    for main, arch, heads in (
+        (base, "sm_103a", 96),
+        (base, "sm_100a", 128),
+        (base, "sm_107a", 128),
+        ("bwd_main_natural_hw", "sm_103a", 128),
+        ("bwd_main_pass_hw", "sm_103a", 128),
+        (None, "sm_103a", 128),
+    ):
+        assert stage_of(main, arch, heads) is None, (main, arch, heads)
 
 
 @pytest.mark.cpu_only

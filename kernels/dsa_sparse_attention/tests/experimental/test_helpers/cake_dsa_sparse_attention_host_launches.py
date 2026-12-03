@@ -57,6 +57,13 @@ forward's does.  ``HostLaunches(single_pass=True)`` registers them for ``sm_100a
 does not (:func:`register_single_pass_builds`); the default (``False``) hides them, so the head-window tests see the
 head-window forward (``fwd_hw``); ``None`` leaves the registry as it is.  ``head_windows=False`` hides them too.
 
+The fused-delta build (``bwd_main_hw_fused_delta``: the package's ``FUSED_DELTA_STAGES``) runs in place of
+``bwd_main_hw`` on a one-pass backward with ``o_lo`` over 128 query heads on ``sm_103a``: a head-window launch that
+forms ``delta`` itself, so that backward has no delta launch.  Its stand-in takes
+``delta = dout[t, h, 0] + 2 out[t, h, 0] + 4 o_lo[t, h, 0]`` from its own operands (``dout`` at its own strides, ``out``
+/ ``o_lo`` at ``t * H + h``) instead of reading the ``delta`` operand, and :func:`check_backward_hw` holds that value to
+:func:`expected_delta`.
+
 :func:`check_forward` and :func:`check_backward` hold a call's outputs and launches to the two-window bridge contract
 of the package: one window for 64 heads, ``[H - 64, H)`` then ``[0, 64)`` for 96 and 128 heads (the heads both windows
 cover come from the later one), one delta launch over ``T * H`` rows, the window statistics (``lse = +inf``,
@@ -120,8 +127,16 @@ def family(stage: str) -> str:
 
 
 def is_head_window(stage: str) -> bool:
-    """Whether ``stage`` is a head-window build (``fwd_hw``, ``fwd_hw_no_olo``, ``bwd_main*_hw``)."""
-    return stage.endswith("_hw") or stage.endswith("_hw_no_olo")
+    """Whether ``stage`` is a head-window build (``fwd_hw``, ``fwd_hw_no_olo``, ``bwd_main*_hw``, the fused-delta
+    ``bwd_main_hw_fused_delta``)."""
+    return (
+        stage.endswith("_hw") or stage.endswith("_hw_no_olo") or is_fused_delta(stage)
+    )
+
+
+def is_fused_delta(stage: str) -> bool:
+    """Whether ``stage`` is a fused-delta head-window main build (it forms ``delta`` in its own launch)."""
+    return stage.startswith("bwd_main_hw_fused_delta")
 
 
 #: The head-window build of each stage (the package's ``HEAD_WINDOW_STAGES``; spelled here so the harness can register
@@ -148,6 +163,11 @@ HEAD_WINDOW_LIBRARIES = {
 }
 #: The arguments a head-window build takes beyond its 64-head stage's (before the grid).
 HEAD_WINDOW_ARGS = ("num_heads", "wsel")
+#: The fused-delta build (the package's ``FUSED_DELTA_STAGES``), the architectures and head counts the package runs it
+#: at (``cake_backend.FUSED_DELTA_ARCHES`` / ``FUSED_DELTA_HEADS``).
+FUSED_DELTA_STAGE = "bwd_main_hw_fused_delta"
+FUSED_DELTA_ARCHES = ("sm_103a",)
+FUSED_DELTA_HEADS = (128,)
 #: The single-pass forward builds (the package's ``SINGLE_PASS_STAGES``: keyed by the head-window forward each one
 #: replaces), the library stems they ship under, their launch leaves and their own kernel argument list.
 SINGLE_PASS_STAGES = {"fwd_hw": "fwd_h128", "fwd_hw_no_olo": "fwd_h128_no_olo"}
@@ -772,7 +792,18 @@ class HostLaunches:
         q = v["q_latent"]
         T, H = int(q.shape[0]), int(q.shape[1])
         lse = _flat(v["lse"], T * H).view(T, H)
-        delta = _flat(v["delta"], T * H).view(T, H)
+        if is_fused_delta(rec.stage):
+            # the fused-delta build forms delta from its own dout / out / o_lo operands: dout at its own strides,
+            # out and o_lo at t * H + h; it never reads ``delta``
+            out = _flat(v["out"], T * H * D_LATENT).view(T, H, D_LATENT)
+            o_lo = _flat(v["o_lo"], T * H * D_LATENT).view(T, H, D_LATENT)
+            delta = (
+                v["dout"][..., 0].float()
+                + 2 * out[..., 0].float()
+                + 4 * o_lo[..., 0].float()
+            )
+        else:
+            delta = _flat(v["delta"], T * H).view(T, H)
         rec.snap.update(lse=lse.clone(), delta=delta.clone())
         items = self._items(rec, v, passes)
         assert bool((items >= 0).all()) and bool((items < 2 * T).all()), items
@@ -1165,30 +1196,45 @@ def check_backward_hw(
     chunks: int = 1,
     direct: bool = False,
     arch: str = "sm_100a",
+    fused_delta: bool | None = None,
 ) -> dict:
     """The backward launches of one call above 64 heads and its ``dq`` under the head-window contract (module
     docstring): the ``"dout_copy"`` aside, one delta launch over the ``T * H`` rows, then the main stage's head-window
     build -- one launch over the ``2 T`` items (descending from item ``2 T - 1`` where the 64-head plan walks its tokens
     descending: ``sm_103a``, ``sm_107a``), or per token chunk and pass a compaction over the chunk's tokens and the pass
     build over its items --, reading the call's ``lse`` and the delta's ``[T, H]`` rows, adding into one accumulator,
-    then one cast (none when direct).  Returns ``{"count", "sum"}`` as :func:`check_backward`."""
+    then one cast (none when direct).  ``fused_delta`` (default: a one-pass call with ``o_lo`` that is not direct, at
+    :data:`FUSED_DELTA_HEADS` on :data:`FUSED_DELTA_ARCHES`, as the package registers the build): the main launch is
+    the fused-delta build, there is no delta launch, and the delta the main launch forms is :func:`expected_delta`.
+    Returns ``{"count", "sum"}`` as :func:`check_backward`."""
     H, T = inp.heads, inp.total_q
     assert H != WINDOW
+    if fused_delta is None:
+        fused_delta = (
+            passes == 1
+            and not direct
+            and o_lo is not None
+            and arch in FUSED_DELTA_ARCHES
+            and H in FUSED_DELTA_HEADS
+        )
     delta_l = [rec for rec in launches if family(rec.stage) == "delta"]
-    assert len(delta_l) == 1, [rec.stage for rec in launches]
-    dl = delta_l[0]
-    assert int(dl.values["num_rows"]) == T * H
-    assert dl.stage.endswith("no_olo") == (o_lo is None), dl.stage
-    canon_delta = _flat(dl.values["delta"], T * H).view(T, H)
-    assert torch.equal(canon_delta, expected_delta(inp, out, o_lo)), (
-        "delta: a (token, head) row read the wrong dout / out / o_lo row"
-    )
+    if fused_delta:
+        assert not delta_l, [rec.stage for rec in launches]
+        canon_delta = expected_delta(inp, out, o_lo)
+    else:
+        assert len(delta_l) == 1, [rec.stage for rec in launches]
+        dl = delta_l[0]
+        assert int(dl.values["num_rows"]) == T * H
+        assert dl.stage.endswith("no_olo") == (o_lo is None), dl.stage
+        canon_delta = _flat(dl.values["delta"], T * H).view(T, H)
+        assert torch.equal(canon_delta, expected_delta(inp, out, o_lo)), (
+            "delta: a (token, head) row read the wrong dout / out / o_lo row"
+        )
     mains = [rec for rec in launches if family(rec.stage) in ("main", "main_pass")]
     assert mains and all(rec.hw for rec in mains), [rec.stage for rec in mains]
     name = "bwd_main" + ("_pass" if passes > 1 else "") + ("_natural" if direct else "")
-    assert all(rec.stage == HEAD_WINDOW_STAGES[name] for rec in mains), [
-        rec.stage for rec in mains
-    ]
+    want_stage = FUSED_DELTA_STAGE if fused_delta else HEAD_WINDOW_STAGES[name]
+    assert all(rec.stage == want_stage for rec in mains), [rec.stage for rec in mains]
     assert len(mains) == (1 if passes == 1 else chunks * passes), len(mains)
     if passes == 1:
         (rec,) = mains
@@ -1211,7 +1257,9 @@ def check_backward_hw(
         assert modes == ([1] + [2] * (passes - 2) + [3]) * chunks, modes
     accs = {rec.values["dkv_f32"].untyped_storage().data_ptr() for rec in mains}
     assert len(accs) == 1
-    douts = {rec.values["dout"].untyped_storage().data_ptr() for rec in [dl, *mains]}
+    douts = {
+        rec.values["dout"].untyped_storage().data_ptr() for rec in [*delta_l, *mains]
+    }
     assert len(douts) == 1, (
         "the delta and the main launches read different dout buffers (the dense copy when one is made)"
     )
@@ -1221,6 +1269,8 @@ def check_backward_hw(
         )
         assert torch.equal(rec.snap["delta"], canon_delta), (
             "a main launch read other delta rows"
+            if not fused_delta
+            else "the fused-delta launch formed delta from the wrong dout / out / o_lo rows"
         )
         assert same_tensor(rec.values["dq_latent"], dq_latent) and same_tensor(
             rec.values["dq_rope"], dq_rope

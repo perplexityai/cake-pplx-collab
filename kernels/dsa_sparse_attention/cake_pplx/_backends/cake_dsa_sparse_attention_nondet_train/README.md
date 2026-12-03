@@ -765,7 +765,8 @@ skipped by every store.
   `2 x 147,456 + 4 * topk + 4` B per token fit the 640 MiB budget -- 2,176
   tokens at top-k 2048 (4,224 at 64 heads).
 * Launches.  The forward is one launch; the single-pass backward is the
-  optional `dout` copy, `bwd_delta`, one main launch and `bwd_cast`.  The
+  optional `dout` copy, `bwd_delta`, one main launch and `bwd_cast` (no
+  `bwd_delta` on the fused-delta build, below).  The
   runner's launch keys are the build names (`("fwd_hw",)` as
   `forward_stages`, or `("fwd_h128",)` where the single-pass forward ships;
   `"bwd_main_hw"`, or `("bwd_main_pass_hw", chunk, pass)` pass keys, in
@@ -783,6 +784,27 @@ skipped by every store.
   dK / dV add the same terms through FP32 atomics in another order.  The
   single-pass forward is another kernel: its `out`, `lse` and `o_lo`, and the
   `dq` of a backward over them, are its own bits.
+
+### Fused-delta head-window backward (0.13.4)
+
+On `sm_103a` (`cake_backend.FUSED_DELTA_ARCHES`) a one-pass head-window
+backward over 128 query heads (`cake_backend.FUSED_DELTA_HEADS`) that keeps
+`o_lo` and runs `bwd_main_hw` runs its fused-delta build instead
+(`cake_jit.FUSED_DELTA_STAGES`: `bwd_main_hw_fused_delta`), and the backward
+has no `bwd_delta` launch.  `cake_backend.fused_delta_stage` selects it; every
+other plan (`with_o_lo=False`, 96 heads, `sm_100a`, `sm_107a`, the
+natural-layout and key-pass builds, the bridge, 64 heads) is unchanged.
+
+* Work.  The build's reduce warps form each item's `delta` (`rowsum(dO * (O +
+  O_lo))`) in the launch, while the load warp brings the item's `lse` rows;
+  the compute warps wait for `lse` first and for `delta` only before their
+  first use of it.  The `delta` operand is not read.
+* Arguments, launch and grid.  `bwd_main_hw`'s: the same argument list
+  (`delta` among them), block, shared memory, launcher and grid over the
+  `2 T` items.
+* Numerics.  `delta` is summed in FP32 in the same order as `bwd_delta`, so
+  `delta` and `dq` keep their bits; dK / dV add the same terms through FP32
+  atomics.
 
 ### Two-window bridge
 
