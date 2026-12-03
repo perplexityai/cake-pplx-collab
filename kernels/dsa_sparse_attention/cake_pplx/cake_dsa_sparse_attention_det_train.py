@@ -352,7 +352,8 @@ def cake_dsa_sparse_attention_det(
     gradient element is then formed with one more rounding (and, with
     ``dkv_acc``, one FP32 addition).  The backward reuses the storage of the
     saved ``o_lo`` as its integer accumulator when it fits (``S_dst`` up to
-    about ``27.7 T`` rows at 64 heads, ``H / 64`` times that above) and
+    about ``27.4 T`` rows at 64 heads, ``26.7 T`` where the pair slots per row reach 256,
+    ``H / 64`` times that above) and
     allocates it otherwise; a second backward
     through the same graph (``retain_graph=True``) first recomputes the
     forward into the saved tensors.  The kernels apply no positional mask: the

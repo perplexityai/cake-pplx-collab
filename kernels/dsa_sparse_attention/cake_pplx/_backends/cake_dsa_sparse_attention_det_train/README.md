@@ -99,7 +99,14 @@ program prefixes the names with `nope_`); no stage is chosen by a tensor value:
    uses one word per part and a count word.  Above 64 heads, while
    `T * topk < 2 ** 26`, the shared-grid build `bwd_bound_shared` runs in its
    place: one bound for both parts, a pair's term the larger of its latent and
-   rope terms, in one packed reduction (see "96 and 128 query heads").
+   rope terms, in one packed reduction (see "96 and 128 query heads").  The
+   rope row bound splits a token's 128-slot blocks over `slots` warps
+   (`cake_backend.bound_slots`:
+   `clamp(ceil(2048 / ceil(T / 8)), 1, ceil(topk / 128))`, on
+   `ceil(T * slots / 8)` CTAs) and keeps its words in a dense region of their
+   own (`[R, P]` u64; `P` 4 words, or 12 where the pair slots per row
+   `T * topk / R` reach 256: `cake_backend.bound_pitch`).  The words are
+   integer sums: every split and pitch gives the same bits.
 4. `bwd_grid`: the row's grid exponent `e = ceil(log2 B_row) - 30 - L` with
    `L = 12` (`cake_backend.GRID_SHIFT`) and the overflow counters' skip
    threshold `2 ** (30 - ceil(log2 N))`; it zeroes the accumulator row and
@@ -118,7 +125,8 @@ program prefixes the names with `nope_`); no stage is chosen by a tensor value:
    kernel's redo build, which visits every token and adds only the pairs of the
    flagged rows (no dQ).  Both stages are launched on every backward; the redo
    runs one persistent CTA per SM (`cake_backend.redo_launch_grid`) and
-   returns at once when no row is flagged (no host synchronization).
+   returns at once when no row is flagged (no host synchronization).  The
+   rope redo preparation tests one destination row per lane (256 rows per CTA).
 7. `bwd_fold`: `v = float(n) * 2 ** e` (one rounding) into the fresh outputs
    (every row; a row no pair touches is `+0.0`), or `dkv_acc[r] = prev + v`
    (one IEEE FP32 addition with subnormals kept; an element whose integer is
@@ -171,8 +179,9 @@ all pairs (without dQ).
 ## Storage and the `o_lo` rule
 
 The accumulator region of one backward holds, per destination row, the int32
-accumulator (576 columns; 512 for NoPE; the row-bound words live in the row
-until the grid stage reads them), 32 B of overflow counters, the grid words
+accumulator (576 columns; 512 for NoPE, whose row-bound words live in the row
+until the grid stage reads them), the rope row-bound words (`8 P` B: `P` 4 or
+12 words, `cake_backend.bound_pitch`), 32 B of overflow counters, the grid words
 (8 B; 4 B for NoPE) and the pair count (4 B).  `delta` and the global words
 are never part of the region.  The rest lives in output storage that is dead
 while it is used:
@@ -200,9 +209,10 @@ while it is used:
 Peak memory against the non-deterministic package (same binding, allocated
 bytes).  A prepared rope runner with fresh outputs holds the int32
 accumulator where that package holds its FP32 accumulator (2304 B per row)
-plus the counters, grid words and pair counts (44 B per destination row), and
-no `delta`: it needs `align(R * 32) + align(R * 8) + align(R * 4) + 256 -
-align(T * 256)` bytes more, which is less whenever `R <= ~5.8 T`.  A prepared
+plus the row-bound words, counters, grid words and pair counts (`44 + 8 P` B
+per destination row), and no `delta`: it needs `align(R * 8 P) +
+align(R * 32) + align(R * 8) + align(R * 4) + 256 - align(T * 256)` bytes
+more, which is less whenever `R <= ~3.4 T` (`P` 4; `~1.8 T` at `P` 12).  A prepared
 NoPE runner needs 48 B per destination row and the global words (one 256-byte
 part) more: its fresh `dkv` is the integer accumulator through the fold, the
 main stage writes dQ before the redo, and the redo reads `delta`, so no output
@@ -219,18 +229,18 @@ zeroes them while it reads `o_lo`).
   `o_lo` (no later kernel reads `out` or `o_lo`).  The exact condition
   (`cake_backend.carve_fits`, 256-byte aligned parts) with every part in the
   region is
-  `align(R * 2304) + align(R * 32) + align(R * 8) + 3 * align(R * 4) + align(S * 4) <= 65536 * T`
-  for the rope program (`R` destination rows, `S` keys, `T` query tokens);
+  `align(R * 2304) + align(R * 8 P) + align(R * 32) + align(R * 8) + 3 * align(R * 4) + align(S * 4) <= 65536 * T`
+  for the rope program (`R` destination rows, `S` keys, `T` query tokens, `P` the row-bound pitch);
   for NoPE `align(R * 2048) + align(R * 32) + 4 * align(R * 4) +
   align(S * 4) <= 65536 * T`; the key norms and the redo lists drop out when
-  they live in dQ or the output.  At `S = R` this is about `R <= 27.7 T`
-  (rope) and `R <= 31.2 T` (NoPE).  A fresh NoPE `dkv` is its own integer
+  they live in dQ or the output.  At `S = R` this is about `R <= 27.4 T`
+  (rope, `P` 4; `26.7 T` at `P` 12) and `R <= 31.2 T` (NoPE).  A fresh NoPE `dkv` is its own integer
   accumulator (the fold rewrites it as FP32 in place), so only the per-row
   words go to the region.  A larger region is allocated per call.  Rows with
   more destination rows per query token than that therefore use more memory
   than the non-deterministic package, which adds into `dkv_acc` directly; for
   example a 4096-query backward chunk over 268757 keys mapped to 260611
-  destination rows (a region of about 614 MB), a 2123-query segment over 67923
+  destination rows (a region of about 614 MB plus `8 P` B of row-bound words per row), a 2123-query segment over 67923
   keys (about 160 MB) and a NoPE 4096-query chunk over 269564 keys into
   `dkv_acc` (about 565 MB).
 * After such a backward, `o_lo` no longer holds the forward's residual.  A
