@@ -98,9 +98,9 @@ kernel_cake_mhc_train_collapse_fwd__m2_xhnone_rv__h5120(__nv_bfloat16* __restric
     long long pn_lane = (long long)pn_gtid;
     #pragma unroll 1
     for (int row0 = (num_bids - 1 - bid) * 4; row0 < nsub; row0 += num_bids * 4) {
-        unsigned int raw[32];
-        float pre[8];
-        float pnw[2];
+        alignas(8) unsigned int raw[32];
+        alignas(8) float pre[8];
+        alignas(8) float pnw[2];
         int sub_l_0 = row0 + group;
         if (sub_l_0 < nsub) {
             int row_l_0 = sub_l_0 / 5;
@@ -191,7 +191,7 @@ kernel_cake_mhc_train_collapse_fwd__m2_xhnone_rv__h5120(__nv_bfloat16* __restric
             int part_c_0 = sub_c_0 - row_c_0 * 5;
             long long r64_c_0 = (long long)row_c_0;
             long long ub_c_0 = r64_c_0 * 5120ll + (long long)(part_c_0 * 1024) + col0;
-            unsigned int uw_0[4];
+            alignas(8) unsigned int uw_0[4];
             float _fma_12;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_12) : "f"(pre[1]), "f"(__uint_as_float(raw[4] << 16)), "f"(mul_f32_rn_noftz(pre[0], __uint_as_float(raw[0] << 16))));
             float _fma_11;
@@ -252,7 +252,7 @@ kernel_cake_mhc_train_collapse_fwd__m2_xhnone_rv__h5120(__nv_bfloat16* __restric
             int part_c_1 = sub_c_1 - row_c_1 * 5;
             long long r64_c_1 = (long long)row_c_1;
             long long ub_c_1 = r64_c_1 * 5120ll + (long long)(part_c_1 * 1024) + col0;
-            unsigned int uw_1[4];
+            alignas(8) unsigned int uw_1[4];
             float _fma_36;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_36) : "f"(pre[5]), "f"(__uint_as_float(raw[20] << 16)), "f"(mul_f32_rn_noftz(pre[4], __uint_as_float(raw[16] << 16))));
             float _fma_35;

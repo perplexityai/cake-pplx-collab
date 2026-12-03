@@ -198,7 +198,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
     int lc4 = ((lane_1 < 4) ? lane_1 : 3);
     int gcol = ((lane_1 >= 4) ? lane_1 - 4 : 0);
     long long col_off = (long long)tid_2 * 16ll;
-    float acc[2];
+    alignas(8) float acc[2];
     #pragma unroll
     for (int e = 0; e < 2; e++) {
         acc[e] = 0.0f;
@@ -305,7 +305,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
                    "l"(0x14F0000000000000ULL) : "memory");
         }
     }
-    int gi[1];
+    alignas(8) int gi[1];
     gi[0] = 0;
     int ring_grp = 0;
     #pragma unroll 1
@@ -376,7 +376,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         int own_base = (gi[0] & 1) * 256 + warp_0 * 4 + lane_hi;
         int tokc = ((tok < t1) ? tok : t_last);
         long long tok64 = (long long)tokc;
-        float dp[1];
+        alignas(8) float dp[1];
         long long srow = tok64 * 64ll;
         float r = stats[srow];
         float z_load = stats[srow + 1ll + n64];
@@ -387,7 +387,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         float a = ((lane_1 < 24) ? a_map : 0.0f);
         float gtwo;
         asm("mul.rn.f32 %0, %1, %2;" : "=f"(gtwo) : "f"(gval), "f"(2.0f));
-        float hist[40];
+        alignas(8) float hist[40];
         float _sub_0;
         asm("sub.rn.f32 %0, %1, %2;" : "=f"(_sub_0) : "f"(0.0f), "f"(fabsf(a)));
         float _exp_0 = __nv_expf(_sub_0);
@@ -509,7 +509,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         float c_7 = __fdiv_rn(c_6, _add_40);
         hist[9] = c_7;
         mbarrier_wait(ring_bar_addr + (st__1_0) * 8, 0);
-        unsigned int ring_pk[14];
+        alignas(8) unsigned int ring_pk[14];
         unsigned int lane_row = sa__1_0 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk[(0) + 1]))
@@ -532,7 +532,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk[(12) + 1]))
             : "r"(lane_row + 48));
-        unsigned int ring_pk_0[14];
+        alignas(8) unsigned int ring_pk_0[14];
         unsigned int lane_row_0 = sa__1_0 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_0[(0) + 1]))
@@ -555,7 +555,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_0[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_0[(12) + 1]))
             : "r"(lane_row_0 + 48));
-        float dots_p[4];
+        alignas(8) float dots_p[4];
         float _shfl_xor_sync_43 = __shfl_xor_sync(0xFFFFFFFF, c_7, 1);
         float s_8;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_8) : "f"(c_7), "f"(_shfl_xor_sync_43));
@@ -720,7 +720,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_60) : "r"(ring_pk_0[13]), "r"(ring_pk[13]), "f"(dots_p[0]));
         dots_p[0] = _dot_60;
-        unsigned int ring_pk_1[14];
+        alignas(8) unsigned int ring_pk_1[14];
         unsigned int lane_row_1 = sa__1_0 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_1[(0) + 1]))
@@ -907,7 +907,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_78) : "r"(ring_pk_1[13]), "r"(ring_pk[13]), "f"(dots_p[1]));
         dots_p[1] = _dot_78;
-        unsigned int ring_pk_2[14];
+        alignas(8) unsigned int ring_pk_2[14];
         unsigned int lane_row_2 = sa__1_0 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_2[(0) + 1]))
@@ -1094,7 +1094,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_96) : "r"(ring_pk_2[13]), "r"(ring_pk[13]), "f"(dots_p[2]));
         dots_p[2] = _dot_96;
-        unsigned int ring_pk_3[14];
+        alignas(8) unsigned int ring_pk_3[14];
         unsigned int lane_row_3 = sa__1_0 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_3[(0) + 1]))
@@ -1389,7 +1389,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         float c_16 = __fdiv_rn(c_15, _add_139);
         hist[18] = c_16;
         mbarrier_wait(ring_bar_addr + (st__1_1) * 8, 0);
-        unsigned int ring_pk_4[14];
+        alignas(8) unsigned int ring_pk_4[14];
         unsigned int lane_row_4 = sa__1_1 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_4[(0) + 1]))
@@ -1412,7 +1412,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_4[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_4[(12) + 1]))
             : "r"(lane_row_4 + 48));
-        unsigned int ring_pk_5[14];
+        alignas(8) unsigned int ring_pk_5[14];
         unsigned int lane_row_5 = sa__1_1 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_5[(0) + 1]))
@@ -1435,7 +1435,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_5[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_5[(12) + 1]))
             : "r"(lane_row_5 + 48));
-        float dots_p_0[4];
+        alignas(8) float dots_p_0[4];
         float _shfl_xor_sync_142 = __shfl_xor_sync(0xFFFFFFFF, c_16, 4);
         float s_17;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_17) : "f"(c_16), "f"(_shfl_xor_sync_142));
@@ -1600,7 +1600,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_159) : "r"(ring_pk_5[13]), "r"(ring_pk_4[13]), "f"(dots_p_0[0]));
         dots_p_0[0] = _dot_159;
-        unsigned int ring_pk_6[14];
+        alignas(8) unsigned int ring_pk_6[14];
         unsigned int lane_row_6 = sa__1_1 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_6[(0) + 1]))
@@ -1787,7 +1787,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_177) : "r"(ring_pk_6[13]), "r"(ring_pk_4[13]), "f"(dots_p_0[1]));
         dots_p_0[1] = _dot_177;
-        unsigned int ring_pk_7[14];
+        alignas(8) unsigned int ring_pk_7[14];
         unsigned int lane_row_7 = sa__1_1 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_7[(0) + 1]))
@@ -1974,7 +1974,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_195) : "r"(ring_pk_7[13]), "r"(ring_pk_4[13]), "f"(dots_p_0[2]));
         dots_p_0[2] = _dot_195;
-        unsigned int ring_pk_8[14];
+        alignas(8) unsigned int ring_pk_8[14];
         unsigned int lane_row_8 = sa__1_1 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_8[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_8[(0) + 1]))
@@ -2269,7 +2269,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         float c_25 = __fdiv_rn(c_24, _add_238);
         hist[27] = c_25;
         mbarrier_wait(ring_bar_addr + (st__1_0) * 8, 1);
-        unsigned int ring_pk_9[14];
+        alignas(8) unsigned int ring_pk_9[14];
         unsigned int lane_row_9 = sa__1_0 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_9[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_9[(0) + 1]))
@@ -2292,7 +2292,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_9[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_9[(12) + 1]))
             : "r"(lane_row_9 + 48));
-        unsigned int ring_pk_10[14];
+        alignas(8) unsigned int ring_pk_10[14];
         unsigned int lane_row_10 = sa__1_0 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_10[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_10[(0) + 1]))
@@ -2315,7 +2315,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_10[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_10[(12) + 1]))
             : "r"(lane_row_10 + 48));
-        float dots_p_1[4];
+        alignas(8) float dots_p_1[4];
         float _shfl_xor_sync_241 = __shfl_xor_sync(0xFFFFFFFF, c_25, 1);
         float s_26;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_26) : "f"(c_25), "f"(_shfl_xor_sync_241));
@@ -2480,7 +2480,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_258) : "r"(ring_pk_10[13]), "r"(ring_pk_9[13]), "f"(dots_p_1[0]));
         dots_p_1[0] = _dot_258;
-        unsigned int ring_pk_11[14];
+        alignas(8) unsigned int ring_pk_11[14];
         unsigned int lane_row_11 = sa__1_0 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_11[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_11[(0) + 1]))
@@ -2667,7 +2667,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_276) : "r"(ring_pk_11[13]), "r"(ring_pk_9[13]), "f"(dots_p_1[1]));
         dots_p_1[1] = _dot_276;
-        unsigned int ring_pk_12[14];
+        alignas(8) unsigned int ring_pk_12[14];
         unsigned int lane_row_12 = sa__1_0 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_12[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_12[(0) + 1]))
@@ -2854,7 +2854,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_294) : "r"(ring_pk_12[13]), "r"(ring_pk_9[13]), "f"(dots_p_1[2]));
         dots_p_1[2] = _dot_294;
-        unsigned int ring_pk_13[14];
+        alignas(8) unsigned int ring_pk_13[14];
         unsigned int lane_row_13 = sa__1_0 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_13[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_13[(0) + 1]))
@@ -3149,7 +3149,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         float c_34 = __fdiv_rn(c_33, _add_337);
         hist[36] = c_34;
         mbarrier_wait(ring_bar_addr + (st__1_1) * 8, 1);
-        unsigned int ring_pk_14[14];
+        alignas(8) unsigned int ring_pk_14[14];
         unsigned int lane_row_14 = sa__1_1 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_14[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_14[(0) + 1]))
@@ -3172,7 +3172,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_14[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_14[(12) + 1]))
             : "r"(lane_row_14 + 48));
-        unsigned int ring_pk_15[14];
+        alignas(8) unsigned int ring_pk_15[14];
         unsigned int lane_row_15 = sa__1_1 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_15[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_15[(0) + 1]))
@@ -3195,7 +3195,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_15[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_15[(12) + 1]))
             : "r"(lane_row_15 + 48));
-        float dots_p_2[4];
+        alignas(8) float dots_p_2[4];
         float _shfl_xor_sync_340 = __shfl_xor_sync(0xFFFFFFFF, c_34, 4);
         float s_35;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_35) : "f"(c_34), "f"(_shfl_xor_sync_340));
@@ -3360,7 +3360,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_357) : "r"(ring_pk_15[13]), "r"(ring_pk_14[13]), "f"(dots_p_2[0]));
         dots_p_2[0] = _dot_357;
-        unsigned int ring_pk_16[14];
+        alignas(8) unsigned int ring_pk_16[14];
         unsigned int lane_row_16 = sa__1_1 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_16[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_16[(0) + 1]))
@@ -3547,7 +3547,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_375) : "r"(ring_pk_16[13]), "r"(ring_pk_14[13]), "f"(dots_p_2[1]));
         dots_p_2[1] = _dot_375;
-        unsigned int ring_pk_17[14];
+        alignas(8) unsigned int ring_pk_17[14];
         unsigned int lane_row_17 = sa__1_1 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_17[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_17[(0) + 1]))
@@ -3734,7 +3734,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_393) : "r"(ring_pk_17[13]), "r"(ring_pk_14[13]), "f"(dots_p_2[2]));
         dots_p_2[2] = _dot_393;
-        unsigned int ring_pk_18[14];
+        alignas(8) unsigned int ring_pk_18[14];
         unsigned int lane_row_18 = sa__1_1 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_18[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_18[(0) + 1]))
@@ -4086,7 +4086,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm("sub.rn.f32 %0, %1, %2;" : "=f"(_sub_454) : "f"(g_3), "f"(_add_455));
         float g_4 = __fdiv_rn(_sub_454, v_4);
         mbarrier_wait(ring_bar_addr + (st__1_0) * 8, 0);
-        unsigned int ring_pk_19[14];
+        alignas(8) unsigned int ring_pk_19[14];
         unsigned int lane_row_19 = sa__1_0 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_19[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_19[(0) + 1]))
@@ -4109,7 +4109,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_19[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_19[(12) + 1]))
             : "r"(lane_row_19 + 48));
-        unsigned int ring_pk_20[14];
+        alignas(8) unsigned int ring_pk_20[14];
         unsigned int lane_row_20 = sa__1_0 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_20[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_20[(0) + 1]))
@@ -4132,7 +4132,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_20[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_20[(12) + 1]))
             : "r"(lane_row_20 + 48));
-        float dots_p_3[4];
+        alignas(8) float dots_p_3[4];
         float _shfl_xor_sync_457 = __shfl_xor_sync(0xFFFFFFFF, hist[32], 4);
         float s_44;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_44) : "f"(hist[32]), "f"(_shfl_xor_sync_457));
@@ -4306,7 +4306,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_477) : "r"(ring_pk_20[13]), "r"(ring_pk_19[13]), "f"(dots_p_3[0]));
         dots_p_3[0] = _dot_477;
-        unsigned int ring_pk_21[14];
+        alignas(8) unsigned int ring_pk_21[14];
         unsigned int lane_row_21 = sa__1_0 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_21[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_21[(0) + 1]))
@@ -4502,7 +4502,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_498) : "r"(ring_pk_21[13]), "r"(ring_pk_19[13]), "f"(dots_p_3[1]));
         dots_p_3[1] = _dot_498;
-        unsigned int ring_pk_22[14];
+        alignas(8) unsigned int ring_pk_22[14];
         unsigned int lane_row_22 = sa__1_0 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_22[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_22[(0) + 1]))
@@ -4698,7 +4698,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_519) : "r"(ring_pk_22[13]), "r"(ring_pk_19[13]), "f"(dots_p_3[2]));
         dots_p_3[2] = _dot_519;
-        unsigned int ring_pk_23[14];
+        alignas(8) unsigned int ring_pk_23[14];
         unsigned int lane_row_23 = sa__1_0 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_23[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_23[(0) + 1]))
@@ -5047,7 +5047,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm("sub.rn.f32 %0, %1, %2;" : "=f"(_sub_580) : "f"(g_12), "f"(_add_581));
         float g_13 = __fdiv_rn(_sub_580, v_13);
         mbarrier_wait(ring_bar_addr + (st__1_1) * 8, 0);
-        unsigned int ring_pk_24[14];
+        alignas(8) unsigned int ring_pk_24[14];
         unsigned int lane_row_24 = sa__1_1 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_24[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_24[(0) + 1]))
@@ -5070,7 +5070,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_24[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_24[(12) + 1]))
             : "r"(lane_row_24 + 48));
-        unsigned int ring_pk_25[14];
+        alignas(8) unsigned int ring_pk_25[14];
         unsigned int lane_row_25 = sa__1_1 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_25[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_25[(0) + 1]))
@@ -5093,7 +5093,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_25[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_25[(12) + 1]))
             : "r"(lane_row_25 + 48));
-        float dots_p_4[4];
+        alignas(8) float dots_p_4[4];
         float _shfl_xor_sync_583 = __shfl_xor_sync(0xFFFFFFFF, hist[23], 1);
         float s_53;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_53) : "f"(hist[23]), "f"(_shfl_xor_sync_583));
@@ -5267,7 +5267,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_603) : "r"(ring_pk_25[13]), "r"(ring_pk_24[13]), "f"(dots_p_4[0]));
         dots_p_4[0] = _dot_603;
-        unsigned int ring_pk_26[14];
+        alignas(8) unsigned int ring_pk_26[14];
         unsigned int lane_row_26 = sa__1_1 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_26[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_26[(0) + 1]))
@@ -5463,7 +5463,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_624) : "r"(ring_pk_26[13]), "r"(ring_pk_24[13]), "f"(dots_p_4[1]));
         dots_p_4[1] = _dot_624;
-        unsigned int ring_pk_27[14];
+        alignas(8) unsigned int ring_pk_27[14];
         unsigned int lane_row_27 = sa__1_1 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_27[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_27[(0) + 1]))
@@ -5659,7 +5659,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_645) : "r"(ring_pk_27[13]), "r"(ring_pk_24[13]), "f"(dots_p_4[2]));
         dots_p_4[2] = _dot_645;
-        unsigned int ring_pk_28[14];
+        alignas(8) unsigned int ring_pk_28[14];
         unsigned int lane_row_28 = sa__1_1 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_28[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_28[(0) + 1]))
@@ -6008,7 +6008,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm("sub.rn.f32 %0, %1, %2;" : "=f"(_sub_706) : "f"(g_21), "f"(_add_707));
         float g_22 = __fdiv_rn(_sub_706, v_22);
         mbarrier_wait(ring_bar_addr + (st__1_0) * 8, 1);
-        unsigned int ring_pk_29[14];
+        alignas(8) unsigned int ring_pk_29[14];
         unsigned int lane_row_29 = sa__1_0 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_29[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_29[(0) + 1]))
@@ -6031,7 +6031,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_29[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_29[(12) + 1]))
             : "r"(lane_row_29 + 48));
-        unsigned int ring_pk_30[14];
+        alignas(8) unsigned int ring_pk_30[14];
         unsigned int lane_row_30 = sa__1_0 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_30[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_30[(0) + 1]))
@@ -6054,7 +6054,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_30[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_30[(12) + 1]))
             : "r"(lane_row_30 + 48));
-        float dots_p_5[4];
+        alignas(8) float dots_p_5[4];
         float _shfl_xor_sync_709 = __shfl_xor_sync(0xFFFFFFFF, hist[14], 4);
         float s_62;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_62) : "f"(hist[14]), "f"(_shfl_xor_sync_709));
@@ -6228,7 +6228,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_729) : "r"(ring_pk_30[13]), "r"(ring_pk_29[13]), "f"(dots_p_5[0]));
         dots_p_5[0] = _dot_729;
-        unsigned int ring_pk_31[14];
+        alignas(8) unsigned int ring_pk_31[14];
         unsigned int lane_row_31 = sa__1_0 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_31[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_31[(0) + 1]))
@@ -6424,7 +6424,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_750) : "r"(ring_pk_31[13]), "r"(ring_pk_29[13]), "f"(dots_p_5[1]));
         dots_p_5[1] = _dot_750;
-        unsigned int ring_pk_32[14];
+        alignas(8) unsigned int ring_pk_32[14];
         unsigned int lane_row_32 = sa__1_0 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_32[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_32[(0) + 1]))
@@ -6620,7 +6620,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_771) : "r"(ring_pk_32[13]), "r"(ring_pk_29[13]), "f"(dots_p_5[2]));
         dots_p_5[2] = _dot_771;
-        unsigned int ring_pk_33[14];
+        alignas(8) unsigned int ring_pk_33[14];
         unsigned int lane_row_33 = sa__1_0 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_33[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_33[(0) + 1]))
@@ -6969,7 +6969,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm("sub.rn.f32 %0, %1, %2;" : "=f"(_sub_832) : "f"(g_30), "f"(_add_833));
         float g_31 = __fdiv_rn(_sub_832, v_31);
         mbarrier_wait(ring_bar_addr + (st__1_1) * 8, 1);
-        unsigned int ring_pk_34[14];
+        alignas(8) unsigned int ring_pk_34[14];
         unsigned int lane_row_34 = sa__1_1 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_34[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_34[(0) + 1]))
@@ -6992,7 +6992,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_34[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_34[(12) + 1]))
             : "r"(lane_row_34 + 48));
-        unsigned int ring_pk_35[14];
+        alignas(8) unsigned int ring_pk_35[14];
         unsigned int lane_row_35 = sa__1_1 + 1792 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_35[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_35[(0) + 1]))
@@ -7015,7 +7015,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_35[12])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_35[(12) + 1]))
             : "r"(lane_row_35 + 48));
-        float dots_p_6[4];
+        alignas(8) float dots_p_6[4];
         float _shfl_xor_sync_835 = __shfl_xor_sync(0xFFFFFFFF, hist[5], 1);
         float s_71;
         asm("add.rn.f32 %0, %1, %2;" : "=f"(s_71) : "f"(hist[5]), "f"(_shfl_xor_sync_835));
@@ -7189,7 +7189,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_855) : "r"(ring_pk_35[13]), "r"(ring_pk_34[13]), "f"(dots_p_6[0]));
         dots_p_6[0] = _dot_855;
-        unsigned int ring_pk_36[14];
+        alignas(8) unsigned int ring_pk_36[14];
         unsigned int lane_row_36 = sa__1_1 + 3584 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_36[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_36[(0) + 1]))
@@ -7385,7 +7385,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_876) : "r"(ring_pk_36[13]), "r"(ring_pk_34[13]), "f"(dots_p_6[1]));
         dots_p_6[1] = _dot_876;
-        unsigned int ring_pk_37[14];
+        alignas(8) unsigned int ring_pk_37[14];
         unsigned int lane_row_37 = sa__1_1 + 5376 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_37[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_37[(0) + 1]))
@@ -7581,7 +7581,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
             "}\n"
             : "=f"(_dot_897) : "r"(ring_pk_37[13]), "r"(ring_pk_34[13]), "f"(dots_p_6[2]));
         dots_p_6[2] = _dot_897;
-        unsigned int ring_pk_38[14];
+        alignas(8) unsigned int ring_pk_38[14];
         unsigned int lane_row_38 = sa__1_1 + 7168 + lane32;
         asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
             : "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_38[0])), "=r"(*reinterpret_cast<uint32_t*>(&ring_pk_38[(0) + 1]))
@@ -7975,7 +7975,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
     __syncthreads();
     if (warp_0 == 0) {
         long long prow = (long long)bid * 32ll;
-        float o[2];
+        alignas(8) float o[2];
         #pragma unroll
         for (int e_1 = 0; e_1 < 2; e_1++) {
             o[e_1] = 0.0f;
@@ -7998,7 +7998,7 @@ kernel_cake_mhc_train_bwd_token__dot_ao8_l2l__h7168(__nv_bfloat16* __restrict__ 
         if (lane_1 < 3) {
             int glo = ((lane_1 < 2) ? lane_1 * 4 : 8);
             int ghi = ((lane_1 < 2) ? lane_1 * 4 + 4 : 24);
-            float ga[1];
+            alignas(8) float ga[1];
             ga[0] = 0.0f;
             #pragma unroll 1
             for (int mrow = glo; mrow < ghi; mrow++) {

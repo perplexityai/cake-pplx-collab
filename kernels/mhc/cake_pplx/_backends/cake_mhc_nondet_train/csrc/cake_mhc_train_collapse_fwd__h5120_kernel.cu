@@ -104,7 +104,7 @@ kernel_cake_mhc_train_collapse_fwd__h5120(__nv_bfloat16* __restrict__ x, float* 
             long long colb = (long long)(part * 1024) + col0;
             long long xbase = row64 * 20480ll + colb;
             long long ubase = row64 * 5120ll + colb;
-            float cache[32];
+            alignas(8) float cache[32];
             #pragma unroll
             for (int s = 0; s < 4; s++) {
                 #pragma unroll
@@ -126,7 +126,7 @@ kernel_cake_mhc_train_collapse_fwd__h5120(__nv_bfloat16* __restrict__ x, float* 
                     }
                 }
             }
-            float pre[4];
+            alignas(8) float pre[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(pre_in + row64 * 4ll + 0);
                 pre[0 + 0] = _v4.x;
@@ -136,7 +136,7 @@ kernel_cake_mhc_train_collapse_fwd__h5120(__nv_bfloat16* __restrict__ x, float* 
             }
             #pragma unroll
             for (int v_1 = 0; v_1 < 1; v_1++) {
-                unsigned int uw[4];
+                alignas(8) unsigned int uw[4];
                 #pragma unroll
                 for (int k = 0; k < 4; k++) {
                     float _fma_4;

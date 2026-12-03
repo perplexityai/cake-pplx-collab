@@ -105,7 +105,9 @@ REPO = Path(__file__).resolve().parents[2]
 SEED = 2032
 BF16 = torch.bfloat16
 # The zero prefix every backward workspace starts with: the ticket region and the column slab's arrival counts (zero
-# again after every completed launch).
+# again after every completed launch but arrival-count word 127, where the column slab that counts its units there
+# (program key with "_srs": GB300 at hidden 7168 from 385 to 512 tokens) leaves the unit count of its launch until the
+# fn split of the next such call stores 0 there; this module checks the prefix at token counts outside that band).
 ZERO_PREFIX_BYTES = 4 * (loader.TICKET_WORDS + loader.SLAB_CNT_WORDS)
 _OUTPUTS = ("dX", "dfn", "dscale", "dbase")
 _LEAVES = ("X", "fn", "scale", "base")

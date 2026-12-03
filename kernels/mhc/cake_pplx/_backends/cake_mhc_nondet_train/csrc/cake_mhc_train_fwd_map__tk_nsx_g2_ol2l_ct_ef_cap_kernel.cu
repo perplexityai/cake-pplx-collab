@@ -288,7 +288,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
             unsigned int _phase_a_empty = 1;
             if (elect_sync()) {
                 unsigned int limit = (unsigned int)(units_1 + num_bids - 1);
-                unsigned int fdv[1];
+                alignas(8) unsigned int fdv[1];
                 asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&fdv[0])) : "r"(tk_f_addr) : "memory");
                 unsigned int drawn = fdv[0];
                 unsigned int c_grid = (unsigned int)num_bids;
@@ -452,7 +452,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
             if (elect_sync()) {
                 while (1) {
                     mbarrier_wait(tk_full_addr + (mk_stage) * 8, _phase_tk_full);
-                    unsigned int tv[1];
+                    alignas(8) unsigned int tv[1];
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tv[0])) : "r"(tk_s_addr + mk_stage * 4) : "memory");
                     asm volatile("tcgen05.fence::before_thread_sync;");
                     mbarrier_arrive(tk_empty_addr + (mk_stage) * 8);
@@ -696,7 +696,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
             while (1) {
                 mbarrier_wait_plain_nonuniform(tk_full_addr + (rk_stage) * 8, _phase_tk_full_1);
                 __syncwarp();
-                unsigned int tv_1[1];
+                alignas(8) unsigned int tv_1[1];
                 asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tv_1[0])) : "r"(tk_s_addr + rk_stage * 4) : "memory");
                 int w_2 = (int)tv_1[0];
                 mbarrier_arrive(tk_empty_addr + (rk_stage) * 8);
@@ -707,8 +707,8 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
                 }
                 int m_1 = w_2 >> log2_pk;
                 int kappa_1 = w_2 - (m_1 << log2_pk);
-                float acc[24];
-                float qsum[1];
+                alignas(8) float acc[24];
+                alignas(8) float qsum[1];
                 #pragma unroll
                 for (int n = 0; n < 24; n++) {
                     acc[n] = 0.0f;
@@ -721,14 +721,14 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
                     mbarrier_wait_plain_nonuniform(a_full_addr + (r_stage) * 8, _phase_a_full_1);
                     __syncwarp();
                     unsigned int a_base = a_s_addr + r_stage * 28672;
-                    unsigned int words[32];
+                    alignas(8) unsigned int words[32];
                     #pragma unroll
                     for (int c = 0; c < 8; c++) {
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&words[4 * c])), "=r"(*reinterpret_cast<uint32_t*>(&words[(4 * c) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&words[(4 * c) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&words[(4 * c) + 3]))
                             : "r"((a_base + (unsigned int)(row * 128 + c * 16 ^ (row * 128 + c * 16 >> 7 & 7) << 4))) : "memory");
                     }
-                    float part[2];
+                    alignas(8) float part[2];
                     #pragma unroll
                     for (int h = 0; h < 2; h++) {
                         part[h] = 0.0f;
@@ -758,7 +758,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
                         mbarrier_wait_plain_nonuniform(big_full_addr + (rc_stage) * 8, _phase_big_full);
                         __syncwarp();
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _tmem_load_0[32];
+                        alignas(8) float _tmem_load_0[32];
                         asm volatile(
                             "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                             " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -782,7 +782,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
                 mbarrier_wait_plain_nonuniform(small_full_addr, _phase_small_full);
                 __syncwarp();
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                float _tmem_load_1[32];
+                alignas(8) float _tmem_load_1[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -800,7 +800,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
                     asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_3) : "f"(acc[n_2]), "f"(_tmem_load_1[n_2]));
                     acc[n_2] = _add_3;
                 }
-                float out[24];
+                alignas(8) float out[24];
                 #pragma unroll
                 for (int n_3 = 0; n_3 < 24; n_3++) {
                     out[n_3] = acc[n_3];
