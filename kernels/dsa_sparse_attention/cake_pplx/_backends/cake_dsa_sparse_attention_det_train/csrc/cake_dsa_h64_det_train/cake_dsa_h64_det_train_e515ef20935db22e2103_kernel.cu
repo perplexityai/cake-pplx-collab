@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -91,7 +91,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
         if (token == 0 && lane_1 == 0) {
             det_globals[10] = (unsigned int)packed;
         }
-        float scales[3];
+        alignas(8) float scales[3];
         int bits_w_0 = 40;
         float a_max = __uint_as_float(det_globals[0]);
         float b_max = __uint_as_float(det_globals[1]);
@@ -123,7 +123,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
         int _min_4 = ((_max_5) < (127) ? (_max_5) : (127));
         exponent_1 = _min_4;
         scales[2] = __uint_as_float((unsigned int)(bits_w_2 - 1 - exponent_1 + 127) << 23);
-        float terms[4];
+        alignas(8) float terms[4];
         terms[0] = qstat[(long long)token * (long long)qstat_stride];
         terms[1] = qstat[(long long)token * (long long)qstat_stride + 1ll];
         terms[2] = qstat[(long long)token * (long long)qstat_stride + 2ll];
@@ -139,7 +139,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
         #pragma unroll 1
         for (int blk = 0; blk < (active + 127) / 128; blk++) {
             int pos = blk * 128 + lane_1 * 4;
-            int keys[4];
+            alignas(8) int keys[4];
             if (aligned4 != 0 && pos + 4 <= active) {
                 {
                     const int4* _ivptr_8 = reinterpret_cast<const int4*>(indices + (row_base + (long long)pos) + 0);

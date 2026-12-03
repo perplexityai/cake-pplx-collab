@@ -100,12 +100,17 @@ limitations under the License.
 #   27-bit count with 10-bit terms, :func:`_pack27_order`), chosen from the
 #   shapes.  On sm_100a and sm_103a the NoPE program's row bound runs its
 #   pipelined build (two 128-slot blocks in flight, the same words,
-#   :func:`_nope_pipe_order`), chosen from the device's architecture.
+#   :func:`_nope_pipe_order`), chosen from the device's architecture.  Above 64
+#   heads, while ``T * topk < 2 ** 26``, the RoPE program runs the shared-grid
+#   build in place of the pack build: one bound for both parts, a pair's term
+#   the larger of its latent and rope terms (:func:`_shared_order`, see "Query
+#   heads" below).
 # * ``bwd_grid``: per destination row the grid exponents ``e = ceil(log2 B_row)
 #   - 30 - L`` (``L`` = :data:`GRID_SHIFT`), latent and rope, and the counter
 #   skip threshold ``2 ** t`` with ``t = 30 - ceil(log2 N)`` (packed into the
 #   latent grid word); it zeroes the accumulator rows and counters of every
-#   touched row (a row no pair touches is never read).
+#   touched row (a row no pair touches is never read).  Its shared-grid build
+#   gives the latent and rope words the exponent of the one shared bound.
 # * ``bwd_main``: dQ, and every pair's dK / dV contribution ``x`` added as
 #   ``n = rni(x * 2 ** -e)`` with ``red.add.s32`` into the int32 accumulator of
 #   its destination row, plus per row overflow counters that certify that no
@@ -131,7 +136,8 @@ limitations under the License.
 #
 # Query heads.  Every kernel of the program computes 64 query heads (``NUM_HEADS``) of a token per work item.  A
 # RoPE call over ``H`` = 96 or 128 heads runs the head-count builds of ``cake_jit.HEAD_COUNT_STAGES`` in place of
-# five stages; a 64-head call launches what it launched before (the same stages, grids and arguments):
+# five stages and, while ``T * topk < 2 ** 26``, the shared-grid builds of ``cake_jit.SHARED_STAGES`` in place of
+# two more; a 64-head call launches what it launched before (the same stages, grids and arguments):
 #
 # * ``fwd_h128`` in place of ``fwd``: the non-deterministic package's single-pass forward, every head of a token in
 #   one ``(2, 1, 1)`` cluster, ``out`` / ``lse`` / ``o_lo`` written at ``t * H + h`` (``num_queries = T`` tokens,
@@ -152,8 +158,13 @@ limitations under the License.
 #   counters certify the int32 range as at 64 heads.  A key-range-pass backward compacts every token's keys per
 #   pass as at 64 heads (token space) and keeps one dQ partial block (36,864 FP32) per item, ``2 T`` blocks; the
 #   policy plans one pass above 64 heads, so only ``key_passes`` runs it (:func:`plan_key_passes`).
-# * The key norms, the row bound and its grid (over ``T * topk`` pair slots: the pack27 rule reads ``T``), the redo
-#   preparation, the fold and the compaction run unchanged over the ``T`` tokens.
+# * ``bwd_bound_shared`` / ``bwd_grid_shared`` in place of ``bwd_bound`` / ``bwd_grid`` while ``T * topk < 2 ** 26``
+#   (:func:`_shared_order`): the row bound and its grid with one shared grid, a pair's bound term the larger of its
+#   latent and rope terms in one packed reduction (the pack build issues two), the latent and rope grid words one
+#   exponent.  The same arguments, grids and words as the pack builds.  At ``2 ** 26 <= T * topk < 2 ** 27`` the pack27
+#   builds run as at 64 heads.
+# * The key norms, the row bound and its grid (over ``T * topk`` pair slots: the pack27 and shared rules read ``T``),
+#   the redo preparation, the fold and the compaction run over the ``T`` tokens.
 #
 # The accumulator is an integer sum whatever the grid and the window order, so dK / dV repeat bit for bit as at 64
 # heads.  The storage plan below scales with ``H``: ``o_lo`` and dQ hold ``H`` KiB per token, ``delta`` ``4 H`` B.
@@ -588,6 +599,25 @@ def _pack27_order(order: tuple, program: str, num_queries: int, topk: int) -> tu
     if not all(stage in cake_jit.registered_stages(program) for stage in swap.values()):
         return order
     return tuple(swap.get(key, key) if isinstance(key, str) else key for key in order)
+
+
+def _shared_order(
+    order: tuple, program: str, num_queries: int, topk: int, arch: str | None
+) -> tuple:
+    """``order`` with the shared-grid builds of the row bound and its grid (``cake_jit.SHARED_STAGES``) in place of
+    the pack builds when the backward has ``num_queries * topk < 2 ** 26`` pair slots (where the pack builds pack the
+    count) and ``program``'s record registers them for ``arch``: the shapes alone choose.  The planner applies it above
+    64 query heads only, so a 64-head backward launches the stages it launched before."""
+    if program != cake_jit.PROGRAM or int(num_queries) * int(topk) >= (1 << 26):
+        return order
+    shared = cake_jit.SHARED_STAGES
+    registered = cake_jit.registered_stages(program)
+    if not all(
+        stage in registered and arch in cake_jit.stage_arches(stage, program)
+        for stage in shared.values()
+    ):
+        return order
+    return tuple(shared.get(key, key) if isinstance(key, str) else key for key in order)
 
 
 def _nope_pipe_order(order: tuple, program: str, arch: Optional[str]) -> tuple:
@@ -1911,7 +1941,7 @@ def accumulate_stages(stages, program: str, accumulate: bool) -> list:
 
 
 # Per-architecture grids of the stages whose CTA covers a per-architecture count of rows: the row grids
-# (``ROWS[arch]`` destination rows per CTA, the pack27 build too) and the key norms (``UNITS[arch]`` units per CTA)
+# (``ROWS[arch]`` rows per CTA, the pack27 and shared builds too) and the key norms (``UNITS[arch]`` units per CTA)
 # of the sm_107a builds.  sm_100a and sm_103a build the warp-per-row row grid and the shipped two-unit key norm and
 # keep the generated rules (``ceil(num_dst / 8)``, ``ceil(max(num_kv, num_queries, num_dst) / 16)``), as does every
 # other (stage, arch).
@@ -1922,7 +1952,10 @@ _UNITS_PER_CTA = {"sm_107a": 32}
 def _arch_grid(stage: str, arch: str, scalars: dict) -> Optional[tuple[int, int, int]]:
     base = stage.removeprefix("nope_")
     num_dst = scalars.get("num_dst", scalars["num_kv"])
-    if base in ("bwd_grid", "bwd_grid_pack27") and arch in _ROWS_PER_CTA:
+    if (
+        base in ("bwd_grid", "bwd_grid_pack27", "bwd_grid_shared")
+        and arch in _ROWS_PER_CTA
+    ):
         return (max(1, -(-int(num_dst) // _ROWS_PER_CTA[arch])), 1, 1)
     if base == "bwd_norm" and arch in _UNITS_PER_CTA:
         units = max(int(scalars["num_kv"]), int(scalars["num_queries"]), int(num_dst))
@@ -2427,6 +2460,11 @@ def _plan(
                 for key in stage_list
             ]
         backward_order = _pack27_order(tuple(stage_list), cake_jit.PROGRAM, T, topk)
+        if swap:
+            # above 64 heads: the shared-grid row bound and grid where the pack builds pack
+            backward_order = _shared_order(
+                backward_order, cake_jit.PROGRAM, T, topk, arch
+            )
         for key in backward_order:
             stage = key[0] if isinstance(key, tuple) else key
             if stage in entries:
@@ -2804,7 +2842,8 @@ class DSATrainRunner:
     # Host flag of an ``"o_lo"`` runner: ``o_lo`` holds the residual of the last ``forward()``.
     o_lo_fresh: bool = field(default=False, repr=False)
     # The binding's query head count ``H`` (``SUPPORTED_HEADS``); above 64 heads ``forward_stages`` is
-    # ``("fwd_h128",)`` and the backward launches the head-count builds (see "Query heads" above).
+    # ``("fwd_h128",)`` and the backward launches the head-count builds and, while ``T * topk < 2 ** 26``, the
+    # shared-grid row bound and grid (see "Query heads" above).
     num_heads: int = NUM_HEADS
 
     @property

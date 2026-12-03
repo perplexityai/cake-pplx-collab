@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -127,7 +127,7 @@ kernel_cake_dsa_h64_det_train_f4ebce39fc25de804572(unsigned long long* __restric
                     redo_rows[(int)slot] = row;
                 }
             }
-            int zero4[4];
+            alignas(8) int zero4[4];
             zero4[0] = 0;
             zero4[1] = 0;
             zero4[2] = 0;

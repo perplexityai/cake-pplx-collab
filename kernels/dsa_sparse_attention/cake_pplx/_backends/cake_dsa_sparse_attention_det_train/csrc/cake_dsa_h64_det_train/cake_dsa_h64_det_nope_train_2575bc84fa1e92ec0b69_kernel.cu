@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -117,7 +117,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
             float sq = 0.0f;
             float dmax = 0.0f;
             float qmax = 0.0f;
-            float _vec_load_0[8];
+            alignas(8) float _vec_load_0[8];
             {
                 const uint4* _vptr_0 = reinterpret_cast<const uint4*>(dout + gbase + 0);
                 uint4 _vld_0[1];
@@ -132,7 +132,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
                     }
                 }
             }
-            float _vec_load_6_0[8];
+            alignas(8) float _vec_load_6_0[8];
             {
                 const uint4* _vptr_1 = reinterpret_cast<const uint4*>(out + base + 0);
                 uint4 _vld_1[1];
@@ -147,7 +147,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
                     }
                 }
             }
-            float _vec_load_7_0[8];
+            alignas(8) float _vec_load_7_0[8];
             {
                 const uint4* _vptr_2 = reinterpret_cast<const uint4*>(o_lo + base + 0);
                 uint4 _vld_2[1];
@@ -162,7 +162,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
                     }
                 }
             }
-            float q8_0[8];
+            alignas(8) float q8_0[8];
             {
                 const uint4* _vptr_3 = reinterpret_cast<const uint4*>(q_latent + qbase + 0);
                 uint4 _vld_3[1];
@@ -273,7 +273,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
             float _max_34;
             asm("max.NaN.f32 %0, %1, %2;" : "=f"(_max_34) : "f"(qmax), "f"(_abs_35));
             qmax = _max_34;
-            float _vec_load_1[8];
+            alignas(8) float _vec_load_1[8];
             {
                 const uint4* _vptr_36 = reinterpret_cast<const uint4*>(dout + (gbase + 8ll) + 0);
                 uint4 _vld_36[1];
@@ -288,7 +288,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
                     }
                 }
             }
-            float _vec_load_6_1[8];
+            alignas(8) float _vec_load_6_1[8];
             {
                 const uint4* _vptr_37 = reinterpret_cast<const uint4*>(out + (base + 8ll) + 0);
                 uint4 _vld_37[1];
@@ -303,7 +303,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
                     }
                 }
             }
-            float _vec_load_7_1[8];
+            alignas(8) float _vec_load_7_1[8];
             {
                 const uint4* _vptr_38 = reinterpret_cast<const uint4*>(o_lo + (base + 8ll) + 0);
                 uint4 _vld_38[1];
@@ -318,7 +318,7 @@ kernel_cake_dsa_h64_det_nope_train_2575bc84fa1e92ec0b69(__nv_bfloat16* __restric
                     }
                 }
             }
-            float q8_1[8];
+            alignas(8) float q8_1[8];
             {
                 const uint4* _vptr_39 = reinterpret_cast<const uint4*>(q_latent + (qbase + 8ll) + 0);
                 uint4 _vld_39[1];

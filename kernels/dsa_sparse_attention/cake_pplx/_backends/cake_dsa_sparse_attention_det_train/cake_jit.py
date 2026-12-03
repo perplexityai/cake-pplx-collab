@@ -68,6 +68,8 @@ MODULES: dict[str, dict[str, Any]] = {
             "bwd_grid_pack27",
             "bwd_redo_prep_fold",
             "bwd_fold_list",
+            "bwd_bound_shared",
+            "bwd_grid_shared",
             "fwd_scan",
             "fwd_h128",
             "bwd_delta_heads",
@@ -263,6 +265,28 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "bwd_fold_list": {
             "library": "cake_dsa_h64_det_train_d3c5c3176a48d8e07ed4",
+            "ffi_entry": "run",
+            "launch": {
+                "block": [256, 1, 1],
+                "cluster": [1, 1, 1],
+                "cooperative": False,
+                "dynamic_smem_bytes": 0,
+                "use_pdl": False,
+            },
+        },
+        "bwd_bound_shared": {
+            "library": "cake_dsa_h64_det_train_71dfa73f9ac7250620b3",
+            "ffi_entry": "run",
+            "launch": {
+                "block": [256, 1, 1],
+                "cluster": [1, 1, 1],
+                "cooperative": False,
+                "dynamic_smem_bytes": 0,
+                "use_pdl": False,
+            },
+        },
+        "bwd_grid_shared": {
+            "library": "cake_dsa_h64_det_train_69e90e59b77a9a235819",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -721,7 +745,17 @@ NOPE_PIPE_STAGES = {
     "nope_bwd_bound_pack27": "nope_bwd_bound_pack27_pipe",
 }
 NOPE_PIPE_ARCHES = ("sm_100a", "sm_103a")
-_ROPE_ALTERNATES = tuple(PACK27_STAGES.values()) + tuple(ACCUMULATE_STAGES.values())
+# The RoPE row bound and its grid with one shared grid (``pack`` + ``shared``): a pair's bound term is the larger of
+# its latent and rope terms, one packed reduction per pair where the pack build issues two, and the grid gives the
+# latent and rope grid words one exponent.  A backward over more than 64 query heads (``HEAD_COUNT_STAGES``) of
+# ``num_queries * topk < 2 ** 26`` pair slots runs them in place of ``bwd_bound`` / ``bwd_grid`` when the record
+# registers them; a 64-head backward never does.  Same arguments, grids and words as the stages they replace.
+SHARED_STAGES = {"bwd_bound": "bwd_bound_shared", "bwd_grid": "bwd_grid_shared"}
+_ROPE_ALTERNATES = (
+    tuple(PACK27_STAGES.values())
+    + tuple(ACCUMULATE_STAGES.values())
+    + tuple(SHARED_STAGES.values())
+)
 _NOPE_ALTERNATES = (
     NOPE_PACK27_STAGES
     + tuple(NOPE_ACCUMULATE_STAGES.values())
@@ -751,7 +785,9 @@ NOPE_SINK_STAGES = (NOPE_SINK_FORWARD_STAGE, NOPE_DSINK_STAGE)
 # writes ``delta [T, H]`` and the bound terms over the token's H heads; the main kernel's head-window builds (main,
 # redo, key-range pass) run both 64-head windows of every token in one launch, ``2 T`` work items with the window
 # selector -1.  The other backward stages (key norms, row bound and grid over the T tokens, redo preparation, fold,
-# compaction) serve both head counts unchanged.  The record lists them after its other stages.
+# compaction) serve both head counts; above 64 heads the row bound and its grid run their shared-grid builds
+# (``SHARED_STAGES``) while ``num_queries * topk < 2 ** 26``.  The record lists the head-count builds after its other
+# stages.
 HEAD_COUNT_STAGES = {
     "fwd": "fwd_h128",
     "bwd_delta": "bwd_delta_heads",
