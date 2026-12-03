@@ -56,14 +56,19 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
 | 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
 | 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
+| 128, planes route, `q_split` 1 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
+| 128, planes route, one query tile | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
+| 128, planes route, `q_split` 2, 4 or 8 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
 
 Every variant takes any head count `H >= 1` (the same `H` for `q` and
 `k` / `v`) and query and key lengths that are positive multiples of 128 (the
 pair route: key lengths that are multiples of 256).  Without the mask `Sq`
 and `Skv` are independent; the causal mask needs `Sq == Skv`.
 
-A call takes the one-launch route when `cake_jit.fused_record` gives it a
-record: a call without the mask inside any piece of `FUSED_REGION[(arch, D)]`
+A call takes the planes route when `cake_jit.planes_variant` gives it a
+variant (see [Planes route](#planes-route)); the router reads that region
+first.  Any other call takes the one-launch route when `cake_jit.fused_record`
+gives it a record: a call without the mask inside any piece of `FUSED_REGION[(arch, D)]`
 in `cake_jit.py`, or a causal call inside any piece of
 `FUSED_CAUSAL_REGION[(arch, D)]`; inside a piece of
 `FUSED_LPT_REGION[(arch, D, causal)]` the record is `FUSED_LPT_OF[(D, causal)]`,
@@ -111,9 +116,9 @@ Grids are `(Sq / 128, H, B)` for `bwd_pre` and `bwd_post`,
 `Skv / 128` is even) and `(Sq / 128 + Skv / 128, H, B)` for `bwd_fused`.
 Numerics: FP32 accumulation for the scores, `dP`, `dK`, `dV`, `dQ` and the
 row sums; `P` and `dS` are rounded to BF16 only as MMA operands.  Every
-launch is a plain stream-ordered launch: nothing cooperative, no PDL.  A turn
-wait points only to an earlier ticket, so the main kernel finishes with any
-number of resident CTAs.
+launch but the planes route's postprocess (below) is a plain stream-ordered
+launch: nothing cooperative, no PDL.  A turn wait points only to an earlier
+ticket, so the main kernel finishes with any number of resident CTAs.
 
 On the three-kernel routes the three launches run in one host call: each
 variant has a host sequence library (`SEQUENCES` in `cake_jit.py`) whose
@@ -132,6 +137,59 @@ the main kernel starts (the preprocess clears it, and a complete main launch
 leaves it at 0).  A caller of `run_with_workspace` or of the stage launchers
 may reuse one pair for calls that run one after the other on a stream, but
 never shares one between two calls in flight at once.
+
+## Planes route
+
+A head-dimension 128 call without the mask, with a key length that is a
+multiple of 256, takes the planes route when `cake_jit.planes_variant` places
+`(B * H, Sq, Skv)` inside a piece of `DD_REGION[arch]` and its dQ planes fit
+`DD_WORKSPACE_CAP` (below).  Only `sm_103a` has pieces (measured on GB300);
+the records ship for the three architectures.  The variant
+`(128, False, True, "planes", S, W)` runs three kernels through its host
+sequence only (no stage launcher):
+
+| Stage | Kernel |
+|---|---|
+| `bwd_pre_dqplanes` | `dPsum` and `LSE_log2` as `bwd_pre`, and the 16 arrival words of each query tile in `dq_arrive` cleared |
+| `bwd_main_2cta_dqplanes[_qsplit<S>]` | one cluster of two CTAs per 256 keys and per query range (the query tiles walked in S ranges): each CTA pair stores its FP32 dQ partial of a query tile once into its own plane of `dq_part` and counts it in the tile's arrival words; dK and dV as on the pair route, or for S > 1 FP32 partials per range in `dk_part` and `dv_part` |
+| `bwd_post_dqplanes`, `_slice16`, `_qsplit<S>` | a 1-D grid of fold slices of W columns: waits until a tile's words reach the pair count `Np = Skv / 256`, writes `dq = bf16(softmax_scale * ((P_0 + P_1) + ... + P_{Np-1}))`, the planes added in pair order, and stores the words back to 0; for S > 1 it also folds the dK and dV partials in range order |
+
+`q_split` S (1, 2, 4 or 8; `cake_jit.planes_split`) and the slice width W
+(16 columns for one query tile, 32 otherwise) come from the shape and the
+architecture only, never from the SM count.  Each dQ element is one sum in
+one order, read only after all its planes are stored, so the bits repeat from
+run to run.
+
+The postprocess launches with PDL (programmatic dependent launch): it may
+start before the main kernel ends and fold the finished tiles on the SMs the
+main kernel leaves idle.  This changes the time only.  Its CTAs wait only for
+arrival words that resident or finished main CTAs signal, so the call
+finishes whatever else runs on the GPU.
+
+Workspace of one call, from the tvm-ffi environment allocator (PyTorch's
+caching allocator, on the current stream) or, without one, allocated by the
+backend and passed to `run_with_workspace`.  No buffer needs clearing:
+
+| Buffer | Type | Bytes |
+|---|---|---|
+| `dq_part` | FP32 | `2 * B * H * Sq * Skv` (`Skv / 256` planes of `B * H * Sq * D` elements) |
+| `dk_part`, `dv_part` (S > 1 only) | FP32 | `4 * S * B * H * Skv * D` each |
+| `lse_log2`, `dpsum` | FP32 | `4 * B * H * Sq` each |
+| `dq_arrive` | int32 | `64 * B * H * Sq / 128` |
+
+`DD_WORKSPACE_CAP` in `cake_jit.py` is 512 MiB (`2**29` bytes): a call whose
+`dq_part` would need more takes another route.  The planes are the price of a
+dQ without ordered adds: cuDNN's deterministic SDPA backward needs a
+workspace of about 16.8 MB at `B = 1`, `H = 1`, `Sq = 16384`, `Skv = 8192`,
+where the planes route takes 256 MiB of planes, 16 MiB of dK and dV partials
+(`q_split` 2), 128 KiB of row statistics and 8 KiB of arrival words.
+
+A `dq_arrive` buffer belongs to one call in flight: the preprocess clears it
+and the postprocess leaves every word at 0, so a caller of
+`run_with_workspace` may reuse one for calls that run one after the other on a
+stream, but never shares one between two calls in flight at once.  A CUDA
+graph that captures planes calls keeps the workspace of each captured call in
+its memory pool, the planes included, for as long as the graph lives.
 
 ## Determinism
 

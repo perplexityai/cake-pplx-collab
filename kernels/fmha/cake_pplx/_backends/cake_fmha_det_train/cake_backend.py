@@ -28,10 +28,10 @@ otherwise through the package's JIT build shim (``_cake_pplx_jit.py``) from the
 sources and flags of ``build.json``.
 
 A backward call runs one kernel on the one-launch route, else three.  A call
-that :func:`.cake_jit.fused_record` places in the region of its architecture
-and head dimension (``cake_jit.FUSED_REGION`` without the mask,
-``cake_jit.FUSED_CAUSAL_REGION`` with it, ``Sq == Skv``) takes the one-launch
-route: the ``bwd_fused`` kernel of its mask, on the grid
+off the planes route (below) that :func:`.cake_jit.fused_record` places in
+the region of its architecture and head dimension (``cake_jit.FUSED_REGION``
+without the mask, ``cake_jit.FUSED_CAUSAL_REGION`` with it, ``Sq == Skv``)
+takes the one-launch route: the ``bwd_fused`` kernel of its mask, on the grid
 ``(Sq / 128 + Skv / 128, H, B)``, whose first ``Sq / 128`` CTAs of a (head,
 batch) each write the dq of one query block and whose other CTAs each write dk
 and dv of one key block.  It makes ``lse * log2(e)`` and ``rowsum(out * dout)``
@@ -64,6 +64,29 @@ build that reads that order.  The kernel parameters, grids and workspace are
 the same on both three-kernel routes, but for the main kernel's last argument:
 the key-block count on the 1-CTA route, the pair count on the pair route.
 
+A head-dimension 128 call without the mask that :func:`.cake_jit.planes_variant`
+places in a piece of ``cake_jit.DD_REGION`` for its architecture (a key length
+that is a multiple of 256, at most ``cake_jit.DD_WORKSPACE_CAP`` bytes of
+planes) takes the planes route, read before the one-launch region.  Its
+``RECORD_OF`` variant ``(128, False, True, "planes", S, W)`` runs three
+kernels: ``bwd_pre_dqplanes`` (``lse_log2`` and ``dpsum`` as above, and the
+arrival words ``dq_arrive`` cleared); the 2-CTA main kernel's planes build of
+``q_split`` S, which stores each CTA pair's FP32 dQ partial of a query tile
+once into the pair's plane of ``dq_part`` and counts it in the tile's arrival
+words (for S > 1 it writes the FP32 partials ``dk_part`` and ``dv_part`` in
+place of ``dk`` and ``dv``); and the postprocess's planes build of fold
+slices of W columns, which adds a tile's planes in pair order once its words
+reach the pair count ``Skv / 256``, writes ``dq = bf16(softmax_scale *
+sum)`` and stores the words back to 0 (for S > 1 it also folds the partials
+into ``dk`` and ``dv``).  Its records launch only through the variant's host
+sequence, whose ``run`` takes ``lse_log2``, ``dpsum``, ``dq_part`` (FP32
+``[Skv / 256, B*H*Sq*D]``: ``2 * B * H * Sq * Skv`` bytes), ``dq_arrive``
+(int32, ``cake_jit.ARRIVE_WORDS * B * H * Sq / 128`` words) and, for S > 1,
+``dk_part`` and ``dv_part`` (FP32 ``[B * S, Skv, H, D]`` each) from the
+environment allocator; without one the backward allocates them and calls
+``run_with_workspace``.  A planes variant without a host sequence on the
+architecture is a ``RuntimeError``.
+
 The three-kernel backward runs the three launches in one host call: the library
 of the variant's host sequence compiles the three kernel units beside a host
 unit that launches them in order, with the arguments and grids of the stage
@@ -77,13 +100,20 @@ kernels with the same arguments, so their bits are the same.
 
 A ``dq_turn`` / ``dq_ticket`` pair belongs to one call in flight: it holds 0
 when the main kernel starts (the preprocess clears it, and a complete main
-launch leaves it at 0), so two calls in flight at once never share one.
+launch leaves it at 0), so two calls in flight at once never share one.  A
+``dq_arrive`` buffer of the planes route likewise belongs to one call in
+flight: the preprocess clears it and the postprocess leaves every word at 0.
 
-Every launch is a plain stream-ordered launch: nothing cooperative, no PDL, no
-co-residency requirement beyond the clusters of two CTAs of the pair route's
-main kernel, which the launch itself schedules together.  The main kernels'
-turn waits point only to earlier tickets, so any number of resident CTAs
-finishes.  Nothing here reads an environment variable, reads device memory or
+Every launch but the planes route's postprocess is a plain stream-ordered
+launch: nothing cooperative, no PDL, no co-residency requirement beyond the
+clusters of two CTAs of the 2-CTA main kernels, which the launch itself
+schedules together.  The main kernels' turn waits point only to earlier
+tickets, so any number of resident CTAs finishes.  The planes route's
+postprocess is a programmatic dependent launch (PDL) of its main kernel: it
+may start once every main CTA has started (each signals the dependent launch
+at its start) or ended, and its CTAs wait only for arrival words that main
+CTAs signal without waiting on anything outside their cluster, so it finishes
+too.  Nothing here reads an environment variable, reads device memory or
 synchronizes; grids, sections and buffer sizes come from tensor shapes and the
 device's SM count.
 
@@ -246,8 +276,9 @@ def _entry(name: str, arch: str) -> Any:
 @functools.cache
 def _sequence(variant: tuple[Any, ...], arch: str) -> Optional[tuple[Any, Any, Any]]:
     """``(library, run, run_with_workspace)`` of the host sequence of ``variant`` (a ``RECORD_OF`` key,
-    :func:`.cake_jit.variant`) built for ``arch`` (looked up once per process), or ``None`` when ``SEQUENCES`` has
-    none for the variant on ``arch``; the backward then launches through the stage launchers.
+    :func:`.cake_jit.variant`, or a planes variant of :func:`.cake_jit.planes_variant`) built for ``arch`` (looked up
+    once per process), or ``None`` when ``SEQUENCES`` has none for the variant on ``arch``; the backward then launches
+    through the stage launchers (a planes variant, whose records launch only here, raises ``RuntimeError``).
 
     The library compiles the variant's three kernel units beside one host unit.  ``run(q, k, v, out, lse, dout, dq,
     dk, dv, softmax_scale, softmax_scale_log2, det_wide_heads, det_wide_width, det_width)`` launches the records
@@ -257,7 +288,14 @@ def _sequence(variant: tuple[Any, ...], arch: str) -> Optional[tuple[Any, Any, A
     environment allocator is set, and raises the builtin ``MemoryError`` before any launch when an allocation fails.
     ``run_with_workspace(q, k, v, out, lse, dout, dq, dk, dv, lse_log2, dpsum, dq_accum, dq_turn, dq_ticket,
     softmax_scale, softmax_scale_log2, det_wide_heads, det_wide_width, det_width)`` takes the five buffers from the
-    caller.  The last three arguments are the main kernel's ticket sections (:func:`.cake_jit.det_sections`)."""
+    caller.  The last three arguments are the main kernel's ticket sections (:func:`.cake_jit.det_sections`).
+
+    A planes variant ``(128, False, True, "planes", S, W)`` takes no ticket sections and another workspace: ``run(q,
+    k, v, out, lse, dout, dq, dk, dv, softmax_scale, softmax_scale_log2)`` allocates ``lse_log2``, ``dpsum``,
+    ``dq_part``, ``dq_arrive`` and, for S > 1, ``dk_part`` and ``dv_part`` from the environment allocator (the same
+    ``False`` and ``MemoryError`` behaviour), and ``run_with_workspace(q, k, v, out, lse, dout, dq, dk, dv, lse_log2,
+    dpsum, dq_part, dq_arrive[, dk_part, dv_part], softmax_scale, softmax_scale_log2)`` takes them from the caller
+    (:func:`_planes_workspace`)."""
     found = cake_jit.SEQUENCES.get(variant)
     if found is None or arch not in found["arches"]:
         return None
@@ -300,7 +338,8 @@ def _uninitialized(shape: tuple[int, ...], dtype: torch.dtype, device: torch.dev
 
     Unlike ``torch.empty`` it is never filled under ``torch.use_deterministic_algorithms(True)`` (that mode may write
     NaN into every ``torch.empty`` result): the package's scratch buffers are written by its kernels before they are
-    read (the preprocess clears the accumulator, the turn words and the ticket)."""
+    read (the preprocess clears the accumulator, the turn words and the ticket, or on the planes route the arrival
+    words, whose planes and partials the main kernel writes)."""
     with torch.cuda.device(device):
         storage = torch.UntypedStorage(math.prod(shape) * dtype.itemsize, device=device)
     return torch.empty(0, dtype=dtype, device=device).set_(storage, 0, shape)
@@ -321,6 +360,32 @@ def _workspace(B: int, H: int, Sq: int, D: int, device: torch.device) -> tuple[t
         _uninitialized((B * H * Sq * D,), torch.float32, device),
         _uninitialized((turn_words(B, H, Sq),), torch.int32, device),
         _uninitialized((cake_jit.TICKET_WORDS,), torch.int32, device),
+    )
+
+
+def _planes_workspace(
+    B: int, H: int, Sq: int, Skv: int, D: int, S: int, device: torch.device
+) -> tuple[torch.Tensor, ...]:
+    """``(lse_log2, dpsum, dq_part, dq_arrive)`` of one call on the planes route of ``q_split`` ``S``, then for ``S``
+    above 1 ``(dk_part, dv_part)``: the workspace of the host sequence's ``run_with_workspace``, in its order,
+    uninitialized.  ``lse_log2`` and ``dpsum`` are FP32 ``[B*H, Sq]``, ``dq_part`` FP32 ``[Skv / 256, B*H*Sq*D]`` (one
+    plane per CTA pair of the main kernel: ``2 * B * H * Sq * Skv`` bytes at ``D = 128``), ``dq_arrive`` int32
+    ``cake_jit.ARRIVE_WORDS * B * H * (Sq / 128)`` words, ``dk_part`` and ``dv_part`` FP32 ``[B*S, Skv, H, D]``.  The
+    preprocess writes ``lse_log2`` and ``dpsum`` and clears the arrival words, the main kernel writes every element of
+    the planes and the partials once before the postprocess reads it, and the postprocess leaves every arrival word
+    at 0."""
+    buffers = (
+        _uninitialized((B * H, Sq), torch.float32, device),
+        _uninitialized((B * H, Sq), torch.float32, device),
+        _uninitialized((Skv // (2 * BLOCK), B * H * Sq * D), torch.float32, device),
+        _uninitialized((cake_jit.ARRIVE_WORDS * B * H * (Sq // BLOCK),), torch.int32, device),
+    )
+    if S == 1:
+        return buffers
+    return (
+        *buffers,
+        _uninitialized((B * S, Skv, H, D), torch.float32, device),
+        _uninitialized((B * S, Skv, H, D), torch.float32, device),
     )
 
 
@@ -792,7 +857,11 @@ def cake_fmha_det_train_backward(
     keys ``j <= i``) needs ``Sq == Skv``.  ``softmax_scale`` defaults to ``D ** -0.5`` and must be the forward's.
     Returns contiguous BF16 ``dq [B, Sq, H, D]``, ``dk`` and ``dv [B, Skv, H, D]`` on the operands' device.
 
-    A call inside the one-launch region (:func:`.cake_jit.fused_record`) runs one kernel; every other call runs three.
+    A call on the planes route (:func:`.cake_jit.planes_variant`, read first) runs three kernels with a transient
+    workspace from PyTorch's caching allocator: ``2 * B * H * Sq * Skv`` bytes of FP32 dQ planes (at most
+    ``cake_jit.DD_WORKSPACE_CAP``), for ``q_split`` above 1 two FP32 ``[B * q_split, Skv, H, D]`` partials of dK and
+    dV, and the row statistics and arrival words.  Any other call inside the one-launch region
+    (:func:`.cake_jit.fused_record`) runs one kernel; every other call runs three.
     For the same inputs, shape, mask and scale on one GPU architecture, with the same package version and build,
     ``dq``, ``dk`` and ``dv`` are bitwise identical from run to run.  Under
     ``torch.use_deterministic_algorithms(True)`` the call neither raises nor warns.  An empty batch returns empty
@@ -818,6 +887,27 @@ def cake_fmha_det_train_backward(
     dq = torch.empty(B, Sq, H, D, dtype=torch.bfloat16, device=device)
     dk = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=device)
     dv = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=device)
+    planes = cake_jit.planes_variant(arch, B, H, Sq, Skv, D, causal)
+    if planes is not None:
+        # The planes route, read before the one-launch route: its records launch only through the variant's host
+        # sequence.
+        sequence = _sequence(planes, arch)
+        if sequence is None:
+            raise RuntimeError(
+                f"the planes variant {planes} has no host sequence for {arch}; its records launch only through one"
+            )
+        _, run, run_with_workspace = sequence
+        scale_log2 = _fp32(scale * LOG2_E)
+        try:
+            done = run(q, k, v, out, lse, dout, dq, dk, dv, scale, scale_log2)
+        except MemoryError:
+            # The environment allocator failed, before any launch: the workspace is allocated here instead.
+            done = False
+        if not done:
+            # No tvm-ffi environment allocator, or it failed: the workspace is allocated here (S = planes[4]).
+            workspace = _planes_workspace(B, H, Sq, Skv, D, planes[4], device)
+            run_with_workspace(q, k, v, out, lse, dout, dq, dk, dv, *workspace, scale, scale_log2)
+        return dq, dk, dv
     fused = cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal)
     if fused is not None:
         # The one-launch route: one kernel writes dq, dk and dv; no workspace.
