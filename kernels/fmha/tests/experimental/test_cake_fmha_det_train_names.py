@@ -247,5 +247,7 @@ def test_the_records_are_the_nondet_records_without_the_split():
         if len(key) == 3:
             assert records == nondet.RECORD_OF[key], key
     assert det.FUSED_OF == nondet.FUSED_OF
-    assert det.FUSED_LPT_OF == nondet.FUSED_LPT_OF and det.FUSED_LPT_REGION == nondet.FUSED_LPT_REGION
+    assert det.FUSED_LPT_OF == nondet.FUSED_LPT_OF and set(det.FUSED_LPT_REGION) == set(nondet.FUSED_LPT_REGION)
+    # each piece list of the non-deterministic package is this package's, or None
+    assert all(nondet.FUSED_LPT_REGION[key] in (None, pieces) for key, pieces in det.FUSED_LPT_REGION.items())
     assert not any(name.startswith("QSPLIT") for name in vars(det)), [n for n in vars(det) if "QSPLIT" in n]

@@ -23,12 +23,15 @@ Without a device: the registry (the deterministic records of the preprocess and 
 plans with the turn words, the work ticket and the ticket sections; the postprocess and one-launch records of the
 non-deterministic package), the routing table and its host sequences, the route of a call (on ``sm_100a``
 ``variant`` and ``fused_record`` are the non-deterministic package's without its split route; on ``sm_103a`` and
-``sm_107a`` they give each call of a list measured on GB300 and on VR200 its measured route), the release bands of the
+``sm_107a`` they give each call of a list measured on GB300 and on VR200 its measured route; a call that both packages
+route to a one-launch record takes the same record in both), the release bands of the
 1-CTA main kernel by value and at their edges, the ticket sections (``det_sections``), the workspace sizes, the stage
 launchers' positional launch of every record (the FFI arguments and grid), the build manifest, and no environment read.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
-every variant and of the one-launch route; the bits of every route the same over twenty calls in one process and in a
+every variant and of the one-launch route, and on the shipped route of calls that take the longest-walk-first records
+on ``sm_103a`` (their bits also the same over twenty calls; two of them with the same plan and bits whatever SM count
+the backend reads); the bits of every route the same over twenty calls in one process and in a
 second process, through the host sequence, ``run_with_workspace`` and the stage launchers, on a side stream, in a
 CUDA-graph replay, under ``torch.use_deterministic_algorithms(True)``, with the caching allocator's blocks poisoned,
 with one caller-owned turn workspace reused (it reads 0 after every call), and while another stream keeps the GPU
@@ -599,13 +602,19 @@ SM103A_LPT: tuple[tuple[int, int, int, int, int, bool, str | None], ...] = (
 @pytest.mark.cpu_only
 def test_the_longest_walk_first_record_serves_its_pieces_only() -> None:
     """``fused_record`` gives ``FUSED_LPT_OF[(D, causal)]`` to a one-launch call inside a piece of
-    ``FUSED_LPT_REGION[(arch, D, causal)]`` and ``FUSED_OF[(D, causal)]`` to every other one-launch call; the
-    non-deterministic package holds the same records and pieces; ``sm_100a`` and ``sm_107a`` have no piece; and each
-    call of ``SM103A_LPT`` takes its record.  The pieces read the shapes only, so the record never depends on the SM
-    count."""
-    assert cake_jit.FUSED_LPT_REGION == nondet_jit.FUSED_LPT_REGION
+    ``FUSED_LPT_REGION[(arch, D, causal)]`` and ``FUSED_OF[(D, causal)]`` to every other one-launch call; each piece
+    list of the non-deterministic package is this package's or None; ``sm_100a`` and ``sm_107a`` have no piece; and
+    each call of ``SM103A_LPT`` takes its record.  The pieces read the shapes only, so the record never depends on the
+    SM count."""
+    assert set(nondet_jit.FUSED_LPT_REGION) == set(cake_jit.FUSED_LPT_REGION)
+    assert all(nondet_jit.FUSED_LPT_REGION[key] in (None, pieces) for key, pieces in cake_jit.FUSED_LPT_REGION.items())
     assert set(cake_jit.FUSED_LPT_REGION) == {(a, D, c) for a in ARCHES for D in HEAD_DIMS for c in (False, True)}
-    assert all(cake_jit.FUSED_LPT_REGION[(a, D, c)] is None for a in NONDET_TABLE_ARCHES for D in HEAD_DIMS for c in (False, True))
+    assert all(
+        cake_jit.FUSED_LPT_REGION[(a, D, c)] is None
+        for a in NONDET_TABLE_ARCHES
+        for D in HEAD_DIMS
+        for c in (False, True)
+    )
     count = 0
     for arch in ARCHES:
         for D in HEAD_DIMS:
@@ -622,11 +631,37 @@ def test_the_longest_walk_first_record_serves_its_pieces_only() -> None:
                         lo <= ctas <= hi and Sq >= least_sq and Sq >= q * Skv and Skv >= k * Sq
                         for lo, hi, least_sq, q, k in pieces
                     )
-                    assert got == (cake_jit.FUSED_LPT_OF if inside else cake_jit.FUSED_OF)[(D, causal)], (arch, D, B, H, Sq, Skv, causal)
+                    want = (cake_jit.FUSED_LPT_OF if inside else cake_jit.FUSED_OF)[(D, causal)]
+                    assert got == want, (arch, D, B, H, Sq, Skv, causal)
                     count += inside
     assert count > 0
     for B, H, Sq, Skv, D, causal, record in SM103A_LPT:
         assert cake_jit.fused_record("sm_103a", B, H, Sq, Skv, D, causal) == record, (B, H, Sq, Skv, D, causal)
+
+
+@pytest.mark.cpu_only
+def test_a_call_on_the_one_launch_route_of_both_packages_takes_the_same_build() -> None:
+    """A call that both packages route to a one-launch record takes the same record in both, and the
+    non-deterministic package gives a ``FUSED_LPT_OF`` record only to a call that this package gives the same record:
+    its longest-walk-first pieces hold only calls that both packages route to the same one-launch build."""
+    one_launch = set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
+    lpt_records = set(cake_jit.FUSED_LPT_OF.values())
+    lengths = (128, 256, 384, 512, 768, 1024, 2048, 4096, 8192, 16384)
+    heads = ((1, 1), (1, 2), (1, 3), (1, 4), (1, 8), (2, 8), (1, 16), (1, 19), (1, 24), (1, 32), (1, 43), (1, 64))
+    both = lpt = 0
+    for arch in ARCHES:
+        for D in HEAD_DIMS:
+            for causal in (False, True):
+                for B, H in heads:
+                    for Sq in lengths:
+                        for Skv in lengths if not causal else (Sq,):
+                            ours = cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal)
+                            theirs = nondet_jit.fused_record(arch, B, H, Sq, Skv, D, causal)
+                            if theirs in one_launch and (ours in one_launch or theirs in lpt_records):
+                                assert ours == theirs, (arch, D, causal, B, H, Sq, Skv, ours, theirs)
+                                both += 1
+                                lpt += theirs in lpt_records
+    assert both > 0 and lpt > 0
 
 
 @pytest.mark.cpu_only
@@ -1048,6 +1083,99 @@ def test_the_one_launch_backward_matches_the_reference(D, case, device, monkeypa
         return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
 
     judge_draws(record_property, draw)
+
+
+# Calls on the shipped route (``fused_record`` and ``variant`` unpatched) and the record each takes on ``sm_103a``:
+# three head-dimension 64 calls without the mask outside the one-launch region, inside the ``FUSED_LPT_BEYOND``
+# piece (616 CTAs, and the measured calls of the piece with the most CTAs and with the longest keys), and one call
+# inside a ``FUSED_LPT_REGION`` piece per record.  On the other architectures each call takes the route of their
+# tables.
+SHIPPED_PARAMS = [
+    pytest.param(64, False, Case(1, 8, 128, 9728), "bwd_fused_hd64_k3v2_lpt", id="d64-outside-616ctas"),
+    pytest.param(64, False, Case(1, 32, 128, 4096), "bwd_fused_hd64_k3v2_lpt", id="d64-outside-1056ctas"),
+    pytest.param(64, False, Case(1, 8, 128, 16384), "bwd_fused_hd64_k3v2_lpt", id="d64-outside-Skv16384"),
+    pytest.param(128, False, Case(1, 43, 768, 128), "bwd_fused_lpt", id="d128-lpt-301ctas"),
+    pytest.param(64, False, Case(1, 19, 256, 768), "bwd_fused_hd64_k3v2_lpt", id="d64-lpt-152ctas"),
+    pytest.param(128, True, Case(1, 16, 1024), "bwd_fused_causal_lpt", id="d128_causal-lpt-256ctas"),
+    pytest.param(64, True, Case(1, 24, 1024), "bwd_fused_hd64_causal_lpt", id="d64_causal-lpt-384ctas"),
+]
+# The SM counts of B200, GB300 and VR200.
+SM_COUNTS = (148, 152, 212)
+
+
+def _recorded_launches(monkeypatch) -> list:
+    """Every ``launch_bwd_fused`` call from now on appends its record name to the returned list."""
+    launches = []
+    launch = cake_backend.launch_bwd_fused
+
+    def recorded(name, **kwargs):
+        launches.append(name)
+        return launch(name, **kwargs)
+
+    monkeypatch.setattr(cake_backend, "launch_bwd_fused", recorded)
+    return launches
+
+
+@pytest.mark.parametrize(("D", "causal", "case", "record"), SHIPPED_PARAMS)
+def test_the_shipped_route_matches_the_reference(D, causal, case, record, device, monkeypatch, record_property) -> None:
+    """On the shipped route ``dq``, ``dk`` and ``dv`` hold the contract and meet the naive BF16 tier, and the call
+    takes the one-launch record ``fused_record`` gives it on the device's architecture (``record`` on ``sm_103a``), or
+    none."""
+    assert cake_jit.fused_record("sm_103a", case.B, case.H, case.S, case.kv, D, causal) == record
+    arch = cake_backend.device_arch(device.index)
+    want = cake_jit.fused_record(arch, case.B, case.H, case.S, case.kv, D, causal)
+    launches = _recorded_launches(monkeypatch)
+
+    def draw(seed: int):
+        x = make_inputs(case, D, causal=causal, seed=seed, device=device)
+        dq, dk, dv = _call(x, causal)
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)
+    assert set(launches) == ({want} if want is not None else set()), (arch, want, launches)
+
+
+@pytest.mark.parametrize(("D", "causal", "case", "record"), SHIPPED_PARAMS)
+def test_the_bits_of_the_shipped_route_repeat_run_to_run(D, causal, case, record, device) -> None:
+    """Twenty calls on the shipped route give the same bits of ``dq``, ``dk`` and ``dv``, every element finite."""
+    assert cake_jit.fused_record("sm_103a", case.B, case.H, case.S, case.kv, D, causal) == record
+    x = make_inputs(case, D, causal=causal, seed=11, device=device)
+    first = _call(x, causal)
+    assert_backward_contract("first", x, dict(zip(("dq", "dk", "dv"), first, strict=True)))
+    first = _bits(first)
+    for i in range(REPEATS):
+        _same_bits(first, _bits(_call(x, causal)), f"call {i + 2}")
+
+
+@pytest.mark.parametrize(("D", "causal", "case", "record"), [SHIPPED_PARAMS[0], SHIPPED_PARAMS[3]])
+def test_the_plan_and_bits_do_not_depend_on_the_sm_count(D, causal, case, record, device, monkeypatch) -> None:
+    """With ``device_sms`` reading each of ``SM_COUNTS``, a call outside the one-launch region inside the
+    ``FUSED_LPT_BEYOND`` piece and a call inside a ``FUSED_LPT_REGION`` piece take the same plan (the one-launch
+    records launched and the ``variant`` keys read; on ``sm_103a`` the one launch of ``record``) and give the same
+    bits."""
+    arch = cake_backend.device_arch(device.index)
+    launches = _recorded_launches(monkeypatch)
+    keys = []
+    variant = cake_jit.variant
+
+    def recorded(*args, **kwargs):
+        keys.append(variant(*args, **kwargs))
+        return keys[-1]
+
+    monkeypatch.setattr(cake_jit, "variant", recorded)
+    x = make_inputs(case, D, causal=causal, seed=17, device=device)
+    plans, bits = [], []
+    for sms in SM_COUNTS:
+        monkeypatch.setattr(cake_backend, "device_sms", lambda index, sms=sms: sms)
+        launches.clear()
+        keys.clear()
+        bits.append(_bits(_call(x, causal)))
+        plans.append((tuple(launches), tuple(keys)))
+    assert all(plan == plans[0] for plan in plans), (arch, plans)
+    if arch == "sm_103a":
+        assert plans[0] == ((record,), ()), plans[0]
+    for sms, got in zip(SM_COUNTS[1:], bits[1:], strict=True):
+        _same_bits(bits[0], got, f"{sms} SMs")
 
 
 @pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)

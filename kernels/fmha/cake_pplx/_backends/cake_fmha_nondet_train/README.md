@@ -77,7 +77,9 @@ and above, `Sq` bounded from below, `Sq` and `Skv` each at least a multiple of
 the other) the call
 takes the build of `FUSED_LPT_OF[(D, causal)]` instead: the same CTAs launched
 longest walk first, each over the same blocks in the same order, so the bits
-are the same.  Every other head-dimension 128 call
+are the same.  Only calls without the mask on `sm_103a` have pieces, and a
+piece holds only calls that the deterministic package routes to the same
+build.  Every other head-dimension 128 call
 whose key length is a multiple of 256 takes the pair route where
 `cake_jit.variant` gives it: with a key length not longer than its query
 length, where a region of `PAIR_REGIONS` in `cake_jit.py` holds its `B * H`
