@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -74,7 +74,7 @@ kernel_cake_dsa_h64_nope_train_ca5f47db0a3e8065ce81(__nv_bfloat16* __restrict__ 
         int head = row % 64;
         long long gbase = (long long)dout_offset + (long long)token * (long long)dout_token_stride + (long long)head * (long long)dout_head_stride + (long long)(lane * 16);
         float acc = 0.0f;
-        float _vec_load_0[8];
+        alignas(8) float _vec_load_0[8];
         {
             const uint4* _vptr_0 = reinterpret_cast<const uint4*>(dout + gbase + 0);
             uint4 _vld_0[1];
@@ -89,7 +89,7 @@ kernel_cake_dsa_h64_nope_train_ca5f47db0a3e8065ce81(__nv_bfloat16* __restrict__ 
                 }
             }
         }
-        float _vec_load_6_0[8];
+        alignas(8) float _vec_load_6_0[8];
         {
             const uint4* _vptr_1 = reinterpret_cast<const uint4*>(out + base + 0);
             uint4 _vld_1[1];
@@ -112,7 +112,7 @@ kernel_cake_dsa_h64_nope_train_ca5f47db0a3e8065ce81(__nv_bfloat16* __restrict__ 
         acc = __fmaf_rn(_vec_load_0[5], _vec_load_6_0[5], acc);
         acc = __fmaf_rn(_vec_load_0[6], _vec_load_6_0[6], acc);
         acc = __fmaf_rn(_vec_load_0[7], _vec_load_6_0[7], acc);
-        float _vec_load_1[8];
+        alignas(8) float _vec_load_1[8];
         {
             const uint4* _vptr_2 = reinterpret_cast<const uint4*>(dout + (gbase + 8ll) + 0);
             uint4 _vld_2[1];
@@ -127,7 +127,7 @@ kernel_cake_dsa_h64_nope_train_ca5f47db0a3e8065ce81(__nv_bfloat16* __restrict__ 
                 }
             }
         }
-        float _vec_load_6_1[8];
+        alignas(8) float _vec_load_6_1[8];
         {
             const uint4* _vptr_3 = reinterpret_cast<const uint4*>(out + (base + 8ll) + 0);
             uint4 _vld_3[1];

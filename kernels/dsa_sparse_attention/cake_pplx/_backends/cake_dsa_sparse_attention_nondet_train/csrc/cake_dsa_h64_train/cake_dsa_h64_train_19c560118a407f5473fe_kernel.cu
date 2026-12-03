@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -83,10 +83,10 @@ kernel_cake_dsa_h64_train_19c560118a407f5473fe(int* __restrict__ indices, int* _
         #pragma unroll 1
         for (int cblk = 0; cblk < (active + 255) / 256; cblk++) {
             int cpos = cblk * 256 + lane_0 * 8;
-            int kv8[8];
+            alignas(8) int kv8[8];
             int cwhole = (int)(active >= cblk * 256 + 256 && ((idx_stride | indices_offset) & 7) == 0);
             if (cwhole != 0) {
-                int _vec_load_0[8];
+                alignas(8) int _vec_load_0[8];
                 {
                     uint32_t _iv_2_0;
                     uint32_t _iv_2_1;
