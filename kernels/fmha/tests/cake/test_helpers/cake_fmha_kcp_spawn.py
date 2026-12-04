@@ -1026,6 +1026,9 @@ def _memory_after_forward(route: Route, rank: int, payload: dict[str, Any], devi
         q.grad = k.grad = v.grad = None
         gc.collect()
         torch.cuda.synchronize(device)
+        # the allocator returns a block used on another stream (record_stream: the all-to-all sums' side stream)
+        # only once it processes that stream's events; empty_cache does so, so each count is of live tensors
+        torch.cuda.empty_cache()
         before = _requested_bytes(device)
         handle = route.start(k, v, ctx)
         out = route.attention(q, handle, attn_forward=forward)
@@ -1033,9 +1036,11 @@ def _memory_after_forward(route: Route, rank: int, payload: dict[str, Any], devi
         sizes = route.workspace_bytes(ctx)
         expected = sizes["saved"] + (sizes["gathered_forward"] if mode == "keep" else 0)
         deadline = time.monotonic() + 5.0
+        torch.cuda.empty_cache()
         after = _requested_bytes(device) - before
         while after > expected and time.monotonic() < deadline:
             time.sleep(0.05)
+            torch.cuda.empty_cache()
             after = _requested_bytes(device) - before
         found[mode] = {"after_forward": int(after), "expected": int(expected), "workspace": dict(sizes)}
         torch.autograd.backward(out, dout)  # every rank runs it: the collectives stay matched
