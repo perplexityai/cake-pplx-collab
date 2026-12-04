@@ -64,11 +64,12 @@ with ``x`` and ``z`` loaded with the L2's default policy on sm_100a, its
 program of packed rows and that build of it on sm_107a, and its build with the
 per-layout L2 prefetch walk on every architecture (on sm_107a of its program
 of any layout) and that build with the L2's default policy on sm_100a and
-sm_107a and with ``z`` alone loaded so on sm_100a, and since version 0.2.21
-the deterministic package's own forward builds with its gate where their
-roles are routed; the repeatable backwards and their long programs of both
-weight-gradient dtypes, the deterministic package's fused backward programs,
-are delivered and routed on every architecture, and
+sm_107a and with ``z`` alone loaded so, in every row block or in those that
+start in the first half of the rows, on sm_100a and sm_103a, and since
+version 0.2.21 the deterministic package's own forward builds with its gate
+where their roles are routed; the repeatable backwards and their long
+programs of both weight-gradient dtypes, the deterministic package's fused
+backward programs, are delivered and routed on every architecture, and
 the fused backward of an FP32 weight gradient on sm_100a and sm_103a).
 :func:`module_for_rows` picks a call's module from the rows, the device's SM
 count and the layout of the inputs: the forward of packed rows (``x`` and ``z``
@@ -353,10 +354,11 @@ so do the pipelined forwards from their cut of rows per SM on, one CTA per
 block below it: their rule's ``persistent_from_rows_per_sm`` and, on rows
 the kernel does not read as packed (:func:`forward_packed`: strided, broadcast
 over tokens or one token), the ``persistent_from_rows_per_sm_strided`` of a
-program of rows of any layout (``fwd_pipe``, ``fwd_layout_pipe``,
-``fwd_layout_keep_pipe``, ``fwd_keep_pipe``), which ``fwd_pipe_packed``,
-``fwd_keep_pipe_packed`` and ``fwd_flush_pipe_packed``, programs of packed
-rows only, do not have; each
+program of rows of any layout (``fwd_pipe``, ``fwd_flush_pipe``,
+``fwd_layout_pipe``, ``fwd_layout_flush_pipe``, ``fwd_layout_xef_pipe``,
+``fwd_layout_znp2_pipe``, ``fwd_layout_keep_pipe``, ``fwd_keep_pipe``), which
+``fwd_pipe_packed``, ``fwd_keep_pipe_packed`` and ``fwd_flush_pipe_packed``,
+programs of packed rows only, do not have; each
 keyed by architecture, the
 deterministic package's cuts (:func:`launch_grid` takes ``arch`` and
 ``packed``, and :func:`run_module` computes the same grid for the device's
@@ -4095,9 +4097,10 @@ FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # ``PADH_LAYOUT``, and rows of head stride 128 with both token strides past the
 # row of one head, or of 2 or 3 heads with a token stride below twice the row,
 # as padded rows; or a class without a table for the architecture:
-# ``HEAD_MAJOR_LAYOUT`` on sm_100a and sm_103a, ``SLICED_LAYOUT`` on sm_107a,
-# ``SLICED_FEW_LAYOUT`` on sm_100a and sm_107a, ``SLICED_FEW3_LAYOUT`` on
-# sm_107a, ``MIXED_LAYOUT`` and ``PADH_LAYOUT`` on sm_100a and sm_107a; a
+# ``HEAD_MAJOR_LAYOUT`` on sm_100a (on sm_103a too up to version 0.2.20),
+# ``SLICED_LAYOUT`` on sm_107a, ``SLICED_FEW_LAYOUT`` and ``MIXED_LAYOUT`` on
+# sm_100a (on sm_107a too up to version 0.2.20), ``PADH_LAYOUT`` on sm_100a and
+# sm_107a (``SLICED_FEW3_LAYOUT`` on sm_107a up to version 0.2.20); a
 # broadcast over tokens that its band of packed rows does not run, below), or
 # of packed rows from ``PACKED_ROWS`` on, as ``FORWARD_BANDS`` (the tiny
 # forwards read packed rows only).  The cuts
@@ -4237,8 +4240,10 @@ STRIDED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # release measurement, which also measured the rows per SM next to those, put
 # it back in more rows per SM the same way, each range reaching the next
 # measured rows per SM that keep the band (the rows per SM between were not
-# measured); the comment of each table that runs those rows names them and the
-# ops.  A band keeps its program where such an op was slower in one run only.
+# measured), or taking the whole band where no measured rows per SM keep it
+# (``SLICED_HEADS_PAD_HI_FORWARD_BANDS`` on sm_103a in (616, 618]); the comment
+# of each table that runs those rows names them and the ops.  A band keeps its
+# program where such an op was slower in one run only.
 # Past the last pipelined band the plain forward runs.  Host plan only, as the
 # other tables.
 PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
@@ -5330,7 +5335,10 @@ SLICED_HEADS_PAD_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]]
 # per SM of this table, where an op whose programs differ from 0.2.20's was
 # slower than 0.2.20's beyond noise in both runs; each range reaches the next
 # measured rows per SM that keep 0.2.21's band, since the rows per SM between
-# were not measured: on sm_103a in (616, 618] (0.2.20's ``fwd_xlong``: the
+# were not measured, or takes the whole band where no measured rows per SM
+# keep it: on sm_103a in (616, 618] (the rest of the band of
+# ``fwd_layout_pipe`` in (615, 619], whose other rows per SM the comment above
+# puts back, so no rows per SM of it keep it; 0.2.20's ``fwd_xlong``: the
 # checkpointed step with a BF16 weight gradient of padded rows of 48 heads at
 # 616.11 rows per SM took 1.0082 and 1.0093 of 0.2.20's time; the checkpointed
 # step with a BF16 weight gradient of padded rows of 32 heads at 617.89 rows
@@ -5991,10 +5999,11 @@ ARCH_BY_CAPABILITY: dict[tuple[int, int], str] = {
 }
 # The kernels of a call.  The forward runs on every architecture, its other
 # roles (``fwd_tiny``, ``fwd_l32_tiny`` on sm_100a and sm_103a, ``fwd_short``,
-# ``fwd_mid``, ``fwd_long``, ``fwd_xlong``, the pipelined forwards ``fwd_pipe``
-# and ``fwd_layout_pipe`` on sm_100a and sm_103a, ``fwd_keep_pipe`` and
-# ``fwd_layout_keep_pipe`` on sm_100a, ``fwd_layout_xef_pipe``,
-# ``fwd_layout_znp2_pipe`` and ``fwd_flush_pipe`` on sm_100a and sm_103a,
+# ``fwd_mid``, ``fwd_long`` on sm_100a, ``fwd_xlong``, the pipelined forwards
+# ``fwd_pipe`` and ``fwd_layout_pipe`` on sm_100a and sm_103a,
+# ``fwd_keep_pipe`` and ``fwd_layout_keep_pipe`` on sm_100a,
+# ``fwd_layout_xef_pipe``, ``fwd_layout_znp2_pipe`` and ``fwd_flush_pipe`` on
+# sm_100a and sm_103a,
 # ``fwd_layout_flush_pipe`` on sm_103a and sm_107a, ``fwd_pipe_packed``,
 # ``fwd_keep_pipe_packed``, ``fwd_flush_pipe_packed``, ``fwd_layout_pipe`` and
 # ``fwd_layout_keep_pipe`` on sm_107a) in the rows of their bands of

@@ -688,9 +688,11 @@ gradient) was slower than 0.2.20's beyond noise in both runs, and a second
 release measurement, which also measured the rows per SM next to those, put
 it back in more rows per SM the same way, each range reaching the next
 measured rows per SM that keep the band (the rows per SM between were not
-measured): on `sm_100a` 6 ranges of 4 tables, on `sm_103a` 22 ranges of 14
-tables (the table above gives the bands after it; the comment of each
-`cake_jit` table that runs those rows names them and the ops).  A band keeps
+measured), or taking the whole band where no measured rows per SM keep it
+(`sliced_heads_pad_hi` on `sm_103a` in (616, 618]): on `sm_100a` 6 ranges
+of 4 tables, on `sm_103a` 22 ranges of 14 tables (the table above gives the
+bands after it; the comment of each `cake_jit` table that runs those rows
+names them and the ops).  A band keeps
 its program where such an op was slower in one run only.
 Bits: where `bwd_f32_fused` runs, the FP32 `dw` no longer repeats bit for
 bit: its last bits may vary from run to run (the fused backward's FP32
@@ -1074,22 +1076,24 @@ padded rows) `SLICED_FORWARD_BANDS` for one head on `sm_100a` and `sm_103a`
 and `SLICED_HEADS_FORWARD_BANDS` for more heads on every architecture;
 `SLICED_FEW_FORWARD_BANDS` where `x` and `z` of 2 heads are both sliced
 from tensors at least twice the row wide (both token strides at least
-`2 * H * 128`) on `sm_103a` and `SLICED_FEW3_FORWARD_BANDS` where they are
-of 3 heads on `sm_100a` and `sm_103a`; `BCASTH_FORWARD_BANDS` where `x` of one head is
+`2 * H * 128`) on `sm_103a` and (since version 0.2.21) `sm_107a` and
+`SLICED_FEW3_FORWARD_BANDS` where they are of 3 heads on `sm_100a` and
+`sm_103a` and (since version 0.2.21) `sm_107a`; `BCASTH_FORWARD_BANDS` where `x` of one head is
 broadcast over more heads (head stride 0, token stride 128) beside packed `z`
 on every architecture; `MIXED_FORWARD_BANDS` where head-major `x` (token
 stride 128, head stride `T * 128`) lies beside `z` of head stride 128 and a
-token stride past `H * 128` on `sm_103a`; `PADH_FORWARD_BANDS`
+token stride past `H * 128` on `sm_103a` and (since version 0.2.21)
+`sm_107a`; `PADH_FORWARD_BANDS`
 where `x` and `z` of more than one head have one head stride past 128 and token
 strides `H` times it (padded heads) on `sm_103a`; and `STRIDED_FORWARD_BANDS`
 for every other layout (a broadcast over tokens beside rows that are not
 packed, another head stride, padded head-major planes, both token strides past
 the row of one head or of padded rows of 2 or 3 heads) and for a class on an
 architecture its table has no entry for (head-major rows on `sm_100a`, and
-on `sm_103a` up to version 0.2.20, whole-token rows of one head on `sm_107a`, `SLICED_FEW_LAYOUT` on
-`sm_100a` and `sm_107a`, `SLICED_FEW3_LAYOUT` on `sm_107a`, `MIXED_LAYOUT`
-and `PADH_LAYOUT` on
-`sm_100a` and `sm_107a`) and for packed rows from
+on `sm_103a` up to version 0.2.20, whole-token rows of one head on `sm_107a`,
+`SLICED_FEW_LAYOUT` and `MIXED_LAYOUT` on `sm_100a`, and on `sm_107a` up to
+version 0.2.20, `PADH_LAYOUT` on `sm_100a` and `sm_107a`, and
+`SLICED_FEW3_LAYOUT` on `sm_107a` up to version 0.2.20) and for packed rows from
 `PACKED_ROWS` on.  An `x` or `z` broadcast over more than one token (token
 stride 0) counts as packed rows, but where its band of packed rows runs a
 program that reads the rows at their linear offsets (a tiny forward, or on
@@ -1224,7 +1228,8 @@ moves only over points that pass both.
   SM: the forward 1.0145 to 1.0317 of 0.2.18's time, the checkpointed step
   1.0077 to 1.0238 with a BF16 `dw` and 1.0062 to 1.0233 with an FP32 one),
   where 16 and 48 heads passed (on the 620.43 node every point passed), so
-  `sm_107a` runs `STRIDED_FORWARD_BANDS` for these rows, as in 0.2.18;
+  `sm_107a` ran `STRIDED_FORWARD_BANDS` for these rows up to version 0.2.20,
+  as in 0.2.18 (version 0.2.21 gives them a table there, "What moved" above);
   `sm_100a` keeps 0.2.18's programs (0.2.18's measurement found it slower
   there).
 * Padded heads, head stride 144 (`PADH_FORWARD_BANDS`; 16 heads in the first
@@ -1296,8 +1301,9 @@ heads on B200 and on GB300 and head-major `x` beside a sliced `z` on GB300
   0.2.19's measurement and keep `STRIDED_FORWARD_BANDS`); on GB300 it passed
   from 640.01 to 699.99 (the forward 0.9248 to 0.9395) and at 1500.02 and
   1599.99 (0.9717 to 0.9735), and at 1749.99 the checkpointed step took 1.0051
-  to 1.0060 of 0.2.19's time, so it runs from 640 to 1600.  VR200 runs
-  `STRIDED_FORWARD_BANDS` for these rows, as 0.2.19 did.
+  to 1.0060 of 0.2.19's time, so it runs from 640 to 1600.  On VR200 version
+  0.2.20 ran `STRIDED_FORWARD_BANDS` for these rows, as 0.2.19 did; version
+  0.2.21 gives them a table on `sm_107a` ("What moved" above).
 * The same rows of 2 heads (`SLICED_FEW_FORWARD_BANDS`): on GB300
   `fwd_layout_pipe` passed from 640.00 to 700.00 rows per SM (the forward
   0.9287 to 0.9484 of 0.2.19's time; no point below 640 compared
@@ -1407,9 +1413,10 @@ measurement against 0.2.19 (above) passed every form at 624.00 rows per SM
 row width; the forward 0.8971 to 0.9134 of 0.2.19's time), and passed them at
 619.68 to 620.00 too, but the cut stays above 619.79, where the release
 measurement of 0.2.19 found 64 heads slower.  Version 0.2.21 ends the
-extra-long forward's band at 579 rows per SM on `sm_100a` and at 605 on
-`sm_103a`, which runs `fwd_layout_flush_pipe` and `fwd_layout_pipe` past it
-up to 2000 (the table below); the refined classes of these rows run tables
+extra-long forward's band at 579 rows per SM on `sm_100a`, which runs
+`fwd_layout_pipe` past it up to 2000, and at 605 on `sm_103a`, which runs
+`fwd_layout_flush_pipe` and `fwd_layout_pipe` past it up to 2000 (the table
+below); the refined classes of these rows run tables
 of their own where they have one ("What moved" above).
 On `sm_107a` head-major rows ran `fwd_layout_keep_pipe` at 100 rows per SM
 9 % .. 10 % faster alone than the mid forward and made the step 3 % .. 4 %
@@ -1419,8 +1426,9 @@ found their step with it 0.9 % .. 1.3 % slower at 120 rows per SM and with
 `fwd_layout_keep_pipe` runs up to 100 rows per SM and past it head-major rows
 run the bands of other layouts (the mid forward up to 480, the plain forward
 past it).  On `sm_100a` and `sm_103a` neither made the step of head-major rows
-faster.  The tiny forwards and the short forward end where beside a kernel
-holding 16 SMs they still end no later than the deterministic package's
+faster in that measurement (version 0.2.21 runs `fwd_layout_pipe` for them on
+`sm_103a` from 726 to 1100 rows per SM).  The tiny forwards and the short
+forward end where beside a kernel holding 16 SMs they still end no later than the deterministic package's
 forward as it routes the rows.  The 32-lane tiny forward (`sm_100a` and
 `sm_103a`), which has that package's tiny row blocks and so twice as many
 CTAs as the tiny forward, ends at 4 rows per SM on `sm_100a`, past which CUDA

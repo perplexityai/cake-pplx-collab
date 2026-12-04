@@ -278,12 +278,16 @@ in each band of the module, of packed rows (``FORWARD_BANDS``, or the
 table of their packed class where it has the architecture,
 ``PACKED_CONT_FORWARD_BANDS`` on SM103 and SM107), of
 projection rows (``PROJECTION_FORWARD_BANDS``), of head-major rows
-(``HEAD_MAJOR_FORWARD_BANDS`` on SM107, ``STRIDED_FORWARD_BANDS`` on SM100
-and SM103) and of ``x`` and ``z`` both sliced from wider projections
-(``SLICED_HEADS_FORWARD_BANDS``, whose bands up to 400 rows per SM on SM100,
+(``HEAD_MAJOR_FORWARD_BANDS`` on SM107 and, since version 0.2.21, on SM103,
+whose bands up to 700 rows per SM there are those of
+``STRIDED_FORWARD_BANDS``; ``STRIDED_FORWARD_BANDS`` on SM100) and of ``x``
+and ``z`` both sliced from wider projections (``SLICED_HEADS_FORWARD_BANDS``,
+since version 0.2.21 the table of their refined class,
+``SLICED_HEADS_BOTH_HI_FORWARD_BANDS``, whose bands up to 400 rows per SM on SM100,
 250 on SM103 and 59 on SM107 are those of ``STRIDED_FORWARD_BANDS``, so the
 probes of the rows of ``STRIDED_FORWARD_BANDS`` below, and whose extra-long
-forward ends at 600 rows per SM on SM100 and 630 on SM103), at the
+forward ends at 594 rows per SM on SM100 and 605 on SM103; 600 and 630 in
+version 0.2.20), at the
 band's first and last rows
 per SM and at the token counts that give the module's CTA slots the fewest
 whole row blocks each past the previous band's end and the most up to its
@@ -306,7 +310,8 @@ and since version 0.2.21 ``fwd_layout_xef_pipe``, ``fwd_layout_znp2_pipe``,
 each with the grid rule of the deterministic package's program it is built
 from) by the same bound,
 in each of their bands, on packed rows, on projection rows, on head-major
-rows (SM107), on ``x`` and ``z`` both sliced (``fwd_layout_pipe`` of
+rows (SM107, and since version 0.2.21 SM103), on ``x`` and ``z`` both
+sliced (``fwd_layout_pipe`` of
 ``SLICED_HEADS_FORWARD_BANDS``, from 601 to
 2000 rows per SM on SM100, from 631 to 1850 on SM103 and from 481 to 1001
 on SM107, version 0.2.20) and, on SM100 and SM103, broadcast over
@@ -317,7 +322,7 @@ blocks of
 fewest whole waves from there and four times that: on packed rows 85, 86
 and 344 on SM100 and SM107 and 58, 60 and 240 on SM103; on rows not read as
 packed 5, 6 and 24 on SM100 and 4, 6 and 24 on SM103 and SM107) and at the
-cut itself, tokens of one head (of 4 heads for projection, head-major and
+cut itself, tokens of one head (of 16 heads for projection, head-major and
 both-sliced rows) whose rows are exactly the cut times the SMs (the first
 row count of whole waves).  On packed rows the probes around the cut run in
 the band of
@@ -349,7 +354,11 @@ the cut run in the mid forward's band (301 to 442 rows per SM), so the first
 band of ``fwd_layout_keep_pipe`` (60 to 300) holds its first and last rows
 only, and the fewest whole waves and four times that run in the band of
 ``fwd_layout_pipe`` (443 to 2999); the band of ``fwd_layout_keep_pipe`` of
-head-major rows (60 to 100) holds its first and last rows only.  On broadcast
+head-major rows (60 to 100) holds its first and last rows only.  The rows per
+SM of the pipelined forwards' bands above are version 0.2.20's; since version
+0.2.21 the rows run the tables of their refined classes (``_forward_bands``),
+which move some of these bands on every architecture (the README's "What
+moved"), and an edge outside its band skips.  On broadcast
 rows busy and alone are each ``_held_mean`` of ``HELD_RUNS`` samples, not a
 median of seven (``HELD_MEAN_FORWARD_LAYOUTS``): such a call reads one token
 and writes only ``y``, a few microseconds near its cut, where beside one
@@ -1566,13 +1575,16 @@ def test_repeatable_backward_long_role_slows_in_proportion_to_the_sms_held(
 # (PACKED_CONT_FORWARD_BANDS on sm_103a and sm_107a), else
 # FORWARD_BANDS; "projection", ``z`` the gate columns of a wider projection,
 # PROJECTION_FORWARD_BANDS; "head_major", HEAD_MAJOR_FORWARD_BANDS on
-# sm_107a, STRIDED_FORWARD_BANDS on sm_100a and sm_103a; "both_sliced", ``x``
-# and ``z`` both sliced from wider projections, whole-token rows of more than
-# one head, SLICED_HEADS_FORWARD_BANDS, whose bands up to 400 rows per SM on
+# sm_107a and, since version 0.2.21, on sm_103a, whose bands up to 700 rows
+# per SM there are those of STRIDED_FORWARD_BANDS, STRIDED_FORWARD_BANDS on
+# sm_100a; "both_sliced", ``x`` and ``z`` both sliced from wider projections,
+# whole-token rows of more than one head, SLICED_HEADS_FORWARD_BANDS, since
+# version 0.2.21 the table of their refined class,
+# SLICED_HEADS_BOTH_HI_FORWARD_BANDS, whose bands up to 400 rows per SM on
 # sm_100a, 250 on sm_103a and 59 on sm_107a are those of
 # STRIDED_FORWARD_BANDS, so the probes below of the rows of
-# STRIDED_FORWARD_BANDS, and whose extra-long forward ends at 600 rows per SM
-# on sm_100a and 630 on sm_103a), at the
+# STRIDED_FORWARD_BANDS, and whose extra-long forward ends at 594 rows per SM
+# on sm_100a and 605 on sm_103a; 600 and 630 in version 0.2.20), at the
 # band's first and last row per SM ("band_first", "band_last"; the last band
 # has no last), at the fewest whole blocks per slot past the previous band's
 # end ("first") and at the most up to the band's end, or four times "first"

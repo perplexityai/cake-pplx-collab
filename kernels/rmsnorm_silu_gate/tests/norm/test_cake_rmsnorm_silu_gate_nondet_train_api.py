@@ -2079,7 +2079,8 @@ FORM_CLASSES = {
 # form of ``FORM_CLASSES`` of so many heads on so few SMs (the fewest whole
 # tokens, at least 2, past the band's start end past it), by SM count of
 # ``PLAN_SM_COUNTS``: ``(arch, form, heads, lo, hi)``, written out once from
-# ``suite.V0221_MOVED_BANDS`` by that rule.  None from 7 SMs: every moved band
+# ``suite.V0221_MOVED_BANDS`` by that rule.  On 7 SMs only four one-unit
+# bands of sm_103a hold none for 16 heads; none from 148 SMs: every moved band
 # holds a whole token of each form of its class there.
 V0221_TOKENLESS: dict[int, set] = {
     1: {
@@ -2152,7 +2153,7 @@ def test_forward_plan_of_every_form_differs_from_0_2_20_only_in_the_moved_bands(
     (``suite.V0221_MOVED_BANDS``), and each band of the form's class on each
     architecture moves the form where it holds a whole token of the form
     (the fewest whole tokens past its start end in it); the bands that hold
-    none are exactly those of ``V0221_TOKENLESS`` (on 1 and 2 SMs; none
+    none are exactly those of ``V0221_TOKENLESS`` (on 1, 2 and 7 SMs; none
     from 148 SMs).  Every other form and every other architecture of a class
     run what 0.2.20 ran."""
     cases = []

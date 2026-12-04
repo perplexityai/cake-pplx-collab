@@ -214,7 +214,7 @@ ya.backward(dy)  # xa.grad == dx, za.grad == dz, wa.grad == dw
 **Caveats.**
 
 - The normalized dimension is fixed at 128. Other dtypes or shapes raise `ValueError`.
-- Approximate FP32 rsqrt/ex2/rcp means `y` can differ from the correctly rounded FP32 formula by one BF16 ulp near rounding boundaries. In the det forward, the gate is -0 for finite `z` below about -87.3. Since version 0.2.21, so is the gate of the nondet forward in the row bands that run builds of the det forward (on SM100 and SM103); elsewhere the nondet gate does not flush to 0 where the FP32 sigmoid is a nonzero subnormal.
+- Approximate FP32 rsqrt/ex2/rcp means `y` can differ from the correctly rounded FP32 formula by one BF16 ulp near rounding boundaries. In the det forward, the gate is -0 for finite `z` below about -87.3. Since version 0.2.21, so is the gate of the nondet forward in the row bands that run builds of the det forward (on SM100, SM103 and SM107); elsewhere the nondet gate does not flush to 0 where the FP32 sigmoid is a nonzero subnormal.
 - The default weight gradient is BF16. For FP32 main-grad accumulation, pass an FP32 `grad_weight`, optionally with `accumulate_grad_weight=True`.
 - A workspace that did not come from the factory, or that anything else wrote to, must be reset before its next backward. Use one buffer per concurrently running stream.
 

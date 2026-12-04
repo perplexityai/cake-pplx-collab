@@ -3559,8 +3559,9 @@ FORWARD_TINY_GAP = {"sm_107a": (16, 32, "fwd_short")}
 # heads with a token stride below twice the row, as padded rows; and a class
 # whose table has no entry for the architecture: head-major rows on sm_100a
 # (and on sm_103a up to version 0.2.20), whole-token rows of one head on
-# sm_107a, SLICED_FEW_LAYOUT on sm_100a and sm_107a, MIXED_LAYOUT and
-# PADH_LAYOUT on sm_100a and sm_107a, SLICED_FEW3_LAYOUT on sm_107a; the
+# sm_107a, SLICED_FEW_LAYOUT and MIXED_LAYOUT on sm_100a (and on sm_107a up
+# to version 0.2.20), PADH_LAYOUT on sm_100a and sm_107a (SLICED_FEW3_LAYOUT
+# on sm_107a up to version 0.2.20); the
 # refined classes of such rows, STRIDED_BTOK_LAYOUT, STRIDED_LO_LAYOUT and
 # STRIDED_HI_LAYOUT, where they have no table of their own; the tiny
 # forwards read packed rows only), and of packed rows from PACKED_ROWS on,
@@ -5849,7 +5850,7 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count, monkeypatch):
     # (MIXED_FORWARD_BANDS), padded heads (PADH_FORWARD_BANDS) and head-major
     # rows (HEAD_MAJOR_FORWARD_BANDS), where the architecture has the table,
     # and head-major ``x`` beside sliced ``z`` on sm_107a, which has no entry
-    # (STRIDED_FORWARD_BANDS)
+    # in version 0.2.20's tables (STRIDED_FORWARD_BANDS)
     for arch, layout, cases in (
         (
             "sm_100a",
@@ -7637,13 +7638,14 @@ STRIDED_CUT = "persistent_from_rows_per_sm_strided"
 # the bands of packed rows that ``fwd_pipe`` and ``fwd_pipe_packed`` ran
 # before, with the same grid rule).  On sm_100a the pipelined forward's band
 # from 521 rows per SM has no end since version 0.2.17 (it ended at 6500, past
-# which the mid forward ran), so it runs packed rows one CTA a block below the
-# cut and whole waves from it there too.
+# which the mid forward ran; since version 0.2.21 ``fwd_flush_pipe``, of the
+# same grid rule, runs some of its rows), so it runs packed rows one CTA a
+# block below the cut and whole waves from it there too.
 PIPE_FORWARD_GRIDS = [
     (1, 148, "sm_100a", 1),
     (36 * 148 + 1, 148, "sm_100a", 334),  # B200 fwd_keep_pipe band's first row
     (85 * 148, 148, "sm_100a", 787),  # its last row: 787 blocks
-    (520 * 148 + 1, 148, "sm_100a", 4811),  # B200 fwd_pipe band's first row
+    (520 * 148 + 1, 148, "sm_100a", 4811),  # B200 first pipelined row
     (6500 * 148, 148, "sm_100a", 60125),  # its last row to 0.2.16: a CTA a block
     (32737 * 48, 212, "sm_100a", 98211),  # 7412 rows per SM: a CTA a block
     (8192 * 148 - 1, 148, "sm_100a", 75776),  # a row below the cut: a CTA a block
@@ -7680,12 +7682,13 @@ PIPE_FORWARD_GRIDS = [
 # one token): its cut of such rows, 500 rows per SM on sm_100a and 400 on
 # sm_103a, a row less than it times the SMs and it times the SMs on 148, 152
 # and 212 SMs, and rows of the pipelined bands (the band of sm_100a from 521
-# rows per SM and the first of sm_103a, from 601, lie past the cut: whole
+# rows per SM, since version 0.2.21 ``fwd_flush_pipe`` up to 700, and the
+# first of sm_103a, from 601, lie past the cut: whole
 # waves from their first rows on; the rows of ``fwd_keep_pipe`` on sm_100a, up
 # to 85 rows per SM, below it).
 STRIDED_PIPE_FORWARD_GRIDS = [
     (85 * 148, 148, "sm_100a", 787),  # B200 fwd_keep_pipe band's last row
-    (520 * 148 + 1, 148, "sm_100a", 2664),  # B200 fwd_pipe band's first row: 3 waves
+    (520 * 148 + 1, 148, "sm_100a", 2664),  # B200 first pipelined row: 3 waves
     (500 * 148 - 1, 148, "sm_100a", 4625),  # a row below the cut: a CTA a block
     (500 * 148, 148, "sm_100a", 2664),  # the cut: 4625 blocks, 3 waves of 888
     (500 * 152 - 1, 152, "sm_100a", 4750),

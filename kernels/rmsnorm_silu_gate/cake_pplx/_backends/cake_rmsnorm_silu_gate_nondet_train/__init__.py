@@ -456,7 +456,9 @@ forward, or the checkpointed step with either weight gradient) was slower
 than 0.2.20's beyond noise in both runs; a second release measurement, which
 also measured the rows per SM next to those, put it back in more rows per SM
 the same way, each range reaching the next measured rows per SM that keep the
-band (the rows per SM between were not measured); a band keeps its program
+band (the rows per SM between were not measured), or taking the whole band
+where no measured rows per SM keep it (padded rows of 16 heads or more on
+sm_103a from 617 to 618 rows per SM); a band keeps its program
 where such an op was slower in one run only.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
