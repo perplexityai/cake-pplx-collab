@@ -55,9 +55,9 @@
     }
   },
   "generator": {
-    "cake_revision": "1a34db4d16d629838dacad167a3e11b66c600f8f",
+    "cake_revision": "ebe2253350490becd4b06f55f8cbda94ceb16a93",
     "cuda": "13.5.37",
-    "rendered_at": "2026-11-24T17:38:59Z"
+    "rendered_at": "2026-12-02T15:10:38Z"
   },
   "libraries": [
     {
@@ -119,6 +119,139 @@
     },
     {
       "arch": "sm_100a",
+      "closure_sha256": "b403568fa4a32c47525f001451f84f3b755d53457584fccf6a2c250a76033179",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_engram_gate_det_train_597c063ed918ee6a127a_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_597c063ed918ee6a127a_sm_100a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_597c063ed918ee6a127a_binding.cu": "5b82d9a1b8154c7b36b96a0dfab759119725ce214eb2703a89e8289646474e8f",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_597c063ed918ee6a127a_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "f850dd229ec19e7bc2698956585451dd94d341410d298ce32db26d203fdabc47",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_engram_gate_det_train_597c063ed918ee6a127a_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_597c063ed918ee6a127a_sm_103a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_597c063ed918ee6a127a_binding.cu": "5b82d9a1b8154c7b36b96a0dfab759119725ce214eb2703a89e8289646474e8f",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_597c063ed918ee6a127a_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "48117db36be7cca3f18b620f6831a78ca52b5341f9209647ea426dc4eef573ce",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_engram_gate_det_train_597c063ed918ee6a127a_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_597c063ed918ee6a127a_sm_107a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_597c063ed918ee6a127a_binding.cu": "5b82d9a1b8154c7b36b96a0dfab759119725ce214eb2703a89e8289646474e8f",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_597c063ed918ee6a127a_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "d1923d02cbcf12c7454aa8d9ede22db045d0888fc24532939971f658ecb3ffd7",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_engram_gate_det_train_67ac1b697d9a797d7578_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_67ac1b697d9a797d7578_sm_107a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_67ac1b697d9a797d7578_binding.cu": "e6606d8d99499672e02dbac6a44867d95593678299dcbcd7998f5319cc6e4710",
+        "csrc/cake_engram_gate_det_train_b10f025a23ba668a4eb6_kernel.cu": "9647f9ec0be466e9332447850dfbba23949c9e70fa7aa904c07eae36853d5d06"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_b10f025a23ba668a4eb6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_67ac1b697d9a797d7578_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "01ce46ee663175dbd0ae37de2f5269851f20ad1f04e94d37a83a85c483053ee1",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_engram_gate_det_train_75213a9997c8bf5b55eb_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_75213a9997c8bf5b55eb_sm_100a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_75213a9997c8bf5b55eb_binding.cu": "96cb8a35adc6aa17d65efd5be775ff0e8962b3c84c1fa1c447923e232af64424",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_75213a9997c8bf5b55eb_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "d0150188c0935e1d6835f497da5ccbfc9487b63ac9ef8b220d336ab5d426136f",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_engram_gate_det_train_75213a9997c8bf5b55eb_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_75213a9997c8bf5b55eb_sm_103a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_75213a9997c8bf5b55eb_binding.cu": "96cb8a35adc6aa17d65efd5be775ff0e8962b3c84c1fa1c447923e232af64424",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_75213a9997c8bf5b55eb_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "55afda56451d336fda7be83342ab753ee645bf27be1fa9ca13a028da424abcae",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_engram_gate_det_train_75213a9997c8bf5b55eb_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_75213a9997c8bf5b55eb_sm_107a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_75213a9997c8bf5b55eb_binding.cu": "96cb8a35adc6aa17d65efd5be775ff0e8962b3c84c1fa1c447923e232af64424",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_75213a9997c8bf5b55eb_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
       "closure_sha256": "1ff4efefb3227c64e1d32306241bce0a6500c04850601e305906e4905b11faa3",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
@@ -176,6 +309,120 @@
     },
     {
       "arch": "sm_100a",
+      "closure_sha256": "547776126f19010c6d4f2258905c786684d45acef98e984cdc4b7b98a1ea90f4",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_engram_gate_det_train_a3c46403ff000ab229d6_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_a3c46403ff000ab229d6_sm_100a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_binding.cu": "5a7e4c47f18f26d1d7cb645a37947b4292a6aee52621526293678fd0ed583303",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "22cd355ecb473df96848ed2473b2aac9301fc2c5c168b3f40eba4fc2835f0f50",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_engram_gate_det_train_a3c46403ff000ab229d6_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_a3c46403ff000ab229d6_sm_103a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_binding.cu": "5a7e4c47f18f26d1d7cb645a37947b4292a6aee52621526293678fd0ed583303",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "8ba6f457f9eb19508277cedec10391812510cb6be2fab95d26b681bd2396bff8",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_engram_gate_det_train_a3c46403ff000ab229d6_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_a3c46403ff000ab229d6_sm_107a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_binding.cu": "5a7e4c47f18f26d1d7cb645a37947b4292a6aee52621526293678fd0ed583303",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "492866c1f7518e50952f37da364b92f941ef48767265faeaff0de78f0d3eccfc",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_engram_gate_det_train_a8e018dae674c66dc393_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_a8e018dae674c66dc393_sm_100a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc",
+        "csrc/cake_engram_gate_det_train_a8e018dae674c66dc393_binding.cu": "69598096c0c9321af0e5f85bd31411b24e96d4e86a3a81ec794c19925154ff20"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_a8e018dae674c66dc393_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "472e0ab1ec22d2ab5c5dbf7da5a4be867cd120eceac63fcb411211b8640f0004",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_engram_gate_det_train_a8e018dae674c66dc393_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_a8e018dae674c66dc393_sm_103a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc",
+        "csrc/cake_engram_gate_det_train_a8e018dae674c66dc393_binding.cu": "69598096c0c9321af0e5f85bd31411b24e96d4e86a3a81ec794c19925154ff20"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_a8e018dae674c66dc393_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "24409c5282a4bd9d8bfd3e5a351f700d95bb8d6508d2dc665ab31329f1f3b1f8",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_engram_gate_det_train_a8e018dae674c66dc393_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_a8e018dae674c66dc393_sm_107a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc",
+        "csrc/cake_engram_gate_det_train_a8e018dae674c66dc393_binding.cu": "69598096c0c9321af0e5f85bd31411b24e96d4e86a3a81ec794c19925154ff20"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_a8e018dae674c66dc393_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
       "closure_sha256": "61fd36d765edb2e0a70de19222f126b8a3e795b6ef6665b270104e51d12dda7f",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
@@ -229,6 +476,82 @@
       "sources": [
         "csrc/cake_engram_gate_det_train_ac9ccca56ddc1ebd50d5_kernel.cu",
         "csrc/cake_engram_gate_det_train_ac9ccca56ddc1ebd50d5_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "27d7143fe84b108d9870ec00e4754f8424d06fae7c518adf71a7cdaea7d04126",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_engram_gate_det_train_b10f025a23ba668a4eb6_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_b10f025a23ba668a4eb6_sm_107a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_b10f025a23ba668a4eb6_binding.cu": "ac0721371f2f8c9a3fdd77b1ef191199a9da1a0cc19ceb2d8f6f98fa3533bf30",
+        "csrc/cake_engram_gate_det_train_b10f025a23ba668a4eb6_kernel.cu": "9647f9ec0be466e9332447850dfbba23949c9e70fa7aa904c07eae36853d5d06"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_b10f025a23ba668a4eb6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_b10f025a23ba668a4eb6_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "176716f7009b3fd0bcd2aa5d2bb3076833e559724ef64d1e77655451de27ea38",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_engram_gate_det_train_cfaa017dc25aa9e056da_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_cfaa017dc25aa9e056da_sm_100a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc",
+        "csrc/cake_engram_gate_det_train_cfaa017dc25aa9e056da_binding.cu": "e465cac86a1c06522c9afba88076f36f19807cd421a33ea04598e54405e38499"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_cfaa017dc25aa9e056da_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "b12cbcfc0fb7aef197683f296f695301399ac899f1cbc3fc6c21b04db8d40100",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_engram_gate_det_train_cfaa017dc25aa9e056da_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_cfaa017dc25aa9e056da_sm_103a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc",
+        "csrc/cake_engram_gate_det_train_cfaa017dc25aa9e056da_binding.cu": "e465cac86a1c06522c9afba88076f36f19807cd421a33ea04598e54405e38499"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_cfaa017dc25aa9e056da_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "479a1432b6932a64739dd15eb915d2155b4649492fabc8b62c030c20f3fcd8c5",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_engram_gate_det_train_cfaa017dc25aa9e056da_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_engram_gate_det_train_cfaa017dc25aa9e056da_sm_107a.so",
+      "sha256": {
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu": "f250bad4700a0dc79e2530c7473891f457baa14068d86348cd92b10d9cccc3bc",
+        "csrc/cake_engram_gate_det_train_cfaa017dc25aa9e056da_binding.cu": "e465cac86a1c06522c9afba88076f36f19807cd421a33ea04598e54405e38499"
+      },
+      "sources": [
+        "csrc/cake_engram_gate_det_train_a3c46403ff000ab229d6_kernel.cu",
+        "csrc/cake_engram_gate_det_train_cfaa017dc25aa9e056da_binding.cu"
       ]
     },
     {

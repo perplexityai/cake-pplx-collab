@@ -311,9 +311,12 @@ call that neither of the two takes runs the third, the prep forward (below).
   `u = A bf16(beta v)` in FP32 (since 0.2.4; earlier versions rounded it to
   BF16 before the state term joined it) and `w = bf16(A bf16(beta 2^g kn))`
   in the CTA: two launches where the prep forward runs three.  With
-  `save_state=False` the backward rebuilds `w`, `h` and `v_new` with the WY
-  stage, which rounds `u` to BF16, so `o` and the final state come from the
-  FP32 `u` and the gradients from the BF16 one; the recomputed forward of a
+  `save_state=False` a backward with a final-state gradient (`PV_TF32` on)
+  rebuilds `w`, `h` and `v_new` with `fwd_ho_a` itself, so every output has
+  the bits of `save_state=True` (see the 0.2.12 paragraphs below); a backward
+  without one, or under `PV_TF32 = False`, rebuilds them with the WY stage,
+  which rounds `u` to BF16, so `o` and the final state come from the FP32 `u`
+  and the gradients from the BF16 one.  The recomputed forward of a
   non-reentrant checkpoint keeps the tape.  On `sm_107a` (`FWD_A_SERIAL_KEEP`)
   a host table without plan pins keeps the planner's cheapest serial forward
   table where the planner takes a split one, if that serial table prices at
@@ -348,52 +351,176 @@ word (`dhu_tc2_dvl32_modes_dvlo` and the `_dvlo` tails, `MODES_DV_LO`), with
 the same effect on the bits.  `PV_TF32 = False` keeps the 0.2.8 programs on
 every call, this route included.
 
-A call with a final-state gradient costs more time in 0.2.11 than in 0.2.10.
-Of 204 timed rows, the table counts those that ran slower than 0.2.10 beyond
-the noise band (none ran faster) and gives the median and the largest ratio
-of the 0.2.11 time to the 0.2.10 time over all 204.  The rows cover both
-packages: 13 layouts with an FP32 `beta` and 4 of them with a BF16 `beta`,
-each with decays log-spaced per value head, an initial state and a
+In 0.2.12 the `pv_tf32` walk `dhu_tc2_dvl32_pv_tf32` (the tcgen05 serial
+adjoint and the tcgen05 pass 2 of a split table) forms the `k` operand of
+`P_v` from the input `k`, as the deterministic package's `pv_tf32` scans do:
+each word is the TF32 rounding of `float(k) * rstd_k`, an FP32 product whose
+denormals are not flushed, rounded with integer operations that give the bits
+of `cvt.rna.tf32.f32` for every FP32 input, NaN included.  The walk reads `k`
+in place where its rows are whole heads at a 16-byte aligned base; otherwise
+the backward first copies `k` into a contiguous buffer at such a base.  Its
+`e` term reads `vn32` where 0.2.11 read the BF16 `v_new` of the tape: before
+the walk a new stage, `vn32`, forms `u - w hs^T` (`hs` the chunk's start
+state, from `h`) in FP32 per (chunk, value head) from `A`, `v`, `beta`, `w`
+and `h`, with `u` in FP32 where the forward kept it so (`fwd_ho_a`: the
+serial A form, and the split forward where its waves run `fwd_ho_a`) and
+rounded to BF16 elsewhere (the split forward on `fwd_fused` among them), as
+the WY stage rounds it.  The walk is a new program under the same stage name.
+
+`vn32` is a fresh FP32 tensor of 512 B per token and value head, freed with
+the backward's other temporaries: 128 MiB over four 4,096-token sequences at
+`HV = 16`, 96 MiB over 32,768 tokens at `HV = 6`, and 805,306,368 B (768 MiB)
+over the `(16, 48)` pair at 32,768 tokens and over the 64 x 4,096-token pack
+at `HV = 6`.  Where the backward runs a segmented pre-scan, `vn32` runs on the
+caller's stream while the pre-scan and the stitch run on the side stream,
+from `VN32_OV_MIN_TILES` (2048) (chunk, value head) tiles inside a CUDA graph
+capture and from `VN32_OV_MIN_TILES_EAGER` (4096) outside one; below those,
+and without a pre-scan, `vn32` runs first on the caller's stream.
+
+On the one-wave split of the adjoint walk (`MODES_DV_LO`), every split route
+but M-share now walks `dhu_tc2_dvl32_modes_dvlo_slo` in place of
+`dhu_tc2_dvl32_modes_dvlo`: a seeded entry (`dht`, or an end adjoint, which
+the stitch composes by default and `piece_chain` where a caller selects it
+through `ADJOINT_CHAIN_STAGES`) also reads the low BF16 word of its FP32 seed
+in its first step and adds its product to `P_v` in FP32.  The rule depends on a
+piece's seed alone, so the one-wave and the two-wave forms keep equal bits.
+M-share keeps `dhu_tc2_dvl32_modes_dvlo`, its time and its 0.2.11 bits.  This
+route reads neither the input `k` nor `vn32`.
+
+On the walk and on the one-wave route, `o`, `dq` and the final state keep
+their 0.2.11 bits, and `dk`, `dv`, `dg`, `dbeta` and the initial-state
+gradient can take other bits than in 0.2.11.  Every call without a
+final-state gradient and every call under `PV_TF32 = False` keeps the 0.2.11
+programs and bits (the 0.2.8 programs), and `MODES_DV_LO = False` keeps the
+0.2.8 programs on the one-wave route.  No other program of this package
+changes.  `sm_107a` has neither M-share nor the split forward
+(`M_SHARE_ARCHS` and `FWD_SPLIT_ARCHS` hold `sm_100a` and `sm_103a`), so the
+large timed layouts on R200 take `vn32` and the walk.
+
+In 0.2.12 a backward with a final-state gradient (`PV_TF32` on) on a tape
+without the state (`save_state=False`) rebuilds `w`, `h` and `v_new` with the
+state-producing launches of the forward's own route, on the tape's `A`, `qn`,
+`kn`, `g_cs` and `beta32`: the WY stage and `fwd_ho` after the prep forward,
+`fwd_ho_a` after the serial A form (with `u` in FP32, which `vn32` then
+reads), and the waves, the summary and the stitch of the split forward.  The
+output and the final state that these launches also compute go to scratch
+buffers.  Every output of such a call has the bits of the same call under
+`save_state=True`.  0.2.11 rebuilt the state with the WY stage and the
+register forward scan, where `dq`, `dk`, `dg` and `dbeta` could take other
+bits than under `save_state=True`; so against 0.2.11 with `save_state=False`,
+`dq` of such a call changes too, to the `dq` of `save_state=True`.  A call
+without a final-state gradient, a call under `PV_TF32 = False` and a tape
+that does not name its forward route keep the 0.2.11 rebuild and its bits;
+`SAME_ROUTE_REBUILD = False` keeps it for every call.  `save_state=False`
+still retains less memory than `save_state=True`, but the backward peak of
+such a call is higher than under 0.2.11's `save_state=False`: on GB300, over
+the `(16, 48)` pair at 32,768 tokens and the 64 x 4,096-token pack, by
+384 MiB with packed `q`, `k`, `v` and by 512 MiB with separate ones.
+
+`cake_gdn_nondet_train_forward` of a call that outputs the final state
+(`tape` and `PV_TF32` on) puts `"k"`, a reference to `k`, in the tape; a tape
+without `"k"`, such as one the caller built, runs the walk with `kn` and a
+unit `rstd_k` as the operand of `P_v`, as 0.2.11 did.
+`cake_gdn_nondet_train_backward` treats a placeholder state entry (every
+stride 0: `save_state` off, or no `u` after a forward on the A of `wy_a`) as
+absent and rebuilds that state, as the autograd backward does; 0.2.11 read it
+as the state.  The autograd forward also saves `k`: a reference to the
+caller's `k` (no copy) when the call outputs the final state, records a
+backward and `PV_TF32` is on, and a placeholder otherwise, by the
+deterministic package's rule (the first pass of a non-reentrant checkpoint
+saves it too).  With separate `q`, `k` and `v` the reference keeps `k` alive
+until the backward, 256 B per token and key head; with the head views of one
+packed row no increase was measured.
+
+A call with a final-state gradient costs more time in 0.2.12 than in 0.2.11.
+The timed rows are 13 layouts with an FP32 `beta` and 4 of them with a BF16
+`beta`, each with decays log-spaced per value head, an initial state and a
 final-state gradient, under the backward, the forward + backward and the
-checkpointed step, eager and in a CUDA graph (CUPTI GPU time with a cold L2,
-both versions interleaved in each of 12 fresh processes per row).  The
+checkpointed step, eager and in a CUDA graph: 102 rows per package (CUPTI GPU
+time with a cold L2, both versions interleaved in each of 12 fresh processes
+per row; a CUDA graph row is the slowest of the medians of 12 captures).  A
+row counts as slower or faster only when both halves of its processes clear
+the noise band of a second 0.2.11 install timed in the same processes.  Of
+this package's 102 rows, the table counts those that ran slower than 0.2.11
+(none ran faster) and gives the median and the largest ratio of the 0.2.12
+time to the 0.2.11 time over all 102.  R200 was timed on two nodes.  The
 example is this package's backward in a CUDA graph over 131,071 + 87,531 +
-43,385 tokens at `H = 2`, `HV = 6` with an FP32 `beta`.
+43,385 tokens at `H = 2`, `HV = 6` with an FP32 `beta`.  It takes another
+route on each GPU: M-share on B200 (the 0.2.11 programs), the
+`dhu_tc2_dvl32_modes_dvlo_slo` walk on GB300, and `vn32` and the walk on R200.
 
-| GPU | rows slower | median ratio | largest ratio | example: 0.2.10 / 0.2.11 |
+| GPU | rows slower | median ratio | largest ratio | example: 0.2.11 / 0.2.12 |
 |---|---|---|---|---|
-| B200 (`sm_100a`) | 159 of 204 | 1.025 | 1.057 | 2.4760 / 2.6172 ms |
-| GB300 (`sm_103a`) | 150 of 204 | 1.023 | 1.052 | 2.2888 / 2.3731 ms |
-| R200 (`sm_107a`) | 175 of 204 | 1.015 | 1.037 | 2.3726 / 2.4243 ms |
+| B200 (`sm_100a`) | 72 of 102 | 1.0966 | 1.2222 | 2.6128 / 2.6124 ms |
+| GB300 (`sm_103a`) | 77 of 102 | 1.0819 | 1.2257 | 2.3705 / 2.3758 ms |
+| R200 (`sm_107a`), node 1 | 100 of 102 | 1.0798 | 1.1895 | 2.4251 / 2.5930 ms |
+| R200 (`sm_107a`), node 2 | 102 of 102 | 1.0884 | 1.1993 | 2.4243 / 2.5906 ms |
 
-Some calls on the `pv_tf32` programs or on the `MODES_DV_LO` route miss the
-BF16 naive tier, and the 0.2.8 programs miss it on the same calls.  On B200,
-GB300 and R200 these are:
+The largest ratios are on FP32 layouts that run the serial A form, where
+`vn32` and the walk run in series (no pre-scan to overlap): the backward in a
+CUDA graph of the `(16, 48)` pair over 11,000 + 12,000 + 9,768 tokens takes
+2.6556 / 3.2457 ms (0.2.11 / 0.2.12) on B200, and that of the 64 x
+4,096-token pack at `H = 2`, `HV = 6` takes 2.3907 / 2.9304 ms on GB300,
+1.7430 / 2.0733 ms on R200 node 1 and 1.7144 / 2.0560 ms on node 2.  On the
+layouts measured (CUPTI, the backward in a CUDA graph), `vn32` takes 62.1 to
+414.2 us on B200, 29.5 to 390.7 us on GB300 and 17.4 to 238.8 us on R200
+node 1, and the walk takes 9.2 to 349.9 us more than in 0.2.11.  Calls
+without a final-state gradient ran within the noise band on all 102 rows on
+every GPU, and so did calls with one under `PV_TF32 = False` on both
+versions, but for one row on R200 node 2: the eager checkpointed step of the
+`(16, 16)` pack of four 4,096-token sequences with an FP32 `beta` ran
+13.57 us slower than 0.2.11 (a 16-process re-run: 13.66 us, 95 % interval
+7.91 to 19.41 us) with the same kernel time; the difference is host time
+between the launches.
+
+With `save_state=False` on both versions the same rows give the table below
+(the lowest and the largest ratio over all 102).  On B200 and GB300 the
+rebuild after the split forward takes less time than 0.2.11's WY stage and
+register scan (the example).
+
+| GPU | rows slower | rows faster | median ratio | lowest / largest ratio | example: 0.2.11 / 0.2.12 |
+|---|---|---|---|---|---|
+| B200 (`sm_100a`) | 62 of 102 | 24 | 1.0576 | 0.8832 / 1.1573 | 3.8633 / 3.4805 ms |
+| GB300 (`sm_103a`) | 65 of 102 | 23 | 1.0522 | 0.8853 / 1.2043 | 3.5215 / 3.1869 ms |
+| R200 (`sm_107a`), node 1 | 98 of 102 | 0 | 1.0604 | 1.0122 / 1.1058 | 3.1116 / 3.2237 ms |
+| R200 (`sm_107a`), node 2 | 101 of 102 | 0 | 1.0620 | 1.0093 / 1.1097 | 3.1101 / 3.2211 ms |
+
+In 0.2.12 these calls meet the BF16 naive tier where 0.2.11 missed it, on
+B200, GB300 and R200, with or without an initial state:
 
 - the split forward at `G = 2` with the `(64, 1)` tcgen05 adjoint: the
-  largest L2 error of `dg` is 1.007 to 1.008 times the tier's (0.2.8: 1.040
-  times);
+  largest L2 error of `dg` is 0.9620 to 0.9633 times the tier's (0.2.11:
+  1.0068 to 1.0082 times);
 - the serial tcgen05 adjoint on two streams at `G = 2`: the largest L2 error
-  of `dg` is 1.23 times the tier's (0.2.8: 1.28 times);
+  of `dg` is 0.9700 to 0.9703 times the tier's (0.2.11: 1.2295 to 1.2300
+  times), and the same under `save_state=False` (0.2.11 on GB300 and R200:
+  1.3762 to 1.3765 times);
 - the `MODES_DV_LO` route with an FP32 `beta` at `G = 1` (the package tail):
-  the largest L2 error of `dv` is 1.028 times the tier's (0.2.10, which runs
-  the 0.2.8 programs on this route: 1.169 times);
-- the `MODES_DV_LO` route with an FP32 `beta` at `G = 2` to `4`: `dg`, with
-  its 0.2.10 bits.  Its largest L2 error is 1.033 to 1.034 times the tier's
-  at `G = 2` and 1.094 to 1.095 times at `G = 3`; at `G = 4` its median L2
-  error is 1.011 times the tier's;
+  the largest L2 error of `dv` is 0.8502 to 0.8504 times the tier's (0.2.11:
+  1.0279 to 1.0285 times);
+- the `MODES_DV_LO` route with an FP32 `beta` at `G = 4`: the median L2 error
+  of `dg` is 0.9992 to 1.0006 times the tier's (0.2.11: 1.0108 to 1.0111
+  times).
+
+Some calls on the `pv_tf32` programs or on the `MODES_DV_LO` route still miss
+the tier, as they do in 0.2.11.  On B200, GB300 and R200 these are:
+
+- the `MODES_DV_LO` route with an FP32 `beta` at `G = 2` and `G = 3`: `dg`,
+  with other bits than in 0.2.11.  Its largest L2 error is 1.0175 to 1.0184
+  times the tier's at `G = 2` (0.2.11: 1.0329 to 1.0337 times) and 1.0864 to
+  1.0877 times at `G = 3` (0.2.11: 1.0944 to 1.0949 times);
 - on B200 and GB300, the `MODES_DV_LO` route under M-share with an FP32
-  `beta`: `dg`, with its 0.2.10 bits.  At `G = 2` its largest L2 error is
-  1.070 (B200) and 1.132 (GB300) times the tier's, and on GB300 its median L2
-  error is 1.015 times the tier's and its max-norm error meets the tier on 15
-  of 32 draws; at `G = 3` its largest L2 error is 1.177 (B200) and 1.196
-  (GB300) times the tier's.
+  `beta`: `dg`, with its 0.2.11 bits (those of 0.2.10).  At `G = 2` its
+  largest L2 error is 1.070 (B200) and 1.132 (GB300) times the tier's, and on
+  GB300 its median L2 error is 1.015 times the tier's and its max-norm error
+  meets the tier on 15 of 32 draws; at `G = 3` its largest L2 error is 1.177
+  (B200) and 1.196 (GB300) times the tier's.
 
 All hold with or without an initial state.  On the small layout of the
 `MODES_DV_LO` items (700, 1,500 and 230 tokens) with an FP32 `beta` and a
 final-state gradient, the max-norm error of the forward output `o` meets the
 tier on 15 of 32 draws at `G = 2` without an initial state and on 14 of 32
-at `G = 4` with or without one; 0.2.10 gives the same bits.  The tests reach
+at `G = 4` with or without one; 0.2.11 gives the same bits.  The tests reach
 these routes with plan pins or a patched planner on small layouts.  A call
 that the fix does not reach keeps the 0.2.8 programs, bits and accuracy,
 including the misses of 0.2.8.
@@ -771,6 +898,153 @@ decays); each of its forwards also launches once more (19 launches per
 checkpointed step instead of 17), and the eager step's idle time within its
 span rises by 0.17-0.21 ms.
 
+### Both packages at 0.2.12
+
+Both packages at 0.2.12 ran the 102 rows per GPU of the timing against
+0.2.11 in Chain (13 layouts with an FP32 `beta` and 4 of them with a BF16
+`beta`, each with decays log-spaced per value head and an initial state,
+under the backward, the forward + backward and the checkpointed step, eager
+and in a CUDA graph), without a final-state gradient and with one under each
+`save_state`.  A value is det / nondet, the time of the deterministic package
+over this package's (above 1: this package is faster; below 1: slower).
+With a final-state gradient this package is slower than the deterministic
+package on more rows than in 0.2.11.  The table gives, per GPU and
+`save_state`, the rows where this package is slower, of 102 (the 0.2.11
+count in parentheses), how many of them were not slower in 0.2.11, and the
+lowest, the median and the largest det / nondet and the geometric mean over
+all 102.
+
+| GPU | `save_state` | rows slower (0.2.11) | of them new | lowest / median / largest | geometric mean |
+|---|---|---|---|---|---|
+| B200 (`sm_100a`) | `True` | 78 of 102 (66) | 12 | 0.7205 / 0.8946 / 1.2447 | 0.9201 |
+| GB300 (`sm_103a`) | `True` | 58 of 102 (45) | 13 | 0.7560 / 0.9724 / 1.2447 | 0.9839 |
+| R200 (`sm_107a`), node 1 | `True` | 102 of 102 (89) | 13 | 0.7304 / 0.8762 / 0.9872 | 0.8668 |
+| R200 (`sm_107a`), node 2 | `True` | 102 of 102 (92) | 10 | 0.7255 / 0.8717 / 0.9887 | 0.8648 |
+| B200 (`sm_100a`) | `False` | 78 of 102 (65) | 13 | 0.7855 / 0.9112 / 1.1886 | 0.9401 |
+| GB300 (`sm_103a`) | `False` | 60 of 102 (45) | 15 | 0.8273 / 0.9721 / 1.1841 | 0.9884 |
+| R200 (`sm_107a`), node 1 | `False` | 101 of 102 (93) | 8 | 0.7789 / 0.8913 / 1.0002 | 0.8902 |
+| R200 (`sm_107a`), node 2 | `False` | 102 of 102 (95) | 7 | 0.7789 / 0.8914 / 0.9777 | 0.8885 |
+
+Each value is the median over 12 fresh processes from the same timing runs
+as the comparison with 0.2.11 (CUPTI GPU time with a cold L2).  The two
+packages ran in separate processes, mostly on different GPUs of the same
+node, so a ratio has no paired interval, the spread from GPU to GPU was not
+measured and ratios near 1 are not resolved; a row counts as slower when
+its ratio is below 1.  The 0.2.11 counts come from the 0.2.11 arms of both
+packages, timed in the same processes and on the same GPUs.  In a backward
+with a final-state gradient on the `pv_tf32` walk this package runs the
+`vn32` stage, new in 0.2.12, and a walk that takes longer than 0.2.11's (see
+Chain).  The deterministic package's own 0.2.12 change costs less: the
+largest ratio of its 0.2.12 time to its 0.2.11 time is 1.0776, against
+1.2257 for this package (`save_state=True`).  On B200 the backward in a CUDA
+graph of the `(16, 48)` pair over 11,000 + 12,000 + 9,768 tokens with an
+FP32 `beta` and `save_state=True` measures 1.0455 in 0.2.11 and 0.9007 in
+0.2.12: it takes 2.9233 ms in the deterministic package and 3.2457 ms in
+this one, 322.4 us more.  Without a final-state gradient this package is
+slower on 21 of 102 rows on B200 (0.2.11: 21), 36 on GB300 (37), 11 on R200
+node 1 (12) and 6 on node 2 (8); 1 row is new, on node 2.
+
+The matrices give every row with a final-state gradient.  The first column
+is the dtype of `beta` and the layout: `L3` is 131,071 + 87,531 + 43,385
+tokens, `L2` 128,147 + 131,027, `L6` 126,565 + 32,714 + 33,696 + 15,081 +
+22,979 + 10,782 and `U64` 64 x 4,096 tokens, all at `H = 2`, `HV = 6`;
+`M16a`, `M8`, `M4`, `M2` and `M1` are 11,000 + 12,000 + 9,768 tokens at
+(`H`, `HV`) = (16, 48), (8, 24), (4, 12), (2, 6) and (1, 3); `R01h8`,
+`G1h16`, `G4h4` and `P1x16` are four 4,096-token sequences at `HV = 16` and
+`H` = 8, 16, 4 and 1.  A cell is det / nondet.  The (T) columns are
+`save_state=True` and the (F) columns `save_state=False`; bwd is the
+backward, fwd+bwd the forward + backward and ckpt the checkpointed step (two
+forwards and the backward), eager or graph (in a CUDA graph).  A bold cell
+is below 1 in 0.2.12 but not in 0.2.11.
+
+B200 (`sm_100a`):
+
+| `beta`, layout | bwd eager (T) | bwd graph (T) | fwd+bwd eager (T) | fwd+bwd graph (T) | ckpt eager (T) | ckpt graph (T) | bwd eager (F) | bwd graph (F) | fwd+bwd eager (F) | fwd+bwd graph (F) | ckpt eager (F) | ckpt graph (F) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fp32, `L3` | 1.2064 | 1.2040 | 1.1537 | 1.1499 | 1.1395 | 1.1300 | 1.1608 | 1.1591 | 1.1476 | 1.1388 | 1.1365 | 1.1238 |
+| fp32, `L2` | 1.1647 | 1.2022 | 1.1429 | 1.1418 | 1.1294 | 1.1142 | 1.1444 | 1.1467 | 1.1356 | 1.1194 | 1.1255 | 1.0969 |
+| fp32, `L6` | 1.2102 | 1.2447 | 1.1741 | 1.1775 | 1.1418 | 1.1574 | 1.1777 | 1.1886 | 1.1643 | 1.1686 | 1.1394 | 1.1493 |
+| fp32, `U64` | 0.8654 | 0.8627 | **0.8914** | **0.8916** | **0.9046** | **0.9155** | 0.8849 | **0.8842** | **0.9091** | **0.9076** | **0.9177** | **0.9279** |
+| fp32, `M16a` | **0.9022** | **0.9007** | **0.9222** | **0.9232** | **0.9384** | **0.9425** | **0.9142** | **0.9230** | **0.9413** | **0.9408** | **0.9491** | **0.9419** |
+| fp32, `M8` | 0.8949 | 0.9251 | 0.9197 | 0.9435 | 0.9530 | **0.9595** | 0.9301 | 0.9405 | 0.9479 | **0.9566** | 0.9563 | **0.9687** |
+| fp32, `M4` | 0.7658 | 0.7905 | 0.8493 | 0.8476 | 0.8994 | 0.8800 | 0.8218 | 0.8376 | 0.8774 | 0.8727 | 0.9088 | 0.8955 |
+| fp32, `M2` | 0.7205 | 0.7237 | 0.8414 | 0.8092 | 0.9031 | 0.8533 | 0.7855 | 0.7991 | 0.8706 | 0.8470 | 0.9070 | 0.8778 |
+| fp32, `M1` | 0.8117 | 0.7945 | 0.9557 | 0.8626 | **0.9843** | 0.8949 | 0.8538 | 0.8569 | 0.9517 | 0.8929 | 0.9649 | 0.9132 |
+| fp32, `R01h8` | 0.8390 | 0.8356 | 0.8766 | 0.8849 | 0.9222 | 0.9105 | 0.8748 | 0.8742 | 0.9227 | 0.9033 | 0.9347 | 0.9218 |
+| fp32, `G1h16` | 0.7889 | 0.7625 | 0.8352 | 0.8272 | 0.8951 | 0.8627 | 0.8305 | 0.8119 | 0.8909 | 0.8520 | 0.9105 | 0.8793 |
+| fp32, `G4h4` | 0.7933 | 0.7521 | 0.8481 | 0.8142 | 0.9005 | 0.8500 | 0.8337 | 0.8037 | 0.8939 | 0.8438 | 0.9238 | 0.8708 |
+| fp32, `P1x16` | 0.7937 | 0.7529 | 0.8443 | 0.8143 | 0.9030 | 0.8498 | 0.8347 | 0.8055 | 0.8919 | 0.8438 | 0.9191 | 0.8693 |
+| bf16, `L3` | 1.2092 | 1.2032 | 1.1293 | 1.1283 | 1.0945 | 1.0771 | 1.1455 | 1.1395 | 1.1020 | 1.0980 | 1.0800 | 1.0671 |
+| bf16, `M2` | 0.7334 | 0.7363 | 0.7854 | 0.8189 | 0.9179 | 0.8657 | 0.7957 | 0.8089 | 0.8746 | 0.8584 | 0.9143 | 0.8878 |
+| bf16, `G1h16` | 0.8266 | 0.8159 | 0.8709 | 0.8643 | 0.9116 | 0.8944 | 0.8631 | 0.8541 | 0.9118 | 0.8863 | 0.9318 | 0.9100 |
+| bf16, `G4h4` | 0.8408 | 0.8027 | 0.8774 | 0.8547 | 0.9239 | 0.8831 | 0.8752 | 0.8459 | 0.9252 | 0.8780 | 0.9425 | 0.8997 |
+
+GB300 (`sm_103a`):
+
+| `beta`, layout | bwd eager (T) | bwd graph (T) | fwd+bwd eager (T) | fwd+bwd graph (T) | ckpt eager (T) | ckpt graph (T) | bwd eager (F) | bwd graph (F) | fwd+bwd eager (F) | fwd+bwd graph (F) | ckpt eager (F) | ckpt graph (F) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fp32, `L3` | 1.2169 | 1.2121 | 1.1558 | 1.1542 | 1.1381 | 1.1400 | 1.1582 | 1.1634 | 1.1473 | 1.1511 | 1.1181 | 1.1408 |
+| fp32, `L2` | 1.1685 | 1.1968 | 1.1349 | 1.1383 | 1.1110 | 1.1302 | 1.1260 | 1.1477 | 1.1227 | 1.1371 | 1.0992 | 1.1297 |
+| fp32, `L6` | 1.2074 | 1.2447 | 1.1691 | 1.1747 | 1.1311 | 1.1586 | 1.1522 | 1.1841 | 1.1391 | 1.1672 | 1.1013 | 1.1531 |
+| fp32, `U64` | 0.8602 | 0.8572 | **0.8899** | 0.8886 | **0.9151** | **0.9146** | 0.8829 | 0.8816 | **0.9110** | **0.9104** | **0.9369** | **0.9319** |
+| fp32, `M16a` | 0.8642 | 0.8636 | 0.8863 | 0.8915 | 0.9067 | **0.9117** | 0.8769 | 0.8861 | 0.9030 | **0.9079** | 0.9191 | **0.9254** |
+| fp32, `M8` | 0.8753 | 0.9005 | 0.9028 | **0.9623** | **0.9318** | 1.0202 | 0.8974 | 0.9601 | 0.9228 | 1.0199 | 0.9508 | 1.0666 |
+| fp32, `M4` | 0.7560 | 0.7835 | 0.8639 | 0.8425 | 0.9313 | 0.8760 | 0.8273 | 0.8328 | 0.9161 | 0.8723 | 0.9405 | 0.8947 |
+| fp32, `M2` | 0.8120 | 0.8466 | **0.9794** | 0.9007 | 1.0254 | 0.9257 | 0.8736 | 0.8951 | **0.9831** | 0.9237 | 1.0183 | 0.9399 |
+| fp32, `M1` | 0.8176 | 0.7993 | 1.0219 | 0.8675 | 1.0383 | 0.8998 | 0.8494 | 0.8607 | **0.9813** | 0.8938 | **0.9561** | 0.9155 |
+| fp32, `R01h8` | 1.0135 | 1.0101 | 1.0492 | 1.0085 | 1.0496 | 1.0073 | **0.9694** | 1.0081 | 1.0517 | 1.0076 | 1.0269 | 1.0061 |
+| fp32, `G1h16` | 0.9654 | 0.9673 | 1.0063 | 0.9784 | 1.0147 | 0.9830 | 0.9318 | 0.9755 | 1.0260 | 0.9818 | **0.9919** | 0.9874 |
+| fp32, `G4h4` | **0.9615** | 0.9094 | 1.0187 | 0.9356 | 1.0497 | 0.9504 | **0.9305** | 0.9329 | 1.0161 | 0.9484 | 1.0243 | 0.9579 |
+| fp32, `P1x16` | **0.9602** | 0.9102 | **0.9988** | 0.9353 | 1.0399 | 0.9476 | **0.9334** | 0.9325 | 1.0420 | 0.9479 | 1.0418 | 0.9563 |
+| bf16, `L3` | 1.2141 | 1.2081 | 1.1363 | 1.1331 | 1.1009 | 1.0975 | 1.1479 | 1.1452 | 1.1065 | 1.1038 | 1.0826 | 1.0801 |
+| bf16, `M2` | 0.8203 | 0.8452 | **0.9914** | 0.9010 | 1.0331 | 0.9279 | 0.8801 | 0.8956 | **0.9667** | 0.9244 | 1.0320 | 0.9413 |
+| bf16, `G1h16` | **0.9619** | 0.9656 | 1.0011 | 0.9775 | 1.0282 | 0.9821 | 0.9285 | 0.9747 | 1.0160 | 0.9815 | 1.0120 | 0.9856 |
+| bf16, `G4h4` | **0.9645** | 0.9124 | 1.0225 | 0.9388 | 1.0207 | 0.9520 | **0.9387** | 0.9340 | 1.0169 | 0.9494 | 1.0119 | 0.9588 |
+
+R200 (`sm_107a`), node 1:
+
+| `beta`, layout | bwd eager (T) | bwd graph (T) | fwd+bwd eager (T) | fwd+bwd graph (T) | ckpt eager (T) | ckpt graph (T) | bwd eager (F) | bwd graph (F) | fwd+bwd eager (F) | fwd+bwd graph (F) | ckpt eager (F) | ckpt graph (F) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fp32, `L3` | 0.8095 | 0.8080 | 0.8522 | 0.8553 | 0.8816 | 0.8832 | 0.8428 | 0.8460 | 0.8758 | 0.8778 | 0.8980 | 0.8979 |
+| fp32, `L2` | 0.7918 | 0.7973 | 0.8420 | 0.8481 | 0.8739 | 0.8791 | 0.8311 | 0.8388 | 0.8682 | 0.8742 | 0.8914 | 0.8947 |
+| fp32, `L6` | 0.8356 | 0.8324 | 0.8772 | 0.8775 | 0.8993 | 0.8975 | 0.8678 | 0.8663 | 0.8953 | 0.8922 | 0.9116 | 0.9103 |
+| fp32, `U64` | 0.8779 | 0.8839 | **0.9176** | **0.9255** | **0.9476** | **0.9520** | 0.9114 | 0.9178 | **0.9439** | **0.9508** | **0.9687** | **0.9737** |
+| fp32, `M16a` | **0.8957** | 0.8745 | **0.9381** | **0.9243** | **0.9720** | **0.9625** | **0.9326** | 0.9201 | **0.9716** | **0.9594** | 1.0002 | **0.9905** |
+| fp32, `M8` | 0.7988 | 0.8071 | 0.8511 | 0.8569 | 0.8807 | 0.8852 | 0.8383 | 0.8462 | 0.8747 | 0.8779 | 0.8956 | 0.8982 |
+| fp32, `M4` | 0.7798 | 0.8018 | 0.8339 | 0.8501 | 0.8855 | 0.8754 | 0.8205 | 0.8397 | 0.8578 | 0.8711 | 0.8828 | 0.8891 |
+| fp32, `M2` | 0.7304 | 0.7382 | 0.8196 | 0.8060 | 0.9215 | 0.8455 | 0.7789 | 0.7970 | 0.8402 | 0.8389 | 0.8950 | 0.8649 |
+| fp32, `M1` | 0.8434 | 0.8443 | 0.9504 | 0.8851 | **0.9872** | 0.9158 | 0.8757 | 0.8806 | 0.9413 | 0.9011 | 0.9619 | 0.9153 |
+| fp32, `R01h8` | 0.8595 | 0.8547 | 0.8875 | 0.8907 | **0.9340** | 0.9123 | 0.8797 | 0.8840 | 0.9038 | 0.9076 | 0.9393 | 0.9289 |
+| fp32, `G1h16` | 0.8730 | 0.8682 | 0.8920 | 0.8990 | 0.9237 | 0.9137 | 0.8859 | 0.8891 | 0.9041 | 0.9078 | 0.9214 | 0.9281 |
+| fp32, `G4h4` | 0.8806 | 0.8355 | 0.9234 | 0.8841 | **0.9390** | 0.9067 | 0.9081 | 0.8776 | 0.9418 | 0.9082 | 0.9450 | 0.9293 |
+| fp32, `P1x16` | 0.8853 | 0.8397 | 0.9351 | 0.8821 | **0.9395** | 0.9097 | 0.9101 | 0.8823 | 0.9455 | 0.9133 | 0.9513 | 0.9320 |
+| bf16, `L3` | 0.7972 | 0.7954 | 0.8458 | 0.8488 | 0.8790 | 0.8806 | 0.8349 | 0.8383 | 0.8718 | 0.8743 | 0.8965 | 0.8967 |
+| bf16, `M2` | 0.7549 | 0.7631 | 0.8362 | 0.8313 | 0.9278 | 0.8770 | 0.8046 | 0.8231 | 0.8636 | 0.8645 | 0.9176 | 0.8906 |
+| bf16, `G1h16` | 0.8335 | 0.8294 | 0.8704 | 0.8727 | 0.9075 | 0.8938 | 0.8583 | 0.8630 | 0.8900 | 0.8913 | 0.9134 | 0.9090 |
+| bf16, `G4h4` | 0.8195 | 0.7821 | 0.8605 | 0.8284 | 0.9018 | 0.8572 | 0.8462 | 0.8227 | 0.8711 | 0.8513 | 0.9100 | 0.8731 |
+
+R200 (`sm_107a`), node 2:
+
+| `beta`, layout | bwd eager (T) | bwd graph (T) | fwd+bwd eager (T) | fwd+bwd graph (T) | ckpt eager (T) | ckpt graph (T) | bwd eager (F) | bwd graph (F) | fwd+bwd eager (F) | fwd+bwd graph (F) | ckpt eager (F) | ckpt graph (F) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fp32, `L3` | 0.8106 | 0.8088 | 0.8534 | 0.8562 | 0.8831 | 0.8844 | 0.8441 | 0.8474 | 0.8776 | 0.8797 | 0.8993 | 0.8990 |
+| fp32, `L2` | 0.8134 | 0.8190 | 0.8586 | 0.8646 | 0.8875 | 0.8919 | 0.8479 | 0.8563 | 0.8821 | 0.8878 | 0.9033 | 0.9069 |
+| fp32, `L6` | 0.8395 | 0.8357 | 0.8804 | 0.8778 | 0.9031 | 0.9025 | 0.8700 | 0.8718 | 0.8985 | 0.8987 | 0.9161 | 0.9147 |
+| fp32, `U64` | 0.8893 | 0.8837 | **0.9172** | **0.9181** | **0.9464** | **0.9453** | 0.9079 | 0.9084 | **0.9402** | **0.9421** | **0.9647** | **0.9649** |
+| fp32, `M16a` | 0.8715 | 0.8513 | 0.8983 | 0.8886 | **0.9284** | **0.9210** | 0.8918 | 0.8819 | **0.9259** | 0.9172 | **0.9503** | **0.9428** |
+| fp32, `M8` | 0.7840 | 0.7929 | 0.8405 | 0.8464 | 0.8718 | 0.8769 | 0.8248 | 0.8351 | 0.8648 | 0.8684 | 0.8874 | 0.8910 |
+| fp32, `M4` | 0.7816 | 0.8044 | 0.8368 | 0.8523 | 0.8892 | 0.8805 | 0.8234 | 0.8426 | 0.8618 | 0.8738 | 0.8899 | 0.8933 |
+| fp32, `M2` | 0.7588 | 0.7700 | 0.8407 | 0.8315 | 0.9358 | 0.8648 | 0.8022 | 0.8226 | 0.8620 | 0.8600 | 0.9231 | 0.8828 |
+| fp32, `M1` | 0.8680 | 0.8689 | **0.9564** | 0.9104 | **0.9887** | 0.9401 | 0.9010 | 0.9073 | 0.9642 | 0.9273 | 0.9777 | 0.9408 |
+| fp32, `R01h8` | 0.8734 | 0.8579 | 0.8966 | 0.8944 | **0.9285** | 0.9155 | 0.8891 | 0.8880 | 0.9103 | 0.9108 | 0.9447 | 0.9335 |
+| fp32, `G1h16` | 0.8760 | 0.8730 | 0.8972 | 0.9043 | 0.9294 | 0.9217 | 0.8915 | 0.8949 | 0.9126 | 0.9154 | 0.9280 | 0.9357 |
+| fp32, `G4h4` | 0.8667 | 0.8198 | 0.9059 | 0.8657 | **0.9194** | 0.8884 | 0.8923 | 0.8598 | 0.9228 | 0.8892 | 0.9294 | 0.9088 |
+| fp32, `P1x16` | 0.8672 | 0.8223 | 0.9142 | 0.8645 | 0.9187 | 0.8901 | 0.8927 | 0.8621 | 0.9256 | 0.8914 | 0.9370 | 0.9124 |
+| bf16, `L3` | 0.7873 | 0.7861 | 0.8376 | 0.8407 | 0.8715 | 0.8734 | 0.8263 | 0.8307 | 0.8649 | 0.8663 | 0.8902 | 0.8896 |
+| bf16, `M2` | 0.7255 | 0.7309 | 0.8172 | 0.8028 | 0.9122 | 0.8490 | 0.7789 | 0.7919 | 0.8452 | 0.8362 | 0.9001 | 0.8649 |
+| bf16, `G1h16` | 0.8335 | 0.8290 | 0.8723 | 0.8745 | 0.9031 | 0.8964 | 0.8613 | 0.8661 | 0.8935 | 0.8959 | 0.9167 | 0.9146 |
+| bf16, `G4h4` | 0.8279 | 0.7819 | 0.8659 | 0.8308 | 0.9077 | 0.8628 | 0.8565 | 0.8292 | 0.8821 | 0.8625 | 0.9174 | 0.8857 |
+
 ## Plan pins (keyword-only)
 
 | keyword | default | effect |
@@ -781,7 +1055,7 @@ span rises by 0.17-0.21 ms.
 | `warmup_log2` | `-10 / ln 2` | warm-up threshold of the pre-scans |
 | `dhu_scan` | rule | adjoint scan of a serial plan: `"reg"` (`dv_local` + register scan) or `"tc"` (`dhu_tc2`); also the second pass of a split `(64, 1)` plan on the host-table route (`"tc"` with the fused pre-scan; the same bits as `"reg"` on `dhu_tc2`, other bits on `dhu_tc2_dvl32`) |
 | `prep` | rule | forward prep: `"plain"` or `"tma"` (`prep_tma`; Q or K not 16-byte aligned still take the plain prep); a pin also keeps the call off the forwards on `wy_a`'s `A` (see Chain) |
-| `save_state` | `True` | keep the forward state of the architecture's tape level for the backward (`T_full`: `w`, `h`, `v_new`; `u`, read only to rebuild `h` / `v_new`, is freed when the forward returns); `False` recomputes them |
+| `save_state` | `True` | keep the forward state of the architecture's tape level for the backward (`T_full`: `w`, `h`, `v_new`; `u`, read only to rebuild `h` / `v_new`, is freed when the forward returns); `False` recomputes them: on the forward's own route, with the bits of `True`, in a backward with a final-state gradient (`PV_TF32` on), else with the WY stage and the register forward scan (see Chain) |
 | `host_cache` | `True` | keep the chunk tables, the `dhu_tc2` selections, the per-stream workspaces and the forward's and the backward's launch records between calls (a CUDA graph capture takes its own workspaces and no launch record) |
 | `lpt` | `True` | host-table route: dispatch the sequences and the forward segments longest first; `False` keeps the caller's order |
 | `streams` | `2` | host-table route: `2` lets a serial scan run as two sequence groups on two streams where the rule above splits it (the adjoint scan, and the scan of the prep forward; the serial A form keeps one stream), and lets the split forward and the one-wave split of the adjoint walk run their first wave beside a side stream, and, on B200, lets a one-round serial adjoint scan fork its shortest sequences' walk and tail onto the side stream; `1` keeps one stream |
@@ -792,7 +1066,17 @@ span rises by 0.17-0.21 ms.
 - Head dimension 128 and chunk 64 only; `q`, `k`, `v` BF16.
 - No context parallelism and no cross-rank state passing.
 - `sm_100a`, `sm_103a` and `sm_107a` only (`sm_107a` with CUDA 13.5 or newer).
-- Some calls with a final-state gradient miss the BF16 naive tier on `dg`,
-  one route on `dv` (`MODES_DV_LO` at `G = 1` with an FP32 `beta`: the
-  largest L2 error is 1.028 times the tier's; 0.2.10: 1.169 times) and two
-  calls of one small layout on the max-norm error of `o`; Chain lists them.
+- Some calls with a final-state gradient miss the BF16 naive tier on `dg`
+  (the `MODES_DV_LO` route at `G = 2` and `3` with an FP32 `beta`, and under
+  M-share) and three calls of one small layout on the max-norm error of `o`;
+  Chain lists them.
+- The backward of a call with a final-state gradient on the `pv_tf32` walk
+  allocates `vn32`, 512 B per token and value head (Chain).
+- A call that outputs the final state and records a backward keeps a
+  reference to `k` until its backward; with separate `q`, `k` and `v` that
+  keeps `k` alive (Chain).
+- A call with a final-state gradient costs more time than in 0.2.11, up to
+  1.2257 times on large FP32 layouts (Chain gives the table).
+- With a final-state gradient this package is slower than the deterministic
+  package on 78 of 102 timed rows on B200, 58 on GB300 and all 102 on R200
+  (`save_state=True`; Speed against the deterministic package lists them).

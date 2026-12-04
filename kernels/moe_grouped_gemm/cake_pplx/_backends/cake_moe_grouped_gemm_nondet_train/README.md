@@ -358,7 +358,9 @@ and `torch.compile`.
 Every decision is the deterministic package's (`cake_backend.py` carries the
 same planner, constants and stage rules: grid, output tile, evict-first,
 2 / 2 and 3 / 3 head / tail twins, probed queue split, k tile, wave sync, accumulator
-release, k256 tail); see that package's README. The L2 evict-first twins
+release, k256 tail) and so is the capture reserve of the scheduler workspaces of
+captured launches (`fill_capture_reserve`, `capture_reserve_stats`); see that
+package's README. The L2 evict-first twins
 (`main_wide_ef`) follow the deterministic rules and constants: the data
 gradient's on the architectures of `dgrad_evict_first_archs` (sm_100a, the
 domain-scheduled twin; sm_107a, the A-collector twin) from the architecture's
@@ -373,12 +375,17 @@ group, `N` 1536 to 4096, `K` 4096 to 7168, E8 to E64)
 head / tail twins (`main_wide_ts33`, sm_103a) follow the deterministic rules too,
 the short-reduction ones included (`dgrad_wide_ts33_short_n_min` to
 `dgrad_wide_ts33_short_n`, `fwd_wide_ts33_short_k_min` to
-`fwd_wide_ts33_short_k`). The 2 / 2 head / tail twin of the data gradient
-(`main_wide_ts22`, sm_103a) follows the deterministic rule too (`wide_ts22`:
-`wide_ts22_regions` and `wide_ts22_envelope`, one launch included), checked
-before the other wide twins. A wide stage needs a reduction of at least its
+`fwd_wide_ts33_short_k`). The 2 / 2 head / tail twin (`main_wide_ts22`: the
+data gradient on sm_103a and sm_100a, the forward pass on sm_100a) follows the
+deterministic rules too (`wide_ts22`: `wide_ts22_regions` and
+`wide_ts22_envelope`, one launch included; `wide_ts22_box`: the sm_100a boxes
+of `wide_ts22_boxes` over the reduction, width, groups and rows per group, at
+any row stride, row chunks included), checked before the other wide twins. A wide stage needs a reduction of at least its
 `wide_min_reduction` (`wide_takes_reduction`); a shorter call takes the
-256-column tile, as in the deterministic package. A forward
+256-column tile, as in the deterministic package, and so does a call in a
+short-reduction band of `wide_main_bands` (`wide_main_band`: sm_100a, reductions
+448 to 512 of both ops and forward `K` 1024 with at most 1024 rows per group),
+checked before every wide stage. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,
 `sm_107a`) as in
@@ -524,8 +531,8 @@ package's prefix (`cake_moe_grouped_gemm_<digest>`, the same digests); the
 | feature | sm_100a | sm_103a | sm_107a |
 | --- | --- | --- | --- |
 | `fwd` / `dgrad` `main`, `main_wide` | domain schedule | domain schedule | static schedule (A collector on `main_wide`) |
-| `fwd` `main_wide_ef` / `main_wide_ts33` / `main_wide_ts22` | yes / - / - | yes / yes / - | yes / - / - |
-| `dgrad` `main_wide_ef` / `main_wide_ts33` / `main_wide_ts22` | yes / - / - | - / yes / yes | yes / - / - |
+| `fwd` `main_wide_ef` / `main_wide_ts33` / `main_wide_ts22` | yes / - / yes | yes / yes / - | yes / - / - |
+| `dgrad` `main_wide_ef` / `main_wide_ts33` / `main_wide_ts22` | yes / - / yes | - / yes / yes | yes / - / - |
 | `dgrad` probed queue split | yes | yes | - |
 | `wgrad` k256 `main` + two-launch `tail_reduce` | yes | yes | yes |
 | `wgrad` k256 `main_wave` | yes | yes | - |
@@ -661,10 +668,13 @@ on a device with too little free memory (up to 72 GiB for the block).
 data-gradient stage rules (as in the deterministic package): on the CPU the
 constants, the edges of each rule, the one-launch bound of `main_wide_ts22`
 at a row-padded `out`, a grid of shapes on which each rule changes only its
-own calls, the binding of `main_wide_ts22` on the route and its lead twin,
-and the stage of each forced wide stage at and below its reduction floor; on
-a GPU, that `main_wide_ts22` gives the bits of the stage the call takes
-without the rule.
+own calls, the binding of `main_wide_ts22` on the route and its lead twin
+(with the `sm_100a` boxes also in row chunks and at a row-padded
+`out`), the stage of each forced wide stage at and below its reduction floor, and
+the binding of `main` for a call in a short-reduction band (meta tensors, row
+chunks included); on a GPU, that `main_wide_ts22` gives the bits of the stage
+the call takes without the rule, and that a call in a short-reduction band
+gives the bits of the wide stage it takes without the band.
 `test_cake_moe_grouped_gemm_nondet_train_standalone.py` imports a copy under another
 top-level name. `test_cake_moe_grouped_gemm_nondet_train_acc.py` covers the accumulate mode: the
 `_acc` stages against the shipped set and their twins, the plans, the routes

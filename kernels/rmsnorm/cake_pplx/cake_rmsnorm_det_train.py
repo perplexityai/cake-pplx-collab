@@ -101,7 +101,7 @@ alike unless noted, because one of their kernels needs a whole SM:
 
 - SM100 / SM103: none.
 - SM107: the backward of H 1536 above 12288 tokens, the backward of H 2048
-  above 256 up to 1024 tokens and above 18432 tokens, the backward of H 4096
+  above 256 up to 1024 tokens and above 98305 tokens, the backward of H 4096
   above 1024 tokens (except with BF16 weights from 24064 to 50176 tokens) and
   the forward of H 6144 above 4096 tokens.
 

@@ -84,16 +84,16 @@ kernel_cake_mhc_train_fwd_coef__rt64__h5120(float* __restrict__ spart, float* __
     float bs = base[n64];
     int kq = ((lane_0 < p_k) ? lane_0 : 0);
     int n_pairs = sinkhorn_iters - 1;
-    int tokr[2];
+    alignas(8) int tokr[2];
     long long tcr[2];
-    float s_acc[2];
+    alignas(8) float s_acc[2];
     #pragma unroll
     for (int j = 0; j < 2; j++) {
         tokr[j] = bid * 8 + (2 * warp_1 + j);
         tcr[j] = (long long)((tokr[j] < T) ? tokr[j] : T - 1);
         s_acc[j] = 0.0f;
     }
-    float qe[2];
+    alignas(8) float qe[2];
     #pragma unroll
     for (int j_1 = 0; j_1 < 2; j_1++) {
         qe[j_1] = qpart[(long long)kq * tp64 + tcr[j_1]];
@@ -216,9 +216,9 @@ kernel_cake_mhc_train_fwd_coef__rt64__h5120(float* __restrict__ spart, float* __
     int src_c = ((lane_0 < 16) ? lane_0 - 8 : lane_0 + 8);
     float _shfl_3 = __shfl_sync(0xFFFFFFFF, c, src_c);
     float coef1 = ((lane_0 < 8) ? _shfl_2 : _shfl_3);
-    float rr[2];
-    float zz[2];
-    float cc[2];
+    alignas(8) float rr[2];
+    alignas(8) float zz[2];
+    alignas(8) float cc[2];
     rr[0] = r0;
     rr[1] = r1;
     zz[0] = z0;

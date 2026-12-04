@@ -116,7 +116,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
     int lc4 = ((lane_1 < 4) ? lane_1 : 3);
     int gcol = ((lane_1 >= 4) ? lane_1 - 4 : 0);
     long long col_off = (long long)tid_2 * 20ll;
-    float acc[2];
+    alignas(8) float acc[2];
     #pragma unroll
     for (int e = 0; e < 2; e++) {
         acc[e] = 0.0f;
@@ -135,7 +135,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_0 = g0;
         if (tok_a_0 < t1) {
             long long ta64_0 = (long long)tok_a_0;
-            float du_row[20];
+            alignas(8) float du_row[20];
             {
                 uint2 _vld_0;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -191,8 +191,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_4[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p[4];
-            float x_row[20];
+            alignas(8) float dots_p[4];
+            alignas(8) float x_row[20];
             {
                 uint2 _vld_5;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -678,7 +678,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_1 = g0 + 1;
         if (tok_a_1 < t1) {
             long long ta64_1 = (long long)tok_a_1;
-            float du_row_1[20];
+            alignas(8) float du_row_1[20];
             {
                 uint2 _vld_107;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -734,8 +734,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row_1[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_111[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p_1[4];
-            float x_row_1[20];
+            alignas(8) float dots_p_1[4];
+            alignas(8) float x_row_1[20];
             {
                 uint2 _vld_112;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -1221,7 +1221,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_2 = g0 + 2;
         if (tok_a_2 < t1) {
             long long ta64_2 = (long long)tok_a_2;
-            float du_row_2[20];
+            alignas(8) float du_row_2[20];
             {
                 uint2 _vld_214;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -1277,8 +1277,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row_2[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_218[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p_2[4];
-            float x_row_2[20];
+            alignas(8) float dots_p_2[4];
+            alignas(8) float x_row_2[20];
             {
                 uint2 _vld_219;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -1764,7 +1764,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_3 = g0 + 3;
         if (tok_a_3 < t1) {
             long long ta64_3 = (long long)tok_a_3;
-            float du_row_3[20];
+            alignas(8) float du_row_3[20];
             {
                 uint2 _vld_321;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -1820,8 +1820,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row_3[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_325[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p_3[4];
-            float x_row_3[20];
+            alignas(8) float dots_p_3[4];
+            alignas(8) float x_row_3[20];
             {
                 uint2 _vld_326;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -2307,7 +2307,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_4 = g0 + 4;
         if (tok_a_4 < t1) {
             long long ta64_4 = (long long)tok_a_4;
-            float du_row_4[20];
+            alignas(8) float du_row_4[20];
             {
                 uint2 _vld_428;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -2363,8 +2363,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row_4[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_432[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p_4[4];
-            float x_row_4[20];
+            alignas(8) float dots_p_4[4];
+            alignas(8) float x_row_4[20];
             {
                 uint2 _vld_433;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -2850,7 +2850,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_5 = g0 + 5;
         if (tok_a_5 < t1) {
             long long ta64_5 = (long long)tok_a_5;
-            float du_row_5[20];
+            alignas(8) float du_row_5[20];
             {
                 uint2 _vld_535;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -2906,8 +2906,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row_5[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_539[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p_5[4];
-            float x_row_5[20];
+            alignas(8) float dots_p_5[4];
+            alignas(8) float x_row_5[20];
             {
                 uint2 _vld_540;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -3393,7 +3393,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_6 = g0 + 6;
         if (tok_a_6 < t1) {
             long long ta64_6 = (long long)tok_a_6;
-            float du_row_6[20];
+            alignas(8) float du_row_6[20];
             {
                 uint2 _vld_642;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -3449,8 +3449,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row_6[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_646[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p_6[4];
-            float x_row_6[20];
+            alignas(8) float dots_p_6[4];
+            alignas(8) float x_row_6[20];
             {
                 uint2 _vld_647;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -3936,7 +3936,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok_a_7 = g0 + 7;
         if (tok_a_7 < t1) {
             long long ta64_7 = (long long)tok_a_7;
-            float du_row_7[20];
+            alignas(8) float du_row_7[20];
             {
                 uint2 _vld_749;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -3992,8 +3992,8 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
                     (&du_row_7[16 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_753[_pair]) & 0xffff0000u);
                 }
             }
-            float dots_p_7[4];
-            float x_row_7[20];
+            alignas(8) float dots_p_7[4];
+            alignas(8) float x_row_7[20];
             {
                 uint2 _vld_754;
                 asm volatile("ld.global.L2::cache_hint.v2.b32 {%0, %1}, [%2], %3;"
@@ -4480,7 +4480,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         int tok = g0 + warp_0;
         int tokc = ((tok < t1) ? tok : t_last);
         long long tok64 = (long long)tokc;
-        float dp[1];
+        alignas(8) float dp[1];
         long long srow = tok64 * 64ll;
         float r = stats[srow];
         float z_load = stats[srow + 1ll + n64];
@@ -4732,7 +4732,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
     __syncthreads();
     if (warp_0 == 0) {
         long long prow = (long long)bid * 32ll;
-        float o[2];
+        alignas(8) float o[2];
         #pragma unroll
         for (int e_1 = 0; e_1 < 2; e_1++) {
             o[e_1] = 0.0f;
@@ -4755,7 +4755,7 @@ kernel_cake_mhc_train_bwd_token__rt64_ho__h5120(__nv_bfloat16* __restrict__ X, _
         if (lane_1 < 3) {
             int glo = ((lane_1 < 2) ? lane_1 * 4 : 8);
             int ghi = ((lane_1 < 2) ? lane_1 * 4 + 4 : 24);
-            float ga[1];
+            alignas(8) float ga[1];
             ga[0] = 0.0f;
             #pragma unroll 1
             for (int mrow = glo; mrow < ghi; mrow++) {

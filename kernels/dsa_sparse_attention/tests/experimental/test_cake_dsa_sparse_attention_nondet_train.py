@@ -3704,10 +3704,15 @@ def test_nope_stage_names_and_registry_accessors():
         if s in cake_backend.SINGLE_PASS_STAGES
     )
     assert single_pass_tail == ("fwd_h128", "fwd_h128_no_olo"), single_pass_tail
+    # the fused-delta head-window main build (``cake_jit.FUSED_DELTA_STAGES``) closes it after the single-pass builds,
+    # where the registry registers it
+    fused_delta_tail = tuple(getattr(cake_jit, "FUSED_DELTA_STAGES", {}).values())
+    assert fused_delta_tail in ((), ("bwd_main_hw_fused_delta",))
     assert cake_jit.STAGES_OF[cake_jit.PROGRAM] in (
         rope_order,
         rope_order + head_window_tail,
         rope_order + head_window_tail + single_pass_tail,
+        rope_order + head_window_tail + single_pass_tail + fused_delta_tail,
     ), cake_jit.STAGES_OF[cake_jit.PROGRAM]
     if hasattr(cake_jit, "SINGLE_PASS_STAGES"):
         assert cake_jit.SINGLE_PASS_STAGES == cake_backend.SINGLE_PASS_STAGES
@@ -12040,6 +12045,7 @@ def test_no_olo_twins_are_registered(program):
     head_window = (
         set(cake_backend.HEAD_WINDOW_STAGES.values())
         | set(cake_backend.SINGLE_PASS_STAGES.values())
+        | set(_FUSED_DELTA_BUILDS)
         if program == cake_jit.PROGRAM
         else set()
     )
@@ -12103,8 +12109,9 @@ def test_head_window_builds_are_registered():
         "a partial head-window registration"
     )
     # the single-pass forward builds, where registered, follow the head-window builds
-    # (:func:`test_single_pass_forward_builds_are_registered`)
-    single = set(cake_backend.SINGLE_PASS_STAGES.values())
+    # (:func:`test_single_pass_forward_builds_are_registered`), and the fused-delta build those
+    # (:func:`test_fused_delta_builds_are_registered`)
+    single = set(cake_backend.SINGLE_PASS_STAGES.values()) | set(_FUSED_DELTA_BUILDS)
     order = tuple(s for s in cake_jit.STAGES_OF[cake_jit.PROGRAM] if s not in single)
     tail = tuple(builds[s] for s in order if s in builds)
     assert order[-len(tail) :] == tail
@@ -12188,9 +12195,12 @@ def test_single_pass_forward_builds_are_registered():
         "a partial single-pass registration"
     )
     assert cake_jit.SINGLE_PASS_STAGES == builds
-    order = cake_jit.STAGES_OF[cake_jit.PROGRAM]
+    # (the fused-delta build, where registered, follows them: :func:`test_fused_delta_builds_are_registered`)
+    stages = cake_jit.STAGES_OF[cake_jit.PROGRAM]
+    order = tuple(s for s in stages if s not in _FUSED_DELTA_BUILDS)
+    listed = tuple(s for s in record["stages"] if s not in _FUSED_DELTA_BUILDS)
     tail = ("fwd_h128", "fwd_h128_no_olo")
-    assert order[-2:] == tail and tuple(record["stages"][-2:]) == tail
+    assert order[-2:] == tail and listed[-2:] == tail
     assert set(tail) <= set(cake_jit.registered_stages())
     libraries = {e["name"]: e for e in cake_build.manifest()["libraries"]}
     missing = []
@@ -12224,6 +12234,63 @@ def test_single_pass_forward_builds_are_registered():
             assert libraries[name]["arch"] == arch
             assert libraries[name]["entry"] == record[stage]["ffi_entry"]
     assert not missing, f"build.json lacks {missing}"
+
+
+#: The fused-delta head-window main build the registry may carry (``cake_jit.FUSED_DELTA_STAGES``).
+_FUSED_DELTA_BUILDS = tuple(getattr(cake_jit, "FUSED_DELTA_STAGES", {}).values())
+
+
+@pytest.mark.cpu_only
+def test_fused_delta_builds_are_registered():
+    """The RoPE program's fused-delta head-window main build (``cake_jit.FUSED_DELTA_STAGES`` keyed by
+    ``bwd_main_hw``; skip where the registry carries none): a record entry among the record's ``stages``, closing the
+    program's ``STAGES_OF`` order after the single-pass forward builds; shipping for ``sm_103a`` only
+    (``cake_backend.FUSED_DELTA_ARCHES``) with ``bwd_main_hw``'s FFI entry and launch leaves and a library of its own
+    (``build.json`` names it for ``sm_103a``); ``bwd_main_hw``'s generated launcher, grid and argument list (``delta``
+    among them, unread); :func:`cake_backend.fused_delta_stage` names it on ``sm_103a`` at 128 heads with ``o_lo``
+    only, for ``bwd_main_hw`` only."""
+    record = cake_jit.record()
+    found = [s for s in _FUSED_DELTA_BUILDS if s in record]
+    if not found:
+        pytest.skip("the registry carries no fused-delta builds")
+    assert found == ["bwd_main_hw_fused_delta"], found
+    order = cake_jit.STAGES_OF[cake_jit.PROGRAM]
+    assert order[-1:] == tuple(found) and tuple(record["stages"][-1:]) == tuple(found)
+    assert set(found) <= set(cake_jit.registered_stages())
+    assert cake_backend.FUSED_DELTA_ARCHES == ("sm_103a",)
+    assert cake_backend.FUSED_DELTA_HEADS == (128,)
+    base = "bwd_main_hw"
+    libs = {record[s]["library"] for s in (base, *found)}
+    assert len(libs) == 2, "each build has a library of its own"
+    libraries = {e["name"]: e for e in cake_build.manifest()["libraries"]}
+    missing = []
+    for stage in found:
+        assert cake_jit.stage_arches(stage) == ("sm_103a",), stage
+        assert record[stage]["ffi_entry"] == record[base]["ffi_entry"], stage
+        assert record[stage]["launch"] == record[base]["launch"], stage
+        assert cake_launch.LAUNCH[stage] is cake_launch.LAUNCH[base], stage
+        assert cake_launch.GRID[stage] is cake_launch.GRID[base], stage
+        args = tuple(cake_launch.STAGE_ARGS[stage])
+        assert args == tuple(cake_launch.STAGE_ARGS[base]), stage
+        name = f"{record[stage]['library']}_sm_103a"
+        if name not in libraries:
+            missing.append(name)
+            continue
+        assert libraries[name]["arch"] == "sm_103a"
+        assert libraries[name]["entry"] == record[stage]["ffi_entry"]
+    assert not missing, f"build.json lacks {missing}"
+    stage_of = cake_backend.fused_delta_stage
+    assert stage_of(base, "sm_103a", 128) == found[0]
+    assert stage_of(base, "sm_103a", 128, with_o_lo=False) is None
+    for main, arch, heads in (
+        (base, "sm_103a", 96),
+        (base, "sm_100a", 128),
+        (base, "sm_107a", 128),
+        ("bwd_main_natural_hw", "sm_103a", 128),
+        ("bwd_main_pass_hw", "sm_103a", 128),
+        (None, "sm_103a", 128),
+    ):
+        assert stage_of(main, arch, heads) is None, (main, arch, heads)
 
 
 @pytest.mark.cpu_only
@@ -13084,3 +13151,199 @@ def test_no_olo_rope_second_backward_with_retain_graph(monkeypatch, record_prope
         return nv.judged(nv.rope_problem(inp), runs)
 
     nv.judge_draws(record_property, case, seed=SEED + 990)
+
+
+# ---------------------------------------------------------------------------
+# Index rows read inside the row (marker ``index_rows``): exact-size rows and one row of any stride
+# ---------------------------------------------------------------------------
+
+#: Top-k widths of the index-row cases: 2045 and 2047 end inside a 16-byte quad of slots, 2048 does not.
+INDEX_ROW_TOPKS = (2045, 2047, 2048)
+#: The width of the padded buffer the reference rows sit in (a multiple of eight: the vector index path).
+INDEX_ROW_PAD = 2048
+
+
+def _index_row_bits(t: torch.Tensor) -> torch.Tensor:
+    view = {2: torch.int16, 4: torch.int32, 8: torch.int64}[t.element_size()]
+    return t.detach().contiguous().view(view)
+
+
+def _same_index_row_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Bit-pattern equality (integer views: ``-0.0`` and NaN payloads count)."""
+    return (
+        a.shape == b.shape
+        and a.dtype == b.dtype
+        and torch.equal(_index_row_bits(a), _index_row_bits(b))
+    )
+
+
+def _padded_index_rows(idx: torch.Tensor) -> torch.Tensor:
+    """``idx [T, K]`` as the column slice of a ``[T + 1, 2048]`` buffer padded with ``-1``: row stride 2048, so
+    every 16-byte quad of slots of a row lies inside the buffer."""
+    T, K = (int(d) for d in idx.shape)
+    buf = torch.full((T + 1, INDEX_ROW_PAD), -1, dtype=torch.int32, device=idx.device)
+    buf[:T, :K] = idx
+    return buf[:T, :K]
+
+
+def _single_index_row(row: torch.Tensor, layout: str) -> torch.Tensor:
+    """One index row ``[1, K]`` that ends at the end of its allocation: the first row of an ``expand(2, -1)`` view
+    of an exact-size ``[K]`` tensor (row stride 0; ``expand(1, -1)`` keeps stride ``K``) or that tensor as
+    ``[1, K]`` (row stride ``K``)."""
+    exact = torch.empty(int(row.numel()), dtype=torch.int32, device=row.device)
+    exact.copy_(row.reshape(-1))
+    rows = exact.expand(2, -1)[:1] if layout == "expand" else exact.view(1, -1)
+    assert rows.stride() == ((0, 1) if layout == "expand" else (exact.numel(), 1))
+    return rows
+
+
+def _cloned(found: dict) -> dict:
+    return {
+        k: (v.clone() if isinstance(v, torch.Tensor) else v) for k, v in found.items()
+    }
+
+
+@pytest.mark.index_rows
+@pytest.mark.parametrize(
+    "program", [cake_jit.PROGRAM, NOPE_PROGRAM], ids=["rope", "nope"]
+)
+def test_single_index_row_is_read_at_its_width(monkeypatch, program):
+    """Host only (no device, no launch; the architecture, the SM count and the device placement stood in, a stage's
+    module a placeholder): the launches of one query row (``T == 1``) take the row's top-k width as the index row
+    stride, whatever the row's own stride -- a broadcast ``expand`` row (stride 0), an exact-size ``[1, K]`` row, a
+    row of a wider buffer (stride 2056) -- so a top-k that is not a multiple of four takes the kernels' scalar index
+    path, which reads only the row's own slots (a stride that is a multiple of four would select the 16-byte scan,
+    whose last quad reaches up to three slots past such a row).  Two or more rows keep their own stride."""
+    monkeypatch.setattr(cake_backend, "arch_for", lambda device=None: "sm_100a")
+    monkeypatch.setattr(cake_backend, "_device_index", lambda device=None: 0)
+    monkeypatch.setattr(cake_backend, "_sm_count", lambda index: 148)
+    monkeypatch.setattr(
+        cake_jit,
+        "load_cake_dsa_train_module",
+        lambda stage, arch, program=cake_jit.PROGRAM: SimpleNamespace(run=None),
+    )
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+
+    def plan(rows):
+        T, S = int(rows.shape[0]), 4096
+        q = torch.zeros(T, NUM_HEADS, D_LATENT, dtype=torch.bfloat16)
+        kv = torch.zeros(S, D_LATENT, dtype=torch.bfloat16)
+        kw = {
+            "topk_length": None,
+            "dout": q,
+            "softmax_scale": None,
+            "outputs": {},
+            "backward": True,
+            "key_passes": None,
+            "with_o_lo": True,
+        }
+        if program == NOPE_PROGRAM:
+            return cake_backend._plan_nope(q, kv, rows, **kw)
+        q_rope = torch.zeros(T, NUM_HEADS, D_ROPE, dtype=torch.bfloat16)
+        k_rope = torch.zeros(S, D_ROPE, dtype=torch.bfloat16)
+        return cake_backend._plan(q, q_rope, kv, k_rope, rows, dkv_fp32=False, **kw)
+
+    for K in INDEX_ROW_TOPKS:
+        row = torch.arange(K, dtype=torch.int32)
+        wide = torch.full((3, INDEX_ROW_PAD + 8), -1, dtype=torch.int32)
+        wide[:, :K] = row
+        cases = {
+            "expand": (row.expand(2, -1)[:1], K),
+            "exact": (row.view(1, K), K),
+            "wide_row": (wide[1:2, :K], K),
+            "wide_rows": (wide[:, :K], INDEX_ROW_PAD + 8),
+            "exact_rows": (torch.stack([row, row]), K),
+        }
+        assert cases["expand"][0].stride() == (0, 1)
+        for name, (rows, stride) in cases.items():
+            assert plan(rows).constants["idx_stride"] == stride, (K, name)
+
+
+def _index_row_run(inp, rows: torch.Tensor) -> dict:
+    """The outputs of one eager forward and backward over the index rows ``rows`` (no lengths), by name."""
+    args = (inp.q_latent, inp.q_rope, inp.kv_latent, inp.k_rope, rows)
+    fwd = cake_backend.forward(*args)
+    out, lse, o_lo = fwd
+    grads = cake_backend.backward(*args, out, o_lo, lse, inp.dout)
+    torch.cuda.synchronize()
+    return _cloned(_rope_outputs(fwd, grads))
+
+
+def _index_row_runs(inp, label: str, rows: torch.Tensor) -> dict:
+    """The runs over the padded rows and over ``rows`` (label ``label``); ``dq_latent`` / ``dq_rope`` of the two
+    are bitwise equal (``dq`` keeps its bits run to run; dK / dV are added by unordered atomics, so they and the
+    forward are judged)."""
+    runs = {
+        "padded": _index_row_run(inp, _padded_index_rows(inp.idx_global)),
+        label: _index_row_run(inp, rows),
+    }
+    for name in ("dq_latent", "dq_rope"):
+        assert _same_index_row_bits(runs[label][name], runs["padded"][name]), name
+    return runs
+
+
+@pytest.mark.index_rows
+@pytest.mark.parametrize("heads", [64, 128])
+@pytest.mark.parametrize("topk", INDEX_ROW_TOPKS)
+@pytest.mark.parametrize("layout", ["expand", "exact"])
+def test_single_index_row_reads_inside_the_row(
+    with_o_lo, layout, topk, heads, record_property
+):
+    """One full query row (``T == 1``, ``S = 4096``) whose index row ends at the end of its allocation -- a
+    stride-0 ``expand`` row of an exact-size ``[K]`` tensor or an exact-size ``[1, K]`` tensor -- gives the ``dq``
+    bits of the same row in a padded buffer, and both calls are judged, at 64 heads and on the head-window builds
+    (128 heads).  Run under compute-sanitizer memcheck, these rows show that no launch reads past the row (top-k
+    2045 and 2047 end inside a 16-byte quad of slots)."""
+    _require_program(backward=True)
+
+    def case(s, j):
+        inp = make_inputs([1], [4096], seed=s, topk=topk, heads=heads)
+        rows = _single_index_row(inp.idx_global[0], layout)
+        return nv.judged(nv.rope_problem(inp), _index_row_runs(inp, layout, rows))
+
+    nv.judge_draws(record_property, case, seed=SEED + 140 + topk + heads)
+
+
+@pytest.mark.index_rows
+@pytest.mark.parametrize("heads", [64, 128])
+@pytest.mark.parametrize("topk", [2045, 2047])
+def test_exact_size_index_rows_read_inside_the_row(
+    with_o_lo, topk, heads, record_property
+):
+    """Full rows (``T = 64``, ``S = 4096``) in an exact-size contiguous ``[T, K]`` tensor -- row stride ``K``, not a
+    multiple of four: the kernels' scalar index path; the last row ends at the end of the allocation -- give the
+    ``dq`` bits of the same rows as the column slice of a padded buffer (row stride 2048: the vector path), and
+    both calls are judged, at 64 heads and on the head-window builds (128 heads).  Run under compute-sanitizer
+    memcheck, these rows show that no launch reads past the last row."""
+    _require_program(backward=True)
+
+    def case(s, j):
+        inp = make_inputs([64], [4096], seed=s, topk=topk, heads=heads)
+        rows = inp.idx_global
+        assert rows.is_contiguous() and rows.stride(0) == topk
+        return nv.judged(nv.rope_problem(inp), _index_row_runs(inp, "exact", rows))
+
+    nv.judge_draws(record_property, case, seed=SEED + 150 + topk + heads)
+
+
+@pytest.mark.index_rows
+def test_nope_single_index_row_reads_inside_the_row(with_o_lo, record_property):
+    """NoPE: one full query row whose index row is a broadcast ``expand`` row of an exact-size ``[2045]`` tensor
+    (row stride 0) gives the ``dq`` bits of the same row in a padded buffer, and both calls are judged.  Run under
+    compute-sanitizer memcheck, it shows that the NoPE launches read no slot past the row."""
+    _require_nope_program(backward=True)
+
+    def case(s, j):
+        inp = make_inputs([1], [4096], seed=s, topk=2045)
+        q, kv = inp.q_latent, inp.kv_latent
+        rows = _single_index_row(inp.idx_global[0], "expand")
+        padded = _padded_index_rows(inp.idx_global)
+        runs = {
+            "padded": _cloned(_nope_pair(q, kv, padded, inp.dout)),
+            "expand": _cloned(_nope_pair(q, kv, rows, inp.dout)),
+        }
+        assert _same_index_row_bits(runs["expand"]["dq"], runs["padded"]["dq"])
+        return nv.judged(nv.nope_problem(inp), runs)
+
+    nv.judge_draws(record_property, case, seed=NOPE_SEED + 140)

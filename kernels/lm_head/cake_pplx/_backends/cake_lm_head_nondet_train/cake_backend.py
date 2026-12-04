@@ -1070,6 +1070,18 @@ DX_TOKEN_TILE = 512  # rows of a whole dX token tile (:func:`dx_whole_tiles`)
 # of the split-tail rule and of the H >= RASTER_RULE_MIN_HIDDEN base form.  Bitwise: the same bf16 products summed
 # over the same K slices in the same K order.
 DX_SWAB_ARCHES: tuple[str, ...] = ("sm_103a", "sm_107a")
+# The weight-gradient label residual fold (``_fold``; after ``_tma`` / ``_lc``, before ``_dcnt``): every program that
+# writes the FINAL ``dW`` folds each row's FP32 label residual ``r_j`` (``rlab``, stored by the row-gradient producers)
+# into the element ``(y_j, h)`` of its FP32 value before the scale, ``val = fma(r_j, f32(X[j, h]), val)`` (ftz off) per
+# row ``j`` of ``L(v) = {j : 0 <= labels[j] < V, labels[j] == v}`` in ascending loop row, on a finite ``val`` only and
+# for ``r_j != 0`` and ``x != 0`` only; then ``cast(g * val)`` as before (:func:`_fold_dw_label_residual`).  The fold
+# forms are separate build variants with their own stage names (the plain forms keep their names and bits, so the
+# support path's dense pass binds them unchanged): the deferred casts of :data:`DW_CAST_STAGES` in every store and
+# count form, and the counted accumulate at the last live chunk (``_lc``), which casts there.  Their fold operands
+# (:data:`DW_FOLD_TENSORS`, :data:`DW_FOLD_SCALARS`) have no default: a fold form bound without them raises.  The suffix
+# is this one constant (its position in the grammar is :data:`_STAGE_RE`'s).
+DW_FOLD_SUFFIX = "_fold"
+DW_FOLD_BASES = ("gemm_dw_acc", "gemm_dw_cast_bf16", "gemm_dw_cast_f32")
 _TUNING_KNOBS = {
     "logits": ("group_m",),
     "dx": ("k_slices", "tile_n", "stages", "split", "swap_ab"),
@@ -1078,7 +1090,9 @@ _TUNING_KNOBS = {
 _STAGE_RE = re.compile(
     r"(?P<base>" + "|".join(sorted(BASE_STAGES, key=len, reverse=True)) + r")"
     r"(?P<mcnt>_mcnt)?(?:_tn(?P<tile>\d+))?(?:_st(?P<stages>\d+))?(?P<split>_split)?(?P<swab>_swab)?"
-    r"(?P<gn>_gn)?(?P<tma>_tma)?(?P<lc>_lc)?(?P<dcnt>_dcnt)?(?P<tau>_tau)?"
+    r"(?P<gn>_gn)?(?P<tma>_tma)?(?P<lc>_lc)?(?P<fold>"
+    + DW_FOLD_SUFFIX
+    + r")?(?P<dcnt>_dcnt)?(?P<tau>_tau)?"
 )
 STAGE_KNOBS = (
     "count",
@@ -1089,6 +1103,7 @@ STAGE_KNOBS = (
     "blocked",
     "epi_store",
     "live_cast",
+    "fold",
     "dcnt",
     "temperature",
 )
@@ -1131,11 +1146,14 @@ def stage_variant(
     swab: bool = False,
     blocked: bool = False,
     epi_store: Optional[str] = None,
+    fold: bool = False,
     live_cast: bool = False,
     dcnt: bool = False,
 ) -> str:
     """Stage name of one structural form of ``base``: the rule outputs that select a kernel body, in the fixed suffix
-    order ``_mcnt``, ``_tn256``, ``_st<stages>``, ``_split``, ``_swab``, ``_gn``, ``_tma``, ``_lc``, ``_dcnt``; ``split``: the wide
+    order ``_mcnt``, ``_tn256``, ``_st<stages>``, ``_split``, ``_swab``, ``_gn``, ``_tma``, ``_lc``, ``_fold``, ``_dcnt``;
+    ``fold``: the weight-gradient label residual fold of a program that writes the final ``dW`` (:data:`DW_FOLD_SUFFIX`;
+    the deferred casts, and the accumulate's cast at the last live chunk only); ``split``: the wide
     dX tile with its last wave's trailing items run as half items (:func:`dx_split_rule`); ``swab``: the wide dX tile
     with swapped operands at the table ring depth (:func:`dx_swab_rule`); a default output (the host-bound row
     count, the wide tile, the table ring depth, the 1-D raster, the default epilogue) adds nothing, so
@@ -1200,26 +1218,27 @@ def stage_variant(
                 f"{base}: the only epilogue variants are the weight-gradient accumulate's TMA reduce-add and the bf16 fused cast's TMA store, got {epi_store!r}"
             )
         name += "_tma"
+    tma = name.endswith("_tma")
     if live_cast:
         if (
             not dcnt
             or base not in DW_LIVE_CAST_BASES
-            or (name.endswith("_tma") and base != "gemm_dw_cast_bf16")
+            or (tma and base != "gemm_dw_cast_bf16")
         ):
             raise ValueError(
                 f"{base}: the cast at the last live chunk exists for the counted forms of {DW_LIVE_CAST_BASES} only "
                 "(not the accumulate's TMA epilogue)"
             )
         name += "_lc"
-    if dcnt:
-        if (
-            base not in DCNT_BASES
-            or swab
-            or (
-                name.removesuffix("_lc").endswith("_tma")
-                and base != "gemm_dw_cast_bf16"
+    if fold:
+        if base not in DW_FOLD_BASES or (base == "gemm_dw_acc" and not live_cast):
+            raise ValueError(
+                f"{base}: the label residual fold exists for the programs that write the final dW only: the deferred "
+                f"casts {DW_CAST_STAGES} and the counted accumulate's cast at the last live chunk"
             )
-        ):
+        name += DW_FOLD_SUFFIX
+    if dcnt:
+        if base not in DCNT_BASES or swab or (tma and base != "gemm_dw_cast_bf16"):
             raise ValueError(
                 f"{base}: the device-count row bound exists for {DCNT_BASES} only (not the swapped or the accumulate's TMA-epilogue forms)"
             )
@@ -1267,6 +1286,7 @@ def _parse_stage(stage: str) -> tuple[str, tuple[tuple[str, Any], ...]]:
         blocked=bool(m["gn"]),
         epi_store="tma" if m["tma"] else None,
         live_cast=bool(m["lc"]),
+        fold=bool(m["fold"]),
         dcnt=bool(m["dcnt"]),
         temperature=bool(m["tau"]),
     )
@@ -1276,7 +1296,7 @@ def _parse_stage(stage: str) -> tuple[str, tuple[tuple[str, Any], ...]]:
 
 
 def parse_stage(stage: str) -> tuple[str, dict[str, Any]]:
-    """``(base, {count, tile_n, stages, split, swab, blocked, epi_store, live_cast, dcnt, temperature})`` of a stage name (the inverse of
+    """``(base, {count, tile_n, stages, split, swab, blocked, epi_store, fold, live_cast, dcnt, temperature})`` of a stage name (the inverse of
     :func:`stage_variant`; the knob keys are ``STAGE_KNOBS``)."""
     base, knobs = _parse_stage(stage)
     return base, dict(knobs)
@@ -1298,6 +1318,121 @@ def gemm_op(stage: str) -> str:
     if base == "gemm_dw_acc" or base in DW_CAST_STAGES:
         return "dw"
     raise ValueError(f"{stage!r} is not a GEMM stage")
+
+
+def _writes_final_dw(stage: str) -> bool:
+    """Whether a GEMM stage name writes the final ``dW``: a deferred cast (:data:`DW_CAST_STAGES`) or the counted
+    accumulate's cast at the last live chunk (``_lc``), with or without the fold."""
+    base, knobs = _parse_stage(stage)
+    return base in DW_CAST_STAGES or (
+        base == "gemm_dw_acc" and dict(knobs)["live_cast"]
+    )
+
+
+def dw_fold_stage(stage: str) -> str:
+    """The label residual fold form (:data:`DW_FOLD_SUFFIX`) of a stage that writes the final ``dW`` (the form
+    itself when it already folds); ``ValueError`` for any other stage."""
+    if not _writes_final_dw(stage):
+        raise ValueError(
+            f"{stage!r} does not write the final dW: it has no label residual fold form"
+        )
+    base, knobs = parse_stage(stage)
+    knobs["fold"] = True
+    return stage_form(base, **knobs)
+
+
+# The fold forms of every registered stage that writes the final ``dW`` (in :data:`STAGES` order), and each one's plain
+# twin.  A plain form keeps its name, its argument plan and its bits (the support path binds it).
+DW_FOLD_STAGES = tuple(
+    dw_fold_stage(stage)
+    for stage in STAGES
+    if stage.startswith("gemm_dw")
+    and not parse_stage(stage)[1]["fold"]
+    and _writes_final_dw(stage)
+)
+DW_FOLD_PLAIN = {
+    fold: stage
+    for stage in STAGES
+    if stage.startswith("gemm_dw")
+    and not parse_stage(stage)[1]["fold"]
+    and _writes_final_dw(stage)
+    for fold in (dw_fold_stage(stage),)
+}
+# The label index builder (one launch of ``ceil(V / 2048)`` CTAs, integer only: ``FL_OFF [V + 1]`` / ``FL_ENT [2n]`` of
+# the call's labels in loop order, :func:`label_index_reference`) and the in-place fold of an FP32 ``dW`` accumulator
+# after its last accumulate (:func:`_fold_dw_label_residual` over ``ACC``'s rows ``[fl_v0, fl_v0 + rows_acc)``): row
+# programs of their own, launched by the plans whose final ``dW`` needs them.
+DW_LABEL_INDEX_STAGE = "label_index"
+DW_LABEL_FOLD_STAGE = "dw_label_fold"
+# The fold operands of every fold program (the fold forms, the in-place fold): the call's labels in loop order
+# ``FL_LAB`` (int64 ``[n]``), the loop row -> ``X`` row map ``FL_XMAP`` (int64 ``[n]``, a dummy when ``fl_xmap`` is 0),
+# the label index ``FL_OFF`` (int32 ``[V + 1]``) / ``FL_ENT`` (int32 ``[2n]``: ``(j, xrow)`` sorted by ``(label, j)``;
+# dummies in scan mode, unread), the FP32 label residuals ``FL_R`` (``[n]``; read only at the rows the program folds,
+# those whose label lies in the ``dW`` rows ``[fl_v0, fl_v0 + rows)`` it writes, a part of ``[0, V)`` (a launch over
+# a vocabulary block may run while every other row is unwritten): a counted plan's rows past the count hold 0
+# (:func:`_rlab_zero_needed`), an ignored row or one of a label outside the program's rows may hold any value) and the
+# BF16 rows ``FL_X`` (the storage span of the ``X`` rows as one contiguous 1-D view, row ``r`` at ``r * fl_ldx``:
+# :func:`_dw_fold_x`); the scalars ``fl_ldx`` (the row pitch of ``X`` in elements), ``fl_n``, ``fl_V`` (the call's
+# vocabulary: the label test), ``fl_v0`` (the first ``dW`` row the program writes), ``fl_mode``
+# (:data:`DW_FOLD_MODES`), ``fl_xmap``, ``fl_xvec`` (one value per call for every fold program: 1 -- 16-byte ``X``
+# loads -- iff ``fl_ldx % 8 == 0`` and the base of the ``FL_X`` view the program reads is 16-byte aligned, else 0;
+# :func:`_fl_xvec`) and ``fl_hot`` (the heavy-row threshold of the fold forms only, no effect on the bits; the in-place
+# fold has no such parameter and is never given it: :data:`DW_LABEL_FOLD_SCALARS`).  None of them is a common tensor
+# or scalar: no binder seeds them, so a fold program bound without them raises (:func:`bind_stage`).
+DW_FOLD_TENSORS = ("FL_LAB", "FL_XMAP", "FL_OFF", "FL_ENT", "FL_R", "FL_X")
+DW_FOLD_SCALARS = (
+    "fl_ldx",
+    "fl_n",
+    "fl_V",
+    "fl_v0",
+    "fl_mode",
+    "fl_xmap",
+    "fl_xvec",
+    "fl_hot",
+)
+# The in-place fold's scalars (:data:`DW_LABEL_FOLD_STAGE`): the fold forms' without ``fl_hot``
+DW_LABEL_FOLD_SCALARS = tuple(name for name in DW_FOLD_SCALARS if name != "fl_hot")
+DW_FOLD_MODES = {
+    "scan": 1,
+    "index": 2,
+}  # ``fl_mode``; no default (a mode 0 build check is the kernels' test only)
+# A call of at most this many loop rows folds in scan mode (no label index)
+DW_FOLD_SCAN_MAX_ROWS = 256
+DW_FOLD_HOT = 8  # ``fl_hot``: label rows of more entries take the warp's heavy path (no effect on the bits)
+
+
+def _with_fold_order(stages: tuple) -> tuple:
+    """``stages`` (a registry launch order) with the fold programs it does not list: each such fold form right after
+    its plain twin, the index builder and the in-place fold at the end.  Every name the registry lists keeps the
+    registry's place, so the registry's order is a subsequence of the result whether it lists the fold programs or
+    not; each name occurs once."""
+    listed = set(stages)
+    plain = set(DW_FOLD_PLAIN.values())
+    names: list = []
+    for stage in stages:
+        names.append(stage)
+        if stage in plain and dw_fold_stage(stage) not in listed:
+            names.append(dw_fold_stage(stage))
+    for stage in (DW_LABEL_INDEX_STAGE, DW_LABEL_FOLD_STAGE):
+        if stage not in listed:
+            names.append(stage)
+    return tuple(names)
+
+
+# Every stage name this backend plans: the registry's :data:`STAGES` with the fold programs (the names a record of this
+# release registers; a record without them refuses the plans that need them), and the same with the temperature forms
+STAGE_ORDER = _with_fold_order(STAGES)
+STAGE_ORDER_WITH_TEMPERATURE = _with_fold_order(STAGES_WITH_TEMPERATURE)
+# The GEMM stage names of this backend: the registry's and the fold forms
+GEMM_STAGE_SET = frozenset(GEMM_STAGES) | frozenset(DW_FOLD_STAGES)
+STAGE_TENSORS.update(
+    {
+        fold: STAGE_TENSORS[plain] + DW_FOLD_TENSORS
+        for fold, plain in DW_FOLD_PLAIN.items()
+    }
+)
+STAGE_TENSORS[DW_LABEL_INDEX_STAGE] = ("FL_LAB", "FL_XMAP", "FL_OFF", "FL_ENT")
+STAGE_TENSORS[DW_LABEL_FOLD_STAGE] = ("ACC",) + DW_FOLD_TENSORS
 
 
 def raster_variant(
@@ -1794,7 +1929,7 @@ class Geometry:
 
     def cluster_ctas_of(self, stage: str) -> Optional[int]:
         """CTAs per cluster of a GEMM stage (``None`` for the row kernels and the casts)."""
-        base = base_stage(stage) if stage in GEMM_STAGES else stage
+        base = base_stage(stage) if stage in GEMM_STAGE_SET else stage
         if base in LOGITS_BASES:
             return self.logits_cluster_ctas
         if base == "gemm_dx":
@@ -4126,6 +4261,14 @@ def generated_program_available(
         stages_for_entry(entry, grad_weight_dtype=torch.float32)
     )
     needed |= reachable_variants(needed, arch, dx_max_slices(stages))
+    # every program that writes the final dW runs its fold form, the unfused plans the in-place fold, and calls of more
+    # than DW_FOLD_SCAN_MAX_ROWS rows the label index (:data:`DW_FOLD_SUFFIX`)
+    needed |= {
+        dw_fold_stage(s)
+        for s in needed
+        if s in GEMM_STAGE_SET and s.startswith("gemm_dw") and _writes_final_dw(s)
+    }
+    needed |= {DW_LABEL_INDEX_STAGE, DW_LABEL_FOLD_STAGE}
     # every dX launch is followed by its slab sum (the slab adds of a K-sliced launch, the fold of the label residuals)
     needed.add(DX_SLAB_SUM_STAGE)
     if dx_finalize_default():
@@ -4822,9 +4965,32 @@ class Plan:
             "gemm_dw_acc",
             blocked=v.dw_group_n is not None,
             epi_store=v.dw_epi_store,
+            # the cast at the last live chunk writes the final dW there: its fold form
+            fold=self.live_cast,
             live_cast=self.live_cast,
             dcnt=self.dcnt,
         )
+
+    @property
+    def dw_fold_in_place(self) -> bool:
+        """The plan's final ``dW`` is the flat cast of its FP32 accumulator (no deferred fused cast): the in-place fold
+        :data:`DW_LABEL_FOLD_STAGE` folds the accumulator once, right after its last accumulate (:func:`_dw_fold_keys`)."""
+        return bool(self.need_dw and not self.dw_deferred and self.num_chunks > 0)
+
+    @property
+    def dw_fold_index(self) -> bool:
+        """The plan's ``dW`` folds through the label index (more than :data:`DW_FOLD_SCAN_MAX_ROWS` loop rows): the
+        builder :data:`DW_LABEL_INDEX_STAGE` runs before the first fold program (scan mode needs none)."""
+        return bool(self.need_dw and self.rows > DW_FOLD_SCAN_MAX_ROWS)
+
+    def dw_fold_programs(self) -> set:
+        """The fold programs the plan runs besides its fold forms: the in-place fold and the index builder."""
+        used = set()
+        if self.dw_fold_in_place:
+            used.add(DW_LABEL_FOLD_STAGE)
+        if self.dw_fold_index:
+            used.add(DW_LABEL_INDEX_STAGE)
+        return used
 
     # compact / rows / num_chunks / num_tiles: formed on first use and kept on the plan (it is frozen), so the many
     # reads of a binding's call and of its forming read an attribute
@@ -4919,6 +5085,7 @@ class Plan:
                 used.add(self.dw_acc_stage(index))
         if self.dw_deferred:
             used.add(self.dw_cast_stage)
+        used |= self.dw_fold_programs()  # the weight gradient's label residual fold
         if _flat_cast_folds(self):
             used.add(DX_CAST_FOLD_STAGE)  # the flat dX cast's fold program
         if self.hidden_count:
@@ -4926,7 +5093,7 @@ class Plan:
             used.add(self.hidden_logits_stage())
         elif self.logprob_dz:
             used.discard("row_grad")  # every chunk's recompute writes ``dz`` itself
-        return tuple(s for s in STAGES if s in used)
+        return tuple(s for s in STAGE_ORDER if s in used)
 
     @property
     def dw_cast_stage(self) -> str:
@@ -4944,6 +5111,7 @@ class Plan:
                 epi_store="tma"
                 if v.dw_cast_tma
                 else None,  # the TMA form of the bf16 cast (dw_cast_tma_rule)
+                fold=True,  # the final dW folds the label residuals (DW_FOLD_SUFFIX)
                 live_cast=self.live_cast,
                 dcnt=self.dcnt,
             )
@@ -5039,6 +5207,7 @@ class _TemperaturePlan(Plan):
                 used.add(self.dw_acc_stage(index))
         if self.dw_deferred:
             used.add(self.dw_cast_stage)
+        used |= self.dw_fold_programs()  # the weight gradient's label residual fold
         if self.hidden_count:
             used.add(HIDDEN_COUNT_STAGE)
             used.add(self.hidden_logits_stage())
@@ -5046,7 +5215,7 @@ class _TemperaturePlan(Plan):
             # every chunk's recompute writes ``dz`` itself; a hidden-count plan keeps chunk 0's ``row_grad`` for its
             # recount, which a call with a temperature never takes (no temperature form of ``row_grad``)
             used.discard("row_grad")
-        return tuple(s for s in STAGES_WITH_TEMPERATURE if s in used)
+        return tuple(s for s in STAGE_ORDER_WITH_TEMPERATURE if s in used)
 
 
 class _CountedTemperaturePlan(_TemperaturePlan):
@@ -5479,6 +5648,16 @@ def memory_report(
     chunks (``dx_slab`` among the temporaries; ``0``: no chunk of more than
     one slice).
 
+    The weight gradient's label residual fold: above
+    :data:`DW_FOLD_SCAN_MAX_ROWS` loop rows its label index
+    (``dw_fold_index``, ``4 (V + 1) + 8 rows``, per-call scratch of the
+    program run that folds).  A deferred loss call's forward hands its
+    backward's fold the labels in loop order as an int64 copy of its own
+    (``dw_fold_labels``, ``8 rows``: a compacted call's compact labels, an
+    uncompacted call's private copy of the caller's) with ``rlab``, the row
+    index (``row_index``) and ``X`` (``weights``, or its copy ``x_copy``):
+    each counted once.
+
     ``peak_temporary_bytes``: the call's peak of temporaries over its phases --
     ``temporary_bytes`` (the chunk loop) here; a loss call with zero-weight
     policy rows also has the phase of their logp-only pass, whose
@@ -5549,6 +5728,16 @@ def memory_report(
             )  # the cast compact rows, transient before the scatter into dX
     if x_copy and not compact:
         temporary["x_copy"] = int(num_rows) * int(hidden) * 2
+    if need_dw and rows > DW_FOLD_SCAN_MAX_ROWS:
+        # the weight gradient fold's label index (``OFF`` int32 [V + 1], ``ENT`` int32 [2 rows]): per-call scratch of
+        # the program run that folds (:func:`_dw_fold_keys`, :func:`dw_cast`)
+        temporary["dw_fold_index"] = 4 * (int(vocab) + 1) + 8 * rows
+    if entry == "loss" and deferred:
+        # the int64 labels a deferred loss forward hands to its backward's fold (:func:`_dw_fold_handover`): the compact
+        # labels of a compacted call, the private copy of an uncompacted call's (one tensor: the copy taken at the end
+        # of the forward, the contiguous copy of non-contiguous labels or a padded small call's staged labels); the
+        # other handles it hands over are counted once above: ``rlab``, ``row_index`` and ``X`` (``weights``)
+        temporary["dw_fold_labels"] = rows * 8
     outputs = {
         "loss": 4 if entry == "loss" else 0,
         "logp": int(num_rows) * 4 if (return_logp or entry == "logprob") else 0,
@@ -5699,6 +5888,16 @@ def memory_report_temperature(
     chunks (``dx_slab`` among the temporaries; ``0``: no chunk of more than
     one slice).
 
+    The weight gradient's label residual fold: above
+    :data:`DW_FOLD_SCAN_MAX_ROWS` loop rows its label index
+    (``dw_fold_index``, ``4 (V + 1) + 8 rows``, per-call scratch of the
+    program run that folds).  A deferred loss call's forward hands its
+    backward's fold the labels in loop order as an int64 copy of its own
+    (``dw_fold_labels``, ``8 rows``: a compacted call's compact labels, an
+    uncompacted call's private copy of the caller's) with ``rlab``, the row
+    index (``row_index``) and ``X`` (``weights``, or its copy ``x_copy``):
+    each counted once.
+
     ``peak_temporary_bytes``: the call's peak of temporaries over its phases --
     ``temporary_bytes`` (the chunk loop) here; a loss call with zero-weight
     policy rows also has the phase of their logp-only pass, whose
@@ -5776,6 +5975,16 @@ def memory_report_temperature(
             )  # the cast compact rows, transient before the scatter into dX
     if x_copy and not compact:
         temporary["x_copy"] = int(num_rows) * int(hidden) * 2
+    if need_dw and rows > DW_FOLD_SCAN_MAX_ROWS:
+        # the weight gradient fold's label index (``OFF`` int32 [V + 1], ``ENT`` int32 [2 rows]): per-call scratch of
+        # the program run that folds (:func:`_dw_fold_keys`, :func:`dw_cast`)
+        temporary["dw_fold_index"] = 4 * (int(vocab) + 1) + 8 * rows
+    if entry == "loss" and deferred:
+        # the int64 labels a deferred loss forward hands to its backward's fold (:func:`_dw_fold_handover`): the compact
+        # labels of a compacted call, the private copy of an uncompacted call's (one tensor: the copy taken at the end
+        # of the forward, the contiguous copy of non-contiguous labels or a padded small call's staged labels); the
+        # other handles it hands over are counted once above: ``rlab``, ``row_index`` and ``X`` (``weights``)
+        temporary["dw_fold_labels"] = rows * 8
     outputs = {
         "loss": 4 if entry == "loss" else 0,
         "logp": int(num_rows) * 4 if (return_logp or entry == "logprob") else 0,
@@ -6544,6 +6753,31 @@ def stage_values(
         loss_div=float(p.loss_div) if p.loss_div is not None else 1.0,
         ws_slab=0,
     )
+    if stage in (DW_LABEL_INDEX_STAGE, DW_LABEL_FOLD_STAGE):
+        # the weight gradient's label index / in-place fold (:func:`_dw_fold_keys`): no chunk
+        if index != "dw" or not plan.need_dw:
+            raise ValueError(
+                f"{stage} belongs to the weight gradient of a plan with dW (key index 'dw')"
+            )
+        values.update(rows_c=0, row0=0, first_chunk=0, last_chunk=0, d_off=0)
+        if stage == DW_LABEL_INDEX_STAGE:
+            if not plan.dw_fold_index:
+                raise ValueError(
+                    f"the plan's {plan.rows} rows fold in scan mode: no label index"
+                )
+            values.update(_dw_index_values(t, plan))
+        else:
+            if not plan.dw_fold_in_place:
+                raise ValueError(
+                    "the in-place fold belongs to a plan whose final dW is the flat cast of its accumulator"
+                )
+            values.update(
+                ACC=t["dw_acc"],
+                rows_acc=int(p.vocab),
+                ld=int(p.hidden),
+                **dw_fold_operands(t, plan, in_place=True),
+            )
+        return values
     if (
         stage == "gather_rows"
     ):  # host-side row gather of the compacted path (no kernel of the program)
@@ -6621,7 +6855,7 @@ def stage_values(
         ]  # the eager backward of a deferred plan: the saved view of the last chunk's X rows
     logits = t["logits"]
     dz_chunk = logits[:rows_c]
-    base = base_stage(stage) if stage in GEMM_STAGES else stage
+    base = base_stage(stage) if stage in GEMM_STAGE_SET else stage
     if base in LOGITS_BASES:
         if base == LOGPROB_DZ_STAGE:
             want = plan.recompute_stage(index)
@@ -6690,6 +6924,8 @@ def stage_values(
         )
         if lc:
             values.update(CNT_NEXT=t["dcnt"][index + 1 : index + 2])
+            # the cast at the last live chunk writes the final dW: its fold form folds the label residuals there
+            values.update(dw_fold_operands(t, plan))
     elif base in DW_CAST_STAGES:
         # the deferred last chunk (backward): the same GEMM as ``gemm_dw_acc`` with the upstream scale and the output cast
         # fused into its epilogue -- ``C`` is the final ``dW``, ``WS`` the read-only FP32 sum of the chunks before it (a
@@ -6720,6 +6956,8 @@ def stage_values(
                 first_chunk=int(plan.num_chunks == 1),
             ),
         )
+        # the final dW: the fold form folds the call's label residuals before the scale (:data:`DW_FOLD_SUFFIX`)
+        values.update(dw_fold_operands(t, plan))
     elif stage == "row_finalize":
         d = t["d"]
 
@@ -6760,6 +6998,153 @@ def stage_values(
     return values
 
 
+def _fl_xvec(x: torch.Tensor) -> int:
+    """``fl_xvec`` of the fold's ``X`` rows ``x`` (the exact view every fold program of the call reads): 1 (16-byte
+    loads) iff its columns are contiguous, its row pitch ``fl_ldx`` is a multiple of 8 elements and its base is 16-byte
+    aligned, else 0 (2-byte loads: an unaligned caller ``X`` needs no copy).  One value per call: the fold forms and the
+    in-place fold take the same one (each program's own alignment rule is implied)."""
+    return int(x.stride(1) == 1 and x.stride(0) % 8 == 0 and x.data_ptr() % 16 == 0)
+
+
+def _dw_fold_x(x: torch.Tensor) -> torch.Tensor:
+    """``FL_X`` of the fold programs: the storage span of the BF16 rows ``x`` (row ``r`` at element ``r * fl_ldx``,
+    ``fl_ldx = x.stride(0)``, its ``H`` columns contiguous) as ONE contiguous 1-D view of ``(rows - 1) * fl_ldx + H``
+    elements from ``x``'s first element -- no copy, the padding columns between the rows included and never read -- so
+    a padded-pitch ``X`` (served in place) passes the bindings' contiguity check; every fold program, the reference's
+    too (:func:`_fold_dw_label_residual`), reads row ``r`` at ``r * fl_ldx``."""
+    rows, H = int(x.shape[0]), int(x.shape[1])
+    span = (rows - 1) * int(x.stride(0)) + H if rows else 0
+    return x.detach().as_strided((span,), (1,))
+
+
+def _dw_fold_mode(rows: int) -> int:
+    """``fl_mode`` of a fold over ``rows`` loop rows: scan up to :data:`DW_FOLD_SCAN_MAX_ROWS`, else the label index."""
+    return DW_FOLD_MODES["scan" if int(rows) <= DW_FOLD_SCAN_MAX_ROWS else "index"]
+
+
+def _dw_fold_dummies(t: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
+    """The int32 / int64 stand-ins of the fold operands a call does not use (the index in scan mode, the row map of an
+    uncompacted call; never read): views of the call's FP32 dummy cell (no allocation)."""
+    dummy = t["f32_dummy"]
+    return dummy.view(torch.int32), dummy.view(torch.int64)
+
+
+def dw_label_index_buffers(
+    rows: int, vocab: int, device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The label index of a call of ``rows`` loop rows over ``vocab`` labels (:data:`DW_LABEL_INDEX_STAGE`):
+    ``FL_OFF`` int32 ``[V + 1]`` and ``FL_ENT`` int32 ``[2 * rows]`` (the builder rewrites both on every launch; a
+    consumer reads ``FL_ENT`` below ``2 * OFF[V]`` only)."""
+    return (
+        torch.empty((int(vocab) + 1,), dtype=torch.int32, device=device),
+        torch.empty((2 * int(rows),), dtype=torch.int32, device=device),
+    )
+
+
+def dw_fold_values(
+    labels: torch.Tensor,
+    rlab: torch.Tensor,
+    x: torch.Tensor,
+    xmap: torch.Tensor | None,
+    vocab: int,
+    *,
+    off: torch.Tensor | None,
+    ent: torch.Tensor | None,
+    dummies: tuple[torch.Tensor, torch.Tensor],
+    v0: int = 0,
+    in_place: bool = False,
+) -> dict[str, Any]:
+    """The fold operands (:data:`DW_FOLD_TENSORS`, :data:`DW_FOLD_SCALARS`) of a program that folds the label residuals
+    of ``n = labels.numel()`` loop rows into the ``dW`` rows from ``v0`` on: the int64 labels in loop order, their FP32
+    residuals ``rlab`` (``[n]``), the BF16 rows ``x`` (row ``xmap[j]``, or ``j`` without a map; bound as their storage
+    span, :func:`_dw_fold_x`, with the pitch ``fl_ldx``), the vocabulary, and
+    the label index ``off`` / ``ent`` in index mode (``None`` in scan mode: :func:`_dw_fold_mode`).  ``in_place``: the
+    operands of the in-place fold (:data:`DW_LABEL_FOLD_SCALARS`: no ``fl_hot``), else of a fold form."""
+    n = int(labels.numel())
+    mode = _dw_fold_mode(n)
+    index = mode == DW_FOLD_MODES["index"]
+    if (
+        labels.dtype != torch.int64
+        or rlab.dtype != torch.float32
+        or int(rlab.numel()) < n
+        or x.dtype != torch.bfloat16
+        or x.ndim != 2
+        or x.stride(1) != 1
+        or (xmap is not None and (xmap.dtype != torch.int64 or int(xmap.numel()) < n))
+        or (index and (off is None or ent is None))
+    ):
+        raise ValueError(
+            "the dW fold takes the int64 labels, their FP32 residuals, BF16 X rows with contiguous columns, an int64 "
+            "row map (or none) and, above the scan rows, the label index"
+        )
+    i32, i64 = dummies
+    return {
+        "FL_LAB": labels,
+        "FL_XMAP": i64 if xmap is None else xmap,
+        "FL_OFF": off if index else i32,
+        "FL_ENT": ent if index else i32,
+        "FL_R": rlab,
+        "FL_X": _dw_fold_x(x),
+        "fl_ldx": int(x.stride(0)),
+        "fl_n": n,
+        "fl_V": int(vocab),
+        "fl_v0": int(v0),
+        "fl_mode": mode,
+        "fl_xmap": int(xmap is not None),
+        "fl_xvec": _fl_xvec(x),
+        **({} if in_place else {"fl_hot": DW_FOLD_HOT}),
+    }
+
+
+def dw_fold_operands(
+    t: dict[str, Any], plan: Plan, *, v0: int = 0, in_place: bool = False
+) -> dict[str, Any]:
+    """:func:`dw_fold_values` of a call's tensors ``t``: its labels in loop order, its ``rlab``, the launched ``X``
+    with the valid-row index as the row map (compacted) and the index buffers ``fl_off`` / ``fl_ent`` (``in_place``:
+    the in-place fold's operands)."""
+    index = plan.dw_fold_index
+    return dw_fold_values(
+        t["labels"],
+        t["rlab"],
+        t["X"],
+        t["row_index"] if plan.compact else None,
+        plan.problem.vocab,
+        off=t["fl_off"] if index else None,
+        ent=t["fl_ent"] if index else None,
+        dummies=_dw_fold_dummies(t),
+        v0=v0,
+        in_place=in_place,
+    )
+
+
+def _dw_fold_slots(t: dict[str, Any], plan: Plan) -> dict[str, Any]:
+    """The tensor operands of :func:`dw_fold_operands` (a remembered launch's per-call slots)."""
+    i32, i64 = _dw_fold_dummies(t)
+    index = plan.dw_fold_index
+    return {
+        "FL_LAB": t["labels"],
+        "FL_XMAP": t["row_index"] if plan.compact else i64,
+        "FL_OFF": t["fl_off"] if index else i32,
+        "FL_ENT": t["fl_ent"] if index else i32,
+        "FL_R": t["rlab"],
+        "FL_X": _dw_fold_x(t["X"]),
+    }
+
+
+def _dw_index_values(t: dict[str, Any], plan: Plan) -> dict[str, Any]:
+    """The label index builder's operands (:data:`DW_LABEL_INDEX_STAGE`) of a call's tensors ``t``."""
+    i64 = _dw_fold_dummies(t)[1]
+    return {
+        "FL_LAB": t["labels"],
+        "FL_XMAP": t["row_index"] if plan.compact else i64,
+        "FL_OFF": t["fl_off"],
+        "FL_ENT": t["fl_ent"],
+        "fl_n": int(plan.rows),
+        "fl_V": int(plan.problem.vocab),
+        "fl_xmap": int(plan.compact),
+    }
+
+
 def _dw_acc_operands(t: dict[str, Any], p: Problem, live_cast: bool) -> dict[str, Any]:
     """The tensor operands of a weight-gradient accumulate: the FP32 sum ``dw_acc`` as ``C`` (the statistics and a
     dummy in the unused slots); its cast at the last live chunk (``_lc``) writes the bf16 ``dw_out`` (``C``), reads and
@@ -6780,7 +7165,7 @@ def _dcnt_value(
 ) -> None:
     """The count cell ``CNT`` of a ``_dcnt`` GEMM form of chunk ``index`` (the chunk's element of the call's int32
     ``t["dcnt"]``, :func:`zero_dlogp_partition`), added to ``values`` in place; nothing for any other stage."""
-    if stage in GEMM_STAGES and parse_stage(stage)[1]["dcnt"]:
+    if stage in GEMM_STAGE_SET and parse_stage(stage)[1]["dcnt"]:
         if not plan.dcnt:
             raise ValueError(
                 f"stage {stage!r} belongs to a plan of the zero-gradient row skip"
@@ -6833,6 +7218,18 @@ def _slot_values(stage: str, t: dict[str, Any], plan: Plan, index) -> dict[str, 
     if stage == RLAB_ZERO_STAGE:
         return stage_values(stage, t, plan, index)
     values: dict[str, Any] = {name: t.get(name) for name in COMMON_TENSORS}
+    if stage == DW_LABEL_INDEX_STAGE:
+        values.update(
+            {
+                k: v
+                for k, v in _dw_index_values(t, plan).items()
+                if isinstance(v, torch.Tensor)
+            }
+        )
+        return values
+    if stage == DW_LABEL_FOLD_STAGE:
+        values.update(ACC=t["dw_acc"], **_dw_fold_slots(t, plan))
+        return values
     if stage == "gather_rows":
         if isinstance(index, str):
             values.update(src=t[index + "_full"], idx=t["row_index"], out=t[index])
@@ -6857,7 +7254,7 @@ def _slot_values(stage: str, t: dict[str, Any], plan: Plan, index) -> dict[str, 
         return values
     row0, rows_c = plan.chunks[index]
     stop = row0 + rows_c
-    base = base_stage(stage) if stage in GEMM_STAGES else stage
+    base = base_stage(stage) if stage in GEMM_STAGE_SET else stage
     logits = t["logits"]
     if base in LOGITS_BASES or base == "gemm_dw_acc" or base in DW_CAST_STAGES:
         x_chunk = (
@@ -6890,6 +7287,7 @@ def _slot_values(stage: str, t: dict[str, Any], plan: Plan, index) -> dict[str, 
         )
         if lc:
             values.update(CNT_NEXT=t["dcnt"][index + 1 : index + 2])
+            values.update(_dw_fold_slots(t, plan))
     elif base in DW_CAST_STAGES:
         values.update(
             A=_chunk_rows(logits, 0, rows_c),
@@ -6897,6 +7295,7 @@ def _slot_values(stage: str, t: dict[str, Any], plan: Plan, index) -> dict[str, 
             C=t["dw_out"],
             STATS_OUT=t["grad_scale"] if p.entry == "loss" else t["unit_scale"],
             WS=t["dw_acc"] if plan.num_chunks > 1 else t["f32_dummy"],
+            **_dw_fold_slots(t, plan),
         )
     elif stage == "row_finalize":
         d = t["d"]
@@ -6990,6 +7389,8 @@ def forward_keys(plan: Plan) -> tuple[tuple[str, Any], ...]:
                 keys.append(
                     (plan.dw_acc_stage(index), index)
                 )  # a deferred last chunk runs in the backward (cast_keys)
+    if plan.problem.entry == "loss":
+        keys = _dw_fold_keys(plan, keys)
     return tuple(_with_rlab_zero(plan, keys))
 
 
@@ -7020,6 +7421,8 @@ def _forward_keys_temperature(plan: Plan) -> tuple[tuple[str, Any], ...]:
                 keys.append(
                     (plan.dw_acc_stage(index), index)
                 )  # a deferred last chunk runs in the backward (cast_keys)
+    if plan.problem.entry == "loss":
+        keys = _dw_fold_keys(plan, keys)
     return tuple(_with_rlab_zero(plan, keys))
 
 
@@ -7161,6 +7564,42 @@ def _dx_keys(plan: Plan, index: int) -> list:
     return keys
 
 
+# The weight gradient's fold programs in a launch-key sequence (:func:`_dw_fold_keys`): the label index builder and the
+# in-place fold of the FP32 accumulator, one of each per sequence at most (key index ``"dw"``)
+_DW_INDEX_KEY = (DW_LABEL_INDEX_STAGE, "dw")
+_DW_FOLD_KEY = (DW_LABEL_FOLD_STAGE, "dw")
+
+
+def _dw_fold_keys(plan: Plan, keys: list) -> list:
+    """``keys`` (a forward / recompute / cast sequence of ``plan``) with the weight gradient's fold programs.  The
+    in-place fold :data:`DW_LABEL_FOLD_STAGE` follows the sequence's last accumulate when the plan's final ``dW`` is
+    the flat cast of its accumulator (:attr:`Plan.dw_fold_in_place`: the loss entry's forward, the log-probability
+    backward's recompute; folded once, never by a backward a retained graph can replay); the index builder
+    :data:`DW_LABEL_INDEX_STAGE` (:attr:`Plan.dw_fold_index`) runs on the caller's stream before the sequence's first
+    ``dz`` producer and first fold program, so every fold program -- the side stream's accumulates included, which
+    wait for the fork recorded after a producer -- reads a finished index.  A sequence without a fold program is
+    returned unchanged."""
+    if plan.dw_fold_in_place and any(
+        isinstance(i, int) and not isinstance(i, bool) and s == plan.dw_acc_stage(i)
+        for s, i in keys
+    ):
+        keys = list(keys) + [_DW_FOLD_KEY]
+    if not plan.dw_fold_index:
+        return keys
+    consumers = [
+        pos
+        for pos, (stage, _) in enumerate(keys)
+        if stage in DW_FOLD_PLAIN or stage == DW_LABEL_FOLD_STAGE
+    ]
+    if not consumers:
+        return keys
+    producers = [
+        pos for pos, (stage, _) in enumerate(keys) if stage in DZ_PRODUCER_STAGES
+    ]
+    pos = min(consumers + producers)
+    return list(keys[:pos]) + [_DW_INDEX_KEY] + list(keys[pos:])
+
+
 def _chunks_tile_rows(plan: Plan) -> bool:
     """Whether the plan's chunks cover its loop rows ``[0, plan.rows)`` in order, each row once: the rows of the call's
     ``rlab`` (every binding allocates it with ``plan.rows`` rows)."""
@@ -7175,9 +7614,10 @@ def _chunks_tile_rows(plan: Plan) -> bool:
 def _rlab_rows_stored(plan: Plan) -> bool:
     """Whether the call's own row-gradient producers store every row of ``rlab`` that a fold can read: the plan is not
     counted (:attr:`Plan.dcnt`) and its chunks tile ``rlab`` (:func:`_chunks_tile_rows`).  A fold (the slab sums, the
-    dX cast's fold programs) adds a row's residual only when the row's label lies in ``[0, V)`` and the residual is
-    nonzero.  ``row_grad`` stores every row of its chunk (+0 on a row with no label column); the uncounted ``dz`` arms
-    store every row of their chunk whose label lies in ``[0, ldc)``, and their ``ldc`` is ``V`` (:func:`gemm_scalars`).
+    dX cast's fold programs, the weight gradient's fold programs) adds a row's residual only when the row's label lies
+    in ``[0, V)`` and the residual is nonzero; the weight gradient's fold reads ``rlab`` at those rows only.
+    ``row_grad`` stores every row of its chunk (+0 on a row with no label column); the uncounted ``dz`` arms store
+    every row of their chunk whose label lies in ``[0, ldc)``, and their ``ldc`` is ``V`` (:func:`gemm_scalars`).
     So on such a plan every row a fold reads holds this call's residual, whatever ``rlab`` held before the call, and a
     row no producer stores (an ignored row, a label at or past ``V``) is never folded.  A counted ``dz`` arm (the
     zero-gradient row skip) stores only the rows under its count."""
@@ -7186,12 +7626,13 @@ def _rlab_rows_stored(plan: Plan) -> bool:
 
 def _rlab_zero_needed(plan: Plan, keys: list) -> bool:
     """Whether the launch keys ``keys`` of ``plan`` need the host zero of ``rlab`` (:func:`_rlab_zero`) on every call:
-    the plan computes dX and a row a fold reads could stay unwritten by the call's own row-gradient producers -- a
+    the plan computes dX or dW (each folds the rows' label residuals) and a row a fold reads could stay unwritten by the
+    call's own row-gradient producers -- a
     counted plan or chunks that do not tile ``rlab`` (:func:`_rlab_rows_stored`), unless every producer key is
     ``row_grad`` over tiling chunks (it stores every row of its chunk).  An uncounted plan over tiling chunks has no
     zero step: a fresh ``rlab`` is zero-filled once, where it is allocated (:func:`_rlab_fresh_zero`), and a held one
     (a prepared runner's, a log-probability graph's) is bound again without a fill."""
-    if not plan.need_dx:
+    if not (plan.need_dx or plan.need_dw):
         return False
     tiles = _chunks_tile_rows(plan)
     if tiles and not plan.dcnt:
@@ -7488,6 +7929,7 @@ def recompute_keys(plan: Plan) -> tuple[tuple[str, Any], ...]:
                 )  # the scale is 1 here: the GEMM writes the final BF16 dW
             else:
                 keys.append((plan.dw_acc_stage(index), index))
+    keys = _dw_fold_keys(plan, keys)
     return tuple(_with_rlab_zero(plan, keys))
 
 
@@ -7523,6 +7965,7 @@ def _recompute_keys_temperature(plan: Plan) -> tuple[tuple[str, Any], ...]:
                 )  # the scale is 1 here: the GEMM writes the final BF16 dW
             else:
                 keys.append((plan.dw_acc_stage(index), index))
+    keys = _dw_fold_keys(plan, keys)
     return tuple(_with_rlab_zero(plan, keys))
 
 
@@ -7544,6 +7987,7 @@ def cast_keys(plan: Plan) -> tuple[tuple[str, Any], ...]:
             if plan.compact:
                 keys.append(("gather_rows", last))
             keys.append((plan.dw_cast_stage, last))
+            keys = _dw_fold_keys(plan, keys)
     return tuple(keys)
 
 
@@ -7613,6 +8057,96 @@ def _fold_label_residual(values: dict[str, Any], dx: torch.Tensor) -> None:
     dx.copy_(torch.where(fold[:, None], dx + r[:, None] * w, dx))
 
 
+def label_index_reference(
+    labels: torch.Tensor, vocab: int, xmap: torch.Tensor | None = None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The label index of :data:`DW_LABEL_INDEX_STAGE` by torch operators, bit for bit the builder's:
+    ``(OFF, ENT)`` -- ``OFF`` int32 ``[V + 1]``, ``OFF[v]`` the number of rows whose label lies in ``[0, v)`` (the label
+    test on the full 64-bit value; rows of any other label are never indexed), and ``ENT`` int32 ``[2 * OFF[V]]``,
+    the pairs ``(j, xrow)`` of those rows sorted by ``(label, j)`` (``xrow = xmap[j]``, or ``j`` without a map), so
+    ``L(v)`` is the entries ``[OFF[v], OFF[v + 1])`` in ascending loop row ``j``."""
+    n = int(labels.numel())
+    lab = labels.reshape(-1).long()
+    j = torch.arange(n, dtype=torch.int64, device=labels.device)
+    valid = (lab >= 0) & (lab < int(vocab))
+    js, ls = j[valid], lab[valid]
+    order = torch.argsort(ls * max(n, 1) + js)  # distinct keys: (label, j)
+    js, ls = js[order], ls[order]
+    xrow = js if xmap is None else xmap.reshape(-1)[js].long()
+    ent = torch.stack((js, xrow), 1).to(torch.int32).reshape(-1)
+    off = torch.searchsorted(
+        ls, torch.arange(int(vocab) + 1, dtype=torch.int64, device=labels.device)
+    ).to(torch.int32)
+    return off, ent
+
+
+def _fold_entries(values: dict[str, Any], rows: int) -> tuple:
+    """``(y, j, xrow)`` (int64) of every fold entry of the ``dW`` rows ``[fl_v0, fl_v0 + rows)``, sorted by ``(y, j)``
+    (``y`` the row of the block): read from the label index in index mode (``FL_OFF`` / ``FL_ENT`` as the builder
+    wrote them), formed from ``FL_LAB`` in scan mode -- the same entries in the same order."""
+    n, vocab, v0 = int(values["fl_n"]), int(values["fl_V"]), int(values["fl_v0"])
+    mode = int(values["fl_mode"])
+    device = values["FL_R"].device
+    if mode == DW_FOLD_MODES["index"]:
+        off = values["FL_OFF"][v0 : v0 + rows + 1].long()
+        lo, hi = int(off[0]), int(off[-1])
+        ent = values["FL_ENT"][2 * lo : 2 * hi].long().view(-1, 2)
+        y = torch.repeat_interleave(
+            torch.arange(rows, dtype=torch.int64, device=device), off[1:] - off[:-1]
+        )
+        return y, ent[:, 0], ent[:, 1]
+    if mode != DW_FOLD_MODES["scan"]:
+        raise ValueError(
+            f"fl_mode must be one of {sorted(DW_FOLD_MODES.values())}, got {mode}"
+        )
+    lab = values["FL_LAB"].reshape(-1)[:n].long()
+    keep = (lab >= 0) & (lab < vocab) & (lab >= v0) & (lab < v0 + rows)
+    j = torch.nonzero(keep).reshape(-1)
+    y = lab[j] - v0
+    order = torch.argsort(y * max(n, 1) + j)
+    y, j = y[order], j[order]
+    xrow = values["FL_XMAP"].reshape(-1)[j].long() if int(values["fl_xmap"]) else j
+    return y, j, xrow
+
+
+def _fold_dw_label_residual(values: dict[str, Any], acc: torch.Tensor) -> None:
+    """The weight-gradient label residual fold (reference), in place on the FP32 ``acc`` (``[rows, H]``, the ``dW``
+    rows ``[fl_v0, fl_v0 + rows)``): per element ``(v, h)`` whose value is finite before the fold, for each row ``j``
+    of ``L(v)`` in ascending loop row, ``val = fma(r_j, f32(X[xrow_j, h]), val)`` where ``r_j != 0`` and ``x != 0`` --
+    each step as ``(val.double() + r.double() * x.double()).float()`` (the product of an FP32 residual of at most 16
+    significant bits and a BF16 value is exact, and one rounding of the double sum to FP32 is the ``fma``'s; subnormal
+    values too).  A label occurs at most once per occurrence rank, so each rank is one gather / scatter of distinct
+    rows.  Non-finite values (an infinite or NaN ``X`` row of an entry already makes them so) are never folded.
+    ``FL_X`` is the storage span of the ``X`` rows as one contiguous view (the bindings refuse any other), row ``i``
+    at element ``i * fl_ldx``."""
+    if not values["FL_X"].is_contiguous():
+        raise ValueError(
+            "FL_X must be one contiguous span of the X rows (row i at i * fl_ldx)"
+        )
+    rows, H = int(acc.shape[0]), int(acc.shape[1])
+    y, j, xrow = _fold_entries(values, rows)
+    if y.numel() == 0:
+        return
+    r = values["FL_R"].reshape(-1)[j]
+    x, ldx = values["FL_X"].reshape(-1), int(values["fl_ldx"])
+    cols = torch.arange(H, dtype=torch.int64, device=x.device)
+    finite = torch.isfinite(acc)  # the guard: once, before the chain
+    first = torch.ones_like(y, dtype=torch.bool)
+    first[1:] = y[1:] != y[:-1]
+    start = torch.cummax(
+        torch.where(first, torch.arange(y.numel(), device=y.device), 0), 0
+    ).values
+    rank = torch.arange(y.numel(), device=y.device) - start
+    for k in range(int(rank.max()) + 1):
+        at = rank == k
+        yk, rk = y[at], r[at]
+        xk = x[xrow[at][:, None] * ldx + cols].float()
+        cur = acc.index_select(0, yk)
+        step = (cur.double() + rk.double()[:, None] * xk.double()).float()
+        take = finite.index_select(0, yk) & (rk != 0)[:, None] & (xk != 0)
+        acc.index_copy_(0, yk, torch.where(take, step, cur))
+
+
 class ReferenceEngine:
     """PyTorch implementation of every stage at the kernels' rounding boundaries.
 
@@ -7623,7 +8157,61 @@ class ReferenceEngine:
     """
 
     def run(self, stage: str, values: dict[str, Any]) -> None:
+        if stage in DW_FOLD_PLAIN:
+            # a fold form: its plain twin's FP32 value, the fold, then the scale and the cast
+            self._dw_fold_form(stage, values)
+            return
         getattr(self, stage if hasattr(self, stage) else base_stage(stage))(values)
+
+    @staticmethod
+    def _dw_fold_form(stage: str, values: dict[str, Any]) -> None:
+        """A fold form of a program that writes the final ``dW`` (:data:`DW_FOLD_STAGES`): the plain twin's FP32 value
+        ``tile`` / ``WS + tile``, the label residual fold of the rows ``C`` holds (``fl_v0`` on), then ``C =
+        cast(g * val)``.  Every fold operand is required (a ``KeyError`` names a missing one)."""
+        missing = [
+            n for n in DW_FOLD_TENSORS + DW_FOLD_SCALARS if values.get(n) is None
+        ]
+        if missing:
+            raise KeyError(f"stage {stage!r} needs the fold operands {missing}")
+        base = base_stage(stage)
+        if base == "gemm_dw_acc":
+            raise NotImplementedError(
+                f"{stage!r}: the cast at the last live chunk runs on the cake backend only"
+            )
+        product = _mm_fp32(values["A"].t(), values["B"])
+        acc = product if int(values["first_chunk"]) else values["WS"] + product
+        _fold_dw_label_residual(values, acc)
+        values["C"].copy_(acc * values["STATS_OUT"])  # one rounding at the copy
+
+    @staticmethod
+    def label_index(values: dict[str, Any]) -> None:
+        n = int(values["fl_n"])
+        off, ent = label_index_reference(
+            values["FL_LAB"].reshape(-1)[:n],
+            int(values["fl_V"]),
+            values["FL_XMAP"].reshape(-1)[:n] if int(values["fl_xmap"]) else None,
+        )
+        values["FL_OFF"].copy_(off)
+        values["FL_ENT"][: ent.numel()].copy_(ent)
+
+    @staticmethod
+    def dw_label_fold(values: dict[str, Any]) -> None:
+        missing = [
+            n for n in DW_FOLD_TENSORS + DW_LABEL_FOLD_SCALARS if values.get(n) is None
+        ]
+        if missing:
+            raise KeyError(
+                f"stage {DW_LABEL_FOLD_STAGE!r} needs the fold operands {missing}"
+            )
+        if values.get("fl_hot") is not None:
+            raise ValueError(
+                f"stage {DW_LABEL_FOLD_STAGE!r} takes no fl_hot (a fold form's scalar only)"
+            )
+        rows, ld, H = int(values["rows_acc"]), int(values["ld"]), int(values["H"])
+        acc = values["ACC"].reshape(-1)[: rows * ld].view(rows, ld)[:, :H]
+        folded = acc.clone()
+        _fold_dw_label_residual(values, folded)
+        acc.copy_(folded)
 
     @staticmethod
     def _rows(values: dict[str, Any]) -> tuple[int, int]:
@@ -8484,7 +9072,7 @@ def prepare_lm_head_loss(
     ]
     if not all(t.device == device for t in given):
         raise ValueError("Expected all tensors on one device")
-    stages = registered_stages(module_name) if record is not None else tuple(STAGES)
+    stages = registered_stages(module_name) if record is not None else STAGE_ORDER
     num_sms = (
         int(torch.cuda.get_device_properties(device).multi_processor_count)
         if device.type == "cuda"
@@ -8689,7 +9277,8 @@ def prepare_lm_head_loss(
                 "dw_out",
                 (V, H),
                 torch.float32
-                if plan.dw_cast_stage in ("scale_cast_f32", "gemm_dw_cast_f32")
+                if base_stage(plan.dw_cast_stage)
+                in ("scale_cast_f32", "gemm_dw_cast_f32")
                 else torch.bfloat16,
             )
     if layout.get("workspace"):
@@ -8707,6 +9296,10 @@ def prepare_lm_head_loss(
 
     fwd = forward_keys(plan)
     seq = tuple(fwd) + tuple(bwd)
+    if _DW_INDEX_KEY in seq:
+        # the weight gradient's label index (:func:`_dw_fold_keys`): outside the workspace (``workspace_layout`` is
+        # unchanged), rewritten by its builder on every step, so a runner or a graph replays it for new labels
+        t["fl_off"], t["fl_ent"] = dw_label_index_buffers(rows_loop, V, device)
     if not _template_only and "rlab" in t and _rlab_fresh_zero(plan, seq):
         # one zero fill, here: every step's producers store each row a fold reads (:func:`_rlab_rows_stored`), and a
         # row an uncounted ``dz`` arm leaves (an ignored row, a label at or past ``V``) keeps this zero or an earlier
@@ -8951,7 +9544,7 @@ def prepare_lm_head_loss_temperature(
             else registered_stages(module_name)
         )
         if record is not None
-        else tuple(STAGES)
+        else STAGE_ORDER
     )
     num_sms = (
         int(torch.cuda.get_device_properties(device).multi_processor_count)
@@ -9177,7 +9770,7 @@ def prepare_lm_head_loss_temperature(
             "dw_out",
             (V, H),
             torch.float32
-            if plan.dw_cast_stage in ("scale_cast_f32", "gemm_dw_cast_f32")
+            if base_stage(plan.dw_cast_stage) in ("scale_cast_f32", "gemm_dw_cast_f32")
             else torch.bfloat16,
         )
     if layout.get("workspace"):
@@ -9198,6 +9791,10 @@ def prepare_lm_head_loss_temperature(
         plan
     )
     seq = tuple(fwd) + tuple(bwd)
+    if _DW_INDEX_KEY in seq:
+        # the weight gradient's label index (:func:`_dw_fold_keys`): outside the workspace (``workspace_layout`` is
+        # unchanged), rewritten by its builder on every step, so a runner or a graph replays it for new labels
+        t["fl_off"], t["fl_ent"] = dw_label_index_buffers(rows_loop, V, device)
     if not _template_only and "rlab" in t and _rlab_fresh_zero(plan, seq):
         # one zero fill, here: every step's producers store each row a fold reads (:func:`_rlab_rows_stored`), and a
         # row an uncounted ``dz`` arm leaves (an ignored row, a label at or past ``V``) keeps this zero or an earlier
@@ -9912,6 +10509,14 @@ class _Binding:
         )
         return rlab, hand
 
+    def _fold_index(self, t: dict[str, Any], keys: tuple) -> None:
+        """The call's label index buffers (per-call scratch, :func:`dw_label_index_buffers`) when ``keys`` build the
+        weight gradient's label index (:func:`_dw_fold_keys`)."""
+        if _DW_INDEX_KEY in keys:
+            t["fl_off"], t["fl_ent"] = dw_label_index_buffers(
+                self.plan.rows, self.plan.problem.vocab, self.device
+            )
+
     def _launch(
         self,
         keys: tuple,
@@ -9955,10 +10560,13 @@ class _Binding:
         hidden=None,
         dw_stream: str = "auto",
         fold_out: Optional[dict] = None,
+        staged_labels: bool = False,
     ):
         """One forward through the remembered launches; ``dw_stream`` is the call's dW side-stream mode
         (:func:`dw_stream_mode`), a launch placement outside the binding.  ``fold_out``: receives ``fold``, the
-        operands of the label residuals the compact dX cast folds (:func:`cast_fold_operands`).
+        operands of the label residuals the compact dX cast folds (:func:`cast_fold_operands`), and ``dw_fold``, the
+        deferred weight gradient's (:func:`_dw_fold_handover`; ``staged_labels``: ``labels`` are a padded small call's
+        staged block).
 
         Host-count path (``hidden`` None, :func:`forward_early_keys`): chunk 0's row gather and logits GEMM are bound
         and launched first, right behind the valid-row count, and the rest of the call -- the policy operands'
@@ -10021,9 +10629,11 @@ class _Binding:
                 t["dw_acc"] = torch.empty(
                     (V, H), dtype=torch.float32, device=self.device
                 )
+            self._fold_index(t, self.forward_order)
         self._launch(self.forward_late if early else self.forward_order, t, dw_stream)
         if fold_out is not None:
             fold_out["fold"] = cast_fold_operands(plan, t)
+            fold_out["dw_fold"] = _dw_fold_handover(plan, t, labels, staged_labels)
         if p.entry == "loss":
             return (
                 t["loss"],
@@ -10079,6 +10689,7 @@ class _Binding:
             t["rlab"], hand = self._call_rlab(
                 self.backward_rlab_zero, rlab, self.backward_rlab_filled
             )
+        self._fold_index(t, self.backward_order)
 
         def gradient_buffers() -> None:
             if plan.need_dx:
@@ -10519,12 +11130,18 @@ class _KeptBinding(_Binding):
         dx_side: bool = False,
         after_dz: Optional[Callable[[], None]] = None,
         rlab: Optional[_GraphRlab] = None,
+        rlab_in: torch.Tensor | None = None,
+        rlab_out: dict | None = None,
     ):
         """:meth:`_Binding.backward_logprob` over the forward's kept views ``logits`` (:func:`check_kept_logits`):
         ``row_grad`` overwrites each with the chunk's ``dz``; no chunk logits buffer is allocated.  ``dz_ready``: the
         views already hold ``dz`` (an earlier backward's ``row_grad`` formed it): no ``row_grad``.  ``dx_side``: the dX
         keys run on the side stream and ``after_dz`` behind the last ``row_grad`` (:meth:`_launch_dx_side`).  ``rlab``:
-        the autograd graph's label residuals (:meth:`_call_rlab`; not taken with ``dz_ready``: no producer runs)."""
+        the autograd graph's label residuals (:meth:`_call_rlab`; not taken with ``dz_ready``: no producer runs).
+        ``rlab_out``: receives ``"rlab"``, the call's label residuals (before the first launch, so ``after_dz`` reads
+        them), and ``"hand"``, the graph holder the caller hands them back to once the weight gradient that folds them
+        has run (no hand-back here).  ``rlab_in`` (with ``dz_ready``): the residuals of the backward that formed ``dz``
+        (``[plan.rows]``), the ones the weight gradient's fold reads; a ``dz_ready`` weight gradient needs them."""
         p, plan = self.plan.problem, self.plan
         T, H, V = plan.rows, p.hidden, p.vocab
         self._check_hidden(None)
@@ -10552,12 +11169,26 @@ class _KeptBinding(_Binding):
         self._scratch(t, chunk_buffers=False, backward=True)
         t["logits_keep"] = logits
         hand = False
-        if plan.need_dx or plan.need_dw:
+        if rlab_in is not None:
+            if not dz_ready or int(rlab_in.numel()) != plan.rows:
+                raise ValueError(
+                    "rlab_in: the [rows] label residuals of the backward that formed dz, for a dz_ready call"
+                )
+            t["rlab"] = rlab_in
+        elif dz_ready and plan.need_dw:
+            raise ValueError(
+                "a dz_ready weight gradient folds the label residuals of the backward that formed dz: pass rlab_in"
+            )
+        elif plan.need_dx or plan.need_dw:
             t["rlab"], hand = self._call_rlab(
                 self.backward_rlab_zero,
                 None if dz_ready else rlab,
                 self.backward_rlab_filled,
             )
+        if rlab_out is not None:
+            rlab_out["rlab"] = t.get("rlab")
+            rlab_out["hand"] = rlab if hand else None
+            hand = False  # the caller hands them back after the weight gradient
         if plan.need_dx:
             t["dx_acc"] = torch.empty((T, H), dtype=torch.float32, device=self.device)
             if plan.dx_cast:
@@ -10577,6 +11208,7 @@ class _KeptBinding(_Binding):
                 for key in keys
                 if key[0] != "row_grad" and key != ("gather_rows", "d_in")
             )
+        self._fold_index(t, keys)
         if dx_side and plan.need_dx and not plan.need_dw and not dz_ready:
             self._launch_dx_side(keys, t, after_dz)
         else:
@@ -10641,7 +11273,60 @@ def _deferred_operands(plan: Plan, t: dict[str, Any]) -> tuple:
     dz_last = t["logits"][:rows_c]
     if plan.compact:
         return dz_last, None, t["X"], t["row_index"][row0 : row0 + rows_c]
-    return dz_last, t["X"][row0 : row0 + rows_c], None, None
+    # the weight gradient's fold reads the X rows of every chunk (:func:`_dw_fold_handover`): an uncompacted plan of more
+    # than one chunk hands the launched X as ``x_src`` too (a reference, no copy; one chunk: ``x_last`` is every row)
+    return (
+        dz_last,
+        t["X"][row0 : row0 + rows_c],
+        t["X"] if plan.num_chunks > 1 else None,
+        None,
+    )
+
+
+def _shares_storage(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Whether the tensors ``a`` and ``b`` are views of one storage."""
+    return a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
+
+
+def _dw_fold_handover(
+    plan: Plan, t: dict[str, Any], labels: torch.Tensor, staged: bool = False
+) -> dict | None:
+    """The weight gradient's fold operands a deferred loss plan's forward hands to its backward
+    (:attr:`ForwardResult.dw_fold`, :func:`dw_cast`): the call's labels in loop order, the FP32 label residuals its
+    ``row_grad`` stored for every row and the row map (the valid-row index when compacted); ``None`` for any other
+    plan (an undeferred plan folds its accumulator in the forward, :func:`_dw_fold_keys`).  The labels are the call's
+    own -- the backward of a loss call reads neither the caller's labels nor the head, so a labels buffer refilled
+    between the forward and the backward (the next micro-batch) leaves ``dX`` and ``dW`` unchanged
+    (:func:`memory_report`'s ``dw_fold_labels``): the loop labels ``t["labels"]`` when the call made them (a compacted
+    call's compact copy, the contiguous copy of non-contiguous labels, :func:`_prepare_labels`; ``staged``: a padded
+    small call's staged block, :class:`_SmallCallStage`), else -- they share the storage of ``labels``, the caller's
+    tensor -- a private copy taken here, at the end of the forward."""
+    if not (plan.dw_deferred and plan.problem.entry == "loss"):
+        return None
+    own = t["labels"]
+    if not staged and _shares_storage(own, labels):
+        own = own.clone()
+    return {
+        "labels": own,
+        "rlab": t["rlab"],
+        "xmap": t["row_index"] if plan.compact else None,
+    }
+
+
+def _without_fold_labels(fold: dict | None) -> tuple[dict | None, torch.Tensor | None]:
+    """``(fold without "labels", its labels)`` of a forward's :func:`_dw_fold_handover` (``(None, None)`` without one):
+    an autograd Function saves the labels through its context (``save_for_backward``) with the deferred chunk's other
+    saved tensors; they are the call's own copy (:func:`_dw_fold_handover`), never the caller's tensor, so the caller
+    may write its labels between the forward and the backward.  :func:`_with_fold_labels` puts them back."""
+    if fold is None:
+        return None, None
+    rest = dict(fold)
+    return rest, rest.pop("labels")
+
+
+def _with_fold_labels(fold: dict | None, labels: torch.Tensor | None) -> dict | None:
+    """The inverse of :func:`_without_fold_labels`: ``fold`` with the saved ``labels`` (``None`` without a fold)."""
+    return None if fold is None else dict(fold, labels=labels)
 
 
 class BindingCache:
@@ -10799,6 +11484,11 @@ class _ProblemResultState:
     # forward's compact labels, FP32 residuals ``rlab`` and head ``W``, and the rows ``[lo, hi)`` no slab sum folded
     # (``None``: every row of ``dx_acc`` is final).  Every dX finalize of the result passes them to :func:`finalize_dx`
     dx_fold: Optional[dict] = None
+    # the weight gradient's fold operands of a deferred loss plan (:func:`_dw_fold_handover`): the forward's labels in
+    # loop order, its FP32 label residuals ``rlab`` and the row map (the valid-row index when compacted, else ``None``);
+    # the X rows are the deferred operands' (``x_src``, else ``x_last``).  :func:`backward_loss` passes them to
+    # :func:`dw_cast` (and refuses a deferred weight gradient without them)
+    dw_fold: dict | None = None
 
 
 @dataclass
@@ -10862,6 +11552,7 @@ class ForwardResult(_TemperatureResultState, _ProblemResultState):
             row_valid=self.row_valid,
             gemm_tuning=self.gemm_tuning,
             dx_fold=self.dx_fold,
+            dw_fold=self.dw_fold,
         )
 
 
@@ -11073,9 +11764,12 @@ def _hidden_count_temperature(
 
 
 def _with_fold(result: ForwardResult, fold_out: dict) -> ForwardResult:
-    """``result`` with the fold operands a loss forward's binding handed over (:attr:`ForwardResult.dx_fold`)."""
+    """``result`` with the fold operands a loss forward's binding handed over (:attr:`ForwardResult.dx_fold`,
+    :attr:`ForwardResult.dw_fold`)."""
     if fold_out.get("fold") is not None:
         result.dx_fold = fold_out["fold"]
+    if fold_out.get("dw_fold") is not None:
+        result.dw_fold = fold_out["dw_fold"]
     return result
 
 
@@ -11101,6 +11795,7 @@ def forward_loss(
     gemm_tuning: Optional[dict[str, dict[str, Any]]] = None,
     return_logp: bool = True,
     _cast_fold: bool = False,
+    _staged_labels: bool = False,
 ) -> ForwardResult:
     """Forward of the loss entry: ``loss`` (FP32 scalar), ``logp`` (FP32 ``[T]``) and the
     FP32 gradient accumulators ``dx_acc`` / ``dw_acc`` of the trainable inputs.
@@ -11295,6 +11990,7 @@ def forward_loss(
                 hc,
                 stream_mode,
                 fold_out=fold_out,
+                staged_labels=_staged_labels,
             )
             hc = None
             if zero_pass and not zero_first:
@@ -11368,12 +12064,16 @@ def forward_loss(
             hc,
             stream_mode,
             fold_out=fold_out,
+            staged_labels=_staged_labels,
         )
         memory = binding.memory
     else:
         loss, logp = runner._forward()
         dx_acc, dw_acc = runner.dx_acc, runner.dw_acc
         deferred = _deferred_operands(runner.plan, runner.tensors)
+        fold_out["dw_fold"] = _dw_fold_handover(
+            runner.plan, runner.tensors, labels, _staged_labels
+        )
         memory = runner.memory
         del runner
     hc = None
@@ -11768,13 +12468,18 @@ def dw_cast(
     *,
     backend: str = "cake",
     gemm_tuning: Optional[dict[str, dict[str, Any]]] = None,
+    dw_fold: dict | None = None,
 ) -> torch.Tensor:
     """The deferred last chunk's weight gradient as a new tensor: ``cast(g * (dw_acc + dz_last^T @ x_rows))``, or
     ``cast(g * dz_last^T @ x_rows)`` when ``dw_acc`` is ``None`` (a one-chunk call), through the fused GEMM
     (:data:`DW_CAST_STAGES`); ``dw_acc`` is read, never written (repeatable).  ``dz_last`` BF16 ``[rows, V]``
     contiguous, ``x_rows`` BF16 ``[rows, H]`` with a 16-byte row pitch (else copied), ``g`` = ``grad`` (``None`` = 1).
     ``gemm_tuning`` (default :func:`gemm_tuning_default`): the call's explicit GEMM knobs, whose ``dw`` entry pins this
-    GEMM's form (the forward's knobs, ``ForwardResult.gemm_tuning``)."""
+    GEMM's form (the forward's knobs, ``ForwardResult.gemm_tuning``).  ``dw_fold`` (:func:`backward_loss` passes the
+    forward's :attr:`ForwardResult.dw_fold` with the X rows ``x``): the fold form (:data:`DW_FOLD_SUFFIX`) folds the
+    call's label residuals -- ``labels`` (int64, loop order), ``rlab`` (FP32), ``x`` (BF16 rows; row ``xmap[j]``, or
+    ``j`` without ``xmap``) -- into the FP32 value before the scale, through a label index built here (per-call scratch)
+    above :data:`DW_FOLD_SCAN_MAX_ROWS` rows; ``None``: the plain program (no fold)."""
     if out_dtype not in GRAD_WEIGHT_DTYPES:
         raise ValueError("the cast produces bfloat16 or float32")
     if (
@@ -11811,9 +12516,45 @@ def dw_cast(
         if grad is None
         else grad.detach().reshape(1).to(device=device, dtype=torch.float32)
     )
+    fold = None
+    if dw_fold is not None:
+        fold_x = dw_fold["x"]
+        if fold_x.ndim != 2 or int(fold_x.shape[1]) != H or fold_x.device != device:
+            raise ValueError(
+                "dw_fold's X rows must be a BF16 [rows, H] tensor on dz_last's device"
+            )
+        if fold_x.stride(1) != 1:
+            fold_x = fold_x.contiguous()
+        n = int(dw_fold["labels"].numel())
+        off = ent = None
+        if _dw_fold_mode(n) == DW_FOLD_MODES["index"]:
+            off, ent = dw_label_index_buffers(n, V, device)
+        if device.type == "cuda":
+            index_ = (
+                device.index
+                if device.index is not None
+                else torch.cuda.current_device()
+            )
+            dummy = _device_constants(int(index_))["f32_dummy"]
+        else:
+            dummy = torch.zeros((16,), dtype=torch.float32, device=device)
+        fold = dw_fold_values(
+            dw_fold["labels"],
+            dw_fold["rlab"],
+            fold_x,
+            dw_fold.get("xmap"),
+            int(V),
+            off=off,
+            ent=ent,
+            dummies=(dummy.view(torch.int32), dummy.view(torch.int64)),
+        )
     if backend == "reference":
         product = _mm_fp32(dz_last.t(), x_rows)
         acc = product if dw_acc is None else dw_acc + product
+        if fold is not None:
+            if fold["fl_mode"] == DW_FOLD_MODES["index"]:
+                ReferenceEngine.label_index(fold)
+            _fold_dw_label_residual(fold, acc)
         out.copy_(acc * g)
         return out
     module_name, record = record_for(device)
@@ -11847,13 +12588,37 @@ def dw_cast(
             and dw_cast_tma_rule(2, int(rows), record["arch"])
         )
         else None,
+        fold=fold is not None,
     )
-    if stage not in registered_stages(module_name):
+    registered = registered_stages(module_name)
+    if stage not in registered or (
+        fold is not None
+        and fold["fl_mode"] == DW_FOLD_MODES["index"]
+        and DW_LABEL_INDEX_STAGE not in registered
+    ):
         raise NotImplementedError(
-            f"the registered program {module_name!r} lacks the stage {stage!r} (fuse_dw_cast)"
+            f"the registered program {module_name!r} lacks the stage {stage!r} (fuse_dw_cast) or its label index"
         )
     geometry = Geometry.from_record(record)
     index = device.index if device.index is not None else torch.cuda.current_device()
+    if fold is not None and fold["fl_mode"] == DW_FOLD_MODES["index"]:
+        # the label index of the call's labels (per-call scratch), on this stream ahead of the fold form
+        index_values: dict[str, Any] = dict(_EAGER_BASE)
+        index_values.update(
+            {k: fold[k] for k in STAGE_TENSORS[DW_LABEL_INDEX_STAGE]},
+            fl_n=fold["fl_n"],
+            fl_V=fold["fl_V"],
+            fl_xmap=fold["fl_xmap"],
+            V=int(V),
+            H=H,
+        )
+        lau, arguments = _eager_launch(
+            record, module_name, DW_LABEL_INDEX_STAGE, index_values, device, geometry
+        )
+        with _ffi_stream_context(int(index)):
+            if lau.prepare is not None:
+                lau.prepare(*arguments)
+            lau.entry(*arguments)
     values: dict[str, Any] = dict(_EAGER_BASE)
     values.update(
         A=dz_last,
@@ -11877,8 +12642,10 @@ def dw_cast(
             first_chunk=int(dw_acc is None),
         ),
     )
+    if fold is not None:
+        values.update(fold)
     # the form: the GEMM's rows, width, vocabulary rows, raster / block and first-chunk arguments (its launch scalars
-    # are :func:`gemm_scalars` of them; the record fixes the geometry)
+    # are :func:`gemm_scalars` of them; the record fixes the geometry), and the fold's scalars
     launch, arguments = _eager_launch(
         record,
         module_name,
@@ -11897,6 +12664,7 @@ def dw_cast(
             group_m,
             group_n,
             int(dw_acc is None),
+            None if fold is None else tuple(fold[name] for name in DW_FOLD_SCALARS),
         ),
     )
     with _ffi_stream_context(int(index)):
@@ -11922,6 +12690,7 @@ def backward_loss(
     row_valid: Optional[torch.Tensor] = None,
     gemm_tuning: Optional[dict[str, dict[str, Any]]] = None,
     dx_fold: Optional[dict] = None,
+    dw_fold: dict | None = None,
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Backward of the loss entry from the saved accumulators: ``(dX, dW)`` = ``bf16(g * dX_acc)``,
     ``cast(g * dW_acc)``; the accumulators are read, never written (repeatable).  A compacted forward
@@ -11939,7 +12708,9 @@ def backward_loss(
     This call continues a :func:`forward_loss` call of this package; pass it only that call's accumulators and
     operands.  Its launches (the casts and the deferred weight-gradient GEMM) include no K-sliced dX GEMM: no alert
     under torch's deterministic algorithms.  ``dx_fold`` (``ForwardResult.dx_fold``): the label residuals the compact dX cast
-    folds (:func:`finalize_dx`)."""
+    folds (:func:`finalize_dx`).  ``dw_fold`` (``ForwardResult.dw_fold``): the label residuals the deferred weight
+    gradient folds (:func:`dw_cast`, over the X rows ``x_src`` -- else ``x_last`` -- with the row map it holds); a
+    deferred weight gradient without it raises ``ValueError`` (its ``dW`` would miss the fold)."""
     dx = None
     if dx_acc is not None:
         if row_index is not None and num_rows is None:
@@ -11950,6 +12721,13 @@ def backward_loss(
             dx_acc, grad, row_index, row_valid, num_rows, backend=backend, fold=dx_fold
         )
     if dz_last is not None:
+        if dw_fold is None:
+            raise ValueError(
+                "a deferred weight gradient folds the forward's label residuals: pass dw_fold (ForwardResult.dw_fold)"
+            )
+        # the fold's X rows: every row of the call (the launched X of a compacted or a multi-chunk call, else the one
+        # chunk's rows)
+        x_fold = x_src if x_src is not None else x_last
         if x_last is None:
             if x_src is None or x_idx is None:
                 raise ValueError(
@@ -11966,6 +12744,7 @@ def backward_loss(
             grad_weight_dtype,
             backend=backend,
             gemm_tuning=gemm_tuning,
+            dw_fold=dict(dw_fold, x=x_fold),
         )
     elif dw_acc is not None and _is_zero_accumulator(dw_acc):
         # a call without a gradient GEMM (:func:`_empty_forward`): no FP32 accumulator to read
@@ -12681,9 +13460,13 @@ def _logprob_vm_eligible(
         "gemm_dx",
         DX_RED_STAGE,
         DX_RED_STAGE + "_dcnt",
-        "gemm_dw_cast_bf16",
-        "gemm_dw_cast_bf16_dcnt",
+        # the blocks' casts fold the label residuals (:data:`DW_FOLD_SUFFIX`), through the label index above the scan
+        # rows
+        dw_fold_stage("gemm_dw_cast_bf16"),
+        dw_fold_stage("gemm_dw_cast_bf16_dcnt"),
     }
+    if int(rows) > DW_FOLD_SCAN_MAX_ROWS:
+        need.add(DW_LABEL_INDEX_STAGE)
     return need <= set(stages)
 
 
@@ -13061,7 +13844,10 @@ def _backward_logprob_vm(
     dx_add = stage_variant(
         DX_RED_STAGE, tile_n=v.dx_tile_n, stages=v.dx_stages, split=split, dcnt=skip
     )
-    dw_stage = stage_variant("gemm_dw_cast_bf16", dcnt=skip)
+    # each block's cast folds the label residuals of the rows whose label lies in the block (:data:`DW_FOLD_SUFFIX`:
+    # ``fl_v0`` = the block's first row, over one label index of the call's unshifted labels)
+    dw_stage = stage_variant("gemm_dw_cast_bf16", fold=True, dcnt=skip)
+    dw_index = rows > DW_FOLD_SCAN_MAX_ROWS
     # the label residual fold after the last block: on a compacted call under the fused finalize the scatter cast's fold
     # program folds every row (:func:`finalize_dx`, :data:`DX_FINALIZE_FOLD_STAGE`), else the fold-alone slab sum
     cast_fold = need_dx and fused_dx and row_index is not None
@@ -13070,7 +13856,11 @@ def _backward_logprob_vm(
         if need_dx
         else ()
     )
-    for stage in (dx_store, dx_add, dw_stage, dz_stage) + folds:
+    for stage in (
+        (dx_store, dx_add, dw_stage, dz_stage)
+        + folds
+        + ((DW_LABEL_INDEX_STAGE,) if dw_index else ())
+    ):
         if stage not in registered:
             raise NotImplementedError(
                 f"the registered program {module_name!r} lacks the stage {stage!r} (vocabulary-major backward)"
@@ -13130,6 +13920,26 @@ def _backward_logprob_vm(
         ),
     ).contiguous()
     del starts, shifted
+    # the weight gradient's label index over the call's unshifted labels (per-call scratch, on this stream ahead of
+    # every block): one index serves every block (``fl_v0``); kept until the side stream's last cast is joined
+    fl_off = fl_ent = None
+    fold_dummies = (dummy.view(torch.int32), dummy.view(torch.int64))
+    if dw_index:
+        fl_off, fl_ent = dw_label_index_buffers(rows, V, device)
+        values = base_values()
+        values.update(
+            FL_LAB=labels_c,
+            FL_XMAP=fold_dummies[1],
+            FL_OFF=fl_off,
+            FL_ENT=fl_ent,
+            fl_n=rows,
+            fl_V=V,
+            fl_xmap=0,
+            V=V,
+            H=H,
+        )
+        launch(DW_LABEL_INDEX_STAGE, values)
+        del values
     for b, (v0, v1) in enumerate(blocks):
         vb = v1 - v0
         if b and side_on:
@@ -13227,6 +14037,19 @@ def _backward_logprob_vm(
                 group_n=None,
                 first_chunk=1,
             ),
+            # the block's rows' label residuals: stored by this block's dz arm (above) for every row whose label lies
+            # in the block, the rows the fold reads
+            **dw_fold_values(
+                labels_c,
+                rlab,
+                x_rows,
+                None,
+                V,
+                off=fl_off,
+                ent=fl_ent,
+                dummies=fold_dummies,
+                v0=v0,
+            ),
         )
         if skip:
             values.update(CNT=cnt)
@@ -13266,7 +14089,7 @@ def _backward_logprob_vm(
     # the block phase's buffers go before the dX output phase (the main stream has waited for the side stream's last
     # read of dz): that phase holds the dX accumulator, dW and the dX output, plus, on a fused compacted call, the
     # compact labels and the label residuals its scatter cast folds (memory_plan's second phase)
-    del dz_buf, stats, lb_all, x_rows, d_c, tau_c
+    del dz_buf, stats, lb_all, x_rows, d_c, tau_c, fl_off, fl_ent
     if not cast_fold:
         del labels_c, rlab
     if dx_acc is None:
@@ -14022,6 +14845,8 @@ def backward_logprob_keep(
     dx_side: bool = False,
     after_dz: Optional[Callable[[], None]] = None,
     _rlab: Optional[_GraphRlab] = None,
+    _rlab_in: torch.Tensor | None = None,
+    _rlab_out: dict | None = None,
 ) -> tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
     """:func:`backward_logprob` over the kept logits ``logits`` of :func:`forward_logprob_keep`
     (:attr:`KeptForwardResult.logits`, ``cake`` backend): each chunk's ``dz`` is formed by ``row_grad`` over its kept
@@ -14039,7 +14864,9 @@ def backward_logprob_keep(
     ``dW`` sums the rows in one GEMM, so its bits differ from the chunked backward's (each in its own fixed order).
     ``dz_ready`` / ``dx_side`` / ``after_dz``: the parts of the ordered one-pass backward
     (:func:`backward_logprob_keep_ordered`, :meth:`_KeptBinding.backward_logprob_keep`).  ``_rlab`` (internal) as in
-    :func:`backward_logprob`."""
+    :func:`backward_logprob`.  ``_rlab_out`` / ``_rlab_in`` (internal, the ordered backward's): the call that forms
+    ``dz`` hands its label residuals out (and the graph's hand-back with them), the ``dz_ready`` weight gradient folds
+    them (its own binding runs no producer)."""
     if backend != "cake":
         raise ValueError("the kept logits (logprob_keep) run on the cake backend")
     problem = validate_lm_head_inputs(
@@ -14161,6 +14988,8 @@ def backward_logprob_keep(
         dx_side=dx_side,
         after_dz=after_dz,
         rlab=_rlab,
+        rlab_in=_rlab_in,
+        rlab_out=_rlab_out,
     )
     if dx is not None:
         dx = (
@@ -14775,6 +15604,7 @@ def _loss_backward_split(ctx, grad_loss):
         x_idx=state.x_idx,
         row_valid=state.row_valid,
         gemm_tuning=state.gemm_tuning,
+        dw_fold=getattr(state, "dw_fold", None),
     )
     return (dx if dx is not None else dx_rest), dw
 
@@ -14786,7 +15616,8 @@ def _loss_backward_split(ctx, grad_loss):
 # softmax-weighted sum ``u`` of the head rows (``one_pass_fwd_nodx_t<T>`` without ``u``); ``one_pass_combine`` merges
 # the CTAs' partials into ``lse``, ``logp``, the loss and the FP32 input-gradient accumulator ``d (W_y - u / s)``; the
 # backward's ``one_pass_dw`` writes ``dW = bf16(g sum_t dz_t x_t)`` from the kept logits in one pass (no FP32 ``dW``
-# accumulator) and ``dX = bf16(g dX_acc)``.  ``W`` is read once in the forward instead of twice (the logits GEMM and
+# accumulator; a label row's value also folds the FP32 residual of its rows' BF16 ``dz``, as every final ``dW`` does,
+# :func:`_fold_dw_label_residual`) and ``dX = bf16(g dX_acc)``.  ``W`` is read once in the forward instead of twice (the logits GEMM and
 # the dX GEMM), and the weight gradient is a plain write.  Bits: ``z`` is the chunked path's (the same FP32 products
 # and BF16 rounding) and ``dz`` / ``dW`` take its per-element operation sequences, but ``lse`` and the loss sum in
 # another fixed order, so ``loss``, ``logp``, ``lse``, ``dz`` and ``dW`` are not the deterministic package's bits;
@@ -14843,7 +15674,8 @@ _ONE_PASS = {"rows": ONE_PASS_ROWS_DEFAULT, "split": ONE_PASS_SPLIT_ROWS_DEFAULT
 # ``LOGPROB_ONE_PASS_DIV`` -- ``d = -1 / -1 = +1`` exactly, so the row results' ``dt`` and the dX accumulator carry
 # ``d logp / dz`` and ``d logp / dx`` (the merge's loss then holds ``logp`` and is not read) -- and the backward's
 # ``one_pass_dw`` with the upstream scalar ``g = dlogp`` on a valid row and ``+0`` on an ignored one
-# (:func:`_logprob_one_pass_scale`): ``dW = bf16(bf16(1[v = y] - p) x g)``, ``dX = bf16(g (W_y - u / s))``, ``W``
+# (:func:`_logprob_one_pass_scale`): ``dW = bf16(bf16(1[v = y] - p) x g)`` (its label row's residual folded),
+# ``dX = bf16(g (W_y - u / s))``, ``W``
 # read twice per step instead of three times.  The returned ``logp`` is a fresh tensor (an in-place change of it
 # works, as on the chunked path); the kept state (``[1, V]`` BF16 logits, row results, label, ``[1, H]`` FP32 dX
 # accumulator, about 0.33 MB at ``V`` 154880) rides on the autograd context's saved tensors, and a non-reentrant
@@ -15596,9 +16428,16 @@ def _loss_forward(
         and result.dw_acc is None
         and int(result.dz_last.shape[0]) > dw_k_rows
     ):
-        # the deferred GEMM's K extent is its views' rows (dw_cast): the same program and grid over fewer rows
+        # the deferred GEMM's K extent is its views' rows (dw_cast): the same program and grid over fewer rows; the
+        # fold reads the same rows (the padded rows past them hold the ignored label and no residual)
         result.dz_last = result.dz_last[:dw_k_rows]
         result.x_last = result.x_last[:dw_k_rows]
+        if result.dw_fold is not None:
+            result.dw_fold = dict(
+                result.dw_fold,
+                labels=result.dw_fold["labels"][:dw_k_rows],
+                rlab=result.dw_fold["rlab"][:dw_k_rows],
+            )
     return result
 
 
@@ -15648,6 +16487,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
         gemm_tuning,
         one_pass_call,
         dw_k_rows,
+        staged_labels,
     ):
         need_dx, need_dw = bool(ctx.needs_input_grad[0]), bool(ctx.needs_input_grad[1])
         # the backward's compact dX cast folds label residuals only for a head that is a leaf requiring a gradient
@@ -15686,6 +16526,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
                         gemm_tuning,
                         one_pass_call,
                         dw_k_rows,
+                        staged_labels,
                     )
             ckpt = _checkpoint_pass()
             if ckpt is None:
@@ -15720,6 +16561,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
                         one_pass=one_pass,
                         dw_k_rows=dw_k_rows,
                         _cast_fold=cast_fold,
+                        _staged_labels=staged_labels,
                     ),
                 )
                 if out is not None:
@@ -15762,6 +16604,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
                 return_logp=bool(return_logp),
                 dw_k_rows=dw_k_rows,
                 _cast_fold=cast_fold,
+                _staged_labels=staged_labels,
             )
         ctx.set_materialize_grads(False)
         ctx.dx_acc, ctx.dw_acc = (
@@ -15772,20 +16615,16 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
         # input X (or X itself with the chunk's row index when compacted) -- saved through the autograd context so an
         # in-place write to X between the forward and the backward raises PyTorch's saved-tensor version error
         # instead of yielding a stale dW.  A fold in the backward's dX cast (``dx_fold``) also saves the head the fold
-        # reads, likewise; the fold operands kept on ctx carry no head (the backward unpacks the saved one)
+        # reads, likewise; the fold operands kept on ctx carry no head (the backward unpacks the saved one).  The labels
+        # the deferred weight gradient's fold reads are saved with them: the call's own copy
+        # (:func:`_dw_fold_handover`), never the caller's labels, which the backward does not read
         dx_fold = getattr(result, "dx_fold", None)
+        dw_fold, fold_labels = _without_fold_labels(getattr(result, "dw_fold", None))
+        saved = (result.dz_last, result.x_last, result.x_src, result.x_idx, fold_labels)
         if dx_fold is None:
-            ctx.save_for_backward(
-                result.dz_last, result.x_last, result.x_src, result.x_idx
-            )
+            ctx.save_for_backward(*saved)
         else:
-            ctx.save_for_backward(
-                result.dz_last,
-                result.x_last,
-                result.x_src,
-                result.x_idx,
-                dx_fold.pop("W"),
-            )
+            ctx.save_for_backward(*saved, dx_fold.pop("W"))
         ctx.row_index, ctx.num_rows = (
             result.row_index,
             int(X.shape[0]),
@@ -15795,6 +16634,9 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
         )  # the fused dX finalize's valid-row mask (None otherwise)
         # the label residuals the compact dX cast folds (:func:`cast_fold_operands`, without the head; None: none)
         ctx.dx_fold = dx_fold
+        # the deferred weight gradient's fold operands (label residuals, row map; the labels and the X rows are saved
+        # tensors): read, never written, by every backward of the graph
+        ctx.dw_fold = dw_fold
         ctx.grad_weight_dtype = grad_weight_dtype
         ctx.backend = backend
         # the forward's resolved GEMM knobs: the deferred weight-gradient GEMM takes them
@@ -15811,7 +16653,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_loss, grad_logp=None):
-        none = (None,) * 19
+        none = (None,) * 20
         if grad_loss is None:
             return none
         if ctx.split is not None:
@@ -15839,7 +16681,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
             )  # cast(g * 0), as ForwardResult.backward forms it
             return (dx, dw) + none[2:]
         saved = ctx.saved_tensors
-        dz_last, x_last, x_src, x_idx = saved[:4]
+        dz_last, x_last, x_src, x_idx, fold_labels = saved[:5]
         # a fold's dX first (:func:`_fold_finalize`, with the saved head: a backward that frees the graph drops the fold
         # operands before the weight gradient's buffers exist), then the rest of :func:`backward_loss`: the same
         # launches in order
@@ -15848,7 +16690,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
             grad_loss,
             ctx.num_rows,
             ctx.backend,
-            saved[4] if len(saved) > 4 else None,
+            saved[5] if len(saved) > 5 else None,
         )
         dx_rest, dw = backward_loss(
             None if dx is not None else ctx.dx_acc,
@@ -15864,6 +16706,7 @@ class CakeLMHeadNondetLossFunction(torch.autograd.Function):
             x_idx=x_idx,
             row_valid=ctx.row_valid,
             gemm_tuning=ctx.gemm_tuning,
+            dw_fold=_with_fold_labels(ctx.dw_fold, fold_labels),
         )
         return (dx if dx is not None else dx_rest, dw) + none[2:]
 
@@ -16020,8 +16863,13 @@ def backward_logprob_keep_ordered(
         if dw_k_rows is None or options.get("row_index") is not None
         else min(int(dw_k_rows), rows)
     )
+    # the dX pass's label residuals (its row_grad stores every row): the dz_ready weight gradient folds them, and the
+    # graph gets them back only after that call.  A dX pass of no row (every row ignored) returns its zeros before it
+    # binds, hands none out, and the weight gradient's call returns its zeros alike
+    box: dict[str, Any] = {}
 
     def weight_gradient() -> None:
+        rlab_dx = box.get("rlab")
         if k < rows:
             out["dw"] = backward_logprob_keep(
                 X[:k],
@@ -16033,6 +16881,7 @@ def backward_logprob_keep_ordered(
                 need_dx=False,
                 need_dw=True,
                 dz_ready=True,
+                _rlab_in=None if rlab_dx is None else rlab_dx[:k],
                 **dict(one, chunk_size=k),
             )[1]
             return
@@ -16046,6 +16895,7 @@ def backward_logprob_keep_ordered(
             need_dx=False,
             need_dw=True,
             dz_ready=True,
+            _rlab_in=rlab_dx,
             **one,
         )[1]
 
@@ -16060,10 +16910,13 @@ def backward_logprob_keep_ordered(
         need_dw=False,
         dx_side=dx_side,
         after_dz=weight_gradient if dx_side else None,
+        _rlab_out=box,
         **options,
     )
     if "dw" not in out:
         weight_gradient()
+    if box.get("hand") is not None:
+        box["hand"].tensor = box["rlab"]
     return dx, out["dw"]
 
 
@@ -16647,6 +17500,7 @@ def cake_lm_head_nondet_train_loss(
     hidden_count: Optional[bool] = None,
     gemm_tuning: Optional[dict[str, dict[str, Any]]] = None,
     _dw_k_rows: int | None = None,
+    _staged_labels: bool = False,
 ):
     """Differentiable chunked LM-head + loss (see the module docstring); returns the FP32 scalar
     ``loss`` and, with ``return_logp``, the detached FP32 ``logp [T]``.
@@ -16720,6 +17574,9 @@ def cake_lm_head_nondet_train_loss(
     padded small call's staged rows that its weight gradient reads; the rows
     past it must be padded rows.  A compacted call, a call of more than one
     chunk and an unfused weight gradient ignore it (:func:`_loss_forward`).
+    ``_staged_labels`` (internal): ``labels`` are a padded small call's staged
+    block (:class:`_SmallCallStage`), the call's own: a deferred weight
+    gradient's fold takes them without a copy (:func:`_dw_fold_handover`).
     """
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}")
@@ -16785,6 +17642,8 @@ def cake_lm_head_nondet_train_loss(
                 gemm_tuning=gemm_tuning,
                 # the weight gradient over the call's first roundup(T, 16) staged rows (set_small_pad_dw_entries)
                 _dw_k_rows=_small_pad_dw_k_rows("loss", T, rows),
+                # padded: the labels are the staged block's (the caller's tensor otherwise)
+                _staged_labels=rows > T,
             )
         if not return_logp:
             return out
@@ -16847,6 +17706,7 @@ def cake_lm_head_nondet_train_loss(
         gemm_tuning,
         one_pass,  # this call's one-pass rule (_one_pass_call), decided once
         _dw_k_rows,
+        _staged_labels,
     )
     return (loss, logp.detach()) if return_logp else loss
 

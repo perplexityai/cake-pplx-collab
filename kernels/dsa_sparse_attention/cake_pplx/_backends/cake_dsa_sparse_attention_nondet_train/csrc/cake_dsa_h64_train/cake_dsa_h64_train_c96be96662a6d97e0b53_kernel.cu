@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -69,10 +69,10 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
     // === Task calls (declaration order) ===
     int g = blockIdx.x * 256 + warp * 32 + lane;
     if (g < latent_groups) {
-        float vals[32];
-        float nat[32];
+        alignas(8) float vals[32];
+        alignas(8) float nat[32];
         long long base = (long long)g * 32ll;
-        float _vec_load_0[4];
+        alignas(8) float _vec_load_0[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + base + 0);
             _vec_load_0[0 + 0] = _v4.x;
@@ -84,7 +84,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         vals[1] = _vec_load_0[1];
         vals[2] = _vec_load_0[2];
         vals[3] = _vec_load_0[3];
-        float _vec_load_1[4];
+        alignas(8) float _vec_load_1[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + (base + 4ll) + 0);
             _vec_load_1[0 + 0] = _v4.x;
@@ -96,7 +96,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         vals[5] = _vec_load_1[1];
         vals[6] = _vec_load_1[2];
         vals[7] = _vec_load_1[3];
-        float _vec_load_2[4];
+        alignas(8) float _vec_load_2[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + (base + 8ll) + 0);
             _vec_load_2[0 + 0] = _v4.x;
@@ -108,7 +108,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         vals[9] = _vec_load_2[1];
         vals[10] = _vec_load_2[2];
         vals[11] = _vec_load_2[3];
-        float _vec_load_3[4];
+        alignas(8) float _vec_load_3[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + (base + 12ll) + 0);
             _vec_load_3[0 + 0] = _v4.x;
@@ -120,7 +120,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         vals[13] = _vec_load_3[1];
         vals[14] = _vec_load_3[2];
         vals[15] = _vec_load_3[3];
-        float _vec_load_4[4];
+        alignas(8) float _vec_load_4[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + (base + 16ll) + 0);
             _vec_load_4[0 + 0] = _v4.x;
@@ -132,7 +132,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         vals[17] = _vec_load_4[1];
         vals[18] = _vec_load_4[2];
         vals[19] = _vec_load_4[3];
-        float _vec_load_5[4];
+        alignas(8) float _vec_load_5[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + (base + 20ll) + 0);
             _vec_load_5[0 + 0] = _v4.x;
@@ -144,7 +144,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         vals[21] = _vec_load_5[1];
         vals[22] = _vec_load_5[2];
         vals[23] = _vec_load_5[3];
-        float _vec_load_6[4];
+        alignas(8) float _vec_load_6[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + (base + 24ll) + 0);
             _vec_load_6[0 + 0] = _v4.x;
@@ -156,7 +156,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         vals[25] = _vec_load_6[1];
         vals[26] = _vec_load_6[2];
         vals[27] = _vec_load_6[3];
-        float _vec_load_7[4];
+        alignas(8) float _vec_load_7[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_latent + (base + 28ll) + 0);
             _vec_load_7[0 + 0] = _v4.x;
@@ -250,7 +250,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     asm volatile("red.global.add.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&dst_packed[ldst + 24ll])), "f"(nat[24]), "f"(nat[25]), "f"(nat[26]), "f"(nat[27]) : "memory");
                     asm volatile("red.global.add.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&dst_packed[ldst + 28ll])), "f"(nat[28]), "f"(nat[29]), "f"(nat[30]), "f"(nat[31]) : "memory");
                 } else {
-                    float _vec_load_8[4];
+                    alignas(8) float _vec_load_8[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + ldst + 0);
                         _vec_load_8[0 + 0] = _v4.x;
@@ -262,7 +262,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     nat[1] = nat[1] + _vec_load_8[1];
                     nat[2] = nat[2] + _vec_load_8[2];
                     nat[3] = nat[3] + _vec_load_8[3];
-                    float _vec_load_9[4];
+                    alignas(8) float _vec_load_9[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (ldst + 4ll) + 0);
                         _vec_load_9[0 + 0] = _v4.x;
@@ -274,7 +274,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     nat[5] = nat[5] + _vec_load_9[1];
                     nat[6] = nat[6] + _vec_load_9[2];
                     nat[7] = nat[7] + _vec_load_9[3];
-                    float _vec_load_10[4];
+                    alignas(8) float _vec_load_10[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (ldst + 8ll) + 0);
                         _vec_load_10[0 + 0] = _v4.x;
@@ -286,7 +286,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     nat[9] = nat[9] + _vec_load_10[1];
                     nat[10] = nat[10] + _vec_load_10[2];
                     nat[11] = nat[11] + _vec_load_10[3];
-                    float _vec_load_11[4];
+                    alignas(8) float _vec_load_11[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (ldst + 12ll) + 0);
                         _vec_load_11[0 + 0] = _v4.x;
@@ -298,7 +298,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     nat[13] = nat[13] + _vec_load_11[1];
                     nat[14] = nat[14] + _vec_load_11[2];
                     nat[15] = nat[15] + _vec_load_11[3];
-                    float _vec_load_12[4];
+                    alignas(8) float _vec_load_12[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (ldst + 16ll) + 0);
                         _vec_load_12[0 + 0] = _v4.x;
@@ -310,7 +310,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     nat[17] = nat[17] + _vec_load_12[1];
                     nat[18] = nat[18] + _vec_load_12[2];
                     nat[19] = nat[19] + _vec_load_12[3];
-                    float _vec_load_13[4];
+                    alignas(8) float _vec_load_13[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (ldst + 20ll) + 0);
                         _vec_load_13[0 + 0] = _v4.x;
@@ -322,7 +322,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     nat[21] = nat[21] + _vec_load_13[1];
                     nat[22] = nat[22] + _vec_load_13[2];
                     nat[23] = nat[23] + _vec_load_13[3];
-                    float _vec_load_14[4];
+                    alignas(8) float _vec_load_14[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (ldst + 24ll) + 0);
                         _vec_load_14[0 + 0] = _v4.x;
@@ -334,7 +334,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     nat[25] = nat[25] + _vec_load_14[1];
                     nat[26] = nat[26] + _vec_load_14[2];
                     nat[27] = nat[27] + _vec_load_14[3];
-                    float _vec_load_15[4];
+                    alignas(8) float _vec_load_15[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (ldst + 28ll) + 0);
                         _vec_load_15[0 + 0] = _v4.x;
@@ -414,7 +414,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                 *reinterpret_cast<float4*>(dst_latent_f32 + base + 28ll) = _v4;
             }
         } else {
-            unsigned int _packed_0[8];
+            alignas(8) unsigned int _packed_0[8];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(nat[_lp*2 + 0], nat[_lp*2+1 + 0]));
@@ -461,7 +461,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     "st.global.v8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8};"
                     :: "l"((void*)(dst_latent + (base))), "r"(_raw_stv8_16[0]), "r"(_raw_stv8_16[1]), "r"(_raw_stv8_16[2]), "r"(_raw_stv8_16[3]), "r"(_raw_stv8_16[4]), "r"(_raw_stv8_16[5]), "r"(_raw_stv8_16[6]), "r"(_raw_stv8_16[7]) : "memory");
             }
-            unsigned int _packed_1[8];
+            alignas(8) unsigned int _packed_1[8];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(nat[_lp*2 + 16], nat[_lp*2+1 + 16]));
@@ -510,10 +510,10 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
             }
         }
     } else if (g < latent_groups + rope_groups) {
-        float rvals[32];
-        float rnat[32];
+        alignas(8) float rvals[32];
+        alignas(8) float rnat[32];
         long long rbase = (long long)(g - latent_groups) * 32ll;
-        float _vec_load_16[4];
+        alignas(8) float _vec_load_16[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + rbase + 0);
             _vec_load_16[0 + 0] = _v4.x;
@@ -525,7 +525,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         rvals[1] = _vec_load_16[1];
         rvals[2] = _vec_load_16[2];
         rvals[3] = _vec_load_16[3];
-        float _vec_load_17[4];
+        alignas(8) float _vec_load_17[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + (rbase + 4ll) + 0);
             _vec_load_17[0 + 0] = _v4.x;
@@ -537,7 +537,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         rvals[5] = _vec_load_17[1];
         rvals[6] = _vec_load_17[2];
         rvals[7] = _vec_load_17[3];
-        float _vec_load_18[4];
+        alignas(8) float _vec_load_18[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + (rbase + 8ll) + 0);
             _vec_load_18[0 + 0] = _v4.x;
@@ -549,7 +549,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         rvals[9] = _vec_load_18[1];
         rvals[10] = _vec_load_18[2];
         rvals[11] = _vec_load_18[3];
-        float _vec_load_19[4];
+        alignas(8) float _vec_load_19[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + (rbase + 12ll) + 0);
             _vec_load_19[0 + 0] = _v4.x;
@@ -561,7 +561,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         rvals[13] = _vec_load_19[1];
         rvals[14] = _vec_load_19[2];
         rvals[15] = _vec_load_19[3];
-        float _vec_load_20[4];
+        alignas(8) float _vec_load_20[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + (rbase + 16ll) + 0);
             _vec_load_20[0 + 0] = _v4.x;
@@ -573,7 +573,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         rvals[17] = _vec_load_20[1];
         rvals[18] = _vec_load_20[2];
         rvals[19] = _vec_load_20[3];
-        float _vec_load_21[4];
+        alignas(8) float _vec_load_21[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + (rbase + 20ll) + 0);
             _vec_load_21[0 + 0] = _v4.x;
@@ -585,7 +585,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         rvals[21] = _vec_load_21[1];
         rvals[22] = _vec_load_21[2];
         rvals[23] = _vec_load_21[3];
-        float _vec_load_22[4];
+        alignas(8) float _vec_load_22[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + (rbase + 24ll) + 0);
             _vec_load_22[0 + 0] = _v4.x;
@@ -597,7 +597,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
         rvals[25] = _vec_load_22[1];
         rvals[26] = _vec_load_22[2];
         rvals[27] = _vec_load_22[3];
-        float _vec_load_23[4];
+        alignas(8) float _vec_load_23[4];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(src_rope + (rbase + 28ll) + 0);
             _vec_load_23[0 + 0] = _v4.x;
@@ -692,7 +692,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     asm volatile("red.global.add.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&dst_packed[rdst + 24ll])), "f"(rnat[24]), "f"(rnat[25]), "f"(rnat[26]), "f"(rnat[27]) : "memory");
                     asm volatile("red.global.add.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&dst_packed[rdst + 28ll])), "f"(rnat[28]), "f"(rnat[29]), "f"(rnat[30]), "f"(rnat[31]) : "memory");
                 } else {
-                    float _vec_load_24[4];
+                    alignas(8) float _vec_load_24[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + rdst + 0);
                         _vec_load_24[0 + 0] = _v4.x;
@@ -704,7 +704,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     rnat[1] = rnat[1] + _vec_load_24[1];
                     rnat[2] = rnat[2] + _vec_load_24[2];
                     rnat[3] = rnat[3] + _vec_load_24[3];
-                    float _vec_load_25[4];
+                    alignas(8) float _vec_load_25[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (rdst + 4ll) + 0);
                         _vec_load_25[0 + 0] = _v4.x;
@@ -716,7 +716,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     rnat[5] = rnat[5] + _vec_load_25[1];
                     rnat[6] = rnat[6] + _vec_load_25[2];
                     rnat[7] = rnat[7] + _vec_load_25[3];
-                    float _vec_load_26[4];
+                    alignas(8) float _vec_load_26[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (rdst + 8ll) + 0);
                         _vec_load_26[0 + 0] = _v4.x;
@@ -728,7 +728,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     rnat[9] = rnat[9] + _vec_load_26[1];
                     rnat[10] = rnat[10] + _vec_load_26[2];
                     rnat[11] = rnat[11] + _vec_load_26[3];
-                    float _vec_load_27[4];
+                    alignas(8) float _vec_load_27[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (rdst + 12ll) + 0);
                         _vec_load_27[0 + 0] = _v4.x;
@@ -740,7 +740,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     rnat[13] = rnat[13] + _vec_load_27[1];
                     rnat[14] = rnat[14] + _vec_load_27[2];
                     rnat[15] = rnat[15] + _vec_load_27[3];
-                    float _vec_load_28[4];
+                    alignas(8) float _vec_load_28[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (rdst + 16ll) + 0);
                         _vec_load_28[0 + 0] = _v4.x;
@@ -752,7 +752,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     rnat[17] = rnat[17] + _vec_load_28[1];
                     rnat[18] = rnat[18] + _vec_load_28[2];
                     rnat[19] = rnat[19] + _vec_load_28[3];
-                    float _vec_load_29[4];
+                    alignas(8) float _vec_load_29[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (rdst + 20ll) + 0);
                         _vec_load_29[0 + 0] = _v4.x;
@@ -764,7 +764,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     rnat[21] = rnat[21] + _vec_load_29[1];
                     rnat[22] = rnat[22] + _vec_load_29[2];
                     rnat[23] = rnat[23] + _vec_load_29[3];
-                    float _vec_load_30[4];
+                    alignas(8) float _vec_load_30[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (rdst + 24ll) + 0);
                         _vec_load_30[0 + 0] = _v4.x;
@@ -776,7 +776,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     rnat[25] = rnat[25] + _vec_load_30[1];
                     rnat[26] = rnat[26] + _vec_load_30[2];
                     rnat[27] = rnat[27] + _vec_load_30[3];
-                    float _vec_load_31[4];
+                    alignas(8) float _vec_load_31[4];
                     {
                         float4 _v4 = *reinterpret_cast<const float4*>(dst_packed + (rdst + 28ll) + 0);
                         _vec_load_31[0 + 0] = _v4.x;
@@ -856,7 +856,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                 *reinterpret_cast<float4*>(dst_rope_f32 + rbase + 28ll) = _v4;
             }
         } else {
-            unsigned int _packed_2[8];
+            alignas(8) unsigned int _packed_2[8];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(rnat[_lp*2 + 0], rnat[_lp*2+1 + 0]));
@@ -903,7 +903,7 @@ kernel_cake_dsa_h64_train_c96be96662a6d97e0b53(float* __restrict__ src_latent, f
                     "st.global.v8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8};"
                     :: "l"((void*)(dst_rope + (rbase))), "r"(_raw_stv8_34[0]), "r"(_raw_stv8_34[1]), "r"(_raw_stv8_34[2]), "r"(_raw_stv8_34[3]), "r"(_raw_stv8_34[4]), "r"(_raw_stv8_34[5]), "r"(_raw_stv8_34[6]), "r"(_raw_stv8_34[7]) : "memory");
             }
-            unsigned int _packed_3[8];
+            alignas(8) unsigned int _packed_3[8];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(rnat[_lp*2 + 16], rnat[_lp*2+1 + 16]));

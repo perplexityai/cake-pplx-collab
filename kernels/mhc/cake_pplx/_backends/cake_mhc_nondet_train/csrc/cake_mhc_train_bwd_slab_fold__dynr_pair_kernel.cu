@@ -552,7 +552,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
             #pragma unroll 1
             for (int j_1 = 0; j_1 < n_mine_1; j_1++) {
                 mbarrier_wait(tk_full_addr + (mk_stage) * 8, _phase_tk_full);
-                unsigned int tku[1];
+                alignas(8) unsigned int tku[1];
                 asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tku[0])) : "r"(tkv_addr + mk_stage * 4) : "memory");
                 int u_1 = (int)tku[0];
                 asm volatile("tcgen05.fence::before_thread_sync;");
@@ -1047,8 +1047,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     for (int col = bid; col < 27; col += num_bids) {
                         long long col64 = (long long)col;
                         long long cbase = col64 * (long long)n_rows;
-                        float hh[8];
-                        float ll[8];
+                        alignas(8) float hh[8];
+                        alignas(8) float ll[8];
                         #pragma unroll
                         for (int m = 0; m < 8; m++) {
                             hh[m] = 0.0f;
@@ -1183,8 +1183,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                             hh[m_2] = n_3;
                         }
                         if (lane == 0) {
-                            float fh[1];
-                            float fl[1];
+                            alignas(8) float fh[1];
+                            alignas(8) float fl[1];
                             fh[0] = 0.0f;
                             fl[0] = 0.0f;
                             #pragma unroll
@@ -1264,8 +1264,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     #pragma unroll 1
                     for (int col_1 = bid; col_1 < 27; col_1 += num_bids) {
                         long long col64_1 = (long long)col_1;
-                        float th[1];
-                        float tl[1];
+                        alignas(8) float th[1];
+                        alignas(8) float tl[1];
                         th[0] = 0.0f;
                         tl[0] = 0.0f;
                         #pragma unroll 1
@@ -1382,7 +1382,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
             const int colw = dl / 2 * 4;
             const unsigned int sh = (unsigned int)(dl % 2 * 16);
             const unsigned int hb = (unsigned int)(dl % 2 * 2);
-            int colsw[8];
+            alignas(8) int colsw[8];
             #pragma unroll
             for (int rr = 0; rr < 8; rr++) {
                 colsw[rr] = colw ^ rr << 4;
@@ -1393,7 +1393,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
             const int tq = lane_1 / 4;
             const int lm4 = lane_1 % 4;
             const int tok0 = q % 2 * 32 + mt * 16 + tq;
-            unsigned int offg[8];
+            alignas(8) unsigned int offg[8];
             #pragma unroll
             for (int g = 0; g < 8; g++) {
                 offg[g] = (unsigned int)(((g ^ tq) << 4) + lm4 * 4);
@@ -1416,17 +1416,17 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
             const unsigned int wc_off = 16;
             const unsigned int wrow_bytes = (unsigned int)(tokbase * 128);
             const int wcoord_t = tokbase;
-            int wq_r4[2];
-            int wq_b4[2];
+            alignas(8) int wq_r4[2];
+            alignas(8) int wq_b4[2];
             #pragma unroll
             for (int kq = 0; kq < 2; kq++) {
                 int cq = lane_1 + kq * 32;
                 wq_r4[kq] = cq / 4;
                 wq_b4[kq] = cq - cq / 4 * 4;
             }
-            int wq_r5[3];
-            int wq_b5[3];
-            int wq_w5[3];
+            alignas(8) int wq_r5[3];
+            alignas(8) int wq_b5[3];
+            alignas(8) int wq_w5[3];
             #pragma unroll
             for (int kq_1 = 0; kq_1 < 3; kq_1++) {
                 int cq_1 = lane_1 + kq_1 * 32;
@@ -1441,7 +1441,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
             #pragma unroll 1
             for (int j_2 = 0; j_2 < n_mine_2; j_2++) {
                 mbarrier_wait(tk_full_addr + (ek_stage) * 8, _phase_tk_full_1);
-                unsigned int tku_1[1];
+                alignas(8) unsigned int tku_1[1];
                 asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tku_1[0])) : "r"(tkv_addr + ek_stage * 4) : "memory");
                 int u_2 = (int)tku_1[0];
                 __syncwarp();
@@ -1463,7 +1463,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                 if (rows_3 > 0) {
                     n_tiles_2 = (rows_3 + 63) / 64;
                 }
-                float acc[48];
+                alignas(8) float acc[48];
                 #pragma unroll
                 for (int n_4 = 0; n_4 < 48; n_4++) {
                     acc[n_4] = 0.0f;
@@ -1535,13 +1535,13 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     unsigned int tm = lane_tm + acc_ep * 64;
                     unsigned int tab = dz0_addr_t_0 + ep_stage * 86016;
                     unsigned int tmc = acc_ep * 128;
-                    float tmem_load[16];
+                    alignas(8) float tmem_load[16];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.16x256b.x4.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[0])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[1])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[2])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[3])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[4])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[5])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[6])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[7])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[8])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[9])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[10])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[11])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[12])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[13])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[14])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load[15]))
                         : "r"(tmw + tmc));
-                    float tmem_load_1[16];
+                    alignas(8) float tmem_load_1[16];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.16x256b.x4.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
@@ -1553,8 +1553,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     __syncwarp();
                     asm volatile("tcgen05.fence::after_thread_sync;");
                     unsigned int sbase = xyu_addr + ep_stage * 86016;
-                    unsigned int tv[24];
-                    unsigned int wpp[2];
+                    alignas(8) unsigned int tv[24];
+                    alignas(8) unsigned int wpp[2];
                     unsigned int wrow = wtab + (unsigned int)(tq * 48);
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tv[0])) : "r"(wrow + 4));
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tv[6])) : "r"(wrow + 4));
@@ -1595,13 +1595,13 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&tv[22])), "=r"(*reinterpret_cast<uint32_t*>(&tv[(22) + 1]))
                         : "r"(wrow_0 + wc_off + 24));
-                    float nct[2];
+                    alignas(8) float nct[2];
                     nct[0] = -__uint_as_float(tv[0]);
                     nct[1] = -__uint_as_float(tv[12]);
-                    unsigned int wv0[5];
-                    unsigned int wv1[5];
-                    unsigned int xr0[2];
-                    unsigned int xr1[2];
+                    alignas(8) unsigned int wv0[5];
+                    alignas(8) unsigned int wv1[5];
+                    alignas(8) unsigned int xr0[2];
+                    alignas(8) unsigned int xr1[2];
                     mbarrier_wait(stage_full_x_addr + (ep_stage) * 8, _phase_stage_full_x);
                     mbarrier_wait(stage_full_addr + (ep_stage) * 8, _phase_stage_full_x);
                     mbarrier_wait(dfn_full_addr + (acc_ep) * 8, _phase_acc_full);
@@ -1626,8 +1626,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1 + 8192));
                     float dul_1_0 = __uint_as_float(wv0[0] << 16);
                     float duh_1_0 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_0[4];
-                    float dyh_1_0[4];
+                    alignas(8) float dyl_1_0[4];
+                    alignas(8) float dyh_1_0[4];
                     dyl_1_0[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_0[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_0[1] = __uint_as_float(wv0[2] << 16);
@@ -1700,8 +1700,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1 + 8192), "r"(word_1_1) : "memory");
                     float dul_1_1 = __uint_as_float(wv1[0] << 16);
                     float duh_1_1 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_1[4];
-                    float dyh_1_1[4];
+                    alignas(8) float dyl_1_1[4];
+                    alignas(8) float dyh_1_1[4];
                     dyl_1_1[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_1[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_1[1] = __uint_as_float(wv1[2] << 16);
@@ -1792,8 +1792,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1_0 + 8192));
                     float dul_1_2 = __uint_as_float(wv0[0] << 16);
                     float duh_1_2 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_2[4];
-                    float dyh_1_2[4];
+                    alignas(8) float dyl_1_2[4];
+                    alignas(8) float dyh_1_2[4];
                     dyl_1_2[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_2[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_2[1] = __uint_as_float(wv0[2] << 16);
@@ -1866,8 +1866,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1_0 + 8192), "r"(word_1_5) : "memory");
                     float dul_1_3 = __uint_as_float(wv1[0] << 16);
                     float duh_1_3 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_3[4];
-                    float dyh_1_3[4];
+                    alignas(8) float dyl_1_3[4];
+                    alignas(8) float dyh_1_3[4];
                     dyl_1_3[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_3[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_3[1] = __uint_as_float(wv1[2] << 16);
@@ -1958,8 +1958,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1_1 + 8192));
                     float dul_1_4 = __uint_as_float(wv0[0] << 16);
                     float duh_1_4 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_4[4];
-                    float dyh_1_4[4];
+                    alignas(8) float dyl_1_4[4];
+                    alignas(8) float dyh_1_4[4];
                     dyl_1_4[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_4[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_4[1] = __uint_as_float(wv0[2] << 16);
@@ -2032,8 +2032,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1_1 + 8192), "r"(word_1_9) : "memory");
                     float dul_1_5 = __uint_as_float(wv1[0] << 16);
                     float duh_1_5 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_5[4];
-                    float dyh_1_5[4];
+                    alignas(8) float dyl_1_5[4];
+                    alignas(8) float dyh_1_5[4];
                     dyl_1_5[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_5[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_5[1] = __uint_as_float(wv1[2] << 16);
@@ -2124,8 +2124,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1_2 + 8192));
                     float dul_1_6 = __uint_as_float(wv0[0] << 16);
                     float duh_1_6 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_6[4];
-                    float dyh_1_6[4];
+                    alignas(8) float dyl_1_6[4];
+                    alignas(8) float dyh_1_6[4];
                     dyl_1_6[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_6[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_6[1] = __uint_as_float(wv0[2] << 16);
@@ -2198,8 +2198,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1_2 + 8192), "r"(word_1_13) : "memory");
                     float dul_1_7 = __uint_as_float(wv1[0] << 16);
                     float duh_1_7 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_7[4];
-                    float dyh_1_7[4];
+                    alignas(8) float dyl_1_7[4];
+                    alignas(8) float dyh_1_7[4];
                     dyl_1_7[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_7[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_7[1] = __uint_as_float(wv1[2] << 16);
@@ -2270,13 +2270,13 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(rh5_1_15) : "f"(c3_1_15), "f"(dyh_1_7[3]), "f"(rh4_1_15));
                     unsigned int word_1_15 = __as_u32(__float22bfloat162_rn(make_float2(rl5_1_15, rh5_1_15)));
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw1_1_2 + 8192), "r"(word_1_15) : "memory");
-                    float tmem_load_0[16];
+                    alignas(8) float tmem_load_0[16];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.16x256b.x4.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[1])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[2])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[3])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[4])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[5])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[6])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[7])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[8])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[9])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[10])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[11])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[12])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[13])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[14])), "=r"(*reinterpret_cast<uint32_t*>(&tmem_load_0[15]))
                         : "r"(tmw + tmc + 32));
-                    float tmem_load_1_0[16];
+                    alignas(8) float tmem_load_1_0[16];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.16x256b.x4.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15}, [%16];"
@@ -2303,8 +2303,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1_3 + 8192));
                     float dul_1_8 = __uint_as_float(wv0[0] << 16);
                     float duh_1_8 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_8[4];
-                    float dyh_1_8[4];
+                    alignas(8) float dyl_1_8[4];
+                    alignas(8) float dyh_1_8[4];
                     dyl_1_8[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_8[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_8[1] = __uint_as_float(wv0[2] << 16);
@@ -2377,8 +2377,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1_3 + 8192), "r"(word_1_17) : "memory");
                     float dul_1_9 = __uint_as_float(wv1[0] << 16);
                     float duh_1_9 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_9[4];
-                    float dyh_1_9[4];
+                    alignas(8) float dyl_1_9[4];
+                    alignas(8) float dyh_1_9[4];
                     dyl_1_9[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_9[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_9[1] = __uint_as_float(wv1[2] << 16);
@@ -2469,8 +2469,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1_4 + 8192));
                     float dul_1_10 = __uint_as_float(wv0[0] << 16);
                     float duh_1_10 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_10[4];
-                    float dyh_1_10[4];
+                    alignas(8) float dyl_1_10[4];
+                    alignas(8) float dyh_1_10[4];
                     dyl_1_10[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_10[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_10[1] = __uint_as_float(wv0[2] << 16);
@@ -2543,8 +2543,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1_4 + 8192), "r"(word_1_21) : "memory");
                     float dul_1_11 = __uint_as_float(wv1[0] << 16);
                     float duh_1_11 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_11[4];
-                    float dyh_1_11[4];
+                    alignas(8) float dyl_1_11[4];
+                    alignas(8) float dyh_1_11[4];
                     dyl_1_11[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_11[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_11[1] = __uint_as_float(wv1[2] << 16);
@@ -2635,8 +2635,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1_5 + 8192));
                     float dul_1_12 = __uint_as_float(wv0[0] << 16);
                     float duh_1_12 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_12[4];
-                    float dyh_1_12[4];
+                    alignas(8) float dyl_1_12[4];
+                    alignas(8) float dyh_1_12[4];
                     dyl_1_12[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_12[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_12[1] = __uint_as_float(wv0[2] << 16);
@@ -2709,8 +2709,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1_5 + 8192), "r"(word_1_25) : "memory");
                     float dul_1_13 = __uint_as_float(wv1[0] << 16);
                     float duh_1_13 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_13[4];
-                    float dyh_1_13[4];
+                    alignas(8) float dyl_1_13[4];
+                    alignas(8) float dyh_1_13[4];
                     dyl_1_13[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_13[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_13[1] = __uint_as_float(wv1[2] << 16);
@@ -2801,8 +2801,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&xr1[1])) : "r"(xw1_1_6 + 8192));
                     float dul_1_14 = __uint_as_float(wv0[0] << 16);
                     float duh_1_14 = __uint_as_float(wv0[0] & 4294901760u);
-                    float dyl_1_14[4];
-                    float dyh_1_14[4];
+                    alignas(8) float dyl_1_14[4];
+                    alignas(8) float dyh_1_14[4];
                     dyl_1_14[0] = __uint_as_float(wv0[1] << 16);
                     dyh_1_14[0] = __uint_as_float(wv0[1] & 4294901760u);
                     dyl_1_14[1] = __uint_as_float(wv0[2] << 16);
@@ -2875,8 +2875,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     asm volatile("st.shared.b32 [%0], %1;" :: "r"(xw0_1_6 + 8192), "r"(word_1_29) : "memory");
                     float dul_1_15 = __uint_as_float(wv1[0] << 16);
                     float duh_1_15 = __uint_as_float(wv1[0] & 4294901760u);
-                    float dyl_1_15[4];
-                    float dyh_1_15[4];
+                    alignas(8) float dyl_1_15[4];
+                    alignas(8) float dyh_1_15[4];
                     dyl_1_15[0] = __uint_as_float(wv1[1] << 16);
                     dyh_1_15[0] = __uint_as_float(wv1[1] & 4294901760u);
                     dyl_1_15[1] = __uint_as_float(wv1[2] << 16);
@@ -3006,7 +3006,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                         asm volatile("cp.async.commit_group;");
                     } else {
                         mbarrier_wait(tk_full_addr + (ek_stage) * 8, _phase_tk_full_1);
-                        unsigned int tkn[1];
+                        alignas(8) unsigned int tkn[1];
                         asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tkn[0])) : "r"(tkv_addr + ek_stage * 4) : "memory");
                         int j1_1 = (int)tkn[0];
                         if (j1_1 < n_units_2) {
@@ -3086,7 +3086,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                     if (elect_sync()) {
                         mbarrier_arrive(stage_empty_e_addr + (ep_stage) * 8);
                     }
-                    float _tmem_load_4[32];
+                    alignas(8) float _tmem_load_4[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -3115,7 +3115,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                         prom = 1;
                     }
                     if (prom == 1) {
-                        float _tmem_load_5[32];
+                        alignas(8) float _tmem_load_5[32];
                         asm volatile(
                             "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                             " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -3186,12 +3186,12 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
             for (int g0 = bid * 256 + etid; g0 < 98304; g0 += 2 * gstep) {
                 float2 fh_1[4];
                 float2 fl_1[4];
-                float cv[8];
+                alignas(8) float cv[8];
 #else
             for (int g0 = bid * 256 + etid; g0 < 98304; g0 += 3 * gstep) {
                 float2 fh_1[6];
                 float2 fl_1[6];
-                float cv[12];
+                alignas(8) float cv[12];
 #endif
                 fh_1[0] = make_float2(0.0f, 0.0f);
                 fl_1[0] = make_float2(0.0f, 0.0f);
@@ -3243,10 +3243,10 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                 #pragma unroll 1
 #if __CUDA_ARCH__ == 1070
                 for (int pc_1 = 0; pc_1 < n_ne; pc_1 += 16) {
-                    float xs[128];
+                    alignas(8) float xs[128];
 #else
                 for (int pc_1 = 0; pc_1 < n_ne; pc_1 += 8) {
-                    float xs[96];
+                    alignas(8) float xs[96];
 #endif
                     if (g0 < 98304) {
                         if (pc_1 < n_ne) {
@@ -4536,7 +4536,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                         fh_1[1] = add_24_1;
 #endif
                     }
-                    float res_0[4];
+                    alignas(8) float res_0[4];
                     float2 rs = add_f32x2_noftz(fh_1[0], fl_1[0]);
                     float2 hp = fh_1[0];
                     bool nonfin0 = (__as_u32(hp.x) & 2139095040) == 2139095040;
@@ -4576,7 +4576,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                         fh_1[3] = add_25_1;
 #endif
                     }
-                    float res_1_1[4];
+                    alignas(8) float res_1_1[4];
                     float2 rs_1 = add_f32x2_noftz(fh_1[2], fl_1[2]);
                     float2 hp_1 = fh_1[2];
                     bool nonfin0_1 = (__as_u32(hp_1.x) & 2139095040) == 2139095040;
@@ -4607,7 +4607,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_pair(const __grid_constant__ CUtensorM
                         fl_1[5] = add_f32x2_noftz(fl_1[5], add_f32x2_noftz(sub_f32x2_noftz(fh_1[5], sub_f32x2_noftz(add_26_1, sub_26_1)), sub_f32x2_noftz(make_float2(cv[10], cv[11]), sub_26_1)));
                         fh_1[5] = add_26_1;
                     }
-                    float res_2[4];
+                    alignas(8) float res_2[4];
                     float2 rs_2 = add_f32x2_noftz(fh_1[4], fl_1[4]);
                     float2 hp_2 = fh_1[4];
                     bool nonfin0_2 = (__as_u32(hp_2.x) & 2139095040) == 2139095040;

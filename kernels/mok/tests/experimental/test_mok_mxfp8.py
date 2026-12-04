@@ -32,10 +32,23 @@ resident macrobatch keeps; for x and for the activation each, the default progra
 case), every other output and saved tensor is the default programs' bytes on the same inputs (also on 32 x 32 routed
 weights), and reruns and recompute repeat bit for bit.
 
+The forward beside a stream of higher priority: while small PyTorch ops arrive on a ``priority=-1`` stream, every launch
+of each forward program of :data:`PRIORITY_PROGRAMS` completes within a hard timeout (a child process, stopped when it
+does not) and writes the bytes of a launch without those ops.
+
 Backend suite: the package is imported only through
 :func:`tests.cake.test_helpers.cake_package.cake_package`; the :mod:`cake_pplx.cake_mok_det_train`
 facade is covered by ``test_cake_mok_det_train_api.py``.
 """
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 
 import pytest
 import torch
@@ -835,10 +848,12 @@ def _check_counters(kwargs, expected):
 
 def test_mxfp8_launch_counters_are_one_slab_per_launch():
     """At the launch boundary the MXFP8 launchers hand the kernels the counter
-    names, dtypes and extents they always did, as views of one zero slab per
-    launch (``combine_next`` the uint32 view of its element); a warm call
-    dispatches one ``zeros`` and one split for them and no fill, zeroing or
-    copy."""
+    names, dtypes and extents they take, as views of one zero slab per launch
+    (``combine_next`` the uint32 view of its two words: the final-combine task
+    counter and the word that says every compute cluster with work has started
+    or been claimed; padding clusters may still wait, and they exit at once); a
+    warm call dispatches one ``zeros`` and one split for them and no fill,
+    zeroing or copy."""
     require_gpu()
     from collections import Counter
 
@@ -918,7 +933,7 @@ def test_mxfp8_launch_counters_are_one_slab_per_launch():
             hidden_ready=shared_rows + routed_rows,
             y_ready=minis,
             y_done=capacity // 128,
-            combine_next=1,
+            combine_next=2,
         ),
     )
     routed_capacity = min(capacity, macro)
@@ -1425,3 +1440,125 @@ def test_mxfp8_mixed_forward_programs_are_bitwise(swiglu_limit, macro):
                 programs,
                 index,
             )
+
+
+#: The forward beside a stream of higher priority: a problem of many waves of compute clusters (thousands of them),
+#: launched ``PRIORITY_LAUNCHES`` times on the default stream, each followed by ``PRIORITY_PULSES`` small PyTorch ops
+#: on a ``priority=-1`` stream, ``PRIORITY_PULSE_US`` apart, the first as soon as the launch is queued. The child
+#: process has ``PRIORITY_SETUP_S`` for its setup and a launch without the ops, then ``PRIORITY_HANG_S`` for the
+#: launches beside them.
+PRIORITY_CASE = dict(hidden=4096, intermediate=512, experts=64, tokens=8192, topk=8, macro=32768, mini=4096, comm=40)
+PRIORITY_LAUNCHES = 8
+PRIORITY_PULSES = 16
+PRIORITY_PULSE_US = 20
+PRIORITY_SETUP_S = 1800
+PRIORITY_HANG_S = 120
+#: ``(clamped, qdq_transposed, multimacro)`` of each forward program.
+PRIORITY_PROGRAMS = {
+    "plain": (False, False, False),
+    "clamped": (True, False, False),
+    "qdq": (False, True, False),
+    "clamped-qdq": (True, True, False),
+    "multimacro": (False, False, True),
+    "clamped-multimacro": (True, False, True),
+}
+
+
+def _priority_child(spec):
+    """The child process of :func:`test_mxfp8_forward_beside_a_higher_priority_stream` (``spec``: the JSON of a
+    :data:`PRIORITY_PROGRAMS` value). It prints READY after a launch without the side ops, then COMPLETED, or WRONG
+    with the launches whose bytes differ from that launch's, and ends at once (``os._exit``): a launch that never
+    finishes leaves no context to tear down."""
+    clamped, qdq, multimacro = json.loads(spec)
+    c = PRIORITY_CASE
+    swiglu_limit = 0.75 if clamped else None
+    forward = MoKForwardMXFP8(clamped, qdq)
+    x, _, shared, routed, _, s = _setup(
+        c["hidden"], c["intermediate"], 3970, experts=c["experts"], tokens=c["tokens"], topk=c["topk"]
+    )
+    routed_q = [quantize(w, transposed=False)[:2] for w in routed]
+    combine = torch.zeros(c["tokens"] * c["topk"], c["hidden"], device="cuda", dtype=torch.bfloat16)
+    r = min(s["actual"], c["macro"])  # the ring rows
+    side = torch.cuda.Stream(priority=-1)
+    side_x = torch.zeros(1 << 16, device="cuda")
+
+    def launch(pulses):
+        combine.zero_()
+        values = forward(
+            x, [x.data_ptr()], combine, [combine.data_ptr()],
+            shared[0], routed_q[0], shared[1], routed_q[1], shared[2], routed_q[2],
+            s["peers"], s["schedule"], s["num_tokens"], s["counts"],
+            c["topk"], swiglu_limit, c["comm"], c["macro"], c["mini"], multimacro=multimacro,
+        )  # fmt: skip
+        for _ in range(pulses):
+            with torch.cuda.stream(side):
+                side_x.add_(1.0)
+            until = time.perf_counter() + PRIORITY_PULSE_US * 1e-6
+            while time.perf_counter() < until:
+                pass
+        torch.cuda.synchronize()
+        (x_t, x_sc_t), gate_shared, (gate_q, gate_sc), up_shared, (up_q, up_sc), hidden_shared, (h_t, h_sc_t) = (
+            values[:7]
+        )
+        return [t.clone() for t in (combine, values[7], gate_shared, up_shared, hidden_shared, x_t[:, :r],
+                                    x_sc_t[:, : r // 128], gate_q[:r], gate_sc[: r // 128], up_q[:r],
+                                    up_sc[: r // 128], h_t[:, :r], h_sc_t[:, : r // 128])]  # fmt: skip
+
+    first = launch(0)
+    print("READY", flush=True)
+    wrong = [i for i in range(PRIORITY_LAUNCHES) if not _same(first, launch(PRIORITY_PULSES))]
+    print(f"WRONG launches {wrong}" if wrong else "COMPLETED", flush=True)
+    os._exit(1 if wrong else 0)
+
+
+@pytest.mark.parametrize("program", list(PRIORITY_PROGRAMS))
+def test_mxfp8_forward_beside_a_higher_priority_stream(program):
+    """Each forward program beside small ops on a stream of higher priority (:data:`PRIORITY_CASE`): every launch
+    completes and writes the bytes of a launch without the ops. A compute CTA's request for its next task also fails
+    while the higher-priority ops wait for SMs, and clusters of the forward have not launched yet; a CTA that then
+    waited for rows only those clusters write would hold its SM for good. The launches run in a child process in a
+    session of its own (:func:`_priority_child`), stopped with every process of the session when it does not finish
+    in time."""
+    require_gpu()
+    clamped, qdq, multimacro = PRIORITY_PROGRAMS[program]
+    arch = jit.target_arch()
+    if qdq and arch not in kernels.MXFP8_REQUANTIZED_TARGETS:
+        pytest.skip(f"The requantized MXFP8 programs have no {arch} build")
+    if multimacro and arch != "sm_107a":
+        pytest.skip("The multimacro MXFP8 forward is generated for sm_107a only")
+    root = Path(__file__).resolve().parents[2]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(root), env.get("PYTHONPATH"))))
+    command = "import sys; from tests.experimental.test_mok_mxfp8 import _priority_child; _priority_child(sys.argv[1])"
+    child = subprocess.Popen(
+        [sys.executable, "-X", "faulthandler", "-c", command, json.dumps([clamped, qdq, multimacro])],
+        cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        start_new_session=True,
+    )  # fmt: skip
+    lines, ready = [], threading.Event()
+
+    def read():
+        for line in child.stdout:
+            lines.append(line)
+            if line.startswith("READY"):
+                ready.set()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + PRIORITY_SETUP_S
+    while child.poll() is None and not ready.is_set() and time.monotonic() < deadline:
+        ready.wait(1.0)
+    outcome = None
+    try:
+        child.wait(timeout=PRIORITY_HANG_S if ready.is_set() else 0)
+    except subprocess.TimeoutExpired:
+        outcome = f"no result within {PRIORITY_HANG_S} s" if ready.is_set() else "no setup"
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+    reader.join(timeout=30)
+    tail = "\n".join("".join(lines).strip().splitlines()[-30:])
+    assert outcome is None and child.returncode == 0 and "COMPLETED" in tail, f"{outcome or 'wrong'}\n{tail}"

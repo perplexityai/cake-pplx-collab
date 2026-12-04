@@ -24013,3 +24013,237 @@ def test_k1_det_0330_rows_follow_the_det_tables(monkeypatch):
     generic = sum((op, view[0]) == ("wgrad", "proj") for _part, _key, op, _dtype, _T, view in DET_0330_ROWS)
     assert cells == sum(seen.values()) == len(DET_0330_ROWS) + generic, seen
     assert seen.get(("entry", "det, changed")), seen
+
+
+def test_0332_fp32_forward_plans():
+    """The forward with an FP32 output of version 0.3.32 (``X[T, K] @ W[N, K].T``, both operands K-major) through this
+    package, on every part of sm_100a (148 and 152 SMs), sm_103a (148, 152 and 160 SMs) and sm_107a (208, 212, 216 and
+    224 SMs) at three L2 sizes: the two rows ``7168 -> 32`` and ``7168 -> 896`` at 1, 17, 129, 1001, 4100, 16380,
+    16381 and 32768 tokens, and the ``6144 -> 576`` row at 257 tokens.  At every point this package keeps the call
+    on the deterministic plan (no forward program of this package, no knobs) and its plan is the deterministic
+    package's plan, a program that package registers for the architecture, of the class (K-major operands, FP32
+    output, direct store); at 16380 tokens the program of the row (``kk_n128_hen_f32_tma1_pro7`` for 32 columns,
+    ``kk_n256_f32_tma1_pro7`` for 896)."""
+    rows = {
+        (7168, 32): ("dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
+        (7168, 896): ("dense_proj_det_gemm_kk_n256_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
+        (6144, 576): (None, (257,)),
+    }
+    parts = {"sm_100a": (148, 152), "sm_103a": (148, 152, 160), "sm_107a": (208, 212, 216, 224)}
+    points = 0
+    for arch, sm_counts in parts.items():
+        registered = {t for t in det_jit.KERNELS.get(arch, {}) if t.startswith("dense_proj_det_gemm_")}
+        for sm_count in sm_counts:
+            for (K, N), (template, tokens) in rows.items():
+                for T in tokens:
+                    X = torch.empty(T, K, dtype=torch.bfloat16)
+                    W = torch.empty(N, K, dtype=torch.bfloat16)
+                    out = torch.empty(T, N, dtype=torch.float32)
+                    assert cake_backend._k1_forward_program_of(X, W, out) is None, (arch, sm_count, K, N, T)
+                    assert cake_backend._k1_forward_knobs_of(X, W, out) == (), (arch, sm_count, K, N, T)
+                    for l2_bytes in (132120576, 132644864, 135528448):
+                        kw = dict(sm_count=sm_count, l2_bytes=l2_bytes, arch=arch)
+                        where = (arch, sm_count, K, N, T, l2_bytes)
+                        nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+                        det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+                        assert nd == det, (where, nd.template, det.template)
+                        assert nd.template in registered, (where, nd.template)
+                        assert det_backend._template_class(det_backend._template_tokens(nd.template)) == (
+                            "kk",
+                            True,
+                            False,
+                        ), (where, nd.template)
+                        if template is not None and T == 16380:
+                            assert nd.template == template, (where, nd.template)
+                        points += 1
+    assert points == 9 * (2 * 8 + 1) * 3, points
+    print(f"PLANS_0332_ND: {points} points on the deterministic plan")
+
+
+@pytest.mark.parametrize(
+    "row",
+    [("7168x32", 16380, 7168, 32), ("7168x896", 16380, 7168, 896), ("6144x576", 257, 6144, 576)],
+    ids=lambda row: row[0],
+)
+def test_gpu_0332_fp32_forward_rows_meet_the_naive_tier(row, record_property):
+    """The forward with an FP32 output of version 0.3.32 through this package on this device: the rows ``7168 -> 32``
+    and ``7168 -> 896`` at 16380 tokens and the ``6144 -> 576`` row at 257 tokens.  The call stays on the
+    deterministic plan (no forward program of this package, no knobs) and the prepared launch plans the deterministic
+    package's plan, a program that package registers for this device (for the two 7168 rows the row's program,
+    ``kk_n128_hen_f32_tma1_pro7`` or ``kk_n256_f32_tma1_pro7``).  For each seed 758, 1, 2, 3 and 20260930 its output
+    is judged against the FP64 oracle beside the naive BF16 tier over the draws (written in place into the bound
+    operands); the convenience forward is judged the same way over the draws of 20260930.  No bit rule: whether
+    three more launches repeat the bits is printed as data only.  Skips only on a device the deterministic package
+    registers no program for."""
+    name, T, K, N = row
+    device = _det_device_or_skip()
+    arch = det_backend.arch_for(device)
+    want = {
+        (7168, 32): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+        (7168, 896): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+    }.get((K, N))
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    assert cake_backend._k1_forward_program_of(X, W, out) is None, name
+    assert cake_backend._k1_forward_knobs_of(X, W, out) == (), name
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    facts = det_backend.device_facts(device)
+    det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(
+        X, W.t(), out, sm_count=facts.sm_count, l2_bytes=facts.l2_bytes, arch=facts.arch
+    )
+    where = (name, arch, T, K, N, prepared.template)
+    assert prepared.template == det.template, (where, det.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    if want is not None:
+        assert prepared.template == want, where
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def launch_convenience(_inputs):
+        nan_fill([out])
+        cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out)
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, 20260930):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+    first = out.clone()
+    repeats = []
+    for _ in range(3):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        repeats.append(bool(torch.equal(out.view(torch.int32), first.view(torch.int32))))
+    judge_gemm(record_property, seed=20260930, draw=draw, launch=launch_convenience, product=product)
+    print(f"ROWS_0332_ND {where}: repeats the bits (data only) {repeats}")
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+
+
+@pytest.mark.parametrize("T", [1, 17, 129, 1001, 4100, 16380, 16381, 32768])
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_dynamic_t(N, T, record_property):
+    """The rows ``7168 -> N`` (N 32 and 896) of the forward with an FP32 output of version 0.3.32 through this package
+    at a token count of the sweep: the prepared launch plans a program the deterministic package registers for this
+    device (no "not registered" refusal), of the class (K-major operands, FP32 output, direct store); its output is
+    judged against the FP64 oracle beside the naive BF16 tier over the draws of 20260930.  No bit rule.  The planned
+    program is printed.  Skips only on a device the deterministic package registers no program for."""
+    K = 7168
+    device = _det_device_or_skip()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    assert det_backend._template_class(det_backend._template_tokens(prepared.template)) == ("kk", True, False), where
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    judge_gemm(record_property, seed=20260930, draw=draw, launch=launch, product=product)
+    print(f"DYNAMIC_T_0332_ND {where}")
+
+
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_graph_replay(N, record_property):
+    """The prepared launch of the row ``7168 -> N`` (N 32 and 896, 16380 tokens) of the forward with an FP32 output of
+    version 0.3.32 through this package, captured into a CUDA graph, replays on new values written into the bound
+    operands: every replay into NaN is one draw, judged against the FP64 oracle beside the naive BF16 tier over the
+    draws of 20260930.  No bit rule.  Skips only on a device the deterministic package registers no program for."""
+    T, K = 16380, 7168
+    device = _det_device_or_skip()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    prepared.launch()
+    torch.cuda.synchronize()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        prepared.launch()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        graph.replay()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    judge_gemm(record_property, seed=20260930, draw=draw, launch=launch, product=product)
+    print(f"GRAPH_0332_ND {where}")
+
+
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_no_host_sync(N):
+    """In steady state (after one warm-up call of each) the prepared launch and the convenience forward of the row
+    ``7168 -> N`` (N 32 and 896, 16380 tokens) of the forward with an FP32 output of version 0.3.32 through this
+    package make no host synchronization (``torch.cuda.set_sync_debug_mode("error")`` around five calls of each)
+    and allocate nothing on the device; both outputs are finite.  No bit rule.  Skips only on a device the
+    deterministic package registers no program for."""
+    T, K = 16380, 7168
+    device = _det_device_or_skip()
+    g = torch.Generator(device=device).manual_seed(20260930 + 32)
+    X = torch.randn(T, K, device=device, generator=g).to(torch.bfloat16)
+    W = (torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    out2 = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    prepared.launch()
+    cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out2)
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_stats()["allocation.all.allocated"]
+    mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for _ in range(5):
+            prepared.launch()
+            cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out2)
+    finally:
+        torch.cuda.set_sync_debug_mode(mode)
+    torch.cuda.synchronize()
+    assert torch.cuda.memory_stats()["allocation.all.allocated"] == before, where
+    assert bool(out.isfinite().all()) and bool(out2.isfinite().all()), where
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()

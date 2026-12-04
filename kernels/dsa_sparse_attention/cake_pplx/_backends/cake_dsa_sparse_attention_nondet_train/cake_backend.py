@@ -135,13 +135,17 @@ D_QK = D_LATENT + D_ROPE
 #   - forward: ``fwd_hw`` (``fwd_hw_no_olo`` under ``with_o_lo=False``) writes ``out``, ``lse`` and ``o_lo`` of every
 #     head; its loop bound ``num_queries`` is ``2 T``, and with ``derive_length`` the token's ``W0`` item stores the
 #     derived length.
-#   - backward: the delta launch over the ``T * H`` rows (below), then the main stage's head-window build over the
-#     ``2 T`` items (``token_base`` / ``token_step`` in item space: ascending from item 0 or descending from item
-#     ``2 T - 1``, so both items of a token stay adjacent), reading ``lse`` / ``delta`` at ``t * H + h`` with the rows
-#     past ``H`` at ``lse = +inf``, ``delta = 0`` (``P = dS = 0`` exactly) and storing ``dq`` once per head; a
-#     multi-pass backward runs per token chunk ``bwd_compact`` over the chunk's tokens (token space) and the pass
-#     build over its ``2 x`` items (item ``token_base`` = twice the chunk's first token, ascending: the two windows
-#     of a token read its one compaction row), with one ``dq_partial`` row per item.  One cast at the end.
+#   - backward: the delta launch over the ``T * H`` rows (below; none before the fused-delta main build, last
+#     sentence), then the main stage's head-window build over the ``2 T`` items (``token_base`` / ``token_step`` in
+#     item space: ascending from item 0 or descending from item ``2 T - 1``, so both items of a token stay adjacent),
+#     reading ``lse`` / ``delta`` at ``t * H + h`` with the rows past ``H`` at ``lse = +inf``, ``delta = 0``
+#     (``P = dS = 0`` exactly) and storing ``dq`` once per head; a multi-pass backward runs per token chunk
+#     ``bwd_compact`` over the chunk's tokens (token space) and the pass build over its ``2 x`` items (item
+#     ``token_base`` = twice the chunk's first token, ascending: the two windows of a token read its one compaction
+#     row), with one ``dq_partial`` row per item.  One cast at the end.  On ``FUSED_DELTA_ARCHES`` at
+#     ``FUSED_DELTA_HEADS`` a one-pass backward with ``o_lo`` (not direct) runs the fused-delta main build
+#     ``bwd_main_hw_fused_delta`` in place of ``bwd_main_hw``: it forms ``delta`` in its own launch, so the plan has
+#     no delta launch (:func:`fused_delta_stage`).
 #   - a call without query rows (``T = 0``) returns its empty outputs before any plan (no launch), as at 64 heads:
 #     the head-window launches always cover at least one token.
 #
@@ -180,7 +184,8 @@ D_QK = D_LATENT + D_ROPE
 #
 # Both plans run one delta launch over the ``T * H`` (token, head) rows (the delta kernel's ``row / 64``, ``row % 64``
 # read through the virtual ``dout`` strides ``(64 * hs, hs)``, exact when ``dout``'s token stride is ``H`` head strides
-# ``hs``; another layout is copied once into the workspace and every backward stage reads the copy).  Per head, the
+# ``hs``; another layout is copied once into the workspace and every backward stage reads the copy), except a one-pass
+# backward on the fused-delta main build, which forms ``delta`` in its own launch (no delta launch).  Per head, the
 # numerics are those of the 64-head program on the bridge's windows: the head-window builds give every head the same
 # 32-row rescale groups as the bridge, so ``out``, ``lse``, ``o_lo`` and ``dq`` keep the bridge's bits; ``dK`` / ``dV``
 # add the same terms with FP32 atomics in another order.  The single-pass forward is another kernel: its ``out``,
@@ -302,6 +307,49 @@ def single_pass_grid(num_queries: int, sm_count: int) -> tuple[int, int, int]:
     return (SINGLE_PASS_CLUSTER * max(1, min(int(num_queries), pairs)), 1, 1)
 
 
+# The fused-delta head-window main build (0.13.4; ``cake_jit.FUSED_DELTA_STAGES``): on ``FUSED_DELTA_ARCHES`` a
+# one-pass head-window backward with ``o_lo`` over ``FUSED_DELTA_HEADS`` query heads into the private accumulators
+# (``bwd_main_hw``; not a direct binding, not a key-pass plan) runs the ``fused_delta`` build
+# ``bwd_main_hw_fused_delta`` in its place, which forms ``delta`` in its own launch with the delta stage's loads, FMA
+# order and warp reduce, so ``delta`` and ``dq`` keep their bits and the plan launches no delta stage.  Same arguments
+# (``delta`` unread), grid and outputs as ``bwd_main_hw``.  At 96 heads, without ``o_lo`` and on the other
+# architectures the delta stage plus ``bwd_main_hw`` is as fast or faster (the fused build's per-CTA delta latency does
+# not shrink with H as the delta stage does), so those calls keep that plan.  A plan runs the fused-delta build only
+# where the registry carries it for the device's architecture with its generated launcher (:func:`fused_delta_stage`).
+FUSED_DELTA_ARCHES = ("sm_103a",)
+FUSED_DELTA_HEADS = (128,)
+
+
+def fused_delta_stage(
+    main: str | None,
+    arch: str | None,
+    num_heads: int,
+    *,
+    with_o_lo: bool = True,
+) -> str | None:
+    """The fused-delta build (``cake_jit.FUSED_DELTA_STAGES``) that runs the head-window main stage ``main`` of a
+    one-pass backward over ``num_heads`` query heads on ``arch``, or ``None`` when there is none: ``main`` is not
+    ``bwd_main_hw`` (a key-pass or direct plan), the call keeps no ``o_lo`` (``with_o_lo=False``), ``arch`` is outside
+    ``FUSED_DELTA_ARCHES``, ``num_heads`` outside ``FUSED_DELTA_HEADS``, or the registry does not register the build
+    (a record entry among the record's stages, shipping for ``arch``) with its generated launcher and grid
+    (``cake_launch``).  ``None`` keeps the delta stage and ``main``."""
+    stage = cake_jit.FUSED_DELTA_STAGES.get(main) if main is not None else None
+    if (
+        stage is None
+        or not with_o_lo
+        or arch not in FUSED_DELTA_ARCHES
+        or int(num_heads) not in FUSED_DELTA_HEADS
+    ):
+        return None
+    if stage not in cake_jit.record() or stage not in cake_jit.registered_stages():
+        return None
+    if arch not in cake_jit.stage_arches(stage):
+        return None
+    if stage not in cake_launch.LAUNCH or stage not in cake_launch.GRID:
+        return None
+    return stage
+
+
 def head_window_plan(
     num_heads: int,
     arch: Optional[str],
@@ -316,7 +364,8 @@ def head_window_plan(
     forward ``fwd_hw``; without ``o_lo`` their twins ``fwd_h128_no_olo`` / ``fwd_hw_no_olo``) and, for a backward, its
     main stage (the head-window build of ``bwd_main``, ``bwd_main_natural``, ``bwd_main_pass`` or
     ``bwd_main_pass_natural`` by ``key_passes`` and ``dkv_direct``) -- each ``None`` where that phase runs the
-    two-window bridge (and both ``None`` at 64 heads)."""
+    two-window bridge (and both ``None`` at 64 heads).  A one-pass backward with ``o_lo`` runs the fused-delta main
+    build in place of the returned ``bwd_main_hw`` where :func:`fused_delta_stage` names one."""
     if int(num_heads) == NUM_HEADS:
         return None, None
     stage = "fwd" if with_o_lo else "fwd_no_olo"
@@ -348,8 +397,9 @@ def head_window_key_passes_rule(
     """Whether a backward over ``num_heads`` query heads on ``arch`` plans its key passes with the head-window rule
     (one pass unless ``key_passes`` selects more; see the comment above :class:`KeyPassPolicy`): above 64 heads where
     the program ships the single-pass head-window main build of the binding's accumulation (``bwd_main_hw``, or
-    ``bwd_main_natural_hw`` with ``dkv_direct``), the build a one-pass plan runs; ``False`` at 64 heads and on the
-    two-window bridge (the record's rule)."""
+    ``bwd_main_natural_hw`` with ``dkv_direct``), the build a one-pass plan runs (or the fused-delta main build in
+    ``bwd_main_hw``'s place, :func:`fused_delta_stage`); ``False`` at 64 heads and on the two-window bridge (the
+    record's rule)."""
     if int(num_heads) == NUM_HEADS:
         return False
     stage = "bwd_main_natural" if dkv_direct else "bwd_main"
@@ -371,11 +421,13 @@ SUPPORTED_COMPUTE_CAPABILITIES = {
     (10, 3): "sm_103a",
     (10, 7): "sm_107a",
 }
-# Raw-pointer operands are read in 16-byte vectors: eight int32 index slots,
-# eight BF16 rope elements.  ``indices`` may start anywhere (the kernels take
-# the element offset below a vector-aligned base and fall back to scalar loads
-# when the row stride or the offset is not a multiple of eight); ``k_rope``
-# rows and their start must be vector aligned.
+# Raw-pointer operands are read in vectors where their layout allows it.  ``indices`` rows (int32 slots) are read
+# in 32-byte loads (eight slots) when the row stride and the element offset are multiples of eight (the index tiles
+# and row scans) and in 16-byte loads (four slots) by the forward's producers (multiples of eight; of four in the
+# single-pass forward), the backward's last-valid index scan (multiples of four) and the index preparation
+# (multiples of four, top-k included); every other index load is scalar.  ``indices`` may start anywhere: the
+# kernels add the element offset to a base aligned to POINTER_GRANULE elements.  ``k_rope`` rows are read in 16-byte
+# vectors (eight BF16 elements), so its rows and their start must be vector aligned.
 POINTER_GRANULE = 8
 # The head-dimension operands (q_latent, q_rope, dout, dq_*) reach the kernels
 # through 4-D TMA descriptors whose global strides are the tensor's own head and
@@ -477,9 +529,10 @@ _R1_RULE: dict[str, int] = dict.fromkeys(KEY_PASS_RULE_FIELDS, 0)
 # 15-20 % on the backward, VR200 (T = 16,380, S = 524,160 / 1,048,320; two passes) 10-12 % on the main-stage kernels.
 # The forward is unchanged.  [est] With head windows every pass repeats the compaction, the FP32 dQ-partial round
 # trip of both windows and the pipeline fill, which costs more than the L2 locality of a pass's dK/dV accumulator
-# slice gains.  One pass also needs no pass scratch.  The single-pass plan runs ``bwd_main_hw`` /
-# ``bwd_main_natural_hw``, so ``dq`` takes the one-pass FP32 summation order (the naive BF16 tier judges it).  The
-# 64-head plans, the two-window bridge, the NoPE program and multi-segment rows keep the record's rule.
+# slice gains.  One pass also needs no pass scratch.  The single-pass plan runs ``bwd_main_hw`` (or the fused-delta
+# main build in its place, :func:`fused_delta_stage`) / ``bwd_main_natural_hw``, so ``dq`` takes the one-pass FP32
+# summation order (the naive BF16 tier judges it).  The 64-head plans, the two-window bridge, the NoPE program and
+# multi-segment rows keep the record's rule.
 
 
 @dataclass(frozen=True)
@@ -1367,8 +1420,8 @@ def validate_dsa_nope_inputs(
     ``q_latent``: BF16 ``[T, 64, 512]`` (:func:`_check_head_tensor`: strided token / head views are consumed in
     place); ``kv_latent``: BF16 ``[S, 512]`` (:func:`_check_key_tensor`: contiguous rows, any admissible row
     stride); ``indices``: int32 ``[T, K_slots]`` global key rows with contiguous rows (any row stride; ``-1`` or
-    ``>= S`` invalid), any ``K_slots >= 1`` -- no width alignment is required (rows whose stride and start are
-    multiples of eight elements take the kernels' vector index path, the others the scalar path);
+    ``>= S`` invalid), any ``K_slots >= 1`` -- no width alignment is required (the kernels read a row in 16- or
+    32-byte vectors where its stride and start allow it and in scalar loads otherwise, see :data:`POINTER_GRANULE`);
     ``topk_length``: contiguous int32 ``[T]`` or ``None`` (the kernel-level entries read the rows as given; without
     it the public autograd entries compact rows with ``-1`` holes through the index-preparation stage first at or
     above :data:`NOPE_CONVERT_SLOT_LIMIT` slots and read them as given below it; with it the varlen entry runs the
@@ -2249,7 +2302,8 @@ def _pointer_operand(
     """``(view, element offset)`` of a raw-pointer operand.
 
     The kernels' vector loads are gated on the row stride and the element
-    offset they receive (``((stride | offset) & 7) == 0``) and assume a vector
+    offset they receive (both multiples of eight, or of four for some 16-byte
+    loads; see the comment above :data:`POINTER_GRANULE`) and assume a vector
     aligned pointer.  A tensor that starts inside its storage is therefore
     passed as the zero-copy view that starts at the nearest aligned element
     below it, plus the offset the kernel adds; a tensor whose start is aligned
@@ -2826,7 +2880,8 @@ def _plan(
     )
     _check_output(outputs.get("dk_rope"), "dk_rope", (num_kv, D_ROPE), torch.bfloat16)
     # a multi-window backward reads dout through the delta's virtual 64-head rows: a dout whose token stride is not
-    # H head strides is copied once per backward into the workspace (the main windows read the same copy)
+    # H head strides is copied once per backward into the workspace (the main windows read the same copy; the
+    # fused-delta main build has no delta launch and still reads the copy)
     dout_copy = bool(backward) and windows and not _dout_rows_dense(dout)
     # above 64 heads: the head-window builds of the forward and of the backward's main stage where the program ships
     # them for this architecture (one launch over the 2 T (token, window) items each), else the two-window bridge
@@ -2839,6 +2894,13 @@ def _plan(
         dkv_direct=direct,
     )
     fused_forward, fused_backward = hw_forward is not None, hw_main is not None
+    # a one-pass head-window backward with o_lo on FUSED_DELTA_ARCHES at FUSED_DELTA_HEADS: the fused-delta main
+    # build, which forms delta in its launch (no delta stage)
+    fused_delta = (
+        fused_delta_stage(hw_main, arch, H, with_o_lo=with_o_lo)
+        if fused_backward and passes == 1
+        else None
+    )
     items_per_token = HEAD_WINDOW_ITEMS if fused_backward else 1
     layout = workspace_layout(
         num_queries,
@@ -2874,7 +2936,10 @@ def _plan(
     T, S = num_queries, num_kv
     constants: dict[str, Any] = dict(
         indices_offset=indices.storage_offset() % POINTER_GRANULE,
-        idx_stride=int(indices.stride(0)),
+        # one row (T == 1) is read at its top-k width whatever its stride (the rule of _index_storage_alias):
+        # its stride addresses no other row, and a multiple of four (0 for one row of an ``expand`` view) would
+        # select the 16-byte index scan, whose last quad reaches past a top-k that is not a multiple of four
+        idx_stride=int(indices.stride(0)) if T > 1 else topk,
         k_rope_stride=int(k_rope.stride(0)),
         k_rope_offset=0,  # k_rope starts vector aligned (validated)
         num_queries=T,
@@ -2965,21 +3030,23 @@ def _plan(
             order = token_order(items, arch, passes == 1, "rope")
             head_window_token_order(order["token_base"], order["token_step"])
             if passes == 1:
-                main_stage = hw_main
+                main_stage = fused_delta or hw_main
             else:
                 pass_stages = (pass_stages[0], hw_main)
-            stage_values[hw_main] = dict(
+            stage_values[main_stage if passes == 1 else hw_main] = dict(
                 num_queries=items, num_heads=H, wsel=HEAD_WINDOW_BOTH, **order
             )
         # above 64 heads the delta runs once over the T * H (token, head) rows: its grid rule reads the 64-row
-        # groups ceil(T * H / 64) as its token count (8 warps, one row each, per 8-row block)
+        # groups ceil(T * H / 64) as its token count (8 warps, one row each, per 8-row block); a plan on the
+        # fused-delta main build has no delta stage
         delta_scalars = (
             scalars
             if not windows
             else dict(scalars, num_queries=-(-T * H // HEAD_WINDOW))
         )
-        entries[delta] = _stage_entry(delta, arch, delta_scalars)
-        backward_order.append(delta)
+        if fused_delta is None:
+            entries[delta] = _stage_entry(delta, arch, delta_scalars)
+            backward_order.append(delta)
         if passes == 1:
             entries[main_stage] = _stage_entry(
                 main_stage, arch, item_scalars if fused_backward else scalars
@@ -3075,7 +3142,8 @@ def _window_order(
       on the bridge, per window in launch order (``W1`` then ``W0``), the window launch and its ``"fwd_copy"``;
     * backward: the ``"dout_copy"`` (``dout_copy`` only), the delta stage once over the ``T * H`` rows, then on a
       head-window backward (``fused_backward``: its main stages are the head-window builds) the main launches as
-      they are -- one launch, or per token chunk every pass --, and on the bridge the ``"window_stats"`` and the main
+      they are -- one launch, or per token chunk every pass; a fused-delta main build has no delta stage before it
+      (``backward_order`` starts with it) --, and on the bridge the ``"window_stats"`` and the main
       stage per window -- with key passes, per token chunk every pass of ``W1`` (``bwd_compact``,
       ``bwd_main_pass*``) and then every pass of ``W0`` --; then the cast (absent on a direct binding) once.
     """
@@ -3370,7 +3438,9 @@ class DSATrainRunner:
     ``"dout_copy"`` :class:`HeadStep` when the binding's ``dout`` needs it, the
     delta over the ``T * H`` rows, the head-window main stage -- keyed like the
     64-head plan's, ``bwd_main_hw`` or per token chunk and pass
-    ``bwd_compact`` / ``bwd_main_pass_hw`` -- and the cast), and otherwise the
+    ``bwd_compact`` / ``bwd_main_pass_hw`` -- and the cast; on the fused-delta
+    main build, :func:`fused_delta_stage`, no delta and the key
+    ``bwd_main_hw_fused_delta`` in place of ``bwd_main_hw``), and otherwise the
     two-window bridge, whose window launches are keyed :class:`WindowLaunch`
     and its device copies :class:`HeadStep` (``forward_stages``: per window the
     launch and its ``"fwd_copy"``; ``backward_order``: ``"dout_copy"`` when
@@ -5313,7 +5383,10 @@ def _plan_nope(
     T, S = num_queries, num_kv
     constants: dict[str, Any] = dict(
         indices_offset=indices.storage_offset() % POINTER_GRANULE,
-        idx_stride=int(indices.stride(0)),
+        # one row (T == 1) is read at its top-k width whatever its stride (the rule of _index_storage_alias):
+        # its stride addresses no other row, and a multiple of four (0 for one row of an ``expand`` view) would
+        # select the 16-byte index scan, whose last quad reaches past a top-k that is not a multiple of four
+        idx_stride=int(indices.stride(0)) if T > 1 else topk,
         num_queries=T,
         num_kv=S,
         topk=topk,
