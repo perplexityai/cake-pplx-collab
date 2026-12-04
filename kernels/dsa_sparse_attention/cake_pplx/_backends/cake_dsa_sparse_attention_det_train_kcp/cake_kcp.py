@@ -505,9 +505,7 @@ class CakeDSASparseAttentionDetKcpHandle:
             )
         _check_bool("wait_all", wait_all)
         self._check_stream()
-        if self._index_keys is not None:
-            return self._index_keys
-        if self._gathered_index is None:
+        if self._index_keys is None and self._gathered_index is None:
             raise ValueError(
                 "index_keys(): this handle gathered no indexer keys (the context has index_key_dim=0)"
             )
@@ -516,6 +514,8 @@ class CakeDSASparseAttentionDetKcpHandle:
         elif self._index_work is not None:
             self._index_work.wait()
             self._index_work = None
+        if self._index_keys is not None:
+            return self._index_keys
         keys = self._gathered_index
         table = self.ctx._row_of_position
         if table is not None:
@@ -597,8 +597,9 @@ def _issue_gathers(
 
 
 class CakeDSASparseAttentionDetKcpSaved:
-    """What the explicit forward keeps for its backward: the queries, the mapped key rows of ``indices``, ``out``,
-    ``lse``, ``o_lo`` and the gathered rows (``kv_backward="keep"``) or this rank's BF16 rows (``"regather"``).
+    """What the explicit forward keeps for its backward: the queries, the mapped key rows of ``indices``, the row
+    lengths (the caller's ``topk_length``, or the ones the forward derived), ``out``, ``lse``, ``o_lo`` and the
+    gathered rows (``kv_backward="keep"``) or this rank's BF16 rows (``"regather"``).
     Consumed once by :func:`cake_dsa_sparse_attention_det_train_kcp_backward_start`, which releases it (the backward
     uses the storage of ``o_lo`` for its integer accumulator)."""
 
@@ -688,6 +689,24 @@ def _check_attention_options(key_passes: Any, dkv_direct: Any) -> None:
         _check_bool("dkv_direct", dkv_direct)
 
 
+def _check_dout(
+    saved: "CakeDSASparseAttentionDetKcpSaved", dout: Any, entry: str
+) -> None:
+    """``dout`` of the explicit backward: BF16 with the shape of ``out`` on the context's device, checked before the
+    backward's first collective (the re-gather)."""
+    out = saved.out
+    if not isinstance(dout, torch.Tensor):
+        raise TypeError(f"{entry}: dout must be a tensor, got {type(dout).__name__}")
+    if dout.dtype != _BF16 or tuple(dout.shape) != tuple(out.shape):
+        raise ValueError(
+            f"{entry}: dout must be BF16 {list(out.shape)} (the shape of out), got {dout.dtype} {list(dout.shape)}"
+        )
+    if dout.device != saved.ctx.device:
+        raise ValueError(
+            f"{entry}: dout is on {dout.device}, the context on {saved.ctx.device}"
+        )
+
+
 def _rows_of(
     ctx: CakeDSASparseAttentionDetKcpContext, indices: torch.Tensor
 ) -> torch.Tensor:
@@ -730,8 +749,17 @@ def _forward_impl(
             "cake_dsa_sparse_attention_det_kcp: kv_backward='regather' inside an activation-checkpoint "
             "recompute gathers the key rows twice per backward; use kv_backward='keep' in checkpointed regions",
         )
-    gathered, send = _consume(handle)
+    # the index map and the row-length vector do not read the gathered rows: they run before the wait, under the
+    # gather
     rows = _rows_of(ctx, indices)
+    derive = topk_length is None
+    if derive:
+        # as the single-rank autograd entry: the forward derives the row lengths into this vector, and the backward
+        # reads them, so both skip the trailing empty key blocks of short rows
+        topk_length = torch.empty(
+            (ctx.tokens_per_rank,), dtype=torch.int32, device=ctx.device
+        )
+    gathered, send = _consume(handle)
     kv = gathered[: ctx.visible_rows]
     out, lse, o_lo = _ops(ctx).forward(
         q_latent,
@@ -741,6 +769,7 @@ def _forward_impl(
         rows,
         topk_length=topk_length,
         softmax_scale=softmax_scale,
+        derive_topk_length=derive,
     )
     saved = CakeDSASparseAttentionDetKcpSaved(
         ctx=ctx,
@@ -808,36 +837,48 @@ def _backward_impl(
     reduce: bool,
     entry: str,
     replay: bool = False,
+    derived_lengths: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """The attention backward: (re-gather), the single-rank backward into a zeroed FP32 accumulator, then (``reduce``)
     the reduction issue into the call's mailbox.  The backward uses the storage of ``saved.o_lo`` for its integer
     accumulator (``o_lo_scratch``); ``replay`` (a second backward of an autograd node, ``retain_graph=True``) first
-    runs the identical forward into the saved ``out`` / ``lse`` / ``o_lo`` (the same bits).  Returns ``(dq_latent,
-    dq_rope)``."""
+    runs the identical forward into the saved ``out`` / ``lse`` / ``o_lo`` (the same bits; ``derived_lengths``: the
+    forward derived ``saved.topk_length``, and the replay derives them again into a fresh vector, as the original
+    forward did).  Returns ``(dq_latent, dq_rope)``."""
     ctx = saved.ctx
     _refuse_capture(ctx.device, entry)
     ops = _ops(ctx)
     kv = saved.kv
+    acc: Optional[torch.Tensor] = None
     if ctx.kv_backward == "regather":
         gathered = torch.empty((ctx.num_rows, KV_COLS), dtype=_BF16, device=ctx.device)
-        _all_gather(ctx, gathered, kv, "all_gather_kv_backward").wait()
+        work = _all_gather(ctx, gathered, kv, "all_gather_kv_backward")
+        if ctx.overlap:
+            # the accumulator's zero fill runs under the re-gather
+            acc = _dkv_accumulator(ctx)
+        work.wait()
         kv = gathered
-        del gathered
+        del gathered, work
     kv = kv[: ctx.visible_rows]
     if replay:
+        lengths = saved.topk_length
+        if derived_lengths:
+            lengths = torch.empty_like(lengths)
         ops.forward(
             saved.q_latent,
             saved.q_rope,
             kv[:, :D_LATENT],
             kv[:, D_LATENT:],
             saved.rows,
-            topk_length=saved.topk_length,
+            topk_length=lengths,
             softmax_scale=saved.softmax_scale,
+            derive_topk_length=derived_lengths,
             out=saved.out,
             lse=saved.lse,
             o_lo=saved.o_lo,
         )
-    acc = _dkv_accumulator(ctx)
+    if acc is None:
+        acc = _dkv_accumulator(ctx)
     dq_latent, dq_rope, _, _ = ops.backward(
         saved.q_latent,
         saved.q_rope,
@@ -968,6 +1009,7 @@ def cake_dsa_sparse_attention_det_train_kcp_backward_start(
             f"{entry}: this saved set was consumed by an earlier backward"
         )
     _check_attention_options(key_passes, dkv_direct)
+    _check_dout(saved, dout, entry)
     with torch.no_grad():
         dq_latent, dq_rope = _backward_impl(
             saved, dout, key_passes, dkv_direct, reduce=True, entry=entry
@@ -1049,11 +1091,19 @@ class CakeDSASparseAttentionDetKcpFunction(torch.autograd.Function):
             handle, q_latent, q_rope, indices, topk_length, softmax_scale
         )
         fctx.save_for_backward(
-            q_latent, q_rope, saved.rows, topk_length, out, lse, saved.o_lo, saved.kv
+            q_latent,
+            q_rope,
+            saved.rows,
+            saved.topk_length,
+            out,
+            lse,
+            saved.o_lo,
+            saved.kv,
         )
         fctx.mailbox = saved.mailbox
         fctx.options = options
         fctx.o_lo_spent = False
+        fctx.derived_lengths = topk_length is None
         fctx.mark_non_differentiable(lse)
         return out, lse
 
@@ -1093,6 +1143,7 @@ class CakeDSASparseAttentionDetKcpFunction(torch.autograd.Function):
             reduce=reduce,
             entry="cake_dsa_sparse_attention_det_kcp backward",
             replay=replay,
+            derived_lengths=fctx.derived_lengths,
         )
         dtoken = (
             torch.empty(0, dtype=_FP32, device=dq_latent.device) if reduce else None
@@ -1267,7 +1318,8 @@ def cake_dsa_sparse_attention_det_train_kcp_workspace_bytes(
     """Bytes of the per-call buffers the engine allocates on this rank (not the single-rank kernels' own workspace,
     integer accumulator and saved outputs, which the single-rank package documents):
 
-    * ``send_rows``: the BF16 copy of ``kv_rows`` (``kv_dtype`` FP32; 0 for BF16, the default);
+    * ``send_rows``: the BF16 copy of ``kv_rows`` (``kv_dtype`` FP32; 0 for BF16, the default), start -> end of the
+      forward (with ``"regather"``: -> end of the attention backward, the re-gather's input);
     * ``gathered_kv``: ``S * 1152`` (start -> end of the attention backward with ``"keep"``, -> end of the forward
       with ``"regather"``); ``gathered_index_keys``: ``S * 2 * index_key_dim``; ``index_keys_position_order``: the
       zigzag reordering copy of ``index_keys()``; ``mapped_indices``: the zigzag key rows, ``4 * T * topk``;
@@ -1276,7 +1328,10 @@ def cake_dsa_sparse_attention_det_train_kcp_workspace_bytes(
       ``reduction_receive``: one ``T * 2304`` block per source rank (contiguous: ``W - rank`` sources, zigzag:
       ``W``); ``reduced_rows``: the fixed-order sum, ``T * 2304`` (returned as the gradient);
     * ``forward_peak`` / ``backward_peak``: the engine buffers live at once at the attention forward and at the
-      reduction issue."""
+      reduction issue.
+
+    A call without ``topk_length`` also holds the int32 ``[T]`` row lengths its forward derives (``4 * T``, start
+    of the attention forward -> end of its backward), not listed."""
     ctx = _check_context(ctx)
     topk = _check_int("topk", topk, 0)
     S, T, D = ctx.num_rows, ctx.tokens_per_rank, ctx.index_key_dim
@@ -1306,6 +1361,8 @@ def cake_dsa_sparse_attention_det_train_kcp_workspace_bytes(
         + sizes["dkv_accumulator"]
         + sizes["reduction_receive"]
         + sizes["mapped_indices"]
+        # with "regather" the saved send copy is the gather's input and lives through the backward
+        + (sizes["send_rows"] if ctx.kv_backward == "regather" else 0)
     )
     return sizes
 

@@ -29,11 +29,12 @@ backward (``dx``).  The backward is ``y.backward(dy)``.
 Arms (``--arms``; every arm runs every round, the order rotated and reversed every other round):
 
 * ``kcp``: the autograd entries (``..._train_kcp_start`` then ``..._kcp``) with ``overlap=True``, created in the
-  figure order: key path, start (asynchronous all-gather), query path and gate projection under the gather,
-  attention, tail.  The backward runs the tail, the attention backward (it issues the dK / dV reduction), the
-  gate projection and the query path under the reduction, the reduction wait (the start node) and the key path.
+  overlap order (``figure`` in the report): key path, start (asynchronous all-gather), query path and gate
+  projection under the gather, attention, tail.  The backward runs the tail, the attention backward (it issues the
+  dK / dV reduction), the gate projection and the query path under the reduction, the reduction wait (the start
+  node) and the key path.
 * ``kcp_explicit``: the explicit halves (``..._gather_start`` / ``_forward`` / ``_backward_start`` /
-  ``_backward_finish``) in the figure order of the hand-written schedule: under the reduction the query-path and
+  ``_backward_finish``) in the overlap order of a hand-written schedule: under the reduction the query-path and
   gate dgrads and every deferred weight gradient (``q_a``, ``q_b``, ``W_UK``, gate, ``o_proj``, ``W_UV``).
 * ``kcp_explicit_ao`` (named only): the explicit halves in the order autograd runs the ``kcp`` arm (``o_proj`` and
   ``W_UV`` weight gradients before the attention backward).
@@ -58,7 +59,7 @@ Ops (``--ops``), every one including its collectives: ``fwd`` and ``bwd`` (the t
 (``fwd`` + ``bwd``) and ``ckpt`` (``torch.utils.checkpoint(..., use_reentrant=False)`` over the whole layer, then
 the backward: two forwards and the backward; the explicit arms run two forwards and the backward).
 
-Protocol (the prototype harness's): eager; one CUDA stream for the compute; before every sample a device
+Protocol: eager; one CUDA stream for the compute; before every sample a device
 synchronization and a host barrier, an L2 flush (``--l2-flush``), a ``--delay-ms`` GPU sleep (so the host enqueues
 ahead of the GPU) and a one-element all-reduce that aligns the ranks' GPU start, then CUDA events around the
 forward and the backward on every rank.  ``--warmup`` untimed samples per arm and op kind, then ``--rounds`` rounds
@@ -90,9 +91,28 @@ from the gathered rows, beside the naive BF16 tier of ``tests/cake_naive.py`` (o
 the 32-draw judge is the tests'); and one ``kcp`` step with ``debug_order=True`` records the query-path backward
 nodes that ran after the reduction wait (expected: none).
 
+Both modes also judge the reduced dK / dV of the first ``kcp`` step on ``--judge-key-rows`` sampled key rows (in
+all, spread over the ranks that own them), in both norms with the near tie, one draw:
+
+* oracle: for each sampled key row, the FP64 sum over the ranks of every rank's FP64 partial over its own query
+  rows (the naive implementation of ``tests/experimental/test_helpers/cake_dsa_sparse_attention_naive.py`` in FP64,
+  run on the query rows whose valid slots name a sampled key row, over the gathered rows they name);
+* naive-tier estimate: the same per-rank partials from that naive implementation in BF16 (PyTorch's BF16 ops, its
+  own accumulation; the partials of chunks of up to 1024 query rows added in BF16), summed in BF16 over the ranks
+  in rank order: the naive BF16 tier of the context-parallel split;
+* kernel: the owner rank's row of its reduced key-row gradient, in the key-row dtype (the estimate is cast to it);
+* verdict: in each norm the kernel's error is at most 1.005 times the estimate's, separately for the latent
+  columns (``dkv_latent``, 0:512) and the rope columns (``dk_rope``, 512:576); a failure on any rank, a non-finite
+  oracle or no sampled row with a gradient fails it.  The report gives the kernel / estimate error ratios.
+
+An emulated run reduces over its ``W`` real ranks, so its cross-rank sum has the depth of ``W``, not of ``E``; the
+``W = 64`` dK / dV row needs 64 real ranks.  The ``W`` sweep runs ``--check`` at a small ``--T`` (1024, say) on 2,
+4, 8 and 16 real ranks and compares the ratios over ``W``.
+
 Output: rank 0 writes ``<out>/<tag>.json`` (environment, versions, nodes, protocol, per row and arm the raw
-max-over-ranks samples, the statistics and the per-op marks) and ``<out>/<tag>.SUMMARY.txt``.  The exit status is
-0 when every Cake arm ran and every check passed.
+max-over-ranks samples, the statistics and the per-op marks) and ``<out>/<tag>.SUMMARY.txt``.  The report's
+``suite`` labels the layer: ``F1`` this attention layer, ``F2`` the layer with the DSA indexer (the cross-family
+benchmark).  The exit status is 0 when every Cake arm ran and every check passed.
 
 Rendezvous: ``--rdzv file`` (default) uses a ``FileStore`` under ``--rdzv-dir`` (default ``<out>/rdzv``; it must be
 on storage every node shares) named after ``--run-id`` (default: the Slurm job and step ids), with the rank and
@@ -105,6 +125,9 @@ Examples::
     srun --ntasks-per-node 4 python benchmarks/bench_cake_dsa_sparse_attention_kcp.py --out $SHARED/results \\
         --emulate-world 64 --heads 64 96 128
     srun --ntasks-per-node 4 python benchmarks/bench_cake_dsa_sparse_attention_kcp.py --out $SHARED/results --check
+    # the W sweep of the dK / dV judge: 2, 4, 8 and 16 real ranks (4 per node), small T
+    srun --ntasks 16 --ntasks-per-node 4 python benchmarks/bench_cake_dsa_sparse_attention_kcp.py \\
+        --out $SHARED/results --check --T 1024 --heads 64 96 128
 """
 
 from __future__ import annotations
@@ -218,6 +241,8 @@ NONDET_RUNS = (
     ("nocomm", "step"),
 )
 JUDGED_ARMS = ("kcp", "sync", "sota")
+# query rows per naive call of the dK / dV key-row judge (bounds its FP64 [rows, H, 576] outputs)
+JUDGE_KEY_CHUNK = 1024
 
 
 def utc() -> str:
@@ -1139,7 +1164,7 @@ class BenchAdapter:
         )
 
     # kernels: the single-rank backend with the KCP engine's arguments
-    def kernel_forward(self, q_latent, q_rope, kv, rows, topk_length):
+    def kernel_forward(self, q_latent, q_rope, kv, rows, topk_length, derive=False):
         L = self.L
         kw = {"with_o_lo": L.args.with_o_lo} if L.mode == "nondet" else {}
         return L.api.single_rank.forward(
@@ -1150,6 +1175,7 @@ class BenchAdapter:
             rows,
             topk_length=topk_length,
             softmax_scale=L.scale,
+            derive_topk_length=derive,
             **kw,
         )
 
@@ -1226,7 +1252,13 @@ class _BenchAttentionFn(torch.autograd.Function):
         L = ad.L
         kidx = L.geo.map_rows(indices)
         kv = gathered[: L.geo.visible_rows]
-        out, lse, o_lo = ad.kernel_forward(q_latent, q_rope, kv, kidx, topk_length)
+        derive = topk_length is None
+        if derive:
+            # as the KCP engine: without caller lengths the forward derives the row lengths the backward reads
+            topk_length = torch.empty((L.T,), dtype=torch.int32, device=q_latent.device)
+        out, lse, o_lo = ad.kernel_forward(
+            q_latent, q_rope, kv, kidx, topk_length, derive
+        )
         L.mk("attn")
         fctx.save_for_backward(
             q_latent,
@@ -1787,6 +1819,7 @@ class Layer:
                 ("d_rows", rows),
                 ("dq_latent", q_latent),
                 ("dq_rope", q_rope),
+                ("d_out", out),
             ):
                 t.register_hook(functools.partial(_store, capture, name))
         return y
@@ -1866,7 +1899,7 @@ class Layer:
             d_qa_raw, dg_qa, dx_q = ops.b_qa(d_qa, st["qa_raw"], st["qa_rstd"])
             dw_qa = ops.b_qa_w(d_qa_raw, x)
         else:
-            # the figure: dgrads, then every deferred weight gradient, under the reduction
+            # the overlap order: dgrads, then every deferred weight gradient, under the reduction
             dqb, d_qa = ops.b_qb(dql, dqr)
             d_qa_raw, dg_qa, dx_q = ops.b_qa(d_qa, st["qa_raw"], st["qa_rstd"])
             dx_g = ops.b_g(d_gl)
@@ -1897,6 +1930,7 @@ class Layer:
             d_rows=d_rows,
             dq_latent=dql,
             dq_rope=dqr,
+            d_out=d_out,
         )
 
     def run(
@@ -2246,6 +2280,156 @@ def judge_forward(
     return res
 
 
+def sample_key_rows(geo: Geometry, count: int, seed: int) -> list[tuple[int, int]]:
+    """The key rows of the dK / dV judge, the same on every rank: ``(owner rank, local row)`` pairs, ``count`` in
+    all, spread over the ranks (rank ``r`` owns ``count // W`` of them, one more for ``r < count % W``), each rank's
+    local rows drawn without replacement."""
+    gen = torch.Generator()
+    gen.manual_seed(seed)
+    picked: list[tuple[int, int]] = []
+    for r in range(geo.world):
+        n = min(geo.T, count // geo.world + (1 if r < count % geo.world else 0))
+        local = torch.randperm(geo.T, generator=gen)[:n].sort().values
+        picked += [(r, int(j)) for j in local]
+    return picked
+
+
+def judge_key_rows(
+    rt: Runtime,
+    layer: Layer,
+    capture: dict,
+    full: torch.Tensor,
+    key_rows: list[tuple[int, int]],
+) -> dict:
+    """The reduced dK / dV of the sampled key rows (``key_rows``, see :func:`sample_key_rows`) against the FP64
+    oracle beside the naive-tier estimate (the module docstring, "Check").  Every rank builds its FP64 and naive BF16
+    partials of the key rows over its own query rows (the rows whose valid slots name one of them), the oracle is
+    the FP64 sum over the ranks, the estimate the BF16 sum of the naive partials in rank order, and the kernel's
+    value the owner's row of its reduced key-row gradient.  Collective over the gloo group: every rank calls it at
+    the same point, and a local failure still joins every exchange (its partials are NaN and the error is
+    reported)."""
+    from tests.cake_naive import NEAR_TIE, NORMS, norm_errors  # noqa: PLC0415
+    from tests.experimental.test_helpers.cake_dsa_sparse_attention_naive import (  # noqa: PLC0415
+        Problem,
+        outputs,
+    )
+
+    geo = layer.geo
+    n = len(key_rows)
+    oracle = torch.zeros(n, KV_COLS, dtype=torch.float64)
+    # the naive partial's BF16 values, widened exactly for the exchange
+    naive = torch.zeros(n, KV_COLS, dtype=torch.float32)
+    kernel = torch.zeros(n, KV_COLS, dtype=torch.float64)
+    query_rows = 0
+    err: Optional[str] = None
+    try:
+        rows = torch.tensor(
+            [r * geo.block + j for r, j in key_rows],
+            dtype=torch.long,
+            device=layer.device,
+        )
+        kidx = geo.map_rows(capture["indices"]).long()
+        valid = (kidx >= 0) & (kidx < geo.visible_rows)
+        tl = capture.get("topk_length")
+        if tl is not None:
+            slot = torch.arange(kidx.shape[1], device=kidx.device)
+            valid &= slot[None, :] < tl.long()[:, None]
+        hit = (valid & torch.isin(kidx, rows)).any(1).nonzero().squeeze(1)
+        query_rows = int(hit.numel())
+        sums = {
+            torch.float64: torch.zeros(
+                n, KV_COLS, dtype=torch.float64, device=layer.device
+            ),
+            torch.bfloat16: torch.zeros(
+                n, KV_COLS, dtype=torch.bfloat16, device=layer.device
+            ),
+        }
+        # bounded chunks of query rows (the naive implementation holds FP64 [rows, H, 576] outputs); the FP64 chunk
+        # partials add in FP64, the BF16 ones in BF16, as the naive implementation adds its row blocks
+        for c0 in range(0, query_rows, JUDGE_KEY_CHUNK):
+            sel = hit[c0 : c0 + JUDGE_KEY_CHUNK]
+            kq, vq = kidx[sel], valid[sel]
+            uniq, inv = torch.unique(kq[vq], return_inverse=True)
+            local = torch.full_like(kq, -1)
+            local[vq] = inv
+            kv = full[uniq]
+            problem = Problem(
+                q_latent=capture["q_latent"][sel],
+                q_rope=capture["q_rope"][sel],
+                kv_latent=kv[:, :D_LATENT],
+                k_rope=kv[:, D_LATENT:],
+                indices=local.to(torch.int32),
+                dout=capture["d_out"][sel],
+                scale=layer.scale,
+            )
+            at = torch.searchsorted(uniq, rows).clamp(max=max(uniq.numel() - 1, 0))
+            present = (
+                uniq[at] == rows
+                if uniq.numel()
+                else torch.zeros_like(rows, dtype=torch.bool)
+            )
+            for dtype, total in sums.items():
+                got = outputs(problem, dtype)
+                dk = torch.cat([got["dkv_latent"], got["dk_rope"]], -1)
+                part = torch.zeros(n, KV_COLS, dtype=dtype, device=layer.device)
+                part[present] = dk[at[present]]
+                total.add_(part)
+                del got, dk, part
+        oracle.copy_(sums[torch.float64].cpu())
+        naive.copy_(sums[torch.bfloat16].cpu())
+        for i, (r, j) in enumerate(key_rows):
+            if r == geo.rank:
+                kernel[i] = capture["d_rows"][j].double().cpu()
+    except Exception as exc:  # noqa: BLE001 - the exchanges below must still run on this rank
+        err = f"{type(exc).__name__}: {exc}"[:800]
+        oracle.fill_(float("nan"))
+        naive.fill_(float("nan"))
+        for i, (r, _) in enumerate(key_rows):
+            if r == geo.rank:
+                kernel[i] = float("nan")
+    dist.all_reduce(oracle, group=rt.gloo)
+    dist.all_reduce(kernel, group=rt.gloo)
+    parts = [torch.empty_like(naive) for _ in range(rt.world)]
+    dist.all_gather(parts, naive, group=rt.gloo)
+    estimate = parts[0].to(torch.bfloat16)
+    for part in parts[1:]:
+        estimate = estimate + part.to(torch.bfloat16)
+    errors = [e for e in rt.gather(err) if e]
+    out_dtype = capture["d_rows"].dtype
+    got_rows = kernel.to(out_dtype)
+    tier_rows = estimate.to(out_dtype)
+    nonzero = int((oracle.abs().sum(1) > 0).sum())
+    finite = bool(torch.isfinite(oracle).all())
+    res: dict = {
+        "key_rows": n,
+        "key_rows_with_gradient": nonzero,
+        "query_rows_this_rank": query_rows,
+        "near_tie": NEAR_TIE,
+        "errors": errors,
+    }
+    meets_all = not errors and finite and nonzero > 0
+    for name, cols in (
+        ("dkv_latent", slice(0, D_LATENT)),
+        ("dk_rope", slice(D_LATENT, KV_COLS)),
+    ):
+        entry: dict = {}
+        meets = True
+        for norm in NORMS:
+            (e_got, e_tier), size = norm_errors(
+                oracle[:, cols], [got_rows[:, cols], tier_rows[:, cols]], norm
+            )
+            entry[norm] = {"kernel": e_got, "naive_bf16": e_tier, "oracle_norm": size}
+            if e_tier == 0:
+                meets &= e_got == 0
+            else:
+                meets &= e_got <= NEAR_TIE * e_tier
+        entry["meets_tier"] = bool(meets)
+        meets_all &= meets
+        res[name] = entry
+    res["meets_tier"] = bool(meets_all)
+    return res
+
+
 def run_checks(rt: Runtime, args: argparse.Namespace, ext: Any, doc: dict) -> list[str]:
     """The ``--check`` mode (see the module docstring); returns the failures (rank 0's list)."""
     fails: list[str] = []
@@ -2279,6 +2463,7 @@ def run_checks(rt: Runtime, args: argparse.Namespace, ext: Any, doc: dict) -> li
                 .sort()
                 .values.to(rt.device)
             )
+            key_rows = sample_key_rows(geo, args.judge_key_rows, args.seed + 104729)
             if mode == "det":
                 torch.use_deterministic_algorithms(True)
             ev = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
@@ -2336,6 +2521,26 @@ def run_checks(rt: Runtime, args: argparse.Namespace, ext: Any, doc: dict) -> li
                         entry["judge"] = judge_forward(layer, cap, full, sample_rows)
                     except Exception as exc:  # noqa: BLE001
                         entry["judge"] = {"error": f"{type(exc).__name__}: {exc}"[:800]}
+                    finally:
+                        torch.use_deterministic_algorithms(mode == "det")
+                if (
+                    name == "kcp"
+                    and kind == "step"
+                    and key_rows
+                    and not any(r["arm"] == name and "judge_keys" in r for r in results)
+                ):
+                    # collective (every rank reaches it: the condition does not depend on the rank)
+                    if full is None:
+                        full = _gathered_reference(layer, cap["rows"])
+                    torch.use_deterministic_algorithms(False)
+                    try:
+                        entry["judge_keys"] = judge_key_rows(
+                            rt, layer, cap, full, key_rows
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        entry["judge_keys"] = {
+                            "error": f"{type(exc).__name__}: {exc}"[:800]
+                        }
                     finally:
                         torch.use_deterministic_algorithms(mode == "det")
                 if ref is None:
@@ -2431,6 +2636,32 @@ def _check_verdicts(
             if bad and base["arm"] != "sota":
                 fails.append(
                     f"check {label} {base['arm']}: forward judge missed on ranks {bad[:16]}"
+                )
+        if "judge_keys" in base:
+            # one global verdict (every rank computes the same from the exchanged sums); rank 0's is reported
+            judge = base["judge_keys"]
+            ratios = {
+                f"{name}_{norm}_kernel_over_naive": (
+                    judge[name][norm]["kernel"] / judge[name][norm]["naive_bf16"]
+                    if judge[name][norm]["naive_bf16"]
+                    else float("inf")
+                )
+                for name in ("dkv_latent", "dk_rope")
+                if name in judge
+                for norm in ("l2", "max")
+            }
+            merged["judge_keys"] = {
+                "rank_0": judge,
+                "ratio": ratios,
+                "query_rows_per_rank": [
+                    (e["runs"][i].get("judge_keys") or {}).get("query_rows_this_rank")
+                    for e in every
+                ],
+            }
+            if not judge.get("meets_tier"):
+                fails.append(
+                    f"check {label} {base['arm']}: dK / dV key-row judge missed the tier: "
+                    f"{judge.get('error') or judge.get('errors') or ratios}"
                 )
         report["runs"].append(merged)
     for r, e in enumerate(every):
@@ -2603,6 +2834,13 @@ def summary_lines(doc: dict) -> list[str]:
                 bits.append(
                     f"judge{tag} missed on ranks {j['ranks_missing_tier'] or 'none'}; worst {worst}"
                 )
+            if "judge_keys" in run:
+                j = run["judge_keys"]
+                ratio = " ".join(f"{k}={v:.4f}" for k, v in j["ratio"].items())
+                bits.append(
+                    f"dK / dV key rows {j['rank_0'].get('key_rows_with_gradient')} with gradient, "
+                    f"meets tier {j['rank_0'].get('meets_tier')}; {ratio}"
+                )
             lines.append(f"  {run['arm']:16s} {run['kind']:5s} " + "; ".join(bits))
         order = report.get("order") or {}
         if order:
@@ -2738,6 +2976,12 @@ def build_parser(ext: Any = None) -> argparse.ArgumentParser:
         type=int,
         default=64,
         help="sampled query rows per rank of the judge",
+    )
+    parser.add_argument(
+        "--judge-key-rows",
+        type=int,
+        default=64,
+        help="sampled key rows (in all, spread over the ranks) of the dK / dV judge; 0: no dK / dV judge",
     )
     parser.add_argument(
         "--debug-sequence",

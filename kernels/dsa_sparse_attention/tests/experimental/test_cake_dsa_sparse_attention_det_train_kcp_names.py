@@ -122,5 +122,11 @@ assert not bad, bad
 facade.{TYPES[0]}
 assert {BACKEND!r} in sys.modules
 """
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False, cwd=FAMILY_ROOT)
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=FAMILY_ROOT,
+    )
     assert result.returncode == 0, result.stderr[-4000:]

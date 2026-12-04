@@ -47,18 +47,42 @@ TIMEOUT = 600.0
 
 
 def _assert_no_failures(results: list) -> None:
-    failures = [f"rank {rank}: {message}" for rank, result in enumerate(results) for message in result["failures"]]
+    failures = [
+        f"rank {rank}: {message}"
+        for rank, result in enumerate(results)
+        for message in result["failures"]
+    ]
     assert not failures, "\n".join(failures)
 
 
 def test_backward_runs_the_query_path_after_the_reduction_issue() -> None:
     require_gpus(2, MODE)
-    payload = {"mode": MODE, "tokens_per_rank": 256, "heads": 64, "topk": 256, "seed": 20261710}
-    _assert_no_failures(rank_results(run_ranks(f"{CASES}:order_ranks", 2, payload, backend="nccl", timeout=TIMEOUT)))
+    payload = {
+        "mode": MODE,
+        "tokens_per_rank": 256,
+        "heads": 64,
+        "topk": 256,
+        "seed": 20261710,
+    }
+    _assert_no_failures(
+        rank_results(
+            run_ranks(
+                f"{CASES}:order_ranks", 2, payload, backend="nccl", timeout=TIMEOUT
+            )
+        )
+    )
 
 
 def test_cuda_graph_capture_and_stream_mismatch_are_refused() -> None:
     require_gpus(1)
     _assert_no_failures(
-        rank_results(run_ranks(f"{CASES}:refusal_ranks", 1, {"mode": MODE}, backend="nccl", timeout=TIMEOUT))
+        rank_results(
+            run_ranks(
+                f"{CASES}:refusal_ranks",
+                1,
+                {"mode": MODE},
+                backend="nccl",
+                timeout=TIMEOUT,
+            )
+        )
     )

@@ -91,11 +91,12 @@ before each collective (one host synchronization each; tests only).
 - A region that holds the attention but not its start raises `RuntimeError` at the recompute. A region that holds
   the start but not its attention gathers again at the recompute, and nothing waits that gather (wasted traffic,
   matched on every rank).
-- Reentrant checkpoint: keep the start and the attention in one region.
+- Reentrant checkpoint (`use_reentrant=True`) is not tested.
 - `W * T` is at most `2**31 - 2` positions (the int32 index range).
 - Not supported: CUDA-graph capture (`NotImplementedError`), double backward, two backwards in flight on one call,
   unequal tokens per rank.
-- The entries are wrapped in `torch.compiler.disable`.
+- The start, attention and explicit-half entries (the ones that issue or wait collectives) are wrapped in
+  `torch.compiler.disable`; `build_context`, `local_positions` and the byte queries are not.
 - `index_k` gets no gradient.
 
 ## Vendoring

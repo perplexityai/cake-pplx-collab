@@ -28,15 +28,19 @@ deterministic package's bits are not compared with the plain entry's (not promis
 package's.  A case needs ``W`` visible sm_100a / sm_103a / sm_107a GPUs; it is skipped otherwise.
 
 Cases (``W``, layout, heads, tokens per rank, top-k, key-row dtype, ``kv_backward``, ``topk_length``; the
-reduction is the all-to-all) are a pairwise cover of W 2 / 4, contiguous / zigzag, 64 / 96 / 128 heads, 256 / 1024
-tokens, top-k 64 to 2048, BF16 / FP32 key rows and keep / regather, at the softmax scale ``192 ** -0.5``.
+reduction is the all-to-all) cover W 2 / 4, contiguous / zigzag, 64 / 96 / 128 heads (128 in both layouts), 256 /
+1024 tokens, top-k 64 to 2048, BF16 / FP32 key rows and keep / regather, each value in at least one case (not every
+pair), at the softmax scale ``192 ** -0.5``.  Without ``topk_length`` the forward derives the row lengths the
+backward reads.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_gpu_cases import kcp_over_plain
+from tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_gpu_cases import (
+    kcp_over_plain,
+)
 from tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_spawn import (
     rank_results,
     require_gpus,
@@ -50,12 +54,49 @@ TIMEOUT = 1800.0
 CASES = {
     "w2_contiguous_h64": (2, "contiguous", 64, 256, 256, "bf16", "keep", False),
     "w2_zigzag_h96": (2, "zigzag", 96, 256, 512, "fp32", "regather", True),
-    "w2_contiguous_h64_topk2048": (2, "contiguous", 64, 1024, 2048, "fp32", "keep", False),
+    "w2_contiguous_h64_topk2048": (
+        2,
+        "contiguous",
+        64,
+        1024,
+        2048,
+        "fp32",
+        "keep",
+        False,
+    ),
     "w4_zigzag_h128": (4, "zigzag", 128, 256, 512, "bf16", "keep", False),
-    "w4_contiguous_h96_t1024": (4, "contiguous", 96, 1024, 64, "fp32", "regather", True),
+    "w4_contiguous_h96_t1024": (
+        4,
+        "contiguous",
+        96,
+        1024,
+        64,
+        "fp32",
+        "regather",
+        True,
+    ),
     "w4_zigzag_h64_t1024": (4, "zigzag", 64, 1024, 64, "bf16", "regather", False),
+    "w2_contiguous_h128_t1024": (
+        2,
+        "contiguous",
+        128,
+        1024,
+        1024,
+        "fp32",
+        "regather",
+        False,
+    ),
 }
-FIELDS = ("world_size", "layout", "heads", "tokens_per_rank", "topk", "kv_dtype", "kv_backward", "topk_length")
+FIELDS = (
+    "world_size",
+    "layout",
+    "heads",
+    "tokens_per_rank",
+    "topk",
+    "kv_dtype",
+    "kv_backward",
+    "topk_length",
+)
 SEEDS = {name: 20261310 + 1000 * i for i, name in enumerate(CASES)}
 
 
@@ -65,14 +106,20 @@ def test_kcp_meets_the_naive_tier(name, record_property) -> None:
     world_size = case["world_size"]
     require_gpus(world_size, MODE)
     reports = run_ranks(
-        TARGET, world_size, {"mode": MODE, "case": case, "seed": SEEDS[name]}, backend="nccl", timeout=TIMEOUT
+        TARGET,
+        world_size,
+        {"mode": MODE, "case": case, "seed": SEEDS[name]},
+        backend="nccl",
+        timeout=TIMEOUT,
     )
     report = rank_results(reports)[0]
     for verdict in report["verdicts"].values():
         record_property("naive_tier", verdict)
     for verdict in report["plain"].values():
         record_property("plain_naive_tier", verdict)
-    record_property("kcp_over_plain", kcp_over_plain(report["verdicts"], report["plain"]))
+    record_property(
+        "kcp_over_plain", kcp_over_plain(report["verdicts"], report["plain"])
+    )
     if report["plain_failures"]:
         record_property("plain_failures", report["plain_failures"])
     assert report["verdicts"], report["failures"]

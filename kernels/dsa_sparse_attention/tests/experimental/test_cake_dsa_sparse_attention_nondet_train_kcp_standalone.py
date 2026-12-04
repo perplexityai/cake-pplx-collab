@@ -34,7 +34,9 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("tvm_ffi")  # the single-rank cake_backend imports it at module level
+pytest.importorskip(
+    "tvm_ffi"
+)  # the single-rank cake_backend imports it at module level
 
 pytestmark = pytest.mark.cpu_only
 
@@ -79,13 +81,19 @@ print(json.dumps({
 
 
 @pytest.mark.parametrize("parent", ["", "vendored_x"], ids=["top_level", "siblings"])
-def test_vendored_package_runs_the_copy_of_its_sibling(tmp_path: Path, parent: str) -> None:
+def test_vendored_package_runs_the_copy_of_its_sibling(
+    tmp_path: Path, parent: str
+) -> None:
     cake = _cake_root()
     where = tmp_path / parent if parent else tmp_path
-    where.mkdir(parents=True, exist_ok=True)  # no __init__.py: vendored_x is a namespace package
+    where.mkdir(
+        parents=True, exist_ok=True
+    )  # no __init__.py: vendored_x is a namespace package
     for directory in (PACKAGE, SINGLE_RANK):
         shutil.copytree(
-            cake / directory, where / directory, ignore=shutil.ignore_patterns("__pycache__", "aot", "csrc")
+            cake / directory,
+            where / directory,
+            ignore=shutil.ignore_patterns("__pycache__", "aot", "csrc"),
         )
     package = f"{parent}.{PACKAGE}" if parent else PACKAGE
     run = subprocess.run(

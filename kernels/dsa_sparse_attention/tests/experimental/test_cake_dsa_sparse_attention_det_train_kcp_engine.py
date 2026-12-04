@@ -35,7 +35,9 @@ from __future__ import annotations
 import pytest
 import torch.distributed as dist
 
-from tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_engine_cases import GROUPS
+from tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_engine_cases import (
+    GROUPS,
+)
 from tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_spawn import (
     rank_results,
     run_ranks,
@@ -60,7 +62,11 @@ def engine_run():
             pytest.skip("torch.distributed with gloo not available")
         if world_size not in runs:
             runs[world_size] = run_ranks(
-                TARGET, world_size, {"mode": MODE, "groups": list(GROUPS)}, backend="gloo", timeout=TIMEOUT
+                TARGET,
+                world_size,
+                {"mode": MODE, "groups": list(GROUPS)},
+                backend="gloo",
+                timeout=TIMEOUT,
             )
         results = rank_results(runs[world_size])
         reason = skip_reason(results)

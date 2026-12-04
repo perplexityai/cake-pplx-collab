@@ -56,6 +56,12 @@ PAYLOAD = {
 def test_bits_repeat_across_runs_forms_and_checkpoints(world_size) -> None:
     require_gpus(world_size, MODE)
     payload = dict(PAYLOAD, seed=20261410 + world_size)
-    results = rank_results(run_ranks(TARGET, world_size, payload, backend="nccl", timeout=TIMEOUT))
-    failures = [f"rank {rank}: {message}" for rank, result in enumerate(results) for message in result["failures"]]
+    results = rank_results(
+        run_ranks(TARGET, world_size, payload, backend="nccl", timeout=TIMEOUT)
+    )
+    failures = [
+        f"rank {rank}: {message}"
+        for rank, result in enumerate(results)
+        for message in result["failures"]
+    ]
     assert not failures, "\n".join(failures)

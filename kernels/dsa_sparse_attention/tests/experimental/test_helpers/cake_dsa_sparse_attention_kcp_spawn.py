@@ -62,7 +62,10 @@ SLURM_PREFIX = "SLURM_"
 def strip_slurm(environ: Any = None) -> dict[str, str]:
     """Remove every ``SLURM_*`` variable from ``environ`` (default ``os.environ``); returns the removed ones."""
     environ = os.environ if environ is None else environ
-    return {key: environ.pop(key) for key in [k for k in environ if k.startswith(SLURM_PREFIX)]}
+    return {
+        key: environ.pop(key)
+        for key in [k for k in environ if k.startswith(SLURM_PREFIX)]
+    }
 
 
 @contextlib.contextmanager
@@ -121,7 +124,9 @@ def _rank_main(
             **options,
         )
         module, _, name = target.partition(":")
-        result = getattr(importlib.import_module(module), name)(rank, world_size, payload)
+        result = getattr(importlib.import_module(module), name)(
+            rank, world_size, payload
+        )
         _write(path, {"rank": rank, "ok": True, "result": result})
         dist.barrier()
     except BaseException:
@@ -168,7 +173,9 @@ def run_ranks(
                     for process in context.processes:
                         process.join()
                     break
-        except Exception as error:  # a rank raised or exited with an error: the others were terminated
+        except (
+            Exception
+        ) as error:  # a rank raised or exited with an error: the others were terminated
             failure = f"{type(error).__name__}: {error}"
         reports = []
         for rank in range(world_size):
@@ -195,7 +202,9 @@ def run_ranks(
 def rank_results(reports: Sequence[Mapping[str, Any]]) -> list[Any]:
     """The results of :func:`run_ranks`'s reports, in rank order; ``AssertionError`` with every failed rank's
     error."""
-    errors = [f"rank {r['rank']}:\n{r.get('error')}" for r in reports if not r.get("ok")]
+    errors = [
+        f"rank {r['rank']}:\n{r.get('error')}" for r in reports if not r.get("ok")
+    ]
     if errors:
         raise AssertionError("\n".join(errors))
     return [r["result"] for r in reports]
@@ -209,7 +218,9 @@ def skip_reason(results: Sequence[Any]) -> str | None:
     return None
 
 
-def require_gpus(world_size: int, mode: str | None = None, *, backward: bool = True) -> None:
+def require_gpus(
+    world_size: int, mode: str | None = None, *, backward: bool = True
+) -> None:
     """Skip (``pytest.skip``) unless ``world_size`` CUDA devices are visible and, with ``mode``, the first one is an
     sm_100a / sm_103a / sm_107a device that the mode's single-rank program serves (its backward stages too)."""
     import pytest
@@ -219,13 +230,20 @@ def require_gpus(world_size: int, mode: str | None = None, *, backward: bool = T
     if not dist.is_available() or not dist.is_nccl_available():
         pytest.skip("torch.distributed with NCCL required")
     if torch.cuda.device_count() < world_size:
-        pytest.skip(f"{world_size} CUDA devices required, {torch.cuda.device_count()} visible")
+        pytest.skip(
+            f"{world_size} CUDA devices required, {torch.cuda.device_count()} visible"
+        )
     if mode is None:
         return
     single_rank = kcp_api(mode).single_rank
-    if torch.cuda.get_device_capability(0) not in single_rank.SUPPORTED_COMPUTE_CAPABILITIES:
+    if (
+        torch.cuda.get_device_capability(0)
+        not in single_rank.SUPPORTED_COMPUTE_CAPABILITIES
+    ):
         pytest.skip("requires a compute capability 10.0 / 10.3 / 10.7 device")
-    if not single_rank.generated_program_available(torch.device("cuda", 0), backward=backward):
+    if not single_rank.generated_program_available(
+        torch.device("cuda", 0), backward=backward
+    ):
         pytest.skip("generated DSA training program not registered for this device")
 
 
@@ -242,11 +260,15 @@ class KcpApi:
 
     def entry(self, suffix: str) -> Callable:
         """The facade entry ``cake_dsa_sparse_attention_<mode>_train_kcp_<suffix>``."""
-        return getattr(self.facade, f"cake_dsa_sparse_attention_{self.mode}_train_kcp_{suffix}")
+        return getattr(
+            self.facade, f"cake_dsa_sparse_attention_{self.mode}_train_kcp_{suffix}"
+        )
 
     def type(self, role: str) -> type:
         """The facade type ``CakeDSASparseAttention<Mode>Kcp<role>``."""
-        return getattr(self.facade, f"CakeDSASparseAttention{self.mode.capitalize()}Kcp{role}")
+        return getattr(
+            self.facade, f"CakeDSASparseAttention{self.mode.capitalize()}Kcp{role}"
+        )
 
     @property
     def attention(self) -> Callable:
@@ -291,7 +313,9 @@ class KcpApi:
     @property
     def reduces(self) -> tuple[str, ...]:
         """The ``dkv_reduce`` values the mode takes, its default first."""
-        return ("all_to_all",) if self.mode == "det" else ("reduce_scatter", "all_to_all")
+        return (
+            ("all_to_all",) if self.mode == "det" else ("reduce_scatter", "all_to_all")
+        )
 
     def options(self, with_o_lo: bool = True) -> dict[str, Any]:
         """The attention keywords that only the non-deterministic mode has (``with_o_lo``)."""
@@ -302,12 +326,22 @@ class KcpApi:
 def kcp_api(mode: str) -> KcpApi:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
-    facade = importlib.import_module(f"cake_pplx.cake_dsa_sparse_attention_{mode}_train_kcp")
-    backend = importlib.import_module(f"cake_pplx._backends.cake_dsa_sparse_attention_{mode}_train_kcp.cake_kcp")
-    single_rank = importlib.import_module(f"cake_pplx._backends.cake_dsa_sparse_attention_{mode}_train.cake_backend")
-    plain_module = importlib.import_module(f"cake_pplx.cake_dsa_sparse_attention_{mode}_train")
+    facade = importlib.import_module(
+        f"cake_pplx.cake_dsa_sparse_attention_{mode}_train_kcp"
+    )
+    backend = importlib.import_module(
+        f"cake_pplx._backends.cake_dsa_sparse_attention_{mode}_train_kcp.cake_kcp"
+    )
+    single_rank = importlib.import_module(
+        f"cake_pplx._backends.cake_dsa_sparse_attention_{mode}_train.cake_backend"
+    )
+    plain_module = importlib.import_module(
+        f"cake_pplx.cake_dsa_sparse_attention_{mode}_train"
+    )
     plain = getattr(plain_module, f"cake_dsa_sparse_attention_{mode}")
-    return KcpApi(mode=mode, facade=facade, backend=backend, single_rank=single_rank, plain=plain)
+    return KcpApi(
+        mode=mode, facade=facade, backend=backend, single_rank=single_rank, plain=plain
+    )
 
 
 __all__ = [

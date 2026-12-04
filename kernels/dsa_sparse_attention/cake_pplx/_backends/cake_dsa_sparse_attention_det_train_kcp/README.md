@@ -82,11 +82,16 @@ before each collective (one host synchronization each; tests only).
 - Every output (`out`, `lse`, dQ, dK / dV) repeats bit for bit for the same inputs, `W`, layout, GPU architecture,
   package version and PyTorch build. The bits do not depend on the schedule (autograd or explicit), `overlap`,
   `kv_backward`, `dkv_direct` or an activation-checkpoint recompute.
-- The bits are not promised to equal the single-rank package's dK / dV, nor to match across `W` or layouts: the
-  cross-rank sum adds the per-rank partials in a different order.
+- No output is promised to equal the single-rank package's bits, nor to match across `W` or layouts: the ranks
+  call the single-rank kernels with `T` queries over `visible_rows` keys (their key-pass plan and dQ split can
+  differ), and the cross-rank sum adds the per-rank partials in a different order.
 - `kv_rows` may be BF16 or FP32. FP32 rows are cast to a BF16 send buffer. The gradient is FP32 and autograd casts it
   to the dtype of `kv_rows`, so FP32 rows keep the FP32 gradient. The explicit form always returns FP32.
-- Nothing raises or warns under `torch.use_deterministic_algorithms(True)`.
+- Nothing raises or warns under `torch.use_deterministic_algorithms(True)`. With it PyTorch also fills every new
+  `torch.empty` buffer (`torch.utils.deterministic.fill_uninitialized_memory`, on by default): here the gathered and
+  re-gathered rows (`S * 1152` bytes each) and the all-to-all receive blocks (up to `W * T * 2304`), which the engine
+  overwrites before reading. `benchmarks/bench_cake_dsa_sparse_attention_kcp.py` times with the flag off; its
+  `--check` turns it on.
 - `dkv_direct` is accepted for parity with the non-deterministic package and has no effect.
 - The backward passes `o_lo_scratch=True` to the single-rank backward, which reuses the saved `o_lo` as scratch. A
   second backward of one autograd node (`retain_graph=True`) first runs the forward again into the saved `out`,
@@ -99,12 +104,13 @@ before each collective (one host synchronization each; tests only).
 - A region that holds the attention but not its start raises `RuntimeError` at the recompute. A region that holds
   the start but not its attention gathers again at the recompute, and nothing waits that gather (wasted traffic,
   matched on every rank).
-- Reentrant checkpoint: keep the start and the attention in one region.
+- Reentrant checkpoint (`use_reentrant=True`) is not tested.
 - `W * T` is at most 3,728,270 rows (`(2**31 - 1) // 576`, the bound of the single-rank backward's int32
   accumulator `[rows, 576]`).
 - Not supported: CUDA-graph capture (`NotImplementedError`), double backward, two backwards in flight on one call,
   unequal tokens per rank.
-- The entries are wrapped in `torch.compiler.disable`.
+- The start, attention and explicit-half entries (the ones that issue or wait collectives) are wrapped in
+  `torch.compiler.disable`; `build_context`, `local_positions` and the byte queries are not.
 - `index_k` gets no gradient.
 
 ## Vendoring

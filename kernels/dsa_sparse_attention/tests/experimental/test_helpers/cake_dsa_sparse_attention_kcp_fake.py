@@ -26,7 +26,8 @@ FP64 arithmetic on dyadic numbers (exact) folded onto the integers ``[-32, 31]``
 * forward: ``out = fold(q_latent + G + sum(Q) + n)`` (BF16), ``lse = fold(sum(q_rope) + n + floor(64 scale)) / 2``
   (FP32; ``scale`` 0 when ``softmax_scale`` is None), ``o_lo = fold(q_latent - G) / 4`` (BF16; ``None`` with the
   non-deterministic ``with_o_lo=False``; the deterministic ``out`` / ``lse`` / ``o_lo`` arguments are written in
-  place and returned);
+  place and returned); with ``derive_topk_length=True`` it first writes the derived row lengths (last valid slot
+  + 1, 0 if none) into the ``topk_length`` vector, as the kernel does, which cuts no valid slot;
 * backward: ``dq_latent = fold(dout + out + o_lo + G)``, ``dq_rope = fold(q_rope + Q + 2 lse)`` (BF16), and every
   valid slot adds ``[fold(sum_h (dout + q_latent) + j), fold(sum_h q_rope + n)]`` into row ``indices[t, j]`` of the
   FP32 ``dkv_acc``; with the deterministic ``o_lo_scratch=True`` it then overwrites ``o_lo`` with 13 (the kernel
@@ -77,7 +78,11 @@ def fold(x: torch.Tensor) -> torch.Tensor:
 def same_bits(name: str, got: Any, want: Any) -> Optional[str]:
     """Why ``got`` is not ``want`` bit for bit (dtype, shape and bytes), or None."""
     if got is None or want is None:
-        return None if got is None and want is None else f"{name}: {got is None=} {want is None=}"
+        return (
+            None
+            if got is None and want is None
+            else f"{name}: {got is None=} {want is None=}"
+        )
     if got.dtype != want.dtype or tuple(got.shape) != tuple(want.shape):
         return f"{name}: {got.dtype} {tuple(got.shape)}, expected {want.dtype} {tuple(want.shape)}"
     a = got.detach().contiguous().view(_BITS[got.element_size()]).cpu()
@@ -116,14 +121,32 @@ class FakeOps:
             slot = torch.arange(idx.shape[1], device=idx.device)
             valid &= slot[None, :] < topk_length.long()[:, None]
         safe = idx.clamp(0, max(rows - 1, 0))
-        weight = (torch.arange(idx.shape[1], dtype=FP64, device=idx.device) + 1)[None, :] * valid
+        weight = (torch.arange(idx.shape[1], dtype=FP64, device=idx.device) + 1)[
+            None, :
+        ] * valid
         latent = (kv_latent.to(FP64)[safe] * weight[..., None]).sum(1)
         rope = (k_rope.to(FP64)[safe] * weight[..., None]).sum(1)
         return valid, safe, latent, rope, valid.sum(-1).to(FP64)
 
+    @staticmethod
+    def derived_lengths(kv_latent, indices) -> torch.Tensor:
+        """int32 ``[T]``: the row lengths the forward kernel derives (last valid slot + 1 under ``0 <= idx < rows``,
+        0 if none)."""
+        rows = int(kv_latent.shape[0])
+        idx = indices.long()
+        valid = (idx >= 0) & (idx < rows)
+        slot = torch.arange(1, idx.shape[1] + 1, device=idx.device)
+        return (valid.long() * slot[None, :]).amax(1).to(torch.int32)
+
     def forward(self, q_latent, q_rope, kv_latent, k_rope, indices, **options):
-        self._forward_signature.bind(q_latent, q_rope, kv_latent, k_rope, indices, **options)
+        self._forward_signature.bind(
+            q_latent, q_rope, kv_latent, k_rope, indices, **options
+        )
         topk_length = options.get("topk_length")
+        if options.get("derive_topk_length"):
+            # as the kernel: the derived lengths go into the caller's vector (its contents are ignored on entry),
+            # without an autograd version bump (``.data``); they cut no valid slot
+            topk_length.data.copy_(self.derived_lengths(kv_latent, indices))
         scale = options.get("softmax_scale")
         _, _, G, Q, n = self._slots(kv_latent, k_rope, indices, topk_length)
         ql, qr = q_latent.to(FP64), q_rope.to(FP64)
@@ -178,9 +201,18 @@ class FakeOps:
             **options,
         )
         acc = options.get("dkv_acc")
-        if acc is None or acc.dtype != FP32 or acc.shape[0] < kv_latent.shape[0] or acc.shape[1] < D_QK:
-            raise ValueError("the fake backward takes an FP32 dkv_acc [>= key rows, >= 576]")
-        valid, safe, G, Q, n = self._slots(kv_latent, k_rope, indices, options.get("topk_length"))
+        if (
+            acc is None
+            or acc.dtype != FP32
+            or acc.shape[0] < kv_latent.shape[0]
+            or acc.shape[1] < D_QK
+        ):
+            raise ValueError(
+                "the fake backward takes an FP32 dkv_acc [>= key rows, >= 576]"
+            )
+        valid, safe, G, Q, n = self._slots(
+            kv_latent, k_rope, indices, options.get("topk_length")
+        )
         ql, qr, d = q_latent.to(FP64), q_rope.to(FP64), dout.to(FP64)
         base = d + out.to(FP64)
         if o_lo is not None:
@@ -290,7 +322,9 @@ class PlainFake(torch.autograd.Function):
             softmax_scale=softmax_scale,
             **_mode_forward(ops.mode, with_o_lo),
         )
-        fctx.save_for_backward(q_latent, q_rope, kv, indices, topk_length, out, lse, o_lo)
+        fctx.save_for_backward(
+            q_latent, q_rope, kv, indices, topk_length, out, lse, o_lo
+        )
         fctx.ops, fctx.options = ops, options
         fctx.mark_non_differentiable(lse)
         return out, lse
@@ -326,20 +360,22 @@ class PlainFake(torch.autograd.Function):
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def small_ints(shape, low: int, high: int, gen: torch.Generator, dtype: torch.dtype) -> torch.Tensor:
+def small_ints(
+    shape, low: int, high: int, gen: torch.Generator, dtype: torch.dtype
+) -> torch.Tensor:
     """Integers in ``[low, high]`` (exact in every dtype used here)."""
     return torch.randint(low, high + 1, tuple(shape), generator=gen).to(dtype)
 
 
 def draw_indices(S: int, K: int, gen: torch.Generator) -> torch.Tensor:
     """int32 ``[S, K]`` global positions: row ``p`` holds up to ``K - 2`` distinct causal positions ``<= p``, then
-    empty or out-of-range slots (``-1``, ``-3``, ``S``, ``S + 5``) and, when one exists, one non-causal position in
-    ``(p, S)``, in a random slot order."""
+    empty or out-of-range slots (``-1``, ``S``, ``S + 5``: the documented empty slots) and, when one exists, one
+    non-causal position in ``(p, S)``, in a random slot order."""
     rows = []
     for p in range(S):
         n = min(p + 1, K - 2)
         row = torch.randperm(p + 1, generator=gen)[:n].tolist()
-        specials = [-1, S, -3, S + 5]
+        specials = [-1, S, S + 5]
         if p + 1 < S:
             specials.insert(0, int(torch.randint(p + 1, S, (1,), generator=gen)))
         row += [specials[i % len(specials)] for i in range(K - n)]
@@ -348,15 +384,21 @@ def draw_indices(S: int, K: int, gen: torch.Generator) -> torch.Tensor:
     return torch.tensor(rows, dtype=torch.int32)
 
 
-def reference_indices(indices: torch.Tensor, layout: str, tokens_per_rank: int) -> torch.Tensor:
+def reference_indices(
+    indices: torch.Tensor, layout: str, tokens_per_rank: int
+) -> torch.Tensor:
     """The indices the unpartitioned reference runs with: under ``"contiguous"``, a position at or past ``(r + 1) T``
     in a query row of rank ``r`` is an empty slot (the rank's kernels see only that prefix); ``"zigzag"`` keeps every
     position (all ``S`` rows are visible)."""
     if layout != "contiguous":
         return indices.clone()
     S = int(indices.shape[0])
-    limit = (torch.arange(S, dtype=torch.int64) // tokens_per_rank + 1) * tokens_per_rank
-    return torch.where(indices.long() >= limit[:, None], -1, indices.long()).to(torch.int32)
+    limit = (
+        torch.arange(S, dtype=torch.int64) // tokens_per_rank + 1
+    ) * tokens_per_rank
+    return torch.where(indices.long() >= limit[:, None], -1, indices.long()).to(
+        torch.int32
+    )
 
 
 @dataclass
@@ -372,7 +414,9 @@ class AttentionProblem:
     index_k: torch.Tensor  # BF16 [S, index_dim]
 
 
-def draw_attention_problem(S: int, heads: int, K: int, seed: int, index_dim: int = 8) -> AttentionProblem:
+def draw_attention_problem(
+    S: int, heads: int, K: int, seed: int, index_dim: int = 8
+) -> AttentionProblem:
     gen = torch.Generator().manual_seed(seed)
     return AttentionProblem(
         q_latent=small_ints((S, heads, D_LATENT), -4, 4, gen, BF16),
@@ -434,7 +478,9 @@ def layer_forward(
     (``kv_rows``, ``token`` -- the handle's token before the attention consumes it --, ``q_head``, ``q_latent``,
     ``q_rope``, ``gate``, ``out``)."""
     if query_first not in ("none", "head", "all"):
-        raise ValueError(f"query_first must be 'none', 'head' or 'all', got {query_first!r}")
+        raise ValueError(
+            f"query_first must be 'none', 'head' or 'all', got {query_first!r}"
+        )
     T, H = int(x.shape[0]), layer.heads
 
     def cast(q):
@@ -486,7 +532,9 @@ def plain_layers(
     for layer, idx in zip(layers, indices, strict=True):
 
         def attend(q_latent, q_rope, kv_rows, gate, idx=idx):
-            out, _ = PlainFake.apply(q_latent, q_rope, kv_rows, idx, None, ops, (softmax_scale, with_o_lo))
+            out, _ = PlainFake.apply(
+                q_latent, q_rope, kv_rows, idx, None, ops, (softmax_scale, with_o_lo)
+            )
             return out
 
         x = layer_forward(layer, x, kv_dtype, lambda kv_rows: kv_rows, attend)

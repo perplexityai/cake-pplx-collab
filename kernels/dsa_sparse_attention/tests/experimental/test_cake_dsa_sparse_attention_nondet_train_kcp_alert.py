@@ -39,13 +39,24 @@ MODE = "nondet"
 TARGET = "tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_gpu_cases:nondet_alert_ranks"
 WORLD_SIZES = (2, 4)
 TIMEOUT = 900.0
-PAYLOAD = {"layouts": ["contiguous", "zigzag"], "tokens_per_rank": 256, "heads": 64, "topk": 256}
+PAYLOAD = {
+    "layouts": ["contiguous", "zigzag"],
+    "tokens_per_rank": 256,
+    "heads": 64,
+    "topk": 256,
+}
 
 
 @pytest.mark.parametrize("world_size", WORLD_SIZES)
 def test_deterministic_algorithms_refuse_the_backward(world_size) -> None:
     require_gpus(world_size, MODE)
     payload = dict(PAYLOAD, seed=20261510 + world_size)
-    results = rank_results(run_ranks(TARGET, world_size, payload, backend="nccl", timeout=TIMEOUT))
-    failures = [f"rank {rank}: {message}" for rank, result in enumerate(results) for message in result["failures"]]
+    results = rank_results(
+        run_ranks(TARGET, world_size, payload, backend="nccl", timeout=TIMEOUT)
+    )
+    failures = [
+        f"rank {rank}: {message}"
+        for rank, result in enumerate(results)
+        for message in result["failures"]
+    ]
     assert not failures, "\n".join(failures)

@@ -197,15 +197,21 @@ class Collectives:
 def step_names(ctx: Any, *, recompute: bool = False) -> list[str]:
     """The collectives of one call's forward and backward, in issue order (``recompute``: the forward's gathers twice,
     as under an activation checkpoint)."""
-    gathers = (["all_gather_index_keys"] if ctx.index_key_dim else []) + ["all_gather_kv"]
+    gathers = (["all_gather_index_keys"] if ctx.index_key_dim else []) + [
+        "all_gather_kv"
+    ]
     names = gathers * (2 if recompute else 1)
     if ctx.kv_backward == "regather":
         names.append("all_gather_kv_backward")
-    names.append("reduce_scatter_dkv" if ctx.dkv_reduce == "reduce_scatter" else "all_to_all_dkv")
+    names.append(
+        "reduce_scatter_dkv" if ctx.dkv_reduce == "reduce_scatter" else "all_to_all_dkv"
+    )
     return names
 
 
-def check_collectives(a: KcpApi, ctx: Any, calls: Sequence[Call], rank: int, label: str) -> list[str]:
+def check_collectives(
+    a: KcpApi, ctx: Any, calls: Sequence[Call], rank: int, label: str
+) -> list[str]:
     """The calls of one step are :func:`step_names` in order and their bytes are ``..._comm_bytes(ctx)``."""
     names = step_names(ctx)
     kinds = [call.kind for call in calls]
@@ -214,7 +220,10 @@ def check_collectives(a: KcpApi, ctx: Any, calls: Sequence[Call], rank: int, lab
     measured: dict[str, dict[str, int]] = {}
     for name, call in zip(names, calls, strict=True):
         measured[name] = call.logical(rank, ctx.world_size)
-    measured["total"] = {key: sum(entry[key] for entry in measured.values()) for key in ("send", "receive")}
+    measured["total"] = {
+        key: sum(entry[key] for entry in measured.values())
+        for key in ("send", "receive")
+    }
     expected = a.comm_bytes(ctx)
     if measured != expected:
         return [f"{label}: collective bytes {measured}, ..._comm_bytes {expected}"]
@@ -238,7 +247,11 @@ def check_buffers(
     ws = a.workspace_bytes(ctx, topk=int(indices.shape[1]), kv_dtype=kv_dtype)
     failures = []
     if kv_rows_ptr is not None:
-        row_gathers = [call for call in calls if call.kind == "all_gather" and call.in_bytes == T * ROW_BF16]
+        row_gathers = [
+            call
+            for call in calls
+            if call.kind == "all_gather" and call.in_bytes == T * ROW_BF16
+        ]
         if not row_gathers:
             failures.append(f"{label}: no key-row all-gather recorded")
         else:
@@ -246,11 +259,15 @@ def check_buffers(
             if copied != (kv_dtype == FP32):
                 failures.append(f"{label}: send copy {copied} for {kv_dtype} key rows")
             if ws["send_rows"] != (T * ROW_BF16 if copied else 0):
-                failures.append(f"{label}: send_rows {ws['send_rows']}, the engine copied the rows: {copied}")
+                failures.append(
+                    f"{label}: send_rows {ws['send_rows']}, the engine copied the rows: {copied}"
+                )
     forward = [r for r in records if r["kind"] == "forward"]
     backward = [r for r in records if r["kind"] == "backward"]
     if len(forward) != 1 or len(backward) != 1:
-        return [f"{label}: {len(forward)} forward and {len(backward)} backward calls of the kernels, expected 1 each"]
+        return [
+            f"{label}: {len(forward)} forward and {len(backward)} backward calls of the kernels, expected 1 each"
+        ]
     (fwd,), (bwd,) = forward, backward
     expect = {
         "forward key rows": (fwd["kv_bytes"], ws["gathered_kv"]),
@@ -269,13 +286,21 @@ def check_buffers(
         failures.append(f"{label}: {len(reductions)} reductions, expected 1")
     if ctx.layout == "zigzag":
         if fwd["indices_ptr"] == indices.data_ptr():
-            failures.append(f"{label}: zigzag kernels got the caller's positions, not the mapped rows")
+            failures.append(
+                f"{label}: zigzag kernels got the caller's positions, not the mapped rows"
+            )
         expect["mapped indices"] = (fwd["indices_bytes"], ws["mapped_indices"])
     else:
         if fwd["indices_ptr"] != indices.data_ptr():
-            failures.append(f"{label}: contiguous kernels did not get the caller's positions")
+            failures.append(
+                f"{label}: contiguous kernels did not get the caller's positions"
+            )
         expect["mapped indices"] = (ws["mapped_indices"], 0)
-    failures += [f"{label}: {what} {got}, expected {want}" for what, (got, want) in expect.items() if got != want]
+    failures += [
+        f"{label}: {what} {got}, expected {want}"
+        for what, (got, want) in expect.items()
+        if got != want
+    ]
     return failures
 
 
@@ -320,10 +345,14 @@ def attention_step(
         keys = handle.index_keys(wait_all=call_index_keys)
         found["index_keys"] = keys
         found["index_keys_again"] = handle.index_keys() is keys
+        # the second call (default wait_all=True) waits every gather, also after a first wait_all=False call
+        found["gathers_waited"] = handle._index_work is None and handle._kv_work is None
     if grad:
         out, lse = a.attention(ql, qr, handle, idx, return_lse=True, **options)
         out.backward(dout)
-        found.update(out=out.detach(), lse=lse, dq_latent=ql.grad, dq_rope=qr.grad, dkv=kv.grad)
+        found.update(
+            out=out.detach(), lse=lse, dq_latent=ql.grad, dq_rope=qr.grad, dkv=kv.grad
+        )
     else:
         out, lse, saved = a.forward(ql, qr, handle, idx, **options)
         dq_latent, dq_rope, pending = a.backward_start(dout, saved)
@@ -341,7 +370,9 @@ def attention_step(
     return found
 
 
-def expected_step(ref: dict, pos: torch.Tensor, form: str, kv_dtype: torch.dtype) -> dict[str, torch.Tensor]:
+def expected_step(
+    ref: dict, pos: torch.Tensor, form: str, kv_dtype: torch.dtype
+) -> dict[str, torch.Tensor]:
     dkv = ref["dkv"][pos]
     return {
         "out": ref["out"][pos],
@@ -353,7 +384,11 @@ def expected_step(ref: dict, pos: torch.Tensor, form: str, kv_dtype: torch.dtype
 
 
 def compare(found: dict, want: dict, label: str) -> list[str]:
-    return [f"{label}: {message}" for name in want if (message := same_bits(name, found[name], want[name]))]
+    return [
+        f"{label}: {message}"
+        for name in want
+        if (message := same_bits(name, found[name], want[name]))
+    ]
 
 
 def pick(want: dict, *names: str) -> dict:
@@ -396,13 +431,19 @@ def _context(a: KcpApi, rank: int, ops: FakeOps, **options) -> Any:
 
 def _attention(a: KcpApi, rank: int, world_size: int) -> list[str]:
     failures: list[str] = []
-    problem = draw_attention_problem(world_size * T, HEADS, TOPK, SEED + world_size, INDEX_DIM)
+    problem = draw_attention_problem(
+        world_size * T, HEADS, TOPK, SEED + world_size, INDEX_DIM
+    )
     ops = FakeOps(a.mode, a.single_rank)
     refs: dict[tuple, dict] = {}
-    combos = itertools.product(LAYOUTS, KV_BACKWARDS, a.reduces, (True, False), DTYPES, FORMS)
+    combos = itertools.product(
+        LAYOUTS, KV_BACKWARDS, a.reduces, (True, False), DTYPES, FORMS
+    )
     for n, (layout, kv_backward, reduce, overlap, dtype, form) in enumerate(combos):
         name, lengths, scale, with_o_lo = VARIANTS[n % len(VARIANTS)]
-        label = f"{layout}/{kv_backward}/{reduce}/overlap={overlap}/{dtype}/{form}/{name}"
+        label = (
+            f"{layout}/{kv_backward}/{reduce}/overlap={overlap}/{dtype}/{form}/{name}"
+        )
         key = (layout, name)
         if key not in refs:
             refs[key] = _reference(
@@ -438,7 +479,9 @@ def _attention(a: KcpApi, rank: int, world_size: int) -> list[str]:
                 softmax_scale=scale,
                 with_o_lo=with_o_lo,
             )
-        failures += compare(found, expected_step(refs[key], pos, form, DTYPES[dtype]), label)
+        failures += compare(
+            found, expected_step(refs[key], pos, form, DTYPES[dtype]), label
+        )
         failures += check_collectives(a, ctx, recorded.calls, rank, label)
         failures += check_buffers(
             a,
@@ -451,15 +494,21 @@ def _attention(a: KcpApi, rank: int, world_size: int) -> list[str]:
             kv_rows_ptr=found["kv_rows_ptr"],
         )
         if not found["handle"].consumed:
-            failures.append(f"{label}: the handle is not consumed after the attention call")
+            failures.append(
+                f"{label}: the handle is not consumed after the attention call"
+            )
     return failures
 
 
 def _index_keys(a: KcpApi, rank: int, world_size: int) -> list[str]:
     failures: list[str] = []
-    problem = draw_attention_problem(world_size * T, HEADS, TOPK, SEED + 100 + world_size, INDEX_DIM)
+    problem = draw_attention_problem(
+        world_size * T, HEADS, TOPK, SEED + 100 + world_size, INDEX_DIM
+    )
     ops = FakeOps(a.mode, a.single_rank)
-    for layout, form, wait_all in itertools.product(LAYOUTS, FORMS, (True, False, None)):
+    for layout, form, wait_all in itertools.product(
+        LAYOUTS, FORMS, (True, False, None)
+    ):
         label = f"{layout}/{form}/wait_all={wait_all}"
         ref = _reference(
             problem,
@@ -470,7 +519,9 @@ def _index_keys(a: KcpApi, rank: int, world_size: int) -> list[str]:
             mode=a.mode,
             real=a.single_rank,
         )
-        ctx = _context(a, rank, ops, layout=layout, index_key_dim=INDEX_DIM, debug_sequence=True)
+        ctx = _context(
+            a, rank, ops, layout=layout, index_key_dim=INDEX_DIM, debug_sequence=True
+        )
         pos = a.local_positions(ctx)
         with Collectives() as recorded:
             found = attention_step(
@@ -487,15 +538,25 @@ def _index_keys(a: KcpApi, rank: int, world_size: int) -> list[str]:
         failures += check_collectives(a, ctx, recorded.calls, rank, label)
         gathers = [call for call in recorded.calls if call.kind == "all_gather"]
         if [call.in_bytes for call in gathers[:2]] != [T * INDEX_DIM * 2, T * ROW_BF16]:
-            failures.append(f"{label}: gathers {[c.in_bytes for c in gathers]}: not the indexer keys, then the rows")
+            failures.append(
+                f"{label}: gathers {[c.in_bytes for c in gathers]}: not the indexer keys, then the rows"
+            )
         if wait_all is not None:
             if message := same_bits("index_keys", found["index_keys"], problem.index_k):
                 failures.append(f"{label}: {message}")
             if not found["index_keys_again"]:
-                failures.append(f"{label}: a second index_keys() call returned another tensor")
+                failures.append(
+                    f"{label}: a second index_keys() call returned another tensor"
+                )
+            if not found["gathers_waited"]:
+                failures.append(
+                    f"{label}: a second index_keys() call (wait_all=True) left a gather unwaited"
+                )
         try:
             found["handle"].index_keys()
-            failures.append(f"{label}: index_keys() after the attention call did not raise")
+            failures.append(
+                f"{label}: index_keys() after the attention call did not raise"
+            )
         except RuntimeError:
             pass
         if found["index_k_grad"] is not None:
@@ -539,7 +600,9 @@ def _kcp_stack(
             def attend(q_latent, q_rope, handle, gate, idx=idx):
                 return a.attention(q_latent, q_rope, handle, idx, overlap_with=(gate,))
 
-            x = layer_forward(layer, x, kv_dtype, lambda kv_rows: a.start(kv_rows, ctx), attend)
+            x = layer_forward(
+                layer, x, kv_dtype, lambda kv_rows: a.start(kv_rows, ctx), attend
+            )
         return x
 
     return stack
@@ -590,13 +653,21 @@ def _layers(a: KcpApi, rank: int, world_size: int) -> list[str]:
                 kv_dtype,
             )
             a.backend._WARNED.clear()
-            xs = [inputs[b][pos].clone().requires_grad_() for b in range(scenario.micro_batches)]
+            xs = [
+                inputs[b][pos].clone().requires_grad_()
+                for b in range(scenario.micro_batches)
+            ]
             with (
                 Collectives() as recorded,
                 warnings.catch_warnings(record=True) as caught,
             ):
                 warnings.simplefilter("always")
-                ys = [checkpoint(stack, x, use_reentrant=False) if scenario.checkpointed else stack(x) for x in xs]
+                ys = [
+                    checkpoint(stack, x, use_reentrant=False)
+                    if scenario.checkpointed
+                    else stack(x)
+                    for x in xs
+                ]
                 sum((y * weights[b][pos]).sum() for b, y in enumerate(ys)).backward()
             for b, (x, y) in enumerate(zip(xs, ys, strict=True)):
                 want_y, want_dx = reference(scenario.layers, kv_dtype, b)
@@ -609,20 +680,32 @@ def _layers(a: KcpApi, rank: int, world_size: int) -> list[str]:
                     if message
                 ]
             calls = scenario.layers * scenario.micro_batches
-            gathers = calls * ((2 if scenario.checkpointed else 1) + (scenario.kv_backward == "regather"))
-            if recorded.count("all_gather") != gathers or len(recorded.calls) - gathers != calls:
+            gathers = calls * (
+                (2 if scenario.checkpointed else 1)
+                + (scenario.kv_backward == "regather")
+            )
+            if (
+                recorded.count("all_gather") != gathers
+                or len(recorded.calls) - gathers != calls
+            ):
                 failures.append(
                     f"{label}: collectives {recorded.kinds()}, expected {gathers} gathers, {calls} reductions"
                 )
-            messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+            messages = [
+                str(w.message) for w in caught if issubclass(w.category, UserWarning)
+            ]
             twice = [m for m in messages if "gathers the key rows twice" in m]
             if scenario.checkpointed and scenario.kv_backward == "regather":
                 if len(twice) != 1:
-                    failures.append(f"{label}: {len(twice)} regather-under-recompute notices, expected 1: {messages}")
+                    failures.append(
+                        f"{label}: {len(twice)} regather-under-recompute notices, expected 1: {messages}"
+                    )
             elif twice:
                 failures.append(f"{label}: unexpected regather notice: {twice}")
             if any("were created before" in m for m in messages):
-                failures.append(f"{label}: creation-order warning in the documented order: {messages}")
+                failures.append(
+                    f"{label}: creation-order warning in the documented order: {messages}"
+                )
     return failures
 
 
@@ -638,7 +721,9 @@ def _ancestors(node: Any) -> set:
     return seen
 
 
-def install_probes(parts: dict, log: list, on_query: Optional[Callable[[str], None]] = None) -> dict:
+def install_probes(
+    parts: dict, log: list, on_query: Optional[Callable[[str], None]] = None
+) -> dict:
     """Node prehooks that append a label to ``log`` when the attention node, the start node, the key-path node
     (the producer of ``kv_rows``) and every query-path node (reachable from ``q_latent``, ``q_rope`` and ``gate``,
     not from the start node) run; returns ``{"attention", "start", "kv", "query": [...]}`` labels.  ``on_query(label)``
@@ -676,10 +761,16 @@ def install_probes(parts: dict, log: list, on_query: Optional[Callable[[str], No
     return labels
 
 
-def check_order(log: Sequence[str], labels: dict, label: str, *, marker: Optional[str] = None) -> list[str]:
+def check_order(
+    log: Sequence[str], labels: dict, label: str, *, marker: Optional[str] = None
+) -> list[str]:
     """The attention node first, (``marker``, the reduction issue, next), then every query-path node, then the start
     node, then the key path."""
-    missing = [x for x in [labels["attention"], labels["start"], labels["kv"], *labels["query"]] if x not in log]
+    missing = [
+        x
+        for x in [labels["attention"], labels["start"], labels["kv"], *labels["query"]]
+        if x not in log
+    ]
     if marker is not None and marker not in log:
         missing.append(marker)
     if missing or not labels["query"]:
@@ -687,7 +778,11 @@ def check_order(log: Sequence[str], labels: dict, label: str, *, marker: Optiona
     at = {x: log.index(x) for x in log}
     query = [at[x] for x in labels["query"]]
     chain = [at[labels["attention"]]] + ([at[marker]] if marker is not None else [])
-    if not (max(chain) < min(query) and max(query) < at[labels["start"]] < at[labels["kv"]] and chain == sorted(chain)):
+    if not (
+        max(chain) < min(query)
+        and max(query) < at[labels["start"]] < at[labels["kv"]]
+        and chain == sorted(chain)
+    ):
         return [f"{label}: backward order {list(log)}"]
     return []
 
@@ -701,7 +796,9 @@ def _order(a: KcpApi, rank: int, world_size: int) -> list[str]:
     w_full = small_ints((S, WIDTH), -1, 1, gen, FP64)
     idx_full = draw_indices(S, TOPK, gen)
     ops = FakeOps(a.mode, a.single_rank)
-    for layout, scenario in itertools.product(LAYOUTS, ("documented", "query_first", "head_first", "gate_first")):
+    for layout, scenario in itertools.product(
+        LAYOUTS, ("documented", "query_first", "head_first", "gate_first")
+    ):
         label = f"{layout}/{scenario}"
         ctx = _context(a, rank, ops, layout=layout, debug_order=True)
         pos = a.local_positions(ctx)
@@ -716,14 +813,20 @@ def _order(a: KcpApi, rank: int, world_size: int) -> list[str]:
                 x,
                 FP32,
                 lambda kv_rows: a.start(kv_rows, ctx),
-                lambda ql, qr, handle, gate: a.attention(ql, qr, handle, idx, overlap_with=(gate,)),
-                query_first={"query_first": "all", "head_first": "head"}.get(scenario, "none"),
+                lambda ql, qr, handle, gate: a.attention(
+                    ql, qr, handle, idx, overlap_with=(gate,)
+                ),
+                query_first={"query_first": "all", "head_first": "head"}.get(
+                    scenario, "none"
+                ),
                 gate_first=scenario == "gate_first",
                 parts=parts,
             )
         labels = install_probes(parts, log)
         (y * w_full[pos]).sum().backward()
-        warned = " ".join(str(w.message) for w in caught if "were created before" in str(w.message))
+        warned = " ".join(
+            str(w.message) for w in caught if "were created before" in str(w.message)
+        )
         records = ctx.order_records()
         names = {x.partition(":")[2] for x in labels["query"]}
         if scenario == "documented":
@@ -734,13 +837,23 @@ def _order(a: KcpApi, rank: int, world_size: int) -> list[str]:
                 failures.append(f"{label}: order_records() {records}, expected [[]]")
             continue
         if len(records) != 1 or not records[0] or not set(records[0]) <= names:
-            failures.append(f"{label}: order_records() {records}: expected the late query-path nodes of {names}")
-        if scenario == "query_first" and not ("q_latent" in warned and "q_rope" in warned):
-            failures.append(f"{label}: no creation-order warning naming q_latent and q_rope: {warned!r}")
+            failures.append(
+                f"{label}: order_records() {records}: expected the late query-path nodes of {names}"
+            )
+        if scenario == "query_first" and not (
+            "q_latent" in warned and "q_rope" in warned
+        ):
+            failures.append(
+                f"{label}: no creation-order warning naming q_latent and q_rope: {warned!r}"
+            )
         if scenario == "gate_first" and "overlap_with[0]" not in warned:
-            failures.append(f"{label}: no creation-order warning naming overlap_with[0]: {warned!r}")
+            failures.append(
+                f"{label}: no creation-order warning naming overlap_with[0]: {warned!r}"
+            )
         if scenario == "head_first" and records and "MmBackward0" not in records[0]:
-            failures.append(f"{label}: the query GEMM is not among the late nodes {records}")
+            failures.append(
+                f"{label}: the query GEMM is not among the late nodes {records}"
+            )
     return failures
 
 
@@ -777,14 +890,22 @@ def _materialize(a: KcpApi, rank: int, world_size: int) -> list[str]:
     finally:
         for role, cls in classes.items():
             setattr(cls, "backward", originals[role])
-    if len(seen["start"]) != 2 * len(LAYOUTS) or len(seen["attention"]) != 2 * len(LAYOUTS):
-        failures.append(f"backward calls {seen}: expected {2 * len(LAYOUTS)} of each node")
+    if len(seen["start"]) != 2 * len(LAYOUTS) or len(seen["attention"]) != 2 * len(
+        LAYOUTS
+    ):
+        failures.append(
+            f"backward calls {seen}: expected {2 * len(LAYOUTS)} of each node"
+        )
     for record in seen["start"]:
         if len(record) != 1 or record[0] not in (None, (0,)):
-            failures.append(f"the start node's backward received {record}: expected one None or 0-element gradient")
+            failures.append(
+                f"the start node's backward received {record}: expected one None or 0-element gradient"
+            )
     for record in seen["attention"]:
         if len(record) != 2 or record[0] != (T, HEADS, 512) or record[1] is not None:
-            failures.append(f"the attention node's backward received {record}: expected (dout, None)")
+            failures.append(
+                f"the attention node's backward received {record}: expected (dout, None)"
+            )
     return failures
 
 
@@ -803,7 +924,9 @@ def _partial(a: KcpApi, rank: int, world_size: int) -> list[str]:
             mode=a.mode,
             real=a.single_rank,
         )
-        ctx = _context(a, rank, ops, layout=layout, kv_backward=kv_backward, debug_sequence=True)
+        ctx = _context(
+            a, rank, ops, layout=layout, kv_backward=kv_backward, debug_sequence=True
+        )
         pos = a.local_positions(ctx)
         want = expected_step(ref, pos, "autograd", FP32)
         idx, dout = problem.indices[pos].contiguous(), problem.dout[pos].contiguous()
@@ -822,14 +945,20 @@ def _partial(a: KcpApi, rank: int, world_size: int) -> list[str]:
             out = a.attention(ql, qr, a.start(kv, ctx), idx)
             (dq_latent,) = torch.autograd.grad(out, [ql], dout)
         if recorded.kinds() != gathers:
-            failures.append(f"{label}/queries only: collectives {recorded.kinds()}, expected {gathers}")
-        failures += compare({"dq_latent": dq_latent}, pick(want, "dq_latent"), f"{label}/queries only")
+            failures.append(
+                f"{label}/queries only: collectives {recorded.kinds()}, expected {gathers}"
+            )
+        failures += compare(
+            {"dq_latent": dq_latent}, pick(want, "dq_latent"), f"{label}/queries only"
+        )
         # the key rows only
         ql, qr, kv = leaves()
         with Collectives() as recorded:
             out = a.attention(ql, qr, a.start(kv, ctx), idx)
             (dkv,) = torch.autograd.grad(out, [kv], dout)
-        failures += check_collectives(a, ctx, recorded.calls, rank, f"{label}/key rows only")
+        failures += check_collectives(
+            a, ctx, recorded.calls, rank, f"{label}/key rows only"
+        )
         failures += compare({"dkv": dkv}, pick(want, "dkv"), f"{label}/key rows only")
         # key rows without requires_grad: no reduction
         ql, qr, kv = leaves(kv_grad=False)
@@ -839,7 +968,9 @@ def _partial(a: KcpApi, rank: int, world_size: int) -> list[str]:
         if recorded.count("reduce_scatter") + recorded.count("all_to_all"):
             failures.append(f"{label}/no key gradient: collectives {recorded.kinds()}")
         failures += compare(
-            {"dq_latent": ql.grad, "dq_rope": qr.grad}, pick(want, "dq_latent", "dq_rope"), f"{label}/no key gradient"
+            {"dq_latent": ql.grad, "dq_rope": qr.grad},
+            pick(want, "dq_latent", "dq_rope"),
+            f"{label}/no key gradient",
         )
         # a retained graph, backward twice
         ql, qr, kv = leaves()
@@ -861,7 +992,9 @@ def _partial(a: KcpApi, rank: int, world_size: int) -> list[str]:
         failures += compare(second, grads, f"{label}/retained graph, second backward")
         expected_replays = 1 if a.mode == "det" else 0
         if len(replays) != expected_replays or not all(r["replay"] for r in replays):
-            failures.append(f"{label}/retained graph: {replays} forward replays, expected {expected_replays}")
+            failures.append(
+                f"{label}/retained graph: {replays} forward replays, expected {expected_replays}"
+            )
     return failures
 
 
@@ -871,7 +1004,9 @@ def _sequence(a: KcpApi, rank: int, world_size: int) -> list[str]:
     problem = draw_attention_problem(world_size * T, HEADS, TOPK, SEED + 600, INDEX_DIM)
     ops = FakeOps(a.mode, a.single_rank)
     dim = INDEX_DIM if rank == 0 else 0
-    ctx = _context(a, rank, ops, layout="contiguous", index_key_dim=dim, debug_sequence=True)
+    ctx = _context(
+        a, rank, ops, layout="contiguous", index_key_dim=dim, debug_sequence=True
+    )
     pos = a.local_positions(ctx)
     index_k = problem.index_k[pos].contiguous() if dim else None
     try:
@@ -903,7 +1038,9 @@ def gloo_probe(world_size: int) -> Optional[str]:
         gathered = torch.empty(2 * world_size, 3, dtype=BF16)
         dist.all_gather_into_tensor(gathered, mine, async_op=True).wait()
         received = torch.empty(2, 3)
-        dist.reduce_scatter_tensor(received, torch.ones(2 * world_size, 3), async_op=True).wait()
+        dist.reduce_scatter_tensor(
+            received, torch.ones(2 * world_size, 3), async_op=True
+        ).wait()
         out = torch.empty(world_size, 3)
         dist.all_to_all_single(
             out,
@@ -913,10 +1050,21 @@ def gloo_probe(world_size: int) -> Optional[str]:
             async_op=True,
         ).wait()
     except (RuntimeError, NotImplementedError, ValueError) as error:
-        return f"gloo in this torch build cannot run the engine's CPU collectives: {error}"
-    want = torch.arange(1, world_size + 1).to(BF16).repeat_interleave(2)[:, None].expand(-1, 3)
-    if not torch.equal(gathered, want) or not torch.equal(received, torch.full((2, 3), float(world_size))):
-        raise AssertionError(f"gloo returned wrong values: {gathered.tolist()} / {received.tolist()}")
+        return (
+            f"gloo in this torch build cannot run the engine's CPU collectives: {error}"
+        )
+    want = (
+        torch.arange(1, world_size + 1)
+        .to(BF16)
+        .repeat_interleave(2)[:, None]
+        .expand(-1, 3)
+    )
+    if not torch.equal(gathered, want) or not torch.equal(
+        received, torch.full((2, 3), float(world_size))
+    ):
+        raise AssertionError(
+            f"gloo returned wrong values: {gathered.tolist()} / {received.tolist()}"
+        )
     return None
 
 
