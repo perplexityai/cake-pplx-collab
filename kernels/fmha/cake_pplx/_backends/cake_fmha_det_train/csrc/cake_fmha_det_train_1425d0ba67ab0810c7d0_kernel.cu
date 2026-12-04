@@ -213,8 +213,8 @@ kernel_cake_fmha_det_train_1425d0ba67ab0810c7d0(float* __restrict__ dQ_part, int
                 long long plane_floats = (long long)(num_bh * num_m_blocks) * 16384ll;
                 int row64 = tid % 64;
                 unsigned int piece = (unsigned int)((tid / 64 * 1024 + row64 * 4) * 4);
-                float acc[16] = {-0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0};
-                float plane[16];
+                alignas(8) float acc[16] = {-0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0};
+                alignas(8) float plane[16];
                 unsigned int stage = 0;
                 #pragma unroll 1
                 for (int x = 0; x < num_pairs; x++) {
@@ -245,7 +245,7 @@ kernel_cake_fmha_det_train_1425d0ba67ab0810c7d0(float* __restrict__ dQ_part, int
                 #pragma unroll
                 for (int _ls = 0; _ls < 8; _ls++)
                     mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(acc)[_ls], _scale2_0);
-                unsigned int acc_bf16[8];
+                alignas(8) unsigned int acc_bf16[8];
                 #pragma unroll
                 for (int _lp = 0; _lp < 8; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));
@@ -283,9 +283,9 @@ kernel_cake_fmha_det_train_1425d0ba67ab0810c7d0(float* __restrict__ dQ_part, int
                 asm volatile("cp.async.commit_group;");
                 asm volatile("cp.async.wait_group 0;");
                 asm volatile("barrier.sync 1, 128;" ::: "memory");
-                float acc_1[4];
-                float plane_1[4];
-                unsigned int out_bf16[2];
+                alignas(8) float acc_1[4];
+                alignas(8) float plane_1[4];
+                alignas(8) unsigned int out_bf16[2];
                 #pragma unroll
                 for (int k_1 = 0; k_1 < 8; k_1++) {
                     int fold_row = warp_row + k_1 * 4;

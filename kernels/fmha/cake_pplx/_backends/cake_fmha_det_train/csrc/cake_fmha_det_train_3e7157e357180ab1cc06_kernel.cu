@@ -227,8 +227,8 @@ kernel_cake_fmha_det_train_3e7157e357180ab1cc06(float* __restrict__ dQ_part, int
                 long long plane_floats = (long long)(num_bh * num_m_blocks) * 16384ll;
                 int row64 = tid % 64;
                 unsigned int piece = (unsigned int)((tid / 64 * 512 + row64 * 4) * 4);
-                float acc[8] = {-0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0};
-                float plane[8];
+                alignas(8) float acc[8] = {-0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0, -0.0};
+                alignas(8) float plane[8];
                 unsigned int stage = 0;
                 #pragma unroll 1
                 for (int x = 0; x < num_pairs; x++) {
@@ -253,7 +253,7 @@ kernel_cake_fmha_det_train_3e7157e357180ab1cc06(float* __restrict__ dQ_part, int
                 #pragma unroll
                 for (int _ls = 0; _ls < 4; _ls++)
                     mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(acc)[_ls], _scale2_0);
-                unsigned int acc_bf16[4];
+                alignas(8) unsigned int acc_bf16[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 4; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));

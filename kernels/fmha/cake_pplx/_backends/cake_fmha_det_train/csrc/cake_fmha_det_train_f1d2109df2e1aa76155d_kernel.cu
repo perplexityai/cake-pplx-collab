@@ -79,7 +79,7 @@ kernel_cake_fmha_det_train_f1d2109df2e1aa76155d(__nv_bfloat16* __restrict__ O, _
     for (int row_turn = 0; row_turn < BLOCK_M / 16; row_turn++) {
         int row = row_tile + row_turn * 8 * 2 + warp * 2 + row_in_warp;
         int row_base = ((batch_idx * seqlen_q + row) * num_heads + head_idx) * HEAD_DIM;
-        float _vec_load_0[8];
+        alignas(8) float _vec_load_0[8];
         {
             const uint4* _vptr_0 = reinterpret_cast<const uint4*>(O + row_base + lane_col);
             uint4 _vld_0[1];
@@ -94,7 +94,7 @@ kernel_cake_fmha_det_train_f1d2109df2e1aa76155d(__nv_bfloat16* __restrict__ O, _
                 }
             }
         }
-        float _vec_load_1[8];
+        alignas(8) float _vec_load_1[8];
         {
             const uint4* _vptr_1 = reinterpret_cast<const uint4*>(dO + row_base + lane_col);
             uint4 _vld_1[1];

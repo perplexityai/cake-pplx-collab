@@ -1414,13 +1414,13 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 mbarrier_wait(qo_s_full_addr, _phase_qo_s_full_0);
                 _phase_qo_s_full_0 ^= 1;
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                float qo_s0[32];
+                alignas(8) float qo_s0[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                     : "=f"(qo_s0[0]), "=f"(qo_s0[1]), "=f"(qo_s0[2]), "=f"(qo_s0[3]), "=f"(qo_s0[4]), "=f"(qo_s0[5]), "=f"(qo_s0[6]), "=f"(qo_s0[7]), "=f"(qo_s0[8]), "=f"(qo_s0[9]), "=f"(qo_s0[10]), "=f"(qo_s0[11]), "=f"(qo_s0[12]), "=f"(qo_s0[13]), "=f"(qo_s0[14]), "=f"(qo_s0[15]), "=f"(qo_s0[16]), "=f"(qo_s0[17]), "=f"(qo_s0[18]), "=f"(qo_s0[19]), "=f"(qo_s0[20]), "=f"(qo_s0[21]), "=f"(qo_s0[22]), "=f"(qo_s0[23]), "=f"(qo_s0[24]), "=f"(qo_s0[25]), "=f"(qo_s0[26]), "=f"(qo_s0[27]), "=f"(qo_s0[28]), "=f"(qo_s0[29]), "=f"(qo_s0[30]), "=f"(qo_s0[31])
                     : "r"(taddr + (unsigned int)(qo_wg * 32) + qo_lane));
-                float qo_s1[32];
+                alignas(8) float qo_s1[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -1549,14 +1549,14 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 mbarrier_wait(qo_dp_full_addr, _phase_qo_dp_full_0);
                 _phase_qo_dp_full_0 ^= 1;
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                float qo_d0[32];
+                alignas(8) float qo_d0[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                     : "=f"(qo_d0[0]), "=f"(qo_d0[1]), "=f"(qo_d0[2]), "=f"(qo_d0[3]), "=f"(qo_d0[4]), "=f"(qo_d0[5]), "=f"(qo_d0[6]), "=f"(qo_d0[7]), "=f"(qo_d0[8]), "=f"(qo_d0[9]), "=f"(qo_d0[10]), "=f"(qo_d0[11]), "=f"(qo_d0[12]), "=f"(qo_d0[13]), "=f"(qo_d0[14]), "=f"(qo_d0[15]), "=f"(qo_d0[16]), "=f"(qo_d0[17]), "=f"(qo_d0[18]), "=f"(qo_d0[19]), "=f"(qo_d0[20]), "=f"(qo_d0[21]), "=f"(qo_d0[22]), "=f"(qo_d0[23]), "=f"(qo_d0[24]), "=f"(qo_d0[25]), "=f"(qo_d0[26]), "=f"(qo_d0[27]), "=f"(qo_d0[28]), "=f"(qo_d0[29]), "=f"(qo_d0[30]), "=f"(qo_d0[31])
                     : "r"(taddr + 128 + (unsigned int)(qo_wg * 32) + qo_lane));
                 asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
-                unsigned int qo_ds0[16];
+                alignas(8) unsigned int qo_ds0[16];
                 const float2 _sub2_4 = {qo_dpsum, qo_dpsum};
                 #pragma unroll
                 for (int _ls = 0; _ls < 16; _ls++)
@@ -1576,7 +1576,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     "tcgen05.st.sync.aligned.32x32b.x16.b32"
                     " [%0], {%1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16};"
                     :: "r"(taddr + 384 + (unsigned int)(qo_wg * 16) + qo_lane), "r"(qo_ds0[0]), "r"(qo_ds0[1]), "r"(qo_ds0[2]), "r"(qo_ds0[3]), "r"(qo_ds0[4]), "r"(qo_ds0[5]), "r"(qo_ds0[6]), "r"(qo_ds0[7]), "r"(qo_ds0[8]), "r"(qo_ds0[9]), "r"(qo_ds0[10]), "r"(qo_ds0[11]), "r"(qo_ds0[12]), "r"(qo_ds0[13]), "r"(qo_ds0[14]), "r"(qo_ds0[15]));
-                float qo_d1[32];
+                alignas(8) float qo_d1[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -1588,7 +1588,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 if (elect_sync()) {
                     mbarrier_arrive(qo_dp_empty_addr);
                 }
-                unsigned int qo_ds1[16];
+                alignas(8) unsigned int qo_ds1[16];
                 const float2 _sub2_5 = {qo_dpsum, qo_dpsum};
                 #pragma unroll
                 for (int _ls = 0; _ls < 16; _ls++)
@@ -1616,13 +1616,13 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     mbarrier_wait(qo_s_full_addr, _phase_qo_s_full_0);
                     _phase_qo_s_full_0 ^= 1;
                     asm volatile("tcgen05.fence::after_thread_sync;");
-                    float qo_s0_0[32];
+                    alignas(8) float qo_s0_0[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                         : "=f"(qo_s0_0[0]), "=f"(qo_s0_0[1]), "=f"(qo_s0_0[2]), "=f"(qo_s0_0[3]), "=f"(qo_s0_0[4]), "=f"(qo_s0_0[5]), "=f"(qo_s0_0[6]), "=f"(qo_s0_0[7]), "=f"(qo_s0_0[8]), "=f"(qo_s0_0[9]), "=f"(qo_s0_0[10]), "=f"(qo_s0_0[11]), "=f"(qo_s0_0[12]), "=f"(qo_s0_0[13]), "=f"(qo_s0_0[14]), "=f"(qo_s0_0[15]), "=f"(qo_s0_0[16]), "=f"(qo_s0_0[17]), "=f"(qo_s0_0[18]), "=f"(qo_s0_0[19]), "=f"(qo_s0_0[20]), "=f"(qo_s0_0[21]), "=f"(qo_s0_0[22]), "=f"(qo_s0_0[23]), "=f"(qo_s0_0[24]), "=f"(qo_s0_0[25]), "=f"(qo_s0_0[26]), "=f"(qo_s0_0[27]), "=f"(qo_s0_0[28]), "=f"(qo_s0_0[29]), "=f"(qo_s0_0[30]), "=f"(qo_s0_0[31])
                         : "r"(taddr + (unsigned int)(qo_wg * 32) + qo_lane));
-                    float qo_s1_0[32];
+                    alignas(8) float qo_s1_0[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -1749,14 +1749,14 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     mbarrier_wait(qo_dp_full_addr, _phase_qo_dp_full_0);
                     _phase_qo_dp_full_0 ^= 1;
                     asm volatile("tcgen05.fence::after_thread_sync;");
-                    float qo_d0_0[32];
+                    alignas(8) float qo_d0_0[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                         : "=f"(qo_d0_0[0]), "=f"(qo_d0_0[1]), "=f"(qo_d0_0[2]), "=f"(qo_d0_0[3]), "=f"(qo_d0_0[4]), "=f"(qo_d0_0[5]), "=f"(qo_d0_0[6]), "=f"(qo_d0_0[7]), "=f"(qo_d0_0[8]), "=f"(qo_d0_0[9]), "=f"(qo_d0_0[10]), "=f"(qo_d0_0[11]), "=f"(qo_d0_0[12]), "=f"(qo_d0_0[13]), "=f"(qo_d0_0[14]), "=f"(qo_d0_0[15]), "=f"(qo_d0_0[16]), "=f"(qo_d0_0[17]), "=f"(qo_d0_0[18]), "=f"(qo_d0_0[19]), "=f"(qo_d0_0[20]), "=f"(qo_d0_0[21]), "=f"(qo_d0_0[22]), "=f"(qo_d0_0[23]), "=f"(qo_d0_0[24]), "=f"(qo_d0_0[25]), "=f"(qo_d0_0[26]), "=f"(qo_d0_0[27]), "=f"(qo_d0_0[28]), "=f"(qo_d0_0[29]), "=f"(qo_d0_0[30]), "=f"(qo_d0_0[31])
                         : "r"(taddr + 128 + (unsigned int)(qo_wg * 32) + qo_lane));
                     asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
-                    unsigned int qo_ds0_0[16];
+                    alignas(8) unsigned int qo_ds0_0[16];
                     const float2 _sub2_10 = {qo_dpsum, qo_dpsum};
                     #pragma unroll
                     for (int _ls = 0; _ls < 16; _ls++)
@@ -1776,7 +1776,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                         "tcgen05.st.sync.aligned.32x32b.x16.b32"
                         " [%0], {%1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16};"
                         :: "r"(taddr + 384 + (unsigned int)(qo_wg * 16) + qo_lane), "r"(qo_ds0_0[0]), "r"(qo_ds0_0[1]), "r"(qo_ds0_0[2]), "r"(qo_ds0_0[3]), "r"(qo_ds0_0[4]), "r"(qo_ds0_0[5]), "r"(qo_ds0_0[6]), "r"(qo_ds0_0[7]), "r"(qo_ds0_0[8]), "r"(qo_ds0_0[9]), "r"(qo_ds0_0[10]), "r"(qo_ds0_0[11]), "r"(qo_ds0_0[12]), "r"(qo_ds0_0[13]), "r"(qo_ds0_0[14]), "r"(qo_ds0_0[15]));
-                    float qo_d1_0[32];
+                    alignas(8) float qo_d1_0[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -1788,7 +1788,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     if (elect_sync()) {
                         mbarrier_arrive(qo_dp_empty_addr);
                     }
-                    unsigned int qo_ds1_0[16];
+                    alignas(8) unsigned int qo_ds1_0[16];
                     const float2 _sub2_11 = {qo_dpsum, qo_dpsum};
                     #pragma unroll
                     for (int _ls = 0; _ls < 16; _ls++)
@@ -1833,13 +1833,13 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     mbarrier_wait(s_full_addr, _phase_s_full_0);
                     _phase_s_full_0 ^= 1;
                     asm volatile("tcgen05.fence::after_thread_sync;");
-                    float _tmem_load_0[32];
+                    alignas(8) float _tmem_load_0[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                         : "=f"(_tmem_load_0[0]), "=f"(_tmem_load_0[1]), "=f"(_tmem_load_0[2]), "=f"(_tmem_load_0[3]), "=f"(_tmem_load_0[4]), "=f"(_tmem_load_0[5]), "=f"(_tmem_load_0[6]), "=f"(_tmem_load_0[7]), "=f"(_tmem_load_0[8]), "=f"(_tmem_load_0[9]), "=f"(_tmem_load_0[10]), "=f"(_tmem_load_0[11]), "=f"(_tmem_load_0[12]), "=f"(_tmem_load_0[13]), "=f"(_tmem_load_0[14]), "=f"(_tmem_load_0[15]), "=f"(_tmem_load_0[16]), "=f"(_tmem_load_0[17]), "=f"(_tmem_load_0[18]), "=f"(_tmem_load_0[19]), "=f"(_tmem_load_0[20]), "=f"(_tmem_load_0[21]), "=f"(_tmem_load_0[22]), "=f"(_tmem_load_0[23]), "=f"(_tmem_load_0[24]), "=f"(_tmem_load_0[25]), "=f"(_tmem_load_0[26]), "=f"(_tmem_load_0[27]), "=f"(_tmem_load_0[28]), "=f"(_tmem_load_0[29]), "=f"(_tmem_load_0[30]), "=f"(_tmem_load_0[31])
                         : "r"(taddr + (unsigned int)(wg_idx * 32) + (unsigned int)((warp - 4) % 4 * 32 << 16)));
-                    float _tmem_load_1[32];
+                    alignas(8) float _tmem_load_1[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -1899,7 +1899,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                         if (!(~_thresh_mask_12 & (1u << 30))) _tmem_load_0[30] = -CUDART_INF_F;
                         if (!(~_thresh_mask_12 & (1u << 31))) _tmem_load_0[31] = -CUDART_INF_F;
                     }
-                    float lse[32];
+                    alignas(8) float lse[32];
                     #pragma unroll
                     for (int j = 0; j < 32; j++) {
                         lse[j] = lse_buf[q_compute_stage * (unsigned int)BLOCK_M + (unsigned int)(c_pair * 16) + (unsigned int)j];
@@ -1911,7 +1911,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                         _tmem_load_0[pair_4 * 2] = affine_pair.x;
                         _tmem_load_0[pair_4 * 2 + 1] = affine_pair.y;
                     }
-                    unsigned int _tmem_load_0_bf16[16];
+                    alignas(8) unsigned int _tmem_load_0_bf16[16];
                     softmax_frag_exp2_cast(&_tmem_load_0[0], _tmem_load_0_bf16, 0);
                     int _parity_p_empty = (int)((unsigned int)m_blk % 2) ^ 1;
                     mbarrier_wait(p_empty_addr, _parity_p_empty);
@@ -1969,7 +1969,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                         if (!(~_thresh_mask_14 & (1u << 30))) _tmem_load_1[30] = -CUDART_INF_F;
                         if (!(~_thresh_mask_14 & (1u << 31))) _tmem_load_1[31] = -CUDART_INF_F;
                     }
-                    float lse_1[32];
+                    alignas(8) float lse_1[32];
                     #pragma unroll
                     for (int j_1 = 0; j_1 < 32; j_1++) {
                         lse_1[j_1] = lse_buf[q_compute_stage * (unsigned int)BLOCK_M + (unsigned int)(c_pair_0 * 16) + (unsigned int)j_1];
@@ -1981,7 +1981,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                         _tmem_load_1[pair_5 * 2] = affine_pair_1.x;
                         _tmem_load_1[pair_5 * 2 + 1] = affine_pair_1.y;
                     }
-                    unsigned int _tmem_load_1_bf16[16];
+                    alignas(8) unsigned int _tmem_load_1_bf16[16];
                     softmax_frag_exp2_cast(&_tmem_load_1[0], _tmem_load_1_bf16, 0);
                     int p_addr_2 = taddr + 384 + (unsigned int)(c_pair_0 * 8) + (unsigned int)((warp - 4) % 4 * 32 << 16);
                     asm volatile(
@@ -2003,14 +2003,14 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     asm volatile("tcgen05.fence::after_thread_sync;");
                     int c_pair_3 = wg_idx * 2;
                     int dp_addr = taddr + 192 + (unsigned int)(c_pair_3 * 16) + (unsigned int)((warp - 4) % 4 * 32 << 16);
-                    float _tmem_load_2[32];
+                    alignas(8) float _tmem_load_2[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                         : "=f"(_tmem_load_2[0]), "=f"(_tmem_load_2[1]), "=f"(_tmem_load_2[2]), "=f"(_tmem_load_2[3]), "=f"(_tmem_load_2[4]), "=f"(_tmem_load_2[5]), "=f"(_tmem_load_2[6]), "=f"(_tmem_load_2[7]), "=f"(_tmem_load_2[8]), "=f"(_tmem_load_2[9]), "=f"(_tmem_load_2[10]), "=f"(_tmem_load_2[11]), "=f"(_tmem_load_2[12]), "=f"(_tmem_load_2[13]), "=f"(_tmem_load_2[14]), "=f"(_tmem_load_2[15]), "=f"(_tmem_load_2[16]), "=f"(_tmem_load_2[17]), "=f"(_tmem_load_2[18]), "=f"(_tmem_load_2[19]), "=f"(_tmem_load_2[20]), "=f"(_tmem_load_2[21]), "=f"(_tmem_load_2[22]), "=f"(_tmem_load_2[23]), "=f"(_tmem_load_2[24]), "=f"(_tmem_load_2[25]), "=f"(_tmem_load_2[26]), "=f"(_tmem_load_2[27]), "=f"(_tmem_load_2[28]), "=f"(_tmem_load_2[29]), "=f"(_tmem_load_2[30]), "=f"(_tmem_load_2[31])
                         : "r"(dp_addr));
                     asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
-                    float dpsum[32];
+                    alignas(8) float dpsum[32];
                     #pragma unroll
                     for (int j_2 = 0; j_2 < 32; j_2++) {
                         dpsum[j_2] = dpsum_buf[c_pair_3 * 16 + j_2];
@@ -2021,7 +2021,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     #pragma unroll
                     for (int _ls = 0; _ls < 16; _ls++)
                         mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(_tmem_load_2)[_ls], reinterpret_cast<const float2*>(_tmem_load_0)[_ls]);
-                    unsigned int _tmem_load_2_bf16[16];
+                    alignas(8) unsigned int _tmem_load_2_bf16[16];
                     #pragma unroll
                     for (int _lp = 0; _lp < 16; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_2[_lp*2 + 0], _tmem_load_2[_lp*2+1 + 0]));
@@ -2035,14 +2035,14 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                         :: "r"(ds_addr), "r"(_tmem_load_2_bf16[0]), "r"(_tmem_load_2_bf16[1]), "r"(_tmem_load_2_bf16[2]), "r"(_tmem_load_2_bf16[3]), "r"(_tmem_load_2_bf16[4]), "r"(_tmem_load_2_bf16[5]), "r"(_tmem_load_2_bf16[6]), "r"(_tmem_load_2_bf16[7]), "r"(_tmem_load_2_bf16[8]), "r"(_tmem_load_2_bf16[9]), "r"(_tmem_load_2_bf16[10]), "r"(_tmem_load_2_bf16[11]), "r"(_tmem_load_2_bf16[12]), "r"(_tmem_load_2_bf16[13]), "r"(_tmem_load_2_bf16[14]), "r"(_tmem_load_2_bf16[15]));
                     int c_pair_11 = wg_idx * 2 + 4;
                     int dp_addr_12 = taddr + 192 + (unsigned int)(c_pair_11 * 16) + (unsigned int)((warp - 4) % 4 * 32 << 16);
-                    float _tmem_load_3[32];
+                    alignas(8) float _tmem_load_3[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
                         : "=f"(_tmem_load_3[0]), "=f"(_tmem_load_3[1]), "=f"(_tmem_load_3[2]), "=f"(_tmem_load_3[3]), "=f"(_tmem_load_3[4]), "=f"(_tmem_load_3[5]), "=f"(_tmem_load_3[6]), "=f"(_tmem_load_3[7]), "=f"(_tmem_load_3[8]), "=f"(_tmem_load_3[9]), "=f"(_tmem_load_3[10]), "=f"(_tmem_load_3[11]), "=f"(_tmem_load_3[12]), "=f"(_tmem_load_3[13]), "=f"(_tmem_load_3[14]), "=f"(_tmem_load_3[15]), "=f"(_tmem_load_3[16]), "=f"(_tmem_load_3[17]), "=f"(_tmem_load_3[18]), "=f"(_tmem_load_3[19]), "=f"(_tmem_load_3[20]), "=f"(_tmem_load_3[21]), "=f"(_tmem_load_3[22]), "=f"(_tmem_load_3[23]), "=f"(_tmem_load_3[24]), "=f"(_tmem_load_3[25]), "=f"(_tmem_load_3[26]), "=f"(_tmem_load_3[27]), "=f"(_tmem_load_3[28]), "=f"(_tmem_load_3[29]), "=f"(_tmem_load_3[30]), "=f"(_tmem_load_3[31])
                         : "r"(dp_addr_12));
                     asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
-                    float dpsum_13[32];
+                    alignas(8) float dpsum_13[32];
                     #pragma unroll
                     for (int j_3 = 0; j_3 < 32; j_3++) {
                         dpsum_13[j_3] = dpsum_buf[c_pair_11 * 16 + j_3];
@@ -2053,7 +2053,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     #pragma unroll
                     for (int _ls = 0; _ls < 16; _ls++)
                         mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(_tmem_load_3)[_ls], reinterpret_cast<const float2*>(_tmem_load_1)[_ls]);
-                    unsigned int _tmem_load_3_bf16[16];
+                    alignas(8) unsigned int _tmem_load_3_bf16[16];
                     #pragma unroll
                     for (int _lp = 0; _lp < 16; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_3[_lp*2 + 0], _tmem_load_3[_lp*2+1 + 0]));
@@ -2080,7 +2080,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 _phase_dkv_full_0 ^= 1;
                 asm volatile("tcgen05.fence::after_thread_sync;");
                 int dv_addr = taddr + 128 + (unsigned int)(wg_idx * 32) + (unsigned int)((warp - 4) % 4 * 32 << 16);
-                float _tmem_load_4[32];
+                alignas(8) float _tmem_load_4[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -2088,7 +2088,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     : "r"(dv_addr));
                 asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
                 int dv_stage_addr = dv_staging_addr + (unsigned int)(wg_idx * 8192);
-                unsigned int _tmem_load_4_bf16[16];
+                alignas(8) unsigned int _tmem_load_4_bf16[16];
                 #pragma unroll
                 for (int _lp = 0; _lp < 16; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_4[_lp*2 + 0], _tmem_load_4[_lp*2+1 + 0]));
@@ -2135,7 +2135,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 _phase_dkv_full_1 ^= 1;
                 asm volatile("tcgen05.fence::after_thread_sync;");
                 int dk_addr = taddr + 320 + (unsigned int)(wg_idx * 32) + (unsigned int)((warp - 4) % 4 * 32 << 16);
-                float _tmem_load_5[32];
+                alignas(8) float _tmem_load_5[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -2147,7 +2147,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 for (int _ls = 0; _ls < 16; _ls++)
                     mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(_tmem_load_5)[_ls], _scale2_16);
                 int dk_stage_addr = dk_staging_addr + (unsigned int)(wg_idx * 8192);
-                unsigned int _tmem_load_5_bf16[16];
+                alignas(8) unsigned int _tmem_load_5_bf16[16];
                 #pragma unroll
                 for (int _lp = 0; _lp < 16; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_5[_lp*2 + 0], _tmem_load_5[_lp*2+1 + 0]));
@@ -2211,8 +2211,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 int qo_lane_col = qo_lane_in_row * 8;
                 int qo_q_row0 = qo_batch_r * seqlen_q + qo_m * BLOCK_M;
                 float qo_lse_nat = LSE[qo_bh * seqlen_q + qo_m * BLOCK_M + warp * 32 + lane];
-                float qo_pre_o[32];
-                float qo_pre_do[32];
+                alignas(8) float qo_pre_o[32];
+                alignas(8) float qo_pre_do[32];
                 int qo_pre_row_0 = qo_q_row0 + warp * 4 + qo_row_in_warp;
                 int qo_pre_base_0 = (qo_pre_row_0 * num_heads + qo_head_r) * HEAD_DIM + qo_lane_col;
                 {
@@ -2336,7 +2336,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 float qo_lse_log2 = ((qo_lse_nat != -CUDART_INF_F) ? qo_lse_nat * 1.442695f : 0.0f);
                 asm volatile("st.shared.b32 [%0], %1;" :: "r"(lse_buf_addr + (unsigned int)((warp * 32 + lane) * 4)), "r"(__float_as_uint(qo_lse_log2)) : "memory");
                 mbarrier_arrive(qo_lse_full_addr);
-                float qo_dps[8];
+                alignas(8) float qo_dps[8];
                 float qo_partial_0 = 0.0f;
                 #pragma unroll
                 for (int j_0 = 0; j_0 < 8; j_0++) {
@@ -2386,8 +2386,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 qo_partial_3 = qo_partial_3 + _shfl_xor_sync_19;
                 qo_dps[3] = qo_partial_3;
                 float qo_partial_4 = 0.0f;
-                float qo_row_o_0[8];
-                float qo_row_do_0[8];
+                alignas(8) float qo_row_o_0[8];
+                alignas(8) float qo_row_do_0[8];
                 int qo_late_row_0 = qo_q_row0 + 64 + warp * 4 + qo_row_in_warp;
                 int qo_late_base_0 = (qo_late_row_0 * num_heads + qo_head_r) * HEAD_DIM + qo_lane_col;
                 {
@@ -2430,8 +2430,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 qo_partial_4 = qo_partial_4 + _shfl_xor_sync_24;
                 qo_dps[4] = qo_partial_4;
                 float qo_partial_5 = 0.0f;
-                float qo_row_o_1[8];
-                float qo_row_do_1[8];
+                alignas(8) float qo_row_o_1[8];
+                alignas(8) float qo_row_do_1[8];
                 int qo_late_row_1 = qo_q_row0 + 80 + warp * 4 + qo_row_in_warp;
                 int qo_late_base_1 = (qo_late_row_1 * num_heads + qo_head_r) * HEAD_DIM + qo_lane_col;
                 {
@@ -2474,8 +2474,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 qo_partial_5 = qo_partial_5 + _shfl_xor_sync_29;
                 qo_dps[5] = qo_partial_5;
                 float qo_partial_6 = 0.0f;
-                float qo_row_o_2[8];
-                float qo_row_do_2[8];
+                alignas(8) float qo_row_o_2[8];
+                alignas(8) float qo_row_do_2[8];
                 int qo_late_row_2 = qo_q_row0 + 96 + warp * 4 + qo_row_in_warp;
                 int qo_late_base_2 = (qo_late_row_2 * num_heads + qo_head_r) * HEAD_DIM + qo_lane_col;
                 {
@@ -2518,8 +2518,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 qo_partial_6 = qo_partial_6 + _shfl_xor_sync_34;
                 qo_dps[6] = qo_partial_6;
                 float qo_partial_7 = 0.0f;
-                float qo_row_o_3[8];
-                float qo_row_do_3[8];
+                alignas(8) float qo_row_o_3[8];
+                alignas(8) float qo_row_do_3[8];
                 int qo_late_row_3 = qo_q_row0 + 112 + warp * 4 + qo_row_in_warp;
                 int qo_late_base_3 = (qo_late_row_3 * num_heads + qo_head_r) * HEAD_DIM + qo_lane_col;
                 {
@@ -2574,11 +2574,11 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 mbarrier_arrive(qo_dpsum_full_addr);
                 mbarrier_wait(qo_dq_full_addr, 0);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                float qo_dq_all[64];
+                alignas(8) float qo_dq_all[64];
                 #pragma unroll
                 for (int stage = 0; stage < HEAD_DIM / 32; stage++) {
                     int qo_dq_addr = taddr + 256 + (unsigned int)(stage * 32) + (unsigned int)(warp % 4 * 32 << 16);
-                    float qo_dq_ld[32];
+                    alignas(8) float qo_dq_ld[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -2599,7 +2599,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 #pragma unroll
                 for (int _ls = 0; _ls < 32; _ls++)
                     mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(qo_dq_all)[_ls], _scale2_40);
-                unsigned int qo_dq_bf16[32];
+                alignas(8) unsigned int qo_dq_bf16[32];
                 #pragma unroll
                 for (int _lp = 0; _lp < 32; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(qo_dq_all[_lp*2 + 0], qo_dq_all[_lp*2+1 + 0]));
@@ -2630,8 +2630,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                 for (int m_iter_3 = n_block_3; m_iter_3 < num_m_blocks; m_iter_3++) {
                     int q_row0 = batch_idx_2 * seqlen_q + m_iter_3 * BLOCK_M;
                     float lse_nat = LSE[bh * seqlen_q + m_iter_3 * BLOCK_M + warp * 32 + lane];
-                    float pre_o[32];
-                    float pre_do[32];
+                    alignas(8) float pre_o[32];
+                    alignas(8) float pre_do[32];
                     int pre_row_0 = q_row0 + warp * 4 + row_in_warp;
                     int pre_base_0 = (pre_row_0 * num_heads + head_idx_2) * HEAD_DIM + lane_col;
                     {
@@ -2758,7 +2758,7 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     mbarrier_arrive(lse_full_addr + (st_stage) * 8);
                     st_stage += 1;
                     if (st_stage == 2) { st_stage = 0; _phase_lse_empty ^= 1; }
-                    float dps[8];
+                    alignas(8) float dps[8];
                     float partial_0 = 0.0f;
                     #pragma unroll
                     for (int j_8_1 = 0; j_8_1 < 8; j_8_1++) {
@@ -2808,8 +2808,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     partial_3 = partial_3 + _shfl_xor_sync_60;
                     dps[3] = partial_3;
                     float partial_4 = 0.0f;
-                    float row_o_0[8];
-                    float row_do_0[8];
+                    alignas(8) float row_o_0[8];
+                    alignas(8) float row_do_0[8];
                     int late_row_0 = q_row0 + 64 + warp * 4 + row_in_warp;
                     int late_base_0 = (late_row_0 * num_heads + head_idx_2) * HEAD_DIM + lane_col;
                     {
@@ -2852,8 +2852,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     partial_4 = partial_4 + _shfl_xor_sync_65;
                     dps[4] = partial_4;
                     float partial_5 = 0.0f;
-                    float row_o_1[8];
-                    float row_do_1[8];
+                    alignas(8) float row_o_1[8];
+                    alignas(8) float row_do_1[8];
                     int late_row_1 = q_row0 + 80 + warp * 4 + row_in_warp;
                     int late_base_1 = (late_row_1 * num_heads + head_idx_2) * HEAD_DIM + lane_col;
                     {
@@ -2896,8 +2896,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     partial_5 = partial_5 + _shfl_xor_sync_70;
                     dps[5] = partial_5;
                     float partial_6 = 0.0f;
-                    float row_o_2[8];
-                    float row_do_2[8];
+                    alignas(8) float row_o_2[8];
+                    alignas(8) float row_do_2[8];
                     int late_row_2 = q_row0 + 96 + warp * 4 + row_in_warp;
                     int late_base_2 = (late_row_2 * num_heads + head_idx_2) * HEAD_DIM + lane_col;
                     {
@@ -2940,8 +2940,8 @@ kernel_cake_fmha_det_train_38ec1d22736060c57a93(__nv_bfloat16* __restrict__ dQ, 
                     partial_6 = partial_6 + _shfl_xor_sync_75;
                     dps[6] = partial_6;
                     float partial_7 = 0.0f;
-                    float row_o_3[8];
-                    float row_do_3[8];
+                    alignas(8) float row_o_3[8];
+                    alignas(8) float row_do_3[8];
                     int late_row_3 = q_row0 + 112 + warp * 4 + row_in_warp;
                     int late_base_3 = (late_row_3 * num_heads + head_idx_2) * HEAD_DIM + lane_col;
                     {

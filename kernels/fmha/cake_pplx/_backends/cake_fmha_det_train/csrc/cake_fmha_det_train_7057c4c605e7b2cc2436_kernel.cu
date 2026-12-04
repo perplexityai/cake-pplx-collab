@@ -105,7 +105,7 @@ kernel_cake_fmha_det_train_7057c4c605e7b2cc2436(float* __restrict__ dQ_accum, __
     asm volatile("cp.async.commit_group;");
     asm volatile("cp.async.wait_group 0;");
     __syncthreads();
-    float dq_vals[64];
+    alignas(8) float dq_vals[64];
     #pragma unroll
     for (int copy_turn_1 = 0; copy_turn_1 < BLOCK_M * HEAD_DIM / 512; copy_turn_1++) {
         int accum_elem_1 = tid * 4 + copy_turn_1 * 128 * 4;
@@ -117,7 +117,7 @@ kernel_cake_fmha_det_train_7057c4c605e7b2cc2436(float* __restrict__ dQ_accum, __
     #pragma unroll
     for (int _ls = 0; _ls < 32; _ls++)
         mul_f32x2_noftz_inplace(&reinterpret_cast<float2*>(dq_vals)[_ls], _scale2_0);
-    unsigned int dq_vals_bf16[32];
+    alignas(8) unsigned int dq_vals_bf16[32];
     #pragma unroll
     for (int _lp = 0; _lp < 32; _lp++) {
         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dq_vals[_lp*2 + 0], dq_vals[_lp*2+1 + 0]));
@@ -136,7 +136,7 @@ kernel_cake_fmha_det_train_7057c4c605e7b2cc2436(float* __restrict__ dQ_accum, __
     int copy_col = tid % 8 * 8;
     int copy_panel = copy_col / 64;
     int copy_col_bytes = copy_col % 64 * 2;
-    unsigned int dq_copy[32];
+    alignas(8) unsigned int dq_copy[32];
     #pragma unroll
     for (int row_turn = 0; row_turn < 8; row_turn++) {
         int copy_row = tid / 8 + row_turn * 16;
