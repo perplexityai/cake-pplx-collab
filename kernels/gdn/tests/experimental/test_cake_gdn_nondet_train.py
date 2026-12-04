@@ -1671,6 +1671,55 @@ def test_two_streams_match_one_stream(
     _judge(record_property, 61, draw)
 
 
+@pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
+@pytest.mark.parametrize("heads", sorted(STREAM_CASES), ids=["g2", "g3"])
+def test_two_streams_match_one_stream_on_the_shipped_walks(
+    heads, save_state, device, monkeypatch, record_property
+) -> None:
+    # The test above on the package's switch values and the prep forward's tape (u rounded to BF16): every call walks
+    # vtape (a group of two on its own table and form, a group of three on the deterministic package's) and launches
+    # neither vn32 nor the pv_tf32 scan.  One stream keeps every launch on the caller's; two put the forward's group A
+    # (wy_tc, fwd_ho) on the side stream, then at most the vtape walk of the adjoint's group B (a group of two's R form:
+    # that walk).  Two runs on two streams (the worst judged) and one on one stream, each judged with the final state
+    # and dh0
+    _pv_or_skip()
+    seq_lens = STREAM_JUDGE_LAYOUT
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    vtape = cake_chain.PV_VTAPE_SCAN
+    if not cake_chain._available(vtape, arch):
+        pytest.skip(f"this build has no {vtape} record on {arch}")
+    _prep_forward(monkeypatch)
+    _small_device(monkeypatch, device, STREAM_CASES[heads])
+    monkeypatch.setattr(cake_chain, "_DHT_META", {})
+    main = torch.cuda.current_stream(device).cuda_stream
+    launches = _record_streams(monkeypatch)
+    vn32 = {"vn32", cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]}
+    forward = _on_device(["wy_tc", "fwd_ho"])
+
+    def draw(j, s):
+        inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s)
+        h0, dht = _states(seq_lens, heads[1], device, s + 6)
+        runs = {"streams2": [], "streams1": []}
+        for streams in (2, 1, 2):
+            launches.clear()
+            got = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht, streams=streams,
+                       save_state=save_state, **STREAM_PINS)  # fmt: skip
+            runs[f"streams{streams}"].append(got)
+            stages = {stage for stage, _stream in launches}
+            assert vtape in stages and not vn32 & stages, (streams, launches)
+            side = [stage for stage, stream in launches if stream != main]
+            if streams == 1:
+                assert not side, launches
+                continue
+            assert side[:2] == forward and set(side[2:]) <= {vtape}, launches
+            if heads[1] == 2 * heads[0]:
+                assert side[2:] == [vtape], launches
+        oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
+        return _judged(runs, oracle, STATE_OUTPUTS)
+
+    _judge(record_property, 67, draw)
+
+
 # a split adjoint table on dhu_tc2 beside tail_g3_f32x (pins: (64, 1) tables of 4-chunk segments, pass 2 on dhu_tc2): 10
 # segments of HV 6 on 7 SMs group as 7 + 3, so on an architecture of SPLIT_R_FORM the adjoint runs the R form over the
 # segments (dhu_tc2 of the last 3 on the side stream); the R form on two streams and on one, and one dhu_tc2 launch,
@@ -10308,20 +10357,18 @@ def test_pv_tf32_runs_only_for_a_final_state_gradient(
             assert not twins & {e[0] for e in launched[True]}, kind
 
 
-@pytest.mark.usefixtures("vn32_route")
-def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
-    # PV_TF32 on, BWD_PLAN on: every call kind on one layout, interleaved in two orders from empty plan caches, makes
-    # the launches of the kind's first call; a call with a final-state gradient neither records nor replays a backward
-    # plan, the calls without one replay theirs and no recorded plan launches a pv_tf32 program; and three backwards
-    # over one graph each take their own path: with the final-state gradient the pv_tf32 programs, without it the
-    # h0-final call's backward launches, and with no gradient for o (do filled with zeros) the pv_tf32 programs again
-    _pv_or_skip()
-    heads, seq_lens = FWD_A_CASES["g2"]
+def _leak_free_calls(device, monkeypatch, heads, seq_lens, pins) -> dict:
+    """PV_TF32 on, BWD_PLAN on: every call kind on one layout (``pins``: the calls' plan pins), interleaved in two
+    orders from empty plan caches, makes the launches of the kind's first call; a call with a final-state gradient
+    neither records nor replays a backward plan, the calls without one replay theirs and no recorded plan launches a
+    pv_tf32 program or the vtape walk; and three backwards over one graph each take their own path: with the
+    final-state gradient the pv_tf32 programs, without it the h0-final call's backward launches, and with no gradient
+    for o (do filled with zeros) the pv_tf32 programs again.  Returns the stages of each kind's first call."""
     inputs = _inputs(seq_lens, heads, torch.float32, device, seed=43)
     monkeypatch.setattr(cake_chain, "PV_TF32", True)
     log = _logged_launches(monkeypatch)
     replays = _counted_replays(monkeypatch)
-    pv_stages = _pv_stages() | _lo_route_stages()
+    pv_stages = _pv_stages() | _lo_route_stages() | {cake_chain.PV_VTAPE_SCAN}
     first = {}
     kinds = list(PV_CALLS)
     for order in (kinds, kinds[::-1]):
@@ -10331,7 +10378,7 @@ def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
         for kind in (*order, *order):
             log.clear()
             replays.clear()
-            _pv_call(inputs, seq_lens, heads, kind, device, 44)
+            _pv_call(inputs, seq_lens, heads, kind, device, 44, **pins)
             if PV_CALLS[kind][2]:
                 assert not replays, kind
             elif replays:
@@ -10354,7 +10401,7 @@ def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
     o, final = cake_gdn_nondet(*(leaves[n] for n in ("q", "k", "v", "g", "beta")), scale=1.0 / math.sqrt(HEAD_DIM),
                                initial_state=h0_leaf, output_final_state=True, use_qk_l2norm_in_kernel=True,
                                cu_seqlens=torch.tensor(cu, dtype=torch.int64, device=device),
-                               cu_seqlens_cpu=torch.tensor(cu, dtype=torch.int64))  # fmt: skip
+                               cu_seqlens_cpu=torch.tensor(cu, dtype=torch.int64), **pins)  # fmt: skip
     wrt = [*(leaves[n] for n in ("q", "k", "v", "g", "beta")), h0_leaf]
     backwards = {}
     for name, outputs, grads in (("with", [o, final], [inputs["do"], dht]), ("without", [o], [inputs["do"]]),
@@ -10368,6 +10415,47 @@ def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
     assert pv_stages & {e[0] for e in backwards["no_do"]}
     assert backwards["without"] == first["h0-final"][-len(backwards["without"]) :]
     assert not pv_stages & {e[0] for e in backwards["without"]}
+    return {kind: [e[0] for e in launches] for kind, launches in first.items()}
+
+
+@pytest.mark.usefixtures("vn32_route")
+def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
+    # _leak_free_calls on VN32_ROUTE: a value-head group of two on the tape of the forward on the WY stage's A, the
+    # layout's own plans
+    _pv_or_skip()
+    heads, seq_lens = FWD_A_CASES["g2"]
+    _leak_free_calls(device, monkeypatch, heads, seq_lens, {})
+
+
+# the layouts of the leak test on the package's switch values (VTAPE_ROUTE_PINS): a value-head group of three on the
+# tape of the forward on the WY stage's A (the vtape walk on the deterministic package's table and form, built at the
+# first call into _DHT_META) and a group of two on the prep forward's tape, u rounded to BF16 (the vtape walk on its own
+# table and form): (H, HV) and tokens per sequence, and whether the call runs the prep forward
+SHIPPED_LEAK_CASES = {
+    "g3": (FWD_A_CASES["g3"], False),
+    "g2-prep": (FWD_A_CASES["g2"], True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SHIPPED_LEAK_CASES))
+def test_the_shipped_walks_do_not_leak_across_calls(case, device, monkeypatch) -> None:
+    # _leak_free_calls on the package's switch values from an empty _DHT_META: every call with a final-state gradient
+    # launches the vtape walk and neither vn32 nor the pv_tf32 scan, so the table and form it takes are those of the
+    # walks the package ships, and they leak into no other call
+    _pv_or_skip()
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    if not cake_chain._available(cake_chain.PV_VTAPE_SCAN, arch):
+        pytest.skip(f"this build has no {cake_chain.PV_VTAPE_SCAN} record on {arch}")
+    (heads, seq_lens), prep = SHIPPED_LEAK_CASES[case]
+    if prep:
+        _prep_forward(monkeypatch)
+    monkeypatch.setattr(cake_chain, "_DHT_META", {})
+    first = _leak_free_calls(device, monkeypatch, heads, seq_lens, VTAPE_ROUTE_PINS)
+    vn32 = {"vn32", cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]}
+    for kind, (_h0, _final, grad) in PV_CALLS.items():
+        if grad:
+            assert cake_chain.PV_VTAPE_SCAN in first[kind], (kind, first[kind])
+            assert not vn32 & set(first[kind]), (kind, first[kind])
 
 
 def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
@@ -11192,6 +11280,57 @@ def test_a_group_of_two_walks_vtape_on_a_bf16_u_tape(
             assert launched["bf16u"] == vtape == launched["form"], (kind, launched)
             routed.append(kind)
     assert routed == ["dht", "h0-dht"], (arch, routed)
+
+
+# the arms of the tier test of a group of two on a BF16-u tape: the switch values (None: the package's) and the plan
+# pins of each; "vtape" and "split" walk vtape on the call's own table and form, the serial table on the tcgen05 scan
+# and a split (64, 1) plan's pass 2 on it after the stitch, "vn32" the walk that reads vn32 on the serial table
+BF16_U_ARMS = {
+    "vtape": (None, VTAPE_ROUTE_PINS),
+    "split": (None, {"scan_config": (64, 1), "segment_chunks": 6, "dhu_scan": "tc"}),
+    "vn32": (VN32_ROUTE, VTAPE_ROUTE_PINS),
+}
+
+
+@pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
+@pytest.mark.parametrize(
+    "beta_dtype", [torch.float32, torch.bfloat16], ids=["fp32beta", "bf16beta"]
+)
+def test_a_group_of_two_on_a_bf16_u_tape_naive_tier_verdict(
+    beta_dtype, save_state, device, monkeypatch, record_property
+) -> None:
+    # A value-head group of two on the prep forward's tape (u rounded to BF16), with an initial state and a final-state
+    # gradient, the state saved on the tape or rebuilt: each arm of BF16_U_ARMS launches its walk (the package's values
+    # the vtape walk and neither vn32 nor the pv_tf32 scan; VN32_ROUTE both of those) and the stitch on its split plan
+    # alone; o, the final state and every gradient (dh0 too) of each arm are judged (1007 tokens: a multi-chunk
+    # sequence and partial chunks)
+    _pv_or_skip()
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    vtape = cake_chain.PV_VTAPE_SCAN
+    if not cake_chain._available(vtape, arch):
+        pytest.skip(f"this build has no {vtape} record on {arch}")
+    assert cake_chain.pv_dht_walk(2, False) == "vtape"
+    _prep_forward(monkeypatch)
+    seq_lens, heads = (800, 77, 130), (2, 4)
+    stages = _record_launches(monkeypatch)
+    vn32 = {"vn32", cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]}
+
+    def forms(inputs, h0, dht, j):
+        runs = {}
+        for arm, (values, pins) in BF16_U_ARMS.items():
+            with monkeypatch.context() as m:
+                for name, value in (values or {}).items():
+                    m.setattr(cake_chain, name, value)
+                stages.clear()
+                runs[arm] = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht,
+                                 save_state=save_state, **pins)  # fmt: skip
+            walked = (vn32 | {vtape}) & set(stages)
+            assert walked == (vn32 if values else {vtape}), (arm, stages)
+            assert ("stitch" in stages) is (arm == "split"), (arm, stages)
+        return runs
+
+    _judge_forms(record_property, 409, seq_lens, heads, device, forms, beta_dtype=beta_dtype, names=STATE_OUTPUTS,
+                 states=True)  # fmt: skip
 
 
 def test_unfilled_tail_slots_keep_every_output(device, monkeypatch) -> None:
