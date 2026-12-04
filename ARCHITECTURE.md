@@ -75,7 +75,7 @@ flowchart LR
 
 ## Family index
 
-The repository has 24 families and 43 backend packages, about 329 MB in total. About 276 MB of this is generated CUDA in `csrc/`.
+The repository has 24 families and 45 backend packages, about 329 MB in total. About 276 MB of this is generated CUDA in `csrc/`.
 
 | Family | Backend packages | Distribution |
 |---|---|---|
@@ -93,7 +93,7 @@ The repository has 24 families and 43 backend packages, about 329 MB in total. A
 | `dense_gemm` | det, nondet | `cake-pplx-dense-gemm` |
 | `gated_kv_compression` | det | `cake-pplx-gated-kv-compression` |
 | `dsa_indexer` | det, nondet | `cake-pplx-dsa-indexer` |
-| `dsa_sparse_attention` | det, nondet | `cake-pplx-dsa-sparse-attention` |
+| `dsa_sparse_attention` | det, det_kcp, nondet, nondet_kcp (the `_kcp` packages are Python only: no kernels, `build.json` or `csrc/`; they run the same-mode single-rank package's kernels) | `cake-pplx-dsa-sparse-attention` |
 | `gqa` | det, nondet | `cake-pplx-gqa` |
 | `fmha` | nondet | `cake-pplx-fmha` |
 | `gated_act_mxfp8` | det | `cake-pplx-gated-act-mxfp8` |
