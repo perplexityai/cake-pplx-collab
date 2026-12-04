@@ -4248,9 +4248,13 @@ STRIDED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # it back in more rows per SM the same way, each range reaching the next
 # measured rows per SM that keep the band (the rows per SM between were not
 # measured), or taking the whole band where no measured rows per SM keep it
-# (``SLICED_HEADS_PAD_HI_FORWARD_BANDS`` on sm_103a in (616, 618]); the comment
-# of each table that runs those rows names them and the ops.  A band keeps its
-# program where such an op was slower in one run only.
+# (``SLICED_HEADS_PAD_HI_FORWARD_BANDS`` on sm_103a in (616, 618]); a third
+# release measurement, which also measured the rows per SM next to the second's
+# ranges, put it back the same way in two more whole bands, where no measured
+# rows per SM keep them (``BCASTH_LO_FORWARD_BANDS`` on sm_100a in (999, 1000]
+# and ``PROJECTION_W2_HI_FORWARD_BANDS`` on sm_103a in (5999, 6000]); the
+# comment of each table that runs those rows names them and the ops.  A band
+# keeps its program where such an op was slower in one run only.
 # Past the last pipelined band the plain forward runs.  Host plan only, as the
 # other tables.
 PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
@@ -5050,7 +5054,16 @@ PROJECTION_W2_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = 
 # step with an FP32 weight gradient of a gate sliced from a projection of 64
 # heads at 5750.32 rows per SM took 1.0025 and 1.0022 of 0.2.20's time; the
 # range ends below (5999, 6000], the next measured rows per SM above it, which
-# keep 0.2.21's band).
+# kept 0.2.21's band in that measurement).
+# Version 0.2.21's third release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``), which also measured the rows per SM next to
+# the ranges the comments above name, puts 0.2.20's program back in more rows
+# per SM of this table, where an op whose programs differ from 0.2.20's was
+# slower than 0.2.20's beyond noise in both runs: on sm_103a in (5999, 6000]
+# (0.2.20's ``fwd``: the checkpointed step with an FP32 weight gradient of a
+# gate sliced from a projection of 64 heads at 5999.16 rows per SM took 1.0010
+# and 1.0017 of 0.2.20's time; the range is the whole band, where no measured
+# rows per SM keep it).
 PROJECTION_W2_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -5077,8 +5090,6 @@ PROJECTION_W2_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = 
         (2125, "fwd_layout_znp2_pipe"),
         (2780, "fwd"),
         (3000, "fwd_layout_znp2_pipe"),
-        (5999, "fwd"),
-        (6000, "fwd_layout_znp2_pipe"),
         (None, "fwd"),
     ),
 }
@@ -5529,15 +5540,22 @@ SLICED_HEADS_BOTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]
 # checkpointed step with a BF16 weight gradient of ``x`` of one head broadcast
 # over the heads of 8 heads at 976.05 rows per SM took 1.0111 and 1.0097 of
 # 0.2.20's time; the range ends below (999, 1000], the next measured rows per
-# SM above it, which keep 0.2.21's band).
+# SM above it, which kept 0.2.21's band in that measurement).
+# Version 0.2.21's third release measurement against 0.2.20 (the comment of
+# ``PROJECTION_FORWARD_BANDS``), which also measured the rows per SM next to
+# the ranges the comments above name, puts 0.2.20's program back in more rows
+# per SM of this table, where an op whose programs differ from 0.2.20's was
+# slower than 0.2.20's beyond noise in both runs: on sm_100a in (999, 1000]
+# (0.2.20's ``fwd``: the checkpointed step with a BF16 weight gradient of ``x``
+# of one head broadcast over the heads of 8 heads at 999.03 rows per SM took
+# 1.0092 and 1.0058 of 0.2.20's time; the range is the whole band, where no
+# measured rows per SM keep it).
 BCASTH_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (700, "fwd_xlong"),
-        (999, "fwd"),
-        (1000, "fwd_layout_pipe"),
         (1050, "fwd"),
         (1600, "fwd_layout_pipe"),
         (None, "fwd"),

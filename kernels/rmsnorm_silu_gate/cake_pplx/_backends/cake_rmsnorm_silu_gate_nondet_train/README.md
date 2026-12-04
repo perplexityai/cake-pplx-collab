@@ -506,7 +506,6 @@ an FP32 `dw` of more than 512 rows only):
 | `sm_100a` | `sliced_heads_both_hi` | (594, 600] | `fwd_xlong` | `fwd_layout_pipe` |
 | `sm_100a` | `sliced_heads_both_hi` | (2000, 2050] | `fwd` | `fwd_layout_pipe` |
 | `sm_100a` | `sliced_heads_both_hi` | (2051, 3999] | `fwd` | `fwd_layout_znp2_pipe` |
-| `sm_100a` | `bcasth_lo` | (999, 1000] | `fwd` | `fwd_layout_pipe` |
 | `sm_100a` | `bcasth_lo` | (1050, 1199] | `fwd` | `fwd_layout_pipe` |
 | `sm_100a` | `bcasth_hi` | (1050, 1199] | `fwd` | `fwd_layout_pipe` |
 | `sm_100a` | `bcasth_hi` | (1600, 2075] | `fwd` | `fwd_layout_pipe` |
@@ -527,7 +526,6 @@ an FP32 `dw` of more than 512 rows only):
 | `sm_103a` | `projection_w2_hi` | (627, 2000] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
 | `sm_103a` | `projection_w2_hi` | (2000, 2125] | `fwd` | `fwd_layout_znp2_pipe` |
 | `sm_103a` | `projection_w2_hi` | (2780, 3000] | `fwd` | `fwd_layout_znp2_pipe` |
-| `sm_103a` | `projection_w2_hi` | (5999, 6000] | `fwd` | `fwd_layout_znp2_pipe` |
 | `sm_103a` | `projection_w4_lo` | (605, 615] | `fwd_xlong` | `fwd_layout_flush_pipe` |
 | `sm_103a` | `projection_w4_lo` | (615, 623] | `fwd_xlong` | `fwd_layout_pipe` |
 | `sm_103a` | `projection_w4_lo` | (623, 624] | `fwd_layout_pipe` | `fwd_layout_flush_pipe` |
@@ -689,11 +687,15 @@ release measurement, which also measured the rows per SM next to those, put
 it back in more rows per SM the same way, each range reaching the next
 measured rows per SM that keep the band (the rows per SM between were not
 measured), or taking the whole band where no measured rows per SM keep it
-(`sliced_heads_pad_hi` on `sm_103a` in (616, 618]): on `sm_100a` 6 ranges
-of 4 tables, on `sm_103a` 22 ranges of 14 tables (the table above gives the
-bands after it; the comment of each `cake_jit` table that runs those rows
-names them and the ops).  A band keeps
-its program where such an op was slower in one run only.
+(`sliced_heads_pad_hi` on `sm_103a` in (616, 618]); a third release
+measurement, which also measured the rows per SM next to the second's
+ranges, put it back the same way in two more whole bands, where no measured
+rows per SM keep them (`bcasth_lo` on `sm_100a` in (999, 1000] and
+`projection_w2_hi` on `sm_103a` in (5999, 6000]); in all, on `sm_100a` 6
+ranges of 4 tables, on `sm_103a` 22 ranges of 14 tables (the table above
+gives the bands after it; the comment of each `cake_jit` table that runs
+those rows names them and the ops).  A band keeps its program where such an
+op was slower in one run only.
 Bits: where `bwd_f32_fused` runs, the FP32 `dw` no longer repeats bit for
 bit: its last bits may vary from run to run (the fused backward's FP32
 replicas), and under `torch.use_deterministic_algorithms(True)` such a call
@@ -1454,7 +1456,7 @@ of packed rows):
 | refined class `packed_cont` (`PACKED_CONT_FORWARD_BANDS`) | as packed rows | 1-12 `l32_tiny`, 13-36 `tiny`, 37-240 `mid`, 241-600 `xlong`, 601-2560 `pipe`, 2561-2780 `flush_pipe`, 2781-6000 `pipe`, 6001-8192 `mid`, past 8192 `pipe` | 1-65 `tiny`, 66-175 `mid`, 176-280 `xlong`, 281-825 `flush_pipe_packed`, 826-950 `pipe_packed`, 951-1536 `flush_pipe_packed`, 1537-1643 `pipe_packed`, 1644-1875 `flush_pipe_packed`, 1876-2000 `pipe_packed`, 2001-8192 `flush_pipe_packed`, past 8192 `keep_pipe_packed` |
 | refined class `packed_bcast` (`PACKED_BCAST_FORWARD_BANDS`) | as packed rows | as packed rows | as packed rows |
 | refined class `projection_w2_lo` (`PROJECTION_W2_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-579 `xlong`, 580-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, 2376-2530 `layout_keep_pipe`, 2531-3000 `layout_znp2_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, 2001-2250 `layout_znp2_pipe`, 2251-2780 `fwd`, 2781-3500 `layout_znp2_pipe`, past 3500 `fwd` | as `projection` |
-| refined class `projection_w2_hi` (`PROJECTION_W2_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-550 `xlong`, 551-565 `layout_xef_pipe`, 566-579 `xlong`, 580-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, 2376-2780 `layout_keep_pipe`, 2781-3000 `layout_znp2_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, 2001-2125 `layout_znp2_pipe`, 2126-2780 `fwd`, 2781-3000 `layout_znp2_pipe`, 3001-5999 `fwd`, 6000 `layout_znp2_pipe`, past 6000 `fwd` | as `projection` |
+| refined class `projection_w2_hi` (`PROJECTION_W2_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-550 `xlong`, 551-565 `layout_xef_pipe`, 566-579 `xlong`, 580-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, 2376-2780 `layout_keep_pipe`, 2781-3000 `layout_znp2_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, 2001-2125 `layout_znp2_pipe`, 2126-2780 `fwd`, 2781-3000 `layout_znp2_pipe`, past 3000 `fwd` | as `projection` |
 | refined class `projection_w4_lo` (`PROJECTION_W4_LO_FORWARD_BANDS`) | as `projection` | as `projection` | as `projection` |
 | refined class `projection_w4_hi` (`PROJECTION_W4_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-579 `xlong`, 580-2000 `layout_pipe`, 2001-2375 `layout_znp2_pipe`, 2376-2530 `layout_keep_pipe`, 2531-3000 `layout_znp2_pipe`, past 3000 `fwd` | 1-12 `short`, 13-250 `mid`, 251-599 `xlong`, 600-604 `layout_pipe`, 605-606 `xlong`, 607-615 `layout_flush_pipe`, 616-623 `layout_pipe`, 624 `layout_flush_pipe`, 625-627 `layout_pipe`, 628-2000 `layout_flush_pipe`, 2001 `layout_pipe`, past 2001 `fwd` | as `projection` |
 | refined class `sliced_w4` (`SLICED_W4_FORWARD_BANDS`) | as `sliced` | as `sliced` | as `sliced` |
@@ -1465,7 +1467,7 @@ of packed rows):
 | refined class `sliced_heads_pad_hi` (`SLICED_HEADS_PAD_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2051 `layout_pipe`, 2052-3500 `layout_znp2_pipe`, past 3500 `fwd` | 1-12 `short`, 13-250 `mid`, 251-620 `xlong`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851 `layout_pipe`, 1852-1925 `fwd`, 1926-2125 `layout_znp2_pipe`, 2126-2530 `fwd`, 2531-2560 `layout_znp2_pipe`, 2561-2999 `fwd`, 3000-3462 `layout_znp2_pipe`, 3463-6000 `fwd`, past 6000 `layout_znp2_pipe` | 1-59 `short`, 60-255 `mid`, 256-278 `layout_keep_pipe`, 279-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1313 `fwd`, 1314-1500 `layout_keep_pipe`, 1501-1519 `fwd`, past 1519 `layout_pipe` |
 | refined class `sliced_heads_both_lo` (`SLICED_HEADS_BOTH_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2000 `layout_pipe`, 2001-2530 `layout_znp2_pipe`, past 2530 `fwd` | 1-12 `short`, 13-250 `mid`, 251-590 `xlong`, 591-620 `layout_pipe`, 621-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851-1925 `layout_pipe`, 1926-2309 `layout_znp2_pipe`, past 2309 `fwd` | as `sliced_heads` |
 | refined class `sliced_heads_both_hi` (`SLICED_HEADS_BOTH_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-594 `xlong`, 595-2050 `layout_pipe`, 2051 `fwd`, 2052-3999 `layout_znp2_pipe`, past 3999 `fwd` | 1-12 `short`, 13-250 `mid`, 251-605 `xlong`, 606-619 `layout_pipe`, 620-623 `layout_flush_pipe`, 624-630 `layout_pipe`, 631-900 `layout_flush_pipe`, 901-1170 `layout_pipe`, 1171-1850 `layout_flush_pipe`, 1851 `layout_pipe`, 1852-1925 `fwd`, 1926-2125 `layout_znp2_pipe`, 2126-2780 `fwd`, 2781-3462 `layout_znp2_pipe`, 3463-5500 `fwd`, past 5500 `layout_znp2_pipe` | 1-59 `short`, 60-256 `mid`, 257-278 `layout_keep_pipe`, 279-375 `mid`, 376-410 `layout_keep_pipe`, 411-480 `layout_pipe`, 481-500 `layout_flush_pipe`, 501-1113 `layout_pipe`, 1114-1313 `fwd`, 1314-1500 `layout_keep_pipe`, 1501-1519 `fwd`, past 1519 `layout_pipe` |
-| refined class `bcasth_lo` (`BCASTH_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-999 `fwd`, 1000 `layout_pipe`, 1001-1050 `fwd`, 1051-1600 `layout_pipe`, past 1600 `fwd` | as `bcasth` | as `bcasth` |
+| refined class `bcasth_lo` (`BCASTH_LO_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1050 `fwd`, 1051-1600 `layout_pipe`, past 1600 `fwd` | as `bcasth` | as `bcasth` |
 | refined class `bcasth_hi` (`BCASTH_HI_FORWARD_BANDS`) | 1-12 `short`, 13-140 `mid`, 141-400 `long`, 401-700 `xlong`, 701-1050 `fwd`, 1051-2075 `layout_pipe`, 2076-2200 `fwd`, 2201-3400 `layout_pipe`, 3401-3900 `fwd`, past 3900 `layout_pipe` | as `bcasth` | as `bcasth` |
 | refined class `mixed_lo` (`MIXED_LO_FORWARD_BANDS`) | as `mixed` | as `mixed` | as `mixed` |
 | refined class `mixed_hi` (`MIXED_HI_FORWARD_BANDS`) | as `mixed` | 1-12 `short`, 13-250 `mid`, 251-619 `xlong`, 620-680 `layout_pipe`, 681-1001 `layout_flush_pipe`, 1002-1100 `layout_pipe`, 1101-1220 `layout_flush_pipe`, 1221-1425 `layout_pipe`, 1426-1475 `fwd`, 1476-1737 `layout_pipe`, 1738-1987 `fwd`, 1988-2000 `layout_pipe`, 2001-5500 `fwd`, 5501-6000 `layout_znp2_pipe`, past 6000 `layout_xef_pipe` | 1-59 `short`, 60-375 `mid`, 376-410 `layout_keep_pipe`, 411-565 `layout_pipe`, 566-660 `layout_flush_pipe`, 661-950 `fwd`, 951-1050 `layout_flush_pipe`, past 1050 `fwd` |

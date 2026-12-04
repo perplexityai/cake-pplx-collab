@@ -386,8 +386,13 @@ measurement, which also measured the rows per SM next to those, put it back in
 more rows per SM the same way, each range reaching the next measured rows per
 SM that keep the band (the rows per SM between were not measured), or taking
 the whole band where no measured rows per SM keep it (padded rows of 16 heads
-or more on SM103 from 617 to 618 rows per SM); a band keeps its program where
-such an op was slower in one run only.
+or more on SM103 from 617 to 618 rows per SM); a third release measurement,
+which also measured the rows per SM next to the second's ranges, put it back
+the same way in two more whole bands, where no measured rows per SM keep them
+(``x`` of one head broadcast over fewer than 16 heads on SM100 at 1000 rows
+per SM and gates of 16 heads or more sliced from a projection under three rows
+wide on SM103 at 6000 rows per SM); a band keeps its program where such an op
+was slower in one run only.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)

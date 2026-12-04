@@ -4018,8 +4018,6 @@ PROJECTION_W2_HI_FORWARD_BANDS = {
         (2125, "fwd_layout_znp2_pipe"),
         (2780, "fwd"),
         (3000, "fwd_layout_znp2_pipe"),
-        (5999, "fwd"),
-        (6000, "fwd_layout_znp2_pipe"),
         (None, "fwd"),
     ),
 }
@@ -4310,8 +4308,6 @@ BCASTH_LO_FORWARD_BANDS = {
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (700, "fwd_xlong"),
-        (999, "fwd"),
-        (1000, "fwd_layout_pipe"),
         (1050, "fwd"),
         (1600, "fwd_layout_pipe"),
         (None, "fwd"),
@@ -4742,10 +4738,7 @@ V0221_MOVED_BANDS = {
         (2000, 2050, "fwd", "fwd_layout_pipe"),
         (2051, 3999, "fwd", "fwd_layout_znp2_pipe"),
     ),
-    ("sm_100a", BCASTH_LO_LAYOUT): (
-        (999, 1000, "fwd", "fwd_layout_pipe"),
-        (1050, 1199, "fwd", "fwd_layout_pipe"),
-    ),
+    ("sm_100a", BCASTH_LO_LAYOUT): ((1050, 1199, "fwd", "fwd_layout_pipe"),),
     ("sm_100a", BCASTH_HI_LAYOUT): (
         (1050, 1199, "fwd", "fwd_layout_pipe"),
         (1600, 2075, "fwd", "fwd_layout_pipe"),
@@ -4772,7 +4765,6 @@ V0221_MOVED_BANDS = {
         (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (2000, 2125, "fwd", "fwd_layout_znp2_pipe"),
         (2780, 3000, "fwd", "fwd_layout_znp2_pipe"),
-        (5999, 6000, "fwd", "fwd_layout_znp2_pipe"),
     ),
     ("sm_103a", PROJECTION_W4_LO_LAYOUT): (
         (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
