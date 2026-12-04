@@ -1657,6 +1657,46 @@ def _carve(flat: torch.Tensor, layout: dict, name: str, dtype, shape) -> torch.T
     return flat[offset : offset + needed].view(dtype).view(shape)
 
 
+class _Carver:
+    """The carves of one flat byte region (:func:`_carve`), each one view: the region is viewed once per dtype and a
+    carve is a row-major ``as_strided`` window of that view -- the tensor :func:`_carve` returns (same storage,
+    offset, shape and strides) for a few host operations less per call.  A dtype the region cannot be viewed as
+    (its length or start not a multiple of the item size) carves through :func:`_carve`."""
+
+    __slots__ = ("flat", "typed")
+
+    def __init__(self, flat: torch.Tensor):
+        self.flat = flat
+        self.typed: dict = {}
+
+    def __call__(self, layout: dict, name: str, dtype, shape) -> torch.Tensor:
+        offset, nbytes = layout[name]
+        size = dtype.itemsize
+        typed = self.typed.get(dtype)
+        if typed is None:
+            flat = self.flat
+            typed = (
+                flat.view(dtype)
+                if flat.numel() % size == 0 and flat.storage_offset() % size == 0
+                else False
+            )
+            self.typed[dtype] = typed
+        if typed is False or offset % size:
+            return _carve(self.flat, layout, name, dtype, shape)
+        needed = math.prod(shape) * size
+        if needed > nbytes:
+            raise ValueError(
+                f"workspace region {name!r} holds {nbytes} bytes, {needed} needed"
+            )
+        stride, step = [], 1
+        for extent in reversed(shape):
+            stride.append(step)
+            step *= int(extent)
+        return typed.as_strided(
+            shape, stride[::-1], typed.storage_offset() + offset // size
+        )
+
+
 def _o_lo_bytes(o_lo: torch.Tensor) -> torch.Tensor:
     """The storage of a validated (contiguous) ``o_lo`` as a flat uint8 view: the bytes a backward that consumes it
     carves its accumulator region from.  A view, so ``o_lo``'s autograd version counter is untouched."""
@@ -2608,32 +2648,28 @@ def _carve_region(plan: _Plan, flat: torch.Tensor) -> dict[str, torch.Tensor]:
     them (else :func:`_carve_moved` places them)."""
     R, S, region = plan.num_dst, plan.num_kv, plan.region
     parts = 2 if plan.program == cake_jit.PROGRAM else 1
+    carve = _Carver(flat)
     t: dict[str, torch.Tensor] = {}
     if "acc" in region:
-        t["acc"] = _carve(
-            flat, region, "acc", torch.int32, (R, accumulator_columns(plan.program))
+        t["acc"] = carve(
+            region, "acc", torch.int32, (R, accumulator_columns(plan.program))
         )
     if "bound" in region:
         words = plan.constants["bound_stride"]
-        t["bound"] = _carve(flat, region, "bound", torch.int64, (R, words)).view(
-            torch.uint64
-        )
-    counters = _carve(
-        flat, region, "counters", torch.int64, (R, COUNTER_BYTES_PER_ROW // 8)
+        t["bound"] = carve(region, "bound", torch.uint64, (R, words))
+    t["cnt64"] = carve(
+        region, "counters", torch.uint64, (R, COUNTER_BYTES_PER_ROW // 8)
     )
-    t["cnt64"] = counters.view(torch.uint64)
-    t["cnt"] = counters.view(torch.int32).view(torch.uint32)
-    grids = _carve(flat, region, "grids", torch.int32, (parts, R))
+    t["cnt"] = carve(region, "counters", torch.uint32, (R, COUNTER_BYTES_PER_ROW // 4))
+    grids = carve(region, "grids", torch.int32, (parts, R))
     t["e_lat"] = grids[0]
     t["e_rope"] = grids[parts - 1]
-    t["row_pairs"] = _carve(flat, region, "row_pairs", torch.int32, (R,)).view(
-        torch.uint32
-    )
+    t["row_pairs"] = carve(region, "row_pairs", torch.uint32, (R,))
     if "redo_mark" in region:
-        t["redo_mark"] = _carve(flat, region, "redo_mark", torch.int32, (R,))
-        t["redo_rows"] = _carve(flat, region, "redo_rows", torch.int32, (R,))
+        t["redo_mark"] = carve(region, "redo_mark", torch.int32, (R,))
+        t["redo_rows"] = carve(region, "redo_rows", torch.int32, (R,))
     if "knorm" in region:
-        t["knorm"] = _carve(flat, region, "knorm", torch.float32, (S,))
+        t["knorm"] = carve(region, "knorm", torch.float32, (S,))
     return t
 
 
@@ -2648,10 +2684,11 @@ def _carve_moved(plan: _Plan, t: dict[str, torch.Tensor]) -> None:
         dq = t["dq_latent"].view(-1).view(torch.uint8)
         layout = dq_scratch_layout(plan.num_queries, plan.num_kv, plan.num_heads)
         assert layout is not None and dq.data_ptr() % 16 == 0
-        t["qstat"] = _carve(
-            dq, layout, "qstat", torch.float32, (plan.num_queries, QSTAT_WORDS)
+        carve = _Carver(dq)
+        t["qstat"] = carve(
+            layout, "qstat", torch.float32, (plan.num_queries, QSTAT_WORDS)
         )
-        t["knorm"] = _carve(dq, layout, "knorm", torch.float32, (plan.num_kv,))
+        t["knorm"] = carve(layout, "knorm", torch.float32, (plan.num_kv,))
     if plan.redo_in_output:
         out = t["dkv_latent_fp32"] if plan.dkv_fp32 else t["dkv_latent"]
         flat = out.view(-1).view(torch.uint8)
@@ -2660,11 +2697,12 @@ def _carve_moved(plan: _Plan, t: dict[str, torch.Tensor]) -> None:
         layout = output_scratch_layout(
             plan.num_queries, R, delta=plan.delta_in_output, num_heads=plan.num_heads
         )
-        t["redo_mark"] = _carve(flat, layout, "redo_mark", torch.int32, (R,))
-        t["redo_rows"] = _carve(flat, layout, "redo_rows", torch.int32, (R,))
+        carve = _Carver(flat)
+        t["redo_mark"] = carve(layout, "redo_mark", torch.int32, (R,))
+        t["redo_rows"] = carve(layout, "redo_rows", torch.int32, (R,))
         if plan.delta_in_output:
-            t["delta"] = _carve(
-                flat, layout, "delta", torch.float32, (plan.num_queries, plan.num_heads)
+            t["delta"] = carve(
+                layout, "delta", torch.float32, (plan.num_queries, plan.num_heads)
             )
 
 
@@ -2701,38 +2739,33 @@ def _scratch(
     are bound."""
     T = plan.num_queries
     layout = plan.layout if layout is None else layout
+    carve = _Carver(flat)
     t: dict[str, torch.Tensor] = dict(
-        det_globals=_carve(flat, layout, "globals", torch.int32, (GLOBAL_WORDS,)).view(
-            torch.uint32
-        ),
+        det_globals=carve(layout, "globals", torch.uint32, (GLOBAL_WORDS,)),
     )
     if "delta" in layout:
-        t["delta"] = _carve(flat, layout, "delta", torch.float32, (T, plan.num_heads))
+        t["delta"] = carve(layout, "delta", torch.float32, (T, plan.num_heads))
     if "qstat" in layout:
-        t["qstat"] = _carve(flat, layout, "qstat", torch.float32, (T, QSTAT_WORDS))
+        t["qstat"] = carve(layout, "qstat", torch.float32, (T, QSTAT_WORDS))
     if "dsink_partial" in layout:
-        t["dsink_partial"] = _carve(
-            flat,
+        t["dsink_partial"] = carve(
             layout,
             "dsink_partial",
             torch.float32,
             (nope_dsink_partial_rows(T), NUM_HEADS),
         )
-        t["dsink_ticket"] = _carve(flat, layout, "dsink_ticket", torch.int32, (1,))
+        t["dsink_ticket"] = carve(layout, "dsink_ticket", torch.int32, (1,))
     if "dq_partial" in layout:
         # one block per work item: two per token (both windows) above 64 heads
         items = HEAD_WINDOW_ITEMS if plan.num_heads != NUM_HEADS else 1
-        t["dq_partial"] = _carve(
-            flat,
+        t["dq_partial"] = carve(
             layout,
             "dq_partial",
             torch.float32,
             (items * T, dq_partial_bytes(plan.program) // 4),
         )
-        t["key_scratch"] = _carve(
-            flat, layout, "key_scratch", torch.int32, (T, plan.topk)
-        )
-        t["pass_counts"] = _carve(flat, layout, "pass_counts", torch.int32, (T,))
+        t["key_scratch"] = carve(layout, "key_scratch", torch.int32, (T, plan.topk))
+        t["pass_counts"] = carve(layout, "pass_counts", torch.int32, (T,))
     region = _region_bytes(plan, o_lo, flat, layout, flat.device)
     t.update(_carve_region(plan, region))
     return t
@@ -2762,7 +2795,7 @@ def _bound_values(plan: _Plan, t: dict[str, torch.Tensor]) -> dict[str, Any]:
     # int32 placeholder (dkv_has_map = has_dst_map = 0)
     dst_map = t["dkv_dst_map"] if t.get("dkv_dst_map") is not None else t["topk_length"]
     acc = t["acc"] if "acc" in t else t["dkv"].view(torch.int32)
-    bound = t.get("bound", acc.view(torch.int64).view(torch.uint64))
+    bound = t["bound"] if "bound" in t else acc.view(torch.int64).view(torch.uint64)
     values.update(
         dkv_dst_map=dst_map,
         dkv_acc=acc,
