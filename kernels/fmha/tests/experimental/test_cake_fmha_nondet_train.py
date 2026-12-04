@@ -164,6 +164,15 @@ FUSED_OF = {
     (128, True): "bwd_fused_causal",
     (64, True): "bwd_fused_hd64_causal",
 }
+# The one-launch records that start the longest walks first, and the ``FUSED_OF`` record each stands for (the same
+# CTAs in another launch order: the same bits).
+FUSED_LPT_OF = {
+    (128, False): "bwd_fused_lpt",
+    (64, False): "bwd_fused_hd64_k3v2_lpt",
+    (128, True): "bwd_fused_causal_lpt",
+    (64, True): "bwd_fused_hd64_causal_lpt",
+}
+LPT_STANDS_FOR = {FUSED_LPT_OF[key]: FUSED_OF[key] for key in FUSED_OF}
 # Threads per CTA of each stage's kernel (8, 16, 4 and 16 warps).
 BLOCK_THREADS = {"bwd_pre": 256, "bwd_main": 512, "bwd_post": 128, "bwd_fused": 512}
 ENTRY = "cake_fmha_nondet_train_backward"
@@ -506,9 +515,9 @@ def test_registry_records_are_well_formed() -> None:
         assert {"dK_part", "dV_part"} <= main and not {"dK", "dV"} & main, (q_split, sorted(main))
         assert {"dK_part", "dV_part", "dQ", "dK", "dV"} <= post, (q_split, sorted(post))
     # The one-launch records serve the bwd_fused stage, and no other record does.
-    assert dict(cake_jit.FUSED_OF) == FUSED_OF
+    assert dict(cake_jit.FUSED_OF) == FUSED_OF and dict(cake_jit.FUSED_LPT_OF) == FUSED_LPT_OF
     fused = {name for name, rec in cake_jit.MODULES.items() if rec["stage"] == "bwd_fused"}
-    assert fused == set(FUSED_OF.values())
+    assert fused == set(FUSED_OF.values()) | set(FUSED_LPT_OF.values())
 
 
 def test_routing_table_names_three_records_per_variant() -> None:
@@ -538,14 +547,15 @@ def test_routing_table_names_three_records_per_variant() -> None:
     assert table[(64, False, False)][0] != table[(128, False, False)][0]
     assert len({table[variant][2] for variant in VARIANTS}) == 3
     assert len({table[variant][1] for variant in VARIANTS}) == len(VARIANTS)
-    assert used.isdisjoint(cake_jit.FUSED_OF.values())
-    assert used | set(cake_jit.FUSED_OF.values()) == set(cake_jit.MODULES)
+    one_launch = set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
+    assert used.isdisjoint(one_launch)
+    assert used | one_launch == set(cake_jit.MODULES)
     # The host sequence of each variant runs its three records, in order, on the three architectures.
     assert set(cake_jit.SEQUENCES) == set(table)
     for variant, sequence in cake_jit.SEQUENCES.items():
         assert tuple(sequence["records"]) == tuple(table[variant]), variant
         assert tuple(sequence["arches"]) == ARCHES, variant
-        assert set(sequence["records"]).isdisjoint(cake_jit.FUSED_OF.values()), variant
+        assert set(sequence["records"]).isdisjoint(one_launch), variant
     assert len({sequence["library"] for sequence in cake_jit.SEQUENCES.values()}) == len(table)
 
 
@@ -750,6 +760,12 @@ FUSED_REGION_TWO_CALLS = (
 )
 
 
+def _region_record(*args):
+    """``fused_record`` read as the one-launch region: a ``FUSED_LPT_OF`` record stands for its ``FUSED_OF`` record."""
+    found = cake_jit.fused_record(*args)
+    return LPT_STANDS_FOR.get(found, found)
+
+
 def test_the_one_launch_route_of_a_call(monkeypatch) -> None:
     """``fused_record(arch, B, H, Sq, Skv, D, causal)`` is ``FUSED_OF[(D, causal)]`` for a call without the mask
     inside the region ``FUSED_REGION[(arch, D)]``, a tuple of one or more pieces ``(max_ctas, s_max, skv_any,
@@ -778,10 +794,10 @@ def test_the_one_launch_route_of_a_call(monkeypatch) -> None:
             assert type(piece) is tuple and len(piece) == 4, (arch, D, piece)
             assert all(type(n) is int and n >= 0 for n in piece), (arch, D, piece)
         for B, H, Sq, Skv in calls:
-            found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, True)
+            found = _region_record(arch, B, H, Sq, Skv, D, True)
             assert found == causal_routed(arch, D, B, H, Sq, Skv), (arch, D, B, H, Sq, Skv, found)
             if region is None:
-                assert cake_jit.fused_record(arch, B, H, Sq, Skv, D, False) is None, (arch, D, B, H, Sq, Skv)
+                assert _region_record(arch, B, H, Sq, Skv, D, False) is None, (arch, D, B, H, Sq, Skv)
     probes = ((FUSED_REGION_PROBE, FUSED_REGION_CALLS), (FUSED_REGION_PROBE_TWO, FUSED_REGION_TWO_CALLS))
     for no_causal in (False, True):
         causal_table = dict.fromkeys(shipped_causal) if no_causal else shipped_causal
@@ -793,15 +809,15 @@ def test_the_one_launch_route_of_a_call(monkeypatch) -> None:
                     table[(arch, D)] = probe
                     monkeypatch.setattr(cake_jit, "FUSED_REGION", table)
                     for (B, H, Sq, Skv), routed in probe_calls:
-                        found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, False)
+                        found = _region_record(arch, B, H, Sq, Skv, D, False)
                         want = FUSED_OF[(D, False)] if routed else None
                         assert found == want, (probe, arch, D, B, H, Sq, Skv, found)
-                        found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, True)
+                        found = _region_record(arch, B, H, Sq, Skv, D, True)
                         want = None if no_causal else causal_routed(arch, D, B, H, Sq, Skv)
                         assert found == want, (no_causal, arch, D, B, H, Sq, Skv, found)
                         for other in table:
                             if other != (arch, D):
-                                assert cake_jit.fused_record(other[0], B, H, Sq, Skv, other[1], False) is None, other
+                                assert _region_record(other[0], B, H, Sq, Skv, other[1], False) is None, other
 
 
 # The shipped regions of the one-launch route, per (architecture, head dimension): the pieces ``(max_ctas, s_max,
@@ -1198,7 +1214,7 @@ def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int) -> str:
     """The route of a head-dimension 128 call without the mask on the current tables: ``fused`` (the one-launch route,
     ``fused_record``), else by ``variant``: ``split2`` / ``split4`` (the split route of that ``q_split``), ``pair`` or
     ``1cta``."""
-    if cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) is not None:
+    if _region_record(arch, B, H, Sq, Skv, 128, False) is not None:
         return "fused"
     found = cake_jit.variant(128, False, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
     if len(found) == 4:
@@ -1245,25 +1261,25 @@ def test_the_shipped_one_launch_regions() -> None:
                 routed = any(_inside_piece(other, B, H, Sq, Skv) for other in region)
                 ahead = _qsplit_piece(SHIPPED_QSPLIT_REGION[arch], B, H, Sq, Skv, D, False)
                 routed = routed and (ahead is None or not ahead[5])
-                found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, False)
+                found = _region_record(arch, B, H, Sq, Skv, D, False)
                 assert found == (FUSED_OF[(D, False)] if routed else None), (arch, D, piece, B, H, Sq, Skv, found)
                 causal = Sq == Skv and any(_inside_causal_piece(other, B, H, Sq, Skv) for other in causal_region)
-                found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, True)
+                found = _region_record(arch, B, H, Sq, Skv, D, True)
                 assert found == (FUSED_OF[(D, True)] if causal else None), (arch, D, B, H, Sq, Skv, found)
         for index, piece in enumerate(region):
             call = _piece_only_call(region, index)
             assert call is not None, (arch, D, piece)
             B, H, Sq, Skv = call
-            found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, False)
+            found = _region_record(arch, B, H, Sq, Skv, D, False)
             assert found == FUSED_OF[(D, False)], (arch, D, piece, call, found)
     for arch in ARCHES:
         for B, H, D, causal in LONG_ROWS:
-            assert cake_jit.fused_record(arch, B, H, 8192, 8192, D, causal) is None, (arch, B, H, D, causal)
+            assert _region_record(arch, B, H, 8192, 8192, D, causal) is None, (arch, B, H, D, causal)
         for (B, H, Sq, Skv), routed in DECIDED_LONG_CALLS:
             inside = any(_inside_piece(piece, B, H, Sq, Skv) for piece in SHIPPED_FUSED_REGION[(arch, 128)])
             assert inside == routed, (arch, B, H, Sq, Skv)
             split = DECIDED_QSPLIT[arch][(B, H, Sq, Skv)][1] in ("split2", "split4")
-            found = cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False)
+            found = _region_record(arch, B, H, Sq, Skv, 128, False)
             assert found == (FUSED_OF[(128, False)] if routed and not split else None), (arch, B, H, Sq, Skv, found)
 
 
@@ -1326,14 +1342,14 @@ def test_the_causal_one_launch_route_of_a_call(monkeypatch) -> None:
                 for (B, H, Sq, Skv), routed in probe_calls:
                     inside = any(_inside_causal_piece(piece, B, H, Sq, Skv) for piece in probe)
                     assert inside == routed, (probe, B, H, Sq, Skv)
-                    found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, True)
+                    found = _region_record(arch, B, H, Sq, Skv, D, True)
                     assert found == (FUSED_OF[(D, True)] if routed else None), (probe, arch, D, B, H, Sq, Skv, found)
                     without = any(_inside_piece(piece, B, H, Sq, Skv) for piece in SHIPPED_FUSED_REGION[(arch, D)])
-                    found = cake_jit.fused_record(arch, B, H, Sq, Skv, D, False)
+                    found = _region_record(arch, B, H, Sq, Skv, D, False)
                     assert found == (FUSED_OF[(D, False)] if without else None), (arch, D, B, H, Sq, Skv, found)
                     for other in table:
                         if other != (arch, D):
-                            assert cake_jit.fused_record(other[0], B, H, Sq, Skv, other[1], True) is None, other
+                            assert _region_record(other[0], B, H, Sq, Skv, other[1], True) is None, other
 
 
 # The shipped causal regions of the one-launch route, per (architecture, head dimension): the pieces ``(least_ctas,
@@ -1551,37 +1567,37 @@ def test_the_shipped_causal_one_launch_regions() -> None:
             for (B, H, S), inside in SHIPPED_FUSED_CAUSAL_CALLS[piece]:
                 assert _inside_causal_piece(piece, B, H, S, S) == inside, (piece, B, H, S)
                 routed = any(_inside_causal_piece(other, B, H, S, S) for other in region)
-                found = cake_jit.fused_record(arch, B, H, S, S, D, True)
+                found = _region_record(arch, B, H, S, S, D, True)
                 assert found == (record if routed else None), (arch, D, piece, B, H, S, found)
                 without = any(_inside_piece(other, B, H, S, S) for other in SHIPPED_FUSED_REGION[(arch, D)])
                 ahead = _qsplit_piece(SHIPPED_QSPLIT_REGION[arch], B, H, S, S, D, False)
                 without = without and (ahead is None or not ahead[5])
-                found = cake_jit.fused_record(arch, B, H, S, S, D, False)
+                found = _region_record(arch, B, H, S, S, D, False)
                 assert found == (FUSED_OF[(D, False)] if without else None), (arch, D, B, H, S, found)
                 # The mask needs Sq == Skv: one key block fewer or more is never on the causal one-launch route.
                 for Skv in (S - cake_jit.BLOCK, S + cake_jit.BLOCK):
                     if Skv > 0:
-                        assert cake_jit.fused_record(arch, B, H, S, Skv, D, True) is None, (arch, D, B, H, S, Skv)
+                        assert _region_record(arch, B, H, S, Skv, D, True) is None, (arch, D, B, H, S, Skv)
         for index, piece in enumerate(region):
             call = _causal_piece_only_call(region, index)
             assert call is not None, (arch, D, piece)
             B, H, S = call
-            assert cake_jit.fused_record(arch, B, H, S, S, D, True) == record, (arch, D, piece, call)
+            assert _region_record(arch, B, H, S, S, D, True) == record, (arch, D, piece, call)
         decided = DECIDED_CAUSAL_FUSED[(arch, D)]
         assert tuple(decided) == MEASURED_CAUSAL_HEADS, (arch, D)
         for (B, H), lengths in decided.items():
             assert set(lengths) <= set(MEASURED_CAUSAL_LENGTHS), (arch, D, B, H)
             for S in MEASURED_CAUSAL_LENGTHS:
-                found = cake_jit.fused_record(arch, B, H, S, S, D, True)
+                found = _region_record(arch, B, H, S, S, D, True)
                 assert found == (record if S in lengths else None), (arch, D, B, H, S, found)
         for (B, H, S), routed in DECIDED_CAUSAL_CALLS.get((arch, D), ()):
             assert (B, H) not in decided or S not in MEASURED_CAUSAL_LENGTHS, (arch, D, B, H, S)
-            found = cake_jit.fused_record(arch, B, H, S, S, D, True)
+            found = _region_record(arch, B, H, S, S, D, True)
             assert found == (record if routed else None), (arch, D, B, H, S, found)
     for arch in ARCHES:
         for B, H, D, causal in LONG_ROWS:
             if causal:
-                assert cake_jit.fused_record(arch, B, H, 8192, 8192, D, True) is None, (arch, B, H, D)
+                assert _region_record(arch, B, H, 8192, 8192, D, True) is None, (arch, B, H, D)
 
 
 # The shipped split region of each architecture: its pieces ``(q_split, least_kv, most_kv, least_q, most_q,
@@ -1860,7 +1876,7 @@ def test_the_split_route_of_a_call(monkeypatch) -> None:
         return {
             (B, H, Sq, Skv, D, causal): (
                 cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch),
-                cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal),
+                _region_record(arch, B, H, Sq, Skv, D, causal),
             )
             for B, H, Sq, Skv, D, causal in calls
         }
@@ -1885,7 +1901,7 @@ def test_the_split_route_of_a_call(monkeypatch) -> None:
     monkeypatch.setattr(cake_jit, "QSPLIT_REGION", {arch: p for arch, p in shipped.items() if arch != "sm_107a"})
     assert routes("sm_107a") == without["sm_107a"]
     assert cake_jit.qsplit_piece("sm_90a", 1, 1, 8192, 4096, 128, False) is None
-    assert cake_jit.fused_record("sm_90a", 1, 1, 8192, 4096, 128, False) is None
+    assert _region_record("sm_90a", 1, 1, 8192, 4096, 128, False) is None
     with pytest.raises(KeyError):
         cake_jit.variant(128, False, batch=1, heads=1, seqlen_q=8192, seqlen_kv=4096, arch="sm_90a")
 
@@ -1924,7 +1940,7 @@ def test_the_shipped_split_regions(monkeypatch) -> None:
             found = cake_jit.variant(128, False, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
             assert (found[3] if len(found) == 4 else 0) == q_split, (arch, B, H, Sq, Skv, found)
             routed = any(_inside_piece(p, B, H, Sq, Skv) for p in fused_region) and not (piece and piece[5])
-            found = cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False)
+            found = _region_record(arch, B, H, Sq, Skv, 128, False)
             assert found == (FUSED_OF[(128, False)] if routed else None), (arch, B, H, Sq, Skv, found)
         for B, H, Sq, Skv, D, causal in REFUSED_QSPLIT_CALLS:
             assert _qsplit_piece(region, B, H, Sq, Skv, D, causal) is None, (arch, B, H, Sq, Skv, D, causal)
@@ -1975,7 +1991,7 @@ def test_the_split_of_4096_queries_follows_the_one_launch_region() -> None:
         assert found == (128, False, True, piece[0]), (B, H, Sq, Skv, found)
         inside = any(_inside_piece(other, B, H, Sq, Skv) for other in fused_region)
         assert inside == (route == "fused"), (B, H, Sq, Skv)
-        found = cake_jit.fused_record("sm_107a", B, H, Sq, Skv, 128, False)
+        found = _region_record("sm_107a", B, H, Sq, Skv, 128, False)
         assert found == (FUSED_OF[(128, False)] if route == "fused" else None), (B, H, Sq, Skv, found)
         assert _route_name("sm_107a", B, H, Sq, Skv) == route, (B, H, Sq, Skv)
 
@@ -2520,7 +2536,7 @@ def test_the_causal_one_launch_backward_matches_the_reference(D, case, device, m
     region = SHIPPED_FUSED_CAUSAL_REGION[(arch, D)]
     assert any(_inside_causal_piece(piece, case.B, case.H, case.S, case.kv) for piece in region), (arch, D, case)
     record = cake_jit.fused_record(arch, case.B, case.H, case.S, case.kv, D, True)
-    assert record == FUSED_OF[(D, True)], (arch, D, record)
+    assert LPT_STANDS_FOR.get(record, record) == FUSED_OF[(D, True)], (arch, D, record)
     launches = _count_fused_launches(monkeypatch)
     sequences = []
     sequence = cake_backend._sequence

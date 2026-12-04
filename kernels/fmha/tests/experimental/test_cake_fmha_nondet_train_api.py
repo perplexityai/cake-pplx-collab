@@ -75,6 +75,8 @@ VARIANTS = ((128, False), (128, True), (64, False), (64, True))
 VARIANT_IDS = ["d128", "d128_causal", "d64", "d64_causal"]
 # The alert of this package (PyTorch's wording, naming the entry).
 ALERT = f"{ENTRY} does not have a deterministic implementation"
+# The deterministic module the alert names.
+DET_HINT = "cake_pplx.cake_fmha_det_train is the deterministic module"
 # Cycles of the sleep kernel queued before a call on a side stream (about 0.1 s): the call returns long before it ends.
 SLEEP_CYCLES = 200_000_000
 # Head-dimension 128 calls without the mask on three routes: 256 queries and 384 keys (an odd key-block count: the
@@ -207,7 +209,7 @@ def _route(label: str, case: Case, device: torch.device, monkeypatch, D: int = 1
         assert record is None, (label, record)
         _assert_route(device, case, label == "pair")
     else:
-        assert record == cake_jit.FUSED_OF[(D, False)], (case, D, record)
+        assert record in (cake_jit.FUSED_OF[(D, False)], cake_jit.FUSED_LPT_OF[(D, False)]), (case, D, record)
     launches = []
     launch = backend.launch_bwd_fused
 
@@ -578,7 +580,7 @@ def test_a_workspace_that_does_not_fit_is_torch_out_of_memory_error(monkeypatch)
 
 def test_deterministic_mode_raises_the_alert(monkeypatch) -> None:
     """Under ``torch.use_deterministic_algorithms(True)`` the call raises PyTorch's ``RuntimeError``, naming the entry
-    and no other package to fall back to; outside the mode the same call runs.  On the pair route, with the one-launch
+    and the deterministic module; outside the mode the same call runs.  On the pair route, with the one-launch
     route turned off (``fused_record`` patched to give None)."""
     from cake_pplx._backends.cake_fmha_nondet_train import cake_jit
 
@@ -590,7 +592,7 @@ def test_deterministic_mode_raises_the_alert(monkeypatch) -> None:
     with _torch_deterministic(warn_only=False):
         with pytest.raises(RuntimeError, match=ALERT) as info:
             api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
-    assert "_det_train" not in str(info.value)
+    assert DET_HINT in str(info.value)
     got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
     assert_backward_contract("outside the mode", x, _grads(*got))
 
@@ -606,7 +608,7 @@ def test_deterministic_mode_raises_the_alert_on_a_three_kernel_route(monkeypatch
     x = make_inputs(Case(1, 2, 256), 128, causal=False, seed=5, device=device)
     with _torch_deterministic(warn_only=False), pytest.raises(RuntimeError, match=ALERT) as info:
         api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
-    assert "_det_train" not in str(info.value)
+    assert DET_HINT in str(info.value)
     got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
     assert_backward_contract("outside the mode", x, _grads(*got))
 
@@ -619,7 +621,7 @@ def test_deterministic_mode_raises_the_alert_on_the_one_launch_route(monkeypatch
     x = make_inputs(Case(1, 2, 256), 128, causal=False, seed=5, device=device)
     with _torch_deterministic(warn_only=False), pytest.raises(RuntimeError, match=ALERT) as info:
         api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
-    assert "_det_train" not in str(info.value)
+    assert DET_HINT in str(info.value)
     assert launches == [], launches
     got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
     assert launches == [record], launches
@@ -628,9 +630,9 @@ def test_deterministic_mode_raises_the_alert_on_the_one_launch_route(monkeypatch
 
 @pytest.mark.parametrize("causal", (False, True), ids=("plain", "causal"))
 def test_warn_only_warns_once_and_runs(causal, monkeypatch, record_property) -> None:
-    """With ``warn_only=True`` each call warns once (``UserWarning``, naming the entry and no other package) and runs:
-    its gradients meet the tier.  On the pair route, with the one-launch route turned off (``fused_record`` patched to
-    give None)."""
+    """With ``warn_only=True`` each call warns once (``UserWarning``, naming the entry and the deterministic module)
+    and runs: its gradients meet the tier.  On the pair route, with the one-launch route turned off (``fused_record``
+    patched to give None)."""
     from cake_pplx._backends.cake_fmha_nondet_train import cake_jit
 
     device = _device_or_skip()
@@ -645,7 +647,7 @@ def test_warn_only_warns_once_and_runs(causal, monkeypatch, record_property) -> 
                 got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout, causal=causal)
         ours = [str(w.message) for w in record if ALERT in str(w.message)]
         assert len(ours) == 1 and ours[0].startswith(ALERT), ours
-        assert "_det_train" not in ours[0]
+        assert DET_HINT in ours[0]
         return judged_backward(x, {"warn_only": _grads(*got)})
 
     judge_draws(record_property, draw)
@@ -664,7 +666,7 @@ def test_warn_only_warns_once_and_runs_on_the_one_launch_route(monkeypatch, reco
             got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
         ours = [str(w.message) for w in warned if ALERT in str(w.message)]
         assert len(ours) == 1 and ours[0].startswith(ALERT), ours
-        assert "_det_train" not in ours[0]
+        assert DET_HINT in ours[0]
         assert launches == [record], launches
         return judged_backward(x, {"warn_only": _grads(*got)})
 
