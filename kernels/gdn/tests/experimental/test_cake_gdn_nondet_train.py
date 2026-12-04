@@ -5933,6 +5933,7 @@ def test_one_wave_table_route_on_a_one_stream_row(
     _judge_forms(record_property, 7041, seq_lens, heads, device, forms, names=STATE_OUTPUTS, states=True)  # fmt: skip
 
 
+@pytest.mark.usefixtures("vn32_route")
 def test_planned_routes_plain_and_checkpointed_naive_tier_verdict(
     device, monkeypatch, record_property
 ) -> None:
@@ -8018,6 +8019,7 @@ def test_m_share_and_the_summary_naive_tier_verdict(
 
 
 @pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_m_share_runs_naive_tier_verdict(
     case, device, monkeypatch, record_property
 ) -> None:
