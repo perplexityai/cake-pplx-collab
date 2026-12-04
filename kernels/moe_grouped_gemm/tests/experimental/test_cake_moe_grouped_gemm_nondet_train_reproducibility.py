@@ -48,6 +48,7 @@ the deterministic package's but for those of ``OWN_CONSTANTS``.
 import dataclasses
 import json
 import math
+import re
 import zlib
 
 import pytest
@@ -139,8 +140,9 @@ INT_VIEW = {torch.bfloat16: torch.int16, torch.float32: torch.int32}
 # The host plan constants this package states for its own programs: the keys of the
 # one-launch split tail, the queue walk's rules and counters (each package names
 # the calls that bind its own queue-walk builds), the accumulating calls that bind
-# the deterministic copies and those that compose where they would be fused.  Every
-# other constant is the deterministic package's.
+# the deterministic copies and those that compose where they would be fused, and the
+# overwriting calls that bind the deterministic copies.  Every other constant is the
+# deterministic package's.
 OWN_CONSTANTS = frozenset(
     {
         "unordered_tail_archs",
@@ -150,6 +152,7 @@ OWN_CONSTANTS = frozenset(
         "queue_sched_words",
         "det_copy_accumulate_rules",
         "composed_accumulate_rules",
+        "det_copy_overwrite_rules",
     }
 )
 # The queue walk's stages (``cake_backend.wgrad_queue_walk``): each package's own
@@ -605,7 +608,7 @@ def test_routes_mirror_the_deterministic_package():
 
 def _det_copy(stage):
     """Whether ``stage`` is one of this package's deterministic copies (``cake_backend``
-    module docstring, accumulate mode)."""
+    module docstring, accumulate mode and overwrite copies)."""
     return stage.endswith(cb.DET_COPY_SUFFIX) or stage == cb.TAIL_REDUCE_ACC
 
 
@@ -614,24 +617,48 @@ def _det(name):
     return name.replace("cake_moe_grouped_gemm", "cake_moe_grouped_det_gemm", 1)
 
 
+_STEM = re.compile(r"_([0-9a-f]{20})(?=_|$)")
+
+
+def _split(copy, det_copy, stage):
+    """The renaming of the names of this package's copy program ``copy`` (with ``det``
+    added) to those of the deterministic program ``det_copy``: the identity, but for a
+    tail reduce whose library ships on fewer architectures than the deterministic one (its
+    build split by target set, to the architectures of the copies it sums), whose stem
+    stands for the deterministic stem."""
+    own, det = _STEM.search(copy).group(1), _STEM.search(det_copy).group(1)
+    if own == det:
+        return lambda name: name
+    assert stage in (cb.TAIL_REDUCE_ACC, cb.TAIL_REDUCE_ST), (copy, stage)
+    arches = set(cake_jit.PROGRAMS[copy]["arches"])
+    assert arches < set(det_jit.PROGRAMS[det_copy]["arches"]), copy
+    return lambda name: name.replace(own, det)
+
+
 # The architectures each deterministic copy serves (``cake_backend`` module docstring).
 DET_COPY_ARCHES = {
     "main_halves_acc_st": {"sm_100a", "sm_103a", "sm_107a"},
     "main_halves_k256t_acc_st": {"sm_107a"},
     "main_halves_queue_acc_st": {"sm_100a", "sm_103a"},
-    "main_wave_halves_acc_st": {"sm_100a"},
+    "main_wave_halves_acc_st": {"sm_100a", "sm_103a"},
     cb.TAIL_REDUCE_ACC: {"sm_100a", "sm_103a", "sm_107a"},
+    "main_halves_st": {"sm_100a"},
+    "main_halves_queue_st": {"sm_100a", "sm_103a"},
+    "main_wave_halves_st": {"sm_100a"},
+    cb.TAIL_REDUCE_ST: {"sm_100a", "sm_103a"},
 }
 
 
 def test_det_copies_mirror_the_deterministic_builds():
-    """Every deterministic copy (``cake_backend`` module docstring, accumulate mode) is the
+    """Every deterministic copy (``cake_backend`` module docstring, accumulate mode and
+    overwrite copies) is the
     deterministic package's build of the stage it copies (the copy's name without
     ``DET_COPY_SUFFIX``; ``TAIL_REDUCE_ACC`` itself) on the route of the same name with
     ``det`` added, on each architecture it serves: the program of the same name with
     ``det`` added, with its argument plan, launch shape, FFI entry and specializations,
     its library and a lead twin's ``twin_of`` with ``det`` removed, and its architectures
-    among the deterministic program's.  The copies serve the architectures of
+    among the deterministic program's (a tail reduce whose build is split by target set
+    has its own stem in these names and fewer architectures, ``_split``).  The copies serve the architectures of
     ``DET_COPY_ARCHES``, and each lead twin route serves the copies of its route.  (A CPU
     check of the registry.)"""
     found = 0
@@ -648,15 +675,16 @@ def test_det_copies_mirror_the_deterministic_builds():
                 served.setdefault(item["name"], set()).add(arch)
                 det_stage = item["name"].removesuffix(cb.DET_COPY_SUFFIX)
                 det_item = det_jit.stage_binding(_det(name), det_stage, arch)
-                assert _det(item["program"]) == det_item["program"], what
+                own = _split(item["program"], det_item["program"], item["name"])
+                assert own(_det(item["program"])) == det_item["program"], what
                 assert item.get("specializations") == det_item.get("specializations")
                 det_program = det_jit.PROGRAMS[det_item["program"]]
                 for key in ("arg_plan", "launch", "ffi_entry"):
                     assert program[key] == det_program[key], (what, key)
-                assert _det(program["library"]) == det_program["library"], what
+                assert own(_det(program["library"])) == det_program["library"], what
                 assert set(program["arches"]) <= set(det_program["arches"]), what
                 twin = program.get("twin_of")
-                assert (twin and _det(twin)) == det_program.get("twin_of"), what
+                assert (twin and own(_det(twin))) == det_program.get("twin_of"), what
                 found += 1
     assert found, "no deterministic copy in the registry"
     assert served == DET_COPY_ARCHES, served
@@ -718,8 +746,8 @@ SHARED_PLAN_KEYS = (
     "accumulate",
 )
 # Weight gradients besides the benchmark rows for ``test_det_copies_plan_the_deterministic_launches``:
-# (sizes, N, K).  The last seven have the groups, rows and N x K of the shapes the sm_100a and
-# sm_103a ``det_copy_accumulate_rules`` rules name.
+# (sizes, N, K).  The rows after the first four have the groups, rows and N x K of the shapes
+# the sm_100a and sm_103a ``det_copy_accumulate_rules`` rules name.
 DET_COPY_SHAPES = (
     ([32768] * 4, 6144, 2048),
     ([300, 0, 1, 700] * 2, 4096, 2048),
@@ -732,6 +760,11 @@ DET_COPY_SHAPES = (
     ([28144] * 4, 6144, 2048),
     ([4096] * 32, 4096, 2048),
     ([1985] * 32 + [2017], 7168, 7168),  # O13W40
+    ([20480] * 32, 4096, 4096),
+    ([2730] * 5 + [2734], 1024, 4096),
+    ([1024] * 8, 256, 4096),
+    ([4096] * 32, 4096, 2048),
+    ([8192] * 16, 4096, 4096),
 )
 # The deterministic copies those calls bind.
 PLANNED_DET_COPIES = {
@@ -742,37 +775,39 @@ PLANNED_DET_COPIES = {
 
 
 def test_det_copies_plan_the_deterministic_launches(monkeypatch):
-    """On each part a shipped ``det_copy_accumulate_rules`` rule names, every bf16
+    """On each part a shipped ``det_copy_accumulate_rules`` rule names for an output, every
     accumulate of the benchmark rows and of ``DET_COPY_SHAPES`` (``[E]`` end offsets and
-    an ``m_indptr`` row table) that binds the deterministic copies plans the launches the
-    deterministic package plans for the same call: the stages of the copies with
-    ``DET_COPY_SUFFIX`` removed, each launch's route and program with ``det`` added, the
-    plan keys of ``SHARED_PLAN_KEYS`` and the size of the ``partials`` workspace; the calls
-    reach every copy of ``PLANNED_DET_COPIES``, with a split tail and without.  (A CPU check
-    of the two host planners; no output is compared.)"""
+    an ``m_indptr`` row table) into an ``out`` of that dtype that binds the deterministic
+    copies plans the launches the deterministic package plans for the same call: the
+    stages of the copies with ``DET_COPY_SUFFIX`` removed, each launch's route and program
+    with ``det`` added, the plan keys of ``SHARED_PLAN_KEYS`` and the size of the
+    ``partials`` workspace; the calls reach every copy of ``PLANNED_DET_COPIES``, with a
+    split tail and without.  (A CPU check of the two host planners; no output is
+    compared.)"""
     rows = [
         (list(case.sizes), case.n, case.k)
         for case in bench_cases()
         if case.op == "wgrad" and case.out_dtype == torch.bfloat16
     ]
     rows += [(list(sizes), n, k) for sizes, n, k in DET_COPY_SHAPES]
-    parts = {
-        (rule["arch"], int(count))
+    parts = {  # per output
+        (rule["arch"], int(count), output)
         for rule in HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]
         for count in rule["sm_counts"]
-        if "bfloat16" in rule["outputs"]
+        for output in rule["outputs"]
     }
-    assert parts, "no det_copy_accumulate_rules rule names a bf16 accumulate"
+    assert parts, "no det_copy_accumulate_rules rule"
     meta = torch.device("meta")
     seen = set()
-    for arch, sms in sorted(parts):
+    for arch, sms, output in sorted(parts):
+        out_dtype = getattr(torch, output)
         for sizes, n, k in rows:
             for indptr in (False, True):
                 sum_m, e = sum(sizes), len(sizes)
                 g = torch.empty(sum_m, n, dtype=torch.bfloat16, device=meta)
                 x = torch.empty(sum_m, k, dtype=torch.bfloat16, device=meta)
                 offs = torch.empty(e + int(indptr), dtype=torch.int32, device=meta)
-                out = torch.empty(e, n, k, dtype=torch.bfloat16, device=meta)
+                out = torch.empty(e, n, k, dtype=out_dtype, device=meta)
                 groups = e if indptr else None
                 launches = {}
                 for backend, prepare in (
@@ -785,7 +820,18 @@ def test_det_copies_plan_the_deterministic_launches(monkeypatch):
                             g, x, offs, out=out, num_groups=groups, accumulate=True
                         )
                 nd, det = launches[cb], launches[det_cb]
-                what = (arch, sms, e, sum_m, n, k, indptr, nd.stages, det.stages)
+                what = (
+                    arch,
+                    sms,
+                    output,
+                    e,
+                    sum_m,
+                    n,
+                    k,
+                    indptr,
+                    nd.stages,
+                    det.stages,
+                )
                 if not (nd.stages and nd.stages[0].endswith(cb.DET_COPY_SUFFIX)):
                     continue
                 seen.add((nd.stages[0], nd.plan["tail_splits"] > 1))
@@ -806,6 +852,167 @@ def test_det_copies_plan_the_deterministic_launches(monkeypatch):
                 assert partials[0] == partials[1], (what, partials)
     assert {stage for stage, _split in seen} == PLANNED_DET_COPIES, seen
     assert {split for _stage, split in seen} == {False, True}, seen
+
+
+def _class_outs(e, n, k, dtype, align):
+    """Meta ``out`` tensors ``[e, n, k]`` of the storage class ``align``
+    (``cb.OVERWRITE_CLASSES``): 32, a contiguous tensor and a view 32 bytes past the base
+    of a buffer; 16, views 16 bytes past it and with a row pitch 16 bytes past ``k``."""
+    meta = torch.device("meta")
+    size = torch.empty((), dtype=dtype).element_size()
+    flat = e * n * k
+    if align == 32:
+        outs = {
+            "contiguous": torch.empty(e, n, k, dtype=dtype, device=meta),
+            "base32": torch.empty(flat + 64 // size, dtype=dtype, device=meta)[
+                32 // size : 32 // size + flat
+            ].view(e, n, k),
+        }
+    else:
+        outs = {
+            "base16": torch.empty(flat + 64 // size, dtype=dtype, device=meta)[
+                16 // size : 16 // size + flat
+            ].view(e, n, k),
+            "pitch16": torch.empty(e, n, k + 16 // size, dtype=dtype, device=meta)[
+                :, :, :k
+            ],
+        }
+    for label, out in outs.items():
+        assert cb._out_class(out) == align, (label, align)
+    return outs
+
+
+def _misaligned_out(e, n, k, dtype):
+    """A meta ``out`` ``[e, n, k]`` one element past the base of a buffer: of no storage
+    class (``cb._out_class`` None)."""
+    flat = e * n * k
+    buffer = torch.empty(flat + 1, dtype=dtype, device=torch.device("meta"))
+    out = buffer[1 : 1 + flat].view(e, n, k)
+    assert cb._out_class(out) is None
+    return out
+
+
+def _launch_key(launch):
+    """What a prepared launch binds: its stages, programs and plan, and whether it writes
+    through a scratch."""
+    plan = repr(sorted(launch.plan.items()))
+    return (
+        tuple(launch.stages),
+        tuple(launch.bound_programs),
+        plan,
+        launch.copy_from is None,
+    )
+
+
+def test_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
+    """For every shipped ``det_copy_overwrite_rules`` rule (``cake_backend`` module
+    docstring, overwrite copies), on its part, the overwriting weight gradient of its
+    shape (``[E]`` end offsets and an ``m_indptr`` row table; the host reads no group
+    size) into an ``out`` of its output dtype and storage class (``_class_outs``) binds
+    the copy the rule names and plans the launches the deterministic package plans for
+    the same call: the stages with ``DET_COPY_SUFFIX`` removed, each launch's route and
+    program with ``det`` added (a tail reduce whose build is split by target set has its
+    own stem, ``_split``), the plan keys of ``SHARED_PLAN_KEYS``, the size of the
+    ``partials`` workspace and whether the call writes through a scratch
+    (``copy_from``).  With no ``det_copy_overwrite_rules`` rule the same call binds no
+    copy.  The same call into an ``out`` of the other storage class that no rule names,
+    or of none (``_misaligned_out``), binds as with no rule.  (A CPU check of the two
+    host planners; no output is compared.)"""
+    rules = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    assert rules, "no det_copy_overwrite_rules rule"
+    meta = torch.device("meta")
+    checked = other = 0
+    for rule in rules:
+        groups, rows = rule["groups"][0], rule["rows"][0]
+        n, k = rule["n"][0], rule["k"][0]
+        out_dtype = getattr(torch, rule["outputs"][0])
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        align = int(rule["align"])
+        for sms in rule["sm_counts"]:
+            outs = {
+                (label, True): out
+                for label, out in _class_outs(groups, n, k, out_dtype, align).items()
+            }
+            for cls in cb.OVERWRITE_CLASSES:
+                class_rule = cb.wgrad_det_copy_overwrite_rule(
+                    rule["stage"],
+                    rule["outputs"][0],
+                    rule["arch"],
+                    int(sms),
+                    groups,
+                    cls,
+                    total_rows=rows,
+                    n=n,
+                    k=k,
+                )
+                if cls != align and class_rule is None:
+                    for label, out in _class_outs(groups, n, k, out_dtype, cls).items():
+                        outs[(label, False)] = out
+            outs[("misaligned", False)] = _misaligned_out(groups, n, k, out_dtype)
+            for (label, named), out in outs.items():
+                for indptr in (False, True):
+                    g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+                    x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+                    offs = torch.empty(
+                        groups + int(indptr), dtype=torch.int32, device=meta
+                    )
+                    num_groups = groups if indptr else None
+                    launches = {}
+                    for backend, prepare, own in (
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, None),
+                        (
+                            det_cb,
+                            det_cb.cake_moe_grouped_gemm_det_train_prepare_wgrad,
+                            None,
+                        ),
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, []),
+                    ):
+                        with monkeypatch.context() as mp:
+                            _fake_device(mp, backend, rule["arch"], int(sms))
+                            if own is not None:
+                                mp.setitem(
+                                    HOST_PLAN_CONSTANTS,
+                                    "det_copy_overwrite_rules",
+                                    own,
+                                )
+                            launches[len(launches)] = prepare(
+                                g, x, offs, out=out, num_groups=num_groups
+                            )
+                    nd, det, plain = launches[0], launches[1], launches[2]
+                    what = (rule, sms, label, indptr, nd.stages, det.stages)
+                    assert not plain.stages[0].endswith(cb.DET_COPY_SUFFIX), what
+                    if not named:
+                        assert _launch_key(nd) == _launch_key(plain), what
+                        other += 1
+                        continue
+                    assert nd.stages[0] == copy, what
+                    stages = tuple(
+                        s.removesuffix(cb.DET_COPY_SUFFIX) for s in nd.stages
+                    )
+                    assert stages == det.stages, what
+                    assert len(nd.bound_programs) == len(det.bound_programs), what
+                    programs = tuple(
+                        _split(program, det_program, stage)(_det(program))
+                        for stage, program, det_program in zip(
+                            nd.stages, nd.bound_programs, det.bound_programs
+                        )
+                    )
+                    assert programs == det.bound_programs, what
+                    assert tuple(map(_det, nd.bound_routes)) == det.bound_routes
+                    for key in SHARED_PLAN_KEYS:
+                        assert nd.plan.get(key) == det.plan.get(key), (what, key)
+                    partials = [
+                        sorted(
+                            int(w.numel())
+                            for w in launch.workspaces
+                            if w.dtype == torch.float32
+                        )
+                        for launch in (nd, det)
+                    ]
+                    assert partials[0] == partials[1], (what, partials)
+                    assert (nd.copy_from is None) == (det.copy_from is None), what
+                    checked += 1
+    assert checked and other, (checked, other)
 
 
 def test_queue_stages_take_the_half_release_arguments():

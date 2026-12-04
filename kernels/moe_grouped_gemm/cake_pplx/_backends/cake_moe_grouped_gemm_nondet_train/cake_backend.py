@@ -529,7 +529,8 @@ call (:func:`wgrad_det_copy_rule`: the architecture, the SM count, the dtype of
 ``out``, the selected stage, the group count and optional shape bounds; the
 shipped rules name the bf16 accumulate on 212-SM sm_107a whose stage is
 ``main_halves``, and single shapes on 148-SM sm_100a
-and 152-SM sm_103a, each by its group count, rows, N and K), the route serves
+and 152-SM sm_103a, each by its group count, rows, N and K, for a bf16 or an
+fp32 ``out``), the route serves
 this package's copy of the deterministic package's accumulate build that the
 rule names (:func:`wgrad_det_copy_stage`: ``stage + ACC_SUFFIX +
 DET_COPY_SUFFIX``, or the queue walk's, ``QUEUE_STAGE + ACC_SUFFIX +
@@ -548,6 +549,27 @@ the tail is split (``tail_splits > 1``) the tail reduce sums them in their
 fixed order and adds the sum into C once.  The stages are
 ``(wgrad_det_copy_stage(stage, rule), TAIL_REDUCE_ACC)`` (the first alone when
 the tail is not split), and ``out`` gets the deterministic package's bits.
+Overwrite copies: an overwriting weight gradient (``plan["accumulate"]``
+``"off"``) binds this package's copies of the deterministic package's overwrite
+builds where a ``det_copy_overwrite_rules`` rule names the call
+(:func:`wgrad_det_copy_overwrite`: the architecture, the SM count, the dtype of
+``out``, the stage the host selects, the group count, the storage class of
+``out`` (``"align"``: 32 where its base and pitches are ``ACC_ALIGN``-byte
+aligned, 16 where they are ``F32_OUT_ALIGN``-byte aligned only, :func:`_out_class`)
+and the shape bounds; the shipped rules name single shapes, each by its group
+count, rows, N, K and storage class), the 512-wide k tile, the route serves the
+copy the rule names (``rule["copy"] + DET_COPY_SUFFIX``: the deterministic
+package's stage of the call, which may differ from the selected stage: the
+same stage, its queue walk, its wave-sync form or its off-32 stage) and this
+package's tail reduce at the 512-wide k tile
+(``TAIL_REDUCE_ST``), and both libraries can load.  The host plans the
+deterministic package's two-launch tail (``plan["ordered_tail"]`` is False), with
+the selected stage's wave mode (the off-32 stage's own) and the rule's
+``QUEUE_RULE_RASTER`` where it has one; no ``queue_walk`` rule is read and no
+off-32 stage is chosen for it.  The copy writes into ``out`` where its stores fit
+it, else through the scratch (output alignment).  The stages are
+``(rule["copy"] + DET_COPY_SUFFIX, TAIL_REDUCE_ST)`` (the first alone when the tail
+is not split), and ``out`` gets the deterministic package's bits.
 ``"composed"`` (``plan["accumulate_reason"]``, checked in this order:
 ``"tile_k"`` the 256-wide k tile, ``"tail"`` a two-launch tail (a
 ``tail_reduce`` stage after the main launch), ``"stage"`` a
@@ -638,12 +660,18 @@ TAIL_REDUCE_ACC = TAIL_REDUCE + ACC_SUFFIX
 # A deterministic copy's main stage (module docstring, accumulate mode) is the accumulate stage's name
 # (``stage + ACC_SUFFIX``) with this suffix, on the same weight-gradient route.
 DET_COPY_SUFFIX = "_st"
+# The stage of this package's tail reduce at the 512-wide k tile: it sums the split tail of the deterministic
+# copies of the overwrite builds (module docstring, overwrite copies).
+TAIL_REDUCE_ST = TAIL_REDUCE + DET_COPY_SUFFIX
 # The byte alignment of C's base and pitches of the 16-byte vector stores (the TMA stores of the 512-wide k
 # tile's fp32 builds, the register drains of the 256-wide one's): an fp32 overwrite on ``F32_OFF32_FROM``
 # with tail splits whose ``out`` has it binds ``F32_OFF32_STAGES`` or the queue walk (into ``out`` where
 # their stores fit it; module docstring, output alignment); the pitch of a single expert is never read
 # (``_expert_pitch``).
 F32_OUT_ALIGN = 16
+# The storage classes a ``det_copy_overwrite_rules`` rule names (``"align"``): ``out`` ``ACC_ALIGN``-byte
+# aligned (base, row pitch and expert pitch), or ``F32_OUT_ALIGN``-byte aligned only (``_out_class``).
+OVERWRITE_CLASSES = (ACC_ALIGN, F32_OUT_ALIGN)
 # The stage whose fp32 builds store an empty group's exact zeros in vectors of 32 bytes on a plan with tail
 # splits (``plan["tail_splits"] > 1``), every other store of C in vectors of 16 bytes.
 F32_OFF32_FROM = "main_halves"
@@ -2594,6 +2622,112 @@ def wgrad_det_copy_stage(stage: str, rule: dict[str, Any]) -> str:
     return copied + ACC_SUFFIX + DET_COPY_SUFFIX
 
 
+def _out_class(out: torch.Tensor) -> int | None:
+    """The storage class of an overwrite's ``out`` (``OVERWRITE_CLASSES``): ``ACC_ALIGN`` where its base and
+    pitches are ``ACC_ALIGN``-byte aligned (``_out_aligned``), else ``F32_OUT_ALIGN`` where they are
+    ``F32_OUT_ALIGN``-byte aligned, else None (no ``det_copy_overwrite_rules`` rule names the call)."""
+    for align in OVERWRITE_CLASSES:
+        if _out_aligned(out, align):
+            return align
+    return None
+
+
+def wgrad_det_copy_overwrite_rule(
+    stage: str,
+    output: str | None,
+    arch: str,
+    sm_count: int | None,
+    num_groups: int | None,
+    align: int | None,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> dict[str, Any] | None:
+    """The first rule of ``det_copy_overwrite_rules`` that names an overwriting weight gradient, or None where
+    none does (module docstring, overwrite copies): the rule names ``arch``, the device's ``sm_count``, the
+    ``output`` (``"bfloat16"`` / ``"float32"``, the dtype of ``out``), the main stage ``stage`` the host
+    selected (before the queue walk and the off-32 stage), a group range ``[min, max]`` that holds
+    ``num_groups`` (a None ``max`` leaves it open above) and the storage class ``align`` of ``out``
+    (``"align"``, :func:`_out_class`), and the call meets every optional bound of the rule
+    (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule).  A call that leaves ``output``,
+    ``sm_count``, ``num_groups`` or ``align`` as None matches no rule, and a bound whose value is None
+    fails."""
+    c = constants or host_plan_constants()
+    if output is None or sm_count is None or num_groups is None or align is None:
+        return None
+    for rule in c.get("det_copy_overwrite_rules", ()):
+        low, high = rule["groups"]
+        if (
+            rule["arch"] == arch
+            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and int(rule["align"]) == int(align)
+            and int(low) <= int(num_groups)
+            and (high is None or int(num_groups) <= int(high))
+            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+        ):
+            return rule
+    return None
+
+
+def wgrad_det_copy_overwrite_stage(rule: dict[str, Any]) -> str:
+    """The stage of the deterministic copy that a ``det_copy_overwrite_rules`` ``rule`` binds: the
+    deterministic package's stage of the call (``rule["copy"]``: the selected stage, the queue walk or the
+    off-32 stage) with ``DET_COPY_SUFFIX``."""
+    return str(rule["copy"]) + DET_COPY_SUFFIX
+
+
+def wgrad_det_copy_overwrite(
+    name: str,
+    stage: str,
+    tile_k: int,
+    arch: str,
+    *,
+    align: int | None,
+    constants: dict[str, Any] | None = None,
+    output: str | None = None,
+    sm_count: int | None = None,
+    num_groups: int | None = None,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> dict[str, Any] | None:
+    """The ``det_copy_overwrite_rules`` rule an overwriting weight gradient binds the deterministic copies by
+    (module docstring, overwrite copies), or None: for the route ``name`` (the route the launch binds: its lead
+    twin for an ``m_indptr`` row table, whose builds must load), the main stage ``stage`` and the k tile
+    ``tile_k`` the host selected on ``arch``.  A rule when every condition holds: the 512-wide k tile and a
+    stage other than ``main_halves_k256t`` (whose split tail is the 256-wide tile's); a rule names the call
+    (:func:`wgrad_det_copy_overwrite_rule`, ``align`` the storage class of ``out``); ``name`` serves the copy
+    the rule binds (:func:`wgrad_det_copy_overwrite_stage`) and this package's tail reduce at the 512-wide
+    tile (``TAIL_REDUCE_ST``) on ``arch``, whether the plan splits the tail or not; and both libraries can
+    load (:func:`acc_library_loadable`, the loader's static rule)."""
+    if tile_k != 512 or stage == "main_halves_k256t":
+        return None
+    rule = wgrad_det_copy_overwrite_rule(
+        stage,
+        output,
+        arch,
+        sm_count,
+        num_groups,
+        align,
+        constants,
+        total_rows=total_rows,
+        n=n,
+        k=k,
+    )
+    if rule is None:
+        return None
+    builds = (wgrad_det_copy_overwrite_stage(rule), TAIL_REDUCE_ST)
+    served = all(
+        stage_served(name, build, arch) and acc_library_loadable(name, build, arch)
+        for build in builds
+    )
+    return rule if served else None
+
+
 def wgrad_det_copy(
     name: str,
     reduce_name: str,
@@ -2873,8 +3007,9 @@ GRID_ARGUMENTS = ("grid_x", "grid_y", "grid_z")
 
 def host_binding(op: str, stage: str) -> str:
     """The host binding (a key of ``HOST_ARGUMENTS``) that binds ``stage`` of a route of ``op``: the tail
-    reduce's for ``TAIL_REDUCE`` and its accumulate build, else the weight gradient's or the row op's."""
-    if stage in (TAIL_REDUCE, TAIL_REDUCE_ACC):
+    reduce's for ``TAIL_REDUCE``, its accumulate build and its 512-wide build for the overwrite copies
+    (``TAIL_REDUCE_ST``), else the weight gradient's or the row op's."""
+    if stage in (TAIL_REDUCE, TAIL_REDUCE_ACC, TAIL_REDUCE_ST):
         return "tail_reduce"
     return "wgrad" if op == "wgrad" else "row_op"
 
@@ -4953,16 +5088,21 @@ def stage_store_bytes(
 
 
 def _wgrad_store_bytes(
-    route: str, stage: str, reduce_route: str, plan: dict[str, Any], arch: str
+    route: str,
+    stage: str,
+    reduce_route: str,
+    plan: dict[str, Any],
+    arch: str,
+    reduce_stage: str = TAIL_REDUCE,
 ) -> int:
     """The widest store that may write the ``out`` of a weight-gradient overwrite on ``plan``: of ``stage``
-    of ``route`` and, on a plan with a tail reduce, of the tail reduce of ``reduce_route`` (module docstring,
-    output alignment)."""
+    of ``route`` and, on a plan with a tail reduce, of the tail reduce ``reduce_stage`` of ``reduce_route``
+    (module docstring, output alignment)."""
     widest = stage_store_bytes(route, stage, arch, tail_splits=plan["tail_splits"] > 1)
     if plan["tail_reduce_grid"] is not None:
         widest = max(
             widest,
-            stage_store_bytes(reduce_route, "tail_reduce", arch, tail_splits=True),
+            stage_store_bytes(reduce_route, reduce_stage, arch, tail_splits=True),
         )
     return widest
 
@@ -5208,6 +5348,29 @@ def _prepare_wgrad(
         n=n,
         k=k,
     )
+    # An overwrite that a det_copy_overwrite_rules rule names binds the deterministic copies of the
+    # overwrite builds, with the deterministic package's two-launch split tail summed by this package's
+    # tail reduce at the 512-wide k tile (module docstring, overwrite copies).  The rule names the copy
+    # (the deterministic package's stage of the call): no queue_walk rule and no off-32 stage is read.
+    ovw_rule = (
+        None
+        if accumulate
+        else wgrad_det_copy_overwrite(
+            bound_route,
+            main_stage,
+            tile_k,
+            arch,
+            align=_out_class(out),
+            constants=c,
+            output=_DTYPE_NAMES[out_dtype],
+            sm_count=sms,
+            num_groups=num_groups,
+            total_rows=sum_m,
+            n=n,
+            k=k,
+        )
+    )
+    ovw_copy = ovw_rule is not None
     # The 512-wide k tile's programs finish their split tail in the same launch (they
     # take ``tail_sums`` and ``tail_tickets``): in slot order (``ordered_tail_archs``,
     # the shipped builds) or with unordered reductions (``unordered_tail_archs``, an
@@ -5221,11 +5384,13 @@ def _prepare_wgrad(
             "ordered_tail_archs and unordered_tail_archs of the host plan constants; a weight "
             "gradient takes one tail form"
         )
-    if det_copy:
+    if det_copy or ovw_copy:
         unordered = ordered = False
     one_launch = unordered or ordered
     reduce_name = None
-    reduce_stage = TAIL_REDUCE_ACC if det_copy else TAIL_REDUCE
+    reduce_stage = (
+        TAIL_REDUCE_ACC if det_copy else TAIL_REDUCE_ST if ovw_copy else TAIL_REDUCE
+    )
     reduce_threads = 0
     if not one_launch:
         reduce_name = tail_name
@@ -5249,7 +5414,9 @@ def _prepare_wgrad(
     # can list an architecture in neither list while its route binds a one-launch build
     # whose reduce route serves a ``tail_reduce`` stage: sm_107a's ``main_halves_k256t``.)
     copy_stage = wgrad_det_copy_stage(main_stage, copy_rule) if det_copy else None
-    checked = copy_stage if det_copy else main_stage
+    if ovw_copy:
+        copy_stage = wgrad_det_copy_overwrite_stage(ovw_rule)
+    checked = copy_stage if det_copy or ovw_copy else main_stage
     main_args = PROGRAMS[stage_binding(name, checked, arch)["program"]]["arg_plan"]
     takes_slots = any(tuple(item) == ("buffer", "tail_sums") for item in main_args)
     if takes_slots != one_launch:
@@ -5275,7 +5442,15 @@ def _prepare_wgrad(
         ordered_tail=ordered,
         constants=c,
     )
+    if ovw_copy and ovw_rule["copy"] not in (main_stage, QUEUE_STAGE):
+        # The off-32 stage of the deterministic package: its own wave mode (the queue walk keeps the
+        # selected stage's, as the deterministic package binds it with the same plan).
+        wave = str(ovw_rule["copy"]).startswith("main_wave")
     plan["wave_mode"] = int(c["wave_sync_mode"][arch]) if wave else 0
+    if ovw_copy and ovw_rule.get(QUEUE_RULE_RASTER) is not None:
+        # The deterministic package's queue rule's tile order for the call (module docstring, overwrite
+        # copies).
+        plan["raster_rows"] = int(ovw_rule[QUEUE_RULE_RASTER])
     mode, reason = "off", None
     acc_suffix = ACC_SUFFIX
     if det_copy:
@@ -5348,9 +5523,10 @@ def _prepare_wgrad(
         n=n,
         k=k,
     )
-    # A deterministic copy's rule sets its queue walk (wgrad_det_copy_stage).
+    # A deterministic copy's rule sets its queue walk (wgrad_det_copy_stage, wgrad_det_copy_overwrite_stage).
     queue = (
         not det_copy
+        and not ovw_copy
         and queue_rule is not None
         and stage_served(name, queue_stage, arch)
         and (not fused or acc_library_loadable(bound_route, queue_stage, arch))
@@ -5364,7 +5540,14 @@ def _prepare_wgrad(
     # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
     # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
     copied = False
-    if not accumulate:
+    if ovw_copy:
+        # The copy's own stores (the deterministic program's): into out where they fit it, else through the
+        # scratch, as the deterministic package decides for the same program.
+        need = _wgrad_store_bytes(
+            bound_route, copy_stage, bound_reduce, plan, arch, reduce_stage
+        )
+        copied = not _out_aligned(out, need)
+    elif not accumulate:
         first = queue_stage if queue else main_stage
         need = _wgrad_store_bytes(bound_route, first, bound_reduce, plan, arch)
         copied = not _out_aligned(out, need)
@@ -5470,7 +5653,7 @@ def _prepare_wgrad(
         )
         main_kwargs["partials"] = partials
         workspaces.append(partials)
-    if det_copy:
+    if det_copy or ovw_copy:
         bound = copy_stage
     elif queue:
         bound = queue_stage
@@ -5536,9 +5719,11 @@ def cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
     With the 512-wide k tile a split tail is finished in the same launch by the
     ordered one-launch tail (``plan["ordered_tail"]`` and
     ``plan["tail_splits"] > 1``: each unit stores its fp32 partial to a slot of
-    ``tail_sums`` and the tile's last unit sums the slots in slot order); with
-    the 256-wide k tile the deterministic program and its ordered tail reduce
-    run.  Either way ``dW`` repeats bit for bit for the same inputs, shapes,
+    ``tail_sums`` and the tile's last unit sums the slots in slot order), but
+    for a call a ``det_copy_overwrite_rules`` rule names, which runs this
+    package's copy of the deterministic program and the ordered tail reduce
+    (module docstring, overwrite copies); with the 256-wide k tile the
+    deterministic program and its ordered tail reduce run.  Either way ``dW`` repeats bit for bit for the same inputs, shapes,
     device SM count and configuration, and no launch alerts under
     ``torch.use_deterministic_algorithms(True)`` (the alert serves only an
     architecture listed in ``unordered_tail_archs``: module docstring).

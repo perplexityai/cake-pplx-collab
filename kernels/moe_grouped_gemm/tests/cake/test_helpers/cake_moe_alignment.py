@@ -406,7 +406,8 @@ def check_store_bytes(P: ds.Package) -> None:
     for want of a store), the first at most the second; each stage has its build's widths; the
     forward and data-gradient builds store 16 or 32 bytes (``main_r64``: 16); an accumulate build at most ``ACC_ALIGN``, the alignment the accumulate
     route needs of ``out``; an fp32 weight-gradient overwrite stage 16 bytes, but those of
-    :data:`F32_STORES_32`."""
+    :data:`F32_STORES_32`; the non-deterministic package's copy of a deterministic
+    overwrite stage (``DET_COPY_SUFFIX``) as the deterministic stage it copies."""
     cb = P.cb
     names = list(P.build.libraries_by_name())
     assert names
@@ -436,7 +437,11 @@ def check_store_bytes(P: ds.Package) -> None:
         if stage.endswith(cb.ACC_SUFFIX):
             assert max(got) <= cb.ACC_ALIGN, (name, stage, arch)
         elif name in f32:
-            want = F32_STORES_32.get((P.mode, arch, stage), (16, 16))
+            key = (P.mode, arch, stage)
+            copied = getattr(cb, "DET_COPY_SUFFIX", None)
+            if copied and stage.endswith(copied):
+                key = ("det", arch, stage.removesuffix(copied))
+            want = F32_STORES_32.get(key, (16, 16))
             assert got == want, (name, stage, arch, got, want)
             wide += want != (16, 16)
         seen += 1
@@ -484,8 +489,12 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
     binds into it without the rule, on its plan (``_out_aligned`` forced true), but for the off-32 alternative (module
     docstring; into ``out`` where its stores fit it, else through the scratch); an aligned ``out``
     binds exactly as without the rule; a copied one binds as a contiguous ``out`` and copies
-    (rows for ``fwd`` / ``dgrad``)."""
+    (rows for ``fwd`` / ``dgrad``).  The non-deterministic package's
+    ``det_copy_overwrite_rules`` (copies chosen by the storage class of ``out``, with their own
+    tests) are left out."""
     ds.fake_device(monkeypatch, P, arch, SMS[arch])
+    if "det_copy_overwrite_rules" in P.constants:
+        monkeypatch.setitem(P.constants, "det_copy_overwrite_rules", [])
     meta = torch.device("meta")
     cases = copied = off32 = y16 = 0  # O13MF(y16)
     for op, dtype in (

@@ -362,9 +362,11 @@ def cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
     With the 512-wide k tile a split tail is finished in the same launch by the
     ordered one-launch tail (``plan["ordered_tail"]`` and
     ``plan["tail_splits"] > 1``: each unit stores its fp32 partial to a slot of
-    ``tail_sums`` and the tile's last unit sums the slots in slot order); with
-    the 256-wide k tile the deterministic program and its ordered tail reduce
-    run.  Either way ``dW`` repeats bit for bit for the same inputs, shapes,
+    ``tail_sums`` and the tile's last unit sums the slots in slot order), but
+    for a call a ``det_copy_overwrite_rules`` rule names, which runs this
+    package's copy of the deterministic program and the ordered tail reduce
+    (module docstring, overwrite copies); with the 256-wide k tile the
+    deterministic program and its ordered tail reduce run.  Either way ``dW`` repeats bit for bit for the same inputs, shapes,
     device SM count and configuration, and no launch alerts under
     ``torch.use_deterministic_algorithms(True)`` (the alert serves only an
     architecture listed in ``unordered_tail_archs``: module docstring).

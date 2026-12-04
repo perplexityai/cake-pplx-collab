@@ -250,9 +250,62 @@ def _tile_k(name):
 
 def _det_copy(stage):
     """Whether ``stage`` (a stage name) is a deterministic copy (``cake_backend`` module
-    docstring, accumulate mode): a main stage's (``DET_COPY_SUFFIX``) or the tail
-    reduce's (``TAIL_REDUCE_ACC``), which take the two-launch tail's ``partials``."""
+    docstring, accumulate mode and overwrite copies): a main stage's or the 512-wide tail
+    reduce's (``DET_COPY_SUFFIX``) or the tail reduce's accumulate build
+    (``TAIL_REDUCE_ACC``), which take the two-launch tail's ``partials``."""
     return stage.endswith(cb.DET_COPY_SUFFIX) or stage == cb.TAIL_REDUCE_ACC
+
+
+def _overwrite_copy(stage):
+    """Whether ``stage`` is a deterministic copy of an overwrite build (``cake_backend``
+    module docstring, overwrite copies): a main stage's or the tail reduce's at the
+    512-wide k tile (``TAIL_REDUCE_ST``), not an accumulate build's copy."""
+    copy = cb.ACC_SUFFIX + cb.DET_COPY_SUFFIX
+    return stage.endswith(cb.DET_COPY_SUFFIX) and not stage.endswith(copy)
+
+
+# The deterministic copies of the overwrite builds this release ships (``cake_backend``
+# module docstring, overwrite copies), route -> architecture -> stages: on the fp32
+# 512-wide k tile route the copies of the deterministic package's queue walk on sm_100a
+# and sm_103a and of its ``main_halves`` (the planned walk's) and ``main_wave_halves``
+# on sm_100a; on the bf16 one the copy of the queue walk on sm_100a and sm_103a; on
+# both, the tail reduce at the 512-wide k tile (``TAIL_REDUCE_ST``) where the copies it
+# sums run, on sm_100a and sm_103a (that build is a program of its own on the
+# architectures of its copies; a stage builds its program on every architecture of its
+# route the program serves).  No overwrite copy ships on sm_107a.  The registry serves
+# exactly these (``test_overwrite_copies_are_the_shipped_set``).
+F32_K512_ROUTE = cake_jit.record_name("wgrad", out_dtype="float32", tile_k=512)
+BF16_K512_ROUTE = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+OVERWRITE_COPY_FORMS = ("main_halves", "main_wave_halves", cb.QUEUE_STAGE)
+SHIPPED_OVERWRITE_COPIES = {
+    F32_K512_ROUTE: {
+        "sm_100a": (
+            *(form + cb.DET_COPY_SUFFIX for form in OVERWRITE_COPY_FORMS),
+            cb.TAIL_REDUCE_ST,
+        ),
+        "sm_103a": (cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX, cb.TAIL_REDUCE_ST),
+    },
+    BF16_K512_ROUTE: {
+        arch: (cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX, cb.TAIL_REDUCE_ST)
+        for arch in ("sm_100a", "sm_103a")
+    },
+}
+
+
+def _overwrite_copy_bindings():
+    """``(route, stage, arch)`` of every deterministic copy of an overwrite build the
+    registry's public routes serve (``_overwrite_copy``)."""
+    found = []
+    for name, route in ROUTES.items():
+        if cake_jit.is_lead_route(name):
+            continue
+        for item in route["stages"]:
+            if not _overwrite_copy(item["name"]):
+                continue
+            for arch in route["arches"]:
+                if arch in PROGRAMS[item["program"]]["arches"]:
+                    found.append((name, item["name"], arch))
+    return found
 
 
 def _operands(op, x, w, g):
@@ -1765,13 +1818,14 @@ def test_workspace_arguments_of_the_argument_plans():
     tickets and no partials, but for the deterministic copies (``_det_copy``), which take
     the partials; every other program takes no tail slots."""
     # The queue walk's stage, its accumulate stage, that stage's unaligned-C build and its
-    # deterministic copy.
+    # deterministic copy, and the copy of the overwrite queue walk.
     queue_acc = cb.QUEUE_STAGE + cb.ACC_SUFFIX
     queue_stages = {
         cb.QUEUE_STAGE,
         queue_acc,
         queue_acc + cb.ACC_C4_SUFFIX,
         queue_acc + cb.DET_COPY_SUFFIX,
+        cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX,  # O13D
     }
     queue_programs = {
         stage["program"]
@@ -1814,6 +1868,62 @@ def test_workspace_arguments_of_the_argument_plans():
             if stage["name"] in ("main_wave", "main_wave_halves"):
                 assert ("buffer", "wave_sync") in plan
     assert set(cb.SIZED_STREAM_WORKSPACES) <= set(cb.STREAM_WORKSPACES)
+
+
+def test_overwrite_copies_are_the_shipped_set():
+    """The registry serves exactly the deterministic copies of the overwrite builds of
+    ``SHIPPED_OVERWRITE_COPIES`` (``cake_backend`` module docstring, overwrite copies; the
+    lead twin routes mirror them).  A main stage's copy (``<stage>`` + ``DET_COPY_SUFFIX``)
+    is served where its stage is (same route and architecture), with the tail reduce at
+    the 512-wide k tile (``TAIL_REDUCE_ST``); each copy takes the two-launch tail's
+    ``partials`` and no slots or tickets, and no new name contains ``det`` (the
+    reproducibility suite checks each copy against the deterministic package's build it
+    copies and the launches it plans).  Every ``det_copy_overwrite_rules`` rule names an
+    architecture, its SM counts, one output, a selected stage of
+    ``QUEUE_SELECTED_STAGES``, a storage class of ``OVERWRITE_CLASSES``, a group range, a
+    copy of ``OVERWRITE_COPY_FORMS`` whose route serves it and ``TAIL_REDUCE_ST`` on the
+    rule's architecture, and only the bounds of ``QUEUE_RULE_BOUNDS`` and the tile order
+    ``QUEUE_RULE_RASTER`` (0 or 1) besides.  (A CPU check of the registry.)"""
+    found = _overwrite_copy_bindings()
+    shipped = [
+        (name, stage, arch)
+        for name, arches in SHIPPED_OVERWRITE_COPIES.items()
+        for arch, stages in arches.items()
+        for stage in stages
+    ]
+    assert sorted(found) == sorted(shipped)
+    for name, stage, arch in found:
+        binding = cake_jit.stage_binding(name, stage, arch)
+        program = PROGRAMS[binding["program"]]
+        plan = [tuple(item) for item in program["arg_plan"]]
+        assert ("buffer", "partials") in plan, (name, stage, arch)
+        assert ("buffer", "tail_sums") not in plan, (name, stage, arch)
+        assert ("buffer", "tail_tickets") not in plan, (name, stage, arch)
+        for label in (name, stage, binding["program"], program["library"]):
+            assert "det" not in label.lower(), label
+        if stage != cb.TAIL_REDUCE_ST:
+            form = stage.removesuffix(cb.DET_COPY_SUFFIX)
+            assert form in OVERWRITE_COPY_FORMS, (name, stage)
+            assert cake_jit.stage_served(name, form, arch), (name, stage, arch)
+            assert cake_jit.stage_served(name, cb.TAIL_REDUCE_ST, arch), (name, arch)
+    rules = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    assert rules, "no det_copy_overwrite_rules rule"
+    keys = {"arch", "sm_counts", "stage", "outputs", "align", "groups", "copy"}
+    optional = set(cb.QUEUE_RULE_BOUNDS) | {cb.QUEUE_RULE_RASTER}
+    for rule in rules:
+        assert keys <= set(rule) and set(rule) - keys <= optional, rule
+        assert rule["stage"] in cb.QUEUE_SELECTED_STAGES, rule
+        assert rule["copy"] in OVERWRITE_COPY_FORMS, rule
+        assert int(rule["align"]) in cb.OVERWRITE_CLASSES, rule
+        assert rule.get(cb.QUEUE_RULE_RASTER, 0) in (0, 1), rule
+        low, high = rule["groups"]
+        assert 1 <= low and (high is None or low <= high), rule
+        assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
+        assert len(rule["outputs"]) == 1, rule
+        name = cake_jit.record_name("wgrad", out_dtype=rule["outputs"][0], tile_k=512)
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        assert cake_jit.stage_served(name, copy, rule["arch"]), rule
+        assert cake_jit.stage_served(name, cb.TAIL_REDUCE_ST, rule["arch"]), rule
 
 
 def test_every_program_argument_is_bound_by_the_host():
@@ -2333,6 +2443,168 @@ def test_ordered_tail_forms_match_reference(
         print(
             f"ORDERED form={form} arch={arch} n={n} k={k} splits={plan['tail_splits']} "
             f"num_tail={plan['num_tail']}"
+        )
+
+    _judge_repeats(
+        record_property,
+        "wgrad",
+        launch,
+        case,
+        REPEATS,
+        fills=(None, GARBAGE_BYTE),
+        check=check,
+        then=after,
+    )
+
+
+# Group sizes the overwrite-copy cases search for a shape (``_overwrite_copy_case``).
+OVERWRITE_COPY_SIZES = (K512_E3, RAGGED_E4) + tuple(
+    [300 * m, 0, 1, 700 * m] for m in (4, 8, 16)
+)
+# The overwrite-copy GPU cases: (selected stage, copy, storage class, output).  The copy
+# of ``main_wave_halves`` bound at ``main_halves`` into a 16-byte class ``out`` is the
+# deterministic package's off-32 stage.
+OVERWRITE_COPY_GPU_CASES = (
+    ("main_halves", "main_halves", 32, torch.float32),
+    ("main_halves", "main_halves", 16, torch.float32),
+    ("main_halves", cb.QUEUE_STAGE, 32, torch.float32),
+    ("main_halves", cb.QUEUE_STAGE, 32, torch.bfloat16),
+    ("main_wave_halves", "main_wave_halves", 32, torch.float32),
+    ("main_wave_halves", cb.QUEUE_STAGE, 32, torch.float32),
+    ("main_halves", "main_wave_halves", 16, torch.float32),
+)
+
+
+def _class_out(e, n, k, dtype, device, align, fill_bits):
+    """An ``[e, n, k]`` view of a larger buffer whose every element holds ``fill_bits``:
+    its base ``align`` bytes past a 512-byte aligned base (32: ``ACC_ALIGN``-byte aligned,
+    16: ``F32_OUT_ALIGN``-byte aligned only).  Returns ``(out, buffer)``."""
+    size = torch.empty((), dtype=dtype).element_size()
+    pad = 64 // size
+    buffer = torch.empty(e * n * k + 2 * pad, dtype=dtype, device=device)
+    assert buffer.data_ptr() % 512 == 0, buffer.data_ptr()
+    buffer.view(_BIT_VIEWS[dtype]).fill_(fill_bits)
+    start = align // size
+    out = buffer[start : start + e * n * k].view(e, n, k)
+    assert cb._out_class(out) == align, (align, out.data_ptr() % 512)
+    return out, buffer
+
+
+def _overwrite_copy_case(device, form, copy, split, out_dtype):
+    """``(sizes, n, k)``: group sizes of ``OVERWRITE_COPY_SIZES`` and a shape on which
+    ``device`` selects ``form`` on the 512-wide k tile (the constants as the test set
+    them) and the deterministic package's two-launch plan splits the tail (``split``) or
+    does not, within the 32-bit element addressing; None when no candidate does."""
+    arch, sms = _arch(device), cb.sm_count(device)
+    name = cake_jit.record_name("wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=512)
+    reduce = cake_jit.stage_binding(name, cb.TAIL_REDUCE_ST, arch)["program"]
+    threads = int(PROGRAMS[reduce]["launch"]["block"][0])
+    span = int(HOST_PLAN_CONSTANTS["int32_elems"])
+    for sizes in OVERWRITE_COPY_SIZES:
+        for k in _form_ks(form):
+            for blocks in range(1, 65):
+                n = 256 * blocks
+                if len(sizes) * (n + 2) * (k + 32) > span:
+                    break
+                stage, plan = _wgrad_plan(sizes, n, k, arch, sms, out_dtype)
+                if stage != form or plan["tile_k"] != 512:
+                    continue
+                det = cb.plan_wgrad(
+                    sum_m=sum(sizes),
+                    num_groups=len(sizes),
+                    n=n,
+                    k=k,
+                    tile_k=512,
+                    sm_count=sms,
+                    reduce_threads=threads,
+                )
+                if (det["tail_splits"] > 1) == split:
+                    return list(sizes), n, k
+    return None
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["unsplit", "split"])
+@pytest.mark.parametrize(
+    "form,copy,align,out_dtype",
+    OVERWRITE_COPY_GPU_CASES,
+    ids=[
+        f"{form}-{copy}-{align}-{DTYPE_NAMES[dtype]}"
+        for form, copy, align, dtype in OVERWRITE_COPY_GPU_CASES
+    ],
+)
+def test_overwrite_copies_match_reference(
+    form, copy, align, out_dtype, split, monkeypatch, record_property
+):
+    """The deterministic copy ``copy`` of an overwrite build (``SHIPPED_OVERWRITE_COPIES``;
+    skips on an architecture or output without it), bound by a
+    ``det_copy_overwrite_rules`` rule forced for the device's SM count, the output, the
+    forced stage ``form`` and the storage class ``align`` of ``out`` (``_class_out``), with
+    a split tail and without (``_overwrite_copy_case``): the launch binds the copy and,
+    with a split tail, the tail reduce at the 512-wide k tile (``TAIL_REDUCE_ST``) with the
+    two-launch plan, never ``order_varying``; the first launch of every draw meets the
+    naive tier with the empty group exact zeros, every repeat (the output refilled with
+    NaN, then with garbage bytes) gives its bits, a CUDA graph replay gives the bits of
+    the eager launch, and the rest of the buffer is untouched."""
+    device = _require_program("wgrad", out_dtype)
+    _fresh_stream_workspaces(monkeypatch)
+    arch = _arch(device)
+    name = cake_jit.record_name("wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=512)
+    stage = copy + cb.DET_COPY_SUFFIX
+    if not cake_jit.stage_served(name, stage, arch):
+        pytest.skip(f"no copy {stage} on {arch} for {out_dtype}")
+    if not _force_form(monkeypatch, form, arch):
+        pytest.skip(f"no {form} build on {arch}")
+    for build in (stage, cb.TAIL_REDUCE_ST):
+        if not cb.acc_library_loadable(name, build, arch):
+            pytest.skip(f"the {build} library cannot load here")
+    rule = {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "stage": form,
+        "outputs": [DTYPE_NAMES[out_dtype]],
+        "align": align,
+        "groups": [1, None],
+        "copy": copy,
+    }
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", [rule])
+    found = _overwrite_copy_case(device, form, copy, split, out_dtype)
+    assert found is not None, f"no candidate shape {'splits' if split else 'leaves'}"
+    sizes, n, k = found
+    case = _Case(sizes, n, k, device, seed=81)
+    fill = 0x7FA5A5A5 if out_dtype == torch.float32 else 0x7FA5
+    out, buffer = _class_out(len(sizes), n, k, out_dtype, device, align, fill)
+    rest = buffer.view(_BIT_VIEWS[out_dtype]).clone()
+    launch = prepare_wgrad(case.g, case.x, case.offs, out=out)
+    plan = launch.plan
+    assert plan["tile_k"] == 512 and (plan["tail_splits"] > 1) == split, plan
+    assert launch.stages == (stage,) + ((cb.TAIL_REDUCE_ST,) if split else ())
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    assert plan["launches"] == len(launch.stages) and not launch.order_varying, plan
+
+    def check(d, got):
+        _empty_groups_zero(d, got, sizes)
+
+    def after():
+        out.fill_(float("nan"))
+        launch.launch()
+        torch.cuda.synchronize()
+        first = out.clone()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            launch.launch()
+        for replay in range(2):
+            out.fill_(float("nan"))
+            graph.replay()
+            torch.cuda.synchronize(device)
+            _assert_same_bits(out, first, f"{launch.stages} graph replay {replay}")
+        words = buffer.view(_BIT_VIEWS[out_dtype]).clone()
+        start = out.storage_offset()
+        words[start : start + out.numel()] = rest[start : start + out.numel()]
+        assert torch.equal(words, rest), "the buffer outside out was written"
+        print(
+            f"OVWCOPY form={form} copy={copy} align={align} {out_dtype} split={split} "
+            f"{arch} sizes={sizes} n={n} k={k} splits={plan['tail_splits']} "
+            f"stages={launch.stages}"
         )
 
     _judge_repeats(
@@ -3967,8 +4239,9 @@ def test_wgrad_fp32_off32_stage_by_group_count(monkeypatch):
     ``F32_OFF32_MAX_GROUPS`` groups, and the queue walk with the plan of ``main_halves``
     for a call with more; both row tables alike.  A contiguous ``out`` binds
     ``main_halves``.  The calls prepare with no ``queue_walk`` rule (one binds the
-    queue walk for the six-group call into any ``out``).  (A CPU check: meta tensors,
-    the alignment read from the storage offset.)"""
+    queue walk for the six-group call into any ``out``) and no ``det_copy_overwrite_rules``
+    rule (the overwrite copies of a storage class have their own tests).  (A CPU check:
+    meta tensors, the alignment read from the storage offset.)"""
     from tests.cake.test_helpers import cake_moe_device_slice as ds
 
     arch, sms = OFF32_PART
@@ -3983,6 +4256,7 @@ def test_wgrad_fp32_off32_stage_by_group_count(monkeypatch):
         ds.fake_device(mp, package, arch, sms)
         mp.setattr(cb, "_out_aligned", _offset_aligned)
         mp.setitem(package.constants, "queue_walk", [])
+        mp.setitem(package.constants, "det_copy_overwrite_rules", [])
         for e, rows, n, k in OFF32_CALLS:
             g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
             x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)

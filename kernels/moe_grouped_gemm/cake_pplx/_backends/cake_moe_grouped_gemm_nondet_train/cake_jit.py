@@ -86,7 +86,20 @@ from . import cake_build
 # ``main_halves_k256t_acc_st``): the same builds of the same kernels,
 # with the deterministic two-launch tail (fp32 ``partials``, summed in a fixed
 # order by the second launch, which adds the sum into C once).  The host binds
-# them where ``det_copy_accumulate_rules`` names the call.
+# them where ``det_copy_accumulate_rules`` names the call.  The fp32 512-wide k
+# tile's route names the copies ``main_halves_acc_st`` and
+# ``main_halves_queue_acc_st`` and ``tail_reduce_acc`` (sm_100a, sm_103a; the
+# tail reduce's fp32 512-wide build is a program of its own there, as it sums
+# copies of those architectures only) too, and ``main_wave_halves_acc_st``
+# runs on sm_103a as well.
+# The 512-wide k tile's routes also name this package's copies of the
+# deterministic package's overwrite builds: ``main_halves_st`` and
+# ``main_wave_halves_st`` (sm_100a) and ``main_halves_queue_st`` (sm_100a,
+# sm_103a) on the fp32 route, and ``main_halves_queue_st`` (sm_100a, sm_103a)
+# on the bf16 one, with ``tail_reduce_st`` (this package's tail reduce at the
+# 512-wide tile, a program of its own on sm_100a and sm_103a on each route)
+# summing their split tail.  The host binds them where
+# ``det_copy_overwrite_rules`` names the call.
 # The k512 routes also name this package's queue-walk builds on sm_100a and
 # sm_103a: ``main_halves_queue`` and ``main_halves_queue_acc`` (both
 # routes), the wave-free half-release builds with the planned split
@@ -119,7 +132,9 @@ from . import cake_build
 # the calls that bind the queue walk and ``queue_sched_words`` sizes its
 # counters; ``det_copy_accumulate_rules`` names the accumulating calls that
 # bind this package's copies of deterministic accumulate builds with their
-# two-launch tail, and ``composed_accumulate_rules`` those that take the
+# two-launch tail, ``det_copy_overwrite_rules`` the overwriting calls that bind
+# the copies of the deterministic overwrite builds, and
+# ``composed_accumulate_rules`` those that take the
 # composed route where they would be fused (this package's keys).
 #
 # The lead routes: beside each public route ``ROUTES`` holds its lead twin
@@ -351,6 +366,52 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "twin_of": "cake_moe_grouped_gemm_12a3b3c91ad6f91315e0",
+    },
+    "cake_moe_grouped_gemm_17f5c6c000f559668e9a": {
+        "library": "cake_moe_grouped_gemm_17f5c6c000f559668e9a",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["buffer", "partials"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["parameter", "num_clusters"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [256, 1, 1], "cluster": [1, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+    },
+    "cake_moe_grouped_gemm_17f5c6c000f559668e9a_lead": {
+        "library": "cake_moe_grouped_gemm_17f5c6c000f559668e9a_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["buffer", "partials"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["parameter", "num_clusters"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [256, 1, 1], "cluster": [1, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+        "twin_of": "cake_moe_grouped_gemm_17f5c6c000f559668e9a",
     },
     "cake_moe_grouped_gemm_1b55a6c96db1eef95254": {
         "library": "cake_moe_grouped_gemm_1b55a6c96db1eef95254",
@@ -647,6 +708,106 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_gemm_2803c50f00dd015bf1d4",
+    },
+    "cake_moe_grouped_gemm_3193de3faf82702b98c4": {
+        "library": "cake_moe_grouped_gemm_3193de3faf82702b98c4",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "tensormap_workspace"],
+            ["buffer", "partials"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["buffer", "sched"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+    },
+    "cake_moe_grouped_gemm_3193de3faf82702b98c4_lead": {
+        "library": "cake_moe_grouped_gemm_3193de3faf82702b98c4_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["buffer", "tensormap_workspace"],
+            ["buffer", "partials"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["buffer", "sched"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+        "twin_of": "cake_moe_grouped_gemm_3193de3faf82702b98c4",
+    },
+    "cake_moe_grouped_gemm_359d13fbde1868246150": {
+        "library": "cake_moe_grouped_gemm_359d13fbde1868246150",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["buffer", "partials"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["parameter", "num_groups"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["parameter", "num_clusters"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [256, 1, 1], "cluster": [1, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+    },
+    "cake_moe_grouped_gemm_359d13fbde1868246150_lead": {
+        "library": "cake_moe_grouped_gemm_359d13fbde1868246150_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["buffer", "partials"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["parameter", "num_groups"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["parameter", "num_clusters"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [256, 1, 1], "cluster": [1, 1, 1]},
+        "arches": ["sm_100a", "sm_103a"],
+        "twin_of": "cake_moe_grouped_gemm_359d13fbde1868246150",
     },
     "cake_moe_grouped_gemm_36c7dfbd2cb7d72ddefb": {
         "library": "cake_moe_grouped_gemm_36c7dfbd2cb7d72ddefb",
@@ -1942,6 +2103,62 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_gemm_9df3c426f0afac83124c",
     },
+    "cake_moe_grouped_gemm_9f489f95d8e138f00f9f": {
+        "library": "cake_moe_grouped_gemm_9f489f95d8e138f00f9f",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "tensormap_workspace"],
+            ["buffer", "partials"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["buffer", "wave_sync"],
+            ["parameter", "wave_mode"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+    },
+    "cake_moe_grouped_gemm_9f489f95d8e138f00f9f_lead": {
+        "library": "cake_moe_grouped_gemm_9f489f95d8e138f00f9f_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["buffer", "tensormap_workspace"],
+            ["buffer", "partials"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["buffer", "wave_sync"],
+            ["parameter", "wave_mode"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+        "twin_of": "cake_moe_grouped_gemm_9f489f95d8e138f00f9f",
+    },
     "cake_moe_grouped_gemm_a15e2364075bd5afd8e8": {
         "library": "cake_moe_grouped_gemm_a15e2364075bd5afd8e8",
         "ffi_entry": "run",
@@ -2294,6 +2511,58 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "arches": ["sm_107a"],
         "twin_of": "cake_moe_grouped_gemm_afaf3525ef60281e3aef",
     },
+    "cake_moe_grouped_gemm_b0fc259b54d6672efb91": {
+        "library": "cake_moe_grouped_gemm_b0fc259b54d6672efb91",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "tensormap_workspace"],
+            ["buffer", "partials"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+    },
+    "cake_moe_grouped_gemm_b0fc259b54d6672efb91_lead": {
+        "library": "cake_moe_grouped_gemm_b0fc259b54d6672efb91_lead",
+        "ffi_entry": "run",
+        "arg_plan": [
+            ["tma_buffer", "A"],
+            ["tma_buffer", "B"],
+            ["buffer", "C"],
+            ["buffer", "offs"],
+            ["buffer", "m_begin"],
+            ["buffer", "tensormap_workspace"],
+            ["buffer", "partials"],
+            ["parameter", "tail_splits"],
+            ["parameter", "raster_rows"],
+            ["parameter", "num_groups"],
+            ["parameter", "sum_m"],
+            ["parameter", "N"],
+            ["parameter", "K"],
+            ["parameter", "ldc"],
+            ["parameter", "stride_e"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
+        "arches": ["sm_100a"],
+        "twin_of": "cake_moe_grouped_gemm_b0fc259b54d6672efb91",
+    },
     "cake_moe_grouped_gemm_bc774d802e4f0b3ac27c": {
         "library": "cake_moe_grouped_gemm_bc774d802e4f0b3ac27c",
         "ffi_entry": "run",
@@ -2365,7 +2634,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_100a"],
+        "arches": ["sm_100a", "sm_103a"],
     },
     "cake_moe_grouped_gemm_bcd90000cc752d22a392_lead": {
         "library": "cake_moe_grouped_gemm_bcd90000cc752d22a392_lead",
@@ -2393,7 +2662,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_100a"],
+        "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_gemm_bcd90000cc752d22a392",
     },
     "cake_moe_grouped_gemm_c02933788d6551e9c7b3": {
@@ -3723,6 +3992,16 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "program": "cake_moe_grouped_gemm_5c7372a761f608717143",
                 "specializations": {"WGRAD_TILE": 512},
             },
+            {
+                "name": "main_halves_queue_st",
+                "program": "cake_moe_grouped_gemm_3193de3faf82702b98c4",
+                "specializations": {},
+            },
+            {
+                "name": "tail_reduce_st",
+                "program": "cake_moe_grouped_gemm_17f5c6c000f559668e9a",
+                "specializations": {"WGRAD_TILE": 512},
+            },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
@@ -3807,6 +4086,16 @@ ROUTES: dict[str, dict[str, Any]] = {
             {
                 "name": "tail_reduce_acc",
                 "program": "cake_moe_grouped_gemm_5c7372a761f608717143_lead",
+                "specializations": {"WGRAD_TILE": 512},
+            },
+            {
+                "name": "main_halves_queue_st",
+                "program": "cake_moe_grouped_gemm_3193de3faf82702b98c4_lead",
+                "specializations": {},
+            },
+            {
+                "name": "tail_reduce_st",
+                "program": "cake_moe_grouped_gemm_17f5c6c000f559668e9a_lead",
                 "specializations": {"WGRAD_TILE": 512},
             },
         ],
@@ -3942,6 +4231,41 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "program": "cake_moe_grouped_gemm_c02933788d6551e9c7b3",
                 "specializations": {"WGRAD_OUT": 32},
             },
+            {
+                "name": "main_halves_acc_st",
+                "program": "cake_moe_grouped_gemm_6b795cefd960a34a58a1",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_halves_queue_acc_st",
+                "program": "cake_moe_grouped_gemm_8ca0902085eec3278fe9",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "tail_reduce_acc",
+                "program": "cake_moe_grouped_gemm_359d13fbde1868246150",
+                "specializations": {"WGRAD_OUT": 32, "WGRAD_TILE": 512},
+            },
+            {
+                "name": "main_halves_st",
+                "program": "cake_moe_grouped_gemm_b0fc259b54d6672efb91",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_halves_queue_st",
+                "program": "cake_moe_grouped_gemm_3193de3faf82702b98c4",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_wave_halves_st",
+                "program": "cake_moe_grouped_gemm_9f489f95d8e138f00f9f",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "tail_reduce_st",
+                "program": "cake_moe_grouped_gemm_17f5c6c000f559668e9a",
+                "specializations": {"WGRAD_OUT": 32, "WGRAD_TILE": 512},
+            },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
@@ -4012,6 +4336,41 @@ ROUTES: dict[str, dict[str, Any]] = {
                 "name": "main_halves_queue_acc_c4",
                 "program": "cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead",
                 "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_halves_acc_st",
+                "program": "cake_moe_grouped_gemm_6b795cefd960a34a58a1_lead",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_halves_queue_acc_st",
+                "program": "cake_moe_grouped_gemm_8ca0902085eec3278fe9_lead",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "tail_reduce_acc",
+                "program": "cake_moe_grouped_gemm_359d13fbde1868246150_lead",
+                "specializations": {"WGRAD_OUT": 32, "WGRAD_TILE": 512},
+            },
+            {
+                "name": "main_halves_st",
+                "program": "cake_moe_grouped_gemm_b0fc259b54d6672efb91_lead",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_halves_queue_st",
+                "program": "cake_moe_grouped_gemm_3193de3faf82702b98c4_lead",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_wave_halves_st",
+                "program": "cake_moe_grouped_gemm_9f489f95d8e138f00f9f_lead",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "tail_reduce_st",
+                "program": "cake_moe_grouped_gemm_17f5c6c000f559668e9a_lead",
+                "specializations": {"WGRAD_OUT": 32, "WGRAD_TILE": 512},
             },
         ],
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
@@ -4994,11 +5353,11 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # (``cake_backend.QUEUE_RULE_BOUNDS``, read the same way).  The host checks
     # these rules before ``composed_accumulate_rules``.  The rules name the bf16
     # accumulate on 212-SM sm_107a whose selected stage is main_halves (any
-    # group count and shape), and single shapes on
-    # 148-SM sm_100a and 152-SM sm_103a: each its group count, its rows (every
-    # row of g and x; a skewed split of the same shape is the same call), N and
-    # K, with the stage the call selects and the deterministic package's queue
-    # walk choice for it.
+    # group count and shape), and single shapes on 148-SM sm_100a and 152-SM
+    # sm_103a, for a bf16 or an fp32 out: each its group count, its rows
+    # (every row of g and x; a skewed split of the same shape is the same call),
+    # N and K, with the stage the call selects and the deterministic package's
+    # queue walk choice for it.
     "det_copy_accumulate_rules": [
         {
             "arch": "sm_107a",
@@ -5112,6 +5471,197 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [7168, 7168],  # O13W40
             "queue": True,  # O13W40
         },  # O13W40
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["bfloat16"],
+            "groups": [32, 32],
+            "rows": [655360, 655360],
+            "n": [4096, 4096],
+            "k": [4096, 4096],
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [6, 6],
+            "rows": [16384, 16384],
+            "n": [1024, 1024],
+            "k": [4096, 4096],
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [8, 8],
+            "rows": [8192, 8192],
+            "n": [256, 256],
+            "k": [4096, 4096],
+            "queue": True,
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [32, 32],
+            "rows": [131072, 131072],
+            "n": [4096, 4096],
+            "k": [2048, 2048],
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_wave_halves",
+            "outputs": ["bfloat16"],
+            "groups": [16, 16],
+            "rows": [131072, 131072],
+            "n": [4096, 4096],
+            "k": [4096, 4096],
+            "queue": True,
+        },
+    ],
+    # The overwriting weight gradients that bind the deterministic copies of the
+    # overwrite builds (``cake_backend.wgrad_det_copy_overwrite``; module docstring,
+    # overwrite copies): this package's copy of the deterministic package's stage of
+    # the call (``rule["copy"] + DET_COPY_SUFFIX``), and this package's tail reduce at
+    # the 512-wide k tile (``TAIL_REDUCE_ST``), launched with the deterministic
+    # package's two-launch plan.  A rule names the device's architecture and SM count,
+    # the dtype of ``out``, the selected stage (``"stage"``), the storage class of
+    # ``out`` (``"align"``: 32 for an ``ACC_ALIGN``-byte aligned base and pitches, 16
+    # for ``F32_OUT_ALIGN``-byte aligned only), a range ``[min, max]`` holding the group
+    # count, the optional bounds of a ``queue_walk`` rule
+    # (``cake_backend.QUEUE_RULE_BOUNDS``), the copy (``"copy"``) and, where the
+    # deterministic package's queue rule for the call has one, its tile order
+    # (``"raster_rows"``).  The rules name single shapes on 148-SM sm_100a and 152-SM
+    # sm_103a, each by its group count, rows (every row of g and x), N, K and storage
+    # class, with the stage the call selects and the deterministic package's stage for
+    # it.
+    "det_copy_overwrite_rules": [
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [32, 32],
+            "rows": [327680, 327680],
+            "n": [7168, 7168],
+            "k": [2048, 2048],
+            "copy": "main_halves_queue",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [16, 16],
+            "rows": [16384, 16384],
+            "n": [7168, 7168],
+            "k": [4096, 4096],
+            "copy": "main_halves_queue",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [16, 16],
+            "rows": [16384, 16384],
+            "n": [7168, 7168],
+            "k": [4096, 4096],
+            "copy": "main_halves_queue",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [24, 24],
+            "rows": [98304, 98304],
+            "n": [4096, 4096],
+            "k": [5632, 5632],
+            "copy": "main_halves_queue",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [6, 6],
+            "rows": [16384, 16384],
+            "n": [1024, 1024],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [6, 6],
+            "rows": [16384, 16384],
+            "n": [1024, 1024],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_wave_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [4, 4],
+            "rows": [16384, 16384],
+            "n": [2048, 2048],
+            "k": [7168, 7168],
+            "copy": "main_wave_halves",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [8, 8],
+            "rows": [8192, 8192],
+            "n": [256, 256],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [8, 8],
+            "rows": [8192, 8192],
+            "n": [256, 256],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "align": 32,
+            "groups": [64, 64],
+            "rows": [131073, 131073],
+            "n": [7168, 7168],
+            "k": [2048, 2048],
+            "copy": "main_halves_queue",
+            "raster_rows": 0,
+        },
     ],
     # The accumulating weight gradients that take the composed route where they
     # would be fused (``cake_backend.wgrad_composed_rule``;

@@ -1607,7 +1607,8 @@ def check_bfloat16_accumulate_builds(P: Package) -> None:
     the FP32 route of the same k tile, on the same architectures, so :data:`ACC_CASES` has a fused
     BF16 case (a registry that drops or adds such a build fails here until the cases follow).  The
     non-deterministic package's deterministic copies (``DET_COPY_SUFFIX``, and its tail reduce's
-    ``TAIL_REDUCE_ACC``), which only the BF16 routes serve, are left out."""
+    ``TAIL_REDUCE_ACC``), which each route serves for the calls of its own output, are left out
+    on both sides."""
     jit, cb = P.jit, P.cb
     suffix = getattr(cb, "DET_COPY_SUFFIX", None)
 
@@ -1637,6 +1638,7 @@ def check_bfloat16_accumulate_builds(P: Package) -> None:
                     item["name"]
                     for item in jit.ROUTES[f]["stages"]
                     if item["name"].endswith(cb.ACC_SUFFIX)
+                    and not copy(item["name"])
                     and jit.stage_served(f, item["name"], arch)
                 }
                 assert stages == want, (b, arch, sorted(stages), sorted(want))
