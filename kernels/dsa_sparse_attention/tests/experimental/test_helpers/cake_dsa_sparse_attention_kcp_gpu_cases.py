@@ -418,7 +418,8 @@ def det_bits_ranks(rank: int, world_size: int, payload: dict) -> dict:
         failures += _compare(bf16, want, f"{layout}/BF16 key rows")
         retained = _kcp_step(a, base, inp, pos, case, retain=True)
         failures += _compare(retained, first, f"{layout}/retained graph, first backward")
-        failures += _compare(retained["second"], first, f"{layout}/retained graph, second backward")
+        second = {name: first[name] for name in ("dq_latent", "dq_rope", "dkv")}
+        failures += _compare(retained["second"], second, f"{layout}/retained graph, second backward")
         # a layer of GEMMs around the attention, checkpointed or not
         layer = draw_gpu_layer(H, seed + 1, device)
         gen = torch.Generator(device=device).manual_seed(seed + 2)

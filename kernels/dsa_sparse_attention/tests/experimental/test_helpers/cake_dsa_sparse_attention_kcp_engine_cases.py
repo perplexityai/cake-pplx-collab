@@ -581,7 +581,7 @@ def _layers(a: KcpApi, rank: int, world_size: int) -> list[str]:
                 a,
                 ctx,
                 layers[: scenario.layers],
-                [i[pos].contiguous() for i in indices],
+                [i[pos].contiguous() for i in indices[: scenario.layers]],
                 kv_dtype,
             )
             a.backend._WARNED.clear()
