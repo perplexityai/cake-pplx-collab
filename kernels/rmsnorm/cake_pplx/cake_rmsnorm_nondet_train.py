@@ -351,6 +351,14 @@ def cake_rmsnorm_nondet_train_backward(
     one-cluster kernel there and, in every other window that starts below T
     31, a column-task program.
 
+    Inside CUDA graph capture, a call given no workspace (and no
+    ``g_residual``) runs, in the graph windows the notes list
+    (``GRAPH_WINDOWS``), this package's copy of the fixed-order program the
+    deterministic package runs there (a column-task program or its pair), so
+    its ``dw`` is bitwise reproducible for a given token count on devices
+    with the same SM count; eager calls and calls given a workspace run the
+    windows above.
+
     While ``torch.use_deterministic_algorithms(True)`` is in effect every call
     raises ``RuntimeError`` naming
     :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det_train_backward`,
@@ -403,8 +411,8 @@ def cake_rmsnorm_nondet_train_backward(
         window zero-fills its scratch rows).  The process keeps, per device,
         the area of every stream that ran such a backward (132352 bytes, and
         34048 bytes more for H 128) and a reserve of zero-filled areas for
-        calls during CUDA Graph capture, filled by eager calls (at most 256 of
-        132352 bytes and 128 of 34048 bytes); a call captured while the
+        calls during CUDA Graph capture, filled by eager calls (at most 1024 of
+        132352 bytes and 1024 of 34048 bytes); a call captured while the
         reserve has none ready zero-fills its area inside the graph.
         ``workspace`` must not share memory with ``g``, ``x``, ``w``, ``rstd``
         or ``g_residual``; the call does not check this.

@@ -107,8 +107,8 @@ kernel_cake_rmsnorm_det_train_a4da85136fba4588239f(__nv_bfloat16* __restrict__ x
     int it = 0;
     #pragma unroll 1
     for (int row0 = bid * 2; row0 < T; row0 += num_bids * 2) {
-        float x_cache[64];
-        float sums[2];
+        alignas(8) float x_cache[64];
+        alignas(8) float sums[2];
         float zero = 0.0f;
         #pragma unroll
         for (int rr = 0; rr < 2; rr++) {
@@ -122,7 +122,7 @@ kernel_cake_rmsnorm_det_train_a4da85136fba4588239f(__nv_bfloat16* __restrict__ x
                 long long xbasea = row64a * x_stride_p0;
                 #pragma unroll
                 for (int v = 0; v < 2; v++) {
-                    float _vec_load_0[16];
+                    alignas(8) float _vec_load_0[16];
                     {
                         const void* _v8p_0 = (const void*)(x + (xbasea + (long long)(gtid * 16 + v * (64 * 16))) + (0));
                         uint32_t _v8_0_0[8];
@@ -269,7 +269,7 @@ kernel_cake_rmsnorm_det_train_a4da85136fba4588239f(__nv_bfloat16* __restrict__ x
                 }
                 #pragma unroll
                 for (int v_2 = 0; v_2 < 2; v_2++) {
-                    float _vec_load_1[16];
+                    alignas(8) float _vec_load_1[16];
                     {
                         const void* _v8p_17 = (const void*)(w + (gtid * 16 + v_2 * (64 * 16)) + (0));
                         uint32_t _v8_17_0[8];
@@ -296,7 +296,7 @@ kernel_cake_rmsnorm_det_train_a4da85136fba4588239f(__nv_bfloat16* __restrict__ x
                     for (int j_2 = 0; j_2 < 16; j_2++) {
                         x_cache[rr_5 * 32 + v_2 * 16 + j_2] = x_cache[rr_5 * 32 + v_2 * 16 + j_2] * rstd_r * _vec_load_1[j_2];
                     }
-                    unsigned int packed_1[8];
+                    alignas(8) unsigned int packed_1[8];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((x_cache + (rr_5 * 32 + v_2 * 16))[_lp*2 + 0], (x_cache + (rr_5 * 32 + v_2 * 16))[_lp*2+1 + 0]));

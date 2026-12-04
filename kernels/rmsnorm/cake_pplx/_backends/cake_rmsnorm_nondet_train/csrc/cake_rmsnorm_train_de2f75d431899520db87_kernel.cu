@@ -206,7 +206,7 @@ kernel_cake_rmsnorm_train_de2f75d431899520db87(__nv_bfloat16* __restrict__ g, __
             int wg = (int)warp - gi * 5;
             int t = (int)tid - gi * 160;
             int ring_at = (int)ring_addr;
-            float ww[8];
+            alignas(8) float ww[8];
             {
                 unsigned _ldv8_0_0;
                 unsigned _ldv8_0_1;
@@ -228,11 +228,11 @@ kernel_cake_rmsnorm_train_de2f75d431899520db87(__nv_bfloat16* __restrict__ g, __
                 ww[0 + 6] = __uint_as_float(_ldv8_0_6);
                 ww[0 + 7] = __uint_as_float(_ldv8_0_7);
             }
-            float acc[8];
-            float part[8];
-            unsigned int gw[4];
-            unsigned int xw[4];
-            float dv[5];
+            alignas(8) float acc[8];
+            alignas(8) float part[8];
+            alignas(8) unsigned int gw[4];
+            alignas(8) unsigned int xw[4];
+            alignas(8) float dv[5];
             int tiles = (T + 4) / 5;
             int k = 0;
             int slot = (int)bid;
@@ -312,7 +312,7 @@ kernel_cake_rmsnorm_train_de2f75d431899520db87(__nv_bfloat16* __restrict__ g, __
                     float kx = rq * rq * rq * cq;
                     float nkx = -kx;
                     unsigned long long dx_base = (unsigned long long)row * 1280ull;
-                    float out_0[8];
+                    alignas(8) float out_0[8];
                     float g0_0 = __uint_as_float(gw[0] << 16);
                     float g1_0 = __uint_as_float(gw[0] & 4294901760u);
                     float x0_0 = __uint_as_float(xw[0] << 16);
@@ -353,7 +353,7 @@ kernel_cake_rmsnorm_train_de2f75d431899520db87(__nv_bfloat16* __restrict__ g, __
                     out_0[7] = __fmaf_rn(nkx, x1_3, rg1_3 * ww[7]);
                     acc[6] = ((row < T) ? __fmaf_rn(rg0_3, x0_3, acc[6]) : acc[6]);
                     acc[7] = ((row < T) ? __fmaf_rn(rg1_3, x1_3, acc[7]) : acc[7]);
-                    unsigned int packed_0[4];
+                    alignas(8) unsigned int packed_0[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 4; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_0[_lp*2 + 0], out_0[_lp*2+1 + 0]));
@@ -365,7 +365,7 @@ kernel_cake_rmsnorm_train_de2f75d431899520db87(__nv_bfloat16* __restrict__ g, __
                     tile = tile + n_chunks;
                     k += 1;
                 }
-                float pq[8];
+                alignas(8) float pq[8];
                 asm volatile("barrier.sync 1, 800;" ::: "memory");
                 if ((unsigned int)(gi - 1) < 2) {
                     {

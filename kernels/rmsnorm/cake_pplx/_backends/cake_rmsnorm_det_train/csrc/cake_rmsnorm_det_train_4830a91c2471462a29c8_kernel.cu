@@ -78,14 +78,14 @@ kernel_cake_rmsnorm_det_train_4830a91c2471462a29c8(float* __restrict__ partial, 
     int rsub = tid / 8;
     int cg = tid - rsub * 8;
     int col = s * 8 + cg;
-    float a[1];
+    alignas(8) float a[1];
     #pragma unroll
     for (int e = 0; e < 1; e++) {
         a[e] = 0.0f;
     }
     int n_trips = (n_chunks + 15) / 16;
     int n_waves = (n_trips + 23) / 24;
-    float cur[24];
+    alignas(8) float cur[24];
     #pragma unroll
     for (int i = 0; i < 24; i++) {
         cur[i] = 0.0f;
@@ -100,7 +100,7 @@ kernel_cake_rmsnorm_det_train_4830a91c2471462a29c8(float* __restrict__ partial, 
         }
     }
     for (int w = 0; w < n_waves; w++) {
-        float nxt[24];
+        alignas(8) float nxt[24];
         #pragma unroll
         for (int i_1 = 0; i_1 < 24; i_1++) {
             nxt[i_1] = 0.0f;
@@ -135,7 +135,7 @@ kernel_cake_rmsnorm_det_train_4830a91c2471462a29c8(float* __restrict__ partial, 
     }
     __syncthreads();
     if (tid < 8) {
-        float o4[1];
+        alignas(8) float o4[1];
         #pragma unroll
         for (int e_3 = 0; e_3 < 1; e_3++) {
             o4[e_3] = 0.0f;

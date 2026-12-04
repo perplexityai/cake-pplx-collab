@@ -942,7 +942,7 @@ def _no_workspace_bytes(
     ``public`` the :func:`cake_rmsnorm_nondet_train_backward_workspace_bytes`
     of its token count (the size that serves every window up to it)."""
     hidden, residual, token, tokens = window
-    _names, record, layout = backend._backward_plan(
+    _names, record, layout, _graph = backend._backward_plan(
         backend._device_index(_device()),
         arch,
         hidden,

@@ -118,7 +118,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
 
     // === Task calls (declaration order) ===
     int col = lane * 8;
-    unsigned int wreg[20];
+    alignas(8) unsigned int wreg[20];
     {
         const uint4* _vptr_0 = reinterpret_cast<const uint4*>(w + col + 0);
         uint4* _vdst_0 = reinterpret_cast<uint4*>(&wreg[0]);
@@ -168,7 +168,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
     #pragma unroll 1
     for (int blk = bid; blk < nblocks; blk += num_bids) {
         int row0 = blk * 8 + warp * 2;
-        unsigned int xs[40];
+        alignas(8) unsigned int xs[40];
         int _min_5 = ((row0) < (T - 1) ? (row0) : (T - 1));
         {
             const uint4* _vptr_6 = reinterpret_cast<const uint4*>(x + ((long long)_min_5 * x_stride_p0 + (long long)col) + 0);
@@ -259,7 +259,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
                 _vdst_24[_blk] = _vptr_24[_blk];
             }
         }
-        float tot[2];
+        alignas(8) float tot[2];
         float sum_sq_0 = 0.0f;
         float _dot_25;
         asm volatile(
@@ -782,7 +782,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         }
         float rstd = rs_r;
         float rk_0 = __shfl_sync(0xFFFFFFFF, rstd, 0);
-        float out_0[8];
+        alignas(8) float out_0[8];
         float2 rk2_0 = make_float2(rk_0, rk_0);
         float2 xv_0 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[0]));
         float2 _f32x2_mul_a_82 = mul_f32x2_noftz(xv_0, rk2_0);
@@ -812,7 +812,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_3) : "l"(*(const unsigned long long*)&_f32x2_mul_a_88), "l"(*(const unsigned long long*)&_f32x2_mul_b_89));
         out_0[6] = o2_3.x;
         out_0[7] = o2_3.y;
-        unsigned int packed_0[4];
+        alignas(8) unsigned int packed_0[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_0[_lp*2 + 0], out_0[_lp*2+1 + 0]));
@@ -836,7 +836,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 < T) {
             reinterpret_cast<int4*>(y + ((long long)row0 * 1280ll + (long long)col))[0] = reinterpret_cast<int4*>(packed_0)[0];
         }
-        float out_1[8];
+        alignas(8) float out_1[8];
         float2 rk2_1 = make_float2(rk_0, rk_0);
         float2 xv_4 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[4]));
         float2 _f32x2_mul_a_90 = mul_f32x2_noftz(xv_4, rk2_1);
@@ -866,7 +866,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_7) : "l"(*(const unsigned long long*)&_f32x2_mul_a_96), "l"(*(const unsigned long long*)&_f32x2_mul_b_97));
         out_1[6] = o2_7.x;
         out_1[7] = o2_7.y;
-        unsigned int packed_1[4];
+        alignas(8) unsigned int packed_1[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_1[_lp*2 + 0], out_1[_lp*2+1 + 0]));
@@ -890,7 +890,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 < T) {
             reinterpret_cast<int4*>(y + ((long long)row0 * 1280ll + (long long)(col + 256)))[0] = reinterpret_cast<int4*>(packed_1)[0];
         }
-        float out_2[8];
+        alignas(8) float out_2[8];
         float2 rk2_2 = make_float2(rk_0, rk_0);
         float2 xv_8 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[8]));
         float2 _f32x2_mul_a_98 = mul_f32x2_noftz(xv_8, rk2_2);
@@ -920,7 +920,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_11) : "l"(*(const unsigned long long*)&_f32x2_mul_a_104), "l"(*(const unsigned long long*)&_f32x2_mul_b_105));
         out_2[6] = o2_11.x;
         out_2[7] = o2_11.y;
-        unsigned int packed_2[4];
+        alignas(8) unsigned int packed_2[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_2[_lp*2 + 0], out_2[_lp*2+1 + 0]));
@@ -944,7 +944,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 < T) {
             reinterpret_cast<int4*>(y + ((long long)row0 * 1280ll + (long long)(col + 512)))[0] = reinterpret_cast<int4*>(packed_2)[0];
         }
-        float out_3[8];
+        alignas(8) float out_3[8];
         float2 rk2_3 = make_float2(rk_0, rk_0);
         float2 xv_12 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[12]));
         float2 _f32x2_mul_a_106 = mul_f32x2_noftz(xv_12, rk2_3);
@@ -974,7 +974,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_15) : "l"(*(const unsigned long long*)&_f32x2_mul_a_112), "l"(*(const unsigned long long*)&_f32x2_mul_b_113));
         out_3[6] = o2_15.x;
         out_3[7] = o2_15.y;
-        unsigned int packed_3[4];
+        alignas(8) unsigned int packed_3[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_3[_lp*2 + 0], out_3[_lp*2+1 + 0]));
@@ -998,7 +998,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 < T) {
             reinterpret_cast<int4*>(y + ((long long)row0 * 1280ll + (long long)(col + 768)))[0] = reinterpret_cast<int4*>(packed_3)[0];
         }
-        float out_4[8];
+        alignas(8) float out_4[8];
         float2 rk2_4 = make_float2(rk_0, rk_0);
         float2 xv_16 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[16]));
         float2 _f32x2_mul_a_114 = mul_f32x2_noftz(xv_16, rk2_4);
@@ -1028,7 +1028,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_19) : "l"(*(const unsigned long long*)&_f32x2_mul_a_120), "l"(*(const unsigned long long*)&_f32x2_mul_b_121));
         out_4[6] = o2_19.x;
         out_4[7] = o2_19.y;
-        unsigned int packed_4[4];
+        alignas(8) unsigned int packed_4[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_4[_lp*2 + 0], out_4[_lp*2+1 + 0]));
@@ -1053,7 +1053,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
             reinterpret_cast<int4*>(y + ((long long)row0 * 1280ll + (long long)(col + 1024)))[0] = reinterpret_cast<int4*>(packed_4)[0];
         }
         float rk_1 = __shfl_sync(0xFFFFFFFF, rstd, 1);
-        float out_5[8];
+        alignas(8) float out_5[8];
         float2 rk2_5 = make_float2(rk_1, rk_1);
         float2 xv_20 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[20]));
         float2 _f32x2_mul_a_122 = mul_f32x2_noftz(xv_20, rk2_5);
@@ -1083,7 +1083,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_23) : "l"(*(const unsigned long long*)&_f32x2_mul_a_128), "l"(*(const unsigned long long*)&_f32x2_mul_b_129));
         out_5[6] = o2_23.x;
         out_5[7] = o2_23.y;
-        unsigned int packed_5[4];
+        alignas(8) unsigned int packed_5[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_5[_lp*2 + 0], out_5[_lp*2+1 + 0]));
@@ -1107,7 +1107,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 + 1 < T) {
             reinterpret_cast<int4*>(y + ((long long)(row0 + 1) * 1280ll + (long long)col))[0] = reinterpret_cast<int4*>(packed_5)[0];
         }
-        float out_6[8];
+        alignas(8) float out_6[8];
         float2 rk2_6 = make_float2(rk_1, rk_1);
         float2 xv_24 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[24]));
         float2 _f32x2_mul_a_130 = mul_f32x2_noftz(xv_24, rk2_6);
@@ -1137,7 +1137,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_27) : "l"(*(const unsigned long long*)&_f32x2_mul_a_136), "l"(*(const unsigned long long*)&_f32x2_mul_b_137));
         out_6[6] = o2_27.x;
         out_6[7] = o2_27.y;
-        unsigned int packed_6[4];
+        alignas(8) unsigned int packed_6[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_6[_lp*2 + 0], out_6[_lp*2+1 + 0]));
@@ -1161,7 +1161,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 + 1 < T) {
             reinterpret_cast<int4*>(y + ((long long)(row0 + 1) * 1280ll + (long long)(col + 256)))[0] = reinterpret_cast<int4*>(packed_6)[0];
         }
-        float out_7[8];
+        alignas(8) float out_7[8];
         float2 rk2_7 = make_float2(rk_1, rk_1);
         float2 xv_28 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[28]));
         float2 _f32x2_mul_a_138 = mul_f32x2_noftz(xv_28, rk2_7);
@@ -1191,7 +1191,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_31) : "l"(*(const unsigned long long*)&_f32x2_mul_a_144), "l"(*(const unsigned long long*)&_f32x2_mul_b_145));
         out_7[6] = o2_31.x;
         out_7[7] = o2_31.y;
-        unsigned int packed_7[4];
+        alignas(8) unsigned int packed_7[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_7[_lp*2 + 0], out_7[_lp*2+1 + 0]));
@@ -1215,7 +1215,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 + 1 < T) {
             reinterpret_cast<int4*>(y + ((long long)(row0 + 1) * 1280ll + (long long)(col + 512)))[0] = reinterpret_cast<int4*>(packed_7)[0];
         }
-        float out_8[8];
+        alignas(8) float out_8[8];
         float2 rk2_8 = make_float2(rk_1, rk_1);
         float2 xv_32 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[32]));
         float2 _f32x2_mul_a_146 = mul_f32x2_noftz(xv_32, rk2_8);
@@ -1245,7 +1245,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_35) : "l"(*(const unsigned long long*)&_f32x2_mul_a_152), "l"(*(const unsigned long long*)&_f32x2_mul_b_153));
         out_8[6] = o2_35.x;
         out_8[7] = o2_35.y;
-        unsigned int packed_8[4];
+        alignas(8) unsigned int packed_8[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_8[_lp*2 + 0], out_8[_lp*2+1 + 0]));
@@ -1269,7 +1269,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         if (row0 + 1 < T) {
             reinterpret_cast<int4*>(y + ((long long)(row0 + 1) * 1280ll + (long long)(col + 768)))[0] = reinterpret_cast<int4*>(packed_8)[0];
         }
-        float out_9[8];
+        alignas(8) float out_9[8];
         float2 rk2_9 = make_float2(rk_1, rk_1);
         float2 xv_36 = cake_bf16x2_to_f32x2(__as_bf16x2(xs[36]));
         float2 _f32x2_mul_a_154 = mul_f32x2_noftz(xv_36, rk2_9);
@@ -1299,7 +1299,7 @@ kernel_cake_rmsnorm_det_train_03b5516039c533b453b9(__nv_bfloat16* __restrict__ x
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&o2_39) : "l"(*(const unsigned long long*)&_f32x2_mul_a_160), "l"(*(const unsigned long long*)&_f32x2_mul_b_161));
         out_9[6] = o2_39.x;
         out_9[7] = o2_39.y;
-        unsigned int packed_9[4];
+        alignas(8) unsigned int packed_9[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_9[_lp*2 + 0], out_9[_lp*2+1 + 0]));

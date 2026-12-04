@@ -30,7 +30,11 @@ other window runs a fixed-order form, whose ``dw`` is bitwise reproducible for
 a given token count on devices with the same SM count: the one-cluster kernel
 of small token counts, a column-task program (its CTAs sum whole columns of
 ``dw`` over every row) or the deterministic package's backward pair (main
-kernel and fixed-order ``dw`` reduce), rendered here.  The mode is part of the
+kernel and fixed-order ``dw`` reduce), rendered here.  Inside CUDA graph
+capture, a backward call given no workspace (and no ``g_residual``) runs, in
+the graph windows of its route (``cake_jit.GRAPH_ROUTES``), this package's
+copy of the fixed-order program the deterministic package runs there; eager
+calls and calls given a workspace run the forms above.  The mode is part of the
 name only: every public name carries ``nondet`` (the constants excepted) and no
 entry point takes a ``deterministic`` keyword (passing one raises Python's
 ``TypeError`` for an unexpected keyword argument); the deterministic package is
@@ -490,19 +494,21 @@ def _copy_back(pairs: list[tuple[torch.Tensor, Optional[torch.Tensor]]]) -> None
 
 # Entries of each host-path memo (``_backward_plan``, ``_workspace_bytes_of``,
 # ``_launch_plan``, ``_route_ok``, ``_forward_names``): one per (device, width,
-# residual flag, weight dtype, token count) a process calls with; a training
-# run repeats a handful.
+# residual flag, weight dtype, token count) a process calls with, and one more
+# backward plan for a call captured in a graph window; a training run repeats
+# a handful.
 _PLAN_CACHE_SIZE = 256
 
 
 def _registry_objects() -> tuple:
-    """The registry objects a memoised host plan reads: the module, route and
-    capability tables, the SM-count function and the workspace offsets that
-    follow the module table."""
+    """The registry objects a memoised host plan reads: the module, route,
+    graph-route and capability tables, the SM-count function and the workspace
+    offsets that follow the module table."""
 
     return (
         _loader.MODULES,
         _loader.ROUTES,
+        _loader.GRAPH_ROUTES,
         _loader.ARCH_BY_CAPABILITY,
         _loader.sm_count,
         _loader.SUMS_BYTES,
@@ -523,16 +529,18 @@ def _registry_token() -> int:
     for, a number never issued before once one is replaced.  A plan computed
     against a replaced table or SM-count function is therefore never served
     for another, also not for a table that takes the ``id`` of a replaced one
-    after it is freed (the token holds no ``id``)."""
+    after it is freed (the token holds no ``id``).  The check below compares
+    each object of :func:`_registry_objects`, in its order."""
 
     objects, token = _REGISTRY
     if (
         objects[0] is _loader.MODULES
         and objects[1] is _loader.ROUTES
-        and objects[2] is _loader.ARCH_BY_CAPABILITY
-        and objects[3] is _loader.sm_count
-        and objects[4] is _loader.SUMS_BYTES
-        and objects[5] is _loader.PAIR_ROWS_OFFSET
+        and objects[2] is _loader.GRAPH_ROUTES
+        and objects[3] is _loader.ARCH_BY_CAPABILITY
+        and objects[4] is _loader.sm_count
+        and objects[5] is _loader.SUMS_BYTES
+        and objects[6] is _loader.PAIR_ROWS_OFFSET
     ):
         return token
     return _next_registry_token()
@@ -593,14 +601,21 @@ def _forward_names(
     return tuple(select(arch, hidden, "fwd", residual, rows=rows, w_dtype=w_dtype))
 
 
-def _backward_owners(arch: str, hidden: int, residual: bool, rows: int) -> list[dict]:
+def _backward_owners(
+    arch: str, hidden: int, residual: bool, rows: int, captured: bool = False
+) -> list[dict]:
     """The workspace-owning backward records (single kernels and pair main
     kernels) of the width's backward routes on ``arch`` -- both weight dtypes --
-    whose window admits a token count of at most ``rows``."""
+    whose window admits a token count of at most ``rows``; with ``captured``
+    (a call inside CUDA graph capture given no workspace) also those of the
+    routes' graph windows (``cake_jit.GRAPH_ROUTES``)."""
 
     owners = []
     for w_dtype in _loader.weight_dtypes(arch, hidden, "bwd", residual):
-        for name in _loader.route_modules(arch, hidden, "bwd", residual, w_dtype):
+        names = _loader.route_modules(arch, hidden, "bwd", residual, w_dtype)
+        if captured:
+            names += _loader.graph_route_modules(arch, hidden, "bwd", residual, w_dtype)
+        for name in names:
             record = _loader.MODULES[name]
             rule = record["select_rule"]
             if record["workspace_rule"] is None:
@@ -909,14 +924,16 @@ _AREA_MODULUS = 1024
 # (capture ids from cuda-python; without it, each captured call takes its own).
 # No graph can tell this package when it is destroyed, so the reserve's memory
 # is kept for the process: at most ``_RESERVE_LIMITS`` areas per device and
-# placement (256 x 132352 bytes at the default placement, 128 x 34048 at H 128's).
+# placement (1024 x 132352 bytes at the default placement, 1024 x 34048 at H 128's:
+# the deterministic package's count, so a process may capture as many graphs as
+# with it before a replay pays a fill).
 # With none ready (the reserve still filling or used up), a captured call
 # zero-fills an area from the graph's pool inside the graph: one fill kernel of
 # its quiescent bytes per replay, never of its rows.  ``_AREA_LOCK`` serializes
 # the areas' bookkeeping between threads.
 _RESERVE_SIZE = 64
-_RESERVE_LIMITS = {0: 256}
-_RESERVE_LIMIT_PLACED = 128
+_RESERVE_LIMITS = {0: 1024}
+_RESERVE_LIMIT_PLACED = 1024
 # (device index, raw stream, placement, bytes) -> the stream's area
 _STREAM_AREAS: dict[tuple[int, int, int, int], torch.Tensor] = {}
 # ids of the stream areas made (kept for the process), and the views calls bind
@@ -1069,12 +1086,21 @@ def _capture_area(
     return area
 
 
-def _quiescent_area(device: torch.device, residue: int, nbytes: int) -> torch.Tensor:
+def _quiescent_area(
+    device: torch.device,
+    residue: int,
+    nbytes: int,
+    capturing: bool | None = None,
+) -> torch.Tensor:
     """The area at rest that a call given no workspace binds its quiescent
-    bytes to: the current stream's (eager), or the capture's."""
+    bytes to: the current stream's (eager), or the capture's.  ``capturing``:
+    whether the current stream is capturing, when the call has already asked
+    (queried here when None), so that a call asks once."""
 
     index = _device_index(device)
-    if torch.cuda.is_current_stream_capturing():
+    if capturing is None:
+        capturing = torch.cuda.is_current_stream_capturing()
+    if capturing:
         return _capture_area(index, device, residue, nbytes)
     _refill_reserve(index, device, residue, nbytes)
     if _RAW_STREAM is not None:
@@ -1163,13 +1189,16 @@ def _bound_workspace(
     residual: bool,
     device: torch.device,
     registry: int | None = None,
+    capturing: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(partial, counters)`` a backward call binds: of the caller's
     ``workspace``; else the counters (and a single kernel's sums) in the area
     at rest of the call's stream and placement (:func:`_quiescent_area`), and a
     pair's or part-row kernel's rows in a buffer of the call's own layout bytes
     (not filled; a part-row kernel's scratch rows zero-filled).  ``registry``:
-    the caller's registry token (:func:`_registry_token` when omitted)."""
+    the caller's registry token (:func:`_registry_token` when omitted);
+    ``capturing``: the capture state the caller has already asked for, handed
+    to the area (None: the area asks)."""
 
     if workspace is not None:
         return _workspace_views(workspace, record, layout=layout, device=device)
@@ -1186,7 +1215,7 @@ def _bound_workspace(
         # a layout past the area (a replaced registry): a zeroed workspace of its own
         workspace = _package_workspace(int(layout["total_bytes"]), device, hidden)
         return _workspace_views(workspace, record, layout=layout, device=device)
-    area = _quiescent_area(device, residue, nbytes)
+    area = _quiescent_area(device, residue, nbytes, capturing=capturing)
     sums, counters = _area_views(area, record, layout)
     if sums is not None:
         return sums, counters
@@ -1206,17 +1235,29 @@ def _backward_plan(
     w_dtype: str,
     rows: int,
     registry: int,
-) -> tuple[tuple[str, ...], dict, dict[str, int]]:
-    """``(module names, workspace owner record, its workspace layout)`` of the
-    backward call of ``rows`` tokens: the window of ``rows`` runs one workspace
-    owner, a single kernel or the main kernel of a deterministic pair followed
-    by its dw reduce record.  Memoised per device, width, residual flag, weight
-    dtype and token count: it reads only registry constants and the device's SM
-    count (no tensor, pointer or stream); an error is raised again on every
-    call.  The layout is shared: callers read it only."""
+    captured: bool = False,
+) -> tuple[tuple[str, ...], dict, dict[str, int], bool]:
+    """``(module names, workspace owner record, its workspace layout, graph)``
+    of the backward call of ``rows`` tokens: the window of ``rows`` runs one
+    workspace owner, a single kernel or the main kernel of a deterministic pair
+    followed by its dw reduce record.  With ``captured`` (a call inside CUDA
+    graph capture given no workspace) the window is the route's graph window
+    of ``rows`` (``cake_jit.GRAPH_ROUTES``) when one admits it.  ``graph``:
+    whether such a captured call selects other modules than this plan's (only
+    without ``captured``), so that only a call in a graph window queries the
+    capture state to choose its modules; it hands the answer to its area at
+    rest (:func:`_quiescent_area`, which asks itself for any other call given
+    no workspace), so a call given no workspace queries it once and a call
+    given a workspace never.  Memoised per device, width, residual flag,
+    weight dtype and token count (and the capture flag, which only a captured
+    call in a graph window passes): it reads only registry constants and the
+    device's SM count (no tensor, pointer or stream); an error is raised again
+    on every call.  The layout is shared: callers read it only."""
 
     names = tuple(
-        selected_modules(arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype)
+        selected_modules(
+            arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype, captured=captured
+        )
     )
     owners = [
         _loader.MODULES[name]
@@ -1230,12 +1271,17 @@ def _backward_plan(
         )
     record = owners[0]
     capacity = _capacity_record(
-        _backward_owners(arch, hidden, residual, rows), rows, device_index
+        _backward_owners(arch, hidden, residual, rows, captured), rows, device_index
     )
     layout = _loader.workspace_layout(
         record, rows, device_index=device_index, capacity_record=capacity
     )
-    return names, record, layout
+    graph = not captured and names != tuple(
+        selected_modules(
+            arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype, captured=True
+        )
+    )
+    return names, record, layout, graph
 
 
 # The loader functions a launch reads, as this module imported them.  A launch
@@ -1725,9 +1771,22 @@ def _backward(
         dw_result.zero_()
         return dx_result, dw_result
     device_index = _device_index(device)
-    names, record, layout = _backward_plan(
+    names, record, layout, graph = _backward_plan(
         device_index, arch, hidden, has_residual, w_dtype, rows, registry
     )
+    # The capture state, asked once per call: here for a call given no
+    # workspace in a graph window, and handed to the area at rest (which asks
+    # itself when given None).
+    capturing = None
+    if graph and workspace is None:
+        capturing = torch.cuda.is_current_stream_capturing()
+        if capturing:
+            # Inside CUDA graph capture a call given no workspace runs the graph
+            # window of its token count (``cake_jit.GRAPH_ROUTES``): this
+            # package's copy of the program the deterministic package runs there.
+            names, record, layout, _graph = _backward_plan(
+                device_index, arch, hidden, has_residual, w_dtype, rows, registry, True
+            )
     partial, counters = _bound_workspace(
         workspace,
         record=record,
@@ -1737,6 +1796,7 @@ def _backward(
         residual=has_residual,
         device=device,
         registry=registry,
+        capturing=capturing,
     )
     # The plain kernels keep the residual-gradient parameters in their signature
     # and never read them: bind them to ``g`` exactly like the source launcher.
@@ -1817,6 +1877,14 @@ def cake_rmsnorm_nondet_train_backward(
     one-cluster kernel there and, in every other window that starts below T
     31, a column-task program.
 
+    Inside CUDA graph capture, a call given no workspace (and no
+    ``g_residual``) runs, in the graph windows the notes list
+    (``GRAPH_WINDOWS``), this package's copy of the fixed-order program the
+    deterministic package runs there (a column-task program or its pair), so
+    its ``dw`` is bitwise reproducible for a given token count on devices
+    with the same SM count; eager calls and calls given a workspace run the
+    windows above.
+
     While ``torch.use_deterministic_algorithms(True)`` is in effect every call
     raises ``RuntimeError`` naming
     :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det_train_backward`,
@@ -1869,8 +1937,8 @@ def cake_rmsnorm_nondet_train_backward(
         window zero-fills its scratch rows).  The process keeps, per device,
         the area of every stream that ran such a backward (132352 bytes, and
         34048 bytes more for H 128) and a reserve of zero-filled areas for
-        calls during CUDA Graph capture, filled by eager calls (at most 256 of
-        132352 bytes and 128 of 34048 bytes); a call captured while the
+        calls during CUDA Graph capture, filled by eager calls (at most 1024 of
+        132352 bytes and 1024 of 34048 bytes); a call captured while the
         reserve has none ready zero-fills its area inside the graph.
         ``workspace`` must not share memory with ``g``, ``x``, ``w``, ``rstd``
         or ``g_residual``; the call does not check this.

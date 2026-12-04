@@ -118,8 +118,8 @@ kernel_cake_rmsnorm_train_bf933e1660cab8e5787b(__nv_bfloat16* __restrict__ x, __
     float h_f = 4096.0f;
     int it = 0;
     int stride = num_bids * 1;
-    unsigned int cur[16];
-    unsigned int nxt[16];
+    alignas(8) unsigned int cur[16];
+    alignas(8) unsigned int nxt[16];
     int first = bid * 1 + group;
     #pragma unroll
     for (int i = 0; i < 16; i++) {
@@ -252,12 +252,12 @@ kernel_cake_rmsnorm_train_bf933e1660cab8e5787b(__nv_bfloat16* __restrict__ x, __
             long long obase = (long long)row * 4096ll;
             #pragma unroll
             for (int v_2 = 0; v_2 < 2; v_2++) {
-                unsigned int wwords[8];
+                alignas(8) unsigned int wwords[8];
                 {
                     asm volatile("ld.global.v8.b32 {%0, %1, %2, %3, %4, %5, %6, %7}, [%8];"
                         : "=r"(wwords[0 + 0]), "=r"(wwords[0 + 1]), "=r"(wwords[0 + 2]), "=r"(wwords[0 + 3]), "=r"(wwords[0 + 4]), "=r"(wwords[0 + 5]), "=r"(wwords[0 + 6]), "=r"(wwords[0 + 7]) : "l"((const void*)((const char*)(w + (gtid * 16 + v_2 * (128 * 16)) + 0) + 0)) : "memory");
                 }
-                float out[16];
+                alignas(8) float out[16];
                 #pragma unroll
                 for (int k_1 = 0; k_1 < 8; k_1++) {
                     float2 _cvt_f32_0 = cake_bf16x2_to_f32x2(__as_bf16x2(cur[v_2 * 8 + k_1]));
@@ -265,7 +265,7 @@ kernel_cake_rmsnorm_train_bf933e1660cab8e5787b(__nv_bfloat16* __restrict__ x, __
                     out[2 * k_1] = _cvt_f32_0.x * rstd * _cvt_f32_1.x;
                     out[2 * k_1 + 1] = _cvt_f32_0.y * rstd * _cvt_f32_1.y;
                 }
-                unsigned int _packed_0[8];
+                alignas(8) unsigned int _packed_0[8];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));
