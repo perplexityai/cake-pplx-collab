@@ -4149,6 +4149,37 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             ],
         },
     },
+    # A weight gradient of one group that takes the 256-wide k tile and main with fewer tiles
+    # than SM pairs launches on every SM pair on these architectures: every tile is its split tail, cut into
+    # the units its cost model (split_all_tail_plan) picks for that grid, in the whole-line f32
+    # build (main_linef: it stores each f32 row it writes, a unit's partial or an FP32 dW tile,
+    # in 128-byte row segments), where that model splits the tiles and the route serves
+    # main_linef (cake_backend.wgrad_split_all).  The ordered tail reduce sums the units.
+    "split_all_archs": ["sm_107a"],
+    # The SM counts per architecture of the devices that launch was timed on (212-SM VR200
+    # GPUs): a device of another SM count (a 216-SM R200) keeps the plan it has without it.
+    "split_all_sm_counts": {"sm_107a": [212]},
+    # The most rows of the one group that launch takes per architecture: on 212-SM VR200  # O13V(0)
+    # GPUs it was timed slower than main at 196607 and 262142 rows over 90 tiles (N 1536 x  # O13V(0)
+    # K 3840; 64 CPUs per timing process), 524287 rows over 95 tiles (fp32 accumulate) and  # O13V(0)
+    # 1048576 rows over 99 tiles.  A call of more rows keeps the plan it has without it.  # O13V(0)
+    "split_all_max_rows": {"sm_107a": 131071},  # O13V(0)
+    # The fewest rows of the one group that launch takes per architecture: on 212-SM VR200  # O13V(0)
+    # GPUs it was timed slower than main below them (one tile of 1025 rows; 64 CPUs per  # O13V(0)
+    # timing process).  A call of fewer rows keeps the plan it has without it.  # O13V(0)
+    "split_all_min_rows": {"sm_107a": 2561},  # O13V(0)
+    # The cost model of that launch per architecture, in the form of tail_plan: fitted to the
+    # kernel timing of main_linef and the tail reduce on a VR200 GPU at 1 to 8 units per tile
+    # (cheaper k steps, a costlier unit and a cheaper second launch than tail_plan).
+    "split_all_tail_plan": {
+        "sm_107a": {
+            "max_splits": 16,
+            "sm_clock_ghz": 1.8,
+            "dram_tbps": 4.8,
+            "launch_us": 2.7,
+            "cycles_per_step": {256: 432, 512: 1024},
+        },
+    },
     "block_k": 64,
     "cta_group": 2,
     "cluster_m": 256,

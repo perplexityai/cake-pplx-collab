@@ -250,8 +250,25 @@ waves of the 512-wide k tile as 256-column half tiles, with the split tail and
 tail reduce of the 256-wide k tile (``main_halves_k256t``), when ``K`` (the
 columns of ``dW[e]`` and of x) is at most ``k256_tail_max_k`` and the groups
 average at least ``k256_tail_min_rows`` rows (``sum_m // E``), the down
-projection of an MoE layer over few groups.  Every choice falls back to the
-plain stage where the route serves no such stage on the architecture.
+projection of an MoE layer over few groups.  On the architectures of
+``split_all_archs``, on a device of an SM count of ``split_all_sm_counts``
+(212-SM VR200 GPUs), a weight gradient of one group of at least ``split_all_min_rows``
+and at most ``split_all_max_rows`` rows that takes the 256-wide
+k tile and ``main`` with fewer tiles than SM pairs launches on every SM pair
+instead of one pair per tile: every tile is the split tail, cut into the ``tail_splits``
+k-step units that the launch's cost model (``split_all_tail_plan``, the form of
+``tail_plan``) picks for that grid, and the route's whole-line f32 build
+(``main_linef``) runs in place of ``main``, storing each f32 row it writes (a
+unit's partial, an FP32 ``dW`` tile) in 128-byte row segments
+(:func:`wgrad_split_all`, where that model splits the tiles and the route
+serves ``main_linef``).  The ordered tail reduce sums the units, so the bits
+are those of that split, run to run.  Its kernels write C only into an
+``out`` whose base and row pitch are ``ACC_ALIGN``-byte aligned (the bf16
+builds store C in 32-byte vectors): an overwrite into a less aligned ``out``
+is written into a contiguous scratch and copied into ``out`` (``copy_from``),
+an accumulate there takes the composed route; the plan and the bits are the
+same.  Every choice falls back to the plain stage where the route serves no
+such stage on the architecture.
 
 The queue walk.  On sm_100a and sm_103a the 512-wide k tile routes also serve
 ``main_halves_queue`` and its accumulate build ``main_halves_queue_acc``:
@@ -480,6 +497,9 @@ DESCRIPTOR_ALIGN = 128  # bytes; CUtensorMap slots of the caller-owned workspace
 # after the full waves of its 512-wide k tile: its split tail is the 256-wide k tile's,
 # summed by the tail-reduce stage of that tile's route.
 K256_TAIL_TILE_K = 256
+# The stage a weight gradient of the 256-wide k tile binds in place of ``main`` where it launches on every SM
+# pair (:func:`wgrad_split_all`): the whole-line f32 build, the bits of ``main`` on the same plan.
+LINEF_STAGE = "main_linef"
 _DTYPE_NAMES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 # Accumulate mode (module docstring): the stage that adds into C is the overwrite stage's name with this
 # suffix, on the same weight-gradient route.
@@ -1227,9 +1247,17 @@ def plan_wgrad(
     sm_count: int,
     reduce_threads: int,
     k256_tail: bool = False,
+    split_all: bool = False,
+    split_tail: dict[str, Any] | None = None,
     constants: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Launch plan of ``wgrad`` for the selected ``tile_k``.
+
+    ``split_all`` (:func:`wgrad_split_all`) plans the launch on every SM pair:
+    the grid is not capped by the tile count, so a call with fewer tiles than
+    pairs has every tile in its tail, split as the cost model picks on that
+    grid.  ``split_tail`` is the cost model of that split in place of the
+    constants' (the split-all launch's, :func:`split_all_tail`).
 
     ``reduce_threads`` is the thread count of the tail-reduce program (its
     launch block); it sizes the reduce grid.  ``k256_tail`` plans the 512-wide
@@ -1243,7 +1271,13 @@ def plan_wgrad(
     block_n, block_k = int(c["block_n"]), int(c["block_k"])
     cluster_m, cta_group = int(c["cluster_m"]), int(c["cta_group"])
     tiles = num_groups * (n // block_n) * (k // tile_k)
-    grid_x = persistent_grid(sm_count, tiles, cta_group=cta_group)
+    # split_all (wgrad_split_all): one cluster per SM pair, not capped by the tiles, so a call with fewer
+    # tiles than pairs has every tile in its tail.
+    grid_x = (
+        max(1, sm_count // cta_group) * cta_group
+        if split_all
+        else persistent_grid(sm_count, tiles, cta_group=cta_group)
+    )
     clusters = grid_x // cta_group
     tail_tile_k = K256_TAIL_TILE_K if k256_tail else tile_k
     num_tail = 0
@@ -1253,7 +1287,7 @@ def plan_wgrad(
         )
     splits = 1
     if num_tail:
-        tail = c["tail_plan"]
+        tail = split_tail or c["tail_plan"]
         splits = wgrad_tail_plan(
             num_tail,
             clusters,
@@ -1701,6 +1735,86 @@ def wgrad_k256_tail(
         and k <= int(c["k256_tail_max_k"])
         and sum_m // max(num_groups, 1) >= int(c["k256_tail_min_rows"])
     )
+
+
+def split_all_tail(
+    arch: str, constants: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The cost model of the split-all launch on ``arch`` (``split_all_tail_plan``, the form of
+    ``tail_plan``; :func:`wgrad_split_all`), or ``tail_plan`` where it lists no model."""
+    c = constants or host_plan_constants()
+    return c.get("split_all_tail_plan", {}).get(arch, c["tail_plan"])
+
+
+def wgrad_split_all(
+    name: str,
+    n: int,
+    k: int,
+    tile_k: int,
+    stage: str,
+    arch: str,
+    sm_count: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    sum_m: int,
+    num_groups: int,
+) -> bool:
+    """Whether a weight gradient of route ``name`` launches on every SM pair, every tile split, in the
+    whole-line f32 build (``LINEF_STAGE``, ``main_linef``) in place of ``stage`` (module docstring,
+    program choice).
+
+    It does on the architectures of ``split_all_archs`` on a device of an SM count that
+    ``split_all_sm_counts`` lists for the architecture (the launch was timed on 212-SM VR200 GPUs; a
+    device of another SM count keeps its plan) for one group (``num_groups`` 1: the launch
+    was timed on one group; more groups keep their plan) of at least ``split_all_min_rows`` and at most
+    ``split_all_max_rows`` rows for the architecture (``sum_m``: the launch was timed slower than
+    ``main`` below the first and above the second; a call of fewer or more rows keeps its plan), the
+    256-wide k tile and ``main`` when the
+    call has fewer tiles than the device has SM pairs (``N / block_n * K / tile_k`` below
+    ``sm_count // cta_group``: the persistent grid would hold one pair per tile), the cost model of
+    that launch (:func:`wgrad_tail_plan` with :func:`split_all_tail`, every tile in the tail of a grid
+    of every SM pair) cuts each tile into more than one unit, and the route serves ``main_linef`` on
+    ``arch``.  :func:`plan_wgrad` with ``split_all`` and that model plans the launch.  Its kernels write
+    C only into an ``out`` whose base and row pitch are ``ACC_ALIGN``-byte aligned (``_out_aligned``; the
+    one group's expert pitch is never read); the preparation binds a contiguous scratch for a less
+    aligned ``out`` (an overwrite's ``copy_from``, the composed accumulate's), with the same plan."""
+    c = constants or host_plan_constants()
+    counts = c.get("split_all_sm_counts", {}).get(arch, ())
+    max_rows = c.get("split_all_max_rows", {}).get(arch)
+    min_rows = c.get("split_all_min_rows", {}).get(arch, 0)  # O13V(0)
+    if (
+        num_groups != 1
+        or tile_k != 256
+        or stage != "main"
+        or arch not in c.get("split_all_archs", ())
+        or int(sm_count) not in {int(v) for v in counts}
+        or max_rows is None
+        or int(sum_m) > int(max_rows)
+        or int(sum_m) < int(min_rows)  # O13V(0)
+        or not int(c["wgrad_tail_split"])
+    ):
+        return False
+    block_n, cta_group = int(c["block_n"]), int(c["cta_group"])
+    tiles = num_groups * (n // block_n) * (k // tile_k)
+    pairs = int(sm_count) // cta_group
+    if not 0 < tiles < pairs:
+        return False
+    tail = split_all_tail(arch, c)
+    splits = wgrad_tail_plan(
+        tiles,
+        pairs,
+        sum_m,
+        num_groups,
+        tile_k,
+        block_k=int(c["block_k"]),
+        cluster_m=int(c["cluster_m"]),
+        max_splits=int(tail["max_splits"]),
+        sm_clock_ghz=float(tail["sm_clock_ghz"]),
+        dram_tbps=float(tail["dram_tbps"]),
+        launch_us=float(tail["launch_us"]),
+        cycles_per_step=tail["cycles_per_step"],
+    )
+    return splits > 1 and stage_served(name, LINEF_STAGE, arch)
 
 
 def select_row_stage(
@@ -2861,7 +2975,9 @@ class CakeMoEGroupedGemmDetLaunch:
     backward.
 
     An ``out`` that a bound stage cannot store to (module docstring, output
-    alignment) is written through ``copy_from``, a contiguous scratch of its
+    alignment), or the ``out`` of a split-all weight gradient written without
+    ``accumulate`` that is not ``ACC_ALIGN``-byte aligned (``wgrad_split_all``),
+    is written through ``copy_from``, a contiguous scratch of its
     shape and dtype that the bound programs write, as a contiguous ``out``
     would be: the launch then copies the scratch into ``out`` on the same
     stream, outside autograd, with ``out.copy_`` (a weight gradient) or with
@@ -2899,9 +3015,10 @@ class CakeMoEGroupedGemmDetLaunch:
     # Composed accumulate: the contiguous scratch of ``out.dtype`` the bound programs write, added into
     # ``out`` after them; None otherwise.
     add_from: Optional[torch.Tensor] = field(default=None, repr=False)
-    # An ``out`` a bound stage cannot store to (module docstring, output alignment): the contiguous scratch
-    # the bound programs write, copied into ``out`` after them (by ``row_copy`` for a forward or data
-    # gradient, else with ``out.copy_``); None otherwise.
+    # An ``out`` a bound stage cannot store to (module docstring, output alignment), or a split-all overwrite
+    # into an ``out`` not ``ACC_ALIGN``-byte aligned (``wgrad_split_all``): the contiguous scratch the bound
+    # programs write, copied into ``out`` after them (by ``row_copy`` for a forward or data gradient, else
+    # with ``out.copy_``); None otherwise.
     copy_from: torch.Tensor | None = field(default=None, repr=False)
     row_copy: _RowCopy | None = field(default=None, repr=False)
     # Fused accumulate: the programs wrote ``out`` in place; bump its version counter after the launch.
@@ -4475,6 +4592,22 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     main_stage, wave = select_wgrad_stage(
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=num_groups, n=n
     )
+    # Fewer tiles than SM pairs on split_all_archs: every SM pair, every tile split, main_linef
+    # (wgrad_split_all; module docstring, program choice).
+    split_all = wgrad_split_all(
+        name,
+        n,
+        k,
+        tile_k,
+        main_stage,
+        arch,
+        sm_count(device),
+        c,
+        sum_m=sum_m,
+        num_groups=num_groups,
+    )
+    if split_all:
+        main_stage = LINEF_STAGE
     k256_tail = main_stage == "main_halves_k256t"
     # The k256-tail stage's split tail is the 256-wide k tile's: the tail-reduce
     # stage of that tile's route sums its partials.
@@ -4507,6 +4640,8 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         sm_count=sm_count(device),
         reduce_threads=reduce_threads,
         k256_tail=k256_tail,
+        split_all=split_all,
+        split_tail=split_all_tail(arch, c) if split_all else None,
         constants=c,
     )
     plan["wave_mode"] = int(c["wave_sync_mode"][arch]) if wave else 0
@@ -4610,6 +4745,11 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
             first = queue_stage if queue else main_stage
             need = _wgrad_store_bytes(bound, first, bound_reduce, plan, arch)
             copied = not _out_aligned(out, need)
+    # A split-all launch (wgrad_split_all) writes C only into an out ACC_ALIGN-byte aligned (base and row
+    # pitch; the bf16 builds store C in 32-byte vectors): an overwrite into a less aligned out is written into
+    # a contiguous scratch and copied into out, the same plan and bits; an accumulate there is composed.
+    if split_all and not accumulate and not _out_aligned(out, ACC_ALIGN):
+        copied = True
     grid_x, clusters, splits = plan["grid"][0], plan["clusters"], plan["tail_splits"]
     slots = _aligned_bytes(
         grid_x * int(c["tmap_slots_per_cta"]) * int(c["tmap_slot_bytes"]),

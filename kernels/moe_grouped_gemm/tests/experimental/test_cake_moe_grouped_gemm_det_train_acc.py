@@ -502,6 +502,11 @@ def _det_plan(sizes, n, k, arch, sms, out_dtype=torch.float32):
     stage, _wave = cb.select_wgrad_stage(
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
+    split_all = cb.wgrad_split_all(
+        name, n, k, tile_k, stage, arch, sms, c, sum_m=sum_m, num_groups=e
+    )
+    if split_all:
+        stage = cb.LINEF_STAGE
     k256_tail = stage == "main_halves_k256t"
     if cb.wgrad_queue_walk(
         stage, DTYPE_NAMES[out_dtype], arch, sms, e, c, total_rows=sum_m, n=n, k=k
@@ -516,6 +521,8 @@ def _det_plan(sizes, n, k, arch, sms, out_dtype=torch.float32):
         sm_count=sms,
         reduce_threads=256,
         k256_tail=k256_tail,
+        split_all=split_all,
+        split_tail=cb.split_all_tail(arch, c) if split_all else None,
         constants=c,
     )
     return stage, plan

@@ -519,6 +519,11 @@ def _wgrad_plan(sizes, n, k, arch, sm_count, out_dtype=torch.bfloat16):
     stage, _wave = cb.select_wgrad_stage(
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
+    split_all = cb.wgrad_split_all(
+        name, n, k, tile_k, stage, arch, sm_count, c, sum_m=sum_m, num_groups=e
+    )
+    if split_all:
+        stage = cb.LINEF_STAGE
     plan = cb.plan_wgrad(
         sum_m=sum_m,
         num_groups=e,
@@ -528,6 +533,8 @@ def _wgrad_plan(sizes, n, k, arch, sm_count, out_dtype=torch.bfloat16):
         sm_count=sm_count,
         reduce_threads=256,
         k256_tail=stage == "main_halves_k256t",
+        split_all=split_all,
+        split_tail=cb.split_all_tail(arch, c) if split_all else None,
         unordered_tail=cb.wgrad_unordered_tail(tile_k, arch, c),
         ordered_tail=cb.wgrad_ordered_tail(tile_k, arch, c),
         constants=c,

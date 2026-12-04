@@ -956,6 +956,42 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   sums (`wgrad_reduce_grid` CTAs). Every element accumulates its rows in the
   order of the 256-wide k tile, so where the two plans split the same tiles
   the same way the output bits are that tile's.
+- Weight-gradient split-all (`wgrad_split_all`): on the architectures of
+  `split_all_archs` (`sm_107a`), on a device of an SM count of
+  `split_all_sm_counts` (212, the VR200 GPUs the launch was timed on; a
+  216-SM R200 keeps its plan), a weight gradient of one group (`E` = 1) of at
+  least `split_all_min_rows` rows (2561: on one tile the launch was timed
+  slower than `main` at 1025 rows; a call of fewer rows keeps its plan) and at
+  most `split_all_max_rows` rows (131071: the launch was timed slower than
+  `main` at 196607 and 262142 rows over 90 tiles, 524287 rows over 95 tiles
+  with the fp32 accumulate and 1048576 rows over 99 tiles; a call of more rows
+  keeps its plan) that takes the 256-wide k tile and `main` with fewer tiles
+  than SM pairs
+  (`N / 256 * K / 256` below `sm_count // 2`) launches on every SM pair instead of one pair per
+  tile (`plan_wgrad(..., split_all=True)`: the grid is not capped by the
+  tiles), so every tile is in the tail and is split into the `tail_splits`
+  k-step chunks that the launch's own cost model picks for that grid
+  (`split_all_tail_plan`: `wgrad_tail_plan` with the constants fitted to the
+  kernel timing of `main_linef` and the tail reduce on a VR200 GPU at 1 to 8
+  chunks per tile; `split_all_tail`). The rule holds where that model splits
+  the tiles (`tail_splits > 1`) and the route serves `main_linef`, which then
+  runs in place of `main`: the whole-line fp32 build of the 256-wide k tile,
+  which stores each fp32 row it writes (a chunk's partial, an fp32 `dW` tile)
+  in 128-byte row segments, where `main` stores 16-byte pieces. The ordered
+  tail-reduce sums the chunks, so the output bits are those of `main` on the
+  same plan, run to run. Its kernels write C only into an `out` whose base
+  address and row stride are multiples of 32 bytes (`ACC_ALIGN`; the bf16
+  builds store C in 32-byte vectors): an overwrite into a less aligned `out`
+  is written into a contiguous scratch and copied into `out` (`copy_from`), an
+  accumulate there takes the composed route, with the same plan and bits. With 4095 rows in one group, `N` = `K` = 1024 (16
+  tiles) splits each tile 3 ways on a 212-SM device (`tail_plan` would pick
+  4): at the kernel level on one VR200 GPU in CUDA graphs the two launches
+  took 16.97 us for a bf16 `dW` and 17.62 us for an fp32 one, 17.36 and
+  18.07 us at 4 chunks, against 19.19 and 23.76 us for `main` on one pair
+  per tile. 4095 rows split up to 22 tiles, 3072 rows up to 15, 1024 rows
+  never. More groups keep their plan: the split was timed on one group, and
+  more groups of few rows (4 x 1024 rows, 6 x 2048 rows with `N` = `K` =
+  1024) lost at every split.
 - Wide outputs (`row_chunks`): the `fwd` / `dgrad` programs address `out`
   with 32-bit element offsets, so on the architectures of `wide_rows_archs`
   (`sm_100a`, `sm_103a`, `sm_107a`) a call whose output span passes
@@ -1096,6 +1132,7 @@ fused one.
 | `wgrad` accumulate, fused (`_acc` builds, bf16 and fp32 `out`) | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_halves_k256t`, `tail_reduce` |
 | `wgrad` accumulate, fused into an unaligned fp32 `out` (`_acc_c4` builds: 4-byte base, 16-byte pitches) | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | `main_halves`, `main_wave_halves`, `main_halves_queue`, `tail_reduce` | none (no unaligned-C build on this architecture) |
 | `wgrad` accumulate, composed | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | k256 tile; `main`; misaligned `out`; `_acc` library not loadable |
+| `wgrad` k256 split-all (`main_linef` + `tail_reduce`) | - | - | yes |
 | CUDA toolkit floor (`min_cuda`) | 12.8 | 12.9 | 13.5 |
 | CUDA toolkit floor of the fused main stages (`min_cuda`) | 13.4 | 13.4 | 13.5 |
 
@@ -1149,7 +1186,10 @@ architecture-dependent line is folded under `__CUDA_ARCH__`):
   `main` stage): the 512-wide one for `sm_100a` and `sm_103a`, the 256-wide
   one in two builds, one for `sm_100a` and `sm_103a` and one for `sm_107a`
   that also reads the rows of `g` and `x` through `A_rows` / `B_rows` at
-  their row strides, which the host passes as `lda` / `ldb`.
+  their row strides, which the host passes as `lda` / `ldb`; and the
+  whole-line fp32 build of that `sm_107a` one (`main_linef`), which stores
+  each fp32 row it writes in 128-byte row segments, launched in place of
+  `main` where `wgrad_split_all` holds.
 - the weight-gradient tail-reduce, one kernel for both k tiles.
 
 The host launches a stage only where the constants above list the
@@ -1197,7 +1237,7 @@ package's functions emits no log and no warning.
 ## Tests and benchmark
 
 ```bash
-pytest tests/experimental/test_cake_moe_grouped_gemm_det_train.py tests/experimental/test_cake_moe_grouped_gemm_det_train_api.py tests/experimental/test_cake_moe_grouped_gemm_det_train_names.py tests/experimental/test_cake_moe_grouped_gemm_det_train_standalone.py tests/experimental/test_cake_moe_grouped_gemm_det_train_determinism.py tests/experimental/test_cake_moe_grouped_gemm_det_train_acc.py tests/experimental/test_cake_moe_grouped_gemm_det_train_device_slice.py tests/experimental/test_cake_moe_grouped_gemm_det_train_wide_rows.py tests/experimental/test_cake_moe_grouped_gemm_det_train_row_rules.py
+pytest tests/experimental/test_cake_moe_grouped_gemm_det_train.py tests/experimental/test_cake_moe_grouped_gemm_det_train_api.py tests/experimental/test_cake_moe_grouped_gemm_det_train_names.py tests/experimental/test_cake_moe_grouped_gemm_det_train_standalone.py tests/experimental/test_cake_moe_grouped_gemm_det_train_determinism.py tests/experimental/test_cake_moe_grouped_gemm_det_train_acc.py tests/experimental/test_cake_moe_grouped_gemm_det_train_device_slice.py tests/experimental/test_cake_moe_grouped_gemm_det_train_wide_rows.py tests/experimental/test_cake_moe_grouped_gemm_det_train_row_rules.py tests/experimental/test_cake_moe_grouped_gemm_det_train_split_all.py
 python benchmarks/bench_cake_moe_grouped_gemm_det_train.py --help
 ```
 
@@ -1289,6 +1329,23 @@ the binding of `main` for a call in a short-reduction band (meta tensors, row
 chunks included); on a GPU, that `main_wide_ts22` gives the bits of the stage
 the call takes without the rule, and that a call in a short-reduction band
 gives the bits of the wide stage it takes without the band.
+`test_cake_moe_grouped_gemm_det_train_split_all.py` covers the split-all
+weight gradient: on the CPU the constants and the routes that serve
+`main_linef`, the rule at its edges and over a grid of shapes against the
+rule written out, no split at an SM count off `split_all_sm_counts`, no split
+above `split_all_max_rows` (the calls timed slower than `main` and one tile a
+row past the bound keep their plan) or below `split_all_min_rows` (likewise,
+one tile a row below the bound), a route that serves no `main_linef`, and
+the binding of
+`main_linef` and the tail reduce on the route and its lead twin (meta
+tensors), and that an `out` whose row stride is 16 bytes off a multiple of
+32 bytes keeps that plan through a contiguous scratch; on a GPU, that a call
+the rule names gives the bits of `main` on the same plan, launch after
+launch, also into an `out` 32 bytes but not 64 bytes aligned with a row
+stride 32 bytes past `K` (in place), and that an `out` 16 bytes but not 32
+bytes aligned (base, row stride or both) gets the plan and the bits of the
+contiguous `out` through a scratch (on every architecture: elsewhere the
+plan of the call without the rule).
 `test_cake_moe_grouped_gemm_det_train_acceptance.py` repeats every output of
 the reproducibility table five times into a zeroed and five times into a
 filled output under concurrent copy streams, over changing offsets, and

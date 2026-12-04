@@ -738,9 +738,13 @@ def force_wgrad_form(
     (:data:`WGRAD_FORMS`: k tile and main stage; ``k512_queue`` the queue walk standing in for
     ``main_halves``, in a package whose constants have ``queue_walk`` rules) at any rows per
     group, given a ``K`` of :func:`form_k`; ``(tile_k, main stage)``, or None where ``arch``
-    (or the package) has no such form.  The other forms clear the ``queue_walk`` rules."""
+    (or the package) has no such form.  The other forms clear the ``queue_walk`` rules; every form
+    clears ``split_all_archs`` (the split-all launch binds ``main_linef``, no form's stage)."""
     c = P.constants
     tile = 512 if form.startswith("k512") else 256
+    if "split_all_archs" in c:
+        # The split-all launch (wgrad_split_all) binds main_linef in place of main: no form's stage.
+        monkeypatch.setitem(c, "split_all_archs", [])
     stage = form.split("_", 1)[1]
     queue = stage == "queue"
     if queue:
@@ -938,7 +942,7 @@ def wgrad_plan(
 ):
     """``(main stage, plan)`` a weight gradient of ``sum_m`` rows over ``groups`` groups, ``(N, K)``,
     takes on ``arch`` with ``sms`` SMs under the constants as set (the host's choice, before the
-    queue walk)."""
+    queue walk; ``main_linef`` on every SM pair where ``wgrad_split_all`` holds)."""
     cb, c = P.cb, P.constants
     tile_k = cb.select_wgrad_tile(
         k, arch, sum_m, groups, c, n=n, out_dtype=P.dtype_name(out_dtype)
@@ -947,6 +951,11 @@ def wgrad_plan(
     stage, _wave = cb.select_wgrad_stage(
         name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups, n=n
     )
+    split_all = cb.wgrad_split_all(
+        name, n, k, tile_k, stage, arch, sms, c, sum_m=sum_m, num_groups=groups
+    )
+    if split_all:
+        stage = cb.LINEF_STAGE
     kwargs: dict[str, Any] = dict(
         sum_m=sum_m,
         num_groups=groups,
@@ -956,6 +965,8 @@ def wgrad_plan(
         sm_count=sms,
         reduce_threads=256,
         k256_tail=stage == "main_halves_k256t",
+        split_all=split_all,
+        split_tail=cb.split_all_tail(arch, c) if split_all else None,
         constants=c,
     )
     if P.nondet:

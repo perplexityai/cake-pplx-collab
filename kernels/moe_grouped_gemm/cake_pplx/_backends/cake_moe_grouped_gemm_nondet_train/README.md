@@ -485,7 +485,18 @@ with `K` 2048 to 7168, or `N` 3648 to 3712 with `K` 2048 to 7168 and at most 327
 rows, and at most 832 rows per group, or the sm_100a data gradient at `K` 4096
 with `N` 576 to 1024 and 257 to 385 rows per group, of `swap_tail_bands`, one
 launch; in place of `main_wide` and, on sm_100a, `main_wide_ts22` too), with the
-bits of `main`. A forward
+bits of `main`. A weight
+gradient of one group that takes the 256-wide k tile and `main` with fewer
+tiles than SM pairs launches on every SM pair, every tile split, in the whole-line fp32
+build `main_linef` and the two-launch tail reduce as in the deterministic
+package (`wgrad_split_all`: the `sm_107a` of `split_all_archs` on a 212-SM
+device, `split_all_sm_counts`, for at least `split_all_min_rows` and at most
+`split_all_max_rows` rows (2561 and 131071; a call of fewer or more rows keeps
+its plan), where its cost model `split_all_tail_plan`
+splits the tiles), with the bits of `main` on that plan; its kernels write C
+only into an `out` whose base address and row
+stride are multiples of 32 bytes, a less aligned `out` through a contiguous
+scratch (`copy_from`, or the composed accumulate) with the same plan and bits. A forward
 or data gradient whose output span passes 2^31 - 1 elements launches in row
 chunks on the architectures of `wide_rows_archs` (`sm_100a`, `sm_103a`,
 `sm_107a`) as in
@@ -680,6 +691,7 @@ package's prefix (`cake_moe_grouped_gemm_<digest>`, the same digests); the
 | `fwd` one claim queue (wide tile, at least `one_queue_fwd_min_rows` rows) | yes (262,144 rows) | - | - |
 | `fwd` captured one claim queue (wide tile, at least `one_queue_fwd_capture_min_rows` rows, dies differing by `one_queue_fwd_capture_min_pair_gap` SM pairs) | - | yes (131,072 rows, 4 pairs) | - |
 | `wgrad` k256 `main` + two-launch `tail_reduce` | yes | yes | yes |
+| `wgrad` k256 split-all `main_linef` + two-launch `tail_reduce` | - | - | yes |
 | `wgrad` k256 `main_wave` | yes | yes | - |
 | `wgrad` k512 ordered one-launch tail: `main`, `main_halves` | yes (planned walk, slack tail) | yes (planned walk, slack tail) | yes (planned walk, slack tail) |
 | `wgrad` k512 ordered one-launch tail: `main_wave`, `main_wave_halves` (wp8) | yes | yes | - |
@@ -757,7 +769,7 @@ still fails.
 ## Tests and benchmark
 
 ```bash
-pytest tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_api.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_names.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_standalone.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_reproducibility.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_device_slice.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_wide_rows.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_row_rules.py
+pytest tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_api.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_names.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_standalone.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_reproducibility.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_device_slice.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_wide_rows.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_row_rules.py tests/experimental/test_cake_moe_grouped_gemm_nondet_train_split_all.py
 python benchmarks/bench_cake_moe_grouped_gemm_nondet_train.py --help
 ```
 
@@ -841,6 +853,23 @@ the binding of `main` for a call in a short-reduction band (meta tensors, row
 chunks included); on a GPU, that `main_wide_ts22` gives the bits of the stage
 the call takes without the rule, and that a call in a short-reduction band
 gives the bits of the wide stage it takes without the band.
+`test_cake_moe_grouped_gemm_nondet_train_split_all.py` covers the split-all
+weight gradient (as in the deterministic package): on the CPU the constants and the routes that serve
+`main_linef`, the rule at its edges and over a grid of shapes against the
+rule written out, no split at an SM count off `split_all_sm_counts`, no split
+above `split_all_max_rows` (the calls timed slower than `main` and one tile a
+row past the bound keep their plan) or below `split_all_min_rows` (likewise,
+one tile a row below the bound), a route that serves no `main_linef`, and
+the binding of
+`main_linef` and the tail reduce on the route and its lead twin (meta
+tensors), and that an `out` whose row stride is 16 bytes off a multiple of
+32 bytes keeps that plan through a contiguous scratch; on a GPU, that a call
+the rule names gives the bits of `main` on the same plan, launch after
+launch, also into an `out` 32 bytes but not 64 bytes aligned with a row
+stride 32 bytes past `K` (in place), and that an `out` 16 bytes but not 32
+bytes aligned (base, row stride or both) gets the plan and the bits of the
+contiguous `out` through a scratch (on every architecture: elsewhere the
+plan of the call without the rule).
 `test_cake_moe_grouped_gemm_nondet_train_standalone.py` imports a copy under another
 top-level name. `test_cake_moe_grouped_gemm_nondet_train_acc.py` covers the accumulate mode: the
 `_acc` stages against the shipped set and their twins, the plans, the routes
