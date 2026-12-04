@@ -565,7 +565,10 @@ def _issue_reduction(
         for kind, zero_runs in enumerate(ctx.zero_runs):
             for first, count in zero_runs:
                 send[first : first + count, kind].zero_()
-        entry["work"] = dist.reduce_scatter_tensor(own, send, op=dist.ReduceOp.SUM, group=ctx.group, async_op=True)
+        # flat views: NCCL only needs numel(send) == W * numel(own), gloo also checks the leading dimensions
+        entry["work"] = dist.reduce_scatter_tensor(
+            own.view(-1), send.view(-1), op=dist.ReduceOp.SUM, group=ctx.group, async_op=True
+        )
     else:
         blk = ctx.piece_rows * ctx.heads * ctx.head_dim
         recv = torch.empty((ctx.recv_blocks * blk,), dtype=_BF16, device=ctx.device)
