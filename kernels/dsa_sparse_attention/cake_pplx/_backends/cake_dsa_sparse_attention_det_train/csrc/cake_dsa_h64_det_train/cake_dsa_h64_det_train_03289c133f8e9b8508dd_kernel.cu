@@ -70,7 +70,7 @@ __device__ __forceinline__ unsigned int __as_u32(int v) {
 extern "C" {
 
 __global__ __launch_bounds__(256, LAUNCH_MIN_BLOCKS) void
-kernel_cake_dsa_h64_det_train_69e90e59b77a9a235819(unsigned long long* bound, unsigned int* __restrict__ det_globals, int* __restrict__ e_lat, int* __restrict__ e_rope, int* dkv_acc, int* dkr_acc, unsigned long long* __restrict__ cnt64, unsigned int* __restrict__ row_pairs, int num_rows, int bound_stride, int part_stride, int dkv_stride, int dkr_stride, int dkr_col0, int zero_acc, int shift)
+kernel_cake_dsa_h64_det_train_03289c133f8e9b8508dd(unsigned long long* bound, unsigned int* __restrict__ det_globals, int* __restrict__ e_lat, int* __restrict__ e_rope, int* dkv_acc, int* dkr_acc, unsigned long long* __restrict__ cnt64, unsigned int* __restrict__ row_pairs, int num_rows, int bound_stride, int part_stride, int dkv_stride, int dkr_stride, int dkr_col0, int zero_acc, int shift)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);
@@ -98,6 +98,7 @@ kernel_cake_dsa_h64_det_train_69e90e59b77a9a235819(unsigned long long* bound, un
 #endif
         alignas(8) int exps[2];
         long long bbase = (long long)row * (long long)(dkv_stride >> 1);
+        bbase = (long long)row * (long long)bound_stride;
         unsigned long long pairs = bound[bbase + (long long)part_stride * 2ll];
         unsigned long long b0 = bound[bbase];
         int blen0 = 0;

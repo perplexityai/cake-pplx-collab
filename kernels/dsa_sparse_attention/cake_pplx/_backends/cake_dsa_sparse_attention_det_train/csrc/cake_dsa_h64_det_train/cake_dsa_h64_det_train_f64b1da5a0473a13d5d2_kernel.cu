@@ -70,7 +70,7 @@ __device__ __forceinline__ unsigned int __as_u32(int v) {
 extern "C" {
 
 __global__ __launch_bounds__(256, LAUNCH_MIN_BLOCKS) void
-kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, int* __restrict__ topk_length, int* __restrict__ dkv_dst_map, float* __restrict__ knorm, float* __restrict__ qstat, unsigned int* __restrict__ det_globals, unsigned long long* __restrict__ bound, int num_queries, int num_kv, int num_rows, int topk, int idx_stride, int indices_offset, int has_topk_length, int dkv_has_map, int qstat_stride, int bound_stride, int part_stride)
+kernel_cake_dsa_h64_det_train_f64b1da5a0473a13d5d2(int* __restrict__ indices, int* __restrict__ topk_length, int* __restrict__ dkv_dst_map, float* __restrict__ knorm, float* __restrict__ qstat, unsigned int* __restrict__ det_globals, unsigned long long* __restrict__ bound, int num_queries, int num_kv, int num_rows, int topk, int idx_stride, int indices_offset, int has_topk_length, int dkv_has_map, int qstat_stride, int bound_stride, int part_stride, int slots)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);
@@ -84,14 +84,15 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
 
     // === Task calls (declaration order) ===
     int token = blockIdx.x * 8 + warp;
+    token = (blockIdx.x * 8 + warp) / slots;
     int lane_1 = lane;
     if (token < num_queries) {
         int packed = 0;
         packed = (int)((long long)num_queries * (long long)topk < 67108864ll);
-        if (token == 0 && lane_1 == 0) {
+        if (blockIdx.x * 8 + warp == 0 && lane_1 == 0) {
             det_globals[10] = (unsigned int)packed;
         }
-        alignas(8) float scales[2];
+        alignas(8) float scales[3];
         int bits_w_0 = 40;
         float a_max = __uint_as_float(det_globals[0]);
         float b_max = __uint_as_float(det_globals[1]);
@@ -101,6 +102,8 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
         int _max_1 = ((exponent) > (-86) ? (exponent) : (-86));
         int _min_0 = ((_max_1) < (127) ? (_max_1) : (127));
         exponent = _min_0;
+        scales[0] = __uint_as_float((unsigned int)(bits_w_0 - 1 - exponent + 127) << 23);
+        int bits_w_1 = 40;
         float a_max_0 = __uint_as_float(det_globals[2]);
         float b_max_0 = __uint_as_float(det_globals[3]);
         float k_max_0 = __uint_as_float(det_globals[4]);
@@ -109,10 +112,9 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
         int _max_3 = ((exponent_0) > (-86) ? (exponent_0) : (-86));
         int _min_2 = ((_max_3) < (127) ? (_max_3) : (127));
         exponent_0 = _min_2;
-        int shared = ((exponent) > (exponent_0) ? (exponent) : (exponent_0));
-        scales[0] = __uint_as_float((unsigned int)(bits_w_0 - 1 - shared + 127) << 23);
-        int bits_w_1 = 40;
-        bits_w_1 = 12;
+        scales[1] = __uint_as_float((unsigned int)(bits_w_1 - 1 - exponent_0 + 127) << 23);
+        int bits_w_2 = 40;
+        bits_w_2 = 12;
         float a_max_1 = __uint_as_float(det_globals[0]);
         float b_max_1 = __uint_as_float(det_globals[1]);
         float k_max_1 = __uint_as_float(det_globals[4]);
@@ -121,16 +123,7 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
         int _max_5 = ((exponent_1) > (-86) ? (exponent_1) : (-86));
         int _min_4 = ((_max_5) < (127) ? (_max_5) : (127));
         exponent_1 = _min_4;
-        float a_max_2 = __uint_as_float(det_globals[2]);
-        float b_max_2 = __uint_as_float(det_globals[3]);
-        float k_max_2 = __uint_as_float(det_globals[4]);
-        float top_2 = __fmaf_rn(b_max_2, k_max_2, a_max_2);
-        int exponent_2 = (int)(__as_u32(top_2) >> 23 & 255) - 127;
-        int _max_7 = ((exponent_2) > (-86) ? (exponent_2) : (-86));
-        int _min_6 = ((_max_7) < (127) ? (_max_7) : (127));
-        exponent_2 = _min_6;
-        int shared_0 = ((exponent_1) > (exponent_2) ? (exponent_1) : (exponent_2));
-        scales[1] = __uint_as_float((unsigned int)(bits_w_1 - 1 - shared_0 + 127) << 23);
+        scales[2] = __uint_as_float((unsigned int)(bits_w_2 - 1 - exponent_1 + 127) << 23);
         alignas(8) float terms[4];
         terms[0] = qstat[(long long)token * (long long)qstat_stride];
         terms[1] = qstat[(long long)token * (long long)qstat_stride + 1ll];
@@ -138,25 +131,28 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
         terms[3] = qstat[(long long)token * (long long)qstat_stride + 3ll];
         int active = topk;
         if (has_topk_length != 0) {
-            int _max_9 = ((topk_length[token]) > (0) ? (topk_length[token]) : (0));
-            int _min_8 = ((_max_9) < (topk) ? (_max_9) : (topk));
-            active = _min_8;
+            int _max_7 = ((topk_length[token]) > (0) ? (topk_length[token]) : (0));
+            int _min_6 = ((_max_7) < (topk) ? (_max_7) : (topk));
+            active = _min_6;
         }
         long long row_base = (long long)indices_offset + (long long)token * (long long)idx_stride;
         int aligned4 = (int)(((idx_stride | indices_offset) & 3) == 0);
         #pragma unroll 1
         for (int blk = 0; blk < (active + 127) / 128; blk++) {
             int pos = blk * 128 + lane_1 * 4;
+            if (blk % slots != blockIdx.x * 8 + warp - token * slots) {
+                pos = active;
+            }
             alignas(8) int keys[4];
             if (aligned4 != 0 && pos + 4 <= active) {
                 {
-                    const int4* _ivptr_10 = reinterpret_cast<const int4*>(indices + (row_base + (long long)pos) + 0);
-                    int4 _ivld_10;
-                    _ivld_10 = *_ivptr_10;
-                    keys[0 + 0] = _ivld_10.x;
-                    keys[0 + 1] = _ivld_10.y;
-                    keys[0 + 2] = _ivld_10.z;
-                    keys[0 + 3] = _ivld_10.w;
+                    const int4* _ivptr_8 = reinterpret_cast<const int4*>(indices + (row_base + (long long)pos) + 0);
+                    int4 _ivld_8;
+                    _ivld_8 = *_ivptr_8;
+                    keys[0 + 0] = _ivld_8.x;
+                    keys[0 + 1] = _ivld_8.y;
+                    keys[0 + 2] = _ivld_8.z;
+                    keys[0 + 3] = _ivld_8.w;
                 }
             } else {
                 int key_s_0 = -1;
@@ -190,16 +186,12 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                     float kn_0 = knorm[(long long)key_0];
                     long long base_0 = (long long)row_0 * (long long)bound_stride;
                     float term_0 = __fmaf_rn(terms[1], kn_0, terms[0]);
-                    float term_r_0 = __fmaf_rn(terms[3], kn_0, terms[2]);
-                    float _max_11;
-                    asm("max.NaN.f32 %0, %1, %2;" : "=f"(_max_11) : "f"(term_0), "f"(term_r_0));
-                    term_0 = _max_11;
                     int finite_0 = (int)((__as_u32(term_0) & 2147483647) < 2139095040);
                     if (packed != 0) {
                         unsigned int coarse_0 = 0;
                         if (finite_0 != 0) {
                             float scaled_c_0;
-                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_0) : "f"(term_0), "f"(scales[1]));
+                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_0) : "f"(term_0), "f"(scales[2]));
                             unsigned int whole_c_0 = (unsigned int)scaled_c_0;
                             if ((float)whole_c_0 < scaled_c_0) {
                                 whole_c_0 = whole_c_0 + 1;
@@ -218,8 +210,8 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                                 if ((float)ft_whole < ft_scaled) {
                                     ft_whole = ft_whole + 1ull;
                                 }
-                                unsigned long long _max_12 = ((ft_whole) > (1ull) ? (ft_whole) : (1ull));
-                                ft_fixed = _max_12;
+                                unsigned long long _max_9 = ((ft_whole) > (1ull) ? (ft_whole) : (1ull));
+                                ft_fixed = _max_9;
                             }
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_0 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(ft_fixed)) : "memory");
                         }
@@ -232,11 +224,25 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                             if ((float)ft_whole_1 < ft_scaled_1) {
                                 ft_whole_1 = ft_whole_1 + 1ull;
                             }
-                            unsigned long long _max_13 = ((ft_whole_1) > (1ull) ? (ft_whole_1) : (1ull));
-                            ft_fixed_1 = _max_13;
+                            unsigned long long _max_10 = ((ft_whole_1) > (1ull) ? (ft_whole_1) : (1ull));
+                            ft_fixed_1 = _max_10;
                         }
                         asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_0))), "l"(static_cast<unsigned long long>(ft_fixed_1)) : "memory");
                     }
+                    float term_1 = __fmaf_rn(terms[3], kn_0, terms[2]);
+                    int finite_1 = (int)((__as_u32(term_1) & 2147483647) < 2139095040);
+                    unsigned long long ft_fixed_2 = 1ull;
+                    if (finite_1 != 0) {
+                        float ft_scaled_2;
+                        asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_2) : "f"(term_1), "f"(scales[1]));
+                        unsigned long long ft_whole_2 = (unsigned long long)ft_scaled_2;
+                        if ((float)ft_whole_2 < ft_scaled_2) {
+                            ft_whole_2 = ft_whole_2 + 1ull;
+                        }
+                        unsigned long long _max_11 = ((ft_whole_2) > (1ull) ? (ft_whole_2) : (1ull));
+                        ft_fixed_2 = _max_11;
+                    }
+                    asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_0 + (long long)part_stride))), "l"(static_cast<unsigned long long>(ft_fixed_2)) : "memory");
                     if (packed == 0) {
                         asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_0 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                     }
@@ -251,17 +257,13 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                 if (row_1 >= 0 && row_1 < num_rows) {
                     float kn_1 = knorm[(long long)key_1];
                     long long base_1 = (long long)row_1 * (long long)bound_stride;
-                    float term_1 = __fmaf_rn(terms[1], kn_1, terms[0]);
-                    float term_r_1 = __fmaf_rn(terms[3], kn_1, terms[2]);
-                    float _max_14;
-                    asm("max.NaN.f32 %0, %1, %2;" : "=f"(_max_14) : "f"(term_1), "f"(term_r_1));
-                    term_1 = _max_14;
-                    int finite_1 = (int)((__as_u32(term_1) & 2147483647) < 2139095040);
+                    float term_2 = __fmaf_rn(terms[1], kn_1, terms[0]);
+                    int finite_2 = (int)((__as_u32(term_2) & 2147483647) < 2139095040);
                     if (packed != 0) {
                         unsigned int coarse_1 = 0;
-                        if (finite_1 != 0) {
+                        if (finite_2 != 0) {
                             float scaled_c_1;
-                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_1) : "f"(term_1), "f"(scales[1]));
+                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_1) : "f"(term_2), "f"(scales[2]));
                             unsigned int whole_c_1 = (unsigned int)scaled_c_1;
                             if ((float)whole_c_1 < scaled_c_1) {
                                 whole_c_1 = whole_c_1 + 1;
@@ -272,33 +274,47 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_1 << 26ull) + 1ull)) : "memory");
                         } else {
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
-                            unsigned long long ft_fixed_2 = 1ull;
-                            if (finite_1 != 0) {
-                                float ft_scaled_2;
-                                asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_2) : "f"(term_1), "f"(scales[0]));
-                                unsigned long long ft_whole_2 = (unsigned long long)ft_scaled_2;
-                                if ((float)ft_whole_2 < ft_scaled_2) {
-                                    ft_whole_2 = ft_whole_2 + 1ull;
+                            unsigned long long ft_fixed_3 = 1ull;
+                            if (finite_2 != 0) {
+                                float ft_scaled_3;
+                                asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_3) : "f"(term_2), "f"(scales[0]));
+                                unsigned long long ft_whole_3 = (unsigned long long)ft_scaled_3;
+                                if ((float)ft_whole_3 < ft_scaled_3) {
+                                    ft_whole_3 = ft_whole_3 + 1ull;
                                 }
-                                unsigned long long _max_15 = ((ft_whole_2) > (1ull) ? (ft_whole_2) : (1ull));
-                                ft_fixed_2 = _max_15;
+                                unsigned long long _max_12 = ((ft_whole_3) > (1ull) ? (ft_whole_3) : (1ull));
+                                ft_fixed_3 = _max_12;
                             }
-                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(ft_fixed_2)) : "memory");
+                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(ft_fixed_3)) : "memory");
                         }
                     } else {
-                        unsigned long long ft_fixed_3 = 1ull;
-                        if (finite_1 != 0) {
-                            float ft_scaled_3;
-                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_3) : "f"(term_1), "f"(scales[0]));
-                            unsigned long long ft_whole_3 = (unsigned long long)ft_scaled_3;
-                            if ((float)ft_whole_3 < ft_scaled_3) {
-                                ft_whole_3 = ft_whole_3 + 1ull;
+                        unsigned long long ft_fixed_4 = 1ull;
+                        if (finite_2 != 0) {
+                            float ft_scaled_4;
+                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_4) : "f"(term_2), "f"(scales[0]));
+                            unsigned long long ft_whole_4 = (unsigned long long)ft_scaled_4;
+                            if ((float)ft_whole_4 < ft_scaled_4) {
+                                ft_whole_4 = ft_whole_4 + 1ull;
                             }
-                            unsigned long long _max_16 = ((ft_whole_3) > (1ull) ? (ft_whole_3) : (1ull));
-                            ft_fixed_3 = _max_16;
+                            unsigned long long _max_13 = ((ft_whole_4) > (1ull) ? (ft_whole_4) : (1ull));
+                            ft_fixed_4 = _max_13;
                         }
-                        asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1))), "l"(static_cast<unsigned long long>(ft_fixed_3)) : "memory");
+                        asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1))), "l"(static_cast<unsigned long long>(ft_fixed_4)) : "memory");
                     }
+                    float term_3 = __fmaf_rn(terms[3], kn_1, terms[2]);
+                    int finite_3 = (int)((__as_u32(term_3) & 2147483647) < 2139095040);
+                    unsigned long long ft_fixed_5 = 1ull;
+                    if (finite_3 != 0) {
+                        float ft_scaled_5;
+                        asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_5) : "f"(term_3), "f"(scales[1]));
+                        unsigned long long ft_whole_5 = (unsigned long long)ft_scaled_5;
+                        if ((float)ft_whole_5 < ft_scaled_5) {
+                            ft_whole_5 = ft_whole_5 + 1ull;
+                        }
+                        unsigned long long _max_14 = ((ft_whole_5) > (1ull) ? (ft_whole_5) : (1ull));
+                        ft_fixed_5 = _max_14;
+                    }
+                    asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1 + (long long)part_stride))), "l"(static_cast<unsigned long long>(ft_fixed_5)) : "memory");
                     if (packed == 0) {
                         asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                     }
@@ -313,17 +329,13 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                 if (row_2 >= 0 && row_2 < num_rows) {
                     float kn_2 = knorm[(long long)key_2];
                     long long base_2 = (long long)row_2 * (long long)bound_stride;
-                    float term_2 = __fmaf_rn(terms[1], kn_2, terms[0]);
-                    float term_r_2 = __fmaf_rn(terms[3], kn_2, terms[2]);
-                    float _max_17;
-                    asm("max.NaN.f32 %0, %1, %2;" : "=f"(_max_17) : "f"(term_2), "f"(term_r_2));
-                    term_2 = _max_17;
-                    int finite_2 = (int)((__as_u32(term_2) & 2147483647) < 2139095040);
+                    float term_4 = __fmaf_rn(terms[1], kn_2, terms[0]);
+                    int finite_4 = (int)((__as_u32(term_4) & 2147483647) < 2139095040);
                     if (packed != 0) {
                         unsigned int coarse_2 = 0;
-                        if (finite_2 != 0) {
+                        if (finite_4 != 0) {
                             float scaled_c_2;
-                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_2) : "f"(term_2), "f"(scales[1]));
+                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_2) : "f"(term_4), "f"(scales[2]));
                             unsigned int whole_c_2 = (unsigned int)scaled_c_2;
                             if ((float)whole_c_2 < scaled_c_2) {
                                 whole_c_2 = whole_c_2 + 1;
@@ -334,33 +346,47 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_2 << 26ull) + 1ull)) : "memory");
                         } else {
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
-                            unsigned long long ft_fixed_4 = 1ull;
-                            if (finite_2 != 0) {
-                                float ft_scaled_4;
-                                asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_4) : "f"(term_2), "f"(scales[0]));
-                                unsigned long long ft_whole_4 = (unsigned long long)ft_scaled_4;
-                                if ((float)ft_whole_4 < ft_scaled_4) {
-                                    ft_whole_4 = ft_whole_4 + 1ull;
+                            unsigned long long ft_fixed_6 = 1ull;
+                            if (finite_4 != 0) {
+                                float ft_scaled_6;
+                                asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_6) : "f"(term_4), "f"(scales[0]));
+                                unsigned long long ft_whole_6 = (unsigned long long)ft_scaled_6;
+                                if ((float)ft_whole_6 < ft_scaled_6) {
+                                    ft_whole_6 = ft_whole_6 + 1ull;
                                 }
-                                unsigned long long _max_18 = ((ft_whole_4) > (1ull) ? (ft_whole_4) : (1ull));
-                                ft_fixed_4 = _max_18;
+                                unsigned long long _max_15 = ((ft_whole_6) > (1ull) ? (ft_whole_6) : (1ull));
+                                ft_fixed_6 = _max_15;
                             }
-                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(ft_fixed_4)) : "memory");
+                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(ft_fixed_6)) : "memory");
                         }
                     } else {
-                        unsigned long long ft_fixed_5 = 1ull;
-                        if (finite_2 != 0) {
-                            float ft_scaled_5;
-                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_5) : "f"(term_2), "f"(scales[0]));
-                            unsigned long long ft_whole_5 = (unsigned long long)ft_scaled_5;
-                            if ((float)ft_whole_5 < ft_scaled_5) {
-                                ft_whole_5 = ft_whole_5 + 1ull;
+                        unsigned long long ft_fixed_7 = 1ull;
+                        if (finite_4 != 0) {
+                            float ft_scaled_7;
+                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_7) : "f"(term_4), "f"(scales[0]));
+                            unsigned long long ft_whole_7 = (unsigned long long)ft_scaled_7;
+                            if ((float)ft_whole_7 < ft_scaled_7) {
+                                ft_whole_7 = ft_whole_7 + 1ull;
                             }
-                            unsigned long long _max_19 = ((ft_whole_5) > (1ull) ? (ft_whole_5) : (1ull));
-                            ft_fixed_5 = _max_19;
+                            unsigned long long _max_16 = ((ft_whole_7) > (1ull) ? (ft_whole_7) : (1ull));
+                            ft_fixed_7 = _max_16;
                         }
-                        asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2))), "l"(static_cast<unsigned long long>(ft_fixed_5)) : "memory");
+                        asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2))), "l"(static_cast<unsigned long long>(ft_fixed_7)) : "memory");
                     }
+                    float term_5 = __fmaf_rn(terms[3], kn_2, terms[2]);
+                    int finite_5 = (int)((__as_u32(term_5) & 2147483647) < 2139095040);
+                    unsigned long long ft_fixed_8 = 1ull;
+                    if (finite_5 != 0) {
+                        float ft_scaled_8;
+                        asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_8) : "f"(term_5), "f"(scales[1]));
+                        unsigned long long ft_whole_8 = (unsigned long long)ft_scaled_8;
+                        if ((float)ft_whole_8 < ft_scaled_8) {
+                            ft_whole_8 = ft_whole_8 + 1ull;
+                        }
+                        unsigned long long _max_17 = ((ft_whole_8) > (1ull) ? (ft_whole_8) : (1ull));
+                        ft_fixed_8 = _max_17;
+                    }
+                    asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2 + (long long)part_stride))), "l"(static_cast<unsigned long long>(ft_fixed_8)) : "memory");
                     if (packed == 0) {
                         asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                     }
@@ -375,17 +401,13 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                 if (row_3 >= 0 && row_3 < num_rows) {
                     float kn_3 = knorm[(long long)key_3];
                     long long base_3 = (long long)row_3 * (long long)bound_stride;
-                    float term_3 = __fmaf_rn(terms[1], kn_3, terms[0]);
-                    float term_r_3 = __fmaf_rn(terms[3], kn_3, terms[2]);
-                    float _max_20;
-                    asm("max.NaN.f32 %0, %1, %2;" : "=f"(_max_20) : "f"(term_3), "f"(term_r_3));
-                    term_3 = _max_20;
-                    int finite_3 = (int)((__as_u32(term_3) & 2147483647) < 2139095040);
+                    float term_6 = __fmaf_rn(terms[1], kn_3, terms[0]);
+                    int finite_6 = (int)((__as_u32(term_6) & 2147483647) < 2139095040);
                     if (packed != 0) {
                         unsigned int coarse_3 = 0;
-                        if (finite_3 != 0) {
+                        if (finite_6 != 0) {
                             float scaled_c_3;
-                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_3) : "f"(term_3), "f"(scales[1]));
+                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(scaled_c_3) : "f"(term_6), "f"(scales[2]));
                             unsigned int whole_c_3 = (unsigned int)scaled_c_3;
                             if ((float)whole_c_3 < scaled_c_3) {
                                 whole_c_3 = whole_c_3 + 1;
@@ -396,33 +418,47 @@ kernel_cake_dsa_h64_det_train_71dfa73f9ac7250620b3(int* __restrict__ indices, in
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_3 << 26ull) + 1ull)) : "memory");
                         } else {
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
-                            unsigned long long ft_fixed_6 = 1ull;
-                            if (finite_3 != 0) {
-                                float ft_scaled_6;
-                                asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_6) : "f"(term_3), "f"(scales[0]));
-                                unsigned long long ft_whole_6 = (unsigned long long)ft_scaled_6;
-                                if ((float)ft_whole_6 < ft_scaled_6) {
-                                    ft_whole_6 = ft_whole_6 + 1ull;
+                            unsigned long long ft_fixed_9 = 1ull;
+                            if (finite_6 != 0) {
+                                float ft_scaled_9;
+                                asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_9) : "f"(term_6), "f"(scales[0]));
+                                unsigned long long ft_whole_9 = (unsigned long long)ft_scaled_9;
+                                if ((float)ft_whole_9 < ft_scaled_9) {
+                                    ft_whole_9 = ft_whole_9 + 1ull;
                                 }
-                                unsigned long long _max_21 = ((ft_whole_6) > (1ull) ? (ft_whole_6) : (1ull));
-                                ft_fixed_6 = _max_21;
+                                unsigned long long _max_18 = ((ft_whole_9) > (1ull) ? (ft_whole_9) : (1ull));
+                                ft_fixed_9 = _max_18;
                             }
-                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(ft_fixed_6)) : "memory");
+                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(ft_fixed_9)) : "memory");
                         }
                     } else {
-                        unsigned long long ft_fixed_7 = 1ull;
-                        if (finite_3 != 0) {
-                            float ft_scaled_7;
-                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_7) : "f"(term_3), "f"(scales[0]));
-                            unsigned long long ft_whole_7 = (unsigned long long)ft_scaled_7;
-                            if ((float)ft_whole_7 < ft_scaled_7) {
-                                ft_whole_7 = ft_whole_7 + 1ull;
+                        unsigned long long ft_fixed_10 = 1ull;
+                        if (finite_6 != 0) {
+                            float ft_scaled_10;
+                            asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_10) : "f"(term_6), "f"(scales[0]));
+                            unsigned long long ft_whole_10 = (unsigned long long)ft_scaled_10;
+                            if ((float)ft_whole_10 < ft_scaled_10) {
+                                ft_whole_10 = ft_whole_10 + 1ull;
                             }
-                            unsigned long long _max_22 = ((ft_whole_7) > (1ull) ? (ft_whole_7) : (1ull));
-                            ft_fixed_7 = _max_22;
+                            unsigned long long _max_19 = ((ft_whole_10) > (1ull) ? (ft_whole_10) : (1ull));
+                            ft_fixed_10 = _max_19;
                         }
-                        asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3))), "l"(static_cast<unsigned long long>(ft_fixed_7)) : "memory");
+                        asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3))), "l"(static_cast<unsigned long long>(ft_fixed_10)) : "memory");
                     }
+                    float term_7 = __fmaf_rn(terms[3], kn_3, terms[2]);
+                    int finite_7 = (int)((__as_u32(term_7) & 2147483647) < 2139095040);
+                    unsigned long long ft_fixed_11 = 1ull;
+                    if (finite_7 != 0) {
+                        float ft_scaled_11;
+                        asm("mul.rn.f32 %0, %1, %2;" : "=f"(ft_scaled_11) : "f"(term_7), "f"(scales[1]));
+                        unsigned long long ft_whole_11 = (unsigned long long)ft_scaled_11;
+                        if ((float)ft_whole_11 < ft_scaled_11) {
+                            ft_whole_11 = ft_whole_11 + 1ull;
+                        }
+                        unsigned long long _max_20 = ((ft_whole_11) > (1ull) ? (ft_whole_11) : (1ull));
+                        ft_fixed_11 = _max_20;
+                    }
+                    asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3 + (long long)part_stride))), "l"(static_cast<unsigned long long>(ft_fixed_11)) : "memory");
                     if (packed == 0) {
                         asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3 + (long long)part_stride * 2ll))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                     }
