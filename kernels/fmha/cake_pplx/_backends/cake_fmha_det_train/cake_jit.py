@@ -61,8 +61,7 @@ keys), which adds the dQ tiles in the pair-row order, one turn per CTA pair,
 and the postprocess is the build that reads that order (``bwd_post_pair``).
 The two change together: the other postprocess would read the pair-row order
 as the tile order.  :func:`variant` picks the route of a call.  Every record
-ships for the three architectures; where no region routes a call
-(``sm_100a`` with the mask) the pair build ships and no call takes it.
+ships for the three architectures.
 
 The 1-CTA main kernel ships in two turn-release forms: the immediate records
 ``bwd_main[_hd64][_causal]`` and their delayed records
@@ -135,10 +134,9 @@ architectures.
 The accumulator postprocess (``bwd_post``, ``bwd_post_hd64``,
 ``bwd_post_pair``) and the one-launch backward run in one fixed order in the
 non-deterministic package too: their records here are the same programs.  The
-``sm_100a`` regions are that package's without its split route (whose dQ adds
-have no fixed order), and its release band starts at one wave with no upper
-bound; the ``sm_103a`` and ``sm_107a`` regions and bands are measured with
-this package's programs on GB300 (152 SMs) and VR200 (212 SMs).
+regions and bands of the three architectures are measured with this package's
+programs on GB200 (``sm_100a``, 152 SMs), GB300 (``sm_103a``, 152 SMs) and
+VR200 (``sm_107a``, 212 SMs).
 """
 
 from __future__ import annotations
@@ -873,15 +871,17 @@ def det_sections(batch: int, heads: int, seqlen_q: int, head_dim: int) -> tuple[
 # takes the delayed form, every other launch the immediate form; ``most``
 # None bounds nothing, and an infinite ``least`` (``sm_107a``, head dim 128)
 # puts no launch in the band: the immediate form only; the delayed records
-# ship and no call takes them.  The ``sm_103a`` and ``sm_107a`` bands are
-# measured on GB300 (152 SMs) and VR200 (212 SMs): ``most`` is the wave count
-# of the largest measured grid (3 decimals, rounded up); the ``sm_100a`` bands
-# start at one wave with no upper bound.  A (head dim, causal) pair whose
-# ``RECORD_OF`` has a key ``(D, causal, False, "delayed")`` has the delayed
-# form; the others have the immediate form only.
+# ship and no call takes them.  The bands are measured on GB200 (``sm_100a``,
+# 152 SMs), GB300 (``sm_103a``, 152 SMs) and VR200 (``sm_107a``, 212 SMs):
+# ``most`` is the wave count of the largest measured grid (3 decimals, rounded
+# up).  A (head dim, causal) pair whose ``RECORD_OF`` has a key ``(D, causal,
+# False, "delayed")`` has the delayed form; the others have the immediate form
+# only.
 RELEASE_WAVES: dict[tuple[Any, ...], tuple[float, float | None]] = {
-    ("sm_100a", 128): (1, None),
-    ("sm_100a", 64): (1, None),
+    ("sm_100a", 128, False): (3, 855.579),
+    ("sm_100a", 128, True): (8, 855.579),
+    ("sm_100a", 64, False): (4, 862.316),
+    ("sm_100a", 64, True): (8, 862.316),
     ("sm_103a", 128): (3, 855.579),
     ("sm_103a", 64, False): (4, 862.316),
     ("sm_103a", 64, True): (8, 862.316),
@@ -915,12 +915,10 @@ def delayed_release(arch: str, D: int, causal: bool, batch: int, heads: int, seq
 
 # Architecture -> mask (``causal``) -> the regions of the pair route (:func:`variant`).  A region ``(least, most,
 # length)`` holds the calls with ``least <= B * H`` (and ``B * H <= most`` unless ``most`` is None) and at least
-# ``length`` keys; the regions route only calls with at least as many queries as keys.  The ``sm_103a`` and ``sm_107a``
-# regions are measured with this package's programs on GB300 and VR200; the ``sm_100a`` regions are the
-# non-deterministic package's, measured with its programs.  An empty tuple routes no call: the ``sm_100a`` causal pair
-# build ships and no call takes it.
+# ``length`` keys; the regions route only calls with at least as many queries as keys.  The regions are measured with
+# this package's programs on GB200, GB300 and VR200.  An empty tuple routes no call.
 PAIR_REGIONS: dict[str, dict[bool, tuple[tuple[int, int | None, int], ...]]] = {
-    "sm_100a": {False: ((1, 1, 4096), (1, 4, 8192), (128, None, 8192)), True: ()},
+    "sm_100a": {False: ((1, 65, 1024), (1, None, 4096)), True: ((31, 65, 1792), (7, 65, 3840), (1, None, 8192))},
     "sm_103a": {False: ((1, 128, 1024), (1, None, 2048)), True: ((1, None, 4096),)},
     "sm_107a": {False: ((1, None, 2048),), True: ((1, None, 2048),)},
 }
@@ -933,10 +931,10 @@ PAIR_LEAST: dict[str, dict[bool, int | None]] = {
 # Architecture -> the bounds of the pair route for a call without the mask with fewer queries than keys, or None (no
 # such call takes it): ``(least_count, least_q, least_kv, most_per_q)``.  :func:`variant` routes such a call (head
 # dimension 128, a key length that is a multiple of 256) to the pair route when ``B * H >= least_count``, ``Sq >=
-# least_q``, ``Skv >= least_kv`` and ``Skv <= most_per_q * Sq``.  The ``sm_103a`` and ``sm_107a`` bounds are measured
-# with this package's programs on GB300 and VR200; the ``sm_100a`` entry is the non-deterministic package's.
+# least_q``, ``Skv >= least_kv`` and ``Skv <= most_per_q * Sq``.  The bounds are measured with this package's programs
+# on GB200, GB300 and VR200.
 PAIR_FEWER_QUERIES: dict[str, tuple[int, int, int, int] | None] = {
-    "sm_100a": None,
+    "sm_100a": (7, 4096, 7936, 2),
     "sm_103a": (2, 2048, 4096, 4),
     "sm_107a": (2, 2048, 4096, 4),
 }
@@ -992,25 +990,18 @@ def _pair_key(
 # ``B * H * (Sq / 128 + Skv / 128) <= max_ctas`` (the CTAs of the one-launch
 # grid), ``max(Sq, Skv) <= s_max`` and ``Skv <= skv_any`` or ``Skv <=
 # skv_per_sq * Sq``, and inside the region when it is inside any of its
-# pieces (:func:`fused_record`).  The ``sm_103a`` and ``sm_107a`` regions are
-# measured on GB300 and VR200; the ``sm_100a`` regions are the
-# non-deterministic package's, measured with the same one-launch programs.
-# Pieces may overlap, and their order does not change the route.
+# pieces (:func:`fused_record`).  The regions are measured on GB200, GB300 and
+# VR200.  Pieces may overlap, and their order does not change the route.
 FUSED_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...] | None] = {
     ("sm_100a", 128): (
-        (152, 2048, 512, 1),
-        (190, 1024, 256, 0),
-        (152, 1024, 0, 3),
-        (640, 512, 256, 0),
-        (301, 1024, 128, 0),
-        (128, 8192, 0, 1),
+        (306, 16512, 16512, 0),
+        (645, 256, 256, 0),
+        (642, 512, 256, 0),
     ),
     ("sm_100a", 64): (
-        (152, 2048, 512, 2),
-        (190, 1024, 256, 0),
-        (152, 1024, 0, 6),
-        (606, 256, 128, 0),
-        (212, 256, 0, 1),
+        (258, 16512, 16512, 0),
+        (528, 1024, 1024, 0),
+        (612, 256, 128, 0),
     ),
     ("sm_103a", 128): (
         (288, 16384, 16384, 0),
@@ -1041,12 +1032,17 @@ FUSED_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...] | None
 # (Sq / 128 + Skv / 128) <= most_ctas`` (the CTAs of the one-launch grid) and
 # ``least_s <= S <= most_s`` (a lower bound of 0 bounds nothing), and inside
 # the region when it is inside any of its pieces (:func:`fused_record`).  The
-# ``sm_103a`` and ``sm_107a`` regions are measured on GB300 and VR200; the
-# ``sm_100a`` regions are the non-deterministic package's.  The pieces may
-# overlap, and their order does not change the route.
+# regions are measured on GB200, GB300 and VR200.  The pieces may overlap, and
+# their order does not change the route.
 FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...] | None] = {
-    ("sm_100a", 128): ((0, 128, 0, 4096), (0, 512, 0, 256)),
-    ("sm_100a", 64): ((0, 128, 0, 4096),),
+    ("sm_100a", 128): (
+        (0, 258, 0, 16512),
+        (0, 520, 0, 256),
+        (0, 2436, 256, 256),
+        (0, 8192, 512, 512),
+        (0, 528, 0, 1024),
+    ),
+    ("sm_100a", 64): ((0, 258, 0, 16512), (0, 528, 0, 1024), (0, 768, 16384, 16384)),
     ("sm_103a", 128): ((0, 258, 0, 16512), (0, 544, 0, 2048), (0, 512, 16384, 16384), (0, 2432, 0, 256)),
     ("sm_103a", 64): ((0, 768, 0, 16512),),
     ("sm_107a", 128): ((0, 264, 0, 16384), (0, 576, 0, 4096), (0, 2080, 0, 2048)),

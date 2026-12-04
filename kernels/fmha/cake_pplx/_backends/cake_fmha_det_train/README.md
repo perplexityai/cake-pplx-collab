@@ -47,15 +47,15 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 64, delayed release | none | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_delayed` / `bwd_post_hd64` |
 | 64, delayed release | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed` / `bwd_post_hd64` |
 | 128, pair route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta` / `bwd_post_pair` |
-| 128, pair route | causal | built, not routed | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
+| 128, pair route | causal | yes | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
 | 128, one-launch route | none | yes | yes | yes | `bwd_fused` |
 | 64, one-launch route | none | yes | yes | yes | `bwd_fused_hd64` |
 | 128, one-launch route | causal | yes | yes | yes | `bwd_fused_causal` |
 | 64, one-launch route | causal | yes | yes | yes | `bwd_fused_hd64_causal` |
-| 128, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_lpt` |
-| 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
-| 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
-| 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
+| 128, one-launch route, longest walks first | none | built, not routed | yes | built, not routed | `bwd_fused_lpt` |
+| 64, one-launch route, longest walks first | none | built, not routed | yes | built, not routed | `bwd_fused_hd64_k3v2_lpt` |
+| 128, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_causal_lpt` |
+| 64, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_hd64_causal_lpt` |
 | 128, planes route, `q_split` 1 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
 | 128, planes route, one query tile | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
 | 128, planes route, `q_split` 2, 4 or 8 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
@@ -88,10 +88,9 @@ passes a query tile's turn on behind its first adds of the next tile, not right
 after the tile's adds.  The adds keep their order, so the bits are those of the
 immediate form.  An infinite `least` (`sm_107a`, head dimension 128) puts no
 launch in the band: the immediate form only; the delayed records ship and no
-call takes them.  The `sm_100a` regions are the non-deterministic package's
-without its split route, and its release band starts at one wave with no
-upper bound; the `sm_103a` and `sm_107a` regions and bands are measured with
-this package's programs on GB300 (152 SMs) and VR200 (212 SMs).  The postprocess
+call takes them.  The regions and bands of the three architectures are
+measured with this package's programs on GB200 (`sm_100a`, 152 SMs), GB300
+(`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs).  The postprocess
 and the one-launch kernels are the programs of the non-deterministic package
 (they already run in one fixed order); the preprocess and the main kernels are
 their deterministic builds.

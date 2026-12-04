@@ -9,10 +9,11 @@ causal, on `sm_100a`, `sm_103a` and `sm_107a`. Public modules:
 The family has a backward step only (no forward, no autograd entry). A head-dimension 128 call whose key length is a
 multiple of 256 runs a main kernel on clusters of two CTAs (the pair route) for the long sequences where it is faster
 on the architecture (without the mask on `sm_100a`, `sm_103a` and `sm_107a`, with the causal mask on `sm_103a` and
-`sm_107a`, and without the mask with fewer queries than keys on `sm_103a` and `sm_107a` at `B * H` 2 or more). A call
-on few CTAs (short sequences, or long ones with few heads), without the mask or with the causal mask, runs one kernel
-for the whole backward (the one-launch route) for the shapes where it is faster on the architecture (head dimension 64
-and 128 on `sm_100a`, `sm_103a` and `sm_107a`).
+`sm_107a` and, in the `det` module only, on `sm_100a`, and without the mask with fewer queries than keys on `sm_103a`
+and `sm_107a` at `B * H` 2 or more and, in the `det` module only, on `sm_100a` at `B * H` 7 or more). A call on few
+CTAs (short sequences, or long ones with few heads), without the mask or with the causal mask, runs one kernel for the
+whole backward (the one-launch route) for the shapes where it is faster on the architecture (head dimension 64 and 128
+on `sm_100a`, `sm_103a` and `sm_107a`).
 
 The `det` module gives bitwise identical `dq`, `dk` and `dv` run to run, on every route: its main kernels add the dQ
 tiles of a head's key blocks in the order of the key blocks. In the `nondet` module, a call of one batch without the
