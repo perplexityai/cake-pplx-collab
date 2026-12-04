@@ -76,16 +76,32 @@ queries over the rows of ranks ``0 .. W - 2``, and the diagonal); ``q``, ``k``, 
 rank ``E - 1``'s (ranks ``0 .. W - 2`` receive the blocks of every rank, rank ``W - 1`` none).
 
 Check (``--check``, before the timing): one step of every Cake arm on the same inputs (``sync`` twice: an A/A pair).
-Bits across the arms: ``y``, ``out``, ``lse``, ``dk``, ``dv``, ``dWk``, ``dWv``, ``dWo`` and ``dWg`` are expected bit
-for bit equal to ``sync``'s (the same calls on the same inputs); ``dq``, ``dWq`` and ``dx`` are not (the single-rank
-backward adds ``dq`` tiles in arrival order).  A key that differs from ``sync`` in an arm but not in the A/A pair is a
-schedule defect and fails the run.  Every output of every checked arm (``nocomm`` excepted) and of every ``--sota``
-arm must be finite.  ``kcp`` runs with the context's ``debug_order``: a query-path node that ran after the start node
-is reported.  Forward judge at the row's shape: on ``--check-rows`` sampled query rows per rank, ``out`` and ``lse``
-of ``kcp`` (and ``out`` of each ``--sota`` arm) against an FP64 oracle over the gathered keys and values the rows see,
-beside the BF16 naive tier on the same rows (PyTorch's BF16 ops; the ``NEAR_TIE`` rule of ``tests/cake_naive.py``
-in the L2 and max norms over every rank's rows, one draw; a ``kcp`` miss fails the run, a ``--sota`` miss is
-recorded).  The judged accuracy of the route is the family's test suite; this checks the production-shape forward.
+Bits across the arms, recorded without a verdict (the module is non-deterministic: no output carries a bit
+constraint): which of ``y``, ``out``, ``lse``, ``dk``, ``dv``, ``dWk``, ``dWv``, ``dWo`` and ``dWg`` differ from
+``sync``'s, noted when the A/A pair repeats them; ``dq``, ``dWq`` and ``dx`` are not compared (the single-rank
+backward adds ``dq`` tiles in arrival order).  Every output of every checked arm (``nocomm`` excepted) and of every
+``--sota`` arm must be finite.  ``kcp`` runs with the context's ``debug_order``: a query-path node that ran after the
+start node is reported.  Judges at the row's shape and rank count, each beside the BF16 naive tier with the
+``NEAR_TIE`` rule of ``tests/cake_naive.py`` in the L2 and max norms over every rank's sampled rows, one draw (a
+``kcp`` miss fails the run, a ``--sota`` miss is recorded):
+
+* forward: on ``--check-rows`` sampled query rows per rank, ``out`` and ``lse`` of ``kcp`` (and ``out`` of each
+  ``--sota`` arm) against an FP64 oracle over the gathered keys and values the rows see; the tier is PyTorch's BF16
+  ops on the same rows;
+* ``dk`` / ``dv`` of ``kcp`` on ``--check-rows`` sampled key rows per rank (``kcp_dkv``): the oracle is the family
+  judge's FP64 backward formula (``tests/cake/test_helpers/cake_fmha_naive.py``, ``backward_outputs``) on the route's
+  own ``out`` and ``lse``; every rank sums it over its own queries for the sampled rows of every rank, then an FP64
+  all-reduce adds the ranks.  The tier (the naive formula cannot run on the whole sequence on one GPU) is estimated
+  the same way: per rank the formula's BF16 operands and roundings (``ds`` and ``p`` rounded to BF16), the products
+  summed in FP32 over its queries, an FP32 all-reduce, then one BF16 rounding (and the BF16 scale for ``dk``), as a
+  BF16 matmul with an FP32 accumulator over all queries would round.  With ``--emulate-world`` the judged rows are
+  the emulation's: each key row's gradient is the sum over the ``W`` ranks' prefix calls (the emulation drops the
+  diagonal's ``dk`` / ``dv``), not rank ``E - 1``'s ``E``-rank sum; the ``E``-rank accumulation needs a real
+  ``E``-rank run.
+
+The route's accuracy at 2 and 4 ranks is judged by the family's test suite over 32 draws; this checks the
+production shape.  The JSON also records, per arm, the caching allocator's retries and cudaMalloc calls in the timed
+rounds (``memory_stats``), a cost no CUDA event attributes to a kernel.
 
 Output (rank 0, ``--out DIR``): ``bench_cake_fmha_kcp.<tag>.json`` (every row: configuration, plan, byte queries,
 per-arm statistics and round figures, paired ratios, per-op medians of ranks 0 and ``W - 1``, checks) and
@@ -141,6 +157,7 @@ from cake_pplx import cake_fmha_nondet_train_kcp as kcp_api
 # source tree on the path cannot shadow it
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests.cake.test_helpers.cake_fmha_naive import LOG2_E, scale_log2  # noqa: E402
 from tests.cake_naive import NEAR_TIE  # noqa: E402
 
 PLAN_MODULE = "cake_pplx._backends.cake_fmha_nondet_train_kcp.cake_kcp_plan"
@@ -164,7 +181,9 @@ STEP_OPS = ("fwd", "bwd", "step")
 CKPT_OPS = ("ckpt", "ckpt_fwd", "ckpt_bwd")
 # the check runs the reference arm first, then its A/A repeat, then the other arms
 CHECK_ORDER = ("sync", "sync", "kcp", "kcp_explicit", "async_naive")
-EXPECT_BITWISE = ("y", "out", "lse", "dk", "dv", "dWk", "dWv", "dWo", "dWg")
+# compared bit for bit with sync and recorded (no verdict: the module is non-deterministic)
+BITS_COMPARED = ("y", "out", "lse", "dk", "dv", "dWk", "dWv", "dWo", "dWg")
+# not expected to repeat (dq tiles in arrival order): their differences are not noted
 NONDET_KEYS = ("dq", "dWq", "dx")
 # the emulation override replaces these fields of the context's plan
 PLAN_FIELDS = (
@@ -945,7 +964,8 @@ class RowRunner:
                 "out": out.detach(),
                 "lse": lse,
             }
-            for name, t in (("dq", q), ("dk", k), ("dv", v)):
+            # the attention's dout (the real rows) for the dk / dv judge
+            for name, t in (("dq", q), ("dk", k), ("dv", v), ("dout", out)):
                 t.register_hook(functools.partial(_store, cap, name))
         nodes = {
             "b_o": y,
@@ -1181,6 +1201,7 @@ class RowRunner:
             outs["lse"] = fwd["lse"]
         if self.gate:
             outs["dWg"] = d.Wg.grad
+        fwd.update(dout=cap.get("dout"), dk=cap.get("dk"), dv=cap.get("dv"))
         return {k: v for k, v in outs.items() if v is not None}, fwd
 
     def _gather_rows(self, t: torch.Tensor) -> torch.Tensor:
@@ -1189,10 +1210,15 @@ class RowRunner:
         dist.all_gather_into_tensor(out, t, group=self.rt.cp_group)
         return out
 
+    def _check_rows(self) -> torch.Tensor:
+        """The sampled local rows of the judges (query rows of the forward judge, key rows of the dk / dv judge)."""
+        T = self.T
+        return torch.linspace(0, T - 1, min(self.rt.args.check_rows, T), device=self.rt.device).round().long().unique()
+
     def judge_inputs(self, fwd: dict[str, Any], positions: torch.Tensor, emulated: bool) -> tuple[Any, ...]:
         """Gather the keys, values and positions the sampled query rows see (collective: every rank calls it)."""
         T, W, dev = self.T, self.rt.world, self.rt.device
-        rows = torch.linspace(0, T - 1, min(self.rt.args.check_rows, T), device=dev).round().long().unique()
+        rows = self._check_rows()
         k, v = fwd["k"][0].to(BF16), fwd["v"][0].to(BF16)
         q_rows, out_rows = fwd["q"][0, rows], fwd["out"][0, rows]
         lse_rows = None if fwd["lse"] is None else fwd["lse"][0][:, rows].t()
@@ -1219,6 +1245,47 @@ class RowRunner:
         inputs = rt.guarded(f"judge {what} gather", lambda: self.judge_inputs(fwd, positions, emulated))
         torch.cuda.synchronize(rt.device)
         return rt.guarded(f"judge {what}", lambda: _forward_judge(*inputs))
+
+    def dkv_inputs(self, fwd: dict[str, Any], positions: torch.Tensor, emulated: bool) -> tuple[Any, ...]:
+        """Gather the sampled key rows of every rank (collective: every rank calls it) and which of them each of this
+        rank's queries sees; this rank's query rows, ``out``, ``dout`` and ``lse``; its own slots and its route
+        ``dk`` / ``dv`` on them."""
+        T, W, dev = self.T, self.rt.world, self.rt.device
+        rows = self._check_rows()
+        n = rows.numel()
+        keys = self._gather_rows(fwd["k"][0][rows].to(BF16))
+        values = self._gather_rows(fwd["v"][0][rows].to(BF16))
+        visible = None
+        if emulated:
+            # every rank plays rank E - 1: the rows of ranks 0 .. W - 2 are its prefix (all seen); the emulation drops
+            # the diagonal's dk / dv, so only the prefix reaches the key rows' gradients
+            owner = torch.arange(W, device=dev).repeat_interleave(n)
+            visible = (owner <= W - 2)[None, :].expand(T, -1)
+        elif self.causal:
+            key_pos = self._gather_rows(positions[rows].to(torch.int64))
+            visible = key_pos[None, :] <= positions.to(torch.int64)[:, None]
+        mine = slice(self.rt.rank * n, (self.rt.rank + 1) * n)
+        route = (fwd["dk"][0][rows], fwd["dv"][0][rows])
+        return fwd["q"][0, :T], fwd["out"][0], fwd["dout"][0], fwd["lse"][0], keys, values, visible, mine, route
+
+    def judge_dkv(self, fwd: dict[str, Any], positions: torch.Tensor, emulated: bool) -> dict[str, Any]:
+        """The ``dk`` / ``dv`` judge's per-rank sums on this rank's sampled key rows: gather, this rank's partials over
+        its own queries, FP64 / FP32 all-reduce (each step agreed before any wait), then the errors."""
+        rt = self.rt
+        inputs = rt.guarded("judge kcp dk/dv gather", lambda: self.dkv_inputs(fwd, positions, emulated))
+        q, out, dout, lse, keys, values, visible, mine, route = inputs
+        partials = rt.guarded(
+            "judge kcp dk/dv partials",
+            lambda: _dkv_partials(q, out, dout, lse, keys, values, visible, self.scale),
+        )
+
+        def reduce() -> None:
+            for t in partials:
+                dist.all_reduce(t, group=rt.cp_group)
+
+        rt.guarded("judge kcp dk/dv all-reduce", reduce)
+        torch.cuda.synchronize(rt.device)
+        return rt.guarded("judge kcp dk/dv", lambda: _dkv_errors(partials, mine, route, self.scale))
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -1289,6 +1356,51 @@ def _forward_judge(q_rows, segments, query_pos, causal, scale, out_rows, lse_row
     return acc
 
 
+def _dkv_partials(q, out, dout, lse, keys, values, visible, scale) -> tuple[torch.Tensor, torch.Tensor]:
+    """This rank's share of ``dk`` / ``dv`` of the sampled key rows: the sums over its own queries, head by head, of
+    the family judge's backward formula (``cake_fmha_naive.backward_outputs``) on the route's ``out`` and ``lse``, in
+    FP64 (the oracle) and with the BF16 tier's operands and roundings (``ds`` and ``p`` rounded to BF16), the products
+    summed in FP32 as the BF16 matmul's accumulator does.
+
+    ``q``, ``out``, ``dout`` BF16 ``[T, H, D]``; ``lse`` FP32 ``[H, T]``; ``keys``, ``values`` BF16 ``[S, H, D]``;
+    ``visible`` bool ``[T, S]`` (query ``i`` sees key ``j``) or None (every key).  Returns FP64 and FP32
+    ``[2, S, H, D]``: ``dk`` before the softmax scale, then ``dv``."""
+    heads = q.shape[1]
+    oracle = torch.zeros((2, *keys.shape), dtype=FP64, device=keys.device)
+    tier = torch.zeros((2, *keys.shape), dtype=FP32, device=keys.device)
+    exp_scale = scale_log2(scale)
+    for h in range(heads):
+        for dtype, acc in ((FP64, oracle), (BF16, tier)):
+            qd, kd, vd, od, dd = (x[:, h].to(dtype) for x in (q, keys, values, out, dout))
+            lse_d = lse[h].to(FP64) if dtype == FP64 else lse[h]  # FP32 as stored in the tier
+            logits = (qd @ kd.t()) * exp_scale - (lse_d * LOG2_E)[:, None]
+            if visible is not None:
+                logits = logits.masked_fill(~visible, -math.inf)
+            p = torch.exp2(logits)
+            dpsum = (od * dd).sum(-1)
+            ds = (p * (dd @ vd.t() - dpsum[:, None])).to(dtype)
+            p = p.to(dtype)
+            acc[0, :, h] = ds.t().to(acc.dtype) @ qd.to(acc.dtype)
+            acc[1, :, h] = p.t().to(acc.dtype) @ dd.to(acc.dtype)
+            del logits, p, ds
+    return oracle, tier
+
+
+def _dkv_errors(partials, mine: slice, route: tuple[torch.Tensor, torch.Tensor], scale: float) -> dict[str, Any]:
+    """This rank's own sampled key rows after the all-reduce: the route's ``dk`` / ``dv`` and the tier's (the FP32
+    sums rounded to BF16 once, ``dk`` then scaled in BF16) against the oracle, as ``[sum of squared errors, max abs
+    error]`` per output."""
+    oracle, tier = partials
+    want = {"dk": oracle[0, mine] * scale, "dv": oracle[1, mine]}
+    naive = {"dk": tier[0, mine].to(BF16) * scale, "dv": tier[1, mine].to(BF16)}
+    acc: dict[str, Any] = {}
+    for name, got in zip(("dk", "dv"), route, strict=True):
+        acc[name] = {"route": [0.0, 0.0], "naive": [0.0, 0.0]}
+        _accumulate(acc[name]["route"], got, want[name])
+        _accumulate(acc[name]["naive"], naive[name], want[name])
+    return acc
+
+
 def _judge_verdict(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """The rows of every rank together: L2 and max errors, ratios to the tier, and the NEAR_TIE verdict."""
     out = {}
@@ -1348,6 +1460,8 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
             continue
         mine["bits"][f"{arm}#{i}"] = _compare(ref, outs)
         del outs
+    # recorded only: the module is non-deterministic, so no output carries a bit constraint (the judges below are
+    # the accuracy verdict); a key that differs from sync but repeats in the A/A pair is noted as a schedule effect
     aa = mine["bits"].get("sync#1", {})
     for key, tab in mine["bits"].items():
         for k, v in tab.items():
@@ -1356,13 +1470,14 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
             if key == "sync#1":
                 mine["notes"].append(f"A/A differs in {k} (run to run, not a schedule effect)")
             elif aa.get(k, {}).get("bitwise", False):
-                mine["fails"].append(f"check {key}: {k} differs from sync but is bitwise in the A/A repeat")
+                mine["notes"].append(f"check {key}: {k} differs from sync but is bitwise in the A/A repeat")
             else:
                 mine["notes"].append(f"check {key}: {k} differs from sync (also in the A/A repeat)")
     del ref
     judges: dict[str, Any] = {}
     if route_fwd is not None:
         judges["kcp"] = row.judge("kcp", route_fwd, row.positions, row.emulated)
+        judges["kcp_dkv"] = row.judge_dkv(route_fwd, row.positions, row.emulated)
     route_fwd = None
     for arm in [a for a in arms if a in row.sota]:
         outs, fwd = row.check_step(arm)
@@ -1390,12 +1505,13 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
         "fails": [f"rank {r}: {f}" for r, e in enumerate(every) for f in e["fails"]],
         "judge": {arm: _judge_verdict([e["judge_parts"][arm] for e in every]) for arm in every[0]["judge_parts"]},
         "judge_rows_per_rank": min(rt.args.check_rows, row.T),
-        "expected_bitwise": list(EXPECT_BITWISE),
+        "bits_compared": list(BITS_COMPARED),
         "nondet_keys": list(NONDET_KEYS),
     }
-    for name, verdict in report["judge"].get("kcp", {}).items():
-        if not verdict["meets_tier"]:
-            report["fails"].append(f"judge kcp: {name} misses the BF16 naive tier")
+    for judged in ("kcp", "kcp_dkv"):
+        for name, verdict in report["judge"].get(judged, {}).items():
+            if not verdict["meets_tier"]:
+                report["fails"].append(f"judge {judged}: {name} misses the BF16 naive tier")
     return report
 
 
@@ -1469,6 +1585,13 @@ def _setup_sota(row: RowRunner, unsupported: dict[str, str]) -> list[str]:
             ready.append(name)
     torch.cuda.empty_cache()
     return ready
+
+
+def _alloc_counts(device: torch.device) -> tuple[int, int]:
+    """The caching allocator's ``num_alloc_retries`` and ``num_device_alloc`` (cudaMalloc calls; 0 when PyTorch does
+    not count them) so far on ``device``."""
+    stats = torch.cuda.memory_stats(device)
+    return int(stats.get("num_alloc_retries", 0)), int(stats.get("num_device_alloc", 0))
 
 
 def _marks_medians(samples: list[list[tuple[str, float]]]) -> dict[str, float]:
@@ -1664,14 +1787,17 @@ def run_row(cfg: dict[str, Any], rt: Runtime) -> tuple[dict[str, Any], int]:
             if a in ckpt_arms:
                 row.sample(a, True)
             peak[a] = max(peak.get(a, 0.0), torch.cuda.max_memory_allocated(rt.device) / 1e9)
+    alloc: dict[str, list[int]] = {a: [0, 0] for a in arms}
     for rd in range(args.rounds):
         order = arms[rd % len(arms) :] + arms[: rd % len(arms)]
         if rd % 2:
             order.reverse()
         for a in order:
+            before = _alloc_counts(rt.device)
             timing[a]["step"].append([row.sample(a, False) for _ in range(args.samples)])
             if a in ckpt_arms:
                 timing[a]["ckpt"].append([row.sample(a, True) for _ in range(args.samples)])
+            alloc[a] = [n + now - was for n, now, was in zip(alloc[a], _alloc_counts(rt.device), before, strict=True)]
         if rt.rank == 0:
             _log(f"row {cfg['id']}: round {rd + 1}/{args.rounds}", rt.rank)
     keep_marks = rt.rank in (0, rt.last)
@@ -1683,6 +1809,7 @@ def run_row(cfg: dict[str, Any], rt: Runtime) -> tuple[dict[str, Any], int]:
     mine = {
         "timing": timing,
         "peak_gb": peak,
+        "alloc": alloc,
         "plan": plan if rt.rank in (0, rt.last) else None,
         "host": HOST,
     }
@@ -1696,6 +1823,11 @@ def run_row(cfg: dict[str, Any], rt: Runtime) -> tuple[dict[str, Any], int]:
     record["plan_last_rank"] = every[rt.last]["plan"]
     record["nodes"] = len({e["host"] for e in every})
     record["peak_gb_max_over_ranks"] = {a: max(e["peak_gb"].get(a, 0.0) for e in every) for a in arms}
+    # the caching allocator's retries (frees and cudaMalloc again after a failed allocation) and cudaMalloc calls in
+    # the timed rounds, per arm: a cost no CUDA event attributes to a kernel
+    record["alloc_retries_and_device_allocs_max_over_ranks"] = {
+        a: [max(e["alloc"][a][i] for e in every) for i in range(2)] for a in arms
+    }
     record["timing"] = _aggregate(every, arms, rt.last)
     for a in arms:
         if want_ckpt and a not in ckpt_arms and a != "kcp_explicit":
@@ -1846,7 +1978,7 @@ def main() -> int:
         "--check-rows",
         type=int,
         default=64,
-        help="sampled query rows per rank of the forward judge",
+        help="sampled rows per rank of the judges (query rows: forward; key rows: dk / dv)",
     )
     parser.add_argument("--seed", type=int, default=26312)
     parser.add_argument("--ew", default="compile", choices=("compile", "eager"), help="elementwise ops")

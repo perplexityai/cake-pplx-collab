@@ -53,12 +53,14 @@ Exact key split.  Each local query's keys are cut into disjoint sets (per piece,
 ranks; and the local causal square(s)).  The forward merges the sets' partial results in a fixed order: an FP32
 ``logaddexp`` chain of the ``lse`` and the FP32 sum of ``exp(lse_x - lse) * out_x``, rounded once to BF16.  Every
 backward call gets the merged ``out`` and ``lse``, so each key set's ``dk`` / ``dv`` are its exact share, and ``dq``
-is the FP32 sum of the calls' BF16 ``dq`` in the merge order, rounded once.
+is the FP32 sum of the calls' BF16 ``dq`` in a fixed order, rounded once (``kv_backward="keep"``: the merge order;
+``"regather"``: the diagonals first, which run under the first re-gathers).
 
 Numerical mode.  The mode is part of the name; no entry takes a ``deterministic`` keyword.  The single-rank
 backward adds ``dq`` tiles in arrival order, and the default ``dK`` / ``dV`` reduction is an FP32 NCCL
 reduce-scatter, whose summation order NCCL does not fix: no result is promised bitwise from run to run.
-``dkv_reduce="all_to_all"`` sums the received BF16 blocks in FP32 in source-rank order instead.  Each rank's
+``dkv_reduce="all_to_all"`` sums the received BF16 blocks in FP32 in a fixed order instead (one ``torch.sum`` per
+run of sources with the same block layout, in PyTorch's reduction order; the runs in source-rank order).  Each rank's
 partial ``dk`` / ``dv`` carries one BF16 rounding (the single-rank backward returns BF16).  Under
 ``torch.use_deterministic_algorithms(True)`` the attention backward raises PyTorch's alert before its first
 collective (``warn_only=True``: one warning per call, then it runs).  ``out`` and ``lse`` repeat bit for bit when
@@ -75,7 +77,8 @@ calls and collectives.
 Collectives.  Every rank of the group must make the same calls with the same context options: the all-gathers
 (``2 * halves * B * P`` per start, ``halves`` 2 for zigzag), the re-gathers of ``kv_backward="regather"`` and one
 reduction per piece and batch element.  ``requires_grad`` of ``k`` / ``v`` must agree on every rank (the reductions
-run only when the keys or values need a gradient).  ``debug_sequence=True`` compares a signature across the ranks
+run only when the keys or values need a gradient and the backward runs the start node: a backward that skips it, such
+as ``torch.autograd.grad(out, q)``, issues none).  ``debug_sequence=True`` compares a signature across the ranks
 (one host sync per start and backward).  A dedicated group for the context-parallel ranks is recommended: the
 collectives of one group run in issue order on its one NCCL stream.  ``TORCH_NCCL_BLOCKING_WAIT=1`` turns every wait
 into a host wait.
@@ -83,7 +86,10 @@ into a host wait.
 Checkpointing.  One ``torch.utils.checkpoint`` region (non-reentrant or reentrant) over both the start and the
 attention call is supported: the recompute gathers again on every rank in the same order.  Use
 ``kv_backward="keep"`` there (``"regather"`` gathers twice and warns once).  A region that holds the attention call
-but not the start raises a ``RuntimeError`` naming the supported forms.  CUDA-graph capture raises
+but not the start raises a ``RuntimeError`` naming the supported forms.  A region that holds the start but not the
+attention call (for example the key / value path and the start) is not refused, but its recompute issues the
+start's ``2 * halves * B * P`` all-gathers again and nothing reads them: the collectives stay matched across the
+ranks, the traffic and the gathered buffers are wasted.  Keep the start out of such a region.  CUDA-graph capture raises
 ``NotImplementedError``.  The entries are excluded from ``torch.compile`` (``torch.compiler.disable``).
 
 Limits: ``k``, ``v``, ``q`` ``[B, T, H, D]`` with the same ``H`` (no grouped heads), ``D`` 64 or 128, ``T`` a
@@ -178,7 +184,8 @@ def cake_fmha_nondet_train_kcp_build_context(
     dkv_reduce : str
         ``"reduce_scatter"`` (default): the BF16 partials widened into an FP32 buffer and summed by an NCCL
         reduce-scatter per piece.  ``"all_to_all"``: the written BF16 blocks only, summed by the receiver in FP32
-        in source-rank order (on a side stream, piece by piece).
+        in a fixed order, piece by piece (on a side stream with ``overlap=True`` on CUDA, else on the current stream
+        at the wait).
     rs_inflight : int or None
         The pieces whose reductions may still run while a piece's backward runs: at the start of piece ``p`` the
         reductions of the pieces before ``p - rs_inflight`` are waited and their buffers freed.  ``None``: no bound.
@@ -193,7 +200,8 @@ def cake_fmha_nondet_train_kcp_build_context(
     debug_order : bool
         Register node pre-hooks that record the query-path nodes (``q``'s and ``overlap_with``'s ancestors that are
         not ancestors of the start) that run after the start node in the backward; the names are appended to
-        ``ctx.order_reports`` (one list per attention call) and the first one is warned.
+        ``ctx.order_reports`` (one list per attention call; it grows with every call: clear it as needed) and the
+        first one is warned.  The hooks of a call are removed when the backward call that ran its start node ends.
     _kcp_test_knobs : dict, optional
         Private test hooks (``"attn_backward"``, ``"allow_cpu"``, ``"marks"``); not part of the API.
 
@@ -254,7 +262,8 @@ def cake_fmha_nondet_train_kcp_start(k: torch.Tensor, v: torch.Tensor, ctx: Any)
     -------
     ``CakeFMHANondetKcpHandle``: its 0-element ``token`` is the start node's only output.  The node's backward
     waits the attention backward's reductions and returns ``dk``, ``dv``.  Raises ``ValueError`` for a malformed
-    operand and ``NotImplementedError`` inside a CUDA-graph capture, both before any collective.
+    operand, ``NotImplementedError`` inside a CUDA-graph capture and the single-rank backward's ``RuntimeError`` on a
+    device it has no build for, all before any collective.
     """
     return _engine().cake_fmha_nondet_train_kcp_start(k, v, ctx)
 
@@ -273,7 +282,8 @@ def cake_fmha_nondet_kcp(
 
     Forward: the local diagonal call(s) first, then per piece: wait its gathers (a stream wait right before the
     piece's calls), run its calls; then the fixed-order FP32 merge.  Backward: per piece the single-rank backward
-    calls and the piece's ``dK`` / ``dV`` reduction, then the diagonal(s); the start node waits the reductions.
+    calls and the piece's ``dK`` / ``dV`` reduction, and the diagonal(s) (``kv_backward="regather"``: first, under
+    the first re-gathers; ``"keep"``: last, under the last reductions); the start node waits the reductions.
 
     Parameters
     ----------
@@ -337,7 +347,8 @@ def cake_fmha_nondet_train_kcp_backward_start(dout: torch.Tensor, saved: Any) ->
     """Explicit backward up to the reductions: the backward calls, the per-piece ``dK`` / ``dV`` reductions
     (issued, not waited) and the diagonals.  ``dout`` is BF16 ``[B, T, H, D]``.  Returns ``(dq, pending)``: BF16
     ``dq`` and the ``CakeFMHANondetKcpPending`` that :func:`cake_fmha_nondet_train_kcp_backward_finish` waits.  Under
-    ``torch.use_deterministic_algorithms(True)`` it raises PyTorch's alert before its first collective."""
+    ``torch.use_deterministic_algorithms(True)`` it raises PyTorch's alert before its first collective.  Run it on
+    the stream of the forward (another stream raises ``ValueError``, before any collective)."""
     return _engine().cake_fmha_nondet_train_kcp_backward_start(dout, saved)
 
 
@@ -346,16 +357,19 @@ def cake_fmha_nondet_train_kcp_backward_finish(
     pending: Any,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Explicit finish: wait the reductions of ``pending`` (stream waits) and return this rank's FP32 ``(dk, dv)``
-    ``[B, T, H, D]``: the reduced rows plus the local diagonal's gradients.  A pending is finished once."""
+    ``[B, T, H, D]``: the reduced rows plus the local diagonal's gradients.  A pending is finished once, on the
+    stream of the backward start (another stream raises ``ValueError``)."""
     return _engine().cake_fmha_nondet_train_kcp_backward_finish(pending)
 
 
 @cake_api
 def cake_fmha_nondet_train_kcp_workspace_bytes(ctx: Any) -> dict[str, int]:
     """Device bytes of the route's own buffers on this rank for one call, by item (gathered pieces in the forward
-    and the backward, forward partials, saved set, reduction buffers per piece and in flight, reduced rows, FP32
-    ``dq`` sum, diagonal gradients) with ``forward_peak`` and ``backward_peak``.  The caller's tensors, the
-    ``attn_forward`` transients and the single-rank backward's per-call workspace are not counted."""
+    and the backward, forward partials, the merge's FP32 block accumulator, saved set, the BF16 copies of FP32
+    ``k`` / ``v``, reduction buffers per piece and in flight, reduced rows, FP32 ``dq`` sum, diagonal gradients) with
+    ``forward_peak`` and ``backward_peak`` (``bf16_kv_copies`` is not in the peaks: add it for FP32 ``k`` / ``v``).
+    The caller's tensors, the ``attn_forward`` transients and the single-rank backward's per-call workspace are not
+    counted."""
     return _plan().cake_fmha_nondet_train_kcp_workspace_bytes(ctx)
 
 

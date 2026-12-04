@@ -22,22 +22,27 @@ stream wait on the current stream, the host never blocks on a NCCL group):
 
 * start: per piece ``p``, per batch element, per half: the all-gathers of ``K`` and ``V`` (piece order).
 * attention forward: the diagonals first (local keys, no wait); then per piece: wait the half a call needs right
-  before the call, run the piece's calls, wait every gather of the piece; then the fixed-order FP32 merge
-  (``logaddexp`` chain, then ``sum exp(lse_x - lse) * out_x``) and one BF16 rounding.
+  before the call, run the piece's calls, wait every gather of the piece; then (``"regather"``: with the gathered
+  pieces freed) the fixed-order FP32 merge (``logaddexp`` chain, then ``sum exp(lse_x - lse) * out_x``) and one
+  BF16 rounding.
 * attention backward: ``kv_backward="regather"`` issues the re-gathers of the first ``regather_depth`` pieces,
-  then one more at the start of each later piece (each re-gathered piece is freed after its calls).  Per piece:
-  wait the reductions older than ``rs_inflight`` pieces, run the piece's backward calls with the global ``out`` /
-  ``lse`` (an exact key split), place their BF16 ``dk`` / ``dv`` in the send buffer and issue the piece's
-  reduction (per batch element right after its calls).  Then the diagonals.  ``dq`` is the FP32 sum of the calls'
-  BF16 ``dq`` in call order (pieces, then diagonals: the merge order), rounded once.
+  runs the diagonals (local keys) under them, then issues one more re-gather at the start of each later piece (each
+  re-gathered piece is freed after its calls).  Per piece: wait the reductions older than ``rs_inflight`` pieces,
+  run the piece's backward calls with the global ``out`` / ``lse`` (an exact key split), place their BF16 ``dk`` /
+  ``dv`` in the send buffer and issue the piece's reduction (per batch element right after its calls).
+  ``kv_backward="keep"`` runs the diagonals after the pieces (under the last reductions).  ``dq`` is the FP32 sum of
+  the calls' BF16 ``dq`` in call order (``"keep"``: pieces, then diagonals, the merge order; ``"regather"``: the
+  diagonals, then the pieces), rounded once.
 * start backward: wait every reduction, then add the BF16 diagonal ``dk`` / ``dv`` to the reduced FP32 rows (one
   rounding to the gradient dtype).
 
 ``dkv_reduce="reduce_scatter"`` widens the partials into an FP32 send buffer ``[W, kinds, b, H * D]`` (destination
 major, the kinds interleaved per destination: ``[dK_A | dV_A | dK_B | dV_B]``), with the rows no call wrote zeroed,
 and NCCL sums it.  ``"all_to_all"`` sends only the written BF16 blocks (variable splits) and sums the received
-blocks per kind in FP32 in source-rank order on a side stream (one ``torch.sum`` per run of sources with the same
-block layout); the pending object holds every buffer until the current stream has waited the side stream.
+blocks per kind in FP32 in a fixed order: one ``torch.sum`` over each run of sources with the same block layout
+(PyTorch's reduction order inside it), the runs added in source-rank order.  With ``overlap=True`` on CUDA the sums
+run on a side stream and the pending object holds every buffer until the current stream has waited it; otherwise
+they run on the current stream at the wait.
 """
 
 from __future__ import annotations
@@ -145,6 +150,7 @@ class CakeFMHANondetKcpPending:
         self.own: Optional[list[torch.Tensor]] = None  # per batch element: FP32 [P, kinds, b, H * D]
         self.entries: dict[int, list[dict[str, Any]]] = {}  # piece -> one entry per batch element
         self.diagonal: dict[tuple[int, int], tuple[torch.Tensor, torch.Tensor]] = {}  # (element, half) -> dk, dv
+        self.stream: Any = None  # the current stream of the attention backward (CUDA)
         self.issued = False
         self.finished = False
 
@@ -165,6 +171,7 @@ class CakeFMHANondetKcpSaved:
         self.scale = scale
         self.pending = pending
         self.kv_dtypes = kv_dtypes
+        self.stream: Any = None  # the current stream of the forward (CUDA; set by the forward)
         self.consumed = False
 
     def tensors(self) -> list[torch.Tensor]:
@@ -245,10 +252,28 @@ def _refuse_capture(ctx: CakeFMHANondetKcpContext, entry: str) -> None:
         )
 
 
+def _same_stream(ctx: CakeFMHANondetKcpContext, stream: Any, entry: str, origin: str) -> None:
+    """``ValueError`` when the current stream is not ``stream``, the stream of ``origin`` (CUDA only): its buffers were
+    made and are freed on that stream, so another stream would read them unordered."""
+    if _cuda(ctx) and stream is not None and torch.cuda.current_stream(ctx.device) != stream:
+        raise ValueError(f"{entry}: the current stream differs from the stream of {origin}")
+
+
 def _recomputing() -> bool:
     """True inside a backward graph task: the forward is a checkpoint recompute."""
     current = getattr(torch._C, "_current_graph_task_id", None)
     return current is not None and current() != -1
+
+
+def _will_run(node: Any) -> bool:
+    """Whether the running backward will execute autograd node ``node`` (True when PyTorch cannot tell)."""
+    will = getattr(torch._C, "_will_engine_execute_node", None)
+    if node is None or will is None:
+        return node is not None
+    try:
+        return bool(will(node))
+    except RuntimeError:
+        return True
 
 
 def _alert_nondeterministic(entry: str) -> None:
@@ -363,6 +388,10 @@ def _start_checks(k: Any, v: Any, ctx: Any, entry: str) -> CakeFMHANondetKcpCont
     _refuse_capture(ctx, entry)
     _check_tensor("k", k, ctx, (_BF16, _FP32))
     _check_tensor("v", v, ctx, (_BF16, _FP32))
+    if _cuda(ctx) and ctx.attn_backward is None:
+        # the single-rank backward's device check (RuntimeError on a device it has no build for), here before the
+        # first gather instead of in the backward after the gathers and re-gathers
+        _single_rank.module("cake_backend").device_arch(ctx.device.index)
     return ctx
 
 
@@ -422,8 +451,10 @@ def _merge(
         acc = None
         for o, part in zip(outs, lses):
             weight = torch.exp(part - lse).transpose(1, 2).unsqueeze(-1)
-            term = o * weight  # BF16 * FP32: computed and stored in FP32
-            acc = term if acc is None else acc.add_(term)
+            if acc is None:
+                acc = o * weight  # BF16 * FP32: computed and stored in FP32
+            else:
+                acc.addcmul_(o, weight)  # one FP32 pass, no product buffer
         out_e[:, r0:r1].copy_(acc)
         lse_e[:, :, r0:r1].copy_(lse)
 
@@ -478,12 +509,15 @@ def _forward(
                 _wait(half_works)
         state.works[p] = None
         _mark(ctx, f"attn_piece{p}")
+    # no reference to a gathered buffer or its Works outlives the calls: "regather" frees them before the merge
+    kbuf = vbuf = waits = half_works = None
+    gathered = state.gathered if ctx.kv_backward == "keep" else None
+    state.gathered = state.works = None
     for e in range(ctx.batch):
         _merge(parts[e], out[e : e + 1], lse[e : e + 1], ctx)
     _mark(ctx, "merge")
-    gathered = state.gathered if ctx.kv_backward == "keep" else None
     saved = CakeFMHANondetKcpSaved(ctx, q, out, lse, k, v, gathered, scale, state.pending, state.kv_dtypes)
-    state.gathered = state.works = None
+    saved.stream = state.stream
     return out, lse, saved
 
 
@@ -525,8 +559,9 @@ def _place(
 
 
 def _a2a_sum(ctx: CakeFMHANondetKcpContext, recv: torch.Tensor, own: torch.Tensor) -> None:
-    """Per kind: the FP32 sum of the received BF16 blocks in source-rank order into ``own`` ``[kinds, b, H * D]``
-    (zero when no rank sent the kind)."""
+    """Per kind: the FP32 sum of the received BF16 blocks into ``own`` ``[kinds, b, H * D]`` (zero when no rank sent
+    the kind), in a fixed order: one ``torch.sum`` per run of sources with the same block layout (PyTorch's reduction
+    order inside the run), the runs added in source-rank order."""
     blk = ctx.piece_rows * ctx.heads * ctx.head_dim
     for kind in range(ctx.kinds):
         dst = own[kind].view(-1)
@@ -658,6 +693,28 @@ def _backward_start(
             for _ in range(ctx.batch)
         ]
         pending.issued = True
+    pending.stream = _current_stream(ctx)
+
+    def diagonal_calls() -> None:
+        for e in range(ctx.batch):
+            for d in diagonals:
+                rows = slice(d.q0, d.q1)
+                dq_c, dk_c, dv_c = backward(
+                    q[e : e + 1, rows],
+                    k[e : e + 1, rows],
+                    v[e : e + 1, rows],
+                    out[e : e + 1, rows],
+                    _lse_rows(lse, e, d.q0, d.q1, lse_cache),
+                    dout[e : e + 1, rows],
+                    softmax_scale=scale,
+                    causal=True,
+                )
+                dq_acc[e : e + 1, rows].add_(dq_c)
+                if need_kv:
+                    pending.diagonal[(e, d.half)] = (dk_c, dv_c)
+        if diagonals:
+            _mark(ctx, "bwd_diag")
+
     regather = ctx.kv_backward == "regather"
     depth = ctx.regather_depth
     regathers: dict[int, Any] = {}
@@ -665,6 +722,8 @@ def _backward_start(
         for p in range(min(pieces, depth)):
             regathers[p] = _issue_gather(ctx, k, v, p)
         _mark(ctx, "regather_issue")
+        # the diagonals read only local keys: they run under the first re-gathers
+        diagonal_calls()
     for p in range(pieces):
         if need_kv and ctx.rs_inflight is not None:
             for old in range(p - ctx.rs_inflight):
@@ -705,26 +764,12 @@ def _backward_start(
             if need_kv:
                 _issue_reduction(ctx, pending, p, e, send)
             send = None
-        bufs = works = None  # a re-gathered piece is freed here
+        # a re-gathered piece is freed here: drop every reference to its buffers and to its Works (a Work of a half
+        # without calls holds its buffer) before the next re-gather is issued
+        bufs = works = waits = half_works = kbuf = vbuf = None
         _mark(ctx, f"bwd_piece{p}")
-    for e in range(ctx.batch):
-        for d in diagonals:
-            rows = slice(d.q0, d.q1)
-            dq_c, dk_c, dv_c = backward(
-                q[e : e + 1, rows],
-                k[e : e + 1, rows],
-                v[e : e + 1, rows],
-                out[e : e + 1, rows],
-                _lse_rows(lse, e, d.q0, d.q1, lse_cache),
-                dout[e : e + 1, rows],
-                softmax_scale=scale,
-                causal=True,
-            )
-            dq_acc[e : e + 1, rows].add_(dq_c)
-            if need_kv:
-                pending.diagonal[(e, d.half)] = (dk_c, dv_c)
-    if diagonals:
-        _mark(ctx, "bwd_diag")
+    if not regather:  # "keep": the diagonals run under the last pieces' reductions
+        diagonal_calls()
     dq = dq_acc.to(_BF16)
     saved._release()
     return dq, pending
@@ -734,9 +779,11 @@ def _finish(
     pending: CakeFMHANondetKcpPending,
     dtypes: tuple[torch.dtype, torch.dtype],
     entry: str,
+    check_stream: bool = False,
 ):
     """Wait every reduction of ``pending`` and return this rank's ``(dk, dv)`` ``[B, T, H, D]`` in ``dtypes``:
-    the reduced FP32 rows plus the diagonals' BF16 ``dk`` / ``dv``, one rounding to the dtype."""
+    the reduced FP32 rows plus the diagonals' BF16 ``dk`` / ``dv``, one rounding to the dtype.  ``check_stream``
+    (the explicit form): refuse a current stream other than the backward start's."""
     if not isinstance(pending, CakeFMHANondetKcpPending):
         raise ValueError(f"pending must be a CakeFMHANondetKcpPending, got {type(pending).__name__}")
     if pending.finished:
@@ -745,6 +792,8 @@ def _finish(
         raise RuntimeError(f"{entry}: the attention backward of this call has not issued its reductions")
     ctx = pending.context
     _refuse_capture(ctx, entry)
+    if check_stream:
+        _same_stream(ctx, pending.stream, entry, "the backward start")
     for p in sorted(pending.entries):
         for done in pending.entries[p]:
             _complete(ctx, done)
@@ -833,7 +882,9 @@ class CakeFMHANondetKcpAttentionFunction(torch.autograd.Function):
         # an unused output: zeros keep the collectives of every rank matched
         if dout is None:
             dout = torch.zeros_like(saved.out)
-        need_kv = bool(ctx.needs_input_grad[1])
+        # needs_input_grad is fixed at forward time: a backward that does not run the start node (for example
+        # torch.autograd.grad(out, q)) would issue reductions that nothing waits.  Every rank makes the same call.
+        need_kv = bool(ctx.needs_input_grad[1]) and _will_run(ctx.next_functions[1][0])
         dq, _ = _backward_start(dout, saved, need_kv, "cake_fmha_nondet_kcp")
         ctx.pending = None
         dtoken = torch.empty(0, dtype=_FP32, device=context.device) if need_kv else None
@@ -883,11 +934,20 @@ def _order_checks(ctx: CakeFMHANondetKcpContext, token: torch.Tensor, tensors: l
     late: list[str] = []
     ctx.order_reports.append(late)
     task_id = getattr(torch._C, "_current_graph_task_id", lambda: -1)
+    handles: list[Any] = []
+
+    def remove_hooks() -> None:
+        for handle in handles:
+            handle.remove()
+        handles.clear()
 
     def on_start(grad_outputs):
         state["task"] = task_id()
+        # the hooks of this call are removed when its backward call ends (long-lived nodes, such as a weight's
+        # AccumulateGrad, would otherwise collect one hook per step)
+        torch.autograd.Variable._execution_engine.queue_callback(remove_hooks)
 
-    start.register_prehook(on_start)
+    handles.append(start.register_prehook(on_start))
     for node in q_side:
         name = node.name()
 
@@ -901,7 +961,7 @@ def _order_checks(ctx: CakeFMHANondetKcpContext, token: torch.Tensor, tensors: l
                         stacklevel=2,
                     )
 
-        node.register_prehook(on_node)
+        handles.append(node.register_prehook(on_node))
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -1014,6 +1074,8 @@ def cake_fmha_nondet_train_kcp_backward_start(
         raise ValueError(f"{entry}: saved must be a CakeFMHANondetKcpSaved, got {type(saved).__name__}")
     if saved.consumed:
         raise RuntimeError(f"{entry}: this saved set was already consumed (one backward per forward)")
+    _refuse_capture(saved.context, entry)
+    _same_stream(saved.context, saved.stream, entry, "the forward")
     with torch.no_grad():
         return _backward_start(dout, saved, True, entry)
 
@@ -1024,7 +1086,7 @@ def cake_fmha_nondet_train_kcp_backward_finish(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """The explicit finish: wait the reductions, return the FP32 ``(dk, dv)`` (see the facade)."""
     with torch.no_grad():
-        return _finish(pending, (_FP32, _FP32), "cake_fmha_nondet_train_kcp_backward_finish")
+        return _finish(pending, (_FP32, _FP32), "cake_fmha_nondet_train_kcp_backward_finish", check_stream=True)
 
 
 def cake_fmha_nondet_train_kcp_torch_cudnn_forward(

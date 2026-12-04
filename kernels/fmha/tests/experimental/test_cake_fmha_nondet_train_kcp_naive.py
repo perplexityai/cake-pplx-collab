@@ -36,8 +36,11 @@ elements; FP32 keys and values; a given ``softmax_scale``.  Rank 0 also records,
 single-GPU route on the whole sequence (the cuDNN helper, then ``cake_fmha_nondet_train_backward``) against its own
 oracle and the route-to-plain error ratio (``kcp_vs_plain``).  The sweep cases record, without a verdict, the route's
 error over the tier's per output against the rank count (2, 4, 8, 16 ranks of 256 tokens, ``kcp_w_sweep``); a count
-above this node's GPUs is skipped (larger counts are the multi-node benchmark check's).  A case needs ``W`` visible GPUs
-of an exported architecture; it is skipped otherwise.
+above this node's GPUs is skipped.  A case needs ``W`` visible GPUs of an exported architecture; it is skipped
+otherwise.  Rank counts above this suite's (64 ranks) are judged, one draw, by the benchmark's ``--check``
+(``benchmarks/bench_cake_fmha_kcp.py``): ``out`` and ``lse`` on sampled query rows, ``dk`` and ``dv`` on sampled key
+rows (FP64 partials per rank over its own queries, an FP64 all-reduce), each beside an estimate of the naive tier
+defined there.
 """
 
 from __future__ import annotations

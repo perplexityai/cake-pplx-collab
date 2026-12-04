@@ -42,8 +42,11 @@ and rank through ``torch.distributed`` patched for the call (no collective runs)
   fake steps of the engine tests keep the merge exact, so this is where its arithmetic is checked.
 
 On a one-rank gloo group with the exact fake steps (``tests/cake/test_helpers/cake_fmha_kcp_fake.py``): both
-layouts' outputs equal one unpartitioned fake call bit for bit; a handle, a saved set and a pending object are used
-once (a second use raises); a handle of one form is refused by the other form's entry; malformed operands, contexts,
+layouts' outputs equal one unpartitioned fake call bit for bit; a backward that skips the start node
+(``torch.autograd.grad(out, q)``) issues no reduction; with ``kv_backward="regather"`` the forward frees the gathered
+pieces before the merge and the backward holds at most ``regather_depth`` gathered pieces (weak references to the
+buffers, the collectives replaced by copies that keep no reference); a handle, a saved set and a pending object are
+used once (a second use raises); a handle of one form is refused by the other form's entry; malformed operands, contexts,
 ``attn_forward`` callables and results, a non-finite scale and a malformed ``overlap_with`` raise ``ValueError``.  The
 PyTorch cuDNN helper refuses a causal call that is not a square before it launches.  The package reads no environment
 variable, and reaches the single-rank backward through its sibling package by name, not through a facade.
@@ -56,6 +59,7 @@ import contextlib
 import importlib
 import inspect
 import math
+import weakref
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -521,19 +525,29 @@ def test_byte_queries_follow_their_formulas(case: dict) -> None:
             reduction = batch * (send_blocks + recv_blocks) * b * hd * 2
         inflight = case.get("rs_inflight", 1)
         live = pieces if inflight is None else min(pieces, inflight + 1)
+        # the largest merge block: causal zigzag cuts the local rows at T / 2 (the diagonals), every other split not
+        merge_rows = tokens // 2 if (layout == "zigzag" and causal) else tokens
         want = {
             "gathered_piece": piece,
             "gathered_forward": pieces * piece,
             "gathered_backward": pieces * piece if kept else min(pieces, depth) * piece,
             "forward_partials": batch * (pieces * rows + diagonal_rows) * (hd * 2 + heads * 4),
+            "merge_block": merge_rows * hd * 4,
             "saved": batch * tokens * hd * 2 + batch * heads * tokens * 4,
+            "bf16_kv_copies": batch * tokens * 2 * hd * 2,
             "reduction_piece": reduction,
             "reduction_in_flight": live * reduction,
             "own_rows": batch * tokens * 2 * hd * 4,
             "dq_accumulator": batch * tokens * hd * 4,
             "diagonal_grads": batch * tokens * 2 * hd * 2 if causal else 0,
         }
-        want["forward_peak"] = want["gathered_forward"] + want["forward_partials"] + want["saved"]
+        # "regather" frees the gathered pieces before the merge; "keep" holds them through it
+        at_merge = (
+            want["gathered_forward"] + want["merge_block"]
+            if kept
+            else max(want["gathered_forward"], want["merge_block"])
+        )
+        want["forward_peak"] = at_merge + want["forward_partials"] + want["saved"]
         want["backward_peak"] = (
             want["saved"]
             + want["gathered_backward"]
@@ -693,6 +707,104 @@ def test_each_handle_saved_set_and_pending_is_used_once(world_one) -> None:
     assert dk.dtype == dv.dtype == torch.float32
     with pytest.raises(RuntimeError, match="already finished"):
         api.cake_fmha_nondet_train_kcp_backward_finish(pending)
+
+
+def test_a_backward_that_skips_the_start_node_issues_no_reduction(world_one) -> None:
+    """``torch.autograd.grad(out, q)`` with ``k`` / ``v`` requiring gradients: the start node does not run, so the
+    attention backward issues no ``dK`` / ``dV`` reduction (none would be waited); ``dq`` is still exact."""
+    ctx = _one_rank(world_one, "zigzag")
+    inputs = fake.draw_inputs(1, 256, 2, 64, seed=7)
+    pos = api.cake_fmha_nondet_train_kcp_local_positions(ctx)
+    loc = {n: x[:, pos].contiguous() for n, x in inputs.items()}
+    q, k, v = (loc[n].clone().requires_grad_(True) for n in "qkv")
+    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
+    out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=fake.fake_attn_forward)
+    pending = handle.token.grad_fn.pending
+    (dq,) = torch.autograd.grad(out, (q,), loc["dout"])
+    assert not pending.issued and pending.own is None and not pending.entries
+    ref = fake.reference(inputs, causal=True, softmax_scale=64**-0.5)
+    assert fake.same_bits(dq, ref["dq"][:, pos].to(dq.dtype))
+
+
+class _LocalWork:
+    def wait(self, timeout: Any = None) -> bool:
+        return True
+
+
+class _OneRankDist:
+    """``torch.distributed`` for the engine on one rank: each collective copies its input into its output and returns
+    a completed Work that holds no tensor, so only the engine's own references keep a buffer alive."""
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+    def all_gather_into_tensor(self, out: torch.Tensor, src: torch.Tensor, **kwargs: Any) -> _LocalWork:
+        out.copy_(src)
+        return _LocalWork()
+
+    def reduce_scatter_tensor(self, out: torch.Tensor, src: torch.Tensor, **kwargs: Any) -> _LocalWork:
+        out.copy_(src)
+        return _LocalWork()
+
+
+def test_regather_frees_each_gathered_piece_after_its_calls(world_one, monkeypatch) -> None:
+    """``kv_backward="regather"``, ``regather_depth=2``, 4 pieces: the forward's gathered pieces are freed before the
+    merge, and when the backward issues a re-gather it holds at most ``regather_depth - 1`` earlier re-gathered pieces
+    (the byte query's ``gathered_backward``: ``regather_depth`` pieces with the new one).  Every buffer is freed after
+    the backward."""
+    kcp = _mod("cake_kcp")
+    pieces, depth = 4, 2
+    knobs = {"allow_cpu": True, "attn_backward": fake.fake_attn_backward}
+    ctx = api.cake_fmha_nondet_train_kcp_build_context(
+        world_one,
+        0,
+        "cpu",
+        tokens_per_rank=512,
+        heads=2,
+        head_dim=64,
+        layout="contiguous",
+        causal=False,  # one rank: a causal context has no call that reads the gathered keys
+        pieces=pieces,
+        regather_depth=depth,
+        _kcp_test_knobs=knobs,
+    )
+    issued: list[list[weakref.ref]] = []
+
+    def alive() -> int:
+        return sum(any(ref() is not None for ref in refs) for refs in issued)
+
+    alive_at_issue: list[int] = []
+    alive_at_merge: list[int] = []
+    issue, merge = kcp._issue_gather, kcp._merge
+
+    def tracked_issue(*args: Any) -> Any:
+        alive_at_issue.append(alive())
+        bufs, works = issue(*args)
+        issued.append([weakref.ref(t) for element in bufs for pair in element for t in pair])
+        return bufs, works
+
+    def tracked_merge(*args: Any) -> Any:
+        alive_at_merge.append(alive())
+        return merge(*args)
+
+    monkeypatch.setattr(kcp, "_issue_gather", tracked_issue)
+    monkeypatch.setattr(kcp, "_merge", tracked_merge)
+    monkeypatch.setattr(kcp, "dist", _OneRankDist(kcp.dist))
+    inputs = fake.draw_inputs(1, 512, 2, 64, seed=8)
+    q, k, v = (inputs[n].clone().requires_grad_(True) for n in "qkv")
+    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
+    out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=fake.fake_attn_forward)
+    assert alive_at_merge == [0]
+    dq, dk, dv = torch.autograd.grad(out, (q, k, v), inputs["dout"])
+    assert alive_at_issue == [0, 1, 2, 3] + [0, 1] + [depth - 1] * (pieces - depth)
+    del handle, out
+    assert alive() == 0
+    ref = fake.reference(inputs, causal=False, softmax_scale=64**-0.5)
+    for name, value in (("dq", dq), ("dk", dk), ("dv", dv)):
+        assert fake.same_bits(value, ref[name].to(value.dtype)), name
 
 
 def _bad_forward_results() -> list:

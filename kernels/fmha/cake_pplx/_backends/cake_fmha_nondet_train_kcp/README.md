@@ -43,7 +43,8 @@ piece's covering calls in order, then the covering diagonals): an FP32
 `logaddexp` chain, then `sum exp(lse_x - lse) * out_x` in FP32, one BF16
 rounding.  Every backward call gets the merged `out` and `lse`, so its
 `dk` / `dv` are exactly its key set's share; `dq` is the FP32 sum of the
-calls' BF16 `dq` in the merge order, rounded once.
+calls' BF16 `dq` in a fixed order, rounded once (`kv_backward="keep"`: the
+merge order; `"regather"`: the diagonals first).
 
 ## Collectives and streams
 
@@ -51,17 +52,34 @@ calls' BF16 `dq` in the merge order, rounded once.
   (`all_gather_into_tensor` into rank-major `[W * b, H, D]` buffers; the
   inputs are views of the local rows, no packing copy).  The attention
   forward waits a half right before the first call that reads it and every
-  half of the piece after its calls.
+  half of the piece after its calls.  Zigzag therefore issues four gathers
+  per piece and element, not one packed `[K_A | K_B | V_A | V_B]` gather:
+  in a packed rank-major buffer the key rows of a range of source ranks of
+  one half are not contiguous (every source's rows are followed by its other
+  three blocks), and the single-rank backward needs contiguous `K` / `V`
+  (a packed form would add an unpacking copy per piece).
 * Reductions: one per piece and batch element, issued right after that
   element's backward calls of the piece.  `reduce_scatter` (default): an FP32
   send buffer `[W, kinds, b, H * D]`, kinds interleaved per destination
-  (`[dK_A | dV_A | dK_B | dV_B]`), unwritten blocks zeroed.  `all_to_all`:
-  the written BF16 blocks only (variable splits); the receiver sums them per
-  kind in FP32 in source-rank order on a side stream; the pending object
-  keeps every buffer until the current stream has waited that stream.
+  (`[dK_A | dV_A | dK_B | dV_B]`), unwritten blocks zeroed.  The zeroing
+  writes up to half of the buffer per piece and element on the highest
+  zigzag rank (`W - 1` has no `B2` call, so it zeroes `dK_B` / `dV_B` of
+  every destination: `W * 2 * b * H * D * 4` bytes, about 4.3 GB per piece
+  at 64 ranks, 16384 tokens per rank, 32 heads of 128 and 4 pieces);
+  `all_to_all` sends no unwritten block.  `all_to_all`: the written BF16
+  blocks only (variable splits); the receiver sums them per kind in FP32 in
+  a fixed order (one `torch.sum` per run of sources with the same block
+  layout, the runs in source-rank order).  With `overlap=True` on CUDA the
+  sums run on a side stream and the pending object keeps every buffer until
+  the current stream has waited that stream; otherwise they run on the
+  current stream at the wait.
 * Re-gathers (`kv_backward="regather"`): the first `regather_depth` pieces
   at the backward's start, then one more at the start of each later piece,
-  so the group's stream runs `AG0, AG1, R0, AG2, R1, ...`.
+  so the group's stream runs `AG0, AG1, R0, AG2, R1, ...`.  The diagonals
+  (local keys only) run right after the first re-gathers are issued, so
+  they cover the first wait; with `"keep"` they run after the pieces and
+  cover the last reductions.  Each re-gathered piece is freed after its
+  calls: `regather_depth` pieces are alive at once.
 * `rs_inflight`: at the start of piece `p` the reductions of pieces before
   `p - rs_inflight` are waited and their buffers freed.
 * Every wait is a stream wait on the current stream; the host does not
@@ -81,14 +99,19 @@ FP32 rows unrounded).
 ## Vendoring
 
 This package needs its single-rank sibling `cake_fmha_nondet_train`: it runs
-that package's backward step.  `_single_rank.py` finds the sibling by name
-from this package's parent, so vendor the two directories together, either
-as siblings under one parent package or both as top-level packages.  Without
-the sibling, the first backward raises `ModuleNotFoundError` naming
+that package's backward step, and the start runs that package's device check
+(a device without a build raises its `RuntimeError` before any collective).
+`_single_rank.py` finds the sibling by name from this package's parent, so
+vendor the two directories together, either as siblings under one parent
+package or both as top-level packages.  Without the sibling, the first start
+on a CUDA device raises `ModuleNotFoundError` naming
 `cake_fmha_nondet_train`.  The package reads no environment variable.
 
 ## Status
 
-New in fmha 0.2.0.  Not yet validated on a device: the multi-GPU accuracy,
-ordering and performance runs on `sm_100a`, `sm_103a` and `sm_107a` are
-pending.
+New in fmha 0.2.0.  Validated on GB300 (`sm_103a`) with up to 4 GPUs on
+one node: the host suites, the device accuracy, ordering and refusal suites
+at 2 and 4 ranks, and the benchmark at 4 ranks (also with 64 ranks
+emulated on 4 GPUs).  Pending: `sm_100a` and `sm_107a`, and runs with more
+than 4 ranks (the rank sweep at 8 and 16 ranks, the benchmark check at 64
+ranks).

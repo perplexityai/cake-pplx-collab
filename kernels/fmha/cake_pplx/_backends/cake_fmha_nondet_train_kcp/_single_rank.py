@@ -15,8 +15,9 @@ limitations under the License.
 
 The single-rank package this KCP package requires (README "Vendoring"): resolved by name from this package's
 parent, so it works in-tree, vendored as siblings under one parent, and vendored as two top-level packages.  The
-KCP engine calls its backward step only, through the package itself (never through the public facade), so the
-package's checks and its deterministic-algorithms alert apply to every call.
+KCP engine calls its backward step (and, at the start, its device check ``cake_backend.device_arch``) only, through
+the package itself (never through the public facade), so the package's checks and its deterministic-algorithms alert
+apply to every call.
 """
 
 import importlib

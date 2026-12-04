@@ -36,10 +36,12 @@ Workers:
   on the route's own ``out`` and ``lse``.  Rank 0 also records, without a verdict, the plain single-GPU route on the
   whole sequence (the cuDNN helper, then ``cake_fmha_nondet_train_backward``) against its own oracle, and the ratio.
 * ``"order"`` (NCCL): the backward node order of one layer with real projections, CUDA events at the reduction issue,
-  the query path's prehooks and the start node, and the device memory after the forward with ``"regather"`` and
-  ``"keep"``.
+  the query path's prehooks and the start node (recorded), whether the last piece's reductions were still running
+  when the query path's GEMM node started (recorded), and the device memory after the forward with ``"regather"``
+  and ``"keep"``.
 * ``"alert"`` (NCCL): ``torch.use_deterministic_algorithms`` on the real backward.
-* ``"refusals"`` (NCCL): CUDA-graph capture and a stream other than the start's.
+* ``"refusals"`` (NCCL): CUDA-graph capture, and a stream other than the start's (attention entries), the forward's
+  (explicit backward start) or the backward start's (explicit finish).
 """
 
 from __future__ import annotations
@@ -847,10 +849,18 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
     ctx.order_reports.clear()
     out, handle, paths = layer()
     hooks: list[tuple[str, int, Any]] = []
+    pending = handle.token.grad_fn.pending
+    last_piece = api.cake_fmha_nondet_train_kcp_pieces(ctx) - 1
+    inflight: list[bool] = []
 
     def track(node: Any, name: str) -> None:
         def hook(grads: Any) -> None:
             hooks.append((name, time.perf_counter_ns(), _event()))
+            if name == "q.mm":  # recorded only: whether the last piece's reductions had not completed yet
+                inflight.extend(
+                    entry["work"] is not None and not entry["work"].is_completed()
+                    for entry in pending.entries.get(last_piece, ())
+                )
 
         node.register_prehook(hook)
 
@@ -875,6 +885,7 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
     result = {
         "timeline": [name for name, _, _ in timeline],
         "elapsed_ms": elapsed,
+        "inflight_at_q_mm": inflight,
         "last_issue": issued,
         "order_reports": [list(report) for report in ctx.order_reports],
         "memory": _memory_after_forward(api, rank, payload, device),
@@ -1019,8 +1030,10 @@ def _caught(fn: Callable[[], Any]) -> list[str] | None:
 
 
 def _refusals_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
-    """Every entry inside a CUDA-graph capture, and the attention entry on a stream other than the start's: each
-    refusal is raised before any collective, a refused handle stays usable, and the calls then run."""
+    """Every entry inside a CUDA-graph capture; the attention entries on a stream other than the start's, the explicit
+    backward start on a stream other than the forward's and the explicit finish on a stream other than the backward
+    start's: each refusal is raised before any collective, a refused handle, saved set or pending stays usable, and
+    the calls then run."""
     api = _api()
     forward = api.cake_fmha_nondet_train_kcp_torch_cudnn_forward
     ctx = device_context(api, rank, payload, device)
@@ -1045,8 +1058,13 @@ def _refusals_worker(rank: int, world: int, payload: dict[str, Any], device: Any
         )
     _, _, saved = api.cake_fmha_nondet_train_kcp_forward(q, explicit, attn_forward=forward)
     found["backward_start"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_backward_start(dout, saved))
+    with torch.cuda.stream(side):
+        found["backward_start_stream"] = _caught(lambda: api.cake_fmha_nondet_train_kcp_backward_start(dout, saved))
     dq, pending = api.cake_fmha_nondet_train_kcp_backward_start(dout, saved)
     found["backward_finish"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_backward_finish(pending))
+    with torch.cuda.stream(side):
+        found["backward_finish_stream"] = _caught(lambda: api.cake_fmha_nondet_train_kcp_backward_finish(pending))
+    found["explicit_after_refusals"] = [bool(saved.consumed), bool(pending.finished)]
     dk, dv = api.cake_fmha_nondet_train_kcp_backward_finish(pending)
     torch.cuda.synchronize(device)
     found["finite"] = all(bool(torch.isfinite(t).all()) for t in (out, dq, dk, dv))

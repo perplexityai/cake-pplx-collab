@@ -459,7 +459,13 @@ def cake_fmha_nondet_train_kcp_workspace_bytes(
     * ``gathered_backward``: ``keep``: all pieces, kept until the attention backward ends; ``regather``:
       ``min(P, regather_depth)`` pieces, the re-gathers in flight.
     * ``forward_partials``: the BF16 outputs and FP32 ``lse`` of every forward call, alive until the merge.
+    * ``merge_block``: the merge's FP32 accumulator of its largest row block (one batch element at a time; the
+      merge's ``[H, rows]`` FP32 temporaries are not counted).  ``"regather"`` frees the gathered pieces before the
+      merge, ``"keep"`` keeps them.
     * ``saved``: the merged ``out`` (BF16) and ``lse`` (FP32) the backward reads.
+    * ``bf16_kv_copies``: the BF16 copies of FP32 ``k`` and ``v``, alive from the start to the end of the attention
+      backward; BF16 inputs are used in place.  The context does not know the dtype: add it to both peaks for FP32
+      ``k`` / ``v``.
     * ``reduction_piece``: one piece's reduction buffers (``reduce_scatter``: the FP32 send buffer;
       ``all_to_all``: the BF16 send and receive buffers).
     * ``reduction_in_flight``: ``reduction_piece`` times the pieces whose buffers can be alive at once
@@ -467,7 +473,8 @@ def cake_fmha_nondet_train_kcp_workspace_bytes(
     * ``own_rows``: the FP32 reduced rows of this rank's ``K`` and ``V`` (alive until the start backward).
     * ``dq_accumulator``: the FP32 ``dq`` sum.
     * ``diagonal_grads``: the BF16 diagonal ``dk`` / ``dv`` kept until the start backward (causal only).
-    * ``forward_peak`` = ``gathered_forward + forward_partials + saved``; ``backward_peak`` = ``saved +
+    * ``forward_peak`` = ``forward_partials + saved + max(gathered_forward, merge_block)`` (``"regather"``) or
+      ``forward_partials + saved + gathered_forward + merge_block`` (``"keep"``); ``backward_peak`` = ``saved +
       gathered_backward + reduction_in_flight + own_rows + dq_accumulator + diagonal_grads``.
     """
     s = _sizes(ctx)
@@ -477,6 +484,7 @@ def cake_fmha_nondet_train_kcp_workspace_bytes(
     gathered_backward = gathered_forward if ctx.kv_backward == "keep" else min(P, ctx.regather_depth) * piece
     partial_rows = sum(call.q1 - call.q0 for call in ctx.calls) * P + sum(d.q1 - d.q0 for d in ctx.diagonals)
     forward_partials = B * partial_rows * (hd * 2 + H * 4)
+    merge_block = max(r1 - r0 for r0, r1, _, _ in ctx.blocks) * hd * 4
     saved = B * T * hd * 2 + B * H * T * 4
     blk = b * hd
     if ctx.dkv_reduce == "reduce_scatter":
@@ -492,14 +500,20 @@ def cake_fmha_nondet_train_kcp_workspace_bytes(
         "gathered_forward": gathered_forward,
         "gathered_backward": gathered_backward,
         "forward_partials": forward_partials,
+        "merge_block": merge_block,
         "saved": saved,
+        "bf16_kv_copies": B * T * 2 * hd * 2,
         "reduction_piece": reduction_piece,
         "reduction_in_flight": live * reduction_piece,
         "own_rows": own_rows,
         "dq_accumulator": dq_acc,
         "diagonal_grads": diagonal,
     }
-    out["forward_peak"] = gathered_forward + forward_partials + saved
+    if ctx.kv_backward == "keep":
+        gathered_at_merge = gathered_forward + merge_block
+    else:
+        gathered_at_merge = max(gathered_forward, merge_block)
+    out["forward_peak"] = forward_partials + saved + gathered_at_merge
     out["backward_peak"] = saved + gathered_backward + live * reduction_piece + own_rows + dq_acc + diagonal
     return out
 
