@@ -47,7 +47,7 @@ Workers:
   and ``"keep"``.
 * ``"alert"`` (NCCL, nondet): ``torch.use_deterministic_algorithms`` on the real backward.
 * ``"bits"`` (NCCL, det): run-to-run bits of every output, and the documented invariances, under
-  ``torch.use_deterministic_algorithms(True)``, with the errors and warnings of every run.
+  ``torch.use_deterministic_algorithms(True)``, with the errors and warnings and the outputs' SHA-256 of every run.
 * ``"refusals"`` (NCCL): CUDA-graph capture, and a stream other than the start's (attention entries), the forward's
   (explicit backward start) or the backward start's (explicit finish).
 """
@@ -57,6 +57,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import gc
+import hashlib
 import importlib
 import os
 import statistics
@@ -1116,6 +1117,7 @@ BITS_RUNS: dict[str, tuple[str, dict[str, Any]]] = {
     "no_overlap": ("autograd", {"overlap": False}),
     "no_overlap_again": ("autograd", {"overlap": False}),
     "explicit": ("explicit", {"overlap": True}),
+    "explicit_sync": ("explicit", {"overlap": False}),
     "checkpoint": ("checkpoint", {"overlap": True}),
     "bounds": ("autograd", {"overlap": True, "rs_inflight": None, "regather_depth": 1}),
 }
@@ -1125,6 +1127,7 @@ BITS_PAIRS = (
     ("no_overlap", "no_overlap_again"),
     ("overlap", "no_overlap"),
     ("overlap", "explicit"),
+    ("overlap", "explicit_sync"),
     ("overlap", "checkpoint"),
     ("overlap", "bounds"),
 )
@@ -1136,6 +1139,12 @@ def _differing(a: torch.Tensor, b: torch.Tensor) -> int:
         return -1
     view = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[a.element_size()]
     return int((a.contiguous().view(view) != b.contiguous().view(view)).sum())
+
+
+def _digest(t: torch.Tensor) -> str:
+    """The SHA-256 of ``t``'s dtype, shape and bytes (compared across spawns, other processes)."""
+    data = t.detach().contiguous().view(torch.uint8).cpu().numpy().tobytes()
+    return hashlib.sha256(f"{t.dtype} {tuple(t.shape)} ".encode() + data).hexdigest()
 
 
 def _bits_step(route: Route, ctx: Any, loc: dict[str, torch.Tensor], form: str, kv_dtype, scale) -> dict:
@@ -1176,7 +1185,7 @@ def _bits_case(route: Route, rank: int, world: int, case: dict[str, Any], device
     full = draw_full(batch, world * tokens, heads, head_dim, case["seed"])
     loc: dict[str, torch.Tensor] | None = None
     runs: dict[str, dict[str, torch.Tensor]] = {}
-    found: dict[str, Any] = {"errors": {}, "warnings": {}, "finite": {}, "pairs": {}}
+    found: dict[str, Any] = {"errors": {}, "warnings": {}, "finite": {}, "pairs": {}, "digests": {}}
     for label, (form, options) in BITS_RUNS.items():
         if form == "checkpoint" and case.get("kv_backward", "regather") != "keep":
             continue
@@ -1199,6 +1208,7 @@ def _bits_case(route: Route, rank: int, world: int, case: dict[str, Any], device
         found["warnings"][label] = [f"{w.category.__name__}: {w.message}" for w in caught]
         runs[label] = {name: t.detach() for name, t in outputs.items()}
         found["finite"][label] = all(bool(torch.isfinite(t).all()) for t in runs[label].values())
+        found["digests"][label] = {name: _digest(t) for name, t in runs[label].items()}
     for first, second in BITS_PAIRS:
         if first in runs and second in runs and runs[first] and runs[second]:
             shared = [name for name in runs[first] if name in runs[second]]
@@ -1210,8 +1220,9 @@ def _bits_case(route: Route, rank: int, world: int, case: dict[str, Any], device
 
 def _bits_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
     """Every case of ``payload["cases"]`` (det): the runs of :data:`BITS_RUNS` on the same inputs, each under
-    ``torch.use_deterministic_algorithms(True)`` with its errors and warnings recorded, and per pair of
-    :data:`BITS_PAIRS` the count of differing elements of each output."""
+    ``torch.use_deterministic_algorithms(True)`` with its errors and warnings recorded, per pair of
+    :data:`BITS_PAIRS` the count of differing elements of each output, and per run the SHA-256 of each output (the
+    test compares them across two spawns)."""
     route = Route(_mode(payload))
     return {case["name"]: _bits_case(route, rank, world, case, device) for case in payload["cases"]}
 

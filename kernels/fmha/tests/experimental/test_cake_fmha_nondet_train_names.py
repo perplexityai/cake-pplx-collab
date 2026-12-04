@@ -97,8 +97,9 @@ def test_facade_all_is_the_entry():
 
 def test_the_namespaces_list_both_packages():
     """In a fresh interpreter: ``cake_pplx`` and ``cake_pplx._backends`` each list ``cake_fmha_nondet_train`` and
-    ``cake_fmha_det_train`` and the context-parallel (KCP) module of the family (``..._train_kcp``; its names are
-    ``test_cake_fmha_nondet_train_kcp_names.py``'s), and both single-rank facades import."""
+    ``cake_fmha_det_train`` and the family's two context-parallel (KCP) modules (``cake_fmha_det_train_kcp`` and
+    ``cake_fmha_nondet_train_kcp``; their names are ``test_cake_fmha_{det,nondet}_train_kcp_names.py``'s), and both
+    single-rank facades import."""
     code = (
         "import json, pkgutil\n"
         "import cake_pplx, cake_pplx._backends\n"
@@ -107,7 +108,7 @@ def test_the_namespaces_list_both_packages():
         "    for p in (cake_pplx, cake_pplx._backends)]\n"
         "print(json.dumps(listed))\n"
     )
-    modules = ["cake_fmha_det_train", "cake_fmha_nondet_train", "cake_fmha_nondet_train_kcp"]
+    modules = ["cake_fmha_det_train", "cake_fmha_det_train_kcp", "cake_fmha_nondet_train", "cake_fmha_nondet_train_kcp"]
     assert _fresh(code) == [modules, modules]
 
 

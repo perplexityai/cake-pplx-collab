@@ -229,6 +229,18 @@ def _cuda(ctx: CakeFMHADetKcpContext) -> bool:
     return ctx.device.type == "cuda"
 
 
+def _uninitialized(ctx: CakeFMHADetKcpContext, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+    """A new contiguous tensor that the route writes in full before it reads it.  On CUDA: uninitialized memory from
+    PyTorch's caching allocator on the device's current stream, which, unlike ``torch.empty``, is never filled under
+    ``torch.use_deterministic_algorithms(True)`` (that mode may write NaN into every ``torch.empty`` result; the
+    single-rank package's scratch buffers are allocated the same way).  On the host: ``torch.empty``."""
+    if not _cuda(ctx):
+        return torch.empty(shape, dtype=dtype, device=ctx.device)
+    with torch.cuda.device(ctx.device):
+        storage = torch.UntypedStorage(math.prod(shape) * dtype.itemsize, device=ctx.device)
+    return torch.empty(0, dtype=dtype, device=ctx.device).set_(storage, 0, shape)
+
+
 def _current_stream(ctx: CakeFMHADetKcpContext) -> Any:
     return torch.cuda.current_stream(ctx.device) if _cuda(ctx) else None
 
@@ -344,7 +356,7 @@ def _issue_gather(ctx: CakeFMHADetKcpContext, k: torch.Tensor, v: torch.Tensor, 
             r0 = h * ctx.chunk + p * b
             pair, pair_works = [], []
             for src in (k, v):
-                buf = torch.empty(shape, dtype=_BF16, device=ctx.device)
+                buf = _uninitialized(ctx, shape, _BF16)
                 pair_works.append(dist.all_gather_into_tensor(buf, src[e, r0 : r0 + b], group=ctx.group, async_op=True))
                 pair.append(buf)
             if not ctx.overlap:
@@ -459,8 +471,8 @@ def _forward(
     k, v = state.k, state.v
     b, pieces, calls, diagonals = ctx.piece_rows, ctx.pieces, ctx.calls, ctx.diagonals
     nc = len(calls)
-    out = torch.empty(_shape(ctx), dtype=_BF16, device=ctx.device)
-    lse = torch.empty((ctx.batch, ctx.heads, ctx.tokens_per_rank), dtype=_FP32, device=ctx.device)
+    out = _uninitialized(ctx, _shape(ctx), _BF16)
+    lse = _uninitialized(ctx, (ctx.batch, ctx.heads, ctx.tokens_per_rank), _FP32)
     parts: list[list[Any]] = [[None] * (pieces * nc + len(diagonals)) for _ in range(ctx.batch)]
     for e in range(ctx.batch):  # the diagonals: local keys, no wait
         for i, d in enumerate(diagonals):
@@ -517,7 +529,7 @@ def _forward(
 def _new_send(ctx: CakeFMHADetKcpContext) -> torch.Tensor:
     """The BF16 send buffer of one piece and batch element: the written blocks only, by destination rank."""
     blk = ctx.piece_rows * ctx.heads * ctx.head_dim
-    return torch.empty((ctx.send_blocks * blk,), dtype=_BF16, device=ctx.device)
+    return _uninitialized(ctx, (ctx.send_blocks * blk,), _BF16)
 
 
 def _place(
@@ -580,7 +592,7 @@ def _issue_reduction(
         "done": False,
     }
     blk = ctx.piece_rows * ctx.heads * ctx.head_dim
-    recv = torch.empty((ctx.recv_blocks * blk,), dtype=_BF16, device=ctx.device)
+    recv = _uninitialized(ctx, (ctx.recv_blocks * blk,), _BF16)
     work = dist.all_to_all_single(
         recv,
         send,
@@ -657,12 +669,7 @@ def _backward_start(
     dq_acc = torch.zeros(_shape(ctx), dtype=_FP32, device=ctx.device)
     if need_kv:
         pending.own = [
-            torch.empty(
-                (pieces, ctx.kinds, b, ctx.heads * ctx.head_dim),
-                dtype=_FP32,
-                device=ctx.device,
-            )
-            for _ in range(ctx.batch)
+            _uninitialized(ctx, (pieces, ctx.kinds, b, ctx.heads * ctx.head_dim), _FP32) for _ in range(ctx.batch)
         ]
         pending.issued = True
     pending.stream = _current_stream(ctx)
@@ -771,8 +778,8 @@ def _finish(
             _complete(ctx, done)
     _mark(ctx, "reduce_wait")
     b, pieces, hd = ctx.piece_rows, ctx.pieces, ctx.heads * ctx.head_dim
-    dk = torch.empty(_shape(ctx), dtype=dtypes[0], device=ctx.device)
-    dv = torch.empty(_shape(ctx), dtype=dtypes[1], device=ctx.device)
+    dk = _uninitialized(ctx, _shape(ctx), dtypes[0])
+    dv = _uninitialized(ctx, _shape(ctx), dtypes[1])
     for e in range(ctx.batch):
         own = pending.own[e]
         for h in range(ctx.halves):

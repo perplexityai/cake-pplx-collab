@@ -107,12 +107,16 @@ merge and every backward call read its `out` and `lse`).
   with one rounding to the gradient's dtype (FP32 `k` / `v` get the FP32
   rows unrounded).
 * Nothing raises or warns under `torch.use_deterministic_algorithms(True)`.
-  With it PyTorch also fills every new `torch.empty` buffer
-  (`torch.utils.deterministic.fill_uninitialized_memory`, on by default):
-  here the gathered and re-gathered pieces, the send and receive buffers,
-  the reduced rows and the outputs, which the route overwrites before it
-  reads them.  `benchmarks/bench_cake_fmha_kcp.py` times with the flag off;
-  its `--check` turns it on for the deterministic arms.
+  With it PyTorch also fills every new `torch.empty` result
+  (`torch.utils.deterministic.fill_uninitialized_memory`, on by default).
+  On CUDA the route's buffers (the gathered and re-gathered pieces, the send
+  and receive buffers, the reduced rows and the outputs) are uninitialized
+  memory from the caching allocator instead (`cake_kcp._uninitialized`, as
+  the single-rank package's scratch buffers), which that mode does not
+  fill; the route writes every element before it reads it.  On the host
+  they are `torch.empty` results.  `benchmarks/bench_cake_fmha_kcp.py`
+  times with the flag off; its `--check` turns it on for the deterministic
+  arms.
 
 ## Vendoring
 

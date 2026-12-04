@@ -100,12 +100,15 @@ compared with the first step of its own module: ``sync`` for the mode's arms, th
   ``dk``, ``dv``, ``dWk``, ``dWv``, ``dWo`` and ``dWg`` differ from ``sync``'s, noted when the A/A pair repeats them;
   ``dq``, ``dWq`` and ``dx`` are not noted (the single-rank backward adds ``dq`` tiles in arrival order).
 * Det arms (every Cake arm of ``--mode det``, and ``kcp_det``): the step runs under
-  ``torch.use_deterministic_algorithms(True, warn_only=True)``.  The A/A pair is the run-to-run verdict: when the
-  repeat's ``out`` and ``lse`` have the first step's bits (``attn_forward`` repeated), so must its ``out``, ``lse``,
-  ``dq``, ``dk`` and ``dv``, and a difference fails the run; when ``out`` or ``lse`` differ, the pair is noted
-  without a verdict.  The other keys, and the other det arms against the first (the module's bits do not depend on
-  ``overlap`` or the form), are recorded.  A warning raised in such a step from the det module, or naming it, fails
-  the run; other warnings (the layer's non-Cake ops) are recorded.
+  ``torch.use_deterministic_algorithms(True, warn_only=True)``.  Every det step has a verdict against the first step
+  of its module: the A/A repeat run to run, the other arms (``--mode det``: ``kcp``, ``kcp_explicit``,
+  ``async_naive``) because the module's bits do not depend on ``overlap``, the form or the layer's order.  When the
+  step's route inputs (``q``, ``k``, ``v`` and ``dout``) and its ``out`` and ``lse`` have the first step's bits
+  (``attn_forward`` repeated), so must its ``out``, ``lse``, ``dq``, ``dk`` and ``dv``, and a difference fails the
+  run; otherwise the step is noted without a verdict.  The other keys are recorded.  A warning raised in such a step
+  from the det module (its facade, its package or the single-rank package its backward calls), or naming it, fails
+  the run, except the attention entry's creation-order notice on ``sync`` (today's order creates the query path
+  before the start); other warnings (the layer's non-Cake ops) are recorded.
 
 Every output of every checked arm (``nocomm`` excepted) and of every ``--sota`` arm must be finite.  ``kcp`` runs
 with the context's ``debug_order``: a query-path node that ran after the start node is reported.  Judges at the row's
@@ -218,13 +221,18 @@ STEP_OPS = ("fwd", "bwd", "step")
 CKPT_OPS = ("ckpt", "ckpt_fwd", "ckpt_bwd")
 # the check runs the reference arm first, then its A/A repeat, then the other arms, then kcp_det's A/A pair
 CHECK_ORDER = ("sync", "sync", "kcp", "kcp_explicit", "async_naive", "kcp_det", "kcp_det")
-# compared bit for bit with the first step of the arm's module (recorded; a det A/A pair also has a verdict)
+# compared bit for bit with the first step of the arm's module (recorded; a det step also has a verdict)
 BITS_COMPARED = ("y", "out", "lse", "dk", "dv", "dWk", "dWv", "dWo", "dWg")
 # not expected to repeat in the non-deterministic module (dq tiles in arrival order): their differences are not noted
 NONDET_KEYS = ("dq", "dWq", "dx")
-# the det run-to-run verdict: when the A/A repeat's attn_forward outputs repeat, the route's outputs must too
+# the det verdict of a step against its module's first step: when the route's inputs and the attn_forward outputs
+# repeat, the route's outputs must too
+ROUTE_INPUTS = ("q", "k", "v", "dout")
 DET_FORWARD_KEYS = ("out", "lse")
 DET_ROUTE_KEYS = ("out", "lse", "dq", "dk", "dv")
+# the attention entry's creation-order notice (once per process): expected of the arms in today's order, which create
+# the query path before the start
+ORDER_NOTICE = "was created before"
 # the emulation override replaces these fields of the context's plan (and zero_runs, where the plan has it: the
 # non-deterministic plan's reduce-scatter runs)
 PLAN_FIELDS = (
@@ -258,8 +266,9 @@ class Unsupported(Exception):
 
 
 class Route:
-    """One mode's KCP module: its facade entries under mode-free names, its package modules and its file locations
-    (the check classifies the warnings raised under the deterministic mode by these)."""
+    """One mode's KCP module: its facade entries under mode-free names, its package modules and its file locations,
+    with those of the single-rank package its backward calls (the check classifies the warnings raised under the
+    deterministic mode by these)."""
 
     ENTRIES = (
         "build_context",
@@ -280,21 +289,26 @@ class Route:
         self.api = FACADES[mode]
         self.facade = self.api.__name__
         self.package = f"cake_pplx._backends.cake_fmha_{mode}_train_kcp"
+        self.single_rank = f"cake_pplx._backends.cake_fmha_{mode}_train"
         self.plan_module = f"{self.package}.cake_kcp_plan"
         self.engine_module = f"{self.package}.cake_kcp"
         for name in self.ENTRIES:
             setattr(self, name, getattr(self.api, f"cake_fmha_{mode}_train_kcp_{name}"))
         self.attention = getattr(self.api, f"cake_fmha_{mode}_kcp")
 
-    def files(self) -> tuple[Path, Path]:
-        """The facade's file and the package's directory."""
-        package = importlib.import_module(self.package)
-        return Path(self.api.__file__).resolve(), Path(package.__file__).resolve().parent
+    def files(self) -> tuple[Path, Path, Path]:
+        """The facade's file, the package's directory and the single-rank package's directory."""
+        package, single = (importlib.import_module(name) for name in (self.package, self.single_rank))
+        return (
+            Path(self.api.__file__).resolve(),
+            Path(package.__file__).resolve().parent,
+            Path(single.__file__).resolve().parent,
+        )
 
     def owns(self, filename: str) -> bool:
-        facade, root = self.files()
+        facade, *roots = self.files()
         path = Path(filename).resolve()
-        return path == facade or root in path.parents
+        return path == facade or any(root in path.parents for root in roots)
 
 
 ROUTES = {mode: Route(mode) for mode in MODES}
@@ -1196,7 +1210,7 @@ class RowRunner:
         self._mark_nodes({"b_k": st["k_raw"], "b_v": st["v_raw"]})
         torch.autograd.backward([st["k"], st["v"]], [dk, dv])
         if cap is not None:
-            cap.update(dq=dq, dk=dk, dv=dv, dWo=dwo)
+            cap.update(dq=dq, dk=dk, dv=dv, dWo=dwo, dout=grads[0])
         return self._dx_sum()
 
     def forward(self, arm: str, ckpt: bool = False, cap=None, ctx=None) -> dict[str, Any]:
@@ -1557,8 +1571,9 @@ def _det_mode(on: bool):
 
 
 def _det_verdict(label: str, ref_label: str, tab: dict[str, Any], inputs_repeated: bool, mine: dict[str, Any]) -> None:
-    """The run-to-run verdict of a det A/A pair: with ``out`` and ``lse`` repeated (``attn_forward`` repeated), the
-    route's outputs must repeat; otherwise a note and no verdict."""
+    """The verdict of a det step against its module's first step (the A/A repeat: run to run; another arm: the
+    overlap and form invariance): with the route's inputs (``q``, ``k``, ``v``, ``dout``) and ``out`` / ``lse``
+    repeated (``attn_forward`` repeated), the route's outputs must repeat; otherwise a note and no verdict."""
     forward_repeated = all(tab[k]["bitwise"] for k in DET_FORWARD_KEYS if k in tab)
     differs = [k for k in DET_ROUTE_KEYS if k in tab and not tab[k]["bitwise"]]
     mine["det_run_to_run"][label] = {
@@ -1568,11 +1583,14 @@ def _det_verdict(label: str, ref_label: str, tab: dict[str, Any], inputs_repeate
         "route_differs": differs,
         "other_differs": [k for k, v in tab.items() if k not in DET_ROUTE_KEYS and not v["bitwise"]],
     }
-    if forward_repeated and differs:
-        mine["fails"].append(f"check {label}: det run to run: {differs} differ from {ref_label} (out and lse repeat)")
+    if not inputs_repeated:
+        mine["notes"].append(f"check {label}: the route's inputs differ from {ref_label}'s: no det verdict")
     elif not forward_repeated:
-        why = "the route's inputs repeat" if inputs_repeated else "the route's inputs differ too"
-        mine["notes"].append(f"check {label}: out / lse differ from {ref_label} ({why}): no det run-to-run verdict")
+        mine["notes"].append(
+            f"check {label}: out / lse differ from {ref_label} (the route's inputs repeat): no det verdict"
+        )
+    elif differs:
+        mine["fails"].append(f"check {label}: det bits: {differs} differ from {ref_label} (inputs, out and lse repeat)")
 
 
 def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
@@ -1607,7 +1625,10 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
         if det:
             texts = [f"{w.category.__name__}: {w.message} ({Path(w.filename).name}:{w.lineno})" for w in caught]
             mine["det_warnings"][label] = texts
+            today = CAKE_ARMS[arm][0] == "today"
             for w, text in zip(caught, texts, strict=True):
+                if today and ORDER_NOTICE in str(w.message):  # recorded: this arm's order is the notice's case
+                    continue
                 if route.owns(w.filename) or "cake_fmha_det" in str(w.message):
                     mine["fails"].append(f"check {label}: the det module warned under the deterministic mode: {text}")
         bad = _finite(outs)
@@ -1620,7 +1641,7 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
             mine["order"] = {"late_query_path_nodes": late, "ok": late == []}
         if arm in ("kcp", "kcp_det") and arm not in route_fwd:
             route_fwd[arm] = fwd
-        inputs = {name: fwd[name] for name in ("q", "k", "v")}
+        inputs = {name: fwd[name] for name in ROUTE_INPUTS if fwd.get(name) is not None}
         if route.facade not in refs:
             refs[route.facade] = (label, outs, inputs)
             continue
@@ -1628,28 +1649,24 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
         tab = _compare(ref_outs, outs)
         mine["bits"][label] = tab
         mine["bits_reference"][label] = ref_label
-        if det and ref_label.partition("#")[0] == arm:  # the A/A repeat of the det module's first arm
-            repeated = all(_same_bits(ref_inputs[name], inputs[name]) for name in inputs)
+        if det:  # every det step: the A/A repeat (run to run) and the other arms (overlap and form invariance)
+            repeated = set(inputs) == set(ROUTE_INPUTS) == set(ref_inputs) and all(
+                _same_bits(ref_inputs[name], inputs[name]) for name in inputs
+            )
             _det_verdict(label, ref_label, tab, repeated, mine)
         del outs
     refs.clear()
     # the non-deterministic module: recorded only (no output carries a bit constraint; the judges below are the
     # accuracy verdict); a key that differs from sync but repeats in the A/A pair is noted as a schedule effect.  The
-    # det module: the other arms' differences from its first step are noted (its bits do not depend on overlap or
-    # the form)
+    # det module's steps have their verdicts above
     aa = mine["bits"].get("sync#1", {})
     for key, tab in mine["bits"].items():
-        det = row.arm_route(key.partition("#")[0]).mode == "det"
-        if det and key in mine["det_run_to_run"]:
+        if key in mine["det_run_to_run"]:
             continue
         for k, v in tab.items():
-            if v["bitwise"]:
+            if v["bitwise"] or k in NONDET_KEYS:
                 continue
-            if det:
-                mine["notes"].append(f"check {key}: {k} differs from the det module's {mine['bits_reference'][key]}")
-            elif k in NONDET_KEYS:
-                continue
-            elif key == "sync#1":
+            if key == "sync#1":
                 mine["notes"].append(f"A/A differs in {k} (run to run, not a schedule effect)")
             elif aa.get(k, {}).get("bitwise", False):
                 mine["notes"].append(f"check {key}: {k} differs from sync but is bitwise in the A/A repeat")
@@ -1922,11 +1939,11 @@ def _summary_lines(row: dict[str, Any], world: int) -> list[str]:
             for label, v in by_label.items():
                 pairs.setdefault(label, []).append(v)
         for label, found in pairs.items():
-            repeated = [v for v in found if v["attn_forward_repeated"]]
+            repeated = [v for v in found if v["route_inputs_repeated"] and v["attn_forward_repeated"]]
             differ = sum(1 for v in repeated if v["route_differs"])
             lines.append(
-                f"  det run to run {label} vs {found[0]['vs']}: "
-                f"out / lse repeat on {len(repeated)}/{len(found)} ranks; "
+                f"  det bits {label} vs {found[0]['vs']}: "
+                f"inputs, out / lse repeat on {len(repeated)}/{len(found)} ranks; "
                 f"route outputs differ on {differ} of those (a difference fails)"
             )
         if check.get("det_warnings"):

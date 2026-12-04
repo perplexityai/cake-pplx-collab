@@ -25,10 +25,11 @@ the deterministic single-rank backward), per case (contiguous and zigzag, ``kv_b
 (``tests/cake/test_helpers/cake_fmha_kcp_spawn.py``, worker ``"bits"``):
 
 * run to run: the same inputs twice with ``overlap=True`` and twice with ``overlap=False``, every output bit for bit;
-* the documented invariances, each against the first run: ``overlap`` off, the explicit entries (their FP32 ``dk`` /
-  ``dv`` rounded to the dtype of ``k`` / ``v``, as the autograd start rounds them), a non-reentrant checkpoint over
-  the start and the attention call (``"keep"`` cases; a checkpointed ``"regather"`` layer warns by design), and
-  ``rs_inflight=None`` with ``regather_depth=1``;
+  and two spawns of the worker (other processes): every run's outputs have the same SHA-256 in both;
+* the documented invariances, each against the first run: ``overlap`` off, the explicit entries with ``overlap`` on
+  and off (their FP32 ``dk`` / ``dv`` rounded to the dtype of ``k`` / ``v``, as the autograd start rounds them), a
+  non-reentrant checkpoint over the start and the attention call (``"keep"`` cases; a checkpointed ``"regather"``
+  layer warns by design), and ``rs_inflight=None`` with ``regather_depth=1``;
 * no run raises, no warning names the route or the deterministic mode, every output is finite.
 
 On the host with 2 gloo ranks and the exact fake steps: two spawns of the engine's deterministic-mode cases (the
@@ -125,20 +126,26 @@ def test_the_device_route_repeats_its_bits_under_deterministic_algorithms(world:
     if reason:
         pytest.skip(reason)
     prebuild_single_rank("det")
-    run = spawn("bits", world, {"mode": "det", "cases": DEVICE_CASES}, backend="nccl", timeout=1800.0)
-    assert not run.failures, "\n".join(run.failures)
+    runs = [
+        spawn("bits", world, {"mode": "det", "cases": DEVICE_CASES}, backend="nccl", timeout=1800.0) for _ in range(2)
+    ]
+    for run in runs:
+        assert not run.failures, "\n".join(run.failures)
     for case in DEVICE_CASES:
         name = case["name"]
         keep = case["kv_backward"] == "keep"
-        for rank, result in enumerate(run.results):
-            found = result[name]
-            assert all(error is None for error in found["errors"].values()), (name, rank, found["errors"])
-            for label, caught in found["warnings"].items():
-                assert _route_warnings(caught) == [], (name, rank, label, caught)
-            assert all(found["finite"].values()), (name, rank, found["finite"])
-            want = {f"{a}~{b}" for a, b in BITS_PAIRS if keep or "checkpoint" not in (a, b)}
-            assert set(found["pairs"]) == want, (name, rank, sorted(found["pairs"]))
-            for pair, counts in found["pairs"].items():
-                outputs = set(OUTPUTS) - ({"lse"} if "checkpoint" in pair else set())
-                assert set(counts) == outputs, (name, rank, pair, sorted(counts))
-                assert all(n == 0 for n in counts.values()), (name, rank, pair, counts)
+        for rank in range(world):
+            for found in (run.results[rank][name] for run in runs):
+                assert all(error is None for error in found["errors"].values()), (name, rank, found["errors"])
+                for label, caught in found["warnings"].items():
+                    assert _route_warnings(caught) == [], (name, rank, label, caught)
+                assert all(found["finite"].values()), (name, rank, found["finite"])
+                want = {f"{a}~{b}" for a, b in BITS_PAIRS if keep or "checkpoint" not in (a, b)}
+                assert set(found["pairs"]) == want, (name, rank, sorted(found["pairs"]))
+                for pair, counts in found["pairs"].items():
+                    outputs = set(OUTPUTS) - ({"lse"} if "checkpoint" in pair else set())
+                    assert set(counts) == outputs, (name, rank, pair, sorted(counts))
+                    assert all(n == 0 for n in counts.values()), (name, rank, pair, counts)
+            # run to run across processes: every run's outputs have the same bits in the second spawn
+            first, second = (run.results[rank][name]["digests"] for run in runs)
+            assert first == second, (name, rank, sorted(k for k in first if first[k] != second.get(k)))

@@ -69,8 +69,9 @@ installed cuDNN's).  The bits do not depend on ``overlap``, ``rs_inflight``, ``r
 values can differ in the last bits of ``dq``.  The bits may change between package versions and are not promised
 equal to the single-rank module's, across ``W``, layouts or piece counts.  Each rank's partial ``dk`` / ``dv``
 carries one BF16 rounding (the single-rank backward returns BF16).  Under ``torch.use_deterministic_algorithms(True)``
-no entry raises or warns (PyTorch then also fills each new ``torch.empty`` buffer; the route overwrites them before
-it reads them).
+no entry raises or warns.  On CUDA the route's buffers (the gathered pieces, the all-to-all buffers, the reduced rows
+and the outputs) are uninitialized memory that the route writes in full before it reads it, not ``torch.empty``
+results, so that mode does not fill them.
 
 Ordering.  The start creates the autograd node that waits the reduction (its backward); the attention node issues
 the reduction in its backward.  Autograd runs the ready node created last first, so the query path's backward

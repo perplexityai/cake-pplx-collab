@@ -116,7 +116,7 @@ The KCP (context-parallel) route of causal_conv1d uses the KCP context object th
 | Validated | NVIDIA GB300 (`sm_103a`), driver 580.159.03, CUDA 13.4.92, torch 2.14.1+cu130, apache-tvm-ffi 0.1.15 |
 | Supported by the code, not yet validated here | `sm_100a`, `sm_107a` |
 | fmha (single-rank modules), causal_conv1d, mhc, mhc_head, mok, rmsnorm | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
-| fmha nondet KCP module (`cake_fmha_nondet_train_kcp`) | Validated on NVIDIA GB300 (`sm_103a`) with up to 4 GPUs (64 ranks emulated on 4 GPUs in the benchmark); `sm_100a`, `sm_107a` and runs above 4 ranks pending |
+| fmha nondet KCP module (`cake_fmha_nondet_train_kcp`) | Validated on NVIDIA GB300 (`sm_103a`) with up to 4 GPUs (64 ranks emulated on 4 GPUs in the benchmark) on fmha 0.1.16's nondet single-rank kernels; re-validation at 0.3.0 (fmha 0.2.0's kernels), `sm_100a`, `sm_107a` and runs above 4 ranks pending |
 | fmha det KCP module (`cake_fmha_det_train_kcp`) | Validation pending on every architecture (new in fmha 0.3.0) |
 | engram_lookup | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
 | act_qdq | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
