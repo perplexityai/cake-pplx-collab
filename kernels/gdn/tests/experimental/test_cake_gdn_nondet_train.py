@@ -177,6 +177,26 @@ def _prep_forward(monkeypatch) -> None:
     monkeypatch.setattr(cake_chain, "FWD_SPLIT_ARCHS", ())
 
 
+# The switch values of the pv_tf32 section's route (cake_chain's walk, table and form switches of a backward whose final
+# state receives a gradient): every value-head group walks vn32 on every tape, on this package's tables and forms, and
+# the package tail's slots are zeroed.  The tests of that route's programs, forms, streams and launches run on it
+# (:func:`vn32_route`); the switch tests compare the other values against it.
+VN32_ROUTE = {
+    "PV_VN32_GROUPS": None,
+    "PV_VN32_U_FP32_GROUPS": (),
+    "PV_DHT_FORMS": False,
+    "PV_DHT_KEEP": frozenset(),
+    "TAIL_WS_ZERO": True,
+}
+
+
+@pytest.fixture
+def vn32_route(monkeypatch) -> None:
+    """Run a test on the switch values of :data:`VN32_ROUTE`."""
+    for name, value in VN32_ROUTE.items():
+        monkeypatch.setattr(cake_chain, name, value)
+
+
 def _run(inputs, seq_lens, *, route="host", initial_state=None, output_final_state=False, dht=None,
          use_qk_l2norm_in_kernel=True, leaves=None, sync=True, **pins):  # fmt: skip
     """Forward and backward through the package; returns the outputs and gradients (and the final state / its
@@ -1609,6 +1629,7 @@ def _pv_twins(arch: str, heads, beta_dtype, tail: str | None = None) -> dict[str
 @pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
 @pytest.mark.parametrize("lpt", [True, False], ids=["lpt", "caller-order"])
 @pytest.mark.parametrize("heads", sorted(STREAM_CASES), ids=["g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_two_streams_match_one_stream(
     heads, lpt, save_state, device, monkeypatch, record_property
 ) -> None:
@@ -1663,6 +1684,7 @@ SPLIT_R_PINS = {
 
 
 @pytest.mark.parametrize("lpt", [True, False], ids=["lpt", "caller-order"])
+@pytest.mark.usefixtures("vn32_route")
 def test_split_r_form_naive_tier_verdict(
     lpt, device, monkeypatch, record_property
 ) -> None:
@@ -3222,12 +3244,14 @@ def test_a_poisoned_tail_counter_breaks_dq_dk_a_poisoned_slot_does_not(
     # read through its misses) or break their contract, the counters stay nonzero, and o / dv / dg / dbeta (which the
     # counters do not gate) are judged.  Slots left at 64: every CTA overwrites its slot, so every output of the
     # poisoned call is judged (held to its contract, its verdict recorded).
-    # The clean call before the poison and the call after the counters are rebuilt are judged too
+    # The clean call before the poison and the call after the counters are rebuilt are judged too.  The slots are the
+    # zeroed ones, or the ones without a fill under TAIL_WS_ZERO off
     seq_lens, heads = TAIL_LAYOUT, (2, 4)
     key = (
         cake_chain._device_index(device),
         torch.cuda.current_stream(device).cuda_stream,
     )
+    slots = "tail_ws" if cake_chain.TAIL_WS_ZERO else "tail_rows"
     broken, breaks = TierJudge(), []
 
     def draw(j, s):
@@ -3240,7 +3264,7 @@ def test_a_poisoned_tail_counter_breaks_dq_dk_a_poisoned_slot_does_not(
             if poison == "counter":
                 buffers["tail_count"].view(torch.int32).fill_(heads[1] // heads[0])
             else:
-                buffers["tail_ws"].fill_(64.0)
+                buffers[slots].fill_(64.0)
             _poison_workspaces(device)
             bad = _run(inputs, seq_lens, streams=1, tail="tail")
             if poison == "counter":
@@ -3273,6 +3297,7 @@ def test_a_poisoned_tail_counter_breaks_dq_dk_a_poisoned_slot_does_not(
     "beta_dtype", [torch.bfloat16, torch.float32], ids=["bf16beta", "fp32beta"]
 )
 @pytest.mark.parametrize("heads", [(2, 4), (2, 6)], ids=["g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_split_pass2_on_dhu_tc2_and_the_register_pass2_naive_tier_verdict(
     heads, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -3316,6 +3341,7 @@ def test_split_pass2_on_dhu_tc2_and_the_register_pass2_naive_tier_verdict(
     "beta_dtype", [torch.bfloat16, torch.float32], ids=["bf16beta", "fp32beta"]
 )
 @pytest.mark.parametrize("heads", [(2, 4), (2, 6)], ids=["g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_split_pass2_on_dhu_tc2_dvl32_and_the_register_pass2_naive_tier_verdict(
     heads, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -3365,6 +3391,7 @@ def test_split_pass2_on_dhu_tc2_dvl32_and_the_register_pass2_naive_tier_verdict(
     "beta_dtype", [torch.bfloat16, torch.float32], ids=["bf16beta", "fp32beta"]
 )
 @pytest.mark.parametrize("route", ["host", "device"])
+@pytest.mark.usefixtures("vn32_route")
 def test_group_of_three_tail_and_the_unfused_tails_naive_tier_verdict(
     route, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -4459,12 +4486,13 @@ def test_concurrent_caller_streams(device, record_property) -> None:
         return entries
 
     _judge(record_property, 239, draw)
-    # each caller stream took its own tail workspace (chosen at the launch), and left it zero
+    # each caller stream took its own tail workspace (chosen at the launch: zeroed slots, or slots without a fill under
+    # TAIL_WS_ZERO off), and left its counters zero
     index = cake_chain._device_index(device)
     keys = [(index, stream.cuda_stream) for stream in streams]
-    assert len(
-        {cake_chain._POOLED.zeroed[key]["tail_ws"].data_ptr() for key in keys}
-    ) == len(keys)
+    slots = "tail_ws" if cake_chain.TAIL_WS_ZERO else "tail_rows"
+    owned = {cake_chain._POOLED.zeroed[key][slots].data_ptr() for key in keys}
+    assert len(owned) == len(keys)
     _assert_tail_counters_zero()
 
 
@@ -5497,6 +5525,7 @@ def _assert_pv_split_route(stages, twins: dict[str, str], arch: str) -> None:
         "lpt-h0-dht-piece-chain",
     ],
 )
+@pytest.mark.usefixtures("vn32_route")
 def test_adjoint_split_matches_the_fp64_recurrence_and_the_serial_walk(
     lpt, states, chain, device, monkeypatch, record_property
 ) -> None:
@@ -5581,6 +5610,7 @@ def test_adjoint_split_matches_the_fp64_recurrence_and_the_serial_walk(
     _judge(record_property, 7007, draw)
 
 
+@pytest.mark.usefixtures("vn32_route")
 def test_adjoint_split_end_adjoints_naive_tier_verdict(
     device, monkeypatch, record_property
 ) -> None:
@@ -5686,6 +5716,7 @@ def test_adjoint_split_one_wave_tables() -> None:
     [(True, True), (False, False)],
     ids=["lpt-h0-dht", "caller-order-no-states"],
 )
+@pytest.mark.usefixtures("vn32_route")
 def test_adjoint_split_one_wave_naive_tier_verdict(
     lpt, states, device, monkeypatch, record_property
 ) -> None:
@@ -5768,6 +5799,7 @@ def _one_wave_table_device(monkeypatch, device, *, listed: bool = True) -> str:
     return arch
 
 
+@pytest.mark.usefixtures("vn32_route")
 def test_one_wave_table_route_on_a_one_stream_row(
     device, monkeypatch, record_property
 ) -> None:
@@ -7824,6 +7856,7 @@ def test_m_share_plan_follows_the_rule(device, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_m_share_matches_the_fp64_recurrence(
     case, device, monkeypatch, record_property
 ) -> None:
@@ -7887,6 +7920,7 @@ def test_m_share_matches_the_fp64_recurrence(
 
 @pytest.mark.parametrize("states", [False, True], ids=["no-states", "h0-dht"])
 @pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_m_share_and_the_summary_naive_tier_verdict(
     case, states, device, monkeypatch, record_property
 ) -> None:
@@ -10234,6 +10268,7 @@ def test_grads_of_fills_the_zeros_of_autograd_and_reads_the_final_state_grad() -
 
 
 @pytest.mark.parametrize("case", ["g1", "g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_pv_tf32_runs_only_for_a_final_state_gradient(
     case, device, monkeypatch
 ) -> None:
@@ -10273,6 +10308,7 @@ def test_pv_tf32_runs_only_for_a_final_state_gradient(
             assert not twins & {e[0] for e in launched[True]}, kind
 
 
+@pytest.mark.usefixtures("vn32_route")
 def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
     # PV_TF32 on, BWD_PLAN on: every call kind on one layout, interleaved in two orders from empty plan caches, makes
     # the launches of the kind's first call; a call with a final-state gradient neither records nor replays a backward
@@ -10521,6 +10557,7 @@ def _lo_route(m, device, heads, route) -> str:
 
 
 @pytest.mark.parametrize("case", sorted(LO_PAIR_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_dv_lo_rides_every_launch_of_the_dv2_tape(case, device, monkeypatch) -> None:
     # A call with a final-state gradient: the launches that write the dv2 tape (the pv_tf32 scan, or every walk of the
     # one-wave split) and the tail that reads it take one BF16 tensor of dv2's shape as dv2_lo (not dv2 itself), the
@@ -10601,6 +10638,7 @@ MODES_LO_HEADS = {"g1": (2, 2), "g2": SPLIT_HEADS, "g3": (2, 6), "g4": (1, 4)}
     "beta_dtype", [torch.float32, torch.bfloat16], ids=["fp32beta", "bf16beta"]
 )
 @pytest.mark.parametrize("group", sorted(MODES_LO_HEADS))
+@pytest.mark.usefixtures("vn32_route")
 def test_modes_dv_lo_route_naive_tier_verdict(
     group, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -10665,9 +10703,9 @@ def test_pv_tf32_stages_fall_back_to_the_other_programs(monkeypatch) -> None:
 # layout (cake_chain._dht_form): the tables of dht_plans, the serial tcgen05 scan or the split pass 2 on it after
 # the segment maps (ADJOINT_MAP_STAGE, or ADJOINT_MAP_SPLIT_STAGE on a one-wave grid) or the fused pre-scan.  A call of
 # a group of PV_VN32_U_FP32_GROUPS on a tape whose u is BF16 walks PV_VTAPE_SCAN on its own table and form
-# (cake_chain.pv_dht_walk).  The switches' values in the package keep every call on its route; TAIL_WS_ZERO off makes
-# the package tail's slots without a fill.  The layouts: the timed lines, (H, HV) and tokens per sequence (the beta
-# dtype enters no table).
+# (cake_chain.pv_dht_walk).  The package's values take these routes (a group of two keeps vn32 on a tape with FP32 u)
+# with TAIL_WS_ZERO off (the package tail's slots without a fill); VN32_ROUTE keeps every call on its route.  The
+# layouts: the timed lines, (H, HV) and tokens per sequence (the beta dtype enters no table).
 DHT_LINES = {
     "L3": ((2, 6), (131071, 87531, 43385)),
     "L2": ((2, 6), (128147, 131027)),
@@ -10692,12 +10730,21 @@ def _det_registry():
     )
 
 
-def test_the_switches_keep_every_call_on_its_route() -> None:
-    # the package's values: every group walks vn32 on every tape, no layout takes the deterministic package's table,
-    # the tail's slots are zeroed
-    assert cake_chain.PV_VN32_GROUPS is None and cake_chain.PV_DHT_FORMS is False
-    assert cake_chain.PV_DHT_KEEP == frozenset() and cake_chain.TAIL_WS_ZERO is True
-    assert cake_chain.PV_VN32_U_FP32_GROUPS == ()
+def test_the_package_values_of_the_switches() -> None:
+    # the package's values: a group of two walks vn32 on a tape with FP32 u and the vtape walk on its own table and
+    # form on a tape with BF16 u, every other group the vtape walk on the deterministic package's table and form on
+    # either tape, no layout keeps its route, the tail's slots take no fill; each value but the kept layouts differs
+    # from VN32_ROUTE's
+    assert cake_chain.PV_VN32_GROUPS == (2,)
+    assert cake_chain.PV_VN32_U_FP32_GROUPS == (2,)
+    assert cake_chain.PV_DHT_FORMS is True and cake_chain.TAIL_WS_ZERO is False
+    assert cake_chain.PV_DHT_KEEP == frozenset()
+    for name, value in VN32_ROUTE.items():
+        assert (getattr(cake_chain, name) == value) == (name == "PV_DHT_KEEP"), name
+    walk = cake_chain.pv_dht_walk
+    assert walk(2, True) is None and walk(2, False) == "vtape"
+    for group in (1, 3, 4, 16):
+        assert walk(group, True) == walk(group, False) == "vtape_form", group
     assert cake_chain.PV_VTAPE_SCAN == "dhu_tc2_dvl32_pv_tf32_vtape"
     assert cake_chain.ADJOINT_MAP_SPLIT_STAGE == "dhu_tc2_dvl32_gm2"
     assert cake_chain.ADJOINT_MAP_STAGE == "dhu_tc2_dvl32_gm"
@@ -10782,8 +10829,10 @@ def test_the_final_state_gradient_table_and_form_are_the_deterministic_packages(
     # dht_plans gives the deterministic package's adjoint table (host_plans, with its bwd_tc); _dht_form takes that
     # table's scan, pass 2 and segment maps where the deterministic package's backward runs its tcgen05 walk there
     # (and the pv_tf32 split route serves a split table), and keeps the call's route elsewhere; PV_DHT_KEEP keeps it
-    # for a listed layout; the key tells the timed layouts apart
+    # for a listed layout (none listed here: the package's list is a choice of times); the key tells the timed layouts
+    # apart
     arch, sm_count = _device_class(monkeypatch, name)
+    monkeypatch.setattr(cake_chain, "PV_DHT_KEEP", frozenset())
     _det_jit, det_chain = _det_registry()
     props = (sm_count, 232448, 10)
     monkeypatch.setattr(det_chain, "_device_props", lambda _index: props)
@@ -10908,14 +10957,14 @@ def test_the_unfilled_rows_are_made_without_a_fill(monkeypatch) -> None:
 
 
 def test_the_walk_follows_the_group_and_the_tapes_u(monkeypatch) -> None:
-    # no device: under the package's values every group walks vn32 on either tape; PV_VN32_U_FP32_GROUPS = (2,) gives a
-    # group of two the vtape walk on its own route on a tape whose u is BF16 and keeps vn32 where the tape's u is FP32,
-    # alone and beside PV_VN32_GROUPS = (2,) with PV_DHT_FORMS on; every other group walks as it does without it, and a
-    # group outside PV_VN32_GROUPS takes the vtape walk and the dht form on either tape
+    # no device: under VN32_ROUTE every group walks vn32 on either tape; PV_VN32_U_FP32_GROUPS = (2,) gives a group of
+    # two the vtape walk on its own route on a tape whose u is BF16 and keeps vn32 where the tape's u is FP32, alone and
+    # beside PV_VN32_GROUPS = (2,) with PV_DHT_FORMS on; every other group walks as it does without it, and a group
+    # outside PV_VN32_GROUPS takes the vtape walk and the dht form on either tape
     walk = cake_chain.pv_dht_walk
     groups, tapes = (1, 2, 3, 4, 8, 16), (False, True)
-    assert {walk(g, u) for g in groups for u in tapes} == {None}
-    for values in ({}, {"PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True}):
+    form = {**VN32_ROUTE, "PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True}
+    for values in (VN32_ROUTE, form):
         got = {}
         for u_groups in ((), (2,)):
             with monkeypatch.context() as m:
@@ -10923,7 +10972,7 @@ def test_the_walk_follows_the_group_and_the_tapes_u(monkeypatch) -> None:
                     m.setattr(cake_chain, attr, value)
                 m.setattr(cake_chain, "PV_VN32_U_FP32_GROUPS", u_groups)
                 got[u_groups] = {(g, u): walk(g, u) for g in groups for u in tapes}
-        other = "vtape_form" if values else None
+        other = None if values["PV_VN32_GROUPS"] is None else "vtape_form"
         for (g, u), off in got[()].items():
             on = got[(2,)][g, u]
             if g == 2:
@@ -11022,7 +11071,7 @@ DHT_ROUTE_CASES = {
 def test_the_vtape_walk_and_the_det_form_follow_their_switches(
     case, device, monkeypatch
 ) -> None:
-    # Each call kind on one draw (BWD_PLAN off), the package's switch values against PV_VN32_GROUPS = (2,) ("vtape")
+    # Each call kind on one draw (BWD_PLAN off), the values of VN32_ROUTE against PV_VN32_GROUPS = (2,) ("vtape")
     # and with PV_DHT_FORMS on ("form"): a call without a final-state gradient, and any call of a group of two, keeps
     # its launches; a call of another group with one launches the vtape walk in place of the pv_tf32 scan and no vn32
     # ("vtape": every other launch kept), and under "form" the vtape walk, the default route's pv_tf32 tails and no
@@ -11037,9 +11086,9 @@ def test_the_vtape_walk_and_the_det_form_follow_their_switches(
     monkeypatch.setattr(cake_chain, "BWD_PLAN", False)
     log = _logged_launches(monkeypatch)
     settings = {
-        "default": {},
-        "vtape": {"PV_VN32_GROUPS": (2,)},
-        "form": {"PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True},
+        "default": VN32_ROUTE,
+        "vtape": {**VN32_ROUTE, "PV_VN32_GROUPS": (2,)},
+        "form": {**VN32_ROUTE, "PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True},
     }
     pv_scan = cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]
     tails = set(cake_chain.PV_TF32_TAILS.values())
@@ -11077,7 +11126,7 @@ def test_a_group_of_two_walks_vtape_on_a_bf16_u_tape(
 ) -> None:
     # Each call kind on one draw (BWD_PLAN off; VTAPE_ROUTE_PINS; the state saved on the tape or rebuilt) of a
     # value-head group of two, on the tape of the forward on the WY stage's A (u in FP32) and on the prep forward's (u
-    # rounded to BF16), the package's switch values against PV_VN32_U_FP32_GROUPS = (2,) ("bf16u") and that beside
+    # rounded to BF16), the values of VN32_ROUTE against PV_VN32_U_FP32_GROUPS = (2,) ("bf16u") and that beside
     # PV_VN32_GROUPS = (2,) with PV_DHT_FORMS on ("form"): a call without a final-state gradient, and every call on the
     # FP32-u tape, keeps its launches; each call with one on the BF16-u tape ("dht", "h0-dht") launches the vtape walk
     # in place of the pv_tf32 scan and no vn32, every other launch kept (its own table and form, its pv_tf32 cluster
@@ -11101,14 +11150,15 @@ def test_a_group_of_two_walks_vtape_on_a_bf16_u_tape(
 
     monkeypatch.setattr(cake_chain, "_dht_form", counted)
     settings = {
-        "default": {},
-        "bf16u": {"PV_VN32_U_FP32_GROUPS": (2,)},
+        "default": VN32_ROUTE,
+        "bf16u": {**VN32_ROUTE, "PV_VN32_U_FP32_GROUPS": (2,)},
         "form": {
+            **VN32_ROUTE,
             "PV_VN32_GROUPS": (2,),
             "PV_VN32_U_FP32_GROUPS": (2,),
             "PV_DHT_FORMS": True,
         },
-        "dht_form": {"PV_VN32_GROUPS": (), "PV_DHT_FORMS": True},
+        "dht_form": {**VN32_ROUTE, "PV_VN32_GROUPS": (), "PV_DHT_FORMS": True},
     }
     pv_scan = cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]
     pins = {**VTAPE_ROUTE_PINS, "save_state": save_state}

@@ -1171,7 +1171,7 @@ def finalize_stage(
 # tile writes in that launch before it takes its ticket: every output keeps its bits.  The counters stay zeroed.
 TAIL_TILE_FLOATS = 2 * CHUNK * HEAD_DIM
 TAIL_WORKSPACE_TILES = 4096
-TAIL_WS_ZERO: bool = True
+TAIL_WS_ZERO: bool = False
 # The cluster tail the rule takes per architecture and value-head group; every other group takes the package tail at
 # every size, so dq / dk round once in every form the rule takes.  The cluster tails exchange the group's FP32 dq / dk
 # partials over distributed shared memory, so dq / dk round once, as the package tail's (the same bits).  B200 kernel
@@ -6788,9 +6788,14 @@ def _host_plans(
 # the table and form of a backward whose final state receives a gradient
 # --------------------------------------------------------------------------- #
 # A backward whose final state receives a gradient runs the pv_tf32 programs where its route has them (the pv_tf32
-# section).  Five switches choose that call's walk, table and form; their values here keep every call on the route of
-# the pv_tf32 section (the planner's table, this package's forms, the walk that reads vn32).  :func:`pv_dht_walk` gives
-# the walk of a call from its value-head group and its tape's u.
+# section).  Five switches choose that call's walk, table and form.  Their values here: a call of a value-head group
+# other than two walks ``PV_VTAPE_SCAN`` on the deterministic package's table and form of its layout; a call of a group
+# of two reads vn32 on a tape that keeps u in FP32 and walks ``PV_VTAPE_SCAN`` on its own table and form on a tape with
+# BF16 u (each where the paragraphs below allow); no layout keeps its route; the tail's slots take no fill
+# (``TAIL_WS_ZERO``).  ``PV_VN32_GROUPS = None``, ``PV_VN32_U_FP32_GROUPS = ()``, ``PV_DHT_FORMS = False`` and
+# ``TAIL_WS_ZERO = True`` keep every call on the route of the pv_tf32 section (the planner's table, this package's
+# forms, the walk that reads vn32) with zeroed slots.  :func:`pv_dht_walk` gives the walk of a call from its value-head
+# group and its tape's u.
 #
 # ``PV_VN32_GROUPS``: the value-head groups (HV / H) whose pv_tf32 walk reads vn32, the FP32 rebuild of v_new
 # (``None``: every group); a group also in ``PV_VN32_U_FP32_GROUPS`` reads it on a tape with FP32 u only (below).  A
@@ -6827,10 +6832,10 @@ def _host_plans(
 # tests.  ``()``: every group of ``PV_VN32_GROUPS`` reads vn32 on every tape.
 #
 # ``TAIL_WS_ZERO`` (the package tail's workspace, :class:`Workspaces`) is the fifth.
-PV_VN32_GROUPS: tuple[int, ...] | None = None
-PV_VN32_U_FP32_GROUPS: tuple[int, ...] = ()
+PV_VN32_GROUPS: tuple[int, ...] | None = (2,)
+PV_VN32_U_FP32_GROUPS: tuple[int, ...] = (2,)
 PV_VTAPE_SCAN = "dhu_tc2_dvl32_pv_tf32_vtape"
-PV_DHT_FORMS: bool = False
+PV_DHT_FORMS: bool = True
 PV_DHT_KEEP: frozenset[tuple] = frozenset()
 # The segment maps of a split pass 2 on dhu_tc2_dvl32 (the deterministic package's rule and switches): a split plan of a
 # value-head group of three whose pass 2 runs on ``dhu_tc2_dvl32`` forms the segment maps the stitch composes with
