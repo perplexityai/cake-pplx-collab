@@ -127,9 +127,9 @@ each).  Each buffer is written before it is read and the postprocess leaves
 every arrival word at 0, so one ``dq_arrive`` serves one call in flight at a
 time.  S (:func:`planes_split`) and W (16 columns for one query tile, else
 32) come from the shape and the architecture only, never from the SM count.
-The three records launch only through the variant's host sequence.  Only
-``sm_103a`` has pieces, measured on GB300; the records ship for the three
-architectures.
+The three records launch only through the variant's host sequence.  The
+pieces of the three architectures are measured on GB200 (``sm_100a``), GB300
+(``sm_103a``) and VR200 (``sm_107a``).
 
 The accumulator postprocess (``bwd_post``, ``bwd_post_hd64``,
 ``bwd_post_pair``) and the one-launch backward run in one fixed order in the
@@ -1176,12 +1176,23 @@ DD_SMALL = 64 * 2**20
 # Architecture -> the most CTAs of the main grid ``(Skv / 128, H, B * S)`` of a call split along the queries, for at
 # most ``DD_SMALL`` bytes of planes and for more, or None (no planes region there).  Constants of the architecture,
 # never the SM count of the device.
-DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": None, "sm_103a": (144, 128), "sm_107a": None}
+DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": (136, 128), "sm_103a": (144, 128), "sm_107a": (192, 176)}
 # Architecture -> the pieces of the planes region, or None (no call takes the route): each ``(bh_lo, bh_hi, sq_lo,
-# sq_hi, skv_lo, skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``.  The ``sm_103a`` pieces are measured on
-# GB300; the other architectures have none yet.  The pieces may overlap, and their order does not change the route.
+# sq_hi, skv_lo, skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``, measured on GB200 (``sm_100a``),
+# GB300 (``sm_103a``) and VR200 (``sm_107a``).  The pieces may overlap, and their order does not change the route.
 DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
-    "sm_100a": None,
+    "sm_100a": (
+        (1, 16, 128, 512, 8192, 16384),
+        (1, 4, 4096, 16384, 1792, 4096),
+        (1, 16, 256, 512, 4096, 4096),
+        (1, 8, 8192, 16384, 3072, 16384),
+        (8, 8, 4096, 16384, 1792, 2048),
+        (8, 8, 4096, 4096, 2304, 4096),
+        (1, 2, 128, 128, 4096, 4096),
+        (1, 2, 4096, 4096, 8192, 8192),
+        (8, 16, 128, 128, 4096, 4096),
+        (4, 4, 4096, 4096, 8192, 8192),
+    ),
     "sm_103a": (
         (1, 2, 4096, 16384, 1792, 16384),
         (1, 8, 4096, 16384, 1792, 2304),
@@ -1189,7 +1200,20 @@ DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
         (6, 6, 4096, 16384, 1792, 8192),
         (4, 16, 128, 128, 4096, 14592),
     ),
-    "sm_107a": None,
+    "sm_107a": (
+        (1, 16, 256, 512, 4096, 16384),
+        (1, 8, 8192, 16384, 1792, 16384),
+        (1, 16, 128, 128, 4096, 9728),
+        (1, 9, 2048, 4096, 1792, 2048),
+        (1, 16, 128, 128, 14592, 16384),
+        (1, 2, 4096, 4096, 2304, 8192),
+        (3, 8, 4096, 4096, 8192, 8192),
+        (4, 4, 4096, 4096, 3072, 4096),
+        (8, 8, 4096, 4096, 2304, 3072),
+        (1, 2, 128, 128, 13568, 13568),
+        (8, 16, 128, 128, 13568, 13568),
+        (3, 3, 4096, 4096, 2304, 2304),
+    ),
 }
 # The ``q_split`` values of the planes route's main kernel beyond 1, the largest first.
 PLANES_SPLITS = (8, 4, 2)

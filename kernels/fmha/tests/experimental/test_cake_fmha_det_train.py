@@ -28,9 +28,9 @@ call that both packages route to a one-launch record takes the same record in bo
 launchers' positional launch of every record (the FFI arguments and grid), the build manifest, and no environment read.
 The planes route without a device: its records (the PDL postprocess records among them) and variants, its rule
 (``planes_variant`` and ``planes_split`` over ``DD_REGION``, ``DD_CTAS`` and the workspace cap) on a grid of calls,
-on the calls measured on GB300 and next to the bounds of its ``sm_103a`` region, and the backward with meta operands:
-the planes route read before the one-launch route and without the SM count, and the workspace it passes to
-``run_with_workspace``.
+on the calls measured on GB200, GB300 and VR200, next to the bounds of the region of each architecture and at the
+CTA caps of ``DD_CTAS``, and the backward with meta operands: the planes route read before the one-launch route and
+without the SM count, and the workspace it passes to ``run_with_workspace``.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route, and on the shipped route of calls that take the longest-walk-first records
@@ -42,9 +42,10 @@ CUDA-graph replay, under ``torch.use_deterministic_algorithms(True)``, with the 
 with one caller-owned turn workspace reused (it reads 0 after every call), and while another stream keeps the GPU
 busy; calls with more (head, batch) pairs or key blocks than SMs finish within a process timeout.  Each of the five
 planes variants, forced on small calls (one key pair, query ranges of unequal lengths, two batches of three heads,
-one query tile): the naive BF16 tier and the same bits over twenty calls; on a side stream, in a CUDA-graph replay,
-under ``torch.use_deterministic_algorithms(True)`` and through ``run_with_workspace`` on a poisoned workspace whose
-arrival words read the pair count after every call, the bits of ``run``.
+one query tile), and the shipped planes route of small calls measured on GB200, GB300 and VR200: the naive BF16 tier
+and the same bits over twenty calls; on a side stream, in a CUDA-graph replay, under
+``torch.use_deterministic_algorithms(True)`` and through ``run_with_workspace`` on a poisoned workspace whose arrival
+words read the pair count after every call, the bits of ``run``.
 
 The suite names its package once, through the shared alias helper, and imports nothing else from ``cake_pplx``.
 """
@@ -813,7 +814,18 @@ def test_the_longest_walk_first_record_serves_its_pieces_outside_the_region(monk
 
 # The shipped tables of the planes route: ``DD_REGION`` and ``DD_CTAS`` must be these.
 SHIPPED_DD_REGION = {
-    "sm_100a": None,
+    "sm_100a": (
+        (1, 16, 128, 512, 8192, 16384),
+        (1, 4, 4096, 16384, 1792, 4096),
+        (1, 16, 256, 512, 4096, 4096),
+        (1, 8, 8192, 16384, 3072, 16384),
+        (8, 8, 4096, 16384, 1792, 2048),
+        (8, 8, 4096, 4096, 2304, 4096),
+        (1, 2, 128, 128, 4096, 4096),
+        (1, 2, 4096, 4096, 8192, 8192),
+        (8, 16, 128, 128, 4096, 4096),
+        (4, 4, 4096, 4096, 8192, 8192),
+    ),
     "sm_103a": (
         (1, 2, 4096, 16384, 1792, 16384),
         (1, 8, 4096, 16384, 1792, 2304),
@@ -821,9 +833,22 @@ SHIPPED_DD_REGION = {
         (6, 6, 4096, 16384, 1792, 8192),
         (4, 16, 128, 128, 4096, 14592),
     ),
-    "sm_107a": None,
+    "sm_107a": (
+        (1, 16, 256, 512, 4096, 16384),
+        (1, 8, 8192, 16384, 1792, 16384),
+        (1, 16, 128, 128, 4096, 9728),
+        (1, 9, 2048, 4096, 1792, 2048),
+        (1, 16, 128, 128, 14592, 16384),
+        (1, 2, 4096, 4096, 2304, 8192),
+        (3, 8, 4096, 4096, 8192, 8192),
+        (4, 4, 4096, 4096, 3072, 4096),
+        (8, 8, 4096, 4096, 2304, 3072),
+        (1, 2, 128, 128, 13568, 13568),
+        (8, 16, 128, 128, 13568, 13568),
+        (3, 3, 4096, 4096, 2304, 2304),
+    ),
 }
-SHIPPED_DD_CTAS = {"sm_100a": None, "sm_103a": (144, 128), "sm_107a": None}
+SHIPPED_DD_CTAS = {"sm_100a": (136, 128), "sm_103a": (144, 128), "sm_107a": (192, 176)}
 
 # Calls measured on GB300 (sm_103a) that take the planes route, and the q_split S and fold slice width W the route
 # gives each: (B, H, Sq, Skv, S, W).
@@ -918,6 +943,592 @@ SM103A_NOT_PLANES: tuple[tuple[int, int, int, int, int, bool], ...] = (
     (1, 6, 4096, 8448, 128, False),  # B * H 6 one key pair above the B * H 6 piece
     (1, 6, 4096, 10752, 128, False),  # B * H 6 near the cap, above the B * H 6 piece
 )
+# Calls measured on GB200 (sm_100a) that take the planes route, and the q_split S and fold slice width W the route
+# gives each: (B, H, Sq, Skv, S, W).  The planes route is faster than the route the call takes without it in every
+# paired round, CUDA graphs and eager.
+SM100A_PLANES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (1, 1, 128, 4096, 1, 16),
+    (1, 1, 128, 8192, 1, 16),
+    (1, 1, 128, 9728, 1, 16),
+    (1, 1, 128, 13568, 1, 16),
+    (1, 1, 128, 14592, 1, 16),
+    (1, 1, 128, 16384, 1, 16),
+    (1, 1, 256, 4096, 1, 32),
+    (1, 1, 256, 8192, 1, 32),
+    (1, 1, 256, 9728, 1, 32),
+    (1, 1, 256, 13568, 1, 32),
+    (1, 1, 256, 14592, 1, 32),
+    (1, 1, 256, 16384, 1, 32),
+    (1, 1, 512, 4096, 1, 32),
+    (1, 1, 512, 8192, 1, 32),
+    (1, 1, 512, 9728, 1, 32),
+    (1, 1, 512, 13568, 1, 32),
+    (1, 1, 512, 14592, 1, 32),
+    (1, 1, 512, 16384, 1, 32),
+    (1, 1, 4096, 1792, 8, 32),
+    (1, 1, 4096, 2048, 8, 32),
+    (1, 1, 4096, 2304, 4, 32),
+    (1, 1, 4096, 3072, 4, 32),
+    (1, 1, 4096, 4096, 4, 32),
+    (1, 1, 4096, 8192, 2, 32),
+    (1, 1, 8192, 1792, 8, 32),
+    (1, 1, 8192, 2048, 8, 32),
+    (1, 1, 8192, 2304, 4, 32),
+    (1, 1, 8192, 3072, 4, 32),
+    (1, 1, 8192, 3840, 4, 32),
+    (1, 1, 8192, 4096, 4, 32),
+    (1, 1, 8192, 8192, 2, 32),
+    (1, 1, 16384, 1792, 8, 32),
+    (1, 1, 16384, 2048, 8, 32),
+    (1, 1, 16384, 2304, 4, 32),
+    (1, 1, 16384, 3072, 4, 32),
+    (1, 1, 16384, 4096, 4, 32),
+    (1, 1, 16384, 8192, 2, 32),
+    (1, 1, 16384, 16384, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 2, 128, 4096, 1, 16),
+    (1, 2, 128, 8192, 1, 16),
+    (1, 2, 128, 9728, 1, 16),
+    (1, 2, 128, 13568, 1, 16),
+    (1, 2, 128, 14592, 1, 16),
+    (1, 2, 128, 16384, 1, 16),
+    (1, 2, 256, 4096, 1, 32),
+    (1, 2, 256, 8192, 1, 32),
+    (1, 2, 256, 9728, 1, 32),
+    (1, 2, 256, 13568, 1, 32),
+    (1, 2, 256, 14592, 1, 32),
+    (1, 2, 256, 16384, 1, 32),
+    (1, 2, 512, 4096, 1, 32),
+    (1, 2, 512, 8192, 1, 32),
+    (1, 2, 512, 9728, 1, 32),
+    (1, 2, 512, 13568, 1, 32),
+    (1, 2, 512, 14592, 1, 32),
+    (1, 2, 512, 16384, 1, 32),
+    (1, 2, 4096, 1792, 4, 32),
+    (1, 2, 4096, 2048, 4, 32),
+    (1, 2, 4096, 2304, 2, 32),
+    (1, 2, 4096, 3072, 2, 32),
+    (1, 2, 4096, 4096, 2, 32),
+    (1, 2, 4096, 8192, 1, 32),
+    (1, 2, 8192, 1792, 4, 32),
+    (1, 2, 8192, 2048, 4, 32),
+    (1, 2, 8192, 2304, 2, 32),
+    (1, 2, 8192, 3072, 2, 32),
+    (1, 2, 8192, 4096, 2, 32),
+    (1, 2, 8192, 8192, 1, 32),
+    (1, 2, 16384, 1792, 4, 32),
+    (1, 2, 16384, 2048, 4, 32),
+    (1, 2, 16384, 2304, 2, 32),
+    (1, 2, 16384, 3072, 2, 32),
+    (1, 2, 16384, 4096, 2, 32),
+    (1, 2, 16384, 8192, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 3, 4096, 1792, 2, 32),
+    (1, 3, 4096, 2048, 2, 32),
+    (1, 3, 4096, 2304, 2, 32),
+    (1, 3, 4096, 3072, 1, 32),
+    (1, 3, 4096, 4096, 1, 32),
+    (1, 3, 8192, 1792, 2, 32),
+    (1, 3, 8192, 2048, 2, 32),
+    (1, 3, 8192, 2304, 2, 32),
+    (1, 3, 8192, 3072, 1, 32),
+    (1, 3, 8192, 4096, 1, 32),
+    (1, 3, 8192, 8192, 1, 32),
+    (1, 3, 16384, 1792, 2, 32),
+    (1, 3, 16384, 2048, 2, 32),
+    (1, 3, 16384, 2304, 2, 32),
+    (1, 3, 16384, 3072, 1, 32),
+    (1, 3, 16384, 4096, 1, 32),
+    (1, 4, 128, 8192, 1, 16),
+    (1, 4, 128, 9728, 1, 16),
+    (1, 4, 128, 13568, 1, 16),
+    (1, 4, 128, 14592, 1, 16),
+    (1, 4, 128, 16384, 1, 16),
+    (1, 4, 256, 4096, 1, 32),
+    (1, 4, 256, 8192, 1, 32),
+    (1, 4, 256, 9728, 1, 32),
+    (1, 4, 256, 13568, 1, 32),
+    (1, 4, 256, 14592, 1, 32),
+    (1, 4, 256, 16384, 1, 32),
+    (1, 4, 512, 4096, 1, 32),
+    (1, 4, 512, 8192, 1, 32),
+    (1, 4, 512, 9728, 1, 32),
+    (1, 4, 512, 13568, 1, 32),
+    (1, 4, 512, 14592, 1, 32),
+    (1, 4, 512, 16384, 1, 32),
+    (1, 4, 4096, 1792, 2, 32),
+    (1, 4, 4096, 2048, 2, 32),
+    (1, 4, 4096, 2304, 1, 32),
+    (1, 4, 4096, 3072, 1, 32),
+    (1, 4, 4096, 4096, 1, 32),
+    (1, 4, 4096, 8192, 1, 32),
+    (1, 4, 8192, 1792, 2, 32),
+    (1, 4, 8192, 2048, 2, 32),
+    (1, 4, 8192, 2304, 1, 32),
+    (1, 4, 8192, 3072, 1, 32),
+    (1, 4, 8192, 4096, 1, 32),
+    (1, 4, 8192, 8192, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 4, 16384, 1792, 2, 32),
+    (1, 4, 16384, 2048, 2, 32),
+    (1, 4, 16384, 2304, 1, 32),
+    (1, 4, 16384, 3072, 1, 32),
+    (1, 4, 16384, 4096, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 8, 128, 4096, 1, 16),
+    (1, 8, 128, 8192, 1, 16),
+    (1, 8, 128, 9728, 1, 16),
+    (1, 8, 128, 13568, 1, 16),
+    (1, 8, 128, 14592, 1, 16),
+    (1, 8, 128, 16384, 1, 16),
+    (1, 8, 256, 4096, 1, 32),
+    (1, 8, 256, 8192, 1, 32),
+    (1, 8, 256, 9728, 1, 32),
+    (1, 8, 256, 13568, 1, 32),
+    (1, 8, 256, 14592, 1, 32),
+    (1, 8, 256, 16384, 1, 32),
+    (1, 8, 512, 4096, 1, 32),
+    (1, 8, 512, 8192, 1, 32),
+    (1, 8, 512, 9728, 1, 32),
+    (1, 8, 512, 13568, 1, 32),
+    (1, 8, 512, 14592, 1, 32),
+    (1, 8, 512, 16384, 1, 32),
+    (1, 8, 4096, 1792, 1, 32),
+    (1, 8, 4096, 2048, 1, 32),
+    (1, 8, 4096, 2304, 1, 32),
+    (1, 8, 4096, 3072, 1, 32),
+    (1, 8, 4096, 4096, 1, 32),
+    (1, 8, 8192, 1792, 1, 32),
+    (1, 8, 8192, 2048, 1, 32),
+    (1, 8, 8192, 3072, 1, 32),
+    (1, 8, 8192, 4096, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 8, 16384, 1792, 1, 32),
+    (1, 8, 16384, 2048, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 16, 128, 4096, 1, 16),
+    (1, 16, 128, 8192, 1, 16),
+    (1, 16, 128, 9728, 1, 16),
+    (1, 16, 128, 13568, 1, 16),
+    (1, 16, 128, 14592, 1, 16),
+    (1, 16, 128, 16384, 1, 16),
+    (1, 16, 256, 4096, 1, 32),
+    (1, 16, 256, 8192, 1, 32),
+    (1, 16, 256, 9728, 1, 32),
+    (1, 16, 256, 13568, 1, 32),
+    (1, 16, 256, 14592, 1, 32),
+    (1, 16, 256, 16384, 1, 32),
+    (1, 16, 512, 4096, 1, 32),
+    (1, 16, 512, 8192, 1, 32),
+    (1, 16, 512, 9728, 1, 32),
+    (1, 16, 512, 13568, 1, 32),
+    (1, 16, 512, 14592, 1, 32),
+    (1, 16, 512, 16384, 1, 32),
+)
+# Calls measured on VR200 (sm_107a) that take the planes route, as ``SM100A_PLANES``.
+SM107A_PLANES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (1, 1, 128, 4096, 1, 16),
+    (1, 1, 128, 8192, 1, 16),
+    (1, 1, 128, 9728, 1, 16),
+    (1, 1, 128, 13568, 1, 16),
+    (1, 1, 128, 14592, 1, 16),
+    (1, 1, 128, 16384, 1, 16),
+    (1, 1, 256, 4096, 1, 32),
+    (1, 1, 256, 8192, 1, 32),
+    (1, 1, 256, 9728, 1, 32),
+    (1, 1, 256, 13568, 1, 32),
+    (1, 1, 256, 14592, 1, 32),
+    (1, 1, 256, 16384, 1, 32),
+    (1, 1, 512, 4096, 1, 32),
+    (1, 1, 512, 8192, 1, 32),
+    (1, 1, 512, 9728, 1, 32),
+    (1, 1, 512, 13568, 1, 32),
+    (1, 1, 512, 14592, 1, 32),
+    (1, 1, 512, 16384, 1, 32),
+    (1, 1, 4096, 1792, 8, 32),
+    (1, 1, 4096, 2048, 8, 32),
+    (1, 1, 4096, 2304, 8, 32),
+    (1, 1, 4096, 3072, 8, 32),
+    (1, 1, 4096, 4096, 4, 32),
+    (1, 1, 4096, 8192, 2, 32),
+    (1, 1, 8192, 1792, 8, 32),
+    (1, 1, 8192, 2048, 8, 32),
+    (1, 1, 8192, 2304, 8, 32),
+    (1, 1, 8192, 3072, 8, 32),
+    (1, 1, 8192, 4096, 4, 32),
+    (1, 1, 8192, 8192, 2, 32),
+    (1, 1, 16384, 1792, 8, 32),
+    (1, 1, 16384, 2048, 8, 32),
+    (1, 1, 16384, 2304, 8, 32),
+    (1, 1, 16384, 3072, 4, 32),
+    (1, 1, 16384, 4096, 4, 32),
+    (1, 1, 16384, 8192, 2, 32),
+    (1, 1, 16384, 16384, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 2, 128, 4096, 1, 16),
+    (1, 2, 128, 8192, 1, 16),
+    (1, 2, 128, 9728, 1, 16),
+    (1, 2, 128, 13568, 1, 16),
+    (1, 2, 128, 14592, 1, 16),
+    (1, 2, 128, 16384, 1, 16),
+    (1, 2, 256, 4096, 1, 32),
+    (1, 2, 256, 8192, 1, 32),
+    (1, 2, 256, 9728, 1, 32),
+    (1, 2, 256, 13568, 1, 32),
+    (1, 2, 256, 14592, 1, 32),
+    (1, 2, 256, 16384, 1, 32),
+    (1, 2, 512, 4096, 1, 32),
+    (1, 2, 512, 8192, 1, 32),
+    (1, 2, 512, 9728, 1, 32),
+    (1, 2, 512, 13568, 1, 32),
+    (1, 2, 512, 14592, 1, 32),
+    (1, 2, 512, 16384, 1, 32),
+    (1, 2, 4096, 1792, 4, 32),
+    (1, 2, 4096, 2048, 4, 32),
+    (1, 2, 4096, 2304, 4, 32),
+    (1, 2, 4096, 3072, 4, 32),
+    (1, 2, 4096, 4096, 2, 32),
+    (1, 2, 4096, 8192, 1, 32),
+    (1, 2, 8192, 1792, 4, 32),
+    (1, 2, 8192, 2048, 4, 32),
+    (1, 2, 8192, 2304, 4, 32),
+    (1, 2, 8192, 3072, 2, 32),
+    (1, 2, 8192, 4096, 2, 32),
+    (1, 2, 8192, 8192, 1, 32),
+    (1, 2, 8192, 16384, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 2, 16384, 1792, 4, 32),
+    (1, 2, 16384, 2048, 4, 32),
+    (1, 2, 16384, 2304, 4, 32),
+    (1, 2, 16384, 3072, 2, 32),
+    (1, 2, 16384, 4096, 2, 32),
+    (1, 2, 16384, 8192, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 3, 4096, 1792, 4, 32),
+    (1, 3, 4096, 2048, 4, 32),
+    (1, 3, 4096, 2304, 2, 32),
+    (1, 3, 4096, 8192, 1, 32),
+    (1, 3, 8192, 1792, 4, 32),
+    (1, 3, 8192, 2048, 2, 32),
+    (1, 3, 8192, 2304, 2, 32),
+    (1, 3, 8192, 3072, 2, 32),
+    (1, 3, 8192, 4096, 1, 32),
+    (1, 3, 8192, 8192, 1, 32),
+    (1, 3, 16384, 1792, 4, 32),
+    (1, 3, 16384, 2048, 2, 32),
+    (1, 3, 16384, 2304, 2, 32),
+    (1, 3, 16384, 3072, 2, 32),
+    (1, 3, 16384, 4096, 1, 32),
+    (1, 4, 128, 4096, 1, 16),
+    (1, 4, 128, 8192, 1, 16),
+    (1, 4, 128, 9728, 1, 16),
+    (1, 4, 128, 14592, 1, 16),
+    (1, 4, 128, 16384, 1, 16),
+    (1, 4, 256, 4096, 1, 32),
+    (1, 4, 256, 8192, 1, 32),
+    (1, 4, 256, 9728, 1, 32),
+    (1, 4, 256, 13568, 1, 32),
+    (1, 4, 256, 14592, 1, 32),
+    (1, 4, 256, 16384, 1, 32),
+    (1, 4, 512, 4096, 1, 32),
+    (1, 4, 512, 8192, 1, 32),
+    (1, 4, 512, 9728, 1, 32),
+    (1, 4, 512, 13568, 1, 32),
+    (1, 4, 512, 14592, 1, 32),
+    (1, 4, 512, 16384, 1, 32),
+    (1, 4, 4096, 1792, 2, 32),
+    (1, 4, 4096, 2048, 2, 32),
+    (1, 4, 4096, 3072, 1, 32),
+    (1, 4, 4096, 4096, 1, 32),
+    (1, 4, 4096, 8192, 1, 32),
+    (1, 4, 8192, 1792, 2, 32),
+    (1, 4, 8192, 2048, 2, 32),
+    (1, 4, 8192, 2304, 2, 32),
+    (1, 4, 8192, 3072, 1, 32),
+    (1, 4, 8192, 4096, 1, 32),
+    (1, 4, 8192, 8192, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 4, 16384, 1792, 2, 32),
+    (1, 4, 16384, 2048, 2, 32),
+    (1, 4, 16384, 2304, 2, 32),
+    (1, 4, 16384, 3072, 1, 32),
+    (1, 4, 16384, 4096, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 5, 4096, 8192, 1, 32),
+    (1, 6, 4096, 8192, 1, 32),
+    (1, 8, 128, 4096, 1, 16),
+    (1, 8, 128, 8192, 1, 16),
+    (1, 8, 128, 9728, 1, 16),
+    (1, 8, 128, 13568, 1, 16),
+    (1, 8, 128, 14592, 1, 16),
+    (1, 8, 128, 16384, 1, 16),
+    (1, 8, 256, 4096, 1, 32),
+    (1, 8, 256, 8192, 1, 32),
+    (1, 8, 256, 9728, 1, 32),
+    (1, 8, 256, 13568, 1, 32),
+    (1, 8, 256, 14592, 1, 32),
+    (1, 8, 256, 16384, 1, 32),
+    (1, 8, 512, 4096, 1, 32),
+    (1, 8, 512, 8192, 1, 32),
+    (1, 8, 512, 9728, 1, 32),
+    (1, 8, 512, 13568, 1, 32),
+    (1, 8, 512, 14592, 1, 32),
+    (1, 8, 512, 16384, 1, 32),
+    (1, 8, 2048, 2048, 1, 32),
+    (1, 8, 4096, 1792, 1, 32),
+    (1, 8, 4096, 2048, 1, 32),
+    (1, 8, 4096, 2304, 1, 32),
+    (1, 8, 4096, 3072, 1, 32),
+    (1, 8, 4096, 8192, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 8, 8192, 1792, 1, 32),
+    (1, 8, 8192, 2048, 1, 32),
+    (1, 8, 8192, 2304, 1, 32),
+    (1, 8, 8192, 3072, 1, 32),
+    (1, 8, 8192, 4096, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 8, 16384, 1792, 1, 32),
+    (1, 8, 16384, 2048, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 9, 4096, 2048, 1, 32),
+    (1, 16, 128, 4096, 1, 16),
+    (1, 16, 128, 8192, 1, 16),
+    (1, 16, 128, 9728, 1, 16),
+    (1, 16, 128, 13568, 1, 16),
+    (1, 16, 128, 14592, 1, 16),
+    (1, 16, 128, 16384, 1, 16),
+    (1, 16, 256, 4096, 1, 32),
+    (1, 16, 256, 8192, 1, 32),
+    (1, 16, 256, 9728, 1, 32),
+    (1, 16, 256, 13568, 1, 32),
+    (1, 16, 256, 14592, 1, 32),
+    (1, 16, 256, 16384, 1, 32),
+    (1, 16, 512, 4096, 1, 32),
+    (1, 16, 512, 8192, 1, 32),
+    (1, 16, 512, 9728, 1, 32),
+    (1, 16, 512, 13568, 1, 32),
+    (1, 16, 512, 14592, 1, 32),
+    (1, 16, 512, 16384, 1, 32),
+    (2, 4, 4096, 2048, 1, 32),
+    (8, 1, 4096, 2048, 1, 32),
+)
+# Calls on both sides of the bounds of the pieces of the sm_100a and sm_107a planes regions.  "piece k" is the k-th
+# piece of ``SHIPPED_DD_REGION[arch]`` (from 1); "lo" / "hi": at its lower / upper bound of B * H, Sq or Skv; "- n" /
+# "+ n": n below / above it.  Calls that take the planes route: (B, H, Sq, Skv, S, W).
+SM100A_PLANES_EDGES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (1, 1, 128, 8192, 1, 16),  # piece 1: B * H lo, Sq lo, Skv lo
+    (1, 16, 128, 8192, 1, 16),  # piece 1: B * H hi
+    (1, 1, 512, 8192, 1, 32),  # piece 1: Sq hi
+    (1, 1, 128, 16384, 1, 16),  # piece 1: Skv hi
+    (1, 1, 4096, 1792, 8, 32),  # piece 2: B * H lo, Sq lo, Skv lo
+    (1, 4, 4096, 1792, 2, 32),  # piece 2: B * H hi
+    (1, 1, 16384, 1792, 8, 32),  # piece 2: Sq hi
+    (1, 1, 4096, 4096, 4, 32),  # piece 2: Skv hi
+    (1, 1, 256, 4096, 1, 32),  # piece 3: B * H lo, Skv lo, Skv hi; piece 7: Sq + 128
+    (1, 16, 256, 4096, 1, 32),  # piece 3: B * H hi
+    (1, 3, 256, 4096, 1, 32),  # piece 3: Sq lo
+    (1, 1, 512, 4096, 1, 32),  # piece 3: Sq hi
+    (1, 1, 8192, 3072, 4, 32),  # piece 4: B * H lo
+    (1, 8, 8192, 3072, 1, 32),  # piece 4: B * H hi
+    (1, 1, 8192, 9728, 1, 32),  # piece 4: Sq lo
+    (1, 1, 16384, 3072, 4, 32),  # piece 4: Sq hi
+    (1, 5, 8192, 3072, 1, 32),  # piece 4: Skv lo
+    (1, 1, 8192, 16384, 1, 32),  # piece 4: Skv hi
+    (1, 8, 4096, 1792, 1, 32),  # piece 5: B * H lo, B * H hi, Sq lo, Skv lo
+    (1, 8, 16384, 1792, 1, 32),  # piece 5: Sq hi
+    (1, 8, 4224, 2048, 1, 32),  # piece 5: Skv hi
+    (1, 8, 4096, 2304, 1, 32),  # piece 6: B * H lo, B * H hi, Sq lo, Sq hi, Skv lo
+    (1, 8, 4096, 2048, 1, 32),  # piece 6: Skv - 256
+    (1, 8, 4096, 4096, 1, 32),  # piece 6: Skv hi
+    (1, 1, 128, 4096, 1, 16),  # piece 7: B * H lo, Sq lo, Sq hi, Skv lo, Skv hi
+    (1, 2, 128, 4096, 1, 16),  # piece 7: B * H hi
+    (1, 1, 4096, 8192, 2, 32),  # piece 8: B * H lo, Sq lo, Sq hi, Skv lo, Skv hi
+    (1, 2, 4096, 8192, 1, 32),  # piece 8: B * H hi
+    (1, 8, 128, 4096, 1, 16),  # piece 9: B * H lo, Sq lo, Sq hi, Skv lo, Skv hi
+    (1, 16, 128, 4096, 1, 16),  # piece 9: B * H hi
+    (1, 8, 256, 4096, 1, 32),  # piece 9: Sq + 128
+    (1, 4, 4096, 8192, 1, 32),  # piece 10: B * H lo, B * H hi, Sq lo, Sq hi, Skv lo, Skv hi
+)
+SM107A_PLANES_EDGES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (1, 1, 256, 4096, 1, 32),  # piece 1: B * H lo, Skv lo; piece 3: Sq + 128
+    (1, 16, 256, 4096, 1, 32),  # piece 1: B * H hi
+    (1, 1, 256, 10240, 1, 32),  # piece 1: Sq lo
+    (1, 1, 512, 4096, 1, 32),  # piece 1: Sq hi
+    (1, 1, 256, 16384, 1, 32),  # piece 1: Skv hi
+    (1, 1, 8192, 1792, 8, 32),  # piece 2: B * H lo, Sq lo, Skv lo
+    (1, 8, 8192, 1792, 1, 32),  # piece 2: B * H hi
+    (1, 1, 16384, 1792, 8, 32),  # piece 2: Sq hi
+    (1, 1, 8192, 16384, 1, 32),  # piece 2: Skv hi
+    (1, 1, 128, 4096, 1, 16),  # piece 3: B * H lo, Sq lo, Sq hi, Skv lo
+    (1, 16, 128, 4096, 1, 16),  # piece 3: B * H hi
+    (1, 1, 128, 9728, 1, 16),  # piece 3: Skv hi
+    (1, 1, 2048, 1792, 4, 32),  # piece 4: B * H lo, Sq lo, Skv lo
+    (1, 9, 2048, 1792, 1, 32),  # piece 4: B * H hi
+    (1, 1, 4096, 1792, 8, 32),  # piece 4: Sq hi
+    (1, 1, 2048, 2048, 4, 32),  # piece 4: Skv hi
+    (1, 1, 128, 14592, 1, 16),  # piece 5: B * H lo, Sq lo, Sq hi, Skv lo
+    (1, 16, 128, 14592, 1, 16),  # piece 5: B * H hi
+    (1, 1, 256, 14592, 1, 32),  # piece 5: Sq + 128
+    (1, 1, 128, 16384, 1, 16),  # piece 5: Skv hi
+    (1, 1, 4096, 2304, 8, 32),  # piece 6: B * H lo, Sq lo, Sq hi, Skv lo
+    (1, 2, 4096, 2560, 4, 32),  # piece 6: B * H hi
+    (1, 1, 4096, 2048, 8, 32),  # piece 6: Skv - 256
+    (1, 1, 4096, 8192, 2, 32),  # piece 6: Skv hi
+    (1, 3, 4096, 8192, 1, 32),  # piece 7: B * H lo, Sq lo, Sq hi, Skv lo, Skv hi
+    (1, 2, 4096, 8192, 1, 32),  # piece 7: B * H - 1
+    (1, 8, 4096, 8192, 1, 32),  # piece 7: B * H hi
+    (1, 4, 4096, 3072, 1, 32),  # piece 8: B * H lo, B * H hi, Sq lo, Sq hi, Skv lo
+    (1, 4, 4096, 4096, 1, 32),  # piece 8: Skv hi
+    (1, 8, 4096, 2304, 1, 32),  # piece 9: B * H lo, B * H hi, Sq lo, Sq hi, Skv lo
+    (1, 8, 4096, 2048, 1, 32),  # piece 9: Skv - 256
+    (1, 8, 4096, 3072, 1, 32),  # piece 9: Skv hi
+    (1, 1, 128, 13568, 1, 16),  # piece 10: B * H lo, Sq lo, Sq hi, Skv lo, Skv hi
+    (1, 2, 128, 13568, 1, 16),  # piece 10: B * H hi
+    (1, 1, 256, 13568, 1, 32),  # piece 10: Sq + 128
+    (1, 8, 128, 13568, 1, 16),  # piece 11: B * H lo, Sq lo, Sq hi, Skv lo, Skv hi
+    (1, 16, 128, 13568, 1, 16),  # piece 11: B * H hi
+    (1, 8, 256, 13568, 1, 32),  # piece 11: Sq + 128
+    (1, 3, 4096, 2304, 2, 32),  # piece 12: B * H lo, B * H hi, Sq lo, Sq hi, Skv lo, Skv hi
+    (1, 2, 4096, 2304, 4, 32),  # piece 12: B * H - 1
+    (1, 3, 4096, 2048, 4, 32),  # piece 12: Skv - 256
+)
+# Calls on sm_100a that take no planes route: the measured calls where the planes route is not faster in every
+# paired round or has no reading, then the calls on the outer side of the bounds of the pieces: (B, H, Sq, Skv, D,
+# causal).
+SM100A_NOT_PLANES: tuple[tuple[int, int, int, int, int, bool], ...] = (
+    (1, 3, 4096, 8192, 128, False),  # measured: not faster in every round; piece 8: B * H + 1; piece 10: B * H - 1
+    (1, 4, 128, 4096, 128, False),  # measured: no reading (A/A band above 1.03 twice)
+    (1, 8, 4096, 8192, 128, False),  # measured: not faster in every round
+    (1, 8, 8192, 2304, 128, False),  # measured: not faster in every round
+    (1, 160, 256, 256, 128, False),  # measured: not faster in every round
+    (1, 17, 128, 8192, 128, False),  # piece 1: B * H + 1
+    (1, 1, 640, 8192, 128, False),  # piece 1: Sq + 128
+    (1, 1, 128, 7936, 128, False),  # piece 1: Skv - 256
+    (1, 1, 128, 16640, 128, False),  # piece 1: Skv + 256
+    (1, 5, 4096, 1792, 128, False),  # piece 2: B * H + 1
+    (1, 1, 3968, 1792, 128, False),  # piece 2: Sq - 128
+    (1, 1, 16512, 1792, 128, False),  # piece 2: Sq + 128
+    (1, 1, 4096, 1536, 128, False),  # piece 2: Skv - 256
+    (1, 1, 4096, 4352, 128, False),  # piece 2: Skv + 256
+    (1, 17, 256, 4096, 128, False),  # piece 3: B * H + 1
+    (1, 3, 128, 4096, 128, False),  # piece 3: Sq - 128; piece 7: B * H + 1
+    (1, 1, 640, 4096, 128, False),  # piece 3: Sq + 128
+    (1, 1, 256, 3840, 128, False),  # piece 3: Skv - 256
+    (1, 1, 256, 4352, 128, False),  # piece 3: Skv + 256
+    (1, 9, 8192, 3072, 128, False),  # piece 4: B * H + 1
+    (1, 1, 8064, 9728, 128, False),  # piece 4: Sq - 128
+    (1, 1, 16512, 3072, 128, False),  # piece 4: Sq + 128
+    (1, 5, 8192, 2816, 128, False),  # piece 4: Skv - 256
+    (1, 1, 8192, 16640, 128, False),  # piece 4: Skv + 256
+    (1, 7, 4096, 1792, 128, False),  # piece 5: B * H - 1
+    (1, 9, 4096, 1792, 128, False),  # piece 5: B * H + 1
+    (1, 8, 3968, 1792, 128, False),  # piece 5: Sq - 128
+    (1, 8, 16512, 1792, 128, False),  # piece 5: Sq + 128
+    (1, 8, 4096, 1536, 128, False),  # piece 5: Skv - 256
+    (1, 8, 4224, 2304, 128, False),  # piece 5: Skv + 256; piece 6: Sq + 128
+    (1, 7, 4096, 2304, 128, False),  # piece 6: B * H - 1
+    (1, 9, 4096, 2304, 128, False),  # piece 6: B * H + 1
+    (1, 8, 3968, 2304, 128, False),  # piece 6: Sq - 128
+    (1, 8, 4096, 4352, 128, False),  # piece 6: Skv + 256
+    (1, 1, 128, 3840, 128, False),  # piece 7: Skv - 256
+    (1, 1, 128, 4352, 128, False),  # piece 7: Skv + 256
+    (1, 1, 3968, 8192, 128, False),  # piece 8: Sq - 128
+    (1, 1, 4224, 8192, 128, False),  # piece 8: Sq + 128
+    (1, 1, 4096, 7936, 128, False),  # piece 8: Skv - 256
+    (1, 1, 4096, 8448, 128, False),  # piece 8: Skv + 256
+    (1, 7, 128, 4096, 128, False),  # piece 9: B * H - 1
+    (1, 17, 128, 4096, 128, False),  # piece 9: B * H + 1
+    (1, 8, 128, 3840, 128, False),  # piece 9: Skv - 256
+    (1, 8, 128, 4352, 128, False),  # piece 9: Skv + 256
+    (1, 5, 4096, 8192, 128, False),  # piece 10: B * H + 1
+    (1, 4, 3968, 8192, 128, False),  # piece 10: Sq - 128
+    (1, 4, 4224, 8192, 128, False),  # piece 10: Sq + 128
+    (1, 4, 4096, 7936, 128, False),  # piece 10: Skv - 256
+    (1, 4, 4096, 8448, 128, False),  # piece 10: Skv + 256
+)
+# Calls on sm_107a that take no planes route, as ``SM100A_NOT_PLANES``.
+SM107A_NOT_PLANES: tuple[tuple[int, int, int, int, int, bool], ...] = (
+    (1, 3, 4096, 3072, 128, False),  # measured: faster with CUDA graphs only; piece 8: B * H - 1
+    (1, 3, 4096, 4096, 128, False),  # measured: not faster in every round
+    (1, 4, 128, 13568, 128, False),  # measured: no reading (A/A band above 1.03 twice)
+    (1, 4, 4096, 2304, 128, False),  # measured: faster with CUDA graphs only; piece 12: B * H + 1
+    (1, 8, 4096, 4096, 128, False),  # measured: not faster in every round
+    (1, 17, 256, 4096, 128, False),  # piece 1: B * H + 1
+    (1, 1, 128, 10240, 128, False),  # piece 1: Sq - 128
+    (1, 1, 640, 4096, 128, False),  # piece 1: Sq + 128
+    (1, 1, 256, 3840, 128, False),  # piece 1: Skv - 256
+    (1, 1, 256, 16640, 128, False),  # piece 1: Skv + 256
+    (1, 9, 8192, 1792, 128, False),  # piece 2: B * H + 1
+    (1, 1, 8064, 1792, 128, False),  # piece 2: Sq - 128
+    (1, 1, 16512, 1792, 128, False),  # piece 2: Sq + 128
+    (1, 1, 8192, 1536, 128, False),  # piece 2: Skv - 256
+    (1, 1, 8192, 16640, 128, False),  # piece 2: Skv + 256
+    (1, 17, 128, 4096, 128, False),  # piece 3: B * H + 1
+    (1, 1, 128, 3840, 128, False),  # piece 3: Skv - 256
+    (1, 1, 128, 9984, 128, False),  # piece 3: Skv + 256
+    (1, 10, 2048, 1792, 128, False),  # piece 4: B * H + 1
+    (1, 1, 1920, 1792, 128, False),  # piece 4: Sq - 128
+    (1, 1, 4224, 1792, 128, False),  # piece 4: Sq + 128
+    (1, 1, 2048, 1536, 128, False),  # piece 4: Skv - 256
+    (1, 1, 2048, 2304, 128, False),  # piece 4: Skv + 256
+    (1, 17, 128, 14592, 128, False),  # piece 5: B * H + 1
+    (1, 1, 128, 14336, 128, False),  # piece 5: Skv - 256
+    (1, 1, 128, 16640, 128, False),  # piece 5: Skv + 256
+    (1, 3, 4096, 2560, 128, False),  # piece 6: B * H + 1; piece 12: Skv + 256
+    (1, 1, 3968, 2304, 128, False),  # piece 6: Sq - 128
+    (1, 1, 4224, 2304, 128, False),  # piece 6: Sq + 128
+    (1, 1, 4096, 8448, 128, False),  # piece 6: Skv + 256
+    (1, 9, 4096, 8192, 128, False),  # piece 7: B * H + 1
+    (1, 3, 3968, 8192, 128, False),  # piece 7: Sq - 128
+    (1, 3, 4224, 8192, 128, False),  # piece 7: Sq + 128
+    (1, 3, 4096, 7936, 128, False),  # piece 7: Skv - 256
+    (1, 3, 4096, 8448, 128, False),  # piece 7: Skv + 256
+    (1, 5, 4096, 3072, 128, False),  # piece 8: B * H + 1
+    (1, 4, 3968, 3072, 128, False),  # piece 8: Sq - 128
+    (1, 4, 4224, 3072, 128, False),  # piece 8: Sq + 128
+    (1, 4, 4096, 2816, 128, False),  # piece 8: Skv - 256
+    (1, 4, 4096, 4352, 128, False),  # piece 8: Skv + 256
+    (1, 7, 4096, 2304, 128, False),  # piece 9: B * H - 1
+    (1, 9, 4096, 2304, 128, False),  # piece 9: B * H + 1
+    (1, 8, 3968, 2304, 128, False),  # piece 9: Sq - 128
+    (1, 8, 4224, 2304, 128, False),  # piece 9: Sq + 128
+    (1, 8, 4096, 3328, 128, False),  # piece 9: Skv + 256
+    (1, 3, 128, 13568, 128, False),  # piece 10: B * H + 1
+    (1, 1, 128, 13312, 128, False),  # piece 10: Skv - 256
+    (1, 1, 128, 13824, 128, False),  # piece 10: Skv + 256
+    (1, 7, 128, 13568, 128, False),  # piece 11: B * H - 1
+    (1, 17, 128, 13568, 128, False),  # piece 11: B * H + 1
+    (1, 8, 128, 13312, 128, False),  # piece 11: Skv - 256
+    (1, 8, 128, 13824, 128, False),  # piece 11: Skv + 256
+    (1, 3, 3968, 2304, 128, False),  # piece 12: Sq - 128
+    (1, 3, 4224, 2304, 128, False),  # piece 12: Sq + 128
+)
+# Per architecture: the measured calls that take the planes route, the calls on the inner side of bounds of its region
+# and the calls that take no planes route.
+PLANES_CALLS = {
+    "sm_100a": (SM100A_PLANES, SM100A_PLANES_EDGES, SM100A_NOT_PLANES),
+    "sm_103a": (SM103A_PLANES, SM103A_PLANES_EDGES, SM103A_NOT_PLANES),
+    "sm_107a": (SM107A_PLANES, SM107A_PLANES_EDGES, SM107A_NOT_PLANES),
+}
+# Calls at the CTA caps of ``DD_CTAS`` (the first cap for at most ``DD_SMALL`` bytes of dq_part, the second for more),
+# one key pair beyond them, and on both sides of ``DD_SMALL``, with the q_split S ``planes_split`` gives each: (arch,
+# B, H, Sq, Skv, S).  The main grid of a split call has ``2 * (Skv / 256) * B * H * S`` CTAs.  On sm_100a no call of
+# at most 16384 queries is above ``DD_SMALL`` at S 8: 128 main CTAs at S 8 leave at most eight key pairs for all its
+# heads and batches, 64 MiB of dq_part at 16384 queries.
+PLANES_SPLIT_EDGES: tuple[tuple[str, int, int, int, int, int], ...] = (
+    ("sm_100a", 1, 1, 4096, 2048, 8),  # cap 136 (dq_part 16 MiB): 128 main CTAs at S 8
+    ("sm_100a", 1, 1, 4096, 2304, 4),  # one key pair more: 144 main CTAs at S 8 > 136
+    ("sm_100a", 1, 1, 4096, 4352, 4),  # cap 136 (dq_part 34 MiB): 136 main CTAs at S 4, 272 at S 8
+    ("sm_100a", 1, 1, 4096, 4608, 2),  # one key pair more: 144 main CTAs at S 4 > 136
+    ("sm_100a", 1, 2, 2048, 4352, 2),  # cap 136 (dq_part 34 MiB): 136 main CTAs at S 2, 272 at S 4
+    ("sm_100a", 1, 2, 2048, 4608, 1),  # one key pair more: 144 main CTAs at S 2 > 136
+    ("sm_100a", 1, 1, 8320, 4096, 4),  # cap 128 (dq_part 65 MiB): 128 main CTAs at S 4, 256 at S 8
+    ("sm_100a", 1, 1, 8320, 4352, 2),  # one key pair more: 136 main CTAs at S 4 > 128
+    ("sm_100a", 1, 1, 4224, 8192, 2),  # cap 128 (dq_part 66 MiB): 128 main CTAs at S 2, 256 at S 4
+    ("sm_100a", 1, 1, 4224, 8448, 1),  # one key pair more: 132 main CTAs at S 2 > 128
+    ("sm_100a", 1, 1, 7680, 4352, 4),  # dq_part 63.75 MiB <= DD_SMALL: cap 136, 136 main CTAs at S 4
+    ("sm_100a", 1, 1, 7808, 4352, 2),  # dq_part 64.8125 MiB > DD_SMALL: cap 128, 136 main CTAs at S 4 > 128
+    ("sm_107a", 1, 1, 4096, 3072, 8),  # cap 192 (dq_part 24 MiB): 192 main CTAs at S 8
+    ("sm_107a", 1, 1, 4096, 3328, 4),  # one key pair more: 208 main CTAs at S 8 > 192
+    ("sm_107a", 1, 2, 4096, 3072, 4),  # cap 192 (dq_part 48 MiB): 192 main CTAs at S 4, 384 at S 8
+    ("sm_107a", 1, 2, 4096, 3328, 2),  # one key pair more: 208 main CTAs at S 4 > 192
+    ("sm_107a", 1, 2, 2048, 6144, 2),  # cap 192 (dq_part 48 MiB): 192 main CTAs at S 2, 384 at S 4
+    ("sm_107a", 1, 2, 2048, 6400, 1),  # one key pair more: 200 main CTAs at S 2 > 192
+    ("sm_107a", 1, 1, 12160, 2816, 8),  # cap 176 (dq_part 65.3125 MiB): 176 main CTAs at S 8
+    ("sm_107a", 1, 1, 12160, 3072, 4),  # one key pair more: 192 main CTAs at S 8 > 176
+    ("sm_107a", 1, 1, 8192, 5632, 4),  # cap 176 (dq_part 88 MiB): 176 main CTAs at S 4, 352 at S 8
+    ("sm_107a", 1, 1, 8192, 5888, 2),  # one key pair more: 184 main CTAs at S 4 > 176
+    ("sm_107a", 1, 2, 4096, 5632, 2),  # cap 176 (dq_part 88 MiB): 176 main CTAs at S 2, 352 at S 4
+    ("sm_107a", 1, 2, 4096, 5888, 1),  # one key pair more: 184 main CTAs at S 2 > 176
+    ("sm_107a", 1, 1, 10880, 3072, 8),  # dq_part 63.75 MiB <= DD_SMALL: cap 192, 192 main CTAs at S 8
+    ("sm_107a", 1, 1, 11008, 3072, 4),  # dq_part 64.5 MiB > DD_SMALL: cap 176, 192 main CTAs at S 8 > 176
+)
 
 
 def _planes_rule(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> tuple | None:
@@ -937,8 +1548,8 @@ def _planes_rule(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
 def test_the_planes_rule() -> None:
     """``DD_REGION`` and ``DD_CTAS`` are the shipped tables, ``DD_WORKSPACE_CAP`` is 512 MiB and ``DD_SMALL`` 64 MiB,
     and ``planes_variant`` follows the route's rule (``_planes_rule``) on a grid of calls on both sides of every bound,
-    on each architecture, at both head dimensions and masks.  Each variant it gives is a key of ``RECORD_OF``; only
-    ``sm_103a`` routes a call, and the grid takes all five variants there."""
+    on each architecture, at both head dimensions and masks.  Each variant it gives is a key of ``RECORD_OF``; each
+    architecture routes calls, and the grid takes all five variants on each."""
     assert cake_jit.DD_REGION == SHIPPED_DD_REGION and cake_jit.DD_CTAS == SHIPPED_DD_CTAS
     assert cake_jit.DD_WORKSPACE_CAP == 2**29 and cake_jit.DD_SMALL == 64 * 2**20
     heads = (
@@ -955,12 +1566,14 @@ def test_the_planes_rule() -> None:
         (1, 8),
         (3, 3),
         (1, 9),
+        (2, 5),
         (2, 8),
         (1, 16),
         (1, 17),
     )
-    queries = (128, 256, 512, 3968, 4096, 8192, 8448, 16384, 16512)
-    keys = (256, 1536, 1792, 1920, 2048, 2304, 2560, 3840, 4096, 8192, 8448, 14592, 14848, 16384, 16640)
+    queries = (128, 256, 512, 640, 1920, 2048, 3968, 4096, 4224, 8064, 8192, 8448, 16384, 16512)
+    keys = (256, 1536, 1792, 1920, 2048, 2304, 2560, 2816, 3072, 3328, 3840, 4096, 4352, 7936, 8192, 8448)
+    keys += (9728, 9984, 13312, 13568, 13824, 14336, 14592, 14848, 16384, 16640)
     calls = [
         (B, H, Sq, Skv, D, causal)
         for B, H in heads
@@ -977,25 +1590,40 @@ def test_the_planes_rule() -> None:
             if got is not None:
                 assert got in cake_jit.RECORD_OF, got
                 routed.add((arch, got))
-    assert {arch for arch, _ in routed} == {"sm_103a"}
-    assert {key for _, key in routed} == set(PLANES_VARIANTS)
+    for arch in ARCHES:
+        assert {key for routed_arch, key in routed if routed_arch == arch} == set(PLANES_VARIANTS), arch
 
 
 @pytest.mark.cpu_only
-def test_the_planes_route_of_a_measured_call() -> None:
-    """On ``sm_103a`` ``planes_variant`` gives each call of ``SM103A_PLANES`` (measured on GB300) and of
-    ``SM103A_PLANES_EDGES`` the planes variant of its ``q_split`` S and fold slice width W, ``planes_split`` gives its
-    S, and no call of ``SM103A_NOT_PLANES`` takes the route; ``sm_100a`` and ``sm_107a`` have no planes region, so
-    no call takes the route there.  The measured calls take all five variants."""
-    for B, H, Sq, Skv, split, width in SM103A_PLANES + SM103A_PLANES_EDGES:
-        got = cake_jit.planes_variant("sm_103a", B, H, Sq, Skv, 128, False)
-        assert got == (128, False, True, "planes", split, width), (B, H, Sq, Skv, got)
-        assert cake_jit.planes_split("sm_103a", B, H, Sq, Skv) == split, (B, H, Sq, Skv)
-        for arch in ("sm_100a", "sm_107a"):
-            assert cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False) is None, (arch, B, H, Sq, Skv)
-    for B, H, Sq, Skv, D, causal in SM103A_NOT_PLANES:
-        assert cake_jit.planes_variant("sm_103a", B, H, Sq, Skv, D, causal) is None, (B, H, Sq, Skv, D, causal)
-    assert {(128, False, True, "planes", split, width) for *_, split, width in SM103A_PLANES} == set(PLANES_VARIANTS)
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_planes_route_of_a_measured_call(arch) -> None:
+    """On each architecture ``planes_variant`` gives each call of its measured list (``SM100A_PLANES`` measured on
+    GB200, ``SM103A_PLANES`` on GB300, ``SM107A_PLANES`` on VR200) and of its edge list (the inner side of bounds of
+    its region) the planes variant of its ``q_split`` S and fold slice width W, ``planes_split`` gives its S, and no
+    call of its not-planes list (measured calls where the planes route is not faster, and calls next to the bounds of
+    its region) takes the route.  The measured calls take all five variants on each architecture."""
+    planes, edges, not_planes = PLANES_CALLS[arch]
+    for B, H, Sq, Skv, split, width in planes + edges:
+        got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
+        assert got == (128, False, True, "planes", split, width), (arch, B, H, Sq, Skv, got)
+        assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
+    for B, H, Sq, Skv, D, causal in not_planes:
+        assert cake_jit.planes_variant(arch, B, H, Sq, Skv, D, causal) is None, (arch, B, H, Sq, Skv, D, causal)
+    assert {(128, False, True, "planes", split, width) for *_, split, width in planes} == set(PLANES_VARIANTS)
+
+
+@pytest.mark.cpu_only
+def test_the_planes_split_at_the_cta_caps() -> None:
+    """``planes_split`` gives each call of ``PLANES_SPLIT_EDGES`` its ``q_split`` S: the largest S whose main grid stays
+    within the CTA cap of ``DD_CTAS`` (the first cap up to ``DD_SMALL`` bytes of dq_part, the second above), at the
+    caps, one key pair beyond them and on both sides of ``DD_SMALL``."""
+    assert cake_jit.DD_CTAS["sm_100a"] == (136, 128) and cake_jit.DD_CTAS["sm_107a"] == (192, 176)
+    for arch, B, H, Sq, Skv, split in PLANES_SPLIT_EDGES:
+        assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
+        cap = cake_jit.DD_CTAS[arch][0 if 2 * B * H * Sq * Skv <= cake_jit.DD_SMALL else 1]
+        assert 2 * (Skv // 256) * B * H * split <= cap, (arch, B, H, Sq, Skv)
+    assert {arch for arch, *_ in PLANES_SPLIT_EDGES} == {"sm_100a", "sm_107a"}
+    assert {split for *_, split in PLANES_SPLIT_EDGES} == {1, 2, 4, 8}
 
 
 def _meta_backward(monkeypatch, arch: str, B: int, H: int, Sq: int, Skv: int) -> tuple:
@@ -1014,39 +1642,42 @@ def _meta_backward(monkeypatch, arch: str, B: int, H: int, Sq: int, Skv: int) ->
 
 
 @pytest.mark.cpu_only
-def test_the_backward_takes_the_planes_route_first(monkeypatch) -> None:
-    """On ``sm_103a`` the backward gives each call of ``SM103A_PLANES`` to ``run`` of the host sequence of its planes
-    variant, with the nine tensors, the scale and the FP32 ``scale * log2(e)``, before it reads the one-launch route:
-    also the calls that ``fused_record`` gives a one-launch record (``bwd_fused`` and ``bwd_fused_lpt`` among them).
-    It neither reads ``fused_record`` nor launches a one-launch kernel, and it never reads the SM count: with
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_backward_takes_the_planes_route_first(arch, monkeypatch) -> None:
+    """On each architecture the backward gives each measured call of its planes list (``SM100A_PLANES``,
+    ``SM103A_PLANES``, ``SM107A_PLANES``) to ``run`` of the host sequence of its planes variant, with the nine tensors,
+    the scale and the FP32 ``scale * log2(e)``, before it reads the one-launch route: also the calls that
+    ``fused_record`` gives a one-launch record (``bwd_fused`` among them, and ``bwd_fused_lpt`` on ``sm_103a``).  It
+    neither reads ``fused_record`` nor launches a one-launch kernel, and it never reads the SM count: with
     ``device_sms`` reading 148, 152 and 212 the plan is the same.  Meta tensors stand for the operands."""
-    fused = {cake_jit.fused_record("sm_103a", B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, _, _ in SM103A_PLANES}
-    assert {"bwd_fused", "bwd_fused_lpt"} <= fused, fused
+    planes = PLANES_CALLS[arch][0]
+    fused = {cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, _, _ in planes}
+    assert ({"bwd_fused", "bwd_fused_lpt"} if arch == "sm_103a" else {"bwd_fused"}) <= fused, (arch, fused)
     read, looked, runs = [], [], []
     monkeypatch.setattr(cake_jit, "fused_record", lambda *args: read.append(("fused_record", args)))
     monkeypatch.setattr(
         cake_backend, "launch_bwd_fused", lambda *args, **kwargs: read.append(("launch_bwd_fused", args))
     )
 
-    def sequence(variant, arch):
-        looked.append((variant, arch))
+    def sequence(variant, target):
+        looked.append((variant, target))
         return None, lambda *args: runs.append(args) or True, lambda *args: read.append(("run_with_workspace", args))
 
     monkeypatch.setattr(cake_backend, "_sequence", sequence)
     scale = 128**-0.5
     scalars = (scale, cake_backend._fp32(scale * cake_backend.LOG2_E))
-    for B, H, Sq, Skv, split, width in SM103A_PLANES:
+    for B, H, Sq, Skv, split, width in planes:
         plans = []
         for sms in SM_COUNTS:
             monkeypatch.setattr(cake_backend, "device_sms", lambda index, sms=sms: read.append(("device_sms", sms)))
             looked.clear()
             runs.clear()
-            dq, dk, dv = _meta_backward(monkeypatch, "sm_103a", B, H, Sq, Skv)
-            assert len(runs) == 1 and len(runs[0]) == 11, (B, H, Sq, Skv, len(runs))
+            dq, dk, dv = _meta_backward(monkeypatch, arch, B, H, Sq, Skv)
+            assert len(runs) == 1 and len(runs[0]) == 11, (arch, B, H, Sq, Skv, len(runs))
             assert runs[0][6] is dq and runs[0][7] is dk and runs[0][8] is dv and runs[0][9:] == scalars
             plans.append(tuple(looked))
-        want = (((128, False, True, "planes", split, width), "sm_103a"),)
-        assert plans == [want] * len(SM_COUNTS), (B, H, Sq, Skv, plans)
+        want = (((128, False, True, "planes", split, width), arch),)
+        assert plans == [want] * len(SM_COUNTS), (arch, B, H, Sq, Skv, plans)
     assert read == [], read
 
 
@@ -1799,27 +2430,61 @@ PLANES_CASES = (
     (8, 32, Case(1, 1, 1152, 256)),
     (8, 32, Case(2, 3, 1024, 512)),
 )
+# Calls on the shipped planes route (``planes_variant`` unpatched), measured on GB200 (``sm_100a``), GB300 (``sm_103a``)
+# and VR200 (``sm_107a``), small enough for the suite, and the q_split S and fold slice width W the route gives each
+# on the architecture of its measurement: (arch, case, S, W).  On another architecture a call takes the planes variant
+# of that architecture's tables, or its test skips.
+SHIPPED_PLANES = (
+    ("sm_100a", Case(1, 1, 128, 4096), 1, 16),
+    ("sm_100a", Case(1, 2, 4096, 2304), 2, 32),
+    ("sm_100a", Case(1, 1, 4096, 1792), 8, 32),
+    ("sm_103a", Case(1, 4, 128, 4096), 1, 16),
+    ("sm_103a", Case(1, 1, 8192, 2048), 8, 32),
+    ("sm_107a", Case(1, 2, 128, 4096), 1, 16),
+    ("sm_107a", Case(1, 2, 4096, 1792), 4, 32),
+    ("sm_107a", Case(2, 4, 4096, 2048), 1, 32),
+)
 PLANES_PARAMS = [
-    pytest.param(split, width, case, id=f"planes-S{split}-W{width}-{case.id}") for split, width, case in PLANES_CASES
+    pytest.param(split, width, case, None, id=f"planes-S{split}-W{width}-{case.id}")
+    for split, width, case in PLANES_CASES
 ]
-# One call per planes variant for the stream, graph, workspace and deterministic-mode checks: two batches of three
-# heads.
-PLANES_ONE = [param for param in PLANES_PARAMS if param.values[2].B > 1]
+PLANES_PARAMS += [
+    pytest.param(split, width, case, arch, id=f"shipped-{arch}-S{split}-W{width}-{case.id}")
+    for arch, case, split, width in SHIPPED_PLANES
+]
+# For the stream, graph, workspace and deterministic-mode checks: one forced call per planes variant (two batches of
+# three heads) and every shipped call.
+PLANES_ONE = [param for param in PLANES_PARAMS if param.values[2].B > 1 or param.values[3] is not None]
 
 
-def _force_planes(monkeypatch, split: int, width: int) -> tuple:
-    """Every call takes the planes variant of ``q_split`` ``split`` and fold slices of ``width`` columns."""
+def _planes_key(monkeypatch, split: int, width: int, case: Case, shipped: str | None, device: torch.device) -> tuple:
+    """The planes variant that a call of ``case`` takes on the device.  ``shipped`` None: every call takes the planes
+    variant of ``q_split`` ``split`` and fold slices of ``width`` columns (``planes_variant`` patched to give it).
+    Else the shipped route: on ``shipped``, the architecture of its measurement, ``planes_variant`` gives the call that
+    variant, and on the device's architecture the call takes the planes variant of that architecture's tables; the
+    test skips where it takes none."""
     key = (128, False, True, "planes", split, width)
     assert key in cake_jit.RECORD_OF, key
-    monkeypatch.setattr(cake_jit, "planes_variant", lambda *args: key)
-    return key
+    if shipped is None:
+        monkeypatch.setattr(cake_jit, "planes_variant", lambda *args: key)
+        return key
+    shape = (case.B, case.H, case.S, case.kv)
+    assert cake_jit.planes_variant(shipped, *shape, 128, False) == key, (shipped, shape)
+    arch = cake_backend.device_arch(device.index)
+    here = cake_jit.planes_variant(arch, *shape, 128, False)
+    if here is None:
+        pytest.skip(f"on {arch} this call takes no planes route")
+    return here
 
 
-@pytest.mark.parametrize(("split", "width", "case"), PLANES_PARAMS)
-def test_the_planes_route_matches_the_reference(split, width, case, device, monkeypatch, record_property) -> None:
-    """On the planes route of each variant ``dq``, ``dk`` and ``dv`` hold the contract and meet the naive BF16 tier
-    against the FP64 oracle; the call looks up the host sequence of its variant and launches no one-launch kernel."""
-    key = _force_planes(monkeypatch, split, width)
+@pytest.mark.parametrize(("split", "width", "case", "shipped"), PLANES_PARAMS)
+def test_the_planes_route_matches_the_reference(
+    split, width, case, shipped, device, monkeypatch, record_property
+) -> None:
+    """On the planes route of each variant, forced or shipped, ``dq``, ``dk`` and ``dv`` hold the contract and meet the
+    naive BF16 tier against the FP64 oracle; the call looks up the host sequence of its variant and launches no
+    one-launch kernel."""
+    key = _planes_key(monkeypatch, split, width, case, shipped, device)
     arch = cake_backend.device_arch(device.index)
     launches = _recorded_launches(monkeypatch)
     looked = []
@@ -1835,11 +2500,11 @@ def test_the_planes_route_matches_the_reference(split, width, case, device, monk
     assert set(looked) == {(key, arch)} and launches == [], (looked, launches)
 
 
-@pytest.mark.parametrize(("split", "width", "case"), PLANES_PARAMS)
-def test_the_planes_bits_repeat_run_to_run(split, width, case, device, monkeypatch) -> None:
-    """Twenty calls on the planes route of each variant give the same bits of ``dq``, ``dk`` and ``dv``, every element
-    finite."""
-    _force_planes(monkeypatch, split, width)
+@pytest.mark.parametrize(("split", "width", "case", "shipped"), PLANES_PARAMS)
+def test_the_planes_bits_repeat_run_to_run(split, width, case, shipped, device, monkeypatch) -> None:
+    """Twenty calls on the planes route of each variant, forced or shipped, give the same bits of ``dq``, ``dk`` and
+    ``dv``, every element finite."""
+    _planes_key(monkeypatch, split, width, case, shipped, device)
     x = make_inputs(case, 128, causal=False, seed=11, device=device)
     first = _call(x, False)
     assert_backward_contract("first", x, dict(zip(("dq", "dk", "dv"), first, strict=True)))
@@ -1848,11 +2513,13 @@ def test_the_planes_bits_repeat_run_to_run(split, width, case, device, monkeypat
         _same_bits(first, _bits(_call(x, False)), f"call {i + 2}")
 
 
-@pytest.mark.parametrize(("split", "width", "case"), PLANES_ONE)
-def test_the_planes_bits_on_a_side_stream_and_in_a_graph_replay(split, width, case, device, monkeypatch) -> None:
+@pytest.mark.parametrize(("split", "width", "case", "shipped"), PLANES_ONE)
+def test_the_planes_bits_on_a_side_stream_and_in_a_graph_replay(
+    split, width, case, shipped, device, monkeypatch
+) -> None:
     """On the planes route a call on a side stream and the replays of a CUDA graph captured on a side stream (the
     postprocess a programmatic dependent launch inside the graph) give the bits of a call on the default stream."""
-    _force_planes(monkeypatch, split, width)
+    _planes_key(monkeypatch, split, width, case, shipped, device)
     x = make_inputs(case, 128, causal=False, seed=23, device=device)
     want = _bits(_call(x, False))
     side = torch.cuda.Stream(device)
@@ -1870,13 +2537,13 @@ def test_the_planes_bits_on_a_side_stream_and_in_a_graph_replay(split, width, ca
         _same_bits(want, _bits(captured), f"graph replay {i + 1}")
 
 
-@pytest.mark.parametrize(("split", "width", "case"), PLANES_ONE)
-def test_the_planes_bits_under_torch_deterministic_mode(split, width, case, device, monkeypatch) -> None:
+@pytest.mark.parametrize(("split", "width", "case", "shipped"), PLANES_ONE)
+def test_the_planes_bits_under_torch_deterministic_mode(split, width, case, shipped, device, monkeypatch) -> None:
     """Under ``torch.use_deterministic_algorithms(True)`` a call on the planes route neither raises nor warns and gives
     the bits it gives outside the mode."""
     import warnings
 
-    _force_planes(monkeypatch, split, width)
+    _planes_key(monkeypatch, split, width, case, shipped, device)
     x = make_inputs(case, 128, causal=False, seed=19, device=device)
     outside = _bits(_call(x, False))
     was, warn_only = torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled()
@@ -1890,13 +2557,13 @@ def test_the_planes_bits_under_torch_deterministic_mode(split, width, case, devi
     _same_bits(outside, inside, "deterministic mode")
 
 
-@pytest.mark.parametrize(("split", "width", "case"), PLANES_ONE)
-def test_the_planes_bits_with_a_poisoned_workspace(split, width, case, device, monkeypatch) -> None:
+@pytest.mark.parametrize(("split", "width", "case", "shipped"), PLANES_ONE)
+def test_the_planes_bits_with_a_poisoned_workspace(split, width, case, shipped, device, monkeypatch) -> None:
     """``run_with_workspace`` on one caller-owned workspace (``_planes_workspace``) poisoned before each of three calls
     (every FP32 buffer NaN, every arrival word -1) gives the bits of ``run``, and every arrival word reads the pair
     count ``Skv / 256`` after each call; the backward's own workspace, when ``run`` returns False or raises
     ``MemoryError``, gives them too."""
-    key = _force_planes(monkeypatch, split, width)
+    key = _planes_key(monkeypatch, split, width, case, shipped, device)
     x = make_inputs(case, 128, causal=False, seed=29, device=device)
     want = _bits(_call(x, False))
     found = cake_backend._sequence(key, cake_backend.device_arch(device.index))
@@ -1904,7 +2571,7 @@ def test_the_planes_bits_with_a_poisoned_workspace(split, width, case, device, m
     library, _, run_with_workspace = found
     B, Sq, H, D = (int(n) for n in x.q.shape)
     Skv = int(x.k.shape[1])
-    workspace = cake_backend._planes_workspace(B, H, Sq, Skv, D, split, device)
+    workspace = cake_backend._planes_workspace(B, H, Sq, Skv, D, key[4], device)
     scale_log2 = cake_backend._fp32(x.softmax_scale * cake_backend.LOG2_E)
     for i in range(3):
         for buffer in workspace:

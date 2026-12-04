@@ -56,9 +56,9 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 64, one-launch route, longest walks first | none | built, not routed | yes | built, not routed | `bwd_fused_hd64_k3v2_lpt` |
 | 128, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_causal_lpt` |
 | 64, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_hd64_causal_lpt` |
-| 128, planes route, `q_split` 1 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
-| 128, planes route, one query tile | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
-| 128, planes route, `q_split` 2, 4 or 8 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
+| 128, planes route, `q_split` 1 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
+| 128, planes route, one query tile | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
+| 128, planes route, `q_split` 2, 4 or 8 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
 
 Every variant takes any head count `H >= 1` (the same `H` for `q` and
 `k` / `v`) and query and key lengths that are positive multiples of 128 (the
@@ -142,8 +142,8 @@ never shares one between two calls in flight at once.
 A head-dimension 128 call without the mask, with a key length that is a
 multiple of 256, takes the planes route when `cake_jit.planes_variant` places
 `(B * H, Sq, Skv)` inside a piece of `DD_REGION[arch]` and its dQ planes fit
-`DD_WORKSPACE_CAP` (below).  Only `sm_103a` has pieces (measured on GB300);
-the records ship for the three architectures.  The variant
+`DD_WORKSPACE_CAP` (below).  The pieces are measured on GB200 (`sm_100a`),
+GB300 (`sm_103a`) and VR200 (`sm_107a`).  The variant
 `(128, False, True, "planes", S, W)` runs three kernels through its host
 sequence only (no stage launcher):
 
