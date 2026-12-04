@@ -10663,9 +10663,11 @@ def test_pv_tf32_stages_fall_back_to_the_other_programs(monkeypatch) -> None:
 # A call with a final-state gradient of a value-head group outside PV_VN32_GROUPS walks the deterministic package's
 # pv_tf32 walk (PV_VTAPE_SCAN, no vn32), and under PV_DHT_FORMS takes that package's adjoint table and form of its
 # layout (cake_chain._dht_form): the tables of dht_plans, the serial tcgen05 scan or the split pass 2 on it after
-# the segment maps (ADJOINT_MAP_STAGE, or ADJOINT_MAP_SPLIT_STAGE on a one-wave grid) or the fused pre-scan.  The
-# switches' values in the package keep every call on its route; TAIL_WS_ZERO off makes the package tail's slots
-# without a fill.  The layouts: the timed lines, (H, HV) and tokens per sequence (the beta dtype enters no table).
+# the segment maps (ADJOINT_MAP_STAGE, or ADJOINT_MAP_SPLIT_STAGE on a one-wave grid) or the fused pre-scan.  A call of
+# a group of PV_VN32_U_FP32_GROUPS on a tape whose u is BF16 walks PV_VTAPE_SCAN on its own table and form
+# (cake_chain.pv_dht_walk).  The switches' values in the package keep every call on its route; TAIL_WS_ZERO off makes
+# the package tail's slots without a fill.  The layouts: the timed lines, (H, HV) and tokens per sequence (the beta
+# dtype enters no table).
 DHT_LINES = {
     "L3": ((2, 6), (131071, 87531, 43385)),
     "L2": ((2, 6), (128147, 131027)),
@@ -10691,10 +10693,11 @@ def _det_registry():
 
 
 def test_the_switches_keep_every_call_on_its_route() -> None:
-    # the package's values: every group walks vn32, no layout takes the deterministic package's table, the tail's
-    # slots are zeroed
+    # the package's values: every group walks vn32 on every tape, no layout takes the deterministic package's table,
+    # the tail's slots are zeroed
     assert cake_chain.PV_VN32_GROUPS is None and cake_chain.PV_DHT_FORMS is False
     assert cake_chain.PV_DHT_KEEP == frozenset() and cake_chain.TAIL_WS_ZERO is True
+    assert cake_chain.PV_VN32_U_FP32_GROUPS == ()
     assert cake_chain.PV_VTAPE_SCAN == "dhu_tc2_dvl32_pv_tf32_vtape"
     assert cake_chain.ADJOINT_MAP_SPLIT_STAGE == "dhu_tc2_dvl32_gm2"
     assert cake_chain.ADJOINT_MAP_STAGE == "dhu_tc2_dvl32_gm"
@@ -10904,6 +10907,85 @@ def test_the_unfilled_rows_are_made_without_a_fill(monkeypatch) -> None:
     assert made == [False, False, False, True, True]
 
 
+def test_the_walk_follows_the_group_and_the_tapes_u(monkeypatch) -> None:
+    # no device: under the package's values every group walks vn32 on either tape; PV_VN32_U_FP32_GROUPS = (2,) gives a
+    # group of two the vtape walk on its own route on a tape whose u is BF16 and keeps vn32 where the tape's u is FP32,
+    # alone and beside PV_VN32_GROUPS = (2,) with PV_DHT_FORMS on; every other group walks as it does without it, and a
+    # group outside PV_VN32_GROUPS takes the vtape walk and the dht form on either tape
+    walk = cake_chain.pv_dht_walk
+    groups, tapes = (1, 2, 3, 4, 8, 16), (False, True)
+    assert {walk(g, u) for g in groups for u in tapes} == {None}
+    for values in ({}, {"PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True}):
+        got = {}
+        for u_groups in ((), (2,)):
+            with monkeypatch.context() as m:
+                for attr, value in values.items():
+                    m.setattr(cake_chain, attr, value)
+                m.setattr(cake_chain, "PV_VN32_U_FP32_GROUPS", u_groups)
+                got[u_groups] = {(g, u): walk(g, u) for g in groups for u in tapes}
+        other = "vtape_form" if values else None
+        for (g, u), off in got[()].items():
+            on = got[(2,)][g, u]
+            if g == 2:
+                assert off is None and on == (None if u else "vtape"), (values, u)
+            else:
+                assert off == on == other, (values, g, u)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "PV_VN32_GROUPS", ())
+        m.setattr(cake_chain, "PV_VN32_U_FP32_GROUPS", (2,))
+        assert walk(2, False) == walk(2, True) == "vtape_form"
+
+
+def _form_facts(form):
+    """The facts of a :func:`cake_chain._dht_form` result that tell two apart: None, or its serial / tcgen05 / split
+    flags, its segment maps' launch and its table's sizes."""
+    if form is None:
+        return None
+    tables, serial, use_tc, split_tc, maps = form
+    segs = tables.bwd_segments
+    sizes = (tables.num_chunks, segs.num_segments, segs.num_summary, segs.segment_len)
+    return serial, use_tc, split_tc, maps, sizes
+
+
+@pytest.mark.parametrize("name", sorted(DEVICE_CLASSES))
+def test_a_bf16_u_group_of_two_keeps_its_table_and_form(name, monkeypatch) -> None:
+    # no device: on each device class, with PV_VN32_GROUPS = (2,) and PV_DHT_FORMS on, PV_VN32_U_FP32_GROUPS = (2,)
+    # leaves every timed layout of another group its walk and its table and form on either tape (the deterministic
+    # package's, by the test above); the layout of a group of two walks the vtape walk on its own table and form on a
+    # tape whose u is BF16 (no _dht_form) and keeps vn32 where the tape's u is FP32
+    arch, _sm_count = _device_class(monkeypatch, name)
+    _cpu_tables(monkeypatch)
+    monkeypatch.setattr(cake_chain, "PV_VN32_GROUPS", (2,))
+    monkeypatch.setattr(cake_chain, "PV_DHT_FORMS", True)
+    options = cake_chain.make_options()
+    pairs = 0
+    for line, (heads, seq_lens) in DHT_LINES.items():
+        group = heads[1] // heads[0]
+        planner = cake_chain.scan_plans(
+            sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens
+        )
+        meta = cake_chain.build_chunk_meta(
+            seq_lens, "cpu", scan_plans=planner, lpt=options.lpt
+        )
+        for u_fp32 in (False, True):
+            got = {}
+            for u_groups in ((), (2,)):
+                monkeypatch.setattr(cake_chain, "PV_VN32_U_FP32_GROUPS", u_groups)
+                walk = cake_chain.pv_dht_walk(group, u_fp32)
+                form = None
+                if walk == "vtape_form":
+                    form = cake_chain._dht_form(meta, *heads, 0, options, arch)
+                got[u_groups] = (walk, _form_facts(form))
+            if group == 2:
+                assert got[()] == (None, None), (name, line, u_fp32)
+                assert got[(2,)] == (None if u_fp32 else "vtape", None), (name, line)
+                pairs += 1
+            else:
+                assert got[(2,)] == got[()], (name, line, u_fp32)
+                assert got[()][0] == "vtape_form", (name, line, u_fp32)
+    assert pairs == 2, (name, pairs)
+
+
 # the calls of the switch tests: (H, HV), tokens per sequence
 DHT_ROUTE_CASES = {
     "g2": ((2, 4), (300, 77, 640, 1)),
@@ -10959,6 +11041,60 @@ def test_the_vtape_walk_and_the_det_form_follow_their_switches(
         form = launched["form"]
         assert cake_chain.PV_VTAPE_SCAN in form and not {"vn32", pv_scan} & set(form)
         assert {s for s in form if s in tails} == {s for s in default if s in tails}
+
+
+def test_a_group_of_two_walks_vtape_on_a_bf16_u_tape(device, monkeypatch) -> None:
+    # Each call kind on one draw (BWD_PLAN off) of a value-head group of two, on the tape of the forward on the WY
+    # stage's A (u in FP32) and on the prep forward's (u rounded to BF16), the package's switch values against
+    # PV_VN32_U_FP32_GROUPS = (2,) ("bf16u") and that beside PV_VN32_GROUPS = (2,) with PV_DHT_FORMS on ("form"): a
+    # call without a final-state gradient, and every call on the FP32-u tape, keeps its launches; a call with one on
+    # the BF16-u tape launches the vtape walk in place of the pv_tf32 scan and no vn32, every other launch kept (its
+    # own table and form, its pv_tf32 cluster tail), under both; every gradient is finite
+    _pv_or_skip()
+    arch = _fwd_a_or_skip(device)
+    if not cake_chain._available(cake_chain.PV_VTAPE_SCAN, arch):
+        pytest.skip(f"this build has no {cake_chain.PV_VTAPE_SCAN} record on {arch}")
+    heads, seq_lens = FWD_A_CASES["g2"]
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=59)
+    monkeypatch.setattr(cake_chain, "BWD_PLAN", False)
+    log = _logged_launches(monkeypatch)
+    settings = {
+        "default": {},
+        "bf16u": {"PV_VN32_U_FP32_GROUPS": (2,)},
+        "form": {
+            "PV_VN32_GROUPS": (2,),
+            "PV_VN32_U_FP32_GROUPS": (2,),
+            "PV_DHT_FORMS": True,
+        },
+    }
+    pv_scan = cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]
+    routed = []
+    for tape in ("fp32_u", "bf16_u"):
+        for kind, (_h0, _final, grad) in PV_CALLS.items():
+            launched = {}
+            for name, values in settings.items():
+                with monkeypatch.context() as m:
+                    if tape == "bf16_u":
+                        _prep_forward(m)
+                    for attr, value in values.items():
+                        m.setattr(cake_chain, attr, value)
+                    log.clear()
+                    res = _pv_call(inputs, seq_lens, heads, kind, device, 60)
+                    launched[name] = [entry[0] for entry in log]
+                for out, t in res.items():
+                    assert bool(torch.isfinite(t).all()), (tape, kind, name, out)
+            default = launched["default"]
+            assert ("fwd_ho_a" in default) == (tape == "fp32_u"), (tape, default)
+            if tape == "fp32_u" or not grad or pv_scan not in default:
+                assert launched["bf16u"] == default == launched["form"], (tape, kind)
+                continue
+            vtape = [s for s in default if s != "vn32"]
+            vtape = [cake_chain.PV_VTAPE_SCAN if s == pv_scan else s for s in vtape]
+            assert "vn32" in default and launched["bf16u"] == vtape, (kind, launched)
+            assert launched["form"] == vtape, (kind, launched)
+            routed.append(kind)
+    if not routed:
+        pytest.skip(f"no call of this layout runs the pv_tf32 scan on {arch}")
 
 
 def test_unfilled_tail_slots_keep_every_output(device, monkeypatch) -> None:

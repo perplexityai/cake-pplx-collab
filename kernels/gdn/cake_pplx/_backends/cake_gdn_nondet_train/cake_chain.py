@@ -6160,18 +6160,19 @@ def _backward_chain(
     )
     # a value-head group outside PV_VN32_GROUPS on a route with the pv_tf32 walk: the walk that reads the tape's BF16
     # v_new (PV_VTAPE_SCAN, no vn32), and under PV_DHT_FORMS the deterministic package's table and form (_dht_form:
-    # its tables, which list the chunks in this table's order, its scan and its segment maps)
+    # its tables, which list the chunks in this table's order, its scan and its segment maps); a group of
+    # PV_VN32_U_FP32_GROUPS on a tape whose u is BF16: the same walk on this call's table and form (pv_dht_walk)
+    u_fp32 = bool(forward.get("u_fp32"))
+    pv_walk = pv_dht_walk(num_v_heads // num_heads, u_fp32) if pv_call else None
     vtape = (
-        pv_call
+        pv_walk is not None
         and split1 is None
         and (use_tc or split_tc)
-        and PV_VN32_GROUPS is not None
-        and num_v_heads // num_heads not in PV_VN32_GROUPS
         and _available(PV_VTAPE_SCAN, arch)
         and pv_tf32_stages(arch, dhu_tc2_stage(arch), tail_stage) is not None
     )
     map_launch = None
-    if vtape and PV_DHT_FORMS:
+    if vtape and pv_walk == "vtape_form" and PV_DHT_FORMS:
         dht_form = _dht_form(meta, num_heads, num_v_heads, index, options, arch)
         if dht_form is not None:
             meta, serial, use_tc, split_tc, map_launch = dht_form
@@ -6782,8 +6783,9 @@ def _host_plans(
 # the table and form of a backward whose final state receives a gradient
 # --------------------------------------------------------------------------- #
 # A backward whose final state receives a gradient runs the pv_tf32 programs where its route has them (the pv_tf32
-# section).  Four switches choose that call's walk, table and form; their values here keep every call on the route of
-# the pv_tf32 section (the planner's table, this package's forms, the walk that reads vn32).
+# section).  Five switches choose that call's walk, table and form; their values here keep every call on the route of
+# the pv_tf32 section (the planner's table, this package's forms, the walk that reads vn32).  :func:`pv_dht_walk` gives
+# the walk of a call from its value-head group and its tape's u.
 #
 # ``PV_VN32_GROUPS``: the value-head groups (HV / H) whose pv_tf32 walk reads vn32, the FP32 rebuild of v_new
 # (``None``: every group).  A call of another group on a route with the pv_tf32 walk (the serial tcgen05 scan, or a
@@ -6807,8 +6809,18 @@ def _host_plans(
 #
 # ``PV_DHT_KEEP``: the layouts (:func:`pv_dht_key`) that keep their route, with the vtape walk, under ``PV_DHT_FORMS``.
 #
-# ``TAIL_WS_ZERO`` (the package tail's workspace, :class:`Workspaces`) is the fourth.
+# ``PV_VN32_U_FP32_GROUPS``: the groups of ``PV_VN32_GROUPS`` whose walk reads vn32 only on a tape that keeps u in FP32
+# (the tape entry ``u_fp32``: the forward on the WY stage's A, ``fwd_ho_a``, and the split forward on that A).  A call
+# of such a group on a tape whose u the forward rounded to BF16 (the prep forward, the split forward on the WY stage's
+# w / u) walks ``PV_VTAPE_SCAN`` on its own route: the table this package plans for it, this package's forms and its
+# pv_tf32 tail (``tail_g2_f32x_pv_tf32`` for a group of two); ``PV_DHT_FORMS`` and ``PV_DHT_KEEP`` do not act on it.
+# Its calls on a tape with FP32 u keep the walk that reads vn32: without vn32 a group of two misses dg's BF16 naive tier
+# on the serial A form, whose tape keeps u in FP32, and meets it on the calls of a BF16-u tape judged against that tier.
+# ``()``: every group of ``PV_VN32_GROUPS`` reads vn32 on every tape.
+#
+# ``TAIL_WS_ZERO`` (the package tail's workspace, :class:`Workspaces`) is the fifth.
 PV_VN32_GROUPS: tuple[int, ...] | None = None
+PV_VN32_U_FP32_GROUPS: tuple[int, ...] = ()
 PV_VTAPE_SCAN = "dhu_tc2_dvl32_pv_tf32_vtape"
 PV_DHT_FORMS: bool = False
 PV_DHT_KEEP: frozenset[tuple] = frozenset()
@@ -6846,6 +6858,19 @@ def pv_dht_key(
     chunks = [-(-int(n) // CHUNK) for n in seq_lens]
     return (arch, int(sm_count), int(num_heads), int(num_v_heads), len(chunks), max(chunks, default=0),
             sum(chunks))  # fmt: skip
+
+
+def pv_dht_walk(group: int, u_fp32: bool) -> str | None:
+    """The walk of a backward whose final state receives a gradient, on a route with the pv_tf32 walk, of value-head
+    group ``group`` (HV / H) on a tape whose u is FP32 (``u_fp32``, the tape entry) or BF16: ``None`` for the walk that
+    reads vn32; ``"vtape_form"`` for ``PV_VTAPE_SCAN`` with, under ``PV_DHT_FORMS``, the table and form of
+    :func:`_dht_form` (a group outside ``PV_VN32_GROUPS``); ``"vtape"`` for ``PV_VTAPE_SCAN`` on the call's own table
+    and form (a group of ``PV_VN32_U_FP32_GROUPS`` on a BF16-u tape).  Host facts only."""
+    if PV_VN32_GROUPS is not None and group not in PV_VN32_GROUPS:
+        return "vtape_form"
+    if group in PV_VN32_U_FP32_GROUPS and not u_fp32:
+        return "vtape"
+    return None
 
 
 def split_map_launch(
