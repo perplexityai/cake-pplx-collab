@@ -374,7 +374,7 @@ def _planes_workspace(
     ``cake_jit.ARRIVE_WORDS * B * H * (Sq / 128)`` words, ``dk_part`` and ``dv_part`` FP32 ``[B*S, Skv, H, D]``.  The
     preprocess writes ``lse_log2`` and ``dpsum`` and clears the arrival words, the main kernel writes every element of
     the planes and the partials once before the postprocess reads it, and the postprocess leaves every arrival word
-    at 0."""
+    at the pair count ``Skv / 256``."""
     buffers = (
         _uninitialized((B * H, Sq), torch.float32, device),
         _uninitialized((B * H, Sq), torch.float32, device),

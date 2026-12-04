@@ -123,10 +123,11 @@ a call: ``dq_part`` (FP32, ``2 * B * H * Sq * Skv`` bytes, at most
 ``DD_WORKSPACE_CAP``: a call with more takes another route), ``dq_arrive``
 (``ARRIVE_WORDS * B * H * Sq / 128`` int32 words), ``lse_log2`` and ``dpsum``,
 and for S > 1 ``dk_part`` and ``dv_part`` (FP32 ``[B * S, Skv, H, D]``
-each).  Each buffer is written before it is read and the postprocess leaves
-every arrival word at 0, so one ``dq_arrive`` serves one call in flight at a
-time.  S (:func:`planes_split`) and W (16 columns for one query tile, else
-32) come from the shape and the architecture only, never from the SM count.
+each).  Each buffer is written before it is read: the preprocess clears the
+arrival words and the postprocess leaves them at the pair count, so one
+``dq_arrive`` serves one call in flight at a time.  S (:func:`planes_split`)
+and W (16 columns for one query tile, else 32) come from the shape and the
+architecture only, never from the SM count.
 The three records launch only through the variant's host sequence.  The
 pieces of the three architectures are measured on GB200 (``sm_100a``), GB300
 (``sm_103a``) and VR200 (``sm_107a``).
