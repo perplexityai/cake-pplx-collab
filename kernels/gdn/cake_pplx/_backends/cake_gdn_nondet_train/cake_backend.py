@@ -40,12 +40,13 @@ current stream for the call (a CUDA graph's capture stream during capture),
 and the binding launches there.  :func:`run_module` enters
 ``tvm_ffi.use_torch_stream()`` for any argument type.  Nothing is launched
 cooperative.  A record whose launch carries ``use_pdl`` (the backward chain's
-stitch, piece chain, dvl32 walk forms and FP32-partial cluster tails) is
-launched with programmatic stream serialization: its kernel waits on the
-producer grid before its first global access and triggers its dependent's
-launch at its end, so the binding needs nothing more; every other launch is
-a plain stream-ordered launch.  Nothing here reads an environment variable,
-synchronizes, reads device memory or allocates.
+stitch, piece chain, dvl32 walk forms and FP32-partial cluster tails; not the
+deterministic package's ``dhu_tc2_dvl32_pv_tf32_vtape`` and
+``dhu_tc2_dvl32_gm2``) is launched with programmatic stream serialization:
+its kernel waits on the producer grid before its first global access and
+triggers its dependent's launch at its end, so the binding needs nothing more;
+every other launch is a plain stream-ordered launch.  Nothing here reads an
+environment variable, synchronizes, reads device memory or allocates.
 """
 
 from __future__ import annotations

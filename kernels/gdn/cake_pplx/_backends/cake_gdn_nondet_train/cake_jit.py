@@ -87,9 +87,17 @@ over distributed shared memory: ``dq`` / ``dk`` round once; ``v``, ``dq``,
 ``tail_g3`` / ``tail_g3_bf16`` and ``tail_g3_f32x`` / ``tail_g3_f32x_bf16``
 (the same two forms for a value-head group of three, a three-CTA cluster) and
 the package's tail of every value-head group, ``tail`` / ``tail_bf16`` (a
-workspace slot per value head, summed in value-head order).  Every launch is a
-plain stream-ordered launch: nothing cooperative, no PDL (the chain may put
-two launches of one stage on two streams, each over its own sequences).
+workspace slot per value head, summed in value-head order).  The stages after
+``tail_bf16`` in ``STAGES`` run only in a backward whose final state receives
+a gradient; their comments there say where.  Nothing is launched cooperative.
+A record whose ``launch`` carries ``use_pdl`` (``stitch``, ``stitch_mt``,
+``piece_chain``, the ``dhu_tc2_dvl32`` records but
+``dhu_tc2_dvl32_pv_tf32_vtape`` and ``dhu_tc2_dvl32_gm2``, and the ``f32x``
+cluster tails with their ``pv_tf32`` and ``dvlo`` twins) is launched with
+programmatic dependent launch; every other record (``vn32``,
+``dhu_tc2_dvl32_pv_tf32_vtape`` and ``dhu_tc2_dvl32_gm2`` among them) is a
+plain stream-ordered launch (the chain may put two launches of one stage on
+two streams, each over its own sequences).
 """
 
 from __future__ import annotations
@@ -177,13 +185,14 @@ STAGES = (
     "tail_dvlo",
     "tail_bf16_dvlo",
     # the FP32 rebuild of v_new (vn32 = u - w hs^T) the pv_tf32 walk's e reads, run ahead of it by a backward whose
-    # final state receives a gradient
+    # final state receives a gradient where that walk reads vn32 (cake_chain.pv_dht_walk)
     "vn32",
     # the dvlo walk that also reads a seeded entry's first-step seed in two BF16 words, walked by every route of the
     # one-wave split but M-share (cake_chain.MODES_SEED_LO_WALK)
     "dhu_tc2_dvl32_modes_dvlo_slo",
-    # the det package's pv_tf32 walk (its e term reads the BF16 v_new tape, no vn32) and its segment maps on two CTAs
-    # per (entry, value head), run by a backward whose final state receives a gradient on the det table and form
+    # the det package's pv_tf32 walk (its e term reads the BF16 v_new tape, no vn32), run by a backward whose final
+    # state receives a gradient on the det table and form or on its own (cake_chain.pv_dht_walk), and the det
+    # package's segment maps on two CTAs per (entry, value head), run on the det table and form
     "dhu_tc2_dvl32_pv_tf32_vtape",
     "dhu_tc2_dvl32_gm2",
 )

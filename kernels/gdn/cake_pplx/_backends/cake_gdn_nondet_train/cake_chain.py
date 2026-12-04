@@ -104,7 +104,12 @@ the pieces do not fit one wave, a device of ``ONE_WAVE_TABLE_DEVICES`` takes
 the longer pieces of :func:`bwd_one_wave_table`, at which every piece of every
 value head fits one wave, where they price no higher, and walks every piece
 once after the summaries and the stitch.  The plan and its price do not depend
-on the gates; the time of the maps does.
+on the gates; the time of the maps does.  A backward whose final state receives
+a gradient may leave this rule: where :func:`pv_dht_walk` gives it the walk
+``"vtape_form"`` (a value-head group other than two at the values here),
+:func:`_dht_form` gives it the deterministic package's adjoint table and form
+of its layout, the serial table or a pre-scan's split table, whose pre-scan or
+segment maps stop at the warm-up bound.
 
 Every launch is a record of :mod:`.cake_jit` selected by its stage and the
 device's architecture (:func:`.cake_backend.launch_stage`); the stages a plan
@@ -121,7 +126,9 @@ The results are not bitwise equal to those of the deterministic package
 (``cake_pplx._backends.cake_gdn_det_train``): the tails of a value-head group of two or more sum the group's FP32
 ``dq`` / ``dk`` partials before one BF16 rounding, the tcgen05 adjoint adds the
 FP32 ``dv_local`` to ``dv2`` before its one rounding, and the adjoint table
-priced for ``dhu_tc2`` splits the sequences at other segment boundaries.
+priced for ``dhu_tc2`` splits the sequences at other segment boundaries (a
+call that walks ``PV_VTAPE_SCAN`` on the deterministic package's table and form,
+:func:`_dht_form`, runs that package's walk on its table).
 The plan pins that tests and tuning use are explicit keyword arguments of
 :func:`cake_gdn_nondet` (``scan_config``, ``segment_chunks``,
 ``finalize``, ``warmup_log2``, ``dhu_scan``, ``prep``, ``lpt``, ``streams``,
@@ -404,7 +411,8 @@ _DHU_TC2_PV_ARGS = (
     "k_rows",
 )
 # the vn32 stage: vn32 = u - w hs^T in FP32 per (chunk, value head), grid (chunks, HV), the v_new the pv dv_lo walk's e
-# term reads.  A backward with a segmented pre-scan runs the vn32 rebuild on the caller's stream while the pre-scan and
+# term reads where the walk reads vn32 (:func:`pv_dht_walk`; ``PV_VTAPE_SCAN`` reads the tape's BF16 v_new, no vn32).
+# A backward with a segmented pre-scan and that walk runs the vn32 rebuild on the caller's stream while the pre-scan and
 # the stitch run on the side stream from VN32_OV_MIN_TILES (chunk, value head) tiles inside a CUDA graph capture and
 # from VN32_OV_MIN_TILES_EAGER outside one (below them the rebuild runs first, on the caller's stream: the fork and
 # join cost an eager call more than the overlap saves)
@@ -459,9 +467,10 @@ LAUNCH_ARGS.update(
 )
 # the dvlo walk's seed_lo build (MODES_SEED_LO_WALK) takes the dvlo walk's arguments
 LAUNCH_ARGS["dhu_tc2_dvl32_modes_dvlo_slo"] = LAUNCH_ARGS["dhu_tc2_dvl32_modes_dvlo"]
-# The deterministic package's builds a backward whose final state receives a gradient may run (:data:`PV_VN32_GROUPS`):
-# its pv_tf32 walk (:data:`PV_VTAPE_SCAN`), the pv_tf32 scan's arguments without vn32 (its e term reads the BF16 v_new of
-# the tape), and its segment maps on two CTAs per (entry, value head) (:data:`ADJOINT_MAP_SPLIT_STAGE`), the maps'.
+# The deterministic package's builds a backward whose final state receives a gradient may run: its pv_tf32 walk
+# (:data:`PV_VTAPE_SCAN`, chosen by :func:`pv_dht_walk`), the pv_tf32 scan's arguments without vn32 (its e term reads
+# the BF16 v_new of the tape), and its segment maps on two CTAs per (entry, value head)
+# (:data:`ADJOINT_MAP_SPLIT_STAGE`, on the table and form of :func:`_dht_form` alone), the maps'.
 LAUNCH_ARGS["dhu_tc2_dvl32_pv_tf32_vtape"] = tuple(
     a for a in LAUNCH_ARGS["dhu_tc2_dvl32_pv_tf32"] if a != "vn32"
 )
@@ -564,7 +573,9 @@ class ChainOptions:
     three), which sum the FP32 ``dq`` / ``dk`` partials in value-head order (the same bits), or the deterministic
     package's fixed-order tails ``"tail_g2"`` / ``"tail_g3"`` and ``"unfused"`` (``dqkwg``, the WY pullback and the
     finalize), which round each value head's ``dq`` / ``dk`` partials to BF16 before their sum (``dv``, ``dg`` and
-    ``dbeta`` are the same bits in every form).
+    ``dbeta`` are the same bits in every form, except in a call with a final-state gradient: the fixed-order forms have
+    no pv_tf32 twin, :func:`pv_tf32_stages`, so they keep the 0.2.8 programs and their own table where the other forms
+    take the pv_tf32 programs and the walk, table and form of :func:`pv_dht_walk`).
     """
 
     scan_config: tuple[int, int] | None = None
@@ -1656,18 +1667,18 @@ def _stream_key(device_index: int) -> tuple[int, int]:
 class Workspaces:
     def __init__(self):
         self.tables: dict = {}
-        # buffers per (device, stream): the self-cleaning ones of take_zeroed (zero when created, left zero by every
-        # launch that uses them) and the ones of take_unfilled (made without a fill: every launch writes their rows
-        # before it reads them)
+        # buffers per (device, stream): the ones of take_zeroed, created by torch.zeros (the tail's counters, left zero
+        # by every launch, and its slots under TAIL_WS_ZERO, written before they are read), and the ones of
+        # take_unfilled (made without a fill: every launch writes their rows before it reads them)
         self.zeroed: dict = {}
 
     def take_zeroed(
         self, device_index: int, role: str, rows: int, row_shape: tuple, dtype, device
     ) -> torch.Tensor:
         """The first ``rows`` rows of the ``role`` buffer of the current stream of ``device_index``: created (or grown)
-        by ``torch.zeros`` on that stream, then reused without a memset, since every launch leaves it zero.  The
-        stream is read at the launch, so launches that may run concurrently (other streams, a CUDA graph capture on
-        its capture stream) take distinct buffers."""
+        by ``torch.zeros`` on that stream, then reused without a memset: a counter is left zero by every launch, a
+        slot (``TAIL_WS_ZERO``) is written before it is read.  The stream is read at the launch, so launches that may
+        run concurrently (other streams, a CUDA graph capture on its capture stream) take distinct buffers."""
         buffers = self.zeroed.setdefault(_stream_key(device_index), {})
         buffer = buffers.get(role)
         if (
@@ -1930,9 +1941,14 @@ def sdt_prescan(arch: str) -> str:
 # on the one-wave adjoint split (whose forms have no pv_tf32 build) runs its table's split route instead: the
 # pre-scan, the stitch and the pv_tf32 walk as pass 2 (:func:`_pv_tf32_split_route`); a one-wave table that route
 # cannot take keeps the split and runs its walk and tail as their dvlo builds (:func:`modes_dv_lo_stages`), or the
-# 0.2.8 programs where its tail has none.  Every other call (no state, an initial state alone, a final state that
-# receives no gradient) keeps the 0.2.8 programs and bits, and so does a call whose route has no pv_tf32 pair
-# (pv_tf32_stages): a register scan or an unfused or pinned tail form (such a call keeps the 0.2.8 accuracy as well).
+# 0.2.8 programs where its tail has none.  The switches of the section on the table and form of a backward whose final
+# state receives a gradient (:func:`pv_dht_walk`) narrow this: at their values here the scan of PV_TF32_SCANS (whose e
+# term reads vn32) runs only at a value-head group of two on a tape that keeps u in FP32; any other such call walks
+# ``PV_VTAPE_SCAN`` in its place with the same tail, and a group other than two may also take the deterministic
+# package's table and form (:func:`_dht_form`) in place of its own table and the split route above.  Every other call
+# (no state, an initial state alone, a final state that receives no gradient) keeps the 0.2.8 programs and bits, and
+# so does a call whose route has no pv_tf32 pair (pv_tf32_stages): a register scan or an unfused or pinned tail form
+# (such a call keeps the 0.2.8 accuracy as well).
 # The pv_tf32 scan and the dvlo walk also write the low BF16 word of dv2 (``dv2_lo``, workspace ``b_dv2_lo``: the FP32
 # dv2 minus its BF16 word, rounded to BF16, on every row of the dv2 tape) and their tails add it on the diagonal of
 # A^T du (A[i][i] = 1) before the beta scale and the dbeta sum: the diagonal term of dv and dbeta reads dv2 as two BF16
@@ -2140,7 +2156,7 @@ TC_PLAN_STEP = {"sm_100a": (2.35, 2.44), "sm_103a": (2.17, 2.25)}
 # three, per-head decay rates 1e-4 to 1 per token; every measured table of two rounds was slower than the best table of
 # one).  Fast decay in every head ends the pre-scan within a few chunks, so these prices then over-state the split
 # tables.  An architecture not listed keeps the warm-up price and every candidate; every other table of this package
-# (``tc_plan_pricing`` without ``prescan``) keeps the warm-up price too.
+# (``tc_plan_pricing`` without ``dht``) keeps the warm-up price too.
 TC_PLAN_PRESCAN = {"sm_100a": (10.0, 2.95, 1.55), "sm_103a": (25.0, 2.5, 1.55)}
 
 
@@ -6131,7 +6147,9 @@ def _backward_chain(
     split1 = meta.bwd_split
     # A call whose final state receives a gradient (the autograd functions' tape entry ``final_state_grad``, else
     # a dht given) runs the pv_tf32 scan and tail where its route has them (pv_tf32_stages); one planned on the
-    # one-wave split takes its table's split route on the tcgen05 pass 2 when that route serves the table
+    # one-wave split takes its table's split route on the tcgen05 pass 2 when that route serves the table; the walk,
+    # table and form switches (:func:`pv_dht_walk`, below) may then give it PV_VTAPE_SCAN, and a group other than two
+    # the deterministic package's table and form (:func:`_dht_form`) in place of that route
     tail_stage = (
         "dqkwg"
         if form == "unfused"
@@ -6788,14 +6806,14 @@ def _host_plans(
 # the table and form of a backward whose final state receives a gradient
 # --------------------------------------------------------------------------- #
 # A backward whose final state receives a gradient runs the pv_tf32 programs where its route has them (the pv_tf32
-# section).  Five switches choose that call's walk, table and form.  Their values here: a call of a value-head group
-# other than two walks ``PV_VTAPE_SCAN`` on the deterministic package's table and form of its layout; a call of a group
-# of two reads vn32 on a tape that keeps u in FP32 and walks ``PV_VTAPE_SCAN`` on its own table and form on a tape with
-# BF16 u (each where the paragraphs below allow); no layout keeps its route; the tail's slots take no fill
-# (``TAIL_WS_ZERO``).  ``PV_VN32_GROUPS = None``, ``PV_VN32_U_FP32_GROUPS = ()``, ``PV_DHT_FORMS = False`` and
-# ``TAIL_WS_ZERO = True`` keep every call on the route of the pv_tf32 section (the planner's table, this package's
-# forms, the walk that reads vn32) with zeroed slots.  :func:`pv_dht_walk` gives the walk of a call from its value-head
-# group and its tape's u.
+# section).  Four switches choose that call's walk, table and form: ``PV_VN32_GROUPS``, ``PV_VN32_U_FP32_GROUPS``,
+# ``PV_DHT_FORMS`` and ``PV_DHT_KEEP``.  Their values here: a call of a value-head group other than two walks
+# ``PV_VTAPE_SCAN`` on the deterministic package's table and form of its layout; a call of a group of two reads vn32
+# on a tape that keeps u in FP32 and walks ``PV_VTAPE_SCAN`` on its own table and form on a tape with BF16 u (each
+# where the paragraphs below allow); no layout keeps its route.  ``PV_VN32_GROUPS = None``,
+# ``PV_VN32_U_FP32_GROUPS = ()`` and ``PV_DHT_FORMS = False`` keep every call on the route of the pv_tf32 section (the
+# planner's table, this package's forms, the walk that reads vn32).  :func:`pv_dht_walk` gives the walk of a call
+# from its value-head group and its tape's u.
 #
 # ``PV_VN32_GROUPS``: the value-head groups (HV / H) whose pv_tf32 walk reads vn32, the FP32 rebuild of v_new
 # (``None``: every group); a group also in ``PV_VN32_U_FP32_GROUPS`` reads it on a tape with FP32 u only (below).  A
@@ -6831,7 +6849,9 @@ def _host_plans(
 # it.  ``PV_VTAPE_SCAN`` is another program (the deterministic package's walk): its own verdicts come from the tier
 # tests.  ``()``: every group of ``PV_VN32_GROUPS`` reads vn32 on every tape.
 #
-# ``TAIL_WS_ZERO`` (the package tail's workspace, :class:`Workspaces`) is the fifth.
+# ``TAIL_WS_ZERO`` (the package tail's workspace, :class:`Workspaces`) is a fifth switch beside them; it chooses no
+# walk, table or form.  It acts on every call that runs the package tail, with or without a final-state gradient: the
+# slots are zeroed (``True``) or take no fill (``False``, its value here), and every output keeps its bits either way.
 PV_VN32_GROUPS: tuple[int, ...] | None = (2,)
 PV_VN32_U_FP32_GROUPS: tuple[int, ...] = (2,)
 PV_VTAPE_SCAN = "dhu_tc2_dvl32_pv_tf32_vtape"
@@ -7470,7 +7490,8 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
     # first pass (which keeps no tape), and the recompute supplies the k that pass saved
     keep_k = _RECORDS_BACKWARD.get() and bool(output_final_state) and PV_TF32
     ctx.keep_k = keep_k
-    # whether the forward kept u in FP32 (fwd_ho_a, the A split): the vn32 rebuild's u
+    # whether the forward kept u in FP32 (fwd_ho_a, the A split): the vn32 rebuild's u, and the walk of a group of
+    # PV_VN32_U_FP32_GROUPS (pv_dht_walk)
     ctx.u_fp32 = bool(fwd.get("u_fp32"))
     k_saved = k if keep_k else cake_plan.placeholder(k.shape, k.dtype, k.device)
     ctx.save_for_backward(fwd["qn"], fwd["kn"], fwd["rstd_q"], fwd["rstd_k"], fwd["v"], fwd["g_cs"],

@@ -19,16 +19,18 @@ Backend suite of the Cake non-deterministic GDN chunked-training package
 Accuracy has no tolerance.  Every floating output (``o``, the gradients, the final state and ``dh0``) is judged by
 ``tests/cake_naive.py`` over 32 random draws per case: its error against the FP64 token recurrence (:func:`_reference`,
 the oracle) beside the error of the PyTorch BF16 naive tier (``token_recurrence``) against the same oracle, median and
-largest over the draws, in the L2 and the max norm.  The package is not run-to-run bitwise, and no test holds one of
-its outputs to the bits of another call: where a test runs several routes, forms or calls (the table routes, the
-longest-first order, one stream and two, the preps, the tails, CUDA graph replays, packed views, checkpointing, plan
-replays, the forward and adjoint forms), each arm is judged against the oracle under its own name
-(``<arm>.<output>``), and the launches repeated on one draw are judged by the worst of them.  The cases are sized for
-the oracle (about 1000 tokens; up to about 4000 where a split route needs it); one production-size case on the
-production route, the device route (test_the_production_route_naive_tier_verdict, 12750 tokens), is judged against
-the checkpointed FP64 reference of the shared helpers; the cases far beyond that size keep their table and launch
-checks only.  Bit-level checks remain for plumbing alone: counters left zero, byte copies, byte patterns of
-workspaces.  No output of this package is compared with the deterministic package.
+largest over the draws, in the L2 and the max norm.  The package is not run-to-run bitwise, and a test holds one of
+its outputs to the bits of another call only where both calls run the same programs on the same inputs: a
+checkpointed call with a final-state gradient and the plain call, the low-level forward and backward and the autograd
+call, and the package tail on unfilled and on zeroed workspace slots.  Elsewhere, where a test runs several routes,
+forms or calls (the table routes, the longest-first order, one stream and two, the preps, the tails, CUDA graph
+replays, packed views, checkpointing, plan replays, the forward and adjoint forms), each arm is judged against the
+oracle under its own name (``<arm>.<output>``), and the launches repeated on one draw are judged by the worst of
+them.  The cases are sized for the oracle (about 1000 tokens; up to about 4000 where a split route needs it); one
+production-size case on the production route, the device route (test_the_production_route_naive_tier_verdict, 12750
+tokens), is judged against the checkpointed FP64 reference of the shared helpers; the cases far beyond that size keep
+their table and launch checks only.  The other bit-level checks are of plumbing: counters left zero, byte copies,
+byte patterns of workspaces.  No output of this package is compared with the deterministic package.
 
 The non-deterministic contract: the mode in the names only (the exact package names, each with ``nondet``; no
 ``deterministic`` parameter; the old names gone) and the backward's refusal of a tape without this package's tag, the
@@ -84,8 +86,10 @@ cake_jit = cake_package("cake_gdn_nondet_train", "cake_jit")
 cake_plan = cake_package("cake_gdn_nondet_train", "cake_plan")
 cake_gdn_nondet_train = cake_package("cake_gdn_nondet_train")
 cake_gdn_nondet = cake_gdn_nondet_train.cake_gdn_nondet
-# The deterministic package, for the mode contracts only: its names are not this package's, its launch path never
-# serves this package, and its tape is refused here.  No output of it is compared with this package's.
+# The deterministic package, for the mode contracts and for the programs and table rules this package takes from it
+# (the vtape walk and gm2 records, the table and form of a backward whose final state receives a gradient:
+# _det_registry): its names are not this package's, its launch path never serves this package, and its tape is
+# refused here.  No output of it is compared with this package's.
 cake_gdn_det_train = cake_package("cake_gdn_det_train")
 det_backend = cake_package("cake_gdn_det_train", "cake_backend")
 
@@ -177,10 +181,11 @@ def _prep_forward(monkeypatch) -> None:
     monkeypatch.setattr(cake_chain, "FWD_SPLIT_ARCHS", ())
 
 
-# The switch values of the pv_tf32 section's route (cake_chain's walk, table and form switches of a backward whose final
-# state receives a gradient): every value-head group walks vn32 on every tape, on this package's tables and forms, and
-# the package tail's slots are zeroed.  The tests of that route's programs, forms, streams and launches run on it
-# (:func:`vn32_route`); the switch tests compare the other values against it.
+# The switch values of the pv_tf32 section's route: cake_chain's four walk, table and form switches of a backward whose
+# final state receives a gradient (every value-head group walks vn32 on every tape, on this package's tables and
+# forms), and TAIL_WS_ZERO, which acts on every call that runs the package tail (its slots are zeroed).  The tests of
+# that route's programs, forms, streams and launches run on it (:func:`vn32_route`); the switch tests compare the
+# other values against it.
 VN32_ROUTE = {
     "PV_VN32_GROUPS": None,
     "PV_VN32_U_FP32_GROUPS": (),
@@ -442,7 +447,8 @@ FUSED_TAIL_STAGES = {
 
 # The stages the package launches with programmatic dependent launch (their kernels wait on the producer grid first
 # and trigger the dependent launch last): the backward chain of the one-wave adjoint split and of the FP32 dv_local
-# adjoint pair, and the stitch in every use.
+# adjoint pair but the deterministic package's walk and maps it ships (dhu_tc2_dvl32_pv_tf32_vtape, dhu_tc2_dvl32_gm2),
+# and the stitch in every use.
 PDL_STAGES = frozenset(
     {
         "stitch",
@@ -1616,8 +1622,10 @@ def _on_device(stages: list[str]) -> list[str]:
 def _pv_twins(arch: str, heads, beta_dtype, tail: str | None = None) -> dict[str, str]:
     """The stages that a backward with a final-state gradient launches on ``arch`` in place of the tcgen05 adjoint scan
     (:func:`cake_chain.dhu_tc2_stage`) and the tail of ``heads`` (``tail``: a pinned form; dbeta in ``beta_dtype``) on a
-    route of that scan: stage -> its pv_tf32 twin (:func:`cake_chain.pv_tf32_stages`, under PV_TF32 as it is set when
-    called); empty where the route has no pv_tf32 pair."""
+    route of that scan, on the switch values of :data:`VN32_ROUTE`: stage -> its pv_tf32 twin
+    (:func:`cake_chain.pv_tf32_stages`, under PV_TF32 as it is set when called); empty where the route has no pv_tf32
+    pair.  A call whose walk is the vtape walk (:func:`cake_chain.pv_dht_walk`) launches cake_chain.PV_VTAPE_SCAN in
+    place of the scan instead."""
     form = cake_chain.tail_form(*heads, tail, arch=arch)
     bf16 = "_bf16" if beta_dtype == torch.bfloat16 else ""
     base = "dqkwg" if form == "unfused" else form + bf16
@@ -4493,7 +4501,7 @@ def test_changed_shapes_over_poisoned_workspaces(
             inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s + i)
             _poison_workspaces(device)
             got = _run(inputs, seq_lens, host_cache=host_cache)
-            _assert_tail_counters_zero()  # the self-cleaning tail buffers are not poisoned: they stay zero
+            _assert_tail_counters_zero()  # the tail's buffers are not poisoned: its counters stay zero
             entries += _judged(
                 {f"call{i}": got}, _oracle(inputs, seq_lens), OUTPUT_NAMES
             )
@@ -5544,8 +5552,10 @@ def _split_device(monkeypatch, device, *, split: bool, chain: str | None = None)
 
 
 def _assert_pv_split_route(stages, twins: dict[str, str], arch: str) -> None:
-    """``stages``: the launches of one call with a final-state gradient planned on the adjoint split, PV_TF32 on.  The
-    call runs its table's split route on the tcgen05 pass 2 instead (cake_chain._pv_tf32_split_route): the pre-scan,
+    """``stages``: the launches of one call with a final-state gradient planned on the adjoint split, PV_TF32 on, on the
+    switch values of :data:`VN32_ROUTE` (on the package's values the call may walk cake_chain.PV_VTAPE_SCAN, and a
+    value-head group other than two on the deterministic package's table and form: cake_chain.pv_dht_walk).  The call
+    runs its table's split route on the tcgen05 pass 2 instead (cake_chain._pv_tf32_split_route): the pre-scan,
     one stitch after the forward and the pv_tf32 scan and tail (``twins``: :func:`_pv_twins`), and none of the split's
     forms, M-share's walk, the register pass 2 or the scan and tail that the pv_tf32 ones replace."""
     assert twins, arch
@@ -8167,8 +8177,15 @@ def test_m_share_packed_views_and_contiguous_copies_naive_tier_verdict(
 # cached device tables and workspaces across streams and CUDA graph captures
 # --------------------------------------------------------------------------- #
 # the caches of host-built device tables: the chunk tables, the split tables of the adjoint walk and of the forward,
-# the identity walks of the forward scan
-TABLE_CACHES = ("_HOST_META", "_ADJOINT_SPLITS", "_FORWARD_SPLITS", "_WALKS")
+# the identity walks of the forward scan, the tables of a backward whose final state receives a gradient
+# (cake_chain._dht_meta)
+TABLE_CACHES = (
+    "_HOST_META",
+    "_ADJOINT_SPLITS",
+    "_FORWARD_SPLITS",
+    "_WALKS",
+    "_DHT_META",
+)
 # row -> (the cache of a table that a call reads, sequence lengths, (H, HV), pins, setup): "chunk" rows reach the chunk
 # tables through _META_FRONT or, under host_cache=False, through _HOST_META alone; setup "streams" lets the planner see
 # the SMs of the two-stream groups, "adjoint-split" / "forward-split" route the layout through the one-wave split of
@@ -8289,6 +8306,9 @@ def _cached_tables(caches=TABLE_CACHES) -> list[torch.Tensor]:
     if "_HOST_META" in caches:
         metas += list(getattr(cake_chain, "_HOST_META", {}).values())
         tables += [m.chunk_start for m in metas]
+    if "_DHT_META" in caches:  # ChunkMetas over tables of _host_chunk_meta
+        dht = list(getattr(cake_chain, "_DHT_META", {}).values())
+        tables += [m.chunk_start for m in dht]
     if "_ADJOINT_SPLITS" in caches:
         splits = list(getattr(cake_chain, "_ADJOINT_SPLITS", {}).values())
         splits += [m.bwd_split for m in metas if m.bwd_split is not None]
@@ -8638,8 +8658,8 @@ def test_a_capture_takes_its_own_workspaces(
 ) -> None:
     # Eager calls on stream s fill s's pooled workspaces (and record and replay the backward's plan over them); a
     # capture on s must take workspaces of its own: once s's pooled buffers are filled with a byte pattern, the
-    # replays leave the pattern in place.  (The self-cleaning zeroed buffers are left alone: every launch leaves them
-    # zero.)  The eager call and two replays (the worst judged) are judged
+    # replays leave the pattern in place.  (The tail's counters and slots are left alone: a launch leaves the counters
+    # zero and writes the slots before it reads them.)  The eager call and two replays (the worst judged) are judged
     seq_lens, heads = (300, 77, 640), (2, 4)
     cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
     replays = _counted_replays(monkeypatch)
@@ -10230,13 +10250,14 @@ def test_the_forward_and_backward_plan_flags(
 
 # --------------------------------------------------------------------------- PV_TF32 per call
 # With cake_chain.PV_TF32 on, only a backward whose final state receives a gradient runs the pv_tf32 adjoint scan and
-# tail (cake_chain.pv_tf32_stages), or on a one-wave split the pv_tf32 route cannot take the dvlo walk and tail
-# (cake_chain.modes_dv_lo_stages); every other call keeps the 0.2.8 programs and launches, and only those calls record
-# or replay a backward plan.  The package fixes no bits, so the calls compare by their launches (stage, grid, stream,
-# every value's shape, strides and dtype, every scalar: :func:`_logged_launches`).  The call kinds: (initial state,
-# output_final_state, a final-state gradient).  "h0-final" asks for the final state and gives it no gradient: autograd
-# then passes the backward no dht (the forward turns its zero fill off) and the chain reads the zeros that autograd
-# filled in before (cake_chain._grads_of).
+# tail (cake_chain.pv_tf32_stages; the scan is cake_chain.PV_VTAPE_SCAN where cake_chain.pv_dht_walk gives a vtape walk,
+# as on the package's values for every call but a value-head group of two on a tape with FP32 u), or on a one-wave
+# split the pv_tf32 route cannot take the dvlo walk and tail (cake_chain.modes_dv_lo_stages); every other call keeps
+# the 0.2.8 programs and launches, and only those calls record or replay a backward plan.  The package fixes no bits,
+# so the calls compare by their launches (stage, grid, stream, every value's shape, strides and dtype, every scalar:
+# :func:`_logged_launches`).  The call kinds: (initial state, output_final_state, a final-state gradient).  "h0-final"
+# asks for the final state and gives it no gradient: autograd then passes the backward no dht (the forward turns its
+# zero fill off) and the chain reads the zeros that autograd filled in before (cake_chain._grads_of).
 PV_CALLS = {
     "stateless": (False, False, False),
     "h0": (True, False, False),
@@ -10275,7 +10296,9 @@ def _pv_swap(off_stages) -> dict[str, str]:
     """The stages a call with a final-state gradient launches, PV_TF32 on, in place of those it launches with the flag
     off (``off_stages``): the one-wave split's walk and tail by their dvlo twins where it walks the split (the walk's
     seed_lo build: the calls here run no split forward, so no M-share), else the tcgen05 scan and the tail by their
-    pv_tf32 twins."""
+    pv_tf32 twins; on the switch values of :data:`VN32_ROUTE` (on the package's values a vtape walk replaces the scan
+    by cake_chain.PV_VTAPE_SCAN, and a value-head group other than two may also change its table and form:
+    cake_chain.pv_dht_walk)."""
     if "dhu_tc2_dvl32_modes" in off_stages:
         return {
             "dhu_tc2_dvl32_modes": cake_chain.MODES_SEED_LO_WALK,
@@ -10602,8 +10625,9 @@ LO_PAIR_CASES = {
 
 
 def _lo_stages() -> set[str]:
-    """The stages whose records take dv2's low word: the pv_tf32 scan and tails and the dvlo walk and tails."""
-    return _pv_stages() | _lo_route_stages()
+    """The stages whose records take dv2's low word: the pv_tf32 scan and tails, the vtape walk and the dvlo walk and
+    tails."""
+    return _pv_stages() | _lo_route_stages() | {cake_chain.PV_VTAPE_SCAN}
 
 
 def _record_launch_values(monkeypatch) -> list[tuple[str, tuple]]:
