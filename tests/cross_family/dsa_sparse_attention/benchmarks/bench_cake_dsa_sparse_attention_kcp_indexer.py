@@ -31,10 +31,11 @@ layer).
 The indexer keys travel with the key rows: the KCP arms give them to the start (``index_k``, the contexts'
 ``index_key_dim=128``; the start gathers them before the key rows) and read them with ``handle.index_keys()``
 (``--index-wait``); ``sync`` gathers them synchronously before the key rows; ``nocomm`` reads static keys; ``sota``
-sorts the selection valid-first inside its timed step (the frontend's index form).  Creation orders: overlap
-(``figure`` in the report; the ``kcp`` arms): key path, indexer keys, start, query path, indexer queries, gate
-projection, ``index_keys``, indexer, attention, tail; today (``sync``, ``async_naive``, ``nocomm``, ``sota``): query
-path, indexer queries, key path, indexer keys, gathers, indexer, attention, gate projection, tail.
+sorts the selection valid-first inside its timed step (the frontend's index form); ``sota_fa4`` takes it with its
+``-1`` slots where they are.  Creation orders: overlap (``figure`` in the report; the ``kcp`` arms): key path, indexer
+keys, start, query path, indexer queries, gate projection, ``index_keys``, indexer, attention, tail; today (``sync``,
+``async_naive``, ``nocomm``, ``sota``, ``sota_fa4``): query path, indexer queries, key path, indexer keys, gathers,
+indexer, attention, gate projection, tail.
 
 Examples::
 

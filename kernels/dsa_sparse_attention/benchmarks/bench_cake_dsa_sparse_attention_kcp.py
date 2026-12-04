@@ -48,12 +48,23 @@ Arms (``--arms``; every arm runs every round, the order rotated and reversed eve
 * ``async_naive``: the autograd KCP entries with ``overlap=False`` (every collective waited right after its issue),
   created in today's order.
 * ``nocomm``: ``sync`` without any collective (static gathered rows): the compute lower bound, a diagnostic.
-* ``sota`` (named only, ``--mode nondet``): the strongest non-Cake form found, a Megatron-style all-gather CP
-  schedule re-implemented here (synchronous BF16 all-gather; synchronous BF16 reduce-scatter in the gradient dtype)
-  around the cuDNN frontend's native DSA forward and backward (``sparse_attention_forward_wrapper``,
-  ``DSA.sparse_attention_backward_wrapper``), imported lazily.  The packing of ``q`` and the index compaction its
-  kernels need run inside the timed step.  When it does not import or refuses the shape on any rank (a local probe
-  without collectives), the arm is reported as ``unsupported`` with the reason and the other arms run on.
+* ``sota`` (named only, ``--mode nondet``): one of the two strongest non-Cake forms found (with ``sota_fa4``), a
+  Megatron-style all-gather CP schedule re-implemented here (synchronous BF16 all-gather; synchronous BF16
+  reduce-scatter in the gradient dtype) around the cuDNN frontend's native DSA forward and backward
+  (``sparse_attention_forward_wrapper``, ``DSA.sparse_attention_backward_wrapper``), imported lazily.  The packing of
+  ``q`` and the index compaction its kernels need run inside the timed step.  When it does not import or refuses the
+  shape on any rank (a local probe without collectives), the arm is reported as ``unsupported`` with the reason and
+  the other arms run on.
+* ``sota_fa4`` (named only, ``--mode nondet``): the same schedule (the ``sota`` arm's collectives and
+  ``kv_backward``) around FlashAttention-4's sparse MLA kernels through their private entries, imported lazily:
+  ``flash_attn.cute.interface._flash_attn_fwd`` (``q_rope``, ``k_rope [rows, 1, 64]``, ``kv_latent [rows, 1, 512]``,
+  ``qv = q_latent``, the gathered-row indices with ``-1`` for an invalid slot, ``causal=False``: the index set alone
+  masks, in the rank-major row order; the recompute-P training form returning ``o_lo``) and
+  ``_flash_attn_bwd_sparse_mla`` into zeroed FP32 ``dk [rows, 1, 64]`` / ``dv [rows, 1, 512]``.  The inputs are
+  strided views (no copy); the row mapping of the indices and the cast and packing of ``dk`` / ``dv`` into the BF16
+  ``[gathered rows, 576]`` buffer of the reduce-scatter run inside the timed step.  FlashAttention-4 runs on sm_10x
+  and sm_11x only; unsupported as ``sota``.  The faster of ``sota`` and ``sota_fa4`` per row and op is the non-Cake
+  baseline.
 
 Ops (``--ops``), every one including its collectives: ``fwd`` and ``bwd`` (the two halves of one step), ``step``
 (``fwd`` + ``bwd``) and ``ckpt`` (``torch.utils.checkpoint(..., use_reentrant=False)`` over the whole layer, then
@@ -184,6 +195,7 @@ ARM_SPEC = {
     "async_naive": ("engine", "today"),
     "nocomm": ("nocomm", "today"),
     "sota": ("sota", "today"),
+    "sota_fa4": ("sota_fa4", "today"),
 }
 ARMS = tuple(ARM_SPEC)
 DEFAULT_ARMS = ("kcp", "kcp_explicit", "kcp_det", "sync", "async_naive", "nocomm")
@@ -197,11 +209,17 @@ CAKE_ARMS = (
     "async_naive",
     "nocomm",
 )
+# the non-Cake arms: a local probe decides whether they run; their forward judge is a diagnostic
+SOTA_ARMS = ("sota", "sota_fa4")
 BASELINE = "sync"
 BEST_OF = ("sync", "async_naive")
 L2_FLUSH_BYTES = 256 << 20
 SLEEP_CYCLES_PER_MS = 1.9e6
 SOTA_LABEL = "Megatron-style all-gather CP schedule, re-implemented, cuDNN frontend native DSA kernels"
+SOTA_FA4_LABEL = (
+    "Megatron-style all-gather CP schedule, re-implemented, "
+    "FlashAttention-4 sparse MLA kernels (FP32 dK / dV)"
+)
 # the outputs the check compares (``indices_sorted``: the layer extension's selected key positions, sorted per row)
 CHECK_KEYS = (
     "y",
@@ -241,7 +259,7 @@ NONDET_RUNS = (
     ("async_naive", "step"),
     ("nocomm", "step"),
 )
-JUDGED_ARMS = ("kcp", "sync", "sota")
+JUDGED_ARMS = ("kcp", "sync", "sota", "sota_fa4")
 # query rows per naive call of the dK / dV key-row judge (bounds its FP64 [rows, H, 576] outputs)
 JUDGE_KEY_CHUNK = 1024
 
@@ -1479,6 +1497,196 @@ class _SotaAttentionFn(torch.autograd.Function):
         )
 
 
+class SotaFA4Adapter(BenchAdapter):
+    """The non-Cake ``sota_fa4`` arm: the ``sota`` arm's schedule (synchronous BF16 all-gather, synchronous BF16
+    reduce-scatter of the gradient) around FlashAttention-4's sparse MLA forward / backward with FP32 ``dk`` /
+    ``dv``."""
+
+    # the backward's token chunk: None runs one unchunked backward (the heads benchmark's fastest setting)
+    token_chunk = None
+
+    def __init__(self, layer: "Layer") -> None:
+        super().__init__(layer, comm=True)
+        import flash_attn.cute as fa_cute  # noqa: PLC0415 - optional baseline, imported lazily
+        from flash_attn.cute.interface import (  # noqa: PLC0415
+            _flash_attn_bwd_sparse_mla,
+            _flash_attn_fwd,
+        )
+
+        self.fa_cute, self._fwd, self._bwd = (
+            fa_cute,
+            _flash_attn_fwd,
+            _flash_attn_bwd_sparse_mla,
+        )
+        # one sequence: this rank's queries over the kernels' gathered rows
+        self.cu_q = torch.tensor([0, layer.T], dtype=torch.int32, device=layer.device)
+        self.cu_k = torch.tensor(
+            [0, layer.geo.visible_rows], dtype=torch.int32, device=layer.device
+        )
+
+    def info(self) -> dict:
+        return {
+            "label": self.L.args.sota_fa4_label,
+            "megatron_reference": self.L.args.sota_megatron_ref,
+            "flash_attn_4_package": _version("flash-attn-4"),
+            "quack_kernels_package": _version("quack-kernels"),
+            "cutlass_dsl_package": _version("nvidia-cutlass-dsl"),
+            "module_file": getattr(self.fa_cute, "__file__", None),
+            "forward": "flash_attn.cute.interface._flash_attn_fwd (gather_kv_indices, causal=False, pack_gqa, "
+            "gather_bwd_recompute_p: o_lo)",
+            "backward": "flash_attn.cute.interface._flash_attn_bwd_sparse_mla (recompute_p, FP32 dk / dv, "
+            "non-deterministic)",
+            "token_chunk": self.token_chunk,
+            "collectives": "synchronous BF16 all-gather; synchronous BF16 reduce-scatter (gradient dtype)",
+            "glue_in_timed_step": "q_rope, q_latent, k_rope, kv_latent as strided views (16-byte-aligned strides, "
+            "no copy); index positions mapped to gathered rows (-1 kept); lse +inf -> -inf; FP32 dk / dv zeroed, "
+            "cast and packed into the BF16 [gathered rows, 576] reduce-scatter buffer",
+        }
+
+    def fa_forward(self, q_latent, q_rope, kv, idx):
+        L = self.L
+        out, lse, _p, _row_max, o_lo = self._fwd(
+            q_rope,
+            kv[:, D_LATENT:].unsqueeze(1),
+            kv[:, :D_LATENT].unsqueeze(1),
+            qv=q_latent,
+            cu_seqlens_q=self.cu_q,
+            cu_seqlens_k=self.cu_k,
+            max_seqlen_q=L.T,
+            max_seqlen_k=L.geo.visible_rows,
+            softmax_scale=L.scale,
+            causal=False,
+            pack_gqa=True,
+            return_lse=True,
+            gather_kv_indices=idx,
+            gather_bwd_recompute_p=True,
+        )
+        return out, lse, o_lo
+
+    def fa_backward(self, q_latent, q_rope, kv, out, dout, lse, idx, o_lo):
+        L = self.L
+        rows = L.geo.visible_rows
+        dk = torch.zeros(rows, 1, D_ROPE, dtype=torch.float32, device=kv.device)
+        dv = torch.zeros(rows, 1, D_LATENT, dtype=torch.float32, device=kv.device)
+        dq_rope, dk, dv, dq_latent, _dsink = self._bwd(
+            q_rope,
+            kv[:, D_LATENT:].unsqueeze(1),
+            kv[:, :D_LATENT].unsqueeze(1),
+            q_latent,
+            out,
+            dout,
+            lse,
+            None,
+            None,
+            idx,
+            softmax_scale=L.scale,
+            causal=False,
+            cu_seqlens_q=self.cu_q,
+            cu_seqlens_k=self.cu_k,
+            max_seqlen_q=L.T,
+            max_seqlen_k=rows,
+            recompute_p=True,
+            token_chunk=self.token_chunk,
+            o_lo=o_lo,
+            dk=dk,
+            dv=dv,
+        )
+        return dq_latent, dq_rope, dk, dv
+
+    def cake_lse(self, lse):
+        """The ``[T, H]`` layout (transposed if FlashAttention-4 returns ``[H, T]``), ``-inf`` on a row without a
+        valid slot (as the ``sota`` arm returns it)."""
+        L = self.L
+        if tuple(lse.shape) == (L.H, L.T) and L.H != L.T:
+            lse = lse.t()
+        return lse.masked_fill(torch.isposinf(lse), float("-inf"))
+
+    def probe(self) -> Optional[str]:
+        """One local forward and backward on this rank's shapes (no collective): the reason it fails, or None."""
+        L = self.L
+        try:
+            gen = torch.Generator(device=L.device)
+            gen.manual_seed(L.args.seed + 913)
+            # strided views of one buffer that requires a gradient, as the layer's q_latent / q_rope (the forward's
+            # training form)
+            q = random_tensor(gen, (L.T, L.H, KV_COLS), 1.0, L.device)
+            q.requires_grad_(True)
+            kv = L.static_kv()[: L.geo.visible_rows]
+            if L.indices is not None:
+                indices = L.indices
+            else:
+                pos = torch.tensor(L.geo.positions, dtype=torch.int64, device=L.device)
+                indices, _ = causal_topk(pos, L.args.topk, gen)
+            idx = L.geo.map_rows(indices)
+            q_latent, q_rope = q[..., :D_LATENT], q[..., D_LATENT:]
+            # without gradient recording, as inside the attention node
+            with torch.no_grad():
+                out, lse, o_lo = self.fa_forward(q_latent, q_rope, kv, idx)
+                self.fa_backward(
+                    q_latent, q_rope, kv, out, torch.randn_like(out), lse, idx, o_lo
+                )
+            torch.cuda.synchronize(L.device)
+            del q, q_latent, q_rope, out, lse, o_lo
+            return None
+        except Exception as exc:  # noqa: BLE001 - an unsupported baseline is reported, not raised
+            return f"{type(exc).__name__}: {exc}"[:800]
+
+    def attend(self, q_latent, q_rope, rows, call, indices, topk_length, overlap_with):
+        return _SotaFA4AttentionFn.apply(
+            q_latent, q_rope, rows, call.gathered, call.send, indices, topk_length, self
+        )
+
+
+class _SotaFA4AttentionFn(torch.autograd.Function):
+    """The ``sota_fa4`` attention node: the FlashAttention-4 sparse MLA forward over the gathered rows; its backward
+    runs the sparse MLA backward into zeroed FP32 ``dk`` / ``dv``, casts and packs them into a BF16 ``[gathered
+    rows, 576]`` buffer and reduce-scatters it synchronously in BF16.  ``topk_length`` is not read: the selections
+    hold ``-1`` in every slot past it."""
+
+    @staticmethod
+    def forward(fctx, q_latent, q_rope, rows, gathered, send, indices, topk_length, ad):
+        fctx.set_materialize_grads(False)
+        L = ad.L
+        idx = L.geo.map_rows(indices)
+        kv = gathered[: L.geo.visible_rows]
+        out, fa_lse, o_lo = ad.fa_forward(q_latent, q_rope, kv, idx)
+        L.mk("attn")
+        fctx.save_for_backward(
+            q_latent, q_rope, idx, out, fa_lse, o_lo, gathered if ad.keep else send
+        )
+        fctx.ad = ad
+        lse = ad.cake_lse(fa_lse)
+        fctx.mark_non_differentiable(lse)
+        return out, lse
+
+    @staticmethod
+    @once_differentiable
+    def backward(fctx, dout, _dlse):
+        if dout is None:
+            return (None,) * 8
+        ad = fctx.ad
+        L = ad.L
+        q_latent, q_rope, idx, out, fa_lse, o_lo, kept = fctx.saved_tensors
+        gathered = kept if ad.keep else ad.regather(kept)
+        kv = gathered[: L.geo.visible_rows]
+        dq_latent, dq_rope, dk, dv = ad.fa_backward(
+            q_latent, q_rope, kv, out, dout, fa_lse, idx, o_lo
+        )
+        L.mk("b_attn")
+        rows = L.geo.visible_rows
+        dkv = torch.empty(
+            L.geo.num_rows, KV_COLS, dtype=torch.bfloat16, device=dout.device
+        )
+        dkv[:rows, :D_LATENT].copy_(dv[:, 0])
+        dkv[:rows, D_LATENT:].copy_(dk[:, 0])
+        dkv[rows:].zero_()
+        L.mk("b_pack")
+        recv = torch.empty(L.T, KV_COLS, dtype=torch.bfloat16, device=dout.device)
+        L.coll.reduce_scatter_tensor(recv, dkv, op=dist.ReduceOp.SUM, group=L.rt.cp)
+        L.mk("b_rs")
+        return dq_latent, dq_rope, recv, None, None, None, None, None
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # The layer
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1738,12 +1946,19 @@ class Layer:
             adapter = BenchAdapter(self, comm=True)
         elif form == "nocomm":
             adapter = BenchAdapter(self, comm=False)
-        else:
+        elif form == "sota":
             if self.mode != "nondet":
                 raise ArmNotApplicable(
                     "the cuDNN frontend's native backward is non-deterministic: the sota arm runs with --mode nondet"
                 )
             adapter = SotaAdapter(self)
+        else:
+            if self.mode != "nondet":
+                raise ArmNotApplicable(
+                    "FlashAttention-4's sparse MLA backward is non-deterministic: the sota_fa4 arm runs with "
+                    "--mode nondet"
+                )
+            adapter = SotaFA4Adapter(self)
         arm = Arm(name, adapter)
         arm.mode = mode
         prefix = f"cake_pplx.cake_dsa_sparse_attention_{mode}_train_kcp."
@@ -2002,7 +2217,7 @@ def build_arms(rt: Runtime, layer: Layer, names: list[str]) -> tuple[list[Arm], 
         err, arm, fatal = None, None, False
         try:
             arm = layer.make_arm(name)
-            if name == "sota":
+            if name in SOTA_ARMS:
                 err = arm.adapter.probe()
                 arm.info.update(arm.adapter.info())
         except ArmNotApplicable as exc:
@@ -2451,9 +2666,10 @@ def run_checks(rt: Runtime, args: argparse.Namespace, ext: Any, doc: dict) -> li
             )
             plan = list(DET_RUNS if mode == "det" else NONDET_RUNS)
             names = sorted({a for a, _ in plan}, key=ARMS.index)
-            if mode == "nondet" and "sota" in args.arms:
-                names.append("sota")
-                plan.append(("sota", "step"))
+            for name in SOTA_ARMS:
+                if mode == "nondet" and name in args.arms:
+                    names.append(name)
+                    plan.append((name, "step"))
             arms, unsupported = build_arms(rt, layer, names)
             by_name = {a.name: a for a in arms}
             plan = [(a, k) for a, k in plan if a in by_name]
@@ -2632,9 +2848,9 @@ def _check_verdicts(
                 "ranks_missing_tier": bad,
                 "worst_ratio_over_ranks": worst,
                 "rank_0": per.get(0),
-                "diagnostic_only": base["arm"] == "sota",
+                "diagnostic_only": base["arm"] in SOTA_ARMS,
             }
-            if bad and base["arm"] != "sota":
+            if bad and base["arm"] not in SOTA_ARMS:
                 fails.append(
                     f"check {label} {base['arm']}: forward judge missed on ranks {bad[:16]}"
                 )
@@ -2701,6 +2917,8 @@ def env_info(rt: Runtime, args: argparse.Namespace, ext: Any) -> dict:
         "torch",
         "triton",
         "nvidia-cudnn-frontend",
+        "flash-attn-4",
+        "quack-kernels",
     ]
     packages += list(getattr(ext, "packages", ()))
     info = {
@@ -3013,6 +3231,7 @@ def build_parser(ext: Any = None) -> argparse.ArgumentParser:
         help="recorded as is",
     )
     parser.add_argument("--sota-label", default=SOTA_LABEL)
+    parser.add_argument("--sota-fa4-label", default=SOTA_FA4_LABEL)
     parser.add_argument(
         "--sota-megatron-ref",
         default=None,
