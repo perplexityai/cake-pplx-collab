@@ -163,11 +163,11 @@ kernel_cake_gdn_det_train_a26f00365c4ec467d2af(__nv_bfloat16* __restrict__ qn, _
     }
     asm volatile("cp.async.wait_group 0;");
     __syncthreads();
-    unsigned int a_frag[4];
-    unsigned int b_frag_k[4];
-    unsigned int b_frag_mn[4];
-    float acc_s[32];
-    float acc[64];
+    alignas(8) unsigned int a_frag[4];
+    alignas(8) unsigned int b_frag_k[4];
+    alignas(8) unsigned int b_frag_mn[4];
+    alignas(8) float acc_s[32];
+    alignas(8) float acc[64];
     #pragma unroll
     for (int kb = 0; kb < 8; kb++) {
         asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
@@ -251,7 +251,7 @@ kernel_cake_gdn_det_train_a26f00365c4ec467d2af(__nv_bfloat16* __restrict__ qn, _
     #pragma unroll
     for (int nb4 = 0; nb4 < 16; nb4++) {
         if (row_a < n_valid) {
-            unsigned int _packed_0[1];
+            alignas(8) unsigned int _packed_0[1];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((acc + nb4 * 4)[_lp*2 + 0], (acc + nb4 * 4)[_lp*2+1 + 0]));
@@ -260,7 +260,7 @@ kernel_cake_gdn_det_train_a26f00365c4ec467d2af(__nv_bfloat16* __restrict__ qn, _
             reinterpret_cast<unsigned*>(dv_local + (out_a + (long long)(nb4 * 8)))[0] = reinterpret_cast<unsigned*>(_packed_0)[0];
         }
         if (row_b < n_valid) {
-            unsigned int _packed_1[1];
+            alignas(8) unsigned int _packed_1[1];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((acc + (nb4 * 4 + 2))[_lp*2 + 0], (acc + (nb4 * 4 + 2))[_lp*2+1 + 0]));

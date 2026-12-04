@@ -107,22 +107,22 @@ kernel_cake_gdn_train_be470a9f111f3b3123de(float* __restrict__ seg_state, float*
         step = -1;
     }
     int no_init = 1 - use_init;
-    float acc[16];
-    unsigned int a_hi[4];
-    unsigned int a_lo[4];
-    unsigned int b_hi[4];
-    unsigned int b_lo[4];
-    unsigned int pk_hi[4];
-    unsigned int pk_lo[4];
-    float res[8];
-    float blk[8];
-    float bp[2];
+    alignas(8) float acc[16];
+    alignas(8) unsigned int a_hi[4];
+    alignas(8) unsigned int a_lo[4];
+    alignas(8) unsigned int b_hi[4];
+    alignas(8) unsigned int b_lo[4];
+    alignas(8) unsigned int pk_hi[4];
+    alignas(8) unsigned int pk_lo[4];
+    alignas(8) float res[8];
+    alignas(8) float blk[8];
+    alignas(8) float bp[2];
     long long init_base = ((long long)seq * nvh + hv64) * 16384ll;
     long long first_base = ((long long)seg_first * nvh + hv64) * 16384ll;
-    float vals[4];
-    unsigned int hi[2];
-    unsigned int lo[2];
-    float res_3[4];
+    alignas(8) float vals[4];
+    alignas(8) unsigned int hi[2];
+    alignas(8) unsigned int lo[2];
+    alignas(8) float res_3[4];
     int idx_1_0 = tid * 4;
     int row_1_0 = idx_1_0 / 32;
     int col_1_0 = vb0 + idx_1_0 % 32;
@@ -255,7 +255,7 @@ kernel_cake_gdn_train_be470a9f111f3b3123de(float* __restrict__ seg_state, float*
     }
     asm volatile("st.shared.v2.b32 [%0], {%1,%2};" :: "r"(s_hhi_addr + (unsigned int)(col_1_3 / 64 * 16384 + (row_1_3 * 128 + col_1_3 % 64 * 2 ^ (row_1_3 * 128 + col_1_3 % 64 * 2 >> 7 & 7) << 4))), "r"(hi[0]), "r"(hi[1]) : "memory");
     asm volatile("st.shared.v2.b32 [%0], {%1,%2};" :: "r"(s_hlo_addr + (unsigned int)(col_1_3 / 64 * 16384 + (row_1_3 * 128 + col_1_3 % 64 * 2 ^ (row_1_3 * 128 + col_1_3 % 64 * 2 >> 7 & 7) << 4))), "r"(lo[0]), "r"(lo[1]) : "memory");
-    float cp[4];
+    alignas(8) float cp[4];
     #pragma unroll
     for (int i = 0; i < 4; i++) {
         int idx_0 = (i * 256 + tid_2) * 4;
@@ -308,10 +308,10 @@ kernel_cake_gdn_train_be470a9f111f3b3123de(float* __restrict__ seg_state, float*
             }
         }
         if (has_m != 0) {
-            float vals_0[4];
-            unsigned int hi_1[2];
-            unsigned int lo_2[2];
-            float res_4[4];
+            alignas(8) float vals_0[4];
+            alignas(8) unsigned int hi_1[2];
+            alignas(8) unsigned int lo_2[2];
+            alignas(8) float res_4[4];
             int idx_2 = tid * 4;
             int row_0 = idx_2 / 128;
             int col_2 = idx_2 % 128;

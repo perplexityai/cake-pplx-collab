@@ -74,32 +74,32 @@ kernel_cake_gdn_det_train_fe2b7d6be2d3f66c37f6(__nv_bfloat16* __restrict__ qn, _
     int group = num_v_heads / num_heads;
     int hv0 = hq * group;
     int lane_0 = lane;
-    float dq_a[4];
-    float dk_a[4];
-    float dq_b[4];
-    float dk_b[4];
-    float yq_a[4];
-    float yk_a[4];
-    float yq_b[4];
-    float yk_b[4];
-    float pq_a0[4];
-    float pk_a0[4];
-    float p2_a0[4];
-    float pq_b0[4];
-    float pk_b0[4];
-    float p2_b0[4];
-    float pq_a1[4];
-    float pk_a1[4];
-    float p2_a1[4];
-    float pq_b1[4];
-    float pk_b1[4];
-    float p2_b1[4];
-    float pq_a2[4];
-    float pk_a2[4];
-    float p2_a2[4];
-    float pq_b2[4];
-    float pk_b2[4];
-    float p2_b2[4];
+    alignas(8) float dq_a[4];
+    alignas(8) float dk_a[4];
+    alignas(8) float dq_b[4];
+    alignas(8) float dk_b[4];
+    alignas(8) float yq_a[4];
+    alignas(8) float yk_a[4];
+    alignas(8) float yq_b[4];
+    alignas(8) float yk_b[4];
+    alignas(8) float pq_a0[4];
+    alignas(8) float pk_a0[4];
+    alignas(8) float p2_a0[4];
+    alignas(8) float pq_b0[4];
+    alignas(8) float pk_b0[4];
+    alignas(8) float p2_b0[4];
+    alignas(8) float pq_a1[4];
+    alignas(8) float pk_a1[4];
+    alignas(8) float p2_a1[4];
+    alignas(8) float pq_b1[4];
+    alignas(8) float pk_b1[4];
+    alignas(8) float p2_b1[4];
+    alignas(8) float pq_a2[4];
+    alignas(8) float pk_a2[4];
+    alignas(8) float p2_a2[4];
+    alignas(8) float pq_b2[4];
+    alignas(8) float pk_b2[4];
+    alignas(8) float p2_b2[4];
     #pragma unroll
     for (int r = 0; r < 8; r++) {
         int row_a = warp * 16 + r;
@@ -449,7 +449,7 @@ kernel_cake_gdn_det_train_fe2b7d6be2d3f66c37f6(__nv_bfloat16* __restrict__ qn, _
                     dk_b[i2] = __fmaf_rn(dk_b[i2], rk_b, -(inner_k_b * yk_b[i2] * rk_b));
                 }
             }
-            unsigned int _packed_0[2];
+            alignas(8) unsigned int _packed_0[2];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dq_a[_lp*2 + 0], dq_a[_lp*2+1 + 0]));
@@ -461,7 +461,7 @@ kernel_cake_gdn_det_train_fe2b7d6be2d3f66c37f6(__nv_bfloat16* __restrict__ qn, _
                 _packed_0[_lp + 1] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int2*>(dq_out + (qbase_a))[0] = reinterpret_cast<int2*>(_packed_0)[0];
-            unsigned int _packed_1[2];
+            alignas(8) unsigned int _packed_1[2];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dk_a[_lp*2 + 0], dk_a[_lp*2+1 + 0]));
@@ -474,7 +474,7 @@ kernel_cake_gdn_det_train_fe2b7d6be2d3f66c37f6(__nv_bfloat16* __restrict__ qn, _
             }
             reinterpret_cast<int2*>(dk_out + (qbase_a))[0] = reinterpret_cast<int2*>(_packed_1)[0];
             if (row_b < n_valid) {
-                unsigned int _packed_2[2];
+                alignas(8) unsigned int _packed_2[2];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dq_b[_lp*2 + 0], dq_b[_lp*2+1 + 0]));
@@ -486,7 +486,7 @@ kernel_cake_gdn_det_train_fe2b7d6be2d3f66c37f6(__nv_bfloat16* __restrict__ qn, _
                     _packed_2[_lp + 1] = *(uint32_t*)&_bf2;
                 }
                 reinterpret_cast<int2*>(dq_out + (qbase_b))[0] = reinterpret_cast<int2*>(_packed_2)[0];
-                unsigned int _packed_3[2];
+                alignas(8) unsigned int _packed_3[2];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dk_b[_lp*2 + 0], dk_b[_lp*2+1 + 0]));
