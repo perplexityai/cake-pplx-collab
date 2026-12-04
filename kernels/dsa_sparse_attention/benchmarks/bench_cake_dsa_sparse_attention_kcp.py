@@ -114,14 +114,15 @@ max-over-ranks samples, the statistics and the per-op marks) and ``<out>/<tag>.S
 ``suite`` labels the layer: ``F1`` this attention layer, ``F2`` the layer with the DSA indexer (the cross-family
 benchmark).  The exit status is 0 when every Cake arm ran and every check passed.
 
-Rendezvous: ``--rdzv file`` (default) uses a ``FileStore`` under ``--rdzv-dir`` (default ``<out>/rdzv``; it must be
-on storage every node shares) named after ``--run-id`` (default: the Slurm job and step ids), with the rank and
-world size from ``RANK`` / ``WORLD_SIZE`` or ``SLURM_PROCID`` / ``SLURM_NTASKS``; ``--rdzv env`` uses ``env://``
-(``torchrun``).  Official numbers: one process per GPU, whole nodes, no other work on them.
+Rendezvous: ``--rendezvous file`` (default) uses a ``FileStore`` under ``--rdzv-dir`` (default ``<out>/rdzv``; it must
+be on storage every node shares) named after ``--run-id`` (default: the Slurm job and step ids, else ``torchrun``'s run
+id), with the rank and world size from ``RANK`` / ``WORLD_SIZE`` or ``SLURM_PROCID`` / ``SLURM_NTASKS``;
+``--rendezvous env`` uses ``env://`` (``torchrun``).  Official numbers: one process per GPU, whole nodes, no other
+work on them.
 
 Examples::
 
-    torchrun --nproc_per_node 4 benchmarks/bench_cake_dsa_sparse_attention_kcp.py --rdzv env --out results
+    torchrun --nproc_per_node 4 benchmarks/bench_cake_dsa_sparse_attention_kcp.py --rendezvous env --out results
     srun --ntasks-per-node 4 python benchmarks/bench_cake_dsa_sparse_attention_kcp.py --out $SHARED/results \\
         --emulate-world 64 --heads 64 96 128
     srun --ntasks-per-node 4 python benchmarks/bench_cake_dsa_sparse_attention_kcp.py --out $SHARED/results --check
@@ -396,7 +397,7 @@ class Runtime:
         torch.cuda.set_device(self.device)
         timeout = timedelta(minutes=args.nccl_timeout_min)
         self.store_path: Optional[Path] = None
-        if args.rdzv == "file":
+        if args.rendezvous == "file":
             run_id = args.run_id
             if not run_id and env.get("SLURM_JOB_ID"):
                 run_id = f"{env['SLURM_JOB_ID']}.{env.get('SLURM_STEP_ID', 'x')}"
@@ -404,7 +405,7 @@ class Runtime:
                 run_id = env["TORCHELASTIC_RUN_ID"]
             if not run_id:
                 raise RuntimeError(
-                    "--rdzv file needs --run-id (or the Slurm job / step ids)"
+                    "--rendezvous file needs --run-id (or the Slurm job / step ids)"
                 )
             rdzv_dir = Path(args.rdzv_dir) if args.rdzv_dir else Path(args.out) / "rdzv"
             rdzv_dir.mkdir(parents=True, exist_ok=True)
@@ -2988,7 +2989,7 @@ def build_parser(ext: Any = None) -> argparse.ArgumentParser:
         action="store_true",
         help="the contexts' debug_sequence (diagnosis)",
     )
-    parser.add_argument("--rdzv", default="file", choices=("file", "env"))
+    parser.add_argument("--rendezvous", default="file", choices=("file", "env"))
     parser.add_argument(
         "--rdzv-dir",
         default=None,

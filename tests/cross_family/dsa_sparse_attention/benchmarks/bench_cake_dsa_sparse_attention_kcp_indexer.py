@@ -39,7 +39,7 @@ path, indexer queries, key path, indexer keys, gathers, indexer, attention, gate
 Examples::
 
     torchrun --nproc_per_node 4 tests/cross_family/dsa_sparse_attention/benchmarks/\\
-bench_cake_dsa_sparse_attention_kcp_indexer.py --rdzv env --out results
+bench_cake_dsa_sparse_attention_kcp_indexer.py --rendezvous env --out results
     srun --ntasks-per-node 4 python tests/cross_family/dsa_sparse_attention/benchmarks/\\
 bench_cake_dsa_sparse_attention_kcp_indexer.py --out $SHARED/results --emulate-world 64
 """
