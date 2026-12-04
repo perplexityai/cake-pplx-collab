@@ -55,7 +55,7 @@ HOST_CASES = [
         "name": f"{layout}_{kv_backward}",
         "form": "deterministic",
         "layout": layout,
-        "T": 256,
+        "T": 512,  # a zigzag half of 256 rows splits into P = 2 pieces of 128 rows
         "P": 2,
         "H": 4,
         "D": 64,
