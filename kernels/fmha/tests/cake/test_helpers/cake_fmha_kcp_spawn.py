@@ -1060,11 +1060,12 @@ def _refusals_worker(rank: int, world: int, payload: dict[str, Any], device: Any
     found["backward_start"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_backward_start(dout, saved))
     with torch.cuda.stream(side):
         found["backward_start_stream"] = _caught(lambda: api.cake_fmha_nondet_train_kcp_backward_start(dout, saved))
+    saved_consumed = bool(saved.consumed)  # before the backward start below consumes it
     dq, pending = api.cake_fmha_nondet_train_kcp_backward_start(dout, saved)
     found["backward_finish"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_backward_finish(pending))
     with torch.cuda.stream(side):
         found["backward_finish_stream"] = _caught(lambda: api.cake_fmha_nondet_train_kcp_backward_finish(pending))
-    found["explicit_after_refusals"] = [bool(saved.consumed), bool(pending.finished)]
+    found["explicit_after_refusals"] = [saved_consumed, bool(pending.finished)]
     dk, dv = api.cake_fmha_nondet_train_kcp_backward_finish(pending)
     torch.cuda.synchronize(device)
     found["finite"] = all(bool(torch.isfinite(t).all()) for t in (out, dq, dk, dv))
