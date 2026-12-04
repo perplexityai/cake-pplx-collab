@@ -1656,7 +1656,9 @@ def _stream_key(device_index: int) -> tuple[int, int]:
 class Workspaces:
     def __init__(self):
         self.tables: dict = {}
-        # self-cleaning buffers per (device, stream): zero when created, left zero by every launch that uses them
+        # buffers per (device, stream): the self-cleaning ones of take_zeroed (zero when created, left zero by every
+        # launch that uses them) and the ones of take_unfilled (made without a fill: every launch writes their rows
+        # before it reads them)
         self.zeroed: dict = {}
 
     def take_zeroed(
@@ -6161,7 +6163,8 @@ def _backward_chain(
     # a value-head group outside PV_VN32_GROUPS on a route with the pv_tf32 walk: the walk that reads the tape's BF16
     # v_new (PV_VTAPE_SCAN, no vn32), and under PV_DHT_FORMS the deterministic package's table and form (_dht_form:
     # its tables, which list the chunks in this table's order, its scan and its segment maps); a group of
-    # PV_VN32_U_FP32_GROUPS on a tape whose u is BF16: the same walk on this call's table and form (pv_dht_walk)
+    # PV_VN32_U_FP32_GROUPS on a tape whose u is BF16: the same walk on this call's table and form (pv_dht_walk; the
+    # walk "vtape", for which _pv_dht_form asks for no table and form)
     u_fp32 = bool(forward.get("u_fp32"))
     pv_walk = pv_dht_walk(num_v_heads // num_heads, u_fp32) if pv_call else None
     vtape = (
@@ -6172,8 +6175,10 @@ def _backward_chain(
         and pv_tf32_stages(arch, dhu_tc2_stage(arch), tail_stage) is not None
     )
     map_launch = None
-    if vtape and pv_walk == "vtape_form" and PV_DHT_FORMS:
-        dht_form = _dht_form(meta, num_heads, num_v_heads, index, options, arch)
+    if vtape:
+        dht_form = _pv_dht_form(
+            pv_walk, meta, num_heads, num_v_heads, index, options, arch
+        )
         if dht_form is not None:
             meta, serial, use_tc, split_tc, map_launch = dht_form
             segs = meta.bwd_segments
@@ -6788,10 +6793,10 @@ def _host_plans(
 # the walk of a call from its value-head group and its tape's u.
 #
 # ``PV_VN32_GROUPS``: the value-head groups (HV / H) whose pv_tf32 walk reads vn32, the FP32 rebuild of v_new
-# (``None``: every group).  A call of another group on a route with the pv_tf32 walk (the serial tcgen05 scan, or a
-# split pass 2 on it: not the one-wave split's forms) walks ``PV_VTAPE_SCAN`` instead, the deterministic package's
-# pv_tf32 walk (its program, without programmatic dependent launch), whose e term reads the BF16 v_new of the tape: no
-# vn32 launch or buffer.
+# (``None``: every group); a group also in ``PV_VN32_U_FP32_GROUPS`` reads it on a tape with FP32 u only (below).  A
+# call of another group on a route with the pv_tf32 walk (the serial tcgen05 scan, or a split pass 2 on it: not the
+# one-wave split's forms) walks ``PV_VTAPE_SCAN`` instead, the deterministic package's pv_tf32 walk (its program,
+# without programmatic dependent launch), whose e term reads the BF16 v_new of the tape: no vn32 launch or buffer.
 #
 # ``PV_DHT_FORMS``: such a call (a group outside ``PV_VN32_GROUPS``) on a host-built table also takes the deterministic
 # package's adjoint table and form of its layout (:func:`_dht_form`): the table of :func:`dht_plans` (the planner's,
@@ -6806,6 +6811,7 @@ def _host_plans(
 # plan it alike).  The table is built at the first such call of a layout (:func:`_dht_meta`): the forward and every
 # call without the gradient keep their tables and their host time.  A recorded backward plan never holds these calls
 # (a call with a final-state gradient records none), so :func:`_dht_form` is outside the search of :func:`_plan_globals`.
+# :func:`_pv_dht_form` asks for that table and form for the walk ``"vtape_form"`` (:func:`pv_dht_walk`) alone.
 #
 # ``PV_DHT_KEEP``: the layouts (:func:`pv_dht_key`) that keep their route, with the vtape walk, under ``PV_DHT_FORMS``.
 #
@@ -6814,9 +6820,11 @@ def _host_plans(
 # of such a group on a tape whose u the forward rounded to BF16 (the prep forward, the split forward on the WY stage's
 # w / u) walks ``PV_VTAPE_SCAN`` on its own route: the table this package plans for it, this package's forms and its
 # pv_tf32 tail (``tail_g2_f32x_pv_tf32`` for a group of two); ``PV_DHT_FORMS`` and ``PV_DHT_KEEP`` do not act on it.
-# Its calls on a tape with FP32 u keep the walk that reads vn32: without vn32 a group of two misses dg's BF16 naive tier
-# on the serial A form, whose tape keeps u in FP32, and meets it on the calls of a BF16-u tape judged against that tier.
-# ``()``: every group of ``PV_VN32_GROUPS`` reads vn32 on every tape.
+# Its calls on a tape with FP32 u keep the walk that reads vn32.  The evidence: a pv_tf32 walk without vn32 (its e term
+# on the tape's BF16 v_new, as in ``PV_VTAPE_SCAN``) missed dg's BF16 naive tier at a group of two on the serial A form,
+# whose tape keeps u in FP32, and met it on GB300 on the five calls of a group of two on BF16-u tapes judged against
+# it.  ``PV_VTAPE_SCAN`` is another program (the deterministic package's walk): its own verdicts come from the tier
+# tests.  ``()``: every group of ``PV_VN32_GROUPS`` reads vn32 on every tape.
 #
 # ``TAIL_WS_ZERO`` (the package tail's workspace, :class:`Workspaces`) is the fifth.
 PV_VN32_GROUPS: tuple[int, ...] | None = None
@@ -7229,6 +7237,23 @@ def _dht_form(
         else None
     )  # fmt: skip
     return dmeta, serial, use_tc, split_tc, map_launch
+
+
+def _pv_dht_form(
+    walk: str | None,
+    meta: ChunkMeta,
+    num_heads: int,
+    num_v_heads: int,
+    index: int,
+    options: ChainOptions,
+    arch: str,
+):
+    """The table and form that a vtape call of walk ``walk`` (:func:`pv_dht_walk`) takes: :func:`_dht_form` for the
+    walk ``"vtape_form"`` under ``PV_DHT_FORMS``; None (the call's own table and form) for every other walk, the walk
+    ``"vtape"`` of a group of ``PV_VN32_U_FP32_GROUPS`` on a BF16-u tape among them, and with ``PV_DHT_FORMS`` off."""
+    if walk != "vtape_form" or not PV_DHT_FORMS:
+        return None
+    return _dht_form(meta, num_heads, num_v_heads, index, options, arch)
 
 
 def _chunk_meta(
