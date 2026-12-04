@@ -18,7 +18,7 @@ All modules live under `cake_pplx.`. `{det,nondet}` means that both a determinis
 | engram_gate | `cake-pplx-engram-gate` | `cake_engram_gate_{det,nondet}_train` | Four-stream Engram context gate, width 5120 | [API](docs/API.md#engram_gate) |
 | attn_res | `cake-pplx-attn-res` | `cake_attn_res_{det,nondet}_train` | Attention residuals: softmax-weighted sum of 1 to 9 BF16 values, width 7168 | [API](docs/API.md#attn_res) |
 | gqa | `cake-pplx-gqa` | `cake_gqa_{det,nondet}_train` | Packed-varlen causal GQA attention, head dim 256 | [API](docs/API.md#gqa) |
-| fmha | `cake-pplx-fmha` | `cake_fmha_nondet_train` | Dense multi-head attention, head dim 64/128 (backward only) | [API](docs/API.md#fmha) |
+| fmha | `cake-pplx-fmha` | `cake_fmha_nondet_train[_kcp]` | Dense multi-head attention, head dim 64/128 (backward only; the KCP module takes the caller's forward) | [API](docs/API.md#fmha) |
 | gated_kv_compression | `cake-pplx-gated-kv-compression` | `cake_gated_kv_compression_det_train` | Ratio-2 gated KV compression: per-document token-pair softmax pooling, width 512 | [API](docs/API.md#gated_kv_compression) |
 | dsa_indexer | `cake-pplx-dsa-indexer` | `cake_dsa_indexer_{det,nondet}_train` | DSA indexer scores + exact top-k (forward only) | [API](docs/API.md#dsa_indexer) |
 | dsa_sparse_attention | `cake-pplx-dsa-sparse-attention` | `cake_dsa_sparse_attention_{det,nondet}_train` | Top-k sparse MLA attention: rope forms 64, 96 or 128 heads (96/128 run a single-pass forward and a head-window backward, det and nondet, on sm_100a/sm_103a/sm_107a), NoPE form 64 heads | [API](docs/API.md#dsa_sparse_attention) |
