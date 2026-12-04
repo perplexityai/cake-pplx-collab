@@ -14,9 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 Run-to-run bits of the deterministic context-parallel (KCP) DSA sparse-attention training package
-(``cake_pplx.cake_dsa_sparse_attention_det_train_kcp``) on ``W`` = 2 and 4 GPUs.
+(``cake_pplx.cake_dsa_sparse_attention_det_train_kcp``) on ``W`` = 2 and 4 GPUs, at 64 and 128 query heads (above
+64 heads the backward runs the head-window builds).
 
-Each ``W`` is one run of ``W`` spawned ranks, one GPU each, in an NCCL group through a ``file://`` store
+Each ``W`` and head count is one run of ``W`` spawned ranks, one GPU each, in an NCCL group through a ``file://`` store
 (``test_helpers/cake_dsa_sparse_attention_kcp_spawn.py``, ``SLURM_*`` unset in the ranks) under
 ``torch.use_deterministic_algorithms(True)`` and ``CUBLAS_WORKSPACE_CONFIG=:4096:8``.  For both layouts every rank
 runs one training step of its tokens (``test_helpers/cake_dsa_sparse_attention_kcp_gpu_cases.py``) and compares, bit
@@ -42,20 +43,21 @@ from tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_spawn import 
 MODE = "det"
 TARGET = "tests.experimental.test_helpers.cake_dsa_sparse_attention_kcp_gpu_cases:det_bits_ranks"
 WORLD_SIZES = (2, 4)
+HEADS = (64, 128)
 TIMEOUT = 900.0
 PAYLOAD = {
     "layouts": ["contiguous", "zigzag"],
     "tokens_per_rank": 256,
-    "heads": 64,
     "topk": 256,
     "env": {"CUBLAS_WORKSPACE_CONFIG": ":4096:8"},
 }
 
 
+@pytest.mark.parametrize("heads", HEADS)
 @pytest.mark.parametrize("world_size", WORLD_SIZES)
-def test_bits_repeat_across_runs_forms_and_checkpoints(world_size) -> None:
+def test_bits_repeat_across_runs_forms_and_checkpoints(world_size, heads) -> None:
     require_gpus(world_size, MODE)
-    payload = dict(PAYLOAD, seed=20261410 + world_size)
+    payload = dict(PAYLOAD, heads=heads, seed=20261410 + world_size)
     results = rank_results(
         run_ranks(TARGET, world_size, payload, backend="nccl", timeout=TIMEOUT)
     )
