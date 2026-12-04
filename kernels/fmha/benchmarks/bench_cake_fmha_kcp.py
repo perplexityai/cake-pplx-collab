@@ -55,10 +55,17 @@ Arms (``--arms``; by default every Cake arm of the mode, ``kcp_det`` included on
 * ``--sota``: non-Cake context-parallel attention in the same layer, today's order, with the load-balanced layout of
   ``2 W`` chunks (rank ``r`` holds chunks ``r`` and ``2 W - 1 - r``, the ``zigzag`` layout) whatever the row's
   layout: Transformer Engine ``DotProductAttention`` on its cuDNN fused-attention backend with ``cp_comm_type``
-  ``p2p``, ``all_gather`` or ``a2a+p2p`` (``te_p2p``, ``te_all_gather``, ``te_a2a_p2p``; ``--te-a2a-size`` ranks
-  per all-to-all group), and PyTorch's ``context_parallel`` SDPA on cuDNN with the all-gather or all-to-all rotation
-  (``torch_cp_allgather``, ``torch_cp_alltoall``).  Imported on first use; an arm that does not import or fails its
-  setup on every rank is reported as unsupported with the reason.
+  ``p2p``, ``all_gather``, ``a2a`` or ``a2a+p2p`` (``te_p2p``, ``te_all_gather``, ``te_a2a``, ``te_a2a_p2p``;
+  ``a2a`` over all ``W`` ranks needs ``H`` a multiple of ``W``, ``--te-a2a-size`` ranks per all-to-all group of
+  ``a2a+p2p``), on its FlashAttention-4 backend (``flash-attn-4``) with ``p2p`` or ``a2a`` (``te_fa4_p2p``,
+  ``te_fa4_a2a``; Transformer Engine 2.21 finds no backend for ``a2a+p2p`` there), and PyTorch's
+  ``context_parallel`` SDPA on cuDNN with the all-gather or all-to-all rotation (``torch_cp_allgather``,
+  ``torch_cp_alltoall``).  Transformer Engine selects its backend from ``NVTE_FLASH_ATTN`` / ``NVTE_FUSED_ATTN``
+  and caches the selection in the process, so one run has one backend: the bench sets them from the requested arms
+  before the import, refuses fused-backend and FlashAttention-4 arms in one run, and records the selection the
+  arm's first call made (``backend_selected``); ``--sota all`` is every fused-backend TE arm and the PyTorch arms.
+  Imported on first use; an arm that does not import or fails its setup on every rank is reported as unsupported
+  with the reason.
 
 ``--mode det``: the deterministic module serves every Cake arm (its backward is ``cake_fmha_det_train``'s);
 ``--dkv-reduce`` is ``all_to_all`` (its default there; ``reduce_scatter`` is refused, an NCCL sum has no fixed order).
@@ -213,9 +220,26 @@ CAKE_ARMS = {
     "nocomm": ("today", False, "autograd"),
     "kcp_det": ("figure", True, "autograd"),
 }
-TE_COMM = {"te_p2p": "p2p", "te_all_gather": "all_gather", "te_a2a_p2p": "a2a+p2p"}
+TE_COMM = {
+    "te_p2p": "p2p",
+    "te_all_gather": "all_gather",
+    "te_a2a": "a2a",
+    "te_a2a_p2p": "a2a+p2p",
+    "te_fa4_p2p": "p2p",
+    "te_fa4_a2a": "a2a",
+}
+# Transformer Engine's attention backend of each TE arm and the environment that selects it: read at its backend
+# selection, which it caches in the process, so one run has one backend (set before its import)
+TE_BACKEND = {arm: "flash_attn_4" if arm.startswith("te_fa4_") else "fused" for arm in TE_COMM}
+TE_BACKEND_ENV = {
+    "fused": {"NVTE_FLASH_ATTN": "0", "NVTE_FUSED_ATTN": "1", "NVTE_UNFUSED_ATTN": "0"},
+    "flash_attn_4": {"NVTE_FLASH_ATTN": "1", "NVTE_FUSED_ATTN": "0", "NVTE_UNFUSED_ATTN": "0"},
+}
+TE_BACKEND_NAME = {"fused": "FusedAttention (cuDNN)", "flash_attn_4": "FlashAttention (flash-attn-4)"}
 TORCH_CP_ROTATE = {"torch_cp_allgather": "allgather", "torch_cp_alltoall": "alltoall"}
 SOTA_ARMS = tuple(TE_COMM) + tuple(TORCH_CP_ROTATE)
+# --sota all: the arms that can share a process (the FlashAttention-4 backend's TE arms need a run of their own)
+SOTA_ALL = tuple(a for a in SOTA_ARMS if TE_BACKEND.get(a) != "flash_attn_4")
 OPS = ("fwd", "bwd", "step", "ckpt")
 STEP_OPS = ("fwd", "bwd", "step")
 CKPT_OPS = ("ckpt", "ckpt_fwd", "ckpt_bwd")
@@ -630,6 +654,18 @@ def _emulate_plan(ctx: Any, tokens: int) -> None:
 # Non-Cake context-parallel attention (the --sota arms)
 
 
+def _te_backend_selection() -> Optional[dict[str, str]]:
+    """Transformer Engine's cached attention backend selection (its module-level ``_attention_backends``) without the
+    attention parameters; None when no imported Transformer Engine module has it."""
+    for name, module in list(sys.modules.items()):
+        if not name.startswith("transformer_engine."):
+            continue
+        selection = getattr(module, "__dict__", {}).get("_attention_backends")
+        if isinstance(selection, dict) and "backend_selection_requires_update" in selection:
+            return {k: str(v) for k, v in selection.items() if k != "attention_params"}
+    return None
+
+
 class SotaGroups:
     """The process groups and device mesh of the requested ``--sota`` arms, created on every rank in one order."""
 
@@ -672,8 +708,8 @@ class SotaAttention:
         self.name, self.row = name, row
         rt = row.rt
         if name in TE_COMM:
-            # the cuDNN fused-attention backend only (read by Transformer Engine at its backend selection)
-            os.environ.update(NVTE_FLASH_ATTN="0", NVTE_FUSED_ATTN="1", NVTE_UNFUSED_ATTN="0")
+            # the backend's environment is set in main, before Transformer Engine is imported
+            backend = TE_BACKEND[name]
             try:
                 te = importlib.import_module("transformer_engine.pytorch")
             except Exception as exc:  # noqa: BLE001
@@ -686,6 +722,8 @@ class SotaAttention:
                     raise Unsupported(f"heads {row.H} are not a multiple of --te-a2a-size {groups.a2a_size}")
                 group: Any = [groups.a2a, groups.p2p]
             else:
+                if comm == "a2a" and row.H % rt.world:
+                    raise Unsupported(f"heads {row.H} are not a multiple of W = {rt.world} (cp_comm_type a2a)")
                 group = groups.te
             self.module = te.DotProductAttention(
                 row.H,
@@ -700,12 +738,18 @@ class SotaAttention:
             )
             self.info = {
                 "impl": "transformer_engine.pytorch.DotProductAttention",
-                "version": getattr(te, "__version__", None),
-                "backend": "FusedAttention (cuDNN): NVTE_FLASH_ATTN=0 NVTE_FUSED_ATTN=1 NVTE_UNFUSED_ATTN=0",
+                "version": _version("transformer_engine") or getattr(te, "__version__", None),
+                "backend": f"{TE_BACKEND_NAME[backend]}: "
+                + " ".join(f"{k}={os.environ.get(k)}" for k in TE_BACKEND_ENV[backend]),
+                # Transformer Engine's cached selection after the arm's first call (None: not found)
+                "backend_selected": None,
                 "cp_comm_type": comm,
-                "a2a_size": groups.a2a_size if comm == "a2a+p2p" else None,
+                "a2a_size": groups.a2a_size if comm == "a2a+p2p" else rt.world if comm == "a2a" else None,
                 "layout": "load-balanced 2W chunks (DUAL_CHUNK_SWAP = zigzag)",
             }
+            if backend == "flash_attn_4":
+                self.info["flash_attn_4"] = _version("flash-attn-4")
+            self.selected = False
         else:
             if groups.mesh is None:
                 raise Unsupported(f"device mesh: {groups.mesh_error}")
@@ -751,7 +795,11 @@ class SotaAttention:
     def __call__(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         row = self.row
         if self.name in TE_COMM:
-            return self.module(q, k, v).view(1, row.T, row.H, row.D)
+            out = self.module(q, k, v).view(1, row.T, row.H, row.D)
+            if not self.selected:  # the first call (the untimed setup step) made the selection
+                self.selected = True
+                self.info["backend_selected"] = _te_backend_selection()
+            return out
         out = torch.nn.functional.scaled_dot_product_attention(
             q.transpose(1, 2),
             k.transpose(1, 2),
@@ -1890,6 +1938,15 @@ def _summary_lines(row: dict[str, Any], world: int) -> list[str]:
     lines = [head]
     for arm, reason in row.get("unsupported", {}).items():
         lines.append(f"  {arm}: {reason.splitlines()[0][:300]}")
+    for arm, info in row.get("arms", {}).items():
+        if arm in TE_COMM:
+            selected = info.get("backend_selected")
+            lines.append(
+                f"  {arm}: Transformer Engine {info['version']} cp_comm_type {info['cp_comm_type']}, {info['backend']}"
+                + (f" (flash-attn-4 {info['flash_attn_4']})" if "flash_attn_4" in info else "")
+                + "; selected: "
+                + (", ".join(f"{k} {v}" for k, v in selected.items()) if selected else "not found")
+            )
     table = row.get("timing", {}).get("arms", {})
     if table:
         lines.append(
@@ -2189,12 +2246,18 @@ def main() -> int:
         choices=list(CAKE_ARMS),
         help="default: every Cake arm of the mode (kcp_det on nondet rows only)",
     )
-    parser.add_argument("--sota", nargs="*", default=[], choices=(*SOTA_ARMS, "all"))
+    parser.add_argument(
+        "--sota",
+        nargs="*",
+        default=[],
+        choices=(*SOTA_ARMS, "all"),
+        help="all: every fused-backend TE arm and the torch arms (the te_fa4_* arms need a run of their own)",
+    )
     parser.add_argument(
         "--te-a2a-size",
         type=int,
         default=4,
-        help="ranks per all-to-all group of te_a2a_p2p",
+        help="ranks per all-to-all group of te_a2a_p2p (te_a2a and te_fa4_a2a: all W ranks)",
     )
     parser.add_argument(
         "--ops",
@@ -2258,8 +2321,16 @@ def main() -> int:
     if args.mode == "det" or "kcp_det" in args.arms:  # before CUDA starts: cuBLAS reads it when it initializes
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", DET_CUBLAS_WORKSPACE_CONFIG)
     if "all" in args.sota:
-        args.sota = list(SOTA_ARMS)
+        args.sota = [a for a in args.sota if a != "all"] + list(SOTA_ALL)
     args.sota = list(dict.fromkeys(args.sota))
+    te_backends = {TE_BACKEND[a] for a in args.sota if a in TE_BACKEND}
+    if len(te_backends) > 1:
+        parser.error(
+            "--sota: the fused-backend TE arms and the FlashAttention-4 ones (te_fa4_*) cannot share a process "
+            "(Transformer Engine caches its attention backend selection per process); run them in separate invocations"
+        )
+    if te_backends:  # before Transformer Engine is imported: its backend selection reads them
+        os.environ.update(TE_BACKEND_ENV[te_backends.pop()])
     if "sync" not in args.arms:
         print(
             "note: without the sync arm there are no paired ratios and no A/A check",
