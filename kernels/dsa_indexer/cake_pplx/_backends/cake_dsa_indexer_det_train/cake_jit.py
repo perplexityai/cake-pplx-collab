@@ -1450,9 +1450,12 @@ POLICY: dict[str, dict[str, Any]] = {
 }
 # The FP8 input form's dispatch record of an architecture is its ``POLICY``
 # record with these fields replaced (``cake_policy.fp8_policy_record``); each
-# names its own ``static_scan_kinds``: on sm_107a every FP8 scan program keeps
-# the static unit enumeration.  sm_107a keeps no split-fit rule until the FP8
-# split programs are measured under one.  On sm_100a and sm_103a the FP8 wide
+# names its own ``static_scan_kinds``: on sm_107a the FP8 narrow and split
+# programs keep the static unit enumeration, while the FP8 l6, l6 snake and
+# wide programs draw their units from their ``TicketWord`` block, so a call
+# slows with the SMs another stream holds rather than by a whole second wave.
+# sm_107a keeps no split-fit rule until the FP8 split programs are measured
+# under one.  On sm_100a and sm_103a the FP8 wide
 # program decides by waves of the persistent grid (wide_wave_rule): it takes a
 # call from the narrow unit when the narrow units need at least 1.7 times its
 # waves, and from the three-warpgroup unit when those need at least 1.3
@@ -1482,9 +1485,8 @@ POLICY: dict[str, dict[str, Any]] = {
 # split rule becomes.  The sm_107a FP8 record keeps no sampling class or
 # long-unit rule (sample_class_rule, sample_long_rule): the BF16 record's
 # sampling rules were measured on the BF16 ticket programs.  Nor does it run a
-# longest-first copy (lsf_programs False): its FP8 programs keep the static unit
-# enumeration, which draws no tickets to order, while the BF16 record runs the
-# :lsf copies of its l6 ticket programs.
+# longest-first copy (lsf_programs False): none of its FP8 programs has one,
+# while the BF16 record runs the :lsf copies of its l6 ticket programs.
 POLICY_FP8: dict[str, dict[str, Any]] = {
     "sm_100a": {
         "static_scan_kinds": [],
@@ -1532,7 +1534,7 @@ POLICY_FP8: dict[str, dict[str, Any]] = {
         "snake_l6_fallback_waves": None,
     },
     "sm_107a": {
-        "static_scan_kinds": ["l6", "narrow", "split_narrow", "wide"],
+        "static_scan_kinds": ["narrow", "split_narrow"],
         "sample_class_rule": None,
         "sample_long_rule": None,
         "lsf_programs": False,

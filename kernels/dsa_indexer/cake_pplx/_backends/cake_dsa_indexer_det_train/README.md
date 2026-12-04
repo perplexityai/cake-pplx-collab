@@ -176,8 +176,8 @@ s[t, j] = k_scale[j] * sum_h w[t, h] * relu(sum_d q[t, h, d] * k[j, d])
   with the decided tile unroll where an FP8 program of it is registered
   (else the smallest registered one) and in the longest-first order where
   the BF16 rule picks it and an FP8 copy exists (the FP8 record of `sm_107a`
-  turns `lsf_programs` off: its static programs draw no tickets to order),
-  or where the call is one
+  turns `lsf_programs` off: none of its FP8 programs has a longest-first
+  copy), or where the call is one
   document of the `wide` unit within the FP8 record's `lsf_single_rule`
   (`sm_103a`: from 64 mean unit tiles on; the copy walks the same units in
   the same order there and measured faster).  A fallback kind takes its
@@ -185,9 +185,14 @@ s[t, j] = k_scale[j] * sum_h w[t, h] * relu(sum_d q[t, h, d] * k[j, d])
   (`cake_policy.fallback_knobs`): an `l6` program run for a `wide` decision
   samples like an `l6` decision, while the FP8 `wide` program keeps the
   `wide` decision's sampling and check period; explicit knobs stay.
-  On `sm_107a` every FP8 kind keeps the static unit enumeration
-  (`static_scan_kinds`): no ticket tail, nothing zeroed.  An architecture
-  without FP8 programs raises `NotImplementedError`.
+  On `sm_107a` the FP8 `narrow` and `split_narrow` kinds keep the static
+  unit enumeration (`static_scan_kinds`): no ticket tail, nothing zeroed.
+  The FP8 `l6` program, its snake copy and the FP8 `wide` program there draw
+  their work units from a ticket block passed as an argument (registry
+  `ticket_arg_arches`), as the BF16 scan programs there do, so a call that
+  shares the GPU with another stream slows with the SMs that stream holds,
+  not by a whole extra wave of work units.  An architecture without FP8
+  programs raises `NotImplementedError`.
 * **Workspace**: `cake_dsa_indexer_det_train_topk_workspace_size(...,
   dtype=torch.float8_e4m3fn)` bounds the FP8 programs' workspace; the
   default `dtype=torch.bfloat16` returns the BF16 bound unchanged.  A plain
@@ -484,7 +489,8 @@ that writes the registry verifies the record against them before it is frozen.
   bounds the work units by the grid, `cake_policy.ticket_static_path`, the
   scan never touches the ticket word; none for a program of the
   `static_scan_kinds` of its form's record, which keeps the static unit
-  enumeration on every call: on `sm_107a` every FP8 program; for a program
+  enumeration on every call: on `sm_107a` the FP8 `narrow` and
+  `split_narrow` programs; for a program
   that reads a ticket argument, only the eager entry's ticket word, below);
   the prepared runner (`cake_backend.prepare_dsa_indexer_det_topk`) allocates
   nothing at launch and is CUDA-graph capturable.
@@ -605,7 +611,8 @@ explicit positive and negative offsets, `ratio = 2`, empty and singleton
 segments, short rows, `top_k = 1` and `4096`; random rows judged against the
 naive tier; near ties; both recorded token counts; tile-boundary neighbours;
 changing shapes; bitwise
-repeatability, partition-knob and program-dispatch invariance; strided `k`;
+repeatability; invariance under the partition knobs and the program
+dispatch; strided `k`;
 non-finite inputs; CUDA-graph capture; the workspace bound.  The host-only
 tests (registry shape, dispatch policy, validation, binding, the reference
 itself) run without a GPU.  The FP8 form has its own suite,

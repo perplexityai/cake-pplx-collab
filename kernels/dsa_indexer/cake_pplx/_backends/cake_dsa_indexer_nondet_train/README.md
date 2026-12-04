@@ -222,8 +222,13 @@ s[t, j] = k_scale[j] * sum_h w[t, h] * relu(sum_d q[t, h, d] * k[j, d])
   picks it and an FP8 copy exists, or for one document of the `wide` unit
   within the FP8 record's `lsf_single_rule`.  A fallback kind takes its own
   sampling class and check period (`cake_policy.fallback_knobs`); explicit
-  knobs stay.  On `sm_107a` every FP8 kind keeps the static unit enumeration
-  (`static_scan_kinds`): no ticket tail, nothing zeroed.  An architecture
+  knobs stay.  On `sm_107a` the FP8 `narrow` and `split_narrow` kinds keep
+  the static unit enumeration (`static_scan_kinds`): no ticket tail, nothing
+  zeroed.  The FP8 `l6` program, its snake copy and the FP8 `wide` program
+  there draw their work units from a ticket block passed as an argument
+  (registry `ticket_arg_arches`), as the BF16 scan programs there do, so a
+  call that shares the GPU with another stream slows with the SMs that
+  stream holds, not by a whole extra wave of work units.  An architecture
   without FP8 programs raises `NotImplementedError`.  A call therefore gets
   the FP8 scan program, candidate capacity, check period and split count that
   the deterministic package picks for it.
@@ -532,9 +537,10 @@ before the record is frozen.
   scan programs draw every work unit from a ticket word.  A record's
   `static_scan_kinds` names the kinds whose programs keep the static unit
   enumeration and get no tail; no BF16 record names one, and the FP8 record
-  of `sm_107a` names every FP8 kind (see "FP8 form").  So a BF16 call that
-  shares the GPU with another stream slows with the SMs that stream holds,
-  not by a whole extra wave of work units.
+  of `sm_107a` names its `narrow` and `split_narrow` kinds (see "FP8 form").
+  So a BF16 call, or an FP8 call of the other kinds, that shares the GPU with
+  another stream slows with the SMs that stream holds, not by a whole extra
+  wave of work units.
   Every completed scan launch leaves the word at 0.  How the word is reset
   depends on the workspace:
   * Backend-owned workspace: the tail is zeroed once, when the runner is
