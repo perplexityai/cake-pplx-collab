@@ -80,7 +80,7 @@ kernel_cake_rmsnorm_det_train_2030d80884deb8abcf7b(float* __restrict__ partial, 
     int rsub = tid / 8;
     int cg = tid - rsub * 8;
     int col = s * 32 + cg * 4;
-    float a[4];
+    alignas(8) float a[4];
     #pragma unroll
     for (int e = 0; e < 4; e++) {
         a[e] = 0.0f;
@@ -90,7 +90,7 @@ kernel_cake_rmsnorm_det_train_2030d80884deb8abcf7b(float* __restrict__ partial, 
     for (int k = 0; k < n_trips; k++) {
         int cc = rsub + k * 128;
         if (cc < n_chunks) {
-            float _vec_load_0[4];
+            alignas(8) float _vec_load_0[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(partial + (unsigned long long)cc * 4096ull + (unsigned long long)col);
                 _vec_load_0[0 + 0] = _v4.x;
@@ -112,7 +112,7 @@ kernel_cake_rmsnorm_det_train_2030d80884deb8abcf7b(float* __restrict__ partial, 
     if (tid < 64) {
         int gi = tid / 8;
         int lane_1 = tid - gi * 8;
-        float o[4];
+        alignas(8) float o[4];
         #pragma unroll
         for (int e_3 = 0; e_3 < 4; e_3++) {
             o[e_3] = 0.0f;
@@ -132,7 +132,7 @@ kernel_cake_rmsnorm_det_train_2030d80884deb8abcf7b(float* __restrict__ partial, 
     }
     __syncthreads();
     if (tid < 8) {
-        float o2[4];
+        alignas(8) float o2[4];
         #pragma unroll
         for (int e_6 = 0; e_6 < 4; e_6++) {
             o2[e_6] = 0.0f;

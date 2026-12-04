@@ -206,7 +206,7 @@ kernel_cake_rmsnorm_train_bde56bd5a68c493f07a2(__nv_bfloat16* __restrict__ x, __
             for (int s = 0; s < 4; s++) {
                 mbarrier_arrive(empty_addr + (s) * 8);
             }
-            unsigned int wreg[32];
+            alignas(8) unsigned int wreg[32];
             #pragma unroll
             for (int c = 0; c < 2; c++) {
                 #pragma unroll
@@ -217,7 +217,7 @@ kernel_cake_rmsnorm_train_bde56bd5a68c493f07a2(__nv_bfloat16* __restrict__ x, __
                     }
                 }
             }
-            unsigned int xw[32];
+            alignas(8) unsigned int xw[32];
             int k = 0;
             #pragma unroll 1
             for (int first = bid * 8; first < T; first += num_bids * 8) {
@@ -341,7 +341,7 @@ kernel_cake_rmsnorm_train_bde56bd5a68c493f07a2(__nv_bfloat16* __restrict__ x, __
                     for (int c_2 = 0; c_2 < 2; c_2++) {
                         #pragma unroll
                         for (int v_2 = 0; v_2 < 2; v_2++) {
-                            float out[16];
+                            alignas(8) float out[16];
                             #pragma unroll
                             for (int q = 0; q < 8; q++) {
                                 float2 _cvt_f32_0 = cake_bf16x2_to_f32x2(__as_bf16x2(xw[c_2 * 16 + v_2 * 8 + q]));
@@ -349,7 +349,7 @@ kernel_cake_rmsnorm_train_bde56bd5a68c493f07a2(__nv_bfloat16* __restrict__ x, __
                                 out[2 * q] = _cvt_f32_0.x * rstd * _cvt_f32_1.x;
                                 out[2 * q + 1] = _cvt_f32_0.y * rstd * _cvt_f32_1.y;
                             }
-                            unsigned int _packed_0[8];
+                            alignas(8) unsigned int _packed_0[8];
                             #pragma unroll
                             for (int _lp = 0; _lp < 1; _lp++) {
                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));
@@ -492,7 +492,7 @@ kernel_cake_rmsnorm_train_bde56bd5a68c493f07a2(__nv_bfloat16* __restrict__ x, __
                         for (int c_4 = 0; c_4 < 2; c_4++) {
                             #pragma unroll
                             for (int v_4 = 0; v_4 < 2; v_4++) {
-                                float out_1[16];
+                                alignas(8) float out_1[16];
                                 #pragma unroll
                                 for (int q_1 = 0; q_1 < 8; q_1++) {
                                     float2 _cvt_f32_0_1 = cake_bf16x2_to_f32x2(__as_bf16x2(xw[c_4 * 16 + v_4 * 8 + q_1]));
@@ -500,7 +500,7 @@ kernel_cake_rmsnorm_train_bde56bd5a68c493f07a2(__nv_bfloat16* __restrict__ x, __
                                     out_1[2 * q_1] = _cvt_f32_0_1.x * rstd * _cvt_f32_1_1.x;
                                     out_1[2 * q_1 + 1] = _cvt_f32_0_1.y * rstd * _cvt_f32_1_1.y;
                                 }
-                                unsigned int _packed_0_1[8];
+                                alignas(8) unsigned int _packed_0_1[8];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_1[_lp*2 + 0], out_1[_lp*2+1 + 0]));

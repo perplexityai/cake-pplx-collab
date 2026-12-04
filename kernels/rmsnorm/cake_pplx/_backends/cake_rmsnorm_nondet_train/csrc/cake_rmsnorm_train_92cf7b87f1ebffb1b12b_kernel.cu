@@ -120,8 +120,8 @@ kernel_cake_rmsnorm_train_92cf7b87f1ebffb1b12b(__nv_bfloat16* __restrict__ x, __
     float h_f = 1536.0f;
     int it = 0;
     int stride = num_bids * 2;
-    unsigned int cur[12];
-    unsigned int nxt[12];
+    alignas(8) unsigned int cur[12];
+    alignas(8) unsigned int nxt[12];
     int first = bid * 2 + group;
     #pragma unroll
     for (int i = 0; i < 12; i++) {
@@ -147,7 +147,7 @@ kernel_cake_rmsnorm_train_92cf7b87f1ebffb1b12b(__nv_bfloat16* __restrict__ x, __
         if (group == 0) {
             #pragma unroll
             for (int v_1 = 0; v_1 < 3; v_1++) {
-                float wst[8];
+                alignas(8) float wst[8];
                 {
                     unsigned _ldv8_1_0;
                     unsigned _ldv8_1_1;
@@ -297,7 +297,7 @@ kernel_cake_rmsnorm_train_92cf7b87f1ebffb1b12b(__nv_bfloat16* __restrict__ x, __
             long long obase = (long long)row * 1536ll;
             #pragma unroll
             for (int v_3 = 0; v_3 < 3; v_3++) {
-                float wf[8];
+                alignas(8) float wf[8];
                 if (staged == 1) {
                     #pragma unroll
                     for (int q_1 = 0; q_1 < 2; q_1++) {
@@ -327,14 +327,14 @@ kernel_cake_rmsnorm_train_92cf7b87f1ebffb1b12b(__nv_bfloat16* __restrict__ x, __
                         wf[0 + 7] = __uint_as_float(_ldv8_20_7);
                     }
                 }
-                float out[8];
+                alignas(8) float out[8];
                 #pragma unroll
                 for (int k_1 = 0; k_1 < 4; k_1++) {
                     float2 _cvt_f32_0 = cake_bf16x2_to_f32x2(__as_bf16x2(cur[v_3 * 4 + k_1]));
                     out[2 * k_1] = _cvt_f32_0.x * rstd * wf[2 * k_1];
                     out[2 * k_1 + 1] = _cvt_f32_0.y * rstd * wf[2 * k_1 + 1];
                 }
-                unsigned int _packed_0[4];
+                alignas(8) unsigned int _packed_0[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));

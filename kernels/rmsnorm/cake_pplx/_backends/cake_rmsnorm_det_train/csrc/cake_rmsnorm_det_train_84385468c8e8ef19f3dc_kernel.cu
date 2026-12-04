@@ -177,7 +177,7 @@ kernel_cake_rmsnorm_det_train_84385468c8e8ef19f3dc(__nv_bfloat16* __restrict__ g
     int c = bid;
     int rg = tid / 384;
     int tir = tid - rg * 384;
-    unsigned int claim[1];
+    alignas(8) unsigned int claim[1];
     if (tid == 0) {
         unsigned int _atomic_fetch_add_0 = atomicAdd(&counters[0], 1);
         claim[0] = _atomic_fetch_add_0;
@@ -235,7 +235,7 @@ kernel_cake_rmsnorm_det_train_84385468c8e8ef19f3dc(__nv_bfloat16* __restrict__ g
     }
     int ring = (int)stage_buf_addr;
     int my_g = ring + rg * 12288 + tir * 16;
-    unsigned int ww[8];
+    alignas(8) unsigned int ww[8];
     #pragma unroll
     for (int v = 0; v < 2; v++) {
         int wcol = (v * 384 + tir) * 8;
@@ -248,8 +248,8 @@ kernel_cake_rmsnorm_det_train_84385468c8e8ef19f3dc(__nv_bfloat16* __restrict__ g
             }
         }
     }
-    int rng[2];
-    int nd[3];
+    alignas(8) int rng[2];
+    alignas(8) int nd[3];
     if (tid == 0) {
         int cid0 = (int)claim[0];
         int nr_1 = rtab[31];
@@ -313,7 +313,7 @@ kernel_cake_rmsnorm_det_train_84385468c8e8ef19f3dc(__nv_bfloat16* __restrict__ g
     int c0 = nd[0];
     int cb = nd[1];
     int ce = nd[2];
-    int ps[3];
+    alignas(8) int ps[3];
     ps[0] = nd[1];
     ps[1] = nd[2];
     int desc_n = 0;
@@ -424,19 +424,19 @@ kernel_cake_rmsnorm_det_train_84385468c8e8ef19f3dc(__nv_bfloat16* __restrict__ g
         int desc_step = ps[2];
         desc_n += desc_step;
     }
-    float wf[16];
+    alignas(8) float wf[16];
     #pragma unroll
     for (int p = 0; p < 8; p++) {
         unsigned int wwd = ww[p];
         wf[2 * p] = __uint_as_float(wwd << 16);
         wf[2 * p + 1] = __uint_as_float(wwd & 4294901760u);
     }
-    float acc[16];
+    alignas(8) float acc[16];
     #pragma unroll
     for (int j = 0; j < 16; j++) {
         acc[j] = 0.0f;
     }
-    float cmp[16];
+    alignas(8) float cmp[16];
     #pragma unroll
     for (int jc = 0; jc < 16; jc++) {
         cmp[jc] = 0.0f;
@@ -452,10 +452,10 @@ kernel_cake_rmsnorm_det_train_84385468c8e8ef19f3dc(__nv_bfloat16* __restrict__ g
         int row0 = ((cb + rg) < (ce - 1) ? (cb + rg) : (ce - 1));
         r_cur = r[row0];
     }
-    unsigned int gw[8];
-    unsigned int xw[8];
-    float out[16];
-    unsigned int ghw[8];
+    alignas(8) unsigned int gw[8];
+    alignas(8) unsigned int xw[8];
+    alignas(8) float out[16];
+    alignas(8) unsigned int ghw[8];
     if (cb >= ce) {
         if (c0 < n_chunks) {
             unsigned long long pbase0 = (unsigned long long)c0 * 6144ull;
@@ -709,7 +709,7 @@ kernel_cake_rmsnorm_det_train_84385468c8e8ef19f3dc(__nv_bfloat16* __restrict__ g
                         out[v_3 * 8 + 2 * e_1 + 1] = __fmaf_rn(nkx, x3, rq * (g3 * wf[v_3 * 8 + 2 * e_1 + 1])) + __uint_as_float(ghd & 4294901760u);
                     }
                     int dcol = (v_3 * 384 + tir) * 8;
-                    unsigned int packed[4];
+                    alignas(8) unsigned int packed[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((out + v_3 * 8)[_lp*2 + 0], (out + v_3 * 8)[_lp*2+1 + 0]));

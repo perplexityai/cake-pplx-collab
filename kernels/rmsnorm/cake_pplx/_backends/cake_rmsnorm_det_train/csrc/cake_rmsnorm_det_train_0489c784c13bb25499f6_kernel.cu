@@ -104,12 +104,12 @@ kernel_cake_rmsnorm_det_train_0489c784c13bb25499f6(__nv_bfloat16* __restrict__ x
         long long row64 = (long long)row;
         long long xbase = row64 * x_stride_p0;
         long long obase = row64 * 256ll;
-        float x_cache[8];
+        alignas(8) float x_cache[8];
         float sum_sq = 0.0f;
         if (row < T) {
             #pragma unroll
             for (int v = 0; v < 1; v++) {
-                float _vec_load_0[8];
+                alignas(8) float _vec_load_0[8];
                 {
                     const uint4* _vptr_0 = reinterpret_cast<const uint4*>(x + (xbase + (long long)(gtid * 8 + v * (32 * 8))) + 0);
                     uint4 _vld_0[1];
@@ -216,7 +216,7 @@ kernel_cake_rmsnorm_det_train_0489c784c13bb25499f6(__nv_bfloat16* __restrict__ x
             }
             #pragma unroll
             for (int v_2 = 0; v_2 < 1; v_2++) {
-                float _vec_load_1[8];
+                alignas(8) float _vec_load_1[8];
                 {
                     const uint4* _vptr_17 = reinterpret_cast<const uint4*>(w + (gtid * 8 + v_2 * (32 * 8)) + 0);
                     uint4 _vld_17[1];
@@ -236,7 +236,7 @@ kernel_cake_rmsnorm_det_train_0489c784c13bb25499f6(__nv_bfloat16* __restrict__ x
                 for (int j_2 = 0; j_2 < 8; j_2++) {
                     x_cache[v_2 * 8 + j_2] = x_cache[v_2 * 8 + j_2] * rstd * _vec_load_1[j_2];
                 }
-                unsigned int packed_1[4];
+                alignas(8) unsigned int packed_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((x_cache + v_2 * 8)[_lp*2 + 0], (x_cache + v_2 * 8)[_lp*2+1 + 0]));

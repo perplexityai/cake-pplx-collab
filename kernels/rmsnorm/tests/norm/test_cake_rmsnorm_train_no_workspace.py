@@ -37,6 +37,9 @@ weights; residual routes at their narrowest width) and check:
   inside the graph (one fill kernel per replay) and keeps those bits.
 * Two streams, and two threads each with its own stream, get areas of their
   own, and their calls keep the bits of sequential calls.
+
+Device-free: the reserve of each package holds at most 1024 areas per device
+and placement.
 """
 
 from __future__ import annotations
@@ -366,3 +369,14 @@ def test_streams_and_threads_get_areas_of_their_own(mode: str, no_determinism) -
     areas = {pkg._STREAM_AREAS[key].data_ptr() for key in keys}
     assert len(keys) >= 2 and len(areas) == len(keys), keys
     assert _areas_at_rest(mode)
+
+
+@pytest.mark.cpu_only
+def test_the_capture_reserves_hold_the_same_count_in_both_packages() -> None:
+    """The reserve of zero-filled areas for calls during CUDA Graph capture
+    holds at most 1024 areas per device and placement in both packages (the
+    non-deterministic package's at the default placement and at H 128's)."""
+    nondet, det = _package("nondet"), _package("det")
+    assert nondet._RESERVE_LIMITS == {0: 1024}
+    assert nondet._RESERVE_LIMIT_PLACED == 1024
+    assert det._RESERVE_LIMIT == 1024
