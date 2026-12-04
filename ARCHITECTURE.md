@@ -75,7 +75,7 @@ flowchart LR
 
 ## Family index
 
-The repository has 24 families and 46 backend packages, about 329 MB in total. About 276 MB of this is generated CUDA in `csrc/`.
+The repository has 24 families and 46 backend packages, about 374 MB in total. About 314 MB of this is generated CUDA in `csrc/`.
 
 | Family | Backend packages | Distribution |
 |---|---|---|
