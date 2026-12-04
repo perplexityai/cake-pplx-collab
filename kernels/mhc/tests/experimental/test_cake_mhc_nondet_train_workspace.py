@@ -33,9 +33,10 @@ the last CTA of a launch leaves both words zero; under the after-loop folds
 ``dynr_os_late_cf_w3`` (whose spare warp 3 makes each unit's arrival) one word
 per column slab counts the slab's arrived units, and
 the slab's last unit leaves it zero; the grid fold without departures ``_srs``
-(GB300 at hidden 7168 from 385 to 512 tokens) counts its units on word 127
-alone, after the fn split of its call (``_srs``) stored 0 there, and leaves
-there its launch's unit count, which no other program reads or writes).  The
+(GB300 at hidden 7168 from 257 to 576 tokens and at hidden 5120 from 449 to
+576 tokens) counts its units on word 127 alone, after the fn split of its call
+(``_srs``) stored 0 there, and leaves there its launch's unit count, which no
+other program reads or writes).  The
 deterministic regions
 follow (the token owner's records and parameter rows: the per-CTA partials, or
 the group rows inside ``BWD_ROW_BANDS``), then the column slab's per-chunk
@@ -61,12 +62,12 @@ sequences:
 
 * every call finds the zero prefix of its layout zero and leaves it zero, but
   arrival-count word 127, which holds the unit count of the last launch whose
-  column slab carries ``_srs`` (a sequence crosses the edges of that GB300
-  band);
+  column slab carries ``_srs`` (two sequences cross the edges of those GB300
+  bands);
 * a CUDA Graph captured at a smaller token count on the large buffers, its
   replays (new inputs copied in place) interleaved with eager calls at the
-  large token count, keeps both properties at every replay (one graph replays
-  in that GB300 band);
+  large token count, keeps both properties at every replay (two graphs replay
+  in those GB300 bands);
 * the default workspaces (``workspace=None``: one buffer per hidden size and
   power-of-two token-count bucket) across the token counts of one bucket, the
   reported sequences (7832 then 7435 tokens, and the reverse order) among
@@ -133,26 +134,30 @@ SEED = 7046
 # sequences of the deterministic suite's dynamic-schedule column-slab rows on sm_103a / sm_100a (this package's
 # column slab draws its units from the ticket word on every architecture, but its static-first-unit form, on B200 at
 # hidden 4096 from 128 to 1664 tokens, starts each CTA on unit bid without a draw); the third is the per-step token
-# count of a GLM-style training run; the fourth crosses the edges of GB300's band at hidden 7168 from 385 to 512
-# tokens, whose column slab counts its units on arrival-count word 127 (between calls of other programs, which leave
-# the word as they find it, and of other unit counts).
+# count of a GLM-style training run; the fourth and the fifth cross the edges of GB300's bands at hidden 7168 from 257
+# to 576 tokens and at hidden 5120 from 449 to 576 tokens (the two-size schedule there: its unit count is that of its
+# geometry), whose column slab counts its units on arrival-count word 127 (between calls of other programs, which
+# leave the word as they find it, and of other unit counts).
 SEQUENCES = {
     "slab_dynamic_sm103": (4096, 3000, 1024, 4096, 2049, 3000),
     "slab_dynamic_sm100": (8192, 6000, 4500, 8192, 5000),
     "glm_rows": (16263, 14928, 15566, 16263, 15288, 16164),
     "unit_count_word": (1024, 448, 640, 512, 385, 577, 384, 448, 1),
+    "unit_count_word_bands": (1023, 256, 257, 576, 577, 320, 513, 449, 448, 512, 1),
 }
-# Graphs captured at a smaller token count on the buffers of a larger one; (640, 448): a replay in that GB300 band
-# after an eager call outside it.
-GRAPHS = ((4096, 3000), (8192, 4500), (16263, 14928), (640, 448))
+# Graphs captured at a smaller token count on the buffers of a larger one; (640, 448) and (1024, 513): a replay in
+# those GB300 bands after an eager call outside them.
+GRAPHS = ((4096, 3000), (8192, 4500), (16263, 14928), (640, 448), (1024, 513))
 # The reported backward token-count sequences (one 8192-token default bucket).
 REPORTED_SEQUENCES = ((7832, 7435), (7435, 7832))
-# Token counts of one default bucket each; the last crosses the GB300 band from 385 to 512 tokens at hidden 7168.
+# Token counts of one default bucket each; the last two cross the GB300 bands at hidden 7168 from 257 to 576 tokens
+# and at hidden 5120 from 449 to 576 tokens.
 DEFAULT_BUCKETS = (
     (4096, 3000, 2100, 4096),
     (8192, 6000, 4500, 8192),
     *REPORTED_SEQUENCES,
     (512, 448, 300, 385, 512),
+    (1024, 576, 577, 640, 1023),
 )
 # One caller workspace over token counts within and across the 64-token tiles, down to one token.
 RAGGED_SEQUENCE = (4096, 1, 777, 2049, 4096)
@@ -337,13 +342,19 @@ def _poison_workspace(ws: torch.Tensor) -> None:
 
 def _unit_count(T: int, hidden: int, before: int) -> int:
     """Arrival-count word 127 of a backward workspace after one backward of ``T`` tokens at ``hidden`` on this
-    device, the word holding ``before`` until then: the launch's unit count (``k7_chunks``) where the call's column
-    slab carries ``"_srs"`` (the fn split of the call stores 0 there first), else ``before`` (no other program writes
-    or reads the word)."""
+    device, the word holding ``before`` until then: the launch's unit count (the column slabs of ``k7_chunks`` times
+    the chunk count of ``slab_plan``, the two-size geometry's where the call runs one) where the call's column slab
+    carries ``"_srs"`` (the fn split of the call stores 0 there first), else ``before`` (no other program writes or
+    reads the word)."""
     program = loader.bwd_slab_atomic_program(T, _sm_count(), _arch(), hidden)
     if "_srs" not in program:
         return before
-    return int(loader.k7_chunks(T, _sm_count(), hidden=hidden)[1])
+    parts, units = loader.k7_chunks(T, _sm_count(), hidden=hidden)[:2]
+    return (
+        int(units)
+        // int(parts)
+        * int(loader.slab_plan(T, _sm_count(), _arch(), hidden)["lpt_parts"])
+    )
 
 
 def _word127(ws: torch.Tensor) -> int:

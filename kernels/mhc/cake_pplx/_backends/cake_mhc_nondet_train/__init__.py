@@ -36,8 +36,11 @@ atomic fn split (beside the token-owner pass, as its programmatic dependent)
 and the column slab (see :mod:`.cake_jit`; its dynamic-schedule form over the
 deterministic package's token chunks, but on B200 at hidden 7168 from 4033 to
 4096 tokens, where it runs the host rule's two-size tail schedule of one
-geometry: five chunks of 768 tokens, then two of 128) and no final reduction
-kernel.  The column slab
+geometry: five chunks of 768 tokens, then two of 128, and on GB300 at hidden
+5120 from 449 to 576 tokens, where it runs that schedule's record with the
+geometries three chunks of 128 tokens, then two of 64 (from 449 to 512) and
+three chunks of 192 (from 513 to 576, the deterministic chunks there)) and no
+final reduction kernel.  The column slab
 folds ``dscale`` and ``dbase`` from the token-owner pass's parameter rows in a
 fixed order.  It stores the FP32 ``dfn`` sum of every (column slab, token
 chunk) unit in its chunk's slots of the backward workspace, and once the
@@ -539,9 +542,10 @@ def cake_mhc_nondet_train_backward_workspace_bytes(
     with ``torch.zeros`` or :func:`cake_mhc_nondet_train_backward_workspace`
     -- and the kernels leave them zero, but arrival-count word 127, byte 764:
     the column slab that counts its units there (``_srs``, GB300 at hidden
-    7168) leaves its launch's unit count, no other kernel reads the word, and
-    the fn split of every such call stores 0 there before its column slab
-    reads it), the transposed BF16 pieces of ``fn``,
+    7168 from 257 to 576 tokens and at hidden 5120 from 449 to 576) leaves its
+    launch's unit count, no other kernel reads the word, and the fn split of
+    every such call stores 0 there before its column slab reads it), the
+    transposed BF16 pieces of ``fn``,
     the per-token records of the token-owner pass (``dz'`` pieces and the
     per-token scalars, padded to a multiple of 128 rows), the parameter rows
     of the token-owner pass (per-CTA partials, or 8-token group rows in the
@@ -591,9 +595,10 @@ def cake_mhc_nondet_train_reset_workspace(workspace: torch.Tensor) -> None:
 
     The kernels' unit tickets and the column slab's arrival counts self-reset at
     the end of every launch, but arrival-count word 127: the column slab that
-    counts its units there (``_srs``, GB300 at hidden 7168) leaves its launch's
-    unit count, which no other kernel reads and which the fn split of the next
-    such call zeroes before that column slab reads it.  A launch that did not
+    counts its units there (``_srs``, GB300 at hidden 7168 from 257 to 576
+    tokens and at hidden 5120 from 449 to 576) leaves its launch's unit count,
+    which no other kernel reads and which the fn split of the next such call
+    zeroes before that column slab reads it.  A launch that did not
     complete (an asynchronous error, a cancelled stream capture) can leave the
     tickets and the counts non-zero.  Zeroing the whole buffer restores the
     contract for every token count the buffer serves, word 127 included; no
@@ -2152,12 +2157,18 @@ def _backward_finish(
     # bwd_slab_dx_store names "w3" (GB300 at hidden 7168), that as its per-box
     # X-stage _xrb_xfb copy where bwd_slab_x_stage names "box" (GB300 at hidden
     # 7168, from 385 to 512 and from 1024 to 1536 tokens), that as its _ues
-    # copy where bwd_slab_unit_end names "stg_first" and its _srs copy where
-    # bwd_slab_reset names "split" (GB300 at hidden 7168, from 385 to 512
-    # tokens), and the dynr fold as its _sd<ns> copy
+    # copy where bwd_slab_unit_end names "stg_first" (GB300 at hidden 7168,
+    # from 385 to 512 tokens), a dynr / lpt fold as its _en copy (EVICT_NORMAL
+    # dfn slot stores) where bwd_slab_slot_l2 names "normal" (GB300 at hidden
+    # 7168 from 257 to 576 tokens, at hidden 5120 from 449 to 576), as its _dl
+    # copy (the folded slot lines dropped from the L2) where
+    # bwd_slab_slot_drop names "discard" (GB300 at hidden 7168 from 577 to
+    # 1023 tokens) and as its _srs copy where bwd_slab_reset names "split"
+    # (the two "normal" bands), and the dynr fold as its _sd<ns> copy
     # where bwd_slab_store_delay names a dX-store delay; the two-size lpt
     # record where
-    # lpt_chunks gives a geometry: B200 at hidden 7168 from 4033 to 4096 tokens)
+    # lpt_chunks gives a geometry: B200 at hidden 7168 from 4033 to 4096 tokens,
+    # GB300 at hidden 5120 from 449 to 576 tokens)
     # describes the ``[T, 4, H]`` tensors as ``[T, 4H]``, reads the first
     # ``T`` rows of the padded ``dz'`` record, draws its work units from the
     # workspace's self-resetting ticket word (the _fs copy starts each CTA on
