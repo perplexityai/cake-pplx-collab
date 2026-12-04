@@ -1182,7 +1182,13 @@ DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": None, "sm_103a": (144, 
 # GB300; the other architectures have none yet.  The pieces may overlap, and their order does not change the route.
 DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
     "sm_100a": None,
-    "sm_103a": ((1, 8, 4096, 16384, 1792, 16384), (4, 16, 128, 128, 4096, 14592)),
+    "sm_103a": (
+        (1, 2, 4096, 16384, 1792, 16384),
+        (1, 8, 4096, 16384, 1792, 2304),
+        (4, 4, 4096, 16384, 1792, 16384),
+        (6, 6, 4096, 16384, 1792, 8192),
+        (4, 16, 128, 128, 4096, 14592),
+    ),
     "sm_107a": None,
 }
 # The ``q_split`` values of the planes route's main kernel beyond 1, the largest first.

@@ -34,8 +34,9 @@ the planes route read before the one-launch route and without the SM count, and 
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route, and on the shipped route of calls that take the longest-walk-first records
-on ``sm_103a`` (their bits also the same over twenty calls; two of them with the same plan and bits whatever SM count
-the backend reads); the bits of every route the same over twenty calls in one process and in a
+on ``sm_103a`` (their bits also the same over twenty calls; two of them with the same bits and the same one-launch
+records whatever SM count the backend reads, while on the 1-CTA route the release form follows the SM count); the
+bits of every route the same over twenty calls in one process and in a
 second process, through the host sequence, ``run_with_workspace`` and the stage launchers, on a side stream, in a
 CUDA-graph replay, under ``torch.use_deterministic_algorithms(True)``, with the caching allocator's blocks poisoned,
 with one caller-owned turn workspace reused (it reads 0 after every call), and while another stream keeps the GPU
@@ -813,7 +814,13 @@ def test_the_longest_walk_first_record_serves_its_pieces_outside_the_region(monk
 # The shipped tables of the planes route: ``DD_REGION`` and ``DD_CTAS`` must be these.
 SHIPPED_DD_REGION = {
     "sm_100a": None,
-    "sm_103a": ((1, 8, 4096, 16384, 1792, 16384), (4, 16, 128, 128, 4096, 14592)),
+    "sm_103a": (
+        (1, 2, 4096, 16384, 1792, 16384),
+        (1, 8, 4096, 16384, 1792, 2304),
+        (4, 4, 4096, 16384, 1792, 16384),
+        (6, 6, 4096, 16384, 1792, 8192),
+        (4, 16, 128, 128, 4096, 14592),
+    ),
     "sm_107a": None,
 }
 SHIPPED_DD_CTAS = {"sm_100a": None, "sm_103a": (144, 128), "sm_107a": None}
@@ -829,7 +836,13 @@ SM103A_PLANES: tuple[tuple[int, int, int, int, int, int], ...] = (
     (1, 4, 4096, 8192, 1, 32),
     (2, 2, 4096, 8192, 1, 32),
     (1, 2, 8192, 16384, 1, 32),  # dq_part at the cap, 512 MiB
-    (1, 3, 4096, 8192, 1, 32),
+    (1, 6, 4096, 8192, 1, 32),
+    (1, 6, 5376, 8192, 1, 32),  # dq_part 504 MiB: the B * H 6 piece at its key bound
+    (1, 4, 4096, 16384, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 4, 8192, 8192, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 2, 4096, 16384, 1, 32),
+    (1, 2, 16384, 8192, 1, 32),  # dq_part at the cap, 512 MiB
+    (1, 2, 4096, 8192, 1, 32),
     (1, 16, 128, 9728, 1, 16),
     (1, 4, 128, 14592, 1, 16),
     (1, 8, 128, 9728, 1, 16),
@@ -841,6 +854,7 @@ SM103A_PLANES: tuple[tuple[int, int, int, int, int, int], ...] = (
     (1, 4, 4096, 2048, 2, 32),  # dq_part 64 MiB: the CTA cap of DD_SMALL
     (1, 1, 4096, 8192, 2, 32),
     (1, 3, 8192, 2048, 2, 32),
+    (1, 3, 4096, 2304, 2, 32),  # B * H 3 at the key bound of the B * H 1-8 piece
     (1, 2, 8192, 4096, 2, 32),
     (1, 2, 4096, 2048, 4, 32),
     (1, 1, 8192, 3072, 4, 32),
@@ -855,33 +869,54 @@ SM103A_PLANES: tuple[tuple[int, int, int, int, int, int], ...] = (
 )
 # Calls on the inner side of bounds of the sm_103a planes region: (B, H, Sq, Skv, S, W).
 SM103A_PLANES_EDGES: tuple[tuple[int, int, int, int, int, int], ...] = (
-    (1, 8, 4096, 1792, 1, 32),  # B * H at its upper bound, Sq and Skv at their lower bounds
+    (1, 8, 4096, 1792, 1, 32),  # B * H 8, the upper bound of the B * H 1-8 piece, Sq and Skv at their lower bounds
     (1, 1, 4096, 1792, 8, 32),  # q_split 8 with four query tiles per range
     (4, 1, 4096, 2048, 2, 32),  # four batches of one head
     (2, 2, 16384, 4096, 1, 32),  # dq_part at the cap, two batches of two heads
-    (1, 16, 128, 14592, 1, 16),  # the upper bounds of the second piece
-    (2, 2, 128, 4096, 1, 16),  # the lower bounds of the second piece, two batches of two heads
+    (1, 16, 128, 14592, 1, 16),  # the upper bounds of the one-query-tile piece
+    (2, 2, 128, 4096, 1, 16),  # the lower bounds of the one-query-tile piece, two batches of two heads
+    (1, 8, 4096, 2304, 1, 32),  # B * H 8 at the key bound of the B * H 1-8 piece
+    (1, 7, 4096, 2304, 1, 32),  # B * H 7, the same
+    (1, 5, 4096, 2304, 1, 32),  # B * H 5, the same
+    (1, 8, 14464, 2304, 1, 32),  # B * H 8 at the same bound, dq_part 508.5 MiB below the cap
+    (1, 6, 4096, 2560, 1, 32),  # B * H 6 one key pair above the B * H 1-8 piece: the B * H 6 piece
+    (2, 3, 4096, 8192, 1, 32),  # the B * H 6 piece in two batches of three heads
 )
 # Calls next to the bounds of the sm_103a planes region that take no planes route: (B, H, Sq, Skv, D, causal).
 SM103A_NOT_PLANES: tuple[tuple[int, int, int, int, int, bool], ...] = (
-    (1, 9, 4096, 2048, 128, False),  # B * H 9 above the first piece
+    (1, 9, 4096, 2048, 128, False),  # B * H 9 above the B * H 1-8 piece
     (3, 3, 4096, 2048, 128, False),  # B * H 9 in three batches
-    (1, 1, 2048, 2048, 128, False),  # Sq below the first piece
-    (1, 1, 3968, 2048, 128, False),  # Sq one query tile below the first piece
-    (1, 1, 16512, 2048, 128, False),  # Sq one query tile above the first piece
-    (1, 1, 8192, 1536, 128, False),  # Skv below the first piece
-    (1, 1, 4096, 16640, 128, False),  # Skv one key pair above the first piece
+    (1, 1, 2048, 2048, 128, False),  # Sq below the B * H 1-2 piece
+    (1, 1, 3968, 2048, 128, False),  # Sq one query tile below the B * H 1-2 piece
+    (1, 1, 16512, 2048, 128, False),  # Sq one query tile above the B * H 1-2 piece
+    (1, 1, 8192, 1536, 128, False),  # Skv below the B * H 1-2 piece
+    (1, 1, 4096, 16640, 128, False),  # Skv one key pair above the B * H 1-2 piece
     (1, 1, 8192, 1920, 128, False),  # Skv not a multiple of 256
     (1, 8, 16384, 16384, 128, False),  # dq_part 4 GiB, above the cap
     (1, 2, 8448, 16384, 128, False),  # dq_part 528 MiB, above the cap
-    (1, 3, 128, 8192, 128, False),  # B * H below the second piece
-    (1, 17, 128, 8192, 128, False),  # B * H above the second piece
-    (1, 4, 256, 14592, 128, False),  # Sq above the second piece
-    (1, 4, 128, 3840, 128, False),  # Skv below the second piece
-    (1, 4, 128, 14848, 128, False),  # Skv above the second piece
+    (1, 3, 128, 8192, 128, False),  # B * H below the one-query-tile piece
+    (1, 17, 128, 8192, 128, False),  # B * H above the one-query-tile piece
+    (1, 4, 256, 14592, 128, False),  # Sq above the one-query-tile piece
+    (1, 4, 128, 3840, 128, False),  # Skv below the one-query-tile piece
+    (1, 4, 128, 14848, 128, False),  # Skv above the one-query-tile piece
     (1, 1, 8192, 8192, 128, True),  # the mask
     (1, 2, 8192, 8192, 64, False),  # head dimension 64
     (1, 4, 128, 4096, 64, False),  # head dimension 64, one query tile
+    (1, 3, 4096, 2560, 128, False),  # B * H 3 one key pair above the B * H 1-8 piece
+    (1, 5, 4096, 2560, 128, False),  # B * H 5, the same
+    (1, 7, 4096, 2560, 128, False),  # B * H 7, the same
+    (1, 8, 4096, 2560, 128, False),  # B * H 8, the same
+    (1, 8, 14592, 2304, 128, False),  # dq_part 513 MiB, above the cap
+    (1, 7, 4096, 3072, 128, False),  # B * H 7 above the B * H 1-8 piece
+    (1, 3, 4096, 7680, 128, False),
+    (1, 8, 4096, 7680, 128, False),
+    (1, 3, 4096, 8192, 128, False),
+    (1, 5, 4096, 8192, 128, False),
+    (1, 7, 4096, 8192, 128, False),
+    (7, 1, 4096, 8192, 128, False),  # B * H 7 in seven batches
+    (1, 8, 4096, 8192, 128, False),  # dq_part at the cap
+    (1, 6, 4096, 8448, 128, False),  # B * H 6 one key pair above the B * H 6 piece
+    (1, 6, 4096, 10752, 128, False),  # B * H 6 near the cap, above the B * H 6 piece
 )
 
 
@@ -906,9 +941,26 @@ def test_the_planes_rule() -> None:
     ``sm_103a`` routes a call, and the grid takes all five variants there."""
     assert cake_jit.DD_REGION == SHIPPED_DD_REGION and cake_jit.DD_CTAS == SHIPPED_DD_CTAS
     assert cake_jit.DD_WORKSPACE_CAP == 2**29 and cake_jit.DD_SMALL == 64 * 2**20
-    heads = ((1, 1), (1, 2), (1, 3), (1, 4), (2, 2), (4, 1), (1, 8), (3, 3), (1, 9), (2, 8), (1, 16), (1, 17))
+    heads = (
+        (1, 1),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (1, 5),
+        (1, 6),
+        (1, 7),
+        (2, 2),
+        (2, 3),
+        (4, 1),
+        (1, 8),
+        (3, 3),
+        (1, 9),
+        (2, 8),
+        (1, 16),
+        (1, 17),
+    )
     queries = (128, 256, 512, 3968, 4096, 8192, 8448, 16384, 16512)
-    keys = (256, 1536, 1792, 1920, 2048, 2304, 3840, 4096, 8192, 14592, 14848, 16384, 16640)
+    keys = (256, 1536, 1792, 1920, 2048, 2304, 2560, 3840, 4096, 8192, 8448, 14592, 14848, 16384, 16640)
     calls = [
         (B, H, Sq, Skv, D, causal)
         for B, H in heads
@@ -1494,7 +1546,8 @@ def test_the_plan_and_bits_do_not_depend_on_the_sm_count(D, causal, case, record
     call that takes a one-launch record on the device's architecture (on ``sm_103a`` the one launch of ``record``)
     takes the same plan (the records launched and the ``variant`` keys read) and gives the same bits at every SM
     count.  On the 1-CTA route the release form follows the waves of the SM count by design: each key read is the
-    ``delayed_release`` decision at that SM count, and the bits are the same between SM counts with the same plan."""
+    ``delayed_release`` decision at that SM count.  The bits are the same at every SM count: the delayed and the
+    immediate forms add in the same order."""
     arch = cake_backend.device_arch(device.index)
     one_launch = cake_jit.fused_record(arch, case.B, case.H, case.S, case.kv, D, causal) is not None
     launches = _recorded_launches(monkeypatch)
@@ -1526,10 +1579,8 @@ def test_the_plan_and_bits_do_not_depend_on_the_sm_count(D, causal, case, record
             assert got and all(key == want for key in got), (arch, sms, got, want)
     if arch == "sm_103a":
         assert plans[0] == ((record,), ()), plans[0]
-    for i, (sms, plan, got) in enumerate(zip(SM_COUNTS, plans, bits, strict=True)):
-        first = plans.index(plan)
-        if first < i:
-            _same_bits(bits[first], got, f"{sms} SMs")
+    for sms, got in zip(SM_COUNTS[1:], bits[1:], strict=True):
+        _same_bits(bits[0], got, f"{sms} SMs")
 
 
 @pytest.mark.parametrize(("D", "causal", "pair", "case"), BIT_PARAMS)
