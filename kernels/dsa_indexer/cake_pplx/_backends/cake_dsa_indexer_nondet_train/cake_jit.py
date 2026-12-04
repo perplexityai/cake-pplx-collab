@@ -314,6 +314,12 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "library": "cake_dsa_indexer_nondet_topk_3c6dc460295ddf3c44de",
         "arches": ["sm_100a", "sm_103a"],
     },
+    "cake_dsa_indexer_nondet_topk_3dc78c49eb19b7acd038": {
+        "role": "scan",
+        "library": "cake_dsa_indexer_nondet_topk_3dc78c49eb19b7acd038",
+        "arches": ["sm_107a"],
+        "ticket_arg_arches": ["sm_107a"],
+    },
     "cake_dsa_indexer_nondet_topk_401fb46fc3a69d791fdd": {
         "role": "scan",
         "library": "cake_dsa_indexer_nondet_topk_401fb46fc3a69d791fdd",
@@ -428,11 +434,6 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "library": "cake_dsa_indexer_nondet_topk_629db978ba455dd1e92b",
         "arches": ["sm_103a"],
     },
-    "cake_dsa_indexer_nondet_topk_6b45fb65871a9150ff10": {
-        "role": "scan",
-        "library": "cake_dsa_indexer_nondet_topk_6b45fb65871a9150ff10",
-        "arches": ["sm_107a"],
-    },
     "cake_dsa_indexer_nondet_topk_7182498450255eae7083": {
         "role": "scan",
         "library": "cake_dsa_indexer_nondet_topk_7182498450255eae7083",
@@ -443,6 +444,12 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "role": "scan",
         "library": "cake_dsa_indexer_nondet_topk_72ce45872a80b0b4efb0",
         "arches": ["sm_103a"],
+    },
+    "cake_dsa_indexer_nondet_topk_748051b7b709026ba4ad": {
+        "role": "scan",
+        "library": "cake_dsa_indexer_nondet_topk_748051b7b709026ba4ad",
+        "arches": ["sm_107a"],
+        "ticket_arg_arches": ["sm_107a"],
     },
     "cake_dsa_indexer_nondet_topk_74f132250e5e565dfcc9": {
         "role": "scan",
@@ -504,6 +511,12 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "library": "cake_dsa_indexer_nondet_topk_88f7b0c3c31837a87b60",
         "arches": ["sm_100a", "sm_103a"],
     },
+    "cake_dsa_indexer_nondet_topk_8bc35174a7bfb99215bb": {
+        "role": "scan",
+        "library": "cake_dsa_indexer_nondet_topk_8bc35174a7bfb99215bb",
+        "arches": ["sm_107a"],
+        "ticket_arg_arches": ["sm_107a"],
+    },
     "cake_dsa_indexer_nondet_topk_8ee243151e2cdfa34d1a": {
         "role": "scan",
         "library": "cake_dsa_indexer_nondet_topk_8ee243151e2cdfa34d1a",
@@ -518,11 +531,6 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "role": "scan",
         "library": "cake_dsa_indexer_nondet_topk_90c88df0fd82d4908fca",
         "arches": ["sm_100a", "sm_103a"],
-    },
-    "cake_dsa_indexer_nondet_topk_9247bed3f608806ad0ae": {
-        "role": "scan",
-        "library": "cake_dsa_indexer_nondet_topk_9247bed3f608806ad0ae",
-        "arches": ["sm_107a"],
     },
     "cake_dsa_indexer_nondet_topk_925f0237326fb52b0f94": {
         "role": "scan",
@@ -633,11 +641,6 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "role": "merge",
         "library": "cake_dsa_indexer_nondet_topk_b8440d1d1d54917a47d7",
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
-    },
-    "cake_dsa_indexer_nondet_topk_bacae64bc8920dd8578b": {
-        "role": "scan",
-        "library": "cake_dsa_indexer_nondet_topk_bacae64bc8920dd8578b",
-        "arches": ["sm_107a"],
     },
     "cake_dsa_indexer_nondet_topk_c1e4796dfe29082d8e2a": {
         "role": "scan",
@@ -845,10 +848,10 @@ PROGRAM_KEYS: dict[str, dict[str, str]] = {
         "scan:l6:u1:s0:f0": "cake_dsa_indexer_nondet_topk_d188e52d69dea931ebd1",
         "scan:l6:u1:s0:f0:lsf": "cake_dsa_indexer_nondet_topk_b37a3ff7b23dd88b939b",
         "scan:l6:u1:s0:f1": "cake_dsa_indexer_nondet_topk_7182498450255eae7083",
-        "scan:l6:u1:s0:f1:fp8": "cake_dsa_indexer_nondet_topk_bacae64bc8920dd8578b",
+        "scan:l6:u1:s0:f1:fp8": "cake_dsa_indexer_nondet_topk_748051b7b709026ba4ad",
         "scan:l6:u1:s0:f1:lsf": "cake_dsa_indexer_nondet_topk_c1e4796dfe29082d8e2a",
         "scan:l6:u1:s1:f1": "cake_dsa_indexer_nondet_topk_47acefcdee217bade960",
-        "scan:l6:u1:s1:f1:fp8": "cake_dsa_indexer_nondet_topk_9247bed3f608806ad0ae",
+        "scan:l6:u1:s1:f1:fp8": "cake_dsa_indexer_nondet_topk_3dc78c49eb19b7acd038",
         "scan:narrow:u1:s0:f0": "cake_dsa_indexer_nondet_topk_23a4ebeaa3ba23c23c80",
         "scan:narrow:u1:s0:f1": "cake_dsa_indexer_nondet_topk_af8d290aa9010d180ed0",
         "scan:narrow:u1:s1:f1": "cake_dsa_indexer_nondet_topk_506cb2b2c57f0a514cde",
@@ -873,7 +876,7 @@ PROGRAM_KEYS: dict[str, dict[str, str]] = {
         "scan:wide:u1:s1:f0": "cake_dsa_indexer_nondet_topk_99af5257f5e28006f79e",
         "scan:wide:u1:s1:f1": "cake_dsa_indexer_nondet_topk_e7860bf225417a2a3b51",
         "scan:wide:u2:s0:f0": "cake_dsa_indexer_nondet_topk_afa89b4033e466d158b1",
-        "scan:wide:u2:s0:f1:fp8": "cake_dsa_indexer_nondet_topk_6b45fb65871a9150ff10",
+        "scan:wide:u2:s0:f1:fp8": "cake_dsa_indexer_nondet_topk_8bc35174a7bfb99215bb",
         "scan_blocks:l6:u1:s0:f0": "cake_dsa_indexer_nondet_topk_9b6929cb41e53b03405e",
         "scan_blocks:l6:u1:s0:f1": "cake_dsa_indexer_nondet_topk_1f8eb9d4d3f2182ccf65",
         "scan_blocks:narrow:u1:s0:f0": "cake_dsa_indexer_nondet_topk_b2d2fd854557b61ac766",
