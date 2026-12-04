@@ -356,6 +356,11 @@ def compare(found: dict, want: dict, label: str) -> list[str]:
     return [f"{label}: {message}" for name in want if (message := same_bits(name, found[name], want[name]))]
 
 
+def pick(want: dict, *names: str) -> dict:
+    """The entries ``names`` of ``want``: the expected values of a step that computes only those outputs."""
+    return {name: want[name] for name in names}
+
+
 def _reference(
     problem: Any,
     layout: str,
@@ -818,14 +823,14 @@ def _partial(a: KcpApi, rank: int, world_size: int) -> list[str]:
             (dq_latent,) = torch.autograd.grad(out, [ql], dout)
         if recorded.kinds() != gathers:
             failures.append(f"{label}/queries only: collectives {recorded.kinds()}, expected {gathers}")
-        failures += compare({"dq_latent": dq_latent}, want, f"{label}/queries only")
+        failures += compare({"dq_latent": dq_latent}, pick(want, "dq_latent"), f"{label}/queries only")
         # the key rows only
         ql, qr, kv = leaves()
         with Collectives() as recorded:
             out = a.attention(ql, qr, a.start(kv, ctx), idx)
             (dkv,) = torch.autograd.grad(out, [kv], dout)
         failures += check_collectives(a, ctx, recorded.calls, rank, f"{label}/key rows only")
-        failures += compare({"dkv": dkv}, want, f"{label}/key rows only")
+        failures += compare({"dkv": dkv}, pick(want, "dkv"), f"{label}/key rows only")
         # key rows without requires_grad: no reduction
         ql, qr, kv = leaves(kv_grad=False)
         with Collectives() as recorded:
@@ -833,7 +838,9 @@ def _partial(a: KcpApi, rank: int, world_size: int) -> list[str]:
             out.backward(dout)
         if recorded.count("reduce_scatter") + recorded.count("all_to_all"):
             failures.append(f"{label}/no key gradient: collectives {recorded.kinds()}")
-        failures += compare({"dq_latent": ql.grad, "dq_rope": qr.grad}, want, f"{label}/no key gradient")
+        failures += compare(
+            {"dq_latent": ql.grad, "dq_rope": qr.grad}, pick(want, "dq_latent", "dq_rope"), f"{label}/no key gradient"
+        )
         # a retained graph, backward twice
         ql, qr, kv = leaves()
         out = a.attention(ql, qr, a.start(kv, ctx), idx)
@@ -849,8 +856,9 @@ def _partial(a: KcpApi, rank: int, world_size: int) -> list[str]:
         out.backward(dout)
         replays = [r for r in ops.records if r["kind"] == "forward"][len(before) :]
         second = {"dq_latent": ql.grad, "dq_rope": qr.grad, "dkv": kv.grad}
-        failures += compare(first, want, f"{label}/retained graph, first backward")
-        failures += compare(second, want, f"{label}/retained graph, second backward")
+        grads = pick(want, "dq_latent", "dq_rope", "dkv")
+        failures += compare(first, grads, f"{label}/retained graph, first backward")
+        failures += compare(second, grads, f"{label}/retained graph, second backward")
         expected_replays = 1 if a.mode == "det" else 0
         if len(replays) != expected_replays or not all(r["replay"] for r in replays):
             failures.append(f"{label}/retained graph: {replays} forward replays, expected {expected_replays}")
