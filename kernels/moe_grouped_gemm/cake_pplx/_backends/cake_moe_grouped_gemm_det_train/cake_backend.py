@@ -162,7 +162,14 @@ so slices of disjoint rows may still share an ``out``).  The accumulate builds
 need ``ACC_ALIGN`` (accumulate mode).  An fp32 overwrite on ``main_halves``
 with tail splits whose ``out`` is 16-byte aligned binds instead
 ``F32_OFF32_STAGES`` or the queue walk (``_off32_fits``), into ``out`` where
-their stores fit it, else through the scratch.  An ``out`` aligned to the stores
+their stores fit it, else through the scratch.  A forward pass or data gradient
+that launches in one piece into an ``out`` 16-byte but not 32-byte aligned binds
+instead the 16-byte output twin of its stage where the route serves it
+(:func:`y16_stage`: the stage of the stage's name with ``Y16_SUFFIX``), into
+``out``: the twin stores the stage's values to the same addresses, with the
+stage's plan and bits, in vectors that a 16-byte aligned ``out`` takes (a
+32-byte vector only from a 32-byte boundary of ``out``), so it needs ``out``
+``Y16_ALIGN``-byte aligned.  An ``out`` aligned to the stores
 of its stages binds as before.
 
 Program choice.  ``fwd`` and ``dgrad`` launch the 512-column output tile (the
@@ -539,6 +546,15 @@ F32_OFF32_MAX_GROUPS = {"sm_103a": 4}
 # ``ACC_C4_ALIGN[1]``-byte aligned (module docstring, accumulate mode).
 ACC_C4_SUFFIX = "_c4"
 ACC_C4_ALIGN = (4, 16)
+# A forward pass or data gradient launched in one piece into an ``out`` 16-byte but  # O13MF(y16)
+# not 32-byte aligned binds the 16-byte output twin of its stage where the route  # O13MF(y16)
+# serves it: the stage of the stage's name with this suffix (``y16_stage``), which  # O13MF(y16)
+# stores the stage's values to the same addresses with its plan and bits and needs  # O13MF(y16)
+# ``out`` ``Y16_ALIGN``-byte aligned: its 32-byte vectors start on 32-byte  # O13MF(y16)
+# boundaries of ``out``, its other stores are at most 16 bytes wide (module  # O13MF(y16)
+# docstring, output alignment).  # O13MF(y16)
+Y16_SUFFIX = "_y16"  # O13MF(y16)
+Y16_ALIGN = 16  # O13MF(y16)
 # ``plan["accumulate"]`` of a weight gradient: an overwrite, the accumulate builds adding into ``out`` in
 # place, or the overwrite into a scratch and an add (module docstring, accumulate mode).
 ACCUMULATE_MODES = ("off", "fused", "composed")
@@ -1994,6 +2010,14 @@ def wide_posted_stage(
     ):
         return stage
     return twin if stage_served(name, twin, arch) else stage
+
+
+def y16_stage(name: str, stage: str, arch: str) -> str | None:  # O13MF(y16)
+    """The 16-byte output twin of ``stage`` that route ``name`` serves on ``arch`` (the stage of
+    the stage's name with ``Y16_SUFFIX``), else None (module docstring, output alignment).  The
+    twin gives the bits and the plan of ``stage`` and needs ``out`` ``Y16_ALIGN``-byte aligned."""
+    twin = stage + Y16_SUFFIX  # O13MF(y16)
+    return twin if stage_served(name, twin, arch) else None  # O13MF(y16)
 
 
 def wide_posted_skip(
@@ -3458,7 +3482,16 @@ def _prepare_row_op(
     )
     if sum_m == 0:
         return _finish(op, name, plan, out, (), [], [])
-    if not _out_aligned(out, stage_store_bytes(bound, stage, arch)):
+    need = stage_store_bytes(bound, stage, arch)  # O13MF(y16)
+    y16 = None  # O13MF(y16)
+    if not wide and not _out_aligned(out, need):  # O13MF(y16)
+        y16 = y16_stage(bound, stage, arch)  # O13MF(y16)
+    if y16 is not None and _out_aligned(out, Y16_ALIGN):  # O13MF(y16)
+        # A call in one piece into an out 16-byte but not 32-byte aligned binds  # O13MF(y16)
+        # the 16-byte output twin of its stage (module docstring, output  # O13MF(y16)
+        # alignment): the stage's plan and bits.  # O13MF(y16)
+        stage, need = y16, Y16_ALIGN  # O13MF(y16)
+    if not _out_aligned(out, need):  # O13MF(y16)
         # An out the stage cannot store to (module docstring, output alignment): the call into a
         # contiguous scratch (its stage, plan and bits), whose launch copies the rows of the row table
         # into out.

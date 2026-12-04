@@ -45,7 +45,8 @@ contiguous scratch that the launch copies into it (`copy_from`; for `fwd` /
 share an output), with the plan and bits of a contiguous output; an output
 aligned to it binds as before. On the shipped builds the scratch is taken for
 an output of `fwd` / `dgrad` not 32-byte aligned (16-byte on `main_r64` and
-`main_stg`, which store 16-byte vectors), a bfloat16 `wgrad` output not
+`main_stg`, which store 16-byte vectors, and where the call binds a 16-byte
+output twin, below), a bfloat16 `wgrad` output not
 32-byte aligned, and a float32 `wgrad` output not 16-byte aligned or not
 32-byte aligned on the deterministic sm_107a `main_halves_k256t`, or on
 `main_halves` with tail splits where no stage of `F32_OFF32_STAGES` or queue
@@ -67,8 +68,17 @@ non-deterministic package `main_halves_k256t` on sm_107a (its own plan and
 bits); else the route's queue walk (`main_halves_queue`, the bits of
 `main_halves`; sm_103a with more groups). Each stores the output in 16-byte
 vectors (a stage whose build's widest store does not fit the output writes
-through the scratch). The stride of a single expert is free. With
-`accumulate=True` a less aligned `out` takes the composed route (below).
+through the scratch). A `fwd` / `dgrad` output that is 16-byte but not
+32-byte aligned, on a call that launches in one piece, binds instead the
+16-byte output twin of the call's stage where the route serves it
+(`y16_stage`: the stage's name with `Y16_SUFFIX`, `_y16`; on `sm_103a`
+`main_wide_pw_y16`, `main_wide_ts33_pw_y16` and the data gradient's
+`main_sw_y16`), into the output: the twin stores the stage's values to the
+same addresses, with the stage's plan and bits; its 32-byte vectors start on
+32-byte boundaries of the output and its other stores are at most 16 bytes
+wide, so it needs the output `Y16_ALIGN` (16) bytes aligned. The stride of a
+single expert is free. With `accumulate=True` a less aligned `out` takes the
+composed route (below).
 
 Numerics: fp32 tensor-core accumulation with one bf16 rounding at the store
 (the fp32 weight-gradient variant stores the accumulator); bitwise
