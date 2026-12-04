@@ -3720,7 +3720,7 @@ SLICED_HEADS_FORWARD_BANDS = {
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (375, "fwd_mid"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
@@ -3751,7 +3751,7 @@ SLICED_FEW_FORWARD_BANDS = {
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (375, "fwd_mid"),
+        (479, "fwd_mid"),
         (565, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3784,7 +3784,7 @@ SLICED_FEW3_FORWARD_BANDS = {
     "sm_107a": (
         (59, "fwd_short"),
         (480, "fwd_mid"),
-        (950, "fwd"),
+        (999, "fwd"),
         (1050, "fwd_layout_keep_pipe"),
         (None, "fwd"),
     ),
@@ -3819,7 +3819,7 @@ BCASTH_FORWARD_BANDS = {
         (59, "fwd_short"),
         (255, "fwd_mid"),
         (256, "fwd_layout_keep_pipe"),
-        (375, "fwd_mid"),
+        (479, "fwd_mid"),
         (480, "fwd_layout_keep_pipe"),
         (None, "fwd_layout_pipe"),
     ),
@@ -3847,7 +3847,7 @@ MIXED_FORWARD_BANDS = {
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (375, "fwd_mid"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (565, "fwd_layout_pipe"),
         (None, "fwd"),
@@ -4097,7 +4097,7 @@ SLICED_HEADS_XS_LO_FORWARD_BANDS = {
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (375, "fwd_mid"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
@@ -4139,7 +4139,7 @@ SLICED_HEADS_XS_HI_FORWARD_BANDS = {
         (59, "fwd_short"),
         (255, "fwd_mid"),
         (278, "fwd_layout_keep_pipe"),
-        (375, "fwd_mid"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
@@ -4177,7 +4177,7 @@ SLICED_HEADS_PAD_LO_FORWARD_BANDS = {
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (375, "fwd_mid"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
@@ -4221,8 +4221,8 @@ SLICED_HEADS_PAD_HI_FORWARD_BANDS = {
     "sm_107a": (
         (59, "fwd_short"),
         (255, "fwd_mid"),
-        (278, "fwd_layout_keep_pipe"),
-        (375, "fwd_mid"),
+        (257, "fwd_layout_keep_pipe"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
@@ -4290,8 +4290,8 @@ SLICED_HEADS_BOTH_HI_FORWARD_BANDS = {
     "sm_107a": (
         (59, "fwd_short"),
         (256, "fwd_mid"),
-        (278, "fwd_layout_keep_pipe"),
-        (375, "fwd_mid"),
+        (257, "fwd_layout_keep_pipe"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
@@ -4348,7 +4348,7 @@ MIXED_HI_FORWARD_BANDS = {
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (375, "fwd_mid"),
+        (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (565, "fwd_layout_pipe"),
         (660, "fwd_layout_flush_pipe"),
@@ -4890,7 +4890,7 @@ V0221_MOVED_BANDS = {
         (2000, 8192, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
     ),
     ("sm_107a", SLICED_HEADS_XS_LO_LAYOUT): (
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1001, 1113, "fwd", "fwd_layout_pipe"),
@@ -4899,7 +4899,7 @@ V0221_MOVED_BANDS = {
     ),
     ("sm_107a", SLICED_HEADS_XS_HI_LAYOUT): (
         (255, 278, "fwd_mid", "fwd_layout_keep_pipe"),
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1001, 1113, "fwd", "fwd_layout_pipe"),
@@ -4907,7 +4907,7 @@ V0221_MOVED_BANDS = {
         (1519, None, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_107a", SLICED_HEADS_PAD_LO_LAYOUT): (
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1001, 1113, "fwd", "fwd_layout_pipe"),
@@ -4915,8 +4915,8 @@ V0221_MOVED_BANDS = {
         (1519, 1643, "fwd", "fwd_layout_keep_pipe"),
     ),
     ("sm_107a", SLICED_HEADS_PAD_HI_LAYOUT): (
-        (255, 278, "fwd_mid", "fwd_layout_keep_pipe"),
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (255, 257, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1001, 1113, "fwd", "fwd_layout_pipe"),
@@ -4924,15 +4924,15 @@ V0221_MOVED_BANDS = {
         (1519, None, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_107a", SLICED_HEADS_BOTH_LO_LAYOUT): (
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1001, 1113, "fwd", "fwd_layout_pipe"),
         (1519, 1643, "fwd", "fwd_layout_keep_pipe"),
     ),
     ("sm_107a", SLICED_HEADS_BOTH_HI_LAYOUT): (
-        (256, 278, "fwd_mid", "fwd_layout_keep_pipe"),
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (256, 257, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
         (1001, 1113, "fwd", "fwd_layout_pipe"),
@@ -4941,31 +4941,31 @@ V0221_MOVED_BANDS = {
     ),
     ("sm_107a", BCASTH_LO_LAYOUT): (
         (255, 256, "fwd_mid", "fwd_layout_keep_pipe"),
-        (375, 480, "fwd_mid", "fwd_layout_keep_pipe"),
+        (479, 480, "fwd_mid", "fwd_layout_keep_pipe"),
         (2000, None, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_107a", BCASTH_HI_LAYOUT): (
         (255, 256, "fwd_mid", "fwd_layout_keep_pipe"),
-        (375, 480, "fwd_mid", "fwd_layout_keep_pipe"),
+        (479, 480, "fwd_mid", "fwd_layout_keep_pipe"),
         (2000, None, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_107a", MIXED_LO_LAYOUT): (
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 565, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_107a", MIXED_HI_LAYOUT): (
-        (375, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
         (410, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 565, "fwd", "fwd_layout_pipe"),
         (565, 660, "fwd", "fwd_layout_flush_pipe"),
         (950, 1050, "fwd", "fwd_layout_flush_pipe"),
     ),
     ("sm_107a", SLICED_FEW_LAYOUT): (
-        (375, 480, "fwd_mid", "fwd_layout_pipe"),
+        (479, 480, "fwd_mid", "fwd_layout_pipe"),
         (480, 565, "fwd", "fwd_layout_pipe"),
     ),
-    ("sm_107a", SLICED_FEW3_LAYOUT): ((950, 1050, "fwd", "fwd_layout_keep_pipe"),),
+    ("sm_107a", SLICED_FEW3_LAYOUT): ((999, 1050, "fwd", "fwd_layout_keep_pipe"),),
 }
 # The ``fwd_layout_pipe`` band ``(lo, hi]`` of rows per SM of each class table
 # but PROJECTION_FORWARD_BANDS and HEAD_MAJOR_FORWARD_BANDS, by class and
