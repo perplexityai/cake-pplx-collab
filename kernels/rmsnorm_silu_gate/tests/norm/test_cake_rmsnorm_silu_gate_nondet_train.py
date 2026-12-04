@@ -7518,7 +7518,9 @@ def test_extra_long_forward_is_the_long_forwards_grid():
     # whole waves of 3 CTAs per SM walking at most 6 blocks), 256 threads, no
     # PDL, routed on every architecture (FORWARD_BANDS gives it its rows, or
     # the table of their packed class where it has the architecture:
-    # PACKED_CONT_FORWARD_BANDS on sm_103a and sm_107a)
+    # PACKED_CONT_FORWARD_BANDS on sm_103a and sm_107a; on sm_100a and
+    # sm_103a STRIDED_FORWARD_BANDS and the class tables give it rows that
+    # are not packed)
     name = loader.ROUTES["sm_103a"]["fwd_xlong"]
     assert loader.ROUTES["sm_107a"]["fwd_xlong"] == name
     assert loader.ROUTES["sm_100a"]["fwd_xlong"] == name

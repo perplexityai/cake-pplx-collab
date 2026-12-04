@@ -723,13 +723,14 @@ Host design (the input layout rules are the deterministic package's):
   ``cake_jit.SLICED_HEADS_FORWARD_BANDS`` where they are of more heads
   (packed ``z``, or both past the row from 4 heads; every architecture),
   ``cake_jit.SLICED_FEW_FORWARD_BANDS`` where ``x`` and ``z`` of 2 heads
-  are both sliced from tensors at least twice the row wide (sm_103a),
+  are both sliced from tensors at least twice the row wide (sm_103a, and
+  since version 0.2.21 sm_107a),
   ``cake_jit.SLICED_FEW3_FORWARD_BANDS`` where they are of 3 heads (sm_100a,
-  sm_103a),
+  sm_103a, and since version 0.2.21 sm_107a),
   ``cake_jit.BCASTH_FORWARD_BANDS`` where ``x`` of one head is broadcast over
   the heads beside packed ``z`` (every architecture),
   ``cake_jit.MIXED_FORWARD_BANDS`` where head-major ``x`` lies beside ``z``
-  sliced from a wider tensor (sm_103a) and
+  sliced from a wider tensor (sm_103a, and since version 0.2.21 sm_107a) and
   ``cake_jit.PADH_FORWARD_BANDS`` where ``x`` and ``z`` have one padded head
   stride (sm_103a), else ``cake_jit.STRIDED_FORWARD_BANDS``; an ``x`` or
   ``z`` broadcast over more

@@ -500,7 +500,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # 256}); whole waves of at most 6 blocks per CTA; FORWARD_BANDS gives it
     # its rows, or the table of their packed class where it has the
     # architecture (PACKED_CONT_FORWARD_BANDS on sm_103a and
-    # sm_107a).
+    # sm_107a), and on sm_100a and sm_103a STRIDED_FORWARD_BANDS and the
+    # class tables of LAYOUT_FORWARD_BANDS give it rows that are not packed.
     "cake_rmsnorm_silu_gate_train_ff8010718cbdf7cfa830": {
         "arches": [
             "sm_100a",
@@ -560,7 +561,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # computes the current one (build {"early": false, "lanes": 8,
     # "min_blocks": 3, "prefetch_ahead": 0, "prefetch_wave": 0, "split_gate":
     # 1, "threads": 256}); whole waves of at most 6 blocks per CTA;
-    # FORWARD_BANDS gives it its rows (sm_100a).
+    # FORWARD_BANDS, STRIDED_FORWARD_BANDS and the class tables of
+    # LAYOUT_FORWARD_BANDS give it its rows (sm_100a).
     "cake_rmsnorm_silu_gate_train_0dc2a8df1f94d878ccbb": {
         "arches": [
             "sm_100a",
@@ -622,7 +624,8 @@ MODULES: dict[str, dict[str, Any]] = {
     # 1, "threads": 128}); whole waves of at most 2 blocks per CTA;
     # FORWARD_BANDS gives it its rows, or the table of their packed class
     # where it has the architecture (PACKED_CONT_FORWARD_BANDS on sm_103a and
-    # sm_107a).
+    # sm_107a), and STRIDED_FORWARD_BANDS and the class tables of
+    # LAYOUT_FORWARD_BANDS give it rows that are not packed.
     "cake_rmsnorm_silu_gate_train_33ef19a28735b3e470b3": {
         "arches": [
             "sm_100a",
@@ -680,7 +683,9 @@ MODULES: dict[str, dict[str, Any]] = {
     # The short forward: 256 threads, 16 lanes per row (16-row blocks), one
     # block per CTA, the gate before the sum of squares (build {"early": true,
     # "lanes": 16, "min_blocks": 4, "prefetch_ahead": 0, "prefetch_wave": 0,
-    # "split_gate": 1, "threads": 256}); FORWARD_BANDS gives it its rows.
+    # "split_gate": 1, "threads": 256}); STRIDED_FORWARD_BANDS and the class
+    # tables of LAYOUT_FORWARD_BANDS give it its rows (rows that are not
+    # packed), and on sm_107a FORWARD_TINY_GAP packed rows of 17 to 32 rows.
     "cake_rmsnorm_silu_gate_train_7b542c846911aca66512": {
         "arches": [
             "sm_100a",
@@ -1116,9 +1121,11 @@ MODULES: dict[str, dict[str, Any]] = {
     # "prefetch_ahead": 1, "prefetch_wave": 1, "rsqrt_ftz": 0, "split_gate": 1,
     # "split_layout_prefetch": 1, "store_width": 128, "sum_pairs": 0,
     # "threads": 128, "w_late": 0}); fwd_pipe's grid rule;
-    # PROJECTION_FORWARD_BANDS, SLICED_FORWARD_BANDS, SLICED_HEADS_FORWARD_BANDS,
+    # PROJECTION_FORWARD_BANDS, HEAD_MAJOR_FORWARD_BANDS (sm_103a),
+    # SLICED_FORWARD_BANDS, SLICED_HEADS_FORWARD_BANDS,
     # SLICED_FEW_FORWARD_BANDS, SLICED_FEW3_FORWARD_BANDS, BCASTH_FORWARD_BANDS,
-    # MIXED_FORWARD_BANDS and PADH_FORWARD_BANDS give it its rows.
+    # MIXED_FORWARD_BANDS, PADH_FORWARD_BANDS and the refined classes' tables
+    # give it its rows.
     "cake_rmsnorm_silu_gate_train_f99efa1083ef8ff2189a": {
         "arches": [
             "sm_100a",
