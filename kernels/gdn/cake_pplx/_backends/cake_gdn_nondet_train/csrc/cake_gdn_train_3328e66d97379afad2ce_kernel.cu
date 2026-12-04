@@ -305,9 +305,9 @@ kernel_cake_gdn_train_3328e66d97379afad2ce(__nv_bfloat16* __restrict__ A, __nv_b
         }
         s_b[tid_1] = beta_val;
     }
-    unsigned int words[4];
-    float vals8[8];
-    unsigned int pk4[4];
+    alignas(8) unsigned int words[4];
+    alignas(8) float vals8[8];
+    alignas(8) unsigned int pk4[4];
     asm volatile("cp.async.wait_group 0;");
     __syncthreads();
     int s_row0 = tid / 16;
@@ -528,7 +528,7 @@ kernel_cake_gdn_train_3328e66d97379afad2ce(__nv_bfloat16* __restrict__ A, __nv_b
         mbarrier_wait(m1_addr, _phase_m1_0);
         _phase_m1_0 ^= 1;
         asm volatile("tcgen05.fence::after_thread_sync;");
-        float uv[64];
+        alignas(8) float uv[64];
         asm volatile(
             "tcgen05.ld.sync.aligned.32x32b.x32.b32"
             " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -540,7 +540,7 @@ kernel_cake_gdn_train_3328e66d97379afad2ce(__nv_bfloat16* __restrict__ A, __nv_b
             : "=f"(uv[32]), "=f"(uv[33]), "=f"(uv[34]), "=f"(uv[35]), "=f"(uv[36]), "=f"(uv[37]), "=f"(uv[38]), "=f"(uv[39]), "=f"(uv[40]), "=f"(uv[41]), "=f"(uv[42]), "=f"(uv[43]), "=f"(uv[44]), "=f"(uv[45]), "=f"(uv[46]), "=f"(uv[47]), "=f"(uv[48]), "=f"(uv[49]), "=f"(uv[50]), "=f"(uv[51]), "=f"(uv[52]), "=f"(uv[53]), "=f"(uv[54]), "=f"(uv[55]), "=f"(uv[56]), "=f"(uv[57]), "=f"(uv[58]), "=f"(uv[59]), "=f"(uv[60]), "=f"(uv[61]), "=f"(uv[62]), "=f"(uv[63])
             : "r"(tm_vn + row_off + 32));
         asm volatile("tcgen05.wait::ld.sync.aligned;" ::: "memory");
-        unsigned int up[32];
+        alignas(8) unsigned int up[32];
         #pragma unroll
         for (int _lp = 0; _lp < 32; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(uv[_lp*2 + 0], uv[_lp*2+1 + 0]));
@@ -800,7 +800,7 @@ kernel_cake_gdn_train_3328e66d97379afad2ce(__nv_bfloat16* __restrict__ A, __nv_b
     int vrow = warp_1 * 32 + lane;
     long long out_base = ((long long)tok0 * (long long)num_v_heads + (long long)hv) * 128ll + (long long)vrow;
     long long tok_step = (long long)num_v_heads * 128ll;
-    float vv[64];
+    alignas(8) float vv[64];
     asm volatile(
         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"

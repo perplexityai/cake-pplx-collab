@@ -171,15 +171,15 @@ kernel_cake_gdn_det_train_5d2ba03d72acd81e852f(const __grid_constant__ CUtensorM
             for (int step = 0; step < 8; step++) {
                 int row = warp + 8 * step;
                 unsigned int off = (unsigned int)(row * 256 + lane_r * 8);
-                unsigned int words[4];
+                alignas(8) unsigned int words[4];
                 asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&words[0])), "=r"(*reinterpret_cast<uint32_t*>(&words[(0) + 1]))
                     : "r"(s_q_addr + off));
                 asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&words[2])), "=r"(*reinterpret_cast<uint32_t*>(&words[(2) + 1]))
                     : "r"(s_k_addr + off));
-                float q_frag[4];
-                float k_frag[4];
+                alignas(8) float q_frag[4];
+                alignas(8) float k_frag[4];
                 #pragma unroll
                 for (int _pair = 0; _pair < 2; _pair++) {
                     (&q_frag[_pair * 2])[0] = __uint_as_float(static_cast<uint32_t>(words[_pair]) << 16);
@@ -216,7 +216,7 @@ kernel_cake_gdn_det_train_5d2ba03d72acd81e852f(const __grid_constant__ CUtensorM
                     q_frag[i2] = q_frag[i2] * q_inv;
                     k_frag[i2] = k_frag[i2] * k_inv;
                 }
-                unsigned int _packed_0[2];
+                alignas(8) unsigned int _packed_0[2];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(q_frag[_lp*2 + 0], q_frag[_lp*2+1 + 0]));
@@ -227,7 +227,7 @@ kernel_cake_gdn_det_train_5d2ba03d72acd81e852f(const __grid_constant__ CUtensorM
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(q_frag[_lp*2 + 2], q_frag[_lp*2+1 + 2]));
                     _packed_0[_lp + 1] = *(uint32_t*)&_bf2;
                 }
-                unsigned int _packed_1[2];
+                alignas(8) unsigned int _packed_1[2];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(k_frag[_lp*2 + 0], k_frag[_lp*2+1 + 0]));

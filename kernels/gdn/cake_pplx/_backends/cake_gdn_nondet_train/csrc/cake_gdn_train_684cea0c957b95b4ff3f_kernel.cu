@@ -87,11 +87,11 @@ kernel_cake_gdn_train_684cea0c957b95b4ff3f(float* __restrict__ seg_state, float*
     long long hv64 = (long long)hv;
     int first = seq_seg_start[seq];
     int last = seq_seg_start[seq + 1] - 1;
-    float x[8];
-    float acc[8];
-    float xv[8];
-    float mrow[128];
-    float b[8];
+    alignas(8) float x[8];
+    alignas(8) float acc[8];
+    alignas(8) float xv[8];
+    alignas(8) float mrow[128];
+    alignas(8) float b[8];
     long long cell = (long long)row * 128ll + (long long)col;
     unsigned int slot = (unsigned int)((row * 16 + half * 8) * 4);
     if (use_init != 0) {

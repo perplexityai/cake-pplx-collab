@@ -86,7 +86,9 @@ TAPE_LEVELS: Mapping[str, str] = MappingProxyType(
 # fallen below the threshold: the split's price does not depend on the gates, the planner's time does.  An entry is
 # the form whose worst time relative to the best FROST arm, over the benchmark's and the log-spaced gates, is the lower
 # one: sm_100a on GB200 (152 SMs) at H 1 / HV 3, measured at the pair rows (three sequences of about 11k tokens).  From
-# H 2 / HV 6 on the split stays: its worst ratio is the lower one there, set by the long H 2 / HV 6 packs.
+# H 2 / HV 6 on the split stays: its worst ratio is the lower one there, set by the long H 2 / HV 6 packs.  A backward
+# whose final state receives a gradient may take the deterministic package's adjoint table and form of its layout
+# instead (``cake_chain.PV_DHT_FORMS``), which no entry here fixes.
 ADJOINT_FORMS: Mapping[tuple[str, int, int, int], str] = MappingProxyType(
     {("sm_100a", 152, 1, 3): "nosplit"}
 )

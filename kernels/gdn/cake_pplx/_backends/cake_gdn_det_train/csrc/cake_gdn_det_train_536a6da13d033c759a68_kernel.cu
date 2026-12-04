@@ -440,18 +440,18 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
     int st_col = s0 + lane_0 / 16 * 8;
     int stT_row = s0 + lane_0 / 16 * 8 + lane_0 % 8;
     int stT_col = rb * 16 + lane_0 / 8 % 2 * 8;
-    float acc_s[16];
-    float acc[32];
-    float acc2[16];
-    float acc7[16];
-    float vals[8];
-    float valsb[8];
-    unsigned int pk[4];
-    unsigned int pair_a[1];
-    unsigned int pair_b[1];
-    float gq[2];
-    float bq[2];
-    float col_part[8];
+    alignas(8) float acc_s[16];
+    alignas(8) float acc[32];
+    alignas(8) float acc2[16];
+    alignas(8) float acc7[16];
+    alignas(8) float vals[8];
+    alignas(8) float valsb[8];
+    alignas(8) unsigned int pk[4];
+    alignas(8) unsigned int pair_a[1];
+    alignas(8) unsigned int pair_b[1];
+    alignas(8) float gq[2];
+    alignas(8) float bq[2];
+    alignas(8) float col_part[8];
     asm volatile("cp.async.wait_group 2;");
     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
     unsigned long long _mbarrier_arrival_token_0;
@@ -751,8 +751,8 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
     float hdh = 0.0f;
     int h_row2 = tid_2 / 2;
     int h_col2 = tid_2 % 2 * 64;
-    unsigned int word_h[4];
-    unsigned int word_dh[4];
+    alignas(8) unsigned int word_h[4];
+    alignas(8) unsigned int word_dh[4];
     int h_odd = tid_2 % 2;
     if (h_odd == 0) {
         #pragma unroll
@@ -1692,7 +1692,7 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
         acc[nb6 * 4 + 2] = acc[nb6 * 4 + 2] * beta_b;
         acc[nb6 * 4 + 3] = acc[nb6 * 4 + 3] * beta_b;
         if (row_a < n_valid) {
-            unsigned int _packed_0[1];
+            alignas(8) unsigned int _packed_0[1];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((acc + nb6 * 4)[_lp*2 + 0], (acc + nb6 * 4)[_lp*2+1 + 0]));
@@ -1701,7 +1701,7 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
             reinterpret_cast<unsigned*>(dv_out + (out_a + (long long)(nb6 * 8)))[0] = reinterpret_cast<unsigned*>(_packed_0)[0];
         }
         if (row_b < n_valid) {
-            unsigned int _packed_1[1];
+            alignas(8) unsigned int _packed_1[1];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((acc + (nb6 * 4 + 2))[_lp*2 + 0], (acc + (nb6 * 4 + 2))[_lp*2+1 + 0]));
@@ -2222,7 +2222,7 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
     unsigned int _phase_tx_ok_0 = 0;
     mbarrier_wait_cluster_hint(tx_ok_addr, _phase_tx_ok_0, 10000000);
     _phase_tx_ok_0 ^= 1;
-    float f0[32];
+    alignas(8) float f0[32];
     int row_f = rb * 16 + lane_0 % 16;
     int own_f = row_f / 22;
     int lr_f = row_f - own_f * 22;
@@ -2327,15 +2327,15 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
             long long tok = (long long)(tok0 + row);
             long long qbase = tok * (long long)dq_row_stride + (long long)hq * 128ll + (long long)(lane_0 * 4);
             unsigned int so = (unsigned int)(lr * 512 + ((lane_0 ^ lr & 7) << 4));
-            unsigned int yw[4];
+            alignas(8) unsigned int yw[4];
             asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&yw[0])), "=r"(*reinterpret_cast<uint32_t*>(&yw[(0) + 1]))
                 : "r"(s_qf_addr + (unsigned int)(lr * 256 + lane_0 * 8)));
             asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&yw[2])), "=r"(*reinterpret_cast<uint32_t*>(&yw[(2) + 1]))
                 : "r"(s_kn_addr + (unsigned int)(lane_0 * 4 / 64 * 8192 + (row * 128 + lane_0 * 4 % 64 * 2 ^ (row * 128 + lane_0 * 4 % 64 * 2 >> 7 & 7) << 4))));
-            float yq[4];
-            float yk[4];
+            alignas(8) float yq[4];
+            alignas(8) float yk[4];
             #pragma unroll
             for (int _pair = 0; _pair < 2; _pair++) {
                 (&yq[_pair * 2])[0] = __uint_as_float(static_cast<uint32_t>(yw[_pair]) << 16);
@@ -2348,12 +2348,12 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
             }
             float rq = s_rs[lr];
             float rk = s_rs[32 + lr];
-            float pq0[4];
-            float pk0[4];
-            float pq1[4];
-            float pk1[4];
-            float pq2[4];
-            float pk2[4];
+            alignas(8) float pq0[4];
+            alignas(8) float pk0[4];
+            alignas(8) float pq1[4];
+            alignas(8) float pk1[4];
+            alignas(8) float pq2[4];
+            alignas(8) float pk2[4];
             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&pq0[0])), "=r"(*reinterpret_cast<uint32_t*>(&pq0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&pq0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&pq0[(0) + 3]))
                 : "r"(base_q0 + so));
@@ -2372,8 +2372,8 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&pk2[0])), "=r"(*reinterpret_cast<uint32_t*>(&pk2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&pk2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&pk2[(0) + 3]))
                 : "r"(base_k2 + so));
-            float dq_r[4];
-            float dk_r[4];
+            alignas(8) float dq_r[4];
+            alignas(8) float dk_r[4];
             dq_r[0] = 0.0f;
             dq_r[1] = 0.0f;
             dq_r[2] = 0.0f;
@@ -2424,7 +2424,7 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
                     dk_r[i6] = __fmaf_rn(dk_r[i6], rk, -(inner_k * yk[i6] * rk));
                 }
             }
-            unsigned int _packed_4[2];
+            alignas(8) unsigned int _packed_4[2];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dq_r[_lp*2 + 0], dq_r[_lp*2+1 + 0]));
@@ -2436,7 +2436,7 @@ kernel_cake_gdn_det_train_536a6da13d033c759a68(__nv_bfloat16* __restrict__ qn, _
                 _packed_4[_lp + 1] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int2*>(dq_out + (qbase))[0] = reinterpret_cast<int2*>(_packed_4)[0];
-            unsigned int _packed_5[2];
+            alignas(8) unsigned int _packed_5[2];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dk_r[_lp*2 + 0], dk_r[_lp*2+1 + 0]));

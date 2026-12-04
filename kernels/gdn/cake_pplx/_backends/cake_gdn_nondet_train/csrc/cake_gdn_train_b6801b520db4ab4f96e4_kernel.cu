@@ -143,17 +143,17 @@ kernel_cake_gdn_train_b6801b520db4ab4f96e4(__nv_bfloat16* __restrict__ qn, __nv_
     long long tok_stride = nvh * 128ll;
     int stage_base = s_stage_addr + (unsigned int)(warp_1 * 4096);
     int stage_u32_base = warp_1 * 1024;
-    unsigned int vw[16];
-    float acc_dh[64];
-    float acc_v[32];
-    unsigned int dhpk[32];
-    unsigned int ndvpk[16];
-    unsigned int a_frag_mn[4];
-    unsigned int dvl_frag[4];
-    unsigned int b_frag_k[4];
-    unsigned int b_frag_mn[4];
-    float g_next[1];
-    float g_far[1];
+    alignas(8) unsigned int vw[16];
+    alignas(8) float acc_dh[64];
+    alignas(8) float acc_v[32];
+    alignas(8) unsigned int dhpk[32];
+    alignas(8) unsigned int ndvpk[16];
+    alignas(8) unsigned int a_frag_mn[4];
+    alignas(8) unsigned int dvl_frag[4];
+    alignas(8) unsigned int b_frag_k[4];
+    alignas(8) unsigned int b_frag_mn[4];
+    alignas(8) float g_next[1];
+    alignas(8) float g_far[1];
     long long in_base = ((long long)seg * nvh + hv64) * 16384ll;
     int _max_0 = ((seq) > (0) ? (seq) : (0));
     long long out_base = ((long long)_max_0 * nvh + hv64) * 16384ll;
@@ -577,11 +577,11 @@ kernel_cake_gdn_train_b6801b520db4ab4f96e4(__nv_bfloat16* __restrict__ qn, __nv_
             int row_a = warp_1 * 16 + lane_0 / 4;
             int row_b = row_a + 8;
             int col_q = lane_0 % 4 * 2;
-            unsigned int a_frag[4];
-            unsigned int b_frag_k_0[4];
-            unsigned int b_frag_mn_0[4];
-            float acc_s[32];
-            float acc[32];
+            alignas(8) unsigned int a_frag[4];
+            alignas(8) unsigned int b_frag_k_0[4];
+            alignas(8) unsigned int b_frag_mn_0[4];
+            alignas(8) float acc_s[32];
+            alignas(8) float acc[32];
             #pragma unroll
             for (int kb = 0; kb < 8; kb++) {
                 asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
@@ -661,8 +661,8 @@ kernel_cake_gdn_train_b6801b520db4ab4f96e4(__nv_bfloat16* __restrict__ qn, __nv_
             }
             #pragma unroll
             for (int nb4 = 0; nb4 < 8; nb4++) {
-                unsigned int pk_a[1];
-                unsigned int pk_b[1];
+                alignas(8) unsigned int pk_a[1];
+                alignas(8) unsigned int pk_b[1];
                 pk_a[0] = 0;
                 pk_b[0] = 0;
                 if (row_a < n_valid) {
@@ -708,7 +708,7 @@ kernel_cake_gdn_train_b6801b520db4ab4f96e4(__nv_bfloat16* __restrict__ qn, __nv_
                     : "r"((dhpk + ks * 4)[0]), "r"((dhpk + ks * 4)[1]), "r"((dhpk + ks * 4)[2]), "r"((dhpk + ks * 4)[3]), "r"(b_frag_k[2]), "r"(b_frag_k[(2) + 1]), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3_1 * 8 + 4))[0])), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3_1 * 8 + 4))[1])), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3_1 * 8 + 4))[2])), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3_1 * 8 + 4))[3])));
             }
         }
-        float dvn[4];
+        alignas(8) float dvn[4];
         #pragma unroll
         for (int tb = 0; tb < 4; tb++) {
             if (ident == 0) {
