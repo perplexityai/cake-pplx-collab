@@ -11,7 +11,7 @@ This page covers the public modules of all 24 kernel families. The content comes
 | `cake_<op>_<mode>[_kcp]` | `cake_kda_det`, `cake_kda_det_kcp` | Autograd entry point |
 | `cake_<op>_<mode>_train_<step>` | `cake_kda_det_train_forward` | Explicit (non-autograd) step or helper |
 
-`<mode>` is `det` or `nondet`. The module name alone selects the mode. No entry point takes a `deterministic` keyword, and passing one raises `TypeError`. Some families do not follow these patterns: mhc's autograd entries are `cake_mhc_<mode>_train_prepare` / `_finish`, gated_act_mxfp8, act_qdq, dense_gemm and dsa_indexer have no autograd entry, fmha's single-rank module has only a backward step (`cake_fmha_nondet_train_backward`) and its KCP autograd entry has two parts, `cake_fmha_nondet_train_kcp_start` (it starts the all-gathers) and `cake_fmha_nondet_kcp`, and engram_lookup has only a forward step (`cake_engram_lookup_det_train_forward`) and a helper that splits a packed table (`cake_engram_lookup_det_train_split_packed`). mok has no autograd entry: its entries are `prepare_mok_bf16` (an adapter with forward, recompute and backward methods), `create_mok_bf16_workspace` and `quantize_mok_mxfp8_weights`; its backend package is `cake_mok_bf16`. gated_kv_compression has a second autograd entry, `cake_gated_kv_compression_det_cz`, for one `[T, 1024]` input. Each family section notes these exceptions.
+`<mode>` is `det` or `nondet`. The module name alone selects the mode. No entry point takes a `deterministic` keyword, and passing one raises `TypeError`. Some families do not follow these patterns: mhc's autograd entries are `cake_mhc_<mode>_train_prepare` / `_finish`, gated_act_mxfp8, act_qdq, dense_gemm and dsa_indexer have no autograd entry, fmha's single-rank modules have only a backward step (`cake_fmha_<mode>_train_backward`) and its KCP autograd entry has two parts, `cake_fmha_nondet_train_kcp_start` (it starts the all-gathers) and `cake_fmha_nondet_kcp`, and engram_lookup has only a forward step (`cake_engram_lookup_det_train_forward`) and a helper that splits a packed table (`cake_engram_lookup_det_train_split_packed`). mok has no autograd entry: its entries are `prepare_mok_bf16` (an adapter with forward, recompute and backward methods), `create_mok_bf16_workspace` and `quantize_mok_mxfp8_weights`; its backend package is `cake_mok_bf16`. gated_kv_compression has a second autograd entry, `cake_gated_kv_compression_det_cz`, for one `[T, 1024]` input. Each family section notes these exceptions.
 
 The facades load their backends (`cake_pplx._backends.*`, which are private) lazily, on the first call or attribute access. Kernels compile with `nvcc` on first use unless a prebuilt library exists. The JIT environment variables are listed in the [README](../README.md#jit-build-and-cache), and this page lists only variables that are specific to a family.
 
@@ -32,7 +32,7 @@ The facades load their backends (`cake_pplx._backends.*`, which are private) laz
 | engram_gate | Same kernels as det. `out`, `dX`, `dK`, `dV` have one fixed order; no bit promise for `dq_weight` / `dk_weight`. | No alert |
 | attn_res | The same forward. The backward of 3 to 9 values adds each CTA's `dw` sums with FP32 atomics; that of 1 or 2 values is det's: no bit promise for `dw`. `out` and every `dv_j` have one fixed order. | Backward alerts for `T > 0`, any `n` (raises; warns with `warn_only=True`). The forward never alerts |
 | gqa | No atomics. No promise that an output repeats bit for bit, run to run or across workspace budgets and host boundaries. | No alert |
-| fmha | Has no det module. On the three-kernel routes `dq` sums FP32 tiles in arrival order; `dk`/`dv` have one fixed order. On the one-launch route all three have one fixed order. The KCP module's default `dk`/`dv` reduction is an NCCL reduce-scatter, whose summation order NCCL does not fix. | Raises before launch (KCP: before the backward's first collective) |
+| fmha | On the three-kernel routes `dq` sums FP32 tiles in arrival order; `dk`/`dv` have one fixed order. On the one-launch route all three have one fixed order. The KCP module's default `dk`/`dv` reduction is an NCCL reduce-scatter, whose summation order NCCL does not fix. Not compared bitwise with det. | Raises before launch, naming the det module (KCP: before the backward's first collective) |
 | dsa_indexer | Each row holds its selected set in no specified slot order | Raises before launch |
 | dsa_sparse_attention | `dkv` uses unordered FP32 atomics. No output is promised to repeat bit for bit. The opt-in `with_o_lo=False` forms `delta` from the BF16 `out` alone. | Backward raises |
 | dense_gemm | Some routes add partials in arrival order. No run-to-run guarantee. | Alerts only for order-varying launches (explicit split counts) |
@@ -1203,7 +1203,7 @@ out.backward(dout)                        # BF16 q.grad, k.grad, v.grad
 - Most calls run three kernels in order on the current stream. The preprocess computes `rowsum(out * dout)` and `lse * log2(e)` and clears an FP32 `dQ` accumulator. The main kernel runs one CTA per 128 keys of one head: it sums `dK`/`dV` in FP32, stores them once, and adds its `dQ` tiles into the accumulator. The postprocess writes `dq = bf16(acc * softmax_scale)`.
 - A head-dimension 128 call without the mask, with one batch and a key length that is a multiple of 256 and between half the query length and the query length (on `sm_100a` and `sm_103a` one piece of the region also takes key lengths from a quarter of the query length), whose shape lies in the measured split region of its architecture splits the main kernel along the queries into 2 or 4 ranges (the split route). Each range writes FP32 `dK`/`dV` partials; the postprocess adds them in one fixed order and rounds once to BF16. The region is listed in the [backend README](../kernels/fmha/cake_pplx/_backends/cake_fmha_nondet_train/README.md).
 - A call whose shape lies in the measured region of its architecture, head dimension and mask (without the mask or causal) runs one kernel instead (the one-launch route). Per head, one CTA per 128 query rows writes the `dq` of those rows and one CTA per 128 keys writes the `dk`/`dv` of those keys. The kernel computes `rowsum(out * dout)` and `lse * log2(e)` itself and needs no workspace. The regions are listed in the [backend README](../kernels/fmha/cake_pplx/_backends/cake_fmha_nondet_train/README.md).
-- The family has no forward kernel. The single-rank module has no autograd entry: the caller brings `out` and `lse` from its own forward and calls the backward from its own `torch.autograd.Function`. The KCP module (below) has an autograd entry over a forward callable that the caller passes; that forward is not a Cake kernel.
+- The family has no forward kernel. The single-rank modules have no autograd entry: the caller brings `out` and `lse` from its own forward and calls the backward from its own `torch.autograd.Function`. The KCP module (below) has an autograd entry over a forward callable that the caller passes; that forward is not a Cake kernel.
 
 **Architectures.** `sm_100a`, `sm_103a`, `sm_107a`, with every variant (head dim 64 and 128, causal or not) on each. Other devices raise `RuntimeError`. The `build.json` minimum CUDA toolkit is 12.8 for `sm_100a`, 12.9 for `sm_103a` and 13.5 for `sm_107a`.
 
@@ -1215,9 +1215,17 @@ out.backward(dout)                        # BF16 q.grad, k.grad, v.grad
 - Every operand is contiguous and on one CUDA device. BF16 operands start on a 16-byte boundary, `lse` on a 4-byte boundary.
 - `B` and `H` are each at most 65535, and `B * H * max(Sq, Skv) * D` is below 2^31.
 
+### `cake_pplx.cake_fmha_det_train`
+
+The deterministic module. For the same inputs, shape, mask and scale on one GPU architecture, with the same package version and build, `dq`, `dk` and `dv` are bitwise identical run to run on every route: the main kernels add the `dQ` tiles of the key blocks of one head in the order of the key blocks, taking turns in an int32 workspace that the preprocess clears. The bits may change between package versions. It has no split route. Under `torch.use_deterministic_algorithms(True)` the backward neither raises nor warns. Source: [`kernels/fmha/cake_pplx/cake_fmha_det_train.py`](../kernels/fmha/cake_pplx/cake_fmha_det_train.py).
+
+| Name | Signature | Inputs | Returns / notes |
+|---|---|---|---|
+| `cake_fmha_det_train_backward` | `(q, k, v, out, lse, dout, *, softmax_scale=None, causal=False)` | As above. `softmax_scale` defaults to `D**-0.5`, must be finite, and must be the forward's. | Returns contiguous BF16 `(dq, dk, dv)`: `dq [B, Sq, H, D]`, `dk`/`dv [B, Skv, H, D]`. Not autograd. `B == 0` returns empty gradients without a launch. A malformed call raises `ValueError` before any launch. A call on the three-kernel routes allocates its outputs, an FP32 workspace of `B * H * Sq * (D + 2)` elements and an int32 workspace of `4 * B * H * Sq / 128 + 1` words; a call on the one-launch route allocates its outputs only. |
+
 ### `cake_pplx.cake_fmha_nondet_train`
 
-The single-rank module. On the three-kernel routes the `dQ` tiles of the key blocks of one head are added into an FP32 accumulator in arrival order, so `dq` may differ in its last bits run to run, and `dk` and `dv` are summed in one fixed order. On the one-launch route `dq`, `dk` and `dv` each have one fixed order; the module stays non-deterministic all the same. Under `torch.use_deterministic_algorithms(True)` the backward raises PyTorch's `RuntimeError` before it allocates or launches; with `warn_only=True` it warns once and runs. Source: [`kernels/fmha/cake_pplx/cake_fmha_nondet_train.py`](../kernels/fmha/cake_pplx/cake_fmha_nondet_train.py).
+The non-deterministic single-rank module. On the three-kernel routes the `dQ` tiles of the key blocks of one head are added into an FP32 accumulator in arrival order, so `dq` may differ in its last bits run to run, and `dk` and `dv` are summed in one fixed order. On the one-launch route `dq`, `dk` and `dv` each have one fixed order; the module stays non-deterministic all the same. Under `torch.use_deterministic_algorithms(True)` the backward raises PyTorch's `RuntimeError`, naming the det module, before it allocates or launches; with `warn_only=True` it warns once and runs. Source: [`kernels/fmha/cake_pplx/cake_fmha_nondet_train.py`](../kernels/fmha/cake_pplx/cake_fmha_nondet_train.py).
 
 | Name | Signature | Inputs | Returns / notes |
 |---|---|---|---|
@@ -1254,7 +1262,7 @@ Ordering. The start node waits the reductions in its backward, and the attention
 
 **Options and environment.**
 
-- Single-rank module: `softmax_scale` and `causal` are the only keywords.
+- Single-rank modules: `softmax_scale` and `causal` are the only keywords.
 - KCP `pieces`: valid `P` split each half's rows (`T`, or `T/2` for zigzag) into pieces of a multiple of 128 rows and keep every call within `H * max(Sq, Skv) * D < 2^31`. The default is the smallest valid `P` that is at least 4, else the largest valid `P`. Without a valid `P`, the context raises `ValueError` naming the least `P` the `2^31` rule needs.
 - KCP `kv_backward`: `"regather"` (default) frees the gathered pieces after the forward and gathers them again in the backward, `regather_depth` pieces ahead. `"keep"` keeps them from the forward to the backward. Use `"keep"` inside a checkpointed region.
 - KCP `dkv_reduce`: `"reduce_scatter"` (default) widens the BF16 partials to FP32, and NCCL sums them. `"all_to_all"` sends only the written BF16 blocks, and the receiver sums them in FP32 in a fixed order (one `torch.sum` per run of sources with the same block layout, the runs in source-rank order), on a side stream with `overlap=True` on CUDA, else on the current stream at the wait.
@@ -1309,9 +1317,9 @@ out = cake_fmha_nondet_kcp(q, kv, attn_forward=cake_fmha_nondet_train_kcp_torch_
 
 **Caveats.**
 
-- The single-rank module is backward only: there is no forward kernel and no autograd entry. The KCP module's forward is the caller's `attn_forward`, not a Cake kernel.
+- The single-rank modules are backward only: there is no forward kernel and no autograd entry. The KCP module's forward is the caller's `attn_forward`, not a Cake kernel.
 - KCP: every rank of the group must make the same calls with the same context options, and `requires_grad` of `k`/`v` must agree on every rank. Otherwise the collectives hang. CUDA-graph capture raises `NotImplementedError`. A checkpointed region must hold both the start and the attention call. A region that holds the start but not the attention call is not refused, but its recompute issues the all-gathers again and nothing reads them.
-- There is no det module, and `dq` is not bitwise reproducible run to run.
+- `cake_fmha_nondet_train`'s `dq` is not bitwise reproducible run to run; `cake_fmha_det_train` gives the same bits run to run.
 - No grouped-query or multi-query attention, variable-length segments, dropout, sliding window, softcap or attention bias.
 - The causal mask is top-left and needs `Sq == Skv`.
 

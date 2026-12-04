@@ -13,6 +13,8 @@ from types import ModuleType
 
 # suite / package name -> import path of the package
 PACKAGES: dict[str, str] = {
+    # the deterministic dense multi-head attention backward package; its key carries the namespace
+    "cake.cake_fmha_det_train": "cake_pplx._backends.cake_fmha_det_train",
     # the non-deterministic dense multi-head attention backward package; its key carries the namespace
     "cake.cake_fmha_nondet_train": "cake_pplx._backends.cake_fmha_nondet_train",
 }
