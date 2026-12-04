@@ -5,6 +5,7 @@ causal, on `sm_100a`, `sm_103a` and `sm_107a`. Public modules:
 
 - `cake_pplx.cake_fmha_det_train`
 - `cake_pplx.cake_fmha_nondet_train`
+- `cake_pplx.cake_fmha_det_train_kcp` (context parallel)
 - `cake_pplx.cake_fmha_nondet_train_kcp` (context parallel)
 
 The single-rank modules have a backward step only (no forward, no autograd entry). A head-dimension 128 call whose key
@@ -24,11 +25,13 @@ the shapes where it is faster on the architecture (few heads, 4096 to 16384 quer
 `sm_107a`); the postprocess adds the ranges' FP32 `dk` / `dv` partials in one fixed order. `dq` may differ in its last
 bits run to run on the `nondet` module's three-kernel routes, and that module stays non-deterministic on every route.
 
-The KCP module splits the sequence over the ranks of a `torch.distributed` group (contiguous or zigzag layout, causal
-or not). It all-gathers the keys and values in pieces, runs the caller's forward callable on them (the forward is not
-a Cake kernel), merges the partial results in a fixed FP32 order, and runs the single-rank backward per piece with one
-`dK` / `dV` reduction per piece. The collectives overlap the caller's work: the query path under the gathers, later
-pieces under earlier ones, and the query path's backward under the reductions.
+The KCP modules split the sequence over the ranks of a `torch.distributed` group (contiguous or zigzag layout, causal
+or not). They all-gather the keys and values in pieces, run the caller's forward callable on them (the forward is not
+a Cake kernel), merge the partial results in a fixed FP32 order, and run the single-rank backward of their mode per
+piece with one `dK` / `dV` reduction per piece. The collectives overlap the caller's work: the query path under the
+gathers, later pieces under earlier ones, and the query path's backward under the reductions. The `det` KCP module
+reduces with an all-to-all summed in a fixed order, so its outputs repeat bit for bit run to run when the forward
+callable does; the `nondet` one defaults to an FP32 NCCL reduce-scatter.
 
 Install this family alone, pinned to a commit:
 

@@ -13,10 +13,10 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-Exact fake attention steps for the CPU tests of the context-parallel (KCP) route
-``cake_pplx.cake_fmha_nondet_train_kcp``.
+Exact fake attention steps for the CPU tests of the context-parallel (KCP) routes
+``cake_pplx.cake_fmha_nondet_train_kcp`` and ``cake_pplx.cake_fmha_det_train_kcp``.
 
-The CPU tests run the route's real engine (gathers, piece pipeline, merge, reductions, autograd nodes) on a gloo group
+The CPU tests run a route's real engine (gathers, piece pipeline, merge, reductions, autograd nodes) on a gloo group
 with these two steps in place of the attention calls: :func:`fake_attn_forward` as the caller's ``attn_forward`` and
 :func:`fake_attn_backward` as the private test knob ``_kcp_test_knobs["attn_backward"]`` (the single-rank backward's
 signature).  Both steps make every value of a split run equal to the value of one unpartitioned call bit for bit, so

@@ -22,8 +22,9 @@ name states the mode (``nondet``) right after the op, no entry takes a ``determi
 only (the backend object each facade entry calls included).  The module is new, so it has no earlier names to refuse.
 The same mode-word and keyword checks run on the package.  In a fresh interpreter, importing the facade imports
 neither the package nor the single-rank package nor any ``torch.distributed`` module that ``import torch`` alone does
-not import, and importing the package imports neither its modules nor the single-rank package; no deterministic KCP
-module exists.  What the entries do is ``test_cake_fmha_nondet_train_kcp_api.py``'s.
+not import, and importing the package imports neither its modules nor the single-rank package.  The deterministic
+module ``cake_pplx.cake_fmha_det_train_kcp`` has its own names suite.  What the entries do is
+``test_cake_fmha_nondet_train_kcp_api.py``'s.
 """
 
 from __future__ import annotations
@@ -73,8 +74,6 @@ TYPES = {
     "CakeFMHANondetKcpPending": "cake_kcp",
     "CakeFMHANondetKcpSaved": "cake_kcp",
 }
-# the deterministic KCP module and package: not on this branch
-NO_DET_MODULES = ("cake_pplx.cake_fmha_det_train_kcp", "cake_pplx._backends.cake_fmha_det_train_kcp")
 
 
 def _backend(module: str):
@@ -127,12 +126,6 @@ def test_package_states_the_mode_and_takes_no_deterministic_keyword() -> None:
     for name in package.__all__:
         assert getattr(package, name) is getattr(_backend(package._SUBMODULE_OF[name]), name), name
         assert "_det_" not in name and "Det" not in name.replace("Nondet", ""), name
-
-
-@pytest.mark.parametrize("name", NO_DET_MODULES)
-def test_there_is_no_deterministic_kcp_module(name: str) -> None:
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(name)
 
 
 def test_importing_the_facade_imports_no_engine() -> None:

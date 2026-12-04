@@ -18,17 +18,18 @@ Numerical-mode suite of the non-deterministic context-parallel (KCP) dense multi
 
 The module promises no bits: the single-rank backward adds the ``dq`` tiles in arrival order and the default ``dK`` /
 ``dV`` reduction is an NCCL reduce-scatter, so no test compares two runs of the real steps bit for bit (the run-to-run,
-explicit-versus-autograd and checkpointed-versus-plain bit checks belong to a deterministic module).  The engine's
-own wiring is exact under the fake steps, and ``test_cake_fmha_nondet_train_kcp_engine.py`` compares those forms with
-one unpartitioned run bit for bit.
+explicit-versus-autograd and checkpointed-versus-plain bit checks are the deterministic module's,
+``test_cake_fmha_det_train_kcp_bits.py``).  The engine's own wiring is exact under the fake steps, and
+``test_cake_fmha_nondet_train_kcp_engine.py`` compares those forms with one unpartitioned run bit for bit.
 
 Here, under ``torch.use_deterministic_algorithms(True)``: the autograd backward and the explicit
-``..._backward_start`` raise PyTorch's alert naming the entry before any collective of the backward (no re-gather, no
-reduction is issued), and the explicit saved set stays usable; with ``warn_only=True`` the route warns once per
-backward and runs.  On the host with 2 gloo ranks and the exact fake steps (the results under ``warn_only`` and of the
-explicit backward after the refusal equal the unpartitioned fake run bit for bit, and every uninitialized buffer the
-deterministic mode fills with NaN is overwritten), and on 2 GPUs with the real steps (the single-rank calls add their
-own warnings under ``warn_only``; the gradients are finite).
+``..._backward_start`` raise PyTorch's alert, naming the entry and the deterministic module
+``cake_pplx.cake_fmha_det_train_kcp``, before any collective of the backward (no re-gather, no reduction is issued),
+and the explicit saved set stays usable; with ``warn_only=True`` the route warns once per backward and runs.  On the
+host with 2 gloo ranks and the exact fake steps (the results under ``warn_only`` and of the explicit backward after
+the refusal equal the unpartitioned fake run bit for bit, and every uninitialized buffer the deterministic mode fills
+with NaN is overwritten), and on 2 GPUs with the real steps (the single-rank calls add their own warnings under
+``warn_only``; the gradients are finite).
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ import pytest
 from tests.cake.test_helpers import cake_fmha_kcp_fake as fake
 from tests.cake.test_helpers.cake_fmha_kcp_spawn import (
     ALERT,
+    DET_MODULE,
     EXPLICIT_ALERT,
     SINGLE_RANK_ALERT,
     gpu_skip_reason,
@@ -78,6 +80,7 @@ def test_the_host_engine_raises_the_alert_before_its_collectives() -> None:
         assert len([w for w in found["warn_only"] if ALERT in w]) == 1, (rank, found["warn_only"])
         assert found["explicit"] is not None and EXPLICIT_ALERT in found["explicit"], (rank, found["explicit"])
         assert found["explicit_collectives"] == [] and not found["explicit_consumed"], rank
+        assert DET_MODULE in found["strict"] and DET_MODULE in found["explicit"], rank
         pos = found["positions"]
         for output, value in found["outputs"].items():
             want = ref[output.removeprefix("explicit_")][:, pos].to(value.dtype)

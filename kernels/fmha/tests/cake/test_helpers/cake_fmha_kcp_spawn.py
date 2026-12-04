@@ -13,33 +13,41 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-The multi-process cases of the context-parallel (KCP) suites of ``cake_pplx.cake_fmha_nondet_train_kcp``: one process
-per rank (``torch.multiprocessing`` spawn on this node), one process group through a ``file://`` store in a temporary
-directory; gloo on the host for the engine cases, NCCL with one GPU per rank for the device cases.  The ``SLURM_*``
-variables are removed from the environment the ranks inherit (and restored after), so a launcher's task variables do
-not reach the ranks' process groups.
+The multi-process cases of the context-parallel (KCP) suites of ``cake_pplx.cake_fmha_nondet_train_kcp`` and
+``cake_pplx.cake_fmha_det_train_kcp``: one process per rank (``torch.multiprocessing`` spawn on this node), one
+process group through a ``file://`` store in a temporary directory; gloo on the host for the engine cases, NCCL with
+one GPU per rank for the device cases.  The ``SLURM_*`` variables are removed from the environment the ranks inherit
+(and restored after), so a launcher's task variables do not reach the ranks' process groups.
 
-Each rank runs one worker of :data:`WORKERS` and saves its result, or its traceback, with ``torch.save``;
-:func:`spawn` returns every rank's result and the failures.  A failing rank aborts its process group (the other ranks
-may wait in a collective it never joins), and ``torch.multiprocessing`` then stops the others.
+Each payload names its module by ``"mode"`` (``"nondet"`` when absent); :class:`Route` gives the mode's entries under
+mode-free names, so one worker serves both modules.  A ``det`` payload sets ``CUBLAS_WORKSPACE_CONFIG=:4096:8`` in
+each rank before it touches the device, and the device workers run the ``det`` route's calls under
+``torch.use_deterministic_algorithms(True)``.  Each rank runs one worker of :data:`WORKERS` and saves its result, or
+its traceback, with ``torch.save``; :func:`spawn` returns every rank's result and the failures.  A failing rank aborts
+its process group (the other ranks may wait in a collective it never joins), and ``torch.multiprocessing`` then stops
+the others.
 
 Workers:
 
-* ``"engine"`` (gloo): the cases of ``test_cake_fmha_nondet_train_kcp_engine.py`` and the host alert case of
-  ``..._bits.py`` with the exact fake steps of ``cake_fmha_kcp_fake.py``; each case returns its rank's outputs, the
-  collectives it issued, the fake calls, the warnings, the backward node order and the spied gradients.
+* ``"engine"`` (gloo): the cases of ``test_cake_fmha_<mode>_train_kcp_engine.py``, the host alert case of the nondet
+  ``..._bits.py`` and the host deterministic-algorithms case of the det ``..._bits.py``, with the exact fake steps of
+  ``cake_fmha_kcp_fake.py``; each case returns its rank's outputs, the collectives it issued, the fake calls, the
+  warnings, the backward node order and the spied gradients.
 * ``"naive"`` (NCCL): the 32-draw judge of ``..._naive.py``.  Every rank draws the whole sequence on the host from the
   draw's seed, runs one training step of its tokens (``attn_forward`` = the route's PyTorch cuDNN helper, the
-  single-rank backward), and rank 0 judges the whole ``out``, ``lse``, ``dq``, ``dk``, ``dv`` against the FP64 oracle
-  beside the naive BF16 tier (``tests/cake_naive.py``): ``out`` and ``lse`` against the FP64 forward of the sequence,
-  ``dq``, ``dk``, ``dv`` against the FP64 backward formula of the family's judge (``cake_fmha_naive.backward_outputs``)
-  on the route's own ``out`` and ``lse``.  Rank 0 also records, without a verdict, the plain single-GPU route on the
-  whole sequence (the cuDNN helper, then ``cake_fmha_nondet_train_backward``) against its own oracle, and the ratio.
+  single-rank backward of the mode), and rank 0 judges the whole ``out``, ``lse``, ``dq``, ``dk``, ``dv`` against the
+  FP64 oracle beside the naive BF16 tier (``tests/cake_naive.py``): ``out`` and ``lse`` against the FP64 forward of
+  the sequence, ``dq``, ``dk``, ``dv`` against the FP64 backward formula of the family's judge
+  (``cake_fmha_naive.backward_outputs``) on the route's own ``out`` and ``lse``.  Rank 0 also records, without a
+  verdict, the plain single-GPU route on the whole sequence (the cuDNN helper, then the mode's single-rank backward)
+  against its own oracle, and the ratio.
 * ``"order"`` (NCCL): the backward node order of one layer with real projections, CUDA events at the reduction issue,
   the query path's prehooks and the start node (recorded), whether the last piece's reductions were still running
   when the query path's GEMM node started (recorded), and the device memory after the forward with ``"regather"``
   and ``"keep"``.
-* ``"alert"`` (NCCL): ``torch.use_deterministic_algorithms`` on the real backward.
+* ``"alert"`` (NCCL, nondet): ``torch.use_deterministic_algorithms`` on the real backward.
+* ``"bits"`` (NCCL, det): run-to-run bits of every output, and the documented invariances, under
+  ``torch.use_deterministic_algorithms(True)``, with the errors and warnings of every run.
 * ``"refusals"`` (NCCL): CUDA-graph capture, and a stream other than the start's (attention entries), the forward's
   (explicit backward start) or the backward start's (explicit finish).
 """
@@ -68,21 +76,86 @@ import torch.multiprocessing as mp
 from tests.cake.test_helpers import cake_fmha_kcp_fake as fake
 from tests.cake.test_helpers.cake_package import cake_package
 
-FACADE = "cake_pplx.cake_fmha_nondet_train_kcp"
-PACKAGE = "cake_pplx._backends.cake_fmha_nondet_train_kcp"
-SINGLE_RANK_FACADE = "cake_pplx.cake_fmha_nondet_train"
-# The deterministic-algorithms alert of the route's autograd entry and of its explicit backward (PyTorch's wording).
+MODES = ("nondet", "det")
+# the context's default dK / dV reduction per mode (the det module has the all-to-all only)
+DEFAULT_REDUCE = {"nondet": "reduce_scatter", "det": "all_to_all"}
+# the cuBLAS workspace setting of the det runs (set before the device is touched)
+DET_CUBLAS_WORKSPACE_CONFIG = ":4096:8"
+# The deterministic-algorithms alert of the nondet route's autograd entry and of its explicit backward (PyTorch's
+# wording); the alert also names the det module.
 ALERT = "cake_fmha_nondet_kcp does not have a deterministic implementation"
 EXPLICIT_ALERT = "cake_fmha_nondet_train_kcp_backward_start does not have a deterministic implementation"
 SINGLE_RANK_ALERT = "cake_fmha_nondet_train_backward does not have a deterministic implementation"
+DET_MODULE = "cake_pplx.cake_fmha_det_train_kcp"
 
 
-def _api() -> types.ModuleType:
-    return importlib.import_module(FACADE)
+def facade(mode: str) -> str:
+    return f"cake_pplx.cake_fmha_{mode}_train_kcp"
 
 
-def _engine() -> types.ModuleType:
-    return importlib.import_module(f"{PACKAGE}.cake_kcp")
+def package(mode: str) -> str:
+    return f"cake_pplx._backends.cake_fmha_{mode}_train_kcp"
+
+
+class Route:
+    """The entries of one mode's KCP facade under mode-free names (``build_context``, ``start``, ``attention``,
+    ``gather_start`` ...), its engine module and the single-rank backward of the mode."""
+
+    ENTRIES = (
+        "build_context",
+        "local_positions",
+        "pieces",
+        "workspace_bytes",
+        "comm_bytes",
+        "start",
+        "gather_start",
+        "forward",
+        "backward_start",
+        "backward_finish",
+        "torch_cudnn_forward",
+    )
+
+    def __init__(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
+        self.mode = mode
+        self.api = importlib.import_module(facade(mode))
+        self.engine = importlib.import_module(f"{package(mode)}.cake_kcp")
+        for name in self.ENTRIES:
+            setattr(self, name, getattr(self.api, f"cake_fmha_{mode}_train_kcp_{name}"))
+        self.attention = getattr(self.api, f"cake_fmha_{mode}_kcp")
+        cls = f"CakeFMHA{mode.capitalize()}Kcp"
+        self.start_function = getattr(self.engine, f"{cls}StartFunction")
+        self.attention_function = getattr(self.engine, f"{cls}AttentionFunction")
+
+    def entry(self, suffix: str) -> str:
+        """The public name ``cake_fmha_<mode>_train_kcp_<suffix>``."""
+        return f"cake_fmha_{self.mode}_train_kcp_{suffix}"
+
+    def single_rank_backward(self) -> Callable[..., Any]:
+        """The mode's single-rank backward through its facade (the plain route of the naive cases)."""
+        module = importlib.import_module(f"cake_pplx.cake_fmha_{self.mode}_train")
+        return getattr(module, f"cake_fmha_{self.mode}_train_backward")
+
+    def algorithms(self) -> Any:
+        """The deterministic algorithms of a ``det`` run (none for ``nondet``), for the route's calls."""
+        return deterministic_algorithms() if self.mode == "det" else contextlib.nullcontext()
+
+
+@contextlib.contextmanager
+def deterministic_algorithms(enabled: bool = True, warn_only: bool = False):
+    """``torch.use_deterministic_algorithms(enabled, warn_only=warn_only)`` inside the block, the prior setting
+    after."""
+    prior = (torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
+    torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
+    try:
+        yield
+    finally:
+        torch.use_deterministic_algorithms(prior[0], warn_only=prior[1])
+
+
+def _mode(payload: Any) -> str:
+    return payload.get("mode", "nondet") if isinstance(payload, dict) else "nondet"
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -118,6 +191,8 @@ def _abort() -> None:
 def _entry(rank: int, world: int, worker: str, payload: Any, rdzv: str, tmp: str, backend: str, timeout: float) -> None:
     for key in [key for key in os.environ if key.startswith("SLURM_")]:
         del os.environ[key]
+    if _mode(payload) == "det":  # before the device is touched: cuBLAS reads it when it starts
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = DET_CUBLAS_WORKSPACE_CONFIG
     device = None
     kwargs: dict[str, Any] = {}
     if backend == "nccl":
@@ -184,9 +259,9 @@ def spawn(worker: str, world: int, payload: Any, *, backend: str, timeout: float
     return Spawned(results, failures)
 
 
-def gpu_skip_reason(world: int) -> str | None:
+def gpu_skip_reason(world: int, mode: str = "nondet") -> str | None:
     """Why the device cases of ``world`` ranks cannot run here, or None: CUDA and NCCL, ``world`` visible GPUs of an
-    exported architecture of the single-rank package, its ``build.json``, and PyTorch's cuDNN attention op."""
+    exported architecture of the mode's single-rank package, its ``build.json``, and PyTorch's cuDNN attention op."""
     if not torch.cuda.is_available():
         return "CUDA is not available"
     if not (dist.is_available() and dist.is_nccl_available()):
@@ -194,11 +269,11 @@ def gpu_skip_reason(world: int) -> str | None:
     count = torch.cuda.device_count()
     if count < world:
         return f"{world} CUDA devices required, {count} visible"
-    backend = cake_package("cake.cake_fmha_nondet_train", "cake_backend")
+    backend = cake_package(f"cake.cake_fmha_{mode}_train", "cake_backend")
     capability = torch.cuda.get_device_capability(0)
     if backend.arch_for_capability(capability) is None:
         return f"compute capability {capability} is not an exported target {tuple(backend.ARCHES)}"
-    jit = cake_package("cake.cake_fmha_nondet_train", "cake_jit")
+    jit = cake_package(f"cake.cake_fmha_{mode}_train", "cake_jit")
     if not (Path(jit.__file__).resolve().parent / "build.json").is_file():
         return "the single-rank package has no build.json yet (not exported)"
     if not hasattr(torch.ops.aten, "_scaled_dot_product_cudnn_attention"):
@@ -206,9 +281,9 @@ def gpu_skip_reason(world: int) -> str | None:
     return None
 
 
-def prebuild_single_rank() -> None:
-    """Build or load the single-rank package's libraries of GPU 0's architecture once, before the ranks start."""
-    backend = cake_package("cake.cake_fmha_nondet_train", "cake_backend")
+def prebuild_single_rank(mode: str = "nondet") -> None:
+    """Build or load the mode's single-rank libraries of GPU 0's architecture once, before the ranks start."""
+    backend = cake_package(f"cake.cake_fmha_{mode}_train", "cake_backend")
     for spec in backend.specs_for_arch(backend.device_arch(0)):
         spec.build_and_load()
 
@@ -300,12 +375,12 @@ def _gloo_probe(world: int) -> str | None:
     return None
 
 
-def engine_context(api: types.ModuleType, rank: int, cfg: dict[str, Any], device: Any = "cpu", **knobs: Any) -> Any:
+def engine_context(route: Route, rank: int, cfg: dict[str, Any], device: Any = "cpu", **knobs: Any) -> Any:
     """The context of one engine case (``cfg``'s keys; the facade's defaults for the keys it omits) with the host
     knob and the fake backward."""
     test_knobs = {"allow_cpu": True, "attn_backward": fake.fake_attn_backward} if device == "cpu" else {}
     test_knobs.update(knobs)
-    return api.cake_fmha_nondet_train_kcp_build_context(
+    return route.build_context(
         dist.group.WORLD,
         rank,
         device,
@@ -317,7 +392,7 @@ def engine_context(api: types.ModuleType, rank: int, cfg: dict[str, Any], device
         causal=cfg.get("causal", True),
         pieces=cfg.get("P"),
         kv_backward=cfg.get("kv_backward", "regather"),
-        dkv_reduce=cfg.get("dkv_reduce", "reduce_scatter"),
+        dkv_reduce=cfg.get("dkv_reduce", DEFAULT_REDUCE[route.mode]),
         rs_inflight=cfg.get("rs_inflight", 1),
         regather_depth=cfg.get("regather_depth", 2),
         overlap=cfg.get("overlap", True),
@@ -331,19 +406,19 @@ def _leaves(loc: dict[str, torch.Tensor], names: tuple[str, ...] = ("q", "k", "v
     return [loc[n].clone().requires_grad_(True) for n in names]
 
 
-def _layer(api: types.ModuleType, ctx: Any, cfg: dict[str, Any]) -> Callable[..., torch.Tensor]:
+def _layer(route: Route, ctx: Any, cfg: dict[str, Any]) -> Callable[..., torch.Tensor]:
     def layer(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-        handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-        return api.cake_fmha_nondet_kcp(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
+        handle = route.start(k, v, ctx)
+        return route.attention(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
 
     return layer
 
 
-def _form_autograd(api, kcp, ctx, loc, cfg, log, loc2):
+def _form_autograd(route, ctx, loc, cfg, log, loc2):
     q, k, v = _leaves(loc)
     log.phase = "forward"
-    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-    out, lse = api.cake_fmha_nondet_kcp(
+    handle = route.start(k, v, ctx)
+    out, lse = route.attention(
         q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"), return_lse=True
     )
     log.phase = "backward"
@@ -355,38 +430,38 @@ def _form_autograd(api, kcp, ctx, loc, cfg, log, loc2):
     }
 
 
-def _form_explicit(api, kcp, ctx, loc, cfg, log, loc2):
+def _form_explicit(route, ctx, loc, cfg, log, loc2):
     log.phase = "forward"
-    handle = api.cake_fmha_nondet_train_kcp_gather_start(loc["k"], loc["v"], ctx)
-    out, lse, saved = api.cake_fmha_nondet_train_kcp_forward(
+    handle = route.gather_start(loc["k"], loc["v"], ctx)
+    out, lse, saved = route.forward(
         loc["q"], handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale")
     )
     log.phase = "backward"
-    dq, pending = api.cake_fmha_nondet_train_kcp_backward_start(loc["dout"], saved)
-    dk, dv = api.cake_fmha_nondet_train_kcp_backward_finish(pending)
+    dq, pending = route.backward_start(loc["dout"], saved)
+    dk, dv = route.backward_finish(pending)
     return {"outputs": {"out": out, "lse": lse, "dq": dq, "dk": dk, "dv": dv}, "token": [handle.token is None]}
 
 
-def _form_checkpoint(api, kcp, ctx, loc, cfg, log, loc2):
+def _form_checkpoint(route, ctx, loc, cfg, log, loc2):
     from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
 
     q, k, v = _leaves(loc)
     log.phase = "forward"
-    out = checkpoint(_layer(api, ctx, cfg), q, k, v, use_reentrant=cfg.get("reentrant", False))
+    out = checkpoint(_layer(route, ctx, cfg), q, k, v, use_reentrant=cfg.get("reentrant", False))
     log.phase = "backward"
     torch.autograd.backward(out, loc["dout"])  # not autograd.grad: the reentrant form refuses it
     return {"outputs": {"out": out, "dq": q.grad, "dk": k.grad, "dv": v.grad}}
 
 
-def _form_checkpoint_attention_only(api, kcp, ctx, loc, cfg, log, loc2):
+def _form_checkpoint_attention_only(route, ctx, loc, cfg, log, loc2):
     """A checkpoint region that holds the attention call but not the start: the recompute must refuse."""
     from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
 
     q, k, v = _leaves(loc)
-    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
+    handle = route.start(k, v, ctx)
 
     def attention(q: torch.Tensor) -> torch.Tensor:
-        return api.cake_fmha_nondet_kcp(q, handle, attn_forward=fake.fake_attn_forward)
+        return route.attention(q, handle, attn_forward=fake.fake_attn_forward)
 
     out = checkpoint(attention, q, use_reentrant=False)
     try:
@@ -396,8 +471,8 @@ def _form_checkpoint_attention_only(api, kcp, ctx, loc, cfg, log, loc2):
     return {"error": None}
 
 
-def _form_chain(api, kcp, ctx, loc, cfg, log, loc2):
-    layer = _layer(api, ctx, cfg)
+def _form_chain(route, ctx, loc, cfg, log, loc2):
+    layer = _layer(route, ctx, cfg)
     q1, k1, v1 = _leaves(loc)
     q2, k2, v2 = _leaves(loc2)
     log.phase = "forward"
@@ -410,7 +485,7 @@ def _form_chain(api, kcp, ctx, loc, cfg, log, loc2):
     return {"outputs": {"out1": out1, "out2": out2, **dict(zip(names, grads, strict=True))}}
 
 
-def _form_order(api, kcp, ctx, loc, cfg, log, loc2):
+def _form_order(route, ctx, loc, cfg, log, loc2):
     """KV path, start, query path, attention (``wrong_order``: the query path before the start), each path two exact
     multiplications; the prehooks record the node order of the backward."""
     q_leaf, k_leaf, v_leaf = _leaves(loc)
@@ -420,10 +495,10 @@ def _form_order(api, kcp, ctx, loc, cfg, log, loc2):
         q = q_leaf.mul(2).mul(0.5)
     k = k_leaf.mul(2).mul(0.5)
     v = v_leaf.mul(2).mul(0.5)
-    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
+    handle = route.start(k, v, ctx)
     if not wrong:
         q = q_leaf.mul(2).mul(0.5)
-    out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
+    out = route.attention(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
     order: list[str] = []
 
     def track(node: Any, name: str) -> None:
@@ -448,10 +523,10 @@ def _describe_grad(g: Any) -> Any:
     return {"shape": list(g.shape), "numel": int(g.numel()), "dtype": str(g.dtype)}
 
 
-def _form_materialize(api, kcp, ctx, loc, cfg, log, loc2):
+def _form_materialize(route, ctx, loc, cfg, log, loc2):
     """The gradients each Function's backward receives, with ``return_lse=True`` and a loss on ``out`` only."""
     seen: dict[str, Any] = {}
-    classes = {"start": kcp.CakeFMHANondetKcpStartFunction, "attention": kcp.CakeFMHANondetKcpAttentionFunction}
+    classes = {"start": route.start_function, "attention": route.attention_function}
     originals = {name: vars(cls)["backward"] for name, cls in classes.items()}
 
     def spy(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
@@ -464,7 +539,7 @@ def _form_materialize(api, kcp, ctx, loc, cfg, log, loc2):
     for name, cls in classes.items():
         cls.backward = staticmethod(spy(name, cls.backward))
     try:
-        found = _form_autograd(api, kcp, ctx, loc, cfg, log, loc2)
+        found = _form_autograd(route, ctx, loc, cfg, log, loc2)
     finally:
         for name, cls in classes.items():
             cls.backward = originals[name]
@@ -472,14 +547,14 @@ def _form_materialize(api, kcp, ctx, loc, cfg, log, loc2):
     return found
 
 
-def _form_alert(api, kcp, ctx, loc, cfg, log, loc2):
+def _form_alert(route, ctx, loc, cfg, log, loc2):
     """``torch.use_deterministic_algorithms(True)``: the autograd backward and the explicit ``backward_start`` raise
     before any collective of the backward; with ``warn_only=True`` one warning, then the same results."""
     prior = (torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
     found: dict[str, Any] = {}
     q, k, v = _leaves(loc)
-    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-    out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
+    handle = route.start(k, v, ctx)
+    out = route.attention(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
     mark = len(log.records)
     log.phase = "backward"
     torch.use_deterministic_algorithms(True)
@@ -495,8 +570,8 @@ def _form_alert(api, kcp, ctx, loc, cfg, log, loc2):
 
     q, k, v = _leaves(loc)
     log.phase = "forward"
-    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-    out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
+    handle = route.start(k, v, ctx)
+    out = route.attention(q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
     log.phase = "backward"
     torch.use_deterministic_algorithms(True, warn_only=True)
     try:
@@ -509,15 +584,13 @@ def _form_alert(api, kcp, ctx, loc, cfg, log, loc2):
     found["outputs"] = {"out": out, "dq": dq, "dk": dk, "dv": dv}
 
     log.phase = "forward"
-    handle = api.cake_fmha_nondet_train_kcp_gather_start(loc["k"], loc["v"], ctx)
-    _, _, saved = api.cake_fmha_nondet_train_kcp_forward(
-        loc["q"], handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale")
-    )
+    handle = route.gather_start(loc["k"], loc["v"], ctx)
+    _, _, saved = route.forward(loc["q"], handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"))
     mark = len(log.records)
     log.phase = "backward"
     torch.use_deterministic_algorithms(True)
     try:
-        api.cake_fmha_nondet_train_kcp_backward_start(loc["dout"], saved)
+        route.backward_start(loc["dout"], saved)
         found["explicit"] = None
     except RuntimeError as error:
         found["explicit"] = str(error)
@@ -525,9 +598,26 @@ def _form_alert(api, kcp, ctx, loc, cfg, log, loc2):
         torch.use_deterministic_algorithms(prior[0], warn_only=prior[1])
     found["explicit_collectives"] = log.records[mark:]
     found["explicit_consumed"] = bool(saved.consumed)
-    dq, pending = api.cake_fmha_nondet_train_kcp_backward_start(loc["dout"], saved)
-    dk, dv = api.cake_fmha_nondet_train_kcp_backward_finish(pending)
+    dq, pending = route.backward_start(loc["dout"], saved)
+    dk, dv = route.backward_finish(pending)
     found["outputs"].update(explicit_dq=dq, explicit_dk=dk, explicit_dv=dv)
+    return found
+
+
+def _form_deterministic(route, ctx, loc, cfg, log, loc2):
+    """``torch.use_deterministic_algorithms(True)`` (no ``warn_only``) over one autograd step and one explicit step
+    (the det module): an error of either is recorded (none is expected; every rank meets the same one) and the
+    warnings are the case's; the outputs of the explicit step carry the prefix ``explicit_``."""
+    found: dict[str, Any] = {"errors": [], "outputs": {}}
+    with deterministic_algorithms():
+        for form, run in (("autograd", _form_autograd), ("explicit", _form_explicit)):
+            try:
+                outputs = run(route, ctx, loc, cfg, log, loc2)["outputs"]
+            except RuntimeError as error:
+                found["errors"].append(f"{form}: {error}")
+                continue
+            prefix = "" if form == "autograd" else "explicit_"
+            found["outputs"].update({prefix + name: t for name, t in outputs.items()})
     return found
 
 
@@ -540,12 +630,13 @@ ENGINE_FORMS: dict[str, Callable[..., dict[str, Any]]] = {
     "order": _form_order,
     "materialize": _form_materialize,
     "alert": _form_alert,
+    "deterministic": _form_deterministic,
 }
 
 
-def _engine_case(api: types.ModuleType, kcp: types.ModuleType, rank: int, world: int, cfg: dict[str, Any]) -> dict:
-    ctx = engine_context(api, rank, cfg)
-    pos = api.cake_fmha_nondet_train_kcp_local_positions(ctx)
+def _engine_case(route: Route, rank: int, world: int, cfg: dict[str, Any]) -> dict:
+    ctx = engine_context(route, rank, cfg)
+    pos = route.local_positions(ctx)
     batch, tokens, heads, head_dim = cfg.get("B", 1), cfg["T"], cfg["H"], cfg["D"]
     kv_dtype = getattr(torch, cfg.get("kv_dtype", "bfloat16"))
     inputs = fake.draw_inputs(batch, world * tokens, heads, head_dim, cfg["seed"], kv_dtype)
@@ -554,22 +645,22 @@ def _engine_case(api: types.ModuleType, kcp: types.ModuleType, rank: int, world:
     if cfg["form"] == "chain":
         second = fake.draw_inputs(batch, world * tokens, heads, head_dim, cfg["seed"] + 1)
         loc2 = {name: x[:, pos].contiguous() for name, x in second.items()}
-    kcp._WARNED.clear()
+    route.engine._WARNED.clear()
     fake.CALLS.clear()
     log = CollectiveLog()
     log.install()
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            found = ENGINE_FORMS[cfg["form"]](api, kcp, ctx, loc, cfg, log, loc2)
+            found = ENGINE_FORMS[cfg["form"]](route, ctx, loc, cfg, log, loc2)
     finally:
         log.uninstall()
     found["outputs"] = {name: t.detach().clone() for name, t in found.get("outputs", {}).items()}
     found.update(
         positions=pos,
         collectives=log.records,
-        comm_bytes=api.cake_fmha_nondet_train_kcp_comm_bytes(ctx),
-        pieces=api.cake_fmha_nondet_train_kcp_pieces(ctx),
+        comm_bytes=route.comm_bytes(ctx),
+        pieces=route.pieces(ctx),
         calls=list(fake.CALLS),
         warnings=[f"{w.category.__name__}: {w.message}" for w in caught],
         order_reports=[list(report) for report in ctx.order_reports],
@@ -581,8 +672,8 @@ def _engine_worker(rank: int, world: int, payload: dict[str, Any], device: Any) 
     reason = _gloo_probe(world)
     if reason is not None:
         return {"unsupported": reason}
-    api, kcp = _api(), _engine()
-    return {"cases": {cfg["name"]: _engine_case(api, kcp, rank, world, cfg) for cfg in payload["configs"]}}
+    route = Route(_mode(payload))
+    return {"cases": {cfg["name"]: _engine_case(route, rank, world, cfg) for cfg in payload["configs"]}}
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -673,16 +764,14 @@ def _assemble(every: list[dict[str, torch.Tensor]], every_pos: list[torch.Tensor
     return found
 
 
-def _plain_errors(errors: dict, api, plain_backward, g, got, ref, causal: bool, scale: float) -> None:
+def _plain_errors(errors: dict, route, plain_backward, g, got, ref, causal: bool, scale: float) -> None:
     """The plain single-GPU route on the whole sequence (the cuDNN helper, then the single-rank backward) beside the
     route: per output and norm the route's error and the plain route's, each against its own oracle (the forward's
     oracle for ``out`` and ``lse``; the backward formula on each route's own ``out`` and ``lse`` for the gradients)."""
     from tests.cake.test_helpers.cake_fmha_naive import backward_outputs  # noqa: PLC0415
     from tests.cake_naive import NORMS, norm_errors  # noqa: PLC0415
 
-    out, lse = api.cake_fmha_nondet_train_kcp_torch_cudnn_forward(
-        g["q"], g["k"], g["v"], causal=causal, softmax_scale=scale
-    )
+    out, lse = route.torch_cudnn_forward(g["q"], g["k"], g["v"], causal=causal, softmax_scale=scale)
     out, lse = out.contiguous(), lse.contiguous()
     dq, dk, dv = plain_backward(g["q"], g["k"], g["v"], out, lse, g["dout"], softmax_scale=scale, causal=causal)
     own = backward_outputs(_namespace(g, out, lse, causal, scale), torch.float64)
@@ -714,10 +803,10 @@ def _summarize(errors: dict) -> dict:
     return found
 
 
-def device_context(api: types.ModuleType, rank: int, case: dict[str, Any], device: Any, **knobs: Any) -> Any:
+def device_context(route: Route, rank: int, case: dict[str, Any], device: Any, **knobs: Any) -> Any:
     """The context of one device case (``case``'s keys; the facade's defaults for the keys it omits)."""
     extra = {"_kcp_test_knobs": knobs} if knobs else {}
-    return api.cake_fmha_nondet_train_kcp_build_context(
+    return route.build_context(
         dist.group.WORLD,
         rank,
         device,
@@ -729,7 +818,7 @@ def device_context(api: types.ModuleType, rank: int, case: dict[str, Any], devic
         causal=case.get("causal", True),
         pieces=case.get("P"),
         kv_backward=case.get("kv_backward", "regather"),
-        dkv_reduce=case.get("dkv_reduce", "reduce_scatter"),
+        dkv_reduce=case.get("dkv_reduce", DEFAULT_REDUCE[route.mode]),
         rs_inflight=case.get("rs_inflight", 1),
         regather_depth=case.get("regather_depth", 2),
         overlap=case.get("overlap", True),
@@ -738,35 +827,35 @@ def device_context(api: types.ModuleType, rank: int, case: dict[str, Any], devic
     )
 
 
-def _naive_case(rank: int, world: int, case: dict[str, Any], device: Any) -> dict[str, Any]:
+def _naive_case(route: Route, rank: int, world: int, case: dict[str, Any], device: Any) -> dict[str, Any]:
     from tests.cake.test_helpers.cake_fmha_naive import backward_outputs  # noqa: PLC0415
     from tests.cake_naive import DRAWS, TierJudge, contract, draw_seed  # noqa: PLC0415
 
-    api = _api()
-    plain_backward = importlib.import_module(SINGLE_RANK_FACADE).cake_fmha_nondet_train_backward
+    plain_backward = route.single_rank_backward()
     batch, tokens, heads, head_dim = case.get("B", 1), case["T"], case["H"], case["D"]
     total = world * tokens
     causal = case.get("causal", True)
     scale = case.get("scale")
     scale_value = head_dim**-0.5 if scale is None else float(scale)
     kv_dtype = getattr(torch, case.get("kv_dtype", "bfloat16"))
-    ctx = device_context(api, rank, case, device)
-    pos = api.cake_fmha_nondet_train_kcp_local_positions(ctx).cpu()
+    ctx = device_context(route, rank, case, device)
+    pos = route.local_positions(ctx).cpu()
     every_pos: list[Any] = [None] * world
     dist.all_gather_object(every_pos, pos)
     judge = TierJudge(DRAWS)
     failures: list[str] = []
     errors: dict = {}
-    forward = api.cake_fmha_nondet_train_kcp_torch_cudnn_forward
+    forward = route.torch_cudnn_forward
     for j in range(DRAWS):
         full = draw_full(batch, total, heads, head_dim, draw_seed(case["seed"], j))
         loc = {name: x[:, pos].contiguous().to(device) for name, x in full.items()}
         q = loc["q"].requires_grad_(True)
         k = loc["k"].to(kv_dtype).requires_grad_(True)
         v = loc["v"].to(kv_dtype).requires_grad_(True)
-        handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-        out, lse = api.cake_fmha_nondet_kcp(q, handle, attn_forward=forward, softmax_scale=scale, return_lse=True)
-        dq, dk, dv = torch.autograd.grad(out, (q, k, v), loc["dout"])
+        with route.algorithms():  # det: the route's step under the deterministic algorithms
+            handle = route.start(k, v, ctx)
+            out, lse = route.attention(q, handle, attn_forward=forward, softmax_scale=scale, return_lse=True)
+            dq, dk, dv = torch.autograd.grad(out, (q, k, v), loc["dout"])
         mine = {"out": out.detach(), "lse": lse, "dq": dq, "dk": dk, "dv": dv}
         mine = {name: t.detach().cpu() for name, t in mine.items()}
         del handle, out, lse, dq, dk, dv, q, k, v, loc
@@ -788,7 +877,7 @@ def _naive_case(rank: int, world: int, case: dict[str, Any], device: Any) -> dic
                     continue
             judge.add(name, j, actual, ref[name], {"bf16": low[name]})
         if case.get("plain", True):
-            _plain_errors(errors, api, plain_backward, g, got, ref, causal, scale_value)
+            _plain_errors(errors, route, plain_backward, g, got, ref, causal, scale_value)
         del got, g, ref, low, x
     if rank != 0:
         return {}
@@ -796,7 +885,8 @@ def _naive_case(rank: int, world: int, case: dict[str, Any], device: Any) -> dic
 
 
 def _naive_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
-    found = {case["name"]: _naive_case(rank, world, case, device) for case in payload["cases"]}
+    route = Route(_mode(payload))
+    found = {case["name"]: _naive_case(route, rank, world, case, device) for case in payload["cases"]}
     return found if rank == 0 else {}
 
 
@@ -810,12 +900,25 @@ def _event() -> Any:
     return event
 
 
+def _running(entry: dict[str, Any]) -> bool:
+    """Whether one reduction of the engine had not completed: its Work, or (an all-to-all summed on the side stream)
+    the side stream's event after the sum."""
+    if entry.get("work") is not None:
+        return not entry["work"].is_completed()
+    return entry.get("event") is not None and not entry["event"].query()
+
+
 def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
+    route = Route(_mode(payload))
+    with route.algorithms():
+        return _order(route, rank, payload, device)
+
+
+def _order(route: Route, rank: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
     """One layer with real projections (``x @ W``): KV path, start, query path, attention.  The prehooks of the
     attention node, the query path's nodes, the start node and the KV path's nodes, and the route's marks, record the
     host time and a CUDA event on the current stream; then the device memory after the forward per ``kv_backward``."""
-    api = _api()
-    forward = api.cake_fmha_nondet_train_kcp_torch_cudnn_forward
+    forward = route.torch_cudnn_forward
     tokens, heads, head_dim, width = payload["T"], payload["H"], payload["D"], payload["d_model"]
     marks: list[tuple[str, int, Any]] = []
 
@@ -823,8 +926,8 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
         marks.append((name, time.perf_counter_ns(), _event()))
 
     case = {"T": tokens, "H": heads, "D": head_dim, "layout": payload["layout"], "P": payload["P"]}
-    case.update(dkv_reduce=payload["dkv_reduce"], debug_order=True)
-    ctx = device_context(api, rank, case, device, marks=mark)
+    case.update(dkv_reduce=payload.get("dkv_reduce", DEFAULT_REDUCE[route.mode]), debug_order=True)
+    ctx = device_context(route, rank, case, device, marks=mark)
     generator = torch.Generator().manual_seed(1234 + rank)
 
     def randn(*shape: int, std: float = 1.0) -> torch.Tensor:
@@ -837,9 +940,9 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
     def layer():
         k = (x @ weights["k"]).view(1, tokens, heads, head_dim)
         v = (x @ weights["v"]).view(1, tokens, heads, head_dim)
-        handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
+        handle = route.start(k, v, ctx)
         q = (x @ weights["q"]).view(1, tokens, heads, head_dim)
-        out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=forward)
+        out = route.attention(q, handle, attn_forward=forward)
         return out, handle, {"q": q, "k": k, "v": v}
 
     out, _, _ = layer()  # warm-up: libraries, cuDNN plans
@@ -850,17 +953,14 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
     out, handle, paths = layer()
     hooks: list[tuple[str, int, Any]] = []
     pending = handle.token.grad_fn.pending
-    last_piece = api.cake_fmha_nondet_train_kcp_pieces(ctx) - 1
+    last_piece = route.pieces(ctx) - 1
     inflight: list[bool] = []
 
     def track(node: Any, name: str) -> None:
         def hook(grads: Any) -> None:
             hooks.append((name, time.perf_counter_ns(), _event()))
             if name == "q.mm":  # recorded only: whether the last piece's reductions had not completed yet
-                inflight.extend(
-                    entry["work"] is not None and not entry["work"].is_completed()
-                    for entry in pending.entries.get(last_piece, ())
-                )
+                inflight.extend(_running(entry) for entry in pending.entries.get(last_piece, ()))
 
         node.register_prehook(hook)
 
@@ -876,7 +976,7 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
         key=lambda item: item[1],
     )
     events = {name: event for name, _, event in timeline}
-    issued = f"bwd_piece{api.cake_fmha_nondet_train_kcp_pieces(ctx) - 1}"
+    issued = f"bwd_piece{route.pieces(ctx) - 1}"
     elapsed = {
         "issued_to_q_mm": events[issued].elapsed_time(events["q.mm"]),
         "q_mm_to_start": events["q.mm"].elapsed_time(events["start"]),
@@ -888,7 +988,7 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
         "inflight_at_q_mm": inflight,
         "last_issue": issued,
         "order_reports": [list(report) for report in ctx.order_reports],
-        "memory": _memory_after_forward(api, rank, payload, device),
+        "memory": _memory_after_forward(route, rank, payload, device),
     }
     return result
 
@@ -899,12 +999,12 @@ def _requested_bytes(device: Any) -> int:
     return int(stats.get("requested_bytes.all.current", torch.cuda.memory_allocated(device)))
 
 
-def _memory_after_forward(api: types.ModuleType, rank: int, payload: dict[str, Any], device: Any) -> dict:
+def _memory_after_forward(route: Route, rank: int, payload: dict[str, Any], device: Any) -> dict:
     """Per ``kv_backward``: the device bytes the forward leaves requested (start and attention on leaf operands, after
     a warm-up step), beside the byte query's ``saved`` (``"regather"``) or ``saved + gathered_forward``
     (``"keep"``).  NCCL may release a gathered piece shortly after its wait, so the count is read again for up to
     5 s while it is above the expected value."""
-    forward = api.cake_fmha_nondet_train_kcp_torch_cudnn_forward
+    forward = route.torch_cudnn_forward
     tokens, heads, head_dim = payload["T"], payload["H"], payload["D"]
     generator = torch.Generator().manual_seed(77 + rank)
 
@@ -916,20 +1016,20 @@ def _memory_after_forward(api: types.ModuleType, rank: int, payload: dict[str, A
     for mode in ("regather", "keep"):
         case = {"T": tokens, "H": heads, "D": head_dim, "layout": "contiguous", "P": payload["memory_P"]}
         case["kv_backward"] = mode
-        ctx = device_context(api, rank, case, device)
+        ctx = device_context(route, rank, case, device)
         q, k, v, dout = leaf(), leaf(), leaf(), leaf(False)
-        handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-        out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=forward)
+        handle = route.start(k, v, ctx)
+        out = route.attention(q, handle, attn_forward=forward)
         torch.autograd.backward(out, dout)
         del handle, out
         q.grad = k.grad = v.grad = None
         gc.collect()
         torch.cuda.synchronize(device)
         before = _requested_bytes(device)
-        handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-        out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=forward)
+        handle = route.start(k, v, ctx)
+        out = route.attention(q, handle, attn_forward=forward)
         torch.cuda.synchronize(device)
-        sizes = api.cake_fmha_nondet_train_kcp_workspace_bytes(ctx)
+        sizes = route.workspace_bytes(ctx)
         expected = sizes["saved"] + (sizes["gathered_forward"] if mode == "keep" else 0)
         deadline = time.monotonic() + 5.0
         after = _requested_bytes(device) - before
@@ -946,9 +1046,9 @@ def _alert_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
     """The real backward under ``torch.use_deterministic_algorithms(True)``: the autograd backward and the explicit
     ``backward_start`` raise PyTorch's alert before any collective of the backward; ``warn_only=True``: the route's
     one warning, the single-rank calls' warnings, finite gradients."""
-    api = _api()
-    forward = api.cake_fmha_nondet_train_kcp_torch_cudnn_forward
-    ctx = device_context(api, rank, payload, device)
+    route = Route(_mode(payload))
+    forward = route.torch_cudnn_forward
+    ctx = device_context(route, rank, payload, device)
     generator = torch.Generator().manual_seed(99 + rank)
     shape = (1, payload["T"], payload["H"], payload["D"])
 
@@ -961,7 +1061,7 @@ def _alert_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
     found: dict[str, Any] = {}
     try:
         q, k, v, dout = leaf(), leaf(), leaf(), leaf(False)
-        out = api.cake_fmha_nondet_kcp(q, api.cake_fmha_nondet_train_kcp_start(k, v, ctx), attn_forward=forward)
+        out = route.attention(q, route.start(k, v, ctx), attn_forward=forward)
         torch.cuda.synchronize(device)
         mark = len(log.records)
         torch.use_deterministic_algorithms(True)
@@ -975,7 +1075,7 @@ def _alert_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
         found["strict_collectives"] = log.records[mark:]
         del out
 
-        out = api.cake_fmha_nondet_kcp(q, api.cake_fmha_nondet_train_kcp_start(k, v, ctx), attn_forward=forward)
+        out = route.attention(q, route.start(k, v, ctx), attn_forward=forward)
         torch.use_deterministic_algorithms(True, warn_only=True)
         try:
             with warnings.catch_warnings(record=True) as caught:
@@ -988,25 +1088,132 @@ def _alert_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
         found["warn_only_finite"] = all(bool(torch.isfinite(g).all()) for g in grads)
 
         with torch.no_grad():
-            handle = api.cake_fmha_nondet_train_kcp_gather_start(k, v, ctx)
-            _, _, saved = api.cake_fmha_nondet_train_kcp_forward(q, handle, attn_forward=forward)
+            handle = route.gather_start(k, v, ctx)
+            _, _, saved = route.forward(q, handle, attn_forward=forward)
         mark = len(log.records)
         torch.use_deterministic_algorithms(True)
         try:
-            api.cake_fmha_nondet_train_kcp_backward_start(dout, saved)
+            route.backward_start(dout, saved)
             found["explicit"] = None
         except RuntimeError as error:
             found["explicit"] = str(error)
         finally:
             torch.use_deterministic_algorithms(prior[0], warn_only=prior[1])
         found["explicit_collectives"] = log.records[mark:]
-        dq, pending = api.cake_fmha_nondet_train_kcp_backward_start(dout, saved)
-        dk, dv = api.cake_fmha_nondet_train_kcp_backward_finish(pending)
+        dq, pending = route.backward_start(dout, saved)
+        dk, dv = route.backward_finish(pending)
         torch.cuda.synchronize(device)
         found["explicit_finite"] = all(bool(torch.isfinite(t).all()) for t in (dq, dk, dv))
     finally:
         log.uninstall()
     return found
+
+
+# the runs of one det bits case: label -> (form, context options); "checkpoint" runs for kv_backward="keep" only
+BITS_RUNS: dict[str, tuple[str, dict[str, Any]]] = {
+    "overlap": ("autograd", {"overlap": True}),
+    "overlap_again": ("autograd", {"overlap": True}),
+    "no_overlap": ("autograd", {"overlap": False}),
+    "no_overlap_again": ("autograd", {"overlap": False}),
+    "explicit": ("explicit", {"overlap": True}),
+    "checkpoint": ("checkpoint", {"overlap": True}),
+    "bounds": ("autograd", {"overlap": True, "rs_inflight": None, "regather_depth": 1}),
+}
+# the compared pairs: run to run, then the documented invariances (each against the first run)
+BITS_PAIRS = (
+    ("overlap", "overlap_again"),
+    ("no_overlap", "no_overlap_again"),
+    ("overlap", "no_overlap"),
+    ("overlap", "explicit"),
+    ("overlap", "checkpoint"),
+    ("overlap", "bounds"),
+)
+
+
+def _differing(a: torch.Tensor, b: torch.Tensor) -> int:
+    """The elements of ``a`` and ``b`` whose bits differ (``-1``: another dtype or shape)."""
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return -1
+    view = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[a.element_size()]
+    return int((a.contiguous().view(view) != b.contiguous().view(view)).sum())
+
+
+def _bits_step(route: Route, ctx: Any, loc: dict[str, torch.Tensor], form: str, kv_dtype, scale) -> dict:
+    """One training step of this rank's tokens: ``out``, ``lse`` (not under ``"checkpoint"``), ``dq``, ``dk``,
+    ``dv``; the explicit form's FP32 ``dk`` / ``dv`` rounded to the dtype of ``k`` / ``v``, as the autograd start
+    rounds them."""
+    forward = route.torch_cudnn_forward
+    q = loc["q"].clone().requires_grad_(True)
+    k = loc["k"].to(kv_dtype).requires_grad_(True)
+    v = loc["v"].to(kv_dtype).requires_grad_(True)
+    if form == "explicit":
+        with torch.no_grad():
+            handle = route.gather_start(k.detach(), v.detach(), ctx)
+            out, lse, saved = route.forward(q.detach(), handle, attn_forward=forward, softmax_scale=scale)
+            dq, pending = route.backward_start(loc["dout"], saved)
+            dk, dv = route.backward_finish(pending)
+        return {"out": out, "lse": lse, "dq": dq, "dk": dk.to(kv_dtype), "dv": dv.to(kv_dtype)}
+    if form == "checkpoint":
+        from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+
+        def layer(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+            return route.attention(q, route.start(k, v, ctx), attn_forward=forward, softmax_scale=scale)
+
+        out = checkpoint(layer, q, k, v, use_reentrant=False)
+        torch.autograd.backward(out, loc["dout"])
+        return {"out": out.detach(), "dq": q.grad, "dk": k.grad, "dv": v.grad}
+    handle = route.start(k, v, ctx)
+    out, lse = route.attention(q, handle, attn_forward=forward, softmax_scale=scale, return_lse=True)
+    dq, dk, dv = torch.autograd.grad(out, (q, k, v), loc["dout"])
+    return {"out": out.detach(), "lse": lse, "dq": dq, "dk": dk, "dv": dv}
+
+
+def _bits_case(route: Route, rank: int, world: int, case: dict[str, Any], device: Any) -> dict[str, Any]:
+    batch, tokens, heads, head_dim = case.get("B", 1), case["T"], case["H"], case["D"]
+    kv_dtype = getattr(torch, case.get("kv_dtype", "bfloat16"))
+    scale = case.get("scale")
+    contexts: dict[tuple[Any, ...], Any] = {}
+    full = draw_full(batch, world * tokens, heads, head_dim, case["seed"])
+    loc: dict[str, torch.Tensor] | None = None
+    runs: dict[str, dict[str, torch.Tensor]] = {}
+    found: dict[str, Any] = {"errors": {}, "warnings": {}, "finite": {}, "pairs": {}}
+    for label, (form, options) in BITS_RUNS.items():
+        if form == "checkpoint" and case.get("kv_backward", "regather") != "keep":
+            continue
+        key = tuple(sorted(options.items()))
+        if key not in contexts:
+            contexts[key] = device_context(route, rank, {**case, **options}, device)
+        ctx = contexts[key]
+        if loc is None:
+            pos = route.local_positions(ctx).cpu()
+            loc = {name: x[:, pos].contiguous().to(device) for name, x in full.items()}
+        error = None
+        with warnings.catch_warnings(record=True) as caught, deterministic_algorithms():
+            warnings.simplefilter("always")
+            try:
+                outputs = _bits_step(route, ctx, loc, form, kv_dtype, scale)
+                torch.cuda.synchronize(device)
+            except RuntimeError as exc:  # recorded: every rank meets the same error before a mismatched collective
+                error, outputs = f"{type(exc).__name__}: {exc}", {}
+        found["errors"][label] = error
+        found["warnings"][label] = [f"{w.category.__name__}: {w.message}" for w in caught]
+        runs[label] = {name: t.detach() for name, t in outputs.items()}
+        found["finite"][label] = all(bool(torch.isfinite(t).all()) for t in runs[label].values())
+    for first, second in BITS_PAIRS:
+        if first in runs and second in runs and runs[first] and runs[second]:
+            shared = [name for name in runs[first] if name in runs[second]]
+            found["pairs"][f"{first}~{second}"] = {
+                name: _differing(runs[first][name], runs[second][name]) for name in shared
+            }
+    return found
+
+
+def _bits_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
+    """Every case of ``payload["cases"]`` (det): the runs of :data:`BITS_RUNS` on the same inputs, each under
+    ``torch.use_deterministic_algorithms(True)`` with its errors and warnings recorded, and per pair of
+    :data:`BITS_PAIRS` the count of differing elements of each output."""
+    route = Route(_mode(payload))
+    return {case["name"]: _bits_case(route, rank, world, case, device) for case in payload["cases"]}
 
 
 def _capture(fn: Callable[[], Any]) -> list[str] | None:
@@ -1030,43 +1237,46 @@ def _caught(fn: Callable[[], Any]) -> list[str] | None:
 
 
 def _refusals_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
+    route = Route(_mode(payload))
+    with route.algorithms():
+        return _refusals(route, rank, payload, device)
+
+
+def _refusals(route: Route, rank: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
     """Every entry inside a CUDA-graph capture; the attention entries on a stream other than the start's, the explicit
     backward start on a stream other than the forward's and the explicit finish on a stream other than the backward
     start's: each refusal is raised before any collective, a refused handle, saved set or pending stays usable, and
     the calls then run."""
-    api = _api()
-    forward = api.cake_fmha_nondet_train_kcp_torch_cudnn_forward
-    ctx = device_context(api, rank, payload, device)
+    forward = route.torch_cudnn_forward
+    ctx = device_context(route, rank, payload, device)
     generator = torch.Generator().manual_seed(5 + rank)
     shape = (1, payload["T"], payload["H"], payload["D"])
     q, k, v, dout = (torch.randn(*shape, generator=generator).bfloat16().to(device) for _ in range(4))
     found: dict[str, Any] = {}
-    found["start"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_start(k, v, ctx))
-    found["gather_start"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_gather_start(k, v, ctx))
-    handle = api.cake_fmha_nondet_train_kcp_start(k, v, ctx)
-    found["attention"] = _capture(lambda: api.cake_fmha_nondet_kcp(q, handle, attn_forward=forward))
+    found["start"] = _capture(lambda: route.start(k, v, ctx))
+    found["gather_start"] = _capture(lambda: route.gather_start(k, v, ctx))
+    handle = route.start(k, v, ctx)
+    found["attention"] = _capture(lambda: route.attention(q, handle, attn_forward=forward))
     side = torch.cuda.Stream(device)
     with torch.cuda.stream(side):
-        found["stream"] = _caught(lambda: api.cake_fmha_nondet_kcp(q, handle, attn_forward=forward))
+        found["stream"] = _caught(lambda: route.attention(q, handle, attn_forward=forward))
     found["consumed_after_refusals"] = handle.consumed
-    out = api.cake_fmha_nondet_kcp(q, handle, attn_forward=forward)
-    explicit = api.cake_fmha_nondet_train_kcp_gather_start(k, v, ctx)
-    found["forward"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_forward(q, explicit, attn_forward=forward))
+    out = route.attention(q, handle, attn_forward=forward)
+    explicit = route.gather_start(k, v, ctx)
+    found["forward"] = _capture(lambda: route.forward(q, explicit, attn_forward=forward))
     with torch.cuda.stream(side):
-        found["forward_stream"] = _caught(
-            lambda: api.cake_fmha_nondet_train_kcp_forward(q, explicit, attn_forward=forward)
-        )
-    _, _, saved = api.cake_fmha_nondet_train_kcp_forward(q, explicit, attn_forward=forward)
-    found["backward_start"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_backward_start(dout, saved))
+        found["forward_stream"] = _caught(lambda: route.forward(q, explicit, attn_forward=forward))
+    _, _, saved = route.forward(q, explicit, attn_forward=forward)
+    found["backward_start"] = _capture(lambda: route.backward_start(dout, saved))
     with torch.cuda.stream(side):
-        found["backward_start_stream"] = _caught(lambda: api.cake_fmha_nondet_train_kcp_backward_start(dout, saved))
+        found["backward_start_stream"] = _caught(lambda: route.backward_start(dout, saved))
     saved_consumed = bool(saved.consumed)  # before the backward start below consumes it
-    dq, pending = api.cake_fmha_nondet_train_kcp_backward_start(dout, saved)
-    found["backward_finish"] = _capture(lambda: api.cake_fmha_nondet_train_kcp_backward_finish(pending))
+    dq, pending = route.backward_start(dout, saved)
+    found["backward_finish"] = _capture(lambda: route.backward_finish(pending))
     with torch.cuda.stream(side):
-        found["backward_finish_stream"] = _caught(lambda: api.cake_fmha_nondet_train_kcp_backward_finish(pending))
+        found["backward_finish_stream"] = _caught(lambda: route.backward_finish(pending))
     found["explicit_after_refusals"] = [saved_consumed, bool(pending.finished)]
-    dk, dv = api.cake_fmha_nondet_train_kcp_backward_finish(pending)
+    dk, dv = route.backward_finish(pending)
     torch.cuda.synchronize(device)
     found["finite"] = all(bool(torch.isfinite(t).all()) for t in (out, dq, dk, dv))
     return found
@@ -1077,23 +1287,34 @@ WORKERS: dict[str, Callable[[int, int, Any, Any], Any]] = {
     "naive": _naive_worker,
     "order": _order_worker,
     "alert": _alert_worker,
+    "bits": _bits_worker,
     "refusals": _refusals_worker,
 }
 
 
 __all__ = [
     "ALERT",
+    "BITS_PAIRS",
+    "BITS_RUNS",
     "CollectiveLog",
+    "DEFAULT_REDUCE",
+    "DET_CUBLAS_WORKSPACE_CONFIG",
+    "DET_MODULE",
     "EXPLICIT_ALERT",
+    "MODES",
+    "Route",
     "SINGLE_RANK_ALERT",
     "Spawned",
     "WORKERS",
+    "deterministic_algorithms",
     "device_context",
     "draw_full",
     "engine_context",
+    "facade",
     "forward_outputs",
     "gpu_skip_reason",
     "host_skip_reason",
+    "package",
     "prebuild_single_rank",
     "spawn",
 ]

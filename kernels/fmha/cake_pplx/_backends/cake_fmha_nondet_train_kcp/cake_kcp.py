@@ -66,6 +66,8 @@ _WARNED: set[str] = set()
 _SIDE_STREAMS: dict[torch.device, Any] = {}
 # the most autograd nodes the debug_order walk visits per side
 _ORDER_WALK_LIMIT = 100_000
+# the deterministic module the alert names
+_DET_MODULE = "cake_pplx.cake_fmha_det_train_kcp"
 
 __all__ = [
     "CakeFMHANondetKcpAttentionFunction",
@@ -278,21 +280,22 @@ def _will_run(node: Any) -> bool:
 
 def _alert_nondeterministic(entry: str) -> None:
     """PyTorch's alert for an operation without a deterministic implementation, raised before any collective of
-    the backward: a ``RuntimeError``, or one ``UserWarning`` under ``warn_only=True``; nothing otherwise."""
+    the backward: a ``RuntimeError``, or one ``UserWarning`` under ``warn_only=True``; nothing otherwise.  The
+    message names the deterministic module, :data:`_DET_MODULE`."""
     if not torch.are_deterministic_algorithms_enabled():
         return
     if torch.is_deterministic_algorithms_warn_only_enabled():
         warnings.warn(
             f"{entry} does not have a deterministic implementation, but you set "
-            "'torch.use_deterministic_algorithms(True, warn_only=True)'",
+            f"'torch.use_deterministic_algorithms(True, warn_only=True)'; {_DET_MODULE} is the deterministic module",
             UserWarning,
             stacklevel=3,
         )
         return
     raise RuntimeError(
         f"{entry} does not have a deterministic implementation, but you set "
-        "'torch.use_deterministic_algorithms(True)'; use the 'warn_only=True' option if that is acceptable for your "
-        "application"
+        f"'torch.use_deterministic_algorithms(True)'; {_DET_MODULE} is the deterministic module, or use the "
+        "'warn_only=True' option if that is acceptable for your application"
     )
 
 
