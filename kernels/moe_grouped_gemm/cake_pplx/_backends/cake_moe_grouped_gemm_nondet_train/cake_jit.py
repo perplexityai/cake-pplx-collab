@@ -4453,6 +4453,20 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # us on the queue walk against 2276 us on the 256-wide tile (cuDNN 2274
     # us; 1500 against 1402 MHz) at N 4096, and 4031 against 4142 us (cuDNN
     # 4089 us) at N 7168, where ``main_halves`` alone ran 4093 us.
+    # A fifth rule binds the bfloat16 accumulate of that 33-group call on 152-SM
+    # sm_103a, only where ``out`` has the storage class ``ACC_ALIGN`` (its
+    # ``"align"`` key; ``cake_backend._storage_class``), as the deterministic
+    # package's rule does: there a ``det_copy_accumulate_rules`` rule binds the
+    # copy of the deterministic queue walk's fused accumulate build, one launch
+    # where the 256-wide tile writes a scratch and adds it in a second kernel.
+    # Timed on GB300 per call in a CUDA graph (power-capped), the deterministic
+    # build ran 4276.8 to 4352.4 us for a dense ``out`` against 5078.8 to 5209.1
+    # us on the 256-wide tile (cuDNN 5032.5 to 5076.6 us), and the copy (the same
+    # machine code) within 0.6 % of the deterministic build in the median.  An
+    # ``out`` of the 16-byte class (a view 16 bytes in, a row pitch 16 bytes over
+    # K) keeps the 256-wide tile, as in the deterministic package: there this
+    # package would run its own 512-wide build through a scratch, which did not
+    # match the deterministic one's speed at every form.  # O13W40
     # Every other call keeps the row threshold.
     "k512_tile_rules": [
         {
@@ -4491,6 +4505,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [7168, 7168],
             "rows": [65537, 65537],
         },
+        {  # O13W40
+            "arch": "sm_103a",  # O13W40
+            "sm_counts": [152],  # O13W40
+            "outputs": ["accumulate"],  # O13W40
+            "groups": [33, 33],  # O13W40
+            "n": [7168, 7168],  # O13W40
+            "k": [7168, 7168],  # O13W40
+            "rows": [65537, 65537],  # O13W40
+            "align": 32,  # O13W40
+        },  # O13W40
     ],
     "wave_sync_min_k": 4096,
     "wave_sync_archs": {
@@ -5077,6 +5101,17 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "n": [6144, 6144],
             "k": [2048, 2048],
         },
+        {  # O13W40
+            "arch": "sm_103a",  # O13W40
+            "sm_counts": [152],  # O13W40
+            "stage": "main_halves",  # O13W40
+            "outputs": ["bfloat16"],  # O13W40
+            "groups": [33, 33],  # O13W40
+            "rows": [65537, 65537],  # O13W40
+            "n": [7168, 7168],  # O13W40
+            "k": [7168, 7168],  # O13W40
+            "queue": True,  # O13W40
+        },  # O13W40
     ],
     # The accumulating weight gradients that take the composed route where they
     # would be fused (``cake_backend.wgrad_composed_rule``;

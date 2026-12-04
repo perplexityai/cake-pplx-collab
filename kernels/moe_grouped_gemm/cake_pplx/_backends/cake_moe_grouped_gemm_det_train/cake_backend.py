@@ -239,7 +239,10 @@ call (``wgrad_k512_rule``: the device's architecture and SM count, the output
 -- ``"bfloat16"`` / ``"float32"`` overwrite, ``"accumulate"`` for any call with
 ``accumulate=True`` -- a range of group counts and the rule's optional bounds on
 ``sum_m``, the mean rows per group, ``N`` and ``K``, read as a ``queue_walk``
-rule's), else the 256-wide tile; a float32 output (the overwrite and the FP32
+rule's, and its optional storage class of ``out``, ``"align"``: ``ACC_ALIGN``
+where the accumulate builds can add into ``out``, ``F32_OUT_ALIGN`` where its
+base and pitches are 16-byte aligned only), else the 256-wide tile; a float32
+output (the overwrite and the FP32
 accumulate) of the small-M class (``wgrad_small_m``, on its ``archs``: fewer
 rows per group than that threshold but at least its ``min_rows_per_group``,
 ``K`` a multiple of 512 from ``min_k`` to ``max_k``, ``N`` from ``min_n`` to
@@ -1081,14 +1084,16 @@ def select_wgrad_tile(
     out_dtype: str,
     output: str | None = None,
     sm_count: int | None = None,
+    align: int | None = None,
 ) -> int:
     """The production k-tile rule for a weight gradient ``dW[e]`` (``n`` x ``k``) of shape
     ``(sum_m, num_groups, k)`` into an output of ``out_dtype`` (``"bfloat16"`` / ``"float32"``; the FP32
     accumulate plans as the float32 overwrite): the row threshold is the architecture's
     ``k512_min_rows_per_group``; a float32 output of the small-M class (:func:`wgrad_small_m`) takes the
     512-wide k tile below it, and so does a call a ``k512_tile_rules`` rule names
-    (:func:`wgrad_k512_rule`; it needs ``output`` and ``sm_count``, which the preparation passes),
-    where ``K`` is a multiple of 512 and the architecture is in ``k512_archs``."""
+    (:func:`wgrad_k512_rule`; it needs ``output`` and ``sm_count``, and a rule with a storage class
+    ``align``, which the preparation passes), where ``K`` is a multiple of 512 and the architecture is in
+    ``k512_archs``."""
     if out_dtype not in ("bfloat16", "float32"):
         raise ValueError(
             f"select_wgrad_tile: out_dtype must be 'bfloat16' or 'float32', got {out_dtype!r}"
@@ -1099,7 +1104,7 @@ def select_wgrad_tile(
     k512_archs = tuple(c["k512_archs"])
     min_rows = c["k512_min_rows_per_group"]
     rule = wgrad_k512_rule(
-        arch, sm_count, num_groups, output, c, total_rows=sum_m, n=n, k=k
+        arch, sm_count, num_groups, output, c, total_rows=sum_m, n=n, k=k, align=align
     )
     if k % 512 == 0 and arch in k512_archs and rule is not None:
         return 512
@@ -2208,6 +2213,7 @@ def wgrad_k512_rule(
     total_rows: int | None = None,
     n: int | None = None,
     k: int | None = None,
+    align: int | None = None,
 ) -> dict[str, Any] | None:
     """The first rule of ``k512_tile_rules`` that names a weight-gradient call, or None where none does
     (module docstring, program choice): the rule names ``arch``, the device's ``sm_count``, the ``output``
@@ -2215,8 +2221,10 @@ def wgrad_k512_rule(
     ``accumulate=True``) and a group range ``[min, max]`` that holds ``num_groups``, and the call meets every
     optional bound of the rule (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule: ``"rows"`` on
     ``total_rows``, ``"rows_per_group"`` on ``total_rows / num_groups`` compared exactly, ``"n"`` and ``"k"``
-    on ``N`` and ``K`` of ``dW[e]``).  A call that leaves ``sm_count`` or ``output`` as None matches no
-    rule, and a bound whose value is None fails."""
+    on ``N`` and ``K`` of ``dW[e]``) and its optional storage class: a rule with an ``"align"`` key names
+    only a call whose ``align`` (the storage class of ``out``, :func:`_storage_class`) is that value.  A
+    call that leaves ``sm_count`` or ``output`` as None matches no rule, and a bound or storage class whose
+    value is None fails."""
     c = constants or host_plan_constants()
     if sm_count is None or output is None:
         return None
@@ -2228,9 +2236,19 @@ def wgrad_k512_rule(
             and output in rule["outputs"]
             and low <= int(num_groups) <= high
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+            and _storage_class_holds(rule, align)  # O13W40
         ):
             return rule
     return None
+
+
+def _storage_class_holds(rule: dict[str, Any], align: int | None) -> bool:  # O13W40
+    """Whether a call whose ``out`` has the storage class ``align`` (:func:`_storage_class`) meets the
+    optional ``"align"`` key of a ``k512_tile_rules`` ``rule``: no such key, or ``align`` equal to it (a
+    None ``align`` fails)."""  # O13W40
+    if "align" not in rule:  # O13W40
+        return True  # O13W40
+    return align is not None and int(align) == int(rule["align"])  # O13W40
 
 
 def wgrad_accumulate_mode(
@@ -4464,6 +4482,19 @@ def _out_aligned(out: torch.Tensor, align: int) -> bool:
     )
 
 
+def _storage_class(out: torch.Tensor) -> int | None:  # O13W40
+    """The storage class of a weight gradient's ``out`` that a ``k512_tile_rules`` rule's ``"align"`` key
+    names (:func:`wgrad_k512_rule`): ``ACC_ALIGN`` where the accumulate builds can add into it
+    (:func:`_accumulate_aligned`: its base, row pitch and expert pitch ``ACC_ALIGN``-byte aligned, as a
+    dense ``out`` or a view 32 bytes in), else ``F32_OUT_ALIGN`` where they are ``F32_OUT_ALIGN``-byte
+    aligned (:func:`_out_aligned`: a view 16 bytes in, a row pitch 16 bytes over ``K``), else None."""  # O13W40
+    if _accumulate_aligned(out):  # O13W40
+        return ACC_ALIGN  # O13W40
+    if _out_aligned(out, F32_OUT_ALIGN):  # O13W40
+        return F32_OUT_ALIGN  # O13W40
+    return None  # O13W40
+
+
 def _expert_pitch(t: torch.Tensor) -> int:
     """The expert pitch the programs take for ``t`` (``[E, N, K]``): ``t.stride(0)``, or 0 for a single fp32
     expert whose pitch is not a multiple of 16 bytes.  No launch reads the pitch of a single expert (expert
@@ -4603,7 +4634,8 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
             "the output span exceeds the 32-bit element addressing of the kernel"
         )
     arch = arch_for(device)
-    # A k512_tile_rules rule reads host-known values only (module docstring).
+    # A k512_tile_rules rule reads host-known values only (module docstring): the shape, the device and the
+    # storage class of out (its base and pitches).
     tile_k = select_wgrad_tile(
         k,
         arch,
@@ -4614,6 +4646,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         out_dtype=_DTYPE_NAMES[out_dtype],
         output="accumulate" if accumulate else _DTYPE_NAMES[out_dtype],
         sm_count=sm_count(device),
+        align=_storage_class(out),  # O13W40
     )
     if n % block_n or k % tile_k:
         raise ValueError(

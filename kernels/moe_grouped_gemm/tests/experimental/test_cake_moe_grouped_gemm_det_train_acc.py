@@ -1422,6 +1422,70 @@ def test_docs_list_the_shipped_c4_builds():
         assert forms == set(K512_C4_STAGES[arch]), (arch, cell)
 
 
+# The bf16 accumulate a ``k512_tile_rules`` rule with an ``"align"`` key names: (arch, SM
+# count, sizes, N, K).  # O13W40
+CLASS_RULE_CALL = ("sm_103a", 152, _balanced(65537, 33), 7168, 7168)  # O13W40
+
+
+def test_storage_class_rule_fuses_the_queue_walk(monkeypatch):  # O13W40
+    """At the bf16 accumulate ``CLASS_RULE_CALL``, an ``out`` the accumulate builds can add
+    into (``cb._accumulate_aligned``, the 32-byte storage class) takes the 512-wide k tile of
+    the bf16 overwrite of the same call: the queue walk's accumulate build, fused in one
+    launch with the overwrite's plan (``_assert_twin_launch``), for ``[E]`` end offsets and
+    an ``m_indptr`` row table; without the rule it composes on the 256-wide k tile.  An
+    ``out`` of the 16-byte class keeps the 256-wide k tile and composes (``"tile_k"``) with
+    the plan and stages of the call without the rule.  The fp32 accumulate (the 512-wide k
+    tile of the small-M class) and another SM count prepare as without the rule.  (A CPU
+    check.)"""  # O13W40
+    arch, sms, sizes, n, k = CLASS_RULE_CALL
+    meta = torch.device("meta")
+    c = HOST_PLAN_CONSTANTS
+    bare = [rule for rule in c["k512_tile_rules"] if "align" not in rule]
+    assert len(bare) == len(c["k512_tile_rules"]) - 1
+
+    def prepare(out_dtype, aligned, indptr, *, count=sms, rules=None, check=False):
+        g, x, offs, out = _operands(sizes, n, k, out_dtype, meta)
+        num_groups = None
+        if indptr:
+            offs = torch.empty(len(sizes) + 1, dtype=torch.int32, device=meta)
+            num_groups = len(sizes)
+        with monkeypatch.context() as mp:
+            _fake_device(mp, arch, count, checks=False)
+            mp.setattr(cb, "_accumulate_aligned", lambda out: aligned)
+            if rules is not None:
+                mp.setitem(c, "k512_tile_rules", rules)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ovw, acc = _prepare_pair(g, x, offs, out, num_groups)
+            if check:
+                _assert_twin_launch(ovw, acc, arch, g.shape[0])
+            return ovw, acc
+
+    def route(launch):
+        return launch.plan["accumulate"], launch.plan.get("accumulate_reason")
+
+    for indptr in (False, True):
+        ovw, acc = prepare(torch.bfloat16, True, indptr, check=True)
+        what = (indptr, ovw.stages, acc.stages)
+        assert ovw.plan["tile_k"] == 512 and ovw.stages == (cb.QUEUE_STAGE,), what
+        assert acc.stages == (cb.QUEUE_STAGE + ACC,) and route(acc) == ("fused", None)
+        _ovw, before = prepare(torch.bfloat16, True, indptr, rules=bare)
+        assert before.plan["tile_k"] == 256, (what, before.plan)
+        assert route(before) == ("composed", "tile_k"), (what, before.plan)
+        _ovw, small = prepare(torch.bfloat16, False, indptr)
+        _ovw, plain = prepare(torch.bfloat16, False, indptr, rules=bare)
+        assert small.plan["tile_k"] == 256 and route(small) == ("composed", "tile_k")
+        assert small.plan == plain.plan and small.stages == plain.stages, what
+        for out_dtype, count in ((torch.float32, sms), (torch.bfloat16, 148)):
+            _ovw, got = prepare(out_dtype, True, indptr, count=count)
+            _ovw, want = prepare(out_dtype, True, indptr, count=count, rules=bare)
+            assert got.plan == want.plan and got.stages == want.stages, (
+                out_dtype,
+                count,
+                got.stages,
+            )
+
+
 def test_unloadable_acc_build_composes_with_one_warning(monkeypatch):
     """Where an accumulate build's library cannot load by the loader's static rule (no
     prebuilt library and a JIT toolkit below its ``min_cuda``), the call composes

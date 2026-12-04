@@ -812,6 +812,16 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   keeps 256 otherwise), for the same reason: `N` 4096, `K` 7168, 32 groups
   and 65536 rows, and `N` 7168, `K` 7168, 33 groups and 65537 rows; a
   `queue_walk` rule of each binds the queue walk in the plan's own order. A
+  rule may also name the storage class of `out` (`"align"`,
+  `_storage_class`: 32 where its base, row pitch and expert pitch are
+  32-byte aligned, as the accumulate builds need; 16 where they are 16-byte
+  aligned only). A fifth rule binds the bfloat16 accumulate of that 33-group
+  call on 152-SM sm_103a where `out` is of the 32-byte class: there the queue
+  walk's fused accumulate build adds in one launch, where the 256-wide tile
+  writes a scratch and adds it in a second kernel (per call in a CUDA graph
+  on GB300, 4276.8 to 4352.4 us against 5078.8 to 5209.1 us; cuDNN 5032.5 to
+  5076.6 us). An `out` of the 16-byte class (16 bytes in, or a row pitch 16
+  bytes over `K`) keeps 256. A
   float32 output (overwrite and
   FP32 accumulate) of the small-M class (`wgrad_small_m`: an architecture of
   the rule's `archs`, at least `min_rows_per_group` but fewer than

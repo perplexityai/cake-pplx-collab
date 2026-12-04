@@ -1486,8 +1486,10 @@ def test_k512_tile_rules_bind_exactly_their_calls():
         low, high = rule["groups"]
         assert 1 <= low <= high, rule
         assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
-        bounds = set(rule) - {"arch", "sm_counts", "outputs", "groups"}
+        keys = {"arch", "sm_counts", "outputs", "groups", "align"}  # O13W40
+        bounds = set(rule) - keys
         assert bounds <= set(cb.QUEUE_RULE_BOUNDS), rule
+        assert rule.get("align", cb.ACC_ALIGN) in STORAGE_CLASSES, rule  # O13W40
     name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
     for arch, sms, groups, rows, n, k in K512_TILE_CALLS:
         assert rows / groups < int(c["k512_min_rows_per_group"][arch])
@@ -1539,6 +1541,112 @@ def test_k512_tile_rules_bind_exactly_their_calls():
     none = {**c, "k512_tile_rules": []}
     call = {"n": 7168, "out_dtype": "bfloat16", "output": "bfloat16", "sm_count": 152}
     assert cb.select_wgrad_tile(2048, "sm_103a", 131073, 64, none, **call) == 256
+
+
+# The storage classes a ``k512_tile_rules`` rule's ``"align"`` key may name
+# (``cb._storage_class``).  # O13W40
+STORAGE_CLASSES = (cb.ACC_ALIGN, cb.F32_OUT_ALIGN)  # O13W40
+# The accumulate calls of the ``k512_tile_rules`` rules with an ``"align"`` key: (arch,
+# SM count, groups, rows, N, K, storage class).  # O13W40
+K512_CLASS_CALLS = (("sm_103a", 152, 33, 65537, 7168, 7168, cb.ACC_ALIGN),)  # O13W40
+
+
+def test_k512_tile_rules_name_the_storage_class():  # O13W40
+    """The ``k512_tile_rules`` rules with an ``"align"`` key are exactly the accumulate calls
+    of ``K512_CLASS_CALLS``: ``select_wgrad_tile`` gives the bf16 accumulate of each call the
+    512-wide k tile where ``out`` has the rule's storage class, and the 256-wide tile with the
+    other class, with none (``align`` None), on another SM count or architecture and one step
+    off any bound (``K512_TILE_STEPS``).  The rule changes no other output of the call: the
+    bfloat16 overwrite keeps the 512-wide tile its own rule gives (any storage class) and the
+    float32 accumulate the one of the small-M class.  The selected stage is ``main_halves``,
+    whose ``queue_walk`` rule (the bfloat16 overwrite's, which the fused bf16 accumulate
+    reads) binds the queue walk in the plan's own order.  A rule names only its own class.
+    (A CPU check.)"""  # O13W40
+    c = HOST_PLAN_CONSTANTS
+    classed = [rule for rule in c["k512_tile_rules"] if "align" in rule]
+    named = []
+    for rule in classed:
+        assert rule["outputs"] == ["accumulate"] and len(rule["sm_counts"]) == 1, rule
+        bounds = [rule[key] for key in ("groups", "rows", "n", "k")]
+        assert all(low == high for low, high in bounds), rule
+        named.append(
+            (rule["arch"], rule["sm_counts"][0], *(low for low, _high in bounds))
+            + (rule["align"],)
+        )
+    assert named == list(K512_CLASS_CALLS), named
+    name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+
+    def tile(k, arch, rows, groups, constants=c, **call):
+        return cb.select_wgrad_tile(k, arch, rows, groups, constants, **call)
+
+    for arch, sms, groups, rows, n, k, align in K512_CLASS_CALLS:
+        acc = {"n": n, "out_dtype": "bfloat16", "output": "accumulate", "sm_count": sms}
+        assert tile(k, arch, rows, groups, **acc, align=align) == 512
+        shape = {"total_rows": rows, "n": n, "k": k, "align": align}
+        rule = cb.wgrad_k512_rule(arch, sms, groups, "accumulate", c, **shape)
+        assert rule is not None and rule["align"] == align, rule
+        for value in (*(a for a in STORAGE_CLASSES if a != align), None):
+            assert tile(k, arch, rows, groups, **acc, align=value) == 256, value
+        for count in (132, 144, 148, 160, 212):
+            if count != sms:
+                moved = dict(acc, sm_count=count, align=align)
+                assert tile(k, arch, rows, groups, **moved) == 256, count
+        for part in ("sm_100a", "sm_107a"):
+            assert tile(k, part, rows, groups, **acc, align=align) == 256, part
+        for d_rows, d_groups, d_n, d_k in K512_TILE_STEPS:
+            r, e, kk = rows + d_rows, groups + d_groups, k + d_k
+            moved = dict(acc, n=n + d_n, align=align)
+            assert tile(kk, arch, r, e, **moved) == 256, (arch, r, e, n + d_n, kk)
+        assert cb.wgrad_small_m(n, k, arch, rows, groups, c)
+        for value in (*STORAGE_CLASSES, None):
+            ovw = dict(acc, output="bfloat16", align=value)
+            f32 = dict(acc, out_dtype="float32", align=value)
+            assert tile(k, arch, rows, groups, **ovw) == 512, value
+            assert tile(k, arch, rows, groups, **f32) == 512, value
+        stage, wave = cb.select_wgrad_stage(
+            name, k, 512, arch, c, sum_m=rows, num_groups=groups, n=n
+        )
+        assert (stage, wave) == ("main_halves", False), (arch, stage, wave)
+        queue = cb.wgrad_queue_rule(
+            stage, "bfloat16", arch, sms, groups, c, total_rows=rows, n=n, k=k
+        )
+        assert queue is not None and cb.QUEUE_RULE_RASTER not in queue, (arch, queue)
+        assert cake_jit.stage_served(name, cb.QUEUE_STAGE + cb.ACC_SUFFIX, arch)
+    arch, sms, groups, rows, n, k, _align = K512_CLASS_CALLS[0]
+    acc = {"n": n, "out_dtype": "bfloat16", "output": "accumulate", "sm_count": sms}
+    for value in STORAGE_CLASSES:
+        bare = {**c, "k512_tile_rules": [dict(classed[0], align=value)]}
+        for got in (*STORAGE_CLASSES, None):
+            want = 512 if got == value else 256
+            assert tile(k, arch, rows, groups, bare, **acc, align=got) == want, got
+
+
+def test_storage_class_reads_the_base_and_the_pitches():  # O13W40
+    """``_storage_class`` gives ``ACC_ALIGN`` for an ``out`` whose base, row pitch and expert pitch
+    the accumulate builds can add into (dense, or a view 32 bytes in), ``F32_OUT_ALIGN`` for one
+    aligned to 16 bytes only (a view 16 bytes in, a row pitch 16 bytes over ``K``) and None below
+    (a view 8 bytes in), for a bf16 and an fp32 ``out``; the expert pitch of a single expert is not
+    read.  (A CPU check.)"""  # O13W40
+    e, n, k = 3, 4, 64
+    for dtype in (torch.bfloat16, torch.float32):
+        size = torch.empty((), dtype=dtype).element_size()
+
+        def at(off, shape, strides, dtype=dtype, size=size):
+            buf = torch.empty(4096 // size, dtype=dtype)
+            lead = (-buf.data_ptr() % 512) // size
+            return buf.as_strided(shape, strides, lead + off // size)
+
+        dense = (n * k, k, 1)
+        assert cb._storage_class(at(0, (e, n, k), dense)) == cb.ACC_ALIGN, dtype
+        assert cb._storage_class(at(32, (e, n, k), dense)) == cb.ACC_ALIGN, dtype
+        assert cb._storage_class(at(16, (e, n, k), dense)) == cb.F32_OUT_ALIGN, dtype
+        assert cb._storage_class(at(8, (e, n, k), dense)) is None, dtype
+        row = k + 16 // size
+        pitch = at(0, (e, n, k), (n * row, row, 1))
+        assert cb._storage_class(pitch) == cb.F32_OUT_ALIGN, dtype
+        odd = (n * k + 8 // size, k, 1)
+        assert cb._storage_class(at(0, (e, n, k), odd)) is None, dtype
+        assert cb._storage_class(at(0, (1, n, k), odd)) == cb.ACC_ALIGN, dtype
 
 
 @pytest.mark.parametrize("key,bound,groups,shape,want", QUEUE_BOUND_CASES)

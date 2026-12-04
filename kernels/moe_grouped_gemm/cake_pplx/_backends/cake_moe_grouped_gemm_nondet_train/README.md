@@ -237,7 +237,7 @@ the deterministic package's fused build was faster there; the scratch is
 1.5 GiB at that call. A call that a rule of
 `HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]` names binds the
 deterministic copies where they can bind, so the second rule, and the first at
-the four sm_103a shapes the copy rules name, name only such a call whose
+the five sm_103a shapes the copy rules name, name only such a call whose
 copies cannot (a library that cannot load, a route without them).
 The deterministic package keeps its fused builds, and every other call keeps
 its route.
@@ -256,9 +256,12 @@ it). The shipped rules name the bf16 accumulate:
 - on 148-SM sm_100a (B200) at five shapes (E, rows, `N`, `K`): 33, 135168,
   4096, 2048; 16, 131073, 4096, 4096 (queue walk); 16, 327680, 6144, 2048
   (queue walk); 32, 131072, 4096, 6144; 4, 112576, 6144, 2048;
-- on 152-SM sm_103a (GB300) at four shapes: 32, 131072, 4096, 2048; 16,
+- on 152-SM sm_103a (GB300) at five shapes: 32, 131072, 4096, 2048; 16,
   327680, 6144, 2048 (queue walk); 32, 131072, 4096, 6144 (queue walk); 4,
-  112576, 6144, 2048.
+  112576, 6144, 2048; 33, 65537, 7168, 7168 (queue walk), whose 512-wide k
+  tile a `k512_tile_rules` rule gives only to an `out` of the 32-byte storage
+  class (`"align"`), as in the deterministic package; an `out` 16 bytes in or
+  with a row pitch 16 bytes over `K` keeps the 256-wide tile and its route.
 
 At each of these shapes the deterministic package's fused accumulate was
 faster than this package's route in the same process on every group of that

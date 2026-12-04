@@ -718,7 +718,7 @@ SHARED_PLAN_KEYS = (
     "accumulate",
 )
 # Weight gradients besides the benchmark rows for ``test_det_copies_plan_the_deterministic_launches``:
-# (sizes, N, K).  The last six have the groups, rows and N x K of the shapes the sm_100a and
+# (sizes, N, K).  The last seven have the groups, rows and N x K of the shapes the sm_100a and
 # sm_103a ``det_copy_accumulate_rules`` rules name.
 DET_COPY_SHAPES = (
     ([32768] * 4, 6144, 2048),
@@ -731,6 +731,7 @@ DET_COPY_SHAPES = (
     ([4096] * 32, 4096, 6144),
     ([28144] * 4, 6144, 2048),
     ([4096] * 32, 4096, 2048),
+    ([1985] * 32 + [2017], 7168, 7168),  # O13W40
 )
 # The deterministic copies those calls bind.
 PLANNED_DET_COPIES = {

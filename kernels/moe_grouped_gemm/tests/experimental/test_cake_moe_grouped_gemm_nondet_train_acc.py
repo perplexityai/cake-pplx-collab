@@ -162,7 +162,12 @@ DET_COPY_SHAPES = (
     ("sm_103a", 152, 16, 327680, 6144, 2048, "main_halves", True),
     ("sm_103a", 152, 32, 131072, 4096, 6144, "main_wave_halves", True),
     ("sm_103a", 152, 4, 112576, 6144, 2048, "main_halves", False),
+    ("sm_103a", 152, 33, 65537, 7168, 7168, "main_halves", True),  # O13W40
 )
+# The shapes of ``DET_COPY_SHAPES`` whose 512-wide k tile a ``k512_tile_rules`` rule gives
+# only to an ``out`` of the 32-byte storage class (its ``"align"`` key): a misaligned
+# ``out`` keeps the 256-wide k tile there (``"tile_k"``).  # O13W40
+DET_COPY_CLASS_SHAPES = DET_COPY_SHAPES[-1:]  # O13W40
 # The output dtypes with accumulate builds (the fused cases run these).
 FUSED_DTYPES = tuple(
     dtype
@@ -880,9 +885,10 @@ def test_det_copy_shapes_bind_their_copies(monkeypatch):
     cannot bind (libraries that cannot load, no ``det_copy_accumulate_rules`` rule) the
     call keeps the route it has without them: on sm_100a its fused one-launch build, on
     sm_103a the composed route of the first ``composed_accumulate_rules`` rule.  A
-    misaligned ``out`` composes (``"alignment"``); an fp32 ``out``, an overwrite, another
-    SM count and a shape one step off in groups, rows, N or K bind no copy.  (A CPU
-    check.)"""
+    misaligned ``out`` composes (``"alignment"``; ``"tile_k"`` at a shape of
+    ``DET_COPY_CLASS_SHAPES``, which keeps the 256-wide k tile there); an fp32 ``out``, an
+    overwrite, another SM count and a shape one step off in groups, rows, N or K bind no
+    copy.  (A CPU check.)"""
     c = HOST_PLAN_CONSTANTS
 
     def prepare(sizes, n, k, out_dtype, part, *, indptr=False, **patch):
@@ -949,7 +955,12 @@ def test_det_copy_shapes_bind_their_copies(monkeypatch):
                 misaligned = prepare(
                     sizes, n, k, torch.bfloat16, part, indptr=indptr, aligned=False
                 )[1]
-                assert route(misaligned) == ("composed", "alignment"), what
+                classed = (arch, sms, groups, rows, n, k, stage, queue) in (
+                    DET_COPY_CLASS_SHAPES
+                )  # O13W40
+                want = ("composed", "tile_k" if classed else "alignment")  # O13W40
+                assert route(misaligned) == want, what  # O13W40
+                assert misaligned.plan["tile_k"] == (256 if classed else 512), what
                 f32 = prepare(sizes, n, k, torch.float32, part, indptr=indptr)[1]
                 assert not copied(f32), (what, f32.stages)
         sizes = _rule_sizes(rows, groups, False)
