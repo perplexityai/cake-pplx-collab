@@ -34,9 +34,10 @@ The planes route without a device: its records (the PDL postprocess records amon
 ``DD_CTAS`` and the workspace cap) on a grid of calls and on every listed call; the pieces of ``DD_REGION`` without
 the boxes on the calls measured on GB200, GB300 and VR200, next to the bounds of the region of each architecture and
 at the CTA caps of ``DD_CTAS`` (on ``sm_103a`` also the calls whose S its second cap changes, and their neighbours);
-the boxes on the calls of the q_split measurement (the S measured fastest, or the route of 0.2.1 kept) and on both
-sides of each box bound; and the backward with meta operands: the planes route read before the one-launch route and
-without the SM count, and the workspace it passes to ``run_with_workspace``.
+the boxes on the calls of the q_split measurement (the S measured fastest, or the route of 0.2.1 kept), on calls
+between measured calls inside a box (its S) and next to the boxes (the route of 0.2.1), and on both sides of each box
+bound; and the backward with meta operands: the planes route read before the one-launch route and without the SM
+count, and the workspace it passes to ``run_with_workspace``.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route, and on the shipped route of calls that take the longest-walk-first records
@@ -1620,27 +1621,41 @@ SHIPPED_DD_CTAS = {"sm_100a": (136, 128), "sm_103a": (144, 136), "sm_107a": (192
 # The shipped boxes of the planes route: ``DD_S_REGION`` must be these.
 SHIPPED_DD_S_REGION = {
     "sm_100a": (
-        (1, 2, 9, 1024, 2048, 6144, 16384),
-        (1, 7, 9, 1024, 4096, 1792, 6144),
-        (1, 1, 5, 1024, 4096, 12288, 16384),
-        (1, 3, 4, 1024, 4096, 3840, 6144),
-        (1, 5, 6, 2048, 2048, 2048, 3840),
-        (1, 5, 6, 1024, 1024, 3840, 4096),
-        (1, 7, 7, 8192, 16384, 1792, 2048),
+        (1, 2, 8, 1024, 2048, 6144, 8192),
+        (1, 1, 8, 1024, 2048, 16384, 16384),
+        (1, 7, 7, 1024, 16384, 1792, 2048),
+        (1, 3, 6, 1024, 1024, 3840, 4096),
+        (1, 6, 9, 1024, 2048, 4096, 4096),
+        (1, 5, 6, 2048, 2048, 2048, 2304),
+        (1, 3, 4, 2048, 2048, 3840, 4096),
+        (1, 8, 9, 1024, 2048, 2048, 2048),
         (1, 1, 4, 512, 512, 2048, 2048),
-        (1, 5, 6, 4096, 4096, 6144, 8192),
+        (1, 1, 4, 4096, 4096, 16384, 16384),
+        (1, 7, 7, 4096, 4096, 3840, 6144),
         (1, 7, 8, 512, 512, 2048, 2048),
-        (1, 6, 6, 2048, 2048, 1792, 4096),
-        (2, 5, 9, 4096, 16384, 1024, 1536),
-        (2, 1, 4, 1024, 1024, 2048, 2304),
+        (1, 5, 6, 4096, 4096, 8192, 8192),
+        (1, 6, 8, 2048, 2048, 1792, 1792),
+        (1, 1, 1, 1024, 2048, 12288, 12288),
+        (1, 9, 9, 1024, 2048, 8192, 8192),
+        (1, 3, 3, 4096, 4096, 6144, 6144),
+        (1, 3, 3, 4096, 4096, 12288, 12288),
+        (1, 5, 5, 4096, 4096, 12288, 12288),
+        (1, 6, 6, 2048, 2048, 3840, 3840),
+        (1, 6, 6, 4096, 4096, 6144, 6144),
+        (1, 8, 8, 1024, 1024, 1792, 1792),
+        (1, 9, 9, 1024, 1024, 16384, 16384),
+        (2, 5, 9, 4096, 16384, 1024, 1024),
+        (2, 2, 4, 1024, 1024, 2048, 2304),
+        (2, 5, 5, 4096, 16384, 1536, 1792),
         (2, 1, 1, 1024, 2048, 6144, 8192),
-        (2, 2, 2, 1024, 2048, 3072, 4096),
-        (2, 6, 6, 4096, 8192, 3840, 4096),
+        (2, 2, 2, 2048, 2048, 3072, 4096),
         (2, 4, 4, 4096, 16384, 1536, 1536),
-        (2, 5, 5, 4096, 16384, 1792, 1792),
+        (2, 6, 6, 4096, 4096, 3840, 4096),
+        (2, 1, 2, 1024, 1024, 4096, 4096),
         (2, 3, 3, 4096, 8192, 8192, 8192),
-        (2, 1, 1, 1024, 1024, 4096, 4096),
+        (2, 1, 1, 1024, 1024, 2048, 2048),
         (2, 2, 2, 1024, 1024, 1792, 1792),
+        (2, 6, 6, 8192, 8192, 4096, 4096),
         (2, 9, 9, 16384, 16384, 512, 512),
         (4, 5, 8, 2048, 16384, 512, 512),
         (4, 1, 2, 2048, 2048, 512, 2304),
@@ -1657,57 +1672,76 @@ SHIPPED_DD_S_REGION = {
         (8, 1, 1, 4096, 16384, 2304, 2304),
     ),
     "sm_103a": (
-        (1, 2, 9, 1024, 2048, 1792, 12288),
-        (1, 7, 8, 4096, 8192, 3840, 4096),
-        (1, 3, 3, 4096, 8192, 4096, 6144),
+        (1, 3, 4, 2048, 2048, 6144, 12288),
+        (1, 7, 9, 2048, 2048, 2048, 2048),
+        (1, 7, 7, 8192, 8192, 3840, 4096),
         (1, 9, 9, 4096, 4096, 1792, 2048),
+        (1, 8, 8, 2048, 2048, 1792, 2304),
         (1, 3, 3, 4096, 4096, 12288, 16384),
+        (1, 3, 4, 1024, 1024, 8192, 8192),
+        (1, 3, 3, 4096, 4096, 4096, 6144),
         (1, 5, 5, 4096, 8192, 6144, 6144),
+        (1, 2, 5, 2048, 2048, 8192, 8192),
+        (1, 3, 3, 8192, 8192, 6144, 6144),
         (1, 5, 5, 8192, 8192, 3840, 3840),
-        (2, 4, 4, 4096, 8192, 6144, 6144),
-        (2, 6, 6, 4096, 8192, 3840, 4096),
+        (1, 6, 6, 2048, 2048, 4096, 4096),
+        (1, 7, 7, 4096, 4096, 4096, 4096),
+        (1, 8, 8, 1024, 1024, 2048, 2048),
+        (1, 8, 8, 8192, 8192, 4096, 4096),
+        (2, 6, 6, 8192, 8192, 3840, 4096),
         (2, 2, 2, 4096, 8192, 12288, 12288),
         (2, 3, 3, 4096, 8192, 8192, 8192),
+        (2, 4, 4, 4096, 8192, 6144, 6144),
+        (2, 6, 6, 4096, 4096, 4096, 4096),
         (2, 9, 9, 4096, 4096, 2304, 2304),
         (2, 10, 10, 4096, 4096, 2048, 2048),
         (4, 5, 5, 8192, 8192, 4096, 4096),
     ),
     "sm_107a": (
-        (1, 3, 9, 1024, 2048, 6144, 16384),
-        (1, 4, 6, 1024, 2048, 3840, 4096),
+        (1, 4, 6, 1024, 2048, 3840, 8192),
+        (1, 1, 8, 1024, 2048, 16384, 16384),
+        (1, 3, 8, 1024, 2048, 6144, 8192),
         (1, 1, 8, 512, 512, 2048, 2048),
-        (1, 5, 8, 1024, 1024, 2048, 4096),
-        (1, 10, 11, 2048, 8192, 1792, 2304),
-        (1, 3, 5, 4096, 4096, 12288, 16384),
-        (1, 1, 2, 1024, 2048, 16384, 16384),
-        (1, 7, 9, 4096, 4096, 6144, 6144),
-        (1, 7, 7, 4096, 4096, 2304, 3840),
-        (1, 9, 9, 8192, 8192, 2048, 2304),
+        (1, 5, 8, 1024, 1024, 2048, 2048),
+        (1, 4, 5, 2048, 4096, 12288, 12288),
         (1, 3, 9, 1024, 1024, 4096, 4096),
-        (1, 2, 2, 1024, 4096, 8192, 12288),
+        (1, 7, 9, 4096, 4096, 6144, 6144),
+        (1, 10, 10, 4096, 4096, 1792, 2304),
+        (1, 7, 7, 4096, 4096, 2304, 3840),
+        (1, 9, 10, 8192, 8192, 2048, 2048),
+        (1, 3, 4, 4096, 4096, 16384, 16384),
+        (1, 6, 6, 1024, 2048, 3072, 3072),
+        (1, 9, 9, 1024, 2048, 8192, 8192),
         (1, 1, 1, 1024, 1024, 12288, 12288),
         (1, 1, 1, 4096, 4096, 16384, 16384),
-        (1, 6, 6, 2048, 2048, 3072, 3072),
+        (1, 2, 2, 1024, 1024, 8192, 8192),
+        (1, 2, 2, 4096, 4096, 12288, 12288),
         (1, 6, 6, 4096, 4096, 2304, 2304),
-        (2, 7, 9, 4096, 8192, 1024, 1536),
-        (2, 1, 2, 1024, 1024, 1792, 6144),
-        (2, 6, 7, 8192, 16384, 1536, 1792),
+        (1, 9, 9, 1024, 1024, 16384, 16384),
+        (1, 9, 9, 8192, 8192, 2304, 2304),
+        (1, 10, 10, 2048, 2048, 2048, 2048),
+        (1, 11, 11, 4096, 4096, 2048, 2048),
+        (2, 6, 8, 4096, 16384, 1536, 1536),
+        (2, 7, 9, 4096, 8192, 1024, 1024),
         (2, 3, 4, 1024, 1024, 2048, 2304),
+        (2, 1, 2, 1024, 1024, 1792, 2048),
+        (2, 1, 2, 1024, 1024, 4096, 6144),
         (2, 1, 1, 2048, 16384, 12288, 12288),
-        (2, 8, 8, 4096, 8192, 3840, 4096),
-        (2, 5, 6, 4096, 8192, 1536, 1536),
-        (2, 4, 4, 2048, 4096, 2304, 3072),
         (2, 6, 6, 4096, 16384, 2048, 2048),
         (2, 3, 3, 2048, 2048, 3840, 4096),
+        (2, 8, 8, 8192, 8192, 3840, 4096),
+        (2, 7, 8, 4096, 4096, 4096, 4096),
+        (2, 4, 5, 4096, 4096, 2304, 2304),
         (2, 2, 2, 4096, 8192, 16384, 16384),
         (2, 2, 2, 8192, 16384, 6144, 6144),
+        (2, 4, 4, 2048, 4096, 3072, 3072),
         (2, 4, 4, 4096, 8192, 8192, 8192),
-        (2, 5, 5, 4096, 8192, 2304, 2304),
+        (2, 5, 5, 4096, 8192, 1536, 1536),
         (2, 5, 5, 4096, 8192, 6144, 6144),
+        (2, 7, 7, 8192, 16384, 1792, 1792),
         (2, 1, 1, 1024, 1024, 8192, 8192),
         (2, 3, 3, 1024, 1024, 3840, 3840),
-        (2, 7, 7, 4096, 4096, 4096, 4096),
-        (2, 8, 8, 16384, 16384, 1536, 1536),
+        (2, 5, 5, 8192, 8192, 2304, 2304),
         (2, 9, 9, 16384, 16384, 1024, 1024),
         (4, 1, 5, 2048, 2048, 512, 1024),
         (4, 7, 9, 4096, 16384, 512, 512),
@@ -1716,12 +1750,13 @@ SHIPPED_DD_S_REGION = {
         (4, 8, 9, 8192, 16384, 1792, 1792),
         (4, 6, 8, 2048, 2048, 512, 512),
         (4, 1, 2, 2048, 2048, 1536, 1536),
-        (4, 6, 7, 8192, 16384, 2304, 2304),
         (4, 1, 1, 16384, 16384, 6144, 6144),
         (4, 1, 1, 16384, 16384, 16384, 16384),
         (4, 2, 2, 16384, 16384, 8192, 8192),
+        (4, 6, 6, 8192, 8192, 2304, 2304),
         (4, 7, 7, 8192, 8192, 2048, 2048),
         (4, 7, 7, 8192, 8192, 4096, 4096),
+        (4, 7, 7, 16384, 16384, 2304, 2304),
         (4, 8, 8, 16384, 16384, 2048, 2048),
         (8, 1, 2, 4096, 16384, 512, 1536),
         (8, 3, 6, 4096, 16384, 512, 512),
@@ -2912,7 +2947,8 @@ def test_the_planes_rule() -> None:
         planes, edges, not_planes = PLANES_CALLS[arch]
         listed = [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, *_ in planes + edges]
         listed += [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, *_ in S_FASTER[arch] + S_KEEP_PLANES[arch]]
-        listed += [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv in S_KEEP_OTHER[arch]]
+        listed += [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, _ in S_KEEP_OTHER[arch]]
+        listed += [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, *_ in S_INSIDE_BOXES[arch] + S_OUTSIDE_BOXES[arch]]
         for call in listed + list(not_planes):
             assert cake_jit.planes_variant(arch, *call) == _planes_rule(arch, *call), (arch, call)
 
@@ -3741,116 +3777,117 @@ S_KEEP_PLANES: dict[str, tuple[tuple[int, int, int, int, int, int], ...]] = {
         (1, 8, 512, 16384, 1, 32),  # measured: no S faster
     ),
 }
-# The calls on another route: (B, H, Sq, Skv).
-S_KEEP_OTHER: dict[str, tuple[tuple[int, int, int, int], ...]] = {
+# The calls on another route, each with its route of 0.2.1: the one-launch record ``fused_record`` gives it, or None
+# (the route of ``variant``): (B, H, Sq, Skv, record).
+S_KEEP_OTHER: dict[str, tuple[tuple[int, int, int, int, str | None], ...]] = {
     "sm_100a": (
-        (1, 5, 4096, 4096),  # measured: no S faster
-        (1, 5, 2048, 1792),  # measured: no S faster
-        (1, 1, 1024, 512),  # no reading
-        (1, 1, 1024, 1024),  # no reading
-        (1, 2, 1024, 512),  # measured: no S faster
-        (1, 2, 1024, 1024),  # measured: no S faster
-        (1, 3, 1024, 512),  # measured: no S faster
-        (1, 3, 1024, 1024),  # measured: no S faster
-        (1, 3, 2048, 2048),  # measured: no S faster
-        (1, 4, 1024, 512),  # measured: no S faster
-        (1, 4, 1024, 1024),  # measured: no S faster
-        (1, 4, 2048, 2048),  # measured: no S faster
-        (1, 5, 1024, 512),  # measured: no S faster
-        (1, 5, 1024, 1024),  # measured: no S faster
-        (1, 5, 1024, 2048),  # measured: no S faster
-        (1, 5, 2048, 1024),  # measured: no S faster
-        (1, 5, 2048, 4096),  # measured: no S faster
-        (1, 6, 1024, 512),  # measured: no S faster
-        (1, 6, 1024, 1024),  # measured: no S faster
-        (1, 6, 1024, 2048),  # measured: no S faster
-        (1, 6, 2048, 1024),  # measured: no S faster
-        (1, 7, 1024, 512),  # measured: no S faster
-        (1, 7, 1024, 1024),  # measured: no S faster
-        (1, 7, 2048, 1024),  # measured: no S faster
-        (1, 7, 4096, 8192),  # measured: no S faster
-        (1, 8, 1024, 512),  # measured: no S faster
-        (1, 8, 1024, 1024),  # measured: no S faster
-        (1, 8, 2048, 1024),  # measured: no S faster
-        (1, 8, 4096, 8192),  # measured: no S faster
-        (1, 3, 2048, 2304),  # measured: no S faster
-        (1, 5, 2048, 1536),  # measured: no S faster
-        (1, 1, 1024, 1792),  # measured: no S faster
-        (1, 3, 1024, 1792),  # measured: no S faster
-        (1, 4, 1024, 1792),  # measured: no S faster
-        (1, 4, 2048, 1536),  # measured: no S faster
+        (1, 5, 4096, 4096, None),  # measured: no S faster
+        (1, 5, 2048, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 1, 1024, 512, "bwd_fused"),  # no reading
+        (1, 1, 1024, 1024, "bwd_fused"),  # no reading
+        (1, 2, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 2, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 3, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 3, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 3, 2048, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 4, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 4, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 4, 2048, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 5, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 5, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 5, 1024, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 5, 2048, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 5, 2048, 4096, "bwd_fused"),  # measured: no S faster
+        (1, 6, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 6, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 6, 1024, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 6, 2048, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 7, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 7, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 7, 2048, 1024, "bwd_fused_lpt"),  # measured: no S faster
+        (1, 7, 4096, 8192, None),  # measured: no S faster
+        (1, 8, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 8, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 8, 2048, 1024, "bwd_fused_lpt"),  # measured: no S faster
+        (1, 8, 4096, 8192, None),  # measured: no S faster
+        (1, 3, 2048, 2304, "bwd_fused"),  # measured: no S faster
+        (1, 5, 2048, 1536, "bwd_fused"),  # measured: no S faster
+        (1, 1, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 3, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 4, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 4, 2048, 1536, "bwd_fused"),  # measured: no S faster
     ),
     "sm_103a": (
-        (1, 6, 16384, 4096),  # measured: no S faster
-        (1, 6, 8192, 6144),  # measured: no S faster
-        (1, 5, 4096, 8192),  # measured: no S faster
-        (1, 3, 8192, 16384),  # measured: no S faster
-        (1, 2, 16384, 16384),  # measured: no S faster
-        (1, 5, 4096, 4096),  # measured: no S faster
-        (1, 9, 8192, 2048),  # measured: no S faster
+        (1, 6, 16384, 4096, None),  # measured: no S faster
+        (1, 6, 8192, 6144, None),  # measured: no S faster
+        (1, 5, 4096, 8192, None),  # measured: no S faster
+        (1, 3, 8192, 16384, None),  # measured: no S faster
+        (1, 2, 16384, 16384, None),  # measured: no S faster
+        (1, 5, 4096, 4096, None),  # measured: no S faster
+        (1, 9, 8192, 2048, None),  # measured: no S faster
     ),
     "sm_107a": (
-        (1, 9, 8192, 4096),  # measured: no S faster
-        (1, 8, 16384, 4096),  # measured: no S faster
-        (1, 8, 8192, 6144),  # measured: no S faster
-        (1, 9, 16384, 2048),  # measured: no S faster
-        (1, 8, 16384, 2304),  # measured: no S faster
-        (1, 5, 8192, 8192),  # measured: no S faster
-        (1, 7, 4096, 8192),  # measured: no S faster
-        (1, 6, 8192, 8192),  # measured: no S faster
-        (1, 6, 4096, 12288),  # measured: no S faster
-        (1, 4, 16384, 8192),  # measured: no S faster
-        (1, 4, 8192, 12288),  # measured: no S faster
-        (1, 9, 4096, 8192),  # measured: no S faster
-        (1, 8, 8192, 8192),  # measured: no S faster
-        (1, 8, 4096, 12288),  # measured: no S faster
-        (1, 5, 2048, 3072),  # measured: no S faster
-        (1, 2, 16384, 16384),  # measured: no S faster
-        (1, 3, 8192, 16384),  # measured: no S faster
-        (1, 3, 16384, 8192),  # measured: no S faster
-        (1, 2, 16384, 12288),  # measured: no S faster
-        (1, 1, 1024, 512),  # measured: no S faster
-        (1, 1, 1024, 1024),  # measured: no S faster
-        (1, 2, 1024, 512),  # measured: no S faster
-        (1, 2, 1024, 1024),  # measured: no S faster
-        (1, 3, 1024, 512),  # measured: no S faster
-        (1, 3, 1024, 1024),  # measured: no S faster
-        (1, 3, 2048, 2048),  # measured: no S faster
-        (1, 3, 4096, 4096),  # measured: no S faster
-        (1, 4, 1024, 512),  # measured: no S faster
-        (1, 4, 1024, 1024),  # measured: no S faster
-        (1, 4, 2048, 2048),  # measured: no S faster
-        (1, 5, 1024, 512),  # measured: no S faster
-        (1, 5, 1024, 1024),  # measured: no S faster
-        (1, 5, 2048, 2048),  # measured: no S faster
-        (1, 6, 1024, 512),  # measured: no S faster
-        (1, 6, 1024, 1024),  # measured: no S faster
-        (1, 6, 2048, 1024),  # measured: no S faster
-        (1, 6, 2048, 2048),  # measured: no S faster
-        (1, 7, 1024, 512),  # measured: no S faster
-        (1, 7, 1024, 1024),  # measured: no S faster
-        (1, 7, 2048, 1024),  # measured: no S faster
-        (1, 7, 2048, 4096),  # measured: no S faster
-        (1, 7, 4096, 2048),  # measured: no S faster
-        (1, 8, 1024, 512),  # measured: no S faster
-        (1, 8, 1024, 1024),  # measured: no S faster
-        (1, 8, 2048, 1024),  # measured: no S faster
-        (1, 8, 2048, 4096),  # measured: no S faster
-        (1, 9, 4096, 4096),  # measured: no S faster
-        (1, 3, 4096, 3072),  # measured: no S faster
-        (1, 5, 2048, 2304),  # measured: no S faster
-        (1, 6, 2048, 2304),  # measured: no S faster
-        (1, 3, 1024, 1792),  # measured: no S faster
-        (1, 3, 2048, 1536),  # measured: no S faster
-        (1, 4, 1024, 1792),  # measured: no S faster
-        (1, 4, 2048, 1536),  # measured: no S faster
-        (1, 5, 1024, 1792),  # measured: no S faster
-        (1, 5, 2048, 1536),  # measured: no S faster
-        (1, 6, 1024, 1792),  # measured: no S faster
-        (1, 7, 1024, 1792),  # measured: no S faster
-        (1, 9, 1024, 2048),  # measured: no S faster
-        (1, 8, 1024, 1792),  # measured: no S faster
-        (1, 9, 2048, 512),  # measured: no S faster
+        (1, 9, 8192, 4096, None),  # measured: no S faster
+        (1, 8, 16384, 4096, None),  # measured: no S faster
+        (1, 8, 8192, 6144, None),  # measured: no S faster
+        (1, 9, 16384, 2048, None),  # measured: no S faster
+        (1, 8, 16384, 2304, None),  # measured: no S faster
+        (1, 5, 8192, 8192, None),  # measured: no S faster
+        (1, 7, 4096, 8192, None),  # measured: no S faster
+        (1, 6, 8192, 8192, None),  # measured: no S faster
+        (1, 6, 4096, 12288, None),  # measured: no S faster
+        (1, 4, 16384, 8192, None),  # measured: no S faster
+        (1, 4, 8192, 12288, None),  # measured: no S faster
+        (1, 9, 4096, 8192, None),  # measured: no S faster
+        (1, 8, 8192, 8192, None),  # measured: no S faster
+        (1, 8, 4096, 12288, None),  # measured: no S faster
+        (1, 5, 2048, 3072, "bwd_fused"),  # measured: no S faster
+        (1, 2, 16384, 16384, None),  # measured: no S faster
+        (1, 3, 8192, 16384, None),  # measured: no S faster
+        (1, 3, 16384, 8192, None),  # measured: no S faster
+        (1, 2, 16384, 12288, "bwd_fused"),  # measured: no S faster
+        (1, 1, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 1, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 2, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 2, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 3, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 3, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 3, 2048, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 3, 4096, 4096, "bwd_fused"),  # measured: no S faster
+        (1, 4, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 4, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 4, 2048, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 5, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 5, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 5, 2048, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 6, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 6, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 6, 2048, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 6, 2048, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 7, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 7, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 7, 2048, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 7, 2048, 4096, "bwd_fused"),  # measured: no S faster
+        (1, 7, 4096, 2048, "bwd_fused_lpt"),  # measured: no S faster
+        (1, 8, 1024, 512, "bwd_fused"),  # measured: no S faster
+        (1, 8, 1024, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 8, 2048, 1024, "bwd_fused"),  # measured: no S faster
+        (1, 8, 2048, 4096, "bwd_fused_lpt"),  # measured: no S faster
+        (1, 9, 4096, 4096, "bwd_fused"),  # measured: no S faster
+        (1, 3, 4096, 3072, "bwd_fused"),  # measured: no S faster
+        (1, 5, 2048, 2304, "bwd_fused"),  # measured: no S faster
+        (1, 6, 2048, 2304, "bwd_fused"),  # measured: no S faster
+        (1, 3, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 3, 2048, 1536, "bwd_fused"),  # measured: no S faster
+        (1, 4, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 4, 2048, 1536, "bwd_fused"),  # measured: no S faster
+        (1, 5, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 5, 2048, 1536, "bwd_fused"),  # measured: no S faster
+        (1, 6, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 7, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 9, 1024, 2048, "bwd_fused"),  # measured: no S faster
+        (1, 8, 1024, 1792, "bwd_fused"),  # measured: no S faster
+        (1, 9, 2048, 512, "bwd_fused"),  # measured: no S faster
     ),
 }
 # Calls of that measurement on the planes route that the one-launch region holds too, where the planes route was
@@ -3909,9 +3946,10 @@ def _boxes_holding(arch: str, B: int, H: int, Sq: int, Skv: int) -> list:
 def test_the_planes_box_of_a_measured_call(arch) -> None:
     """On each architecture ``planes_variant`` gives each call of ``S_FASTER[arch]`` the planes variant of its measured
     S, the S of every box of ``DD_S_REGION[arch]`` that holds it; each call of ``S_KEEP_PLANES[arch]`` keeps its
-    planes variant of 0.2.1 (no box holds it, and ``planes_split`` gives its S); no call of ``S_KEEP_OTHER[arch]``
-    takes the planes route; each call of ``PLANES_OVER_LPT[arch]`` takes the planes route although ``fused_record``
-    gives it a one-launch record.  Every box holds a call of ``S_FASTER[arch]`` of its S."""
+    planes variant of 0.2.1 (no box holds it, and ``planes_split`` gives its S); each call of ``S_KEEP_OTHER[arch]``
+    keeps its route of 0.2.1 (no box holds it, no planes route, and ``fused_record`` gives its record of 0.2.1 or
+    None); each call of ``PLANES_OVER_LPT[arch]`` takes the planes route although ``fused_record`` gives it a
+    one-launch record.  Every box holds a call of ``S_FASTER[arch]`` of its S."""
     for B, H, Sq, Skv, split, width in S_FASTER[arch]:
         assert {box[0] for box in _boxes_holding(arch, B, H, Sq, Skv)} == {split}, (arch, B, H, Sq, Skv)
         got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
@@ -3921,9 +3959,10 @@ def test_the_planes_box_of_a_measured_call(arch) -> None:
         got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
         assert got == (128, False, True, "planes", split, width), (arch, B, H, Sq, Skv, got)
         assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
-    for B, H, Sq, Skv in S_KEEP_OTHER[arch]:
+    for B, H, Sq, Skv, record in S_KEEP_OTHER[arch]:
         assert not _boxes_holding(arch, B, H, Sq, Skv), (arch, B, H, Sq, Skv)
         assert cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False) is None, (arch, B, H, Sq, Skv)
+        assert cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) == record, (arch, B, H, Sq, Skv)
     for B, H, Sq, Skv in PLANES_OVER_LPT[arch]:
         assert cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False) is not None, (arch, B, H, Sq, Skv)
         assert cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) is not None, (arch, B, H, Sq, Skv)
@@ -3966,6 +4005,172 @@ def test_the_planes_boxes_at_their_bounds(arch) -> None:
             assert got == _planes_rule(arch, 1, count_bh, Sq, Skv, 128, False), (arch, box, count_bh, Sq, Skv, got)
             count += 1
     assert count > 0
+
+
+# Calls of the planes route's shape between measured calls, not measured themselves, that a box holds (every lattice
+# point of a box is a measured call faster at the box's S): each takes the planes variant of the box's S, and its
+# route of 0.2.1 is noted: (B, H, Sq, Skv, S).
+S_INSIDE_BOXES: dict[str, tuple[tuple[int, int, int, int, int], ...]] = {
+    "sm_100a": (
+        (1, 6, 1536, 4096, 1),  # 0.2.1: bwd_fused
+        (1, 7, 6144, 1792, 1),  # 0.2.1: variant
+        (1, 7, 6144, 2048, 1),  # 0.2.1: variant
+    ),
+    "sm_103a": (),
+    "sm_107a": (
+        (1, 4, 1024, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1024, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1024, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1024, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1024, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1024, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1024, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1536, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1536, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1536, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1536, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1536, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1536, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 4, 1536, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 4, 2048, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 4, 2048, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 4, 2048, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 4, 2048, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 4, 2048, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 4, 2048, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 4, 2048, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 4, 3072, 12288, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1024, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1024, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1024, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1024, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1024, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1024, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1024, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1536, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1536, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1536, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1536, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1536, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1536, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 5, 1536, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 5, 2048, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 5, 2048, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 5, 2048, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 5, 2048, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 5, 2048, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 5, 2048, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 5, 2048, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 5, 3072, 12288, 1),  # 0.2.1: variant
+        (1, 6, 1024, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1024, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1024, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1024, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1024, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1024, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1024, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 3072, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 6, 1536, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 6, 2048, 4352, 1),  # 0.2.1: bwd_fused
+        (1, 6, 2048, 4608, 1),  # 0.2.1: bwd_fused
+        (1, 6, 2048, 4864, 1),  # 0.2.1: bwd_fused
+        (1, 6, 2048, 5120, 1),  # 0.2.1: bwd_fused
+        (1, 6, 2048, 5376, 1),  # 0.2.1: bwd_fused
+        (1, 6, 2048, 5632, 1),  # 0.2.1: bwd_fused
+        (1, 6, 2048, 5888, 1),  # 0.2.1: bwd_fused
+        (1, 8, 12288, 1536, 2),  # 0.2.1: variant
+    ),
+}
+
+
+# Calls of the planes route's shape next to the boxes, between and beyond the measured calls, that no box holds (GB300
+# ``sm_103a`` 1 x 4 heads at 2048 x 2048 among them): each takes its route of 0.2.1, (B, H, Sq, Skv, S, record) with S
+# the planes S that ``planes_split`` gives it (W 32) or None, and record the one-launch record ``fused_record`` gives
+# it or None (the route of ``variant``).
+S_OUTSIDE_BOXES: dict[str, tuple[tuple[int, int, int, int, int | None, str | None], ...]] = {
+    "sm_100a": (
+        (1, 1, 1024, 2304, None, "bwd_fused"),
+        (1, 1, 1024, 12544, None, "bwd_fused"),
+        (1, 2, 1024, 3072, None, "bwd_fused"),
+        (1, 2, 1024, 8448, None, "bwd_fused"),
+        (1, 2, 1024, 11264, None, "bwd_fused_lpt"),
+        (1, 2, 4096, 15616, None, None),
+        (1, 3, 1024, 4352, None, "bwd_fused"),
+        (1, 3, 1024, 12288, None, None),
+        (1, 4, 1024, 5120, None, "bwd_fused_lpt"),
+        (1, 4, 4096, 5888, None, None),
+        (1, 5, 2048, 2560, None, "bwd_fused"),
+        (1, 5, 4096, 1280, None, "bwd_fused"),
+        (1, 5, 4096, 6144, None, None),
+        (1, 5, 6144, 1280, None, "bwd_fused_lpt"),
+        (1, 5, 8192, 1280, None, None),
+        (1, 6, 6144, 3840, None, None),
+        (1, 6, 8192, 3840, 1, None),
+        (1, 7, 1024, 2304, None, "bwd_fused"),
+        (1, 7, 1024, 4608, None, None),
+    ),
+    "sm_103a": (
+        (1, 2, 1024, 1792, None, "bwd_fused"),
+        (1, 2, 1024, 2048, None, "bwd_fused_lpt"),
+        (1, 3, 1024, 11520, None, None),
+        (1, 3, 6144, 4096, None, "bwd_fused"),
+        (1, 3, 8192, 4096, None, "bwd_fused_lpt"),
+        (1, 3, 8192, 4352, None, None),
+        (1, 4, 2048, 2048, None, "bwd_fused"),
+        (1, 6, 4096, 3840, 1, None),
+        (1, 7, 4096, 3840, None, None),
+    ),
+    "sm_107a": (
+        (1, 1, 1024, 2304, None, "bwd_fused"),
+        (1, 2, 1024, 8448, None, "bwd_fused"),
+        (1, 3, 1024, 8448, None, "bwd_fused"),
+        (1, 3, 1024, 11264, None, "bwd_fused_lpt"),
+        (1, 3, 4096, 12288, None, "bwd_fused_lpt"),
+        (1, 3, 4096, 12544, None, "bwd_fused"),
+        (1, 4, 1024, 14592, None, None),
+        (1, 4, 2048, 2304, None, "bwd_fused"),
+        (1, 4, 4096, 12544, None, None),
+        (1, 5, 1024, 2304, None, "bwd_fused"),
+        (1, 5, 6144, 2304, None, "bwd_fused_lpt"),
+        (1, 6, 12288, 2304, 1, None),
+        (1, 7, 4096, 1280, None, "bwd_fused_lpt"),
+        (1, 7, 6144, 1280, None, "bwd_fused"),
+        (1, 7, 8192, 1280, None, None),
+        (1, 8, 4096, 3840, None, "bwd_fused"),
+        (1, 8, 6144, 3840, None, None),
+        (1, 10, 2048, 1792, None, "bwd_fused"),
+        (1, 10, 6144, 1792, None, None),
+    ),
+}
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_calls_between_and_next_to_the_boxes(arch) -> None:
+    """On each architecture each call of ``S_INSIDE_BOXES[arch]`` takes the planes variant of its S, the S of every
+    box of ``DD_S_REGION[arch]`` that holds it.  No box holds a call of ``S_OUTSIDE_BOXES[arch]``, and each takes its
+    route of 0.2.1: the planes variant of its S (``planes_split`` gives it), or no planes route and the record
+    ``fused_record`` gives it."""
+    for B, H, Sq, Skv, split in S_INSIDE_BOXES[arch]:
+        assert {box[0] for box in _boxes_holding(arch, B, H, Sq, Skv)} == {split}, (arch, B, H, Sq, Skv)
+        got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
+        assert got == (128, False, True, "planes", split, 32), (arch, B, H, Sq, Skv, got)
+    for B, H, Sq, Skv, split, record in S_OUTSIDE_BOXES[arch]:
+        assert not _boxes_holding(arch, B, H, Sq, Skv), (arch, B, H, Sq, Skv)
+        got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
+        if split is None:
+            assert got is None, (arch, B, H, Sq, Skv, got)
+            assert cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) == record, (arch, B, H, Sq, Skv)
+        else:
+            assert got == (128, False, True, "planes", split, 32) and record is None, (arch, B, H, Sq, Skv, got)
+            assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
+    assert S_OUTSIDE_BOXES[arch], arch
 
 
 # Calls of the q_split measurement on the planes route that a longest-walk-first piece holds too, where the

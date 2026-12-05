@@ -157,11 +157,11 @@ sequence only (no stage launcher):
 | `bwd_post_dqplanes`, `_slice16`, `_qsplit<S>` | a 1-D grid of fold slices of W columns: waits until a tile's words reach the pair count `Np = Skv / 256`, writes `dq = bf16(softmax_scale * ((P_0 + P_1) + ... + P_{Np-1}))`, the planes added in pair order, and leaves the words at the pair count; for S > 1 it also folds the dK and dV partials in range order |
 
 `q_split` S (1, 2, 4 or 8: inside a box of `DD_S_REGION[arch]` the box's S,
-measured fastest there; else `cake_jit.planes_split`) and the slice width W
-(16 columns for one query tile, 32 otherwise) come from the shape and the
-architecture only, never from the SM count.  Each dQ element is one sum in
-one order, read only after all its planes are stored, so the bits repeat from
-run to run.
+measured fastest at its measured calls; else `cake_jit.planes_split`) and the
+slice width W (16 columns for one query tile, 32 otherwise) come from the
+shape and the architecture only, never from the SM count.  Each dQ element is
+one sum in one order, read only after all its planes are stored, so the bits
+repeat from run to run.
 
 The postprocess launches with PDL (programmatic dependent launch): it may
 start before the main kernel ends and fold the finished tiles on the SMs the
