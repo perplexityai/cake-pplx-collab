@@ -502,7 +502,7 @@ def test_lean_stage_values_cover_the_records(H, arch) -> None:
             launches.append(("backend", record, grid, dict(values)))
 
     class Provider:
-        def run_record(self, record, values, *, grid, device_index, trim=False) -> None:
+        def run_record(self, record, values, *, grid, device_index) -> None:
             launches.append(("kcp", record, grid, dict(values)))
 
     arena = Arena()

@@ -2220,7 +2220,7 @@ def test_l2n_local_stage_values_cover_the_records(
             launches.append(("backend", record, grid, dict(values)))
 
     class Provider:
-        def run_record(self, record, values, *, grid, device_index, trim=False) -> None:
+        def run_record(self, record, values, *, grid, device_index) -> None:
             launches.append(("kcp", record, grid, dict(values)))
 
     backend = cake_kcp.KernelBackend(programs=Provider())
@@ -2529,7 +2529,7 @@ def test_l2n_backward_rows_ride_in_the_arena(H, arch, sm, gate, form, kind) -> N
             launches.append(("backend", record, dict(values)))
 
     class Provider:
-        def run_record(self, record, values, *, grid, device_index, trim=False) -> None:
+        def run_record(self, record, values, *, grid, device_index) -> None:
             launches.append(("kcp", record, dict(values)))
 
     backend = cake_kcp.KernelBackend(programs=Provider())

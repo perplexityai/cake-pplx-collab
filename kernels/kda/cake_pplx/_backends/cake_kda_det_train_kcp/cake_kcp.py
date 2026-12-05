@@ -1419,15 +1419,22 @@ class KernelBackend(Backend):
                 call.scratch["kcp_dav"] = "launched" if launch else "skipped"
                 if not launch:
                     return
-            # on the trimmed host path the record launches as the KCP walks and merges do (the cached architecture
-            # and the raw-stream FFI context: same module, same arguments, same stream); host_trim 0 keeps the
-            # previous launch
-            self.programs().run_record(
+            # on the trimmed host path the package provider launches the record as the KCP walks and merges do (the
+            # cached architecture and the raw-stream FFI context: same module, same arguments, same stream); host_trim
+            # 0 and any other provider keep the previous call, without the trim keyword (as _run_trim keeps the base
+            # path for another provider)
+            programs = self.programs()
+            trim = (
+                {"trim": True}
+                if call.host_trim and isinstance(programs, _PackagePrograms)
+                else {}
+            )
+            programs.run_record(
                 kcp_local_record(name, p),
                 {**values, **extra},
                 grid=kcp_local_grid(name, p),
                 device_index=local.device_index,
-                trim=bool(call.host_trim),
+                **trim,
             )
             return
         if name in L2N_FALLBACK_STAGES and not p.dispatched(name, path):

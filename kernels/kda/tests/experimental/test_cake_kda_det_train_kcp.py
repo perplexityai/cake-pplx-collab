@@ -6384,7 +6384,7 @@ def test_local_stage_values_cover_the_records(H, arch, sm) -> None:
             launches.append(("backend", record, grid, dict(values)))
 
     class Provider:
-        def run_record(self, record, values, *, grid, device_index, trim=False) -> None:
+        def run_record(self, record, values, *, grid, device_index) -> None:
             launches.append(("kcp", record, grid, dict(values)))
 
     arena = Arena()
@@ -6587,7 +6587,8 @@ def test_host_trim_kcp_local_records_take_the_trimmed_launch() -> None:
     and the raw-stream FFI context, as the KCP walks and merges) and unset under 0 (the previous launch): the
     forward's ``kcp_fwd_o`` and the backward's ``kcp_dav`` (H 12, where the plan dispatches its dav stage).  Either
     way the same record launches on the same grid and device index with the same logical names (the registry is a
-    fake: nothing runs)."""
+    fake: nothing runs).  Another provider gets no ``trim`` keyword: the fakes of
+    ``test_local_stage_values_cover_the_records`` keep the provider form without it under ``host_trim`` 1."""
     H, arch, sm = 12, "sm_103a", 152
     part = _small_partition(2)
     ctx = kp.cake_kda_det_train_kcp_build_context(part, None, 0, "cpu", 4, sm_count=sm)
@@ -6798,7 +6799,7 @@ def test_forward_tapes_have_no_reader_outside_the_call(
             log.append(("backend", record, grid, dict(values)))
 
     class Provider:
-        def run_record(self, record, values, *, grid, device_index, trim=False) -> None:
+        def run_record(self, record, values, *, grid, device_index) -> None:
             log.append(("kcp", record, grid, dict(values)))
 
     arena = Arena()
