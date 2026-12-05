@@ -547,11 +547,14 @@ against the occupancy plan: on B200 the 53 packs whose plan changes took
 0.424-0.987 of the occupancy plan's forward kernel time and 0.606-0.999 of its
 backward (54 timed rows); on VR200 71 of the 80 packs whose plan changes took
 0.377-0.991 of the occupancy plan's forward kernel time and 0.586-1.006 of its
-backward (72 timed rows), with no higher step or checkpointed-step peak and no
-larger saved set on B200 and VR200 (table below).  Other architectures and SM
-counts (`sm_100a` with 152 SMs, `sm_107a` with 216 SMs), other head counts,
-and the serial route keep the occupancy rule.  On VR200 the 16-head packs of
-8193 to 16383 tokens keep it too (`occupancy_bands_by_arch`): there the FP32
+backward (72 timed rows).  These measured packs had no higher step or
+checkpointed-step peak and no larger saved set (table below).  The other 9
+VR200 packs whose plan changes, and 7 of the 53 on GB300, are 4-head packs of
+at most 4096 tokens; they are not in these ranges or in the table.  Other
+architectures and SM counts (`sm_100a` with 152 SMs, `sm_107a` with 216
+SMs), other head counts, and the serial route keep the occupancy rule.  On
+VR200 the 16-head packs of 8193 to 16383 tokens keep it too
+(`occupancy_bands_by_arch`): there the FP32
 `qk_rstd` of the in-kernel Q/K L2 norm (1 to 2 MiB) can fill a free end that
 the smaller arena leaves in a caching-allocator segment, which measured
 491,520 B more memory above the live tensors at 12288 tokens in three
@@ -571,8 +574,8 @@ plan's count.
 | GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | saved set per layer |
 |---|---|---|---|---|---|---|---|---|
 | B200 (`sm_100a`, 148 SMs) | 53 | 0.759 (0.424-0.987) | 0.899 (0.606-0.999) | 0.862 (0.551-0.996) | 0.836 (0.523-0.994) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
-| GB300 (`sm_103a`, 152 SMs) | 46 | 0.862 (0.718-0.987) | 0.928 (0.812-0.995) | 0.905 (0.786-0.992) | 0.894 (0.767-0.989) | -1.6 to 0.0 | -1.7 to 0.0 | 0.0 |
-| VR200 (`sm_107a`, 212 SMs) | 71 | 0.743 (0.377-0.991) | 0.892 (0.586-1.006) | 0.850 (0.502-0.996) | 0.833 (0.468-0.992) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
+| GB300 (`sm_103a`, 152 SMs) | 46 of 53 | 0.862 (0.718-0.987) | 0.928 (0.812-0.995) | 0.905 (0.786-0.992) | 0.894 (0.767-0.989) | -1.6 to 0.0 | -1.7 to 0.0 | 0.0 |
+| VR200 (`sm_107a`, 212 SMs) | 71 of 80 | 0.743 (0.377-0.991) | 0.892 (0.586-1.006) | 0.850 (0.502-0.996) | 0.833 (0.468-0.992) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
 
 * Measured with KDA 0.2.2 against 0.2.1 (the occupancy rule) on B200 (CUDA
   13.5.37, torch 2.14.1+cu130), GB300 (CUDA 13.5.37, torch 2.14.1+cu130) and
@@ -590,12 +593,20 @@ plan's count.
   checkpointed step, and of the saved set per layer (the package's
   `memory_report`), with the default arena: 232 records of 116 packs on B200,
   192 records of 96 packs on GB300 and 304 records of 152 packs on VR200.
-  B200, GB300 and VR200 were measured on pre-release builds whose plans and
-  programs for the timed packs on that GPU equal this version's.
+  B200 and VR200 were measured on pre-release builds whose plans and programs
+  for the timed packs on that GPU equal this version's.  GB300 was measured on
+  one whose programs equal this version's and whose plans do too, except on
+  the 4-head packs of at most 4096 tokens: there it took the occupancy plan,
+  and two of them (4096 tokens split evenly into three and into eight
+  documents) were timed as packs whose plan does not change.
+* The GB300 and VR200 rows cover 46 of the 53 and 71 of the 80 packs whose
+  plan changes.  The other 7 and 9 are 4-head packs of at most 4096 tokens:
+  this table and the notes below give no time, peak or run-to-run check of
+  their token-aware plan.
 * On B200, GB300 and VR200 the packs whose plan does not change run the same
-  programs with the same bits as 0.2.1; on the changed packs the deterministic
-  package is bitwise identical from run to run (3 runs) and its outputs meet
-  the accuracy rule of the family README.
+  programs with the same bits as 0.2.1; on the changed packs of the table the
+  deterministic package is bitwise identical from run to run (3 runs) and its
+  outputs meet the accuracy rule of the family README.
 * On VR200 three backward times of the changed packs were slower than in
   0.2.1 (gate `g`, L2 norm off): 16384 tokens in four documents with 16
   heads (non-deterministic package, 1.0022) and 16384 tokens in twelve

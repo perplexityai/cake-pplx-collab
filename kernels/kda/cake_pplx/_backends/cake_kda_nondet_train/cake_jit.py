@@ -497,14 +497,16 @@ SEGMENTS: dict[str, Any] = {
 # packs whose plan changes took 0.424-0.987 of the occupancy plan's forward
 # kernel time and 0.606-0.999 of its backward (54 timed rows); on VR200 71 of
 # the 80 packs whose plan changes took 0.377-0.991 of the occupancy plan's
-# forward kernel time and 0.586-1.006 of its backward (72 timed rows), with no
-# higher step or checkpointed-step peak and no larger saved set on B200 and
-# VR200.  Outside the envelope (other architectures and SM counts, such as
-# ``sm_100a`` with 152 SMs or ``sm_107a`` with 216 SMs; other head counts; the
-# serial route) and without a token count the occupancy rule alone decides.  So
-# do the packs of a band of ``occupancy_bands_by_arch`` (``heads`` heads and
-# more than ``tokens_above``, fewer than ``tokens_below`` tokens on the
-# architecture): on VR200 the 16-head packs of 8193 to 16383 tokens.  On GB300
+# forward kernel time and 0.586-1.006 of its backward (72 timed rows).  These
+# measured packs had no higher step or checkpointed-step peak and no larger
+# saved set.  The other 9 VR200 packs whose plan changes, 4-head packs of at
+# most 4096 tokens, are not in these ranges.  Outside the envelope (other
+# architectures and SM counts, such as ``sm_100a`` with 152 SMs or ``sm_107a``
+# with 216 SMs; other head counts; the serial route) and without a token count
+# the occupancy rule alone decides.  So do the packs of a band of
+# ``occupancy_bands_by_arch`` (``heads`` heads and more than
+# ``tokens_above``, fewer than ``tokens_below`` tokens on the architecture):
+# on VR200 the 16-head packs of 8193 to 16383 tokens.  On GB300
 # and VR200 the token-aware plan of 4096 tokens in two documents at 4 heads
 # (case E of ``test_raw_gate_and_the_explicit_gate_meet_the_naive_tier``: 12
 # segments per document instead of 38 or 53) gave the explicit gate's
