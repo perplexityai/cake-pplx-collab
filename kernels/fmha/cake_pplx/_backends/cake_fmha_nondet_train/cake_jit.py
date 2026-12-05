@@ -182,7 +182,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dQ_accum"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_fmha_train_d63e403fa023c1cfba55",
+        "kernel_symbol": "kernel_cake_fmha_train_ad6ccc4eb07c830e5194",
         "launch": {
             "block": (512, 1, 1),
             "cluster": (1, 1, 1),
@@ -190,7 +190,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 231936,
             "use_pdl": False,
         },
-        "library": "cake_fmha_train_d63e403fa023c1cfba55",
+        "library": "cake_fmha_train_ad6ccc4eb07c830e5194",
         "stage": "bwd_main",
     },
     "bwd_main_hd64": {
@@ -227,7 +227,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dQ_accum"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_fmha_train_1f0c2f01d6f6b42a6b60",
+        "kernel_symbol": "kernel_cake_fmha_train_21e84d45ca8411abad33",
         "launch": {
             "block": (512, 1, 1),
             "cluster": (1, 1, 1),
@@ -235,7 +235,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 182784,
             "use_pdl": False,
         },
-        "library": "cake_fmha_train_1f0c2f01d6f6b42a6b60",
+        "library": "cake_fmha_train_21e84d45ca8411abad33",
         "stage": "bwd_main",
     },
     "bwd_main_2cta": {
@@ -272,7 +272,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dQ_accum"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
         "ffi_entry": "run",
-        "kernel_symbol": "kernel_cake_fmha_train_f52478391bbcd6308069",
+        "kernel_symbol": "kernel_cake_fmha_train_5dfdb314256228e64f24",
         "launch": {
             "block": (512, 1, 1),
             "cluster": (2, 1, 1),
@@ -280,7 +280,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 231424,
             "use_pdl": False,
         },
-        "library": "cake_fmha_train_f52478391bbcd6308069",
+        "library": "cake_fmha_train_5dfdb314256228e64f24",
         "stage": "bwd_main",
     },
     "bwd_main_2cta_qsplit2": {
