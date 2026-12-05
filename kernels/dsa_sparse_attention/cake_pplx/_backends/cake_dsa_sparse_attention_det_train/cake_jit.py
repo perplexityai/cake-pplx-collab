@@ -143,7 +143,7 @@ MODULES: dict[str, dict[str, Any]] = {
             },
         },
         "bwd_bound": {
-            "library": "cake_dsa_h64_det_train_e515ef20935db22e2103",
+            "library": "cake_dsa_h64_det_train_f64b1da5a0473a13d5d2",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -154,7 +154,7 @@ MODULES: dict[str, dict[str, Any]] = {
             },
         },
         "bwd_grid": {
-            "library": "cake_dsa_h64_det_train_3dd5b7143dd684e308ea",
+            "library": "cake_dsa_h64_det_train_fb17928f5a74b7251d7a",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -176,7 +176,7 @@ MODULES: dict[str, dict[str, Any]] = {
             },
         },
         "bwd_redo_prep": {
-            "library": "cake_dsa_h64_det_train_f4ebce39fc25de804572",
+            "library": "cake_dsa_h64_det_train_1465c34f83628cd20c33",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -231,7 +231,7 @@ MODULES: dict[str, dict[str, Any]] = {
             },
         },
         "bwd_bound_pack27": {
-            "library": "cake_dsa_h64_det_train_3076bd8795bd9dcbdd22",
+            "library": "cake_dsa_h64_det_train_f28f9f16ce02ac4ed48a",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -242,7 +242,7 @@ MODULES: dict[str, dict[str, Any]] = {
             },
         },
         "bwd_grid_pack27": {
-            "library": "cake_dsa_h64_det_train_44c3a785582753936b7f",
+            "library": "cake_dsa_h64_det_train_543a00224d8e82e03a0c",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -275,7 +275,7 @@ MODULES: dict[str, dict[str, Any]] = {
             },
         },
         "bwd_bound_shared": {
-            "library": "cake_dsa_h64_det_train_71dfa73f9ac7250620b3",
+            "library": "cake_dsa_h64_det_train_c3670cedc89f7456383c",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -286,7 +286,7 @@ MODULES: dict[str, dict[str, Any]] = {
             },
         },
         "bwd_grid_shared": {
-            "library": "cake_dsa_h64_det_train_69e90e59b77a9a235819",
+            "library": "cake_dsa_h64_det_train_03289c133f8e9b8508dd",
             "ffi_entry": "run",
             "launch": {
                 "block": [256, 1, 1],
@@ -697,6 +697,11 @@ BACKWARD_STAGES = (
     "bwd_redo",
     "bwd_fold",
 )
+# The RoPE program's row-bound, row-grid and redo-preparation builds: the row bound (and its pack27 and
+# shared builds) splits a token's slot blocks over the run-time ``slots`` warps (``cake_backend.bound_slots``, on the
+# grid ``cake_backend.bound_grid``), the row grids read the row-bound words from a dense region of their own
+# (``cake_backend.bound_pitch``) and the redo preparation tests one destination row per lane.  The NoPE program
+# keeps the warp per token and per row and the row-bound words in its accumulator rows.
 STAGES = FORWARD_STAGES + BACKWARD_STAGES
 # The key-range passes of the RoPE program: a backward that splits every token's keys into ``P > 1`` key ranges
 # runs, per pass and in place of ``bwd_main``, the compaction of the token's keys in the range (``bwd_compact``)

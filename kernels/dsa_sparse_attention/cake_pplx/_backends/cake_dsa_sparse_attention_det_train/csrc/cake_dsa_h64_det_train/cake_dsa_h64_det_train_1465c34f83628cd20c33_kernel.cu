@@ -54,7 +54,7 @@ __device__ __forceinline__ int make_warp_uniform(int x) {
 extern "C" {
 
 __global__ __launch_bounds__(256, LAUNCH_MIN_BLOCKS) void
-kernel_cake_dsa_h64_det_train_f4ebce39fc25de804572(unsigned long long* __restrict__ cnt64, unsigned int* __restrict__ row_pairs, int* __restrict__ e_lat, int* __restrict__ e_rope, int* dkv_acc, int* dkr_acc, int* __restrict__ redo_mark, int* __restrict__ redo_rows, unsigned int* __restrict__ det_globals, int num_rows, int dkv_stride, int dkr_stride, int dkr_col0, int capacity, int min_bump, int bump_margin)
+kernel_cake_dsa_h64_det_train_1465c34f83628cd20c33(unsigned long long* __restrict__ cnt64, unsigned int* __restrict__ row_pairs, int* __restrict__ e_lat, int* __restrict__ e_rope, int* dkv_acc, int* dkr_acc, int* __restrict__ redo_mark, int* __restrict__ redo_rows, unsigned int* __restrict__ det_globals, int num_rows, int dkv_stride, int dkr_stride, int dkr_col0, int capacity, int min_bump, int bump_margin)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);
@@ -67,12 +67,13 @@ kernel_cake_dsa_h64_det_train_f4ebce39fc25de804572(unsigned long long* __restric
     const int cta_rank = 0;
 
     // === Task calls (declaration order) ===
-    int row = blockIdx.x * 8 + warp;
     int lane_1 = lane;
+    int first = (blockIdx.x * 8 + warp) * 32;
+    int row = first + lane_1;
+    int flagged = 0;
     if (row < num_rows) {
         int word0 = e_lat[row];
         int e = word0 << 16 >> 16;
-        int flagged = 0;
         int nonfinite = 0;
         unsigned long long worst = 0ull;
         if (e != 127) {
@@ -106,7 +107,6 @@ kernel_cake_dsa_h64_det_train_f4ebce39fc25de804572(unsigned long long* __restric
                 flagged = 1;
             }
         }
-        __syncwarp();
         if (flagged != 0) {
             unsigned int hi = (unsigned int)(worst >> 32ull);
             unsigned int lo = (unsigned int)(worst & 4294967295ull);
@@ -117,53 +117,59 @@ kernel_cake_dsa_h64_det_train_f4ebce39fc25de804572(unsigned long long* __restric
                 bits = 64 - _count_leading_zeros_5;
             }
             int bump = ((bits - 30 + bump_margin) > (min_bump) ? (bits - 30 + bump_margin) : (min_bump));
-            if (lane_1 == 0) {
-                int _min_6 = ((e + bump) < (126) ? (e + bump) : (126));
-                e_lat[row] = _min_6 & 65535 | word0 >> 16 << 16;
-                int _min_7 = ((e_rope[row] + bump) < (126) ? (e_rope[row] + bump) : (126));
-                e_rope[row] = _min_7;
-                unsigned int slot = atomicAdd(&det_globals[8], 1);
-                if ((int)slot < capacity) {
-                    redo_rows[(int)slot] = row;
-                }
-            }
-            alignas(8) int zero4[4];
-            zero4[0] = 0;
-            zero4[1] = 0;
-            zero4[2] = 0;
-            zero4[3] = 0;
-            long long lbase = (long long)row * (long long)dkv_stride;
-            {
-                int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
-                *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(lane_1 * 4)) = _iv4;
-            }
-            {
-                int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
-                *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(128 + lane_1 * 4)) = _iv4;
-            }
-            {
-                int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
-                *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(256 + lane_1 * 4)) = _iv4;
-            }
-            {
-                int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
-                *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(384 + lane_1 * 4)) = _iv4;
-            }
-            if (lane_1 < 16) {
-                long long rbase = (long long)row * (long long)dkv_stride + (long long)dkr_col0;
-                {
-                    int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
-                    *reinterpret_cast<int4*>(dkr_acc + rbase + (long long)(lane_1 * 4)) = _iv4;
-                }
-            }
-            if (lane_1 < 4) {
-                cnt64[(long long)row * 4ll + (long long)lane_1] = 0ull;
+            int _min_6 = ((e + bump) < (126) ? (e + bump) : (126));
+            e_lat[row] = _min_6 & 65535 | word0 >> 16 << 16;
+            int _min_7 = ((e_rope[row] + bump) < (126) ? (e_rope[row] + bump) : (126));
+            e_rope[row] = _min_7;
+            unsigned int slot = atomicAdd(&det_globals[8], 1);
+            if ((int)slot < capacity) {
+                redo_rows[(int)slot] = row;
             }
         }
-        if (lane_1 == 0) {
-            redo_mark[row] = flagged;
-            if (nonfinite != 0) {
-                asm volatile("red.release.gpu.global.add.u32 [%0], %1;" :: "l"((reinterpret_cast<unsigned int*>(det_globals) + (9))), "r"(static_cast<unsigned int>(1)) : "memory");
+        redo_mark[row] = flagged;
+        if (nonfinite != 0) {
+            asm volatile("red.release.gpu.global.add.u32 [%0], %1;" :: "l"((reinterpret_cast<unsigned int*>(det_globals) + (9))), "r"(static_cast<unsigned int>(1)) : "memory");
+        }
+    }
+    __syncwarp();
+    unsigned int zmask = __ballot_sync(0xFFFFFFFF, flagged != 0);
+    if (zmask != 0) {
+        alignas(8) int zero4[4];
+        zero4[0] = 0;
+        zero4[1] = 0;
+        zero4[2] = 0;
+        zero4[3] = 0;
+        #pragma unroll 1
+        for (int j = 0; j < 32; j++) {
+            if ((zmask >> (unsigned int)j & 1) != 0) {
+                int zrow = first + j;
+                long long lbase = (long long)zrow * (long long)dkv_stride;
+                {
+                    int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
+                    *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(lane_1 * 4)) = _iv4;
+                }
+                {
+                    int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
+                    *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(128 + lane_1 * 4)) = _iv4;
+                }
+                {
+                    int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
+                    *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(256 + lane_1 * 4)) = _iv4;
+                }
+                {
+                    int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
+                    *reinterpret_cast<int4*>(dkv_acc + lbase + (long long)(384 + lane_1 * 4)) = _iv4;
+                }
+                if (lane_1 < 16) {
+                    long long rbase = (long long)zrow * (long long)dkv_stride + (long long)dkr_col0;
+                    {
+                        int4 _iv4 = make_int4(zero4[0 + 0], zero4[0 + 1], zero4[0 + 2], zero4[0 + 3]);
+                        *reinterpret_cast<int4*>(dkr_acc + rbase + (long long)(lane_1 * 4)) = _iv4;
+                    }
+                }
+                if (lane_1 < 4) {
+                    cnt64[(long long)zrow * 4ll + (long long)lane_1] = 0ull;
+                }
             }
         }
     }

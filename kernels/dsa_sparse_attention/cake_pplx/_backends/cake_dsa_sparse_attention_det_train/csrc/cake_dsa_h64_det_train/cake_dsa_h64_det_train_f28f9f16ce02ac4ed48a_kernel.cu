@@ -70,7 +70,7 @@ __device__ __forceinline__ unsigned int __as_u32(int v) {
 extern "C" {
 
 __global__ __launch_bounds__(256, LAUNCH_MIN_BLOCKS) void
-kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, int* __restrict__ topk_length, int* __restrict__ dkv_dst_map, float* __restrict__ knorm, float* __restrict__ qstat, unsigned int* __restrict__ det_globals, unsigned long long* __restrict__ bound, int num_queries, int num_kv, int num_rows, int topk, int idx_stride, int indices_offset, int has_topk_length, int dkv_has_map, int qstat_stride, int bound_stride, int part_stride)
+kernel_cake_dsa_h64_det_train_f28f9f16ce02ac4ed48a(int* __restrict__ indices, int* __restrict__ topk_length, int* __restrict__ dkv_dst_map, float* __restrict__ knorm, float* __restrict__ qstat, unsigned int* __restrict__ det_globals, unsigned long long* __restrict__ bound, int num_queries, int num_kv, int num_rows, int topk, int idx_stride, int indices_offset, int has_topk_length, int dkv_has_map, int qstat_stride, int bound_stride, int part_stride, int slots)
 {
     const int tid = threadIdx.x;
     const int warp = make_warp_uniform(tid / 32);
@@ -84,11 +84,12 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
 
     // === Task calls (declaration order) ===
     int token = blockIdx.x * 8 + warp;
+    token = (blockIdx.x * 8 + warp) / slots;
     int lane_1 = lane;
     if (token < num_queries) {
         int packed = 0;
-        packed = (int)((long long)num_queries * (long long)topk < 67108864ll);
-        if (token == 0 && lane_1 == 0) {
+        packed = (int)((long long)num_queries * (long long)topk < 134217728ll);
+        if (blockIdx.x * 8 + warp == 0 && lane_1 == 0) {
             det_globals[10] = (unsigned int)packed;
         }
         alignas(8) float scales[3];
@@ -113,7 +114,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
         exponent_0 = _min_2;
         scales[1] = __uint_as_float((unsigned int)(bits_w_1 - 1 - exponent_0 + 127) << 23);
         int bits_w_2 = 40;
-        bits_w_2 = 12;
+        bits_w_2 = 10;
         float a_max_1 = __uint_as_float(det_globals[0]);
         float b_max_1 = __uint_as_float(det_globals[1]);
         float k_max_1 = __uint_as_float(det_globals[4]);
@@ -139,6 +140,9 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
         #pragma unroll 1
         for (int blk = 0; blk < (active + 127) / 128; blk++) {
             int pos = blk * 128 + lane_1 * 4;
+            if (blk % slots != blockIdx.x * 8 + warp - token * slots) {
+                pos = active;
+            }
             alignas(8) int keys[4];
             if (aligned4 != 0 && pos + 4 <= active) {
                 {
@@ -195,7 +199,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
                             coarse_0 = whole_c_0;
                         }
                         if (coarse_0 >= 64) {
-                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_0))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_0 << 26ull) + 1ull)) : "memory");
+                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_0))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_0 << 27ull) + 1ull)) : "memory");
                         } else {
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_0))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                             unsigned long long ft_fixed = 1ull;
@@ -267,7 +271,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
                             coarse_1 = whole_c_1;
                         }
                         if (coarse_1 >= 64) {
-                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_1 << 26ull) + 1ull)) : "memory");
+                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_1 << 27ull) + 1ull)) : "memory");
                         } else {
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_1))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                             unsigned long long ft_fixed_3 = 1ull;
@@ -339,7 +343,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
                             coarse_2 = whole_c_2;
                         }
                         if (coarse_2 >= 64) {
-                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_2 << 26ull) + 1ull)) : "memory");
+                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_2 << 27ull) + 1ull)) : "memory");
                         } else {
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_2))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                             unsigned long long ft_fixed_6 = 1ull;
@@ -411,7 +415,7 @@ kernel_cake_dsa_h64_det_train_e515ef20935db22e2103(int* __restrict__ indices, in
                             coarse_3 = whole_c_3;
                         }
                         if (coarse_3 >= 64) {
-                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_3 << 26ull) + 1ull)) : "memory");
+                            asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3))), "l"(static_cast<unsigned long long>(((unsigned long long)coarse_3 << 27ull) + 1ull)) : "memory");
                         } else {
                             asm volatile("red.relaxed.gpu.global.add.u64 [%0], %1;" :: "l"((reinterpret_cast<unsigned long long*>(bound) + (base_3))), "l"(static_cast<unsigned long long>(1ull)) : "memory");
                             unsigned long long ft_fixed_9 = 1ull;
