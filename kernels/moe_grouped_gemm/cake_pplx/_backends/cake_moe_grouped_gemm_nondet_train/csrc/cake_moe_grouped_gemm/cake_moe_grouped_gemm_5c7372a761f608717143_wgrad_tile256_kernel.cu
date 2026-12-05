@@ -127,7 +127,7 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
     if (kb_r == 0) {
         kb_r = 1;
     }
-    float acc[16];
+    alignas(8) float acc[16];
     #pragma unroll
     for (int i0 = 0; i0 < EPI_CHUNK; i0++) {
         acc[i0] = 0.0f;
@@ -140,7 +140,7 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
         if (hi_r > lo_r) {
             count_r = count_r + 1;
             int slot_r = j_r * tail_splits + s_r;
-            float _vec_load_0[4];
+            alignas(8) float _vec_load_0[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(partials + (slot_r * (CLUSTER_M * WGRAD_TILE) + row_in_tile * WGRAD_TILE + col_r) + 0);
                 _vec_load_0[0 + 0] = _v4.x;
@@ -148,7 +148,7 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
                 _vec_load_0[0 + 2] = _v4.z;
                 _vec_load_0[0 + 3] = _v4.w;
             }
-            float _vec_load_1[4];
+            alignas(8) float _vec_load_1[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(partials + (slot_r * (CLUSTER_M * WGRAD_TILE) + row_in_tile * WGRAD_TILE + col_r + 4) + 0);
                 _vec_load_1[0 + 0] = _v4.x;
@@ -156,7 +156,7 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
                 _vec_load_1[0 + 2] = _v4.z;
                 _vec_load_1[0 + 3] = _v4.w;
             }
-            float _vec_load_2[4];
+            alignas(8) float _vec_load_2[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(partials + (slot_r * (CLUSTER_M * WGRAD_TILE) + row_in_tile * WGRAD_TILE + col_r + 8) + 0);
                 _vec_load_2[0 + 0] = _v4.x;
@@ -164,7 +164,7 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
                 _vec_load_2[0 + 2] = _v4.z;
                 _vec_load_2[0 + 3] = _v4.w;
             }
-            float _vec_load_3[4];
+            alignas(8) float _vec_load_3[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(partials + (slot_r * (CLUSTER_M * WGRAD_TILE) + row_in_tile * WGRAD_TILE + col_r + 12) + 0);
                 _vec_load_3[0 + 0] = _v4.x;
@@ -183,7 +183,7 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
     }
     if (count_r > 1) {
 #if CAKE_WGRAD_OUT == 32
-        float _c_old[16];
+        alignas(8) float _c_old[16];
         {
             float4 _v4 = *reinterpret_cast<const float4*>(C + (e_r * stride_e + (n_block_r * BLOCK_N + row_in_tile) * ldc + k_block_r * WGRAD_TILE + col_r) + 0);
             _c_old[0 + 0] = _v4.x;
@@ -212,7 +212,7 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
             _c_old[12 + 2] = _v4.z;
             _c_old[12 + 3] = _v4.w;
 #else
-        unsigned int _packed_0[8];
+        alignas(8) unsigned int _packed_0[8];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));
@@ -258,8 +258,8 @@ CAKE_PROGRAM_KERNEL(float* __restrict__ partials, __nv_bfloat16* __restrict__ C,
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 14], acc[_lp*2+1 + 14]));
             _packed_0[_lp + 7] = *(uint32_t*)&_bf2;
         }
-        unsigned int _c_old16[8];
-        float _c_add[2];
+        alignas(8) unsigned int _c_old16[8];
+        alignas(8) float _c_add[2];
         {
             uint4 _uv4_4 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (e_r * stride_e + (n_block_r * BLOCK_N + row_in_tile) * ldc + k_block_r * WGRAD_TILE + col_r)) + 0);
             _c_old16[0 + 0] = _uv4_4.x;

@@ -2363,8 +2363,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
             if (warp == 2) {
                 if (num_groups <= 128) {
                     int og_n = num_groups;
-                    int og_m[4];
-                    int og_g[4];
+                    alignas(8) int og_m[4];
+                    alignas(8) int og_g[4];
                     #pragma unroll
                     for (int ok = 0; ok < 4; ok++) {
                         og_m[ok] = -1;
@@ -4732,8 +4732,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 int pl_ht = -1;
                 int pl_hh = 0;
                 if (pl_ok == 1) {
-                    unsigned int pl_ld[4];
-                    unsigned int pl_r1[4];
+                    alignas(8) unsigned int pl_ld[4];
+                    alignas(8) unsigned int pl_r1[4];
                     unsigned int pl_mx = 0;
                     #pragma unroll
                     for (int pk = 0; pk < 4; pk++) {
@@ -4878,9 +4878,9 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
             pz_ne = plan_s[5];
             if (pz_mode == 1) {
 #if CAKE_WGRAD_OUT == 32
-                float _er_zero[8];
+                alignas(8) float _er_zero[8];
 #else
-                unsigned int _er_zero[8];
+                alignas(8) unsigned int _er_zero[8];
 #endif  // CAKE_WGRAD_OUT
                 #pragma unroll
                 for (int zi = 0; zi < 8; zi++) {
@@ -5468,8 +5468,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     kp_ok = 0;
                 }
                 if (kp_ok == 1) {
-                    unsigned int kp_ld[4];
-                    unsigned int kp_r1[4];
+                    alignas(8) unsigned int kp_ld[4];
+                    alignas(8) unsigned int kp_r1[4];
                     unsigned int kp_mx = 0;
                     #pragma unroll
                     for (int kp_k = 0; kp_k < 4; kp_k++) {
@@ -5620,7 +5620,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
 #if CAKE_WGRAD_OUT == 32
-                float _er_f[128];
+                alignas(8) float _er_f[128];
                 int er_rowf = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -5643,8 +5643,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     : "=f"(_er_f[96]), "=f"(_er_f[97]), "=f"(_er_f[98]), "=f"(_er_f[99]), "=f"(_er_f[100]), "=f"(_er_f[101]), "=f"(_er_f[102]), "=f"(_er_f[103]), "=f"(_er_f[104]), "=f"(_er_f[105]), "=f"(_er_f[106]), "=f"(_er_f[107]), "=f"(_er_f[108]), "=f"(_er_f[109]), "=f"(_er_f[110]), "=f"(_er_f[111]), "=f"(_er_f[112]), "=f"(_er_f[113]), "=f"(_er_f[114]), "=f"(_er_f[115]), "=f"(_er_f[116]), "=f"(_er_f[117]), "=f"(_er_f[118]), "=f"(_er_f[119]), "=f"(_er_f[120]), "=f"(_er_f[121]), "=f"(_er_f[122]), "=f"(_er_f[123]), "=f"(_er_f[124]), "=f"(_er_f[125]), "=f"(_er_f[126]), "=f"(_er_f[127])
                     : "r"(er_rowf + 96));
 #else
-                unsigned int _er_packed[128];
-                float _er_load[32];
+                alignas(8) unsigned int _er_packed[128];
+                alignas(8) float _er_load[32];
                 int er_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 tmem_ld_x16(&_er_load[0], er_row);
 #endif  // CAKE_WGRAD_OUT
@@ -9440,8 +9440,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     if (n_steps_te > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload[16];
-                        unsigned int _er_tpack[8];
+                        alignas(8) float _er_tload[16];
+                        alignas(8) unsigned int _er_tpack[8];
                         int er_rowt = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t = (int)e_uet * stride_e + row_nt * ldc + col0t;
                         int er_part_t = slot_te * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_tid) * TILE_K;
@@ -9880,8 +9880,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 int tl_part = (int)j_u_te * tail_splits * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_warp * 32) * TILE_K;
                                 int tl_out = (int)e_uet * stride_e + (row_nt - lane) * ldc + col0t;
                                 int tf_col = 4 * lane;
-                                float _rf[64];
-                                float _rl[64];
+                                alignas(8) float _rf[64];
+                                alignas(8) float _rl[64];
                                 #pragma unroll
                                 for (int fo_q_0 = 0; fo_q_0 < 64; fo_q_0++) {
                                     _rf[fo_q_0] = 0.0f;
@@ -10232,7 +10232,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     float4 _v4 = make_float4(_rf[0 + 0], _rf[0 + 1], _rf[0 + 2], _rf[0 + 3]);
                                     *reinterpret_cast<float4*>((C + (tl_out + epi_half * 128 + tf_col)) + 0) = _v4;
 #else
-                                unsigned int _rp_0[2];
+                                alignas(8) unsigned int _rp_0[2];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_rf[_lp*2 + 0], _rf[_lp*2+1 + 0]));
@@ -10852,7 +10852,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     float4 _v4 = make_float4(_rf[0 + 0], _rf[0 + 1], _rf[0 + 2], _rf[0 + 3]);
                                     *reinterpret_cast<float4*>((C + (tl_out + epi_half * 128 + 16 * ldc + tf_col)) + 0) = _v4;
 #else
-                                unsigned int _rp_1[2];
+                                alignas(8) unsigned int _rp_1[2];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_rf[_lp*2 + 0], _rf[_lp*2+1 + 0]));
@@ -11123,8 +11123,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 reinterpret_cast<int2*>(C + (tl_out + epi_half * 128 + 31 * ldc + tf_col))[0] = reinterpret_cast<int2*>(_rp_1)[0];
 #endif  // CAKE_WGRAD_OUT == 16
                                 int tf_col_0 = 4 * lane;
-                                float _rf_0[64];
-                                float _rl_0[64];
+                                alignas(8) float _rf_0[64];
+                                alignas(8) float _rl_0[64];
                                 #pragma unroll
                                 for (int fo_q_2 = 0; fo_q_2 < 64; fo_q_2++) {
                                     _rf_0[fo_q_2] = 0.0f;
@@ -11475,7 +11475,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     float4 _v4 = make_float4(_rf_0[0 + 0], _rf_0[0 + 1], _rf_0[0 + 2], _rf_0[0 + 3]);
                                     *reinterpret_cast<float4*>((C + (tl_out + (epi_half * 128 + 256) + tf_col_0)) + 0) = _v4;
 #else
-                                unsigned int _rp_2[2];
+                                alignas(8) unsigned int _rp_2[2];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_rf_0[_lp*2 + 0], _rf_0[_lp*2+1 + 0]));
@@ -12095,7 +12095,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     float4 _v4 = make_float4(_rf_0[0 + 0], _rf_0[0 + 1], _rf_0[0 + 2], _rf_0[0 + 3]);
                                     *reinterpret_cast<float4*>((C + (tl_out + (epi_half * 128 + 256) + 16 * ldc + tf_col_0)) + 0) = _v4;
 #else
-                                unsigned int _rp_3[2];
+                                alignas(8) unsigned int _rp_3[2];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_rf_0[_lp*2 + 0], _rf_0[_lp*2+1 + 0]));
@@ -12415,8 +12415,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     if (kb_te_1 > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload_1[16];
-                        unsigned int _er_tpack_1[8];
+                        alignas(8) float _er_tload_1[16];
+                        alignas(8) unsigned int _er_tpack_1[8];
                         int er_rowt_1 = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t_1 = (int)e_uet_1 * stride_e + row_nt_1 * ldc + col0t_1;
                         int er_part_t_1 = 0;

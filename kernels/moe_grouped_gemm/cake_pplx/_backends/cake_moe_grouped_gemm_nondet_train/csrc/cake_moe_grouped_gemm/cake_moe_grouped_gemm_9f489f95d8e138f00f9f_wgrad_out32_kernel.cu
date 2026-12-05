@@ -1552,7 +1552,7 @@ kernel_cake_moe_grouped_gemm_9f489f95d8e138f00f9f_wgrad_out32(const __grid_const
                 int col0 = (int)k_block_e * TILE_K;
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                float _er_f[128];
+                alignas(8) float _er_f[128];
                 int er_rowf = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -1805,8 +1805,8 @@ kernel_cake_moe_grouped_gemm_9f489f95d8e138f00f9f_wgrad_out32(const __grid_const
                     if (n_steps_te > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload[16];
-                        unsigned int _er_tpack[8];
+                        alignas(8) float _er_tload[16];
+                        alignas(8) unsigned int _er_tpack[8];
                         int er_rowt = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t = (int)e_uet * stride_e + row_nt * ldc + col0t;
                         int er_part_t = slot_te * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_tid) * TILE_K;

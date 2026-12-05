@@ -998,8 +998,8 @@ kernel_cake_moe_grouped_gemm_4f40b5f07baf6e086fdd_lead(const __grid_constant__ C
                 unsigned int li_n_1 = li_local_1 % grid_n_e;
                 mbarrier_wait(acc_full0_addr, _phase_acc_full0);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                unsigned int _packed_h[64];
-                float _tmem_load_h[32];
+                alignas(8) unsigned int _packed_h[64];
+                alignas(8) float _tmem_load_h[32];
                 int tmem_row_h = taddr + (unsigned int)((cta_rank & 1) * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -1393,8 +1393,8 @@ kernel_cake_moe_grouped_gemm_4f40b5f07baf6e086fdd_lead(const __grid_constant__ C
                 int row_end = offs[cur_g_e];
                 mbarrier_wait(acc_full0_addr, _phase_acc_full0);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                unsigned int _packed_0[128];
-                float _tmem_load_0[32];
+                alignas(8) unsigned int _packed_0[128];
+                alignas(8) float _tmem_load_0[32];
                 int tmem_row = taddr + (unsigned int)((cta_rank & 1) * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"

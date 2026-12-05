@@ -649,8 +649,8 @@ kernel_cake_moe_grouped_gemm_9960bcbb867befa14b14(const __grid_constant__ CUtens
                 int tmem_w = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + epi_stage * (unsigned int)BLOCK_N;
                 unsigned int stg_row = staging_addr + (unsigned int)(epi_warp * 16384 + lane * 256);
                 int swz = lane % 8;
-                float _acc[32];
-                unsigned int _pk[8];
+                alignas(8) float _acc[32];
+                alignas(8) unsigned int _pk[8];
                 tmem_ld_x16(&_acc[0], tmem_w);
                 asm volatile("tcgen05.wait::ld.sync.aligned;");
                 tmem_ld_x16(&_acc[16], tmem_w + 16);
@@ -1008,7 +1008,7 @@ kernel_cake_moe_grouped_gemm_9960bcbb867befa14b14(const __grid_constant__ CUtens
                 __syncwarp();
                 int s_unit = lane % 16;
                 unsigned int s_half = staging_addr + (unsigned int)(epi_warp * 16384);
-                unsigned int _st_out[4];
+                alignas(8) unsigned int _st_out[4];
                 int s_row_0 = lane / 16;
                 asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&_st_out[0])), "=r"(*reinterpret_cast<uint32_t*>(&_st_out[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&_st_out[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&_st_out[(0) + 3]))
@@ -1450,7 +1450,7 @@ kernel_cake_moe_grouped_gemm_9960bcbb867befa14b14(const __grid_constant__ CUtens
                 __syncwarp();
                 int s_unit_0 = lane % 16;
                 unsigned int s_half_0 = staging_addr + (unsigned int)(epi_warp * 16384 + 8192);
-                unsigned int _st_out_0[4];
+                alignas(8) unsigned int _st_out_0[4];
                 int s_row_16 = lane / 16;
                 asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&_st_out_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&_st_out_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&_st_out_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&_st_out_0[(0) + 3]))

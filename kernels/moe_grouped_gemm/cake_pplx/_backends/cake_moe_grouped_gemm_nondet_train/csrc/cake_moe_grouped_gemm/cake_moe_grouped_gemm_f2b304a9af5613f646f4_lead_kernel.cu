@@ -1574,8 +1574,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
             if (warp == 2) {
                 if (num_groups <= 128) {
                     int og_n = num_groups;
-                    int og_m[4];
-                    int og_g[4];
+                    alignas(8) int og_m[4];
+                    alignas(8) int og_g[4];
                     #pragma unroll
                     for (int ok = 0; ok < 4; ok++) {
                         og_m[ok] = -1;
@@ -3918,11 +3918,11 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
 #if CAKE_WGRAD_OUT == 32
-                float _er_f[128];
+                alignas(8) float _er_f[128];
                 int er_rowf = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
 #else
-                unsigned int _er_packed[128];
-                float _er_load[32];
+                alignas(8) unsigned int _er_packed[128];
+                alignas(8) float _er_load[32];
                 int er_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
 #endif  // CAKE_WGRAD_OUT
                 asm volatile(
@@ -7251,8 +7251,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[ar_ri_7])), "f"(_er_f[124]), "f"(_er_f[125]), "f"(_er_f[126]), "f"(_er_f[127]) : "memory");
 #else
                 if (ac_live16 == 1) {
-                    unsigned int _er_old[32];
-                    float _er_aw[2];
+                    alignas(8) unsigned int _er_old[32];
+                    alignas(8) float _er_aw[2];
                     {
                         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + er_out) + 0);
                         _er_old[0 + 0] = _uv4_0.x;
@@ -9550,8 +9550,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     if (n_steps_te > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload[16];
-                        unsigned int _er_tpack[8];
+                        alignas(8) float _er_tload[16];
+                        alignas(8) unsigned int _er_tpack[8];
                         int er_rowt = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t = (int)e_uet * stride_e + row_nt * ldc + col0t;
                         int er_part_t = slot_te * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_tid) * TILE_K;
@@ -9661,8 +9661,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_a + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_a + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old[8];
-                                float _tc_aw[2];
+                                alignas(8) unsigned int _tc_old[8];
+                                alignas(8) float _tc_aw[2];
                                 {
                                     uint4 _uv4_560 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + er_col_a)) + 0);
                                     _tc_old[0 + 0] = _uv4_560.x;
@@ -9925,8 +9925,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 16) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 16) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_1[8];
-                                float _tc_aw_1[2];
+                                alignas(8) unsigned int _tc_old_1[8];
+                                alignas(8) float _tc_aw_1[2];
                                 {
                                     uint4 _uv4_595 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 16))) + 0);
                                     _tc_old_1[0 + 0] = _uv4_595.x;
@@ -10189,8 +10189,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 32) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 32) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_2[8];
-                                float _tc_aw_2[2];
+                                alignas(8) unsigned int _tc_old_2[8];
+                                alignas(8) float _tc_aw_2[2];
                                 {
                                     uint4 _uv4_630 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 32))) + 0);
                                     _tc_old_2[0 + 0] = _uv4_630.x;
@@ -10453,8 +10453,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 48) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 48) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_3[8];
-                                float _tc_aw_3[2];
+                                alignas(8) unsigned int _tc_old_3[8];
+                                alignas(8) float _tc_aw_3[2];
                                 {
                                     uint4 _uv4_665 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 48))) + 0);
                                     _tc_old_3[0 + 0] = _uv4_665.x;
@@ -10717,8 +10717,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 64) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 64) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_4[8];
-                                float _tc_aw_4[2];
+                                alignas(8) unsigned int _tc_old_4[8];
+                                alignas(8) float _tc_aw_4[2];
                                 {
                                     uint4 _uv4_700 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 64))) + 0);
                                     _tc_old_4[0 + 0] = _uv4_700.x;
@@ -10981,8 +10981,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 80) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 80) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_5[8];
-                                float _tc_aw_5[2];
+                                alignas(8) unsigned int _tc_old_5[8];
+                                alignas(8) float _tc_aw_5[2];
                                 {
                                     uint4 _uv4_735 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 80))) + 0);
                                     _tc_old_5[0 + 0] = _uv4_735.x;
@@ -11245,8 +11245,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 96) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 96) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_6[8];
-                                float _tc_aw_6[2];
+                                alignas(8) unsigned int _tc_old_6[8];
+                                alignas(8) float _tc_aw_6[2];
                                 {
                                     uint4 _uv4_770 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 96))) + 0);
                                     _tc_old_6[0 + 0] = _uv4_770.x;
@@ -11509,8 +11509,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 112) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_a + 112) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_7[8];
-                                float _tc_aw_7[2];
+                                alignas(8) unsigned int _tc_old_7[8];
+                                alignas(8) float _tc_aw_7[2];
                                 {
                                     uint4 _uv4_805 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 112))) + 0);
                                     _tc_old_7[0 + 0] = _uv4_805.x;
@@ -11779,8 +11779,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_b + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + er_col_b + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_8[8];
-                                float _tc_aw_8[2];
+                                alignas(8) unsigned int _tc_old_8[8];
+                                alignas(8) float _tc_aw_8[2];
                                 {
                                     uint4 _uv4_840 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + er_col_b)) + 0);
                                     _tc_old_8[0 + 0] = _uv4_840.x;
@@ -12043,8 +12043,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 16) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 16) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_9[8];
-                                float _tc_aw_9[2];
+                                alignas(8) unsigned int _tc_old_9[8];
+                                alignas(8) float _tc_aw_9[2];
                                 {
                                     uint4 _uv4_875 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 16))) + 0);
                                     _tc_old_9[0 + 0] = _uv4_875.x;
@@ -12307,8 +12307,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 32) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 32) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_10[8];
-                                float _tc_aw_10[2];
+                                alignas(8) unsigned int _tc_old_10[8];
+                                alignas(8) float _tc_aw_10[2];
                                 {
                                     uint4 _uv4_910 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 32))) + 0);
                                     _tc_old_10[0 + 0] = _uv4_910.x;
@@ -12571,8 +12571,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 48) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 48) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_11[8];
-                                float _tc_aw_11[2];
+                                alignas(8) unsigned int _tc_old_11[8];
+                                alignas(8) float _tc_aw_11[2];
                                 {
                                     uint4 _uv4_945 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 48))) + 0);
                                     _tc_old_11[0 + 0] = _uv4_945.x;
@@ -12835,8 +12835,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 64) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 64) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_12[8];
-                                float _tc_aw_12[2];
+                                alignas(8) unsigned int _tc_old_12[8];
+                                alignas(8) float _tc_aw_12[2];
                                 {
                                     uint4 _uv4_980 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 64))) + 0);
                                     _tc_old_12[0 + 0] = _uv4_980.x;
@@ -13099,8 +13099,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 80) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 80) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_13[8];
-                                float _tc_aw_13[2];
+                                alignas(8) unsigned int _tc_old_13[8];
+                                alignas(8) float _tc_aw_13[2];
                                 {
                                     uint4 _uv4_1015 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 80))) + 0);
                                     _tc_old_13[0 + 0] = _uv4_1015.x;
@@ -13363,8 +13363,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 96) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 96) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_14[8];
-                                float _tc_aw_14[2];
+                                alignas(8) unsigned int _tc_old_14[8];
+                                alignas(8) float _tc_aw_14[2];
                                 {
                                     uint4 _uv4_1050 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 96))) + 0);
                                     _tc_old_14[0 + 0] = _uv4_1050.x;
@@ -13627,8 +13627,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 112) + 8])), "f"(_er_tload[8]), "f"(_er_tload[9]), "f"(_er_tload[10]), "f"(_er_tload[11]) : "memory");
                                 asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[er_at_t + (er_col_b + 112) + (8 + ldc)])), "f"(_er_tload[12]), "f"(_er_tload[13]), "f"(_er_tload[14]), "f"(_er_tload[15]) : "memory");
 #else
-                                unsigned int _tc_old_15[8];
-                                float _tc_aw_15[2];
+                                alignas(8) unsigned int _tc_old_15[8];
+                                alignas(8) float _tc_aw_15[2];
                                 {
                                     uint4 _uv4_1085 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 112))) + 0);
                                     _tc_old_15[0 + 0] = _uv4_1085.x;
@@ -13827,8 +13827,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 int tl_part = (int)j_u_te * tail_splits * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_warp * 32) * TILE_K;
                                 int tl_out = (int)e_uet * stride_e + (row_nt - lane) * ldc + col0t;
                                 int tf_col = 4 * lane;
-                                float _rf[64];
-                                float _rl[64];
+                                alignas(8) float _rf[64];
+                                alignas(8) float _rl[64];
                                 #pragma unroll
                                 for (int fo_q_0 = 0; fo_q_0 < 64; fo_q_0++) {
                                     _rf[fo_q_0] = 0.0f;
@@ -14295,9 +14295,9 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + epi_half * 128 + 14 * ldc + tf_col])), "f"(_rf[56]), "f"(_rf[57]), "f"(_rf[58]), "f"(_rf[59]) : "memory");
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + epi_half * 128 + 15 * ldc + tf_col])), "f"(_rf[60]), "f"(_rf[61]), "f"(_rf[62]), "f"(_rf[63]) : "memory");
 #else
-                                    unsigned int _rc[32];
-                                    unsigned int _rn[32];
-                                    float _ra[2];
+                                    alignas(8) unsigned int _rc[32];
+                                    alignas(8) unsigned int _rn[32];
+                                    alignas(8) float _ra[2];
                                     {
                                         const uint2* _ivptr_1137 = reinterpret_cast<const uint2*>(reinterpret_cast<unsigned int*>(C + (tl_out + epi_half * 128 + tf_col)) + 0);
                                         uint2 _ivld_1137;
@@ -15534,9 +15534,9 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + epi_half * 128 + 30 * ldc + tf_col])), "f"(_rf[56]), "f"(_rf[57]), "f"(_rf[58]), "f"(_rf[59]) : "memory");
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + epi_half * 128 + 31 * ldc + tf_col])), "f"(_rf[60]), "f"(_rf[61]), "f"(_rf[62]), "f"(_rf[63]) : "memory");
 #else
-                                    unsigned int _rc_1[32];
-                                    unsigned int _rn_1[32];
-                                    float _ra_1[2];
+                                    alignas(8) unsigned int _rc_1[32];
+                                    alignas(8) unsigned int _rn_1[32];
+                                    alignas(8) float _ra_1[2];
                                     {
                                         const uint2* _ivptr_1297 = reinterpret_cast<const uint2*>(reinterpret_cast<unsigned int*>(C + (tl_out + epi_half * 128 + 16 * ldc + tf_col)) + 0);
                                         uint2 _ivld_1297;
@@ -16308,8 +16308,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
 #endif  // CAKE_WGRAD_OUT
                                 }
                                 int tf_col_0 = 4 * lane;
-                                float _rf_0[64];
-                                float _rl_0[64];
+                                alignas(8) float _rf_0[64];
+                                alignas(8) float _rl_0[64];
                                 #pragma unroll
                                 for (int fo_q_2 = 0; fo_q_2 < 64; fo_q_2++) {
                                     _rf_0[fo_q_2] = 0.0f;
@@ -16776,9 +16776,9 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + (epi_half * 128 + 256) + 14 * ldc + tf_col_0])), "f"(_rf_0[56]), "f"(_rf_0[57]), "f"(_rf_0[58]), "f"(_rf_0[59]) : "memory");
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + (epi_half * 128 + 256) + 15 * ldc + tf_col_0])), "f"(_rf_0[60]), "f"(_rf_0[61]), "f"(_rf_0[62]), "f"(_rf_0[63]) : "memory");
 #else
-                                    unsigned int _rc_2[32];
-                                    unsigned int _rn_2[32];
-                                    float _ra_2[2];
+                                    alignas(8) unsigned int _rc_2[32];
+                                    alignas(8) unsigned int _rn_2[32];
+                                    alignas(8) float _ra_2[2];
                                     {
                                         const uint2* _ivptr_1457 = reinterpret_cast<const uint2*>(reinterpret_cast<unsigned int*>(C + (tl_out + (epi_half * 128 + 256) + tf_col_0)) + 0);
                                         uint2 _ivld_1457;
@@ -18015,9 +18015,9 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + (epi_half * 128 + 256) + 30 * ldc + tf_col_0])), "f"(_rf_0[56]), "f"(_rf_0[57]), "f"(_rf_0[58]), "f"(_rf_0[59]) : "memory");
                                     asm volatile("red.global.add.noftz.v4.f32 [%0], {%1, %2, %3, %4};" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + (epi_half * 128 + 256) + 31 * ldc + tf_col_0])), "f"(_rf_0[60]), "f"(_rf_0[61]), "f"(_rf_0[62]), "f"(_rf_0[63]) : "memory");
 #else
-                                    unsigned int _rc_3[32];
-                                    unsigned int _rn_3[32];
-                                    float _ra_3[2];
+                                    alignas(8) unsigned int _rc_3[32];
+                                    alignas(8) unsigned int _rn_3[32];
+                                    alignas(8) float _ra_3[2];
                                     {
                                         const uint2* _ivptr_1617 = reinterpret_cast<const uint2*>(reinterpret_cast<unsigned int*>(C + (tl_out + (epi_half * 128 + 256) + 16 * ldc + tf_col_0)) + 0);
                                         uint2 _ivld_1617;

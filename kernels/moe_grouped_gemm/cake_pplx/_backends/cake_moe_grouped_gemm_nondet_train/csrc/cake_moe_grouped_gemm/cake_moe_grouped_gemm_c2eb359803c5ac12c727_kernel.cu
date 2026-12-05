@@ -1219,8 +1219,8 @@ kernel_cake_moe_grouped_gemm_c2eb359803c5ac12c727(const __grid_constant__ CUtens
                 int row_g = it_row0_1 + (cta_rank & 1) * BLOCK_M + epi_tid;
                 mbarrier_wait(acc_full0_addr, _phase_acc_full0);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                unsigned int _packed_0[128];
-                float _tmem_load_0[32];
+                alignas(8) unsigned int _packed_0[128];
+                alignas(8) float _tmem_load_0[32];
                 int tmem_row = taddr + (unsigned int)((cta_rank & 1) * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"

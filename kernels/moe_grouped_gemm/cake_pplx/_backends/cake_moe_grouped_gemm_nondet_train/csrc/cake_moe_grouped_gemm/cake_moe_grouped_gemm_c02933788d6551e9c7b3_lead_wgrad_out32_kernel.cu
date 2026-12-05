@@ -1642,8 +1642,8 @@ kernel_cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead_wgrad_out32(const __grid_
             if (warp == 2) {
                 if (num_groups <= 128) {
                     int og_n = num_groups;
-                    int og_m[4];
-                    int og_g[4];
+                    alignas(8) int og_m[4];
+                    alignas(8) int og_g[4];
                     #pragma unroll
                     for (int ok = 0; ok < 4; ok++) {
                         og_m[ok] = -1;
@@ -4013,7 +4013,7 @@ kernel_cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead_wgrad_out32(const __grid_
                 ts_e = q_tke;
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                float _er_f[128];
+                alignas(8) float _er_f[128];
                 int er_rowf = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -4077,7 +4077,7 @@ kernel_cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead_wgrad_out32(const __grid_
                     float am_h1 = ((am_o == 1) ? _er_f[2] : _er_f[1]);
                     asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %3, 0; @p_ red.global.add.noftz.v2.f32 [%0], {%1, %2}; }" :: "l"(reinterpret_cast<uint64_t>(&C[am_row + am_o])), "f"(am_h0), "f"(am_h1), "r"((unsigned int)((am_a + am_o & 3) == 2)) : "memory");
                     int am_q = 4 - am_a & 3;
-                    float _am_v[4];
+                    alignas(8) float _am_v[4];
                     float am_x01_0 = (((am_q & 1) == 1) ? _er_f[1] : _er_f[0]);
                     float am_x23_0 = (((am_q & 1) == 1) ? _er_f[3] : _er_f[2]);
                     _am_v[0] = (((am_q & 2) == 2) ? am_x23_0 : am_x01_0);
@@ -5844,7 +5844,7 @@ kernel_cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead_wgrad_out32(const __grid_
                     float am_h1_1 = ((am_o_1 == 1) ? _er_f[2] : _er_f[1]);
                     asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %3, 0; @p_ red.global.add.noftz.v2.f32 [%0], {%1, %2}; }" :: "l"(reinterpret_cast<uint64_t>(&C[am_row_1 + am_o_1])), "f"(am_h0_1), "f"(am_h1_1), "r"((unsigned int)((am_a_1 + am_o_1 & 3) == 2)) : "memory");
                     int am_q_1 = 4 - am_a_1 & 3;
-                    float _am_v_1[4];
+                    alignas(8) float _am_v_1[4];
                     float am_x01_4 = (((am_q_1 & 1) == 1) ? _er_f[1] : _er_f[0]);
                     float am_x23_4 = (((am_q_1 & 1) == 1) ? _er_f[3] : _er_f[2]);
                     _am_v_1[0] = (((am_q_1 & 2) == 2) ? am_x23_4 : am_x01_4);
@@ -7627,8 +7627,8 @@ kernel_cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead_wgrad_out32(const __grid_
                     if (n_steps_te > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload[16];
-                        unsigned int _er_tpack[8];
+                        alignas(8) float _er_tload[16];
+                        alignas(8) unsigned int _er_tpack[8];
                         int er_rowt = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t = (int)e_uet * stride_e + row_nt * ldc + col0t;
                         int er_part_t = slot_te * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_tid) * TILE_K;
@@ -8501,8 +8501,8 @@ kernel_cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead_wgrad_out32(const __grid_
                                 int tl_part = (int)j_u_te * tail_splits * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_warp * 32) * TILE_K;
                                 int tl_out = (int)e_uet * stride_e + (row_nt - lane) * ldc + col0t;
                                 int tf_col = 4 * lane;
-                                float _rf[64];
-                                float _rl[64];
+                                alignas(8) float _rf[64];
+                                alignas(8) float _rl[64];
                                 #pragma unroll
                                 for (int fo_q_0 = 0; fo_q_0 < 64; fo_q_0++) {
                                     _rf[fo_q_0] = 0.0f;
@@ -9146,8 +9146,8 @@ kernel_cake_moe_grouped_gemm_c02933788d6551e9c7b3_lead_wgrad_out32(const __grid_
                                     asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ red.global.add.noftz.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&C[tl_out + epi_half * 128 + 31 * ldc + tf_col + 3])), "f"(_rf[63]), "r"((unsigned int)((rm_m_77 & 1) == 1)) : "memory");
                                 }
                                 int tf_col_0 = 4 * lane;
-                                float _rf_0[64];
-                                float _rl_0[64];
+                                alignas(8) float _rf_0[64];
+                                alignas(8) float _rl_0[64];
                                 #pragma unroll
                                 for (int fo_q_2 = 0; fo_q_2 < 64; fo_q_2++) {
                                     _rf_0[fo_q_2] = 0.0f;

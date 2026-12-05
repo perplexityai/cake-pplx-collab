@@ -716,10 +716,10 @@ kernel_cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead(const __grid_constant__ C
                     #pragma unroll 1
                     for (int s_chunk = 0; s_chunk < (it_end_2 - it_row0_2 + 15) / 16; s_chunk++) {
                         int tmem_s = taddr + (unsigned int)(lane_s << 16) + epi_stage * (unsigned int)BLOCK_N + (unsigned int)(s_chunk * 16);
-                        float _acc_s[16];
+                        alignas(8) float _acc_s[16];
                         tmem_ld_x16(&_acc_s[0], tmem_s);
                         asm volatile("tcgen05.wait::ld.sync.aligned;");
-                        unsigned int _pk_s[8];
+                        alignas(8) unsigned int _pk_s[8];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_acc_s[_lp*2 + 0], _acc_s[_lp*2+1 + 0]));
@@ -798,11 +798,11 @@ kernel_cake_moe_grouped_gemm_202c025cfd7c9d75c8e4_lead(const __grid_constant__ C
                     #pragma unroll
                     for (int n_chunk = 0; n_chunk < BLOCK_N / EPI_CHUNK; n_chunk++) {
                         int tmem_t = taddr + (unsigned int)(lane_s << 16) + epi_stage * (unsigned int)BLOCK_N + (unsigned int)(n_chunk * EPI_CHUNK);
-                        float _acc_t[16];
+                        alignas(8) float _acc_t[16];
                         tmem_ld_x16(&_acc_t[0], tmem_t);
                         asm volatile("tcgen05.wait::ld.sync.aligned;");
                         if (row_t < it_end_2) {
-                            unsigned int _pk_t[8];
+                            alignas(8) unsigned int _pk_t[8];
                             #pragma unroll
                             for (int _lp = 0; _lp < 1; _lp++) {
                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_acc_t[_lp*2 + 0], _acc_t[_lp*2+1 + 0]));

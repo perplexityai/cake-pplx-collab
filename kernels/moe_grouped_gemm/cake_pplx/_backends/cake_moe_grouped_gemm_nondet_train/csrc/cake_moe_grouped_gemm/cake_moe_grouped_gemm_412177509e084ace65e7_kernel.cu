@@ -1114,8 +1114,8 @@ kernel_cake_moe_grouped_gemm_412177509e084ace65e7(const __grid_constant__ CUtens
                 int col0 = (int)k_block_e * TILE_K;
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                unsigned int _er_packed[128];
-                float _er_load[32];
+                alignas(8) unsigned int _er_packed[128];
+                alignas(8) float _er_load[32];
                 int er_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 int er_out = (int)e_ue * stride_e + row_n * ldc + col0 + epi_half * 128;
                 asm volatile(
@@ -1821,8 +1821,8 @@ kernel_cake_moe_grouped_gemm_412177509e084ace65e7(const __grid_constant__ CUtens
                 _phase_mainloop_done ^= 1;
                 int ac_live16 = 1;
                 if (ac_live16 == 1) {
-                    unsigned int _er_old[32];
-                    float _er_aw[2];
+                    alignas(8) unsigned int _er_old[32];
+                    alignas(8) float _er_aw[2];
                     {
                         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + er_out) + 0);
                         _er_old[0 + 0] = _uv4_0.x;
@@ -4121,7 +4121,7 @@ kernel_cake_moe_grouped_gemm_412177509e084ace65e7(const __grid_constant__ CUtens
                 if (n_steps_eh > 0) {
                     mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                     asm volatile("tcgen05.fence::after_thread_sync;");
-                    float _eh_f[128];
+                    alignas(8) float _eh_f[128];
                     int eh_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -4159,9 +4159,9 @@ kernel_cake_moe_grouped_gemm_412177509e084ace65e7(const __grid_constant__ CUtens
                     _phase_mainloop_done ^= 1;
                     if (whole_eh == 1) {
                         int eh_out = (int)e_ueh * stride_e + ((int)n_block_eh * BLOCK_N + cta_rank * BLOCK_M + epi_tid) * ldc + (int)k_block_eh * BLOCK_N + epi_half * 128;
-                        unsigned int _eh_p[8];
-                        unsigned int _eh_old[8];
-                        float _eh_aw[2];
+                        alignas(8) unsigned int _eh_p[8];
+                        alignas(8) unsigned int _eh_old[8];
+                        alignas(8) float _eh_aw[2];
                         if (ac_live_h == 1) {
                             #pragma unroll
                             for (int _lp = 0; _lp < 1; _lp++) {

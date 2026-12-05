@@ -1547,8 +1547,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                 int col0 = (int)k_block_e * TILE_K;
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
-                unsigned int _er_packed[128];
-                float _er_load[32];
+                alignas(8) unsigned int _er_packed[128];
+                alignas(8) float _er_load[32];
                 int er_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 int er_out = (int)e_ue * stride_e + row_n * ldc + col0 + epi_half * 128;
                 asm volatile(
@@ -2254,8 +2254,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                 _phase_mainloop_done ^= 1;
                 int ac_live16 = 1;
                 if (ac_live16 == 1) {
-                    unsigned int _er_old[32];
-                    float _er_aw[2];
+                    alignas(8) unsigned int _er_old[32];
+                    alignas(8) float _er_aw[2];
                     {
                         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + er_out) + 0);
                         _er_old[0 + 0] = _uv4_0.x;
@@ -4546,8 +4546,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                     if (n_steps_te > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload[16];
-                        unsigned int _er_tpack[8];
+                        alignas(8) float _er_tload[16];
+                        alignas(8) unsigned int _er_tpack[8];
                         int er_rowt = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t = (int)e_uet * stride_e + row_nt * ldc + col0t;
                         int er_part_t = slot_te * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_tid) * TILE_K;
@@ -4597,8 +4597,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old[8];
-                                float _tc_aw[2];
+                                alignas(8) unsigned int _tc_old[8];
+                                alignas(8) float _tc_aw[2];
                                 {
                                     uint4 _uv4_560 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + er_col_a)) + 0);
                                     _tc_old[0 + 0] = _uv4_560.x;
@@ -4803,8 +4803,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_1[8];
-                                float _tc_aw_1[2];
+                                alignas(8) unsigned int _tc_old_1[8];
+                                alignas(8) float _tc_aw_1[2];
                                 {
                                     uint4 _uv4_595 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 16))) + 0);
                                     _tc_old_1[0 + 0] = _uv4_595.x;
@@ -5009,8 +5009,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_2[8];
-                                float _tc_aw_2[2];
+                                alignas(8) unsigned int _tc_old_2[8];
+                                alignas(8) float _tc_aw_2[2];
                                 {
                                     uint4 _uv4_630 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 32))) + 0);
                                     _tc_old_2[0 + 0] = _uv4_630.x;
@@ -5215,8 +5215,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_3[8];
-                                float _tc_aw_3[2];
+                                alignas(8) unsigned int _tc_old_3[8];
+                                alignas(8) float _tc_aw_3[2];
                                 {
                                     uint4 _uv4_665 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 48))) + 0);
                                     _tc_old_3[0 + 0] = _uv4_665.x;
@@ -5421,8 +5421,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_4[8];
-                                float _tc_aw_4[2];
+                                alignas(8) unsigned int _tc_old_4[8];
+                                alignas(8) float _tc_aw_4[2];
                                 {
                                     uint4 _uv4_700 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 64))) + 0);
                                     _tc_old_4[0 + 0] = _uv4_700.x;
@@ -5627,8 +5627,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_5[8];
-                                float _tc_aw_5[2];
+                                alignas(8) unsigned int _tc_old_5[8];
+                                alignas(8) float _tc_aw_5[2];
                                 {
                                     uint4 _uv4_735 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 80))) + 0);
                                     _tc_old_5[0 + 0] = _uv4_735.x;
@@ -5833,8 +5833,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_6[8];
-                                float _tc_aw_6[2];
+                                alignas(8) unsigned int _tc_old_6[8];
+                                alignas(8) float _tc_aw_6[2];
                                 {
                                     uint4 _uv4_770 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 96))) + 0);
                                     _tc_old_6[0 + 0] = _uv4_770.x;
@@ -6039,8 +6039,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_7[8];
-                                float _tc_aw_7[2];
+                                alignas(8) unsigned int _tc_old_7[8];
+                                alignas(8) float _tc_aw_7[2];
                                 {
                                     uint4 _uv4_805 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_a + 112))) + 0);
                                     _tc_old_7[0 + 0] = _uv4_805.x;
@@ -6251,8 +6251,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_8[8];
-                                float _tc_aw_8[2];
+                                alignas(8) unsigned int _tc_old_8[8];
+                                alignas(8) float _tc_aw_8[2];
                                 {
                                     uint4 _uv4_840 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + er_col_b)) + 0);
                                     _tc_old_8[0 + 0] = _uv4_840.x;
@@ -6457,8 +6457,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_9[8];
-                                float _tc_aw_9[2];
+                                alignas(8) unsigned int _tc_old_9[8];
+                                alignas(8) float _tc_aw_9[2];
                                 {
                                     uint4 _uv4_875 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 16))) + 0);
                                     _tc_old_9[0 + 0] = _uv4_875.x;
@@ -6663,8 +6663,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_10[8];
-                                float _tc_aw_10[2];
+                                alignas(8) unsigned int _tc_old_10[8];
+                                alignas(8) float _tc_aw_10[2];
                                 {
                                     uint4 _uv4_910 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 32))) + 0);
                                     _tc_old_10[0 + 0] = _uv4_910.x;
@@ -6869,8 +6869,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_11[8];
-                                float _tc_aw_11[2];
+                                alignas(8) unsigned int _tc_old_11[8];
+                                alignas(8) float _tc_aw_11[2];
                                 {
                                     uint4 _uv4_945 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 48))) + 0);
                                     _tc_old_11[0 + 0] = _uv4_945.x;
@@ -7075,8 +7075,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_12[8];
-                                float _tc_aw_12[2];
+                                alignas(8) unsigned int _tc_old_12[8];
+                                alignas(8) float _tc_aw_12[2];
                                 {
                                     uint4 _uv4_980 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 64))) + 0);
                                     _tc_old_12[0 + 0] = _uv4_980.x;
@@ -7281,8 +7281,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_13[8];
-                                float _tc_aw_13[2];
+                                alignas(8) unsigned int _tc_old_13[8];
+                                alignas(8) float _tc_aw_13[2];
                                 {
                                     uint4 _uv4_1015 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 80))) + 0);
                                     _tc_old_13[0 + 0] = _uv4_1015.x;
@@ -7487,8 +7487,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_14[8];
-                                float _tc_aw_14[2];
+                                alignas(8) unsigned int _tc_old_14[8];
+                                alignas(8) float _tc_aw_14[2];
                                 {
                                     uint4 _uv4_1050 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 96))) + 0);
                                     _tc_old_14[0 + 0] = _uv4_1050.x;
@@ -7693,8 +7693,8 @@ kernel_cake_moe_grouped_gemm_bcd90000cc752d22a392_lead(const __grid_constant__ C
                                 _er_tpack[_lp + 7] = *(uint32_t*)&_bf2;
                             }
                             if (ac_live_t == 1) {
-                                unsigned int _tc_old_15[8];
-                                float _tc_aw_15[2];
+                                alignas(8) unsigned int _tc_old_15[8];
+                                alignas(8) float _tc_aw_15[2];
                                 {
                                     uint4 _uv4_1085 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(C + (er_out_t + (er_col_b + 112))) + 0);
                                     _tc_old_15[0 + 0] = _uv4_1085.x;
