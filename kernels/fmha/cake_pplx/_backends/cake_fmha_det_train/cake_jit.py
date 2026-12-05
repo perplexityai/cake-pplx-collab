@@ -100,7 +100,8 @@ The planes route (head dimension 128, no mask, a key length that is a
 multiple of 256): :func:`planes_variant` gives a call inside a box of
 ``DD_S_REGION`` or a piece of ``DD_REGION`` for its architecture the variant
 ``(128, False, True, "planes", S, W)``, and the backend reads it before
-:func:`fused_record`.  It
+:func:`fused_record`; a call whose ``(B * H, Sq, Skv)`` is in ``DD_EXCLUDED``
+takes the route of :func:`fused_record` instead.  It
 runs three launches.  ``bwd_pre_dqplanes`` makes ``LSE * log2(e)`` and
 ``dPsum`` and clears the ``ARRIVE_WORDS`` arrival words of each query tile in
 ``dQ_arrive``.  The 2-CTA main kernel's planes build
@@ -1198,7 +1199,8 @@ DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": (136, 128), "sm_103a": 
 # Architecture -> the pieces of the planes region, or None (no piece): each ``(bh_lo, bh_hi, sq_lo, sq_hi, skv_lo,
 # skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``, measured on GB200 (``sm_100a``), GB300 (``sm_103a``)
 # and VR200 (``sm_107a``); a call inside a piece takes the S of :func:`planes_split` (a box of ``DD_S_REGION`` is read
-# first).  The pieces may overlap, and their order does not change the route.
+# first), and a call whose ``(B * H, Sq, Skv)`` is in ``DD_EXCLUDED`` takes no planes route.  The pieces may overlap,
+# and their order does not change the route.
 DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
     "sm_100a": (
         (1, 16, 128, 512, 8192, 16384),
@@ -1365,6 +1367,21 @@ DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | No
         (8, 7, 7, 16384, 16384, 2048, 2048),
     ),
 }
+# Architecture -> the sizes ``(B * H, Sq, Skv)`` inside a piece of ``DD_REGION`` whose calls take the route of
+# :func:`fused_record` instead of the planes route, or None (no size): each was faster on its longest-walk-first
+# record than on the planes route in every paired round, with CUDA graphs and eager, measured on VR200 (``sm_107a``)
+# as one batch of ``B * H`` heads.  A call of such a size takes that route in any batch split of its heads, as every
+# planes and one-launch table reads ``B * H``; a call of another size keeps its route.  No box of ``DD_S_REGION``
+# holds them.
+DD_EXCLUDED: dict[str, tuple[tuple[int, int, int], ...] | None] = {
+    "sm_100a": None,
+    "sm_103a": None,
+    "sm_107a": (
+        (3, 8192, 4096),
+        (4, 8192, 3072),
+        (8, 4096, 1792),
+    ),
+}
 # The ``q_split`` values of the planes route's main kernel beyond 1, the largest first.
 PLANES_SPLITS = (8, 4, 2)
 
@@ -1393,10 +1410,10 @@ def planes_variant(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal:
     takes the planes route, or None: the call then takes the route of :func:`fused_record` and :func:`variant`.  A
     call takes the route when ``D == 128``, it has no mask, ``Sq`` is a multiple of 128 and ``Skv`` of 256, its planes
     hold at most ``DD_WORKSPACE_CAP`` bytes (``2 * B * H * Sq * Skv``) and ``(B * H, Sq, Skv)`` is inside a box of
-    ``DD_S_REGION[arch]`` (S is the box's) or inside a piece of ``DD_REGION[arch]`` (S is :func:`planes_split`); the
-    boxes are read first, and a table that is None holds no call.  W, the columns of a fold slice of the postprocess,
-    is 16 for a call of one query tile (``Sq <= 128``), else 32.  Reads the shapes and the architecture only, never
-    the SM count."""
+    ``DD_S_REGION[arch]`` (S is the box's) or, ``(B * H, Sq, Skv)`` not in ``DD_EXCLUDED[arch]``, inside a piece of
+    ``DD_REGION[arch]`` (S is :func:`planes_split`); the boxes are read first, and a table that is None holds no
+    call.  W, the columns of a fold slice of the postprocess, is 16 for a call of one query tile (``Sq <= 128``),
+    else 32.  Reads the shapes and the architecture only, never the SM count."""
     if D != 128 or causal or Sq % BLOCK or Skv % (2 * BLOCK) or 2 * B * H * Sq * Skv > DD_WORKSPACE_CAP:
         return None
     count = B * H
@@ -1405,7 +1422,7 @@ def planes_variant(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal:
         if bh_lo <= count <= bh_hi and sq_lo <= Sq <= sq_hi and skv_lo <= Skv <= skv_hi:
             return (128, False, True, "planes", split, width)
     region = DD_REGION.get(arch)
-    if region is None:
+    if region is None or (count, Sq, Skv) in (DD_EXCLUDED.get(arch) or ()):
         return None
     for bh_lo, bh_hi, sq_lo, sq_hi, skv_lo, skv_hi in region:
         if bh_lo <= count <= bh_hi and sq_lo <= Sq <= sq_hi and skv_lo <= Skv <= skv_hi:

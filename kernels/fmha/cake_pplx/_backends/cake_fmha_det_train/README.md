@@ -143,8 +143,10 @@ A head-dimension 128 call without the mask, with a key length that is a
 multiple of 256, takes the planes route when `cake_jit.planes_variant` places
 `(B * H, Sq, Skv)` inside a box of `DD_S_REGION[arch]` or a piece of
 `DD_REGION[arch]` and its dQ planes fit `DD_WORKSPACE_CAP` (below); the boxes
-are read first.  The boxes and pieces are measured on GB200 (`sm_100a`),
-GB300 (`sm_103a`) and VR200 (`sm_107a`).  The variant
+are read first.  A call whose `(B * H, Sq, Skv)` is in `DD_EXCLUDED[arch]`
+takes the route of `cake_jit.fused_record` instead (its longest-walk-first
+record, measured faster there).  The boxes and pieces are measured on GB200
+(`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`).  The variant
 `(128, False, True, "planes", S, W)` runs three kernels through its host
 sequence only (no stage launcher):
 

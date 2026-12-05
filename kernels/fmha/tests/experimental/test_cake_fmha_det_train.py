@@ -1559,6 +1559,17 @@ SHIPPED_DD_S_REGION = {
         (8, 7, 7, 16384, 16384, 2048, 2048),
     ),
 }
+# The sizes ``(B * H, Sq, Skv)`` that the planes route leaves for the route of ``fused_record``: ``DD_EXCLUDED`` must
+# be these.
+SHIPPED_DD_EXCLUDED = {
+    "sm_100a": None,
+    "sm_103a": None,
+    "sm_107a": (
+        (3, 8192, 4096),
+        (4, 8192, 3072),
+        (8, 4096, 1792),
+    ),
+}
 
 # Calls measured on GB300 (sm_103a) that take the planes route, and the q_split S and fold slice width W the route
 # gives each: (B, H, Sq, Skv, S, W).
@@ -2653,8 +2664,8 @@ PLANES_SPLIT_EDGES: tuple[tuple[str, int, int, int, int, int], ...] = (
 
 def _planes_rule(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> tuple | None:
     """The planes variant of a call by the route's rule, spelled here on its own over the shipped tables, or None: the
-    S of the box that holds the call (two boxes that hold it have the same S), else inside a piece the S of the CTA
-    caps."""
+    S of the box that holds the call (two boxes that hold it have the same S), else inside a piece, for a call not
+    excluded, the S of the CTA caps."""
     planes = 2 * B * H * Sq * Skv  # the bytes of dq_part
     pieces = SHIPPED_DD_REGION[arch]
     if D != 128 or causal or Sq % 128 or Skv % 256 or planes > 512 * 2**20:
@@ -2666,6 +2677,8 @@ def _planes_rule(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
     assert len(boxes) <= 1, (arch, B, H, Sq, Skv, boxes)
     if boxes:
         return (128, False, True, "planes", boxes.pop(), width)
+    if (B * H, Sq, Skv) in (SHIPPED_DD_EXCLUDED[arch] or ()):
+        return None
     if pieces is None or not any(a <= B * H <= b and c <= Sq <= d and e <= Skv <= f for a, b, c, d, e, f in pieces):
         return None
     cap = SHIPPED_DD_CTAS[arch][0 if planes <= 64 * 2**20 else 1]
@@ -2675,12 +2688,12 @@ def _planes_rule(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
 
 @pytest.mark.cpu_only
 def test_the_planes_rule() -> None:
-    """``DD_S_REGION``, ``DD_REGION`` and ``DD_CTAS`` are the shipped tables, ``DD_WORKSPACE_CAP`` is 512 MiB and
-    ``DD_SMALL`` 64 MiB, and ``planes_variant`` follows the route's rule (``_planes_rule``) on a grid of calls on both
-    sides of every bound, on each architecture, at both head dimensions and masks, and on every call of the planes
-    lists of each architecture.  Each variant it gives is a key of ``RECORD_OF``; each architecture routes calls, and
-    the grid takes all five variants on each."""
-    assert cake_jit.DD_S_REGION == SHIPPED_DD_S_REGION
+    """``DD_S_REGION``, ``DD_EXCLUDED``, ``DD_REGION`` and ``DD_CTAS`` are the shipped tables, ``DD_WORKSPACE_CAP`` is
+    512 MiB and ``DD_SMALL`` 64 MiB, and ``planes_variant`` follows the route's rule (``_planes_rule``) on a grid of
+    calls on both sides of every bound, on each architecture, at both head dimensions and masks, and on every call of
+    the planes lists of each architecture.  Each variant it gives is a key of ``RECORD_OF``; each architecture routes
+    calls, and the grid takes all five variants on each."""
+    assert cake_jit.DD_S_REGION == SHIPPED_DD_S_REGION and cake_jit.DD_EXCLUDED == SHIPPED_DD_EXCLUDED
     assert cake_jit.DD_REGION == SHIPPED_DD_REGION and cake_jit.DD_CTAS == SHIPPED_DD_CTAS
     assert cake_jit.DD_WORKSPACE_CAP == 2**29 and cake_jit.DD_SMALL == 64 * 2**20
     heads = (
@@ -2735,14 +2748,16 @@ def test_the_planes_rule() -> None:
 @pytest.mark.cpu_only
 @pytest.mark.parametrize("arch", ARCHES)
 def test_the_planes_route_of_a_measured_call(arch, monkeypatch) -> None:
-    """Without the boxes of ``DD_S_REGION`` (the pieces of ``DD_REGION`` alone), on each architecture
-    ``planes_variant`` gives each call of its measured list (``SM100A_PLANES`` measured on GB200, ``SM103A_PLANES`` on
-    GB300, ``SM107A_PLANES`` on VR200) and of its edge list (the inner side of bounds of its region) the planes variant
-    of its ``q_split`` S and fold slice width W, ``planes_split`` gives its S, and no call of its not-planes list
-    (measured calls where the planes route is not faster, and calls next to the bounds of its region) takes the route.
-    The measured calls take all five variants on each architecture.  With the boxes, a box may hold such a call (the S
-    of a later measurement): ``test_the_planes_rule`` checks the route of every listed call with the boxes."""
+    """Without the boxes of ``DD_S_REGION`` and the sizes of ``DD_EXCLUDED`` (the pieces of ``DD_REGION`` alone), on
+    each architecture ``planes_variant`` gives each call of its measured list (``SM100A_PLANES`` measured on GB200,
+    ``SM103A_PLANES`` on GB300, ``SM107A_PLANES`` on VR200) and of its edge list (the inner side of bounds of its
+    region) the planes variant of its ``q_split`` S and fold slice width W, ``planes_split`` gives its S, and no call
+    of its not-planes list (measured calls where the planes route is not faster, and calls next to the bounds of its
+    region) takes the route.  The measured calls take all five variants on each architecture.  With the shipped
+    tables, a box or ``DD_EXCLUDED`` may hold such a call (a later measurement): ``test_the_planes_rule`` checks the
+    route of every listed call with them."""
     monkeypatch.setitem(cake_jit.DD_S_REGION, arch, None)
+    monkeypatch.setitem(cake_jit.DD_EXCLUDED, arch, None)
     planes, edges, not_planes = PLANES_CALLS[arch]
     for B, H, Sq, Skv, split, width in planes + edges:
         got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
@@ -3509,12 +3524,9 @@ S_KEEP_PLANES: dict[str, tuple[tuple[int, int, int, int, int, int], ...]] = {
         (1, 2, 16384, 2304, 4, 32),  # measured: no S faster; planes faster than the longest-walk-first record
         (1, 2, 16384, 3072, 2, 32),  # measured: no S faster; planes faster than the longest-walk-first record
         (1, 2, 16384, 4096, 2, 32),  # measured: no S faster; planes faster than the longest-walk-first record
-        (1, 3, 8192, 4096, 1, 32),  # measured: no S faster
         (1, 4, 8192, 1792, 2, 32),  # measured: no S faster; planes faster than the longest-walk-first record
         (1, 4, 8192, 2048, 2, 32),  # measured: no S faster; planes faster than the longest-walk-first record
         (1, 4, 8192, 2304, 2, 32),  # measured: no S faster; planes faster than the longest-walk-first record
-        (1, 4, 8192, 3072, 1, 32),  # measured: no S faster
-        (1, 8, 4096, 1792, 1, 32),  # measured: no S faster
         (1, 8, 512, 4096, 1, 32),  # measured: no S faster; planes faster than the longest-walk-first record
         (1, 4, 512, 8192, 1, 32),  # measured: no S faster
         (1, 7, 8192, 3840, 1, 32),  # measured: no S faster
@@ -3784,6 +3796,56 @@ def test_the_planes_boxes_at_their_bounds(arch) -> None:
     assert count > 0
 
 
+# Calls of the q_split measurement on the planes route that a longest-walk-first piece holds too, where the
+# longest-walk-first record was faster than the planes route in every paired round, with CUDA graphs and eager: the
+# sizes of ``DD_EXCLUDED``, measured as one batch of ``B * H`` heads, each on its longest-walk-first record: (arch, B,
+# H, Sq, Skv).
+LPT_OVER_PLANES: tuple[tuple[str, int, int, int, int], ...] = (
+    ("sm_107a", 1, 3, 8192, 4096),
+    ("sm_107a", 1, 4, 8192, 3072),
+    ("sm_107a", 1, 8, 4096, 1792),
+)
+
+
+@pytest.mark.cpu_only
+def test_the_excluded_calls_take_their_longest_walk_first_record(monkeypatch) -> None:
+    """``DD_EXCLUDED`` holds exactly the sizes ``(B * H, Sq, Skv)`` of ``LPT_OVER_PLANES``.  Each call of such a size,
+    as one batch of ``B * H`` heads, as ``B * H`` batches of one head and in every other batch split of its heads,
+    takes no planes route, and ``fused_record`` gives it ``bwd_fused_lpt``.  With ``DD_EXCLUDED`` None each takes the
+    planes variant of ``planes_split`` (its route of 0.2.1), and no other call of the planes lists, of the q_split
+    measurement or next to these calls (one head, one query tile or one key pair more or less, as one batch and as
+    batches of one head) changes its planes route."""
+    assert {(arch, *size) for arch, sizes in cake_jit.DD_EXCLUDED.items() for size in sizes or ()} == {
+        (arch, B * H, Sq, Skv) for arch, B, H, Sq, Skv in LPT_OVER_PLANES
+    }
+    excluded, calls = set(), set()
+    for arch, B, H, Sq, Skv in LPT_OVER_PLANES:
+        count = B * H
+        forms = [(b, count // b) for b in range(1, count + 1) if count % b == 0]
+        assert (1, count) in forms and (count, 1) in forms, forms
+        for b, h in forms:
+            assert cake_jit.planes_variant(arch, b, h, Sq, Skv, 128, False) is None, (arch, b, h, Sq, Skv)
+            assert cake_jit.fused_record(arch, b, h, Sq, Skv, 128, False) == "bwd_fused_lpt", (arch, b, h, Sq, Skv)
+            excluded.add((arch, b, h, Sq, Skv))
+        for dh, dq, dk in ((0, 0, 0), (-1, 0, 0), (1, 0, 0), (0, -128, 0), (0, 128, 0), (0, 0, -256), (0, 0, 256)):
+            calls.add((arch, 1, count + dh, Sq + dq, Skv + dk))
+            calls.add((arch, count + dh, 1, Sq + dq, Skv + dk))
+    calls |= excluded
+    for arch in ARCHES:
+        planes, edges, not_planes = PLANES_CALLS[arch]
+        calls |= {(arch, B, H, Sq, Skv) for B, H, Sq, Skv, *_ in planes + edges + S_FASTER[arch] + S_KEEP_PLANES[arch]}
+        calls |= {(arch, B, H, Sq, Skv) for B, H, Sq, Skv, *_ in not_planes + S_KEEP_OTHER[arch]}
+    shipped = {call: cake_jit.planes_variant(*call, 128, False) for call in calls}
+    for arch in ARCHES:
+        monkeypatch.setitem(cake_jit.DD_EXCLUDED, arch, None)
+    changed = {call for call, got in shipped.items() if cake_jit.planes_variant(*call, 128, False) != got}
+    assert changed == excluded, changed
+    for arch, B, H, Sq, Skv in excluded:
+        split = cake_jit.planes_split(arch, B, H, Sq, Skv)
+        got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
+        assert got == (128, False, True, "planes", split, 32), (arch, B, H, Sq, Skv, got)
+
+
 def _meta_backward(monkeypatch, arch: str, B: int, H: int, Sq: int, Skv: int) -> tuple:
     """The backward of a head-dimension 128 call without the mask of these sizes on ``arch``, with meta tensors for the
     operands (no device): the operand checks give the sizes and the scale ``128 ** -0.5``, ``device_arch`` gives
@@ -3803,15 +3865,15 @@ def _meta_backward(monkeypatch, arch: str, B: int, H: int, Sq: int, Skv: int) ->
 @pytest.mark.parametrize("arch", ARCHES)
 def test_the_backward_takes_the_planes_route_first(arch, monkeypatch) -> None:
     """On each architecture the backward gives each measured call of its planes list (``SM100A_PLANES``,
-    ``SM103A_PLANES``, ``SM107A_PLANES``; without the boxes of ``DD_S_REGION``) and of ``S_FASTER[arch]`` (with the
-    boxes) to ``run`` of the host sequence of its planes variant, with the nine tensors, the scale and the FP32 ``scale
-    * log2(e)``, before it reads the one-launch route: also the calls that ``fused_record`` gives a one-launch record
-    (``bwd_fused`` and ``bwd_fused_lpt`` among them).  It neither reads ``fused_record`` nor launches a one-launch
-    kernel, and it never reads the SM count: with ``device_sms`` reading 148, 152 and 212 the plan is the same.  Meta
-    tensors stand for the operands."""
-    planes = [(call, None) for call in PLANES_CALLS[arch][0]]
-    planes += [(call, cake_jit.DD_S_REGION[arch]) for call in S_FASTER[arch]]
-    fused = {cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) for (B, H, Sq, Skv, _, _), _ in planes}
+    ``SM103A_PLANES``, ``SM107A_PLANES``; without the boxes of ``DD_S_REGION`` and the sizes of ``DD_EXCLUDED``) and
+    of ``S_FASTER[arch]`` (with them) to ``run`` of the host sequence of its planes variant, with the nine tensors, the
+    scale and the FP32 ``scale * log2(e)``, before it reads the one-launch route: also the calls that ``fused_record``
+    gives a one-launch record (``bwd_fused`` and ``bwd_fused_lpt`` among them).  It neither reads ``fused_record`` nor
+    launches a one-launch kernel, and it never reads the SM count: with ``device_sms`` reading 148, 152 and 212 the
+    plan is the same.  Meta tensors stand for the operands."""
+    planes = [(call, None, None) for call in PLANES_CALLS[arch][0]]
+    planes += [(call, cake_jit.DD_S_REGION[arch], cake_jit.DD_EXCLUDED[arch]) for call in S_FASTER[arch]]
+    fused = {cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) for (B, H, Sq, Skv, _, _), *_ in planes}
     assert {"bwd_fused", "bwd_fused_lpt"} <= fused, (arch, fused)
     read, looked, runs = [], [], []
     monkeypatch.setattr(cake_jit, "fused_record", lambda *args: read.append(("fused_record", args)))
@@ -3826,8 +3888,9 @@ def test_the_backward_takes_the_planes_route_first(arch, monkeypatch) -> None:
     monkeypatch.setattr(cake_backend, "_sequence", sequence)
     scale = 128**-0.5
     scalars = (scale, cake_backend._fp32(scale * cake_backend.LOG2_E))
-    for (B, H, Sq, Skv, split, width), boxes in planes:
+    for (B, H, Sq, Skv, split, width), boxes, excluded in planes:
         monkeypatch.setitem(cake_jit.DD_S_REGION, arch, boxes)
+        monkeypatch.setitem(cake_jit.DD_EXCLUDED, arch, excluded)
         plans = []
         for sms in SM_COUNTS:
             monkeypatch.setattr(cake_backend, "device_sms", lambda index, sms=sms: read.append(("device_sms", sms)))
