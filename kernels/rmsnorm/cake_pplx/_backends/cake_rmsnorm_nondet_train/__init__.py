@@ -43,8 +43,12 @@ entry point takes a ``deterministic`` keyword (passing one raises Python's
 ``RuntimeError`` naming the deterministic package's backward (the autograd
 function's backward, when it runs, names ``cake_rmsnorm_det``), or, with
 ``warn_only=True``, warns once and runs this package's backward; the forward,
-the workspace helpers, the route helper and the support query do not consult
-the setting.  The stable, ``@cake_api``-decorated entry points and the
+the workspace helpers, the route helper and the support query never alert.
+Where a call allocates an output or a host copy, it reads the setting (and,
+while it is on, ``torch.utils.deterministic.fill_uninitialized_memory``) for
+one purpose: to skip PyTorch's NaN fill of that new memory while it asks for
+one.  The kernels write every element, so no launch and no bit changes.  The
+stable, ``@cake_api``-decorated entry points and the
 full user-facing documentation live in
 :mod:`cake_pplx.cake_rmsnorm_nondet_train`; import that module.
 
@@ -182,6 +186,92 @@ def _validate_tensor(
         raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
 
 
+# PyTorch's deterministic-mode query, bound once at import: the binding
+# ``torch.are_deterministic_algorithms_enabled`` returns (that function where
+# PyTorch has no such binding).  Where a call allocates an output or a host
+# copy, it calls this first, then, only while the mode is on,
+# :func:`_fills_new_memory`.
+_deterministic_mode = getattr(
+    torch._C,
+    "_get_deterministic_algorithms",
+    torch.are_deterministic_algorithms_enabled,
+)
+
+
+def _fills_new_memory() -> bool:
+    """While deterministic mode is on (:data:`_deterministic_mode`), whether
+    ``torch.empty`` fills the memory of a new tensor:
+    ``torch.utils.deterministic.fill_uninitialized_memory`` (on by default;
+    PyTorch then writes NaN into every new tensor before returning it).  Where
+    a call allocates an output or a host copy, it asks
+    ``_deterministic_mode() and _fills_new_memory()``, only to choose how:
+    when true, the tensor is an :func:`_unfilled` tensor; otherwise the
+    allocation is the one of 0.3.19.  A zeroed buffer is always 0.3.19's
+    ``torch.zeros``.  The launches, the bits and the messages of a call do not
+    depend on it.
+    The backward's alert (:func:`_check_deterministic_algorithms`) and the
+    buffer of a backward given no workspace (:func:`_uninitialized`) read
+    the deterministic setting on their own, as in 0.3.19."""
+
+    return bool(torch.utils.deterministic.fill_uninitialized_memory)
+
+
+# ``torch._C._dynamo.guards._empty_strided_cuda(size, stride, dtype)``: the
+# binding PyTorch's compiled code allocates its CUDA buffers with.  Its tensor
+# comes from ATen's ``at::detail::empty_strided_cuda`` on the current device:
+# the caching allocator's memory on the current stream (inside a CUDA Graph
+# capture from the graph's pool), as ``torch.empty`` takes it, without the
+# dispatcher and without the fill.  None where PyTorch has no such binding.
+_EMPTY_STRIDED_CUDA = getattr(
+    getattr(getattr(torch._C, "_dynamo", None), "guards", None),
+    "_empty_strided_cuda",
+    None,
+)
+# The index of the current CUDA device (the binding ``torch.cuda.current_device``
+# returns, or that function where PyTorch has no such binding).
+_CURRENT_DEVICE = getattr(torch._C, "_cuda_getDevice", torch.cuda.current_device)
+
+
+def _unfilled(
+    shape: tuple[int, ...], dtype: torch.dtype, device: torch.device
+) -> torch.Tensor:
+    """A new contiguous ``shape`` tensor whose memory no kernel fills.
+    On the current CUDA device it is a tensor of :data:`_EMPTY_STRIDED_CUDA`
+    with contiguous strides: the memory ``torch.empty`` takes (the caching
+    allocator's, on the current stream; inside a CUDA Graph capture from the
+    graph's pool) without the fill.  On another device, or where PyTorch has
+    no such binding, it is an empty tensor set (``Tensor.set_``) to itself
+    with ``shape``, which grows its own 0-byte storage to exactly its bytes
+    from the same allocator.  Neither path fills memory, whatever the
+    deterministic settings; the empty tensor's fill has no element to write.
+    Every tensor made here is written in full before it is read: an output by
+    the launch (the kernels store every element), a copy by the copy that
+    makes it."""
+
+    if device.type == "cuda" and _EMPTY_STRIDED_CUDA is not None:
+        index = device.index
+        if index is None or index == _CURRENT_DEVICE():
+            if len(shape) == 2:
+                strides = (max(shape[1], 1), 1)
+            else:
+                strides, step = [], 1
+                for size in reversed(shape):
+                    strides.append(step)
+                    step *= max(size, 1)
+                strides = tuple(reversed(strides))
+            return _EMPTY_STRIDED_CUDA(tuple(shape), strides, dtype)
+    tensor = torch.empty(0, dtype=dtype, device=device)
+    return tensor.set_(tensor, 0, shape)
+
+
+def _unfilled_copy(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """A contiguous copy of ``tensor`` as ``dtype`` in an :func:`_unfilled`
+    tensor: the copy kernel of ``Tensor.contiguous`` / ``Tensor.clone`` /
+    ``Tensor.to`` without the fill before it."""
+
+    return _unfilled(tuple(tensor.shape), dtype, tensor.device).copy_(tensor)
+
+
 def _row_view(
     tensor: torch.Tensor, name: str, *, copy: bool = False
 ) -> tuple[torch.Tensor, tuple[int, ...]]:
@@ -222,6 +312,8 @@ def _row_view(
         for outer, inner in zip(dims, dims[1:], strict=False)
     )
     if not collapsible and copy:
+        if _deterministic_mode() and _fills_new_memory():
+            return _unfilled_copy(tensor, tensor.dtype).view(rows, hidden), lead
         return tensor.contiguous().view(rows, hidden), lead
     if not collapsible:
         raise ValueError(
@@ -277,6 +369,11 @@ def _rows_view(
 def _materialize(tensor: torch.Tensor, alignment: int) -> torch.Tensor:
     """A contiguous copy whose storage satisfies ``alignment`` (fresh allocations are 256-byte aligned)."""
 
+    if _deterministic_mode() and _fills_new_memory():
+        out = tensor if tensor.is_contiguous() else _unfilled_copy(tensor, tensor.dtype)
+        if out.data_ptr() % alignment:
+            out = _unfilled_copy(out, out.dtype)
+        return out
     out = tensor.contiguous()
     if out.data_ptr() % alignment:
         out = out.clone(memory_format=torch.contiguous_format)
@@ -466,12 +563,16 @@ def _output_buffer(
     reads), otherwise into a temporary that is copied back into the caller's
     view after the launch.  ``lead`` (an N-D call) is the leading shape the
     caller's buffer and the returned tensor have in place of the ``shape[0]``
-    rows of the kernel buffer.
+    rows of the kernel buffer.  A buffer the call makes is an :func:`_unfilled`
+    tensor while deterministic mode fills new memory, else ``torch.empty``.
     """
 
     user_shape = shape if lead is None else (*lead, *shape[1:])
     if tensor is None:
-        kernel = torch.empty(shape, dtype=dtype, device=device)
+        if _deterministic_mode() and _fills_new_memory():
+            kernel = _unfilled(shape, dtype, device)
+        else:
+            kernel = torch.empty(shape, dtype=dtype, device=device)
         return kernel, (kernel if lead is None else kernel.view(user_shape)), None
     _validate_tensor(tensor, name, shape=user_shape, device=device, dtype=dtype)
     numel = tensor.numel()
@@ -483,6 +584,8 @@ def _output_buffer(
             first, first + numel * tensor.element_size(), reads
         ):
             return (tensor if lead is None else tensor.reshape(shape)), tensor, None
+    if _deterministic_mode() and _fills_new_memory():
+        return _unfilled(shape, dtype, device), tensor, tensor
     return torch.empty(shape, dtype=dtype, device=device), tensor, tensor
 
 
@@ -1522,11 +1625,22 @@ def _forward(
         _read_ranges(x, residual, w, rows=rows, hidden=hidden) if caller_buffers else ()
     )
     # An output the caller does not give, of a [T, H] call, is the
-    # ``torch.empty`` ``_output_buffer`` makes for it.
+    # ``torch.empty`` ``_output_buffer`` makes for it (an :func:`_unfilled`
+    # tensor while ``torch.empty`` would fill it).  The settings are read
+    # only when the call makes such an output.
+    unfilled = (
+        nd is None
+        and (out is None or rstd is None or (has_residual and residual_out is None))
+        and _deterministic_mode()
+        and _fills_new_memory()
+    )
     if out is None and nd is None:
-        out = y_result = torch.empty(
-            (rows, hidden), dtype=torch.bfloat16, device=device
-        )
+        if unfilled:
+            out = y_result = _unfilled((rows, hidden), torch.bfloat16, device)
+        else:
+            out = y_result = torch.empty(
+                (rows, hidden), dtype=torch.bfloat16, device=device
+            )
         out_user = None
     else:
         out, y_result, out_user = _output_buffer(
@@ -1540,7 +1654,12 @@ def _forward(
             reads=reads,
         )
     if rstd is None and nd is None:
-        rstd = rstd_result = torch.empty((rows,), dtype=torch.float32, device=device)
+        if unfilled:
+            rstd = rstd_result = _unfilled((rows,), torch.float32, device)
+        else:
+            rstd = rstd_result = torch.empty(
+                (rows,), dtype=torch.float32, device=device
+            )
         rstd_user = None
     else:
         rstd, rstd_result, rstd_user = _output_buffer(
@@ -1557,9 +1676,14 @@ def _forward(
     results: tuple[torch.Tensor, ...] = (y_result, rstd_result)
     if has_residual:
         if residual_out is None and nd is None:
-            residual_out = h_new_result = torch.empty(
-                (rows, hidden), dtype=torch.bfloat16, device=device
-            )
+            if unfilled:
+                residual_out = h_new_result = _unfilled(
+                    (rows, hidden), torch.bfloat16, device
+                )
+            else:
+                residual_out = h_new_result = torch.empty(
+                    (rows, hidden), dtype=torch.bfloat16, device=device
+                )
         else:
             residual_out, h_new_result, residual_out_user = _output_buffer(
                 residual_out,
@@ -1620,8 +1744,11 @@ def cake_rmsnorm_nondet_train_forward(
 
     This package's forward programs: the deterministic package's programs
     rendered here (the forward has no cross-row reduction, so its outputs are
-    bitwise reproducible).  ``torch.use_deterministic_algorithms`` does not
-    affect the forward.
+    bitwise reproducible).  ``torch.use_deterministic_algorithms`` changes
+    neither its launches nor its outputs: with it on (and
+    ``torch.utils.deterministic.fill_uninitialized_memory``, its default) the
+    outputs skip PyTorch's NaN fill of new memory, as the kernels write every
+    element.
 
     Parameters
     ----------
@@ -1739,11 +1866,21 @@ def _backward(
     ):
         raise _route_error("bwd", hidden, has_residual, w, arch)
     # An output the caller does not give (``dx`` of a [T, H] call) is the
-    # ``torch.empty`` ``_output_buffer`` makes for it.
+    # ``torch.empty`` ``_output_buffer`` makes for it (an :func:`_unfilled`
+    # tensor while ``torch.empty`` would fill it).  The settings are read
+    # only when the call makes such an output.
+    unfilled = (
+        ((dx is None and nd is None) or dw is None)
+        and _deterministic_mode()
+        and _fills_new_memory()
+    )
     if dx is None and nd is None:
-        dx = dx_result = torch.empty(
-            (rows, hidden), dtype=torch.bfloat16, device=device
-        )
+        if unfilled:
+            dx = dx_result = _unfilled((rows, hidden), torch.bfloat16, device)
+        else:
+            dx = dx_result = torch.empty(
+                (rows, hidden), dtype=torch.bfloat16, device=device
+            )
         dx_user = None
     else:
         dx, dx_result, dx_user = _output_buffer(
@@ -1756,7 +1893,10 @@ def _backward(
             lead=nd,
         )
     if dw is None:
-        dw = dw_result = torch.empty((hidden,), dtype=torch.float32, device=device)
+        if unfilled:
+            dw = dw_result = _unfilled((hidden,), torch.float32, device)
+        else:
+            dw = dw_result = torch.empty((hidden,), dtype=torch.float32, device=device)
         dw_user = None
     else:
         dw, dw_result, dw_user = _output_buffer(
@@ -1978,7 +2118,7 @@ class CakeRMSNormNondetFunction(torch.autograd.Function):
     runs this package's kernels in both directions (the deterministic
     package's is
     :class:`cake_pplx.cake_rmsnorm_det_train.CakeRMSNormDetFunction`).  The
-    forward does not consult ``torch.use_deterministic_algorithms``; the
+    forward never alerts under ``torch.use_deterministic_algorithms``; the
     backward does when it runs, as :func:`cake_rmsnorm_nondet_train_backward`
     does (``RuntimeError`` naming
     :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det`; with
@@ -2008,9 +2148,22 @@ class CakeRMSNormNondetFunction(torch.autograd.Function):
         normalized, w, rstd = ctx.saved_tensors
         grad_h = None
         if ctx.has_residual and grad_rest and grad_rest[0] is not None:
-            grad_h = grad_rest[0].to(torch.bfloat16)
+            if (
+                grad_rest[0].dtype != torch.bfloat16
+                and _deterministic_mode()
+                and _fills_new_memory()
+            ):
+                grad_h = _unfilled_copy(grad_rest[0], torch.bfloat16)
+            else:
+                grad_h = grad_rest[0].to(torch.bfloat16)
         if grad_y is None:
             grad_y = torch.zeros_like(normalized)
+        if (
+            grad_y.dtype != torch.bfloat16
+            and _deterministic_mode()
+            and _fills_new_memory()
+        ):
+            grad_y = _unfilled_copy(grad_y, torch.bfloat16)
         dx, dw = _backward(
             grad_y.to(torch.bfloat16),
             normalized,
@@ -2021,6 +2174,8 @@ class CakeRMSNormNondetFunction(torch.autograd.Function):
             dx=None,
             dw=None,
         )
+        if w.dtype != torch.float32 and _deterministic_mode() and _fills_new_memory():
+            dw = _unfilled_copy(dw, w.dtype)
         dw = dw if w.dtype == torch.float32 else dw.to(w.dtype)
         return dx, dw, None, (dx if ctx.has_residual else None)
 
@@ -2060,7 +2215,7 @@ def cake_rmsnorm_nondet(
     reproducible (some token-count windows sum it over the CTAs in a
     scheduling-dependent order); the deterministic package's autograd entry
     point is :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det`.  The
-    forward does not consult ``torch.use_deterministic_algorithms``; while it
+    forward never alerts under ``torch.use_deterministic_algorithms``; while it
     is ``True`` the backward raises ``RuntimeError`` naming that entry point
     when it runs, or, with ``warn_only=True``, warns once and runs this
     package's backward.
