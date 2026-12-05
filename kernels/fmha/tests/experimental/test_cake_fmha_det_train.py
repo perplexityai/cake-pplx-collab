@@ -702,7 +702,6 @@ SM103A_LPT: tuple[tuple[int, int, int, int, int, bool, str | None], ...] = (
 # the shipped route on in every paired round, with CUDA graphs and eager, and that a piece holds: each takes
 # ``FUSED_LPT_OF[(D, causal)]``.  (B, H, Sq, Skv, D, causal).
 SM100A_LPT: tuple[tuple[int, int, int, int, int, bool], ...] = (
-    (1, 1, 4096, 4096, 128, True),  # 64 CTAs
     (1, 1, 8192, 8192, 128, True),  # 128 CTAs
     (1, 2, 8192, 8192, 128, True),  # 256 CTAs
     (1, 4, 4096, 4096, 128, True),  # 256 CTAs
@@ -759,7 +758,6 @@ SM100A_LPT: tuple[tuple[int, int, int, int, int, bool], ...] = (
     (1, 16, 512, 16384, 64, False),  # 2112 CTAs, outside the region
     (1, 1, 2048, 16384, 128, False),  # 144 CTAs
     (1, 1, 4096, 16384, 128, False),  # 160 CTAs
-    (1, 2, 1024, 16384, 128, False),  # 272 CTAs
     (1, 2, 2048, 16384, 128, False),  # 288 CTAs
     (1, 4, 1024, 8192, 128, False),  # 288 CTAs
     (1, 4, 2048, 4096, 128, False),  # 192 CTAs
@@ -777,8 +775,10 @@ SM100A_LPT: tuple[tuple[int, int, int, int, int, bool], ...] = (
     (1, 128, 512, 128, 128, False),  # 640 CTAs
 )
 # The other calls of that measurement and the record each takes: measured slower, without a reading, or measured faster
-# but in no piece (a piece holding it would hold a slower call).  (B, H, Sq, Skv, D, causal, record).
+# but in no piece: a piece holding it would hold a slower call, or the call ran slower than with 0.2.0 when the two
+# packages were timed on the same GPU.  (B, H, Sq, Skv, D, causal, record).
 SM100A_NOT_LPT: tuple[tuple[int, int, int, int, int, bool, str | None], ...] = (
+    (1, 1, 4096, 4096, 128, True, "bwd_fused_causal"),  # 64 CTAs, measured faster, in no piece: slower than 0.2.0
     (1, 3, 4096, 4096, 128, True, "bwd_fused_causal"),  # 192 CTAs, measured faster, in no piece
     (1, 4, 3072, 3072, 128, True, "bwd_fused_causal"),  # 192 CTAs, measured faster, in no piece
     (1, 6, 2048, 2048, 128, True, "bwd_fused_causal"),  # 192 CTAs, measured faster, in no piece
@@ -819,6 +819,7 @@ SM100A_NOT_LPT: tuple[tuple[int, int, int, int, int, bool, str | None], ...] = (
     (1, 4, 2048, 2048, 64, True, "bwd_fused_hd64_causal"),  # 128 CTAs, measured slower
     (1, 6, 1024, 1024, 64, True, "bwd_fused_hd64_causal"),  # 96 CTAs, measured slower
     (1, 8, 1024, 1024, 64, True, "bwd_fused_hd64_causal"),  # 128 CTAs, measured slower
+    (1, 2, 1024, 16384, 128, False, "bwd_fused"),  # 272 CTAs, measured faster, in no piece: slower than 0.2.0
     (1, 4, 8192, 256, 128, False, "bwd_fused"),  # 264 CTAs, measured faster, in no piece
     (1, 4, 8192, 512, 128, False, "bwd_fused"),  # 272 CTAs, measured faster, in no piece
     (1, 8, 4096, 256, 128, False, "bwd_fused"),  # 272 CTAs, measured faster, in no piece
@@ -932,8 +933,6 @@ SM100A_LPT_EDGES: tuple[tuple[int, int, int, int, int, bool, str | None], ...] =
     (1, 8, 2048, 2048, 128, True, "bwd_fused_causal_lpt"),  # 256 CTAs; piece 0: least_sq, inside
     (1, 16, 1024, 1024, 128, True, "bwd_fused_causal"),  # 256 CTAs; piece 0: least_sq, outside
     (1, 2, 4096, 4096, 128, True, "bwd_fused_causal"),  # 128 CTAs; piece 1: least_sq, outside
-    (1, 1, 4096, 4096, 128, True, "bwd_fused_causal_lpt"),  # 64 CTAs; piece 2: least_ctas, inside
-    (1, 2, 2048, 2048, 128, True, "bwd_fused_causal"),  # 64 CTAs; piece 2: least_sq, outside
     (1, 2, 8192, 8192, 64, True, "bwd_fused_hd64_causal_lpt"),  # 256 CTAs; piece 0: least_ctas, inside
     (1, 1, 8192, 8192, 64, True, "bwd_fused_hd64_causal"),  # 128 CTAs; piece 0: least_ctas, outside
     (1, 3, 8192, 8192, 64, True, None),  # 384 CTAs; piece 0: most_ctas, outside, outside the region
@@ -949,8 +948,7 @@ SM100A_LPT_EDGES: tuple[tuple[int, int, int, int, int, bool, str | None], ...] =
     (1, 16, 256, 2048, 128, False, "bwd_fused_lpt"),  # 288 CTAs; piece 1: least_ctas, inside
     (1, 15, 256, 2048, 128, False, "bwd_fused"),  # 270 CTAs; piece 1: least_ctas, outside
     (1, 17, 256, 2048, 128, False, "bwd_fused"),  # 306 CTAs; piece 1: most_ctas, outside
-    (1, 16, 128, 2048, 128, False, "bwd_fused"),  # 272 CTAs; piece 1: least_sq, outside
-    (1, 16, 256, 1920, 128, False, "bwd_fused"),  # 272 CTAs; piece 1: skv_per_sq, outside
+    (1, 18, 256, 1792, 128, False, "bwd_fused"),  # 288 CTAs; piece 1: skv_per_sq, outside
     (1, 58, 512, 128, 128, False, "bwd_fused_lpt"),  # 290 CTAs; piece 2: least_ctas, inside
     (1, 57, 512, 128, 128, False, "bwd_fused"),  # 285 CTAs; piece 2: least_ctas, outside
     (1, 128, 512, 128, 128, False, "bwd_fused_lpt"),  # 640 CTAs; piece 2: most_ctas, inside
@@ -981,7 +979,6 @@ SM107A_LPT: tuple[tuple[int, int, int, int, int, bool], ...] = (
     (1, 6, 4096, 4096, 128, True),  # 384 CTAs
     (1, 8, 3072, 3072, 128, True),  # 384 CTAs
     (1, 8, 4096, 4096, 128, True),  # 512 CTAs
-    (1, 1, 4096, 4096, 64, True),  # 64 CTAs
     (1, 2, 6144, 6144, 64, True),  # 192 CTAs
     (1, 3, 4096, 4096, 64, True),  # 192 CTAs
     (1, 3, 6144, 6144, 64, True),  # 288 CTAs
@@ -1026,7 +1023,8 @@ SM107A_LPT: tuple[tuple[int, int, int, int, int, bool], ...] = (
     (1, 16, 4096, 1024, 128, False),  # 640 CTAs
 )
 # The other calls of that measurement and the record each takes: measured slower, without a reading, or measured faster
-# but in no piece (a piece holding it would hold a slower call).  (B, H, Sq, Skv, D, causal, record).
+# but in no piece: a piece holding it would hold a slower call, or the call ran slower than with 0.2.0 when the two
+# packages were timed on the same GPU.  (B, H, Sq, Skv, D, causal, record).
 SM107A_NOT_LPT: tuple[tuple[int, int, int, int, int, bool, str | None], ...] = (
     (1, 3, 4096, 4096, 128, True, "bwd_fused_causal"),  # 192 CTAs, measured faster, in no piece
     (1, 4, 3072, 3072, 128, True, "bwd_fused_causal"),  # 192 CTAs, measured faster, in no piece
@@ -1052,6 +1050,7 @@ SM107A_NOT_LPT: tuple[tuple[int, int, int, int, int, bool, str | None], ...] = (
     (1, 6, 1024, 1024, 128, True, "bwd_fused_causal"),  # 96 CTAs, measured slower
     (1, 6, 2048, 2048, 128, True, "bwd_fused_causal"),  # 192 CTAs, measured slower
     (1, 8, 1024, 1024, 128, True, "bwd_fused_causal"),  # 128 CTAs, measured slower
+    (1, 1, 4096, 4096, 64, True, "bwd_fused_hd64_causal"),  # 64 CTAs, measured faster, in no piece: slower than 0.2.0
     (1, 4, 4096, 4096, 64, True, "bwd_fused_hd64_causal"),  # 256 CTAs, measured faster, in no piece
     (1, 8, 2048, 2048, 64, True, "bwd_fused_hd64_causal"),  # 256 CTAs, measured faster, in no piece
     (1, 1, 1024, 1024, 64, True, "bwd_fused_hd64_causal"),  # 16 CTAs, measured slower
@@ -1209,9 +1208,6 @@ SM107A_LPT_EDGES: tuple[tuple[int, int, int, int, int, bool, str | None], ...] =
     (1, 1, 6144, 6144, 64, True, "bwd_fused_hd64_causal"),  # 96 CTAs; piece 1: least_ctas, outside
     (1, 3, 4096, 4096, 64, True, "bwd_fused_hd64_causal_lpt"),  # 192 CTAs; piece 1: least_sq, inside
     (1, 4, 3072, 3072, 64, True, "bwd_fused_hd64_causal"),  # 192 CTAs; piece 1: least_sq, outside
-    (1, 1, 4096, 4096, 64, True, "bwd_fused_hd64_causal_lpt"),  # 64 CTAs; piece 2: least_ctas, inside
-    (1, 2, 4096, 4096, 64, True, "bwd_fused_hd64_causal"),  # 128 CTAs; piece 2: most_ctas, outside
-    (1, 2, 2048, 2048, 64, True, "bwd_fused_hd64_causal"),  # 64 CTAs; piece 2: least_sq, outside
     (1, 12, 2048, 1024, 128, False, "bwd_fused_lpt"),  # 288 CTAs; piece 0: least_ctas, inside
     (1, 11, 2048, 1024, 128, False, "bwd_fused"),  # 264 CTAs; piece 0: least_ctas, outside
     (1, 16, 2048, 1024, 128, False, "bwd_fused_lpt"),  # 384 CTAs; piece 0: most_ctas, inside
@@ -3192,12 +3188,12 @@ SHIPPED_PARAMS = [
     pytest.param(64, True, Case(1, 24, 1024), "bwd_fused_hd64_causal_lpt", "sm_103a", id="d64_causal-lpt-384ctas"),
     pytest.param(64, False, Case(1, 4, 128, 8192), "bwd_fused_hd64_k3v2_lpt", "sm_100a", id="gb200-d64-out-260ctas"),
     pytest.param(128, False, Case(1, 16, 1024, 256), "bwd_fused_lpt", "sm_100a", id="gb200-d128-160ctas"),
-    pytest.param(128, True, Case(1, 1, 4096), "bwd_fused_causal_lpt", "sm_100a", id="gb200-d128_causal-64ctas"),
+    pytest.param(128, True, Case(1, 8, 2048), "bwd_fused_causal_lpt", "sm_100a", id="gb200-d128_causal-256ctas"),
     pytest.param(64, True, Case(1, 8, 2048), "bwd_fused_hd64_causal_lpt", "sm_100a", id="gb200-d64_causal-256ctas"),
     pytest.param(64, False, Case(1, 8, 128, 13568), "bwd_fused_hd64_k3v2_lpt", "sm_107a", id="vr200-d64-out-856ctas"),
     pytest.param(128, False, Case(1, 16, 256, 2048), "bwd_fused_lpt", "sm_107a", id="vr200-d128-288ctas"),
     pytest.param(128, True, Case(1, 6, 3072), "bwd_fused_causal_lpt", "sm_107a", id="vr200-d128_causal-288ctas"),
-    pytest.param(64, True, Case(1, 1, 4096), "bwd_fused_hd64_causal_lpt", "sm_107a", id="vr200-d64_causal-64ctas"),
+    pytest.param(64, True, Case(1, 3, 4096), "bwd_fused_hd64_causal_lpt", "sm_107a", id="vr200-d64_causal-192ctas"),
 ]
 # For the SM-count test: a call outside the one-launch region inside a ``FUSED_LPT_BEYOND`` piece of each
 # architecture and a call inside a ``FUSED_LPT_REGION`` piece.
