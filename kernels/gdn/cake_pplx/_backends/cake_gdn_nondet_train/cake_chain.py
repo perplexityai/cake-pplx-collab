@@ -2158,6 +2158,21 @@ TC_PLAN_STEP = {"sm_100a": (2.35, 2.44), "sm_103a": (2.17, 2.25)}
 # tables.  An architecture not listed keeps the warm-up price and every candidate; every other table of this package
 # (``tc_plan_pricing`` without ``dht``) keeps the warm-up price too.
 TC_PLAN_PRESCAN = {"sm_100a": (10.0, 2.95, 1.55), "sm_103a": (25.0, 2.5, 1.55)}
+# The devices and layouts (arch, SMs, H, HV, chunks per sequence in the caller's order) whose final-state gradient's
+# table takes the warm-up price in place of ``TC_PLAN_PRESCAN``, keeping its one-round admission (:func:`tc_plan_pricing`
+# with ``warmup``).  Listed: H = 8, HV = 24 over 11000 / 12000 / 9768 tokens (172 / 188 / 153 chunks), where that price
+# gives the split table of 128-chunk pieces (two per sequence; the segment maps, the stitch and the vtape walk) in place
+# of the serial table of ``TC_PLAN_PRESCAN``.  Measured on B200 and GB300 on that layout with a final-state gradient,
+# FP32 beta and the state kept: that table was faster on every measured row, the backward, the forward + backward and
+# the checkpointed step, eager and in a CUDA graph, under fast-decay, initial-training and slow gates, and the backward
+# under four more regimes up to every pre-scan running its exact form (B200 166-359 us, GB300 154-320 us); of the
+# pinned piece lengths 16, 32, 64 and 128 the backward in a CUDA graph was fastest at 128.  GB200 plans that table as
+# GB300 does (the same SM count; not timed).  R200 runs its own split table (``CHAIN_PLAN``) and is not listed; neither
+# is any other layout of that head shape (not timed).
+DHT_WARMUP_FORMS = frozenset(
+    (arch, sm_count, 8, 24, (172, 188, 153))
+    for arch, sm_count in (("sm_100a", 148), ("sm_103a", 152), ("sm_100a", 152))
+)
 
 
 def tc_plan_thresholds(arch: str) -> tuple[float, float]:
@@ -2236,6 +2251,7 @@ def _tc_plan_memo(
     _min_saving: float,
     prescan: tuple[float, float, float] | None = None,
     stitch_first: bool = False,
+    one_round: bool = False,
 ) -> dict:
     rec: dict[str, Any] = {
         "arch": arch,
@@ -2271,8 +2287,12 @@ def _tc_plan_memo(
     cands = [_tc_table_price(chunks, num_v_heads, 0, *price)]
     for seg_len in range(MIN_SEGMENT_CHUNKS, min(cap, max(chunks) - 1) + 1):
         cand = _tc_table_price(chunks, num_v_heads, seg_len, *price)
-        if prescan is not None and cand["segment_len"] and cand["ctas"] > sm_count:
-            continue  # TC_PLAN_PRESCAN: a split table runs its dhu_tc2 CTAs in one round
+        if (
+            (prescan is not None or one_round)
+            and cand["segment_len"]
+            and cand["ctas"] > sm_count
+        ):
+            continue  # TC_PLAN_PRESCAN, DHT_WARMUP_FORMS: a split table runs its dhu_tc2 CTAs in one round
         cands.append(cand)
     best = min(cands, key=lambda c: (c["T"], -c["segment_len"]))
     rec.update(plan_T=plan_t, best=best, saving=plan_t - best["T"])
@@ -2286,13 +2306,21 @@ def _tc_plan_memo(
 
 
 def tc_plan_pricing(
-    chunks, num_v_heads: int, device_index: int, plan: ScanPlan, *, dht: bool = False
+    chunks,
+    num_v_heads: int,
+    device_index: int,
+    plan: ScanPlan,
+    *,
+    dht: bool = False,
+    warmup: bool = False,
 ) -> dict:
     """The adjoint table priced for ``dhu_tc2`` against the planner's ``plan`` for a host layout of ``chunks`` (chunks
     per sequence); ``select`` is the answer and ``segment_len`` the table (0: serial).  See above.  ``dht``: the table
-    of a backward whose final state receives a gradient (:func:`dht_plans`), priced with ``TC_PLAN_PRESCAN``."""
+    of a backward whose final state receives a gradient (:func:`dht_plans`), priced with ``TC_PLAN_PRESCAN``, or with
+    ``warmup`` (a layout of ``DHT_WARMUP_FORMS``) with the warm-up price and the one-round admission."""
     arch = cake_backend.device_arch(int(device_index))
     gain, min_saving = tc_plan_thresholds(arch)
+    prescan = None if warmup else TC_PLAN_PRESCAN.get(arch)
     return dict(
         _tc_plan_memo(
             tuple(int(c) for c in chunks),
@@ -2303,7 +2331,7 @@ def tc_plan_pricing(
             arch,
             gain,
             min_saving,
-            *((TC_PLAN_PRESCAN.get(arch), True) if dht else ()),
+            *((prescan, True, warmup) if dht else ()),
         )  # fmt: skip
     )
 
@@ -6824,9 +6852,10 @@ def _host_plans(
 # ``PV_DHT_FORMS``: such a call (a group outside ``PV_VN32_GROUPS``) on a host-built table also takes the deterministic
 # package's adjoint table and form of its layout (:func:`_dht_form`): the table of :func:`dht_plans` (the planner's,
 # the serial-scan rule's adjoint plan, the table priced for dhu_tc2 with the pre-scan price of ``TC_PLAN_PRESCAN`` and
-# its one-round admission, the deeper tables of ``CHAIN_PLAN``, and the forms the two-stream rule keeps), its serial
-# tcgen05 scan or its split pass 2 on the tcgen05 scan after the segment maps of :func:`split_map_stage` (or the fused
-# pre-scan where that rule keeps it) and the stitch; this package's two-stream groups of that table
+# its one-round admission, the deeper tables of ``CHAIN_PLAN``, and the forms the two-stream rule keeps; a layout
+# of ``DHT_WARMUP_FORMS`` takes the warm-up price there, where this package leaves the deterministic package's table),
+# its serial tcgen05 scan or its split pass 2 on the tcgen05 scan after the segment maps of :func:`split_map_stage`
+# (or the fused pre-scan where that rule keeps it) and the stitch; this package's two-stream groups of that table
 # (:func:`sequence_groups`, the one-round groups of ``ONE_ROUND_TAIL_DEVICES`` too), the vtape walk and this package's
 # tails.  Plan pins and a ``dhu_scan`` pin act on that table as they act in the deterministic package.  A layout
 # whose table there would not run the tcgen05 walk (a register scan, or a split the pv_tf32 split route cannot take,
@@ -7110,10 +7139,10 @@ def _priced_plans(
     device_index: int,
     options: ChainOptions,
 ) -> tuple[tuple[ScanPlan, ScanPlan], bool]:
-    """``plans`` with the adjoint table priced for ``dhu_tc2`` (``TC_PLAN``, with ``TC_PLAN_PRESCAN``) and the deeper
-    split tables of ``CHAIN_PLAN``, and whether the adjoint table runs on ``dhu_tc2`` for that pricing
-    (``ChunkMeta.bwd_tc``); plan pins (and a ``dhu_scan`` pin) keep the planner's tables; a table kept by
-    :func:`_two_stream_kept` keeps its form."""
+    """``plans`` with the adjoint table priced for ``dhu_tc2`` (``TC_PLAN``, with ``TC_PLAN_PRESCAN``, or the warm-up
+    price for a layout of ``DHT_WARMUP_FORMS``) and the deeper split tables of ``CHAIN_PLAN``, and whether the
+    adjoint table runs on ``dhu_tc2`` for that pricing (``ChunkMeta.bwd_tc``); plan pins (and a ``dhu_scan`` pin) keep
+    the planner's tables; a table kept by :func:`_two_stream_kept` keeps its form."""
     if not TC_PLAN or options.pins != (None, None) or options.dhu_scan is not None:
         return plans, False
     index = int(device_index)
@@ -7121,7 +7150,11 @@ def _priced_plans(
     bwd_tc = False
     kept = _two_stream_kept(chunks, plans[1], num_heads, num_v_heads, index, options)
     if not kept:
-        priced = tc_plan_pricing(chunks, int(num_v_heads), index, plans[1], dht=True)
+        arch, sms = cake_backend.device_arch(index), int(_device_props(index)[0])
+        warmup = (arch, sms, num_heads, int(num_v_heads), chunks) in DHT_WARMUP_FORMS
+        priced = tc_plan_pricing(
+            chunks, int(num_v_heads), index, plans[1], dht=True, warmup=warmup
+        )
         if priced["select"]:
             plans, bwd_tc = (
                 (plans[0], ScanPlan(SDT_CONFIG, priced["segment_len"])),
@@ -7160,8 +7193,9 @@ def dht_plans(
     final state receives a gradient under ``PV_DHT_FORMS``, and whether the adjoint table runs on ``dhu_tc2`` for its
     pricing: the planner's tables, the serial-scan rule's adjoint plan (``num_heads``, the key heads; ``None``: no
     value-head group), then the tables priced for the tcgen05 chains (:func:`_priced_plans`); plan pins (and a
-    ``dhu_scan`` pin) keep the planner's tables.  The adjoint table is the deterministic package's for the layout (its
-    forward table is not read).  Host work only."""
+    ``dhu_scan`` pin) keep the planner's tables.  The adjoint table is the deterministic package's for the layout,
+    except on a layout of ``DHT_WARMUP_FORMS``, priced with this package's warm-up price (its forward table is not
+    read).  Host work only."""
     options = options or ChainOptions()
     seq_lens = tuple(int(n) for n in seq_lens)
     index = int(device_index)
@@ -7187,8 +7221,8 @@ def _dht_meta(
         return meta
     index = int(index)
     key = (meta.seq_lens, int(num_heads), int(num_v_heads), index, options, TC_PLAN, tuple(sorted(CHAIN_PLAN)),
-           SERIAL_SCAN_ARCHS, tuple(sorted(TC_PLAN_PRESCAN.items())), SPLIT_R_FORM,
-           tuple(sorted(ONE_ROUND_TAIL_DEVICES.items())))  # fmt: skip
+           SERIAL_SCAN_ARCHS, tuple(sorted(TC_PLAN_PRESCAN.items())), DHT_WARMUP_FORMS,
+           SPLIT_R_FORM, tuple(sorted(ONE_ROUND_TAIL_DEVICES.items())))  # fmt: skip
     if options.host_cache:
         found = _DHT_META.pop(key, None)
         if found is not None:
@@ -7473,8 +7507,8 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
         else cake_plan.placeholder(fwd[name].shape, fwd[name].dtype, fwd[name].device)
         for name in cake_plan.STATE_NAMES
     )
-    # the M-share segment state (:data:`M_SHARE_ARCHS`) is the saved list's last entry, a placeholder without it:
-    # metadata-equal to the segment state where the call plans M-share but keeps no tape (a non-reentrant
+    # the M-share segment state (:data:`M_SHARE_ARCHS`) is the saved list's entry before raw k, a placeholder without
+    # it: metadata-equal to the segment state where the call plans M-share but keeps no tape (a non-reentrant
     # checkpoint's first pass saves what its recompute saves), else empty.  Whether the backward reads it follows
     # the plan, as the kept state does: a non-reentrant checkpoint's backward runs on the first pass's ctx with the
     # recompute's saved tensors
