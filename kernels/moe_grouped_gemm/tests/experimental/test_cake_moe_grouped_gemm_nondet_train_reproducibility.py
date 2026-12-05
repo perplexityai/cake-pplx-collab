@@ -643,9 +643,9 @@ DET_COPY_ARCHES = {
     "main_halves_queue_acc_st": {"sm_100a", "sm_103a"},
     "main_wave_halves_acc_st": {"sm_100a", "sm_103a"},
     cb.TAIL_REDUCE_ACC: {"sm_100a", "sm_103a", "sm_107a"},
-    "main_halves_st": {"sm_100a"},
+    "main_halves_st": {"sm_100a", "sm_103a"},
     "main_halves_queue_st": {"sm_100a", "sm_103a"},
-    "main_wave_halves_st": {"sm_100a"},
+    "main_wave_halves_st": {"sm_100a", "sm_103a"},
     cb.TAIL_REDUCE_ST: {"sm_100a", "sm_103a"},
 }
 
@@ -748,7 +748,7 @@ SHARED_PLAN_KEYS = (
 )
 # Weight gradients besides the benchmark rows for ``test_det_copies_plan_the_deterministic_launches``:
 # (sizes, N, K).  The rows after the first four have the groups, rows and N x K of the shapes
-# the sm_100a and sm_103a ``det_copy_accumulate_rules`` rules name.
+# the sm_100a, sm_103a and sm_107a ``det_copy_accumulate_rules`` rules name.
 DET_COPY_SHAPES = (
     ([32768] * 4, 6144, 2048),
     ([300, 0, 1, 700] * 2, 4096, 2048),
@@ -769,10 +769,16 @@ DET_COPY_SHAPES = (
     ([32768, 0] * 4, 6144, 2048),  # O14A(k0a)
     ([16384] * 8, 7168, 2048),  # O14A(k0a)
     ([16384] * 8, 4096, 1024),  # O14A(k0c)
+    ([1985] * 32 + [2017], 7168, 7168),
+    ([20480] * 32, 3840, 7168),
+    ([2048] * 8, 2048, 4096),
+    ([16384] * 8, 6144, 2048),
+    ([10240] * 32, 4096, 1024),
 )
 # The deterministic copies those calls bind.
 PLANNED_DET_COPIES = {
     "main_halves_acc_st",
+    "main_halves_k256t_acc_st",
     "main_halves_queue_acc_st",
     "main_wave_halves_acc_st",
 }

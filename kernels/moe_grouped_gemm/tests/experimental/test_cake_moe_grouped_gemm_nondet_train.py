@@ -266,9 +266,9 @@ def _overwrite_copy(stage):
 
 # The deterministic copies of the overwrite builds this release ships (``cake_backend``
 # module docstring, overwrite copies), route -> architecture -> stages: on the fp32
-# 512-wide k tile route the copies of the deterministic package's queue walk on sm_100a
-# and sm_103a and of its ``main_halves`` (the planned walk's) and ``main_wave_halves``
-# on sm_100a; on the bf16 one the copy of the queue walk on sm_100a and sm_103a; on
+# 512-wide k tile route the copies of the deterministic package's queue walk, its
+# ``main_halves`` (the planned walk's) and its ``main_wave_halves`` on sm_100a and
+# sm_103a; on the bf16 one the copy of the queue walk on sm_100a and sm_103a; on
 # both, the tail reduce at the 512-wide k tile (``TAIL_REDUCE_ST``) where the copies it
 # sums run, on sm_100a and sm_103a (that build is a program of its own on the
 # architectures of its copies; a stage builds its program on every architecture of its
@@ -279,11 +279,11 @@ BF16_K512_ROUTE = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512
 OVERWRITE_COPY_FORMS = ("main_halves", "main_wave_halves", cb.QUEUE_STAGE)
 SHIPPED_OVERWRITE_COPIES = {
     F32_K512_ROUTE: {
-        "sm_100a": (
+        arch: (
             *(form + cb.DET_COPY_SUFFIX for form in OVERWRITE_COPY_FORMS),
             cb.TAIL_REDUCE_ST,
-        ),
-        "sm_103a": (cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX, cb.TAIL_REDUCE_ST),
+        )
+        for arch in ("sm_100a", "sm_103a")
     },
     BF16_K512_ROUTE: {
         arch: (cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX, cb.TAIL_REDUCE_ST)

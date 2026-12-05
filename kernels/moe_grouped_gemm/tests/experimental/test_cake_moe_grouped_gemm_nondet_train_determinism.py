@@ -498,9 +498,10 @@ def _assert_split_ordered(launch):
 
 def _det_copy_launch(launch):
     """Whether ``launch`` binds the deterministic copies (``cake_backend`` module docstring,
-    accumulate mode: a bf16 accumulate that a shipped ``det_copy_accumulate_rules`` rule
-    names: on the 212-SM sm_107a part a stage, on the 148-SM sm_100a and 152-SM sm_103a
-    parts single shapes; overwrite copies: an overwrite that a shipped
+    accumulate mode: an accumulate that a shipped ``det_copy_accumulate_rules`` rule
+    names: on the 212-SM sm_107a part a bf16 stage, three bf16 single shapes and one
+    fp32 single shape, on the 148-SM sm_100a and 152-SM sm_103a parts bf16 and fp32
+    single shapes; overwrite copies: an overwrite that a shipped
     ``det_copy_overwrite_rules`` rule names, single shapes on the 148-SM sm_100a and
     152-SM sm_103a parts)."""
     return bool(launch.stages) and launch.stages[0].endswith(cb.DET_COPY_SUFFIX)

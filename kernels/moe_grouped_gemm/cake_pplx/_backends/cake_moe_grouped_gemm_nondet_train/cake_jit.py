@@ -87,16 +87,16 @@ from . import cake_build
 # with the deterministic two-launch tail (fp32 ``partials``, summed in a fixed
 # order by the second launch, which adds the sum into C once).  The host binds
 # them where ``det_copy_accumulate_rules`` names the call.  The fp32 512-wide k
-# tile's route names the copies ``main_halves_acc_st`` and
-# ``main_halves_queue_acc_st`` and ``tail_reduce_acc`` (sm_100a, sm_103a; the
-# tail reduce's fp32 512-wide build is a program of its own there, as it sums
-# copies of those architectures only) too, and ``main_wave_halves_acc_st``
-# runs on sm_103a as well.
+# tile's route names the copies ``main_halves_acc_st`` and ``tail_reduce_acc``
+# (all three; the tail reduce's fp32 512-wide copy is the deterministic
+# package's build, as it sums copies of all three) and
+# ``main_halves_queue_acc_st`` (sm_100a, sm_103a) too, and
+# ``main_wave_halves_acc_st`` runs on sm_103a as well.
 # The 512-wide k tile's routes also name this package's copies of the
-# deterministic package's overwrite builds: ``main_halves_st`` and
-# ``main_wave_halves_st`` (sm_100a) and ``main_halves_queue_st`` (sm_100a,
-# sm_103a) on the fp32 route, and ``main_halves_queue_st`` (sm_100a, sm_103a)
-# on the bf16 one, with ``tail_reduce_st`` (this package's tail reduce at the
+# deterministic package's overwrite builds: ``main_halves_st``,
+# ``main_wave_halves_st`` and ``main_halves_queue_st`` (sm_100a, sm_103a) on
+# the fp32 route, and ``main_halves_queue_st`` (sm_100a, sm_103a) on the bf16
+# one, with ``tail_reduce_st`` (this package's tail reduce at the
 # 512-wide tile, a program of its own on sm_100a and sm_103a on each route)
 # summing their split tail.  The host binds them where
 # ``det_copy_overwrite_rules`` names the call.
@@ -762,52 +762,6 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
         "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_gemm_3193de3faf82702b98c4",
-    },
-    "cake_moe_grouped_gemm_359d13fbde1868246150": {
-        "library": "cake_moe_grouped_gemm_359d13fbde1868246150",
-        "ffi_entry": "run",
-        "arg_plan": [
-            ["buffer", "partials"],
-            ["buffer", "C"],
-            ["buffer", "offs"],
-            ["parameter", "num_groups"],
-            ["parameter", "N"],
-            ["parameter", "K"],
-            ["parameter", "ldc"],
-            ["parameter", "stride_e"],
-            ["parameter", "num_clusters"],
-            ["parameter", "tail_splits"],
-            ["parameter", "raster_rows"],
-            ["grid", "grid_x"],
-            ["grid", "grid_y"],
-            ["grid", "grid_z"],
-        ],
-        "launch": {"block": [256, 1, 1], "cluster": [1, 1, 1]},
-        "arches": ["sm_100a", "sm_103a"],
-    },
-    "cake_moe_grouped_gemm_359d13fbde1868246150_lead": {
-        "library": "cake_moe_grouped_gemm_359d13fbde1868246150_lead",
-        "ffi_entry": "run",
-        "arg_plan": [
-            ["buffer", "partials"],
-            ["buffer", "C"],
-            ["buffer", "offs"],
-            ["buffer", "m_begin"],
-            ["parameter", "num_groups"],
-            ["parameter", "N"],
-            ["parameter", "K"],
-            ["parameter", "ldc"],
-            ["parameter", "stride_e"],
-            ["parameter", "num_clusters"],
-            ["parameter", "tail_splits"],
-            ["parameter", "raster_rows"],
-            ["grid", "grid_x"],
-            ["grid", "grid_y"],
-            ["grid", "grid_z"],
-        ],
-        "launch": {"block": [256, 1, 1], "cluster": [1, 1, 1]},
-        "arches": ["sm_100a", "sm_103a"],
-        "twin_of": "cake_moe_grouped_gemm_359d13fbde1868246150",
     },
     "cake_moe_grouped_gemm_36c7dfbd2cb7d72ddefb": {
         "library": "cake_moe_grouped_gemm_36c7dfbd2cb7d72ddefb",
@@ -2128,7 +2082,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_100a"],
+        "arches": ["sm_100a", "sm_103a"],
     },
     "cake_moe_grouped_gemm_9f489f95d8e138f00f9f_lead": {
         "library": "cake_moe_grouped_gemm_9f489f95d8e138f00f9f_lead",
@@ -2156,7 +2110,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_100a"],
+        "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_gemm_9f489f95d8e138f00f9f",
     },
     "cake_moe_grouped_gemm_a15e2364075bd5afd8e8": {
@@ -2534,7 +2488,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_100a"],
+        "arches": ["sm_100a", "sm_103a"],
     },
     "cake_moe_grouped_gemm_b0fc259b54d6672efb91_lead": {
         "library": "cake_moe_grouped_gemm_b0fc259b54d6672efb91_lead",
@@ -2560,7 +2514,7 @@ PROGRAMS: dict[str, dict[str, Any]] = {
             ["grid", "grid_z"],
         ],
         "launch": {"block": [320, 1, 1], "cluster": [2, 1, 1]},
-        "arches": ["sm_100a"],
+        "arches": ["sm_100a", "sm_103a"],
         "twin_of": "cake_moe_grouped_gemm_b0fc259b54d6672efb91",
     },
     "cake_moe_grouped_gemm_bc774d802e4f0b3ac27c": {
@@ -4233,6 +4187,11 @@ ROUTES: dict[str, dict[str, Any]] = {
             },
             {
                 "name": "main_halves_acc_st",
+                "program": "cake_moe_grouped_gemm_afaf3525ef60281e3aef",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_halves_acc_st",
                 "program": "cake_moe_grouped_gemm_6b795cefd960a34a58a1",
                 "specializations": {"WGRAD_OUT": 32},
             },
@@ -4243,7 +4202,7 @@ ROUTES: dict[str, dict[str, Any]] = {
             },
             {
                 "name": "tail_reduce_acc",
-                "program": "cake_moe_grouped_gemm_359d13fbde1868246150",
+                "program": "cake_moe_grouped_gemm_5c7372a761f608717143",
                 "specializations": {"WGRAD_OUT": 32, "WGRAD_TILE": 512},
             },
             {
@@ -4339,6 +4298,11 @@ ROUTES: dict[str, dict[str, Any]] = {
             },
             {
                 "name": "main_halves_acc_st",
+                "program": "cake_moe_grouped_gemm_afaf3525ef60281e3aef_lead",
+                "specializations": {"WGRAD_OUT": 32},
+            },
+            {
+                "name": "main_halves_acc_st",
                 "program": "cake_moe_grouped_gemm_6b795cefd960a34a58a1_lead",
                 "specializations": {"WGRAD_OUT": 32},
             },
@@ -4349,7 +4313,7 @@ ROUTES: dict[str, dict[str, Any]] = {
             },
             {
                 "name": "tail_reduce_acc",
-                "program": "cake_moe_grouped_gemm_359d13fbde1868246150_lead",
+                "program": "cake_moe_grouped_gemm_5c7372a761f608717143_lead",
                 "specializations": {"WGRAD_OUT": 32, "WGRAD_TILE": 512},
             },
             {
@@ -5387,11 +5351,18 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # (``cake_backend.QUEUE_RULE_BOUNDS``, read the same way).  The host checks
     # these rules before ``composed_accumulate_rules``.  The rules name the bf16
     # accumulate on 212-SM sm_107a whose selected stage is main_halves (any
-    # group count and shape), and single shapes on 148-SM sm_100a and 152-SM
-    # sm_103a, for a bf16 or an fp32 out: each its group count, its rows
-    # (every row of g and x; a skewed split of the same shape is the same call),
-    # N and K, with the stage the call selects and the deterministic package's
-    # queue walk choice for it.
+    # group count and shape), single shapes on 148-SM sm_100a and 152-SM
+    # sm_103a, for a bf16 or an fp32 out, three single shapes on 212-SM
+    # sm_107a whose selected stage is main_halves_k256t, for a bf16 out (the
+    # split tail is the 256-wide k tile's), and one single shape on 212-SM
+    # sm_107a whose selected stage is main_halves, for an fp32 out: each its
+    # group count, its rows (every row of g and x; a skewed split of the same
+    # shape is the same call), N and K, with the stage the call selects and the
+    # deterministic package's queue walk choice for it.  The last eight rules
+    # name shapes where this package's route was slower than the deterministic
+    # package in the same process in some group (eager or CUDA graph): there the
+    # call runs the deterministic package's machine code and plan, even where
+    # this package's own route was faster in another group of the shape.
     "det_copy_accumulate_rules": [
         {
             "arch": "sm_107a",
@@ -5589,6 +5560,88 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [4096, 4096],
             "queue": True,
         },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [33, 33],
+            "rows": [65537, 65537],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["bfloat16"],
+            "groups": [32, 32],
+            "rows": [655360, 655360],
+            "n": [3840, 3840],
+            "k": [7168, 7168],
+            "queue": True,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [6, 6],
+            "rows": [16384, 16384],
+            "n": [1024, 1024],
+            "k": [4096, 4096],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [8, 8],
+            "rows": [16384, 16384],
+            "n": [2048, 2048],
+            "k": [4096, 4096],
+            "queue": True,
+        },
+        {
+            "arch": "sm_107a",
+            "sm_counts": [212],
+            "stage": "main_halves_k256t",
+            "outputs": ["bfloat16"],
+            "groups": [16, 16],
+            "rows": [327680, 327680],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+        },
+        {
+            "arch": "sm_107a",
+            "sm_counts": [212],
+            "stage": "main_halves_k256t",
+            "outputs": ["bfloat16"],
+            "groups": [8, 8],
+            "rows": [131072, 131072],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+        },
+        {
+            "arch": "sm_107a",
+            "sm_counts": [212],
+            "stage": "main_halves_k256t",
+            "outputs": ["bfloat16"],
+            "groups": [32, 32],
+            "rows": [327680, 327680],
+            "n": [4096, 4096],
+            "k": [1024, 1024],
+        },
+        {
+            "arch": "sm_107a",
+            "sm_counts": [212],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "groups": [32, 32],
+            "rows": [131072, 131072],
+            "n": [4096, 4096],
+            "k": [4096, 4096],
+        },
     ],
     # The overwriting weight gradients that bind the deterministic copies of the
     # overwrite builds (``cake_backend.wgrad_det_copy_overwrite``; module docstring,
@@ -5609,6 +5662,10 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # (``cake_backend.OVERWRITE_RULE_COMPOSED``) also names the composed accumulate of
     # the call, whose overwrite writes a contiguous scratch of that class before
     # ``out.add_``.  # O14A(k0bc)
+    # The last fifteen rules name shapes where this package's route was slower than
+    # the deterministic package in the same process in some group (eager or CUDA
+    # graph): there the call runs the deterministic package's machine code and plan,
+    # even where this package's own route was faster in another group of the shape.
     "det_copy_overwrite_rules": [
         {
             "arch": "sm_103a",
@@ -5796,6 +5853,189 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [2048, 2048],  # O14A(k0b)
             "copy": "main_halves_queue",  # O14A(k0b)
         },  # O14A(k0b)
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [33, 33],
+            "rows": [65537, 65537],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [33, 33],
+            "rows": [65537, 65537],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_100a",
+            "sm_counts": [148],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [16, 16],
+            "rows": [655360, 655360],
+            "n": [6144, 6144],
+            "k": [1024, 1024],
+            "copy": "main_halves_queue",
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [6, 6],
+            "rows": [131072, 131072],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+            "copy": "main_halves_queue",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [4, 4],
+            "rows": [16384, 16384],
+            "n": [2048, 2048],
+            "k": [7168, 7168],
+            "copy": "main_halves_queue",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_wave_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [4, 4],
+            "rows": [16384, 16384],
+            "n": [2048, 2048],
+            "k": [7168, 7168],
+            "copy": "main_halves_queue",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [16, 16],
+            "rows": [655360, 655360],
+            "n": [6144, 6144],
+            "k": [1024, 1024],
+            "copy": "main_halves_queue",
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [16, 16],
+            "rows": [655360, 655360],
+            "n": [6144, 6144],
+            "k": [1024, 1024],
+            "copy": "main_halves_queue",
+            "raster_rows": 0,
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [4, 4],
+            "rows": [131072, 131072],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+            "copy": "main_wave_halves",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [6, 6],
+            "rows": [16384, 16384],
+            "n": [1024, 1024],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [6, 6],
+            "rows": [16384, 16384],
+            "n": [1024, 1024],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [8, 8],
+            "rows": [8192, 8192],
+            "n": [256, 256],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [8, 8],
+            "rows": [8192, 8192],
+            "n": [256, 256],
+            "k": [4096, 4096],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 32,
+            "groups": [33, 33],
+            "rows": [65537, 65537],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+            "copy": "main_halves",
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["float32"],
+            "align": 16,
+            "groups": [33, 33],
+            "rows": [65537, 65537],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+            "copy": "main_halves",
+        },
     ],
     # The accumulating weight gradients that take the composed route where they
     # would be fused (``cake_backend.wgrad_composed_rule``;

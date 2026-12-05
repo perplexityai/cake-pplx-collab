@@ -528,9 +528,11 @@ The deterministic copies are ``"fused"`` too, and the host checks them first
 call (:func:`wgrad_det_copy_rule`: the architecture, the SM count, the dtype of
 ``out``, the selected stage, the group count and optional shape bounds; the
 shipped rules name the bf16 accumulate on 212-SM sm_107a whose stage is
-``main_halves``, and single shapes on 148-SM sm_100a
+``main_halves``, single shapes on 148-SM sm_100a
 and 152-SM sm_103a, each by its group count, rows, N and K, for a bf16 or an
-fp32 ``out``), the route serves
+fp32 ``out``, three single shapes on 212-SM sm_107a whose stage is
+``main_halves_k256t``, for a bf16 ``out``, and one single shape on 212-SM
+sm_107a whose stage is ``main_halves``, for an fp32 ``out``), the route serves
 this package's copy of the deterministic package's accumulate build that the
 rule names (:func:`wgrad_det_copy_stage`: ``stage + ACC_SUFFIX +
 DET_COPY_SUFFIX``, or the queue walk's, ``QUEUE_STAGE + ACC_SUFFIX +
