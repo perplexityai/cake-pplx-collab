@@ -179,6 +179,7 @@ DET_COPY_SHAPES = (
     ("sm_103a", 152, 32, 655360, 4096, 4096, "main_wave_halves", False),
     ("sm_103a", 152, 8, 131072, 6144, 2048, "main_halves", True),  # O14A(k0a)
     ("sm_103a", 152, 8, 131072, 7168, 2048, "main_halves", True),  # O14A(k0a)
+    ("sm_103a", 152, 8, 131072, 4096, 1024, "main_halves", False),  # O14A(k0c)
     ("sm_100a", 148, 32, 131072, 4096, 2048, "main_halves", False),
     ("sm_100a", 148, 16, 131072, 4096, 4096, "main_wave_halves", True),
 )
@@ -3464,6 +3465,94 @@ def test_composed_overwrite_copy_is_the_copy_plus_add(
                 "randn", overwrite.launch().float(), sizes, out_dtype, gen
             ),
         )
+
+
+# O14A(lead)
+@pytest.mark.parametrize("split", [False, True], ids=["unsplit", "split"])
+@pytest.mark.parametrize("kind", ["overwrite", "accumulate", "composed"])
+def test_det_copies_bind_their_lead_twins(kind, split, monkeypatch):
+    """An ``m_indptr`` row table from 0 binds the lead twins of the deterministic copies
+    (``base._assert_lead_binding``: the stages and plan of the ``[E]`` form, every route
+    and program its lead twin) and gives the bits of the ``[E]`` form, with a split tail
+    (and its tail reduce) and without: the bf16 overwrite copy of the queue walk into a
+    16-byte class ``out`` (``"overwrite"``, ``TAIL_REDUCE_ST``), the bf16 accumulate
+    copy of ``main_halves`` (``"accumulate"``, ``TAIL_REDUCE_ACC``), and the composed
+    bf16 accumulate on the overwrite copy into an ``out`` 16 bytes past a 512-byte
+    aligned base (``"composed"``, the ``"alignment"`` reason).  Each copy is bound by a
+    rule forced for the device's architecture and SM count and the forced
+    ``main_halves`` stage; the case skips where the bf16 route serves no such copy or
+    its library cannot load."""
+    out_dtype = torch.bfloat16
+    device = base._require_program("wgrad", out_dtype)
+    base._fresh_stream_workspaces(monkeypatch)
+    monkeypatch.setattr(cb, "_WARNED", set())
+    arch, sms = base._arch(device), cb.sm_count(device)
+    if kind == "accumulate":
+        stage, tail = "main_halves" + COPY, cb.TAIL_REDUCE_ACC
+    else:
+        stage, tail = cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX, cb.TAIL_REDUCE_ST
+    if not cake_jit.stage_served(BF16_K512, stage, arch):
+        pytest.skip(f"no copy {stage} on {arch} for bf16")
+    _no_rules(monkeypatch)
+    if not base._force_form(monkeypatch, "main_halves", arch):
+        pytest.skip(f"no main_halves build on {arch}")
+    for build in (stage, tail):
+        if not cb.acc_library_loadable(BF16_K512, build, arch):
+            pytest.skip(f"the {build} library cannot load here")
+    rule = {
+        "arch": arch,
+        "sm_counts": [sms],
+        "stage": "main_halves",
+        "outputs": ["bfloat16"],
+        "groups": [1, None],
+    }
+    if kind == "accumulate":
+        monkeypatch.setitem(HOST_PLAN_CONSTANTS, "det_copy_accumulate_rules", [rule])
+        found = _det_copy_case(device, "main_halves", split, out_dtype)
+    else:
+        rule["align"] = 16 if kind == "overwrite" else cb.ACC_ALIGN
+        rule["copy"] = cb.QUEUE_STAGE
+        if kind == "composed":
+            rule[cb.OVERWRITE_RULE_COMPOSED] = True
+        monkeypatch.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", [rule])
+        found = base._overwrite_copy_case(
+            device, "main_halves", cb.QUEUE_STAGE, split, out_dtype
+        )
+    assert found is not None, f"no candidate shape {'splits' if split else 'leaves'}"
+    sizes, n, k = found
+    e = len(sizes)
+    x, _w, g, offs = base._inputs(sizes, n, k, device, seed=91)
+    gen = torch.Generator(device=device).manual_seed(92)
+    out0 = torch.randn(e, n, k, generator=gen, device=device).to(out_dtype)
+
+    def run(table, **kwargs):
+        if kind == "overwrite":
+            out, _buffer = base._class_out(e, n, k, out_dtype, device, 16, 0x7FA5)
+        else:
+            flat = torch.empty(e * n * k + 64, dtype=out_dtype, device=device)
+            start = 8 if kind == "composed" else 0
+            out = flat[start : start + e * n * k].view(e, n, k)
+            out.copy_(out0)
+            kwargs["accumulate"] = True
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            launch = prepare_wgrad(g, x, table, out=out, **kwargs)
+        launch.launch()
+        torch.cuda.synchronize()
+        return launch, out
+
+    launch, out = run(offs)
+    assert launch.stages == (stage,) + ((tail,) if split else ()), launch.stages
+    assert (launch.plan["tail_splits"] > 1) == split, launch.plan
+    if kind == "composed":
+        assert launch.plan["accumulate_reason"] == "alignment", launch.plan
+    lead, lead_out = run(base._m_indptr(sizes, device), num_groups=e)
+    base._assert_lead_binding(lead, launch)
+    assert torch.equal(_bits(lead_out), _bits(out)), (kind, split)
+    print(
+        f"LEADCOPY {kind} split={split} {arch} sizes={sizes} n={n} k={k} "
+        f"stages={launch.stages} programs={lead.bound_programs}"
+    )
 
 
 def _differing_tiles(out, oracle, tile_k, sizes):

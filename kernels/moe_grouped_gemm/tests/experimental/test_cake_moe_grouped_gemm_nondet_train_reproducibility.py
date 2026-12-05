@@ -768,6 +768,7 @@ DET_COPY_SHAPES = (
     ([8192] * 16, 4096, 4096),
     ([32768, 0] * 4, 6144, 2048),  # O14A(k0a)
     ([16384] * 8, 7168, 2048),  # O14A(k0a)
+    ([16384] * 8, 4096, 1024),  # O14A(k0c)
 )
 # The deterministic copies those calls bind.
 PLANNED_DET_COPIES = {

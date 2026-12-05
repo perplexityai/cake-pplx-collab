@@ -5537,6 +5537,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [2048, 2048],  # O14A(k0a)
             "queue": True,  # O14A(k0a)
         },  # O14A(k0a)
+        {  # O14A(k0c)
+            "arch": "sm_103a",  # O14A(k0c)
+            "sm_counts": [152],  # O14A(k0c)
+            "stage": "main_halves",  # O14A(k0c)
+            "outputs": ["bfloat16"],  # O14A(k0c)
+            "groups": [8, 8],  # O14A(k0c)
+            "rows": [131072, 131072],  # O14A(k0c)
+            "n": [4096, 4096],  # O14A(k0c)
+            "k": [1024, 1024],  # O14A(k0c)
+        },  # O14A(k0c)
         {
             "arch": "sm_100a",
             "sm_counts": [148],
