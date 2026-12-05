@@ -35,9 +35,9 @@ The planes route without a device: its records (the PDL postprocess records amon
 the boxes on the calls measured on GB200, GB300 and VR200, next to the bounds of the region of each architecture and
 at the CTA caps of ``DD_CTAS`` (on ``sm_103a`` also the calls whose S its second cap changes, and their neighbours);
 the boxes on the calls of the q_split measurement (the S measured fastest, or the route of 0.2.1 kept), on calls
-between measured calls inside a box (its S) and next to the boxes (the route of 0.2.1), and on both sides of each box
-bound; and the backward with meta operands: the planes route read before the one-launch route and without the SM
-count, and the workspace it passes to ``run_with_workspace``.
+between measured calls inside a box (its S), next to the boxes and on the calls that the release A/B measured slower
+than 0.2.1 (the route of 0.2.1), and on both sides of each box bound; and the backward with meta operands: the planes
+route read before the one-launch route and without the SM count, and the workspace it passes to ``run_with_workspace``.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route, and on the shipped route of calls that take the longest-walk-first records
@@ -1702,7 +1702,7 @@ SHIPPED_DD_S_REGION = {
         (1, 1, 8, 1024, 2048, 16384, 16384),
         (1, 3, 8, 1024, 2048, 6144, 8192),
         (1, 1, 8, 512, 512, 2048, 2048),
-        (1, 5, 8, 1024, 1024, 2048, 2048),
+        (1, 6, 8, 1024, 1024, 2048, 2048),
         (1, 4, 5, 2048, 4096, 12288, 12288),
         (1, 3, 9, 1024, 1024, 4096, 4096),
         (1, 7, 9, 4096, 4096, 6144, 6144),
@@ -1734,7 +1734,8 @@ SHIPPED_DD_S_REGION = {
         (2, 4, 5, 4096, 4096, 2304, 2304),
         (2, 2, 2, 4096, 8192, 16384, 16384),
         (2, 2, 2, 8192, 16384, 6144, 6144),
-        (2, 4, 4, 2048, 4096, 3072, 3072),
+        (2, 4, 4, 2048, 2048, 3072, 3072),
+        (2, 4, 4, 4096, 4096, 3072, 3072),
         (2, 4, 4, 4096, 8192, 8192, 8192),
         (2, 5, 5, 4096, 8192, 1536, 1536),
         (2, 5, 5, 4096, 8192, 6144, 6144),
@@ -2949,6 +2950,7 @@ def test_the_planes_rule() -> None:
         listed += [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, *_ in S_FASTER[arch] + S_KEEP_PLANES[arch]]
         listed += [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, _ in S_KEEP_OTHER[arch]]
         listed += [(B, H, Sq, Skv, 128, False) for B, H, Sq, Skv, *_ in S_INSIDE_BOXES[arch] + S_OUTSIDE_BOXES[arch]]
+        listed += [(B, H, Sq, Skv, 128, False) for a, B, H, Sq, Skv, *_ in S_SLOWER_IN_RELEASE if a == arch]
         for call in listed + list(not_planes):
             assert cake_jit.planes_variant(arch, *call) == _planes_rule(arch, *call), (arch, call)
 
@@ -3063,8 +3065,9 @@ def test_the_sm_103a_split_with_the_second_cap_at_136(monkeypatch) -> None:
 
 # Calls of the q_split measurement on GB200 (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``): the planes route
 # forced at each q_split S the call allows, timed against the route the call takes in 0.2.1.  The calls where an S was
-# faster in every paired round, with CUDA graphs and eager: each takes the planes variant of the fastest such S, from a
-# box of ``DD_S_REGION``, and its route of 0.2.1 is noted: (B, H, Sq, Skv, S, W).
+# faster in every paired round, with CUDA graphs and eager, but the calls of ``S_SLOWER_IN_RELEASE``: each takes the
+# planes variant of the fastest such S, from a box of ``DD_S_REGION``, and its route of 0.2.1 is noted:
+# (B, H, Sq, Skv, S, W).
 S_FASTER: dict[str, tuple[tuple[int, int, int, int, int, int], ...]] = {
     "sm_100a": (
         (1, 6, 4096, 4096, 2, 32),  # 0.2.1: planes S1
@@ -3441,7 +3444,6 @@ S_FASTER: dict[str, tuple[tuple[int, int, int, int, int, int], ...]] = {
         (1, 4, 8192, 1024, 4, 32),  # 0.2.1: no planes route
         (1, 4, 16384, 512, 8, 32),  # 0.2.1: no planes route
         (1, 4, 16384, 1024, 4, 32),  # 0.2.1: no planes route
-        (1, 5, 1024, 2048, 1, 32),  # 0.2.1: no planes route
         (1, 5, 1024, 4096, 1, 32),  # 0.2.1: no planes route
         (1, 5, 1024, 8192, 1, 32),  # 0.2.1: no planes route
         (1, 5, 1024, 16384, 1, 32),  # 0.2.1: no planes route
@@ -4135,6 +4137,7 @@ S_OUTSIDE_BOXES: dict[str, tuple[tuple[int, int, int, int, int | None, str | Non
         (1, 3, 4096, 12544, None, "bwd_fused"),
         (1, 4, 1024, 14592, None, None),
         (1, 4, 2048, 2304, None, "bwd_fused"),
+        (1, 4, 3072, 3072, None, "bwd_fused"),
         (1, 4, 4096, 12544, None, None),
         (1, 5, 1024, 2304, None, "bwd_fused"),
         (1, 5, 6144, 2304, None, "bwd_fused_lpt"),
@@ -4171,6 +4174,32 @@ def test_the_calls_between_and_next_to_the_boxes(arch) -> None:
             assert got == (128, False, True, "planes", split, 32) and record is None, (arch, B, H, Sq, Skv, got)
             assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
     assert S_OUTSIDE_BOXES[arch], arch
+
+
+# Calls that a box held until the release A/B measured them slower than on their route of 0.2.1 in every paired round
+# of at least one cell (VR200, ``sm_107a``; the first is a call of the q_split measurement, faster there at S 1): the
+# boxes leave them out, and each takes its route of 0.2.1, (arch, B, H, Sq, Skv, S, record) with S and record as in
+# ``S_OUTSIDE_BOXES``.
+S_SLOWER_IN_RELEASE: tuple[tuple[str, int, int, int, int, int | None, str | None], ...] = (
+    ("sm_107a", 1, 5, 1024, 2048, None, "bwd_fused"),
+    ("sm_107a", 1, 4, 2944, 3072, None, "bwd_fused"),
+)
+
+
+@pytest.mark.cpu_only
+def test_the_calls_slower_in_the_release_take_their_route_of_0_2_1() -> None:
+    """No box of ``DD_S_REGION`` holds a call of ``S_SLOWER_IN_RELEASE``, and each takes its route of 0.2.1: the
+    planes variant of its S (``planes_split`` gives it), or no planes route and the record ``fused_record`` gives it."""
+    for arch, B, H, Sq, Skv, split, record in S_SLOWER_IN_RELEASE:
+        assert not _boxes_holding(arch, B, H, Sq, Skv), (arch, B, H, Sq, Skv)
+        got = cake_jit.planes_variant(arch, B, H, Sq, Skv, 128, False)
+        if split is None:
+            assert got is None, (arch, B, H, Sq, Skv, got)
+            assert cake_jit.fused_record(arch, B, H, Sq, Skv, 128, False) == record, (arch, B, H, Sq, Skv)
+        else:
+            assert got == (128, False, True, "planes", split, 32) and record is None, (arch, B, H, Sq, Skv, got)
+            assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
+    assert {arch for arch, *_ in S_SLOWER_IN_RELEASE} == {"sm_107a"}
 
 
 # Calls of the q_split measurement on the planes route that a longest-walk-first piece holds too, where the
