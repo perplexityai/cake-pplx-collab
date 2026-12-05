@@ -25,7 +25,8 @@ non-deterministic package), the routing table and its host sequences, the route 
 ``variant`` and ``fused_record`` give each call of a list measured on GB200, GB300 and VR200 its measured route; the
 longest-walk-first record on the calls of its measurement on each architecture and on both sides of each bound of
 its pieces; a call that both packages route to a one-launch build takes the same build in both, here its
-longest-walk-first record where this package's pieces hold the call), the release bands of the
+longest-walk-first record where this package's pieces hold the call; the one-launch pieces this version adds or widens:
+each call they change takes its measured record, and the calls next to it keep theirs), the release bands of the
 1-CTA main kernel by value and at their edges, the ticket sections (``det_sections``), the workspace sizes, the stage
 launchers' positional launch of every record (the FFI arguments and grid), the build manifest, and no environment read.
 The planes route without a device: its records (the PDL postprocess records among them) and variants, its rule
@@ -1398,6 +1399,177 @@ def test_the_longest_walk_first_record_serves_its_pieces_outside_the_region(monk
                 assert got == (cake_jit.FUSED_LPT_OF[(D, False)] if inside else None), (arch, D, B, H, Sq, Skv)
                 count += inside
     assert count > 0
+
+
+# The one-launch pieces that this version adds at the end of the tables of 0.2.1 (one-launch and longest-walk-first,
+# measured on GB200, GB300 and VR200): (table name, key) -> the added pieces, in their order.
+ONE_LAUNCH_ADDED: dict[tuple[str, tuple], tuple[tuple[int, ...], ...]] = {
+    ("FUSED_REGION", ("sm_103a", 128)): ((531, 1024, 128, 0), (530, 128, 128, 0), (540, 128, 128, 0)),
+    ("FUSED_CAUSAL_REGION", ("sm_103a", 128)): (
+        (912, 912, 384, 384),
+        (918, 918, 384, 384),
+        (2436, 2436, 256, 256),
+        (3654, 3654, 384, 384),
+        (2464, 2464, 256, 256),
+    ),
+    ("FUSED_REGION", ("sm_103a", 64)): ((530, 128, 128, 0), (540, 128, 128, 0)),
+    ("FUSED_CAUSAL_REGION", ("sm_103a", 64)): (
+        (770, 770, 128, 128),
+        (1540, 1540, 256, 256),
+        (780, 780, 128, 128),
+        (2436, 2436, 256, 256),
+        (2432, 2432, 256, 256),
+    ),
+    ("FUSED_CAUSAL_REGION", ("sm_100a", 128)): (
+        (544, 544, 1024, 1024),
+        (612, 612, 1152, 1152),
+        (560, 560, 1024, 1024),
+        (1824, 1824, 768, 768),
+        (2440, 2440, 256, 256),
+        (3660, 3660, 384, 384),
+        (2460, 2460, 256, 256),
+        (8200, 8200, 512, 512),
+        (10250, 10250, 640, 640),
+        (8240, 8240, 512, 512),
+        (530, 530, 128, 128),
+        (540, 540, 128, 128),
+        (2436, 2436, 384, 384),
+    ),
+    ("FUSED_CAUSAL_REGION", ("sm_100a", 64)): (
+        (612, 612, 1152, 1152),
+        (560, 560, 1024, 1024),
+        (1060, 1060, 256, 256),
+        (2436, 2436, 256, 256),
+    ),
+    ("FUSED_REGION", ("sm_100a", 128)): (
+        (648, 256, 256, 0),
+        (648, 256, 128, 0),
+        (654, 256, 128, 0),
+        (648, 128, 128, 0),
+        (654, 128, 128, 0),
+    ),
+    ("FUSED_REGION", ("sm_100a", 64)): ((616, 128, 128, 0), (624, 128, 128, 0), (615, 256, 128, 0)),
+    ("FUSED_CAUSAL_REGION", ("sm_107a", 128)): ((960, 960, 4096, 4096), (3392, 3392, 256, 256)),
+    ("FUSED_LPT_REGION", ("sm_107a", 128, True)): ((960, 960, 4096, 0, 0),),
+}
+# The longest-walk-first table of 0.2.1 that this version changes in place, measured on GB200: (table name, key) -> its
+# table of 0.2.1 and its shipped table.  The new piece holds every call of the piece it replaces.
+ONE_LAUNCH_WIDENED: dict[tuple[str, tuple], tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]]] = {
+    ("FUSED_LPT_REGION", ("sm_100a", 128, True)): (
+        ((256, 256, 2048, 0, 0), (128, 128, 8192, 0, 0)),
+        ((256, 256, 512, 0, 0), (128, 128, 8192, 0, 0)),
+    ),
+}
+# The calls whose one-launch record the added and widened pieces change, with ``B = 1`` (the pieces read ``B * H``
+# only): each was faster on its new record than on its route of 0.2.1 in every paired round, with CUDA graphs and
+# eager, on the GPU of its architecture: (arch, B * H, Sq, Skv, D, causal, record of 0.2.1 (None: the route of
+# ``variant``), record).
+ONE_LAUNCH_CHANGED: tuple[tuple[str, int, int, int, int, bool, str | None, str], ...] = (
+    ("sm_100a", 307, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_100a", 308, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_100a", 309, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_100a", 310, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_100a", 311, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_100a", 312, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_100a", 205, 256, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_100a", 265, 256, 256, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_100a", 609, 256, 256, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_100a", 35, 1024, 1024, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_100a", 34, 1152, 1152, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_100a", 323, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 324, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 325, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 326, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 327, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 216, 256, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 217, 256, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 218, 256, 128, 128, False, None, "bwd_fused"),
+    ("sm_100a", 216, 128, 256, 128, False, None, "bwd_fused"),
+    ("sm_100a", 162, 256, 256, 128, False, None, "bwd_fused"),
+    ("sm_100a", 265, 128, 128, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 270, 128, 128, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 610, 256, 256, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 615, 256, 256, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 406, 384, 384, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 610, 384, 384, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 32, 512, 512, 128, True, "bwd_fused_causal", "bwd_fused_causal_lpt"),
+    ("sm_100a", 1025, 512, 512, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 1030, 512, 512, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 1025, 640, 640, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 152, 768, 768, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 16, 1024, 1024, 128, True, "bwd_fused_causal", "bwd_fused_causal_lpt"),
+    ("sm_100a", 34, 1024, 1024, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 35, 1024, 1024, 128, True, None, "bwd_fused_causal"),
+    ("sm_100a", 34, 1152, 1152, 128, True, None, "bwd_fused_causal"),
+    ("sm_103a", 265, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_103a", 266, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_103a", 267, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_103a", 268, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_103a", 269, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_103a", 270, 128, 128, 64, False, None, "bwd_fused_hd64"),
+    ("sm_103a", 385, 128, 128, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_103a", 390, 128, 128, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_103a", 385, 256, 256, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_103a", 608, 256, 256, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_103a", 609, 256, 256, 64, True, None, "bwd_fused_hd64_causal"),
+    ("sm_103a", 265, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 266, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 267, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 268, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 269, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 270, 128, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 177, 256, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 106, 512, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 59, 1024, 128, 128, False, None, "bwd_fused"),
+    ("sm_103a", 609, 256, 256, 128, True, None, "bwd_fused_causal"),
+    ("sm_103a", 616, 256, 256, 128, True, None, "bwd_fused_causal"),
+    ("sm_103a", 152, 384, 384, 128, True, None, "bwd_fused_causal"),
+    ("sm_103a", 153, 384, 384, 128, True, None, "bwd_fused_causal"),
+    ("sm_103a", 609, 384, 384, 128, True, None, "bwd_fused_causal"),
+    ("sm_107a", 848, 256, 256, 128, True, None, "bwd_fused_causal"),
+    ("sm_107a", 15, 4096, 4096, 128, True, None, "bwd_fused_causal_lpt"),
+)
+
+
+@pytest.mark.cpu_only
+def test_the_one_launch_pieces_added_in_this_version(monkeypatch) -> None:
+    """Each table key of ``ONE_LAUNCH_ADDED`` ends with its added pieces, and each key of ``ONE_LAUNCH_WIDENED``
+    holds its shipped table.  ``fused_record`` gives each call of ``ONE_LAUNCH_CHANGED`` its record, as one batch of
+    ``B * H`` heads and as ``B * H`` batches of one head, and its record of 0.2.1 with the tables of 0.2.1 (the added
+    pieces removed, the widened tables of 0.2.1 back); no planes route takes these calls.  The calls next to them (one
+    head, one query tile or one key tile more or less; the causal calls one tile more or less of both) keep their record
+    with the tables of 0.2.1, unless they are listed too."""
+    before = {}
+    for (table, key), pieces in ONE_LAUNCH_ADDED.items():
+        shipped = getattr(cake_jit, table)[key]
+        assert shipped[len(shipped) - len(pieces) :] == pieces, (table, key, shipped)
+        before[(table, key)] = shipped[: len(shipped) - len(pieces)]
+    for (table, key), (old, new) in ONE_LAUNCH_WIDENED.items():
+        assert getattr(cake_jit, table)[key] == new, (table, key, getattr(cake_jit, table)[key])
+        before[(table, key)] = old
+    listed = {(arch, BH, Sq, Skv, D, causal) for arch, BH, Sq, Skv, D, causal, *_ in ONE_LAUNCH_CHANGED}
+    changed, others = {}, set()
+    for arch, BH, Sq, Skv, D, causal, old, new in ONE_LAUNCH_CHANGED:
+        assert cake_jit.planes_variant(arch, 1, BH, Sq, Skv, D, causal) is None, (arch, BH, Sq, Skv, D, causal)
+        changed[(arch, 1, BH, Sq, Skv, D, causal)] = (old, new)
+        changed[(arch, BH, 1, Sq, Skv, D, causal)] = (old, new)
+        steps = ((-1, 0, 0), (1, 0, 0), (0, -128, -128), (0, 128, 128))
+        if not causal:
+            steps += ((0, -128, 0), (0, 128, 0), (0, 0, -128), (0, 0, 128))
+        for dh, dq, dk in steps:
+            call = (arch, BH + dh, Sq + dq, Skv + dk, D, causal)
+            if BH + dh >= 1 and Sq + dq >= 128 and Skv + dk >= 128 and call not in listed:
+                others.add((arch, 1, *call[1:]))
+    calls = sorted(changed) + sorted(others)
+    shipped = {call: cake_jit.fused_record(*call) for call in calls}
+    for (table, key), pieces in before.items():
+        monkeypatch.setitem(getattr(cake_jit, table), key, pieces)
+    without = {call: cake_jit.fused_record(*call) for call in calls}
+    for call, (old, new) in changed.items():
+        assert (shipped[call], without[call]) == (new, old), (call, shipped[call], without[call])
+    for call in others:
+        assert shipped[call] == without[call], (call, shipped[call], without[call])
+    assert len(listed) == len(ONE_LAUNCH_CHANGED) and others
 
 
 # The shipped tables of the planes route: ``DD_REGION`` and ``DD_CTAS`` must be these.
