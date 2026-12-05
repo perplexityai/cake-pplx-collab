@@ -239,7 +239,7 @@ the deterministic package's fused build was faster there; the scratch is
 1.5 GiB at that call. A call that a rule of
 `HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]` names binds the
 deterministic copies where they can bind, so the second rule, and the first at
-the six sm_103a shapes the copy rules name, name only such a call whose
+the eight sm_103a shapes the copy rules name, name only such a call whose
 copies cannot (a library that cannot load, a route without them).
 The deterministic package keeps its fused builds, and every other call keeps
 its route.
@@ -261,18 +261,27 @@ it). The shipped rules name the accumulate:
   4096, 2048; 16, 131072, 4096, 4096 (queue walk);
 - on 148-SM sm_100a (B200) at two fp32 shapes (E, rows, `N`, `K`): 6, 16384,
   1024, 4096; 8, 8192, 256, 4096 (queue walk);
-- on 152-SM sm_103a (GB300) at six bf16 shapes (E, rows, `N`, `K`): 32,
+- on 152-SM sm_103a (GB300) at eight bf16 shapes (E, rows, `N`, `K`): 32,
   131072, 4096, 2048; 16, 327680, 6144, 2048 (queue walk); 32, 131072, 4096,
-  6144 (queue walk); 4, 112576, 6144, 2048; 32, 655360, 4096, 4096; 33, 65537,
-  7168, 7168 (queue walk), whose 512-wide k tile a `k512_tile_rules` rule gives
-  only to an `out` of the 32-byte storage class (`"align"`), as in the
-  deterministic package; an `out` 16 bytes in or with a row pitch 16 bytes over
-  `K` keeps the 256-wide tile and its route.
+  6144 (queue walk); 4, 112576, 6144, 2048; 32, 655360, 4096, 4096; 8, 131072,
+  6144, 2048 (queue walk); 8, 131072, 7168, 2048 (queue walk); 33, 65537, 7168,
+  7168 (queue walk), whose 512-wide k tile a `k512_tile_rules` rule gives only
+  to an `out` of the 32-byte storage class (`"align"`), as in the deterministic
+  package; an `out` 16 bytes in or with a row pitch 16 bytes over `K` keeps the
+  256-wide tile and its route.
 
-At each of these shapes the deterministic package's fused accumulate was
-faster than this package's route in the same process on every group of that
-shape (eager and CUDA graph, `offs` and `m_indptr` row tables). The host reads
-the shape only, so a skewed split of the same shape binds the same copies.
+At each of these shapes but the two 8-group ones the deterministic package's
+fused accumulate was faster than this package's route in the same process on
+every group of that shape (eager and CUDA graph, `offs` and `m_indptr` row
+tables). At the two 8-group shapes, where both packages' `queue_walk` rules
+name the call, the deterministic queue walk's fused build ran faster than
+this package's composed route on its own queue walk in the median of all 40
+groups (balanced, skewed, one, two and four of eight groups empty; eager and
+graph; `offs` and `m_indptr`), by 0.3 to 2.7 % of the group medians,
+confirmed in 35 of them: for example 2350.4 against 2382.7 us eager at `N`
+7168 with four of eight groups empty and an `m_indptr` row table (cuDNN 2449.6
+us). The host reads the shape only, so a skewed split of the same shape binds
+the same copies.
 Other SM counts and shapes keep their routes. The copies are the deterministic
 package's builds and their lead twins under this package's names: on the bf16
 routes `main_halves_acc_st` (sm_100a, sm_103a, sm_107a),
@@ -418,6 +427,17 @@ output alignment rules of the deterministic package). `out` gets the bits of
 `cake_moe_grouped_gemm_det_train_wgrad(...)` on the same device; empty groups
 get exact zeros and padding is never written.
 
+A rule of the 32-byte class with a true `"composed"` key also names the
+composed accumulate of the call (`accumulate=True` into an `out` that is not
+32-byte aligned, `plan["accumulate_reason"]` `"alignment"`): the copies write
+the overwrite into the contiguous scratch of the composed route with the same
+two-launch plan, and `out.add_` adds the scratch, as the deterministic
+package's composed route does with its own builds; `out` gets the bits of
+`cake_moe_grouped_gemm_det_train_wgrad(..., accumulate=True)`. The host reads
+the rules for such an accumulate only where a rule with the key names its
+architecture, SM count and output and holds its group count, rows, `N` and
+`K`; any other accumulate reads no `det_copy_overwrite_rules` rule.
+
 
 The shipped rules name the overwrite:
 
@@ -432,14 +452,27 @@ The shipped rules name the overwrite:
   class, copied stage): 32, 327680, 7168, 2048, 32-byte, `main_halves_queue`;
   16, 16384, 7168, 4096, 32-byte, `main_halves_queue`; 16, 16384, 7168, 4096,
   16-byte, `main_halves_queue`; 24, 98304, 4096, 5632, 16-byte,
-  `main_halves_queue`.
+  `main_halves_queue`;
+- on 152-SM sm_103a (GB300) at two bf16 shapes in both storage classes (E,
+  rows, `N`, `K`, copied stage): 8, 131072, 6144, 2048, `main_halves_queue`; 8,
+  131072, 7168, 2048, `main_halves_queue`; the two 32-byte rules also name the
+  composed accumulate of these calls.
 
-At each of these shapes and storage classes the deterministic package's
-overwrite was faster than this package's route in the same process on every
-group of that shape and class (eager and CUDA graph, `offs` and `m_indptr` row
-tables). The host reads the shape only, so a skewed split of the same shape
-binds the same copies. Other SM counts, shapes and storage classes keep their
-routes.
+At each of these shapes and storage classes but the two 8-group bf16 ones the
+deterministic package's overwrite was faster than this package's route in the
+same process on every group of that shape and class (eager and CUDA graph,
+`offs` and `m_indptr` row tables). At the two 8-group bf16 shapes, where both
+packages' `queue_walk` rules name the call, this package's own queue walk
+build ran slower than the deterministic package's at `N` 6144 in 9 of the 12
+groups of an `out` 32 or 16 bytes past its base or with a row pitch 16 bytes
+past `K` (by 0.5 to 0.9 % in the median of the paired cells, the arms prepared
+in a balanced order): for example 2084.1 against 2066.7 us eager with that row
+pitch. Their composed accumulate (an `out` 16 or 8 bytes off its 32-byte
+alignment) on this package's queue walk ran slower than the deterministic
+package's composed route at `N` 6144 in 6 of 8 groups (by 0.5 to 1.0 %): for
+example 2030.7 against 2012.8 us in a CUDA graph. The host reads the shape
+only, so a skewed split of the same shape binds the same copies. Other SM
+counts, shapes and storage classes keep their routes.
 
 
 ## Usage
@@ -677,7 +710,16 @@ Differences:
   and 2813 against 2984 us (B200). Two exact rules without a tile order bind
   `main_halves` bf16 at the two small-M calls `k512_tile_rules` gives the
   512-wide k tile on 152-SM sm_103a (`N` 4096, `K` 7168, E32, 65536 rows;
-  `N` 7168, `K` 7168, E33, 65537 rows). sm_103a with 152 SMs (GB300):
+  `N` 7168, `K` 7168, E33, 65537 rows). Two more exact rules without a tile
+  order bind `main_halves` bf16 (the bound programs of a bf16 accumulate
+  included) at `N` 6144 and `N` 7168, `K` 2048, E8 and 131072 rows on 152-SM
+  sm_103a, the deterministic package's rules for the same calls: timed per
+  call in one process (eight cells per group; balanced, skewed, one, two and
+  four of eight groups empty; eager and graph; `[E]` and `m_indptr` row
+  tables), the bf16 overwrite on the queue walk was faster in 39 of 40 groups
+  (confirmed in 38) and mixed in one, e.g. 2080.9 against 2169.5 us eager at
+  `N` 6144 with four of eight groups empty (cuDNN 2082.4 us). sm_103a with
+  152 SMs (GB300):
   - `main_wave_halves`, bf16 and the fused accumulate, E4 to E32: `N <= 2048`
     with `K >= 4097` at any row count, and `N >= 2049` up to 196608 rows; at
     E32 also `N` 4096 with `K` 4096 to 7168 up to 327680 rows, and bf16 at
@@ -729,7 +771,24 @@ Differences:
   like the other stream workspaces, so launches on one stream reuse them with
   no fill per launch; a capture or a launch for another device takes words of
   its own. `stream_workspace("queue_sched", device, stream=None)` returns the
-  words kept for a stream.
+  words kept for a stream. The host reads `queue_walk`, `k512_tile_rules`,
+  `composed_accumulate_rules`, `det_copy_accumulate_rules` and
+  `det_copy_overwrite_rules` through an index built once per list object, by
+  architecture, SM count, stage (where a list is read by stage) and output, so
+  a call reads only the rules that name its own; change a rule list by
+  replacing it, not in place. A call that binds a deterministic copy reads no
+  `queue_walk` rule, and an overwrite reads no `det_copy_accumulate_rules`
+  rule. The overwrite of a composed accumulate reads its own index of the
+  `det_copy_overwrite_rules` rules with a true composed key, so it reads no
+  other rule of that list. The weight-gradient prepare keeps its route (tile,
+  stages, copy rules, tail form, plan) for up to 256 call signatures
+  (architecture, SM count, shape, output dtype, accumulate, the alignment
+  classes of `out`, among them the storage class a `k512_tile_rules` rule
+  reads, the row-table form, and the identity of the host plan constants'
+  values), so a repeated call reads no rule; the checks of the call, the
+  alignment of `out`, the workspaces and the bindings are read at every call. A
+  caller that changes the constants in place, the program registry or a loader
+  rule after a prepare calls `cake_backend.clear_prepare_memo()`.
 - Slot memory: the kept slot buffer holds `tail_splits` slots per tail tile,
   so it is `tail_splits` times larger than one fp32 sum per tile. For each
   stream, the package keeps the largest buffer that a launch needed, for the
@@ -771,8 +830,8 @@ package's prefix (`cake_moe_grouped_gemm_<digest>`, the same digests); the
 | `wgrad` output dtypes | bf16, fp32 | bf16, fp32 | bf16, fp32 |
 | `wgrad` accumulate, fused (`_acc` builds, bf16 and fp32 `out`) | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_halves_k256t` |
 | `wgrad` accumulate, fused into an unaligned fp32 `out` (`_acc_c4` builds: 4-byte base, 16-byte pitches) | `main_halves`, `main_wave_halves`, `main_halves_queue` | `main_halves`, `main_wave_halves`, `main_halves_queue` | none (no unaligned-C build on this architecture) |
-| `wgrad` accumulate, deterministic copies (two-launch tail) | seven bf16 shapes, two fp32 shapes (148 SM): `main_halves`, `main_halves_queue`, `main_wave_halves` | six bf16 shapes (152 SM): `main_halves`, `main_halves_queue`, `main_wave_halves` | `main_halves`, `main_halves_k256t` (212 SM) |
-| `wgrad` overwrite, deterministic copies (two-launch tail) | one bf16 shape, five fp32 shapes (148 SM): `main_halves_queue`, `main_halves`, `main_wave_halves` | four fp32 shapes (152 SM): `main_halves_queue` | - |
+| `wgrad` accumulate, deterministic copies (two-launch tail) | seven bf16 shapes, two fp32 shapes (148 SM): `main_halves`, `main_halves_queue`, `main_wave_halves` | eight bf16 shapes (152 SM): `main_halves`, `main_halves_queue`, `main_wave_halves` | `main_halves`, `main_halves_k256t` (212 SM) |
+| `wgrad` overwrite, deterministic copies (two-launch tail) | one bf16 shape, five fp32 shapes (148 SM): `main_halves_queue`, `main_halves`, `main_wave_halves` | two bf16 shapes in both storage classes, four fp32 shapes (152 SM): `main_halves_queue` | - |
 | `wgrad` accumulate, composed | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable | k256 tile; `main` / `main_wave`; misaligned `out`; `_acc` library not loadable; a `composed_accumulate_rules` call | k256 tile; `main`; misaligned `out`; `_acc` library not loadable; a `composed_accumulate_rules` call |
 | CUDA toolkit floor (`min_cuda`) | 12.8 | 12.9 | 13.5 |
 | CUDA toolkit floor of the fp32 `_acc` builds | 13.4 | 13.4 | 13.5 |

@@ -570,6 +570,15 @@ off-32 stage is chosen for it.  The copy writes into ``out`` where its stores fi
 it, else through the scratch (output alignment).  The stages are
 ``(rule["copy"] + DET_COPY_SUFFIX, TAIL_REDUCE_ST)`` (the first alone when the tail
 is not split), and ``out`` gets the deterministic package's bits.
+A composed accumulate of the ``"alignment"`` reason (below) binds the same copies
+for the overwrite into its scratch where a rule with a true
+``OVERWRITE_RULE_COMPOSED`` key names that overwrite (the scratch's storage class,
+``ACC_ALIGN``), then adds the scratch with ``out.add_``: the deterministic
+package's composed route, with its bits.  Such an accumulate reads the rules only
+where a rule with that key names the architecture, the SM count and the output and
+holds the group count, the rows, ``N`` and ``K`` (an index of those rules, built
+once per rule list); any other accumulate reads no ``det_copy_overwrite_rules``
+rule.
 ``"composed"`` (``plan["accumulate_reason"]``, checked in this order:
 ``"tile_k"`` the 256-wide k tile, ``"tail"`` a two-launch tail (a
 ``tail_reduce`` stage after the main launch), ``"stage"`` a
@@ -585,6 +594,22 @@ itself (row pitch at least ``K``, expert pitch at least ``N`` row pitches) nor
 ``g``, ``x`` or ``offs``.  ``plan["accumulate"]`` is ``"off"`` for an
 overwrite.  A launch adds once more at every ``launch()`` and every CUDA graph
 replay.
+
+The route memo (``# O14A(memo)``): the weight-gradient preparation reads its
+route (the tile, the route and its stages, the copy rules, the tail form, the
+plan and an overwrite's widest store; :func:`_wgrad_route`) once per call
+signature and keeps it (:func:`_wgrad_route_memo`, at most 256 signatures, the
+oldest dropped first).  The signature is the architecture and SM count, the
+shape, the output dtype, ``accumulate``, the alignment classes of ``out`` (the
+storage class a ``k512_tile_rules`` rule reads, an accumulate's alignment and
+unaligned-C class, an overwrite's storage class), the
+row-table form, the identity of every value of the host plan constants and of
+each module function the route reads, and the sizes of the program and route
+registries.  A caller that changes the constants in place (a nested dict or
+list), the program registry or a loader rule after a preparation calls
+:func:`clear_prepare_memo`.  The checks of the call, the warnings, whether
+``out`` holds the widest store, the workspaces and the bindings are read at
+every call, and every launch gets its own plan.
 """
 
 from __future__ import annotations
@@ -672,6 +697,10 @@ F32_OUT_ALIGN = 16
 # The storage classes a ``det_copy_overwrite_rules`` rule names (``"align"``): ``out`` ``ACC_ALIGN``-byte
 # aligned (base, row pitch and expert pitch), or ``F32_OUT_ALIGN``-byte aligned only (``_out_class``).
 OVERWRITE_CLASSES = (ACC_ALIGN, F32_OUT_ALIGN)
+# The optional key of a ``det_copy_overwrite_rules`` rule that also names the composed accumulate of the call
+# (module docstring, overwrite copies): true on a rule of the ``ACC_ALIGN`` class, the class of the contiguous
+# scratch the composed route's overwrite writes before ``out.add_``.
+OVERWRITE_RULE_COMPOSED = "composed"
 # The stage whose fp32 builds store an empty group's exact zeros in vectors of 32 bytes on a plan with tail
 # splits (``plan["tail_splits"] > 1``), every other store of C in vectors of 16 bytes.
 F32_OFF32_FROM = "main_halves"
@@ -2379,6 +2408,50 @@ def select_wgrad_stage(
     return stage, wave
 
 
+# Per rule list of the host plan constants (its key, whether its rules are read by their ``"stage"`` and the key a
+# rule must hold true to be indexed, if any): the list the index was built from, held, so that an identity match is
+# the same list (a caller that changes the rules replaces the list), and the index (:func:`_rule_bucket`).
+# O14A(hcidx)
+_rule_indexes: dict[tuple[str, bool, str | None], tuple[Any, dict[Any, list[Any]]]] = {}
+
+
+def _rule_bucket(  # O14A(hcidx)
+    c: dict[str, Any],
+    key: str,
+    staged: bool,
+    arch: str,
+    sm_count: int,
+    stage: str | None,
+    output: str,
+    only: str | None = None,
+) -> Any:
+    """The rules of the list ``c[key]`` that name ``arch``, the SM count ``sm_count`` (``"sm_counts"``), the output
+    ``output`` (``"outputs"``) and, for a list read by stage (``staged``), the main stage ``stage`` (``"stage"``), in
+    list order; with ``only``, just the rules whose ``only`` key is true.  A lookup that tests its other conditions
+    on these rules alone finds the first rule of the list that a test of every rule finds: any other rule fails one
+    of these tests.  The index is built once per list object and ``only`` (a rule's ``"arch"``, ``"sm_counts"``,
+    ``"outputs"`` and, read by stage, ``"stage"``; with ``only``, those of the rules whose ``only`` key is true, the
+    key of every rule read with ``rule.get``), so a call reads no rule that names another architecture, SM count,
+    stage or output, and with ``only`` no rule whose ``only`` key is not true."""
+    rules = c.get(key, ())
+    held = _rule_indexes.get((key, staged, only))
+    if held is None or held[0] is not rules:
+        index: dict[Any, list[Any]] = {}
+        for rule in rules:
+            if only is not None and not rule.get(only):
+                continue
+            named = {
+                (rule["arch"], int(sms), rule["stage"] if staged else None, name)
+                for sms in rule["sm_counts"]
+                for name in rule["outputs"]
+            }
+            for entry in named:
+                index.setdefault(entry, []).append(rule)
+        held = (rules, index)
+        _rule_indexes[(key, staged, only)] = held
+    return held[1].get((arch, int(sm_count), stage if staged else None, output), ())
+
+
 def wgrad_queue_walk(
     stage: str,
     output: str,
@@ -2444,15 +2517,11 @@ def wgrad_queue_rule(
     c = constants or host_plan_constants()
     if stage not in QUEUE_SELECTED_STAGES:
         return None
-    for rule in c.get("queue_walk", ()):
+    # The rules that name arch, sm_count, stage and output (_rule_bucket), in list order.  # O14A(hcidx)
+    for rule in _rule_bucket(c, "queue_walk", True, arch, sm_count, stage, output):
         low, high = (int(v) for v in rule["groups"])
-        if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and rule["stage"] == stage
-            and output in rule["outputs"]
-            and low <= int(num_groups) <= high
-            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+        if low <= int(num_groups) <= high and _queue_bounds_hold(
+            rule, int(num_groups), total_rows, n, k
         ):
             return rule
     return None
@@ -2513,13 +2582,11 @@ def wgrad_k512_rule(
     c = constants or host_plan_constants()
     if sm_count is None or output is None:
         return None
-    for rule in c.get("k512_tile_rules", ()):
+    # The rules that name arch, sm_count and output (_rule_bucket), in list order.  # O14A(hcidx)
+    for rule in _rule_bucket(c, "k512_tile_rules", False, arch, sm_count, None, output):
         low, high = (int(v) for v in rule["groups"])
         if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and output in rule["outputs"]
-            and low <= int(num_groups) <= high
+            low <= int(num_groups) <= high
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
             and _storage_class_holds(rule, align)  # O13W40
         ):
@@ -2561,13 +2628,15 @@ def wgrad_composed_rule(
     c = constants or host_plan_constants()
     if output is None or sm_count is None or num_groups is None:
         return None
-    for rule in c.get("composed_accumulate_rules", ()):
+    # The rules that name arch, sm_count and output (_rule_bucket), in list order; a rule's "stage" is tested here.
+    # O14A(hcidx)
+    bucket = _rule_bucket(
+        c, "composed_accumulate_rules", False, arch, sm_count, None, output
+    )
+    for rule in bucket:
         low, high = rule["groups"]
         if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and rule.get("stage", stage) == stage
-            and output in rule["outputs"]
+            rule.get("stage", stage) == stage
             and int(low) <= int(num_groups)
             and (high is None or int(num_groups) <= int(high))
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
@@ -2598,14 +2667,14 @@ def wgrad_det_copy_rule(
     c = constants or host_plan_constants()
     if output is None or sm_count is None or num_groups is None:
         return None
-    for rule in c.get("det_copy_accumulate_rules", ()):
+    # The rules that name arch, sm_count, stage and output (_rule_bucket), in list order.  # O14A(hcidx)
+    bucket = _rule_bucket(
+        c, "det_copy_accumulate_rules", True, arch, sm_count, stage, output
+    )
+    for rule in bucket:
         low, high = rule["groups"]
         if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and rule["stage"] == stage
-            and output in rule["outputs"]
-            and int(low) <= int(num_groups)
+            int(low) <= int(num_groups)
             and (high is None or int(num_groups) <= int(high))
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
         ):
@@ -2644,6 +2713,7 @@ def wgrad_det_copy_overwrite_rule(
     total_rows: int | None = None,
     n: int | None = None,
     k: int | None = None,
+    composed: bool = False,
 ) -> dict[str, Any] | None:
     """The first rule of ``det_copy_overwrite_rules`` that names an overwriting weight gradient, or None where
     none does (module docstring, overwrite copies): the rule names ``arch``, the device's ``sm_count``, the
@@ -2651,26 +2721,94 @@ def wgrad_det_copy_overwrite_rule(
     selected (before the queue walk and the off-32 stage), a group range ``[min, max]`` that holds
     ``num_groups`` (a None ``max`` leaves it open above) and the storage class ``align`` of ``out``
     (``"align"``, :func:`_out_class`), and the call meets every optional bound of the rule
-    (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule).  A call that leaves ``output``,
-    ``sm_count``, ``num_groups`` or ``align`` as None matches no rule, and a bound whose value is None
-    fails."""
+    (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule).  For the overwrite of a composed accumulate
+    (``composed``; ``align`` is then the class of its scratch) only the rules with a true
+    ``OVERWRITE_RULE_COMPOSED`` key are read.  A call that leaves ``output``, ``sm_count``, ``num_groups`` or
+    ``align`` as None matches no rule, and a bound whose value is None fails."""
     c = constants or host_plan_constants()
     if output is None or sm_count is None or num_groups is None or align is None:
         return None
-    for rule in c.get("det_copy_overwrite_rules", ()):
+    # The rules that name arch, sm_count, stage and output (_rule_bucket), in list order; for the overwrite of a
+    # composed accumulate only those with a true OVERWRITE_RULE_COMPOSED key, so no other rule is read.
+    # O14A(hcidx)
+    bucket = _rule_bucket(
+        c,
+        "det_copy_overwrite_rules",
+        True,
+        arch,
+        sm_count,
+        stage,
+        output,
+        OVERWRITE_RULE_COMPOSED if composed else None,
+    )
+    for rule in bucket:
         low, high = rule["groups"]
         if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and rule["stage"] == stage
-            and output in rule["outputs"]
-            and int(rule["align"]) == int(align)
+            int(rule["align"]) == int(align)
             and int(low) <= int(num_groups)
             and (high is None or int(num_groups) <= int(high))
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
         ):
             return rule
     return None
+
+
+# The ``det_copy_overwrite_rules`` list that :func:`_composed_overwrite_named` read last, and its index: per
+# (arch, SM count, output), the group range and the ``"rows"``, ``"n"`` and ``"k"`` bounds of each rule with a
+# true ``OVERWRITE_RULE_COMPOSED`` key.  The list is held, so an identity match is the same list (a caller that
+# changes the rules replaces it).
+_composed_overwrite_index: list[Any] = [None, {}]
+
+
+def _index_bound(bound: Any) -> tuple[float, float]:
+    """A rule's ``[min, max]`` as numbers for :func:`_composed_overwrite_named`: a None end is unbounded."""
+    low, high = bound
+    return (
+        -math.inf if low is None else int(low),
+        math.inf if high is None else int(high),
+    )
+
+
+def _composed_overwrite_named(
+    c: dict[str, Any],
+    arch: str,
+    sm_count: int | None,
+    output: str | None,
+    num_groups: int,
+    total_rows: int,
+    n: int,
+    k: int,
+) -> bool:
+    """Whether a ``det_copy_overwrite_rules`` rule with a true ``OVERWRITE_RULE_COMPOSED`` key names ``arch``,
+    ``sm_count`` and ``output``, its group range holds ``num_groups`` and its ``"rows"``, ``"n"`` and ``"k"``
+    bounds hold ``total_rows``, ``n`` and ``k`` (an absent bound or a None end is not checked): only then can the
+    overwrite of a composed accumulate bind a copy (the full match is :func:`wgrad_det_copy_overwrite_rule`'s),
+    so any other composed accumulate reads no rule (module docstring, overwrite copies).  The ranges are read
+    from an index built once per rule list."""
+    rules = c.get("det_copy_overwrite_rules", ())
+    held, index = _composed_overwrite_index
+    if held is not rules:
+        index = {}
+        for rule in rules:
+            if not rule.get(OVERWRITE_RULE_COMPOSED):
+                continue
+            bounds = tuple(
+                _index_bound(rule.get(key, (None, None)))
+                for key in ("groups", "rows", "n", "k")
+            )
+            for sms in rule["sm_counts"]:
+                for name in rule["outputs"]:
+                    index.setdefault((rule["arch"], int(sms), name), []).append(bounds)
+        _composed_overwrite_index[:] = [rules, index]
+    for groups, rows, n_bound, k_bound in index.get((arch, sm_count, output), ()):
+        if (
+            groups[0] <= num_groups <= groups[1]
+            and rows[0] <= total_rows <= rows[1]
+            and n_bound[0] <= n <= n_bound[1]
+            and k_bound[0] <= k <= k_bound[1]
+        ):
+            return True
+    return False
 
 
 def wgrad_det_copy_overwrite_stage(rule: dict[str, Any]) -> str:
@@ -2694,16 +2832,18 @@ def wgrad_det_copy_overwrite(
     total_rows: int | None = None,
     n: int | None = None,
     k: int | None = None,
+    composed: bool = False,
 ) -> dict[str, Any] | None:
     """The ``det_copy_overwrite_rules`` rule an overwriting weight gradient binds the deterministic copies by
     (module docstring, overwrite copies), or None: for the route ``name`` (the route the launch binds: its lead
     twin for an ``m_indptr`` row table, whose builds must load), the main stage ``stage`` and the k tile
     ``tile_k`` the host selected on ``arch``.  A rule when every condition holds: the 512-wide k tile and a
     stage other than ``main_halves_k256t`` (whose split tail is the 256-wide tile's); a rule names the call
-    (:func:`wgrad_det_copy_overwrite_rule`, ``align`` the storage class of ``out``); ``name`` serves the copy
-    the rule binds (:func:`wgrad_det_copy_overwrite_stage`) and this package's tail reduce at the 512-wide
-    tile (``TAIL_REDUCE_ST``) on ``arch``, whether the plan splits the tail or not; and both libraries can
-    load (:func:`acc_library_loadable`, the loader's static rule)."""
+    (:func:`wgrad_det_copy_overwrite_rule`, ``align`` the storage class of ``out``, or for the overwrite of
+    a composed accumulate, ``composed``, the class of its scratch); ``name`` serves the copy the rule binds
+    (:func:`wgrad_det_copy_overwrite_stage`) and this package's tail reduce at the 512-wide tile
+    (``TAIL_REDUCE_ST``) on ``arch``, whether the plan splits the tail or not; and both libraries can load
+    (:func:`acc_library_loadable`, the loader's static rule)."""
     if tile_k != 512 or stage == "main_halves_k256t":
         return None
     rule = wgrad_det_copy_overwrite_rule(
@@ -2717,6 +2857,7 @@ def wgrad_det_copy_overwrite(
         total_rows=total_rows,
         n=n,
         k=k,
+        composed=composed,
     )
     if rule is None:
         return None
@@ -5233,80 +5374,74 @@ def _warn_once(key: str, message: str) -> None:
     warnings.warn(message, UserWarning, stacklevel=_caller_stacklevel())
 
 
-def _prepare_wgrad(
-    g: torch.Tensor,
-    x: torch.Tensor,
-    offs: torch.Tensor,
-    out: Optional[torch.Tensor],
-    out_dtype: Optional[torch.dtype],
-    num_groups: Optional[int],
-    *,
-    accumulate: bool = False,
-) -> CakeMoEGroupedGemmNondetLaunch:
-    """The weight-gradient preparation of :func:`cake_moe_grouped_gemm_nondet_train_prepare_wgrad`."""
-    _require_flag(
-        accumulate, "accumulate", "cake_moe_grouped_gemm_nondet_train_prepare_wgrad"
-    )
-    if accumulate:
-        _check_accumulate_out(
-            out,
-            out_dtype,
-            {"g": g, "x": x, "offs": offs},
-            "cake_moe_grouped_gemm_nondet_train_prepare_wgrad",
-        )
-    c = host_plan_constants()
+# The route of a weight-gradient preparation, read once per call signature (module docstring, the route memo):
+# :func:`_wgrad_route` reads host-known values only, and :func:`_wgrad_route_memo` keeps its record for the
+# signature.  # O14A(memo)
+_WGRAD_ROUTE_MEMO_MAX = 256
+_wgrad_route_memo_entries: dict[tuple[Any, ...], Any] = {}
+_wgrad_route_memo_lock = threading.Lock()
+# The module names the route reads that a caller (a test) may replace: a replaced function is another signature.
+_WGRAD_ROUTE_READS = (
+    "select_wgrad_tile",
+    "select_module",
+    "select_wgrad_stage",
+    "wgrad_split_all",
+    "split_all_tail",
+    "_bound_route",
+    "wgrad_det_copy_rule",
+    "wgrad_det_copy",
+    "wgrad_det_copy_stage",
+    "wgrad_accumulate_mode",
+    "_composed_overwrite_named",
+    "wgrad_det_copy_overwrite",
+    "wgrad_det_copy_overwrite_stage",
+    "wgrad_unordered_tail",
+    "wgrad_ordered_tail",
+    "wgrad_queue_rule",
+    "stage_served",
+    "stage_binding",
+    "acc_library_loadable",
+    "prebuilt_path",
+    "_jit_cuda_version",
+    "plan_wgrad",
+    "_wgrad_store_bytes",
+)
+
+
+def clear_prepare_memo() -> None:  # O14A(memo)
+    """Forget every route the weight-gradient preparation keeps (module docstring, the route memo).  A caller that
+    changes the host plan constants in place (a nested dict or list), the program registry or a loader rule after a
+    preparation calls this; a caller that replaces a value of the constants or a module function need not."""
+    with _wgrad_route_memo_lock:
+        _wgrad_route_memo_entries.clear()
+
+
+def _wgrad_route(  # O14A(memo)
+    c: dict[str, Any],
+    arch: str,
+    sms: int,
+    sum_m: int,
+    num_groups: int,
+    n: int,
+    k: int,
+    out_dtype: torch.dtype,
+    accumulate: bool,
+    acc_aligned: bool,
+    acc_c4: bool,
+    out_cls: int | None,
+    store_cls: int | None,
+    m_begin: torch.Tensor | None,
+) -> tuple[Any, ...]:
+    """The route of :func:`_prepare_wgrad` for a call: its tile, route, stages, copy rules, tail form, plan and (an
+    overwrite of at least one row) the widest store its stages make into ``out``.  It reads host-known values only:
+    the host plan constants ``c``, the architecture and SM count, the shape, the output dtype, ``accumulate``,
+    whether an accumulate's ``out`` is ``ACC_ALIGN``-byte aligned (``acc_aligned``) or else of ``ACC_C4_ALIGN``
+    (``acc_c4``, :func:`_accumulate_c4`), an overwrite's storage class (``out_cls``, :func:`_out_class`), the storage
+    class of ``out`` that a ``k512_tile_rules`` rule reads (``store_cls``, :func:`_storage_class`) and whether an
+    ``m_indptr`` row table is given (``m_begin``)."""
     block_n = int(c["block_n"])
-    if g.dtype != torch.bfloat16 or x.dtype != torch.bfloat16:
-        raise ValueError("g and x must be bfloat16")
-    if g.dim() != 2 or x.dim() != 2 or g.stride(1) != 1 or x.stride(1) != 1:
-        raise ValueError(
-            "g must be a [sum_m, N] tensor and x a [sum_m, K] tensor, both with unit "
-            "stride along the last dimension"
-        )
-    sum_m, n = (int(v) for v in g.shape)
-    sum_mx, k = (int(v) for v in x.shape)
-    if sum_mx != sum_m:
-        raise ValueError(f"g has {sum_m} rows but x has {sum_mx}")
-    m_begin = None
-    if num_groups is None:
-        num_groups = int(offs.numel())
-    else:
-        offs, m_begin = _row_table(offs, int(num_groups))
-    _check_offs(offs, num_groups)
-    device = _check_device({"g": g, "x": x, "offs": offs})
-    out_dtype = out_dtype or (out.dtype if out is not None else torch.bfloat16)
-    if out_dtype not in _DTYPE_NAMES:
-        raise ValueError(
-            f"wgrad output dtype must be bfloat16 or float32, got {out_dtype}"
-        )
-    if out is None:
-        out = torch.empty(num_groups, n, k, dtype=out_dtype, device=device)
-    if (
-        tuple(out.shape) != (num_groups, n, k)
-        or out.dtype != out_dtype
-        or out.stride(2) != 1
-    ):
-        raise ValueError(
-            f"out must be a {_DTYPE_NAMES[out_dtype]} [{num_groups}, {n}, {k}] tensor "
-            "with unit stride along K"
-        )
-    if out.device != device:
-        raise ValueError("out must be on the device of the operands")
-    # The kernels address C with 32-bit offsets over its whole span (an expert stride of 0 or a row
-    # pitch above K included), so bound the span, not E times the expert stride; the binding also
-    # takes each stride as a 32-bit value (a one-group out's expert stride adds nothing to the span).
-    out_span = 1 + sum(
-        (size - 1) * stride
-        for size, stride in zip(out.shape, out.stride(), strict=True)
-        if size > 0
-    )
-    if out_span > int(c["int32_elems"]) or max(out.stride()) > int(c["int32_elems"]):
-        raise ValueError(
-            "the output span exceeds the 32-bit element addressing of the kernel"
-        )
-    arch = arch_for(device)
     # A k512_tile_rules rule reads host-known values only (module docstring): the shape, the device and the
-    # storage class of out (its base and pitches).
+    # storage class of out (its base and pitches, store_cls).
     tile_k = select_wgrad_tile(
         k,
         arch,
@@ -5316,8 +5451,8 @@ def _prepare_wgrad(
         n=n,
         out_dtype=_DTYPE_NAMES[out_dtype],
         output="accumulate" if accumulate else _DTYPE_NAMES[out_dtype],
-        sm_count=sm_count(device),
-        align=_storage_class(out),  # O13W40
+        sm_count=sms,
+        align=store_cls,  # O13W40
     )
     if n % block_n or k % tile_k:
         raise ValueError(
@@ -5338,7 +5473,7 @@ def _prepare_wgrad(
         tile_k,
         main_stage,
         arch,
-        sm_count(device),
+        sms,
         c,
         sum_m=sum_m,
         num_groups=num_groups,
@@ -5361,29 +5496,34 @@ def _prepare_wgrad(
     # The stages and the plan are the routes'; an m_indptr row table binds their lead twins, the
     # main stage's and a two-launch tail reduce's alike (module docstring, row tables).
     bound_route = _bound_route(name, m_begin, arch)
-    sms = sm_count(device)
     # An accumulate that a det_copy_accumulate_rules rule names binds the deterministic copies, with the
     # deterministic package's two-launch split tail (module docstring, accumulate mode).  The builds that
     # must load are those of the routes the launch binds.  The rule names the copy (the queue walk's or
-    # the selected stage's): no queue_walk rule is read for it.
-    copy_rule = wgrad_det_copy_rule(
-        main_stage,
-        _DTYPE_NAMES[out_dtype],
-        arch,
-        sms,
-        num_groups,
-        c,
-        total_rows=sum_m,
-        n=n,
-        k=k,
+    # the selected stage's): no queue_walk rule is read for it.  Only an accumulate reads the rules, and
+    # only an accumulate that a rule names asks whether its copies load (wgrad_det_copy reads the same
+    # rule).  # O14A(hcidx)
+    copy_rule = (
+        wgrad_det_copy_rule(
+            main_stage,
+            _DTYPE_NAMES[out_dtype],
+            arch,
+            sms,
+            num_groups,
+            c,
+            total_rows=sum_m,
+            n=n,
+            k=k,
+        )
+        if accumulate
+        else None
     )
-    det_copy = accumulate and wgrad_det_copy(
+    det_copy = copy_rule is not None and wgrad_det_copy(
         bound_route,
         _bound_route(tail_name, m_begin, arch),
         main_stage,
         tile_k,
         arch,
-        aligned=_accumulate_aligned(out),
+        aligned=acc_aligned,
         constants=c,
         output=_DTYPE_NAMES[out_dtype],
         sm_count=sms,
@@ -5396,15 +5536,29 @@ def _prepare_wgrad(
     # overwrite builds, with the deterministic package's two-launch split tail summed by this package's
     # tail reduce at the 512-wide k tile (module docstring, overwrite copies).  The rule names the copy
     # (the deterministic package's stage of the call): no queue_walk rule and no off-32 stage is read.
-    ovw_rule = (
-        None
-        if accumulate
-        else wgrad_det_copy_overwrite(
+    # A composed accumulate of the "alignment" reason writes its overwrite into a contiguous scratch
+    # (storage class ACC_ALIGN) and binds the same copies where a rule with a true OVERWRITE_RULE_COMPOSED
+    # key names that overwrite; it reads the rules only where such a rule names the arch, the SM count and
+    # the output and holds the group count, the rows, N and K (_composed_overwrite_named).  Any other
+    # accumulate reads no overwrite rule.
+    # The route, the tile, the stage and the plan of an accumulate that binds no copy are the overwrite's
+    # (the twin's); only the binding differs (module docstring, accumulate mode).  The builds that must load
+    # are those of the route the launch binds (its lead twin for an m_indptr row table).  A
+    # composed_accumulate_rules rule reads the host-known shape, as a queue_walk rule does.  An out the
+    # accumulate builds cannot take binds the unaligned-C build where it can (an f32 out of ACC_C4_ALIGN,
+    # acc_c4).  Read once here; the plan records it below.
+    mode, reason = "off", None
+    acc_suffix = ACC_SUFFIX
+    if det_copy:
+        mode = "fused"
+    elif accumulate:
+        mode, reason = wgrad_accumulate_mode(
             bound_route,
             main_stage,
             tile_k,
             arch,
-            align=_out_class(out),
+            aligned=acc_aligned,
+            c4=acc_c4,
             constants=c,
             output=_DTYPE_NAMES[out_dtype],
             sm_count=sms,
@@ -5412,6 +5566,29 @@ def _prepare_wgrad(
             total_rows=sum_m,
             n=n,
             k=k,
+        )
+        if not acc_aligned:
+            acc_suffix = ACC_SUFFIX + ACC_C4_SUFFIX
+    composed = reason == "alignment" and _composed_overwrite_named(
+        c, arch, sms, _DTYPE_NAMES[out_dtype], num_groups, sum_m, n, k
+    )
+    ovw_rule = (
+        None
+        if accumulate and not composed
+        else wgrad_det_copy_overwrite(
+            bound_route,
+            main_stage,
+            tile_k,
+            arch,
+            align=ACC_ALIGN if composed else out_cls,
+            constants=c,
+            output=_DTYPE_NAMES[out_dtype],
+            sm_count=sms,
+            num_groups=num_groups,
+            total_rows=sum_m,
+            n=n,
+            k=k,
+            composed=composed,
         )
     )
     ovw_copy = ovw_rule is not None
@@ -5495,56 +5672,6 @@ def _prepare_wgrad(
         # The deterministic package's queue rule's tile order for the call (module docstring, overwrite
         # copies).
         plan["raster_rows"] = int(ovw_rule[QUEUE_RULE_RASTER])
-    mode, reason = "off", None
-    acc_suffix = ACC_SUFFIX
-    if det_copy:
-        mode = "fused"
-    elif accumulate:
-        # The route, the tile, the stage and the plan are the overwrite's (the twin's); only the
-        # binding differs (module docstring, accumulate mode).  The builds that must load are those of
-        # the route the launch binds (its lead twin for an m_indptr row table).  A
-        # composed_accumulate_rules rule reads the host-known shape, as a queue_walk rule does.  An out
-        # the accumulate builds cannot take binds the unaligned-C build where it can (an f32 out of
-        # ACC_C4_ALIGN).
-        aligned = _accumulate_aligned(out)
-        mode, reason = wgrad_accumulate_mode(
-            bound_route,
-            main_stage,
-            tile_k,
-            arch,
-            aligned=aligned,
-            c4=not aligned and _accumulate_c4(out),
-            constants=c,
-            output=_DTYPE_NAMES[out_dtype],
-            sm_count=sms,
-            num_groups=num_groups,
-            total_rows=sum_m,
-            n=n,
-            k=k,
-        )
-        if not aligned:
-            acc_suffix = ACC_SUFFIX + ACC_C4_SUFFIX
-        if reason == "min_cuda":
-            _warn_once(
-                "accumulate_min_cuda",
-                "cake_moe_grouped_gemm_nondet_train_prepare_wgrad(accumulate=True): the accumulate build of the "
-                f"{main_stage} stage on {arch} is neither prebuilt nor buildable by the JIT shim's "
-                "toolkit (not importable, CAKE_PPLX_DISABLE_JIT set, no nvcc, or below its build.json "
-                "min_cuda), so the "
-                "weight gradient is written to a "
-                "scratch and added with out.add_ (the composed route, "
-                'plan["accumulate"] == "composed"); this warning is issued once per process',
-            )
-        elif reason == "alignment":
-            _warn_once(
-                "accumulate_alignment",
-                "cake_moe_grouped_gemm_nondet_train_prepare_wgrad(accumulate=True): out is not "
-                f"{ACC_ALIGN}-byte aligned (base, row pitch or expert pitch) and no unaligned-C build "
-                f"takes it (a float32 out with a {ACC_C4_ALIGN[0]}-byte base and {ACC_C4_ALIGN[1]}-byte "
-                "row and expert pitch), so the weight "
-                "gradient is written to a scratch and added with out.add_ (the composed route, "
-                'plan["accumulate"] == "composed"); this warning is issued once per process',
-            )
     plan["accumulate"] = mode
     if reason is not None:
         plan["accumulate_reason"] = reason
@@ -5554,20 +5681,25 @@ def _prepare_wgrad(
     # dW[e].
     fused = mode == "fused"
     queue_stage = QUEUE_STAGE + (acc_suffix if fused else "")
-    queue_rule = wgrad_queue_rule(
-        main_stage,
-        "accumulate"
-        if fused and out_dtype == torch.float32
-        else _DTYPE_NAMES[out_dtype],
-        arch,
-        sms,
-        num_groups,
-        c,
-        total_rows=sum_m,
-        n=n,
-        k=k,
+    # A deterministic copy's rule sets its queue walk (wgrad_det_copy_stage, wgrad_det_copy_overwrite_stage):
+    # a call that binds a copy reads no queue_walk rule.  # O14A(hcidx)
+    queue_rule = (
+        None
+        if det_copy or ovw_copy
+        else wgrad_queue_rule(
+            main_stage,
+            "accumulate"
+            if fused and out_dtype == torch.float32
+            else _DTYPE_NAMES[out_dtype],
+            arch,
+            sms,
+            num_groups,
+            c,
+            total_rows=sum_m,
+            n=n,
+            k=k,
+        )
     )
-    # A deterministic copy's rule sets its queue walk (wgrad_det_copy_stage, wgrad_det_copy_overwrite_stage).
     queue = (
         not det_copy
         and not ovw_copy
@@ -5578,22 +5710,271 @@ def _prepare_wgrad(
     if queue and queue_rule.get(QUEUE_RULE_RASTER) is not None:
         # The rule's tile order (QUEUE_RULE_RASTER): the queue walk runs adjacent tile indices together.
         plan["raster_rows"] = int(queue_rule[QUEUE_RULE_RASTER])
+    need = None
+    if sum_m and not accumulate:
+        # The widest store the bound stages make into out (module docstring, output alignment); whether out
+        # holds it is read per call.
+        if ovw_copy:
+            need = _wgrad_store_bytes(
+                bound_route, copy_stage, bound_reduce, plan, arch, reduce_stage
+            )
+        else:
+            first = queue_stage if queue else main_stage
+            need = _wgrad_store_bytes(bound_route, first, bound_reduce, plan, arch)
+    return (
+        tile_k,
+        name,
+        main_stage,
+        wave,
+        bound_route,
+        det_copy,
+        ovw_copy,
+        mode,
+        reason,
+        unordered,
+        ordered,
+        one_launch,
+        reduce_stage,
+        reduce_threads,
+        bound_reduce,
+        copy_stage,
+        plan,
+        fused,
+        queue_stage,
+        queue,
+        need,
+        split_all,
+        acc_suffix,
+    )
+
+
+def _wgrad_route_memo(  # O14A(memo)
+    c: dict[str, Any],
+    arch: str,
+    sms: int,
+    sum_m: int,
+    num_groups: int,
+    n: int,
+    k: int,
+    out_dtype: torch.dtype,
+    accumulate: bool,
+    acc_aligned: bool,
+    acc_c4: bool,
+    out_cls: int | None,
+    store_cls: int | None,
+    m_begin: torch.Tensor | None,
+) -> tuple[Any, ...]:
+    """:func:`_wgrad_route` for the call, read once per signature and kept (at most ``_WGRAD_ROUTE_MEMO_MAX``
+    signatures, the oldest dropped first).  The signature is the call's values, the identity of every value of
+    ``c`` and of each module function the route reads (``_WGRAD_ROUTE_READS``), and the sizes of ``PROGRAMS`` and
+    ``ROUTES``; the entry holds those objects, so an identity it names is not reused while it is kept.  A call that
+    raises keeps nothing.  Each call gets its own plan (its lists copied)."""
+    held = tuple(c.values())
+    reads = tuple(map(globals().__getitem__, _WGRAD_ROUTE_READS))
+    key = (
+        arch,
+        sms,
+        sum_m,
+        num_groups,
+        n,
+        k,
+        out_dtype,
+        accumulate,
+        acc_aligned,
+        acc_c4,
+        out_cls,
+        store_cls,
+        m_begin is not None,
+        id(c),
+        tuple(map(id, held)),
+        tuple(map(id, reads)),
+        len(PROGRAMS),
+        len(ROUTES),
+    )
+    entry = _wgrad_route_memo_entries.get(key)
+    if entry is None:
+        route = _wgrad_route(
+            c,
+            arch,
+            sms,
+            sum_m,
+            num_groups,
+            n,
+            k,
+            out_dtype,
+            accumulate,
+            acc_aligned,
+            acc_c4,
+            out_cls,
+            store_cls,
+            m_begin,
+        )
+        with _wgrad_route_memo_lock:
+            while len(_wgrad_route_memo_entries) >= _WGRAD_ROUTE_MEMO_MAX:
+                del _wgrad_route_memo_entries[next(iter(_wgrad_route_memo_entries))]
+            _wgrad_route_memo_entries[key] = (route, (c, held, reads))
+    else:
+        route = entry[0]
+    plan = {
+        name: list(value) if isinstance(value, list) else value
+        for name, value in route[16].items()
+    }
+    return route[:16] + (plan,) + route[17:]
+
+
+def _prepare_wgrad(
+    g: torch.Tensor,
+    x: torch.Tensor,
+    offs: torch.Tensor,
+    out: Optional[torch.Tensor],
+    out_dtype: Optional[torch.dtype],
+    num_groups: Optional[int],
+    *,
+    accumulate: bool = False,
+) -> CakeMoEGroupedGemmNondetLaunch:
+    """The weight-gradient preparation of :func:`cake_moe_grouped_gemm_nondet_train_prepare_wgrad`."""
+    _require_flag(
+        accumulate, "accumulate", "cake_moe_grouped_gemm_nondet_train_prepare_wgrad"
+    )
+    if accumulate:
+        _check_accumulate_out(
+            out,
+            out_dtype,
+            {"g": g, "x": x, "offs": offs},
+            "cake_moe_grouped_gemm_nondet_train_prepare_wgrad",
+        )
+    c = host_plan_constants()
+    if g.dtype != torch.bfloat16 or x.dtype != torch.bfloat16:
+        raise ValueError("g and x must be bfloat16")
+    if g.dim() != 2 or x.dim() != 2 or g.stride(1) != 1 or x.stride(1) != 1:
+        raise ValueError(
+            "g must be a [sum_m, N] tensor and x a [sum_m, K] tensor, both with unit "
+            "stride along the last dimension"
+        )
+    sum_m, n = (int(v) for v in g.shape)
+    sum_mx, k = (int(v) for v in x.shape)
+    if sum_mx != sum_m:
+        raise ValueError(f"g has {sum_m} rows but x has {sum_mx}")
+    m_begin = None
+    if num_groups is None:
+        num_groups = int(offs.numel())
+    else:
+        offs, m_begin = _row_table(offs, int(num_groups))
+    _check_offs(offs, num_groups)
+    device = _check_device({"g": g, "x": x, "offs": offs})
+    out_dtype = out_dtype or (out.dtype if out is not None else torch.bfloat16)
+    if out_dtype not in _DTYPE_NAMES:
+        raise ValueError(
+            f"wgrad output dtype must be bfloat16 or float32, got {out_dtype}"
+        )
+    if out is None:
+        out = torch.empty(num_groups, n, k, dtype=out_dtype, device=device)
+    if (
+        tuple(out.shape) != (num_groups, n, k)
+        or out.dtype != out_dtype
+        or out.stride(2) != 1
+    ):
+        raise ValueError(
+            f"out must be a {_DTYPE_NAMES[out_dtype]} [{num_groups}, {n}, {k}] tensor "
+            "with unit stride along K"
+        )
+    if out.device != device:
+        raise ValueError("out must be on the device of the operands")
+    # The kernels address C with 32-bit offsets over its whole span (an expert stride of 0 or a row
+    # pitch above K included), so bound the span, not E times the expert stride; the binding also
+    # takes each stride as a 32-bit value (a one-group out's expert stride adds nothing to the span).
+    out_span = 1 + sum(
+        (size - 1) * stride
+        for size, stride in zip(out.shape, out.stride(), strict=True)
+        if size > 0
+    )
+    if out_span > int(c["int32_elems"]) or max(out.stride()) > int(c["int32_elems"]):
+        raise ValueError(
+            "the output span exceeds the 32-bit element addressing of the kernel"
+        )
+    arch = arch_for(device)
+    sms = sm_count(device)
+    # The route (_wgrad_route): read once per call signature and kept (_wgrad_route_memo; module docstring, the
+    # route memo).  Whether out is aligned for the accumulate builds (or of ACC_C4_ALIGN), an overwrite's storage
+    # class and the storage class a k512_tile_rules rule reads are read here per call.  # O14A(memo)
+    acc_aligned = accumulate and _accumulate_aligned(out)
+    (
+        tile_k,
+        name,
+        main_stage,
+        wave,
+        bound_route,
+        det_copy,
+        ovw_copy,
+        mode,
+        reason,
+        unordered,
+        ordered,
+        one_launch,
+        reduce_stage,
+        reduce_threads,
+        bound_reduce,
+        copy_stage,
+        plan,
+        fused,
+        queue_stage,
+        queue,
+        need,
+        split_all,
+        acc_suffix,
+    ) = _wgrad_route_memo(
+        c,
+        arch,
+        sms,
+        sum_m,
+        num_groups,
+        n,
+        k,
+        out_dtype,
+        accumulate,
+        acc_aligned,
+        accumulate and not acc_aligned and _accumulate_c4(out),
+        None if accumulate else _out_class(out),
+        _storage_class(out),  # O13W40
+        m_begin,
+    )
+    # The accumulate route read above (``mode``, ``reason``; module docstring, accumulate mode).
+    if reason == "min_cuda":
+        _warn_once(
+            "accumulate_min_cuda",
+            "cake_moe_grouped_gemm_nondet_train_prepare_wgrad(accumulate=True): the accumulate build of the "
+            f"{main_stage} stage on {arch} is neither prebuilt nor buildable by the JIT shim's "
+            "toolkit (not importable, CAKE_PPLX_DISABLE_JIT set, no nvcc, or below its build.json "
+            "min_cuda), so the "
+            "weight gradient is written to a "
+            "scratch and added with out.add_ (the composed route, "
+            'plan["accumulate"] == "composed"); this warning is issued once per process',
+        )
+    elif reason == "alignment":
+        _warn_once(
+            "accumulate_alignment",
+            "cake_moe_grouped_gemm_nondet_train_prepare_wgrad(accumulate=True): out is not "
+            f"{ACC_ALIGN}-byte aligned (base, row pitch or expert pitch) and no unaligned-C build "
+            f"takes it (a float32 out with a {ACC_C4_ALIGN[0]}-byte base and {ACC_C4_ALIGN[1]}-byte "
+            "row and expert pitch), so the weight "
+            "gradient is written to a scratch and added with out.add_ (the composed route, "
+            'plan["accumulate"] == "composed"); this warning is issued once per process',
+        )
     if sum_m == 0:
         # No row: an overwrite stores exact zeros, an accumulate leaves out as it is (no launch, no add).
         return _finish("wgrad", name, plan, out, (), [], [], zero_fill=not accumulate)
     # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
     # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
     copied = False
-    if ovw_copy:
+    if ovw_copy and not accumulate:
         # The copy's own stores (the deterministic program's): into out where they fit it, else through the
-        # scratch, as the deterministic package decides for the same program.
-        need = _wgrad_store_bytes(
-            bound_route, copy_stage, bound_reduce, plan, arch, reduce_stage
-        )
+        # scratch, as the deterministic package decides for the same program.  The route read ``need``, the
+        # widest of them (_wgrad_route).  # O14A(memo)
         copied = not _out_aligned(out, need)
     elif not accumulate:
+        # The route read ``need``, the widest store of the first bound stage and the tail reduce
+        # (_wgrad_route).  # O14A(memo)
         first = queue_stage if queue else main_stage
-        need = _wgrad_store_bytes(bound_route, first, bound_reduce, plan, arch)
         copied = not _out_aligned(out, need)
         tail = first == F32_OFF32_FROM and plan["tail_splits"] > 1
         tail = tail and out.dtype == torch.float32

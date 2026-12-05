@@ -4722,6 +4722,18 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # ``main_halves``; at N 4096 the queue walk ran 2223 us (``main_halves``
     # 2239 us in the earlier timing, the 256-wide tile 2276 to 2299 us).
     # Calls outside these exact shapes keep their stage.
+    # The two rules for N of 6144 and of 7168 with K of 2048, 8 groups and
+    # 131072 rows (bfloat16, the bound programs of a bfloat16 accumulate
+    # included, composed or fused; 152-SM sm_103a, no tile-order key) bind the
+    # queue walk at exactly those calls.  Timed on GB300 per call in one
+    # process against ``main_halves`` (eight cells per group; balanced, skewed,
+    # one, two and four of eight groups empty; eager and CUDA graphs; ``[E]``
+    # and ``m_indptr`` row tables; the bfloat16 overwrite and accumulate), the
+    # queue walk was faster in all 80 groups, 1.007 to 1.148 times (median
+    # 1.027): for example 2087.8 against 2322.7 us eager at N 6144 with four of
+    # eight groups empty (cuDNN 2082.4 us), and 1954.2 against 1981.4 us eager
+    # at N 6144 with balanced groups (cuDNN 1988.8 us).  Calls outside these
+    # exact shapes keep their stage.  # O14A(c1p)
     "queue_walk": [
         {
             "arch": "sm_100a",
@@ -4952,6 +4964,26 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [6144, 6144],
             "rows": [None, 262144],
         },
+        {  # O14A(c1p)
+            "arch": "sm_103a",  # O14A(c1p)
+            "sm_counts": [152],  # O14A(c1p)
+            "stage": "main_halves",  # O14A(c1p)
+            "outputs": ["bfloat16"],  # O14A(c1p)
+            "groups": [8, 8],  # O14A(c1p)
+            "n": [6144, 6144],  # O14A(c1p)
+            "k": [2048, 2048],  # O14A(c1p)
+            "rows": [131072, 131072],  # O14A(c1p)
+        },  # O14A(c1p)
+        {  # O14A(c1p)
+            "arch": "sm_103a",  # O14A(c1p)
+            "sm_counts": [152],  # O14A(c1p)
+            "stage": "main_halves",  # O14A(c1p)
+            "outputs": ["bfloat16"],  # O14A(c1p)
+            "groups": [8, 8],  # O14A(c1p)
+            "n": [7168, 7168],  # O14A(c1p)
+            "k": [2048, 2048],  # O14A(c1p)
+            "rows": [131072, 131072],  # O14A(c1p)
+        },  # O14A(c1p)
     ],
     # The u32 words of the queue walk's tile counters (``queue_sched``).
     "queue_sched_words": 2,

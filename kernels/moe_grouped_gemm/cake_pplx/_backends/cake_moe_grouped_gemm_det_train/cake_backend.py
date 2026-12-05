@@ -2094,6 +2094,44 @@ def select_wgrad_stage(
     return stage, wave
 
 
+# Per rule list of the host plan constants (its key, and whether its rules are read by their ``"stage"``): the list
+# the index was built from, held, so that an identity match is the same list (a caller that changes the rules
+# replaces the list), and the index (:func:`_rule_bucket`).  # O14A(hcidx)
+_rule_indexes: dict[tuple[str, bool], tuple[Any, dict[Any, list[Any]]]] = {}
+
+
+def _rule_bucket(  # O14A(hcidx)
+    c: dict[str, Any],
+    key: str,
+    staged: bool,
+    arch: str,
+    sm_count: int,
+    stage: str | None,
+    output: str,
+) -> Any:
+    """The rules of the list ``c[key]`` that name ``arch``, the SM count ``sm_count`` (``"sm_counts"``), the output
+    ``output`` (``"outputs"``) and, for a list read by stage (``staged``), the main stage ``stage`` (``"stage"``), in
+    list order.  A lookup that tests its other conditions on these rules alone finds the first rule of the list that
+    a test of every rule finds: any other rule fails one of these tests.  The index is built once per list object (a
+    rule's ``"arch"``, ``"sm_counts"``, ``"outputs"`` and, read by stage, ``"stage"``), so a call reads no rule that
+    names another architecture, SM count, stage or output."""
+    rules = c.get(key, ())
+    held = _rule_indexes.get((key, staged))
+    if held is None or held[0] is not rules:
+        index: dict[Any, list[Any]] = {}
+        for rule in rules:
+            named = {
+                (rule["arch"], int(sms), rule["stage"] if staged else None, name)
+                for sms in rule["sm_counts"]
+                for name in rule["outputs"]
+            }
+            for entry in named:
+                index.setdefault(entry, []).append(rule)
+        held = (rules, index)
+        _rule_indexes[(key, staged)] = held
+    return held[1].get((arch, int(sm_count), stage if staged else None, output), ())
+
+
 def wgrad_queue_walk(
     stage: str,
     output: str,
@@ -2159,15 +2197,11 @@ def wgrad_queue_rule(
     c = constants or host_plan_constants()
     if stage not in QUEUE_SELECTED_STAGES:
         return None
-    for rule in c.get("queue_walk", ()):
+    # The rules that name arch, sm_count, stage and output (_rule_bucket), in list order.  # O14A(hcidx)
+    for rule in _rule_bucket(c, "queue_walk", True, arch, sm_count, stage, output):
         low, high = (int(v) for v in rule["groups"])
-        if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and rule["stage"] == stage
-            and output in rule["outputs"]
-            and low <= int(num_groups) <= high
-            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+        if low <= int(num_groups) <= high and _queue_bounds_hold(
+            rule, int(num_groups), total_rows, n, k
         ):
             return rule
     return None
@@ -2228,13 +2262,11 @@ def wgrad_k512_rule(
     c = constants or host_plan_constants()
     if sm_count is None or output is None:
         return None
-    for rule in c.get("k512_tile_rules", ()):
+    # The rules that name arch, sm_count and output (_rule_bucket), in list order.  # O14A(hcidx)
+    for rule in _rule_bucket(c, "k512_tile_rules", False, arch, sm_count, None, output):
         low, high = (int(v) for v in rule["groups"])
         if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and output in rule["outputs"]
-            and low <= int(num_groups) <= high
+            low <= int(num_groups) <= high
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
             and _storage_class_holds(rule, align)  # O13W40
         ):

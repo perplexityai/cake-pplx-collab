@@ -464,12 +464,17 @@ def _tail_form(launch):
     """How a weight-gradient launch finishes its tail: ``"ordered_split"`` (the ordered
     one-launch tail, split), ``"ordered_whole"`` (that form, unsplit), ``"unordered"``
     (never planned by the shipped constants), ``"tail_reduce"`` (the 256-wide k tile's
-    two-launch reduce) or ``"none"``."""
+    two-launch reduce), ``"copy_reduce"`` / ``"copy_whole"`` (a launch that binds the
+    deterministic copies, ``_det_copy_launch``: the deterministic package's two-launch
+    tail with the copy of its tail reduce, split, or no tail reduce, unsplit) or
+    ``"none"``."""
     plan = launch.plan
     if plan.get("unordered_tail"):
         return "unordered"
     if plan.get("ordered_tail"):
         return "ordered_split" if plan["tail_splits"] > 1 else "ordered_whole"
+    if _det_copy_launch(launch):
+        return "copy_reduce" if len(launch.stages) > 1 else "copy_whole"
     return "tail_reduce" if "tail_reduce" in launch.stages else "none"
 
 
@@ -495,7 +500,9 @@ def _det_copy_launch(launch):
     """Whether ``launch`` binds the deterministic copies (``cake_backend`` module docstring,
     accumulate mode: a bf16 accumulate that a shipped ``det_copy_accumulate_rules`` rule
     names: on the 212-SM sm_107a part a stage, on the 148-SM sm_100a and 152-SM sm_103a
-    parts single shapes)."""
+    parts single shapes; overwrite copies: an overwrite that a shipped
+    ``det_copy_overwrite_rules`` rule names, single shapes on the 148-SM sm_100a and
+    152-SM sm_103a parts)."""
     return bool(launch.stages) and launch.stages[0].endswith(cb.DET_COPY_SUFFIX)
 
 
@@ -510,6 +517,22 @@ def _assert_split_tail(launch):
     split = plan["tail_splits"] > 1
     assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
     assert launch.stages[1:] == ((cb.TAIL_REDUCE_ACC,) if split else ()), launch.stages
+    assert plan["launches"] == len(launch.stages), plan
+    assert not launch.order_varying, plan
+
+
+def _assert_copy_tail(launch):
+    """A weight gradient that binds the deterministic copies (``_det_copy_launch``) plans
+    the deterministic package's two-launch tail: neither the ordered nor the unordered
+    one-launch tail, the copy of the tail reduce (``TAIL_REDUCE_ACC`` after an accumulate
+    build's copy, ``TAIL_REDUCE_ST`` after an overwrite build's) exactly when the tail is
+    split, one launch per stage, not order-varying."""
+    plan = launch.plan
+    acc = launch.stages[0].endswith(cb.ACC_SUFFIX + cb.DET_COPY_SUFFIX)
+    reduce = cb.TAIL_REDUCE_ACC if acc else cb.TAIL_REDUCE_ST
+    split = plan["tail_splits"] > 1
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    assert launch.stages[1:] == ((reduce,) if split else ()), launch.stages
     assert plan["launches"] == len(launch.stages), plan
     assert not launch.order_varying, plan
 
@@ -712,9 +735,12 @@ def test_repeat_launches_give_identical_bits(label, arm, record_property):
     launch = _prepare(case, a, b, offs, out)
     assert not launch.order_varying, launch.plan
     if case.op == "wgrad" and launch.plan["tile_k"] == 512:
-        assert launch.plan["ordered_tail"] and not launch.plan["unordered_tail"], (
-            launch.plan
-        )
+        if _det_copy_launch(launch):
+            _assert_copy_tail(launch)
+        else:
+            assert launch.plan["ordered_tail"] and not launch.plan["unordered_tail"], (
+                launch.plan
+            )
     split_tail = _split_ordered(launch.plan)
     probed = launch.plan.get("queue_split") == "probed"
     split = _settle_probe(launch, device)
@@ -1305,8 +1331,10 @@ def test_route_coverage(record_property):
     """The cases reach, on this device, the 256-wide k tile's tail reduce and the 512-wide
     k tile's split ordered one-launch tail for both output dtypes (so the repeat test runs
     split ordered tails and cannot pass on unsplit tails alone), every 512-wide k tile
-    plan takes the ordered tail, no launch is order-varying, and (where the plan probes it)
-    the probed queue split of the data gradient is reached."""
+    plan takes the ordered tail but one that binds the deterministic copies, which takes the
+    deterministic package's two-launch tail (``_assert_copy_tail``), no launch is
+    order-varying, and (where the plan probes it) the probed queue split of the data
+    gradient is reached."""
     device = _device()
     arch = cb.arch_for(device)
     if not any(cb.generated_program_available(device, op=op) for op in OPS):
@@ -1322,6 +1350,8 @@ def test_route_coverage(record_property):
         plan = launch.plan
         if launch.order_varying:
             varying.append(case.label)
+        if case.op == "wgrad" and _det_copy_launch(launch):
+            _assert_copy_tail(launch)
         key = (
             case.op,
             str(case.out_dtype).replace("torch.", ""),
@@ -1339,7 +1369,12 @@ def test_route_coverage(record_property):
     assert not varying, f"order-varying launches: {varying[:8]}"
     for key, labels in seen.items():
         if key[0] == "wgrad" and key[2] == 512:
-            assert key[5] in ("ordered_split", "ordered_whole"), (key, labels[:4])
+            assert key[5] in (
+                "ordered_split",
+                "ordered_whole",
+                "copy_reduce",
+                "copy_whole",
+            ), (key, labels[:4])
         elif key[0] == "wgrad":
             assert key[5] in ("tail_reduce", "none"), (key, labels[:4])
     for dtype in ("bfloat16", "float32"):

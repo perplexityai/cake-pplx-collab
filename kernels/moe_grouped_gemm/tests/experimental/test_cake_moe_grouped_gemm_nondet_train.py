@@ -1515,6 +1515,238 @@ def test_wgrad_queue_rule_is_the_first_rule_naming_the_call():
         assert got is rule, (arch, output, low)
 
 
+# The full scans that the indexed rule lookups replaced (``cb._rule_bucket``),
+# test for test: each returns the first rule of its list that names the call,
+# reading every rule.  # O14A(hcidx)
+def _scan(rules, test):
+    return next((rule for rule in rules if test(rule)), None)
+
+
+def _scan_queue(c, arch, sms, stage, output, groups, rows, n, k, **_):
+    if stage not in cb.QUEUE_SELECTED_STAGES:
+        return None
+
+    def test(rule):
+        low, high = (int(v) for v in rule["groups"])
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and low <= int(groups) <= high
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(c.get("queue_walk", ()), test)
+
+
+def _scan_k512(c, arch, sms, output, groups, rows, n, k, align=None, **_):
+    def test(rule):
+        low, high = (int(v) for v in rule["groups"])
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and output in rule["outputs"]
+            and low <= int(groups) <= high
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+            and cb._storage_class_holds(rule, align)  # O13D(t40)
+        )
+
+    return _scan(c.get("k512_tile_rules", ()), test)
+
+
+def _open_groups(rule, groups):
+    low, high = rule["groups"]
+    return int(low) <= int(groups) and (high is None or int(groups) <= int(high))
+
+
+def _scan_composed(c, arch, sms, stage, output, groups, rows, n, k, **_):
+    def test(rule):
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule.get("stage", stage) == stage
+            and output in rule["outputs"]
+            and _open_groups(rule, groups)
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(c.get("composed_accumulate_rules", ()), test)
+
+
+def _scan_det_copy(c, arch, sms, stage, output, groups, rows, n, k, **_):
+    def test(rule):
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and _open_groups(rule, groups)
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(c.get("det_copy_accumulate_rules", ()), test)
+
+
+def _scan_det_copy_overwrite(
+    c, arch, sms, stage, output, groups, rows, n, k, align, composed, **_
+):
+    rules = c.get("det_copy_overwrite_rules", ())
+    if composed:
+        rules = [rule for rule in rules if rule.get(cb.OVERWRITE_RULE_COMPOSED)]
+
+    def test(rule):
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and int(rule["align"]) == int(align)
+            and _open_groups(rule, groups)
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(rules, test)
+
+
+def _indexed(key, c, call):
+    """The package's lookup of the rule list ``key`` for ``call``."""
+    shape = {"total_rows": call["rows"], "n": call["n"], "k": call["k"]}
+    a, s, st, o, g = (call[x] for x in ("arch", "sms", "stage", "output", "groups"))
+    if key == "queue_walk":
+        return cb.wgrad_queue_rule(st, o, a, s, g, c, **shape)
+    if key == "k512_tile_rules":
+        # O13D(t40)
+        return cb.wgrad_k512_rule(a, s, g, o, c, align=call["align"], **shape)
+    if key == "composed_accumulate_rules":
+        return cb.wgrad_composed_rule(st, o, a, s, g, c, **shape)
+    if key == "det_copy_accumulate_rules":
+        return cb.wgrad_det_copy_rule(st, o, a, s, g, c, **shape)
+    return cb.wgrad_det_copy_overwrite_rule(
+        st, o, a, s, g, call["align"], c, composed=call["composed"], **shape
+    )
+
+
+RULE_SCANS = {
+    "queue_walk": _scan_queue,
+    "k512_tile_rules": _scan_k512,
+    "composed_accumulate_rules": _scan_composed,
+    "det_copy_accumulate_rules": _scan_det_copy,
+    "det_copy_overwrite_rules": _scan_det_copy_overwrite,
+}
+
+
+def _ends(pair, scale=1):
+    """Each end of a ``[min, max]`` pair (scaled), and one past it on either side."""
+    found = set()
+    for end in pair:
+        if end is not None:
+            found |= {int(end) * scale + d for d in (-1, 0, 1)}
+    return found
+
+
+def _inside(pair, default):
+    """The low end of a ``[min, max]`` pair, else its high end, else ``default``."""
+    return next((int(end) for end in pair if end is not None), default)
+
+
+def _rule_calls(rules, overwrite):
+    """Calls that probe ``rules``: per rule, a call at the low end of its group range
+    and of each bound it has, and that call with one value changed at a time (every
+    architecture, SM count, stage and output a rule of the list names, and the shipped
+    ones; each end of the group range and of each bound, and one past it; no bound
+    value), and for an overwrite rule both storage classes and both composed forms; for
+    another list with a rule that has an ``"align"`` key, each storage class of ``out``
+    and none."""
+    archs = {r["arch"] for r in rules} | {"sm_100a", "sm_103a", "sm_107a"}
+    smss = {int(v) for r in rules for v in r["sm_counts"]} | {148, 152, 212}
+    stages = {r["stage"] for r in rules if "stage" in r}
+    stages |= {"main", "main_wave", "main_halves", "main_wave_halves"}
+    outputs = {o for r in rules for o in r["outputs"]}
+    outputs |= {"bfloat16", "float32", "accumulate"}
+    classed = any("align" in r for r in rules)  # O13D(t40)
+    calls = []
+    for rule in rules:
+        groups = int(rule["groups"][0])
+        rpg = rule.get("rows_per_group", (None, None))
+        rows = _inside(rule.get("rows", (None, None)), None)
+        if rows is None:
+            rows = _inside(rpg, None)
+            rows = 131072 if rows is None else int(rows) * groups
+        base = {
+            "arch": rule["arch"],
+            "sms": int(rule["sm_counts"][0]),
+            "stage": rule.get("stage", "main_halves"),
+            "output": rule["outputs"][0],
+            "groups": groups,
+            "rows": rows,
+            "n": _inside(rule.get("n", (None, None)), 4096),
+            "k": _inside(rule.get("k", (None, None)), 2048),
+            "align": int(rule.get("align", 32)),
+            "composed": bool(rule.get(cb.OVERWRITE_RULE_COMPOSED)),
+        }
+        varied = {
+            "arch": archs,
+            "sms": smss,
+            "stage": stages,
+            "output": outputs,
+            "groups": _ends(rule["groups"]) | {groups + 8},
+            "rows": _ends(rule.get("rows", (None, None))) | _ends(rpg, groups),
+            "n": _ends(rule.get("n", (None, None))) | {base["n"]},
+            "k": _ends(rule.get("k", (None, None))) | {base["k"]},
+        }
+        for name in ("rows", "n", "k"):
+            varied[name] = varied[name] | {None}
+        if overwrite:
+            varied.update(align={16, 32}, composed={False, True})
+        elif classed:  # O13D(t40)
+            varied["align"] = {*STORAGE_CLASSES, None}  # O13D(t40)
+        calls.append(base)
+        for name, values in varied.items():
+            for value in sorted(values, key=repr):
+                calls.append(dict(base, **{name: value}))
+    return calls
+
+
+@pytest.mark.parametrize("key", list(RULE_SCANS))
+def test_rule_lookups_read_their_bucket(key, monkeypatch):
+    """Each indexed rule lookup (``cb._rule_bucket``) returns the same rule, by
+    identity, as a full scan of the whole list with the lookup's own tests, on calls
+    that probe every shipped rule of the list (``_rule_calls``); a list replaced
+    through ``monkeypatch.setitem`` is indexed again (a rule of the new list binds, and
+    no call binds it after the shipped list is restored)."""
+    c = HOST_PLAN_CONSTANTS
+    rules = c.get(key, ())
+    assert rules, f"no {key} rule"
+    scan = RULE_SCANS[key]
+    calls = _rule_calls(rules, key == "det_copy_overwrite_rules")
+    bound = 0
+    for call in calls:
+        want = scan(c, **call)
+        got = _indexed(key, c, call)
+        assert got is want, (key, call)
+        bound += want is not None
+    assert bound > 0 and len(calls) > len(rules), (key, bound, len(calls))
+    probe = {
+        "arch": "sm_test",
+        "sm_counts": [7],
+        "stage": "main_halves",
+        "outputs": ["bfloat16"],
+        "groups": [1, 64],
+        "align": 32,
+        "copy": "main_halves_queue",
+        cb.OVERWRITE_RULE_COMPOSED: True,
+    }
+    call = dict(_rule_calls([probe], key == "det_copy_overwrite_rules")[0])
+    with monkeypatch.context() as mp:
+        mp.setitem(c, key, [probe])
+        assert _indexed(key, c, call) is scan(c, **call)
+        assert scan(c, **call) is probe, (key, call)
+    assert _indexed(key, c, call) is None
+    first = _rule_calls(rules[:1], key == "det_copy_overwrite_rules")[0]
+    assert _indexed(key, c, first) is scan(c, **first)
+
+
 # The calls of ``k512_tile_rules`` (``wgrad_k512_rule``): (arch, SM count, groups, rows,
 # N, K), the bfloat16 overwrite each rule was timed at (131073 rows; 65536 and 65537 rows at
 # K 7168) and, for the 64-group rules, the balanced count below it.
@@ -1883,7 +2115,9 @@ def test_overwrite_copies_are_the_shipped_set():
     ``QUEUE_SELECTED_STAGES``, a storage class of ``OVERWRITE_CLASSES``, a group range, a
     copy of ``OVERWRITE_COPY_FORMS`` whose route serves it and ``TAIL_REDUCE_ST`` on the
     rule's architecture, and only the bounds of ``QUEUE_RULE_BOUNDS`` and the tile order
-    ``QUEUE_RULE_RASTER`` (0 or 1) besides.  (A CPU check of the registry.)"""
+    ``QUEUE_RULE_RASTER`` (0 or 1) besides, and the optional ``OVERWRITE_RULE_COMPOSED`` key
+    (a bool, true only on a rule of the ``ACC_ALIGN`` class).  (A CPU check of the
+    registry.)"""
     found = _overwrite_copy_bindings()
     shipped = [
         (name, stage, arch)
@@ -1910,12 +2144,17 @@ def test_overwrite_copies_are_the_shipped_set():
     assert rules, "no det_copy_overwrite_rules rule"
     keys = {"arch", "sm_counts", "stage", "outputs", "align", "groups", "copy"}
     optional = set(cb.QUEUE_RULE_BOUNDS) | {cb.QUEUE_RULE_RASTER}
+    optional.add(cb.OVERWRITE_RULE_COMPOSED)  # O14A(k0bc)
     for rule in rules:
         assert keys <= set(rule) and set(rule) - keys <= optional, rule
         assert rule["stage"] in cb.QUEUE_SELECTED_STAGES, rule
         assert rule["copy"] in OVERWRITE_COPY_FORMS, rule
         assert int(rule["align"]) in cb.OVERWRITE_CLASSES, rule
         assert rule.get(cb.QUEUE_RULE_RASTER, 0) in (0, 1), rule
+        # O14A(k0bc)
+        assert rule.get(cb.OVERWRITE_RULE_COMPOSED, False) in (False, True), rule
+        if rule.get(cb.OVERWRITE_RULE_COMPOSED):  # O14A(k0bc)
+            assert int(rule["align"]) == cb.ACC_ALIGN, rule  # O14A(k0bc)
         low, high = rule["groups"]
         assert 1 <= low and (high is None or low <= high), rule
         assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
@@ -2148,8 +2387,11 @@ def test_wgrad_k512_tile_rule_gives_the_512_wide_tile(
     monkeypatch.setitem(HOST_PLAN_CONSTANTS, "k512_tile_rules", [other])
     kept = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
     assert kept.plan["tile_k"] == 256, kept.plan
+    # A new dict, not an in-place change: the route memo keys on the identity of every
+    # value of the constants, and this test has prepared the call before.
+    min_rows = {**HOST_PLAN_CONSTANTS["k512_min_rows_per_group"], arch: 1}
     with monkeypatch.context() as low:
-        low.setitem(HOST_PLAN_CONSTANTS["k512_min_rows_per_group"], arch, 1)
+        low.setitem(HOST_PLAN_CONSTANTS, "k512_min_rows_per_group", min_rows)
         lowered = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
     assert lowered.plan["tile_k"] == 512, lowered.plan
     if queue:
@@ -2469,6 +2711,7 @@ OVERWRITE_COPY_GPU_CASES = (
     ("main_halves", "main_halves", 16, torch.float32),
     ("main_halves", cb.QUEUE_STAGE, 32, torch.float32),
     ("main_halves", cb.QUEUE_STAGE, 32, torch.bfloat16),
+    ("main_halves", cb.QUEUE_STAGE, 16, torch.bfloat16),  # O14A(k0b)
     ("main_wave_halves", "main_wave_halves", 32, torch.float32),
     ("main_wave_halves", cb.QUEUE_STAGE, 32, torch.float32),
     ("main_halves", "main_wave_halves", 16, torch.float32),
@@ -2648,13 +2891,23 @@ def test_bench_wgrad_rows_match_reference(
     and the E1 / E8-32 customer rows) of the weight gradient: the first launch of every
     draw judged against the naive tier (on sampled rows:
     ``cake_moe_judge.FULL_ORACLE_MACS``) with empty groups exact zeros, and a repeat
-    (output refilled, split-tail slots poisoned) with the same bits."""
+    (output refilled, split-tail slots poisoned) with the same bits.  A row that binds
+    the deterministic copies of the overwrite builds (``_overwrite_copy``) plans the
+    deterministic package's two-launch tail: not ordered, the copy of the tail reduce at
+    the 512-wide k tile (``TAIL_REDUCE_ST``) exactly when the tail is split."""
     device = _require_program("wgrad", out_dtype)
     n, k = BENCH_PROJ[proj]
     case = _Case(sizes, n, k, device, seed=len(label))
     launch = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
     plan = launch.plan
-    assert plan["ordered_tail"] == (plan["tile_k"] == 512), plan
+    if _overwrite_copy(launch.stages[0]):
+        split = plan["tail_splits"] > 1
+        assert not plan["ordered_tail"], plan
+        assert launch.stages[1:] == ((cb.TAIL_REDUCE_ST,) if split else ()), (
+            launch.stages
+        )
+    else:
+        assert plan["ordered_tail"] == (plan["tile_k"] == 512), plan
     assert not plan["unordered_tail"] and not launch.order_varying, plan
 
     def check(d, out):
@@ -4281,6 +4534,184 @@ def test_wgrad_fp32_off32_stage_by_group_count(monkeypatch):
                         assert launch.plan == plain.plan, (what, label)
                     seen.add(e <= limit)
     assert seen == {True, False}, seen
+
+
+# The calls of the weight-gradient route memo tests (``cake_backend`` module
+# docstring, the route memo): on 152-SM sm_103a, 148-SM sm_100a and 212-SM sm_107a,
+# overwrites and accumulates that bind the deterministic copies, the queue walk and
+# the selected stages: (arch, SMs, groups, rows, N, K, out dtype, accumulate).
+# O14A(memo)
+MEMO_CALLS = (
+    ("sm_103a", 152, 8, 131072, 6144, 2048, torch.bfloat16, False),
+    ("sm_103a", 152, 8, 131072, 6144, 2048, torch.bfloat16, True),
+    ("sm_103a", 152, 8, 131072, 4096, 1024, torch.bfloat16, True),
+    ("sm_103a", 152, 8, 131072, 4096, 1024, torch.bfloat16, False),
+    ("sm_103a", 152, 8, 8192, 256, 4096, torch.float32, False),
+    ("sm_103a", 152, 6, 16384, 1024, 4096, torch.float32, True),
+    ("sm_100a", 148, 8, 131072, 6144, 2048, torch.bfloat16, False),
+    ("sm_100a", 148, 8, 131072, 4096, 1024, torch.bfloat16, True),
+    ("sm_107a", 212, 8, 131072, 4096, 1024, torch.bfloat16, True),
+    ("sm_107a", 212, 8, 131072, 4096, 1024, torch.bfloat16, False),
+)
+
+
+def _memo_structure(launch):  # O14A(memo)
+    """What a weight-gradient preparation binds: its stages, plan, launches (route,
+    program, argument count, workspace and split slots) and flags."""
+    launches = [
+        (
+            item.route,
+            item.program,
+            len(item.arguments),
+            [list(slot) for slot in item.workspace_slots],
+            list(item.split_slots),
+        )
+        for item in launch.launches
+    ]
+    flags = (
+        launch.add_from is None,
+        launch.copy_from is None,
+        bool(launch.zero_fill),
+        bool(launch.bump_version),
+        bool(launch.order_varying),
+    )
+    return tuple(launch.stages), dict(launch.plan), launches, flags
+
+
+@pytest.mark.parametrize("loadable", [True, False])
+def test_wgrad_route_memo_binds_what_it_read(monkeypatch, loadable):  # O14A(memo)
+    """A repeated weight-gradient preparation reads its route from the memo
+    (``cake_backend`` module docstring, the route memo) and binds what the first
+    preparation bound: the same stages, plan, launches and flags, for both row
+    tables, an aligned and an unaligned ``out``, and accumulate builds that load or
+    not, on calls that bind the deterministic copies, the composed route, the queue
+    walk and the selected stages.  A repeat adds no memo entry, and each launch gets
+    its own plan.  (A CPU check: meta tensors on a fake device.)"""
+    from tests.cake.test_helpers import cake_moe_device_slice as ds
+
+    prepare = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad
+    meta = torch.device("meta")
+    checked = 0
+    for arch, sms, e, rows, n, k, dtype, acc in MEMO_CALLS:
+        with monkeypatch.context() as mp:
+            package = ds.Package("cake_moe_grouped_gemm_nondet_train")
+            ds.fake_device(mp, package, arch, sms, loadable=loadable)
+            g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+            x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+            for aligned in (True, False):
+                flat = torch.empty(e * n * k + 4, dtype=dtype, device=meta)
+                out = (flat[: e * n * k] if aligned else flat[4:]).view(e, n, k)
+                if acc:
+                    mp.setattr(cb, "_accumulate_aligned", lambda out, a=aligned: a)
+                for form in ("E", "L"):
+                    extra = {} if form == "E" else {"num_groups": e}
+                    if acc:
+                        extra["accumulate"] = True
+                    offs = torch.empty(
+                        e + (form == "L"), dtype=torch.int32, device=meta
+                    )
+                    what = (arch, e, rows, n, k, dtype, acc, aligned, form, loadable)
+                    cb.clear_prepare_memo()
+                    first = prepare(g, x, offs, out=out, **extra)
+                    kept = len(cb._wgrad_route_memo_entries)
+                    again = prepare(g, x, offs, out=out, **extra)
+                    assert kept >= 1, what
+                    assert len(cb._wgrad_route_memo_entries) == kept, what
+                    assert _memo_structure(again) == _memo_structure(first), what
+                    assert again.plan is not first.plan, what
+                    assert again.plan["grid"] is not first.plan["grid"], what
+                    checked += 1
+    assert checked == len(MEMO_CALLS) * 4, checked
+
+
+def test_wgrad_route_memo_signature(monkeypatch):  # O14A(memo)
+    """The route memo reads the route again (``cb._wgrad_route``) where the call's
+    signature differs: another shape, a replaced value of the host plan constants, a
+    replaced module function the route reads; and after ``clear_prepare_memo``.
+    A replaced ``det_copy_overwrite_rules`` list binds at the next call (the overwrite
+    copy of the 8-group bf16 overwrite at N 6144, K 2048 and 131072 rows on 152-SM
+    sm_103a binds only while the list names it), and the list put back is the kept
+    signature again.  The warnings of a call are issued from the memo too.  A call
+    that raises keeps nothing, and the memo keeps at most ``_WGRAD_ROUTE_MEMO_MAX``
+    signatures, the oldest dropped first.  (A CPU check: meta tensors on a fake
+    device.)"""
+    from tests.cake.test_helpers import cake_moe_device_slice as ds
+
+    prepare = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad
+    meta = torch.device("meta")
+    route = cb._wgrad_route
+    reads = []
+
+    def counted(*args):
+        reads.append(args[3])
+        return route(*args)
+
+    def broken(*args):
+        reads.append("raise")
+        raise ValueError("forced route failure")
+
+    e, rows, n, k = 8, 131072, 6144, 2048
+    with monkeypatch.context() as mp:
+        package = ds.Package("cake_moe_grouped_gemm_nondet_train")
+        ds.fake_device(mp, package, "sm_103a", 152)
+        mp.setattr(cb, "_wgrad_route", counted)
+        g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+        x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+        offs = torch.empty(e, dtype=torch.int32, device=meta)
+        out = torch.empty(e, n, k, dtype=torch.bfloat16, device=meta)
+        cb.clear_prepare_memo()
+        copy = prepare(g, x, offs, out=out)
+        assert copy.stages[0].endswith(cb.DET_COPY_SUFFIX), copy.stages
+        assert _memo_structure(prepare(g, x, offs, out=out)) == _memo_structure(copy)
+        assert reads == [rows], reads
+        cb.clear_prepare_memo()
+        prepare(g, x, offs, out=out)
+        assert reads == [rows, rows], reads
+        rules = package.constants["det_copy_overwrite_rules"]
+        mp.setitem(package.constants, "det_copy_overwrite_rules", [])
+        plain = prepare(g, x, offs, out=out)
+        assert not plain.stages[0].endswith(cb.DET_COPY_SUFFIX), plain.stages
+        assert len(reads) == 3, reads
+        mp.setitem(package.constants, "det_copy_overwrite_rules", rules)
+        assert prepare(g, x, offs, out=out).stages == copy.stages
+        assert len(reads) == 3, reads
+        served = cb.stage_served
+        mp.setattr(cb, "stage_served", lambda *args: served(*args))
+        assert prepare(g, x, offs, out=out).stages == copy.stages
+        assert len(reads) == 4, reads
+        prepare(g[:-256], x[:-256], offs, out=out)
+        assert reads[-1] == rows - 256 and len(reads) == 5, reads
+        # A composed accumulate (the "alignment" reason, 8 groups, N 4096, K 1024) warns
+        # from the memo too: the warnings are issued at every call.
+        ge = torch.empty(rows, 4096, dtype=torch.bfloat16, device=meta)
+        xe = torch.empty(rows, 1024, dtype=torch.bfloat16, device=meta)
+        acc = torch.empty(e, 4096, 1024, dtype=torch.bfloat16, device=meta)
+        mp.setattr(cb, "_accumulate_aligned", lambda out: False)
+        for _ in range(2):
+            mp.setattr(cb, "_WARNED", set())
+            with pytest.warns(UserWarning, match="32-byte aligned"):
+                composed = prepare(ge, xe, offs, out=acc, accumulate=True)
+            assert composed.plan["accumulate_reason"] == "alignment", composed.plan
+        assert len(reads) == 6, reads
+        mp.setattr(cb, "_wgrad_route", broken)
+        cb.clear_prepare_memo()
+        for _ in range(2):
+            with pytest.raises(ValueError, match="forced route failure"):
+                prepare(g, x, offs, out=out)
+        assert reads[-2:] == ["raise", "raise"], reads
+        assert not cb._wgrad_route_memo_entries
+        mp.setattr(cb, "_wgrad_route", counted)
+        limit = cb._WGRAD_ROUTE_MEMO_MAX
+        for i in range(limit + 8):
+            m = 256 * (i + 1)
+            prepare(g[:m], x[:m], offs, out=out)
+            assert len(cb._wgrad_route_memo_entries) <= limit, i
+        assert len(cb._wgrad_route_memo_entries) == limit
+        before = len(reads)
+        prepare(g[: 256 * (limit + 8)], x[: 256 * (limit + 8)], offs, out=out)
+        assert len(reads) == before, "the newest signature was dropped"
+        prepare(g[:256], x[:256], offs, out=out)
+        assert len(reads) == before + 1, "the oldest signature was kept"
 
 
 @pytest.mark.parametrize("pitch_off", [1, 2])

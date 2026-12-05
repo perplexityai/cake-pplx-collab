@@ -5088,6 +5088,20 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # ``main_halves``; at N 4096 the queue walk ran 2223 us (``main_halves``
     # 2239 us in the earlier timing, the 256-wide tile 2276 to 2299 us).
     # Calls outside these exact shapes keep their stage.
+    # The two rules for N of 6144 and of 7168 with K of 2048, 8 groups and
+    # 131072 rows (bfloat16, the bound programs of a bfloat16 accumulate
+    # included; 152-SM sm_103a, no tile-order key) are the deterministic
+    # package's rules for the same calls.  Timed on GB300 per call in one
+    # process against ``main_halves`` (eight cells per group; balanced, skewed,
+    # one, two and four of eight groups empty; eager and CUDA graphs; ``[E]``
+    # and ``m_indptr`` row tables), the bfloat16 overwrite on the queue walk
+    # was faster in 39 of 40 groups (confirmed in 38) and mixed in one (N 6144,
+    # skewed groups, eager, ``[E]``: 2010.6 against 1998.6 us in the median):
+    # for example 2080.9 against 2169.5 us eager at N 6144 with four of eight
+    # groups empty (cuDNN 2082.4 us).  The composed bfloat16 accumulate of these
+    # calls was confirmed faster in 37 of 40 groups and slower in one (N 6144,
+    # skewed groups, CUDA graph, ``m_indptr``: 2074.4 against 2068.6 us).
+    # Calls outside these exact shapes keep their stage.  # O14A(c1p)
     "queue_walk": [
         {
             "arch": "sm_100a",
@@ -5335,6 +5349,26 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [2048, 2048],
             "rows_per_group": [8192, 40960],
         },
+        {  # O14A(c1p)
+            "arch": "sm_103a",  # O14A(c1p)
+            "sm_counts": [152],  # O14A(c1p)
+            "stage": "main_halves",  # O14A(c1p)
+            "outputs": ["bfloat16"],  # O14A(c1p)
+            "groups": [8, 8],  # O14A(c1p)
+            "n": [6144, 6144],  # O14A(c1p)
+            "k": [2048, 2048],  # O14A(c1p)
+            "rows": [131072, 131072],  # O14A(c1p)
+        },  # O14A(c1p)
+        {  # O14A(c1p)
+            "arch": "sm_103a",  # O14A(c1p)
+            "sm_counts": [152],  # O14A(c1p)
+            "stage": "main_halves",  # O14A(c1p)
+            "outputs": ["bfloat16"],  # O14A(c1p)
+            "groups": [8, 8],  # O14A(c1p)
+            "n": [7168, 7168],  # O14A(c1p)
+            "k": [2048, 2048],  # O14A(c1p)
+            "rows": [131072, 131072],  # O14A(c1p)
+        },  # O14A(c1p)
     ],
     # The u32 words of the queue walk's tile counters (``queue_sched``).
     "queue_sched_words": 2,
@@ -5481,6 +5515,28 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "n": [4096, 4096],
             "k": [4096, 4096],
         },
+        {  # O14A(k0a)
+            "arch": "sm_103a",  # O14A(k0a)
+            "sm_counts": [152],  # O14A(k0a)
+            "stage": "main_halves",  # O14A(k0a)
+            "outputs": ["bfloat16"],  # O14A(k0a)
+            "groups": [8, 8],  # O14A(k0a)
+            "rows": [131072, 131072],  # O14A(k0a)
+            "n": [6144, 6144],  # O14A(k0a)
+            "k": [2048, 2048],  # O14A(k0a)
+            "queue": True,  # O14A(k0a)
+        },  # O14A(k0a)
+        {  # O14A(k0a)
+            "arch": "sm_103a",  # O14A(k0a)
+            "sm_counts": [152],  # O14A(k0a)
+            "stage": "main_halves",  # O14A(k0a)
+            "outputs": ["bfloat16"],  # O14A(k0a)
+            "groups": [8, 8],  # O14A(k0a)
+            "rows": [131072, 131072],  # O14A(k0a)
+            "n": [7168, 7168],  # O14A(k0a)
+            "k": [2048, 2048],  # O14A(k0a)
+            "queue": True,  # O14A(k0a)
+        },  # O14A(k0a)
         {
             "arch": "sm_100a",
             "sm_counts": [148],
@@ -5539,7 +5595,10 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # (``"raster_rows"``).  The rules name single shapes on 148-SM sm_100a and 152-SM
     # sm_103a, each by its group count, rows (every row of g and x), N, K and storage
     # class, with the stage the call selects and the deterministic package's stage for
-    # it.
+    # it.  A rule of the 32-byte class with a true ``"composed"`` key
+    # (``cake_backend.OVERWRITE_RULE_COMPOSED``) also names the composed accumulate of
+    # the call, whose overwrite writes a contiguous scratch of that class before
+    # ``out.add_``.  # O14A(k0bc)
     "det_copy_overwrite_rules": [
         {
             "arch": "sm_103a",
@@ -5662,6 +5721,71 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "copy": "main_halves_queue",
             "raster_rows": 0,
         },
+        # The four rules for N of 6144 and of 7168 with K of 2048, 8 groups and
+        # 131072 rows (bfloat16, both storage classes; 152-SM sm_103a, no tile-order
+        # key) bind the copy of the deterministic package's queue walk, which the
+        # ``queue_walk`` rules of both packages give these calls.  Timed on GB300 per
+        # call (eight cells per group, the arms prepared in a balanced order), this
+        # package's own queue walk build ran slower than the deterministic package's
+        # at N 6144 in 9 of the 12 groups of an ``out`` 32 or 16 bytes past its
+        # base or with a row pitch 16 bytes past K (by 0.5 to 0.9 % in the median
+        # of the paired cells, e.g. 2084.1 against 2066.7 us eager with that row
+        # pitch).  # O14A(k0b)
+        # The two of the 32-byte class also name the composed bfloat16 accumulate of
+        # these calls (an ``out`` 16 or 8 bytes off its 32-byte alignment): there the
+        # composed route on this package's queue walk ran slower than the
+        # deterministic package's composed route at N 6144 in 6 of 8 groups (by 0.5
+        # to 1.0 %, e.g. 2030.7 against 2012.8 us in a CUDA graph).  # O14A(k0bc)
+        {  # O14A(k0b)
+            "arch": "sm_103a",  # O14A(k0b)
+            "sm_counts": [152],  # O14A(k0b)
+            "stage": "main_halves",  # O14A(k0b)
+            "outputs": ["bfloat16"],  # O14A(k0b)
+            "align": 32,  # O14A(k0b)
+            "groups": [8, 8],  # O14A(k0b)
+            "rows": [131072, 131072],  # O14A(k0b)
+            "n": [6144, 6144],  # O14A(k0b)
+            "k": [2048, 2048],  # O14A(k0b)
+            "copy": "main_halves_queue",  # O14A(k0b)
+            "composed": True,  # O14A(k0bc)
+        },  # O14A(k0b)
+        {  # O14A(k0b)
+            "arch": "sm_103a",  # O14A(k0b)
+            "sm_counts": [152],  # O14A(k0b)
+            "stage": "main_halves",  # O14A(k0b)
+            "outputs": ["bfloat16"],  # O14A(k0b)
+            "align": 16,  # O14A(k0b)
+            "groups": [8, 8],  # O14A(k0b)
+            "rows": [131072, 131072],  # O14A(k0b)
+            "n": [6144, 6144],  # O14A(k0b)
+            "k": [2048, 2048],  # O14A(k0b)
+            "copy": "main_halves_queue",  # O14A(k0b)
+        },  # O14A(k0b)
+        {  # O14A(k0b)
+            "arch": "sm_103a",  # O14A(k0b)
+            "sm_counts": [152],  # O14A(k0b)
+            "stage": "main_halves",  # O14A(k0b)
+            "outputs": ["bfloat16"],  # O14A(k0b)
+            "align": 32,  # O14A(k0b)
+            "groups": [8, 8],  # O14A(k0b)
+            "rows": [131072, 131072],  # O14A(k0b)
+            "n": [7168, 7168],  # O14A(k0b)
+            "k": [2048, 2048],  # O14A(k0b)
+            "copy": "main_halves_queue",  # O14A(k0b)
+            "composed": True,  # O14A(k0bc)
+        },  # O14A(k0b)
+        {  # O14A(k0b)
+            "arch": "sm_103a",  # O14A(k0b)
+            "sm_counts": [152],  # O14A(k0b)
+            "stage": "main_halves",  # O14A(k0b)
+            "outputs": ["bfloat16"],  # O14A(k0b)
+            "align": 16,  # O14A(k0b)
+            "groups": [8, 8],  # O14A(k0b)
+            "rows": [131072, 131072],  # O14A(k0b)
+            "n": [7168, 7168],  # O14A(k0b)
+            "k": [2048, 2048],  # O14A(k0b)
+            "copy": "main_halves_queue",  # O14A(k0b)
+        },  # O14A(k0b)
     ],
     # The accumulating weight gradients that take the composed route where they
     # would be fused (``cake_backend.wgrad_composed_rule``;

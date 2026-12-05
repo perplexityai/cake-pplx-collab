@@ -1436,6 +1436,163 @@ def test_wgrad_queue_rule_is_the_first_rule_naming_the_call():
         assert got is rule, (arch, output, low)
 
 
+# The full scans that the indexed rule lookups replaced (``cb._rule_bucket``),
+# test for test: each returns the first rule of its list that names the call,
+# reading every rule.  # O14A(hcidx)
+def _scan(rules, test):
+    return next((rule for rule in rules if test(rule)), None)
+
+
+def _scan_queue(c, arch, sms, stage, output, groups, rows, n, k, **_):
+    if stage not in cb.QUEUE_SELECTED_STAGES:
+        return None
+
+    def test(rule):
+        low, high = (int(v) for v in rule["groups"])
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and low <= int(groups) <= high
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(c.get("queue_walk", ()), test)
+
+
+def _scan_k512(c, arch, sms, output, groups, rows, n, k, align=None, **_):
+    def test(rule):
+        low, high = (int(v) for v in rule["groups"])
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and output in rule["outputs"]
+            and low <= int(groups) <= high
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+            and cb._storage_class_holds(rule, align)  # O13D(t40)
+        )
+
+    return _scan(c.get("k512_tile_rules", ()), test)
+
+
+def _indexed(key, c, call):
+    """The package's lookup of the rule list ``key`` for ``call``."""
+    shape = {"total_rows": call["rows"], "n": call["n"], "k": call["k"]}
+    a, s, st, o, g = (call[x] for x in ("arch", "sms", "stage", "output", "groups"))
+    if key == "queue_walk":
+        return cb.wgrad_queue_rule(st, o, a, s, g, c, **shape)
+    # O13D(t40)
+    return cb.wgrad_k512_rule(a, s, g, o, c, align=call.get("align"), **shape)
+
+
+RULE_SCANS = {"queue_walk": _scan_queue, "k512_tile_rules": _scan_k512}
+
+
+def _ends(pair, scale=1):
+    """Each end of a ``[min, max]`` pair (scaled), and one past it on either side."""
+    found = set()
+    for end in pair:
+        if end is not None:
+            found |= {int(end) * scale + d for d in (-1, 0, 1)}
+    return found
+
+
+def _inside(pair, default):
+    """The low end of a ``[min, max]`` pair, else its high end, else ``default``."""
+    return next((int(end) for end in pair if end is not None), default)
+
+
+def _rule_calls(rules):
+    """Calls that probe ``rules``: per rule, a call at the low end of its group range
+    and of each bound it has, and that call with one value changed at a time (every
+    architecture, SM count, stage and output a rule of the list names, and the shipped
+    ones; each end of the group range and of each bound, and one past it; no bound
+    value), and where a rule of the list has an ``"align"`` key, each storage class of
+    ``out`` and none."""
+    archs = {r["arch"] for r in rules} | {"sm_100a", "sm_103a", "sm_107a"}
+    smss = {int(v) for r in rules for v in r["sm_counts"]} | {148, 152, 212}
+    stages = {r["stage"] for r in rules if "stage" in r}
+    stages |= {"main", "main_wave", "main_halves", "main_wave_halves"}
+    outputs = {o for r in rules for o in r["outputs"]}
+    outputs |= {"bfloat16", "float32", "accumulate"}
+    classed = any("align" in r for r in rules)  # O13D(t40)
+    calls = []
+    for rule in rules:
+        groups = int(rule["groups"][0])
+        rpg = rule.get("rows_per_group", (None, None))
+        rows = _inside(rule.get("rows", (None, None)), None)
+        if rows is None:
+            rows = _inside(rpg, None)
+            rows = 131072 if rows is None else int(rows) * groups
+        base = {
+            "arch": rule["arch"],
+            "sms": int(rule["sm_counts"][0]),
+            "stage": rule.get("stage", "main_halves"),
+            "output": rule["outputs"][0],
+            "groups": groups,
+            "rows": rows,
+            "n": _inside(rule.get("n", (None, None)), 4096),
+            "k": _inside(rule.get("k", (None, None)), 2048),
+            "align": rule.get("align"),  # O13D(t40)
+        }
+        varied = {
+            "arch": archs,
+            "sms": smss,
+            "stage": stages,
+            "output": outputs,
+            "groups": _ends(rule["groups"]) | {groups + 8},
+            "rows": _ends(rule.get("rows", (None, None))) | _ends(rpg, groups),
+            "n": _ends(rule.get("n", (None, None))) | {base["n"]},
+            "k": _ends(rule.get("k", (None, None))) | {base["k"]},
+        }
+        for name in ("rows", "n", "k"):
+            varied[name] = varied[name] | {None}
+        if classed:  # O13D(t40)
+            varied["align"] = {*STORAGE_CLASSES, None}  # O13D(t40)
+        calls.append(base)
+        for name, values in varied.items():
+            for value in sorted(values, key=repr):
+                calls.append(dict(base, **{name: value}))
+    return calls
+
+
+@pytest.mark.parametrize("key", list(RULE_SCANS))
+def test_rule_lookups_read_their_bucket(key, monkeypatch):
+    """Each indexed rule lookup (``cb._rule_bucket``) returns the same rule, by
+    identity, as a full scan of the whole list with the lookup's own tests, on calls
+    that probe every shipped rule of the list (``_rule_calls``); a list replaced
+    through ``monkeypatch.setitem`` is indexed again (a rule of the new list binds, and
+    no call binds it after the shipped list is restored)."""
+    c = HOST_PLAN_CONSTANTS
+    rules = c.get(key, ())
+    assert rules, f"no {key} rule"
+    scan = RULE_SCANS[key]
+    calls = _rule_calls(rules)
+    bound = 0
+    for call in calls:
+        want = scan(c, **call)
+        got = _indexed(key, c, call)
+        assert got is want, (key, call)
+        bound += want is not None
+    assert bound > 0 and len(calls) > len(rules), (key, bound, len(calls))
+    probe = {
+        "arch": "sm_test",
+        "sm_counts": [7],
+        "stage": "main_halves",
+        "outputs": ["bfloat16"],
+        "groups": [1, 64],
+    }
+    call = dict(_rule_calls([probe])[0])
+    with monkeypatch.context() as mp:
+        mp.setitem(c, key, [probe])
+        assert _indexed(key, c, call) is scan(c, **call)
+        assert scan(c, **call) is probe, (key, call)
+    assert _indexed(key, c, call) is None
+    first = _rule_calls(rules[:1])[0]
+    assert _indexed(key, c, first) is scan(c, **first)
+
+
 # The calls of ``k512_tile_rules`` (``wgrad_k512_rule``): (arch, SM count, groups, rows,
 # N, K), the bfloat16 overwrite each rule was timed at (131073 rows; 65536 and 65537 rows at
 # K 7168) and, for the 64-group rules, the balanced count below it.

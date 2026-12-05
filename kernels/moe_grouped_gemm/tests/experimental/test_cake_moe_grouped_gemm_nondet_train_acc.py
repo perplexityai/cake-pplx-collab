@@ -177,6 +177,8 @@ DET_COPY_SHAPES = (
     ("sm_103a", 152, 4, 112576, 6144, 2048, "main_halves", False),
     ("sm_103a", 152, 33, 65537, 7168, 7168, "main_halves", True),  # O13W40
     ("sm_103a", 152, 32, 655360, 4096, 4096, "main_wave_halves", False),
+    ("sm_103a", 152, 8, 131072, 6144, 2048, "main_halves", True),  # O14A(k0a)
+    ("sm_103a", 152, 8, 131072, 7168, 2048, "main_halves", True),  # O14A(k0a)
     ("sm_100a", 148, 32, 131072, 4096, 2048, "main_halves", False),
     ("sm_100a", 148, 16, 131072, 4096, 4096, "main_wave_halves", True),
 )
@@ -1185,7 +1187,21 @@ SM103_QUEUE_EDGES = (
     ("acc_halves_e8_n_above", "acc", 8, 131072, 4352, 1024, True),
     ("acc_halves_e8", "acc", 8, 131072, 6144, 2048, True),
     ("acc_halves_e7", "acc", 7, 131072, 6144, 2048, False),
-    ("bf16_halves", "bf16", 8, 131072, 6144, 2048, False),
+    # bfloat16 at that call: the main_halves bfloat16 rules below name it.  # O14A(c1p)
+    ("bf16_halves", "bf16", 8, 131072, 6144, 2048, True),  # O14A(c1p)
+    ("bf16_halves_e16", "bf16", 16, 262144, 6144, 2048, False),  # O14A(c1p)
+    # main_halves, bfloat16 (the bound programs of a bfloat16 accumulate included):
+    # exactly N of 6144 or 7168, K of 2048, 8 groups and 131072 rows.  # O14A(c1p)
+    ("bf16_halves_e8_n7168_in", "bf16", 8, 131072, 7168, 2048, True),  # O14A(c1p)
+    ("bf16_halves_e8_rows_below", "bf16", 8, 131071, 6144, 2048, False),  # O14A(c1p)
+    ("bf16_halves_e8_rows_above", "bf16", 8, 131073, 7168, 2048, False),  # O14A(c1p)
+    ("bf16_halves_e7", "bf16", 7, 131072, 6144, 2048, False),  # O14A(c1p)
+    ("bf16_halves_e9", "bf16", 9, 131072, 7168, 2048, False),  # O14A(c1p)
+    ("bf16_halves_e8_n_below", "bf16", 8, 131072, 5888, 2048, False),  # O14A(c1p)
+    ("bf16_halves_e8_n_between", "bf16", 8, 131072, 6400, 2048, False),  # O14A(c1p)
+    ("bf16_halves_e8_n_above", "bf16", 8, 131072, 7424, 2048, False),  # O14A(c1p)
+    ("bf16c_halves_e8_n6144_in", "bf16c", 8, 131072, 6144, 2048, True),  # O14A(c1p)
+    ("bf16c_halves_e8_n7168_in", "bf16c", 8, 131072, 7168, 2048, True),  # O14A(c1p)
     # The fused bf16 accumulate binds where the bf16 rules name the call.
     ("bf16a_n2048_in", "bf16a", 8, 655360, 2048, 4608, True),
     ("bf16a_n2048_k_past", "bf16a", 8, 655360, 2048, 4096, False),
@@ -1194,7 +1210,10 @@ SM103_QUEUE_EDGES = (
     ("bf16a_e32_n4096_in", "bf16a", 32, 327680, 4096, 4096, True),
     ("bf16a_e32_n4096_e33", "bf16a", 33, 327680, 4096, 4096, False),
     ("bf16a_at_acc_e8_n4096", "bf16a", 8, 327680, 4096, 7168, False),
-    ("bf16a_halves", "bf16a", 8, 131072, 6144, 2048, False),
+    ("bf16a_halves", "bf16a", 8, 131072, 6144, 2048, True),  # O14A(c1p)
+    ("bf16a_halves_e8_n7168_in", "bf16a", 8, 131072, 7168, 2048, True),  # O14A(c1p)
+    ("bf16a_halves_e8_rows_above", "bf16a", 8, 131073, 6144, 2048, False),  # O14A(c1p)
+    ("bf16a_halves_e16", "bf16a", 16, 262144, 6144, 2048, False),  # O14A(c1p)
     # main_wave_halves, float32: N of 2048 to 4096, K of 5632 to 7168, 65536 to 196608 rows and
     # at least 4096 rows per group.
     ("f32_mwh_in", "f32", 8, 196608, 4096, 7168, True),
@@ -1255,12 +1274,14 @@ def test_sm103a_queue_rules_bind_inside_their_bounds(
     past the bound keeps that stage unless another rule names the call; the plan and every
     later stage are those of the call with no rule.  The same calls keep their stage on the
     160-SM sm_103a part, and a float32 output keeps it on the 148-SM sm_100a part.  The
-    calls prepare with no ``composed_accumulate_rules`` rule, so a ``"bf16a"`` call is the
-    fused bf16 accumulate on every part (that rule has its own test,
-    ``test_composed_accumulate_rules_bind_exactly_their_calls``), and with no
-    ``det_copy_overwrite_rules`` rule, whose deterministic copies stand in for the queue
-    walk of the calls they name (their own test,
-    ``test_overwrite_copies_plan_the_deterministic_launches``).  (A CPU check.)"""
+    calls prepare with no ``composed_accumulate_rules`` and no
+    ``det_copy_accumulate_rules`` rule, so a ``"bf16a"`` call is this package's fused
+    bf16 accumulate on every part (those rules have their own tests,
+    ``test_composed_accumulate_rules_bind_exactly_their_calls`` and
+    ``test_det_copy_shapes_bind_their_copies``), and with no ``det_copy_overwrite_rules``
+    rule, whose deterministic copies stand in for the queue walk of the calls they name
+    (their own test, ``test_overwrite_copies_plan_the_deterministic_launches``).  (A CPU
+    check.)"""
     c = HOST_PLAN_CONSTANTS
     accumulate = output in ("acc", "bf16a", "bf16c", "f32c")
     fused = output in ("acc", "bf16a")
@@ -1279,6 +1300,7 @@ def test_sm103a_queue_rules_bind_inside_their_bounds(
             )
             mp.setitem(c, "composed_accumulate_rules", [])
             mp.setitem(c, "det_copy_overwrite_rules", [])
+            mp.setitem(c, "det_copy_accumulate_rules", [])  # O14A(k0a)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 with mp.context() as plain_scope:
@@ -3340,6 +3362,108 @@ def test_composed_rule_is_the_overwrite_plus_add(
             "randn", overwrite.launch().float(), sizes, out_dtype, gen
         ),
     )
+
+
+# O14A(k0bc)
+@pytest.mark.parametrize("split", [False, True], ids=["unsplit", "split"])
+@pytest.mark.parametrize("layout", ["base16", "pitch1"])
+def test_composed_overwrite_copy_is_the_copy_plus_add(
+    layout, split, monkeypatch, record_property
+):
+    """A bf16 accumulate into an ``out`` off its 32-byte alignment (16 bytes past a
+    512-byte aligned base, or a row pitch of K + 1 elements) that a
+    ``det_copy_overwrite_rules`` rule with a true ``OVERWRITE_RULE_COMPOSED`` key names
+    (forced here for the device's architecture and SM count, the forced ``main_halves``
+    stage and the copy of the queue walk, at any group count; skips where the bf16 route
+    serves no such copy) takes the composed route (``"alignment"``) on that copy: the
+    launch binds it and, with a split tail, the tail reduce at the 512-wide k tile
+    (``TAIL_REDUCE_ST``) with the two-launch plan.  The result is bitwise
+    ``out0.add_(dW)`` with ``dW`` the same rule's overwrite into a contiguous ``out``,
+    empty groups keep their values, and it is judged against the naive BF16 tier of
+    ``out0 + dW`` over the draws."""
+    out_dtype = torch.bfloat16
+    device = base._require_program("wgrad", out_dtype)
+    base._fresh_stream_workspaces(monkeypatch)
+    monkeypatch.setattr(cb, "_WARNED", set())
+    arch = base._arch(device)
+    stage = cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX
+    if not cake_jit.stage_served(BF16_K512, stage, arch):
+        pytest.skip(f"no copy {stage} on {arch} for bf16")
+    if not base._force_form(monkeypatch, "main_halves", arch):
+        pytest.skip(f"no main_halves build on {arch}")
+    for build in (stage, cb.TAIL_REDUCE_ST):
+        if not cb.acc_library_loadable(BF16_K512, build, arch):
+            pytest.skip(f"the {build} library cannot load here")
+    rule = {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "stage": "main_halves",
+        "outputs": ["bfloat16"],
+        "align": cb.ACC_ALIGN,
+        "groups": [1, None],
+        "copy": cb.QUEUE_STAGE,
+        cb.OVERWRITE_RULE_COMPOSED: True,
+    }
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", [rule])
+    found = base._overwrite_copy_case(
+        device, "main_halves", cb.QUEUE_STAGE, split, out_dtype
+    )
+    assert found is not None, f"no candidate shape {'splits' if split else 'leaves'}"
+    sizes, n, k = found
+    x, _w, g, offs = base._inputs(sizes, n, k, device, seed=43)
+    overwrite = prepare_wgrad(g, x, offs, out_dtype=out_dtype)
+    assert overwrite.stages[0] == stage, overwrite.stages
+    dw = overwrite.launch().clone()
+    torch.cuda.synchronize()
+    gen = torch.Generator(device=device).manual_seed(44)
+    out0 = _out0("randn", dw.float(), sizes, out_dtype, gen)
+    e = len(sizes)
+    if layout == "pitch1":
+        flat = torch.empty(e * n * (k + 1) + 64, dtype=out_dtype, device=device)
+        out = flat.as_strided((e, n, k), (n * (k + 1), k + 1, 1))
+    else:
+        flat = torch.empty(e * n * k + 64, dtype=out_dtype, device=device)
+        assert flat.data_ptr() % 512 == 0, flat.data_ptr()
+        out = flat[8 : 8 + e * n * k].view(e, n, k)
+    assert not cb._accumulate_aligned(out), layout
+    out.copy_(out0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        launch = prepare_wgrad(g, x, offs, out=out, accumulate=True)
+    plan = launch.plan
+    want = ("composed", "alignment")
+    assert (plan["accumulate"], plan["accumulate_reason"]) == want, plan
+    assert launch.stages == (stage,) + ((cb.TAIL_REDUCE_ST,) if split else ())
+    assert plan["tile_k"] == 512 and (plan["tail_splits"] > 1) == split, plan
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    assert _plan_without(plan, "accumulate", "accumulate_reason") == _plan_without(
+        overwrite.plan, "accumulate"
+    )
+    launch.launch()
+    torch.cuda.synchronize()
+    _assert_bitwise(out, out0.clone().add_(dw), "composed overwrite copy")
+    for group, rows in enumerate(sizes):
+        if not rows:
+            same = (out[group] == out0[group]) | (
+                torch.isnan(out[group]) & torch.isnan(out0[group])
+            )
+            assert bool(same.all()), group
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        _judge_accumulate(
+            record_property,
+            launch,
+            out,
+            x,
+            g,
+            offs,
+            sizes,
+            seed=43,
+            gen_seed=44,
+            make_out0=lambda gen, g, x: _out0(
+                "randn", overwrite.launch().float(), sizes, out_dtype, gen
+            ),
+        )
 
 
 def _differing_tiles(out, oracle, tile_k, sizes):

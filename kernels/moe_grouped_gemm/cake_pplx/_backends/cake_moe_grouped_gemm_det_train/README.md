@@ -884,7 +884,11 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
   naming the call) also sets the launch's tile order (`plan["raster_rows"]`):
   the output bits are then those of the selected stage in that tile order,
   which differ from the selected stage's own order only in the tiles that the
-  order moves into or out of the split tail (both repeat run to run). Each
+  order moves into or out of the split tail (both repeat run to run). The host
+  reads the `queue_walk` and `k512_tile_rules` lists through an index built
+  once per list object, by architecture, SM count, stage (for `queue_walk`)
+  and output, so a call reads only the rules that name its own; change a rule
+  list by replacing it, not in place. Each
   rule was timed against the stage it replaces on the same GPUs:
   - Tile-order rules (`"raster_rows": 0`, k blocks fastest, the first rules
     of the list), each bound to exactly its timed call: `main_halves` fp32 at
@@ -909,6 +913,15 @@ constants delivered with the generated programs (`HOST_PLAN_CONSTANTS`):
     tile order: with the same 2 s matmul before every arm and 3 s of
     back-to-back calls, 2223 us (the 256-wide tile 2276 us) and 4031 against
     4093 us on `main_halves` (the 256-wide tile 4142 us).
+  - 152-SM `sm_103a`, `main_halves` bfloat16 (the bound programs of a
+    bfloat16 accumulate included, composed or fused) at exactly `N` 6144 and
+    `N` 7168 with `K` 2048, 8 groups and 131072 rows, in the plan's own tile
+    order. Timed per call in one process (eight cells per group; balanced,
+    skewed, one, two and four of eight groups empty; eager and CUDA graphs;
+    `[E]` and `m_indptr` row tables; the bfloat16 overwrite and accumulate),
+    the queue walk was faster than `main_halves` in all 80 groups, 1.007 to
+    1.148 times (median 1.027): for example 2087.8 against 2322.7 us eager at
+    `N` 6144 with four of eight groups empty (cuDNN 2082.4 us).
   - 148-SM `sm_100a`: `main_wave_halves` for bfloat16 and the fused
     accumulate at 4 to 16 groups, `main_halves` for the fused accumulate at 8
     to 32 groups. No row was confirmed slower across several GPUs, except one

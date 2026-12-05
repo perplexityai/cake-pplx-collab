@@ -49,6 +49,7 @@ import dataclasses
 import json
 import math
 import re
+import warnings  # O14A(k0bc)
 import zlib
 
 import pytest
@@ -765,6 +766,8 @@ DET_COPY_SHAPES = (
     ([1024] * 8, 256, 4096),
     ([4096] * 32, 4096, 2048),
     ([8192] * 16, 4096, 4096),
+    ([32768, 0] * 4, 6144, 2048),  # O14A(k0a)
+    ([16384] * 8, 7168, 2048),  # O14A(k0a)
 )
 # The deterministic copies those calls bind.
 PLANNED_DET_COPIES = {
@@ -1013,6 +1016,229 @@ def test_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
                     assert (nd.copy_from is None) == (det.copy_from is None), what
                     checked += 1
     assert checked and other, (checked, other)
+
+
+# O14A(k0bc)
+def test_composed_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
+    """For every shipped ``det_copy_overwrite_rules`` rule with a true
+    ``OVERWRITE_RULE_COMPOSED`` key (``cake_backend`` module docstring, overwrite copies), on
+    its part, the accumulating weight gradient of its shape (``[E]`` end offsets and an
+    ``m_indptr`` row table) into an ``out`` off its 32-byte alignment (the 16-byte class,
+    ``_class_outs``, and of none, ``_misaligned_out``) takes the composed route, binds the
+    copy the rule names for the overwrite into its scratch and plans the launches the
+    deterministic package plans for the same call: the stages with ``DET_COPY_SUFFIX``
+    removed, each launch's route and program with ``det`` added (``_split``), the plan keys
+    of ``SHARED_PLAN_KEYS``, the reason of the composed route, the size of the ``partials``
+    workspace and a scratch to add (``add_from``).  With no ``det_copy_overwrite_rules``
+    rule, or with the rule's ``OVERWRITE_RULE_COMPOSED`` key removed, the same call binds
+    no copy and the overwrite of the same call into a 32-byte class ``out`` still binds
+    it.  (A CPU check of the two host planners; no output is compared.)"""
+    key = cb.OVERWRITE_RULE_COMPOSED
+    rules = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    composed = [rule for rule in rules if rule.get(key)]
+    assert composed, "no det_copy_overwrite_rules rule names a composed accumulate"
+    meta = torch.device("meta")
+    checked = 0
+    for rule in composed:
+        assert int(rule["align"]) == cb.ACC_ALIGN, rule
+        groups, rows = rule["groups"][0], rule["rows"][0]
+        n, k = rule["n"][0], rule["k"][0]
+        out_dtype = getattr(torch, rule["outputs"][0])
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        plain_rules = [
+            {name: v for name, v in r.items() if name != key} if r is rule else r
+            for r in rules
+        ]
+        for sms in rule["sm_counts"]:
+            outs = dict(_class_outs(groups, n, k, out_dtype, 16))
+            outs["misaligned"] = _misaligned_out(groups, n, k, out_dtype)
+            for label, out in outs.items():
+                assert not cb._accumulate_aligned(out), label
+                for indptr in (False, True):
+                    g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+                    x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+                    offs = torch.empty(
+                        groups + int(indptr), dtype=torch.int32, device=meta
+                    )
+                    num_groups = groups if indptr else None
+                    launches = []
+                    for backend, prepare, own in (
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, None),
+                        (
+                            det_cb,
+                            det_cb.cake_moe_grouped_gemm_det_train_prepare_wgrad,
+                            None,
+                        ),
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, []),
+                        (
+                            cb,
+                            cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad,
+                            plain_rules,
+                        ),
+                    ):
+                        with monkeypatch.context() as mp:
+                            _fake_device(mp, backend, rule["arch"], int(sms))
+                            # out is off its 32-byte alignment (checked above), which the
+                            # fake device's accumulate check passes
+                            mp.setattr(
+                                backend, "_accumulate_aligned", lambda out: False
+                            )
+                            if own is not None:
+                                mp.setitem(
+                                    HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", own
+                                )
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("ignore", UserWarning)
+                                launches.append(
+                                    prepare(
+                                        g,
+                                        x,
+                                        offs,
+                                        out=out,
+                                        num_groups=num_groups,
+                                        accumulate=True,
+                                    )
+                                )
+                            if own is not None and own:
+                                overwrite = prepare(
+                                    g,
+                                    x,
+                                    offs,
+                                    out=torch.empty(
+                                        groups, n, k, dtype=out_dtype, device=meta
+                                    ),
+                                    num_groups=num_groups,
+                                )
+                                assert overwrite.stages[0] == copy, (rule, label)
+                    nd, det, plain, unflagged = launches
+                    what = (rule, sms, label, indptr, nd.stages, det.stages)
+                    assert not plain.stages[0].endswith(cb.DET_COPY_SUFFIX), what
+                    assert _launch_key(unflagged) == _launch_key(plain), what
+                    assert nd.plan["accumulate"] == "composed", (what, nd.plan)
+                    assert det.plan["accumulate"] == "composed", (what, det.plan)
+                    assert nd.plan.get("accumulate_reason") == det.plan.get(
+                        "accumulate_reason"
+                    ), what
+                    assert nd.stages[0] == copy, what
+                    stages = tuple(
+                        s.removesuffix(cb.DET_COPY_SUFFIX) for s in nd.stages
+                    )
+                    assert stages == det.stages, what
+                    assert len(nd.bound_programs) == len(det.bound_programs), what
+                    programs = tuple(
+                        _split(program, det_program, stage)(_det(program))
+                        for stage, program, det_program in zip(
+                            nd.stages, nd.bound_programs, det.bound_programs
+                        )
+                    )
+                    assert programs == det.bound_programs, what
+                    assert tuple(map(_det, nd.bound_routes)) == det.bound_routes
+                    for name in SHARED_PLAN_KEYS:
+                        assert nd.plan.get(name) == det.plan.get(name), (what, name)
+                    partials = [
+                        sorted(
+                            int(w.numel())
+                            for w in launch.workspaces
+                            if w.dtype == torch.float32
+                        )
+                        for launch in (nd, det)
+                    ]
+                    assert partials[0] == partials[1], (what, partials)
+                    assert nd.add_from is not None and det.add_from is not None, what
+                    assert nd.copy_from is None and det.copy_from is None, what
+                    checked += 1
+    assert checked, checked
+
+
+# O14A(k0bc3)
+class _ReadTrap(dict):
+    """A ``det_copy_overwrite_rules`` rule that fails the test when any of its keys but
+    ``OVERWRITE_RULE_COMPOSED`` (through ``get``) is read."""
+
+    def __getitem__(self, key):
+        raise AssertionError(f"det_copy_overwrite_rules rule read: {key!r}")
+
+    def get(self, key, default=None):
+        if key == cb.OVERWRITE_RULE_COMPOSED:
+            return default
+        raise AssertionError(f"det_copy_overwrite_rules rule read: {key!r}")
+
+
+# O14A(k0bc3)
+def test_composed_overwrite_rules_are_read_only_where_a_composed_rule_names_the_call(
+    monkeypatch,
+):
+    """The overwrite of a composed accumulate reads ``det_copy_overwrite_rules`` only where
+    a rule with a true ``OVERWRITE_RULE_COMPOSED`` key names the architecture, the SM count
+    and the output and holds the group count, the rows, N and K (``cake_backend`` module
+    docstring, overwrite copies); every other accumulate reads no rule.  Beside a rule
+    whose keys must not be read (``_ReadTrap``), the accumulate of each shipped composed
+    rule's shape into an ``out`` off its 32-byte alignment still binds the rule's copy,
+    while these accumulates prepare without reading the trap: N 4096 and K 1024 on the
+    rule's architecture and SM count into an ``out`` off its alignment and into an aligned
+    one, the rule's N and K with twice its group count, the rule's shape with a float32
+    ``out`` (which the unaligned-C accumulate builds take, ``ACC_C4_ALIGN``), and the
+    rule's shape on 148-SM sm_100a.  The overwrite of the rule's shape reads every rule,
+    so the trap fails it.  (A CPU check of the host planner.)"""
+    key = cb.OVERWRITE_RULE_COMPOSED
+    shipped = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    composed = [rule for rule in shipped if rule.get(key)]
+    assert composed, "no det_copy_overwrite_rules rule names a composed accumulate"
+    meta = torch.device("meta")
+    prepare = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad
+    checked = 0
+    for rule in composed:
+        groups, rows = rule["groups"][0], rule["rows"][0]
+        n, k = rule["n"][0], rule["k"][0]
+        arch, sms = rule["arch"], int(rule["sm_counts"][0])
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        rules = [_ReadTrap(), rule]
+        bf16, f32 = torch.bfloat16, torch.float32
+        # (arch, SM count, groups, N, K, out dtype, out off its alignment, binds the copy)
+        cases = (
+            (arch, sms, groups, n, k, bf16, True, True),
+            (arch, sms, groups, 4096, 1024, bf16, True, False),
+            (arch, sms, groups, 4096, 1024, bf16, False, False),
+            (arch, sms, 2 * groups, n, k, bf16, True, False),
+            (arch, sms, groups, n, k, f32, True, False),
+            ("sm_100a", 148, groups, n, k, bf16, True, False),
+        )
+        for case in cases:
+            arch_c, sms_c, groups_c, n_c, k_c, out_dtype, off, binds = case
+            what = (rule, case)
+            g = torch.empty(rows, n_c, dtype=bf16, device=meta)
+            x = torch.empty(rows, k_c, dtype=bf16, device=meta)
+            offs = torch.empty(groups_c, dtype=torch.int32, device=meta)
+            if off:
+                out = _misaligned_out(groups_c, n_c, k_c, out_dtype)
+            else:
+                out = torch.empty(groups_c, n_c, k_c, dtype=out_dtype, device=meta)
+            with monkeypatch.context() as mp:
+                _fake_device(mp, cb, arch_c, sms_c)
+                mp.setattr(cb, "_accumulate_aligned", lambda out, off=off: not off)
+                mp.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", rules)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    launch = prepare(g, x, offs, out=out, accumulate=True)
+            assert (launch.stages[0] == copy) == binds, (what, launch.stages)
+            if off:
+                # O13D(t40): a float32 ``out`` of ``ACC_C4_ALIGN`` is fused by the
+                # unaligned-C accumulate builds; any other ``out`` off its alignment
+                # is composed.
+                c4 = out_dtype == f32 and cb._accumulate_c4(out)
+                want = "fused" if c4 else "composed"
+                assert launch.plan["accumulate"] == want, (what, launch.plan)
+            checked += 1
+        g = torch.empty(rows, n, dtype=bf16, device=meta)
+        x = torch.empty(rows, k, dtype=bf16, device=meta)
+        offs = torch.empty(groups, dtype=torch.int32, device=meta)
+        out = torch.empty(groups, n, k, dtype=bf16, device=meta)
+        with monkeypatch.context() as mp:
+            _fake_device(mp, cb, arch, sms)
+            mp.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", rules)
+            with pytest.raises(AssertionError, match="det_copy_overwrite_rules rule"):
+                prepare(g, x, offs, out=out)
+    assert checked == 6 * len(composed), checked
 
 
 def test_queue_stages_take_the_half_release_arguments():
