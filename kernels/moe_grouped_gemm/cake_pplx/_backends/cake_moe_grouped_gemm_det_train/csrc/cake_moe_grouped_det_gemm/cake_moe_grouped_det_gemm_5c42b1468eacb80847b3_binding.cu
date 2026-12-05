@@ -62,6 +62,26 @@ int64_t NumelAbove(const TensorView& t, int trailing) {
   return product;
 }
 
+// The step of the one physical axis the dims above the trailing `trailing` ones fold into: the stride of the innermost
+// of them longer than one, the longer ones above it dense over it.  A dim of extent one has no step of its own.
+int64_t FoldedStep(const TensorView& t, int trailing, const char* name) {
+  const int block = t.ndim() - trailing;
+  int inner = block - 1;
+  while (inner >= 0 && t.size(inner) == 1) --inner;
+  if (inner < 0) return t.stride(block) * t.size(block);
+  TVM_FFI_CHECK(t.stride(inner) > 0, ValueError)
+      << KERNEL_NAME << ": the folded dims of '" << name << "' need a positive stride, got stride(" << inner
+      << ") = " << t.stride(inner);
+  int64_t expected = t.stride(inner);
+  for (int axis = inner - 1; axis >= 0; --axis) {
+    expected *= t.size(axis + 1);
+    TVM_FFI_CHECK(t.size(axis) == 1 || t.stride(axis) == expected, ValueError)
+        << KERNEL_NAME << ": the dims of '" << name << "' above its trailing " << trailing
+        << " must be dense; stride(" << axis << ") is " << t.stride(axis) << ", not " << expected;
+  }
+  return t.stride(inner);
+}
+
 [[noreturn]] void NoInt64(int64_t a, const char* op, int64_t b) {
   TVM_FFI_THROW(ValueError) << KERNEL_NAME << ": " << a << " " << op << " " << b
                             << " has no int64 value in a host check";
@@ -101,8 +121,8 @@ CUtensorMap EncodeTma_A(const TensorView& t) {
   CheckUnitInnerStride(t, "A");
   int64_t d1 = t.size(-1);
   int64_t outer1 = NumelAbove(t, 1);
-  check_dense_leading_dims(t, 1, "A");
-  int64_t s2 = t.stride(-2) * 2;
+  int64_t fold1 = FoldedStep(t, 1, "A");
+  int64_t s2 = fold1 * 2;
   TVM_FFI_CHECK((CMod(d1, 64LL) == 0LL), ValueError)
       << KERNEL_NAME << ": descriptor 'A' requires (CMod(d1, 64) == 0)";
   cuuint64_t global_dim[3] = {Extent(64LL, "A"), Extent(outer1, "A"), Extent(CDiv(d1, 64LL), "A")};
@@ -136,9 +156,9 @@ CUtensorMap EncodeTma_B(const TensorView& t) {
   int64_t d1 = t.size(-1);
   int64_t d2 = t.size(-2);
   int64_t outer2 = NumelAbove(t, 2);
-  check_dense_leading_dims(t, 2, "B");
+  int64_t fold2 = FoldedStep(t, 2, "B");
   int64_t s2 = t.stride(-2) * 2;
-  int64_t s3 = t.stride(-3) * 2;
+  int64_t s3 = fold2 * 2;
   TVM_FFI_CHECK((CMod(d1, 64LL) == 0LL), ValueError)
       << KERNEL_NAME << ": descriptor 'B' requires (CMod(d1, 64) == 0)";
   cuuint64_t global_dim[4] = {Extent(64LL, "B"), Extent(d2, "B"), Extent(CDiv(d1, 64LL), "B"), Extent(outer2, "B")};

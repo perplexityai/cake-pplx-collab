@@ -673,7 +673,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 asm volatile("tcgen05.fence::after_thread_sync;");
 #if CAKE_WGRAD_OUT == 32
                 int tmem_base_l = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_stage * (unsigned int)BLOCK_N);
-                float _line_0[32];
+                alignas(8) float _line_0[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -991,10 +991,10 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     int row = cta_rank * 128 + epi_warp * 32;
                     int col = epi_stage * (unsigned int)BLOCK_N + (unsigned int)(n_chunk * EPI_CHUNK);
                     int tmem_addr = taddr + (unsigned int)(row << 16) + (unsigned int)col;
-                    float _tmem_load_0[16];
+                    alignas(8) float _tmem_load_0[16];
                     tmem_ld_x16(&_tmem_load_0[0], tmem_addr);
                     asm volatile("tcgen05.wait::ld.sync.aligned;");
-                    unsigned int packed[8];
+                    alignas(8) unsigned int packed[8];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_0[_lp*2 + 0], _tmem_load_0[_lp*2+1 + 0]));
@@ -1079,7 +1079,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     float4 _v4 = make_float4(_line_0[28 + 0], _line_0[28 + 1], _line_0[28 + 2], _line_0[28 + 3]);
                     *reinterpret_cast<float4*>(C + ar_ri_0) = _v4;
                 }
-                float _line_1[32];
+                alignas(8) float _line_1[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -1427,7 +1427,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     float4 _v4 = make_float4(_line_1[28 + 0], _line_1[28 + 1], _line_1[28 + 2], _line_1[28 + 3]);
                     *reinterpret_cast<float4*>(C + ar_ri_1) = _v4;
                 }
-                float _line_2[32];
+                alignas(8) float _line_2[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -1775,7 +1775,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     float4 _v4 = make_float4(_line_2[28 + 0], _line_2[28 + 1], _line_2[28 + 2], _line_2[28 + 3]);
                     *reinterpret_cast<float4*>(C + ar_ri_2) = _v4;
                 }
-                float _line_3[32];
+                alignas(8) float _line_3[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -2123,7 +2123,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     float4 _v4 = make_float4(_line_3[28 + 0], _line_3[28 + 1], _line_3[28 + 2], _line_3[28 + 3]);
                     *reinterpret_cast<float4*>(C + ar_ri_3) = _v4;
                 }
-                float _line_4[32];
+                alignas(8) float _line_4[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -2471,7 +2471,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     float4 _v4 = make_float4(_line_4[28 + 0], _line_4[28 + 1], _line_4[28 + 2], _line_4[28 + 3]);
                     *reinterpret_cast<float4*>(C + ar_ri_4) = _v4;
                 }
-                float _line_5[32];
+                alignas(8) float _line_5[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -2819,7 +2819,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     float4 _v4 = make_float4(_line_5[28 + 0], _line_5[28 + 1], _line_5[28 + 2], _line_5[28 + 3]);
                     *reinterpret_cast<float4*>(C + ar_ri_5) = _v4;
                 }
-                float _line_6[32];
+                alignas(8) float _line_6[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -3167,7 +3167,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     float4 _v4 = make_float4(_line_6[28 + 0], _line_6[28 + 1], _line_6[28 + 2], _line_6[28 + 3]);
                     *reinterpret_cast<float4*>(C + ar_ri_6) = _v4;
                 }
-                float _line_7[32];
+                alignas(8) float _line_7[32];
                 asm volatile(
                     "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                     " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -3581,10 +3581,10 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 int roww = cta_rank * 128 + epi_warp * 32;
                                 int colw = epi_stage * (unsigned int)BLOCK_N + (unsigned int)(n_chunkw * EPI_CHUNK);
                                 int tmem_addrw = taddr + (unsigned int)(roww << 16) + (unsigned int)colw;
-                                float _tmem_load_w[16];
+                                alignas(8) float _tmem_load_w[16];
                                 tmem_ld_x16(&_tmem_load_w[0], tmem_addrw);
                                 asm volatile("tcgen05.wait::ld.sync.aligned;");
-                                unsigned int packed_1[8];
+                                alignas(8) unsigned int packed_1[8];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_w[_lp*2 + 0], _tmem_load_w[_lp*2+1 + 0]));
@@ -3636,7 +3636,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                         if (whole_te == 0) {
 #endif  // CAKE_WGRAD_OUT == 16
                             int tmem_base_r = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_stage * (unsigned int)BLOCK_N);
-                            float _line_r_0[32];
+                            alignas(8) float _line_r_0[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -4349,7 +4349,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 *reinterpret_cast<float4*>(partials + ar_ri_0) = _v4;
 #endif  // CAKE_WGRAD_OUT
                             }
-                            float _line_r_1[32];
+                            alignas(8) float _line_r_1[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -5062,7 +5062,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 *reinterpret_cast<float4*>(partials + ar_ri_1) = _v4;
 #endif  // CAKE_WGRAD_OUT
                             }
-                            float _line_r_2[32];
+                            alignas(8) float _line_r_2[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -5775,7 +5775,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 *reinterpret_cast<float4*>(partials + ar_ri_2) = _v4;
 #endif  // CAKE_WGRAD_OUT
                             }
-                            float _line_r_3[32];
+                            alignas(8) float _line_r_3[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -6488,7 +6488,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 *reinterpret_cast<float4*>(partials + ar_ri_3) = _v4;
 #endif  // CAKE_WGRAD_OUT
                             }
-                            float _line_r_4[32];
+                            alignas(8) float _line_r_4[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -7201,7 +7201,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 *reinterpret_cast<float4*>(partials + ar_ri_4) = _v4;
 #endif  // CAKE_WGRAD_OUT
                             }
-                            float _line_r_5[32];
+                            alignas(8) float _line_r_5[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -7914,7 +7914,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 *reinterpret_cast<float4*>(partials + ar_ri_5) = _v4;
 #endif  // CAKE_WGRAD_OUT
                             }
-                            float _line_r_6[32];
+                            alignas(8) float _line_r_6[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -8627,7 +8627,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 *reinterpret_cast<float4*>(partials + ar_ri_6) = _v4;
 #endif  // CAKE_WGRAD_OUT
                             }
-                            float _line_r_7[32];
+                            alignas(8) float _line_r_7[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -9340,7 +9340,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                         }
                         if (whole_te == 0) {
                             int tmem_base_r_1 = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_stage * (unsigned int)BLOCK_N);
-                            float _line_r_8[32];
+                            alignas(8) float _line_r_8[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -9688,7 +9688,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 float4 _v4 = make_float4(_line_r_8[28 + 0], _line_r_8[28 + 1], _line_r_8[28 + 2], _line_r_8[28 + 3]);
                                 *reinterpret_cast<float4*>(partials + ar_ri_16) = _v4;
                             }
-                            float _line_r_9[32];
+                            alignas(8) float _line_r_9[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -10036,7 +10036,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 float4 _v4 = make_float4(_line_r_9[28 + 0], _line_r_9[28 + 1], _line_r_9[28 + 2], _line_r_9[28 + 3]);
                                 *reinterpret_cast<float4*>(partials + ar_ri_17) = _v4;
                             }
-                            float _line_r_10[32];
+                            alignas(8) float _line_r_10[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -10384,7 +10384,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 float4 _v4 = make_float4(_line_r_10[28 + 0], _line_r_10[28 + 1], _line_r_10[28 + 2], _line_r_10[28 + 3]);
                                 *reinterpret_cast<float4*>(partials + ar_ri_18) = _v4;
                             }
-                            float _line_r_11[32];
+                            alignas(8) float _line_r_11[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -10732,7 +10732,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 float4 _v4 = make_float4(_line_r_11[28 + 0], _line_r_11[28 + 1], _line_r_11[28 + 2], _line_r_11[28 + 3]);
                                 *reinterpret_cast<float4*>(partials + ar_ri_19) = _v4;
                             }
-                            float _line_r_12[32];
+                            alignas(8) float _line_r_12[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -11080,7 +11080,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 float4 _v4 = make_float4(_line_r_12[28 + 0], _line_r_12[28 + 1], _line_r_12[28 + 2], _line_r_12[28 + 3]);
                                 *reinterpret_cast<float4*>(partials + ar_ri_20) = _v4;
                             }
-                            float _line_r_13[32];
+                            alignas(8) float _line_r_13[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -11428,7 +11428,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 float4 _v4 = make_float4(_line_r_13[28 + 0], _line_r_13[28 + 1], _line_r_13[28 + 2], _line_r_13[28 + 3]);
                                 *reinterpret_cast<float4*>(partials + ar_ri_21) = _v4;
                             }
-                            float _line_r_14[32];
+                            alignas(8) float _line_r_14[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -11776,7 +11776,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 float4 _v4 = make_float4(_line_r_14[28 + 0], _line_r_14[28 + 1], _line_r_14[28 + 2], _line_r_14[28 + 3]);
                                 *reinterpret_cast<float4*>(partials + ar_ri_22) = _v4;
                             }
-                            float _line_r_15[32];
+                            alignas(8) float _line_r_15[32];
                             asm volatile(
                                 "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"

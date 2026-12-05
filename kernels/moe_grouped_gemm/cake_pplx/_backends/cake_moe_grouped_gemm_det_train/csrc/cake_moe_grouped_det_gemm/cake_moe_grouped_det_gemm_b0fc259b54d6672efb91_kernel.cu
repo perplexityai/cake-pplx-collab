@@ -2106,8 +2106,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 int pl_ht = -1;
                 int pl_hh = 0;
                 if (pl_ok == 1) {
-                    unsigned int pl_ld[4];
-                    unsigned int pl_r1[4];
+                    alignas(8) unsigned int pl_ld[4];
+                    alignas(8) unsigned int pl_r1[4];
                     unsigned int pl_mx = 0;
                     #pragma unroll
                     for (int pk = 0; pk < 4; pk++) {
@@ -2246,9 +2246,9 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
             pz_ne = plan_s[5];
             if (pz_mode == 1) {
 #if CAKE_WGRAD_OUT == 32
-                float _er_zero[8];
+                alignas(8) float _er_zero[8];
 #else
-                unsigned int _er_zero[8];
+                alignas(8) unsigned int _er_zero[8];
 #endif  // CAKE_WGRAD_OUT
                 #pragma unroll
                 for (int zi = 0; zi < 8; zi++) {
@@ -2855,11 +2855,11 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
 #if CAKE_WGRAD_OUT == 32
-                float _er_f[128];
+                alignas(8) float _er_f[128];
                 int er_rowf = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
 #else
-                unsigned int _er_packed[128];
-                float _er_load[32];
+                alignas(8) unsigned int _er_packed[128];
+                alignas(8) float _er_load[32];
                 int er_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 int er_out = (int)e_ue * stride_e + row_n * ldc + col0 + epi_half * 128;
 #endif  // CAKE_WGRAD_OUT
@@ -3922,8 +3922,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     if (n_steps_te > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload[16];
-                        unsigned int _er_tpack[8];
+                        alignas(8) float _er_tload[16];
+                        alignas(8) unsigned int _er_tpack[8];
                         int er_rowt = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t = (int)e_uet * stride_e + row_nt * ldc + col0t;
                         int er_part_t = slot_te * (CLUSTER_M * TILE_K) + (cta_rank * BLOCK_M + epi_tid) * TILE_K;
@@ -6163,8 +6163,8 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                     if (kb_te_1 > 0) {
                         mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        float _er_tload_1[16];
-                        unsigned int _er_tpack_1[8];
+                        alignas(8) float _er_tload_1[16];
+                        alignas(8) unsigned int _er_tpack_1[8];
                         int er_rowt_1 = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16);
                         int er_out_t_1 = (int)e_uet_1 * stride_e + row_nt_1 * ldc + col0t_1;
                         int er_part_t_1 = 0;
