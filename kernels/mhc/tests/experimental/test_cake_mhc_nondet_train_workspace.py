@@ -33,8 +33,8 @@ the last CTA of a launch leaves both words zero; under the after-loop folds
 ``dynr_os_late_cf_w3`` (whose spare warp 3 makes each unit's arrival) one word
 per column slab counts the slab's arrived units, and
 the slab's last unit leaves it zero; the grid fold without departures ``_srs``
-(GB300 at hidden 7168 from 257 to 576 tokens and at hidden 5120 from 449 to
-576 tokens) counts its units on word 127 alone, after the fn split of its call
+(GB300 at hidden 7168 from 257 to 512 and from 545 to 576 tokens and at hidden
+5120 from 449 to 576 tokens) counts its units on word 127 alone, after the fn split of its call
 (``_srs``) stored 0 there, and leaves there its launch's unit count, which no
 other program reads or writes).  The
 deterministic regions
@@ -67,7 +67,8 @@ sequences:
 * a CUDA Graph captured at a smaller token count on the large buffers, its
   replays (new inputs copied in place) interleaved with eager calls at the
   large token count, keeps both properties at every replay (two graphs replay
-  in those GB300 bands);
+  in those GB300 bands, one in GB300's five-chunk band at hidden 7168 from 513
+  to 544 tokens);
 * the default workspaces (``workspace=None``: one buffer per hidden size and
   power-of-two token-count bucket) across the token counts of one bucket, the
   reported sequences (7832 then 7435 tokens, and the reverse order) among
@@ -135,29 +136,51 @@ SEED = 7046
 # column slab draws its units from the ticket word on every architecture, but its static-first-unit form, on B200 at
 # hidden 4096 from 128 to 1664 tokens, starts each CTA on unit bid without a draw); the third is the per-step token
 # count of a GLM-style training run; the fourth and the fifth cross the edges of GB300's bands at hidden 7168 from 257
-# to 576 tokens and at hidden 5120 from 449 to 576 tokens (the two-size schedule there: its unit count is that of its
-# geometry), whose column slab counts its units on arrival-count word 127 (between calls of other programs, which
-# leave the word as they find it, and of other unit counts).
+# to 512 and from 545 to 576 tokens and at hidden 5120 from 449 to 576 tokens (the two-size schedule there: its unit
+# count is that of its geometry), whose column slab counts its units on arrival-count word 127 (between calls of other
+# programs, which leave the word as they find it, and of other unit counts; the fifth also crosses GB300's five-chunk
+# band at hidden 7168 from 513 to 544 tokens).
 SEQUENCES = {
     "slab_dynamic_sm103": (4096, 3000, 1024, 4096, 2049, 3000),
     "slab_dynamic_sm100": (8192, 6000, 4500, 8192, 5000),
     "glm_rows": (16263, 14928, 15566, 16263, 15288, 16164),
     "unit_count_word": (1024, 448, 640, 512, 385, 577, 384, 448, 1),
-    "unit_count_word_bands": (1023, 256, 257, 576, 577, 320, 513, 449, 448, 512, 1),
+    "unit_count_word_bands": (
+        1023,
+        256,
+        257,
+        576,
+        577,
+        320,
+        513,
+        545,
+        544,
+        449,
+        448,
+        512,
+        1,
+    ),
 }
-# Graphs captured at a smaller token count on the buffers of a larger one; (640, 448) and (1024, 513): a replay in
-# those GB300 bands after an eager call outside them.
-GRAPHS = ((4096, 3000), (8192, 4500), (16263, 14928), (640, 448), (1024, 513))
+# Graphs captured at a smaller token count on the buffers of a larger one; (640, 448) and (1024, 545): a replay in
+# those GB300 bands after an eager call outside them; (1024, 513): a replay in GB300's five-chunk band at 7168.
+GRAPHS = (
+    (4096, 3000),
+    (8192, 4500),
+    (16263, 14928),
+    (640, 448),
+    (1024, 513),
+    (1024, 545),
+)
 # The reported backward token-count sequences (one 8192-token default bucket).
 REPORTED_SEQUENCES = ((7832, 7435), (7435, 7832))
-# Token counts of one default bucket each; the last two cross the GB300 bands at hidden 7168 from 257 to 576 tokens
-# and at hidden 5120 from 449 to 576 tokens.
+# Token counts of one default bucket each; the last two cross the GB300 bands at hidden 7168 from 257 to 512 and from
+# 545 to 576 tokens (and the five-chunk band from 513 to 544) and at hidden 5120 from 449 to 576 tokens.
 DEFAULT_BUCKETS = (
     (4096, 3000, 2100, 4096),
     (8192, 6000, 4500, 8192),
     *REPORTED_SEQUENCES,
     (512, 448, 300, 385, 512),
-    (1024, 576, 577, 640, 1023),
+    (1024, 544, 545, 576, 577, 640, 1023),
 )
 # One caller workspace over token counts within and across the 64-token tiles, down to one token.
 RAGGED_SEQUENCE = (4096, 1, 777, 2049, 4096)
