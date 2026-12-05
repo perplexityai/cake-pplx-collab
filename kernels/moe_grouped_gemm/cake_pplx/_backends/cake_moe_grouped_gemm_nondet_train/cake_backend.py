@@ -947,7 +947,7 @@ def _alert_not_deterministic(entry: str) -> None:
     ``torch.use_deterministic_algorithms(True, warn_only=True)``; nothing otherwise.  Both name the
     deterministic entry (``_ALERT_DET_ENTRIES``).  The warning names the nearest frame outside ``cake_pplx``:
     the caller's line for a direct call (``cake_moe_grouped_gemm_nondet_train_wgrad``, ``launch()``), a frame of PyTorch's autograd
-    for a backward (the engine calls it).  Called by :meth:`CakeMoEGroupedGemmNondetLaunch._run` immediately before an
+    for a backward (the engine calls it).  Called by :meth:`CakeMoEGroupedGemmNondetLaunch.launch` (and ``_run``) immediately before an
     order-varying launch (``order_varying``); there is no fallback.  No launch of the shipped constants is
     order-varying, so only an architecture listed in ``unordered_tail_archs`` reaches it.  The alert is raised
     here because PyTorch exposes no public Python entry for it."""
@@ -3105,10 +3105,11 @@ def _launch_workspace(
         _refill_capture_reserve(device, device_index)
     key = (kind, device_index, _current_raw_stream(device_index))
     buffer = _stream_workspaces.get(key)
-    if buffer is None or buffer.numel() < size:
+    # An unsized kind (``size`` 0) keeps its first buffer: its size is not read per launch.
+    if buffer is None or (size and buffer.numel() < size):
         with _STREAM_WORKSPACES_LOCK:
             buffer = _stream_workspaces.get(key)
-            if buffer is None or buffer.numel() < size:
+            if buffer is None or (size and buffer.numel() < size):
                 # A replaced buffer was last used by a launch on this stream; the caching
                 # allocator hands its memory to later work of this stream only, in order.
                 buffer = _stream_workspaces[key] = _rest_workspace(kind, device, size)
@@ -3579,6 +3580,53 @@ class _RowCopy:
             target.scatter_reduce_(0, index, scratch, "amax")
 
 
+_LAUNCH_ENTRY = "CakeMoEGroupedGemmNondetLaunch.launch"
+
+
+def _launch_method(
+    entry: str,
+) -> Callable[[CakeMoEGroupedGemmNondetLaunch], torch.Tensor]:
+    """The ``launch()`` of :class:`CakeMoEGroupedGemmNondetLaunch` whose deterministic-mode alert (an
+    order-varying launch only, ``order_varying``) names ``entry``, the entry point the caller called.  One
+    function per entry point, so that ``launch()`` runs the bound programs itself: per call, its host work is
+    the deterministic package's ``launch()``, which reads one flag (``zero_fill``) before the programs too."""
+
+    def launch(self: CakeMoEGroupedGemmNondetLaunch) -> torch.Tensor:
+        if self._pre_launch:
+            # The alert of an order-varying launch, then the zero fill.
+            if self._order_varying:
+                _alert_not_deterministic(entry)
+            if self.zero_fill:
+                self.out.zero_()
+        with tvm_ffi.use_torch_stream():
+            # Every launch's arguments first (host work; a stream's first launch also sets its
+            # workspaces and enqueues its queue probe, an eager launch keeps the capture reserve
+            # filled), then each row chunk's table right before its launch (module docstring,
+            # wide outputs).
+            arguments = [self._arguments(item) for item in self.launches]
+            for index, item in enumerate(self.launches):
+                if self.row_tables:
+                    self.row_tables[index].fill()
+                item.entry(*arguments[index])
+        if self.add_from is not None:
+            # Outside autograd, as the fused route's in-place write: ``out`` may be a leaf that requires
+            # grad, or an inference tensor (updated in place only in inference mode).
+            mode = torch.inference_mode if self.out.is_inference() else torch.no_grad
+            with mode():
+                self.out.add_(self.add_from)
+        elif self.row_copy is not None:
+            self.row_copy.copy(self.out)
+        elif self.copy_from is not None:
+            mode = torch.inference_mode if self.out.is_inference() else torch.no_grad
+            with mode():
+                self.out.copy_(self.copy_from)
+        elif self.bump_version and not self.out.is_inference():
+            _increment_version(self.out)
+        return self.out
+
+    return launch
+
+
 @dataclass(frozen=True)
 class CakeMoEGroupedGemmNondetLaunch:
     """One prepared ragged grouped GEMM of the non-deterministic package.
@@ -3695,6 +3743,18 @@ class CakeMoEGroupedGemmNondetLaunch:
     bump_version: bool = False
     # A wide forward or data gradient: the row table of each row chunk, written right before its launch.
     row_tables: tuple[_RowChunkTable, ...] = field(default=(), repr=False)
+    # Read once when the launch is made (its op, launches, plan and out are fixed then): ``order_varying``;
+    # ``order_varying or zero_fill``, the one flag a launch reads before its programs; and the device of
+    # ``out``, which a launch passes for each stream workspace.
+    _order_varying: bool = field(init=False, repr=False, compare=False)
+    _pre_launch: bool = field(init=False, repr=False, compare=False)
+    _out_device: torch.device = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        varying = self._plan_varies()
+        object.__setattr__(self, "_order_varying", varying)
+        object.__setattr__(self, "_pre_launch", varying or self.zero_fill)
+        object.__setattr__(self, "_out_device", self.out.device)
 
     @property
     def bound_routes(self) -> tuple[str, ...]:
@@ -3714,7 +3774,12 @@ class CakeMoEGroupedGemmNondetLaunch:
         deterministic mode.  No plan of the shipped constants has ``unordered_tail`` (the 512-wide k
         tile takes the ordered one-launch tail, ``plan["ordered_tail"]``), so every launch of this
         package is False here and repeats bit for bit; the property and the alert stay for an
-        architecture listed in ``unordered_tail_archs``."""
+        architecture listed in ``unordered_tail_archs``.  It is computed once, when the launch is made
+        (``_plan_varies``)."""
+        return self._order_varying
+
+    def _plan_varies(self) -> bool:
+        """:attr:`order_varying` from the op, launches and plan."""
         return (
             self.op == "wgrad"
             and bool(self.launches)
@@ -3722,43 +3787,17 @@ class CakeMoEGroupedGemmNondetLaunch:
             and int(self.plan.get("tail_splits", 1)) > 1
         )
 
-    def launch(self) -> torch.Tensor:
-        return self._run("CakeMoEGroupedGemmNondetLaunch.launch")
+    # Runs the bound programs on the current stream (class docstring); the alert of an order-varying
+    # launch names ``launch()`` (``_launch_method``).
+    launch = _launch_method(_LAUNCH_ENTRY)
 
-    def _run(
-        self, entry: str = "CakeMoEGroupedGemmNondetLaunch.launch"
-    ) -> torch.Tensor:
+    def _run(self, entry: str = _LAUNCH_ENTRY) -> torch.Tensor:
         """``launch()``, with the deterministic-mode alert of an order-varying launch naming ``entry`` (the
         entry point the caller called)."""
-        if self.order_varying:
-            _alert_not_deterministic(entry)
-        if self.zero_fill:
-            self.out.zero_()
-        with tvm_ffi.use_torch_stream():
-            # Every launch's arguments first (host work; a stream's first launch also sets its
-            # workspaces and enqueues its queue probe, an eager launch keeps the capture reserve
-            # filled), then each row chunk's table right before its launch (module docstring,
-            # wide outputs).
-            arguments = [self._arguments(item) for item in self.launches]
-            for index, item in enumerate(self.launches):
-                if self.row_tables:
-                    self.row_tables[index].fill()
-                item.entry(*arguments[index])
-        if self.add_from is not None:
-            # Outside autograd, as the fused route's in-place write: ``out`` may be a leaf that requires
-            # grad, or an inference tensor (updated in place only in inference mode).
-            mode = torch.inference_mode if self.out.is_inference() else torch.no_grad
-            with mode():
-                self.out.add_(self.add_from)
-        elif self.row_copy is not None:
-            self.row_copy.copy(self.out)
-        elif self.copy_from is not None:
-            mode = torch.inference_mode if self.out.is_inference() else torch.no_grad
-            with mode():
-                self.out.copy_(self.copy_from)
-        elif self.bump_version and not self.out.is_inference():
-            _increment_version(self.out)
-        return self.out
+        run = _ENTRY_LAUNCHES.get(entry)
+        if run is None:
+            run = _launch_method(entry)
+        return run(self)
 
     __call__ = launch
 
@@ -3775,7 +3814,7 @@ class CakeMoEGroupedGemmNondetLaunch:
         kept = _keeps_workspaces(self.device_index)
         for position, kind, size in item.workspace_slots:
             bound[position] = _launch_workspace(
-                kind, self.out.device, self.device_index, kept, size
+                kind, self._out_device, self.device_index, kept, size
             )
         if item.split_slots:
             sched, c0, c1 = item.split_slots
@@ -3795,6 +3834,11 @@ class CakeMoEGroupedGemmNondetLaunch:
             if split is not None and abs(split[0] - split[1]) >= gap:  # O13D(g80)
                 bound[c0], bound[c1] = clusters, 0  # O13D(g80)
         return bound
+
+
+# The ``launch()`` of each entry point the alert names (``_run``).
+_ENTRY_LAUNCHES = {entry: _launch_method(entry) for entry in _ALERT_DET_ENTRIES}
+_ENTRY_LAUNCHES[_LAUNCH_ENTRY] = CakeMoEGroupedGemmNondetLaunch.launch
 
 
 def _span_view(t: torch.Tensor) -> torch.Tensor:
