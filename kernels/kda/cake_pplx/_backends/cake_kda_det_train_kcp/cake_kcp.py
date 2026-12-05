@@ -1424,11 +1424,7 @@ class KernelBackend(Backend):
             # 0 and any other provider keep the previous call, without the trim keyword (as _run_trim keeps the base
             # path for another provider)
             programs = self.programs()
-            trim = (
-                {"trim": True}
-                if call.host_trim and isinstance(programs, _PackagePrograms)
-                else {}
-            )
+            trim = {"trim": True} if call.host_trim and isinstance(programs, _PackagePrograms) else {}
             programs.run_record(
                 kcp_local_record(name, p),
                 {**values, **extra},
@@ -2676,9 +2672,7 @@ class _PackagePrograms:
         ``run_module`` (the record maps its kernel parameters onto the logical vocabulary).  ``trim``: the trimmed host
         path's launch of ``run_module`` (the cached architecture and the raw-stream FFI context; same module, same
         arguments, same stream)."""
-        self.jit.run_module(
-            record, values, grid=grid, device_index=device_index, trim=trim
-        )
+        self.jit.run_module(record, values, grid=grid, device_index=device_index, trim=trim)
 
     def set_cache_config(self, program: str, device_index: int, config: int) -> None:
         """One side of a capped launch's bracket.  The first brackets of a (program, device) go through

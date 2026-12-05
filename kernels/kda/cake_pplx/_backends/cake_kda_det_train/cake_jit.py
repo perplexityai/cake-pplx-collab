@@ -416,9 +416,7 @@ TOKEN_SEGMENTS: dict[str, Any] = {
     "save_min_tokens_per_seg": 384,
     "min_uniform_segments": 12,
     "max_segment_tokens": 1408,
-    "occupancy_bands_by_arch": {
-        "sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]
-    },
+    "occupancy_bands_by_arch": {"sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]},
 }
 # The two-level segment carry (``seg_carry_v8``: the segments of each
 # document's chain in groups of ``gsize``, the groups' products formed in

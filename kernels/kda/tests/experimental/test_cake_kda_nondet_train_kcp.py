@@ -6611,13 +6611,9 @@ def test_host_trim_kcp_local_records_take_the_trimmed_launch() -> None:
     ``test_local_stage_values_cover_the_records`` keep the provider form without it under ``host_trim`` 1."""
     H, arch, sm = 12, "sm_103a", 152
     part = _small_partition(2)
-    ctx = kp.cake_kda_nondet_train_kcp_build_context(
-        part, None, 0, "cpu", 4, sm_count=sm
-    )
+    ctx = kp.cake_kda_nondet_train_kcp_build_context(part, None, 0, "cpu", 4, sm_count=sm)
     assert ctx.T_r > 0
-    plan = cake_backend.plan(
-        ctx.T_r, ctx.n_frag, H, sm, arch, segment_rule=kp.LOCAL_SEGMENT_RULE
-    )
+    plan = cake_backend.plan(ctx.T_r, ctx.n_frag, H, sm, arch, segment_rule=kp.LOCAL_SEGMENT_RULE)
     assert kp.kcp_dav_needed(plan), "H 12 takes the serial dav route"
     tb = cake_kcp._Tables(ctx, H, fused_walks=1)
     runs: list = []
@@ -6642,11 +6638,7 @@ def test_host_trim_kcp_local_records_take_the_trimmed_launch() -> None:
             if ns is None:
                 ns = types.SimpleNamespace()
                 for r in plan.layout(mode):
-                    small = (
-                        torch.zeros(2, cake_kcp.D)
-                        if r.name in ("h", "dh")
-                        else torch.zeros(1)
-                    )
+                    small = torch.zeros(2, cake_kcp.D) if r.name in ("h", "dh") else torch.zeros(1)
                     setattr(ns, r.name, small)
                 self._views[mode] = ns
             return ns

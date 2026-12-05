@@ -568,9 +568,7 @@ def test_the_rule_constants() -> None:
             "save_min_tokens_per_seg": 384,
             "min_uniform_segments": 12,
             "max_segment_tokens": 1408,
-            "occupancy_bands_by_arch": {
-                "sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]
-            },
+            "occupancy_bands_by_arch": {"sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]},
         }
         assert set(MEASURED_BY_ENVELOPE) == {
             (arch, sm)
