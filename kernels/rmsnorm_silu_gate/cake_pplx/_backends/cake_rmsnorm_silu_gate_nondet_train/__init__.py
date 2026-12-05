@@ -464,20 +464,23 @@ in two more whole bands, where no measured rows per SM keep them (``x`` of one
 head broadcast over fewer than 16 heads on sm_100a at 1000 rows per SM and
 gates of 16 heads or more sliced from a projection under three rows wide on
 sm_103a at 6000 rows per SM); the release measurement of 0.2.21 against 0.2.20
-on VR200 (the same protocol, two runs) put it back the same way on sm_107a in
-13 ranges of 11 tables (``x`` of one head broadcast over the heads from 376 to
-479 rows per SM, head-major ``x`` beside a sliced ``z`` of fewer than 16 heads
-from 376 to 409 rows per SM, head-major ``x`` beside a sliced ``z`` of 16
-heads or more from 376 to 409 rows per SM, ``x`` and ``z`` both sliced of 3
-heads from 951 to 999 rows per SM, ``x`` and ``z`` both sliced of 2 heads from
-376 to 479 rows per SM, ``x`` and ``z`` both sliced of 16 heads or more from
-258 to 278 rows per SM and from 376 to 409 rows per SM, ``x`` and ``z`` both
-sliced of fewer than 16 heads from 376 to 409 rows per SM, padded rows of 16
+on VR200 (the same protocol, two runs) and a second one, which also measured
+the rows per SM next to the first one's ranges, put it back the same way on
+sm_107a in 17 ranges of 11 tables (``x`` of one head broadcast over the heads
+from 376 to 479 rows per SM, head-major ``x`` beside a sliced ``z`` of fewer
+than 16 heads from 376 to 410 rows per SM, head-major ``x`` beside a sliced
+``z`` of 16 heads or more from 376 to 409 rows per SM, ``x`` and ``z`` both
+sliced of 3 heads from 951 to 999 rows per SM, ``x`` and ``z`` both sliced of
+2 heads from 376 to 479 rows per SM, ``x`` and ``z`` both sliced of 16 heads
+or more from 258 to 278 rows per SM and from 376 to 409 rows per SM, ``x`` and
+``z`` both sliced of fewer than 16 heads from 376 to 409 rows per SM, from
+1101 to 1113 rows per SM and from 1520 to 1642 rows per SM, padded rows of 16
 heads or more from 258 to 278 rows per SM and from 376 to 409 rows per SM,
 padded rows of fewer than 16 heads from 376 to 409 rows per SM, ``x`` sliced
-beside packed ``z`` of 16 heads or more from 376 to 409 rows per SM and ``x``
-sliced beside packed ``z`` of fewer than 16 heads from 376 to 409 rows per
-SM); a band keeps its program where such an op was slower in one run only.
+beside packed ``z`` of 16 heads or more from 268 to 278 rows per SM and from
+376 to 409 rows per SM and ``x`` sliced beside packed ``z`` of fewer than 16
+heads from 376 to 409 rows per SM and from 482 to 500 rows per SM); a band
+keeps its program where such an op was slower in one run only.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)

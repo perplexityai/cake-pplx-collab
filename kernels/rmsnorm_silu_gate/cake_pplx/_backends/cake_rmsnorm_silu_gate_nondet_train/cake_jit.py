@@ -1598,8 +1598,7 @@ MODULES: dict[str, dict[str, Any]] = {
     # grid rule of a program of rows of any layout; PROJECTION_FORWARD_BANDS,
     # HEAD_MAJOR_FORWARD_BANDS, SLICED_HEADS_FORWARD_BANDS and the refined
     # tables of whole-token rows of more heads, SLICED_FEW3_FORWARD_BANDS,
-    # BCASTH_FORWARD_BANDS, MIXED_FORWARD_BANDS and MIXED_HI_FORWARD_BANDS give
-    # it its rows.
+    # BCASTH_FORWARD_BANDS and MIXED_HI_FORWARD_BANDS give it its rows.
     "cake_rmsnorm_silu_gate_train_db508dc3390bc479f749": {
         "arches": [
             "sm_107a",
@@ -4254,18 +4253,19 @@ STRIDED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # rows per SM keep them (``BCASTH_LO_FORWARD_BANDS`` on sm_100a in (999, 1000]
 # and ``PROJECTION_W2_HI_FORWARD_BANDS`` on sm_103a in (5999, 6000]); the
 # release measurement of 0.2.21 against 0.2.20 on VR200 (the same protocol, two
-# runs) put it back the same way on sm_107a in 13 ranges of 11 tables
+# runs) and a second one, which also measured the rows per SM next to the first
+# one's ranges, put it back the same way on sm_107a in 17 ranges of 11 tables
 # (``BCASTH_FORWARD_BANDS`` in (375, 479], ``MIXED_FORWARD_BANDS`` in (375,
-# 409], ``MIXED_HI_FORWARD_BANDS`` in (375, 409], ``SLICED_FEW3_FORWARD_BANDS``
+# 410], ``MIXED_HI_FORWARD_BANDS`` in (375, 409], ``SLICED_FEW3_FORWARD_BANDS``
 # in (950, 999], ``SLICED_FEW_FORWARD_BANDS`` in (375, 479],
 # ``SLICED_HEADS_BOTH_HI_FORWARD_BANDS`` in (257, 278] and (375, 409],
-# ``SLICED_HEADS_FORWARD_BANDS`` in (375, 409],
+# ``SLICED_HEADS_FORWARD_BANDS`` in (375, 409], (1100, 1113] and (1519, 1642],
 # ``SLICED_HEADS_PAD_HI_FORWARD_BANDS`` in (257, 278] and (375, 409],
 # ``SLICED_HEADS_PAD_LO_FORWARD_BANDS`` in (375, 409],
-# ``SLICED_HEADS_XS_HI_FORWARD_BANDS`` in (375, 409] and
-# ``SLICED_HEADS_XS_LO_FORWARD_BANDS`` in (375, 409]); the comment of each
-# table that runs those rows names them and the ops.  A band keeps its program
-# where such an op was slower in one run only.
+# ``SLICED_HEADS_XS_HI_FORWARD_BANDS`` in (267, 278] and (375, 409] and
+# ``SLICED_HEADS_XS_LO_FORWARD_BANDS`` in (375, 409] and (481, 500]); the
+# comment of each table that runs those rows names them and the ops.  A band
+# keeps its program where such an op was slower in one run only.
 # Past the last pipelined band the plain forward runs.  Host plan only, as the
 # other tables.
 PROJECTION_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
@@ -4507,20 +4507,32 @@ SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # ``PROJECTION_FORWARD_BANDS``; rows of a refined class of this class
 # (:func:`forward_class`) run their own table where it has the architecture.
 # Host plan only, as the other tables.
-# Version 0.2.21's release measurement against 0.2.20 on VR200 (the comment of
-# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
-# of this table, where an op whose programs differ from 0.2.20's was slower
-# than 0.2.20's beyond noise in both runs: on sm_107a in (375, 409] (0.2.20's
-# ``fwd_mid``: the checkpointed step with a BF16 weight gradient of ``x`` and
-# ``z`` both sliced of 4 heads at 375.02 rows per SM took 1.0248 and 1.0247 of
-# 0.2.20's time; the checkpointed step with an FP32 weight gradient of ``x``
-# and ``z`` both sliced of 4 heads at 375.02 rows per SM took 1.0231 and 1.0215
-# of 0.2.20's time; the checkpointed step with a BF16 weight gradient of ``x``
-# and ``z`` both sliced of 8 heads at 375.02 rows per SM took 1.0168 and 1.0175
-# of 0.2.20's time; the checkpointed step with an FP32 weight gradient of ``x``
-# and ``z`` both sliced of 8 heads at 375.02 rows per SM took 1.0144 and 1.0163
-# of 0.2.20's time; the range ends below (409, 410], the next measured rows per
-# SM above it, which keep 0.2.21's band).
+# Version 0.2.21's release measurement against 0.2.20 on VR200 and a second one
+# (the comment of ``PROJECTION_FORWARD_BANDS``) put 0.2.20's program back in
+# these rows per SM of this table, where an op whose programs differ from
+# 0.2.20's was slower than 0.2.20's beyond noise in both runs of one
+# measurement: on sm_107a in (375, 409] (0.2.20's ``fwd_mid``: the checkpointed
+# step with a BF16 weight gradient of ``x`` and ``z`` both sliced of 4 heads at
+# 375.02 rows per SM took 1.0248 and 1.0247 of 0.2.20's time; the checkpointed
+# step with an FP32 weight gradient of ``x`` and ``z`` both sliced of 4 heads
+# at 375.02 rows per SM took 1.0231 and 1.0215 of 0.2.20's time; the
+# checkpointed step with a BF16 weight gradient of ``x`` and ``z`` both sliced
+# of 8 heads at 375.02 rows per SM took 1.0168 and 1.0175 of 0.2.20's time; the
+# checkpointed step with an FP32 weight gradient of ``x`` and ``z`` both sliced
+# of 8 heads at 375.02 rows per SM took 1.0144 and 1.0163 of 0.2.20's time; the
+# range ends below (409, 410], the next measured rows per SM above it, which
+# keep 0.2.21's band), (1100, 1113] (0.2.20's ``fwd``: in the second
+# measurement, the checkpointed step with an FP32 weight gradient of ``x`` and
+# ``z`` both sliced of 4 heads at 1113.00 rows per SM took 1.0110 and 1.0053 of
+# 0.2.20's time; the range starts above (1099, 1100], the next measured rows
+# per SM below it, which keep 0.2.21's band) and (1519, 1642] (0.2.20's
+# ``fwd``: in the second measurement, the checkpointed step with a BF16 weight
+# gradient of ``x`` and ``z`` both sliced of 4 heads at 1519.02 rows per SM
+# took 1.0128 and 1.0058 of 0.2.20's time; in the second measurement, the
+# checkpointed step with an FP32 weight gradient of ``x`` and ``z`` both sliced
+# of 4 heads at 1519.02 rows per SM took 1.0118 and 1.0057 of 0.2.20's time;
+# the range ends below (1642, 1643], the next measured rows per SM above it,
+# which keep 0.2.21's band).
 SLICED_HEADS_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -4550,8 +4562,8 @@ SLICED_HEADS_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
-        (1113, "fwd_layout_pipe"),
-        (1519, "fwd"),
+        (1100, "fwd_layout_pipe"),
+        (1642, "fwd"),
         (1643, "fwd_layout_keep_pipe"),
         (None, "fwd"),
     ),
@@ -4874,21 +4886,31 @@ BCASTH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # head-major ``x`` beside a sliced ``z`` of 2 heads at 1219.00 rows per SM took
 # 1.0044 and 1.0040 of 0.2.20's time; the range starts above (999, 1000], the
 # next measured rows per SM below it, which keep 0.2.21's band).
-# Version 0.2.21's release measurement against 0.2.20 on VR200 (the comment of
-# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
-# of this table, where an op whose programs differ from 0.2.20's was slower
-# than 0.2.20's beyond noise in both runs: on sm_107a in (375, 409] (0.2.20's
-# ``fwd_mid``: the checkpointed step with a BF16 weight gradient of head-major
-# ``x`` beside a sliced ``z`` of 4 heads at 375.02 rows per SM took 1.0520 and
-# 1.0530 of 0.2.20's time; the checkpointed step with an FP32 weight gradient
-# of head-major ``x`` beside a sliced ``z`` of 4 heads at 375.02 rows per SM
-# took 1.0479 and 1.0467 of 0.2.20's time; the checkpointed step with a BF16
-# weight gradient of head-major ``x`` beside a sliced ``z`` of 8 heads at
-# 375.02 rows per SM took 1.0400 and 1.0388 of 0.2.20's time; the checkpointed
-# step with an FP32 weight gradient of head-major ``x`` beside a sliced ``z``
-# of 8 heads at 375.02 rows per SM took 1.0366 and 1.0349 of 0.2.20's time; the
-# range ends below (409, 410], the next measured rows per SM above it, which
-# keep 0.2.21's band).
+# Version 0.2.21's release measurement against 0.2.20 on VR200 and a second one
+# (the comment of ``PROJECTION_FORWARD_BANDS``) put 0.2.20's program back in
+# these rows per SM of this table, where an op whose programs differ from
+# 0.2.20's was slower than 0.2.20's beyond noise in both runs of one
+# measurement: on sm_107a in (375, 410] (0.2.20's ``fwd_mid``: the checkpointed
+# step with a BF16 weight gradient of head-major ``x`` beside a sliced ``z`` of
+# 4 heads at 375.02 rows per SM took 1.0520 and 1.0530 of 0.2.20's time; the
+# checkpointed step with an FP32 weight gradient of head-major ``x`` beside a
+# sliced ``z`` of 4 heads at 375.02 rows per SM took 1.0479 and 1.0467 of
+# 0.2.20's time; the checkpointed step with a BF16 weight gradient of
+# head-major ``x`` beside a sliced ``z`` of 8 heads at 375.02 rows per SM took
+# 1.0400 and 1.0388 of 0.2.20's time; the checkpointed step with an FP32 weight
+# gradient of head-major ``x`` beside a sliced ``z`` of 8 heads at 375.02 rows
+# per SM took 1.0366 and 1.0349 of 0.2.20's time; in the second measurement,
+# the checkpointed step with a BF16 weight gradient of head-major ``x`` beside
+# a sliced ``z`` of 2 heads at 409.01 rows per SM took 1.0088 and 1.0151 of
+# 0.2.20's time; in the second measurement, the checkpointed step with an FP32
+# weight gradient of head-major ``x`` beside a sliced ``z`` of 2 heads at
+# 409.01 rows per SM took 1.0100 and 1.0142 of 0.2.20's time; in the second
+# measurement, the checkpointed step with a BF16 weight gradient of head-major
+# ``x`` beside a sliced ``z`` of 2 heads at 409.50 rows per SM took 1.0112 and
+# 1.0138 of 0.2.20's time; in the second measurement, the checkpointed step
+# with an FP32 weight gradient of head-major ``x`` beside a sliced ``z`` of 2
+# heads at 409.50 rows per SM took 1.0102 and 1.0115 of 0.2.20's time; the
+# range is the whole band, where no measured rows per SM keep it).
 MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_103a": (
         (12, "fwd_short"),
@@ -4903,8 +4925,7 @@ MIXED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (409, "fwd_mid"),
-        (410, "fwd_layout_keep_pipe"),
+        (410, "fwd_mid"),
         (565, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -5280,18 +5301,24 @@ SLICED_REST_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
 # ``fwd_xlong``: the checkpointed step with a BF16 weight gradient of ``x``
 # sliced beside packed ``z`` of 8 heads at 590.05 rows per SM took 1.0087 and
 # 1.0105 of 0.2.20's time).
-# Version 0.2.21's release measurement against 0.2.20 on VR200 (the comment of
-# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
-# of this table, where an op whose programs differ from 0.2.20's was slower
-# than 0.2.20's beyond noise in both runs: on sm_107a in (375, 409] (0.2.20's
-# ``fwd_mid``: the checkpointed step with a BF16 weight gradient of ``x``
-# sliced beside packed ``z`` of 4 heads at 375.02 rows per SM took 1.0163 and
-# 1.0178 of 0.2.20's time; the checkpointed step with an FP32 weight gradient
-# of ``x`` sliced beside packed ``z`` of 4 heads at 375.02 rows per SM took
-# 1.0150 and 1.0148 of 0.2.20's time; the checkpointed step with a BF16 weight
-# gradient of ``x`` sliced beside packed ``z`` of 8 heads at 375.02 rows per SM
-# took 1.0153 and 1.0145 of 0.2.20's time; the range ends below (409, 410], the
-# next measured rows per SM above it, which keep 0.2.21's band).
+# Version 0.2.21's release measurement against 0.2.20 on VR200 and a second one
+# (the comment of ``PROJECTION_FORWARD_BANDS``) put 0.2.20's program back in
+# these rows per SM of this table, where an op whose programs differ from
+# 0.2.20's was slower than 0.2.20's beyond noise in both runs of one
+# measurement: on sm_107a in (375, 409] (0.2.20's ``fwd_mid``: the checkpointed
+# step with a BF16 weight gradient of ``x`` sliced beside packed ``z`` of 4
+# heads at 375.02 rows per SM took 1.0163 and 1.0178 of 0.2.20's time; the
+# checkpointed step with an FP32 weight gradient of ``x`` sliced beside packed
+# ``z`` of 4 heads at 375.02 rows per SM took 1.0150 and 1.0148 of 0.2.20's
+# time; the checkpointed step with a BF16 weight gradient of ``x`` sliced
+# beside packed ``z`` of 8 heads at 375.02 rows per SM took 1.0153 and 1.0145
+# of 0.2.20's time; the range ends below (409, 410], the next measured rows per
+# SM above it, which keep 0.2.21's band) and (481, 500] (0.2.20's
+# ``fwd_layout_pipe``: in the second measurement, the checkpointed step with a
+# BF16 weight gradient of ``x`` sliced beside packed ``z`` of 4 heads at 500.00
+# rows per SM took 1.0035 and 1.0032 of 0.2.20's time; the range starts above
+# (480, 481], the next measured rows per SM below it, which keep 0.2.21's
+# band).
 SLICED_HEADS_XS_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -5321,7 +5348,7 @@ SLICED_HEADS_XS_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
         (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
-        (500, "fwd_layout_flush_pipe"),
+        (481, "fwd_layout_flush_pipe"),
         (1113, "fwd_layout_pipe"),
         (1313, "fwd"),
         (1500, "fwd_layout_keep_pipe"),
@@ -5351,10 +5378,15 @@ SLICED_HEADS_XS_LO_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
 # ``z`` of 48 heads at 591.16 rows per SM took 1.0091 and 1.0062 of 0.2.20's
 # time; the range ends below (599, 600], the next measured rows per SM above
 # it, which keep 0.2.21's band).
-# Version 0.2.21's release measurement against 0.2.20 on VR200 (the comment of
-# ``PROJECTION_FORWARD_BANDS``) puts 0.2.20's program back in these rows per SM
-# of this table, where an op whose programs differ from 0.2.20's was slower
-# than 0.2.20's beyond noise in both runs: on sm_107a in (375, 409] (0.2.20's
+# Version 0.2.21's release measurement against 0.2.20 on VR200 and a second one
+# (the comment of ``PROJECTION_FORWARD_BANDS``) put 0.2.20's program back in
+# these rows per SM of this table, where an op whose programs differ from
+# 0.2.20's was slower than 0.2.20's beyond noise in both runs of one
+# measurement: on sm_107a in (267, 278] (0.2.20's ``fwd_mid``: in the second
+# measurement, the checkpointed step with a BF16 weight gradient of ``x``
+# sliced beside packed ``z`` of 16 heads at 277.96 rows per SM took 1.0078 and
+# 1.0094 of 0.2.20's time; the range starts above (266, 267], the next measured
+# rows per SM below it, which keep 0.2.21's band) and (375, 409] (0.2.20's
 # ``fwd_mid``: the checkpointed step with a BF16 weight gradient of ``x``
 # sliced beside packed ``z`` of 16 heads at 375.02 rows per SM took 1.0203 and
 # 1.0202 of 0.2.20's time; the checkpointed step with an FP32 weight gradient
@@ -5395,7 +5427,7 @@ SLICED_HEADS_XS_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
     "sm_107a": (
         (59, "fwd_short"),
         (255, "fwd_mid"),
-        (278, "fwd_layout_keep_pipe"),
+        (267, "fwd_layout_keep_pipe"),
         (409, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
