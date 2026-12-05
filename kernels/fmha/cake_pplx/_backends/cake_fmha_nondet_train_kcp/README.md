@@ -110,10 +110,8 @@ on a CUDA device raises `ModuleNotFoundError` naming
 
 ## Status
 
-New in fmha 0.3.0.  Validated on GB300 (`sm_103a`) with up to 4 GPUs on
-one node, on fmha 0.1.16's nondet single-rank kernels: the host suites,
-the device accuracy, ordering and refusal suites at 2 and 4 ranks, and the
-benchmark at 4 ranks (also with 64 ranks emulated on 4 GPUs).  Pending:
-the same runs at 0.3.0, whose single-rank kernels are fmha 0.2.0's;
-`sm_100a` and `sm_107a`; and runs with more than 4 ranks (the rank sweep
-at 8 and 16 ranks, the benchmark check at 64 ranks).
+Experimental, new in fmha 0.3.0.  The facade's entry points are the API;
+the helpers of this package may change between releases.  The device
+suites run at 2 and 4 ranks on `sm_100a`, `sm_103a` and `sm_107a`; runs
+with more than 4 ranks (the rank sweep at 8 and 16 ranks, a real 64-rank
+benchmark) are not validated yet.

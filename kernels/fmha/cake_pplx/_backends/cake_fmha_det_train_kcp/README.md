@@ -131,8 +131,8 @@ on a CUDA device raises `ModuleNotFoundError` naming
 
 ## Status
 
-New in fmha 0.3.0, hand-owned in this repository (written and reviewed
-here; no export renders it).  Validation is pending on every
-architecture: the host suites, the device accuracy, run-to-run bits,
-ordering and refusal suites at 2 and 4 ranks, and the benchmark
-(`--mode det`, and the `kcp_det` arm of the non-deterministic rows).
+Experimental, new in fmha 0.3.0.  The facade's entry points are the API;
+the helpers of this package may change between releases.  The device
+suites run at 2 and 4 ranks on `sm_100a`, `sm_103a` and `sm_107a`; runs
+with more than 4 ranks (the rank sweep at 8 and 16 ranks, a real 64-rank
+benchmark) are not validated yet.

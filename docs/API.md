@@ -1271,7 +1271,7 @@ Det + KCP. The same route, entries and options as `cake_pplx.cake_fmha_nondet_tr
 - Under `torch.use_deterministic_algorithms(True)` no entry raises or warns. On CUDA the route's buffers (the gathered pieces, the all-to-all buffers, the reduced rows and the outputs) are uninitialized memory, not `torch.empty` results, so that mode does not fill them; the route writes every element before it reads it.
 - Everything else is the nondet module's: the shard contract, the exact key split, the merge, the ordering and its creation-order warning, the stream checks, the CUDA-graph refusal, the checkpoint rules, `regather` with `regather_depth` re-gathers in flight and each piece freed after its calls, `overlap`, `B >= 1`, causal and full masks, both layouts, and `debug_sequence` / `debug_order`.
 
-Validation is pending on every architecture. Source: [`kernels/fmha/cake_pplx/cake_fmha_det_train_kcp.py`](../kernels/fmha/cake_pplx/cake_fmha_det_train_kcp.py).
+Validated at 2 and 4 ranks on GB200, GB300 and VR200; runs above 4 ranks are not validated yet. Source: [`kernels/fmha/cake_pplx/cake_fmha_det_train_kcp.py`](../kernels/fmha/cake_pplx/cake_fmha_det_train_kcp.py).
 
 **Options and environment.**
 
