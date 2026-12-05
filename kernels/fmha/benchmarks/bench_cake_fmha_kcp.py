@@ -136,6 +136,14 @@ miss is recorded):
   accumulator over all queries would round.  With ``--emulate-world`` the judged rows are the emulation's: each key
   row's gradient is the sum over the ``W`` ranks' prefix calls (the emulation drops the diagonal's ``dk`` / ``dv``),
   not rank ``E - 1``'s ``E``-rank sum; the ``E``-rank accumulation needs a real ``E``-rank run.
+* ``dq`` of ``kcp`` and of ``kcp_det`` on the forward judge's sampled query rows (``kcp_dq``, ``kcp_det_dq``; the
+  route's ``dq`` is the FP32 sum of its calls' BF16 ``dq``, one rounding): the oracle is the same FP64 backward
+  formula on the route's own ``out`` and ``lse`` over the keys and values the rows see (the forward judge's gather),
+  ``ds k`` summed over every key, times the scale.  The tier is estimated as the ``dk`` one: the formula's BF16
+  operands and roundings, ``ds k`` summed in FP32 over every key, one BF16 rounding and the BF16 scale.  Each rank
+  judges its own rows (no all-reduce).  With ``--emulate-world`` the rows see the emulation's keys, as in the forward
+  judge: the ``(E - 1) T`` prefix rows and the causal diagonal, whose ``dq`` the route adds (it drops only the
+  diagonal's ``dk`` / ``dv``), so the judged ``dq`` is the emulated rank's whole ``dq``.
 
 The route's accuracy at 2 and 4 ranks is judged by the family's test suites over 32 draws; this checks the
 production shape.  The JSON also records, per arm, the caching allocator's retries and cudaMalloc calls in the timed
@@ -1368,7 +1376,7 @@ class RowRunner:
             outs["lse"] = fwd["lse"]
         if self.gate:
             outs["dWg"] = d.Wg.grad
-        fwd.update(dout=cap.get("dout"), dk=cap.get("dk"), dv=cap.get("dv"))
+        fwd.update(dout=cap.get("dout"), dq=cap.get("dq"), dk=cap.get("dk"), dv=cap.get("dv"))
         return {k: v for k, v in outs.items() if v is not None}, fwd
 
     def _gather_rows(self, t: torch.Tensor) -> torch.Tensor:
@@ -1378,7 +1386,8 @@ class RowRunner:
         return out
 
     def _check_rows(self) -> torch.Tensor:
-        """The sampled local rows of the judges (query rows of the forward judge, key rows of the dk / dv judge)."""
+        """The sampled local rows of the judges (query rows of the forward and dq judges, key rows of the dk / dv
+        judge)."""
         T = self.T
         return torch.linspace(0, T - 1, min(self.rt.args.check_rows, T), device=self.rt.device).round().long().unique()
 
@@ -1406,12 +1415,22 @@ class RowRunner:
             query_pos = positions[rows].to(torch.int64)
         return q_rows, segments, query_pos, self.causal, self.scale, out_rows, lse_rows
 
-    def judge(self, what: str, fwd: dict[str, Any], positions: torch.Tensor, emulated: bool) -> dict[str, Any]:
-        """The forward judge's per-rank sums: gather (agreed before any wait), then the local oracle and tier."""
+    def judge(
+        self, what: str, fwd: dict[str, Any], positions: torch.Tensor, emulated: bool, dq: bool = False
+    ) -> dict[str, Any]:
+        """The forward judge's per-rank sums under ``what`` (with ``dq``: also the ``dq`` judge's under
+        ``what + "_dq"``, on the same rows and gathered keys): gather (agreed before any wait), then the local oracles
+        and tiers."""
         rt = self.rt
         inputs = rt.guarded(f"judge {what} gather", lambda: self.judge_inputs(fwd, positions, emulated))
         torch.cuda.synchronize(rt.device)
-        return rt.guarded(f"judge {what}", lambda: _forward_judge(*inputs))
+        found = {what: rt.guarded(f"judge {what}", lambda: _forward_judge(*inputs))}
+        if dq:
+            rows = self._check_rows()
+            found[f"{what}_dq"] = rt.guarded(
+                f"judge {what} dq", lambda: _dq_judge(*inputs, fwd["dout"][0, rows], fwd["dq"][0, rows])
+            )
+        return found
 
     def dkv_inputs(self, fwd: dict[str, Any], positions: torch.Tensor, emulated: bool) -> tuple[Any, ...]:
         """Gather the sampled key rows of every rank (collective: every rank calls it) and which of them each of this
@@ -1576,6 +1595,47 @@ def _dkv_errors(partials, mine: slice, route: tuple[torch.Tensor, torch.Tensor],
     return acc
 
 
+def _dq_judge(q_rows, segments, query_pos, causal, scale, out_rows, lse_rows, dout_rows, dq_rows) -> dict[str, Any]:
+    """FP64 oracle and BF16 naive tier of ``dq`` on sampled query rows, head by head: the family judge's backward
+    formula (``cake_fmha_naive.backward_outputs``) on the route's ``out`` and ``lse`` over every key the rows see,
+    evaluated as :func:`_dkv_partials` does (FP64; BF16 operands and roundings with ``ds`` rounded to BF16), ``ds k``
+    summed in FP64 (the oracle) and in FP32 (the BF16 matmul's accumulator), then the tier rounded to BF16 once and
+    scaled in BF16 (as the ``dk`` tier of :func:`_dkv_errors`).
+
+    The arguments of :func:`_forward_judge` (``lse_rows`` required), then ``dout_rows`` BF16 and ``dq_rows`` (the
+    route's ``dq``) ``[n, H, D]``.  Returns the route's and the tier's ``[sum of squared errors, max abs error]``
+    against the oracle."""
+    heads = q_rows.shape[1]
+    visible = None
+    if causal:
+        key_pos = torch.cat([s[2] for s in segments])
+        visible = key_pos[None, :] <= query_pos[:, None]
+    exp_scale = scale_log2(scale)
+    acc: dict[str, Any] = {"dq": {"route": [0.0, 0.0], "naive": [0.0, 0.0]}}
+    for h in range(heads):
+        keys = torch.cat([s[0][:, h] for s in segments])
+        values = torch.cat([s[1][:, h] for s in segments])
+        sums = {}
+        for dtype, acc_dtype in ((FP64, FP64), (BF16, FP32)):
+            qd, od, dd = (x[:, h].to(dtype) for x in (q_rows, out_rows, dout_rows))
+            kd, vd = keys.to(dtype), values.to(dtype)
+            lse_d = lse_rows[:, h].to(FP64) if dtype == FP64 else lse_rows[:, h]  # FP32 as stored in the tier
+            logits = (qd @ kd.t()) * exp_scale - (lse_d * LOG2_E)[:, None]
+            if visible is not None:
+                logits = logits.masked_fill(~visible, -math.inf)
+            p = torch.exp2(logits)
+            del logits
+            dpsum = (od * dd).sum(-1)
+            ds = (p * (dd @ vd.t() - dpsum[:, None])).to(dtype)
+            del p
+            sums[dtype] = ds.to(acc_dtype) @ kd.to(acc_dtype)
+            del ds
+        want = sums[FP64] * scale
+        _accumulate(acc["dq"]["route"], dq_rows[:, h], want)
+        _accumulate(acc["dq"]["naive"], sums[BF16].to(BF16) * scale, want)
+    return acc
+
+
 def _judge_verdict(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """The rows of every rank together: L2 and max errors, ratios to the tier, and the NEAR_TIE verdict."""
     out = {}
@@ -1724,7 +1784,7 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
     for arm in ("kcp", "kcp_det"):
         fwd = route_fwd.pop(arm, None)
         if fwd is not None:
-            judges[arm] = row.judge(arm, fwd, row.positions, row.emulated)
+            judges.update(row.judge(arm, fwd, row.positions, row.emulated, dq=True))
             judges[f"{arm}_dkv"] = row.judge_dkv(fwd, row.positions, row.emulated)
         del fwd
     for arm in [a for a in arms if a in row.sota]:
@@ -1734,7 +1794,7 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
             mine["nonfinite"][arm] = bad
             mine["fails"].append(f"check {arm}: non-finite {bad}")
         del outs
-        judges[arm] = row.judge(arm, fwd, row.sota_positions, False)
+        judges.update(row.judge(arm, fwd, row.sota_positions, False))
     torch.cuda.empty_cache()
     mine["judge_parts"] = judges
     every = rt.gather(mine)
@@ -1761,7 +1821,7 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
         "nondet_keys": list(NONDET_KEYS),
         "det_route_keys": list(DET_ROUTE_KEYS),
     }
-    for judged in ("kcp", "kcp_dkv", "kcp_det", "kcp_det_dkv"):
+    for judged in ("kcp", "kcp_dq", "kcp_dkv", "kcp_det", "kcp_det_dq", "kcp_det_dkv"):
         for name, verdict in report["judge"].get(judged, {}).items():
             if not verdict["meets_tier"]:
                 report["fails"].append(f"judge {judged}: {name} misses the BF16 naive tier")
@@ -2281,7 +2341,7 @@ def main() -> int:
         "--check-rows",
         type=int,
         default=64,
-        help="sampled rows per rank of the judges (query rows: forward; key rows: dk / dv)",
+        help="sampled rows per rank of the judges (query rows: forward and dq; key rows: dk / dv)",
     )
     parser.add_argument("--seed", type=int, default=26312)
     parser.add_argument("--ew", default="compile", choices=("compile", "eager"), help="elementwise ops")
