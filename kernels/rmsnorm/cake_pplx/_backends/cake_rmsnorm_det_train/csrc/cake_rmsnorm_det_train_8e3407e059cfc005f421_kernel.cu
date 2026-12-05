@@ -130,8 +130,8 @@ kernel_cake_rmsnorm_det_train_8e3407e059cfc005f421(__nv_bfloat16* __restrict__ x
         long long row64 = (long long)row;
         long long xbase = row64 * x_stride_p0;
         long long obase = row64 * 6144ll;
-        unsigned int x_words[24];
-        unsigned int u_words[24];
+        alignas(8) unsigned int x_words[24];
+        alignas(8) unsigned int u_words[24];
         float sum_sq = 0.0f;
         if (row < T) {
             long long ubase = row64 * u_stride_p0;
@@ -158,7 +158,7 @@ kernel_cake_rmsnorm_det_train_8e3407e059cfc005f421(__nv_bfloat16* __restrict__ x
             }
             #pragma unroll
             for (int v_1 = 0; v_1 < 6; v_1++) {
-                float hsum[8];
+                alignas(8) float hsum[8];
                 #pragma unroll
                 for (int k = 0; k < 4; k++) {
                     float2 _f32x2_bf16x2_add_rhs_2 = cake_bf16x2_to_f32x2(__as_bf16x2(u_words[v_1 * 4 + k]));
@@ -189,7 +189,7 @@ kernel_cake_rmsnorm_det_train_8e3407e059cfc005f421(__nv_bfloat16* __restrict__ x
                     hsum[2 * k] = _cvt_f32_0.x;
                     hsum[2 * k + 1] = _cvt_f32_0.y;
                 }
-                unsigned int packed_1[4];
+                alignas(8) unsigned int packed_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(hsum[_lp*2 + 0], hsum[_lp*2+1 + 0]));
@@ -300,7 +300,7 @@ kernel_cake_rmsnorm_det_train_8e3407e059cfc005f421(__nv_bfloat16* __restrict__ x
             }
             #pragma unroll
             for (int v_2 = 0; v_2 < 6; v_2++) {
-                float wf[8];
+                alignas(8) float wf[8];
                 {
                     unsigned _ldv8_20_0;
                     unsigned _ldv8_20_1;
@@ -321,14 +321,14 @@ kernel_cake_rmsnorm_det_train_8e3407e059cfc005f421(__nv_bfloat16* __restrict__ x
                     wf[0 + 6] = __uint_as_float(_ldv8_20_6);
                     wf[0 + 7] = __uint_as_float(_ldv8_20_7);
                 }
-                float out[8];
+                alignas(8) float out[8];
                 #pragma unroll
                 for (int k_2 = 0; k_2 < 4; k_2++) {
                     float2 _cvt_f32_1 = cake_bf16x2_to_f32x2(__as_bf16x2(x_words[v_2 * 4 + k_2]));
                     out[2 * k_2] = _cvt_f32_1.x * rstd * wf[2 * k_2];
                     out[2 * k_2 + 1] = _cvt_f32_1.y * rstd * wf[2 * k_2 + 1];
                 }
-                unsigned int packed_1_1[4];
+                alignas(8) unsigned int packed_1_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));

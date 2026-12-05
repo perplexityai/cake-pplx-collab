@@ -54,6 +54,15 @@ launch is cooperative, so a backward never waits for the whole device.
 Token counts are runtime scalars, so a changed number of rows never
 recompiles anything.
 
+Inside CUDA graph capture, a backward call given no workspace (and no
+``g_residual``) selects first among the records of its route's graph windows
+(``GRAPH_ROUTES``, :func:`graph_route_modules`): this package's copies of the
+deterministic package's records of the programs that package runs there (a
+column-task program, or a det pair and its fixed-order dw reduce), each spelling
+``"capture": "graph"`` in its ``select_rule``.  ``ROUTES`` lists none of them, so
+an eager call, a call given a workspace and a row count outside these windows
+select as above.
+
 A module record is one (kernel, launch policy) pair.  A kernel launched under
 several policies -- a different persistent grid or row range per stage -- has
 one record per policy (``<kernel>__<stage>`` after the first), all naming the
@@ -1141,7 +1150,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "fwd_large",
         "select_rule": {
             "above": 16384,
-            "at_most": None,
+            "at_most": 38912,
             "kind": "rows_between",
         },
         "workspace_rule": None,
@@ -1167,6 +1176,59 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "fwd_large_w32",
         "select_rule": {
             "above": 16384,
+            "at_most": 38912,
+            "kind": "rows_between",
+        },
+        "workspace_rule": None,
+    },
+    "cake_rmsnorm_train_bde56bd5a68c493f07a2__38912_inf": {
+        "arches": [
+            "sm_107a",
+        ],
+        "grid_rule": {
+            "free_sms": 1,
+            "grid_limit": 0,
+            "grid_per_sm": 1,
+            "kind": "rows_per_cta",
+            "rows_per_cta": 8,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_bde56bd5a68c493f07a2",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_bde56bd5a68c493f07a2",
+        "role": "fwd_large",
+        "select_rule": {
+            "above": 38912,
+            "at_most": None,
+            "kind": "rows_between",
+        },
+        "workspace_rule": None,
+    },
+    # The FP32-weight twin of cake_rmsnorm_train_bde56bd5a68c493f07a2__38912_inf (the effective weight read at FP32; every other operand and the host plan the owner's).
+    "cake_rmsnorm_train_40210950f2e7ee48bc3e__38912_inf": {
+        "arches": [
+            "sm_107a",
+        ],
+        "grid_rule": {
+            "free_sms": 1,
+            "grid_limit": 0,
+            "grid_per_sm": 1,
+            "kind": "rows_per_cta",
+            "rows_per_cta": 8,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_40210950f2e7ee48bc3e",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_40210950f2e7ee48bc3e",
+        "role": "fwd_large_w32",
+        "select_rule": {
+            "above": 38912,
             "at_most": None,
             "kind": "rows_between",
         },
@@ -20802,7 +20864,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "kind": "chunk_partials",
         },
     },
-    "cake_rmsnorm_train_b2cf87e64c9399e38407__8192_inf": {
+    "cake_rmsnorm_train_b2cf87e64c9399e38407__8192_45055": {
         "arches": [
             "sm_100a",
         ],
@@ -20825,6 +20887,74 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "bwd_main",
         "select_rule": {
             "above": 8192,
+            "at_most": 45055,
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 2,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 10240,
+        },
+    },
+    "cake_rmsnorm_train_e53e7b5c5a2e260e1a8e": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "table_slots_per_sm": 4,
+            "tail_div": 12,
+        },
+        "hidden": 1280,
+        "kernel": "cake_rmsnorm_train_e53e7b5c5a2e260e1a8e",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_e53e7b5c5a2e260e1a8e",
+        "role": "bwd_main",
+        "select_rule": {
+            "above": 45055,
+            "at_most": 65535,
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 2,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 10240,
+        },
+    },
+    "cake_rmsnorm_train_d057f0aca062310fb42e": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "table_slots_per_sm": 6,
+            "tail_div": 12,
+        },
+        "hidden": 1280,
+        "kernel": "cake_rmsnorm_train_d057f0aca062310fb42e",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_d057f0aca062310fb42e",
+        "role": "bwd_main",
+        "select_rule": {
+            "above": 65535,
             "at_most": None,
             "kind": "rows_between",
         },
@@ -21017,7 +21147,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "kind": "chunk_partials",
         },
     },
-    "cake_rmsnorm_train_f6956a41e69eb126197e": {
+    "cake_rmsnorm_train_f6956a41e69eb126197e__4096_45055": {
         "arches": [
             "sm_100a",
             "sm_103a",
@@ -21041,6 +21171,74 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "bwd_main_w32",
         "select_rule": {
             "above": 4096,
+            "at_most": 45055,
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 2,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 10240,
+        },
+    },
+    "cake_rmsnorm_train_923808f2c568fa546e75": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "table_slots_per_sm": 4,
+            "tail_div": 12,
+        },
+        "hidden": 1280,
+        "kernel": "cake_rmsnorm_train_923808f2c568fa546e75",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_923808f2c568fa546e75",
+        "role": "bwd_main_w32",
+        "select_rule": {
+            "above": 45055,
+            "at_most": 65535,
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 2,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 10240,
+        },
+    },
+    "cake_rmsnorm_train_cf5c5039493401693d85": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "table_slots_per_sm": 6,
+            "tail_div": 12,
+        },
+        "hidden": 1280,
+        "kernel": "cake_rmsnorm_train_cf5c5039493401693d85",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_cf5c5039493401693d85",
+        "role": "bwd_main_w32",
+        "select_rule": {
+            "above": 65535,
             "at_most": None,
             "kind": "rows_between",
         },
@@ -21741,7 +21939,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "bwd_main",
         "select_rule": {
             "above": 2048,
-            "at_most": None,
+            "at_most": 45055,
             "kind": "rows_between",
         },
         "workspace_rule": {
@@ -24531,6 +24729,415 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "workspace_rule": None,
     },
+    # The graph windows (GRAPH_ROUTES; selected only inside CUDA graph capture): the deterministic package's records of the programs its routes run there, renamed into this package, each window cut within the det record's and spelling "capture": "graph".
+    "cake_rmsnorm_train_b13b0c73ece62938899a__graph_0_1": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "col_tasks": 64,
+            "ctas_per_sm": 1,
+            "grid_factor": 1,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 1,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_b13b0c73ece62938899a",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_b13b0c73ece62938899a",
+        "role": "bwd_col",
+        "select_rule": {
+            "above": 0,
+            "at_most": 1,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 1,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 0,
+        },
+    },
+    "cake_rmsnorm_train_923e668c53f60f0b256b__graph_64_768": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "col_tasks": 64,
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 2,
+            "tail_div": 12,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_923e668c53f60f0b256b",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_923e668c53f60f0b256b",
+        "role": "bwd_col",
+        "select_rule": {
+            "above": 64,
+            "at_most": 768,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 1,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 0,
+        },
+    },
+    "cake_rmsnorm_train_cc26e316ae40d683a118__graph_768_1024": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 3,
+            "grid_factor": 3,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 3,
+            "max_halving": 0,
+            "rows_per_issue": 1,
+            "tail_div": 1,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_cc26e316ae40d683a118",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_cc26e316ae40d683a118",
+        "role": "bwd_small",
+        "select_rule": {
+            "above": 768,
+            "at_most": 1024,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 64,
+            "kind": "chunk_partials",
+        },
+    },
+    "cake_rmsnorm_train_c73074cf44f07fcf3bb6__graph_1024_2047": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 1,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 1,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_c73074cf44f07fcf3bb6",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_c73074cf44f07fcf3bb6",
+        "role": "bwd_large",
+        "select_rule": {
+            "above": 1024,
+            "at_most": 2047,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 64,
+            "kind": "chunk_partials",
+        },
+    },
+    "cake_rmsnorm_train_cc26e316ae40d683a118__graph_2047_16384": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 3,
+            "grid_factor": 3,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 3,
+            "max_halving": 0,
+            "rows_per_issue": 1,
+            "tail_div": 1,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_cc26e316ae40d683a118",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_cc26e316ae40d683a118",
+        "role": "bwd_large",
+        "select_rule": {
+            "above": 2047,
+            "at_most": 16384,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 64,
+            "kind": "chunk_partials",
+        },
+    },
+    "cake_rmsnorm_train_880768a0a264e04dbfb5__graph_768_1024": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "ctas": 32,
+            "kind": "fixed",
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_880768a0a264e04dbfb5",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": True,
+        },
+        "library": "cake_rmsnorm_train_880768a0a264e04dbfb5",
+        "role": "bwd_reduce",
+        "select_rule": {
+            "above": 768,
+            "at_most": 1024,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": None,
+    },
+    "cake_rmsnorm_train_d0960be986e58f449f50__graph_1024_2047": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "ctas": 64,
+            "kind": "fixed",
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_d0960be986e58f449f50",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": True,
+        },
+        "library": "cake_rmsnorm_train_d0960be986e58f449f50",
+        "role": "bwd_reduce",
+        "select_rule": {
+            "above": 1024,
+            "at_most": 2047,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": None,
+    },
+    "cake_rmsnorm_train_880768a0a264e04dbfb5__graph_2047_16384": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "ctas": 32,
+            "kind": "fixed",
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_880768a0a264e04dbfb5",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": True,
+        },
+        "library": "cake_rmsnorm_train_880768a0a264e04dbfb5",
+        "role": "bwd_reduce",
+        "select_rule": {
+            "above": 2047,
+            "at_most": 16384,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": None,
+    },
+    "cake_rmsnorm_train_d22b3e8ce96e49997448__graph_0_1": {
+        "arches": [
+            "sm_100a",
+        ],
+        "grid_rule": {
+            "col_tasks": 64,
+            "ctas_per_sm": 1,
+            "grid_factor": 1,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 1,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_d22b3e8ce96e49997448",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_d22b3e8ce96e49997448",
+        "role": "bwd_col_w32",
+        "select_rule": {
+            "above": 0,
+            "at_most": 1,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 1,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 0,
+        },
+    },
+    "cake_rmsnorm_train_2dc3fb268514e9182c6a__graph_0_1": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "col_tasks": 32,
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 1024,
+        "kernel": "cake_rmsnorm_train_2dc3fb268514e9182c6a",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_2dc3fb268514e9182c6a",
+        "role": "bwd_col",
+        "select_rule": {
+            "above": 0,
+            "at_most": 1,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 1,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 0,
+        },
+    },
+    "cake_rmsnorm_train_153f811937bb0157224b__graph_0_1": {
+        "arches": [
+            "sm_100a",
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "col_tasks": 32,
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 1024,
+        "kernel": "cake_rmsnorm_train_153f811937bb0157224b",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_153f811937bb0157224b",
+        "role": "bwd_col_w32",
+        "select_rule": {
+            "above": 0,
+            "at_most": 1,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 1,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 0,
+        },
+    },
+    "cake_rmsnorm_train_a1c71cc355c7e9988ab2__graph_0_1": {
+        "arches": [
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "col_tasks": 32,
+            "ctas_per_sm": 1,
+            "grid_factor": 1,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 1,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_a1c71cc355c7e9988ab2",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_a1c71cc355c7e9988ab2",
+        "role": "bwd_col",
+        "select_rule": {
+            "above": 0,
+            "at_most": 1,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 1,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 0,
+        },
+    },
+    "cake_rmsnorm_train_ab6b18375f52dcec73f7__graph_0_1": {
+        "arches": [
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "col_tasks": 32,
+            "ctas_per_sm": 1,
+            "grid_factor": 1,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 1,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 2048,
+        "kernel": "cake_rmsnorm_train_ab6b18375f52dcec73f7",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_ab6b18375f52dcec73f7",
+        "role": "bwd_col_w32",
+        "select_rule": {
+            "above": 0,
+            "at_most": 1,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 1,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 0,
+        },
+    },
 }
 
 ROUTES: dict[str, dict[str, list[str]]] = {
@@ -24780,7 +25387,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_809235a3965d337a6877",
             "cake_rmsnorm_train_12bbedff93fcaafa475d",
             "cake_rmsnorm_train_c646e0976e08c6fe8a91",
-            "cake_rmsnorm_train_b2cf87e64c9399e38407__8192_inf",
+            "cake_rmsnorm_train_b2cf87e64c9399e38407__8192_45055",
+            "cake_rmsnorm_train_e53e7b5c5a2e260e1a8e",
+            "cake_rmsnorm_train_d057f0aca062310fb42e",
             "cake_rmsnorm_train_59474336746fb32d4e51",
             "cake_rmsnorm_train_59474336746fb32d4e51__4096_8192",
         ],
@@ -24789,7 +25398,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_8d8ef930b7d650c5538a",
             "cake_rmsnorm_train_e476d0b2c0bd4285f16d",
             "cake_rmsnorm_train_80956d258172dfa76c2a",
-            "cake_rmsnorm_train_f6956a41e69eb126197e",
+            "cake_rmsnorm_train_f6956a41e69eb126197e__4096_45055",
+            "cake_rmsnorm_train_923808f2c568fa546e75",
+            "cake_rmsnorm_train_cf5c5039493401693d85",
             "cake_rmsnorm_train_59474336746fb32d4e51",
         ],
         "bwd_h1536": [
@@ -25200,6 +25811,8 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_809235a3965d337a6877",
             "cake_rmsnorm_train_12bbedff93fcaafa475d__512_2048",
             "cake_rmsnorm_train_b2cf87e64c9399e38407",
+            "cake_rmsnorm_train_e53e7b5c5a2e260e1a8e",
+            "cake_rmsnorm_train_d057f0aca062310fb42e",
             "cake_rmsnorm_train_59474336746fb32d4e51__512_2048",
         ],
         "bwd_w32_h1280": [
@@ -25207,7 +25820,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_8d8ef930b7d650c5538a",
             "cake_rmsnorm_train_e476d0b2c0bd4285f16d",
             "cake_rmsnorm_train_80956d258172dfa76c2a",
-            "cake_rmsnorm_train_f6956a41e69eb126197e",
+            "cake_rmsnorm_train_f6956a41e69eb126197e__4096_45055",
+            "cake_rmsnorm_train_923808f2c568fa546e75",
+            "cake_rmsnorm_train_cf5c5039493401693d85",
             "cake_rmsnorm_train_59474336746fb32d4e51",
         ],
         "bwd_h1536": [
@@ -25484,6 +26099,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_0ad4d53c4a0df501a99d",
             "cake_rmsnorm_train_0ad4d53c4a0df501a99d__wide",
             "cake_rmsnorm_train_bde56bd5a68c493f07a2",
+            "cake_rmsnorm_train_bde56bd5a68c493f07a2__38912_inf",
         ],
         "fwd_w32_h2048": [
             "cake_rmsnorm_train_0da8e18d4af432c6927a__small",
@@ -25491,6 +26107,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_595f506004038a65cc63",
             "cake_rmsnorm_train_40210950f2e7ee48bc3e__ov107_12288_16384",
             "cake_rmsnorm_train_40210950f2e7ee48bc3e",
+            "cake_rmsnorm_train_40210950f2e7ee48bc3e__38912_inf",
         ],
         "fwd_h256": [
             "cake_rmsnorm_train_c5ca409f44e169148301",
@@ -25856,6 +26473,49 @@ ROUTES: dict[str, dict[str, list[str]]] = {
     },
 }
 
+# The graph windows of the backward routes (the windows module's ``GRAPH_WINDOWS``): inside CUDA graph capture, a
+# backward call given no workspace and no ``g_residual`` selects among these records first (``"capture": "graph"`` in
+# each select_rule); rows outside them, eager calls and calls given a workspace select among ``ROUTES``.  Every window
+# runs the program the deterministic package runs there: a column-task program, or a det pair (main kernel, then its
+# fixed-order dw reduce, listed after the main records).
+GRAPH_ROUTES: dict[str, dict[str, list[str]]] = {
+    "sm_100a": {
+        "bwd_h1024": [
+            "cake_rmsnorm_train_2dc3fb268514e9182c6a__graph_0_1",
+        ],
+        "bwd_w32_h1024": [
+            "cake_rmsnorm_train_153f811937bb0157224b__graph_0_1",
+        ],
+        "bwd_h2048": [
+            "cake_rmsnorm_train_b13b0c73ece62938899a__graph_0_1",
+            "cake_rmsnorm_train_923e668c53f60f0b256b__graph_64_768",
+            "cake_rmsnorm_train_cc26e316ae40d683a118__graph_768_1024",
+            "cake_rmsnorm_train_c73074cf44f07fcf3bb6__graph_1024_2047",
+            "cake_rmsnorm_train_cc26e316ae40d683a118__graph_2047_16384",
+            "cake_rmsnorm_train_880768a0a264e04dbfb5__graph_768_1024",
+            "cake_rmsnorm_train_d0960be986e58f449f50__graph_1024_2047",
+            "cake_rmsnorm_train_880768a0a264e04dbfb5__graph_2047_16384",
+        ],
+        "bwd_w32_h2048": [
+            "cake_rmsnorm_train_d22b3e8ce96e49997448__graph_0_1",
+        ],
+    },
+    "sm_103a": {
+        "bwd_h1024": [
+            "cake_rmsnorm_train_2dc3fb268514e9182c6a__graph_0_1",
+        ],
+        "bwd_w32_h1024": [
+            "cake_rmsnorm_train_153f811937bb0157224b__graph_0_1",
+        ],
+        "bwd_h2048": [
+            "cake_rmsnorm_train_a1c71cc355c7e9988ab2__graph_0_1",
+        ],
+        "bwd_w32_h2048": [
+            "cake_rmsnorm_train_ab6b18375f52dcec73f7__graph_0_1",
+        ],
+    },
+}
+
 
 # The kernel-parameter plan of a record is one of three shapes -- the forward, the main backward and the
 # dw reduce kernel -- shared by every record of that shape (``_CLASSES``); the shape follows from the
@@ -26012,9 +26672,30 @@ def route_modules(
     return tuple(names)
 
 
-def _selects(rule: Optional[dict[str, Any]], rows: int) -> bool:
+def graph_route_modules(
+    arch: str, hidden: int, kind: str, residual: bool, w_dtype: str = "bf16"
+) -> tuple[str, ...]:
+    """Ordered module names of one route's graph windows on ``arch`` (``GRAPH_ROUTES``).
+
+    Empty when the route has none.  These records spell ``"capture": "graph"``
+    in their ``select_rule`` and are selected only for a call inside CUDA graph
+    capture (:func:`selected_modules` with ``captured``).
+    """
+
+    return tuple(
+        GRAPH_ROUTES.get(arch, {}).get(route_key(hidden, kind, residual, w_dtype), ())
+    )
+
+
+def _selects(rule: Optional[dict[str, Any]], rows: int, captured: bool = False) -> bool:
     if rule is None:
         return True
+    capture = rule.get("capture")
+    if capture is not None:
+        if capture != "graph":
+            raise ValueError(f"unknown Cake RMSNorm training capture rule: {capture!r}")
+        if not captured:
+            return False
     kind = rule["kind"]
     if kind == "rows_between":
         at_most = rule["at_most"]
@@ -26030,6 +26711,7 @@ def selected_modules(
     *,
     rows: int,
     w_dtype: str = "bf16",
+    captured: bool = False,
 ) -> tuple[str, ...]:
     """Ordered module names one public call launches on ``arch`` for ``rows`` tokens.
 
@@ -26040,9 +26722,21 @@ def selected_modules(
     rows <= at_most``, ``at_most`` ``None`` = unbounded; ``None`` = every call)
     and exactly the modules whose rule admits ``rows`` are launched, so the
     exported call runs the same program the source launcher selects.
+
+    ``captured`` (a backward call inside CUDA graph capture given no workspace):
+    the records of the route's graph windows (:func:`graph_route_modules`) that
+    admit ``rows`` when any do, else the route's own records as above.
     """
 
     rows = int(rows)
+    if captured:
+        names = tuple(
+            name
+            for name in graph_route_modules(arch, hidden, kind, residual, w_dtype)
+            if _selects(MODULES[name]["select_rule"], rows, captured=True)
+        )
+        if names:
+            return names
     names = tuple(
         name
         for name in route_modules(arch, hidden, kind, residual, w_dtype)
@@ -26101,6 +26795,31 @@ def program_windows(
                 f"the windows of route {key!r} on {arch!r} do not tile the row counts: {windows}"
             )
         above = high if high is not None else above
+    return tuple(windows)
+
+
+def graph_windows(
+    arch: str, hidden: int, kind: str, residual: bool, w_dtype: str = "bf16"
+) -> tuple[tuple[int, int, str], ...]:
+    """The graph windows of one route and the program each launches.
+
+    One ``(above, at_most, library)`` per main record of the route's graph
+    windows (:func:`graph_route_modules`; the dw reduce companions share their
+    owner's window), from the smallest row counts up; empty when the route has
+    none.  A backward call inside CUDA graph capture given no workspace with
+    ``above < rows <= at_most`` launches ``library`` there; every other call
+    launches the program of :func:`program_windows`.  The windows are bounded
+    and need not tile the row counts.
+    """
+
+    windows: list[tuple[int, int, str]] = []
+    for name in graph_route_modules(arch, hidden, kind, residual, w_dtype):
+        record = MODULES[name]
+        if record["role"] == "bwd_reduce":
+            continue
+        rule = record["select_rule"]
+        windows.append((int(rule["above"]), int(rule["at_most"]), record["library"]))
+    windows.sort(key=lambda window: window[0])
     return tuple(windows)
 
 
@@ -26368,8 +27087,10 @@ def launch_grid(
 
     ``rows_per_cta`` modules launch ``ceil(rows / rows_per_cta)`` CTAs, capped
     at ``grid_limit`` when the rule records a positive limit, else at
-    ``grid_per_sm * SM count`` of the device when that is positive (persistent
-    grid-stride row loop in the kernel).  ``fixed`` modules launch exactly
+    ``grid_per_sm * (SM count - free_sms)`` of the device when that is
+    positive (persistent grid-stride row loop in the kernel; a record whose
+    kernel runs beside a kernel resident on one SM spells ``free_sms``, every
+    other record counts every SM).  ``fixed`` modules launch exactly
     ``ctas`` CTAs (the dw reduce kernel: one CTA per column slab; the
     one-cluster backward kernel: the CTAs of its one thread-block cluster, the
     cluster dimension its binding launches with).
@@ -26399,7 +27120,11 @@ def launch_grid(
         limit = int(rule.get("grid_limit", 0))
         per_sm = int(rule.get("grid_per_sm", 0))
         if limit <= 0 and per_sm > 0:
-            limit = per_sm * sm_count(device_index)
+            sms = sm_count(device_index)
+            free = int(rule.get("free_sms", 0))
+            if not 0 <= free < sms:
+                raise ValueError(f"grid rule free_sms {free} is outside [0, {sms})")
+            limit = per_sm * (sms - free)
         if limit > 0:
             grid_x = min(grid_x, limit)
     elif kind == "fixed":

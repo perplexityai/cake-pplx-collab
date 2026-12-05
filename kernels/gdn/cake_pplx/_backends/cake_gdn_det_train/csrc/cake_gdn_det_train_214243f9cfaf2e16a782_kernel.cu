@@ -485,7 +485,7 @@ kernel_cake_gdn_det_train_214243f9cfaf2e16a782(const __grid_constant__ CUtensorM
             unsigned int ta_dvl = tm_dvl + (unsigned int)(warp_c * 32 << 16);
             int st_v = lane_c / 8 % 2 * 8 + lane_c % 8;
             int st_t = lane_c / 16 * 8;
-            float init_row[16];
+            alignas(8) float init_row[16];
             int src = seg_1;
             if (mode_1 / 2 % 2 != 0) {
                 int _max_0 = ((seq) > (0) ? (seq) : (0));
@@ -534,13 +534,13 @@ kernel_cake_gdn_det_train_214243f9cfaf2e16a782(const __grid_constant__ CUtensorM
             }
             asm volatile("tcgen05.wait::st.sync.aligned;" ::: "memory");
             unsigned int cc = 0;
-            float snap[64];
-            unsigned int snap_pk[32];
-            float accv[32];
-            float dvl[32];
-            float ndv[16];
-            unsigned int ndv_pk[8];
-            float dec[16];
+            alignas(8) float snap[64];
+            alignas(8) unsigned int snap_pk[32];
+            alignas(8) float accv[32];
+            alignas(8) float dvl[32];
+            alignas(8) float ndv[16];
+            alignas(8) unsigned int ndv_pk[8];
+            alignas(8) float dec[16];
             unsigned int _phase_tables_ready = 0;
             unsigned int _phase_acc_full_0 = 0;
             unsigned int _phase_accm_full_0 = 0;
@@ -811,11 +811,11 @@ kernel_cake_gdn_det_train_214243f9cfaf2e16a782(const __grid_constant__ CUtensorM
             int c_dog = tid_a % 16 * 8;
             unsigned int fx_cell = (unsigned int)(tid_a % 16 / 8 * 8192 + tid_a % 8 * 16);
             int fx_r0 = tid_a / 16;
-            float sacc[32];
-            float gex[32];
-            float vals[8];
-            unsigned int spk[4];
-            unsigned int dog[4];
+            alignas(8) float sacc[32];
+            alignas(8) float gex[32];
+            alignas(8) float vals[8];
+            alignas(8) unsigned int spk[4];
+            alignas(8) unsigned int dog[4];
             #pragma unroll
             for (int zk = 0; zk < 4; zk++) {
                 spk[zk] = 0;

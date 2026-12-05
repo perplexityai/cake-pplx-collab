@@ -118,8 +118,8 @@ kernel_cake_rmsnorm_det_train_cf1d05546951bdbd9f5d(__nv_bfloat16* __restrict__ x
     float h_f = 6144.0f;
     int it = 0;
     int stride = num_bids * 1;
-    unsigned int cur[12];
-    unsigned int nxt[12];
+    alignas(8) unsigned int cur[12];
+    alignas(8) unsigned int nxt[12];
     int first = bid * 1 + group;
     #pragma unroll
     for (int i = 0; i < 12; i++) {
@@ -260,7 +260,7 @@ kernel_cake_rmsnorm_det_train_cf1d05546951bdbd9f5d(__nv_bfloat16* __restrict__ x
             long long obase = (long long)row * 6144ll;
             #pragma unroll
             for (int v_2 = 0; v_2 < 3; v_2++) {
-                unsigned int wwords[4];
+                alignas(8) unsigned int wwords[4];
                 {
                     const uint4* _vptr_19 = reinterpret_cast<const uint4*>(w + (gtid * 8 + v_2 * (256 * 8)) + 0);
                     uint4* _vdst_19 = reinterpret_cast<uint4*>(&wwords[0]);
@@ -270,7 +270,7 @@ kernel_cake_rmsnorm_det_train_cf1d05546951bdbd9f5d(__nv_bfloat16* __restrict__ x
                             : "=r"(_vdst_19[_blk].x), "=r"(_vdst_19[_blk].y), "=r"(_vdst_19[_blk].z), "=r"(_vdst_19[_blk].w) : "l"((const void*)(_vptr_19 + _blk)) : "memory");
                     }
                 }
-                float out[8];
+                alignas(8) float out[8];
                 #pragma unroll
                 for (int k_1 = 0; k_1 < 4; k_1++) {
                     float2 _cvt_f32_0 = cake_bf16x2_to_f32x2(__as_bf16x2(cur[v_2 * 4 + k_1]));
@@ -278,7 +278,7 @@ kernel_cake_rmsnorm_det_train_cf1d05546951bdbd9f5d(__nv_bfloat16* __restrict__ x
                     out[2 * k_1] = _cvt_f32_0.x * rstd * _cvt_f32_1.x;
                     out[2 * k_1 + 1] = _cvt_f32_0.y * rstd * _cvt_f32_1.y;
                 }
-                unsigned int _packed_0[4];
+                alignas(8) unsigned int _packed_0[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));

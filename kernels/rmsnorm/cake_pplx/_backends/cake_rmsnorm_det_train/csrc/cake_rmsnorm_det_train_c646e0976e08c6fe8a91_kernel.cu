@@ -162,7 +162,7 @@ kernel_cake_rmsnorm_det_train_c646e0976e08c6fe8a91(__nv_bfloat16* __restrict__ g
         { // compute_main
             int t = tid;
             int ring_at = (int)ring_addr;
-            unsigned int ww[4];
+            alignas(8) unsigned int ww[4];
             {
                 const uint4* _vptr_0 = reinterpret_cast<const uint4*>(w + (unsigned long long)((0 + t) * 8));
                 uint4* _vdst_0 = reinterpret_cast<uint4*>(&ww[0]);
@@ -171,9 +171,9 @@ kernel_cake_rmsnorm_det_train_c646e0976e08c6fe8a91(__nv_bfloat16* __restrict__ g
                     _vdst_0[_blk] = _vptr_0[_blk];
                 }
             }
-            float acc[8];
-            unsigned int gw[4];
-            unsigned int xw[4];
+            alignas(8) float acc[8];
+            alignas(8) unsigned int gw[4];
+            alignas(8) unsigned int xw[4];
             int k = 0;
             int slot = (int)bid;
             while (slot < n_chunks) {
@@ -288,7 +288,7 @@ kernel_cake_rmsnorm_det_train_c646e0976e08c6fe8a91(__nv_bfloat16* __restrict__ g
                     xw[2] = reinterpret_cast<const uint32_t*>(&_smem_raw_4)[2];
                     xw[3] = reinterpret_cast<const uint32_t*>(&_smem_raw_4)[3];
                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                    float out_0[8];
+                    alignas(8) float out_0[8];
                     float g0_0 = __uint_as_float(gw[0] << 16);
                     float g1_0 = __uint_as_float(gw[0] & 4294901760u);
                     float x0_0 = __uint_as_float(xw[0] << 16);
@@ -313,7 +313,7 @@ kernel_cake_rmsnorm_det_train_c646e0976e08c6fe8a91(__nv_bfloat16* __restrict__ g
                     float x1_3 = __uint_as_float(xw[3] & 4294901760u);
                     out_0[6] = __fmaf_rn(nkx, x0_3, rq * (g0_3 * __uint_as_float(ww[3] << 16)));
                     out_0[7] = __fmaf_rn(nkx, x1_3, rq * (g1_3 * __uint_as_float(ww[3] & 4294901760u)));
-                    unsigned int packed_0[4];
+                    alignas(8) unsigned int packed_0[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 4; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_0[_lp*2 + 0], out_0[_lp*2+1 + 0]));

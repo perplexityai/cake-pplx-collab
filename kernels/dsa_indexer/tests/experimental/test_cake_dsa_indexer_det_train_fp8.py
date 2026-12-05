@@ -244,13 +244,13 @@ def test_fp8_record_replaces_only_its_fields_and_leaves_the_bf16_record():
     } == {
         "sm_100a": [],
         "sm_103a": [],
-        "sm_107a": ["l6", "narrow", "split_narrow", "wide"],
+        "sm_107a": ["narrow", "split_narrow"],
     }
     # the FP8 records' own rules: every split field pinned (no split-resident rule); sm_107a keeps no split-fit
     # rule (no FP8 split program is measured under one), and no FP8 call walks its key tiles in descending order
     # (the descending-walk programs are BF16 programs); the sm_107a FP8 record sets neither BF16 sampling rule (the
-    # sampling rules are measured on the BF16 programs) and runs no longest-first copy (its static programs draw no
-    # tickets to order; the BF16 record runs the copies of its l6 ticket programs)
+    # sampling rules are measured on the BF16 programs) and runs no longest-first copy (none of its FP8 programs has
+    # one; the BF16 record runs the copies of its l6 ticket programs)
     split_fields = (
         "split_max",
         "split_min_range_tiles",
@@ -1226,12 +1226,12 @@ def test_fp8_prepared_runner_binds_k_scale():
 
 
 def test_fp8_ticket_decision_is_per_form_and_exact_on_a_poisoned_workspace():
-    """The FP8 form decides its ticket tail by its own record: on sm_107a every FP8 program keeps the static unit
-    enumeration (no tail, no ticket block, the device's placeholder); elsewhere a drawing FP8 program gets the tail
+    """The FP8 form decides its ticket tail by its own record: on sm_107a the FP8 narrow and split programs keep the
+    static unit enumeration (no tail, no ticket block, the device's placeholder) and the FP8 l6, l6 snake and wide
+    programs draw from a ``TicketWord`` block of their own; elsewhere a drawing FP8 program gets the tail
     (zeroed by the scan binding on a caller-owned buffer).  Rows stay bit-exact on a caller-owned buffer poisoned
     everywhere.  The last shape (``_S1``) runs the FP8 wide program where the architecture registers one, and its
-    units outnumber the CTAs, so that program draws tickets on sm_100a / sm_103a (on sm_107a it keeps the static unit
-    enumeration like every FP8 program there)."""
+    units outnumber the CTAs, so that program draws tickets (on sm_107a from its ``TicketWord`` block)."""
     _require_fp8_program()
     device = torch.device("cuda", torch.cuda.current_device())
     arch = arch_for(device)
@@ -1259,7 +1259,8 @@ def test_fp8_ticket_decision_is_per_form_and_exact_on_a_poisoned_workspace():
         static_kind = runner.choice.physical_kind in static_kinds
         reads = cake_backend.reads_ticket_word(runner.programs["scan"], arch)
         if arch == "sm_107a":
-            assert static_kind, runner.choice.scan_key
+            # the static FP8 narrow and split programs read no TicketWord; every other FP8 program reads its own
+            assert static_kind != reads, runner.choice.scan_key
         # a static kind has no tail; a program reading its TicketWord draws from a block of its own instead
         assert (runner.ticket_tail is None) == (static_kind or reads), (
             runner.choice.scan_key

@@ -126,6 +126,7 @@ def bwd_bound(run, values, grid):
         values["qstat_stride"],
         values["bound_stride"],
         values["part_stride"],
+        values["slots"],
         grid[0],
         grid[1],
         grid[2],
@@ -230,6 +231,10 @@ def bwd_redo_prep(run, values, grid):
         grid[1],
         grid[2],
     )
+
+
+def bwd_redo_prep_grid(num_queries, num_kv, topk, num_dst):
+    return (max(1, -(-(num_dst * 1) // 256)), 1, 1)
 
 
 def bwd_fold(run, values, grid):
@@ -528,6 +533,32 @@ def nope_bwd_delta(run, values, grid):
     )
 
 
+def nope_bwd_bound(run, values, grid):
+    run(
+        values["indices"],
+        values["topk_length"],
+        values["dkv_dst_map"],
+        values["knorm"],
+        values["qstat"],
+        values["det_globals"],
+        values["bound"],
+        values["num_queries"],
+        values["num_kv"],
+        values["num_rows"],
+        values["topk"],
+        values["idx_stride"],
+        values["indices_offset"],
+        values["has_topk_length"],
+        values["dkv_has_map"],
+        values["qstat_stride"],
+        values["bound_stride"],
+        values["part_stride"],
+        grid[0],
+        grid[1],
+        grid[2],
+    )
+
+
 def nope_bwd_grid(run, values, grid):
     run(
         values["bound"],
@@ -815,6 +846,7 @@ STAGE_ARGS: dict[str, list[str]] = {
         "qstat_stride",
         "bound_stride",
         "part_stride",
+        "slots",
         "grid_x",
         "grid_y",
         "grid_z",
@@ -1046,6 +1078,7 @@ STAGE_ARGS: dict[str, list[str]] = {
         "qstat_stride",
         "bound_stride",
         "part_stride",
+        "slots",
         "grid_x",
         "grid_y",
         "grid_z",
@@ -1142,6 +1175,7 @@ STAGE_ARGS: dict[str, list[str]] = {
         "qstat_stride",
         "bound_stride",
         "part_stride",
+        "slots",
         "grid_x",
         "grid_y",
         "grid_z",
@@ -1921,7 +1955,7 @@ LAUNCH = {
     "nope_fwd": nope_fwd,
     "nope_bwd_delta": nope_bwd_delta,
     "nope_bwd_norm": bwd_norm,
-    "nope_bwd_bound": bwd_bound,
+    "nope_bwd_bound": nope_bwd_bound,
     "nope_bwd_grid": nope_bwd_grid,
     "nope_bwd_main": nope_bwd_main,
     "nope_bwd_redo_prep": nope_bwd_redo_prep,
@@ -1929,12 +1963,12 @@ LAUNCH = {
     "nope_bwd_fold": nope_bwd_fold,
     "nope_bwd_compact": bwd_compact,
     "nope_bwd_main_pass": nope_bwd_main,
-    "nope_bwd_bound_pack27": bwd_bound,
+    "nope_bwd_bound_pack27": nope_bwd_bound,
     "nope_bwd_grid_pack27": nope_bwd_grid,
     "nope_bwd_redo_prep_fold": nope_bwd_redo_prep_fold,
     "nope_bwd_fold_list": nope_bwd_fold_list,
-    "nope_bwd_bound_pipe": bwd_bound,
-    "nope_bwd_bound_pack27_pipe": bwd_bound,
+    "nope_bwd_bound_pipe": nope_bwd_bound,
+    "nope_bwd_bound_pack27_pipe": nope_bwd_bound,
     "nope_fwd_scan": nope_fwd,
     "nope_fwd_sink": nope_fwd_sink,
     "nope_bwd_dsink": nope_bwd_dsink,
@@ -1947,7 +1981,7 @@ GRID = {
     "bwd_bound": bwd_bound_grid,
     "bwd_grid": bwd_grid_grid,
     "bwd_main": fwd_grid,
-    "bwd_redo_prep": bwd_grid_grid,
+    "bwd_redo_prep": bwd_redo_prep_grid,
     "bwd_redo": fwd_grid,
     "bwd_fold": bwd_grid_grid,
     "bwd_compact": bwd_compact_grid,

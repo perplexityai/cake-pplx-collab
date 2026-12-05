@@ -37,6 +37,17 @@ void CheckCuda(cudaError_t status, const char* what) {
 
 void* DataPtr(const TensorView& t) { return static_cast<char*>(t.data_ptr()) + t.byte_offset(); }
 
+[[noreturn]] void NoInt64(int64_t a, const char* op, int64_t b) {
+  TVM_FFI_THROW(ValueError) << KERNEL_NAME << ": " << a << " " << op << " " << b
+                            << " has no int64 value in a host check";
+}
+
+int64_t CheckedMul(int64_t a, int64_t b) {
+  int64_t product;
+  if (__builtin_mul_overflow(a, b, &product)) NoInt64(a, "*", b);
+  return product;
+}
+
 void Run(TensorView a_qn, TensorView a_kn, TensorView a_rstd_q, TensorView a_rstd_k, TensorView a_dq_hv, TensorView a_dk_hv, TensorView a_dk2, TensorView a_dg1, TensorView a_dg2, TensorView a_dq_out, TensorView a_dk_out, TensorView a_dg_out, TensorView a_chunk_start, TensorView a_chunk_len, int64_t a_num_heads, int64_t a_num_v_heads, int64_t a_normalize_qk, int64_t grid_x, int64_t grid_y, int64_t grid_z) {
   DLDevice dev = a_qn.device();
   tvm::ffi::CUDADeviceGuard device_guard(dev.device_id);
@@ -106,6 +117,8 @@ void Run(TensorView a_qn, TensorView a_kn, TensorView a_rstd_q, TensorView a_rst
   check_same_device(a_chunk_len, a_qn, "chunk_len", "qn");
   TVM_FFI_CHECK((a_num_heads >= 1LL), ValueError)
       << KERNEL_NAME << ": requires (num_heads >= 1)";
+  TVM_FFI_CHECK((a_num_v_heads == CheckedMul(a_num_heads, 3LL)), ValueError)
+      << KERNEL_NAME << ": requires (num_v_heads == (num_heads * 3))";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)

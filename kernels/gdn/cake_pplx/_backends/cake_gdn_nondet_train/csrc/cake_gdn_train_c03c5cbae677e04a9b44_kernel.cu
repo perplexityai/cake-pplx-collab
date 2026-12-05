@@ -135,16 +135,16 @@ kernel_cake_gdn_train_c03c5cbae677e04a9b44(__nv_bfloat16* __restrict__ kn, __nv_
     long long tok_stride = nvh * 128ll;
     int stage_base = s_stage_addr + (unsigned int)(warp_1 * 4096);
     int stage_u32_base = warp_1 * 1024;
-    unsigned int vw[16];
-    float acc_h[64];
-    float acc_v[32];
-    unsigned int hpk[32];
-    unsigned int vpk[16];
-    unsigned int u_frag[4];
-    unsigned int b_frag_k[4];
-    unsigned int b_frag_mn[4];
-    float g_next[1];
-    float g_far[1];
+    alignas(8) unsigned int vw[16];
+    alignas(8) float acc_h[64];
+    alignas(8) float acc_v[32];
+    alignas(8) unsigned int hpk[32];
+    alignas(8) unsigned int vpk[16];
+    alignas(8) unsigned int u_frag[4];
+    alignas(8) unsigned int b_frag_k[4];
+    alignas(8) unsigned int b_frag_mn[4];
+    alignas(8) float g_next[1];
+    alignas(8) float g_far[1];
     int state_idx = seg;
     long long in_base = ((long long)state_idx * nvh + hv64) * 16384ll;
     int _max_0 = ((seq) > (0) ? (seq) : (0));
@@ -539,7 +539,7 @@ kernel_cake_gdn_train_c03c5cbae677e04a9b44(__nv_bfloat16* __restrict__ kn, __nv_
                     : "r"((hpk + ks * 4)[0]), "r"((hpk + ks * 4)[1]), "r"((hpk + ks * 4)[2]), "r"((hpk + ks * 4)[3]), "r"(b_frag_k[2]), "r"(b_frag_k[(2) + 1]), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3 * 8 + 4))[0])), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3 * 8 + 4))[1])), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3 * 8 + 4))[2])), "f"(((ks == 0) ? 0.0f : (acc_v + (nb3 * 8 + 4))[3])));
             }
         }
-        float vn[4];
+        alignas(8) float vn[4];
         #pragma unroll
         for (int tb = 0; tb < 4; tb++) {
             if (ident == 0) {

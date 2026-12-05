@@ -111,8 +111,8 @@ kernel_cake_rmsnorm_det_train_60f47c5d00570ecf7740(__nv_bfloat16* __restrict__ x
     float h_f = 512.0f;
     int it = 0;
     int stride = num_bids * 16;
-    unsigned int cur[8];
-    unsigned int nxt[8];
+    alignas(8) unsigned int cur[8];
+    alignas(8) unsigned int nxt[8];
     int first = bid * 16 + group;
     #pragma unroll
     for (int i = 0; i < 8; i++) {
@@ -245,7 +245,7 @@ kernel_cake_rmsnorm_det_train_60f47c5d00570ecf7740(__nv_bfloat16* __restrict__ x
             long long obase = (long long)row * 512ll;
             #pragma unroll
             for (int v_2 = 0; v_2 < 2; v_2++) {
-                unsigned int wwords[4];
+                alignas(8) unsigned int wwords[4];
                 {
                     const uint4* _vptr_19 = reinterpret_cast<const uint4*>(w + (gtid * 8 + v_2 * (32 * 8)) + 0);
                     uint4* _vdst_19 = reinterpret_cast<uint4*>(&wwords[0]);
@@ -255,7 +255,7 @@ kernel_cake_rmsnorm_det_train_60f47c5d00570ecf7740(__nv_bfloat16* __restrict__ x
                             : "=r"(_vdst_19[_blk].x), "=r"(_vdst_19[_blk].y), "=r"(_vdst_19[_blk].z), "=r"(_vdst_19[_blk].w) : "l"((const void*)(_vptr_19 + _blk)) : "memory");
                     }
                 }
-                float out[8];
+                alignas(8) float out[8];
                 #pragma unroll
                 for (int k = 0; k < 4; k++) {
                     float2 _cvt_f32_0 = cake_bf16x2_to_f32x2(__as_bf16x2(cur[v_2 * 4 + k]));
@@ -263,7 +263,7 @@ kernel_cake_rmsnorm_det_train_60f47c5d00570ecf7740(__nv_bfloat16* __restrict__ x
                     out[2 * k] = _cvt_f32_0.x * rstd * _cvt_f32_1.x;
                     out[2 * k + 1] = _cvt_f32_0.y * rstd * _cvt_f32_1.y;
                 }
-                unsigned int _packed_0[4];
+                alignas(8) unsigned int _packed_0[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));

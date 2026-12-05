@@ -206,7 +206,7 @@ kernel_cake_rmsnorm_det_train_64423f2da36401d9de39(__nv_bfloat16* __restrict__ g
             int wg = (int)warp - gi * 2;
             int t = (int)tid - gi * 64;
             int ring_at = (int)ring_addr;
-            float ww[16];
+            alignas(8) float ww[16];
             {
                 unsigned _ldv8_0_0;
                 unsigned _ldv8_0_1;
@@ -249,10 +249,10 @@ kernel_cake_rmsnorm_det_train_64423f2da36401d9de39(__nv_bfloat16* __restrict__ g
                 ww[8 + 6] = __uint_as_float(_ldv8_1_6);
                 ww[8 + 7] = __uint_as_float(_ldv8_1_7);
             }
-            float acc[16];
-            float part[8];
-            unsigned int gw[8];
-            unsigned int xw[8];
+            alignas(8) float acc[16];
+            alignas(8) float part[8];
+            alignas(8) unsigned int gw[8];
+            alignas(8) unsigned int xw[8];
             int tiles = (T + 4) / 5;
             int k = 0;
             int slot = (int)bid;
@@ -415,7 +415,7 @@ kernel_cake_rmsnorm_det_train_64423f2da36401d9de39(__nv_bfloat16* __restrict__ g
                     xw[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_8)[1];
                     xw[2] = reinterpret_cast<const uint32_t*>(&_smem_raw_8)[2];
                     xw[3] = reinterpret_cast<const uint32_t*>(&_smem_raw_8)[3];
-                    float out_0[8];
+                    alignas(8) float out_0[8];
                     float g0_0 = __uint_as_float(gw[0] << 16);
                     float g1_0 = __uint_as_float(gw[0] & 4294901760u);
                     float x0_0 = __uint_as_float(xw[0] << 16);
@@ -456,7 +456,7 @@ kernel_cake_rmsnorm_det_train_64423f2da36401d9de39(__nv_bfloat16* __restrict__ g
                     out_0[7] = __fmaf_rn(nkx, x1_3, rg1_3 * ww[7]);
                     acc[6] = ((row < T) ? __fmaf_rn(rg0_3, x0_3, acc[6]) : acc[6]);
                     acc[7] = ((row < T) ? __fmaf_rn(rg1_3, x1_3, acc[7]) : acc[7]);
-                    unsigned int packed_0[4];
+                    alignas(8) unsigned int packed_0[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 4; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_0[_lp*2 + 0], out_0[_lp*2+1 + 0]));
@@ -488,7 +488,7 @@ kernel_cake_rmsnorm_det_train_64423f2da36401d9de39(__nv_bfloat16* __restrict__ g
                     xw[6] = reinterpret_cast<const uint32_t*>(&_smem_raw_10)[2];
                     xw[7] = reinterpret_cast<const uint32_t*>(&_smem_raw_10)[3];
                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                    float out_1[8];
+                    alignas(8) float out_1[8];
                     float g0_4 = __uint_as_float(gw[4] << 16);
                     float g1_4 = __uint_as_float(gw[4] & 4294901760u);
                     float x0_4 = __uint_as_float(xw[4] << 16);
@@ -529,7 +529,7 @@ kernel_cake_rmsnorm_det_train_64423f2da36401d9de39(__nv_bfloat16* __restrict__ g
                     out_1[7] = __fmaf_rn(nkx, x1_7, rg1_7 * ww[15]);
                     acc[14] = ((row < T) ? __fmaf_rn(rg0_7, x0_7, acc[14]) : acc[14]);
                     acc[15] = ((row < T) ? __fmaf_rn(rg1_7, x1_7, acc[15]) : acc[15]);
-                    unsigned int packed_1[4];
+                    alignas(8) unsigned int packed_1[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 4; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_1[_lp*2 + 0], out_1[_lp*2+1 + 0]));

@@ -78,7 +78,7 @@ kernel_cake_rmsnorm_train_60bfcb24560bbae612c3(float* __restrict__ partial, floa
     int rsub = tid / 16;
     int cg = tid - rsub * 16;
     int col = s * 64 + cg * 4;
-    float a4[4];
+    alignas(8) float a4[4];
     #pragma unroll
     for (int e = 0; e < 4; e++) {
         a4[e] = 0.0f;
@@ -88,7 +88,7 @@ kernel_cake_rmsnorm_train_60bfcb24560bbae612c3(float* __restrict__ partial, floa
     for (int k = 0; k < n_trips; k++) {
         int cc = rsub + k * 24;
         if (cc < n_chunks) {
-            float _vec_load_0[4];
+            alignas(8) float _vec_load_0[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(partial + (unsigned long long)cc * 6144ull + (unsigned long long)col);
                 _vec_load_0[0 + 0] = _v4.x;
@@ -108,7 +108,7 @@ kernel_cake_rmsnorm_train_60bfcb24560bbae612c3(float* __restrict__ partial, floa
     }
     __syncthreads();
     if (tid < 16) {
-        float o4[4];
+        alignas(8) float o4[4];
         #pragma unroll
         for (int e_3 = 0; e_3 < 4; e_3++) {
             o4[e_3] = 0.0f;

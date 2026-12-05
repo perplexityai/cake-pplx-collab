@@ -128,7 +128,7 @@ kernel_cake_rmsnorm_train_288d7b1d51c340236cb7(__nv_bfloat16* __restrict__ x, __
         long long row64 = (long long)row;
         long long xbase = row64 * x_stride_p0;
         long long obase = row64 * 6144ll;
-        unsigned int x_words[12];
+        alignas(8) unsigned int x_words[12];
         float sum_sq = 0.0f;
         if (row < T) {
             #pragma unroll
@@ -247,7 +247,7 @@ kernel_cake_rmsnorm_train_288d7b1d51c340236cb7(__nv_bfloat16* __restrict__ x, __
             }
             #pragma unroll
             for (int v_2 = 0; v_2 < 3; v_2++) {
-                unsigned int wwords[4];
+                alignas(8) unsigned int wwords[4];
                 {
                     const uint4* _vptr_18 = reinterpret_cast<const uint4*>(w + (gtid * 8 + v_2 * (256 * 8)) + 0);
                     uint4* _vdst_18 = reinterpret_cast<uint4*>(&wwords[0]);
@@ -257,7 +257,7 @@ kernel_cake_rmsnorm_train_288d7b1d51c340236cb7(__nv_bfloat16* __restrict__ x, __
                             : "=r"(_vdst_18[_blk].x), "=r"(_vdst_18[_blk].y), "=r"(_vdst_18[_blk].z), "=r"(_vdst_18[_blk].w) : "l"((const void*)(_vptr_18 + _blk)) : "memory");
                     }
                 }
-                float out[8];
+                alignas(8) float out[8];
                 #pragma unroll
                 for (int k_2 = 0; k_2 < 4; k_2++) {
                     float2 _cvt_f32_0 = cake_bf16x2_to_f32x2(__as_bf16x2(x_words[v_2 * 4 + k_2]));
@@ -265,7 +265,7 @@ kernel_cake_rmsnorm_train_288d7b1d51c340236cb7(__nv_bfloat16* __restrict__ x, __
                     out[2 * k_2] = _cvt_f32_0.x * rstd * _cvt_f32_1.x;
                     out[2 * k_2 + 1] = _cvt_f32_0.y * rstd * _cvt_f32_1.y;
                 }
-                unsigned int packed_1[4];
+                alignas(8) unsigned int packed_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));

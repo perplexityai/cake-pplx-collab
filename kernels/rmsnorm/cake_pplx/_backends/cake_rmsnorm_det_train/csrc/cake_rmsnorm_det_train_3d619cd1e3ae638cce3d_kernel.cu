@@ -127,8 +127,8 @@ kernel_cake_rmsnorm_det_train_3d619cd1e3ae638cce3d(__nv_bfloat16* __restrict__ x
     float h_f = 6144.0f;
     int it = 0;
     int stride = num_bids * 1;
-    unsigned int cur[12];
-    unsigned int nxt[12];
+    alignas(8) unsigned int cur[12];
+    alignas(8) unsigned int nxt[12];
     int first = bid * 1 + group;
     #pragma unroll
     for (int i = 0; i < 12; i++) {
@@ -157,7 +157,7 @@ kernel_cake_rmsnorm_det_train_3d619cd1e3ae638cce3d(__nv_bfloat16* __restrict__ x
         if (group == 0) {
             #pragma unroll
             for (int v_1 = 0; v_1 < 3; v_1++) {
-                float wst[8];
+                alignas(8) float wst[8];
                 {
                     unsigned _ldv8_1_0;
                     unsigned _ldv8_1_1;
@@ -403,7 +403,7 @@ kernel_cake_rmsnorm_det_train_3d619cd1e3ae638cce3d(__nv_bfloat16* __restrict__ x
 #else
             for (int v_2 = 0; v_2 < 3; v_2++) {
 #endif
-                float wf[8];
+                alignas(8) float wf[8];
 #if __CUDA_ARCH__ == 1070
                 if (staged == 1) {
                     #pragma unroll
@@ -455,7 +455,7 @@ kernel_cake_rmsnorm_det_train_3d619cd1e3ae638cce3d(__nv_bfloat16* __restrict__ x
                     wf[0 + 7] = __uint_as_float(_ldv8_19_7);
 #endif
                 }
-                float out[8];
+                alignas(8) float out[8];
                 #pragma unroll
                 for (int k_1 = 0; k_1 < 4; k_1++) {
 #if __CUDA_ARCH__ == 1070
@@ -466,7 +466,7 @@ kernel_cake_rmsnorm_det_train_3d619cd1e3ae638cce3d(__nv_bfloat16* __restrict__ x
                     out[2 * k_1] = _cvt_f32_0.x * rstd * wf[2 * k_1];
                     out[2 * k_1 + 1] = _cvt_f32_0.y * rstd * wf[2 * k_1 + 1];
                 }
-                unsigned int _packed_0[4];
+                alignas(8) unsigned int _packed_0[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));
