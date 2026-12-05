@@ -1192,7 +1192,7 @@ DD_SMALL = 64 * 2**20
 # Architecture -> the most CTAs of the main grid ``(Skv / 128, H, B * S)`` of a call split along the queries, for at
 # most ``DD_SMALL`` bytes of planes and for more, or None (no planes region there).  Constants of the architecture,
 # never the SM count of the device.
-DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": (136, 128), "sm_103a": (144, 128), "sm_107a": (192, 176)}
+DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": (136, 128), "sm_103a": (144, 136), "sm_107a": (192, 176)}
 # Architecture -> the pieces of the planes region, or None (no call takes the route): each ``(bh_lo, bh_hi, sq_lo,
 # sq_hi, skv_lo, skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``, measured on GB200 (``sm_100a``),
 # GB300 (``sm_103a``) and VR200 (``sm_107a``).  The pieces may overlap, and their order does not change the route.

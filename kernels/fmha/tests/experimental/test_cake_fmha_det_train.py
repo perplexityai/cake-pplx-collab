@@ -31,8 +31,9 @@ launchers' positional launch of every record (the FFI arguments and grid), the b
 The planes route without a device: its records (the PDL postprocess records among them) and variants, its rule
 (``planes_variant`` and ``planes_split`` over ``DD_REGION``, ``DD_CTAS`` and the workspace cap) on a grid of calls,
 on the calls measured on GB200, GB300 and VR200, next to the bounds of the region of each architecture and at the
-CTA caps of ``DD_CTAS``, and the backward with meta operands: the planes route read before the one-launch route and
-without the SM count, and the workspace it passes to ``run_with_workspace``.
+CTA caps of ``DD_CTAS`` (on ``sm_103a`` also the calls whose S its second cap changes, and their neighbours), and the
+backward with meta operands: the planes route read before the one-launch route and without the SM count, and the
+workspace it passes to ``run_with_workspace``.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route, and on the shipped route of calls that take the longest-walk-first records
@@ -1426,7 +1427,7 @@ SHIPPED_DD_REGION = {
         (3, 3, 4096, 4096, 2304, 2304),
     ),
 }
-SHIPPED_DD_CTAS = {"sm_100a": (136, 128), "sm_103a": (144, 128), "sm_107a": (192, 176)}
+SHIPPED_DD_CTAS = {"sm_100a": (136, 128), "sm_103a": (144, 136), "sm_107a": (192, 176)}
 
 # Calls measured on GB300 (sm_103a) that take the planes route, and the q_split S and fold slice width W the route
 # gives each: (B, H, Sq, Skv, S, W).
@@ -2106,6 +2107,16 @@ PLANES_SPLIT_EDGES: tuple[tuple[str, int, int, int, int, int], ...] = (
     ("sm_107a", 1, 2, 4096, 5888, 1),  # one key pair more: 184 main CTAs at S 2 > 176
     ("sm_107a", 1, 1, 10880, 3072, 8),  # dq_part 63.75 MiB <= DD_SMALL: cap 192, 192 main CTAs at S 8
     ("sm_107a", 1, 1, 11008, 3072, 4),  # dq_part 64.5 MiB > DD_SMALL: cap 176, 192 main CTAs at S 8 > 176
+    ("sm_103a", 1, 1, 4096, 2304, 8),  # cap 144 (dq_part 18 MiB): 144 main CTAs at S 8
+    ("sm_103a", 1, 1, 4096, 2560, 4),  # one key pair more: 160 main CTAs at S 8 > 144
+    ("sm_103a", 1, 1, 8192, 4352, 4),  # cap 136 (dq_part 68 MiB): 136 main CTAs at S 4, 272 at S 8
+    ("sm_103a", 1, 1, 8192, 4608, 2),  # one key pair more: 144 main CTAs at S 4 > 136
+    ("sm_103a", 1, 2, 8192, 4352, 2),  # cap 136 (dq_part 136 MiB): 136 main CTAs at S 2, 272 at S 4
+    ("sm_103a", 1, 2, 8192, 4608, 1),  # one key pair more: 144 main CTAs at S 2 > 136
+    ("sm_103a", 1, 1, 8192, 8704, 2),  # cap 136 (dq_part 136 MiB): 136 main CTAs at S 2, 272 at S 4
+    ("sm_103a", 1, 1, 8192, 8960, 1),  # one key pair more: 140 main CTAs at S 2 > 136
+    ("sm_103a", 1, 1, 7168, 4608, 4),  # dq_part 63 MiB <= DD_SMALL: cap 144, 144 main CTAs at S 4
+    ("sm_103a", 1, 1, 7296, 4608, 2),  # dq_part 64.125 MiB > DD_SMALL: cap 136, 144 main CTAs at S 4 > 136
 )
 
 
@@ -2195,13 +2206,84 @@ def test_the_planes_split_at_the_cta_caps() -> None:
     """``planes_split`` gives each call of ``PLANES_SPLIT_EDGES`` its ``q_split`` S: the largest S whose main grid stays
     within the CTA cap of ``DD_CTAS`` (the first cap up to ``DD_SMALL`` bytes of dq_part, the second above), at the
     caps, one key pair beyond them and on both sides of ``DD_SMALL``."""
-    assert cake_jit.DD_CTAS["sm_100a"] == (136, 128) and cake_jit.DD_CTAS["sm_107a"] == (192, 176)
+    assert cake_jit.DD_CTAS == {"sm_100a": (136, 128), "sm_103a": (144, 136), "sm_107a": (192, 176)}
     for arch, B, H, Sq, Skv, split in PLANES_SPLIT_EDGES:
         assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
         cap = cake_jit.DD_CTAS[arch][0 if 2 * B * H * Sq * Skv <= cake_jit.DD_SMALL else 1]
         assert 2 * (Skv // 256) * B * H * split <= cap, (arch, B, H, Sq, Skv)
-    assert {arch for arch, *_ in PLANES_SPLIT_EDGES} == {"sm_100a", "sm_107a"}
+    assert {arch for arch, *_ in PLANES_SPLIT_EDGES} == set(ARCHES)
     assert {split for *_, split in PLANES_SPLIT_EDGES} == {1, 2, 4, 8}
+
+
+# Calls on ``sm_103a`` and their q_split S with the CTA caps ``(144, 128)`` of 0.2.0 and the shipped ``(144, 136)``
+# (the second cap bounds the main grid of a call with more than ``DD_SMALL`` bytes of planes): the measured calls
+# whose S changes (each faster at its new S than at its former S in every paired round, with CUDA graphs and eager)
+# and their neighbours (one key pair, one head or one query tile more or less) inside the planes region, whose S
+# changes or stays: (B, H, Sq, Skv, S with (144, 128), S with (144, 136)).
+SM103A_SPLIT_CHANGES: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (1, 1, 16384, 4352, 2, 4),  # measured: S 2 -> 4, faster
+    (1, 1, 16384, 8448, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 1, 16384, 8704, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 1, 4096, 8448, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 1, 4096, 8704, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 1, 8192, 4352, 2, 4),  # measured: S 2 -> 4, faster
+    (1, 1, 8192, 8448, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 1, 8192, 8704, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 2, 16384, 4352, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 2, 4096, 4352, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 2, 8192, 4352, 1, 2),  # measured: S 1 -> 2, faster
+    (1, 1, 16384, 4608, 2, 2),  # next to 1,1,16384,4352: Skv + 256; S unchanged
+    (1, 1, 16384, 4096, 4, 4),  # next to 1,1,16384,4352: Skv - 256; S unchanged
+    (1, 1, 16256, 4352, 2, 4),  # next to 1,1,16384,4352: Sq - 128
+    (1, 1, 16384, 8192, 2, 2),  # next to 1,1,16384,8448: Skv - 256; S unchanged
+    (1, 1, 16256, 8448, 1, 2),  # next to 1,1,16384,8448: Sq - 128
+    (1, 1, 16384, 8960, 1, 1),  # next to 1,1,16384,8704: Skv + 256; S unchanged
+    (1, 1, 16256, 8704, 1, 2),  # next to 1,1,16384,8704: Sq - 128
+    (1, 1, 4096, 8192, 2, 2),  # next to 1,1,4096,8448: Skv - 256; S unchanged
+    (1, 2, 4096, 8448, 1, 1),  # next to 1,1,4096,8448: H + 1; S unchanged
+    (1, 1, 4224, 8448, 1, 2),  # next to 1,1,4096,8448: Sq + 128
+    (1, 1, 4096, 8960, 1, 1),  # next to 1,1,4096,8704: Skv + 256; S unchanged
+    (1, 2, 4096, 8704, 1, 1),  # next to 1,1,4096,8704: H + 1; S unchanged
+    (1, 1, 4224, 8704, 1, 2),  # next to 1,1,4096,8704: Sq + 128
+    (1, 1, 8192, 4608, 2, 2),  # next to 1,1,8192,4352: Skv + 256; S unchanged
+    (1, 1, 8192, 4096, 4, 4),  # next to 1,1,8192,4352: Skv - 256; S unchanged
+    (1, 1, 8320, 4352, 2, 4),  # next to 1,1,8192,4352: Sq + 128
+    (1, 1, 8064, 4352, 2, 4),  # next to 1,1,8192,4352: Sq - 128
+    (1, 1, 8192, 8192, 2, 2),  # next to 1,1,8192,8448: Skv - 256; S unchanged
+    (1, 2, 8192, 8448, 1, 1),  # next to 1,1,8192,8448: H + 1; S unchanged
+    (1, 1, 8320, 8448, 1, 2),  # next to 1,1,8192,8448: Sq + 128
+    (1, 1, 8064, 8448, 1, 2),  # next to 1,1,8192,8448: Sq - 128
+    (1, 1, 8192, 8960, 1, 1),  # next to 1,1,8192,8704: Skv + 256; S unchanged
+    (1, 2, 8192, 8704, 1, 1),  # next to 1,1,8192,8704: H + 1; S unchanged
+    (1, 1, 8320, 8704, 1, 2),  # next to 1,1,8192,8704: Sq + 128
+    (1, 1, 8064, 8704, 1, 2),  # next to 1,1,8192,8704: Sq - 128
+    (1, 2, 16384, 4608, 1, 1),  # next to 1,2,16384,4352: Skv + 256; S unchanged
+    (1, 2, 16384, 4096, 2, 2),  # next to 1,2,16384,4352: Skv - 256; S unchanged
+    (1, 2, 16256, 4352, 1, 2),  # next to 1,2,16384,4352: Sq - 128
+    (1, 2, 4096, 4608, 1, 1),  # next to 1,2,4096,4352: Skv + 256; S unchanged
+    (1, 2, 4096, 4096, 2, 2),  # next to 1,2,4096,4352: Skv - 256; S unchanged
+    (1, 1, 4096, 4352, 4, 4),  # next to 1,2,4096,4352: H - 1; S unchanged
+    (1, 2, 4224, 4352, 1, 2),  # next to 1,2,4096,4352: Sq + 128
+    (1, 2, 8192, 4608, 1, 1),  # next to 1,2,8192,4352: Skv + 256; S unchanged
+    (1, 2, 8192, 4096, 2, 2),  # next to 1,2,8192,4352: Skv - 256; S unchanged
+    (1, 2, 8320, 4352, 1, 2),  # next to 1,2,8192,4352: Sq + 128
+    (1, 2, 8064, 4352, 1, 2),  # next to 1,2,8192,4352: Sq - 128
+)
+
+
+@pytest.mark.cpu_only
+def test_the_sm_103a_split_with_the_second_cap_at_136(monkeypatch) -> None:
+    """On ``sm_103a`` ``planes_variant`` gives each call of ``SM103A_SPLIT_CHANGES`` the planes variant of its S with
+    the shipped caps ``(144, 136)``, and ``planes_split`` gives it its former S with the caps ``(144, 128)``: the
+    measured calls and some neighbours change S, the other neighbours keep it."""
+    assert cake_jit.DD_CTAS["sm_103a"] == (144, 136)
+    for B, H, Sq, Skv, _, split in SM103A_SPLIT_CHANGES:
+        key = cake_jit.planes_variant("sm_103a", B, H, Sq, Skv, 128, False)
+        assert key == (128, False, True, "planes", split, 32), (B, H, Sq, Skv, key)
+    monkeypatch.setitem(cake_jit.DD_CTAS, "sm_103a", (144, 128))
+    for B, H, Sq, Skv, before, _ in SM103A_SPLIT_CHANGES:
+        assert cake_jit.planes_split("sm_103a", B, H, Sq, Skv) == before, (B, H, Sq, Skv)
+    assert {before != after for *_, before, after in SM103A_SPLIT_CHANGES} == {False, True}
 
 
 def _meta_backward(monkeypatch, arch: str, B: int, H: int, Sq: int, Skv: int) -> tuple:
