@@ -65,9 +65,10 @@ the same on both three-kernel routes, but for the main kernel's last argument:
 the key-block count on the 1-CTA route, the pair count on the pair route.
 
 A head-dimension 128 call without the mask that :func:`.cake_jit.planes_variant`
-places in a piece of ``cake_jit.DD_REGION`` for its architecture (a key length
-that is a multiple of 256, at most ``cake_jit.DD_WORKSPACE_CAP`` bytes of
-planes) takes the planes route, read before the one-launch region.  Its
+places in a box of ``cake_jit.DD_S_REGION`` or a piece of ``cake_jit.DD_REGION``
+for its architecture (a key length that is a multiple of 256, at most
+``cake_jit.DD_WORKSPACE_CAP`` bytes of planes) takes the planes route, read
+before the one-launch region.  Its
 ``RECORD_OF`` variant ``(128, False, True, "planes", S, W)`` runs three
 kernels: ``bwd_pre_dqplanes`` (``lse_log2`` and ``dpsum`` as above, and the
 arrival words ``dq_arrive`` cleared); the 2-CTA main kernel's planes build of
