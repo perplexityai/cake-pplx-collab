@@ -25,13 +25,19 @@ the shapes where it is faster on the architecture (few heads, 4096 to 16384 quer
 `sm_107a`); the postprocess adds the ranges' FP32 `dk` / `dv` partials in one fixed order. `dq` may differ in its last
 bits run to run on the `nondet` module's three-kernel routes, and that module stays non-deterministic on every route.
 
+The two single-rank modules take the opt-in keyword `dkv_fp32=True` for causal calls: `dk` and `dv` come back as FP32,
+unrounded, for a caller that adds the `dk` / `dv` of several calls (for example a context-parallel causal backward) and
+rounds the sum to BF16 once. Such a call runs the three kernels of its causal route with the FP32 `dK` / `dV` build of
+the main kernel, never the one-launch kernel. `dkv_fp32=True` without `causal=True` is a `ValueError`.
+
 The KCP modules split the sequence over the ranks of a `torch.distributed` group (contiguous or zigzag layout, causal
 or not). They all-gather the keys and values in pieces, run the caller's forward callable on them (the forward is not
 a Cake kernel), merge the partial results in a fixed FP32 order, and run the single-rank backward of their mode per
 piece with one `dK` / `dV` reduction per piece. The collectives overlap the caller's work: the query path under the
 gathers, later pieces under earlier ones, and the query path's backward under the reductions. The `det` KCP module
 reduces with an all-to-all summed in a fixed order, so its outputs repeat bit for bit run to run when the forward
-callable does; the `nondet` one defaults to an FP32 NCCL reduce-scatter.
+callable does; the `nondet` one defaults to an FP32 NCCL reduce-scatter. Their causal diagonals call the single-rank
+backward with `dkv_fp32=True`, so the diagonals' `dk` / `dv` reach the FP32 sum unrounded.
 
 Install this family alone, pinned to a commit:
 

@@ -390,7 +390,7 @@ kernel_cake_gdn_det_train_2cbd42650ff19da3a651(const __grid_constant__ CUtensorM
             int st_t = lane_c / 16 * 8;
             int stT_t = lane_c / 16 * 8 + lane_c % 8;
             int stT_v = lane_c / 8 % 2 * 8;
-            float init_row[16];
+            alignas(8) float init_row[16];
             long long in_base = ((long long)seg * (long long)num_v_heads + (long long)hv) * 16384ll + (long long)vrow;
             if (use_final_state_grad != 0) {
                 #pragma unroll
@@ -413,14 +413,14 @@ kernel_cake_gdn_det_train_2cbd42650ff19da3a651(const __grid_constant__ CUtensorM
             }
             asm volatile("tcgen05.wait::st.sync.aligned;" ::: "memory");
             unsigned int cc = 0;
-            float snap[64];
-            unsigned int snap_pk[32];
-            float accv[32];
-            float dvl[32];
-            unsigned int dvl_pk[8];
-            float ndv[16];
-            unsigned int ndv_pk[8];
-            unsigned int dv_pk[8];
+            alignas(8) float snap[64];
+            alignas(8) unsigned int snap_pk[32];
+            alignas(8) float accv[32];
+            alignas(8) float dvl[32];
+            alignas(8) unsigned int dvl_pk[8];
+            alignas(8) float ndv[16];
+            alignas(8) unsigned int ndv_pk[8];
+            alignas(8) unsigned int dv_pk[8];
             unsigned int _phase_tables_ready = 0;
             unsigned int _phase_dhs_free_0 = 1;
             unsigned int _phase_acc_full_0 = 0;
@@ -597,11 +597,11 @@ kernel_cake_gdn_det_train_2cbd42650ff19da3a651(const __grid_constant__ CUtensorM
             int c_dog = tid_a % 16 * 8;
             unsigned int fx_cell = (unsigned int)(tid_a % 16 / 8 * 8192 + tid_a % 8 * 16);
             int fx_r0 = tid_a / 16;
-            float sacc[32];
-            float gex[32];
-            float vals[8];
-            unsigned int spk[4];
-            unsigned int dog[4];
+            alignas(8) float sacc[32];
+            alignas(8) float gex[32];
+            alignas(8) float vals[8];
+            alignas(8) unsigned int spk[4];
+            alignas(8) unsigned int dog[4];
             #pragma unroll
             for (int zk = 0; zk < 4; zk++) {
                 spk[zk] = 0;
@@ -1436,7 +1436,7 @@ kernel_cake_gdn_det_train_2cbd42650ff19da3a651(const __grid_constant__ CUtensorM
             int tid_s = tid - 320;
             int row_s = tid_s / 16;
             int col_s = tid_s % 16 * 8;
-            unsigned int hold[64];
+            alignas(8) unsigned int hold[64];
             unsigned int _phase_dhs_ready_0_1 = 0;
             unsigned int _phase_bdv_ready_0_2 = 0;
             #pragma unroll 1

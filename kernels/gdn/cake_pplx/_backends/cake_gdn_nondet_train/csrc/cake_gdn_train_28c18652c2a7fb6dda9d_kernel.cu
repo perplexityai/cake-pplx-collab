@@ -139,17 +139,17 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
     long long tok_stride = (long long)num_v_heads * 128ll;
     int stage_base = s_stage_addr + (unsigned int)(warp_1 * 2048);
     int stage_u32_base = warp_1 * 512;
-    unsigned int vw[16];
-    float acc_dh[32];
-    float acc_v[32];
-    unsigned int dhpk[16];
-    unsigned int ndvpk[16];
-    unsigned int a_frag_mn[4];
-    unsigned int dvl_frag[4];
-    unsigned int b_frag_k[4];
-    unsigned int b_frag_mn[4];
-    float g_next[1];
-    float g_far[1];
+    alignas(8) unsigned int vw[16];
+    alignas(8) float acc_dh[32];
+    alignas(8) float acc_v[32];
+    alignas(8) unsigned int dhpk[16];
+    alignas(8) unsigned int ndvpk[16];
+    alignas(8) unsigned int a_frag_mn[4];
+    alignas(8) unsigned int dvl_frag[4];
+    alignas(8) unsigned int b_frag_k[4];
+    alignas(8) unsigned int b_frag_mn[4];
+    alignas(8) float g_next[1];
+    alignas(8) float g_far[1];
     long long in_base = ((long long)seg * (long long)num_v_heads + (long long)hv) * 16384ll;
     int _max_0 = ((seq) > (0) ? (seq) : (0));
     long long out_base = ((long long)_max_0 * (long long)num_v_heads + (long long)hv) * 16384ll;
@@ -467,7 +467,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         int ld_row_lo = lane_0 / 8;
         int ld_ch = lane_0 % 8;
         int ld_row_1_0 = ld_row_lo;
-        int words_1_0[4];
+        alignas(8) int words_1_0[4];
         {
             const int4* _ivptr_10 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_row_1_0 * 32 + ((ld_ch ^ ld_row_1_0 % 8) << 2));
             int4 _ivld_10;
@@ -482,7 +482,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
             *reinterpret_cast<int4*>(reinterpret_cast<int*>(dh_out) + (tape_base + (long long)(ld_row_1_0 * 128) + (long long)(ld_ch * 8)) / 2ll) = _iv4;
         }
         int ld_row_1_1 = 4 + ld_row_lo;
-        int words_1_1[4];
+        alignas(8) int words_1_1[4];
         {
             const int4* _ivptr_11 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_row_1_1 * 32 + ((ld_ch ^ ld_row_1_1 % 8) << 2));
             int4 _ivld_11;
@@ -497,7 +497,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
             *reinterpret_cast<int4*>(reinterpret_cast<int*>(dh_out) + (tape_base + (long long)(ld_row_1_1 * 128) + (long long)(ld_ch * 8)) / 2ll) = _iv4;
         }
         int ld_row_1_2 = 8 + ld_row_lo;
-        int words_1_2[4];
+        alignas(8) int words_1_2[4];
         {
             const int4* _ivptr_12 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_row_1_2 * 32 + ((ld_ch ^ ld_row_1_2 % 8) << 2));
             int4 _ivld_12;
@@ -512,7 +512,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
             *reinterpret_cast<int4*>(reinterpret_cast<int*>(dh_out) + (tape_base + (long long)(ld_row_1_2 * 128) + (long long)(ld_ch * 8)) / 2ll) = _iv4;
         }
         int ld_row_1_3 = 12 + ld_row_lo;
-        int words_1_3[4];
+        alignas(8) int words_1_3[4];
         {
             const int4* _ivptr_13 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_row_1_3 * 32 + ((ld_ch ^ ld_row_1_3 % 8) << 2));
             int4 _ivld_13;
@@ -538,7 +538,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(s_red_addr + (unsigned int)(own_byte + 3072)), "f"(acc_v[24]), "f"(acc_v[25]), "f"(acc_v[26]), "f"(acc_v[27]));
         asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(s_red_addr + (unsigned int)(own_byte + 3584)), "f"(acc_v[28]), "f"(acc_v[29]), "f"(acc_v[30]), "f"(acc_v[31]));
         __syncthreads();
-        float part_1_0[4];
+        alignas(8) float part_1_0[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_0[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)partner_byte));
@@ -546,7 +546,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[1] = acc_v[1] + part_1_0[1];
         acc_v[2] = acc_v[2] + part_1_0[2];
         acc_v[3] = acc_v[3] + part_1_0[3];
-        float part_1_1[4];
+        alignas(8) float part_1_1[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_1[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)(partner_byte + 512)));
@@ -554,7 +554,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[5] = acc_v[5] + part_1_1[1];
         acc_v[6] = acc_v[6] + part_1_1[2];
         acc_v[7] = acc_v[7] + part_1_1[3];
-        float part_1_2[4];
+        alignas(8) float part_1_2[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_2[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)(partner_byte + 1024)));
@@ -562,7 +562,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[9] = acc_v[9] + part_1_2[1];
         acc_v[10] = acc_v[10] + part_1_2[2];
         acc_v[11] = acc_v[11] + part_1_2[3];
-        float part_1_3[4];
+        alignas(8) float part_1_3[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_3[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)(partner_byte + 1536)));
@@ -570,7 +570,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[13] = acc_v[13] + part_1_3[1];
         acc_v[14] = acc_v[14] + part_1_3[2];
         acc_v[15] = acc_v[15] + part_1_3[3];
-        float part_1_4[4];
+        alignas(8) float part_1_4[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_4[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_4[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_4[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)(partner_byte + 2048)));
@@ -578,7 +578,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[17] = acc_v[17] + part_1_4[1];
         acc_v[18] = acc_v[18] + part_1_4[2];
         acc_v[19] = acc_v[19] + part_1_4[3];
-        float part_1_5[4];
+        alignas(8) float part_1_5[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_5[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_5[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_5[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)(partner_byte + 2560)));
@@ -586,7 +586,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[21] = acc_v[21] + part_1_5[1];
         acc_v[22] = acc_v[22] + part_1_5[2];
         acc_v[23] = acc_v[23] + part_1_5[3];
-        float part_1_6[4];
+        alignas(8) float part_1_6[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_6[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_6[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_6[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)(partner_byte + 3072)));
@@ -594,7 +594,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[25] = acc_v[25] + part_1_6[1];
         acc_v[26] = acc_v[26] + part_1_6[2];
         acc_v[27] = acc_v[27] + part_1_6[3];
-        float part_1_7[4];
+        alignas(8) float part_1_7[4];
         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
             : "=r"(*reinterpret_cast<uint32_t*>(&part_1_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_7[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_7[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&part_1_7[(0) + 3]))
             : "r"(s_red_addr + (unsigned int)(partner_byte + 3584)));
@@ -602,7 +602,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
         acc_v[29] = acc_v[29] + part_1_7[1];
         acc_v[30] = acc_v[30] + part_1_7[2];
         acc_v[31] = acc_v[31] + part_1_7[3];
-        float dvn[4];
+        alignas(8) float dvn[4];
         #pragma unroll
         for (int tb = 0; tb < 4; tb++) {
             asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
@@ -756,7 +756,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
             __syncwarp();
             int ld_half = lane_0 % 2;
             int ld_tok_1_0 = lane_0 / 2;
-            int words_0[4];
+            alignas(8) int words_0[4];
             {
                 const int4* _ivptr_27 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_tok_1_0 * 8 + ((ld_half ^ ld_tok_1_0 >> 2 & 1) << 2));
                 int4 _ivld_27;
@@ -773,7 +773,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
                 }
             }
             int ld_tok_1_1 = 16 + lane_0 / 2;
-            int words_2[4];
+            alignas(8) int words_2[4];
             {
                 const int4* _ivptr_28 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_tok_1_1 * 8 + ((ld_half ^ ld_tok_1_1 >> 2 & 1) << 2));
                 int4 _ivld_28;
@@ -790,7 +790,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
                 }
             }
             int ld_tok_1_2 = 32 + lane_0 / 2;
-            int words_3[4];
+            alignas(8) int words_3[4];
             {
                 const int4* _ivptr_29 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_tok_1_2 * 8 + ((ld_half ^ ld_tok_1_2 >> 2 & 1) << 2));
                 int4 _ivld_29;
@@ -807,7 +807,7 @@ kernel_cake_gdn_train_28c18652c2a7fb6dda9d(__nv_bfloat16* __restrict__ qn, __nv_
                 }
             }
             int ld_tok_1_3 = 48 + lane_0 / 2;
-            int words_4[4];
+            alignas(8) int words_4[4];
             {
                 const int4* _ivptr_30 = reinterpret_cast<const int4*>(reinterpret_cast<int*>(s_stage) + stage_u32_base + ld_tok_1_3 * 8 + ((ld_half ^ ld_tok_1_3 >> 2 & 1) << 2));
                 int4 _ivld_30;

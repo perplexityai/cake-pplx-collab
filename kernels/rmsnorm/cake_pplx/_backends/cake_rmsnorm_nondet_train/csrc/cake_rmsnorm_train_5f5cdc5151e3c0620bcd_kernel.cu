@@ -87,7 +87,7 @@ kernel_cake_rmsnorm_train_5f5cdc5151e3c0620bcd(float* __restrict__ partial, floa
     int rsub = tid / 8;
     int cg = tid - rsub * 8;
     int col = s * 32 + cg * 4;
-    float a[4];
+    alignas(8) float a[4];
     #pragma unroll
     for (int e = 0; e < 4; e++) {
         a[e] = 0.0f;
@@ -132,7 +132,7 @@ kernel_cake_rmsnorm_train_5f5cdc5151e3c0620bcd(float* __restrict__ partial, floa
         }
         asm volatile("cp.async.commit_group;");
         asm volatile("cp.async.wait_group 1;");
-        unsigned int pw[32];
+        alignas(8) unsigned int pw[32];
         #pragma unroll
         for (int d_2 = 0; d_2 < 8; d_2++) {
             #pragma unroll
@@ -165,7 +165,7 @@ kernel_cake_rmsnorm_train_5f5cdc5151e3c0620bcd(float* __restrict__ partial, floa
     asm volatile("cp.async.wait_group 0;");
     int last = n_waves - 1;
     unsigned int buf_l = (unsigned int)(last & 1) * 49152;
-    unsigned int pw_1[32];
+    alignas(8) unsigned int pw_1[32];
     #pragma unroll
     for (int d_4 = 0; d_4 < 8; d_4++) {
         #pragma unroll
@@ -202,7 +202,7 @@ kernel_cake_rmsnorm_train_5f5cdc5151e3c0620bcd(float* __restrict__ partial, floa
     if (tid < 64) {
         int gi = tid / 8;
         int lane_1 = tid - gi * 8;
-        float o[4];
+        alignas(8) float o[4];
         #pragma unroll
         for (int e_4 = 0; e_4 < 4; e_4++) {
             o[e_4] = 0.0f;
@@ -222,7 +222,7 @@ kernel_cake_rmsnorm_train_5f5cdc5151e3c0620bcd(float* __restrict__ partial, floa
     }
     __syncthreads();
     if (tid < 8) {
-        float o2[4];
+        alignas(8) float o2[4];
         #pragma unroll
         for (int e_7 = 0; e_7 < 4; e_7++) {
             o2[e_7] = 0.0f;

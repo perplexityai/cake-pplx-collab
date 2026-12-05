@@ -350,6 +350,12 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "library": "cake_dsa_indexer_det_topk_3c6dc460295ddf3c44de",
         "arches": ["sm_100a", "sm_103a"],
     },
+    "cake_dsa_indexer_det_topk_3dc78c49eb19b7acd038": {
+        "role": "scan",
+        "library": "cake_dsa_indexer_det_topk_3dc78c49eb19b7acd038",
+        "arches": ["sm_107a"],
+        "ticket_arg_arches": ["sm_107a"],
+    },
     "cake_dsa_indexer_det_topk_401fb46fc3a69d791fdd": {
         "role": "scan",
         "library": "cake_dsa_indexer_det_topk_401fb46fc3a69d791fdd",
@@ -514,11 +520,6 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "library": "cake_dsa_indexer_det_topk_69d2d7c68ccceb095540",
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
-    "cake_dsa_indexer_det_topk_6b45fb65871a9150ff10": {
-        "role": "scan",
-        "library": "cake_dsa_indexer_det_topk_6b45fb65871a9150ff10",
-        "arches": ["sm_107a"],
-    },
     "cake_dsa_indexer_det_topk_7182498450255eae7083": {
         "role": "scan",
         "library": "cake_dsa_indexer_det_topk_7182498450255eae7083",
@@ -534,6 +535,12 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "role": "scan",
         "library": "cake_dsa_indexer_det_topk_72ce45872a80b0b4efb0",
         "arches": ["sm_103a"],
+    },
+    "cake_dsa_indexer_det_topk_748051b7b709026ba4ad": {
+        "role": "scan",
+        "library": "cake_dsa_indexer_det_topk_748051b7b709026ba4ad",
+        "arches": ["sm_107a"],
+        "ticket_arg_arches": ["sm_107a"],
     },
     "cake_dsa_indexer_det_topk_74f132250e5e565dfcc9": {
         "role": "scan",
@@ -605,6 +612,12 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "library": "cake_dsa_indexer_det_topk_8a91a587122e3032ace6",
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
     },
+    "cake_dsa_indexer_det_topk_8bc35174a7bfb99215bb": {
+        "role": "scan",
+        "library": "cake_dsa_indexer_det_topk_8bc35174a7bfb99215bb",
+        "arches": ["sm_107a"],
+        "ticket_arg_arches": ["sm_107a"],
+    },
     "cake_dsa_indexer_det_topk_8ee243151e2cdfa34d1a": {
         "role": "scan",
         "library": "cake_dsa_indexer_det_topk_8ee243151e2cdfa34d1a",
@@ -624,11 +637,6 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "role": "scan",
         "library": "cake_dsa_indexer_det_topk_90c88df0fd82d4908fca",
         "arches": ["sm_100a", "sm_103a"],
-    },
-    "cake_dsa_indexer_det_topk_9247bed3f608806ad0ae": {
-        "role": "scan",
-        "library": "cake_dsa_indexer_det_topk_9247bed3f608806ad0ae",
-        "arches": ["sm_107a"],
     },
     "cake_dsa_indexer_det_topk_925f0237326fb52b0f94": {
         "role": "scan",
@@ -764,11 +772,6 @@ PROGRAMS: dict[str, dict[str, Any]] = {
         "role": "merge",
         "library": "cake_dsa_indexer_det_topk_b8440d1d1d54917a47d7",
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
-    },
-    "cake_dsa_indexer_det_topk_bacae64bc8920dd8578b": {
-        "role": "scan",
-        "library": "cake_dsa_indexer_det_topk_bacae64bc8920dd8578b",
-        "arches": ["sm_107a"],
     },
     "cake_dsa_indexer_det_topk_bbc99b799b2c58f8401f": {
         "role": "finalize_rank",
@@ -1121,10 +1124,10 @@ PROGRAM_KEYS: dict[str, dict[str, str]] = {
         "scan:l6:u1:s0:f0": "cake_dsa_indexer_det_topk_d188e52d69dea931ebd1",
         "scan:l6:u1:s0:f0:lsf": "cake_dsa_indexer_det_topk_b37a3ff7b23dd88b939b",
         "scan:l6:u1:s0:f1": "cake_dsa_indexer_det_topk_7182498450255eae7083",
-        "scan:l6:u1:s0:f1:fp8": "cake_dsa_indexer_det_topk_bacae64bc8920dd8578b",
+        "scan:l6:u1:s0:f1:fp8": "cake_dsa_indexer_det_topk_748051b7b709026ba4ad",
         "scan:l6:u1:s0:f1:lsf": "cake_dsa_indexer_det_topk_c1e4796dfe29082d8e2a",
         "scan:l6:u1:s1:f1": "cake_dsa_indexer_det_topk_47acefcdee217bade960",
-        "scan:l6:u1:s1:f1:fp8": "cake_dsa_indexer_det_topk_9247bed3f608806ad0ae",
+        "scan:l6:u1:s1:f1:fp8": "cake_dsa_indexer_det_topk_3dc78c49eb19b7acd038",
         "scan:narrow:u1:s0:f0": "cake_dsa_indexer_det_topk_23a4ebeaa3ba23c23c80",
         "scan:narrow:u1:s0:f1": "cake_dsa_indexer_det_topk_af8d290aa9010d180ed0",
         "scan:narrow:u1:s1:f1": "cake_dsa_indexer_det_topk_506cb2b2c57f0a514cde",
@@ -1149,7 +1152,7 @@ PROGRAM_KEYS: dict[str, dict[str, str]] = {
         "scan:wide:u1:s1:f0": "cake_dsa_indexer_det_topk_99af5257f5e28006f79e",
         "scan:wide:u1:s1:f1": "cake_dsa_indexer_det_topk_e7860bf225417a2a3b51",
         "scan:wide:u2:s0:f0": "cake_dsa_indexer_det_topk_afa89b4033e466d158b1",
-        "scan:wide:u2:s0:f1:fp8": "cake_dsa_indexer_det_topk_6b45fb65871a9150ff10",
+        "scan:wide:u2:s0:f1:fp8": "cake_dsa_indexer_det_topk_8bc35174a7bfb99215bb",
         "scan_blocks:l6:u1:s0:f0": "cake_dsa_indexer_det_topk_9b6929cb41e53b03405e",
         "scan_blocks:l6:u1:s0:f1": "cake_dsa_indexer_det_topk_1f8eb9d4d3f2182ccf65",
         "scan_blocks:narrow:u1:s0:f0": "cake_dsa_indexer_det_topk_b2d2fd854557b61ac766",
@@ -1450,9 +1453,12 @@ POLICY: dict[str, dict[str, Any]] = {
 }
 # The FP8 input form's dispatch record of an architecture is its ``POLICY``
 # record with these fields replaced (``cake_policy.fp8_policy_record``); each
-# names its own ``static_scan_kinds``: on sm_107a every FP8 scan program keeps
-# the static unit enumeration.  sm_107a keeps no split-fit rule until the FP8
-# split programs are measured under one.  On sm_100a and sm_103a the FP8 wide
+# names its own ``static_scan_kinds``: on sm_107a the FP8 narrow and split
+# programs keep the static unit enumeration, while the FP8 l6, l6 snake and
+# wide programs draw their units from their ``TicketWord`` block, so a call
+# slows with the SMs another stream holds rather than by a whole second wave.
+# sm_107a keeps no split-fit rule until the FP8 split programs are measured
+# under one.  On sm_100a and sm_103a the FP8 wide
 # program decides by waves of the persistent grid (wide_wave_rule): it takes a
 # call from the narrow unit when the narrow units need at least 1.7 times its
 # waves, and from the three-warpgroup unit when those need at least 1.3
@@ -1482,9 +1488,8 @@ POLICY: dict[str, dict[str, Any]] = {
 # split rule becomes.  The sm_107a FP8 record keeps no sampling class or
 # long-unit rule (sample_class_rule, sample_long_rule): the BF16 record's
 # sampling rules were measured on the BF16 ticket programs.  Nor does it run a
-# longest-first copy (lsf_programs False): its FP8 programs keep the static unit
-# enumeration, which draws no tickets to order, while the BF16 record runs the
-# :lsf copies of its l6 ticket programs.
+# longest-first copy (lsf_programs False): none of its FP8 programs has one,
+# while the BF16 record runs the :lsf copies of its l6 ticket programs.
 POLICY_FP8: dict[str, dict[str, Any]] = {
     "sm_100a": {
         "static_scan_kinds": [],
@@ -1532,7 +1537,7 @@ POLICY_FP8: dict[str, dict[str, Any]] = {
         "snake_l6_fallback_waves": None,
     },
     "sm_107a": {
-        "static_scan_kinds": ["l6", "narrow", "split_narrow", "wide"],
+        "static_scan_kinds": ["narrow", "split_narrow"],
         "sample_class_rule": None,
         "sample_long_rule": None,
         "lsf_programs": False,

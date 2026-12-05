@@ -331,11 +331,11 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         int nrow = 2 * ni + nhl;
                         float nrs = s_gt[p_off + 72 + 384 + nrow];
                         float2 nrs2 = make_float2(nrs, nrs);
-                        unsigned int nw[4];
+                        alignas(8) unsigned int nw[4];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&nw[0])), "=r"(*reinterpret_cast<uint32_t*>(&nw[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&nw[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&nw[(0) + 3]))
                             : "r"(nsb + (unsigned int)(ni * 256 + ((nch ^ nrow % 8) << 4))));
-                        float nf[8];
+                        alignas(8) float nf[8];
                         float2 _f32x2_mul_a_0 = make_float2(__uint_as_float(nw[0] << 16), __uint_as_float(nw[0] & 4294901760u));
                         float2 np2_0;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&np2_0) : "l"(*(const unsigned long long*)&_f32x2_mul_a_0), "l"(*(const unsigned long long*)&nrs2));
@@ -356,7 +356,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&np2_3) : "l"(*(const unsigned long long*)&_f32x2_mul_a_3), "l"(*(const unsigned long long*)&nrs2));
                         nf[6] = np2_3.x;
                         nf[7] = np2_3.y;
-                        unsigned int npk[4];
+                        alignas(8) unsigned int npk[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(nf[_lp*2 + 0], nf[_lp*2+1 + 0]));
@@ -379,11 +379,11 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         int nrow_1 = 2 * ni_1 + nhl_1;
                         float nrs_1 = s_gt[p_off + nrow_1];
                         float2 nrs2_1 = make_float2(nrs_1, nrs_1);
-                        unsigned int nw_1[4];
+                        alignas(8) unsigned int nw_1[4];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&nw_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&nw_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&nw_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&nw_1[(0) + 3]))
                             : "r"(nsb_1 + (unsigned int)(ni_1 * 256 + ((nch_1 ^ nrow_1 % 8) << 4))));
-                        float nf_1[8];
+                        alignas(8) float nf_1[8];
                         float2 _f32x2_mul_a_4 = make_float2(__uint_as_float(nw_1[0] << 16), __uint_as_float(nw_1[0] & 4294901760u));
                         float2 np2_4;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&np2_4) : "l"(*(const unsigned long long*)&_f32x2_mul_a_4), "l"(*(const unsigned long long*)&nrs2_1));
@@ -404,7 +404,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&np2_7) : "l"(*(const unsigned long long*)&_f32x2_mul_a_7), "l"(*(const unsigned long long*)&nrs2_1));
                         nf_1[6] = np2_7.x;
                         nf_1[7] = np2_7.y;
-                        unsigned int npk_1[4];
+                        alignas(8) unsigned int npk_1[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(nf_1[_lp*2 + 0], nf_1[_lp*2+1 + 0]));
@@ -422,7 +422,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                 float bd_br = s_gt[hb + 320 + b_row];
                 float bd_fl = s_gt[p_off + 64 + hgrp];
                 if (0 <= pw) {
-                    float gv_0[32];
+                    alignas(8) float gv_0[32];
                     if (it % 2 == 0) {
                         asm volatile(
                             "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -443,96 +443,96 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float rf0_0 = bd_br * _exp2_8;
                             float _exp2_9 = approx_exp2(bd_gi - s_gt[hb + 31]);
                             float rf1_0 = bd_br * _exp2_9;
-                            float c4_0[4];
+                            alignas(8) float c4_0[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_0[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256) * 4)));
-                            float l4_0[4];
+                            alignas(8) float l4_0[4];
                             l4_0[0] = rf0_0 * c4_0[0] * gv_0[0];
                             l4_0[1] = rf0_0 * c4_0[1] * gv_0[1];
                             l4_0[2] = rf0_0 * c4_0[2] * gv_0[2];
                             l4_0[3] = rf0_0 * c4_0[3] * gv_0[3];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)(b_row * 68 * 4)), "f"(l4_0[0]), "f"(l4_0[1]), "f"(l4_0[2]), "f"(l4_0[3]) : "memory");
-                            float c4_1[4];
+                            alignas(8) float c4_1[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_1[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 4) * 4)));
-                            float l4_1[4];
+                            alignas(8) float l4_1[4];
                             l4_1[0] = rf0_0 * c4_1[0] * gv_0[4];
                             l4_1[1] = rf0_0 * c4_1[1] * gv_0[5];
                             l4_1[2] = rf0_0 * c4_1[2] * gv_0[6];
                             l4_1[3] = rf0_0 * c4_1[3] * gv_0[7];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 4) * 4)), "f"(l4_1[0]), "f"(l4_1[1]), "f"(l4_1[2]), "f"(l4_1[3]) : "memory");
-                            float c4_2[4];
+                            alignas(8) float c4_2[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_2[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 8) * 4)));
-                            float l4_2[4];
+                            alignas(8) float l4_2[4];
                             l4_2[0] = rf0_0 * c4_2[0] * gv_0[8];
                             l4_2[1] = rf0_0 * c4_2[1] * gv_0[9];
                             l4_2[2] = rf0_0 * c4_2[2] * gv_0[10];
                             l4_2[3] = rf0_0 * c4_2[3] * gv_0[11];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 8) * 4)), "f"(l4_2[0]), "f"(l4_2[1]), "f"(l4_2[2]), "f"(l4_2[3]) : "memory");
-                            float c4_3[4];
+                            alignas(8) float c4_3[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_3[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 12) * 4)));
-                            float l4_3[4];
+                            alignas(8) float l4_3[4];
                             l4_3[0] = rf0_0 * c4_3[0] * gv_0[12];
                             l4_3[1] = rf0_0 * c4_3[1] * gv_0[13];
                             l4_3[2] = rf0_0 * c4_3[2] * gv_0[14];
                             l4_3[3] = rf0_0 * c4_3[3] * gv_0[15];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 12) * 4)), "f"(l4_3[0]), "f"(l4_3[1]), "f"(l4_3[2]), "f"(l4_3[3]) : "memory");
-                            float c4_4[4];
+                            alignas(8) float c4_4[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_4[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_4[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_4[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 16) * 4)));
-                            float l4_4[4];
+                            alignas(8) float l4_4[4];
                             l4_4[0] = rf1_0 * c4_4[0] * gv_0[16];
                             l4_4[1] = rf1_0 * c4_4[1] * gv_0[17];
                             l4_4[2] = rf1_0 * c4_4[2] * gv_0[18];
                             l4_4[3] = rf1_0 * c4_4[3] * gv_0[19];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 16) * 4)), "f"(l4_4[0]), "f"(l4_4[1]), "f"(l4_4[2]), "f"(l4_4[3]) : "memory");
-                            float c4_5[4];
+                            alignas(8) float c4_5[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_5[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_5[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_5[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 20) * 4)));
-                            float l4_5[4];
+                            alignas(8) float l4_5[4];
                             l4_5[0] = rf1_0 * c4_5[0] * gv_0[20];
                             l4_5[1] = rf1_0 * c4_5[1] * gv_0[21];
                             l4_5[2] = rf1_0 * c4_5[2] * gv_0[22];
                             l4_5[3] = rf1_0 * c4_5[3] * gv_0[23];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 20) * 4)), "f"(l4_5[0]), "f"(l4_5[1]), "f"(l4_5[2]), "f"(l4_5[3]) : "memory");
-                            float c4_6[4];
+                            alignas(8) float c4_6[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_6[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_6[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_6[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 24) * 4)));
-                            float l4_6[4];
+                            alignas(8) float l4_6[4];
                             l4_6[0] = rf1_0 * c4_6[0] * gv_0[24];
                             l4_6[1] = rf1_0 * c4_6[1] * gv_0[25];
                             l4_6[2] = rf1_0 * c4_6[2] * gv_0[26];
                             l4_6[3] = rf1_0 * c4_6[3] * gv_0[27];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 24) * 4)), "f"(l4_6[0]), "f"(l4_6[1]), "f"(l4_6[2]), "f"(l4_6[3]) : "memory");
-                            float c4_7[4];
+                            alignas(8) float c4_7[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_7[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_7[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_7[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 28) * 4)));
-                            float l4_7[4];
+                            alignas(8) float l4_7[4];
                             l4_7[0] = rf1_0 * c4_7[0] * gv_0[28];
                             l4_7[1] = rf1_0 * c4_7[1] * gv_0[29];
                             l4_7[2] = rf1_0 * c4_7[2] * gv_0[30];
                             l4_7[3] = rf1_0 * c4_7[3] * gv_0[31];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 28) * 4)), "f"(l4_7[0]), "f"(l4_7[1]), "f"(l4_7[2]), "f"(l4_7[3]) : "memory");
                         } else {
-                            float g4_0[4];
-                            float r4_0[4];
+                            alignas(8) float g4_0[4];
+                            alignas(8) float r4_0[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_0[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)(hb * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_0[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)(p_off * 4)));
-                            float l4_8[4];
+                            alignas(8) float l4_8[4];
                             float _exp2_10 = approx_exp2(bd_gi - g4_0[0]);
                             l4_8[0] = bd_br * r4_0[0] * _exp2_10 * gv_0[0];
                             float _exp2_11 = approx_exp2(bd_gi - g4_0[1]);
@@ -542,15 +542,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_13 = approx_exp2(bd_gi - g4_0[3]);
                             l4_8[3] = bd_br * r4_0[3] * _exp2_13 * gv_0[3];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)(b_row * 68 * 4)), "f"(l4_8[0]), "f"(l4_8[1]), "f"(l4_8[2]), "f"(l4_8[3]) : "memory");
-                            float g4_1[4];
-                            float r4_1[4];
+                            alignas(8) float g4_1[4];
+                            alignas(8) float r4_1[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_1[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 4) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_1[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 4) * 4)));
-                            float l4_9[4];
+                            alignas(8) float l4_9[4];
                             float _exp2_14 = approx_exp2(bd_gi - g4_1[0]);
                             l4_9[0] = bd_br * r4_1[0] * _exp2_14 * gv_0[4];
                             float _exp2_15 = approx_exp2(bd_gi - g4_1[1]);
@@ -560,15 +560,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_17 = approx_exp2(bd_gi - g4_1[3]);
                             l4_9[3] = bd_br * r4_1[3] * _exp2_17 * gv_0[7];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 4) * 4)), "f"(l4_9[0]), "f"(l4_9[1]), "f"(l4_9[2]), "f"(l4_9[3]) : "memory");
-                            float g4_2[4];
-                            float r4_2[4];
+                            alignas(8) float g4_2[4];
+                            alignas(8) float r4_2[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_2[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 8) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_2[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 8) * 4)));
-                            float l4_10[4];
+                            alignas(8) float l4_10[4];
                             float _exp2_18 = approx_exp2(bd_gi - g4_2[0]);
                             l4_10[0] = bd_br * r4_2[0] * _exp2_18 * gv_0[8];
                             float _exp2_19 = approx_exp2(bd_gi - g4_2[1]);
@@ -578,15 +578,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_21 = approx_exp2(bd_gi - g4_2[3]);
                             l4_10[3] = bd_br * r4_2[3] * _exp2_21 * gv_0[11];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 8) * 4)), "f"(l4_10[0]), "f"(l4_10[1]), "f"(l4_10[2]), "f"(l4_10[3]) : "memory");
-                            float g4_3[4];
-                            float r4_3[4];
+                            alignas(8) float g4_3[4];
+                            alignas(8) float r4_3[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_3[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 12) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_3[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 12) * 4)));
-                            float l4_11[4];
+                            alignas(8) float l4_11[4];
                             float _exp2_22 = approx_exp2(bd_gi - g4_3[0]);
                             l4_11[0] = bd_br * r4_3[0] * _exp2_22 * gv_0[12];
                             float _exp2_23 = approx_exp2(bd_gi - g4_3[1]);
@@ -596,15 +596,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_25 = approx_exp2(bd_gi - g4_3[3]);
                             l4_11[3] = bd_br * r4_3[3] * _exp2_25 * gv_0[15];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 12) * 4)), "f"(l4_11[0]), "f"(l4_11[1]), "f"(l4_11[2]), "f"(l4_11[3]) : "memory");
-                            float g4_4[4];
-                            float r4_4[4];
+                            alignas(8) float g4_4[4];
+                            alignas(8) float r4_4[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_4[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_4[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_4[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 16) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_4[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_4[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_4[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 16) * 4)));
-                            float l4_12[4];
+                            alignas(8) float l4_12[4];
                             float _exp2_26 = approx_exp2(bd_gi - g4_4[0]);
                             l4_12[0] = bd_br * r4_4[0] * _exp2_26 * gv_0[16];
                             float _exp2_27 = approx_exp2(bd_gi - g4_4[1]);
@@ -614,15 +614,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_29 = approx_exp2(bd_gi - g4_4[3]);
                             l4_12[3] = bd_br * r4_4[3] * _exp2_29 * gv_0[19];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 16) * 4)), "f"(l4_12[0]), "f"(l4_12[1]), "f"(l4_12[2]), "f"(l4_12[3]) : "memory");
-                            float g4_5[4];
-                            float r4_5[4];
+                            alignas(8) float g4_5[4];
+                            alignas(8) float r4_5[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_5[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_5[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_5[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 20) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_5[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_5[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_5[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 20) * 4)));
-                            float l4_13[4];
+                            alignas(8) float l4_13[4];
                             float _exp2_30 = approx_exp2(bd_gi - g4_5[0]);
                             l4_13[0] = bd_br * r4_5[0] * _exp2_30 * gv_0[20];
                             float _exp2_31 = approx_exp2(bd_gi - g4_5[1]);
@@ -632,15 +632,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_33 = approx_exp2(bd_gi - g4_5[3]);
                             l4_13[3] = bd_br * r4_5[3] * _exp2_33 * gv_0[23];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 20) * 4)), "f"(l4_13[0]), "f"(l4_13[1]), "f"(l4_13[2]), "f"(l4_13[3]) : "memory");
-                            float g4_6[4];
-                            float r4_6[4];
+                            alignas(8) float g4_6[4];
+                            alignas(8) float r4_6[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_6[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_6[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_6[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 24) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_6[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_6[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_6[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 24) * 4)));
-                            float l4_14[4];
+                            alignas(8) float l4_14[4];
                             float _exp2_34 = approx_exp2(bd_gi - g4_6[0]);
                             l4_14[0] = bd_br * r4_6[0] * _exp2_34 * gv_0[24];
                             float _exp2_35 = approx_exp2(bd_gi - g4_6[1]);
@@ -650,15 +650,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_37 = approx_exp2(bd_gi - g4_6[3]);
                             l4_14[3] = bd_br * r4_6[3] * _exp2_37 * gv_0[27];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 24) * 4)), "f"(l4_14[0]), "f"(l4_14[1]), "f"(l4_14[2]), "f"(l4_14[3]) : "memory");
-                            float g4_7[4];
-                            float r4_7[4];
+                            alignas(8) float g4_7[4];
+                            alignas(8) float r4_7[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_7[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_7[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_7[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 28) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_7[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_7[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_7[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 28) * 4)));
-                            float l4_15[4];
+                            alignas(8) float l4_15[4];
                             float _exp2_38 = approx_exp2(bd_gi - g4_7[0]);
                             l4_15[0] = bd_br * r4_7[0] * _exp2_38 * gv_0[28];
                             float _exp2_39 = approx_exp2(bd_gi - g4_7[1]);
@@ -672,7 +672,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                 }
                 if (1 <= pw) {
-                    float gv_1[32];
+                    alignas(8) float gv_1[32];
                     if (it % 2 == 0) {
                         asm volatile(
                             "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -693,96 +693,96 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float rf0_1 = bd_br * _exp2_42;
                             float _exp2_43 = approx_exp2(bd_gi - s_gt[hb + 32 + 31]);
                             float rf1_1 = bd_br * _exp2_43;
-                            float c4_8[4];
+                            alignas(8) float c4_8[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_8[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_8[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_8[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_8[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32) * 4)));
-                            float l4_16[4];
+                            alignas(8) float l4_16[4];
                             l4_16[0] = rf0_1 * c4_8[0] * gv_1[0];
                             l4_16[1] = rf0_1 * c4_8[1] * gv_1[1];
                             l4_16[2] = rf0_1 * c4_8[2] * gv_1[2];
                             l4_16[3] = rf0_1 * c4_8[3] * gv_1[3];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 32) * 4)), "f"(l4_16[0]), "f"(l4_16[1]), "f"(l4_16[2]), "f"(l4_16[3]) : "memory");
-                            float c4_9[4];
+                            alignas(8) float c4_9[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_9[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_9[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_9[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_9[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32 + 4) * 4)));
-                            float l4_17[4];
+                            alignas(8) float l4_17[4];
                             l4_17[0] = rf0_1 * c4_9[0] * gv_1[4];
                             l4_17[1] = rf0_1 * c4_9[1] * gv_1[5];
                             l4_17[2] = rf0_1 * c4_9[2] * gv_1[6];
                             l4_17[3] = rf0_1 * c4_9[3] * gv_1[7];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 36) * 4)), "f"(l4_17[0]), "f"(l4_17[1]), "f"(l4_17[2]), "f"(l4_17[3]) : "memory");
-                            float c4_10[4];
+                            alignas(8) float c4_10[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_10[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_10[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_10[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_10[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32 + 8) * 4)));
-                            float l4_18[4];
+                            alignas(8) float l4_18[4];
                             l4_18[0] = rf0_1 * c4_10[0] * gv_1[8];
                             l4_18[1] = rf0_1 * c4_10[1] * gv_1[9];
                             l4_18[2] = rf0_1 * c4_10[2] * gv_1[10];
                             l4_18[3] = rf0_1 * c4_10[3] * gv_1[11];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 40) * 4)), "f"(l4_18[0]), "f"(l4_18[1]), "f"(l4_18[2]), "f"(l4_18[3]) : "memory");
-                            float c4_11[4];
+                            alignas(8) float c4_11[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_11[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_11[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_11[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_11[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32 + 12) * 4)));
-                            float l4_19[4];
+                            alignas(8) float l4_19[4];
                             l4_19[0] = rf0_1 * c4_11[0] * gv_1[12];
                             l4_19[1] = rf0_1 * c4_11[1] * gv_1[13];
                             l4_19[2] = rf0_1 * c4_11[2] * gv_1[14];
                             l4_19[3] = rf0_1 * c4_11[3] * gv_1[15];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 44) * 4)), "f"(l4_19[0]), "f"(l4_19[1]), "f"(l4_19[2]), "f"(l4_19[3]) : "memory");
-                            float c4_12[4];
+                            alignas(8) float c4_12[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_12[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_12[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_12[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_12[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32 + 16) * 4)));
-                            float l4_20[4];
+                            alignas(8) float l4_20[4];
                             l4_20[0] = rf1_1 * c4_12[0] * gv_1[16];
                             l4_20[1] = rf1_1 * c4_12[1] * gv_1[17];
                             l4_20[2] = rf1_1 * c4_12[2] * gv_1[18];
                             l4_20[3] = rf1_1 * c4_12[3] * gv_1[19];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 48) * 4)), "f"(l4_20[0]), "f"(l4_20[1]), "f"(l4_20[2]), "f"(l4_20[3]) : "memory");
-                            float c4_13[4];
+                            alignas(8) float c4_13[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_13[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_13[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_13[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_13[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32 + 20) * 4)));
-                            float l4_21[4];
+                            alignas(8) float l4_21[4];
                             l4_21[0] = rf1_1 * c4_13[0] * gv_1[20];
                             l4_21[1] = rf1_1 * c4_13[1] * gv_1[21];
                             l4_21[2] = rf1_1 * c4_13[2] * gv_1[22];
                             l4_21[3] = rf1_1 * c4_13[3] * gv_1[23];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 52) * 4)), "f"(l4_21[0]), "f"(l4_21[1]), "f"(l4_21[2]), "f"(l4_21[3]) : "memory");
-                            float c4_14[4];
+                            alignas(8) float c4_14[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_14[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_14[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_14[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_14[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32 + 24) * 4)));
-                            float l4_22[4];
+                            alignas(8) float l4_22[4];
                             l4_22[0] = rf1_1 * c4_14[0] * gv_1[24];
                             l4_22[1] = rf1_1 * c4_14[1] * gv_1[25];
                             l4_22[2] = rf1_1 * c4_14[2] * gv_1[26];
                             l4_22[3] = rf1_1 * c4_14[3] * gv_1[27];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 56) * 4)), "f"(l4_22[0]), "f"(l4_22[1]), "f"(l4_22[2]), "f"(l4_22[3]) : "memory");
-                            float c4_15[4];
+                            alignas(8) float c4_15[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&c4_15[0])), "=r"(*reinterpret_cast<uint32_t*>(&c4_15[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&c4_15[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&c4_15[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 256 + 32 + 28) * 4)));
-                            float l4_23[4];
+                            alignas(8) float l4_23[4];
                             l4_23[0] = rf1_1 * c4_15[0] * gv_1[28];
                             l4_23[1] = rf1_1 * c4_15[1] * gv_1[29];
                             l4_23[2] = rf1_1 * c4_15[2] * gv_1[30];
                             l4_23[3] = rf1_1 * c4_15[3] * gv_1[31];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 60) * 4)), "f"(l4_23[0]), "f"(l4_23[1]), "f"(l4_23[2]), "f"(l4_23[3]) : "memory");
                         } else {
-                            float g4_8[4];
-                            float r4_8[4];
+                            alignas(8) float g4_8[4];
+                            alignas(8) float r4_8[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_8[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_8[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_8[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_8[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_8[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_8[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_8[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_8[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32) * 4)));
-                            float l4_24[4];
+                            alignas(8) float l4_24[4];
                             float _exp2_44 = approx_exp2(bd_gi - g4_8[0]);
                             l4_24[0] = bd_br * r4_8[0] * _exp2_44 * gv_1[0];
                             float _exp2_45 = approx_exp2(bd_gi - g4_8[1]);
@@ -792,15 +792,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_47 = approx_exp2(bd_gi - g4_8[3]);
                             l4_24[3] = bd_br * r4_8[3] * _exp2_47 * gv_1[3];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 32) * 4)), "f"(l4_24[0]), "f"(l4_24[1]), "f"(l4_24[2]), "f"(l4_24[3]) : "memory");
-                            float g4_9[4];
-                            float r4_9[4];
+                            alignas(8) float g4_9[4];
+                            alignas(8) float r4_9[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_9[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_9[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_9[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_9[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32 + 4) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_9[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_9[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_9[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_9[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32 + 4) * 4)));
-                            float l4_25[4];
+                            alignas(8) float l4_25[4];
                             float _exp2_48 = approx_exp2(bd_gi - g4_9[0]);
                             l4_25[0] = bd_br * r4_9[0] * _exp2_48 * gv_1[4];
                             float _exp2_49 = approx_exp2(bd_gi - g4_9[1]);
@@ -810,15 +810,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_51 = approx_exp2(bd_gi - g4_9[3]);
                             l4_25[3] = bd_br * r4_9[3] * _exp2_51 * gv_1[7];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 36) * 4)), "f"(l4_25[0]), "f"(l4_25[1]), "f"(l4_25[2]), "f"(l4_25[3]) : "memory");
-                            float g4_10[4];
-                            float r4_10[4];
+                            alignas(8) float g4_10[4];
+                            alignas(8) float r4_10[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_10[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_10[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_10[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_10[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32 + 8) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_10[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_10[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_10[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_10[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32 + 8) * 4)));
-                            float l4_26[4];
+                            alignas(8) float l4_26[4];
                             float _exp2_52 = approx_exp2(bd_gi - g4_10[0]);
                             l4_26[0] = bd_br * r4_10[0] * _exp2_52 * gv_1[8];
                             float _exp2_53 = approx_exp2(bd_gi - g4_10[1]);
@@ -828,15 +828,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_55 = approx_exp2(bd_gi - g4_10[3]);
                             l4_26[3] = bd_br * r4_10[3] * _exp2_55 * gv_1[11];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 40) * 4)), "f"(l4_26[0]), "f"(l4_26[1]), "f"(l4_26[2]), "f"(l4_26[3]) : "memory");
-                            float g4_11[4];
-                            float r4_11[4];
+                            alignas(8) float g4_11[4];
+                            alignas(8) float r4_11[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_11[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_11[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_11[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_11[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32 + 12) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_11[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_11[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_11[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_11[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32 + 12) * 4)));
-                            float l4_27[4];
+                            alignas(8) float l4_27[4];
                             float _exp2_56 = approx_exp2(bd_gi - g4_11[0]);
                             l4_27[0] = bd_br * r4_11[0] * _exp2_56 * gv_1[12];
                             float _exp2_57 = approx_exp2(bd_gi - g4_11[1]);
@@ -846,15 +846,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_59 = approx_exp2(bd_gi - g4_11[3]);
                             l4_27[3] = bd_br * r4_11[3] * _exp2_59 * gv_1[15];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 44) * 4)), "f"(l4_27[0]), "f"(l4_27[1]), "f"(l4_27[2]), "f"(l4_27[3]) : "memory");
-                            float g4_12[4];
-                            float r4_12[4];
+                            alignas(8) float g4_12[4];
+                            alignas(8) float r4_12[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_12[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_12[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_12[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_12[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32 + 16) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_12[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_12[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_12[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_12[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32 + 16) * 4)));
-                            float l4_28[4];
+                            alignas(8) float l4_28[4];
                             float _exp2_60 = approx_exp2(bd_gi - g4_12[0]);
                             l4_28[0] = bd_br * r4_12[0] * _exp2_60 * gv_1[16];
                             float _exp2_61 = approx_exp2(bd_gi - g4_12[1]);
@@ -864,15 +864,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_63 = approx_exp2(bd_gi - g4_12[3]);
                             l4_28[3] = bd_br * r4_12[3] * _exp2_63 * gv_1[19];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 48) * 4)), "f"(l4_28[0]), "f"(l4_28[1]), "f"(l4_28[2]), "f"(l4_28[3]) : "memory");
-                            float g4_13[4];
-                            float r4_13[4];
+                            alignas(8) float g4_13[4];
+                            alignas(8) float r4_13[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_13[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_13[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_13[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_13[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32 + 20) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_13[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_13[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_13[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_13[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32 + 20) * 4)));
-                            float l4_29[4];
+                            alignas(8) float l4_29[4];
                             float _exp2_64 = approx_exp2(bd_gi - g4_13[0]);
                             l4_29[0] = bd_br * r4_13[0] * _exp2_64 * gv_1[20];
                             float _exp2_65 = approx_exp2(bd_gi - g4_13[1]);
@@ -882,15 +882,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_67 = approx_exp2(bd_gi - g4_13[3]);
                             l4_29[3] = bd_br * r4_13[3] * _exp2_67 * gv_1[23];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 52) * 4)), "f"(l4_29[0]), "f"(l4_29[1]), "f"(l4_29[2]), "f"(l4_29[3]) : "memory");
-                            float g4_14[4];
-                            float r4_14[4];
+                            alignas(8) float g4_14[4];
+                            alignas(8) float r4_14[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_14[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_14[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_14[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_14[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32 + 24) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_14[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_14[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_14[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_14[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32 + 24) * 4)));
-                            float l4_30[4];
+                            alignas(8) float l4_30[4];
                             float _exp2_68 = approx_exp2(bd_gi - g4_14[0]);
                             l4_30[0] = bd_br * r4_14[0] * _exp2_68 * gv_1[24];
                             float _exp2_69 = approx_exp2(bd_gi - g4_14[1]);
@@ -900,15 +900,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                             float _exp2_71 = approx_exp2(bd_gi - g4_14[3]);
                             l4_30[3] = bd_br * r4_14[3] * _exp2_71 * gv_1[27];
                             asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(lb + (unsigned int)((b_row * 68 + 56) * 4)), "f"(l4_30[0]), "f"(l4_30[1]), "f"(l4_30[2]), "f"(l4_30[3]) : "memory");
-                            float g4_15[4];
-                            float r4_15[4];
+                            alignas(8) float g4_15[4];
+                            alignas(8) float r4_15[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&g4_15[0])), "=r"(*reinterpret_cast<uint32_t*>(&g4_15[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g4_15[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g4_15[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((hb + 32 + 28) * 4)));
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&r4_15[0])), "=r"(*reinterpret_cast<uint32_t*>(&r4_15[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&r4_15[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&r4_15[(0) + 3]))
                                 : "r"(s_gt_addr + (unsigned int)((p_off + 32 + 28) * 4)));
-                            float l4_31[4];
+                            alignas(8) float l4_31[4];
                             float _exp2_72 = approx_exp2(bd_gi - g4_15[0]);
                             l4_31[0] = bd_br * r4_15[0] * _exp2_72 * gv_1[28];
                             float _exp2_73 = approx_exp2(bd_gi - g4_15[1]);
@@ -928,7 +928,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                 if (hgrp < gpk) {
                     int dg_b = 16 * (2 * pw + lane_1 / 16);
                     int dg_cc = lane_1 % 16;
-                    float acc[16];
+                    alignas(8) float acc[16];
                     acc[0] = ((0 == dg_cc) ? 1.0f : 0.0f);
                     acc[1] = ((1 == dg_cc) ? 1.0f : 0.0f);
                     acc[2] = ((2 == dg_cc) ? 1.0f : 0.0f);
@@ -945,25 +945,25 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[13] = ((13 == dg_cc) ? 1.0f : 0.0f);
                     acc[14] = ((14 == dg_cc) ? 1.0f : 0.0f);
                     acc[15] = ((15 == dg_cc) ? 1.0f : 0.0f);
-                    float lr_0[16];
+                    alignas(8) float lr_0[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_0[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 1) * 68 + dg_b) * 4)));
                     acc[1] = acc[1] - lr_0[0] * acc[0];
-                    float lr_1[16];
+                    alignas(8) float lr_1[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_1[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 2) * 68 + dg_b) * 4)));
                     acc[2] = acc[2] - lr_1[0] * acc[0];
                     acc[2] = acc[2] - lr_1[1] * acc[1];
-                    float lr_2[16];
+                    alignas(8) float lr_2[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_2[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 3) * 68 + dg_b) * 4)));
                     acc[3] = acc[3] - lr_2[0] * acc[0];
                     acc[3] = acc[3] - lr_2[1] * acc[1];
                     acc[3] = acc[3] - lr_2[2] * acc[2];
-                    float lr_3[16];
+                    alignas(8) float lr_3[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_3[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 4) * 68 + dg_b) * 4)));
@@ -971,7 +971,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[4] = acc[4] - lr_3[1] * acc[1];
                     acc[4] = acc[4] - lr_3[2] * acc[2];
                     acc[4] = acc[4] - lr_3[3] * acc[3];
-                    float lr_4[16];
+                    alignas(8) float lr_4[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_4[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_4[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_4[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 5) * 68 + dg_b) * 4)));
@@ -983,7 +983,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[5] = acc[5] - lr_4[2] * acc[2];
                     acc[5] = acc[5] - lr_4[3] * acc[3];
                     acc[5] = acc[5] - lr_4[4] * acc[4];
-                    float lr_5[16];
+                    alignas(8) float lr_5[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_5[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_5[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_5[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 6) * 68 + dg_b) * 4)));
@@ -996,7 +996,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[6] = acc[6] - lr_5[3] * acc[3];
                     acc[6] = acc[6] - lr_5[4] * acc[4];
                     acc[6] = acc[6] - lr_5[5] * acc[5];
-                    float lr_6[16];
+                    alignas(8) float lr_6[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_6[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_6[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_6[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 7) * 68 + dg_b) * 4)));
@@ -1010,7 +1010,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[7] = acc[7] - lr_6[4] * acc[4];
                     acc[7] = acc[7] - lr_6[5] * acc[5];
                     acc[7] = acc[7] - lr_6[6] * acc[6];
-                    float lr_7[16];
+                    alignas(8) float lr_7[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_7[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_7[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_7[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 8) * 68 + dg_b) * 4)));
@@ -1025,7 +1025,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[8] = acc[8] - lr_7[5] * acc[5];
                     acc[8] = acc[8] - lr_7[6] * acc[6];
                     acc[8] = acc[8] - lr_7[7] * acc[7];
-                    float lr_8[16];
+                    alignas(8) float lr_8[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_8[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_8[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_8[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_8[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 9) * 68 + dg_b) * 4)));
@@ -1044,7 +1044,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[9] = acc[9] - lr_8[6] * acc[6];
                     acc[9] = acc[9] - lr_8[7] * acc[7];
                     acc[9] = acc[9] - lr_8[8] * acc[8];
-                    float lr_9[16];
+                    alignas(8) float lr_9[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_9[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_9[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_9[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_9[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 10) * 68 + dg_b) * 4)));
@@ -1064,7 +1064,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[10] = acc[10] - lr_9[7] * acc[7];
                     acc[10] = acc[10] - lr_9[8] * acc[8];
                     acc[10] = acc[10] - lr_9[9] * acc[9];
-                    float lr_10[16];
+                    alignas(8) float lr_10[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_10[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_10[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_10[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_10[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 11) * 68 + dg_b) * 4)));
@@ -1085,7 +1085,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[11] = acc[11] - lr_10[8] * acc[8];
                     acc[11] = acc[11] - lr_10[9] * acc[9];
                     acc[11] = acc[11] - lr_10[10] * acc[10];
-                    float lr_11[16];
+                    alignas(8) float lr_11[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_11[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_11[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_11[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_11[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 12) * 68 + dg_b) * 4)));
@@ -1107,7 +1107,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[12] = acc[12] - lr_11[9] * acc[9];
                     acc[12] = acc[12] - lr_11[10] * acc[10];
                     acc[12] = acc[12] - lr_11[11] * acc[11];
-                    float lr_12[16];
+                    alignas(8) float lr_12[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_12[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_12[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_12[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_12[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 13) * 68 + dg_b) * 4)));
@@ -1133,7 +1133,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[13] = acc[13] - lr_12[10] * acc[10];
                     acc[13] = acc[13] - lr_12[11] * acc[11];
                     acc[13] = acc[13] - lr_12[12] * acc[12];
-                    float lr_13[16];
+                    alignas(8) float lr_13[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_13[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_13[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_13[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_13[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 14) * 68 + dg_b) * 4)));
@@ -1160,7 +1160,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     acc[14] = acc[14] - lr_13[11] * acc[11];
                     acc[14] = acc[14] - lr_13[12] * acc[12];
                     acc[14] = acc[14] - lr_13[13] * acc[13];
-                    float lr_14[16];
+                    alignas(8) float lr_14[16];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&lr_14[0])), "=r"(*reinterpret_cast<uint32_t*>(&lr_14[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&lr_14[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&lr_14[(0) + 3]))
                         : "r"(lb + (unsigned int)(((dg_b + 15) * 68 + dg_b) * 4)));
@@ -1259,22 +1259,22 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     int m1_i = 32 * pw + 16;
                     int m1_j = 32 * pw;
                     int m1_rt = 16 * pw;
-                    float ra_b[4];
-                    float ra_s[4];
-                    float rc_b[4];
-                    float rc_s[4];
-                    float av_0[4];
+                    alignas(8) float ra_b[4];
+                    alignas(8) float ra_s[4];
+                    alignas(8) float rc_b[4];
+                    alignas(8) float rc_s[4];
+                    alignas(8) float av_0[4];
                     av_0[0] = s_g[gw + ((m1_i + gq) * 68 + (m1_j + tq))];
                     av_0[1] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_j + tq))];
                     av_0[2] = s_g[gw + ((m1_i + gq) * 68 + (m1_j + tq + 4))];
                     av_0[3] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_j + tq + 4))];
-                    float bva_0[2];
+                    alignas(8) float bva_0[2];
                     bva_0[0] = s_g[gw + ((m1_j + tq) * 68 + (m1_j + gq))];
                     bva_0[1] = s_g[gw + ((m1_j + tq + 4) * 68 + (m1_j + gq))];
-                    unsigned int ah[4];
-                    unsigned int al[4];
-                    unsigned int bh[2];
-                    unsigned int bl[2];
+                    alignas(8) unsigned int ah[4];
+                    alignas(8) unsigned int al[4];
+                    alignas(8) unsigned int bh[2];
+                    alignas(8) unsigned int bl[2];
                     ah[0] = __as_u32(av_0[0]) + 4096 & 4294959104u;
                     al[0] = __as_u32(av_0[0] - __uint_as_float(ah[0]));
                     ah[1] = __as_u32(av_0[1]) + 4096 & 4294959104u;
@@ -1296,18 +1296,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(ra_s[0]), "+f"(ra_s[1]), "+f"(ra_s[2]), "+f"(ra_s[3])
                         : "r"(ah[0]), "r"(ah[1]), "r"(ah[2]), "r"(ah[3]), "r"(bl[0]), "r"(bl[1]));
-                    float av_1[4];
+                    alignas(8) float av_1[4];
                     av_1[0] = s_g[gw + ((m1_i + gq) * 68 + (m1_j + 8 + tq))];
                     av_1[1] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_j + 8 + tq))];
                     av_1[2] = s_g[gw + ((m1_i + gq) * 68 + (m1_j + 8 + tq + 4))];
                     av_1[3] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_j + 8 + tq + 4))];
-                    float bva_1[2];
+                    alignas(8) float bva_1[2];
                     bva_1[0] = s_g[gw + ((m1_j + 8 + tq) * 68 + (m1_j + gq))];
                     bva_1[1] = s_g[gw + ((m1_j + 8 + tq + 4) * 68 + (m1_j + gq))];
-                    unsigned int ah_0[4];
-                    unsigned int al_0[4];
-                    unsigned int bh_0[2];
-                    unsigned int bl_0[2];
+                    alignas(8) unsigned int ah_0[4];
+                    alignas(8) unsigned int al_0[4];
+                    alignas(8) unsigned int bh_0[2];
+                    alignas(8) unsigned int bl_0[2];
                     ah_0[0] = __as_u32(av_1[0]) + 4096 & 4294959104u;
                     al_0[0] = __as_u32(av_1[0] - __uint_as_float(ah_0[0]));
                     ah_0[1] = __as_u32(av_1[1]) + 4096 & 4294959104u;
@@ -1329,13 +1329,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(ra_s[0]), "+f"(ra_s[1]), "+f"(ra_s[2]), "+f"(ra_s[3])
                         : "r"(ah_0[0]), "r"(ah_0[1]), "r"(ah_0[2]), "r"(ah_0[3]), "r"(bl_0[0]), "r"(bl_0[1]));
-                    float bvc_0[2];
+                    alignas(8) float bvc_0[2];
                     bvc_0[0] = s_g[gw + ((m1_j + 8 + tq) * 68 + (m1_j + 8 + gq))];
                     bvc_0[1] = s_g[gw + ((m1_j + 8 + tq + 4) * 68 + (m1_j + 8 + gq))];
-                    unsigned int ah_1[4];
-                    unsigned int al_1[4];
-                    unsigned int bh_1[2];
-                    unsigned int bl_1[2];
+                    alignas(8) unsigned int ah_1[4];
+                    alignas(8) unsigned int al_1[4];
+                    alignas(8) unsigned int bh_1[2];
+                    alignas(8) unsigned int bl_1[2];
                     ah_1[0] = __as_u32(av_1[0]) + 4096 & 4294959104u;
                     al_1[0] = __as_u32(av_1[0] - __uint_as_float(ah_1[0]));
                     ah_1[1] = __as_u32(av_1[1]) + 4096 & 4294959104u;
@@ -1390,25 +1390,25 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         asm volatile("st.shared.f32 [%0], %1;" :: "r"(_addr_99), "f"(rc_b[3] + rc_s[3]) : "memory");
                     }
                     __syncwarp();
-                    float xa_b[4];
-                    float xa_s[4];
-                    float xc_b[4];
-                    float xc_s[4];
-                    float av2_0[4];
+                    alignas(8) float xa_b[4];
+                    alignas(8) float xa_s[4];
+                    alignas(8) float xc_b[4];
+                    alignas(8) float xc_s[4];
+                    alignas(8) float av2_0[4];
                     av2_0[0] = s_g[gw + ((m1_i + gq) * 68 + (m1_i + tq))];
                     av2_0[1] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_i + tq))];
                     av2_0[2] = s_g[gw + ((m1_i + gq) * 68 + (m1_i + tq + 4))];
                     av2_0[3] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_i + tq + 4))];
-                    float bw0_0[2];
-                    float bw1_0[2];
+                    alignas(8) float bw0_0[2];
+                    alignas(8) float bw1_0[2];
                     bw0_0[0] = s_g[gw + ((m1_rt + gq) * 68 + (32 + tq))];
                     bw1_0[0] = s_g[gw + ((m1_rt + 8 + gq) * 68 + (32 + tq))];
                     bw0_0[1] = s_g[gw + ((m1_rt + gq) * 68 + (32 + tq + 4))];
                     bw1_0[1] = s_g[gw + ((m1_rt + 8 + gq) * 68 + (32 + tq + 4))];
-                    unsigned int ah_2[4];
-                    unsigned int al_2[4];
-                    unsigned int bh_2[2];
-                    unsigned int bl_2[2];
+                    alignas(8) unsigned int ah_2[4];
+                    alignas(8) unsigned int al_2[4];
+                    alignas(8) unsigned int bh_2[2];
+                    alignas(8) unsigned int bl_2[2];
                     ah_2[0] = __as_u32(av2_0[0]) + 4096 & 4294959104u;
                     al_2[0] = __as_u32(av2_0[0] - __uint_as_float(ah_2[0]));
                     ah_2[1] = __as_u32(av2_0[1]) + 4096 & 4294959104u;
@@ -1430,10 +1430,10 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(xa_s[0]), "+f"(xa_s[1]), "+f"(xa_s[2]), "+f"(xa_s[3])
                         : "r"(ah_2[0]), "r"(ah_2[1]), "r"(ah_2[2]), "r"(ah_2[3]), "r"(bl_2[0]), "r"(bl_2[1]));
-                    unsigned int ah_3[4];
-                    unsigned int al_3[4];
-                    unsigned int bh_3[2];
-                    unsigned int bl_3[2];
+                    alignas(8) unsigned int ah_3[4];
+                    alignas(8) unsigned int al_3[4];
+                    alignas(8) unsigned int bh_3[2];
+                    alignas(8) unsigned int bl_3[2];
                     ah_3[0] = __as_u32(av2_0[0]) + 4096 & 4294959104u;
                     al_3[0] = __as_u32(av2_0[0] - __uint_as_float(ah_3[0]));
                     ah_3[1] = __as_u32(av2_0[1]) + 4096 & 4294959104u;
@@ -1455,21 +1455,21 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(xc_s[0]), "+f"(xc_s[1]), "+f"(xc_s[2]), "+f"(xc_s[3])
                         : "r"(ah_3[0]), "r"(ah_3[1]), "r"(ah_3[2]), "r"(ah_3[3]), "r"(bl_3[0]), "r"(bl_3[1]));
-                    float av2_1[4];
+                    alignas(8) float av2_1[4];
                     av2_1[0] = s_g[gw + ((m1_i + gq) * 68 + (m1_i + 8 + tq))];
                     av2_1[1] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_i + 8 + tq))];
                     av2_1[2] = s_g[gw + ((m1_i + gq) * 68 + (m1_i + 8 + tq + 4))];
                     av2_1[3] = s_g[gw + ((m1_i + gq + 8) * 68 + (m1_i + 8 + tq + 4))];
-                    float bw0_1[2];
-                    float bw1_1[2];
+                    alignas(8) float bw0_1[2];
+                    alignas(8) float bw1_1[2];
                     bw0_1[0] = s_g[gw + ((m1_rt + gq) * 68 + (40 + tq))];
                     bw1_1[0] = s_g[gw + ((m1_rt + 8 + gq) * 68 + (40 + tq))];
                     bw0_1[1] = s_g[gw + ((m1_rt + gq) * 68 + (40 + tq + 4))];
                     bw1_1[1] = s_g[gw + ((m1_rt + 8 + gq) * 68 + (40 + tq + 4))];
-                    unsigned int ah_4[4];
-                    unsigned int al_4[4];
-                    unsigned int bh_4[2];
-                    unsigned int bl_4[2];
+                    alignas(8) unsigned int ah_4[4];
+                    alignas(8) unsigned int al_4[4];
+                    alignas(8) unsigned int bh_4[2];
+                    alignas(8) unsigned int bl_4[2];
                     ah_4[0] = __as_u32(av2_1[0]) + 4096 & 4294959104u;
                     al_4[0] = __as_u32(av2_1[0] - __uint_as_float(ah_4[0]));
                     ah_4[1] = __as_u32(av2_1[1]) + 4096 & 4294959104u;
@@ -1491,10 +1491,10 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(xa_s[0]), "+f"(xa_s[1]), "+f"(xa_s[2]), "+f"(xa_s[3])
                         : "r"(ah_4[0]), "r"(ah_4[1]), "r"(ah_4[2]), "r"(ah_4[3]), "r"(bl_4[0]), "r"(bl_4[1]));
-                    unsigned int ah_5[4];
-                    unsigned int al_5[4];
-                    unsigned int bh_5[2];
-                    unsigned int bl_5[2];
+                    alignas(8) unsigned int ah_5[4];
+                    alignas(8) unsigned int al_5[4];
+                    alignas(8) unsigned int bh_5[2];
+                    alignas(8) unsigned int bl_5[2];
                     ah_5[0] = __as_u32(av2_1[0]) + 4096 & 4294959104u;
                     al_5[0] = __as_u32(av2_1[0] - __uint_as_float(ah_5[0]));
                     ah_5[1] = __as_u32(av2_1[1]) + 4096 & 4294959104u;
@@ -1541,26 +1541,26 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("barrier.sync 7, 64;" ::: "memory");
                 }
                 if (hgrp < gpk) {
-                    float p1_0b[4];
-                    float p1_0s[4];
-                    float p1_1b[4];
-                    float p1_1s[4];
-                    float p1_2b[4];
-                    float p1_2s[4];
-                    float p1_3b[4];
-                    float p1_3s[4];
-                    float av_2[4];
+                    alignas(8) float p1_0b[4];
+                    alignas(8) float p1_0s[4];
+                    alignas(8) float p1_1b[4];
+                    alignas(8) float p1_1s[4];
+                    alignas(8) float p1_2b[4];
+                    alignas(8) float p1_2s[4];
+                    alignas(8) float p1_3b[4];
+                    alignas(8) float p1_3s[4];
+                    alignas(8) float av_2[4];
                     av_2[0] = s_g[gw + ((32 + 16 * pw + gq) * 68 + tq)];
                     av_2[1] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + tq)];
                     av_2[2] = s_g[gw + ((32 + 16 * pw + gq) * 68 + (tq + 4))];
                     av_2[3] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + (tq + 4))];
-                    float bv_0[2];
+                    alignas(8) float bv_0[2];
                     bv_0[0] = s_g[gw + (tq * 68 + gq)];
                     bv_0[1] = s_g[gw + ((tq + 4) * 68 + gq)];
-                    unsigned int ah_6[4];
-                    unsigned int al_6[4];
-                    unsigned int bh_6[2];
-                    unsigned int bl_6[2];
+                    alignas(8) unsigned int ah_6[4];
+                    alignas(8) unsigned int al_6[4];
+                    alignas(8) unsigned int bh_6[2];
+                    alignas(8) unsigned int bl_6[2];
                     ah_6[0] = __as_u32(av_2[0]) + 4096 & 4294959104u;
                     al_6[0] = __as_u32(av_2[0] - __uint_as_float(ah_6[0]));
                     ah_6[1] = __as_u32(av_2[1]) + 4096 & 4294959104u;
@@ -1582,13 +1582,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_0s[0]), "+f"(p1_0s[1]), "+f"(p1_0s[2]), "+f"(p1_0s[3])
                         : "r"(ah_6[0]), "r"(ah_6[1]), "r"(ah_6[2]), "r"(ah_6[3]), "r"(bl_6[0]), "r"(bl_6[1]));
-                    float bv_1[2];
+                    alignas(8) float bv_1[2];
                     bv_1[0] = s_g[gw + (tq * 68 + (8 + gq))];
                     bv_1[1] = s_g[gw + ((tq + 4) * 68 + (8 + gq))];
-                    unsigned int ah_6_1[4];
-                    unsigned int al_6_1[4];
-                    unsigned int bh_6_1[2];
-                    unsigned int bl_6_1[2];
+                    alignas(8) unsigned int ah_6_1[4];
+                    alignas(8) unsigned int al_6_1[4];
+                    alignas(8) unsigned int bh_6_1[2];
+                    alignas(8) unsigned int bl_6_1[2];
                     ah_6_1[0] = __as_u32(av_2[0]) + 4096 & 4294959104u;
                     al_6_1[0] = __as_u32(av_2[0] - __uint_as_float(ah_6_1[0]));
                     ah_6_1[1] = __as_u32(av_2[1]) + 4096 & 4294959104u;
@@ -1610,18 +1610,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_1s[0]), "+f"(p1_1s[1]), "+f"(p1_1s[2]), "+f"(p1_1s[3])
                         : "r"(ah_6_1[0]), "r"(ah_6_1[1]), "r"(ah_6_1[2]), "r"(ah_6_1[3]), "r"(bl_6_1[0]), "r"(bl_6_1[1]));
-                    float av_3[4];
+                    alignas(8) float av_3[4];
                     av_3[0] = s_g[gw + ((32 + 16 * pw + gq) * 68 + (8 + tq))];
                     av_3[1] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + (8 + tq))];
                     av_3[2] = s_g[gw + ((32 + 16 * pw + gq) * 68 + (8 + tq + 4))];
                     av_3[3] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + (8 + tq + 4))];
-                    float bv_2[2];
+                    alignas(8) float bv_2[2];
                     bv_2[0] = s_g[gw + ((8 + tq) * 68 + gq)];
                     bv_2[1] = s_g[gw + ((8 + tq + 4) * 68 + gq)];
-                    unsigned int ah_7[4];
-                    unsigned int al_7[4];
-                    unsigned int bh_7[2];
-                    unsigned int bl_7[2];
+                    alignas(8) unsigned int ah_7[4];
+                    alignas(8) unsigned int al_7[4];
+                    alignas(8) unsigned int bh_7[2];
+                    alignas(8) unsigned int bl_7[2];
                     ah_7[0] = __as_u32(av_3[0]) + 4096 & 4294959104u;
                     al_7[0] = __as_u32(av_3[0] - __uint_as_float(ah_7[0]));
                     ah_7[1] = __as_u32(av_3[1]) + 4096 & 4294959104u;
@@ -1643,13 +1643,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_0s[0]), "+f"(p1_0s[1]), "+f"(p1_0s[2]), "+f"(p1_0s[3])
                         : "r"(ah_7[0]), "r"(ah_7[1]), "r"(ah_7[2]), "r"(ah_7[3]), "r"(bl_7[0]), "r"(bl_7[1]));
-                    float bv_3[2];
+                    alignas(8) float bv_3[2];
                     bv_3[0] = s_g[gw + ((8 + tq) * 68 + (8 + gq))];
                     bv_3[1] = s_g[gw + ((8 + tq + 4) * 68 + (8 + gq))];
-                    unsigned int ah_8[4];
-                    unsigned int al_8[4];
-                    unsigned int bh_8[2];
-                    unsigned int bl_8[2];
+                    alignas(8) unsigned int ah_8[4];
+                    alignas(8) unsigned int al_8[4];
+                    alignas(8) unsigned int bh_8[2];
+                    alignas(8) unsigned int bl_8[2];
                     ah_8[0] = __as_u32(av_3[0]) + 4096 & 4294959104u;
                     al_8[0] = __as_u32(av_3[0] - __uint_as_float(ah_8[0]));
                     ah_8[1] = __as_u32(av_3[1]) + 4096 & 4294959104u;
@@ -1671,18 +1671,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_1s[0]), "+f"(p1_1s[1]), "+f"(p1_1s[2]), "+f"(p1_1s[3])
                         : "r"(ah_8[0]), "r"(ah_8[1]), "r"(ah_8[2]), "r"(ah_8[3]), "r"(bl_8[0]), "r"(bl_8[1]));
-                    float av_4[4];
+                    alignas(8) float av_4[4];
                     av_4[0] = s_g[gw + ((32 + 16 * pw + gq) * 68 + (16 + tq))];
                     av_4[1] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + (16 + tq))];
                     av_4[2] = s_g[gw + ((32 + 16 * pw + gq) * 68 + (16 + tq + 4))];
                     av_4[3] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + (16 + tq + 4))];
-                    float bv_4[2];
+                    alignas(8) float bv_4[2];
                     bv_4[0] = s_g[gw + ((16 + tq) * 68 + gq)];
                     bv_4[1] = s_g[gw + ((16 + tq + 4) * 68 + gq)];
-                    unsigned int ah_9[4];
-                    unsigned int al_9[4];
-                    unsigned int bh_9[2];
-                    unsigned int bl_9[2];
+                    alignas(8) unsigned int ah_9[4];
+                    alignas(8) unsigned int al_9[4];
+                    alignas(8) unsigned int bh_9[2];
+                    alignas(8) unsigned int bl_9[2];
                     ah_9[0] = __as_u32(av_4[0]) + 4096 & 4294959104u;
                     al_9[0] = __as_u32(av_4[0] - __uint_as_float(ah_9[0]));
                     ah_9[1] = __as_u32(av_4[1]) + 4096 & 4294959104u;
@@ -1704,13 +1704,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_0s[0]), "+f"(p1_0s[1]), "+f"(p1_0s[2]), "+f"(p1_0s[3])
                         : "r"(ah_9[0]), "r"(ah_9[1]), "r"(ah_9[2]), "r"(ah_9[3]), "r"(bl_9[0]), "r"(bl_9[1]));
-                    float bv_5[2];
+                    alignas(8) float bv_5[2];
                     bv_5[0] = s_g[gw + ((16 + tq) * 68 + (8 + gq))];
                     bv_5[1] = s_g[gw + ((16 + tq + 4) * 68 + (8 + gq))];
-                    unsigned int ah_10[4];
-                    unsigned int al_10[4];
-                    unsigned int bh_10[2];
-                    unsigned int bl_10[2];
+                    alignas(8) unsigned int ah_10[4];
+                    alignas(8) unsigned int al_10[4];
+                    alignas(8) unsigned int bh_10[2];
+                    alignas(8) unsigned int bl_10[2];
                     ah_10[0] = __as_u32(av_4[0]) + 4096 & 4294959104u;
                     al_10[0] = __as_u32(av_4[0] - __uint_as_float(ah_10[0]));
                     ah_10[1] = __as_u32(av_4[1]) + 4096 & 4294959104u;
@@ -1732,13 +1732,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_1s[0]), "+f"(p1_1s[1]), "+f"(p1_1s[2]), "+f"(p1_1s[3])
                         : "r"(ah_10[0]), "r"(ah_10[1]), "r"(ah_10[2]), "r"(ah_10[3]), "r"(bl_10[0]), "r"(bl_10[1]));
-                    float bv_6[2];
+                    alignas(8) float bv_6[2];
                     bv_6[0] = s_g[gw + ((16 + tq) * 68 + (16 + gq))];
                     bv_6[1] = s_g[gw + ((16 + tq + 4) * 68 + (16 + gq))];
-                    unsigned int ah_11[4];
-                    unsigned int al_11[4];
-                    unsigned int bh_11[2];
-                    unsigned int bl_11[2];
+                    alignas(8) unsigned int ah_11[4];
+                    alignas(8) unsigned int al_11[4];
+                    alignas(8) unsigned int bh_11[2];
+                    alignas(8) unsigned int bl_11[2];
                     ah_11[0] = __as_u32(av_4[0]) + 4096 & 4294959104u;
                     al_11[0] = __as_u32(av_4[0] - __uint_as_float(ah_11[0]));
                     ah_11[1] = __as_u32(av_4[1]) + 4096 & 4294959104u;
@@ -1760,13 +1760,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_2s[0]), "+f"(p1_2s[1]), "+f"(p1_2s[2]), "+f"(p1_2s[3])
                         : "r"(ah_11[0]), "r"(ah_11[1]), "r"(ah_11[2]), "r"(ah_11[3]), "r"(bl_11[0]), "r"(bl_11[1]));
-                    float bv_7[2];
+                    alignas(8) float bv_7[2];
                     bv_7[0] = s_g[gw + ((16 + tq) * 68 + (24 + gq))];
                     bv_7[1] = s_g[gw + ((16 + tq + 4) * 68 + (24 + gq))];
-                    unsigned int ah_12[4];
-                    unsigned int al_12[4];
-                    unsigned int bh_12[2];
-                    unsigned int bl_12[2];
+                    alignas(8) unsigned int ah_12[4];
+                    alignas(8) unsigned int al_12[4];
+                    alignas(8) unsigned int bh_12[2];
+                    alignas(8) unsigned int bl_12[2];
                     ah_12[0] = __as_u32(av_4[0]) + 4096 & 4294959104u;
                     al_12[0] = __as_u32(av_4[0] - __uint_as_float(ah_12[0]));
                     ah_12[1] = __as_u32(av_4[1]) + 4096 & 4294959104u;
@@ -1788,18 +1788,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_3s[0]), "+f"(p1_3s[1]), "+f"(p1_3s[2]), "+f"(p1_3s[3])
                         : "r"(ah_12[0]), "r"(ah_12[1]), "r"(ah_12[2]), "r"(ah_12[3]), "r"(bl_12[0]), "r"(bl_12[1]));
-                    float av_5[4];
+                    alignas(8) float av_5[4];
                     av_5[0] = s_g[gw + ((32 + 16 * pw + gq) * 68 + (24 + tq))];
                     av_5[1] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + (24 + tq))];
                     av_5[2] = s_g[gw + ((32 + 16 * pw + gq) * 68 + (24 + tq + 4))];
                     av_5[3] = s_g[gw + ((32 + 16 * pw + gq + 8) * 68 + (24 + tq + 4))];
-                    float bv_8[2];
+                    alignas(8) float bv_8[2];
                     bv_8[0] = s_g[gw + ((24 + tq) * 68 + gq)];
                     bv_8[1] = s_g[gw + ((24 + tq + 4) * 68 + gq)];
-                    unsigned int ah_13[4];
-                    unsigned int al_13[4];
-                    unsigned int bh_13[2];
-                    unsigned int bl_13[2];
+                    alignas(8) unsigned int ah_13[4];
+                    alignas(8) unsigned int al_13[4];
+                    alignas(8) unsigned int bh_13[2];
+                    alignas(8) unsigned int bl_13[2];
                     ah_13[0] = __as_u32(av_5[0]) + 4096 & 4294959104u;
                     al_13[0] = __as_u32(av_5[0] - __uint_as_float(ah_13[0]));
                     ah_13[1] = __as_u32(av_5[1]) + 4096 & 4294959104u;
@@ -1821,13 +1821,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_0s[0]), "+f"(p1_0s[1]), "+f"(p1_0s[2]), "+f"(p1_0s[3])
                         : "r"(ah_13[0]), "r"(ah_13[1]), "r"(ah_13[2]), "r"(ah_13[3]), "r"(bl_13[0]), "r"(bl_13[1]));
-                    float bv_9[2];
+                    alignas(8) float bv_9[2];
                     bv_9[0] = s_g[gw + ((24 + tq) * 68 + (8 + gq))];
                     bv_9[1] = s_g[gw + ((24 + tq + 4) * 68 + (8 + gq))];
-                    unsigned int ah_14[4];
-                    unsigned int al_14[4];
-                    unsigned int bh_14[2];
-                    unsigned int bl_14[2];
+                    alignas(8) unsigned int ah_14[4];
+                    alignas(8) unsigned int al_14[4];
+                    alignas(8) unsigned int bh_14[2];
+                    alignas(8) unsigned int bl_14[2];
                     ah_14[0] = __as_u32(av_5[0]) + 4096 & 4294959104u;
                     al_14[0] = __as_u32(av_5[0] - __uint_as_float(ah_14[0]));
                     ah_14[1] = __as_u32(av_5[1]) + 4096 & 4294959104u;
@@ -1849,13 +1849,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_1s[0]), "+f"(p1_1s[1]), "+f"(p1_1s[2]), "+f"(p1_1s[3])
                         : "r"(ah_14[0]), "r"(ah_14[1]), "r"(ah_14[2]), "r"(ah_14[3]), "r"(bl_14[0]), "r"(bl_14[1]));
-                    float bv_10[2];
+                    alignas(8) float bv_10[2];
                     bv_10[0] = s_g[gw + ((24 + tq) * 68 + (16 + gq))];
                     bv_10[1] = s_g[gw + ((24 + tq + 4) * 68 + (16 + gq))];
-                    unsigned int ah_15[4];
-                    unsigned int al_15[4];
-                    unsigned int bh_15[2];
-                    unsigned int bl_15[2];
+                    alignas(8) unsigned int ah_15[4];
+                    alignas(8) unsigned int al_15[4];
+                    alignas(8) unsigned int bh_15[2];
+                    alignas(8) unsigned int bl_15[2];
                     ah_15[0] = __as_u32(av_5[0]) + 4096 & 4294959104u;
                     al_15[0] = __as_u32(av_5[0] - __uint_as_float(ah_15[0]));
                     ah_15[1] = __as_u32(av_5[1]) + 4096 & 4294959104u;
@@ -1877,13 +1877,13 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p1_2s[0]), "+f"(p1_2s[1]), "+f"(p1_2s[2]), "+f"(p1_2s[3])
                         : "r"(ah_15[0]), "r"(ah_15[1]), "r"(ah_15[2]), "r"(ah_15[3]), "r"(bl_15[0]), "r"(bl_15[1]));
-                    float bv_11[2];
+                    alignas(8) float bv_11[2];
                     bv_11[0] = s_g[gw + ((24 + tq) * 68 + (24 + gq))];
                     bv_11[1] = s_g[gw + ((24 + tq + 4) * 68 + (24 + gq))];
-                    unsigned int ah_16[4];
-                    unsigned int al_16[4];
-                    unsigned int bh_16[2];
-                    unsigned int bl_16[2];
+                    alignas(8) unsigned int ah_16[4];
+                    alignas(8) unsigned int al_16[4];
+                    alignas(8) unsigned int bh_16[2];
+                    alignas(8) unsigned int bl_16[2];
                     ah_16[0] = __as_u32(av_5[0]) + 4096 & 4294959104u;
                     al_16[0] = __as_u32(av_5[0] - __uint_as_float(ah_16[0]));
                     ah_16[1] = __as_u32(av_5[1]) + 4096 & 4294959104u;
@@ -1989,26 +1989,26 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("barrier.sync 7, 64;" ::: "memory");
                 }
                 if (hgrp < gpk) {
-                    float p2_00b[4];
-                    float p2_00s[4];
-                    float p2_01b[4];
-                    float p2_01s[4];
-                    float p2_10b[4];
-                    float p2_10s[4];
-                    float p2_11b[4];
-                    float p2_11s[4];
-                    float bv2_0[2];
+                    alignas(8) float p2_00b[4];
+                    alignas(8) float p2_00s[4];
+                    alignas(8) float p2_01b[4];
+                    alignas(8) float p2_01s[4];
+                    alignas(8) float p2_10b[4];
+                    alignas(8) float p2_10s[4];
+                    alignas(8) float p2_11b[4];
+                    alignas(8) float p2_11s[4];
+                    alignas(8) float bv2_0[2];
                     bv2_0[0] = s_g[gw + ((16 * pw + gq) * 68 + (32 + tq))];
                     bv2_0[1] = s_g[gw + ((16 * pw + gq) * 68 + (32 + tq + 4))];
-                    float av3_0[4];
+                    alignas(8) float av3_0[4];
                     av3_0[0] = s_g[gw + ((32 + gq) * 68 + (32 + tq))];
                     av3_0[1] = s_g[gw + ((32 + gq + 8) * 68 + (32 + tq))];
                     av3_0[2] = s_g[gw + ((32 + gq) * 68 + (32 + tq + 4))];
                     av3_0[3] = s_g[gw + ((32 + gq + 8) * 68 + (32 + tq + 4))];
-                    unsigned int ah_17[4];
-                    unsigned int al_17[4];
-                    unsigned int bh_17[2];
-                    unsigned int bl_17[2];
+                    alignas(8) unsigned int ah_17[4];
+                    alignas(8) unsigned int al_17[4];
+                    alignas(8) unsigned int bh_17[2];
+                    alignas(8) unsigned int bl_17[2];
                     ah_17[0] = __as_u32(av3_0[0]) + 4096 & 4294959104u;
                     al_17[0] = __as_u32(av3_0[0] - __uint_as_float(ah_17[0]));
                     ah_17[1] = __as_u32(av3_0[1]) + 4096 & 4294959104u;
@@ -2030,15 +2030,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_00s[0]), "+f"(p2_00s[1]), "+f"(p2_00s[2]), "+f"(p2_00s[3])
                         : "r"(ah_17[0]), "r"(ah_17[1]), "r"(ah_17[2]), "r"(ah_17[3]), "r"(bl_17[0]), "r"(bl_17[1]));
-                    float av3_1[4];
+                    alignas(8) float av3_1[4];
                     av3_1[0] = s_g[gw + ((48 + gq) * 68 + (32 + tq))];
                     av3_1[1] = s_g[gw + ((48 + gq + 8) * 68 + (32 + tq))];
                     av3_1[2] = s_g[gw + ((48 + gq) * 68 + (32 + tq + 4))];
                     av3_1[3] = s_g[gw + ((48 + gq + 8) * 68 + (32 + tq + 4))];
-                    unsigned int ah_17_1[4];
-                    unsigned int al_17_1[4];
-                    unsigned int bh_17_1[2];
-                    unsigned int bl_17_1[2];
+                    alignas(8) unsigned int ah_17_1[4];
+                    alignas(8) unsigned int al_17_1[4];
+                    alignas(8) unsigned int bh_17_1[2];
+                    alignas(8) unsigned int bl_17_1[2];
                     ah_17_1[0] = __as_u32(av3_1[0]) + 4096 & 4294959104u;
                     al_17_1[0] = __as_u32(av3_1[0] - __uint_as_float(ah_17_1[0]));
                     ah_17_1[1] = __as_u32(av3_1[1]) + 4096 & 4294959104u;
@@ -2060,18 +2060,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_01s[0]), "+f"(p2_01s[1]), "+f"(p2_01s[2]), "+f"(p2_01s[3])
                         : "r"(ah_17_1[0]), "r"(ah_17_1[1]), "r"(ah_17_1[2]), "r"(ah_17_1[3]), "r"(bl_17_1[0]), "r"(bl_17_1[1]));
-                    float bv2_1[2];
+                    alignas(8) float bv2_1[2];
                     bv2_1[0] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (32 + tq))];
                     bv2_1[1] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (32 + tq + 4))];
-                    float av3_2[4];
+                    alignas(8) float av3_2[4];
                     av3_2[0] = s_g[gw + ((32 + gq) * 68 + (32 + tq))];
                     av3_2[1] = s_g[gw + ((32 + gq + 8) * 68 + (32 + tq))];
                     av3_2[2] = s_g[gw + ((32 + gq) * 68 + (32 + tq + 4))];
                     av3_2[3] = s_g[gw + ((32 + gq + 8) * 68 + (32 + tq + 4))];
-                    unsigned int ah_18[4];
-                    unsigned int al_18[4];
-                    unsigned int bh_18[2];
-                    unsigned int bl_18[2];
+                    alignas(8) unsigned int ah_18[4];
+                    alignas(8) unsigned int al_18[4];
+                    alignas(8) unsigned int bh_18[2];
+                    alignas(8) unsigned int bl_18[2];
                     ah_18[0] = __as_u32(av3_2[0]) + 4096 & 4294959104u;
                     al_18[0] = __as_u32(av3_2[0] - __uint_as_float(ah_18[0]));
                     ah_18[1] = __as_u32(av3_2[1]) + 4096 & 4294959104u;
@@ -2093,15 +2093,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_10s[0]), "+f"(p2_10s[1]), "+f"(p2_10s[2]), "+f"(p2_10s[3])
                         : "r"(ah_18[0]), "r"(ah_18[1]), "r"(ah_18[2]), "r"(ah_18[3]), "r"(bl_18[0]), "r"(bl_18[1]));
-                    float av3_3[4];
+                    alignas(8) float av3_3[4];
                     av3_3[0] = s_g[gw + ((48 + gq) * 68 + (32 + tq))];
                     av3_3[1] = s_g[gw + ((48 + gq + 8) * 68 + (32 + tq))];
                     av3_3[2] = s_g[gw + ((48 + gq) * 68 + (32 + tq + 4))];
                     av3_3[3] = s_g[gw + ((48 + gq + 8) * 68 + (32 + tq + 4))];
-                    unsigned int ah_19[4];
-                    unsigned int al_19[4];
-                    unsigned int bh_19[2];
-                    unsigned int bl_19[2];
+                    alignas(8) unsigned int ah_19[4];
+                    alignas(8) unsigned int al_19[4];
+                    alignas(8) unsigned int bh_19[2];
+                    alignas(8) unsigned int bl_19[2];
                     ah_19[0] = __as_u32(av3_3[0]) + 4096 & 4294959104u;
                     al_19[0] = __as_u32(av3_3[0] - __uint_as_float(ah_19[0]));
                     ah_19[1] = __as_u32(av3_3[1]) + 4096 & 4294959104u;
@@ -2123,18 +2123,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_11s[0]), "+f"(p2_11s[1]), "+f"(p2_11s[2]), "+f"(p2_11s[3])
                         : "r"(ah_19[0]), "r"(ah_19[1]), "r"(ah_19[2]), "r"(ah_19[3]), "r"(bl_19[0]), "r"(bl_19[1]));
-                    float bv2_2[2];
+                    alignas(8) float bv2_2[2];
                     bv2_2[0] = s_g[gw + ((16 * pw + gq) * 68 + (40 + tq))];
                     bv2_2[1] = s_g[gw + ((16 * pw + gq) * 68 + (40 + tq + 4))];
-                    float av3_4[4];
+                    alignas(8) float av3_4[4];
                     av3_4[0] = s_g[gw + ((32 + gq) * 68 + (40 + tq))];
                     av3_4[1] = s_g[gw + ((32 + gq + 8) * 68 + (40 + tq))];
                     av3_4[2] = s_g[gw + ((32 + gq) * 68 + (40 + tq + 4))];
                     av3_4[3] = s_g[gw + ((32 + gq + 8) * 68 + (40 + tq + 4))];
-                    unsigned int ah_20[4];
-                    unsigned int al_20[4];
-                    unsigned int bh_20[2];
-                    unsigned int bl_20[2];
+                    alignas(8) unsigned int ah_20[4];
+                    alignas(8) unsigned int al_20[4];
+                    alignas(8) unsigned int bh_20[2];
+                    alignas(8) unsigned int bl_20[2];
                     ah_20[0] = __as_u32(av3_4[0]) + 4096 & 4294959104u;
                     al_20[0] = __as_u32(av3_4[0] - __uint_as_float(ah_20[0]));
                     ah_20[1] = __as_u32(av3_4[1]) + 4096 & 4294959104u;
@@ -2156,15 +2156,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_00s[0]), "+f"(p2_00s[1]), "+f"(p2_00s[2]), "+f"(p2_00s[3])
                         : "r"(ah_20[0]), "r"(ah_20[1]), "r"(ah_20[2]), "r"(ah_20[3]), "r"(bl_20[0]), "r"(bl_20[1]));
-                    float av3_5[4];
+                    alignas(8) float av3_5[4];
                     av3_5[0] = s_g[gw + ((48 + gq) * 68 + (40 + tq))];
                     av3_5[1] = s_g[gw + ((48 + gq + 8) * 68 + (40 + tq))];
                     av3_5[2] = s_g[gw + ((48 + gq) * 68 + (40 + tq + 4))];
                     av3_5[3] = s_g[gw + ((48 + gq + 8) * 68 + (40 + tq + 4))];
-                    unsigned int ah_21[4];
-                    unsigned int al_21[4];
-                    unsigned int bh_21[2];
-                    unsigned int bl_21[2];
+                    alignas(8) unsigned int ah_21[4];
+                    alignas(8) unsigned int al_21[4];
+                    alignas(8) unsigned int bh_21[2];
+                    alignas(8) unsigned int bl_21[2];
                     ah_21[0] = __as_u32(av3_5[0]) + 4096 & 4294959104u;
                     al_21[0] = __as_u32(av3_5[0] - __uint_as_float(ah_21[0]));
                     ah_21[1] = __as_u32(av3_5[1]) + 4096 & 4294959104u;
@@ -2186,18 +2186,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_01s[0]), "+f"(p2_01s[1]), "+f"(p2_01s[2]), "+f"(p2_01s[3])
                         : "r"(ah_21[0]), "r"(ah_21[1]), "r"(ah_21[2]), "r"(ah_21[3]), "r"(bl_21[0]), "r"(bl_21[1]));
-                    float bv2_3[2];
+                    alignas(8) float bv2_3[2];
                     bv2_3[0] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (40 + tq))];
                     bv2_3[1] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (40 + tq + 4))];
-                    float av3_6[4];
+                    alignas(8) float av3_6[4];
                     av3_6[0] = s_g[gw + ((32 + gq) * 68 + (40 + tq))];
                     av3_6[1] = s_g[gw + ((32 + gq + 8) * 68 + (40 + tq))];
                     av3_6[2] = s_g[gw + ((32 + gq) * 68 + (40 + tq + 4))];
                     av3_6[3] = s_g[gw + ((32 + gq + 8) * 68 + (40 + tq + 4))];
-                    unsigned int ah_22[4];
-                    unsigned int al_22[4];
-                    unsigned int bh_22[2];
-                    unsigned int bl_22[2];
+                    alignas(8) unsigned int ah_22[4];
+                    alignas(8) unsigned int al_22[4];
+                    alignas(8) unsigned int bh_22[2];
+                    alignas(8) unsigned int bl_22[2];
                     ah_22[0] = __as_u32(av3_6[0]) + 4096 & 4294959104u;
                     al_22[0] = __as_u32(av3_6[0] - __uint_as_float(ah_22[0]));
                     ah_22[1] = __as_u32(av3_6[1]) + 4096 & 4294959104u;
@@ -2219,15 +2219,15 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_10s[0]), "+f"(p2_10s[1]), "+f"(p2_10s[2]), "+f"(p2_10s[3])
                         : "r"(ah_22[0]), "r"(ah_22[1]), "r"(ah_22[2]), "r"(ah_22[3]), "r"(bl_22[0]), "r"(bl_22[1]));
-                    float av3_7[4];
+                    alignas(8) float av3_7[4];
                     av3_7[0] = s_g[gw + ((48 + gq) * 68 + (40 + tq))];
                     av3_7[1] = s_g[gw + ((48 + gq + 8) * 68 + (40 + tq))];
                     av3_7[2] = s_g[gw + ((48 + gq) * 68 + (40 + tq + 4))];
                     av3_7[3] = s_g[gw + ((48 + gq + 8) * 68 + (40 + tq + 4))];
-                    unsigned int ah_23[4];
-                    unsigned int al_23[4];
-                    unsigned int bh_23[2];
-                    unsigned int bl_23[2];
+                    alignas(8) unsigned int ah_23[4];
+                    alignas(8) unsigned int al_23[4];
+                    alignas(8) unsigned int bh_23[2];
+                    alignas(8) unsigned int bl_23[2];
                     ah_23[0] = __as_u32(av3_7[0]) + 4096 & 4294959104u;
                     al_23[0] = __as_u32(av3_7[0] - __uint_as_float(ah_23[0]));
                     ah_23[1] = __as_u32(av3_7[1]) + 4096 & 4294959104u;
@@ -2249,18 +2249,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_11s[0]), "+f"(p2_11s[1]), "+f"(p2_11s[2]), "+f"(p2_11s[3])
                         : "r"(ah_23[0]), "r"(ah_23[1]), "r"(ah_23[2]), "r"(ah_23[3]), "r"(bl_23[0]), "r"(bl_23[1]));
-                    float bv2_4[2];
+                    alignas(8) float bv2_4[2];
                     bv2_4[0] = s_g[gw + ((16 * pw + gq) * 68 + (48 + tq))];
                     bv2_4[1] = s_g[gw + ((16 * pw + gq) * 68 + (48 + tq + 4))];
-                    float av3_8[4];
+                    alignas(8) float av3_8[4];
                     av3_8[0] = s_g[gw + ((48 + gq) * 68 + (48 + tq))];
                     av3_8[1] = s_g[gw + ((48 + gq + 8) * 68 + (48 + tq))];
                     av3_8[2] = s_g[gw + ((48 + gq) * 68 + (48 + tq + 4))];
                     av3_8[3] = s_g[gw + ((48 + gq + 8) * 68 + (48 + tq + 4))];
-                    unsigned int ah_24[4];
-                    unsigned int al_24[4];
-                    unsigned int bh_24[2];
-                    unsigned int bl_24[2];
+                    alignas(8) unsigned int ah_24[4];
+                    alignas(8) unsigned int al_24[4];
+                    alignas(8) unsigned int bh_24[2];
+                    alignas(8) unsigned int bl_24[2];
                     ah_24[0] = __as_u32(av3_8[0]) + 4096 & 4294959104u;
                     al_24[0] = __as_u32(av3_8[0] - __uint_as_float(ah_24[0]));
                     ah_24[1] = __as_u32(av3_8[1]) + 4096 & 4294959104u;
@@ -2282,18 +2282,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_01s[0]), "+f"(p2_01s[1]), "+f"(p2_01s[2]), "+f"(p2_01s[3])
                         : "r"(ah_24[0]), "r"(ah_24[1]), "r"(ah_24[2]), "r"(ah_24[3]), "r"(bl_24[0]), "r"(bl_24[1]));
-                    float bv2_5[2];
+                    alignas(8) float bv2_5[2];
                     bv2_5[0] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (48 + tq))];
                     bv2_5[1] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (48 + tq + 4))];
-                    float av3_9[4];
+                    alignas(8) float av3_9[4];
                     av3_9[0] = s_g[gw + ((48 + gq) * 68 + (48 + tq))];
                     av3_9[1] = s_g[gw + ((48 + gq + 8) * 68 + (48 + tq))];
                     av3_9[2] = s_g[gw + ((48 + gq) * 68 + (48 + tq + 4))];
                     av3_9[3] = s_g[gw + ((48 + gq + 8) * 68 + (48 + tq + 4))];
-                    unsigned int ah_25[4];
-                    unsigned int al_25[4];
-                    unsigned int bh_25[2];
-                    unsigned int bl_25[2];
+                    alignas(8) unsigned int ah_25[4];
+                    alignas(8) unsigned int al_25[4];
+                    alignas(8) unsigned int bh_25[2];
+                    alignas(8) unsigned int bl_25[2];
                     ah_25[0] = __as_u32(av3_9[0]) + 4096 & 4294959104u;
                     al_25[0] = __as_u32(av3_9[0] - __uint_as_float(ah_25[0]));
                     ah_25[1] = __as_u32(av3_9[1]) + 4096 & 4294959104u;
@@ -2315,18 +2315,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_11s[0]), "+f"(p2_11s[1]), "+f"(p2_11s[2]), "+f"(p2_11s[3])
                         : "r"(ah_25[0]), "r"(ah_25[1]), "r"(ah_25[2]), "r"(ah_25[3]), "r"(bl_25[0]), "r"(bl_25[1]));
-                    float bv2_6[2];
+                    alignas(8) float bv2_6[2];
                     bv2_6[0] = s_g[gw + ((16 * pw + gq) * 68 + (56 + tq))];
                     bv2_6[1] = s_g[gw + ((16 * pw + gq) * 68 + (56 + tq + 4))];
-                    float av3_10[4];
+                    alignas(8) float av3_10[4];
                     av3_10[0] = s_g[gw + ((48 + gq) * 68 + (56 + tq))];
                     av3_10[1] = s_g[gw + ((48 + gq + 8) * 68 + (56 + tq))];
                     av3_10[2] = s_g[gw + ((48 + gq) * 68 + (56 + tq + 4))];
                     av3_10[3] = s_g[gw + ((48 + gq + 8) * 68 + (56 + tq + 4))];
-                    unsigned int ah_26[4];
-                    unsigned int al_26[4];
-                    unsigned int bh_26[2];
-                    unsigned int bl_26[2];
+                    alignas(8) unsigned int ah_26[4];
+                    alignas(8) unsigned int al_26[4];
+                    alignas(8) unsigned int bh_26[2];
+                    alignas(8) unsigned int bl_26[2];
                     ah_26[0] = __as_u32(av3_10[0]) + 4096 & 4294959104u;
                     al_26[0] = __as_u32(av3_10[0] - __uint_as_float(ah_26[0]));
                     ah_26[1] = __as_u32(av3_10[1]) + 4096 & 4294959104u;
@@ -2348,18 +2348,18 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
                         : "+f"(p2_01s[0]), "+f"(p2_01s[1]), "+f"(p2_01s[2]), "+f"(p2_01s[3])
                         : "r"(ah_26[0]), "r"(ah_26[1]), "r"(ah_26[2]), "r"(ah_26[3]), "r"(bl_26[0]), "r"(bl_26[1]));
-                    float bv2_7[2];
+                    alignas(8) float bv2_7[2];
                     bv2_7[0] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (56 + tq))];
                     bv2_7[1] = s_g[gw + ((16 * pw + 8 + gq) * 68 + (56 + tq + 4))];
-                    float av3_11[4];
+                    alignas(8) float av3_11[4];
                     av3_11[0] = s_g[gw + ((48 + gq) * 68 + (56 + tq))];
                     av3_11[1] = s_g[gw + ((48 + gq + 8) * 68 + (56 + tq))];
                     av3_11[2] = s_g[gw + ((48 + gq) * 68 + (56 + tq + 4))];
                     av3_11[3] = s_g[gw + ((48 + gq + 8) * 68 + (56 + tq + 4))];
-                    unsigned int ah_27[4];
-                    unsigned int al_27[4];
-                    unsigned int bh_27[2];
-                    unsigned int bl_27[2];
+                    alignas(8) unsigned int ah_27[4];
+                    alignas(8) unsigned int al_27[4];
+                    alignas(8) unsigned int bh_27[2];
+                    alignas(8) unsigned int bl_27[2];
                     ah_27[0] = __as_u32(av3_11[0]) + 4096 & 4294959104u;
                     al_27[0] = __as_u32(av3_11[0] - __uint_as_float(ah_27[0]));
                     ah_27[1] = __as_u32(av3_11[1]) + 4096 & 4294959104u;
@@ -2414,14 +2414,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     long long obase = ((long long)tok0 * (long long)num_v_heads + (long long)(hq * gpk + hgrp)) * 32ll;
                     int orow_0 = o_t;
                     if (orow_0 < n) {
-                        float xv_0[8];
+                        alignas(8) float xv_0[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_0[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_0 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_0[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_0[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_0[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_0[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_0 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_0[8];
+                        alignas(8) float ta_0[8];
                         ta_0[0] = ((8 * oc <= orow_0) ? xv_0[0] : 0.0f);
                         ta_0[1] = ((8 * oc + 1 <= orow_0) ? xv_0[1] : 0.0f);
                         ta_0[2] = ((8 * oc + 2 <= orow_0) ? xv_0[2] : 0.0f);
@@ -2430,7 +2430,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_0[5] = ((8 * oc + 5 <= orow_0) ? xv_0[5] : 0.0f);
                         ta_0[6] = ((8 * oc + 6 <= orow_0) ? xv_0[6] : 0.0f);
                         ta_0[7] = ((8 * oc + 7 <= orow_0) ? xv_0[7] : 0.0f);
-                        unsigned int pa_0[4];
+                        alignas(8) unsigned int pa_0[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_0[_lp*2 + 0], ta_0[_lp*2+1 + 0]));
@@ -2440,14 +2440,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                     int orow_1 = o_t + 8;
                     if (orow_1 < n) {
-                        float xv_1[8];
+                        alignas(8) float xv_1[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_1[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_1 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_1[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_1[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_1[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_1[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_1 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_1[8];
+                        alignas(8) float ta_1[8];
                         ta_1[0] = ((8 * oc <= orow_1) ? xv_1[0] : 0.0f);
                         ta_1[1] = ((8 * oc + 1 <= orow_1) ? xv_1[1] : 0.0f);
                         ta_1[2] = ((8 * oc + 2 <= orow_1) ? xv_1[2] : 0.0f);
@@ -2456,7 +2456,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_1[5] = ((8 * oc + 5 <= orow_1) ? xv_1[5] : 0.0f);
                         ta_1[6] = ((8 * oc + 6 <= orow_1) ? xv_1[6] : 0.0f);
                         ta_1[7] = ((8 * oc + 7 <= orow_1) ? xv_1[7] : 0.0f);
-                        unsigned int pa_1[4];
+                        alignas(8) unsigned int pa_1[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_1[_lp*2 + 0], ta_1[_lp*2+1 + 0]));
@@ -2466,14 +2466,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                     int orow_2 = o_t + 16;
                     if (orow_2 < n) {
-                        float xv_2[8];
+                        alignas(8) float xv_2[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_2[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_2 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_2[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_2[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_2[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_2[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_2 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_2[8];
+                        alignas(8) float ta_2[8];
                         ta_2[0] = ((8 * oc <= orow_2) ? xv_2[0] : 0.0f);
                         ta_2[1] = ((8 * oc + 1 <= orow_2) ? xv_2[1] : 0.0f);
                         ta_2[2] = ((8 * oc + 2 <= orow_2) ? xv_2[2] : 0.0f);
@@ -2482,7 +2482,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_2[5] = ((8 * oc + 5 <= orow_2) ? xv_2[5] : 0.0f);
                         ta_2[6] = ((8 * oc + 6 <= orow_2) ? xv_2[6] : 0.0f);
                         ta_2[7] = ((8 * oc + 7 <= orow_2) ? xv_2[7] : 0.0f);
-                        unsigned int pa_2[4];
+                        alignas(8) unsigned int pa_2[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_2[_lp*2 + 0], ta_2[_lp*2+1 + 0]));
@@ -2492,14 +2492,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                     int orow_3 = o_t + 24;
                     if (orow_3 < n) {
-                        float xv_3[8];
+                        alignas(8) float xv_3[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_3[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_3 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_3[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_3[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_3[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_3[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_3 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_3[8];
+                        alignas(8) float ta_3[8];
                         ta_3[0] = ((8 * oc <= orow_3) ? xv_3[0] : 0.0f);
                         ta_3[1] = ((8 * oc + 1 <= orow_3) ? xv_3[1] : 0.0f);
                         ta_3[2] = ((8 * oc + 2 <= orow_3) ? xv_3[2] : 0.0f);
@@ -2508,7 +2508,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_3[5] = ((8 * oc + 5 <= orow_3) ? xv_3[5] : 0.0f);
                         ta_3[6] = ((8 * oc + 6 <= orow_3) ? xv_3[6] : 0.0f);
                         ta_3[7] = ((8 * oc + 7 <= orow_3) ? xv_3[7] : 0.0f);
-                        unsigned int pa_3[4];
+                        alignas(8) unsigned int pa_3[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_3[_lp*2 + 0], ta_3[_lp*2+1 + 0]));
@@ -2518,14 +2518,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                     int orow_4 = o_t + 32;
                     if (orow_4 < n) {
-                        float xv_4[8];
+                        alignas(8) float xv_4[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_4[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_4[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_4[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_4 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_4[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_4[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_4[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_4[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_4 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_4[8];
+                        alignas(8) float ta_4[8];
                         ta_4[0] = ((8 * oc <= orow_4) ? xv_4[0] : 0.0f);
                         ta_4[1] = ((8 * oc + 1 <= orow_4) ? xv_4[1] : 0.0f);
                         ta_4[2] = ((8 * oc + 2 <= orow_4) ? xv_4[2] : 0.0f);
@@ -2534,7 +2534,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_4[5] = ((8 * oc + 5 <= orow_4) ? xv_4[5] : 0.0f);
                         ta_4[6] = ((8 * oc + 6 <= orow_4) ? xv_4[6] : 0.0f);
                         ta_4[7] = ((8 * oc + 7 <= orow_4) ? xv_4[7] : 0.0f);
-                        unsigned int pa_4[4];
+                        alignas(8) unsigned int pa_4[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_4[_lp*2 + 0], ta_4[_lp*2+1 + 0]));
@@ -2544,14 +2544,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                     int orow_5 = o_t + 40;
                     if (orow_5 < n) {
-                        float xv_5[8];
+                        alignas(8) float xv_5[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_5[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_5[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_5[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_5 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_5[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_5[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_5[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_5[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_5 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_5[8];
+                        alignas(8) float ta_5[8];
                         ta_5[0] = ((8 * oc <= orow_5) ? xv_5[0] : 0.0f);
                         ta_5[1] = ((8 * oc + 1 <= orow_5) ? xv_5[1] : 0.0f);
                         ta_5[2] = ((8 * oc + 2 <= orow_5) ? xv_5[2] : 0.0f);
@@ -2560,7 +2560,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_5[5] = ((8 * oc + 5 <= orow_5) ? xv_5[5] : 0.0f);
                         ta_5[6] = ((8 * oc + 6 <= orow_5) ? xv_5[6] : 0.0f);
                         ta_5[7] = ((8 * oc + 7 <= orow_5) ? xv_5[7] : 0.0f);
-                        unsigned int pa_5[4];
+                        alignas(8) unsigned int pa_5[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_5[_lp*2 + 0], ta_5[_lp*2+1 + 0]));
@@ -2570,14 +2570,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                     int orow_6 = o_t + 48;
                     if (orow_6 < n) {
-                        float xv_6[8];
+                        alignas(8) float xv_6[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_6[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_6[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_6[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_6 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_6[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_6[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_6[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_6[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_6 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_6[8];
+                        alignas(8) float ta_6[8];
                         ta_6[0] = ((8 * oc <= orow_6) ? xv_6[0] : 0.0f);
                         ta_6[1] = ((8 * oc + 1 <= orow_6) ? xv_6[1] : 0.0f);
                         ta_6[2] = ((8 * oc + 2 <= orow_6) ? xv_6[2] : 0.0f);
@@ -2586,7 +2586,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_6[5] = ((8 * oc + 5 <= orow_6) ? xv_6[5] : 0.0f);
                         ta_6[6] = ((8 * oc + 6 <= orow_6) ? xv_6[6] : 0.0f);
                         ta_6[7] = ((8 * oc + 7 <= orow_6) ? xv_6[7] : 0.0f);
-                        unsigned int pa_6[4];
+                        alignas(8) unsigned int pa_6[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_6[_lp*2 + 0], ta_6[_lp*2+1 + 0]));
@@ -2596,14 +2596,14 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                     int orow_7 = o_t + 56;
                     if (orow_7 < n) {
-                        float xv_7[8];
+                        alignas(8) float xv_7[8];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&xv_7[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_7[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_7[(0) + 3]))
                             : "r"(lb + (unsigned int)((orow_7 * 68 + 8 * oc) * 4)));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&xv_7[4])), "=r"(*reinterpret_cast<uint32_t*>(&xv_7[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&xv_7[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&xv_7[(4) + 3]))
                             : "r"(lb + (unsigned int)((orow_7 * 68 + (8 * oc + 4)) * 4)));
-                        float ta_7[8];
+                        alignas(8) float ta_7[8];
                         ta_7[0] = ((8 * oc <= orow_7) ? xv_7[0] : 0.0f);
                         ta_7[1] = ((8 * oc + 1 <= orow_7) ? xv_7[1] : 0.0f);
                         ta_7[2] = ((8 * oc + 2 <= orow_7) ? xv_7[2] : 0.0f);
@@ -2612,7 +2612,7 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                         ta_7[5] = ((8 * oc + 5 <= orow_7) ? xv_7[5] : 0.0f);
                         ta_7[6] = ((8 * oc + 6 <= orow_7) ? xv_7[6] : 0.0f);
                         ta_7[7] = ((8 * oc + 7 <= orow_7) ? xv_7[7] : 0.0f);
-                        unsigned int pa_7[4];
+                        alignas(8) unsigned int pa_7[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(ta_7[_lp*2 + 0], ta_7[_lp*2+1 + 0]));
@@ -2886,10 +2886,10 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                 #pragma unroll 1
                 for (int mr = 0; mr < 2; mr++) {
                     unsigned int rb1 = mqb + (unsigned int)((m_lane + 32 * mr) * 128) + 8192;
-                    float aa[16];
+                    alignas(8) float aa[16];
                     unsigned int rsw_0 = (unsigned int)((0 ^ m_lane % 8) << 4);
-                    unsigned int rw0_0[4];
-                    unsigned int rw1_0[4];
+                    alignas(8) unsigned int rw0_0[4];
+                    alignas(8) unsigned int rw1_0[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_0[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_0));
@@ -2917,8 +2917,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa[0] = ac0_0.x + ac1_0.x;
                     aa[1] = ac0_0.y + ac1_0.y;
                     unsigned int rsw_1 = (unsigned int)((1 ^ m_lane % 8) << 4);
-                    unsigned int rw0_1[4];
-                    unsigned int rw1_1[4];
+                    alignas(8) unsigned int rw0_1[4];
+                    alignas(8) unsigned int rw1_1[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_1[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_1));
@@ -2946,8 +2946,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa[2] = ac0_1.x + ac1_1.x;
                     aa[3] = ac0_1.y + ac1_1.y;
                     unsigned int rsw_2 = (unsigned int)((2 ^ m_lane % 8) << 4);
-                    unsigned int rw0_2[4];
-                    unsigned int rw1_2[4];
+                    alignas(8) unsigned int rw0_2[4];
+                    alignas(8) unsigned int rw1_2[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_2[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_2));
@@ -2975,8 +2975,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa[4] = ac0_2.x + ac1_2.x;
                     aa[5] = ac0_2.y + ac1_2.y;
                     unsigned int rsw_3 = (unsigned int)((3 ^ m_lane % 8) << 4);
-                    unsigned int rw0_3[4];
-                    unsigned int rw1_3[4];
+                    alignas(8) unsigned int rw0_3[4];
+                    alignas(8) unsigned int rw1_3[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_3[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_3));
@@ -3004,8 +3004,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa[6] = ac0_3.x + ac1_3.x;
                     aa[7] = ac0_3.y + ac1_3.y;
                     unsigned int rsw_4 = (unsigned int)((4 ^ m_lane % 8) << 4);
-                    unsigned int rw0_4[4];
-                    unsigned int rw1_4[4];
+                    alignas(8) unsigned int rw0_4[4];
+                    alignas(8) unsigned int rw1_4[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_4[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_4[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_4[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_4[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_4));
@@ -3033,8 +3033,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa[8] = ac0_4.x + ac1_4.x;
                     aa[9] = ac0_4.y + ac1_4.y;
                     unsigned int rsw_5 = (unsigned int)((5 ^ m_lane % 8) << 4);
-                    unsigned int rw0_5[4];
-                    unsigned int rw1_5[4];
+                    alignas(8) unsigned int rw0_5[4];
+                    alignas(8) unsigned int rw1_5[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_5[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_5[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_5[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_5[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_5));
@@ -3062,8 +3062,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa[10] = ac0_5.x + ac1_5.x;
                     aa[11] = ac0_5.y + ac1_5.y;
                     unsigned int rsw_6 = (unsigned int)((6 ^ m_lane % 8) << 4);
-                    unsigned int rw0_6[4];
-                    unsigned int rw1_6[4];
+                    alignas(8) unsigned int rw0_6[4];
+                    alignas(8) unsigned int rw1_6[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_6[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_6[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_6[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_6[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_6));
@@ -3091,8 +3091,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa[12] = ac0_6.x + ac1_6.x;
                     aa[13] = ac0_6.y + ac1_6.y;
                     unsigned int rsw_7 = (unsigned int)((7 ^ m_lane % 8) << 4);
-                    unsigned int rw0_7[4];
-                    unsigned int rw1_7[4];
+                    alignas(8) unsigned int rw0_7[4];
+                    alignas(8) unsigned int rw1_7[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_7[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_7[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_7[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_7[(0) + 3]))
                         : "r"(mqb + (unsigned int)((m_lane + 32 * mr) * 128) + rsw_7));
@@ -3193,10 +3193,10 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                 #pragma unroll 1
                 for (int rr = 0; rr < 2; rr++) {
                     unsigned int rb1_1 = kb + (unsigned int)((lane_2 + 32 * rr) * 128) + 16384;
-                    float aa_1[16];
+                    alignas(8) float aa_1[16];
                     unsigned int rsw_8 = (unsigned int)((0 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_8[4];
-                    unsigned int rw1_8[4];
+                    alignas(8) unsigned int rw0_8[4];
+                    alignas(8) unsigned int rw1_8[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_8[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_8[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_8[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_8[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_8));
@@ -3224,8 +3224,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa_1[0] = ac0_8.x + ac1_8.x;
                     aa_1[1] = ac0_8.y + ac1_8.y;
                     unsigned int rsw_9 = (unsigned int)((1 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_9[4];
-                    unsigned int rw1_9[4];
+                    alignas(8) unsigned int rw0_9[4];
+                    alignas(8) unsigned int rw1_9[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_9[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_9[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_9[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_9[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_9));
@@ -3253,8 +3253,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa_1[2] = ac0_9.x + ac1_9.x;
                     aa_1[3] = ac0_9.y + ac1_9.y;
                     unsigned int rsw_10 = (unsigned int)((2 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_10[4];
-                    unsigned int rw1_10[4];
+                    alignas(8) unsigned int rw0_10[4];
+                    alignas(8) unsigned int rw1_10[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_10[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_10[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_10[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_10[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_10));
@@ -3282,8 +3282,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa_1[4] = ac0_10.x + ac1_10.x;
                     aa_1[5] = ac0_10.y + ac1_10.y;
                     unsigned int rsw_11 = (unsigned int)((3 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_11[4];
-                    unsigned int rw1_11[4];
+                    alignas(8) unsigned int rw0_11[4];
+                    alignas(8) unsigned int rw1_11[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_11[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_11[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_11[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_11[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_11));
@@ -3311,8 +3311,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa_1[6] = ac0_11.x + ac1_11.x;
                     aa_1[7] = ac0_11.y + ac1_11.y;
                     unsigned int rsw_12 = (unsigned int)((4 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_12[4];
-                    unsigned int rw1_12[4];
+                    alignas(8) unsigned int rw0_12[4];
+                    alignas(8) unsigned int rw1_12[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_12[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_12[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_12[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_12[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_12));
@@ -3340,8 +3340,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa_1[8] = ac0_12.x + ac1_12.x;
                     aa_1[9] = ac0_12.y + ac1_12.y;
                     unsigned int rsw_13 = (unsigned int)((5 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_13[4];
-                    unsigned int rw1_13[4];
+                    alignas(8) unsigned int rw0_13[4];
+                    alignas(8) unsigned int rw1_13[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_13[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_13[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_13[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_13[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_13));
@@ -3369,8 +3369,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa_1[10] = ac0_13.x + ac1_13.x;
                     aa_1[11] = ac0_13.y + ac1_13.y;
                     unsigned int rsw_14 = (unsigned int)((6 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_14[4];
-                    unsigned int rw1_14[4];
+                    alignas(8) unsigned int rw0_14[4];
+                    alignas(8) unsigned int rw1_14[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_14[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_14[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_14[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_14[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_14));
@@ -3398,8 +3398,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     aa_1[12] = ac0_14.x + ac1_14.x;
                     aa_1[13] = ac0_14.y + ac1_14.y;
                     unsigned int rsw_15 = (unsigned int)((7 ^ lane_2 % 8) << 4);
-                    unsigned int rw0_15[4];
-                    unsigned int rw1_15[4];
+                    alignas(8) unsigned int rw0_15[4];
+                    alignas(8) unsigned int rw1_15[4];
                     asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                         : "=r"(*reinterpret_cast<uint32_t*>(&rw0_15[0])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_15[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_15[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&rw0_15[(0) + 3]))
                         : "r"(kb + (unsigned int)((lane_2 + 32 * rr) * 128) + rsw_15));
@@ -3526,8 +3526,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                 ct_tok = chunk_start[(bid_5 + lane_3 * grid_4) / num_heads];
                 ct_n = chunk_len[(bid_5 + lane_3 * grid_4) / num_heads];
             }
-            float na[6];
-            float nb[6];
+            alignas(8) float na[6];
+            alignas(8) float nb[6];
             na[0] = 0.0f;
             nb[0] = 0.0f;
             na[1] = 0.0f;
@@ -3580,8 +3580,8 @@ kernel_cake_gdn_det_train_800e136c794a61da90b1(const __grid_constant__ CUtensorM
                     }
                 }
             }
-            float va[6];
-            float vb[6];
+            alignas(8) float va[6];
+            alignas(8) float vb[6];
             unsigned int _phase_gates_free_2 = 1;
             #pragma unroll 1
             for (int it_4 = 0; it_4 < cnt_4; it_4++) {

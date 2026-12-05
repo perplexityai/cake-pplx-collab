@@ -109,7 +109,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
     int n_rows = 0;
     int n_iters = 0;
     int last_row = 0;
-    float wc[16];
+    alignas(8) float wc[16];
     #pragma unroll
     for (int v = 0; v < 2; v++) {
         int wcol = (v * 384 + tir) * 8;
@@ -135,8 +135,8 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
             wc[v * 8 + 7] = __uint_as_float(_ldv8_1_7);
         }
     }
-    float acc[16];
-    float casc[16];
+    alignas(8) float acc[16];
+    alignas(8) float casc[16];
     if (tid == 0) {
         flags[1] = (int)nxt;
     }
@@ -223,22 +223,22 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
             acc[j] = 0.0f;
             casc[j] = 0.0f;
         }
-        unsigned int gwP0[8];
-        unsigned int xwP0[8];
-        unsigned int ghwP0[8];
-        float rrP0[1];
-        unsigned int gwP1[8];
-        unsigned int xwP1[8];
-        unsigned int ghwP1[8];
-        float rrP1[1];
-        unsigned int gwP2[8];
-        unsigned int xwP2[8];
-        unsigned int ghwP2[8];
-        float rrP2[1];
-        unsigned int gwP3[8];
-        unsigned int xwP3[8];
-        unsigned int ghwP3[8];
-        float rrP3[1];
+        alignas(8) unsigned int gwP0[8];
+        alignas(8) unsigned int xwP0[8];
+        alignas(8) unsigned int ghwP0[8];
+        alignas(8) float rrP0[1];
+        alignas(8) unsigned int gwP1[8];
+        alignas(8) unsigned int xwP1[8];
+        alignas(8) unsigned int ghwP1[8];
+        alignas(8) float rrP1[1];
+        alignas(8) unsigned int gwP2[8];
+        alignas(8) unsigned int xwP2[8];
+        alignas(8) unsigned int ghwP2[8];
+        alignas(8) float rrP2[1];
+        alignas(8) unsigned int gwP3[8];
+        alignas(8) unsigned int xwP3[8];
+        alignas(8) unsigned int ghwP3[8];
+        alignas(8) float rrP3[1];
         if (n_iters > 0) {
             int rowp0 = ((row_begin + rg) < (last_row) ? (row_begin + rg) : (last_row));
             unsigned long long g_base = (unsigned long long)rowp0 * (unsigned long long)g_stride;
@@ -372,7 +372,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                 float dq = 0.0f;
                 #pragma unroll
                 for (int v_4 = 0; v_4 < 2; v_4++) {
-                    unsigned int wvd[4];
+                    alignas(8) unsigned int wvd[4];
                     #pragma unroll
                     for (int e = 0; e < 4; e++) {
                         unsigned int gwd = gwP0[v_4 * 4 + e];
@@ -385,7 +385,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                         dq = __fmaf_rn(g1 * wc[v_4 * 8 + 2 * e + 1], x1, dq);
                     }
                 }
-                float dots[1];
+                alignas(8) float dots[1];
                 float _warp_reduce_12 = dq;
                 #pragma unroll
                 for (int offset = 16; offset > 0; offset >>= 1)
@@ -409,8 +409,8 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                 unsigned long long dx_base = (unsigned long long)rowf * 6144ull;
                 #pragma unroll
                 for (int v_5 = 0; v_5 < 2; v_5++) {
-                    float out[8];
-                    unsigned int wv[4];
+                    alignas(8) float out[8];
+                    alignas(8) unsigned int wv[4];
                     #pragma unroll
                     for (int e_1 = 0; e_1 < 4; e_1++) {
                         unsigned int gwd_1 = gwP0[v_5 * 4 + e_1];
@@ -426,7 +426,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                         out[2 * e_1 + 1] = __fmaf_rn(nkx, x1_1, rq * (g1_1 * wc[v_5 * 8 + 2 * e_1 + 1])) + __uint_as_float(ghwd & 4294901760u);
                     }
                     int col = (v_5 * 384 + tir) * 8;
-                    unsigned int packed[4];
+                    alignas(8) unsigned int packed[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));
@@ -494,7 +494,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                 float dq_1 = 0.0f;
                 #pragma unroll
                 for (int v_7 = 0; v_7 < 2; v_7++) {
-                    unsigned int wvd_1[4];
+                    alignas(8) unsigned int wvd_1[4];
                     #pragma unroll
                     for (int e_2 = 0; e_2 < 4; e_2++) {
                         unsigned int gwd_2 = gwP1[v_7 * 4 + e_2];
@@ -507,7 +507,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                         dq_1 = __fmaf_rn(g1_2 * wc[v_7 * 8 + 2 * e_2 + 1], x1_2, dq_1);
                     }
                 }
-                float dots_0[1];
+                alignas(8) float dots_0[1];
                 float _warp_reduce_16 = dq_1;
                 #pragma unroll
                 for (int offset = 16; offset > 0; offset >>= 1)
@@ -531,8 +531,8 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                 unsigned long long dx_base_0 = (unsigned long long)rowf_0 * 6144ull;
                 #pragma unroll
                 for (int v_8 = 0; v_8 < 2; v_8++) {
-                    float out_1[8];
-                    unsigned int wv_1[4];
+                    alignas(8) float out_1[8];
+                    alignas(8) unsigned int wv_1[4];
                     #pragma unroll
                     for (int e_3 = 0; e_3 < 4; e_3++) {
                         unsigned int gwd_3 = gwP1[v_8 * 4 + e_3];
@@ -548,7 +548,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                         out_1[2 * e_3 + 1] = __fmaf_rn(nkx_0, x1_3, rq_0 * (g1_3 * wc[v_8 * 8 + 2 * e_3 + 1])) + __uint_as_float(ghwd_1 & 4294901760u);
                     }
                     int col_1 = (v_8 * 384 + tir) * 8;
-                    unsigned int packed_1[4];
+                    alignas(8) unsigned int packed_1[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_1[_lp*2 + 0], out_1[_lp*2+1 + 0]));
@@ -616,7 +616,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                 float dq_2 = 0.0f;
                 #pragma unroll
                 for (int v_10 = 0; v_10 < 2; v_10++) {
-                    unsigned int wvd_2[4];
+                    alignas(8) unsigned int wvd_2[4];
                     #pragma unroll
                     for (int e_4 = 0; e_4 < 4; e_4++) {
                         unsigned int gwd_4 = gwP2[v_10 * 4 + e_4];
@@ -629,7 +629,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                         dq_2 = __fmaf_rn(g1_4 * wc[v_10 * 8 + 2 * e_4 + 1], x1_4, dq_2);
                     }
                 }
-                float dots_2[1];
+                alignas(8) float dots_2[1];
                 float _warp_reduce_20 = dq_2;
                 #pragma unroll
                 for (int offset = 16; offset > 0; offset >>= 1)
@@ -653,8 +653,8 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                 unsigned long long dx_base_1 = (unsigned long long)rowf_1 * 6144ull;
                 #pragma unroll
                 for (int v_11 = 0; v_11 < 2; v_11++) {
-                    float out_2[8];
-                    unsigned int wv_2[4];
+                    alignas(8) float out_2[8];
+                    alignas(8) unsigned int wv_2[4];
                     #pragma unroll
                     for (int e_5 = 0; e_5 < 4; e_5++) {
                         unsigned int gwd_5 = gwP2[v_11 * 4 + e_5];
@@ -670,7 +670,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                         out_2[2 * e_5 + 1] = __fmaf_rn(nkx_1, x1_5, rq_1 * (g1_5 * wc[v_11 * 8 + 2 * e_5 + 1])) + __uint_as_float(ghwd_2 & 4294901760u);
                     }
                     int col_2 = (v_11 * 384 + tir) * 8;
-                    unsigned int packed_2[4];
+                    alignas(8) unsigned int packed_2[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_2[_lp*2 + 0], out_2[_lp*2+1 + 0]));
@@ -744,7 +744,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                     float dq_3 = 0.0f;
                     #pragma unroll
                     for (int v_13 = 0; v_13 < 2; v_13++) {
-                        unsigned int wvd_3[4];
+                        alignas(8) unsigned int wvd_3[4];
                         #pragma unroll
                         for (int e_6 = 0; e_6 < 4; e_6++) {
                             unsigned int gwd_6 = gwP0[v_13 * 4 + e_6];
@@ -757,7 +757,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                             dq_3 = __fmaf_rn(g1_6 * wc[v_13 * 8 + 2 * e_6 + 1], x1_6, dq_3);
                         }
                     }
-                    float dots_1[1];
+                    alignas(8) float dots_1[1];
                     float _warp_reduce_24 = dq_3;
                     #pragma unroll
                     for (int offset = 16; offset > 0; offset >>= 1)
@@ -781,8 +781,8 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                     unsigned long long dx_base_2 = (unsigned long long)rowk * 6144ull;
                     #pragma unroll
                     for (int v_14 = 0; v_14 < 2; v_14++) {
-                        float out_3[8];
-                        unsigned int wv_3[4];
+                        alignas(8) float out_3[8];
+                        alignas(8) unsigned int wv_3[4];
                         #pragma unroll
                         for (int e_7 = 0; e_7 < 4; e_7++) {
                             unsigned int gwd_7 = gwP0[v_14 * 4 + e_7];
@@ -798,7 +798,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                             out_3[2 * e_7 + 1] = __fmaf_rn(nkx_2, x1_7, rq_2 * (g1_7 * wc[v_14 * 8 + 2 * e_7 + 1])) + __uint_as_float(ghwd_3 & 4294901760u);
                         }
                         int col_3 = (v_14 * 384 + tir) * 8;
-                        unsigned int packed_3[4];
+                        alignas(8) unsigned int packed_3[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_3[_lp*2 + 0], out_3[_lp*2+1 + 0]));
@@ -870,7 +870,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                     float dq_4 = 0.0f;
                     #pragma unroll
                     for (int v_16 = 0; v_16 < 2; v_16++) {
-                        unsigned int wvd_4[4];
+                        alignas(8) unsigned int wvd_4[4];
                         #pragma unroll
                         for (int e_8 = 0; e_8 < 4; e_8++) {
                             unsigned int gwd_8 = gwP1[v_16 * 4 + e_8];
@@ -883,7 +883,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                             dq_4 = __fmaf_rn(g1_8 * wc[v_16 * 8 + 2 * e_8 + 1], x1_8, dq_4);
                         }
                     }
-                    float dots_3[1];
+                    alignas(8) float dots_3[1];
                     float _warp_reduce_28 = dq_4;
                     #pragma unroll
                     for (int offset = 16; offset > 0; offset >>= 1)
@@ -907,8 +907,8 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                     unsigned long long dx_base_3 = (unsigned long long)rowk_1 * 6144ull;
                     #pragma unroll
                     for (int v_17 = 0; v_17 < 2; v_17++) {
-                        float out_4[8];
-                        unsigned int wv_4[4];
+                        alignas(8) float out_4[8];
+                        alignas(8) unsigned int wv_4[4];
                         #pragma unroll
                         for (int e_9 = 0; e_9 < 4; e_9++) {
                             unsigned int gwd_9 = gwP1[v_17 * 4 + e_9];
@@ -924,7 +924,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                             out_4[2 * e_9 + 1] = __fmaf_rn(nkx_3, x1_9, rq_3 * (g1_9 * wc[v_17 * 8 + 2 * e_9 + 1])) + __uint_as_float(ghwd_4 & 4294901760u);
                         }
                         int col_4 = (v_17 * 384 + tir) * 8;
-                        unsigned int packed_4[4];
+                        alignas(8) unsigned int packed_4[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_4[_lp*2 + 0], out_4[_lp*2+1 + 0]));
@@ -996,7 +996,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                     float dq_5 = 0.0f;
                     #pragma unroll
                     for (int v_19 = 0; v_19 < 2; v_19++) {
-                        unsigned int wvd_5[4];
+                        alignas(8) unsigned int wvd_5[4];
                         #pragma unroll
                         for (int e_10 = 0; e_10 < 4; e_10++) {
                             unsigned int gwd_10 = gwP2[v_19 * 4 + e_10];
@@ -1009,7 +1009,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                             dq_5 = __fmaf_rn(g1_10 * wc[v_19 * 8 + 2 * e_10 + 1], x1_10, dq_5);
                         }
                     }
-                    float dots_4[1];
+                    alignas(8) float dots_4[1];
                     float _warp_reduce_32 = dq_5;
                     #pragma unroll
                     for (int offset = 16; offset > 0; offset >>= 1)
@@ -1033,8 +1033,8 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                     unsigned long long dx_base_4 = (unsigned long long)rowk_2 * 6144ull;
                     #pragma unroll
                     for (int v_20 = 0; v_20 < 2; v_20++) {
-                        float out_5[8];
-                        unsigned int wv_5[4];
+                        alignas(8) float out_5[8];
+                        alignas(8) unsigned int wv_5[4];
                         #pragma unroll
                         for (int e_11 = 0; e_11 < 4; e_11++) {
                             unsigned int gwd_11 = gwP2[v_20 * 4 + e_11];
@@ -1050,7 +1050,7 @@ kernel_cake_rmsnorm_det_train_56f988dde54db37f09d9(__nv_bfloat16* __restrict__ g
                             out_5[2 * e_11 + 1] = __fmaf_rn(nkx_4, x1_11, rq_4 * (g1_11 * wc[v_20 * 8 + 2 * e_11 + 1])) + __uint_as_float(ghwd_5 & 4294901760u);
                         }
                         int col_5 = (v_20 * 384 + tir) * 8;
-                        unsigned int packed_5[4];
+                        alignas(8) unsigned int packed_5[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_5[_lp*2 + 0], out_5[_lp*2+1 + 0]));

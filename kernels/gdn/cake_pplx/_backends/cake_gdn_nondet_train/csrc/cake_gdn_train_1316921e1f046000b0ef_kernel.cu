@@ -434,7 +434,7 @@ kernel_cake_gdn_train_1316921e1f046000b0ef(const __grid_constant__ CUtensorMap q
             int st_t = lane_c / 16 * 8;
             int stT_t = lane_c / 16 * 8 + lane_c % 8;
             int stT_v = lane_c / 8 % 2 * 8;
-            float init_row[16];
+            alignas(8) float init_row[16];
             long long in_base = ((long long)seg * (long long)num_v_heads + (long long)hv) * 16384ll + (long long)vrow;
             if (use_final_state_grad != 0) {
                 #pragma unroll
@@ -457,24 +457,24 @@ kernel_cake_gdn_train_1316921e1f046000b0ef(const __grid_constant__ CUtensorMap q
             }
             asm volatile("tcgen05.wait::st.sync.aligned;" ::: "memory");
             unsigned int cc = 0;
-            float snap[64];
-            unsigned int snap_pk[32];
-            float accv[32];
-            float dvl[32];
-            float ndv[16];
-            unsigned int ndv_pk[8];
-            unsigned int dv_pk[8];
+            alignas(8) float snap[64];
+            alignas(8) unsigned int snap_pk[32];
+            alignas(8) float accv[32];
+            alignas(8) float dvl[32];
+            alignas(8) float ndv[16];
+            alignas(8) unsigned int ndv_pk[8];
+            alignas(8) unsigned int dv_pk[8];
             unsigned int ta_a32 = tm_a32 + (unsigned int)(warp_c * 32 << 16);
             long long vn_step = (long long)(unsigned int)(num_v_heads * 128);
             unsigned int ered_c = 0;
             unsigned int stg_row = s_st_addr + (unsigned int)(warp_c * 2048 + lane_c * 64);
             int stg_x = lane_c / 2 % 4;
             unsigned int stg_cell = s_st_addr + (unsigned int)(warp_c * 2048 + lane_c / 4 * 64 + (lane_c % 4 ^ lane_c / 8) * 16);
-            unsigned int a32[16];
-            unsigned int tp[32];
-            float vn[64];
-            float eacc[32];
-            float ep[32];
+            alignas(8) unsigned int a32[16];
+            alignas(8) unsigned int tp[32];
+            alignas(8) float vn[64];
+            alignas(8) float eacc[32];
+            alignas(8) float ep[32];
             unsigned int lo_base = s_lo_addr + (unsigned int)(warp_c * 1024);
             unsigned int _phase_tables_ready = 0;
             unsigned int _phase_ered_free = 1;
@@ -998,18 +998,18 @@ kernel_cake_gdn_train_1316921e1f046000b0ef(const __grid_constant__ CUtensorMap q
             int c_dog = tid_a % 16 * 8;
             unsigned int fx_cell = (unsigned int)(tid_a % 16 / 8 * 8192 + tid_a % 8 * 16);
             int fx_r0 = tid_a / 16;
-            float sacc[32];
-            float gex[32];
-            float vals[8];
-            unsigned int spk[4];
-            unsigned int dog[4];
+            alignas(8) float sacc[32];
+            alignas(8) float gex[32];
+            alignas(8) float vals[8];
+            alignas(8) unsigned int spk[4];
+            alignas(8) unsigned int dog[4];
             int vrow_a = q_a * 32 + lane_a;
             unsigned int ta_a32_a = tm_a32 + (unsigned int)(q_a * 32 << 16);
             unsigned int ta_state_a = tm_state + (unsigned int)(q_a * 32 << 16);
-            unsigned int hk[16];
-            float av[32];
-            float asnap[64];
-            unsigned int aa32[16];
+            alignas(8) unsigned int hk[16];
+            alignas(8) float av[32];
+            alignas(8) float asnap[64];
+            alignas(8) unsigned int aa32[16];
             #pragma unroll
             for (int zk = 0; zk < 4; zk++) {
                 spk[zk] = 0;
@@ -2107,16 +2107,16 @@ kernel_cake_gdn_train_1316921e1f046000b0ef(const __grid_constant__ CUtensorMap q
             int last_tok0_4 = chunk_start[c_last_4];
             int last_len_4 = chunk_len[c_last_4];
             unsigned int sc = 0;
-            unsigned int knw[4];
-            float kf[8];
-            unsigned int kt[8];
+            alignas(8) unsigned int knw[4];
+            alignas(8) float kf[8];
+            alignas(8) unsigned int kt[8];
             int hq_s = (blockIdx.x + blockIdx.y * gridDim.x) / (num_v_heads / num_heads * gridDim.x);
-            float ev[2];
-            float hp[2];
+            alignas(8) float ev[2];
+            alignas(8) float hp[2];
             int tid_s = tid - 320;
             int row_s = tid_s / 16;
             int col_s = tid_s % 16 * 8;
-            unsigned int hold[64];
+            alignas(8) unsigned int hold[64];
             unsigned int _phase_e_full_1 = 0;
             unsigned int _phase_acc_full_0_2 = 0;
             unsigned int _phase_bdv_ready_0_2 = 0;

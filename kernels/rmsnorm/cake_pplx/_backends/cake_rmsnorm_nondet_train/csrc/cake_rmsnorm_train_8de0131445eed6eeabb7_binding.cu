@@ -99,6 +99,12 @@ void Run(TensorView a_g, TensorView a_x, TensorView a_w, TensorView a_r, TensorV
   check_same_device(a_g_h, a_g, "g_h", "g");
   TVM_FFI_CHECK((a_n_chunks >= 1LL), ValueError)
       << KERNEL_NAME << ": requires (n_chunks >= 1)";
+  TVM_FFI_CHECK((a_n_chunks <= 1073741824LL), ValueError)
+      << KERNEL_NAME << ": requires (n_chunks <= 1073741824)";
+  TVM_FFI_CHECK((a_T >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (T >= 1)";
+  TVM_FFI_CHECK((a_T <= 1073741824LL), ValueError)
+      << KERNEL_NAME << ": requires (T <= 1073741824)";
   TVM_FFI_CHECK((a_rows_per_chunk >= 1LL), ValueError)
       << KERNEL_NAME << ": requires (rows_per_chunk >= 1)";
   TVM_FFI_CHECK((a_g.stride(0) >= 0LL), ValueError)

@@ -73,8 +73,8 @@ kernel_cake_gdn_det_train_fc6bd5c0f199747dda57(__nv_bfloat16* __restrict__ q, __
     int hq = hv / group;
     int sub = hv - hq * group;
     int lane_0 = lane;
-    float q_frag[4];
-    float k_frag[4];
+    alignas(8) float q_frag[4];
+    alignas(8) float k_frag[4];
     #pragma unroll
     for (int step = 0; step < 16; step++) {
         int row = sub * 4 + warp + 4 * group * step;
@@ -130,7 +130,7 @@ kernel_cake_gdn_det_train_fc6bd5c0f199747dda57(__nv_bfloat16* __restrict__ q, __
                 q_frag[i2] = q_frag[i2] * q_inv;
                 k_frag[i2] = k_frag[i2] * k_inv;
             }
-            unsigned int _packed_0[2];
+            alignas(8) unsigned int _packed_0[2];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(q_frag[_lp*2 + 0], q_frag[_lp*2+1 + 0]));
@@ -142,7 +142,7 @@ kernel_cake_gdn_det_train_fc6bd5c0f199747dda57(__nv_bfloat16* __restrict__ q, __
                 _packed_0[_lp + 1] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int2*>(qn + (base))[0] = reinterpret_cast<int2*>(_packed_0)[0];
-            unsigned int _packed_1[2];
+            alignas(8) unsigned int _packed_1[2];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(k_frag[_lp*2 + 0], k_frag[_lp*2+1 + 0]));

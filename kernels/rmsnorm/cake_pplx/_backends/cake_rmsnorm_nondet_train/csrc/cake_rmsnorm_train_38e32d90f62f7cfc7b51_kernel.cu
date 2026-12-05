@@ -162,7 +162,7 @@ kernel_cake_rmsnorm_train_38e32d90f62f7cfc7b51(__nv_bfloat16* __restrict__ g, __
         { // compute_main
             int t = tid;
             int ring_at = (int)ring_addr;
-            unsigned int ww[8];
+            alignas(8) unsigned int ww[8];
             {
                 const uint4* _vptr_0 = reinterpret_cast<const uint4*>(w + (unsigned long long)((0 + t) * 8));
                 uint4* _vdst_0 = reinterpret_cast<uint4*>(&ww[0]);
@@ -179,9 +179,9 @@ kernel_cake_rmsnorm_train_38e32d90f62f7cfc7b51(__nv_bfloat16* __restrict__ g, __
                     _vdst_1[_blk] = _vptr_1[_blk];
                 }
             }
-            float acc[16];
-            unsigned int gw[8];
-            unsigned int xw[8];
+            alignas(8) float acc[16];
+            alignas(8) unsigned int gw[8];
+            alignas(8) unsigned int xw[8];
             int k = 0;
             int slot = (int)bid;
             while (slot < n_chunks) {
@@ -253,7 +253,7 @@ kernel_cake_rmsnorm_train_38e32d90f62f7cfc7b51(__nv_bfloat16* __restrict__ g, __
                     xw[6] = reinterpret_cast<const uint32_t*>(&_smem_raw_5)[2];
                     xw[7] = reinterpret_cast<const uint32_t*>(&_smem_raw_5)[3];
                     float dq = 0.0f;
-                    float dqv[1];
+                    alignas(8) float dqv[1];
                     dqv[0] = 0.0f;
                     float ga_0 = __uint_as_float(gw[0] << 16);
                     float gb_0 = __uint_as_float(gw[0] & 4294901760u);
@@ -357,7 +357,7 @@ kernel_cake_rmsnorm_train_38e32d90f62f7cfc7b51(__nv_bfloat16* __restrict__ g, __
                     xw[1] = reinterpret_cast<const uint32_t*>(&_smem_raw_7)[1];
                     xw[2] = reinterpret_cast<const uint32_t*>(&_smem_raw_7)[2];
                     xw[3] = reinterpret_cast<const uint32_t*>(&_smem_raw_7)[3];
-                    float out_0[8];
+                    alignas(8) float out_0[8];
                     float g0_0 = __uint_as_float(gw[0] << 16);
                     float g1_0 = __uint_as_float(gw[0] & 4294901760u);
                     float x0_0 = __uint_as_float(xw[0] << 16);
@@ -382,7 +382,7 @@ kernel_cake_rmsnorm_train_38e32d90f62f7cfc7b51(__nv_bfloat16* __restrict__ g, __
                     float x1_3 = __uint_as_float(xw[3] & 4294901760u);
                     out_0[6] = __fmaf_rn(nkx, x0_3, rq * (g0_3 * __uint_as_float(ww[3] << 16)));
                     out_0[7] = __fmaf_rn(nkx, x1_3, rq * (g1_3 * __uint_as_float(ww[3] & 4294901760u)));
-                    unsigned int packed_0[4];
+                    alignas(8) unsigned int packed_0[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 4; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_0[_lp*2 + 0], out_0[_lp*2+1 + 0]));
@@ -412,7 +412,7 @@ kernel_cake_rmsnorm_train_38e32d90f62f7cfc7b51(__nv_bfloat16* __restrict__ g, __
                     xw[6] = reinterpret_cast<const uint32_t*>(&_smem_raw_9)[2];
                     xw[7] = reinterpret_cast<const uint32_t*>(&_smem_raw_9)[3];
                     asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-                    float out_1[8];
+                    alignas(8) float out_1[8];
                     float g0_4 = __uint_as_float(gw[4] << 16);
                     float g1_4 = __uint_as_float(gw[4] & 4294901760u);
                     float x0_4 = __uint_as_float(xw[4] << 16);
@@ -437,7 +437,7 @@ kernel_cake_rmsnorm_train_38e32d90f62f7cfc7b51(__nv_bfloat16* __restrict__ g, __
                     float x1_7 = __uint_as_float(xw[7] & 4294901760u);
                     out_1[6] = __fmaf_rn(nkx, x0_7, rq * (g0_7 * __uint_as_float(ww[7] << 16)));
                     out_1[7] = __fmaf_rn(nkx, x1_7, rq * (g1_7 * __uint_as_float(ww[7] & 4294901760u)));
-                    unsigned int packed_1[4];
+                    alignas(8) unsigned int packed_1[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 4; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_1[_lp*2 + 0], out_1[_lp*2+1 + 0]));

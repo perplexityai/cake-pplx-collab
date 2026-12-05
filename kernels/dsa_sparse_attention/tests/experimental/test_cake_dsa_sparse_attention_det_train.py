@@ -379,15 +379,13 @@ def test_accumulator_region_layout(program, columns, accumulator):
     layout = cake_backend.accumulator_region_layout(
         S, R, program=program, accumulator=accumulator
     )
-    parts = 2 if program == cake_jit.PROGRAM else 1
-    names = (["acc"] if accumulator else []) + [
-        "counters",
-        "grids",
-        "row_pairs",
-        "redo_mark",
-        "redo_rows",
-        "knorm",
-    ]
+    rope = program == cake_jit.PROGRAM
+    parts = 2 if rope else 1
+    names = (
+        (["acc"] if accumulator else [])
+        + (["bound"] if rope else [])
+        + ["counters", "grids", "row_pairs", "redo_mark", "redo_rows", "knorm"]
+    )
     assert [k for k in layout if k != "total"] == names
     offsets = [layout[k][0] for k in names]
     assert offsets == sorted(offsets)
@@ -395,6 +393,13 @@ def test_accumulator_region_layout(program, columns, accumulator):
     sizes = {k: layout[k][1] for k in names}
     if accumulator:
         assert sizes["acc"] == R * columns * 4
+    if rope:
+        # the dense row-bound region: the dense pitch (the larger) unless one is given
+        assert sizes["bound"] == R * cake_backend.BOUND_PITCH_DENSE[0] * 8
+        pitches = (cake_backend.BOUND_PITCH_SPARSE, cake_backend.BOUND_PITCH_DENSE)
+        for words, _part in pitches:
+            sized = cake_backend.accumulator_region_layout(S, R, bound_stride=words)
+            assert sized["bound"][1] == R * words * 8
     assert sizes["counters"] == R * 32
     assert sizes["grids"] == R * 4 * parts
     for name in ("row_pairs", "redo_mark", "redo_rows"):
@@ -408,27 +413,72 @@ def _align(n):
 
 
 @pytest.mark.parametrize("T", [1, 7, 1024, 16384])
-@pytest.mark.parametrize("ratio", [1, 16, 27, 28, 31, 32, 64])
+@pytest.mark.parametrize("ratio", [1, 16, 26, 27, 28, 31, 32, 64])
 def test_carve_condition(T, ratio):
-    """``carve_fits`` is the documented closed form, and the limits are about 27.7 T (rope) and 31.2 T (NoPE)."""
+    """``carve_fits`` is the documented closed form, and the limits are about 27.4 T (RoPE, row-bound pitch 4),
+    26.7 T (RoPE, pitch 12: dense rows, or no ``topk``) and 31.2 T (NoPE)."""
     R = S = T * ratio
-    rope = (
-        _align(R * 2304)
-        + _align(R * 32)
-        + _align(R * 8)
-        + 3 * _align(R * 4)
-        + _align(S * 4)
-    )
+    common = _align(R * 2304) + _align(R * 32) + _align(R * 8) + 3 * _align(R * 4)
+    rope4 = common + _align(R * 32) + _align(S * 4)
+    rope12 = common + _align(R * 96) + _align(S * 4)
     nope = _align(R * 2048) + _align(R * 32) + 4 * _align(R * 4) + _align(S * 4)
-    assert cake_backend.carve_fits(T, S, R) == (rope <= 65536 * T)
+    # topk 1: one pair slot per token, sparse rows (pitch 4); topk 2 ** 20: dense rows (pitch 12)
+    assert cake_backend.carve_fits(T, S, R) == (rope12 <= 65536 * T)
+    assert cake_backend.carve_fits(T, S, R, topk=1) == (rope4 <= 65536 * T)
+    assert cake_backend.carve_fits(T, S, R, topk=1 << 20) == (rope12 <= 65536 * T)
     assert cake_backend.carve_fits(T, S, R, program=cake_jit.NOPE_PROGRAM) == (
         nope <= 65536 * T
     )
     if T >= 1024:
-        assert cake_backend.carve_fits(T, S, R) == (ratio <= 27)
+        assert cake_backend.carve_fits(T, S, R) == (ratio <= 26)
+        assert cake_backend.carve_fits(T, S, R, topk=1) == (ratio <= 27)
         assert cake_backend.carve_fits(T, S, R, program=cake_jit.NOPE_PROGRAM) == (
             ratio <= 31
         )
+
+
+def test_row_bound_pitch_and_slot_split_rules():
+    """The RoPE row-bound region's pitch follows the pair slots per destination row (4 words below
+    ``DENSE_BOUND_PAIRS``, 12 from it on); the row bound's ``slots`` is clamp(ceil(2048 / ceil(T / 8)), 1,
+    ceil(topk / 128)) over ``ceil(T * slots / 8)`` CTAs; the generated launchers pass ``slots`` to the RoPE row
+    bounds only, and the RoPE redo preparation's generated grid is one destination row per thread."""
+    sparse, dense = cake_backend.BOUND_PITCH_SPARSE, cake_backend.BOUND_PITCH_DENSE
+    assert (sparse, dense, cake_backend.DENSE_BOUND_PAIRS) == ((4, 1), (12, 4), 256)
+    assert cake_backend.bound_pitch(300, 96, 1000) == sparse
+    assert cake_backend.bound_pitch(1, 255, 1) == sparse
+    assert cake_backend.bound_pitch(1, 256, 1) == dense
+    assert cake_backend.bound_pitch(1024, 2048, 8192) == dense
+    assert cake_backend.bound_pitch(1024, 2048, 8193) == sparse
+    assert cake_backend.bound_pitch(4, 2048, 0) == dense
+    slots = {
+        (1, 0): 1,
+        (1, 2048): 16,
+        (40, 16): 1,
+        (256, 2048): 16,
+        (4096, 2048): 4,
+        (16384, 2048): 1,
+        (32768, 2048): 1,
+    }
+    for (T, topk), y in slots.items():
+        assert cake_backend.bound_slots(T, topk) == y, (T, topk)
+        assert cake_backend.bound_grid(T, topk) == max(1, -(-T * y // 8)), (T, topk)
+    assert cake_backend.bound_grid(0, 16) == 1
+    assert cake_backend.SLOT_SPLIT_STAGES == {
+        "bwd_bound",
+        "bwd_bound_pack27",
+        "bwd_bound_shared",
+    }
+    for stage in cake_backend.SLOT_SPLIT_STAGES:
+        assert cake_launch.STAGE_ARGS[stage][-4:] == [
+            "slots",
+            "grid_x",
+            "grid_y",
+            "grid_z",
+        ]
+        assert "slots" not in cake_launch.STAGE_ARGS.get(f"nope_{stage}", []), stage
+    assert "slots" not in cake_launch.STAGE_ARGS["nope_bwd_bound"]
+    assert cake_launch.GRID["bwd_redo_prep"](7, 7, 7, 257) == (2, 1, 1)
+    assert cake_launch.GRID["nope_bwd_redo_prep"](7, 7, 7, 257) == (33, 1, 1)
 
 
 def test_workspace_layout_keeps_delta_and_globals_out_of_the_region():
@@ -443,10 +493,11 @@ def test_workspace_layout_keeps_delta_and_globals_out_of_the_region():
         assert layout["delta"][1] == 300 * NUM_HEADS * 4
         assert layout["qstat"][1] == 300 * 4 * 4
     assert "region" in with_region and "region" not in carved
-    assert (
-        with_region["region"][1]
-        == cake_backend.accumulator_region_layout(1000, 1000)["total"]
-    )
+    # 28.8 pair slots per destination row: the sparse row-bound pitch
+    words = cake_backend.bound_pitch(300, 96, 1000)[0]
+    assert words == 4
+    region = cake_backend.accumulator_region_layout(1000, 1000, bound_stride=words)
+    assert with_region["region"][1] == region["total"]
     assert set(forward) == {"topk_length", "total"}
 
 
@@ -460,9 +511,12 @@ def test_scratch_layouts_in_dead_output_storage():
     assert cake_backend.dq_scratch_layout(1, 16384) is None
     assert cake_backend.redo_lists_fit(S, S)
     assert cake_backend.redo_lists_fit(S, S, dkv_fp32=True)
-    region = cake_backend.accumulator_region_layout(S, S, knorm=False, redo=False)
+    words = cake_backend.bound_pitch(T, 96, S)[0]
+    region = cake_backend.accumulator_region_layout(
+        S, S, knorm=False, redo=False, bound_stride=words
+    )
     assert not {"knorm", "redo_mark", "redo_rows"} & set(region)
-    full = cake_backend.accumulator_region_layout(S, S)["total"]
+    full = cake_backend.accumulator_region_layout(S, S, bound_stride=words)["total"]
     assert region["total"] == full - 3 * _align(S * 4)
     moved = cake_backend.workspace_layout(
         T, S, 96, dq_scratch=True, redo_in_output=True
@@ -486,9 +540,9 @@ def test_scratch_layouts_in_dead_output_storage():
     assert per_call["total"] == cake_backend.workspace_layout(T, S, 96)[
         "total"
     ] - _align(T * 4)
-    # 8350 rows over 300 tokens fit o_lo only without the key norms and redo lists
-    assert cake_backend.carve_fits(T, 8350, 8350, knorm=False, redo=False)
-    assert not cake_backend.carve_fits(T, 8350, 8350)
+    # 8030 rows over 300 tokens fit o_lo only without the key norms and redo lists (row-bound pitch 12: no topk)
+    assert cake_backend.carve_fits(T, 8030, 8030, knorm=False, redo=False)
+    assert not cake_backend.carve_fits(T, 8030, 8030)
 
 
 def test_strided_index_slots_are_rejected():
@@ -1472,6 +1526,46 @@ def test_redo_persistent_grid_gives_the_bits_of_a_cta_per_token(monkeypatch, nop
     monkeypatch.setattr(cake_backend, table, grids)
     per_token, want = run()
     assert tuple(per_token.launches[stage].grid) == (T, 1, 1)
+    for a, b in zip(got, want, strict=True):
+        assert _same_bits(a, b)
+
+
+@pytest.mark.parametrize("lever", ("slots", "pitch"))
+def test_row_bound_slot_split_and_pitch_give_the_same_bits(monkeypatch, lever):
+    """The RoPE row bound's slot split (``bound_slots``: here 2 warps per token over ``ceil(2 T / 8)`` CTAs) and the
+    row-bound region's pitch (``bound_pitch``: here 4 words, the sparse rows) change no bit: a backward with one
+    warp per token, or with the dense pitch (12, 4), gives the bits of the planned one."""
+    _require_program(backward=True)
+    inp = make_inputs([256], [1024], seed=SEED + 33, topk=256)
+    T = inp.total_q
+
+    def run():
+        runner = cake_backend.prepare_dsa_train(
+            *_rope_args(inp), topk_length=inp.topk_length, dout=inp.dout,
+        )  # fmt: skip
+        runner.forward()
+        out = [t.clone() for t in runner.backward() if t is not None]
+        return runner, out
+
+    planned, want = run()
+    values = planned.launches["bwd_bound"].values
+    assert values["slots"] == 2
+    assert (values["bound_stride"], values["part_stride"]) == (4, 1)
+    assert tuple(planned.launches["bwd_bound"].grid) == (-(-T * 2 // 8), 1, 1)
+    if lever == "slots":
+        monkeypatch.setattr(cake_backend, "bound_slots", lambda num_queries, topk: 1)
+    else:
+        monkeypatch.setattr(
+            cake_backend, "bound_pitch", lambda num_queries, topk, num_dst: (12, 4)
+        )
+    other, got = run()
+    values = other.launches["bwd_bound"].values
+    if lever == "slots":
+        assert values["slots"] == 1
+        assert tuple(other.launches["bwd_bound"].grid) == (-(-T // 8), 1, 1)
+    else:
+        assert (values["bound_stride"], values["part_stride"]) == (12, 4)
+        assert values["bound"].shape == (inp.total_k, 12)
     for a, b in zip(got, want, strict=True):
         assert _same_bits(a, b)
 

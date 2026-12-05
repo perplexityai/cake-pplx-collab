@@ -31,6 +31,7 @@ dq, dk, dv = cake_fmha_det_train_backward(
     q, k, v, out, lse, dout,
     softmax_scale=None,      # default D ** -0.5; must be the forward's
     causal=False,            # True: top-left mask, needs Sq == Skv
+    dkv_fp32=False,          # True: dk and dv as FP32, unrounded; needs causal=True
 )
 ```
 
@@ -48,17 +49,22 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 64, delayed release | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed` / `bwd_post_hd64` |
 | 128, pair route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta` / `bwd_post_pair` |
 | 128, pair route | causal | yes | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
+| 128, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_dkvf32` / `bwd_post` |
+| 64, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_dkvf32` / `bwd_post_hd64` |
+| 128, delayed release, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | built, not routed | `bwd_pre` / `bwd_main_causal_delayed_dkvf32` / `bwd_post` |
+| 64, delayed release, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed_dkvf32` / `bwd_post_hd64` |
+| 128, pair route, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre` / `bwd_main_2cta_causal_dkvf32` / `bwd_post_pair` |
 | 128, one-launch route | none | yes | yes | yes | `bwd_fused` |
 | 64, one-launch route | none | yes | yes | yes | `bwd_fused_hd64` |
 | 128, one-launch route | causal | yes | yes | yes | `bwd_fused_causal` |
 | 64, one-launch route | causal | yes | yes | yes | `bwd_fused_hd64_causal` |
-| 128, one-launch route, longest walks first | none | built, not routed | yes | built, not routed | `bwd_fused_lpt` |
-| 64, one-launch route, longest walks first | none | built, not routed | yes | built, not routed | `bwd_fused_hd64_k3v2_lpt` |
-| 128, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_causal_lpt` |
-| 64, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_hd64_causal_lpt` |
-| 128, planes route, `q_split` 1 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
-| 128, planes route, one query tile | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
-| 128, planes route, `q_split` 2, 4 or 8 | none | built, not routed | yes | built, not routed | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
+| 128, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_lpt` |
+| 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
+| 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
+| 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
+| 128, planes route, `q_split` 1 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
+| 128, planes route, one query tile | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
+| 128, planes route, `q_split` 2, 4 or 8 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
 
 Every variant takes any head count `H >= 1` (the same `H` for `q` and
 `k` / `v`) and query and key lengths that are positive multiples of 128 (the
@@ -95,6 +101,21 @@ and the one-launch kernels are the programs of the non-deterministic package
 (they already run in one fixed order); the preprocess and the main kernels are
 their deterministic builds.
 
+A call with `dkv_fp32=True` returns `dk` and `dv` as FP32, unrounded, for a
+caller that adds the `dk` / `dv` of several calls (for example a
+context-parallel causal backward) and rounds the sum to BF16 once.  It needs
+the causal mask (`ValueError` otherwise).  It takes neither the one-launch
+route nor a host sequence: `cake_jit.variant` gives its variant (the 1-CTA
+route in its immediate or delayed form, or the pair route, as above), and
+the stage launchers run the variant's preprocess and postprocess records
+with the main record's FP32 build `DKV_F32_OF[main]` in `cake_jit.py` (the
+`dkv_fp32` rows above).  That build is the same kernel with the same
+arithmetic in the same order, the dQ adds in the same turns; it stores `dK`
+(times `softmax_scale`) and `dV` as FP32 `[B, Skv, H, D]` where the BF16
+record rounds them, so the call stores twice the `dk` / `dv` bytes.  Its
+`dq`, `dk` and `dv` are bitwise identical run to run, and its `dq` has the
+bits of the BF16 path through the same variant's records.
+
 ## Kernels
 
 A backward call on the one-launch route launches one kernel; every other call
@@ -104,7 +125,7 @@ operands' device:
 | Stage | Kernel |
 |---|---|
 | `bwd_pre` | one CTA per 128 query rows of one (head, batch): `dPsum = rowsum(out * dout)` and `LSE_log2 = lse * log2(e)` (FP32 `[B*H, Sq]`), the FP32 dQ accumulator cleared, and the turn words `dq_turn` and the work ticket `dq_ticket` cleared |
-| `bwd_main` | one CTA per 128 keys of one (head, batch): S, P, dP and dS per query block, dK and dV accumulated in FP32 in tensor memory and stored once as BF16.  The CTAs take work tickets from `dq_ticket` in one order, over L2 sections of heads (`cake_jit.det_sections`); each query tile's dQ adds wait for the turn of the CTA's key block in `dq_turn`, so the dQ tiles of a head reach the FP32 accumulator in the order of the key blocks |
+| `bwd_main` | one CTA per 128 keys of one (head, batch): S, P, dP and dS per query block, dK and dV accumulated in FP32 in tensor memory and stored once as BF16 (as unrounded FP32 in the FP32 dK / dV builds of `DKV_F32_OF`).  The CTAs take work tickets from `dq_ticket` in one order, over L2 sections of heads (`cake_jit.det_sections`); each query tile's dQ adds wait for the turn of the CTA's key block in `dq_turn`, so the dQ tiles of a head reach the FP32 accumulator in the order of the key blocks |
 | `bwd_main`, pair route | one cluster of two CTAs per 256 keys of one (head, batch), each CTA owning 128 keys: the same work with the MMAs issued for the pair; the dQ tiles added in the pair-row order, one turn per CTA pair |
 | `bwd_post` | one CTA per 128 query rows of one (head, batch): `dq = bf16(acc * softmax_scale)` in the layout of `q` |
 | `bwd_post`, pair route | the same, reading the accumulator in the pair-row order |
@@ -128,8 +149,9 @@ environment allocator (PyTorch's caching allocator, on the current stream):
 `B * H * Sq` elements each), `dq_turn` (int32, `4 * B * H * Sq / 128`
 words) and `dq_ticket` (int32, one word).  Without an environment allocator
 the backward allocates the same buffers and passes them to
-`run_with_workspace`.  A call on the one-launch route allocates its outputs
-only and needs no workspace.
+`run_with_workspace`.  A `dkv_fp32=True` call allocates the same buffers and
+launches through the stage launchers.  A call on the one-launch route
+allocates its outputs only and needs no workspace.
 
 A `dq_turn` / `dq_ticket` pair belongs to one call in flight: it holds 0 when
 the main kernel starts (the preprocess clears it, and a complete main launch
@@ -141,9 +163,12 @@ never shares one between two calls in flight at once.
 
 A head-dimension 128 call without the mask, with a key length that is a
 multiple of 256, takes the planes route when `cake_jit.planes_variant` places
-`(B * H, Sq, Skv)` inside a piece of `DD_REGION[arch]` and its dQ planes fit
-`DD_WORKSPACE_CAP` (below).  Only `sm_103a` has pieces (measured on GB300);
-the records ship for the three architectures.  The variant
+`(B * H, Sq, Skv)` inside a box of `DD_S_REGION[arch]` or a piece of
+`DD_REGION[arch]` and its dQ planes fit `DD_WORKSPACE_CAP` (below); the boxes
+are read first.  A call whose `(B * H, Sq, Skv)` is in `DD_EXCLUDED[arch]`
+takes the route of `cake_jit.fused_record` instead (its longest-walk-first
+record, measured faster there).  The boxes and pieces are measured on GB200
+(`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`).  The variant
 `(128, False, True, "planes", S, W)` runs three kernels through its host
 sequence only (no stage launcher):
 
@@ -153,11 +178,12 @@ sequence only (no stage launcher):
 | `bwd_main_2cta_dqplanes[_qsplit<S>]` | one cluster of two CTAs per 256 keys and per query range (the query tiles walked in S ranges): each CTA pair stores its FP32 dQ partial of a query tile once into its own plane of `dq_part` and counts it in the tile's arrival words; dK and dV as on the pair route, or for S > 1 FP32 partials per range in `dk_part` and `dv_part` |
 | `bwd_post_dqplanes`, `_slice16`, `_qsplit<S>` | a 1-D grid of fold slices of W columns: waits until a tile's words reach the pair count `Np = Skv / 256`, writes `dq = bf16(softmax_scale * ((P_0 + P_1) + ... + P_{Np-1}))`, the planes added in pair order, and leaves the words at the pair count; for S > 1 it also folds the dK and dV partials in range order |
 
-`q_split` S (1, 2, 4 or 8; `cake_jit.planes_split`) and the slice width W
-(16 columns for one query tile, 32 otherwise) come from the shape and the
-architecture only, never from the SM count.  Each dQ element is one sum in
-one order, read only after all its planes are stored, so the bits repeat from
-run to run.
+`q_split` S (1, 2, 4 or 8: inside a box of `DD_S_REGION[arch]` the box's S,
+measured fastest at its measured calls; else `cake_jit.planes_split`) and the
+slice width W (16 columns for one query tile, 32 otherwise) come from the
+shape and the architecture only, never from the SM count.  Each dQ element is
+one sum in one order, read only after all its planes are stored, so the bits
+repeat from run to run.
 
 The postprocess launches with PDL (programmatic dependent launch): it may
 start before the main kernel ends and fold the finished tiles on the SMs the

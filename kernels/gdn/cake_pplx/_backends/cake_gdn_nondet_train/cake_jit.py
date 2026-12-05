@@ -87,9 +87,17 @@ over distributed shared memory: ``dq`` / ``dk`` round once; ``v``, ``dq``,
 ``tail_g3`` / ``tail_g3_bf16`` and ``tail_g3_f32x`` / ``tail_g3_f32x_bf16``
 (the same two forms for a value-head group of three, a three-CTA cluster) and
 the package's tail of every value-head group, ``tail`` / ``tail_bf16`` (a
-workspace slot per value head, summed in value-head order).  Every launch is a
-plain stream-ordered launch: nothing cooperative, no PDL (the chain may put
-two launches of one stage on two streams, each over its own sequences).
+workspace slot per value head, summed in value-head order).  The stages after
+``tail_bf16`` in ``STAGES`` run only in a backward whose final state receives
+a gradient; their comments there say where.  Nothing is launched cooperative.
+A record whose ``launch`` carries ``use_pdl`` (``stitch``, ``stitch_mt``,
+``piece_chain``, the ``dhu_tc2_dvl32`` records but
+``dhu_tc2_dvl32_pv_tf32_vtape`` and ``dhu_tc2_dvl32_gm2``, and the ``f32x``
+cluster tails with their ``pv_tf32`` and ``dvlo`` twins) is launched with
+programmatic dependent launch; every other record (``vn32``,
+``dhu_tc2_dvl32_pv_tf32_vtape`` and ``dhu_tc2_dvl32_gm2`` among them) is a
+plain stream-ordered launch (the chain may put two launches of one stage on
+two streams, each over its own sequences).
 """
 
 from __future__ import annotations
@@ -177,11 +185,16 @@ STAGES = (
     "tail_dvlo",
     "tail_bf16_dvlo",
     # the FP32 rebuild of v_new (vn32 = u - w hs^T) the pv_tf32 walk's e reads, run ahead of it by a backward whose
-    # final state receives a gradient
+    # final state receives a gradient where that walk reads vn32 (cake_chain.pv_dht_walk)
     "vn32",
     # the dvlo walk that also reads a seeded entry's first-step seed in two BF16 words, walked by every route of the
     # one-wave split but M-share (cake_chain.MODES_SEED_LO_WALK)
     "dhu_tc2_dvl32_modes_dvlo_slo",
+    # the det package's pv_tf32 walk (its e term reads the BF16 v_new tape, no vn32), run by a backward whose final
+    # state receives a gradient on the det table and form or on its own (cake_chain.pv_dht_walk), and the det
+    # package's segment maps on two CTAs per (entry, value head), run on the det table and form
+    "dhu_tc2_dvl32_pv_tf32_vtape",
+    "dhu_tc2_dvl32_gm2",
 )
 
 MODULES: dict[str, dict[str, Any]] = {
@@ -3049,6 +3062,96 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "library": "cake_gdn_train_3328e66d97379afad2ce",
         "stage": "vn32",
+    },
+    "dhu_tc2_dvl32_pv_tf32_vtape": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [
+            ["buffer", "qn_tma"],
+            ["buffer", "kn_tma"],
+            ["buffer", "w_tma"],
+            ["buffer", "do_tma"],
+            ["buffer", "g_cs"],
+            ["buffer", "dht"],
+            ["buffer", "dh_out"],
+            ["buffer", "h"],
+            ["buffer", "v_new"],
+            ["buffer", "hdh32_out"],
+            ["buffer", "e_out"],
+            ["buffer", "k_raw"],
+            ["buffer", "rstd_k"],
+            ["buffer", "dv2"],
+            ["buffer", "dv2_lo"],
+            ["buffer", "dh0"],
+            ["buffer", "seg_state"],
+            ["buffer", "chunk_start"],
+            ["buffer", "chunk_len"],
+            ["buffer", "seg_chunk_start"],
+            ["buffer", "seg_seq"],
+            ["buffer", "seq_chunk_start"],
+            ["parameter", "num_heads"],
+            ["parameter", "num_v_heads"],
+            ["parameter", "use_final_state_grad"],
+            ["parameter", "store_initial_state_grad"],
+            ["parameter", "scale"],
+            ["parameter", "k_rows"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_gdn_train_ef793b7f51bc0e122f5d",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 225664,
+            "use_pdl": False,
+        },
+        "library": "cake_gdn_train_ef793b7f51bc0e122f5d",
+        "stage": "dhu_tc2_dvl32_pv_tf32_vtape",
+    },
+    "dhu_tc2_dvl32_gm2": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [
+            ["buffer", "qn_tma"],
+            ["buffer", "kn_tma"],
+            ["buffer", "w_tma"],
+            ["buffer", "do_tma"],
+            ["buffer", "g_cs"],
+            ["buffer", "dht"],
+            ["buffer", "dh_out"],
+            ["buffer", "dv2"],
+            ["buffer", "dh0"],
+            ["buffer", "seg_state"],
+            ["buffer", "chunk_start"],
+            ["buffer", "chunk_len"],
+            ["buffer", "seg_chunk_start"],
+            ["buffer", "seg_seq"],
+            ["buffer", "seq_chunk_start"],
+            ["parameter", "num_heads"],
+            ["parameter", "num_v_heads"],
+            ["parameter", "use_final_state_grad"],
+            ["parameter", "store_initial_state_grad"],
+            ["parameter", "scale"],
+            ["buffer", "seg_index"],
+            ["buffer", "seg_mode"],
+            ["parameter", "warmup_thresh_log2"],
+            ["buffer", "seg_flag"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_gdn_train_37dbc82792ae71cc2119",
+        "launch": {
+            "block": (320, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 222976,
+            "use_pdl": False,
+        },
+        "library": "cake_gdn_train_37dbc82792ae71cc2119",
+        "stage": "dhu_tc2_dvl32_gm2",
     },
 }
 
