@@ -26,7 +26,16 @@ Arms (``--arms``; default: every arm whose library imports):
   statistics = ``lse``; top-left causal mask), ``use_deterministic_algorithm`` False / True. The plan is the fastest
   that builds among those the heuristics offer (modes A and FALLBACK), timed on the row's own inputs before the row.
 
-Every arm takes the same operands and returns contiguous BF16 ``dq [B, Sq, H, D]`` and ``dk``, ``dv [B, Skv, H, D]``.
+Named only in ``--arms``, for causal rows (a row without the mask reports them unsupported):
+
+* ``cake_dkv_fp32`` / ``cake_nondet_dkv_fp32``: the ``cake`` / ``cake_nondet`` call with ``dkv_fp32=True``, which
+  returns FP32 ``dk`` and ``dv``.
+* ``cake_records`` / ``cake_nondet_records``: the BF16 records of the variant that such a call takes, through the
+  stage launchers (``bwd_pre``, the BF16 main record, ``bwd_post``): beside the ``*_dkv_fp32`` arm, the cost of the FP32
+  dK / dV store alone.
+
+Every arm takes the same operands. The others return contiguous BF16 ``dq [B, Sq, H, D]`` and ``dk``, ``dv
+[B, Skv, H, D]``.
 Every arm allocates its outputs and its scratch inside the timed call (the torch caching allocator); graph and plan
 building and kernel compilation happen before timing.
 
@@ -84,6 +93,8 @@ SHAPES = {
     "L4": (1, 1, 1024, 64, False),
 }
 ARMS = ("cake", "cake_nondet", "fa4", "fa4_det", "cudnn", "cudnn_det")
+# Named in --arms only: the dkv_fp32 calls and the BF16 records of their route (causal rows).
+DKV_ARMS = ("cake_dkv_fp32", "cake_nondet_dkv_fp32", "cake_records", "cake_nondet_records")
 FROST = "CUDNN_FRONTEND_ENABLE_FROST_ENGINES"
 
 
@@ -171,7 +182,7 @@ def load_inputs(path: str, device: torch.device) -> dict[str, torch.Tensor]:
 
 
 class CakeArm:
-    def __init__(self, deterministic: bool) -> None:
+    def __init__(self, deterministic: bool, dkv_fp32: bool = False) -> None:
         if deterministic:
             from cake_pplx.cake_fmha_det_train import cake_fmha_det_train_backward as f
         else:
@@ -180,19 +191,70 @@ class CakeArm:
             )
         self.f = f
         self.deterministic = deterministic
+        self.dkv_fp32 = dkv_fp32
 
     def setup(self, s: dict[str, Any], x: dict[str, torch.Tensor]) -> None:
         self.s = s
 
     def __call__(self, x: dict[str, torch.Tensor]):
         s = self.s
+        extra = {"dkv_fp32": True} if self.dkv_fp32 else {}
         return self.f(
-            x["q"], x["k"], x["v"], x["out"], x["lse"], x["dout"], softmax_scale=s["scale"], causal=s["causal"]
+            x["q"], x["k"], x["v"], x["out"], x["lse"], x["dout"], softmax_scale=s["scale"], causal=s["causal"], **extra
         )
 
     def info(self) -> dict[str, Any]:
         impl = "cake_fmha_det_train_backward" if self.deterministic else "cake_fmha_nondet_train_backward"
-        return {"impl": impl, "version": _version("cake-pplx-fmha")}
+        return {"impl": impl, "dkv_fp32": self.dkv_fp32, "version": _version("cake-pplx-fmha")}
+
+
+class CakeRecordsArm:
+    """The BF16 records of the variant that a ``dkv_fp32`` call of the row takes (causal rows only), through the stage
+    launchers: ``bwd_pre``, the BF16 main record and ``bwd_post``, with the workspace allocated in the call. Beside
+    the ``*_dkv_fp32`` arm it times the FP32 dK / dV store alone."""
+
+    def __init__(self, deterministic: bool) -> None:
+        if deterministic:
+            from cake_pplx._backends.cake_fmha_det_train import cake_backend, cake_jit
+        else:
+            from cake_pplx._backends.cake_fmha_nondet_train import cake_backend, cake_jit
+        self.b, self.j = cake_backend, cake_jit
+        self.deterministic = deterministic
+
+    def setup(self, s: dict[str, Any], x: dict[str, torch.Tensor]) -> None:
+        if not s["causal"]:
+            raise ValueError("the records arm times the route of a dkv_fp32 call, which needs the causal mask")
+        self.s = s
+        index = x["q"].device.index
+        sizes = {"batch": s["B"], "heads": s["H"], "seqlen_q": s["Sq"], "seqlen_kv": s["Skv"]}
+        sizes["arch"] = self.b.device_arch(index)
+        if self.deterministic:
+            sizes["sms"] = self.b.device_sms(index)
+        self.variant = self.j.variant(s["D"], True, **sizes)
+        self.records = self.j.RECORD_OF[self.variant]
+
+    def __call__(self, x: dict[str, torch.Tensor]):
+        s, (pre, main, post) = self.s, self.records
+        B, H, Sq, Skv, D, dev = s["B"], s["H"], s["Sq"], s["Skv"], s["D"], x["q"].device
+        f32 = torch.float32
+        ws = {"lse_log2": torch.empty(B * H, Sq, dtype=f32, device=dev),
+              "dpsum": torch.empty(B * H, Sq, dtype=f32, device=dev),
+              "dq_accum": torch.empty(B * H * Sq * D, dtype=f32, device=dev)}  # fmt: skip
+        if self.deterministic:
+            ws["dq_turn"] = torch.empty(self.b.turn_words(B, H, Sq), dtype=torch.int32, device=dev)
+            ws["dq_ticket"] = torch.empty(self.j.TICKET_WORDS, dtype=torch.int32, device=dev)
+        dq = torch.empty(B, Sq, H, D, dtype=torch.bfloat16, device=dev)
+        dk = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=dev)
+        dv = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=dev)
+        self.b.launch_bwd_pre(pre, out=x["out"], dout=x["dout"], lse=x["lse"], **ws)
+        self.b.launch_bwd_main(main, q=x["q"], k=x["k"], v=x["v"], dout=x["dout"], dk=dk, dv=dv,
+                               softmax_scale=s["scale"], **ws)  # fmt: skip
+        self.b.launch_bwd_post(post, dq_accum=ws["dq_accum"], dq=dq, softmax_scale=s["scale"])
+        return dq, dk, dv
+
+    def info(self) -> dict[str, Any]:
+        return {"impl": "stage launchers", "records": list(self.records), "variant": repr(self.variant),
+                "version": _version("cake-pplx-fmha")}  # fmt: skip
 
 
 class FlashAttentionArm:
@@ -302,13 +364,17 @@ class CudnnArm:
 
 
 def make_arm(name: str):
+    if name in ("cake_dkv_fp32", "cake_nondet_dkv_fp32"):
+        return CakeArm(name == "cake_dkv_fp32", dkv_fp32=True)
+    if name in ("cake_records", "cake_nondet_records"):
+        return CakeRecordsArm(name == "cake_records")
     if name in ("cake", "cake_nondet"):
         return CakeArm(name == "cake")
     if name in ("fa4", "fa4_det"):
         return FlashAttentionArm(name == "fa4_det")
     if name in ("cudnn", "cudnn_det"):
         return CudnnArm(name == "cudnn_det")
-    raise ValueError(f"unknown arm {name!r} (one of {', '.join(ARMS)})")
+    raise ValueError(f"unknown arm {name!r} (one of {', '.join(ARMS + DKV_ARMS)})")
 
 
 # ----------------------------------------------------------------------------------------------------------------
