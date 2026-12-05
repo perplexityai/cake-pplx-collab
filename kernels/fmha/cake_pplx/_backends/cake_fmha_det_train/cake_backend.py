@@ -100,6 +100,21 @@ backward allocates them and passes them in.  The stage launchers
 ``launch_bwd_fused`` launch one stage each.  The three paths launch the same
 kernels with the same arguments, so their bits are the same.
 
+``dkv_fp32=True`` serves a caller that adds the ``dk`` and ``dv`` of several
+calls (for example a context-parallel causal backward that adds a diagonal
+block's ``dk`` and ``dv`` to the partials of other ranks) and rounds the sum
+to BF16 once.  It needs ``causal=True`` (``ValueError`` otherwise): only the
+causal main kernels have an FP32 dK / dV build.  Such a call takes neither
+the one-launch route nor a host sequence.  It runs the three records of its
+``RECORD_OF`` variant (:func:`.cake_jit.variant`, with the device's SM count)
+through the stage launchers, with the main record's FP32 build
+``cake_jit.DKV_F32_OF[main]`` in place of the main record and the workspace
+above.  ``dq`` is BF16; ``dk`` and ``dv`` are FP32 ``[B, Skv, H, D]``,
+unrounded (the same gradients as the BF16 path's), which doubles their
+store bytes.  ``dq``, ``dk`` and ``dv`` are bitwise identical run to run,
+and ``dq`` has the bits of the BF16 path through the same variant's
+records: the FP32 build adds the dQ tiles in the same turns.
+
 A ``dq_turn`` / ``dq_ticket`` pair belongs to one call in flight: it holds 0
 when the main kernel starts (the preprocess clears it, and a complete main
 launch leaves it at 0), so two calls in flight at once never share one.  A
@@ -522,10 +537,11 @@ def launch_bwd_main(
 ) -> None:
     """Launch the main-stage record ``name`` (a 1-CTA or a 2-CTA record): from ``q``, ``dout`` (BF16
     ``[B, Sq, H, D]``), ``k``, ``v`` (BF16 ``[B, Skv, H, D]``) and the preprocess outputs ``lse_log2`` and ``dpsum``
-    (FP32 ``[B*H, Sq]``) it writes ``dk`` and ``dv`` (BF16 ``[B, Skv, H, D]``) and adds the unscaled dQ tiles into
-    ``dq_accum`` (FP32, ``B*H*Sq*D`` elements, cleared by the preprocess) in the order of the key blocks, taking
-    turns in ``dq_turn`` and work tickets from ``dq_ticket`` (both cleared by the preprocess; the launch leaves them
-    at 0).  The ticket sections are :func:`.cake_jit.det_sections` of the call."""
+    (FP32 ``[B*H, Sq]``) it writes ``dk`` and ``dv`` (BF16 ``[B, Skv, H, D]``, or FP32 ``[B, Skv, H, D]`` for an FP32
+    dK / dV build, a value of ``cake_jit.DKV_F32_OF``: ``dK`` times ``softmax_scale`` and ``dV``, unrounded) and adds
+    the unscaled dQ tiles into ``dq_accum`` (FP32, ``B*H*Sq*D`` elements, cleared by the preprocess) in the order of
+    the key blocks, taking turns in ``dq_turn`` and work tickets from ``dq_ticket`` (both cleared by the preprocess;
+    the launch leaves them at 0).  The ticket sections are :func:`.cake_jit.det_sections` of the call."""
     B, Sq, H, D = q.shape
     Skv = k.shape[1]
     scale = float(softmax_scale)
@@ -840,6 +856,69 @@ def _accepted(
 # Backward
 
 
+def _dkv_fp32_backward(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    dout: torch.Tensor,
+    softmax_scale: Optional[float],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The causal backward with FP32 ``dk`` and ``dv`` (``dkv_fp32=True``): the checks of the backward, then the
+    three records of the call's ``RECORD_OF`` variant through the stage launchers, the main record replaced by its
+    FP32 dK / dV build ``cake_jit.DKV_F32_OF[main]``.  Never the planes route, the one-launch route or a host
+    sequence.  A variant whose main record has no FP32 build is a ``RuntimeError``."""
+    try:
+        accepted = _accepted(q, k, v, out, lse, dout, softmax_scale, True)
+    except Exception:  # an operand the one-pass check cannot read (a nested tensor's shape): _check gives the error
+        accepted = None
+    if accepted is None:
+        dims, scale = _check(q, k, v, out, lse, dout, softmax_scale, True)
+        B, H, Sq, Skv, D = dims["B"], dims["H"], dims["Sq"], dims["Skv"], dims["D"]
+    else:
+        B, H, Sq, Skv, D, scale = accepted
+    device = q.device
+    if B == 0:
+        # No query row: nothing to launch.
+        dq = torch.empty(0, Sq, H, D, dtype=torch.bfloat16, device=device)
+        dk = torch.empty(0, Skv, H, D, dtype=torch.float32, device=device)
+        return dq, dk, torch.empty_like(dk)
+    arch = device_arch(device.index)  # RuntimeError on a device outside ARCHES
+    variant = cake_jit.variant(
+        D, True, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch, sms=device_sms(device.index)
+    )
+    pre, main, post = cake_jit.RECORD_OF[variant]
+    f32 = cake_jit.DKV_F32_OF.get(main)
+    if f32 is None:
+        raise RuntimeError(f"the main record {main} of variant {variant} has no FP32 dK / dV build (DKV_F32_OF)")
+    dq = torch.empty(B, Sq, H, D, dtype=torch.bfloat16, device=device)
+    dk = torch.empty(B, Skv, H, D, dtype=torch.float32, device=device)
+    dv = torch.empty(B, Skv, H, D, dtype=torch.float32, device=device)
+    lse_log2, dpsum, dq_accum, dq_turn, dq_ticket = _workspace(B, H, Sq, D, device)
+    launch_bwd_pre(
+        pre, out=out, dout=dout, lse=lse, lse_log2=lse_log2, dpsum=dpsum, dq_accum=dq_accum, dq_turn=dq_turn,
+        dq_ticket=dq_ticket,
+    )
+    launch_bwd_main(
+        f32,
+        q=q,
+        k=k,
+        v=v,
+        dout=dout,
+        lse_log2=lse_log2,
+        dpsum=dpsum,
+        dq_accum=dq_accum,
+        dq_turn=dq_turn,
+        dq_ticket=dq_ticket,
+        dk=dk,
+        dv=dv,
+        softmax_scale=scale,
+    )
+    launch_bwd_post(post, dq_accum=dq_accum, dq=dq, softmax_scale=scale)
+    return dq, dk, dv
+
+
 def cake_fmha_det_train_backward(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -850,6 +929,7 @@ def cake_fmha_det_train_backward(
     *,
     softmax_scale: Optional[float] = None,
     causal: bool = False,
+    dkv_fp32: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Deterministic backward of dense multi-head attention: ``(dq, dk, dv)`` from the forward's ``out`` and ``lse``.
 
@@ -859,18 +939,28 @@ def cake_fmha_det_train_backward(
     64 or 128, ``H >= 1``, ``Sq`` and ``Skv`` are positive multiples of 128; ``causal`` (top-left: query ``i`` sees
     keys ``j <= i``) needs ``Sq == Skv``.  ``softmax_scale`` defaults to ``D ** -0.5`` and must be the forward's.
     Returns contiguous BF16 ``dq [B, Sq, H, D]``, ``dk`` and ``dv [B, Skv, H, D]`` on the operands' device.
+    ``dkv_fp32=True`` returns ``dk`` and ``dv`` as FP32, unrounded (the same gradients as the BF16 outputs); it
+    needs ``causal`` (``ValueError`` otherwise, before any operand check).
 
     A call on the planes route (:func:`.cake_jit.planes_variant`, read first) runs three kernels with a transient
     workspace from PyTorch's caching allocator: ``2 * B * H * Sq * Skv`` bytes of FP32 dQ planes (at most
     ``cake_jit.DD_WORKSPACE_CAP``), for ``q_split`` above 1 two FP32 ``[B * q_split, Skv, H, D]`` partials of dK and
     dV, and the row statistics and arrival words.  Any other call inside the one-launch region
-    (:func:`.cake_jit.fused_record`) runs one kernel; every other call runs three.
+    (:func:`.cake_jit.fused_record`) runs one kernel; every other call runs three.  A ``dkv_fp32`` call takes
+    neither the planes route nor the one-launch route, inside their regions too: it runs the three records of its
+    variant with the FP32 dK / dV build of the main record (``cake_jit.DKV_F32_OF``), through the stage launchers;
+    its ``dq`` has the bits of the BF16 path through the same variant's records.
     For the same inputs, shape, mask and scale on one GPU architecture, with the same package version and build,
     ``dq``, ``dk`` and ``dv`` are bitwise identical from run to run.  Under
     ``torch.use_deterministic_algorithms(True)`` the call neither raises nor warns.  An empty batch returns empty
     gradients.  The kernels run on the current stream of the operands' device; nothing synchronizes.
     """
     causal = bool(causal)
+    dkv_fp32 = bool(dkv_fp32)
+    if dkv_fp32:
+        if not causal:
+            raise ValueError("dkv_fp32 needs causal=True: only the causal main kernels have an FP32 dK / dV build")
+        return _dkv_fp32_backward(q, k, v, out, lse, dout, softmax_scale)
     try:
         accepted = _accepted(q, k, v, out, lse, dout, softmax_scale, causal)
     except Exception:  # an operand the one-pass check cannot read (a nested tensor's shape): _check gives the error

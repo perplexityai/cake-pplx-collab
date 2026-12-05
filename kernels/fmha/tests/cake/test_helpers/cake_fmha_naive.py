@@ -348,29 +348,41 @@ def post_outputs(t: types.SimpleNamespace, dtype: torch.dtype, *, pair: bool = F
 # Contract and judge
 
 
-def assert_backward_contract(label: str, x: types.SimpleNamespace, got: Mapping[str, torch.Tensor]) -> None:
-    """The contract of the outputs ``got`` (any of ``dq``, ``dk``, ``dv``) of one backward call on ``x``: BF16 on the
-    operands' device, contiguous, ``dq`` of ``q``'s shape ``[B, Sq, H, D]`` and ``dk`` / ``dv`` of ``k``'s
-    ``[B, Skv, H, D]``, every element finite."""
+def assert_backward_contract(
+    label: str,
+    x: types.SimpleNamespace,
+    got: Mapping[str, torch.Tensor],
+    *,
+    dkv_dtype: torch.dtype = torch.bfloat16,
+) -> None:
+    """The contract of the outputs ``got`` (any of ``dq``, ``dk``, ``dv``) of one backward call on ``x``: on the
+    operands' device, contiguous, ``dq`` BF16 of ``q``'s shape ``[B, Sq, H, D]`` and ``dk`` / ``dv`` of ``dkv_dtype``
+    (BF16 unless given; FP32 for a ``dkv_fp32=True`` call) and ``k``'s shape ``[B, Skv, H, D]``, every element
+    finite."""
     shapes = {"dq": tuple(x.q.shape), "dk": tuple(x.k.shape), "dv": tuple(x.k.shape)}
+    dtypes = {"dq": torch.bfloat16, "dk": dkv_dtype, "dv": dkv_dtype}
     for name, value in got.items():
         found = (tuple(value.shape), value.dtype, value.device)
-        assert found == (shapes[name], torch.bfloat16, x.q.device), (label, name, found)
+        assert found == (shapes[name], dtypes[name], x.q.device), (label, name, found)
         assert value.is_contiguous(), (label, name, tuple(value.stride()))
         assert bool(torch.isfinite(value).all()), f"{label}: non-finite {name}"
 
 
 def judged_backward(
-    x: types.SimpleNamespace, runs: Mapping[str, Mapping[str, torch.Tensor]]
+    x: types.SimpleNamespace,
+    runs: Mapping[str, Mapping[str, torch.Tensor]],
+    *,
+    dkv_dtype: torch.dtype = torch.bfloat16,
 ) -> tuple[dict, dict, dict]:
     """``(outputs, oracle, naive)`` of one draw for :func:`judge_draws`: the backward calls ``runs`` (label ->
-    outputs) on ``x``, each held to :func:`assert_backward_contract`, beside the FP64 oracle and the naive tier of
-    ``x``.  With several calls each output is named ``"<label> <output>"``."""
+    outputs) on ``x``, each held to :func:`assert_backward_contract` with ``dkv_dtype``, beside the FP64 oracle and
+    the naive tier of ``x``.  With several calls each output is named ``"<label> <output>"``.  The judge widens the
+    naive BF16 values exactly to the dtype of each output (FP32 ``dk`` and ``dv`` are judged at FP32)."""
     ref = backward_outputs(x, ORACLE_DTYPE)
     low = backward_outputs(x, NAIVE_DTYPE)
     found, oracle, naive = {}, {}, {}
     for label, got in runs.items():
-        assert_backward_contract(label, x, got)
+        assert_backward_contract(label, x, got, dkv_dtype=dkv_dtype)
         prefix = f"{label} " if len(runs) > 1 else ""
         for name, value in got.items():
             found[prefix + name], oracle[prefix + name], naive[prefix + name] = value, ref[name], low[name]

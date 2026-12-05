@@ -55,6 +55,14 @@ and the same bits over twenty calls; on a side stream, in a CUDA-graph replay, u
 ``torch.use_deterministic_algorithms(True)`` and through ``run_with_workspace`` on a poisoned workspace whose arrival
 words read the pair count after every call, the bits of ``run``.
 
+The causal backward with FP32 ``dk`` and ``dv`` (``dkv_fp32=True``): without a device, the FP32 dK / dV build of
+each causal main record (``DKV_F32_OF``) and, with meta operands, the call's launches (the variant's preprocess, FP32
+main build and postprocess through the stage launchers; never the planes or one-launch route or a host sequence), an
+empty batch and a variant without an FP32 build.  On SM100 / SM103 / SM107, on the 1-CTA route in its immediate form,
+in its delayed form where the architecture has a release band, and on the pair route where it has a causal pair
+region: ``dq``, ``dk`` and ``dv`` meet the tier (``dk`` and ``dv`` at FP32), a second call gives the same bytes, and
+``dq`` and ``dk`` and ``dv`` rounded to BF16 are the bytes of the BF16 records' outputs.
+
 The suite names its package once, through the shared alias helper, and imports nothing else from ``cake_pplx``.
 """
 
@@ -111,6 +119,23 @@ ONE_CTA_MAINS = ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_
 # The 1-CTA main records' delayed turn-release forms, and their RECORD_OF keys.
 DELAYED_MAINS = tuple(f"{name}_delayed" for name in ONE_CTA_MAINS)
 DELAYED_VARIANTS = tuple((*variant, "delayed") for variant in VARIANTS if not variant[2])
+# The causal variants, and the FP32 dK / dV build of each one's main record (``DKV_F32_OF``): the same kernel, its dQ
+# adds in the same turns, storing ``dK`` (times the softmax scale) and ``dV`` as FP32 ``[B, Skv, H, D]``, unrounded.
+# A ``dkv_fp32=True`` call runs it in place of its variant's main record.
+DKV_F32_VARIANTS = (
+    (128, True, False),
+    (64, True, False),
+    (128, True, True),
+    (128, True, False, "delayed"),
+    (64, True, False, "delayed"),
+)
+DKV_F32_OF = {
+    "bwd_main_causal": "bwd_main_causal_dkvf32",
+    "bwd_main_hd64_causal": "bwd_main_hd64_causal_dkvf32",
+    "bwd_main_2cta_causal": "bwd_main_2cta_causal_dkvf32",
+    "bwd_main_causal_delayed": "bwd_main_causal_delayed_dkvf32",
+    "bwd_main_hd64_causal_delayed": "bwd_main_hd64_causal_delayed_dkvf32",
+}
 # The planes route's records: its preprocess, the 2-CTA main kernel's planes build per q_split S and the postprocess's
 # planes build per (S, fold slice width W), and its RECORD_OF keys (128, False, True, "planes", S, W), in their order.
 PLANES_PRE = "bwd_pre_dqplanes"
@@ -215,9 +240,11 @@ def test_registry_records_are_well_formed() -> None:
     main kernels) the ticket sections, then the key-block count (1-CTA) or the pair count (2-CTA, clusters of two
     CTAs); the accumulator postprocess and one-launch records are the non-deterministic package's records.  The planes
     records take the arrival words and no accumulator, turn word or ticket: the main kernels (clusters of two CTAs)
-    and the postprocess records the dQ planes, and with ``q_split`` above 1 the dK / dV partials."""
+    and the postprocess records the dQ planes, and with ``q_split`` above 1 the dK / dV partials.  The FP32 dK / dV
+    builds of ``DKV_F32_OF`` are records too."""
     nondet = {name for name in nondet_jit.MODULES if "qsplit" not in name}
-    assert set(cake_jit.MODULES) == nondet | set(DELAYED_MAINS) | set(PLANES_RECORDS)
+    dkv_f32 = set(cake_jit.DKV_F32_OF.values())
+    assert set(cake_jit.MODULES) == nondet | set(DELAYED_MAINS) | set(PLANES_RECORDS) | dkv_f32
     pdl = set(PLANES_POSTS.values())
     for name, rec in cake_jit.MODULES.items():
         assert rec["stage"] in STAGES, name
@@ -260,7 +287,8 @@ def test_routing_table_names_three_records_per_variant() -> None:
     delayed release form of each 1-CTA variant, then the five planes variants; a 2-CTA main stage of the pair route
     goes with the pair-row postprocess and no other; a planes variant names the planes preprocess, the planes main
     kernel of its ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host sequence
-    runs its variant's records; no variant names a one-launch record."""
+    runs its variant's records; no variant names a one-launch record; every record no variant names is a one-launch
+    record or an FP32 dK / dV build of ``DKV_F32_OF``."""
     assert list(cake_jit.RECORD_OF) == [*VARIANTS, *DELAYED_VARIANTS, *PLANES_VARIANTS]
     assert cake_jit.DELAYED == {(D, causal) for D, causal, _, _ in DELAYED_VARIANTS}
     for key, (pre, main, post) in cake_jit.RECORD_OF.items():
@@ -284,7 +312,30 @@ def test_routing_table_names_three_records_per_variant() -> None:
     assert cake_jit.FUSED_LPT_OF == nondet_jit.FUSED_LPT_OF
     used = {name for records in cake_jit.RECORD_OF.values() for name in records}
     used |= set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
-    assert used == set(cake_jit.MODULES)
+    assert used | set(cake_jit.DKV_F32_OF.values()) == set(cake_jit.MODULES)
+
+
+@pytest.mark.cpu_only
+def test_the_fp32_dkv_builds_of_the_causal_main_records() -> None:
+    """``DKV_F32_OF`` maps exactly the main records of the causal ``RECORD_OF`` variants (``DKV_F32_VARIANTS``: the
+    1-CTA route in both release forms at both head dimensions, the pair route at 128) to their FP32 dK / dV builds,
+    each named ``<main>_dkvf32``: a ``MODULES`` record of stage ``bwd_main`` on the main record's architectures with
+    its kernel parameters and cluster, which no ``RECORD_OF`` variant and no host sequence names.  Without the delayed
+    records the table is the non-deterministic package's."""
+    assert {variant for variant in cake_jit.RECORD_OF if variant[1]} == set(DKV_F32_VARIANTS)
+    assert dict(cake_jit.DKV_F32_OF) == DKV_F32_OF
+    assert set(DKV_F32_OF) == {cake_jit.RECORD_OF[variant][1] for variant in DKV_F32_VARIANTS}
+    immediate = {main: f32 for main, f32 in cake_jit.DKV_F32_OF.items() if main not in DELAYED_MAINS}
+    assert immediate == dict(nondet_jit.DKV_F32_OF)
+    named = {name for records in cake_jit.RECORD_OF.values() for name in records}
+    named |= {name for seq in cake_jit.SEQUENCES.values() for name in seq["records"]}
+    for main, f32 in DKV_F32_OF.items():
+        assert f32 == main + "_dkvf32" and f32 not in named, (main, f32)
+        assert f32 in cake_jit.MODULES, f"{f32} is not a record of MODULES"
+        mine, theirs = cake_jit.MODULES[f32], cake_jit.MODULES[main]
+        assert mine["stage"] == "bwd_main" and mine["arches"] == theirs["arches"], f32
+        assert cake_backend.parameters(f32) == cake_backend.parameters(main), f32
+        assert tuple(mine["launch"]["cluster"]) == tuple(theirs["launch"]["cluster"]), f32
 
 
 def _calls():
@@ -4325,6 +4376,123 @@ def test_the_planes_workspace_the_backward_allocates(variant, monkeypatch) -> No
         _meta_backward(monkeypatch, "sm_103a", B, H, Sq, Skv)
 
 
+# The causal calls of the ``dkv_fp32`` route tests (``Sq == Skv == S``): one head pair of 256 queries and keys; 40,
+# 64, 256 and 1024 (head, batch) pairs of 1024; 16 pairs of 4096.  The test checks which routes and release forms they
+# reach on each architecture at the SM count of its measuring device.
+DKV_F32_CASES = (
+    Case(1, 2, 256),
+    Case(1, 40, 1024),
+    Case(1, 64, 1024),
+    Case(8, 32, 1024),
+    Case(8, 128, 1024),
+    Case(2, 8, 4096),
+)
+MEASURED_SMS = {"sm_100a": GB200_SMS, "sm_103a": GB300_SMS, "sm_107a": VR200_SMS}
+
+
+def _dkv_fp32_meta_backward(monkeypatch, arch: str, D: int, case: Case) -> tuple:
+    """The ``dkv_fp32=True`` causal backward of ``case`` (``Sq == Skv == case.S``) at head dimension ``D`` on ``arch``,
+    with meta tensors for the operands (no device): the operand checks give the sizes and the scale ``D ** -0.5``,
+    ``device_arch`` gives ``arch``, ``device_sms`` the SM count of its measuring device and ``_uninitialized`` makes
+    meta tensors.  The caller patches what the call launches."""
+    B, H, S = case.B, case.H, case.S
+    monkeypatch.setattr(cake_backend, "_accepted", lambda *args: (B, H, S, S, D, D**-0.5))
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: arch)
+    monkeypatch.setattr(cake_backend, "device_sms", lambda index: MEASURED_SMS[arch])
+    monkeypatch.setattr(
+        cake_backend, "_uninitialized", lambda shape, dtype, device: torch.empty(shape, dtype=dtype, device="meta")
+    )
+    q = torch.empty(B, S, H, D, dtype=torch.bfloat16, device="meta")
+    lse = torch.empty(B, H, S, dtype=torch.float32, device="meta")
+    return cake_backend.cake_fmha_det_train_backward(q, q, q, q, lse, q, causal=True, dkv_fp32=True)
+
+
+def _recorded_stages(monkeypatch) -> list:
+    """Patch the stage launchers, ``launch_bwd_fused``, ``_sequence``, ``fused_record`` and ``planes_variant``: each
+    call of one appends ``(function, record or arguments, keywords)`` to the returned list and launches nothing."""
+    calls = []
+    for name in ("launch_bwd_pre", "launch_bwd_main", "launch_bwd_post", "launch_bwd_fused"):
+        monkeypatch.setattr(cake_backend, name, lambda record, name=name, **kw: calls.append((name, record, kw)))
+    monkeypatch.setattr(cake_backend, "_sequence", lambda *key: calls.append(("_sequence", key, {})))
+    for name in ("fused_record", "planes_variant"):
+        monkeypatch.setattr(cake_jit, name, lambda *args, name=name: calls.append((name, args, {})))
+    return calls
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("D", HEAD_DIMS, ids=[f"d{D}" for D in HEAD_DIMS])
+def test_dkv_fp32_launches_the_fp32_main_build_of_its_variant(D, arch, monkeypatch) -> None:
+    """A causal ``dkv_fp32=True`` call (meta operands, no device) launches through the stage launchers, in order, the
+    preprocess, the FP32 dK / dV build ``DKV_F32_OF[main]`` and the postprocess of the variant ``variant`` gives it at
+    the device's SM count, and nothing else: it reads no ``planes_variant`` and no ``fused_record`` (also for a call
+    inside the one-launch region), launches no one-launch record and looks up no host sequence.  The main stage writes
+    the returned FP32 ``dk`` and ``dv`` (``[B, S, H, D]``) and the postprocess the returned BF16 ``dq``, over the
+    workspace of the stage-launcher path (``_workspace``).  On each architecture and head dimension the calls of
+    ``DKV_F32_CASES`` include one inside the one-launch region, one on the 1-CTA route's immediate form, one on its
+    delayed form where the release band is finite, and, at head dimension 128, one on the pair route."""
+    fused_record = cake_jit.fused_record
+    calls = _recorded_stages(monkeypatch)
+    fp32, int32 = torch.float32, torch.int32
+    reached = set()
+    for case in DKV_F32_CASES:
+        B, H, S = case.B, case.H, case.S
+        sms = MEASURED_SMS[arch]
+        variant = cake_jit.variant(D, True, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms)
+        if fused_record(arch, B, H, S, S, D, True) is not None:
+            reached.add("one-launch region")
+        reached.add("pair" if variant[2] else "delayed" if len(variant) == 4 else "one_cta")
+        pre, main, post = cake_jit.RECORD_OF[variant]
+        calls.clear()
+        dq, dk, dv = _dkv_fp32_meta_backward(monkeypatch, arch, D, case)
+        launched = [(name, record) for name, record, _ in calls]
+        want = [("launch_bwd_pre", pre), ("launch_bwd_main", DKV_F32_OF[main]), ("launch_bwd_post", post)]
+        assert launched == want, (case, variant, launched)
+        (_, _, pre_kw), (_, _, main_kw), (_, _, post_kw) = calls
+        assert (dq.dtype, tuple(dq.shape), dq.is_contiguous()) == (torch.bfloat16, (B, S, H, D), True), case
+        for t in (dk, dv):
+            assert (t.dtype, tuple(t.shape), t.is_contiguous()) == (fp32, (B, S, H, D), True), case
+        assert main_kw["dk"] is dk and main_kw["dv"] is dv and post_kw["dq"] is dq, case
+        assert main_kw["softmax_scale"] == post_kw["softmax_scale"] == D**-0.5, case
+        names = ("lse_log2", "dpsum", "dq_accum", "dq_turn", "dq_ticket")
+        buffers = [(tuple(pre_kw[n].shape), pre_kw[n].dtype) for n in names]
+        turn, ticket = (cake_backend.turn_words(B, H, S),), (cake_jit.TICKET_WORDS,)
+        sizes = [(B * H, S), (B * H, S), (B * H * S * D,), turn, ticket]
+        assert buffers == list(zip(sizes, (fp32, fp32, fp32, int32, int32))), case
+        assert all(main_kw[n] is pre_kw[n] for n in names), case
+        assert post_kw["dq_accum"] is pre_kw["dq_accum"], case
+    want = {"one-launch region", "one_cta"} | ({"pair"} if D == 128 and cake_jit.PAIR_REGIONS[arch][True] else set())
+    if not math.isinf(cake_jit.release_band(arch, D, True)[0]):
+        want.add("delayed")
+    assert reached == want, reached
+
+
+@pytest.mark.cpu_only
+def test_dkv_fp32_with_an_empty_batch_launches_nothing(monkeypatch) -> None:
+    """``B == 0`` with ``dkv_fp32=True``: an empty BF16 ``dq`` and empty FP32 ``dk`` and ``dv`` of the operands'
+    shapes, and no launch and no lookup (meta operands, no device)."""
+    calls = _recorded_stages(monkeypatch)
+    dq, dk, dv = _dkv_fp32_meta_backward(monkeypatch, "sm_103a", 128, Case(0, 2, 256))
+    assert calls == [], calls
+    assert (dq.dtype, tuple(dq.shape)) == (torch.bfloat16, (0, 256, 2, 128))
+    assert [(t.dtype, tuple(t.shape)) for t in (dk, dv)] == [(torch.float32, (0, 256, 2, 128))] * 2
+
+
+@pytest.mark.cpu_only
+def test_dkv_fp32_without_an_fp32_build_is_a_runtime_error(monkeypatch) -> None:
+    """A causal variant whose main record has no ``DKV_F32_OF`` entry is a ``RuntimeError`` naming the variant and the
+    record, before any launch: no BF16 fallback (meta operands, no device)."""
+    calls = _recorded_stages(monkeypatch)
+    monkeypatch.setattr(cake_jit, "DKV_F32_OF", {})
+    variant = cake_jit.variant(
+        128, True, batch=8, heads=32, seqlen_q=1024, seqlen_kv=1024, arch="sm_103a", sms=MEASURED_SMS["sm_103a"]
+    )
+    with pytest.raises(RuntimeError) as info:
+        _dkv_fp32_meta_backward(monkeypatch, "sm_103a", 128, Case(8, 32, 1024))
+    assert str(variant) in str(info.value) and cake_jit.RECORD_OF[variant][1] in str(info.value), info.value
+    assert calls == [], calls
+
+
 @pytest.mark.cpu_only
 def test_the_release_form_rule(monkeypatch) -> None:
     """A 1-CTA call of a (head dim, causal) with a delayed-form key in ``RECORD_OF`` takes it exactly when its main
@@ -5218,3 +5386,152 @@ def test_the_planes_bits_with_a_poisoned_workspace(split, width, case, shipped, 
     for label, run in (("run returns False", lambda *args: False), ("run raises MemoryError", out_of_memory)):
         monkeypatch.setattr(cake_backend, "_sequence", lambda *args, run=run: (library, run, run_with_workspace))
         _same_bits(want, _bits(_call(x, False)), label)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The backward with FP32 dk and dv on a device (``dkv_fp32=True``, causal)
+
+# The causal ``dkv_fp32`` calls on a device: (head dimension, route, case), the route pinned with ``_pin_route`` and
+# the release form with ``delayed_release``: ``one_cta`` (no pair region, the immediate form), ``delayed`` (no pair
+# region, the delayed form) and, at head dimension 128, ``pair`` (every call in a pair region); each on two batches of
+# three heads with 512 queries and keys, and on five heads with 384 (1-CTA) or 768 (pair).
+DKV_F32_PARAMS = [
+    pytest.param(D, route, case, id=f"d{D}_causal-{route}-{case.id}")
+    for D, route, cases in (
+        (128, "one_cta", (Case(2, 3, 512), Case(1, 5, 384))),
+        (128, "delayed", (Case(2, 3, 512), Case(1, 5, 384))),
+        (128, "pair", (Case(2, 3, 512), Case(1, 5, 768))),
+        (64, "one_cta", (Case(2, 3, 512), Case(1, 5, 384))),
+        (64, "delayed", (Case(2, 3, 512), Case(1, 5, 384))),
+    )
+    for case in cases
+]
+
+
+def _dkv_fp32_variant(D: int, route: str, case: Case, device: torch.device, monkeypatch) -> tuple:
+    """The ``RECORD_OF`` variant of a causal call of ``case`` at head dimension ``D`` on ``device``, its route pinned
+    to ``route``: ``one_cta`` and ``delayed`` with no pair region (``_pin_route``) and ``delayed_release`` giving False
+    or True, ``pair`` with every call in a pair region.  Skips a route the shipped tables of the device's architecture
+    never take: the pair route without a causal pair region, the delayed form without a release band."""
+    arch = cake_backend.device_arch(device.index)
+    if route == "pair" and not cake_jit.PAIR_REGIONS[arch][True]:
+        pytest.skip(f"{arch} has no causal pair region: no call takes the causal pair route there")
+    if route == "delayed" and math.isinf(cake_jit.release_band(arch, D, True)[0]):
+        pytest.skip(f"{arch} has no release band at head dimension {D} with the mask: no call takes the delayed form")
+    _pin_route(monkeypatch, route == "pair")
+    monkeypatch.setattr(cake_jit, "delayed_release", lambda *args: route == "delayed")
+    sms = cake_backend.device_sms(device.index)
+    variant = cake_jit.variant(
+        D, True, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.S, arch=arch, sms=sms
+    )
+    want = {"one_cta": (D, True, False), "delayed": (D, True, False, "delayed"), "pair": (D, True, True)}[route]
+    assert variant == want, (arch, variant)
+    return variant
+
+
+def _dkv_fp32_call(x) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return cake_backend.cake_fmha_det_train_backward(
+        x.q, x.k, x.v, x.out, x.lse, x.dout, softmax_scale=x.softmax_scale, causal=True, dkv_fp32=True
+    )
+
+
+def _bf16_records(x, variant: tuple) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """``(dq, dk, dv)`` that the BF16 records of ``variant`` write on the operands ``x`` through the stage launchers:
+    its preprocess, main and postprocess records, over the workspace of the stage-launcher path (``_workspace``)."""
+    pre, main, post = cake_jit.RECORD_OF[variant]
+    B, Sq, H, D = (int(n) for n in x.q.shape)
+    lse_log2, dpsum, dq_accum, dq_turn, dq_ticket = cake_backend._workspace(B, H, Sq, D, x.q.device)
+    dq, dk, dv = torch.empty_like(x.q), torch.empty_like(x.k), torch.empty_like(x.v)
+    cake_backend.launch_bwd_pre(
+        pre,
+        out=x.out,
+        dout=x.dout,
+        lse=x.lse,
+        lse_log2=lse_log2,
+        dpsum=dpsum,
+        dq_accum=dq_accum,
+        dq_turn=dq_turn,
+        dq_ticket=dq_ticket,
+    )
+    cake_backend.launch_bwd_main(
+        main,
+        q=x.q,
+        k=x.k,
+        v=x.v,
+        dout=x.dout,
+        lse_log2=lse_log2,
+        dpsum=dpsum,
+        dq_accum=dq_accum,
+        dq_turn=dq_turn,
+        dq_ticket=dq_ticket,
+        dk=dk,
+        dv=dv,
+        softmax_scale=x.softmax_scale,
+    )
+    cake_backend.launch_bwd_post(post, dq_accum=dq_accum, dq=dq, softmax_scale=x.softmax_scale)
+    return dq, dk, dv
+
+
+def _same_rounded(value: torch.Tensor, want: torch.Tensor, label: str) -> None:
+    """``value`` (FP32) rounded to nearest BF16 holds the bytes of ``want`` (BF16), a zero of either sign matching a
+    zero of either sign."""
+    rounded = value.to(torch.bfloat16)
+    same = (rounded.view(torch.int16) == want.view(torch.int16)) | ((rounded == 0) & (want == 0))
+    assert bool(same.all()), f"{label}: {int((~same).sum())} of {same.numel()} elements differ"
+
+
+@pytest.mark.parametrize(("D", "route", "case"), DKV_F32_PARAMS)
+def test_dkv_fp32_matches_the_reference(D, route, case, device, monkeypatch, record_property) -> None:
+    """A causal ``dkv_fp32=True`` call on its pinned route launches the FP32 dK / dV build of its variant's main record
+    through the stage launchers and no one-launch record; its BF16 ``dq`` and FP32 ``dk`` and ``dv`` hold the contract
+    and meet the naive BF16 tier of the backward formula on the same inputs, ``dk`` and ``dv`` judged at FP32."""
+    variant = _dkv_fp32_variant(D, route, case, device, monkeypatch)
+    launches = _recorded_launches(monkeypatch)
+    mains = []
+    launch_main = cake_backend.launch_bwd_main
+
+    def counted_main(name, **kwargs):
+        mains.append(name)
+        launch_main(name, **kwargs)
+
+    monkeypatch.setattr(cake_backend, "launch_bwd_main", counted_main)
+
+    def draw(seed: int):
+        x = make_inputs(case, D, causal=True, seed=seed, device=device)
+        launches.clear()
+        mains.clear()
+        dq, dk, dv = _dkv_fp32_call(x)
+        assert launches == [] and mains == [DKV_F32_OF[cake_jit.RECORD_OF[variant][1]]], (launches, mains)
+        return judged_backward(x, {"dkv_fp32": {"dq": dq, "dk": dk, "dv": dv}}, dkv_dtype=torch.float32)
+
+    judge_draws(record_property, draw)
+
+
+@pytest.mark.parametrize(("D", "route", "case"), DKV_F32_PARAMS)
+def test_dkv_fp32_bits_repeat_run_to_run(D, route, case, device, monkeypatch) -> None:
+    """A second causal ``dkv_fp32=True`` call on the same inputs gives the same bytes of ``dq``, ``dk`` and ``dv``."""
+    _dkv_fp32_variant(D, route, case, device, monkeypatch)
+    x = make_inputs(case, D, causal=True, seed=47, device=device)
+    first = [t.view(torch.uint8).clone() for t in _dkv_fp32_call(x)]
+    second = [t.view(torch.uint8) for t in _dkv_fp32_call(x)]
+    for name, a, b in zip(("dq", "dk", "dv"), first, second, strict=True):
+        assert torch.equal(a, b), f"{name} bytes differ ({int((a != b).sum())} bytes)"
+
+
+@pytest.mark.parametrize(("D", "route", "case"), DKV_F32_PARAMS)
+def test_dkv_fp32_rounds_to_the_bf16_records(D, route, case, device, monkeypatch) -> None:
+    """Rounded to nearest BF16, the FP32 ``dk`` and ``dv`` of a causal ``dkv_fp32=True`` call hold the bytes of the
+    ``dk`` and ``dv`` that the BF16 records of the same variant write through the stage launchers on the same inputs
+    (a zero of either sign matching a zero of either sign), its ``dq`` holds the bytes of their ``dq``, and some FP32
+    ``dk`` element is not a BF16 value."""
+    variant = _dkv_fp32_variant(D, route, case, device, monkeypatch)
+    x = make_inputs(case, D, causal=True, seed=43, device=device)
+    dq, dk, dv = _dkv_fp32_call(x)
+    dq16, dk16, dv16 = _bf16_records(x, variant)
+    torch.cuda.synchronize(device)
+    assert_backward_contract("dkv_fp32", x, {"dq": dq, "dk": dk, "dv": dv}, dkv_dtype=torch.float32)
+    assert_backward_contract("BF16 records", x, {"dq": dq16, "dk": dk16, "dv": dv16})
+    assert torch.equal(dq.view(torch.int16), dq16.view(torch.int16)), "dq bytes differ from the BF16 records'"
+    _same_rounded(dk, dk16, "dk")
+    _same_rounded(dv, dv16, "dv")
+    assert bool((dk != dk.to(torch.bfloat16).float()).any()), "every FP32 dk element is a BF16 value"

@@ -553,6 +553,19 @@ FUSED_LPT_OF: dict[tuple[int, bool], str] = {
     (64, True): "bwd_fused_hd64_causal_lpt",
 }
 
+# The main record of a causal ``RECORD_OF`` variant -> its FP32 dK / dV build:
+# the same kernel, the same arithmetic in the same order, storing ``dK``
+# (times the softmax scale) and ``dV`` as FP32 ``[B, Skv, H, D]`` where the
+# record rounds them to BF16.  A causal call with ``dkv_fp32=True`` runs the
+# variant's three records through the stage launchers with this record in
+# place of the main one; no ``RECORD_OF`` variant and no host sequence names
+# it.
+DKV_F32_OF: dict[str, str] = {
+    "bwd_main_causal": "bwd_main_causal_dkvf32",
+    "bwd_main_hd64_causal": "bwd_main_hd64_causal_dkvf32",
+    "bwd_main_2cta_causal": "bwd_main_2cta_causal_dkvf32",
+}
+
 
 def grid(stage: str, batch: int, heads: int, seqlen_q: int, seqlen_kv: int) -> tuple[int, int, int]:
     """The launch grid of ``stage``: one CTA per 128-row block of one (head,
