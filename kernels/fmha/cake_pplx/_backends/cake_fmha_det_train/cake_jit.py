@@ -123,13 +123,14 @@ a call: ``dq_part`` (FP32, ``2 * B * H * Sq * Skv`` bytes, at most
 ``DD_WORKSPACE_CAP``: a call with more takes another route), ``dq_arrive``
 (``ARRIVE_WORDS * B * H * Sq / 128`` int32 words), ``lse_log2`` and ``dpsum``,
 and for S > 1 ``dk_part`` and ``dv_part`` (FP32 ``[B * S, Skv, H, D]``
-each).  Each buffer is written before it is read and the postprocess leaves
-every arrival word at 0, so one ``dq_arrive`` serves one call in flight at a
-time.  S (:func:`planes_split`) and W (16 columns for one query tile, else
-32) come from the shape and the architecture only, never from the SM count.
-The three records launch only through the variant's host sequence.  Only
-``sm_103a`` has pieces, measured on GB300; the records ship for the three
-architectures.
+each).  Each buffer is written before it is read: the preprocess clears the
+arrival words and the postprocess leaves them at the pair count, so one
+``dq_arrive`` serves one call in flight at a time.  S (:func:`planes_split`)
+and W (16 columns for one query tile, else 32) come from the shape and the
+architecture only, never from the SM count.
+The three records launch only through the variant's host sequence.  The
+pieces of the three architectures are measured on GB200 (``sm_100a``), GB300
+(``sm_103a``) and VR200 (``sm_107a``).
 
 The accumulator postprocess (``bwd_post``, ``bwd_post_hd64``,
 ``bwd_post_pair``) and the one-launch backward run in one fixed order in the
@@ -1055,22 +1056,36 @@ FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...]
 # A call inside the region of its mask is inside a piece when ``least_ctas <=
 # B * H * (Sq / 128 + Skv / 128) <= most_ctas`` (the CTAs of the one-launch
 # grid), ``Sq >= least_sq``, ``Sq >= sq_per_skv * Skv`` and ``Skv >=
-# skv_per_sq * Sq`` (a bound of 0 bounds nothing).  The ``sm_103a`` pieces are
-# measured on GB300; the other architectures have none yet.  The pieces may
-# overlap, and their order does not change the route.
+# skv_per_sq * Sq`` (a bound of 0 bounds nothing).  The pieces are measured
+# on GB200 (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``); head
+# dimension 64 without the mask has pieces on ``sm_103a`` only.  The pieces
+# may overlap, and their order does not change the route.
 FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int, int], ...] | None] = {
-    ("sm_100a", 128, False): None,
+    ("sm_100a", 128, False): (
+        (160, 192, 1024, 2, 0),
+        (288, 288, 256, 0, 8),
+        (288, 640, 512, 4, 0),
+        (192, 192, 512, 0, 2),
+        (144, 144, 2048, 0, 8),
+        (160, 160, 4096, 0, 4),
+    ),
     ("sm_100a", 64, False): None,
-    ("sm_100a", 128, True): None,
-    ("sm_100a", 64, True): None,
+    ("sm_100a", 128, True): ((256, 256, 2048, 0, 0), (128, 128, 8192, 0, 0)),
+    ("sm_100a", 64, True): ((256, 256, 2048, 0, 0),),
     ("sm_103a", 128, False): ((153, 301, 0, 2, 0), (0, 96, 0, 0, 2)),
     ("sm_103a", 64, False): ((0, 528, 0, 0, 3), (0, 528, 0, 2, 0)),
     ("sm_103a", 128, True): ((153, 2432, 512, 0, 0),),
     ("sm_103a", 64, True): ((153, 768, 512, 0, 0),),
-    ("sm_107a", 128, False): None,
+    ("sm_107a", 128, False): (
+        (288, 384, 2048, 2, 0),
+        (288, 288, 256, 0, 8),
+        (576, 640, 4096, 4, 0),
+        (384, 384, 1024, 0, 2),
+        (272, 272, 16384, 8, 0),
+    ),
     ("sm_107a", 64, False): None,
-    ("sm_107a", 128, True): None,
-    ("sm_107a", 64, True): None,
+    ("sm_107a", 128, True): ((288, 512, 3072, 0, 0),),
+    ("sm_107a", 64, True): ((288, 768, 3072, 0, 0), (192, 192, 4096, 0, 0)),
 }
 
 
@@ -1093,17 +1108,18 @@ def _lpt(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> 
 # the route of :func:`variant`, or None (no call): each (most_ctas, most_s,
 # skv_per_sq).  A call outside the region is inside a piece when ``B * H * (Sq
 # / 128 + Skv / 128) <= most_ctas``, ``max(Sq, Skv) <= most_s`` and ``Skv >=
-# skv_per_sq * Sq``.  The ``sm_103a`` piece is measured on GB300 against the
-# 1-CTA route these calls take otherwise; the other architectures have none.
+# skv_per_sq * Sq``.  The head-dimension 64 pieces are measured on GB200
+# (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``) against the 1-CTA
+# route these calls take otherwise; head dimension 128 has none.
 # The non-deterministic package has no such piece: its own routes serve these
 # calls there.
 FUSED_LPT_BEYOND: dict[tuple[str, int], tuple[tuple[int, int, int], ...] | None] = {
     ("sm_100a", 128): None,
-    ("sm_100a", 64): None,
+    ("sm_100a", 64): ((2112, 16384, 4),),
     ("sm_103a", 128): None,
     ("sm_103a", 64): ((1056, 16384, 4),),
     ("sm_107a", 128): None,
-    ("sm_107a", 64): None,
+    ("sm_107a", 64): ((2112, 16384, 16),),
 }
 
 
@@ -1176,12 +1192,27 @@ DD_SMALL = 64 * 2**20
 # Architecture -> the most CTAs of the main grid ``(Skv / 128, H, B * S)`` of a call split along the queries, for at
 # most ``DD_SMALL`` bytes of planes and for more, or None (no planes region there).  Constants of the architecture,
 # never the SM count of the device.
-DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": None, "sm_103a": (144, 128), "sm_107a": None}
+DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": (136, 128), "sm_103a": (144, 136), "sm_107a": (192, 176)}
 # Architecture -> the pieces of the planes region, or None (no call takes the route): each ``(bh_lo, bh_hi, sq_lo,
-# sq_hi, skv_lo, skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``.  The ``sm_103a`` pieces are measured on
-# GB300; the other architectures have none yet.  The pieces may overlap, and their order does not change the route.
+# sq_hi, skv_lo, skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``, measured on GB200 (``sm_100a``),
+# GB300 (``sm_103a``) and VR200 (``sm_107a``).  The pieces may overlap, and their order does not change the route.
 DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
-    "sm_100a": None,
+    "sm_100a": (
+        (1, 16, 128, 512, 8192, 16384),
+        (1, 6, 4096, 16384, 1792, 3072),
+        (5, 16, 128, 512, 4096, 4096),
+        (1, 8, 8192, 16384, 3840, 16384),
+        (1, 4, 256, 512, 4096, 4096),
+        (8, 8, 4096, 16384, 1792, 2048),
+        (1, 2, 4096, 4096, 4096, 8192),
+        (8, 8, 4096, 4096, 2304, 4096),
+        (3, 4, 4096, 4096, 4096, 4096),
+        (1, 2, 128, 128, 4096, 4096),
+        (4, 4, 4096, 4096, 8192, 8192),
+        (5, 5, 4096, 4096, 3840, 3840),
+        (6, 6, 4096, 4096, 4096, 4096),
+        (8, 8, 8192, 8192, 3072, 3072),
+    ),
     "sm_103a": (
         (1, 2, 4096, 16384, 1792, 16384),
         (1, 8, 4096, 16384, 1792, 2304),
@@ -1189,7 +1220,24 @@ DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
         (6, 6, 4096, 16384, 1792, 8192),
         (4, 16, 128, 128, 4096, 14592),
     ),
-    "sm_107a": None,
+    "sm_107a": (
+        (5, 16, 128, 512, 4096, 16384),
+        (1, 8, 8192, 16384, 1792, 16384),
+        (1, 3, 128, 512, 4096, 16384),
+        (1, 2, 2048, 4096, 1792, 8192),
+        (8, 9, 2048, 4096, 1792, 2304),
+        (4, 4, 256, 512, 4096, 16384),
+        (4, 6, 4096, 4096, 3072, 8192),
+        (3, 5, 4096, 4096, 1792, 2048),
+        (7, 8, 2048, 2048, 2048, 3072),
+        (4, 4, 128, 128, 4096, 9728),
+        (4, 4, 128, 128, 14592, 16384),
+        (3, 3, 4096, 4096, 2304, 2304),
+        (3, 3, 4096, 4096, 8192, 8192),
+        (6, 6, 4096, 4096, 1792, 1792),
+        (8, 8, 4096, 4096, 3072, 3072),
+        (8, 8, 4096, 4096, 8192, 8192),
+    ),
 }
 # The ``q_split`` values of the planes route's main kernel beyond 1, the largest first.
 PLANES_SPLITS = (8, 4, 2)
