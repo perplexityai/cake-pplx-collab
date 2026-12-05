@@ -1056,22 +1056,36 @@ FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...]
 # A call inside the region of its mask is inside a piece when ``least_ctas <=
 # B * H * (Sq / 128 + Skv / 128) <= most_ctas`` (the CTAs of the one-launch
 # grid), ``Sq >= least_sq``, ``Sq >= sq_per_skv * Skv`` and ``Skv >=
-# skv_per_sq * Sq`` (a bound of 0 bounds nothing).  The ``sm_103a`` pieces are
-# measured on GB300; the other architectures have none yet.  The pieces may
-# overlap, and their order does not change the route.
+# skv_per_sq * Sq`` (a bound of 0 bounds nothing).  The pieces are measured
+# on GB200 (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``); head
+# dimension 64 without the mask has pieces on ``sm_103a`` only.  The pieces
+# may overlap, and their order does not change the route.
 FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int, int], ...] | None] = {
-    ("sm_100a", 128, False): None,
+    ("sm_100a", 128, False): (
+        (160, 192, 1024, 2, 0),
+        (272, 288, 256, 0, 8),
+        (288, 640, 512, 4, 0),
+        (192, 192, 512, 0, 2),
+        (144, 144, 2048, 0, 8),
+        (160, 160, 4096, 0, 4),
+    ),
     ("sm_100a", 64, False): None,
-    ("sm_100a", 128, True): None,
-    ("sm_100a", 64, True): None,
+    ("sm_100a", 128, True): ((256, 256, 2048, 0, 0), (128, 128, 8192, 0, 0), (64, 64, 4096, 0, 0)),
+    ("sm_100a", 64, True): ((256, 256, 2048, 0, 0),),
     ("sm_103a", 128, False): ((153, 301, 0, 2, 0), (0, 96, 0, 0, 2)),
     ("sm_103a", 64, False): ((0, 528, 0, 0, 3), (0, 528, 0, 2, 0)),
     ("sm_103a", 128, True): ((153, 2432, 512, 0, 0),),
     ("sm_103a", 64, True): ((153, 768, 512, 0, 0),),
-    ("sm_107a", 128, False): None,
+    ("sm_107a", 128, False): (
+        (288, 384, 2048, 2, 0),
+        (288, 288, 256, 0, 8),
+        (576, 640, 4096, 4, 0),
+        (384, 384, 1024, 0, 2),
+        (272, 272, 16384, 8, 0),
+    ),
     ("sm_107a", 64, False): None,
-    ("sm_107a", 128, True): None,
-    ("sm_107a", 64, True): None,
+    ("sm_107a", 128, True): ((288, 512, 3072, 0, 0),),
+    ("sm_107a", 64, True): ((288, 768, 3072, 0, 0), (192, 192, 4096, 0, 0), (64, 64, 4096, 0, 0)),
 }
 
 
@@ -1094,17 +1108,18 @@ def _lpt(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> 
 # the route of :func:`variant`, or None (no call): each (most_ctas, most_s,
 # skv_per_sq).  A call outside the region is inside a piece when ``B * H * (Sq
 # / 128 + Skv / 128) <= most_ctas``, ``max(Sq, Skv) <= most_s`` and ``Skv >=
-# skv_per_sq * Sq``.  The ``sm_103a`` piece is measured on GB300 against the
-# 1-CTA route these calls take otherwise; the other architectures have none.
+# skv_per_sq * Sq``.  The head-dimension 64 pieces are measured on GB200
+# (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``) against the 1-CTA
+# route these calls take otherwise; head dimension 128 has none.
 # The non-deterministic package has no such piece: its own routes serve these
 # calls there.
 FUSED_LPT_BEYOND: dict[tuple[str, int], tuple[tuple[int, int, int], ...] | None] = {
     ("sm_100a", 128): None,
-    ("sm_100a", 64): None,
+    ("sm_100a", 64): ((2112, 16384, 4),),
     ("sm_103a", 128): None,
     ("sm_103a", 64): ((1056, 16384, 4),),
     ("sm_107a", 128): None,
-    ("sm_107a", 64): None,
+    ("sm_107a", 64): ((2112, 16384, 16),),
 }
 
 

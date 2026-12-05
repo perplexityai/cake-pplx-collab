@@ -52,10 +52,10 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 64, one-launch route | none | yes | yes | yes | `bwd_fused_hd64` |
 | 128, one-launch route | causal | yes | yes | yes | `bwd_fused_causal` |
 | 64, one-launch route | causal | yes | yes | yes | `bwd_fused_hd64_causal` |
-| 128, one-launch route, longest walks first | none | built, not routed | yes | built, not routed | `bwd_fused_lpt` |
-| 64, one-launch route, longest walks first | none | built, not routed | yes | built, not routed | `bwd_fused_hd64_k3v2_lpt` |
-| 128, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_causal_lpt` |
-| 64, one-launch route, longest walks first | causal | built, not routed | yes | built, not routed | `bwd_fused_hd64_causal_lpt` |
+| 128, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_lpt` |
+| 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
+| 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
+| 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
 | 128, planes route, `q_split` 1 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
 | 128, planes route, one query tile | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
 | 128, planes route, `q_split` 2, 4 or 8 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
