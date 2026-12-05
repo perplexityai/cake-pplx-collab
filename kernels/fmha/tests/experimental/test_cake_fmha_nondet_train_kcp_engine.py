@@ -222,7 +222,8 @@ def _calls_per_piece(world: int, rank: int, cfg: dict) -> tuple[int, int]:
 @pytest.mark.parametrize(("world", "name"), _ids([n for n in COMPARED if BY_NAME[n]["form"] in PASSES]))
 def test_fake_calls_follow_the_plan_and_the_single_rank_contract(world: int, name: str) -> None:
     """Each pass makes ``B * (P * calls + diagonals)`` calls of each step, every one with the context's scale, query
-    and key lengths positive multiples of 128 and the mask only on squares (the fake steps raise otherwise)."""
+    and key lengths positive multiples of 128 and the mask only on squares (the fake steps raise otherwise); the
+    backward calls of the diagonals (the causal ones), and only they, ask for FP32 ``dk`` / ``dv`` (``dkv_fp32``)."""
     cfg = BY_NAME[name]
     forwards, backwards = PASSES[cfg["form"]]
     for rank, result in enumerate(_results(world, name)):
@@ -231,10 +232,11 @@ def test_fake_calls_follow_the_plan_and_the_single_rank_contract(world: int, nam
         steps = [call[0] for call in result["calls"]]
         assert steps.count("forward") == forwards * per_pass, rank
         assert steps.count("backward") == backwards * per_pass, rank
-        for step, sq, skv, causal, scale in result["calls"]:
+        for step, sq, skv, causal, scale, dkv_fp32 in result["calls"]:
             assert scale == _scale(cfg), (rank, step)
             assert sq % 128 == 0 and skv % 128 == 0 and sq > 0 and skv > 0, (rank, step)
             assert not causal or sq == skv, (rank, step)
+            assert dkv_fp32 == (step == "backward" and causal), (rank, step, sq)
 
 
 @pytest.mark.parametrize("world", WORLDS)

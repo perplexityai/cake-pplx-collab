@@ -92,16 +92,19 @@ Non-deterministic: the single-rank backward adds `dq` tiles in arrival order,
 and NCCL fixes no summation order for the reduce-scatter.  The attention
 backward raises PyTorch's deterministic-algorithms alert, naming the
 deterministic module `cake_pplx.cake_fmha_det_train_kcp`, before its first
-collective.  Each rank's partial `dk` / `dv` is rounded to BF16 once (the
-single-rank backward returns BF16); the cross-rank sum and the diagonal add
-are FP32, with one rounding to the gradient's dtype (FP32 `k` / `v` get the
-FP32 rows unrounded).
+collective.  Each rank's partial `dk` / `dv` of a call over gathered keys is
+rounded to BF16 once (the single-rank backward returns BF16); the causal
+diagonals call it with `dkv_fp32=True`, so their `dk` / `dv` stay FP32.  The
+cross-rank sum and the diagonal add are FP32, with one rounding to the
+gradient's dtype (FP32 `k` / `v` get the FP32 rows unrounded).
 
 ## Vendoring
 
 This package needs its single-rank sibling `cake_fmha_nondet_train`: it runs
 that package's backward step, and the start runs that package's device check
 (a device without a build raises its `RuntimeError` before any collective).
+A causal context also needs the sibling's `dkv_fp32` keyword (fmha 0.2.3 or
+later): without it the start raises `RuntimeError` before any collective.
 `_single_rank.py` finds the sibling by name from this package's parent, so
 vendor the two directories together, either as siblings under one parent
 package or both as top-level packages.  Without the sibling, the first start

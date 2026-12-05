@@ -33,8 +33,8 @@ stream wait on the current stream, the host never blocks on a NCCL group):
   ``kv_backward="keep"`` runs the diagonals after the pieces (under the last reductions).  ``dq`` is the FP32 sum of
   the calls' BF16 ``dq`` in call order (``"keep"``: pieces, then diagonals, the merge order; ``"regather"``: the
   diagonals, then the pieces), rounded once.
-* start backward: wait every reduction, then add the BF16 diagonal ``dk`` / ``dv`` to the reduced FP32 rows (one
-  rounding to the gradient dtype).
+* start backward: wait every reduction, then add the diagonals' FP32 ``dk`` / ``dv`` (the single-rank backward's
+  ``dkv_fp32=True`` calls) to the reduced FP32 rows (one rounding to the gradient dtype).
 
 ``dkv_reduce="reduce_scatter"`` widens the partials into an FP32 send buffer ``[W, kinds, b, H * D]`` (destination
 major, the kinds interleaved per destination: ``[dK_A | dV_A | dK_B | dV_B]``), with the rows no call wrote zeroed,
@@ -395,6 +395,9 @@ def _start_checks(k: Any, v: Any, ctx: Any, entry: str) -> CakeFMHANondetKcpCont
         # the single-rank backward's device check (RuntimeError on a device it has no build for), here before the
         # first gather instead of in the backward after the gathers and re-gathers
         _single_rank.module("cake_backend").device_arch(ctx.device.index)
+        if ctx.diagonals:
+            # the diagonals' FP32 dk / dv: a single-rank package without the dkv_fp32 keyword raises here too
+            _single_rank.check_dkv_fp32()
     return ctx
 
 
@@ -711,6 +714,7 @@ def _backward_start(
                     dout[e : e + 1, rows],
                     softmax_scale=scale,
                     causal=True,
+                    dkv_fp32=need_kv,
                 )
                 dq_acc[e : e + 1, rows].add_(dq_c)
                 if need_kv:
@@ -785,7 +789,7 @@ def _finish(
     check_stream: bool = False,
 ):
     """Wait every reduction of ``pending`` and return this rank's ``(dk, dv)`` ``[B, T, H, D]`` in ``dtypes``:
-    the reduced FP32 rows plus the diagonals' BF16 ``dk`` / ``dv``, one rounding to the dtype.  ``check_stream``
+    the reduced FP32 rows plus the diagonals' FP32 ``dk`` / ``dv``, one rounding to the dtype.  ``check_stream``
     (the explicit form): refuse a current stream other than the backward start's."""
     if not isinstance(pending, CakeFMHANondetKcpPending):
         raise ValueError(f"pending must be a CakeFMHANondetKcpPending, got {type(pending).__name__}")

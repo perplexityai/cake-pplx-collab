@@ -539,7 +539,7 @@ def test_byte_queries_follow_their_formulas(case: dict) -> None:
             "reduction_in_flight": live * reduction,
             "own_rows": batch * tokens * 2 * hd * 4,
             "dq_accumulator": batch * tokens * hd * 4,
-            "diagonal_grads": batch * tokens * 2 * hd * 2 if causal else 0,
+            "diagonal_grads": batch * tokens * 2 * hd * 4 if causal else 0,
         }
         # "regather" frees the gathered pieces before the merge; "keep" holds them through it
         at_merge = (
@@ -921,3 +921,19 @@ def test_the_package_reaches_the_single_rank_backward_by_name() -> None:
                 names = [node.module]
             for name in names:
                 assert not name.startswith("cake_pplx.cake_fmha"), f"{path.name}:{node.lineno} imports {name}"
+
+
+def test_a_single_rank_backward_without_dkv_fp32_is_refused() -> None:
+    """``check_dkv_fp32`` (the start of a causal context on CUDA) passes for the sibling's backward, whose
+    ``dkv_fp32`` keyword gives the diagonals' FP32 ``dk`` / ``dv``, and raises ``RuntimeError`` naming the sibling for
+    a backward without the keyword (fmha before 0.2.3)."""
+    single = _mod("_single_rank")
+    assert "dkv_fp32" in inspect.signature(single.backward()).parameters
+    single.check_dkv_fp32()
+
+    def old_backward(q, k, v, out, lse, dout, *, softmax_scale, causal):
+        raise AssertionError("the check never calls the backward")
+
+    with mock.patch.object(single, "backward", lambda: old_backward):
+        with pytest.raises(RuntimeError, match=rf"^{SINGLE_RANK}: its backward has no dkv_fp32 keyword"):
+            single.check_dkv_fp32()

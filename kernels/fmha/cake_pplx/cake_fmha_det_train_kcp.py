@@ -68,7 +68,8 @@ installed cuDNN's).  The bits do not depend on ``overlap``, ``rs_inflight``, ``r
 (autograd or explicit) or a checkpoint recompute; ``kv_backward`` sets the order of the ``dq`` sum, so its two
 values can differ in the last bits of ``dq``.  The bits may change between package versions and are not promised
 equal to the single-rank module's, across ``W``, layouts or piece counts.  Each rank's partial ``dk`` / ``dv``
-carries one BF16 rounding (the single-rank backward returns BF16).  Under ``torch.use_deterministic_algorithms(True)``
+carries one BF16 rounding for a call over gathered keys (the single-rank backward returns BF16); the diagonals'
+``dk`` / ``dv`` stay FP32 (``dkv_fp32=True``) until the sum.  Under ``torch.use_deterministic_algorithms(True)``
 no entry raises or warns.  On CUDA the route's buffers (the gathered pieces, the all-to-all buffers, the reduced rows
 and the outputs) are uninitialized memory that the route writes in full before it reads it, not ``torch.empty``
 results, so that mode does not fill them.

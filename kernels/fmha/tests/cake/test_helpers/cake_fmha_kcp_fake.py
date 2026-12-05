@@ -70,8 +70,9 @@ HASH_MODULUS = 4096
 CODE_BITS = 8
 #: the fmha row block: query and key lengths are positive multiples of it
 BLOCK = 128
-#: every call of the fake steps in this process: ``(step, Sq, Skv, causal, softmax_scale)``
-CALLS: list[tuple[str, int, int, bool, float]] = []
+#: every call of the fake steps in this process: ``(step, Sq, Skv, causal, softmax_scale, dkv_fp32)`` (``dkv_fp32``
+#: False for the forward)
+CALLS: list[tuple[str, int, int, bool, float, bool]] = []
 
 
 def max_tokens(heads: int, head_dim: int) -> int:
@@ -141,7 +142,7 @@ def fake_attn_forward(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """The exact hard-maximum forward (module docstring): ``(out BF16 [1, Sq, H, D], lse FP32 [1, H, Sq])``."""
     sq, skv, heads, head_dim = _check("forward", {"q": q, "k": k, "v": v}, causal)
-    CALLS.append(("forward", sq, skv, bool(causal), float(softmax_scale)))
+    CALLS.append(("forward", sq, skv, bool(causal), float(softmax_scale), False))
     device = q.device
     pq, pk, e = positions(q), positions(k), element(k)
     hs = torch.arange(heads, device=device)
@@ -234,13 +235,18 @@ def fake_attn_backward(
     *,
     softmax_scale: float,
     causal: bool,
+    dkv_fp32: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """The exact backward (module docstring) with the single-rank backward's signature: BF16 ``(dq, dk, dv)``."""
+    """The exact backward (module docstring) with the single-rank backward's signature: BF16 ``(dq, dk, dv)``, or
+    with ``dkv_fp32=True`` (causal only, as the single-rank package) BF16 ``dq`` and FP32 ``dk`` and ``dv``."""
     tensors = {"q": q, "k": k, "v": v, "out": out, "lse": lse, "dout": dout}
     sq, skv, _, _ = _check("backward", tensors, causal)
-    CALLS.append(("backward", sq, skv, bool(causal), float(softmax_scale)))
+    if dkv_fp32 and not causal:
+        raise ValueError("fake backward: dkv_fp32 needs causal=True")
+    CALLS.append(("backward", sq, skv, bool(causal), float(softmax_scale), bool(dkv_fp32)))
     dq, dk, dv = backward64(q, k, v, out, lse, dout, causal=causal)
-    return tuple(x.to(torch.bfloat16).unsqueeze(0).contiguous() for x in (dq, dk, dv))
+    dkv = torch.float32 if dkv_fp32 else torch.bfloat16
+    return tuple(x.to(t).unsqueeze(0).contiguous() for x, t in ((dq, torch.bfloat16), (dk, dkv), (dv, dkv)))
 
 
 def draw_inputs(

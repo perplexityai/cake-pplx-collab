@@ -61,7 +61,8 @@ backward adds ``dq`` tiles in arrival order, and the default ``dK`` / ``dV`` red
 reduce-scatter, whose summation order NCCL does not fix: no result is promised bitwise from run to run.
 ``dkv_reduce="all_to_all"`` sums the received BF16 blocks in FP32 in a fixed order instead (one ``torch.sum`` per
 run of sources with the same block layout, in PyTorch's reduction order; the runs in source-rank order).  Each rank's
-partial ``dk`` / ``dv`` carries one BF16 rounding (the single-rank backward returns BF16).  Under
+partial ``dk`` / ``dv`` of a call over gathered keys carries one BF16 rounding (the single-rank backward returns
+BF16); the diagonals' ``dk`` / ``dv`` stay FP32 (``dkv_fp32=True``) until the sum.  Under
 ``torch.use_deterministic_algorithms(True)`` the attention backward raises PyTorch's alert, naming the deterministic
 module ``cake_pplx.cake_fmha_det_train_kcp``, before its first collective (``warn_only=True``: one warning per call,
 then it runs).  ``out`` and ``lse`` repeat bit for bit when ``attn_forward`` does.

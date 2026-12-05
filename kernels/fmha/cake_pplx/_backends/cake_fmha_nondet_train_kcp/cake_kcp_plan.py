@@ -472,7 +472,7 @@ def cake_fmha_nondet_train_kcp_workspace_bytes(
       (``rs_inflight + 1``, at most ``P``; all ``P`` with ``rs_inflight=None``).
     * ``own_rows``: the FP32 reduced rows of this rank's ``K`` and ``V`` (alive until the start backward).
     * ``dq_accumulator``: the FP32 ``dq`` sum.
-    * ``diagonal_grads``: the BF16 diagonal ``dk`` / ``dv`` kept until the start backward (causal only).
+    * ``diagonal_grads``: the FP32 diagonal ``dk`` / ``dv`` kept until the start backward (causal only).
     * ``forward_peak`` = ``forward_partials + saved + max(gathered_forward, merge_block)`` (``"regather"``) or
       ``forward_partials + saved + gathered_forward + merge_block`` (``"keep"``); ``backward_peak`` = ``saved +
       gathered_backward + reduction_in_flight + own_rows + dq_accumulator + diagonal_grads``.
@@ -494,7 +494,7 @@ def cake_fmha_nondet_train_kcp_workspace_bytes(
     live = P if ctx.rs_inflight is None else min(P, ctx.rs_inflight + 1)
     own_rows = B * T * 2 * hd * 4
     dq_acc = B * T * hd * 4
-    diagonal = B * T * 2 * hd * 2 if ctx.causal else 0
+    diagonal = B * T * 2 * hd * 4 if ctx.causal else 0
     out = {
         "gathered_piece": piece,
         "gathered_forward": gathered_forward,
