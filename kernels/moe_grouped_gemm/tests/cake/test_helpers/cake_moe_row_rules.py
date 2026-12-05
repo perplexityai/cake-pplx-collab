@@ -1723,7 +1723,7 @@ def check_posted_bits(monkeypatch, P: ds.Package, op: str, form: str) -> None:
     twin = POSTED_STAGES.get(arch, {}).get(form)
     if twin is None or not P.jit.stage_served(name, twin, arch):
         pytest.skip(f"no posted twin of {form} for {op} on {arch}")
-    monkeypatch.setitem(P.constants, "swap_tail_bands", {})  # O12G(800)
+    monkeypatch.setitem(P.constants, "swap_tail_bands", {})
     sizes = [900, 0, 1025, 700, 1300, 333, 1100, 1000]
     rows, red, width = sum(sizes), 1024, 2048
     n, k = _dims(op, red, width)
@@ -2028,22 +2028,22 @@ def check_staged_bits(P: ds.Package, op: str) -> None:
 SW = "main_sw"
 
 #: The swapped-tail bands: per architecture and op, the calls (reduction, output width, rows per
-#: group and, where the band names it, rows; every end included) that take ``main_sw`` in place of  # O13D(b3)
-#: ``main`` in one launch, and in place of the wide stages the band's ``stages`` name.  # O13D(b3)
+#: group and, where the band names it, rows; every end included) that take ``main_sw`` in place of
+#: ``main`` in one launch, and in place of the wide stages the band's ``stages`` name.
 SWAP_BANDS = {
-    "sm_100a": {  # O12B(rb)
-        "dgrad": [  # O12B(rb)
-            {  # O12B(rb)
-                "min_reduction": 576,  # O12B(rb)
-                "max_reduction": 1024,  # O12B(rb)
-                "min_width": 4096,  # O12B(rb)
-                "max_width": 4096,  # O12B(rb)
-                "min_rows_per_group": 257,  # O12B(rb)
-                "max_rows_per_group": 385,  # O12B(rb)
-                "stages": ["main_wide", "main_wide_ts22"],  # O12B(rb)
-            },  # O12B(rb)
-        ],  # O12B(rb)
-    },  # O12B(rb)
+    "sm_100a": {
+        "dgrad": [
+            {
+                "min_reduction": 576,
+                "max_reduction": 1024,
+                "min_width": 4096,
+                "max_width": 4096,
+                "min_rows_per_group": 257,
+                "max_rows_per_group": 385,
+                "stages": ["main_wide", "main_wide_ts22"],
+            },
+        ],
+    },
     "sm_103a": {
         "dgrad": [
             {
@@ -2051,7 +2051,7 @@ SWAP_BANDS = {
                 "max_reduction": 2624,
                 "min_width": 1280,
                 "max_width": 7168,
-                "max_rows_per_group": 832,  # O13D(b3)
+                "max_rows_per_group": 832,
                 "stages": ["main_wide"],
             },
             {
@@ -2059,18 +2059,18 @@ SWAP_BANDS = {
                 "max_reduction": 3584,
                 "min_width": 2048,
                 "max_width": 7168,
-                "max_rows_per_group": 832,  # O13D(b3)
+                "max_rows_per_group": 832,
                 "stages": ["main_wide"],
             },
-            {  # O13D(b3)
-                "min_reduction": 3648,  # O13D(b3)
-                "max_reduction": 3712,  # O13D(b3)
-                "min_width": 2048,  # O13D(b3)
-                "max_width": 7168,  # O13D(b3)
-                "max_rows_per_group": 832,  # O13D(b3)
-                "max_rows": 32768,  # O13D(b3)
-                "stages": ["main_wide"],  # O13D(b3)
-            },  # O13D(b3)
+            {
+                "min_reduction": 3648,
+                "max_reduction": 3712,
+                "min_width": 2048,
+                "max_width": 7168,
+                "max_rows_per_group": 832,
+                "max_rows": 32768,
+                "stages": ["main_wide"],
+            },
         ],
     },
 }
@@ -2083,14 +2083,14 @@ SWAP_BAND_KEYS = {
     "max_width",
     "min_rows_per_group",
     "max_rows_per_group",
-    "max_rows",  # O13D(b3)
+    "max_rows",
     "stages",
 }
 
 #: The bands at their edges: (label, architecture, op, reduction, output width, groups, sum_m, takes
 #: ``main_sw``).  A reduction one 64-column k step past each end, an output width one 256-column step
-#: past each end, a group of one row past the rows-per-group bound, one row past the third band's  # O13D(b3)
-#: rows bound (and the same rows in the second band, which names none), the corners where the bands  # O13D(b3)
+#: past each end, a group of one row past the rows-per-group bound, one row past the third band's
+#: rows bound (and the same rows in the second band, which names none), the corners where the bands
 #: meet, calls that take ``main`` and ``main_wide`` without the bands, one group, a span past
 #: ``int32_elems`` (row chunks), the forward pass and the other architectures.
 SWAP_EDGES = (
@@ -2100,10 +2100,8 @@ SWAP_EDGES = (
     ("d103_r1024_rows257", "sm_103a", "dgrad", 1024, 4096, 64, 16448, True),
     ("d103_r1024_rows513", "sm_103a", "dgrad", 1024, 4096, 64, 32832, True),
     ("d103_r1024_rows768", "sm_103a", "dgrad", 1024, 4096, 64, 49152, True),
-    # O12G(800)
     ("d103_r1024_rows769", "sm_103a", "dgrad", 1024, 4096, 64, 49216, True),
     ("d103_r1024_rows800", "sm_103a", "dgrad", 1024, 4096, 64, 51200, True),
-    # O13D(b3)
     ("d103_r1024_rows801", "sm_103a", "dgrad", 1024, 4096, 64, 51264, True),
     ("d103_r1024_rows832", "sm_103a", "dgrad", 1024, 4096, 64, 53248, True),
     ("d103_r1024_rows833", "sm_103a", "dgrad", 1024, 4096, 64, 53312, False),
@@ -2112,15 +2110,12 @@ SWAP_EDGES = (
     ("d103_r2624_rows257", "sm_103a", "dgrad", 2624, 4096, 64, 16448, True),
     ("d103_r2688_rows257", "sm_103a", "dgrad", 2688, 4096, 64, 16448, True),
     ("d103_r3072_rows768", "sm_103a", "dgrad", 3072, 4096, 64, 49152, True),
-    # O12G(800)
     ("d103_r3072_rows769", "sm_103a", "dgrad", 3072, 4096, 64, 49216, True),
     ("d103_r3072_rows800", "sm_103a", "dgrad", 3072, 4096, 64, 51200, True),
-    # O13D(b3)
     ("d103_r3072_rows801", "sm_103a", "dgrad", 3072, 4096, 64, 51264, True),
     ("d103_r3072_rows832", "sm_103a", "dgrad", 3072, 4096, 64, 53248, True),
     ("d103_r3072_rows833", "sm_103a", "dgrad", 3072, 4096, 64, 53312, False),
     ("d103_r3584_rows257", "sm_103a", "dgrad", 3584, 4096, 64, 16448, True),
-    # O13D(b3)
     ("d103_r3648_rows257", "sm_103a", "dgrad", 3648, 4096, 64, 16448, True),
     ("d103_r3712_rows257", "sm_103a", "dgrad", 3712, 4096, 64, 16448, True),
     ("d103_r3776_rows257", "sm_103a", "dgrad", 3776, 4096, 64, 16448, False),
@@ -2145,10 +2140,8 @@ SWAP_EDGES = (
     ("d103_w1792", "sm_103a", "dgrad", 1024, 1792, 64, 16448, True),
     ("d103_w1280", "sm_103a", "dgrad", 1024, 1280, 64, 16448, True),
     ("d103_w1280_rows768", "sm_103a", "dgrad", 1024, 1280, 64, 49152, True),
-    # O12G(800)
     ("d103_w1280_rows769", "sm_103a", "dgrad", 1024, 1280, 64, 49216, True),
     ("d103_w1280_rows800", "sm_103a", "dgrad", 1024, 1280, 64, 51200, True),
-    # O13D(b3)
     ("d103_w1280_rows801", "sm_103a", "dgrad", 1024, 1280, 64, 51264, True),
     ("d103_w1280_rows832", "sm_103a", "dgrad", 1024, 1280, 64, 53248, True),
     ("d103_w1280_rows833", "sm_103a", "dgrad", 1024, 1280, 64, 53312, False),
@@ -2161,7 +2154,6 @@ SWAP_EDGES = (
     ("d103_e8_rows128", "sm_103a", "dgrad", 640, 4096, 8, 1024, True),
     ("d103_rows750_chunked", "sm_103a", "dgrad", 1024, 7168, 400, 300000, False),
     ("f103_r1024_rows257", "sm_103a", "fwd", 1024, 4096, 64, 16448, False),
-    # O12B(rb)
     ("d100_r1024_rows257", "sm_100a", "dgrad", 1024, 4096, 64, 16448, True),
     ("d100_r576_rows257", "sm_100a", "dgrad", 576, 4096, 64, 16448, True),
     ("d100_r512_rows257", "sm_100a", "dgrad", 512, 4096, 64, 16448, False),
@@ -2178,14 +2170,14 @@ SWAP_EDGES = (
 )
 
 #: The grid: reductions and rows per group at and around the bands' ends and the bounds of
-#: ``wide_main_bands`` (the widths of the other grids).  # O13D(b3)
+#: ``wide_main_bands`` (the widths of the other grids).
 SWAP_REDUCTIONS = (
     512,
     576,
     640,
     704,
     1024,
-    1088,  # O12B(rb)
+    1088,
     2048,
     2112,
     2560,
@@ -2194,8 +2186,8 @@ SWAP_REDUCTIONS = (
     3072,
     3584,
     3648,
-    3712,  # O13D(b3)
-    3776,  # O13D(b3)
+    3712,
+    3776,
     4096,
 )
 SWAP_GRID_ROWS = (
@@ -2205,24 +2197,24 @@ SWAP_GRID_ROWS = (
     255,
     256,
     257,
-    320,  # O12B(rb)
-    385,  # O12B(rb)
-    386,  # O12B(rb)
+    320,
+    385,
+    386,
     512,
     513,
     640,
     768,
     769,
-    800,  # O12G(800)
-    801,  # O12G(800)
-    832,  # O13D(b3)
-    833,  # O13D(b3)
+    800,
+    801,
+    832,
+    833,
     1024,
     4097,
 )
-#: The groups of the grid: :data:`GRID_GROUPS` and group counts whose calls pass the third band's  # O13D(b3)
-#: rows bound inside its rows per group (128 x 256 = 32768 rows; 128 x 257 and 192 x 255 past it).  # O13D(b3)
-SWAP_GRID_GROUPS = (*GRID_GROUPS, 128, 192, 256)  # O13D(b3)
+#: The groups of the grid: :data:`GRID_GROUPS` and group counts whose calls pass the third band's
+#: rows bound inside its rows per group (128 x 256 = 32768 rows; 128 x 257 and 192 x 255 past it).
+SWAP_GRID_GROUPS = (*GRID_GROUPS, 128, 192, 256)
 
 
 def _plain(c) -> dict:
@@ -2241,7 +2233,7 @@ def _swap_oracle(
         and band["min_width"] <= width <= band["max_width"]
         and band.get("min_rows_per_group", 0) <= rows
         and rows <= band.get("max_rows_per_group", rows)
-        and sum_m <= band.get("max_rows", sum_m)  # O13D(b3)
+        and sum_m <= band.get("max_rows", sum_m)
         and (stage == "main" or stage in band.get("stages", ()))
         for band in SWAP_BANDS.get(arch, {}).get(op, ())
     ) and sum_m * width <= int(c["int32_elems"])
@@ -2273,7 +2265,7 @@ def check_swap_constants(P: ds.Package) -> None:
                 r_lo = int(band.get("min_rows_per_group", 0))
                 r_hi = int(band.get("max_rows_per_group", r_lo))
                 assert 0 <= r_lo <= r_hi, (arch, op)
-                assert int(band.get("max_rows", 1)) > 0, (arch, op)  # O13D(b3)
+                assert int(band.get("max_rows", 1)) > 0, (arch, op)
                 for stage in band.get("stages", ()):
                     assert stage.startswith("main_wide"), (arch, op, stage)
                     assert P.jit.stage_served(name, stage, arch), (arch, op, stage)
@@ -2317,22 +2309,22 @@ def check_swap_bases(P: ds.Package) -> None:
     assert bases["d103_r1024_rows768"] == "main_wide", bases
     assert bases["d103_r2624_rows257"] == "main_wide", bases
     assert bases["d103_r3584_rows257"] == "main_wide", bases
-    assert bases["d103_r1024_rows800"] == "main_wide", bases  # O12G(800)
-    assert bases["d103_w1280_rows800"] == "main", bases  # O12G(800)
-    assert bases["d103_r1024_rows832"] == "main_wide", bases  # O13D(b3)
-    assert bases["d103_w1280_rows832"] == "main", bases  # O13D(b3)
-    assert bases["d103_r3648_rows257"] == "main_wide", bases  # O13D(b3)
-    assert bases["d103_r3648_w4352"] == "main", bases  # O13D(b3)
-    assert bases["d103_r3712_sum32768"] == "main_wide", bases  # O13D(b3)
+    assert bases["d103_r1024_rows800"] == "main_wide", bases
+    assert bases["d103_w1280_rows800"] == "main", bases
+    assert bases["d103_r1024_rows832"] == "main_wide", bases
+    assert bases["d103_w1280_rows832"] == "main", bases
+    assert bases["d103_r3648_rows257"] == "main_wide", bases
+    assert bases["d103_r3648_w4352"] == "main", bases
+    assert bases["d103_r3712_sum32768"] == "main_wide", bases
     assert bases["d103_w1280"] == "main", bases
     assert bases["d103_w1280_rows768"] == "main", bases
-    sm103 = {v for label, v in bases.items() if label.startswith("d103")}  # O12B(rb)
-    assert sm103 == {"main", "main_wide"}, bases  # O12B(rb)
-    assert bases["d100_r576_rows257"] == "main_wide", bases  # O12B(rb)
-    assert bases["d100_r1024_rows257"] == "main_wide_ts22", bases  # O12B(rb)
-    assert bases["d100_r1024_rows385"] == "main_wide_ts22", bases  # O12B(rb)
-    sm100 = {v for label, v in bases.items() if label.startswith("d100")}  # O12B(rb)
-    assert sm100 == {"main_wide", "main_wide_ts22"}, bases  # O12B(rb)
+    sm103 = {v for label, v in bases.items() if label.startswith("d103")}
+    assert sm103 == {"main", "main_wide"}, bases
+    assert bases["d100_r576_rows257"] == "main_wide", bases
+    assert bases["d100_r1024_rows257"] == "main_wide_ts22", bases
+    assert bases["d100_r1024_rows385"] == "main_wide_ts22", bases
+    sm100 = {v for label, v in bases.items() if label.startswith("d100")}
+    assert sm100 == {"main_wide", "main_wide_ts22"}, bases
 
 
 def check_swap_grid(P: ds.Package, arch: str) -> None:
@@ -2343,7 +2335,6 @@ def check_swap_grid(P: ds.Package, arch: str) -> None:
     c = P.constants
     plain = _plain(c)
     changed = {op: 0 for op in ROW_OPS}
-    # O13D(b3)
     grid = itertools.product(
         ROW_OPS, GRID_WIDTHS, SWAP_REDUCTIONS, SWAP_GRID_GROUPS, SWAP_GRID_ROWS
     )
@@ -2393,22 +2384,21 @@ SWAP_BIND_CALLS = (
     ("wide_r2624", 2624, 4096, 64, 16448),
     ("main_w1280", 1024, 1280, 64, 16448),
     ("wide_r3584", 3584, 4096, 64, 16448),
-    ("wide_r1024_rows800", 1024, 4096, 64, 51200),  # O12G(800)
-    ("wide_r1024_rows832", 1024, 4096, 64, 53248),  # O13D(b3)
-    ("wide_r3648", 3648, 4096, 64, 16448),  # O13D(b3)
-    ("wide_r3712_sum32768", 3712, 4096, 64, 32768),  # O13D(b3)
+    ("wide_r1024_rows800", 1024, 4096, 64, 51200),
+    ("wide_r1024_rows832", 1024, 4096, 64, 53248),
+    ("wide_r3648", 3648, 4096, 64, 16448),
+    ("wide_r3712_sum32768", 3712, 4096, 64, 32768),
     ("chunked_rows750", 1024, 7168, 400, 300000),
 )
 
-# O12B(rb)
 #: The sm_100a calls of the binding check (148 SMs): the band's corners at 64 groups, taking the
 #: posted twins of ``main_wide`` (N 576) and ``main_wide_ts22`` (N 1024) without it.
-SWAP_BIND_CALLS_SM100 = (  # O12B(rb)
-    ("wide_r576_rows257", 576, 4096, 64, 16448),  # O12B(rb)
-    ("ts22_r1024_rows257", 1024, 4096, 64, 16448),  # O12B(rb)
-    ("wide_r576_rows385", 576, 4096, 64, 24640),  # O12B(rb)
-    ("ts22_r1024_rows385", 1024, 4096, 64, 24640),  # O12B(rb)
-)  # O12B(rb)
+SWAP_BIND_CALLS_SM100 = (
+    ("wide_r576_rows257", 576, 4096, 64, 16448),
+    ("ts22_r1024_rows257", 1024, 4096, 64, 16448),
+    ("wide_r576_rows385", 576, 4096, 64, 24640),
+    ("ts22_r1024_rows385", 1024, 4096, 64, 24640),
+)
 
 
 def check_swap_binding(monkeypatch, P: ds.Package) -> None:
@@ -2423,16 +2413,15 @@ def check_swap_binding(monkeypatch, P: ds.Package) -> None:
     bf16 = torch.bfloat16
     c = P.constants
     block_n = int(c["block_n"])
-    op = "dgrad"  # O12B(rb)
+    op = "dgrad"
     name = P.jit.record_name(op)
     checked = {True: 0, False: 0}
-    # O12B(rb)
     devices = (
         ("sm_103a", 152, SWAP_BIND_CALLS),
         ("sm_100a", 148, SWAP_BIND_CALLS_SM100),
     )
     calls = [(arch, sms, *call) for arch, sms, group in devices for call in group]
-    for arch, sms, label, red, width, groups, rows in calls:  # O12B(rb)
+    for arch, sms, label, red, width, groups, rows in calls:
         n, k = _dims(op, red, width)
         chunked = rows * width > int(c["int32_elems"])
         base = _stage(P, op, arch, red, width, groups, rows, _plain(c))
@@ -2441,7 +2430,7 @@ def check_swap_binding(monkeypatch, P: ds.Package) -> None:
                 scope.setitem(c, "rows64_stages", {})
                 if not bands_on:
                     scope.setitem(c, "swap_tail_bands", {})
-                ds.fake_device(scope, P, arch, sms)  # O12B(rb)
+                ds.fake_device(scope, P, arch, sms)
                 binds = ds.record_binds(scope, P)
                 a = torch.empty(rows, n, dtype=bf16, device=meta)
                 w = torch.empty(groups, n, k, dtype=bf16, device=meta)
@@ -2466,25 +2455,25 @@ def check_swap_binding(monkeypatch, P: ds.Package) -> None:
 
 
 #: Ragged group sizes of the GPU check (one empty group, groups that end in a tail tile of 1 to 255
-#: rows and groups of whole 256-row tiles): averages of 297, 539, 777, 350 and 805 rows per group (O12B(rb), O13D(b3)).
+#: rows and groups of whole 256-row tiles): averages of 297, 539, 777, 350 and 805 rows per group.
 SWAP_BITS_SIZES = (
     (513, 0, 257, 1, 256, 383, 129, 511, 255, 768, 200),
     (1025, 0, 513, 767, 640, 300, 1, 768, 257, 639, 1023),
-    (1025, 0, 513, 767, 1600, 300, 1, 768, 1281, 1279, 1023),  # O12G(800)
-    (385, 0, 300, 1, 512, 385, 129, 640, 255, 768, 475),  # O12B(rb)
-    (1025, 0, 513, 767, 1600, 600, 1, 768, 1281, 1279, 1023),  # O13D(b3)
+    (1025, 0, 513, 767, 1600, 300, 1, 768, 1281, 1279, 1023),
+    (385, 0, 300, 1, 512, 385, 129, 640, 255, 768, 475),
+    (1025, 0, 513, 767, 1600, 600, 1, 768, 1281, 1279, 1023),
 )
 
 #: The (reduction, output width) of the GPU check: the ends of the bands and a reduction between.
 SWAP_BITS_DIMS = (
     (576, 2048),
-    (576, 4096),  # O12B(rb)
+    (576, 4096),
     (1024, 4096),
     (2624, 2048),
     (1024, 1280),
     (3584, 2048),
-    (3648, 2048),  # O13D(b3)
-    (3712, 4352),  # O13D(b3)
+    (3648, 2048),
+    (3712, 4352),
 )
 
 

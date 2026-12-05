@@ -124,13 +124,13 @@ from . import cake_build
 # stream workspaces).  On the architectures of ``one_queue_fwd_min_rows`` a
 # forward pass with the 512-column tile over at least that many rows passes every
 # cluster to claim queue 0 instead of the even split
-# (``cake_backend.one_queue_fwd``).  On the architectures of  # O13D(g80)
-# ``one_queue_fwd_capture_min_rows`` a forward pass with the 512-column tile over  # O13D(g80)
-# at least that many rows, captured into a CUDA graph, does so where the probed  # O13D(g80)
-# split of its reserved scheduler workspace differs by at least  # O13D(g80)
-# ``one_queue_fwd_capture_min_pair_gap`` SM pairs  # O13D(g80)
-# (``cake_backend.one_queue_fwd_capture``).  On the architectures of  # O13D(g80)
-# ``wide_rows_archs`` a  # O13D(g80)
+# (``cake_backend.one_queue_fwd``).  On the architectures of
+# ``one_queue_fwd_capture_min_rows`` a forward pass with the 512-column tile over
+# at least that many rows, captured into a CUDA graph, does so where the probed
+# split of its reserved scheduler workspace differs by at least
+# ``one_queue_fwd_capture_min_pair_gap`` SM pairs
+# (``cake_backend.one_queue_fwd_capture``).  On the architectures of
+# ``wide_rows_archs`` a
 # forward or data gradient whose output span passes ``int32_elems`` elements (the
 # programs' 32-bit element addressing of C) launches its stage once per row
 # chunk that fits (``cake_backend``, wide outputs), or once over the whole call
@@ -4290,10 +4290,10 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # A data gradient that takes the 256-column tile (main) launches, in its place, the
     # swapped-tail build (main_sw) where a band of swap_tail_bands for its architecture
     # and op holds the call (cake_backend.swapped_tails): its reduction N from
-    # min_reduction to max_reduction, its output width K from min_width to max_width,  # O13D(b3)
-    # at most max_rows_per_group rows per group (sum_m // E), at least  # O12B(rb)
-    # min_rows_per_group where the band names it and, where the band names it, at  # O13D(b3)
-    # most max_rows rows (sum_m), every end included; the  # O13D(b3)
+    # min_reduction to max_reduction, its output width K from min_width to max_width,
+    # at most max_rows_per_group rows per group (sum_m // E), at least
+    # min_rows_per_group where the band names it and, where the band names it, at
+    # most max_rows rows (sum_m), every end included; the
     # call launches in one piece and the route serves main_sw. A call in a band whose
     # wide stage is chosen outside wide_main_bands takes main_sw in place of that stage
     # where the band's stages name it. main_sw is main whose clusters compute the last
@@ -4313,50 +4313,50 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # K 4096 and N 2688 to 3584; at K 1024 with 256 rows per group it took up to 1.006
     # times the time of main, and at N 4096 with 512 rows per group up to 1.010 times
     # the time of main_wide's posted twin, so the first band starts at K 1280 and the
-    # second stops at N 3584. Through the package on eight 152-SM sm_103a GPUs of two  # O12G(800)  # O11G(F4)
-    # nodes (eager and CUDA graphs, 24 rounds, [E] and m_indptr tables), at N 3648 with  # O12G(800)  # O11G(F4)
-    # 256 groups of 767 or 768 rows main_sw took 1.02 times the time of main_wide's  # O12G(800)  # O11G(F4)
-    # posted twin in CUDA graphs at K 4096 and 1.03 times at K 6144. At N 4096  # O12G(800)  # O11G(F4)
+    # second stops at N 3584. Through the package on eight 152-SM sm_103a GPUs of two
+    # nodes (eager and CUDA graphs, 24 rounds, [E] and m_indptr tables), at N 3648 with
+    # 256 groups of 767 or 768 rows main_sw took 1.02 times the time of main_wide's
+    # posted twin in CUDA graphs at K 4096 and 1.03 times at K 6144. At N 4096
     # and 6144 with 4096 to 28144 rows per group it was 1 to 2.4 % slower than main,
     # and at 1024 to 1537 rows per group the posted twin with two head and two tail
-    # k steps (main_wide_ts22_pw) was as fast or faster; at 769 to 800 rows per  # O12G(800)
-    # group (64 groups, N 1024 to 3584, K 1280 to 7168, balanced and skewed rows)  # O12G(800)
-    # main_sw took 0.87 to 0.99 times the time of the stage it replaces. Through the  # O13D(b3)
-    # package on 152-SM sm_103a GPUs (four GPUs on each of four nodes, eager and CUDA  # O13D(b3)
-    # graphs, both packages, 24 rounds, [E] and m_indptr tables), at 801 to 832 rows  # O13D(b3)
-    # per group (16 to 256 groups, N 576 to 3584, K 1536 to 7168, balanced and skewed  # O13D(b3)
-    # rows) main_sw took 0.82 to 0.98 times the time of the stage it replaces, so the  # O13D(b3)
-    # bands stop at 832 rows per group. At N 3648 and 3712 (N is a multiple of 64; the  # O13D(b3)
-    # second band stops at 3584) with K 2048 to 7168 and at most 32768 rows (1 to  # O13D(b3)
-    # 512 groups, 64 to 832 rows per group, balanced, skewed and one-empty rows) it  # O13D(b3)
-    # took 0.67 to 1.00 times the time of the stage it replaces, and at 65536 to  # O13D(b3)
-    # 147456 rows (128 to 512 groups of 256 to 768 rows) up to 1.037 times in CUDA  # O13D(b3)
-    # graphs, so the third band holds N 3648 to 3712 at K 2048 to 7168 up to 32768  # O13D(b3)
-    # rows. Every element accumulates its k steps in the order of main, so the bands  # O13D(b3)
-    # change no output bit.  # O13D(b3)
+    # k steps (main_wide_ts22_pw) was as fast or faster; at 769 to 800 rows per
+    # group (64 groups, N 1024 to 3584, K 1280 to 7168, balanced and skewed rows)
+    # main_sw took 0.87 to 0.99 times the time of the stage it replaces. Through the
+    # package on 152-SM sm_103a GPUs (four GPUs on each of four nodes, eager and CUDA
+    # graphs, both packages, 24 rounds, [E] and m_indptr tables), at 801 to 832 rows
+    # per group (16 to 256 groups, N 576 to 3584, K 1536 to 7168, balanced and skewed
+    # rows) main_sw took 0.82 to 0.98 times the time of the stage it replaces, so the
+    # bands stop at 832 rows per group. At N 3648 and 3712 (N is a multiple of 64; the
+    # second band stops at 3584) with K 2048 to 7168 and at most 32768 rows (1 to
+    # 512 groups, 64 to 832 rows per group, balanced, skewed and one-empty rows) it
+    # took 0.67 to 1.00 times the time of the stage it replaces, and at 65536 to
+    # 147456 rows (128 to 512 groups of 256 to 768 rows) up to 1.037 times in CUDA
+    # graphs, so the third band holds N 3648 to 3712 at K 2048 to 7168 up to 32768
+    # rows. Every element accumulates its k steps in the order of main, so the bands
+    # change no output bit.
     "swap_tail_bands": {
-        # On sm_100a the band holds data gradients of K 4096 at N 576 to 1024  # O12B(rb)
-        # with 257 to 385 rows per group (main_wide below N 1024, main_wide_ts22  # O12B(rb)
-        # at N 1024).  Through both packages on eight 148-SM sm_100a GPUs of two  # O12B(rb)
-        # nodes (eager and CUDA graphs, [E] and m_indptr tables, 64 groups,  # O12B(rb)
-        # balanced and skewed rows), main_sw took 0.88 to 0.98 times the time of  # O12B(rb)
-        # the stage it replaces at 257 to 385 rows per group; at 512 rows per  # O12B(rb)
-        # group it took 1.01 to 1.02 times, and at 256 rows per group (whole  # O12B(rb)
-        # tiles) the reading was not complete, so the band holds 257 to 385 rows  # O12B(rb)
-        # per group at the timed K and N.  # O12B(rb)
-        "sm_100a": {  # O12B(rb)
-            "dgrad": [  # O12B(rb)
-                {  # O12B(rb)
-                    "min_reduction": 576,  # O12B(rb)
-                    "max_reduction": 1024,  # O12B(rb)
-                    "min_width": 4096,  # O12B(rb)
-                    "max_width": 4096,  # O12B(rb)
-                    "min_rows_per_group": 257,  # O12B(rb)
-                    "max_rows_per_group": 385,  # O12B(rb)
-                    "stages": ["main_wide", "main_wide_ts22"],  # O12B(rb)
-                },  # O12B(rb)
-            ],  # O12B(rb)
-        },  # O12B(rb)
+        # On sm_100a the band holds data gradients of K 4096 at N 576 to 1024
+        # with 257 to 385 rows per group (main_wide below N 1024, main_wide_ts22
+        # at N 1024).  Through both packages on eight 148-SM sm_100a GPUs of two
+        # nodes (eager and CUDA graphs, [E] and m_indptr tables, 64 groups,
+        # balanced and skewed rows), main_sw took 0.88 to 0.98 times the time of
+        # the stage it replaces at 257 to 385 rows per group; at 512 rows per
+        # group it took 1.01 to 1.02 times, and at 256 rows per group (whole
+        # tiles) the reading was not complete, so the band holds 257 to 385 rows
+        # per group at the timed K and N.
+        "sm_100a": {
+            "dgrad": [
+                {
+                    "min_reduction": 576,
+                    "max_reduction": 1024,
+                    "min_width": 4096,
+                    "max_width": 4096,
+                    "min_rows_per_group": 257,
+                    "max_rows_per_group": 385,
+                    "stages": ["main_wide", "main_wide_ts22"],
+                },
+            ],
+        },
         "sm_103a": {
             "dgrad": [
                 {
@@ -4364,7 +4364,7 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                     "max_reduction": 2624,
                     "min_width": 1280,
                     "max_width": 7168,
-                    "max_rows_per_group": 832,  # O13D(b3)
+                    "max_rows_per_group": 832,
                     "stages": ["main_wide"],
                 },
                 {
@@ -4372,18 +4372,18 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
                     "max_reduction": 3584,
                     "min_width": 2048,
                     "max_width": 7168,
-                    "max_rows_per_group": 832,  # O13D(b3)
+                    "max_rows_per_group": 832,
                     "stages": ["main_wide"],
                 },
-                {  # O13D(b3)
-                    "min_reduction": 3648,  # O13D(b3)
-                    "max_reduction": 3712,  # O13D(b3)
-                    "min_width": 2048,  # O13D(b3)
-                    "max_width": 7168,  # O13D(b3)
-                    "max_rows_per_group": 832,  # O13D(b3)
-                    "max_rows": 32768,  # O13D(b3)
-                    "stages": ["main_wide"],  # O13D(b3)
-                },  # O13D(b3)
+                {
+                    "min_reduction": 3648,
+                    "max_reduction": 3712,
+                    "min_width": 2048,
+                    "max_width": 7168,
+                    "max_rows_per_group": 832,
+                    "max_rows": 32768,
+                    "stages": ["main_wide"],
+                },
             ],
         },
     },
@@ -4397,15 +4397,15 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # The SM counts per architecture of the devices that launch was timed on (212-SM VR200
     # GPUs): a device of another SM count (a 216-SM R200) keeps the plan it has without it.
     "split_all_sm_counts": {"sm_107a": [212]},
-    # The most rows of the one group that launch takes per architecture: on 212-SM VR200  # O13V(0)
-    # GPUs it was timed slower than main at 196607 and 262142 rows over 90 tiles (N 1536 x  # O13V(0)
-    # K 3840; 64 CPUs per timing process), 524287 rows over 95 tiles (fp32 accumulate) and  # O13V(0)
-    # 1048576 rows over 99 tiles.  A call of more rows keeps the plan it has without it.  # O13V(0)
-    "split_all_max_rows": {"sm_107a": 131071},  # O13V(0)
-    # The fewest rows of the one group that launch takes per architecture: on 212-SM VR200  # O13V(0)
-    # GPUs it was timed slower than main below them (one tile of 1025 rows; 64 CPUs per  # O13V(0)
-    # timing process).  A call of fewer rows keeps the plan it has without it.  # O13V(0)
-    "split_all_min_rows": {"sm_107a": 2561},  # O13V(0)
+    # The most rows of the one group that launch takes per architecture: on 212-SM VR200
+    # GPUs it was timed slower than main at 196607 and 262142 rows over 90 tiles (N 1536 x
+    # K 3840; 64 CPUs per timing process), 524287 rows over 95 tiles (fp32 accumulate) and
+    # 1048576 rows over 99 tiles.  A call of more rows keeps the plan it has without it.
+    "split_all_max_rows": {"sm_107a": 131071},
+    # The fewest rows of the one group that launch takes per architecture: on 212-SM VR200
+    # GPUs it was timed slower than main below them (one tile of 1025 rows; 64 CPUs per
+    # timing process).  A call of fewer rows keeps the plan it has without it.
+    "split_all_min_rows": {"sm_107a": 2561},
     # The cost model of that launch per architecture, in the form of tail_plan: fitted to the
     # kernel timing of main_linef and the tail reduce on a VR200 GPU at 1 to 8 units per tile
     # (cheaper k steps, a costlier unit and a cheaper second launch than tail_plan).
@@ -4470,7 +4470,7 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # class (a view 16 bytes in, a row pitch 16 bytes over K) keeps the
     # 256-wide tile: there the 512-wide tile adds through a scratch too, and the
     # non-deterministic package would run its own 512-wide build, which did not
-    # match the deterministic one's speed at every form.  # O13W40
+    # match the deterministic one's speed at every form.
     # Every other call keeps the row threshold.
     "k512_tile_rules": [
         {
@@ -4509,16 +4509,16 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [7168, 7168],
             "rows": [65537, 65537],
         },
-        {  # O13W40
-            "arch": "sm_103a",  # O13W40
-            "sm_counts": [152],  # O13W40
-            "outputs": ["accumulate"],  # O13W40
-            "groups": [33, 33],  # O13W40
-            "n": [7168, 7168],  # O13W40
-            "k": [7168, 7168],  # O13W40
-            "rows": [65537, 65537],  # O13W40
-            "align": 32,  # O13W40
-        },  # O13W40
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "outputs": ["accumulate"],
+            "groups": [33, 33],
+            "n": [7168, 7168],
+            "k": [7168, 7168],
+            "rows": [65537, 65537],
+            "align": 32,
+        },
     ],
     "wave_sync_min_k": 4096,
     "wave_sync_archs": {
@@ -4579,27 +4579,27 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # every tile is still computed once with its k steps in order, so the output
     # bits do not depend on it.
     "one_queue_fwd_min_rows": {"sm_100a": 262144},
-    # A forward pass with the 512-column tile over at least  # O13D(g80)
-    # one_queue_fwd_capture_min_rows[arch] rows (per launch) whose group weight has at  # O13D(g80)
-    # most one_queue_fwd_capture_max_weight_elems[arch] elements (N * K) plans  # O13D(g80)
-    # capture_queue_split "die_gated" (cake_backend.one_queue_fwd_capture): captured  # O13D(g80)
-    # into a CUDA graph on a reserved scheduler workspace whose probed split differs  # O13D(g80)
-    # by at least one_queue_fwd_capture_min_pair_gap[arch] SM pairs, it passes every  # O13D(g80)
-    # cluster to claim queue 0 (c0 = clusters, c1 = 0).  On a 152-SM sm_103a GPU the  # O13D(g80)
-    # gap is 4 pairs where a die of 80 SMs sits beside one of 72 (40 and 36 pairs),  # O13D(g80)
-    # 2 for 78 and 74 SMs and 0 for 76 and 76.  An eager launch, a launch for  # O13D(g80)
-    # another device and a captured launch without a probed reserved workspace keep  # O13D(g80)
-    # the plan's split.  Timed in CUDA graphs through both packages on six 80/72  # O13D(g80)
-    # GPUs of three nodes (8 rounds; 131072 to 655360 rows, 32 and 64 groups, N 1024  # O13D(g80)
-    # and 4096, K 1024 and 1088), one queue took 0.959 to 0.992 times the time of the  # O13D(g80)
-    # even split.  In an earlier run one queue was 1.012 times slower at 65536 rows  # O13D(g80)
-    # on one 80/72 GPU, and on 76/76 GPUs 1.007 to 1.009 times slower at 262144 and  # O13D(g80)
-    # 327680 rows, hence the floor and the gap.  The weight bound is  # O13D(g80)
-    # domain_split_max_weight_elems (the timed weights had at most 4456448 elements).  # O13D(g80)
-    # The split only orders the claims, so the output bits do not depend on it.  # O13D(g80)
-    "one_queue_fwd_capture_min_rows": {"sm_103a": 131072},  # O13D(g80)
-    "one_queue_fwd_capture_min_pair_gap": {"sm_103a": 4},  # O13D(g80)
-    "one_queue_fwd_capture_max_weight_elems": {"sm_103a": 12582912},  # O13D(g80)
+    # A forward pass with the 512-column tile over at least
+    # one_queue_fwd_capture_min_rows[arch] rows (per launch) whose group weight has at
+    # most one_queue_fwd_capture_max_weight_elems[arch] elements (N * K) plans
+    # capture_queue_split "die_gated" (cake_backend.one_queue_fwd_capture): captured
+    # into a CUDA graph on a reserved scheduler workspace whose probed split differs
+    # by at least one_queue_fwd_capture_min_pair_gap[arch] SM pairs, it passes every
+    # cluster to claim queue 0 (c0 = clusters, c1 = 0).  On a 152-SM sm_103a GPU the
+    # gap is 4 pairs where a die of 80 SMs sits beside one of 72 (40 and 36 pairs),
+    # 2 for 78 and 74 SMs and 0 for 76 and 76.  An eager launch, a launch for
+    # another device and a captured launch without a probed reserved workspace keep
+    # the plan's split.  Timed in CUDA graphs through both packages on six 80/72
+    # GPUs of three nodes (8 rounds; 131072 to 655360 rows, 32 and 64 groups, N 1024
+    # and 4096, K 1024 and 1088), one queue took 0.959 to 0.992 times the time of the
+    # even split.  In an earlier run one queue was 1.012 times slower at 65536 rows
+    # on one 80/72 GPU, and on 76/76 GPUs 1.007 to 1.009 times slower at 262144 and
+    # 327680 rows, hence the floor and the gap.  The weight bound is
+    # domain_split_max_weight_elems (the timed weights had at most 4456448 elements).
+    # The split only orders the claims, so the output bits do not depend on it.
+    "one_queue_fwd_capture_min_rows": {"sm_103a": 131072},
+    "one_queue_fwd_capture_min_pair_gap": {"sm_103a": 4},
+    "one_queue_fwd_capture_max_weight_elems": {"sm_103a": 12582912},
     "wgrad_tail_split": 1,
     "tail_plan": {
         "max_splits": 16,
@@ -4733,7 +4733,7 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
     # 1.027): for example 2087.8 against 2322.7 us eager at N 6144 with four of
     # eight groups empty (cuDNN 2082.4 us), and 1954.2 against 1981.4 us eager
     # at N 6144 with balanced groups (cuDNN 1988.8 us).  Calls outside these
-    # exact shapes keep their stage.  # O14A(c1p)
+    # exact shapes keep their stage.
     "queue_walk": [
         {
             "arch": "sm_100a",
@@ -4964,26 +4964,26 @@ HOST_PLAN_CONSTANTS: dict[str, Any] = {
             "k": [6144, 6144],
             "rows": [None, 262144],
         },
-        {  # O14A(c1p)
-            "arch": "sm_103a",  # O14A(c1p)
-            "sm_counts": [152],  # O14A(c1p)
-            "stage": "main_halves",  # O14A(c1p)
-            "outputs": ["bfloat16"],  # O14A(c1p)
-            "groups": [8, 8],  # O14A(c1p)
-            "n": [6144, 6144],  # O14A(c1p)
-            "k": [2048, 2048],  # O14A(c1p)
-            "rows": [131072, 131072],  # O14A(c1p)
-        },  # O14A(c1p)
-        {  # O14A(c1p)
-            "arch": "sm_103a",  # O14A(c1p)
-            "sm_counts": [152],  # O14A(c1p)
-            "stage": "main_halves",  # O14A(c1p)
-            "outputs": ["bfloat16"],  # O14A(c1p)
-            "groups": [8, 8],  # O14A(c1p)
-            "n": [7168, 7168],  # O14A(c1p)
-            "k": [2048, 2048],  # O14A(c1p)
-            "rows": [131072, 131072],  # O14A(c1p)
-        },  # O14A(c1p)
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [8, 8],
+            "n": [6144, 6144],
+            "k": [2048, 2048],
+            "rows": [131072, 131072],
+        },
+        {
+            "arch": "sm_103a",
+            "sm_counts": [152],
+            "stage": "main_halves",
+            "outputs": ["bfloat16"],
+            "groups": [8, 8],
+            "n": [7168, 7168],
+            "k": [2048, 2048],
+            "rows": [131072, 131072],
+        },
     ],
     # The u32 words of the queue walk's tile counters (``queue_sched``).
     "queue_sched_words": 2,

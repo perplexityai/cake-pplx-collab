@@ -20,12 +20,12 @@ _KNOWN_GAP = pytest.StashKey[Mapping[str, tuple[float, float]]]()
 _NOT_COVERED = "the known gap's xfail does not cover this failure"
 
 
-#: The module of the non-deterministic package that keeps the weight-gradient route memo.  # O14A(memo)
+#: The module of the non-deterministic package that keeps the weight-gradient route memo.
 _NONDET_BACKEND = "cake_pplx._backends.cake_moe_grouped_gemm_nondet_train.cake_backend"
 
 
 @pytest.fixture(autouse=True)
-def _clear_prepare_memo():  # O14A(memo)
+def _clear_prepare_memo():
     """Each test starts with an empty weight-gradient route memo of the non-deterministic
     package (``cake_backend`` module docstring, the route memo), so no route kept under
     another test's patches is read."""

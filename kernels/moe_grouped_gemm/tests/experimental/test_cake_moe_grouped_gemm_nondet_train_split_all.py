@@ -65,9 +65,9 @@ def test_split_all_only_up_to_its_most_rows(monkeypatch):
     sa.check_max_rows(monkeypatch, P)
 
 
-@pytest.mark.cpu_only  # O13V(0)
-def test_split_all_only_from_its_fewest_rows(monkeypatch):  # O13V(0)
-    sa.check_min_rows(monkeypatch, P)  # O13V(0)
+@pytest.mark.cpu_only
+def test_split_all_only_from_its_fewest_rows(monkeypatch):
+    sa.check_min_rows(monkeypatch, P)
 
 
 @pytest.mark.cpu_only

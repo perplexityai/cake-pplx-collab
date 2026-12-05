@@ -58,9 +58,9 @@ def test_eager_launches_refill_the_reserve(monkeypatch):
     cap.check_refill(P, monkeypatch)
 
 
-@pytest.mark.cpu_only  # O13D(g80)
-def test_die_gated_forward_passes_one_queue_when_captured(monkeypatch):  # O13D(g80)
-    cap.check_die_gate_arguments(P, monkeypatch)  # O13D(g80)
+@pytest.mark.cpu_only
+def test_die_gated_forward_passes_one_queue_when_captured(monkeypatch):
+    cap.check_die_gate_arguments(P, monkeypatch)
 
 
 # ---------------------------------------------------------------------------
@@ -97,5 +97,5 @@ def test_capture_on_a_second_device(op, monkeypatch, record_property):
     cap.check_other_device(P, op, monkeypatch, record_property)
 
 
-def test_captured_one_queue_die_gate(monkeypatch, record_property):  # O13D(g80)
-    cap.check_die_gate(P, monkeypatch, record_property)  # O13D(g80)
+def test_captured_one_queue_die_gate(monkeypatch, record_property):
+    cap.check_die_gate(P, monkeypatch, record_property)

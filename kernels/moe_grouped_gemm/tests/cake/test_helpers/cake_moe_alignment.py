@@ -61,9 +61,9 @@ from tests.cake.test_helpers.cake_moe_judge import OUTPUT_NAMES, judge_draws
 
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 SMS = {"sm_100a": 148, "sm_103a": 152, "sm_107a": 212}
-#: The architectures whose routes serve the 16-byte output twins (``y16_stage``)  # O13MF(y16)
-#: of the forward and data-gradient stages that :data:`SHAPES` ``[1]`` binds.  # O13MF(y16)
-Y16_ARCHES = ("sm_103a",)  # O13MF(y16)
+#: The architectures whose routes serve the 16-byte output twins (``y16_stage``)
+#: of the forward and data-gradient stages that :data:`SHAPES` ``[1]`` binds.
+Y16_ARCHES = ("sm_103a",)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -496,7 +496,7 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
     if "det_copy_overwrite_rules" in P.constants:
         monkeypatch.setitem(P.constants, "det_copy_overwrite_rules", [])
     meta = torch.device("meta")
-    cases = copied = off32 = y16 = 0  # O13MF(y16)
+    cases = copied = off32 = y16 = 0
     for op, dtype in (
         ("fwd", torch.bfloat16),
         ("dgrad", torch.bfloat16),
@@ -532,22 +532,22 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
                         assert launch.row_copy is None, what
                         assert _binding(launch) == _binding(bare), what
                         continue
-                    twin = None  # O13MF(y16)
-                    if op != "wgrad" and "row_chunks" not in bare.plan:  # O13MF(y16)
-                        route = bare.bound_routes[0]  # O13MF(y16)
-                        stage = bare.stages[0]  # O13MF(y16)
-                        twin = P.cb.y16_stage(route, stage, arch)  # O13MF(y16)
-                    if twin and layout.aligned(P.cb.Y16_ALIGN):  # O13MF(y16)
-                        # The 16-byte output twin: into out, the stage's plan.  # O13MF(y16)
-                        y16 += 1  # O13MF(y16)
-                        assert arch in Y16_ARCHES, what  # O13MF(y16)
-                        assert launch.copy_from is None, what  # O13MF(y16)
-                        assert launch.row_copy is None, what  # O13MF(y16)
-                        assert twin == stage + P.cb.Y16_SUFFIX, what  # O13MF(y16)
-                        assert launch.stages == (twin,), what  # O13MF(y16)
-                        assert launch.bound_routes[0] == route, what  # O13MF(y16)
-                        assert launch.plan == bare.plan, what  # O13MF(y16)
-                        continue  # O13MF(y16)
+                    twin = None
+                    if op != "wgrad" and "row_chunks" not in bare.plan:
+                        route = bare.bound_routes[0]
+                        stage = bare.stages[0]
+                        twin = P.cb.y16_stage(route, stage, arch)
+                    if twin and layout.aligned(P.cb.Y16_ALIGN):
+                        # The 16-byte output twin: into out, the stage's plan.
+                        y16 += 1
+                        assert arch in Y16_ARCHES, what
+                        assert launch.copy_from is None, what
+                        assert launch.row_copy is None, what
+                        assert twin == stage + P.cb.Y16_SUFFIX, what
+                        assert launch.stages == (twin,), what
+                        assert launch.bound_routes[0] == route, what
+                        assert launch.plan == bare.plan, what
+                        continue
                     if op == "wgrad" and launch.copy_from is None:
                         # The off-32 alternative: into out, by a stage whose stores fit it.
                         off32 += 1
@@ -580,8 +580,8 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
                     assert scratch.dtype == out.dtype, what
                     assert (launch.row_copy is not None) == (op != "wgrad"), what
                     assert _binding(launch) == _binding(base), what
-    assert cases > 0 and copied > 0, (cases, copied, off32, y16)  # O13MF(y16)
-    assert (y16 > 0) == (arch in Y16_ARCHES), (arch, y16)  # O13MF(y16)
+    assert cases > 0 and copied > 0, (cases, copied, off32, y16)
+    assert (y16 > 0) == (arch in Y16_ARCHES), (arch, y16)
 
 
 def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
@@ -600,7 +600,7 @@ def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
     ):
         shape = (e, n, k) if op == "wgrad" else (rows, n if op == "fwd" else k)
         size = torch.empty((), dtype=dtype).element_size()
-        y16 = arch in Y16_ARCHES  # O13MF(y16)
+        y16 = arch in Y16_ARCHES
         for layout, want in (
             (OutLayout("off", base=size), True),
             (OutLayout("pitch", pitch=size), True),
@@ -608,8 +608,8 @@ def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
             (OutLayout("pitch32", pitch=32), False),
             *(
                 (
-                    (OutLayout("off16", base=16), not y16),  # O13MF(y16)
-                    (OutLayout("p16", pitch=16), not y16),  # O13MF(y16)
+                    (OutLayout("off16", base=16), not y16),
+                    (OutLayout("p16", pitch=16), not y16),
                 )
                 if op != "wgrad"
                 else ()
@@ -620,9 +620,9 @@ def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
             with ds.quiet():
                 launch = _meta_call(P, op, "E", (rows, e, n, k), out, dtype)
             assert (launch.copy_from is not None) == want, (op, dtype, layout, arch)
-            twin = launch.stages[0].endswith(P.cb.Y16_SUFFIX)  # O13MF(y16)
-            want_twin = y16 and layout.name in ("off16", "p16")  # O13MF(y16)
-            assert twin == want_twin, (op, layout, arch, launch.stages)  # O13MF(y16)
+            twin = launch.stages[0].endswith(P.cb.Y16_SUFFIX)
+            want_twin = y16 and layout.name in ("off16", "p16")
+            assert twin == want_twin, (op, layout, arch, launch.stages)
 
 
 # ---------------------------------------------------------------------------
@@ -864,10 +864,10 @@ def _check_draws(
         contiguous = prepare(a, b, dense)
         contiguous.launch()
         torch.cuda.synchronize(device)
-        # A 16-byte output twin gives the bits of its stage.  # O13MF(y16)
-        sfx = P.cb.Y16_SUFFIX  # O13MF(y16)
-        plain = tuple(s.removesuffix(sfx) for s in launch.stages)  # O13MF(y16)
-        own = P.nondet and plain != contiguous.stages  # O13MF(y16)
+        # A 16-byte output twin gives the bits of its stage.
+        sfx = P.cb.Y16_SUFFIX
+        plain = tuple(s.removesuffix(sfx) for s in launch.stages)
+        own = P.nondet and plain != contiguous.stages
         record_property("own_plan", own)
         if not own:
             ds.assert_same_bits(got, dense, "a contiguous out")

@@ -227,26 +227,26 @@ def test_one_queue_gives_the_bits_of_the_even_split(monkeypatch, record_property
     wr.check_one_queue_bits(monkeypatch, P, record_property)
 
 
-# ---------------------------------------------------------------------------  # O13D(g80)
-# Captured one claim queue (one_queue_fwd_capture_min_rows)  # O13D(g80)
-# ---------------------------------------------------------------------------  # O13D(g80)
+# ---------------------------------------------------------------------------
+# Captured one claim queue (one_queue_fwd_capture_min_rows)
+# ---------------------------------------------------------------------------
 
 
-@pytest.mark.cpu_only  # O13D(g80)
-def test_capture_one_queue_constants():  # O13D(g80)
-    wr.check_capture_one_queue_constants(P)  # O13D(g80)
+@pytest.mark.cpu_only
+def test_capture_one_queue_constants():
+    wr.check_capture_one_queue_constants(P)
 
 
-@pytest.mark.cpu_only  # O13D(g80)
-@pytest.mark.parametrize(  # O13D(g80)
-    "case",  # O13D(g80)
-    wr.CAPTURE_ONE_QUEUE_EDGES,  # O13D(g80)
-    ids=[case[0] for case in wr.CAPTURE_ONE_QUEUE_EDGES],  # O13D(g80)
-)  # O13D(g80)
-def test_capture_one_queue_at_its_edges(case, monkeypatch):  # O13D(g80)
-    wr.check_capture_one_queue_edge(monkeypatch, P, case)  # O13D(g80)
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "case",
+    wr.CAPTURE_ONE_QUEUE_EDGES,
+    ids=[case[0] for case in wr.CAPTURE_ONE_QUEUE_EDGES],
+)
+def test_capture_one_queue_at_its_edges(case, monkeypatch):
+    wr.check_capture_one_queue_edge(monkeypatch, P, case)
 
 
-@pytest.mark.cpu_only  # O13D(g80)
-def test_long_wide_forward_binds_capture_slots(monkeypatch):  # O13D(g80)
-    wr.check_capture_one_queue_binding(monkeypatch, P)  # O13D(g80)
+@pytest.mark.cpu_only
+def test_long_wide_forward_binds_capture_slots(monkeypatch):
+    wr.check_capture_one_queue_binding(monkeypatch, P)

@@ -549,15 +549,15 @@ F32_OFF32_MAX_GROUPS = {"sm_103a": 4}
 # ``ACC_C4_ALIGN[1]``-byte aligned (module docstring, accumulate mode).
 ACC_C4_SUFFIX = "_c4"
 ACC_C4_ALIGN = (4, 16)
-# A forward pass or data gradient launched in one piece into an ``out`` 16-byte but  # O13MF(y16)
-# not 32-byte aligned binds the 16-byte output twin of its stage where the route  # O13MF(y16)
-# serves it: the stage of the stage's name with this suffix (``y16_stage``), which  # O13MF(y16)
-# stores the stage's values to the same addresses with its plan and bits and needs  # O13MF(y16)
-# ``out`` ``Y16_ALIGN``-byte aligned: its 32-byte vectors start on 32-byte  # O13MF(y16)
-# boundaries of ``out``, its other stores are at most 16 bytes wide (module  # O13MF(y16)
-# docstring, output alignment).  # O13MF(y16)
-Y16_SUFFIX = "_y16"  # O13MF(y16)
-Y16_ALIGN = 16  # O13MF(y16)
+# A forward pass or data gradient launched in one piece into an ``out`` 16-byte but
+# not 32-byte aligned binds the 16-byte output twin of its stage where the route
+# serves it: the stage of the stage's name with this suffix (``y16_stage``), which
+# stores the stage's values to the same addresses with its plan and bits and needs
+# ``out`` ``Y16_ALIGN``-byte aligned: its 32-byte vectors start on 32-byte
+# boundaries of ``out``, its other stores are at most 16 bytes wide (module
+# docstring, output alignment).
+Y16_SUFFIX = "_y16"
+Y16_ALIGN = 16
 # ``plan["accumulate"]`` of a weight gradient: an overwrite, the accumulate builds adding into ``out`` in
 # place, or the overwrite into a scratch and an add (module docstring, accumulate mode).
 ACCUMULATE_MODES = ("off", "fused", "composed")
@@ -1163,7 +1163,7 @@ def plan_fwd_dgrad(
         # A long forward pass with the wide tile: one claim queue for every cluster (module
         # docstring, stream workspaces); the output bits are the even split's.
         c0, c1 = clusters, 0
-    plan = dict(  # O13D(g80)
+    plan = dict(
         grid=[grid_x, 1, 1],
         clusters=clusters,
         c0=c0,
@@ -1173,11 +1173,11 @@ def plan_fwd_dgrad(
         tile_n=tile_n,
         tile_k=None,
     )
-    if one_queue_fwd_capture(op, arch, sum_m, tile_n, n, k, c):  # O13D(g80)
-        # A long captured forward pass with the wide tile: one claim queue on a GPU  # O13D(g80)
-        # whose dies differ in size (module docstring, capture reserve).  # O13D(g80)
-        plan["capture_queue_split"] = "die_gated"  # O13D(g80)
-    return plan  # O13D(g80)
+    if one_queue_fwd_capture(op, arch, sum_m, tile_n, n, k, c):
+        # A long captured forward pass with the wide tile: one claim queue on a GPU
+        # whose dies differ in size (module docstring, capture reserve).
+        plan["capture_queue_split"] = "die_gated"
+    return plan
 
 
 def one_queue_fwd(
@@ -1202,15 +1202,15 @@ def one_queue_fwd(
     )
 
 
-def one_queue_fwd_capture(  # O13D(g80)
-    op: str,  # O13D(g80)
-    arch: str | None,  # O13D(g80)
-    sum_m: int,  # O13D(g80)
-    tile_n: int,  # O13D(g80)
-    n: int,  # O13D(g80)
-    k: int,  # O13D(g80)
-    constants: dict[str, Any] | None = None,  # O13D(g80)
-) -> bool:  # O13D(g80)
+def one_queue_fwd_capture(
+    op: str,
+    arch: str | None,
+    sum_m: int,
+    tile_n: int,
+    n: int,
+    k: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
     """Whether a launch of ``op`` on ``arch`` over ``sum_m`` rows with the ``tile_n``-column tile and
     group weights ``[N, K]`` plans ``capture_queue_split == "die_gated"``: a forward pass (``op ==
     "fwd"``) with the 512-column tile (``wide_block_n``) over at least
@@ -1221,15 +1221,15 @@ def one_queue_fwd_capture(  # O13D(g80)
     queue 0 (``c0 = clusters``, ``c1 = 0``; module docstring, capture reserve); every other launch of
     it passes the plan's split.  The split only orders the claims, so the output bits do not depend
     on it."""
-    c = constants or host_plan_constants()  # O13D(g80)
-    floor = c["one_queue_fwd_capture_min_rows"].get(arch) if arch else None  # O13D(g80)
-    return (  # O13D(g80)
-        op == "fwd"  # O13D(g80)
-        and floor is not None  # O13D(g80)
-        and int(tile_n) == int(c["wide_block_n"])  # O13D(g80)
-        and int(sum_m) >= int(floor)  # O13D(g80)
-        and n * k <= int(c["one_queue_fwd_capture_max_weight_elems"][arch])  # O13D(g80)
-    )  # O13D(g80)
+    c = constants or host_plan_constants()
+    floor = c["one_queue_fwd_capture_min_rows"].get(arch) if arch else None
+    return (
+        op == "fwd"
+        and floor is not None
+        and int(tile_n) == int(c["wide_block_n"])
+        and int(sum_m) >= int(floor)
+        and n * k <= int(c["one_queue_fwd_capture_max_weight_elems"][arch])
+    )
 
 
 def row_chunks(sum_m: int, ldc: int, span_elems: int) -> tuple[tuple[int, int], ...]:
@@ -1619,7 +1619,7 @@ def swapped_tails(
             and int(band["min_width"]) <= width <= int(band["max_width"])
             and int(band.get("min_rows_per_group", 0)) <= rows
             and rows <= int(band.get("max_rows_per_group", rows))
-            and sum_m <= int(band.get("max_rows", sum_m))  # O13D(b3)
+            and sum_m <= int(band.get("max_rows", sum_m))
             and (stage == "main" or stage in band.get("stages", ()))
             for band in c["swap_tail_bands"].get(arch, {}).get(op, ())
         )
@@ -1802,7 +1802,7 @@ def wgrad_split_all(
     c = constants or host_plan_constants()
     counts = c.get("split_all_sm_counts", {}).get(arch, ())
     max_rows = c.get("split_all_max_rows", {}).get(arch)
-    min_rows = c.get("split_all_min_rows", {}).get(arch, 0)  # O13V(0)
+    min_rows = c.get("split_all_min_rows", {}).get(arch, 0)
     if (
         num_groups != 1
         or tile_k != 256
@@ -1811,7 +1811,7 @@ def wgrad_split_all(
         or int(sm_count) not in {int(v) for v in counts}
         or max_rows is None
         or int(sum_m) > int(max_rows)
-        or int(sum_m) < int(min_rows)  # O13V(0)
+        or int(sum_m) < int(min_rows)
         or not int(c["wgrad_tail_split"])
     ):
         return False
@@ -2017,12 +2017,12 @@ def wide_posted_stage(
     return twin if stage_served(name, twin, arch) else stage
 
 
-def y16_stage(name: str, stage: str, arch: str) -> str | None:  # O13MF(y16)
+def y16_stage(name: str, stage: str, arch: str) -> str | None:
     """The 16-byte output twin of ``stage`` that route ``name`` serves on ``arch`` (the stage of
     the stage's name with ``Y16_SUFFIX``), else None (module docstring, output alignment).  The
     twin gives the bits and the plan of ``stage`` and needs ``out`` ``Y16_ALIGN``-byte aligned."""
-    twin = stage + Y16_SUFFIX  # O13MF(y16)
-    return twin if stage_served(name, twin, arch) else None  # O13MF(y16)
+    twin = stage + Y16_SUFFIX
+    return twin if stage_served(name, twin, arch) else None
 
 
 def wide_posted_skip(
@@ -2096,11 +2096,11 @@ def select_wgrad_stage(
 
 # Per rule list of the host plan constants (its key, and whether its rules are read by their ``"stage"``): the list
 # the index was built from, held, so that an identity match is the same list (a caller that changes the rules
-# replaces the list), and the index (:func:`_rule_bucket`).  # O14A(hcidx)
+# replaces the list), and the index (:func:`_rule_bucket`).
 _rule_indexes: dict[tuple[str, bool], tuple[Any, dict[Any, list[Any]]]] = {}
 
 
-def _rule_bucket(  # O14A(hcidx)
+def _rule_bucket(
     c: dict[str, Any],
     key: str,
     staged: bool,
@@ -2197,7 +2197,7 @@ def wgrad_queue_rule(
     c = constants or host_plan_constants()
     if stage not in QUEUE_SELECTED_STAGES:
         return None
-    # The rules that name arch, sm_count, stage and output (_rule_bucket), in list order.  # O14A(hcidx)
+    # The rules that name arch, sm_count, stage and output (_rule_bucket), in list order.
     for rule in _rule_bucket(c, "queue_walk", True, arch, sm_count, stage, output):
         low, high = (int(v) for v in rule["groups"])
         if low <= int(num_groups) <= high and _queue_bounds_hold(
@@ -2262,25 +2262,25 @@ def wgrad_k512_rule(
     c = constants or host_plan_constants()
     if sm_count is None or output is None:
         return None
-    # The rules that name arch, sm_count and output (_rule_bucket), in list order.  # O14A(hcidx)
+    # The rules that name arch, sm_count and output (_rule_bucket), in list order.
     for rule in _rule_bucket(c, "k512_tile_rules", False, arch, sm_count, None, output):
         low, high = (int(v) for v in rule["groups"])
         if (
             low <= int(num_groups) <= high
             and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
-            and _storage_class_holds(rule, align)  # O13W40
+            and _storage_class_holds(rule, align)
         ):
             return rule
     return None
 
 
-def _storage_class_holds(rule: dict[str, Any], align: int | None) -> bool:  # O13W40
+def _storage_class_holds(rule: dict[str, Any], align: int | None) -> bool:
     """Whether a call whose ``out`` has the storage class ``align`` (:func:`_storage_class`) meets the
     optional ``"align"`` key of a ``k512_tile_rules`` ``rule``: no such key, or ``align`` equal to it (a
-    None ``align`` fails)."""  # O13W40
-    if "align" not in rule:  # O13W40
-        return True  # O13W40
-    return align is not None and int(align) == int(rule["align"])  # O13W40
+    None ``align`` fails)."""
+    if "align" not in rule:
+        return True
+    return align is not None and int(align) == int(rule["align"])
 
 
 def wgrad_accumulate_mode(
@@ -2915,11 +2915,11 @@ class _Launch:
     # (sched, c0, c1) argument positions of a launch that passes the probed queue
     # split of its kept scheduler workspace (module docstring), else empty.
     split_slots: tuple[int, ...] = ()
-    # (sched, c0, c1) argument positions, the cluster count and the least SM-pair  # O13D(g80)
-    # gap of a launch whose plan has capture_queue_split "die_gated": captured on a  # O13D(g80)
-    # reserved workspace whose probed split differs by at least that gap, it passes  # O13D(g80)
-    # every cluster to queue 0 (module docstring, capture reserve); else empty.  # O13D(g80)
-    capture_slots: tuple[int, ...] = ()  # O13D(g80)
+    # (sched, c0, c1) argument positions, the cluster count and the least SM-pair
+    # gap of a launch whose plan has capture_queue_split "die_gated": captured on a
+    # reserved workspace whose probed split differs by at least that gap, it passes
+    # every cluster to queue 0 (module docstring, capture reserve); else empty.
+    capture_slots: tuple[int, ...] = ()
     # The route and the program ``_bind`` bound (the lead twin route and program for
     # an ``m_indptr`` row table).
     route: str = ""
@@ -3164,15 +3164,15 @@ class CakeMoEGroupedGemmDetLaunch:
                 split = _capture_split(bound[sched], self.device_index)
             if split is not None:
                 bound[c0], bound[c1] = split
-        elif item.capture_slots and not kept:  # O13D(g80)
-            # Captured: one claim queue where the probed split of the reserved workspace  # O13D(g80)
-            # shows dies that differ by the gap (module docstring, capture reserve).  A  # O13D(g80)
-            # workspace that is not reserved (a launch for another device, a capture  # O13D(g80)
-            # that found none ready) has no probed split: the plan's split.  # O13D(g80)
-            sched, c0, c1, clusters, gap = item.capture_slots  # O13D(g80)
-            split = _capture_split(bound[sched], self.device_index)  # O13D(g80)
-            if split is not None and abs(split[0] - split[1]) >= gap:  # O13D(g80)
-                bound[c0], bound[c1] = clusters, 0  # O13D(g80)
+        elif item.capture_slots and not kept:
+            # Captured: one claim queue where the probed split of the reserved workspace
+            # shows dies that differ by the gap (module docstring, capture reserve).  A
+            # workspace that is not reserved (a launch for another device, a capture
+            # that found none ready) has no probed split: the plan's split.
+            sched, c0, c1, clusters, gap = item.capture_slots
+            split = _capture_split(bound[sched], self.device_index)
+            if split is not None and abs(split[0] - split[1]) >= gap:
+                bound[c0], bound[c1] = clusters, 0
         return bound
 
 
@@ -3334,20 +3334,20 @@ def _bind(
     )
 
 
-def _capture_gated(item: _Launch, plan: dict, arch: str) -> _Launch:  # O13D(g80)
+def _capture_gated(item: _Launch, plan: dict, arch: str) -> _Launch:
     """``item`` (bound for ``plan`` on ``arch``) with its capture slots where
     ``plan["capture_queue_split"]`` is ``"die_gated"`` (:func:`one_queue_fwd_capture`): the
     positions of ``sched``, ``c0`` and ``c1`` in its arguments, the plan's cluster count and the
     least SM-pair gap ``one_queue_fwd_capture_min_pair_gap[arch]`` (module docstring, capture
     reserve); else ``item``."""
-    if plan.get("capture_queue_split") != "die_gated":  # O13D(g80)
-        return item  # O13D(g80)
-    names = [arg for _kind, arg in PROGRAMS[item.program]["arg_plan"]]  # O13D(g80)
-    slots = tuple(names.index(arg) for arg in ("sched", "c0", "c1"))  # O13D(g80)
-    c = host_plan_constants()  # O13D(g80)
-    gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])  # O13D(g80)
-    clusters = int(plan["clusters"])  # O13D(g80)
-    return replace(item, capture_slots=(*slots, clusters, gap))  # O13D(g80)
+    if plan.get("capture_queue_split") != "die_gated":
+        return item
+    names = [arg for _kind, arg in PROGRAMS[item.program]["arg_plan"]]
+    slots = tuple(names.index(arg) for arg in ("sched", "c0", "c1"))
+    c = host_plan_constants()
+    gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])
+    clusters = int(plan["clusters"])
+    return replace(item, capture_slots=(*slots, clusters, gap))
 
 
 def _finish(
@@ -3532,16 +3532,16 @@ def _prepare_row_op(
     )
     if sum_m == 0:
         return _finish(op, name, plan, out, (), [], [])
-    need = stage_store_bytes(bound, stage, arch)  # O13MF(y16)
-    y16 = None  # O13MF(y16)
-    if not wide and not _out_aligned(out, need):  # O13MF(y16)
-        y16 = y16_stage(bound, stage, arch)  # O13MF(y16)
-    if y16 is not None and _out_aligned(out, Y16_ALIGN):  # O13MF(y16)
-        # A call in one piece into an out 16-byte but not 32-byte aligned binds  # O13MF(y16)
-        # the 16-byte output twin of its stage (module docstring, output  # O13MF(y16)
-        # alignment): the stage's plan and bits.  # O13MF(y16)
-        stage, need = y16, Y16_ALIGN  # O13MF(y16)
-    if not _out_aligned(out, need):  # O13MF(y16)
+    need = stage_store_bytes(bound, stage, arch)
+    y16 = None
+    if not wide and not _out_aligned(out, need):
+        y16 = y16_stage(bound, stage, arch)
+    if y16 is not None and _out_aligned(out, Y16_ALIGN):
+        # A call in one piece into an out 16-byte but not 32-byte aligned binds
+        # the 16-byte output twin of its stage (module docstring, output
+        # alignment): the stage's plan and bits.
+        stage, need = y16, Y16_ALIGN
+    if not _out_aligned(out, need):
         # An out the stage cannot store to (module docstring, output alignment): the call into a
         # contiguous scratch (its stage, plan and bits), whose launch copies the rows of the row table
         # into out.
@@ -3580,7 +3580,7 @@ def _prepare_row_op(
     if m_begin is not None:
         kwargs[M_BEGIN] = m_begin
     launch = _bind(bound, stage, kwargs, arch, split=plan["queue_split"] == "probed")
-    launch = _capture_gated(launch, plan, arch)  # O13D(g80)
+    launch = _capture_gated(launch, plan, arch)
     return _finish(op, name, plan, out, (stage,), [launch], [])
 
 
@@ -3646,15 +3646,15 @@ def _prepare_row_chunks(
         }
         if lead:
             kwargs[M_BEGIN] = buffer[:1]
-        item = _bind(  # O13D(g80)
+        item = _bind(
             bound, stage, kwargs, arch, split=chunk_plan["queue_split"] == "probed"
-        )  # O13D(g80)
-        launches.append(_capture_gated(item, chunk_plan, arch))  # O13D(g80)
+        )
+        launches.append(_capture_gated(item, chunk_plan, arch))
         grids.append(chunk_plan["grid"])
     plan = dict(plan, launches=len(chunks), row_chunks=chunks, grids=tuple(grids))
-    if not all(item.capture_slots for item in launches):  # O13D(g80)
-        # The whole call's key only where every chunk's launch is die-gated.  # O13D(g80)
-        plan.pop("capture_queue_split", None)  # O13D(g80)
+    if not all(item.capture_slots for item in launches):
+        # The whole call's key only where every chunk's launch is die-gated.
+        plan.pop("capture_queue_split", None)
     return _finish(
         op,
         name,
@@ -4514,17 +4514,17 @@ def _out_aligned(out: torch.Tensor, align: int) -> bool:
     )
 
 
-def _storage_class(out: torch.Tensor) -> int | None:  # O13W40
+def _storage_class(out: torch.Tensor) -> int | None:
     """The storage class of a weight gradient's ``out`` that a ``k512_tile_rules`` rule's ``"align"`` key
     names (:func:`wgrad_k512_rule`): ``ACC_ALIGN`` where the accumulate builds can add into it
     (:func:`_accumulate_aligned`: its base, row pitch and expert pitch ``ACC_ALIGN``-byte aligned, as a
     dense ``out`` or a view 32 bytes in), else ``F32_OUT_ALIGN`` where they are ``F32_OUT_ALIGN``-byte
-    aligned (:func:`_out_aligned`: a view 16 bytes in, a row pitch 16 bytes over ``K``), else None."""  # O13W40
-    if _accumulate_aligned(out):  # O13W40
-        return ACC_ALIGN  # O13W40
-    if _out_aligned(out, F32_OUT_ALIGN):  # O13W40
-        return F32_OUT_ALIGN  # O13W40
-    return None  # O13W40
+    aligned (:func:`_out_aligned`: a view 16 bytes in, a row pitch 16 bytes over ``K``), else None."""
+    if _accumulate_aligned(out):
+        return ACC_ALIGN
+    if _out_aligned(out, F32_OUT_ALIGN):
+        return F32_OUT_ALIGN
+    return None
 
 
 def _expert_pitch(t: torch.Tensor) -> int:
@@ -4678,7 +4678,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         out_dtype=_DTYPE_NAMES[out_dtype],
         output="accumulate" if accumulate else _DTYPE_NAMES[out_dtype],
         sm_count=sm_count(device),
-        align=_storage_class(out),  # O13W40
+        align=_storage_class(out),
     )
     if n % block_n or k % tile_k:
         raise ValueError(

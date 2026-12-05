@@ -1438,7 +1438,7 @@ def test_wgrad_queue_rule_is_the_first_rule_naming_the_call():
 
 # The full scans that the indexed rule lookups replaced (``cb._rule_bucket``),
 # test for test: each returns the first rule of its list that names the call,
-# reading every rule.  # O14A(hcidx)
+# reading every rule.
 def _scan(rules, test):
     return next((rule for rule in rules if test(rule)), None)
 
@@ -1470,7 +1470,7 @@ def _scan_k512(c, arch, sms, output, groups, rows, n, k, align=None, **_):
             and output in rule["outputs"]
             and low <= int(groups) <= high
             and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
-            and cb._storage_class_holds(rule, align)  # O13D(t40)
+            and cb._storage_class_holds(rule, align)
         )
 
     return _scan(c.get("k512_tile_rules", ()), test)
@@ -1482,7 +1482,6 @@ def _indexed(key, c, call):
     a, s, st, o, g = (call[x] for x in ("arch", "sms", "stage", "output", "groups"))
     if key == "queue_walk":
         return cb.wgrad_queue_rule(st, o, a, s, g, c, **shape)
-    # O13D(t40)
     return cb.wgrad_k512_rule(a, s, g, o, c, align=call.get("align"), **shape)
 
 
@@ -1516,7 +1515,7 @@ def _rule_calls(rules):
     stages |= {"main", "main_wave", "main_halves", "main_wave_halves"}
     outputs = {o for r in rules for o in r["outputs"]}
     outputs |= {"bfloat16", "float32", "accumulate"}
-    classed = any("align" in r for r in rules)  # O13D(t40)
+    classed = any("align" in r for r in rules)
     calls = []
     for rule in rules:
         groups = int(rule["groups"][0])
@@ -1534,7 +1533,7 @@ def _rule_calls(rules):
             "rows": rows,
             "n": _inside(rule.get("n", (None, None)), 4096),
             "k": _inside(rule.get("k", (None, None)), 2048),
-            "align": rule.get("align"),  # O13D(t40)
+            "align": rule.get("align"),
         }
         varied = {
             "arch": archs,
@@ -1548,8 +1547,8 @@ def _rule_calls(rules):
         }
         for name in ("rows", "n", "k"):
             varied[name] = varied[name] | {None}
-        if classed:  # O13D(t40)
-            varied["align"] = {*STORAGE_CLASSES, None}  # O13D(t40)
+        if classed:
+            varied["align"] = {*STORAGE_CLASSES, None}
         calls.append(base)
         for name, values in varied.items():
             for value in sorted(values, key=repr):
@@ -1643,10 +1642,10 @@ def test_k512_tile_rules_bind_exactly_their_calls():
         low, high = rule["groups"]
         assert 1 <= low <= high, rule
         assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
-        keys = {"arch", "sm_counts", "outputs", "groups", "align"}  # O13W40
+        keys = {"arch", "sm_counts", "outputs", "groups", "align"}
         bounds = set(rule) - keys
         assert bounds <= set(cb.QUEUE_RULE_BOUNDS), rule
-        assert rule.get("align", cb.ACC_ALIGN) in STORAGE_CLASSES, rule  # O13W40
+        assert rule.get("align", cb.ACC_ALIGN) in STORAGE_CLASSES, rule
     name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
     for arch, sms, groups, rows, n, k in K512_TILE_CALLS:
         assert rows / groups < int(c["k512_min_rows_per_group"][arch])
@@ -1701,14 +1700,14 @@ def test_k512_tile_rules_bind_exactly_their_calls():
 
 
 # The storage classes a ``k512_tile_rules`` rule's ``"align"`` key may name
-# (``cb._storage_class``).  # O13W40
-STORAGE_CLASSES = (cb.ACC_ALIGN, cb.F32_OUT_ALIGN)  # O13W40
+# (``cb._storage_class``).
+STORAGE_CLASSES = (cb.ACC_ALIGN, cb.F32_OUT_ALIGN)
 # The accumulate calls of the ``k512_tile_rules`` rules with an ``"align"`` key: (arch,
-# SM count, groups, rows, N, K, storage class).  # O13W40
-K512_CLASS_CALLS = (("sm_103a", 152, 33, 65537, 7168, 7168, cb.ACC_ALIGN),)  # O13W40
+# SM count, groups, rows, N, K, storage class).
+K512_CLASS_CALLS = (("sm_103a", 152, 33, 65537, 7168, 7168, cb.ACC_ALIGN),)
 
 
-def test_k512_tile_rules_name_the_storage_class():  # O13W40
+def test_k512_tile_rules_name_the_storage_class():
     """The ``k512_tile_rules`` rules with an ``"align"`` key are exactly the accumulate calls
     of ``K512_CLASS_CALLS``: ``select_wgrad_tile`` gives the bf16 accumulate of each call the
     512-wide k tile where ``out`` has the rule's storage class, and the 256-wide tile with the
@@ -1718,7 +1717,7 @@ def test_k512_tile_rules_name_the_storage_class():  # O13W40
     float32 accumulate the one of the small-M class.  The selected stage is ``main_halves``,
     whose ``queue_walk`` rule (the bfloat16 overwrite's, which the fused bf16 accumulate
     reads) binds the queue walk in the plan's own order.  A rule names only its own class.
-    (A CPU check.)"""  # O13W40
+    (A CPU check.)"""
     c = HOST_PLAN_CONSTANTS
     classed = [rule for rule in c["k512_tile_rules"] if "align" in rule]
     named = []
@@ -1778,12 +1777,12 @@ def test_k512_tile_rules_name_the_storage_class():  # O13W40
             assert tile(k, arch, rows, groups, bare, **acc, align=got) == want, got
 
 
-def test_storage_class_reads_the_base_and_the_pitches():  # O13W40
+def test_storage_class_reads_the_base_and_the_pitches():
     """``_storage_class`` gives ``ACC_ALIGN`` for an ``out`` whose base, row pitch and expert pitch
     the accumulate builds can add into (dense, or a view 32 bytes in), ``F32_OUT_ALIGN`` for one
     aligned to 16 bytes only (a view 16 bytes in, a row pitch 16 bytes over ``K``) and None below
     (a view 8 bytes in), for a bf16 and an fp32 ``out``; the expert pitch of a single expert is not
-    read.  (A CPU check.)"""  # O13W40
+    read.  (A CPU check.)"""
     e, n, k = 3, 4, 64
     for dtype in (torch.bfloat16, torch.float32):
         size = torch.empty((), dtype=dtype).element_size()

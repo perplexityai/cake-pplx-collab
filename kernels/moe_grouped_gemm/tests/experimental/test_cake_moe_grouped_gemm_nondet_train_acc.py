@@ -179,11 +179,11 @@ DET_COPY_SHAPES = (
     ("sm_103a", 152, 16, 327680, 6144, 2048, "main_halves", True),
     ("sm_103a", 152, 32, 131072, 4096, 6144, "main_wave_halves", True),
     ("sm_103a", 152, 4, 112576, 6144, 2048, "main_halves", False),
-    ("sm_103a", 152, 33, 65537, 7168, 7168, "main_halves", True),  # O13W40
+    ("sm_103a", 152, 33, 65537, 7168, 7168, "main_halves", True),
     ("sm_103a", 152, 32, 655360, 4096, 4096, "main_wave_halves", False),
-    ("sm_103a", 152, 8, 131072, 6144, 2048, "main_halves", True),  # O14A(k0a)
-    ("sm_103a", 152, 8, 131072, 7168, 2048, "main_halves", True),  # O14A(k0a)
-    ("sm_103a", 152, 8, 131072, 4096, 1024, "main_halves", False),  # O14A(k0c)
+    ("sm_103a", 152, 8, 131072, 6144, 2048, "main_halves", True),
+    ("sm_103a", 152, 8, 131072, 7168, 2048, "main_halves", True),
+    ("sm_103a", 152, 8, 131072, 4096, 1024, "main_halves", False),
     ("sm_100a", 148, 32, 131072, 4096, 2048, "main_halves", False),
     ("sm_100a", 148, 16, 131072, 4096, 4096, "main_wave_halves", True),
     ("sm_103a", 152, 32, 655360, 3840, 7168, "main_wave_halves", True),
@@ -193,10 +193,8 @@ DET_COPY_SHAPES = (
 )
 # The shapes of ``DET_COPY_SHAPES`` whose 512-wide k tile a ``k512_tile_rules`` rule gives
 # only to an ``out`` of the 32-byte storage class (its ``"align"`` key): a misaligned
-# ``out`` keeps the 256-wide k tile there (``"tile_k"``).  # O13W40
-DET_COPY_CLASS_SHAPES = (  # O13D
-    ("sm_103a", 152, 33, 65537, 7168, 7168, "main_halves", True),  # O13D
-)  # O13D
+# ``out`` keeps the 256-wide k tile there (``"tile_k"``).
+DET_COPY_CLASS_SHAPES = (("sm_103a", 152, 33, 65537, 7168, 7168, "main_halves", True),)
 # The same for an fp32 ``out`` (the same tuples).
 DET_COPY_F32_SHAPES = (
     ("sm_100a", 148, 6, 16384, 1024, 4096, "main_halves", False),
@@ -1007,7 +1005,7 @@ def test_det_copy_shapes_bind_their_copies(monkeypatch):
                     mp.setattr(
                         cb, "_accumulate_aligned", lambda out, value=value: value
                     )
-                elif key == "c4":  # O13D39
+                elif key == "c4":
                     mp.setattr(cb, "_accumulate_c4", lambda out, value=value: value)
                 else:
                     mp.setitem(c, key, value)
@@ -1060,9 +1058,9 @@ def test_det_copy_shapes_bind_their_copies(monkeypatch):
                 misaligned = prepare(
                     sizes, n, k, dtype, part, indptr=indptr, aligned=False
                 )[1]
-                if dtype == torch.float32 and arch in C4_ARCHS:  # O13D39
+                if dtype == torch.float32 and arch in C4_ARCHS:
                     # The unaligned-C build takes this fp32 out fused; one that is not
-                    # cb.ACC_C4_ALIGN either composes ("alignment", below).  # O13D39
+                    # cb.ACC_C4_ALIGN either composes ("alignment", below).
                     assert route(misaligned) == ("fused", None), what
                     assert any(s.endswith(ACC + C4) for s in misaligned.stages), what
                     assert not copied(misaligned), (what, misaligned.stages)
@@ -1071,9 +1069,9 @@ def test_det_copy_shapes_bind_their_copies(monkeypatch):
                     )[1]
                 classed = (arch, sms, groups, rows, n, k, stage, queue) in (
                     DET_COPY_CLASS_SHAPES
-                )  # O13W40
-                want = ("composed", "tile_k" if classed else "alignment")  # O13W40
-                assert route(misaligned) == want, what  # O13W40
+                )
+                want = ("composed", "tile_k" if classed else "alignment")
+                assert route(misaligned) == want, what
                 assert misaligned.plan["tile_k"] == (256 if classed else 512), what
                 other_ovw, other = prepare(
                     sizes, n, k, other_dtype, part, indptr=indptr
@@ -1238,21 +1236,21 @@ SM103_QUEUE_EDGES = (
     ("acc_halves_e8_n_above", "acc", 8, 131072, 4352, 1024, True),
     ("acc_halves_e8", "acc", 8, 131072, 6144, 2048, True),
     ("acc_halves_e7", "acc", 7, 131072, 6144, 2048, False),
-    # bfloat16 at that call: the main_halves bfloat16 rules below name it.  # O14A(c1p)
-    ("bf16_halves", "bf16", 8, 131072, 6144, 2048, True),  # O14A(c1p)
-    ("bf16_halves_e16", "bf16", 16, 262144, 6144, 2048, False),  # O14A(c1p)
+    # bfloat16 at that call: the main_halves bfloat16 rules below name it.
+    ("bf16_halves", "bf16", 8, 131072, 6144, 2048, True),
+    ("bf16_halves_e16", "bf16", 16, 262144, 6144, 2048, False),
     # main_halves, bfloat16 (the bound programs of a bfloat16 accumulate included):
-    # exactly N of 6144 or 7168, K of 2048, 8 groups and 131072 rows.  # O14A(c1p)
-    ("bf16_halves_e8_n7168_in", "bf16", 8, 131072, 7168, 2048, True),  # O14A(c1p)
-    ("bf16_halves_e8_rows_below", "bf16", 8, 131071, 6144, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_rows_above", "bf16", 8, 131073, 7168, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e7", "bf16", 7, 131072, 6144, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e9", "bf16", 9, 131072, 7168, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_n_below", "bf16", 8, 131072, 5888, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_n_between", "bf16", 8, 131072, 6400, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_n_above", "bf16", 8, 131072, 7424, 2048, False),  # O14A(c1p)
-    ("bf16c_halves_e8_n6144_in", "bf16c", 8, 131072, 6144, 2048, True),  # O14A(c1p)
-    ("bf16c_halves_e8_n7168_in", "bf16c", 8, 131072, 7168, 2048, True),  # O14A(c1p)
+    # exactly N of 6144 or 7168, K of 2048, 8 groups and 131072 rows.
+    ("bf16_halves_e8_n7168_in", "bf16", 8, 131072, 7168, 2048, True),
+    ("bf16_halves_e8_rows_below", "bf16", 8, 131071, 6144, 2048, False),
+    ("bf16_halves_e8_rows_above", "bf16", 8, 131073, 7168, 2048, False),
+    ("bf16_halves_e7", "bf16", 7, 131072, 6144, 2048, False),
+    ("bf16_halves_e9", "bf16", 9, 131072, 7168, 2048, False),
+    ("bf16_halves_e8_n_below", "bf16", 8, 131072, 5888, 2048, False),
+    ("bf16_halves_e8_n_between", "bf16", 8, 131072, 6400, 2048, False),
+    ("bf16_halves_e8_n_above", "bf16", 8, 131072, 7424, 2048, False),
+    ("bf16c_halves_e8_n6144_in", "bf16c", 8, 131072, 6144, 2048, True),
+    ("bf16c_halves_e8_n7168_in", "bf16c", 8, 131072, 7168, 2048, True),
     # The fused bf16 accumulate binds where the bf16 rules name the call.
     ("bf16a_n2048_in", "bf16a", 8, 655360, 2048, 4608, True),
     ("bf16a_n2048_k_past", "bf16a", 8, 655360, 2048, 4096, False),
@@ -1261,10 +1259,10 @@ SM103_QUEUE_EDGES = (
     ("bf16a_e32_n4096_in", "bf16a", 32, 327680, 4096, 4096, True),
     ("bf16a_e32_n4096_e33", "bf16a", 33, 327680, 4096, 4096, False),
     ("bf16a_at_acc_e8_n4096", "bf16a", 8, 327680, 4096, 7168, False),
-    ("bf16a_halves", "bf16a", 8, 131072, 6144, 2048, True),  # O14A(c1p)
-    ("bf16a_halves_e8_n7168_in", "bf16a", 8, 131072, 7168, 2048, True),  # O14A(c1p)
-    ("bf16a_halves_e8_rows_above", "bf16a", 8, 131073, 6144, 2048, False),  # O14A(c1p)
-    ("bf16a_halves_e16", "bf16a", 16, 262144, 6144, 2048, False),  # O14A(c1p)
+    ("bf16a_halves", "bf16a", 8, 131072, 6144, 2048, True),
+    ("bf16a_halves_e8_n7168_in", "bf16a", 8, 131072, 7168, 2048, True),
+    ("bf16a_halves_e8_rows_above", "bf16a", 8, 131073, 6144, 2048, False),
+    ("bf16a_halves_e16", "bf16a", 16, 262144, 6144, 2048, False),
     # main_wave_halves, float32: N of 2048 to 4096, K of 5632 to 7168, 65536 to 196608 rows and
     # at least 4096 rows per group.
     ("f32_mwh_in", "f32", 8, 196608, 4096, 7168, True),
@@ -1351,7 +1349,7 @@ def test_sm103a_queue_rules_bind_inside_their_bounds(
             )
             mp.setitem(c, "composed_accumulate_rules", [])
             mp.setitem(c, "det_copy_overwrite_rules", [])
-            mp.setitem(c, "det_copy_accumulate_rules", [])  # O14A(k0a)
+            mp.setitem(c, "det_copy_accumulate_rules", [])
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 with mp.context() as plain_scope:
@@ -3415,7 +3413,6 @@ def test_composed_rule_is_the_overwrite_plus_add(
     )
 
 
-# O14A(k0bc)
 @pytest.mark.parametrize("split", [False, True], ids=["unsplit", "split"])
 @pytest.mark.parametrize("layout", ["base16", "pitch1"])
 def test_composed_overwrite_copy_is_the_copy_plus_add(
@@ -3517,7 +3514,6 @@ def test_composed_overwrite_copy_is_the_copy_plus_add(
         )
 
 
-# O14A(lead)
 @pytest.mark.parametrize("split", [False, True], ids=["unsplit", "split"])
 @pytest.mark.parametrize("kind", ["overwrite", "accumulate", "composed"])
 def test_det_copies_bind_their_lead_twins(kind, split, monkeypatch):

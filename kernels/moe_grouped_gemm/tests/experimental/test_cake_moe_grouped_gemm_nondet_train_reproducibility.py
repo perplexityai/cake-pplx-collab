@@ -49,7 +49,7 @@ import dataclasses
 import json
 import math
 import re
-import warnings  # O14A(k0bc)
+import warnings
 import zlib
 
 import pytest
@@ -760,15 +760,15 @@ DET_COPY_SHAPES = (
     ([4096] * 32, 4096, 6144),
     ([28144] * 4, 6144, 2048),
     ([4096] * 32, 4096, 2048),
-    ([1985] * 32 + [2017], 7168, 7168),  # O13W40
+    ([1985] * 32 + [2017], 7168, 7168),
     ([20480] * 32, 4096, 4096),
     ([2730] * 5 + [2734], 1024, 4096),
     ([1024] * 8, 256, 4096),
     ([4096] * 32, 4096, 2048),
     ([8192] * 16, 4096, 4096),
-    ([32768, 0] * 4, 6144, 2048),  # O14A(k0a)
-    ([16384] * 8, 7168, 2048),  # O14A(k0a)
-    ([16384] * 8, 4096, 1024),  # O14A(k0c)
+    ([32768, 0] * 4, 6144, 2048),
+    ([16384] * 8, 7168, 2048),
+    ([16384] * 8, 4096, 1024),
     ([1985] * 32 + [2017], 7168, 7168),
     ([20480] * 32, 3840, 7168),
     ([2048] * 8, 2048, 4096),
@@ -1025,7 +1025,6 @@ def test_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
     assert checked and other, (checked, other)
 
 
-# O14A(k0bc)
 def test_composed_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
     """For every shipped ``det_copy_overwrite_rules`` rule with a true
     ``OVERWRITE_RULE_COMPOSED`` key (``cake_backend`` module docstring, overwrite copies), on
@@ -1157,7 +1156,6 @@ def test_composed_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
     assert checked, checked
 
 
-# O14A(k0bc3)
 class _ReadTrap(dict):
     """A ``det_copy_overwrite_rules`` rule that fails the test when any of its keys but
     ``OVERWRITE_RULE_COMPOSED`` (through ``get``) is read."""
@@ -1171,7 +1169,6 @@ class _ReadTrap(dict):
         raise AssertionError(f"det_copy_overwrite_rules rule read: {key!r}")
 
 
-# O14A(k0bc3)
 def test_composed_overwrite_rules_are_read_only_where_a_composed_rule_names_the_call(
     monkeypatch,
 ):
@@ -1229,7 +1226,7 @@ def test_composed_overwrite_rules_are_read_only_where_a_composed_rule_names_the_
                     launch = prepare(g, x, offs, out=out, accumulate=True)
             assert (launch.stages[0] == copy) == binds, (what, launch.stages)
             if off:
-                # O13D(t40): a float32 ``out`` of ``ACC_C4_ALIGN`` is fused by the
+                # A float32 ``out`` of ``ACC_C4_ALIGN`` is fused by the
                 # unaligned-C accumulate builds; any other ``out`` off its alignment
                 # is composed.
                 c4 = out_dtype == f32 and cb._accumulate_c4(out)

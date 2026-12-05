@@ -66,33 +66,33 @@ SPLIT_ALL_ARCHS = ["sm_107a"]
 SPLIT_ALL_SMS = {"sm_107a": [212]}
 #: SM counts of a listed architecture off :data:`SPLIT_ALL_SMS` (a 216-SM R200): no split-all.
 OTHER_SMS = (216,)
-#: The most rows of the one group per listed architecture (``split_all_max_rows``): on the  # O13V(0)
-#: 212-SM VR200 GPUs the launch was timed slower than ``main`` at 196607 and 262142 rows over 90  # O13V(0)
-#: tiles, 524287 rows over 95 tiles (fp32 accumulate) and 1048576 rows over 99 tiles.  # O13V(0)
-SPLIT_ALL_MAX_ROWS = {"sm_107a": 131071}  # O13V(0)
+#: The most rows of the one group per listed architecture (``split_all_max_rows``): on the
+#: 212-SM VR200 GPUs the launch was timed slower than ``main`` at 196607 and 262142 rows over 90
+#: tiles, 524287 rows over 95 tiles (fp32 accumulate) and 1048576 rows over 99 tiles.
+SPLIT_ALL_MAX_ROWS = {"sm_107a": 131071}
 #: Calls of one group above :data:`SPLIT_ALL_MAX_ROWS` that the split-all model splits: (label,
-#: architecture, N, K, rows, the fp32 accumulate).  Those timed slower than ``main`` and one  # O13V(0)
-#: tile one row past the bound and at 262143 and 1048576 rows.  # O13V(0)
+#: architecture, N, K, rows, the fp32 accumulate).  Those timed slower than ``main`` and one
+#: tile one row past the bound and at 262143 and 1048576 rows.
 OVER_ROWS = (
-    ("t90_m196607", "sm_107a", 1536, 3840, 196607, False),  # O13V(0)
-    ("t90_m262142", "sm_107a", 1536, 3840, 262142, False),  # O13V(0)
+    ("t90_m196607", "sm_107a", 1536, 3840, 196607, False),
+    ("t90_m262142", "sm_107a", 1536, 3840, 262142, False),
     ("t90_m262144", "sm_107a", 1536, 3840, 262144, False),
     ("t95_acc_m524287", "sm_107a", 1280, 4864, 524287, True),
     ("t99_m1048576", "sm_107a", 2304, 2816, 1048576, False),
-    ("t1_m131072", "sm_107a", 256, 256, 131072, False),  # O13V(0)
+    ("t1_m131072", "sm_107a", 256, 256, 131072, False),
     ("t1_m262143", "sm_107a", 256, 256, 262143, False),
     ("t1_m1048576", "sm_107a", 256, 256, 1048576, False),
 )
-#: The fewest rows of the one group per listed architecture (``split_all_min_rows``): on the  # O13V(0)
-#: 212-SM VR200 GPUs the launch was timed slower than ``main`` below them.  # O13V(0)
-SPLIT_ALL_MIN_ROWS = {"sm_107a": 2561}  # O13V(0)
-#: Calls of one group below :data:`SPLIT_ALL_MIN_ROWS` that the split-all model splits: (label,  # O13V(0)
-#: architecture, N, K, rows, the fp32 accumulate).  Those timed slower than ``main`` and one tile  # O13V(0)
-#: one row below the bound.  # O13V(0)
-UNDER_ROWS = (  # O13V(0)
-    ("t1_m1025", "sm_107a", 256, 256, 1025, False),  # O13V(0)
-    ("t1_m2560", "sm_107a", 256, 256, 2560, False),  # O13V(0)
-)  # O13V(0)
+#: The fewest rows of the one group per listed architecture (``split_all_min_rows``): on the
+#: 212-SM VR200 GPUs the launch was timed slower than ``main`` below them.
+SPLIT_ALL_MIN_ROWS = {"sm_107a": 2561}
+#: Calls of one group below :data:`SPLIT_ALL_MIN_ROWS` that the split-all model splits: (label,
+#: architecture, N, K, rows, the fp32 accumulate).  Those timed slower than ``main`` and one tile
+#: one row below the bound.
+UNDER_ROWS = (
+    ("t1_m1025", "sm_107a", 256, 256, 1025, False),
+    ("t1_m2560", "sm_107a", 256, 256, 2560, False),
+)
 #: The stage of the whole-line f32 build.
 LINEF = "main_linef"
 #: The cost model of the split-all launch per listed architecture (``split_all_tail_plan``).
@@ -112,8 +112,8 @@ SMS = 212
 #: 212-SM device has 106 SM pairs; 4095 rows per group (64 k steps of the 256-wide tile, below the
 #: 4096 rows of the 512-wide one) split up to 22 tiles (16 tiles into 3 units each); 3072 rows per
 #: group up to 15; 1024 never.  Two or four groups of those rows over 16 tiles keep their plan.  One
-#: tile splits up to :data:`SPLIT_ALL_MAX_ROWS` rows (131071) and not one row more, and from  # O13V(0)
-#: :data:`SPLIT_ALL_MIN_ROWS` rows on and not one row fewer.  # O13V(0)
+#: tile splits up to :data:`SPLIT_ALL_MAX_ROWS` rows (131071) and not one row more, and from
+#: :data:`SPLIT_ALL_MIN_ROWS` rows on and not one row fewer.
 EDGES = (
     ("c01_n1024_k1024_e1_m4095", "sm_107a", 1024, 1024, 1, 4095, True),
     ("t22_m4095", "sm_107a", 2816, 512, 1, 4095, True),
@@ -122,11 +122,11 @@ EDGES = (
     ("t16_m3072", "sm_107a", 1024, 1024, 1, 3072, False),
     ("t16_m1024", "sm_107a", 1024, 1024, 1, 1024, False),
     ("t1_m4095", "sm_107a", 256, 256, 1, 4095, True),
-    ("t1_m131071", "sm_107a", 256, 256, 1, 131071, True),  # O13V(0)
-    ("t1_m131072", "sm_107a", 256, 256, 1, 131072, False),  # O13V(0)
+    ("t1_m131071", "sm_107a", 256, 256, 1, 131071, True),
+    ("t1_m131072", "sm_107a", 256, 256, 1, 131072, False),
     ("t1_m262143", "sm_107a", 256, 256, 1, 262143, False),
-    ("t1_m2560", "sm_107a", 256, 256, 1, 2560, False),  # O13V(0)
-    ("t1_m2561", "sm_107a", 256, 256, 1, 2561, True),  # O13V(0)
+    ("t1_m2560", "sm_107a", 256, 256, 1, 2560, False),
+    ("t1_m2561", "sm_107a", 256, 256, 1, 2561, True),
     ("t16_e4_m15901", "sm_107a", 512, 512, 4, 15901, False),
     ("t16_e2_m8190", "sm_107a", 1024, 512, 2, 8190, False),
     ("t32_m4095", "sm_107a", 2048, 1024, 1, 4095, False),
@@ -171,7 +171,7 @@ def oracle_splits(
     c = P.constants
     if arch not in SPLIT_ALL_ARCHS or sms not in SPLIT_ALL_SMS[arch] or groups != 1:
         return 1
-    if sum_m > SPLIT_ALL_MAX_ROWS[arch] or sum_m < SPLIT_ALL_MIN_ROWS[arch]:  # O13V(0)
+    if sum_m > SPLIT_ALL_MAX_ROWS[arch] or sum_m < SPLIT_ALL_MIN_ROWS[arch]:
         return 1
     tile_k = P.cb.select_wgrad_tile(
         k,
@@ -255,7 +255,7 @@ def check_constants(P: ds.Package) -> None:
     assert c["split_all_archs"] == SPLIT_ALL_ARCHS
     assert c["split_all_sm_counts"] == SPLIT_ALL_SMS
     assert c["split_all_max_rows"] == SPLIT_ALL_MAX_ROWS
-    assert c["split_all_min_rows"] == SPLIT_ALL_MIN_ROWS  # O13V(0)
+    assert c["split_all_min_rows"] == SPLIT_ALL_MIN_ROWS
     assert c["split_all_tail_plan"] == SPLIT_ALL_TAIL
     for arch in ("sm_100a", "sm_103a", "sm_107a"):
         want = SPLIT_ALL_TAIL.get(arch, c["tail_plan"])
@@ -404,10 +404,10 @@ def check_max_rows(monkeypatch, P: ds.Package) -> None:
             assert got[True].stages == got[False].stages, what
             assert got[True].plan == got[False].plan, (what, got[False].plan)
             checked += 1
-    assert checked == 15, checked  # O13V(0)
+    assert checked == 15, checked
 
 
-def check_min_rows(monkeypatch, P: ds.Package) -> None:  # O13V(0): the whole function
+def check_min_rows(monkeypatch, P: ds.Package) -> None:
     """Below ``split_all_min_rows`` (:data:`UNDER_ROWS`): with the bound lowered to the call's rows
     the rule holds (the split-all model splits the call), and with the bound the rule and the oracle
     do not, and on meta tensors (a 212-SM device, an ``[E]`` table; both outputs, or the fp32

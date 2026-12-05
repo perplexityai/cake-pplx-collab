@@ -1062,21 +1062,21 @@ SM103_QUEUE_EDGES = (
     ("acc_halves_e17", "acc", 17, 131072, 6144, 2048, False),
     ("acc_halves_n4096_k1024_e8", "acc", 8, 131072, 4096, 1024, True),
     # main_halves, bfloat16 (the bound programs of a bfloat16 accumulate included):
-    # exactly N of 6144 or 7168, K of 2048, 8 groups and 131072 rows.  # O14A(c1p)
-    ("bf16_halves_e8_n6144_in", "bf16", 8, 131072, 6144, 2048, True),  # O14A(c1p)
-    ("bf16_halves_e8_n7168_in", "bf16", 8, 131072, 7168, 2048, True),  # O14A(c1p)
-    ("bf16_halves_e8_rows_below", "bf16", 8, 131071, 6144, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_rows_above", "bf16", 8, 131073, 7168, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e7", "bf16", 7, 131072, 6144, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e9", "bf16", 9, 131072, 7168, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_n_below", "bf16", 8, 131072, 5888, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_n_between", "bf16", 8, 131072, 6400, 2048, False),  # O14A(c1p)
-    ("bf16_halves_e8_n_above", "bf16", 8, 131072, 7424, 2048, False),  # O14A(c1p)
-    ("bf16a_halves_e8_n6144_in", "bf16a", 8, 131072, 6144, 2048, True),  # O14A(c1p)
-    ("bf16a_halves_e8_n7168_in", "bf16a", 8, 131072, 7168, 2048, True),  # O14A(c1p)
-    ("bf16a_halves_e8_rows_above", "bf16a", 8, 131073, 6144, 2048, False),  # O14A(c1p)
-    ("bf16c_halves_e8_n6144_in", "bf16c", 8, 131072, 6144, 2048, True),  # O14A(c1p)
-    ("bf16c_halves_e8_n7168_in", "bf16c", 8, 131072, 7168, 2048, True),  # O14A(c1p)
+    # exactly N of 6144 or 7168, K of 2048, 8 groups and 131072 rows.
+    ("bf16_halves_e8_n6144_in", "bf16", 8, 131072, 6144, 2048, True),
+    ("bf16_halves_e8_n7168_in", "bf16", 8, 131072, 7168, 2048, True),
+    ("bf16_halves_e8_rows_below", "bf16", 8, 131071, 6144, 2048, False),
+    ("bf16_halves_e8_rows_above", "bf16", 8, 131073, 7168, 2048, False),
+    ("bf16_halves_e7", "bf16", 7, 131072, 6144, 2048, False),
+    ("bf16_halves_e9", "bf16", 9, 131072, 7168, 2048, False),
+    ("bf16_halves_e8_n_below", "bf16", 8, 131072, 5888, 2048, False),
+    ("bf16_halves_e8_n_between", "bf16", 8, 131072, 6400, 2048, False),
+    ("bf16_halves_e8_n_above", "bf16", 8, 131072, 7424, 2048, False),
+    ("bf16a_halves_e8_n6144_in", "bf16a", 8, 131072, 6144, 2048, True),
+    ("bf16a_halves_e8_n7168_in", "bf16a", 8, 131072, 7168, 2048, True),
+    ("bf16a_halves_e8_rows_above", "bf16a", 8, 131073, 6144, 2048, False),
+    ("bf16c_halves_e8_n6144_in", "bf16c", 8, 131072, 6144, 2048, True),
+    ("bf16c_halves_e8_n7168_in", "bf16c", 8, 131072, 7168, 2048, True),
 )
 
 
@@ -1439,11 +1439,11 @@ def test_docs_list_the_shipped_c4_builds():
 
 
 # The bf16 accumulate a ``k512_tile_rules`` rule with an ``"align"`` key names: (arch, SM
-# count, sizes, N, K).  # O13W40
-CLASS_RULE_CALL = ("sm_103a", 152, _balanced(65537, 33), 7168, 7168)  # O13W40
+# count, sizes, N, K).
+CLASS_RULE_CALL = ("sm_103a", 152, _balanced(65537, 33), 7168, 7168)
 
 
-def test_storage_class_rule_fuses_the_queue_walk(monkeypatch):  # O13W40
+def test_storage_class_rule_fuses_the_queue_walk(monkeypatch):
     """At the bf16 accumulate ``CLASS_RULE_CALL``, an ``out`` the accumulate builds can add
     into (``cb._accumulate_aligned``, the 32-byte storage class) takes the 512-wide k tile of
     the bf16 overwrite of the same call: the queue walk's accumulate build, fused in one
@@ -1452,7 +1452,7 @@ def test_storage_class_rule_fuses_the_queue_walk(monkeypatch):  # O13W40
     ``out`` of the 16-byte class keeps the 256-wide k tile and composes (``"tile_k"``) with
     the plan and stages of the call without the rule.  The fp32 accumulate (the 512-wide k
     tile of the small-M class) and another SM count prepare as without the rule.  (A CPU
-    check.)"""  # O13W40
+    check.)"""
     arch, sms, sizes, n, k = CLASS_RULE_CALL
     meta = torch.device("meta")
     c = HOST_PLAN_CONSTANTS
