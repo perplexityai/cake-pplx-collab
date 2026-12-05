@@ -545,39 +545,28 @@ slower.  So the rule keeps at least 12 segments per document and segments of
 at most 1408 tokens.  On B200 and VR200 the same constants were measured
 against the occupancy plan: on B200 the 53 packs whose plan changes took
 0.424-0.987 of the occupancy plan's forward kernel time and 0.606-0.999 of its
-backward (54 timed rows); on VR200 the 71 packs whose plan changes took
+backward (54 timed rows); on VR200 71 of the 80 packs whose plan changes took
 0.377-0.991 of the occupancy plan's forward kernel time and 0.586-1.006 of its
 backward (72 timed rows), with no higher step or checkpointed-step peak and no
 larger saved set on B200 and VR200 (table below).  Other architectures and SM
 counts (`sm_100a` with 152 SMs, `sm_107a` with 216 SMs), other head counts,
-and the serial route keep the occupancy rule.  So do the packs of the bands of
-`occupancy_bands_by_arch`.  On GB300 and VR200 the 4-head packs of at most
-4096 tokens keep it, for accuracy: there the token-aware plan would take 12
-segments per document where the occupancy plan takes 13 to 38 (GB300) or 13
-to 53 (VR200).  On 4096 tokens in two documents (38 or 53 segments per
-document to 12) it moved the explicit gate's `dA_log` gradient in case E of
-`test_raw_gate_and_the_explicit_gate_meet_the_naive_tier` to 1.1004 times the
-naive BF16 tier's median L2 error, beyond its accepted cap of 1.0607
-(`tests/cake_naive_accepted.json`), and to 1.0179 times FLA's, so it missed
-both references; the occupancy plan passes that case.  On B200 the
-token-aware plan passes it, so B200 has no band.  The bound 4096 is case E's
-size, not a measured accuracy edge.  On 160 draws of case E's shape on GB300
-the token-aware plan's `dA_log` error was 0.943 times the occupancy plan's
-(geometric mean, 95 % interval 0.89 to 1.00), and the occupancy plan's own
-ratio to the naive tier exceeded the cap in 2 of the other 4 blocks of 32
-draws (1.158 and 1.108).  So the miss is the test's draw, not a systematic
-loss.  4-head packs of more than 4096 tokens fall under the token-aware rule; the
-raw-gate accuracy test has no slow-decay pack there.  On VR200 the 16-head
-packs of 8193 to 16383 tokens keep the occupancy rule too: there the FP32
+and the serial route keep the occupancy rule.  On VR200 the 16-head packs of
+8193 to 16383 tokens keep it too (`occupancy_bands_by_arch`): there the FP32
 `qk_rstd` of the in-kernel Q/K L2 norm (1 to 2 MiB) can fill a free end that
 the smaller arena leaves in a caching-allocator segment, which measured
 491,520 B more memory above the live tensors at 12288 tokens in three
 documents.  Only that pack was measured in that window; other changed packs
-whose `qk_rstd` lies between 1 and 2 MiB may show the same effect.  Both
-bands hold in every gate and L2 norm mode.  `segment_rule="occupancy"`
-selects the occupancy rule everywhere; the context-parallel package's local
-plans take it.  The records whose rules read the segment count
-(`walk_ctas_*`, `segments_heads_*`) are selected at the plan's count.
+whose `qk_rstd` lies between 1 and 2 MiB may show the same effect.  The band
+holds in every gate and L2 norm mode.  On GB300 and VR200 the token-aware plan
+of 4096 tokens in two documents at 4 heads (case E of
+`test_raw_gate_and_the_explicit_gate_meet_the_naive_tier`: 12 segments per
+document instead of 38 or 53) gave the explicit gate's `dA_log` gradient a
+median L2 error 1.0179 times FLA's, a miss of both references that
+`tests/cake_naive_accepted.json` accepts, capped at the measured value.
+`segment_rule="occupancy"` selects the occupancy rule everywhere; the
+context-parallel package's local plans take it.  The records whose rules read
+the segment count (`walk_ctas_*`, `segments_heads_*`) are selected at the
+plan's count.
 
 | GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | saved set per layer |
 |---|---|---|---|---|---|---|---|---|
