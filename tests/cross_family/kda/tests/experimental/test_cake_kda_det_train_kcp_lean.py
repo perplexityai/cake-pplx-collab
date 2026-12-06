@@ -122,7 +122,7 @@ def test_lean_layout_bytes_lifetimes_and_packing() -> None:
         for H in CONTRACT_HEADS:
             for lengths in ((1000, 577), (50, 640, 77, 1000, 129), (1450,), PROXY_PACK):
                 S, N = sum(lengths), len(lengths)
-                p = cake_backend.plan(S, N, H, sm, arch)
+                p = cake_backend.plan(S, N, H, sm, arch, segment_rule=kp.LOCAL_SEGMENT_RULE)
                 assert kp.local_lean_serves(p), (arch, H, N)
                 unit = p.R * p.H
                 sizes = []
@@ -397,7 +397,7 @@ def test_lean_layout_rests_on_the_davq_records() -> None:
         for N in (1, 2, 3, 12, 64, 300):
             S = 64 * 4 * N
             for H in CONTRACT_HEADS:
-                p = cake_backend.plan(S, N, H, sm, arch)
+                p = cake_backend.plan(S, N, H, sm, arch, segment_rule=kp.LOCAL_SEGMENT_RULE)
                 assert p.record("dqkg", kp.LOCAL_PATH_BWD) in kp.LEAN_DQKG_RECORDS, (
                     arch,
                     N,
@@ -405,7 +405,7 @@ def test_lean_layout_rests_on_the_davq_records() -> None:
                 )
                 assert kp.local_lean_passes(p) is not None
             for H in range(9, 16):
-                p = cake_backend.plan(S, N, H, sm, arch)
+                p = cake_backend.plan(S, N, H, sm, arch, segment_rule=kp.LOCAL_SEGMENT_RULE)
                 assert p.record("dqkg", kp.LOCAL_PATH_BWD) == "dqkg_int"
                 assert not kp.local_lean_serves(p) and kp.local_lean_passes(p) is None
                 assert kp.local_arena_bytes(
