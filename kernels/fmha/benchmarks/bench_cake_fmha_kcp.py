@@ -18,19 +18,24 @@ non-deterministic ``cake_pplx.cake_fmha_nondet_train_kcp`` (``--mode nondet``, t
 ``cake_pplx.cake_fmha_det_train_kcp`` (``--mode det``), inside one synthetic attention layer: one process per rank
 (Slurm tasks or ``torchrun``), every arm on the same inputs with the same piece plan and the same Cake calls.  Only the
 order of the layer's work, the placement of the waits and the presence of the collectives differ between the Cake arms
-of one module.  The mode's module serves every Cake arm (its entries are written ``..._start``, ``..._kcp`` below);
-``kcp_det`` alone runs the deterministic module on ``--mode nondet`` rows.
+of one module (the head-split arms excepted: they make other calls, see below).  The mode's module serves every Cake
+arm (its entries are written ``..._start``, ``..._kcp`` below); ``kcp_det`` and ``kcp_heads_det`` alone run the
+deterministic module on ``--mode nondet`` rows.
 
 Layer (one rank, batch 1; ``H`` heads of dimension ``D``, hidden size ``H * D``, ``T`` local tokens; no model is
 known to use these sizes): ``k = RoPE(x W_k^T)`` (FP32 by default, sent as BF16; ``--k-dtype``), ``v = x W_v^T``,
 ``q = RoPE(x W_q^T)`` (BF16), gate logits ``g = x W_g^T`` (``--gate``), the attention, ``y = (out * sigmoid(g))
 W_o^T``.  Rotate-half RoPE over the full ``D`` at the tokens' global positions (base 10000); weights
 ``randn / sqrt(fan_in)``; ``x`` and ``dy`` unit ``randn`` per rank; softmax scale ``D ** -0.5``.  The attention
-forward is ``--attn-forward`` (PyTorch's private cuDNN op by default; not a Cake kernel), its backward the family's
-Cake kernels.  The backward is ``y.backward(dy)``; ``dx`` is the FP32 sum of the four projections' input gradients in
-a fixed order, one BF16 rounding.
+forward is ``--attn-forward`` (PyTorch's private cuDNN op by default, its private FlashAttention-2 op with ``flash``,
+FlashAttention-4's private forward ``flash_attn.cute.interface._flash_attn_fwd`` with ``fa4``, whose ``lse`` is taken
+as the natural-log FP32 ``[B, H, S]`` the routes need and is judged by ``--check``; none is a Cake kernel; with
+``fa4`` and no FlashAttention-4 every row is skipped with the reason), its backward the family's Cake kernels.  The
+backward is ``y.backward(dy)``; ``dx`` is the FP32 sum of the four projections' input gradients in a fixed order, one
+BF16 rounding.
 
-Arms (``--arms``; by default every Cake arm of the mode, ``kcp_det`` included on ``--mode nondet``):
+Arms (``--arms``; by default every Cake arm of the mode but the head-split ones, ``kcp_det`` included on ``--mode
+nondet``):
 
 * ``kcp``: the autograd entries in the figure order: key / value path, ``..._start``, query path and gate projection
   (under the all-gathers), ``..._kcp(..., overlap_with=(g,))``, tail; ``overlap=True``.  Autograd runs the query
@@ -52,6 +57,17 @@ Arms (``--arms``; by default every Cake arm of the mode, ``kcp_det`` included on
   with contexts of its own (the row's layout, pieces and ``kv_backward``); its ``dK`` / ``dV`` reduction is the BF16
   all-to-all, the module's only one, whatever the row's ``--dkv-reduce``.  With ``--mode det`` every Cake arm is the
   deterministic module and ``kcp_det`` is not an arm.
+* ``kcp_heads``: the ``kcp`` layer and order on the head split of the mode's module (``split="heads"``,
+  ``kv_backward="keep"``, ``overlap=True``): the start exchanges the keys and values by all-to-all, so that each rank
+  holds ``H / W`` heads of the whole sequence; the attention exchanges the queries, makes one single-rank call per
+  head group over the ``W T`` rows and exchanges ``out`` and ``lse`` back; its backward exchanges ``dout`` and ``dq``
+  and issues the ``dK`` / ``dV`` exchanges, which run under the query path's backward (the start node waits them).
+  ``pieces``, ``dkv_reduce``, ``rs_inflight`` and ``regather_depth`` do not apply: the context takes their defaults
+  and the row's values are ignored.
+* ``kcp_heads_det`` (``--mode nondet`` rows only): ``kcp_heads`` on the deterministic module, as ``kcp_det`` is
+  ``kcp``.  With ``--mode det`` ``kcp_heads`` is the deterministic module and ``kcp_heads_det`` is not an arm.
+* ``kcp_heads_g2``, ``kcp_heads_g4``: ``kcp_heads`` with 2 and 4 head groups (the private ``head_groups`` test knob
+  of the context: the exchanges of one group overlap the calls of another).
 * ``--sota``: non-Cake context-parallel attention in the same layer, today's order, with the load-balanced layout of
   ``2 W`` chunks (rank ``r`` holds chunks ``r`` and ``2 W - 1 - r``, the ``zigzag`` layout) whatever the row's
   layout: Transformer Engine ``DotProductAttention`` on its cuDNN fused-attention backend with ``cp_comm_type``
@@ -66,6 +82,13 @@ Arms (``--arms``; by default every Cake arm of the mode, ``kcp_det`` included on
   arm's first call made (``backend_selected``); ``--sota all`` is every fused-backend TE arm and the PyTorch arms.
   Imported on first use; an arm that does not import or fails its setup on every rank is reported as unsupported
   with the reason.
+
+Head-split arms (``kcp_heads``, ``kcp_heads_det``, ``kcp_heads_g2``, ``kcp_heads_g4``): not in the default arm set.
+They need ``H`` a multiple of ``W`` and ``H / W`` a multiple of the head groups, and an emulated row does not run
+them; each such arm is reported as unsupported with the reason.  Of the rows of one shape, layout and mask, which
+differ only in ``--pieces``, ``--kv-backward`` or ``--dkv-reduce``, the first runs them and the others report them as
+not measured.  A row whose keys-split contexts do not build (no valid piece count, for example) runs the head-split
+arms alone and reports its other Cake arms as unsupported; with no head-split arm requested such a row is skipped.
 
 ``--mode det``: the deterministic module serves every Cake arm (its backward is ``cake_fmha_det_train``'s);
 ``--dkv-reduce`` is ``all_to_all`` (its default there; ``reduce_scatter`` is refused, an NCCL sum has no fixed order).
@@ -83,8 +106,8 @@ per arm and round.  A sample's time is the slowest rank's (MAX over ranks); a ro
 samples; an arm's figure is the median of its round figures, with their ``[min, max]``.  Paired ratios per round: an
 arm's round figure over ``sync``'s and over the per-round ``min(sync, async_naive)``; their median and ``[min, max]``.
 The timed samples run with PyTorch's deterministic mode off, det arms too.  A run with a det arm (``--mode det``, or
-``kcp_det``) sets ``CUBLAS_WORKSPACE_CONFIG=:4096:8`` before CUDA starts unless it is set already, so every arm of
-that run, timed or checked, runs with it; the value is recorded.
+``kcp_det`` or ``kcp_heads_det``) sets ``CUBLAS_WORKSPACE_CONFIG=:4096:8`` before CUDA starts unless it is set
+already, so every arm of that run, timed or checked, runs with it; the value is recorded.
 
 Emulation (``--emulate-world E`` above the world size ``W``; contiguous causal rows only): every rank plays rank
 ``E - 1`` of ``E``: ``T`` queries over the ``(E - 1) T`` prefix rows plus its ``T x T`` causal diagonal, with
@@ -98,18 +121,21 @@ rank ``E - 1``'s (ranks ``0 .. W - 2`` receive the blocks of every rank, rank ``
 emulated too: they reduce with the all-to-all, so that receive-side caveat applies to every det arm, and each
 receiver sums the blocks of ``W`` ranks, not of ``E``, so their bits and their sum's cost are the emulation's.
 
-Check (``--check``, before the timing): one step of every Cake arm on the same inputs (``sync`` twice, and on
-``--mode nondet`` rows ``kcp_det`` twice: A/A pairs).  The bits (the same bits in every element) of an arm are
-compared with the first step of its own module: ``sync`` for the mode's arms, the first ``kcp_det`` step for
-``kcp_det``; no arm of one module is compared with an arm of the other.
+Check (``--check``, before the timing): one step of every Cake arm on the same inputs (``sync`` twice, on ``--mode
+nondet`` rows ``kcp_det`` twice, and every head-split arm twice: A/A pairs).  The bits (the same bits in every element)
+of an arm are compared with the first step of its own module: ``sync`` for the mode's arms, the first ``kcp_det`` step
+for ``kcp_det``; no arm of one module is compared with an arm of the other.  A head-split arm is compared with its own
+first step only (its A/A repeat): the split and the head groups fix its calls, and its bits depend on them.
 
 * Non-deterministic arms: recorded without a verdict (the module promises no bits): which of ``y``, ``out``, ``lse``,
-  ``dk``, ``dv``, ``dWk``, ``dWv``, ``dWo`` and ``dWg`` differ from ``sync``'s, noted when the A/A pair repeats them;
-  ``dq``, ``dWq`` and ``dx`` are not noted (the single-rank backward adds ``dq`` tiles in arrival order).
-* Det arms (every Cake arm of ``--mode det``, and ``kcp_det``): the step runs under
+  ``dk``, ``dv``, ``dWk``, ``dWv``, ``dWo`` and ``dWg`` differ from ``sync``'s, noted when the A/A pair repeats them
+  (a head-split arm: which differ from its first step, noted as run to run); ``dq``, ``dWq`` and ``dx`` are not noted
+  (the single-rank backward adds ``dq`` tiles in arrival order).
+* Det arms (every Cake arm of ``--mode det``, ``kcp_det`` and ``kcp_heads_det``): the step runs under
   ``torch.use_deterministic_algorithms(True, warn_only=True)``.  Every det step has a verdict against the first step
   of its module: the A/A repeat run to run, the other arms (``--mode det``: ``kcp``, ``kcp_explicit``,
-  ``async_naive``) because the module's bits do not depend on ``overlap``, the form or the layer's order.  When the
+  ``async_naive``) because the module's bits do not depend on ``overlap``, the form or the layer's order; a head-split
+  arm against its own first step (run to run).  When the
   step's route inputs (``q``, ``k``, ``v`` and ``dout``) and its ``out`` and ``lse`` have the first step's bits
   (``attn_forward`` repeated), so must its ``out``, ``lse``, ``dq``, ``dk`` and ``dv``, and a difference fails the
   run; otherwise the step is noted without a verdict.  The other keys are recorded.  A warning raised in such a step
@@ -117,11 +143,13 @@ compared with the first step of its own module: ``sync`` for the mode's arms, th
   the run, except the attention entry's creation-order notice on ``sync`` (today's order creates the query path
   before the start); other warnings (the layer's non-Cake ops) are recorded.
 
-Every output of every checked arm (``nocomm`` excepted) and of every ``--sota`` arm must be finite.  ``kcp`` runs
-with the context's ``debug_order``: a query-path node that ran after the start node is reported.  Judges at the row's
-shape and rank count, each beside the BF16 naive tier with the ``NEAR_TIE`` rule of ``tests/cake_naive.py`` in the L2
-and max norms over every rank's sampled rows, one draw (a ``kcp`` or ``kcp_det`` miss fails the run, a ``--sota``
-miss is recorded):
+Every output of every checked arm (``nocomm`` excepted) and of every ``--sota`` arm must be finite.  ``kcp`` and
+``kcp_heads`` run with their contexts' ``debug_order``: a query-path node that ran after the start node is reported.
+Judges at the row's shape and rank count, each beside the BF16 naive tier with the ``NEAR_TIE`` rule of
+``tests/cake_naive.py`` in the L2 and max norms over every rank's sampled rows, one draw (a miss of ``kcp``,
+``kcp_det`` or a head-split arm fails the run, a ``--sota`` miss is recorded).  Each head-split arm has the three
+judges of ``kcp`` under its own name (``kcp_heads``, ``kcp_heads_dq``, ``kcp_heads_dkv``, and so on); its ``dq``,
+``dk`` and ``dv`` are one single-rank call's BF16 outputs:
 
 * forward: on ``--check-rows`` sampled query rows per rank, ``out`` and ``lse`` of ``kcp`` and of ``kcp_det`` (and
   ``out`` of each ``--sota`` arm) against an FP64 oracle over the gathered keys and values the rows see; the tier is
@@ -150,8 +178,9 @@ production shape.  The JSON also records, per arm, the caching allocator's retri
 rounds (``memory_stats``), a cost no CUDA event attributes to a kernel.
 
 Output (rank 0, ``--out DIR``): ``bench_cake_fmha_kcp.<tag>.json`` (every row: configuration, plan, byte queries,
-per-arm statistics and round figures, paired ratios, per-op medians of ranks 0 and ``W - 1``, checks) and
-``bench_cake_fmha_kcp.<tag>.SUMMARY.txt`` (a short table per row).  Recorded: the mode, torch, CUDA, cuDNN, NCCL,
+per-arm statistics and round figures, paired ratios, the other arms' speedups over ``kcp`` and, with ``kcp_heads``,
+over ``kcp_heads``, per-op medians of ranks 0 and ``W - 1``, checks) and ``bench_cake_fmha_kcp.<tag>.SUMMARY.txt`` (a
+short table per row).  Recorded: the mode, torch, CUDA, cuDNN, NCCL,
 Python and the package versions, the GPU, driver, power limit and clocks (``nvidia-smi``), every rank's host, the
 Slurm ids, ``PYTORCH_CUDA_ALLOC_CONF``, ``CUBLAS_WORKSPACE_CONFIG``, the ``NCCL_*`` settings, and the environment
 variables ``CAKE_BENCH_GIT_HEAD`` and ``CAKE_BENCH_IMAGE`` (the source head and the container image, set by the
@@ -170,6 +199,8 @@ Official numbers: whole nodes, one process per GPU, no other work on the nodes. 
     torchrun --nproc_per_node 4 benchmarks/bench_cake_fmha_kcp.py --mode det --out results --check
     srun --ntasks-per-node 4 --gpu-bind=none python benchmarks/bench_cake_fmha_kcp.py --rdzv-dir "$SHARED/rdzv" \\
         --out "$SHARED/results" --layouts contiguous zigzag --kv-backward keep regather --check
+    torchrun --nproc_per_node 4 benchmarks/bench_cake_fmha_kcp.py --arms sync kcp kcp_heads kcp_heads_det \\
+        --layouts zigzag --k-dtype bf16 --sota te_a2a --out results --check
 """
 
 from __future__ import annotations
@@ -219,7 +250,7 @@ DET_CUBLAS_WORKSPACE_CONFIG = ":4096:8"
 HOST = socket.gethostname()
 BF16, FP32, FP64 = torch.bfloat16, torch.float32, torch.float64
 ROPE_BASE = 10000.0
-# arm -> (creation order, overlap, form); kcp_det: the det module on nondet rows
+# arm -> (creation order, overlap, form); kcp_det: the det module on nondet rows; kcp_heads*: the head split
 CAKE_ARMS = {
     "kcp": ("figure", True, "autograd"),
     "kcp_explicit": ("figure", True, "explicit"),
@@ -227,7 +258,19 @@ CAKE_ARMS = {
     "async_naive": ("figure", False, "autograd"),
     "nocomm": ("today", False, "autograd"),
     "kcp_det": ("figure", True, "autograd"),
+    "kcp_heads": ("figure", True, "autograd"),
+    "kcp_heads_det": ("figure", True, "autograd"),
+    "kcp_heads_g2": ("figure", True, "autograd"),
+    "kcp_heads_g4": ("figure", True, "autograd"),
 }
+# the head-split arms (split="heads", not in the default arm set) -> their head groups (the private head_groups knob)
+HEADS_ARMS = {"kcp_heads": 1, "kcp_heads_det": 1, "kcp_heads_g2": 2, "kcp_heads_g4": 4}
+# the arms of the det module on --mode nondet rows (not arms of --mode det)
+OTHER_MODULE_ARMS = ("kcp_det", "kcp_heads_det")
+# the arms with the forward, dq and dk / dv judges (a miss fails the run)
+JUDGED_ARMS = ("kcp", "kcp_det", *HEADS_ARMS)
+# the attn_forward of every Cake arm (none is a Cake kernel)
+ATTN_FORWARDS = ("cudnn", "flash", "fa4")
 TE_COMM = {
     "te_p2p": "p2p",
     "te_all_gather": "all_gather",
@@ -251,8 +294,25 @@ SOTA_ALL = tuple(a for a in SOTA_ARMS if TE_BACKEND.get(a) != "flash_attn_4")
 OPS = ("fwd", "bwd", "step", "ckpt")
 STEP_OPS = ("fwd", "bwd", "step")
 CKPT_OPS = ("ckpt", "ckpt_fwd", "ckpt_bwd")
-# the check runs the reference arm first, then its A/A repeat, then the other arms, then kcp_det's A/A pair
-CHECK_ORDER = ("sync", "sync", "kcp", "kcp_explicit", "async_naive", "kcp_det", "kcp_det")
+# the check runs the reference arm first, then its A/A repeat, then the other arms, then kcp_det's A/A pair, then each
+# head-split arm's A/A pair (the first step of each is its own reference)
+CHECK_ORDER = (
+    "sync",
+    "sync",
+    "kcp",
+    "kcp_explicit",
+    "async_naive",
+    "kcp_det",
+    "kcp_det",
+    "kcp_heads",
+    "kcp_heads",
+    "kcp_heads_g2",
+    "kcp_heads_g2",
+    "kcp_heads_g4",
+    "kcp_heads_g4",
+    "kcp_heads_det",
+    "kcp_heads_det",
+)
 # compared bit for bit with the first step of the arm's module (recorded; a det step also has a verdict)
 BITS_COMPARED = ("y", "out", "lse", "dk", "dv", "dWk", "dWv", "dWo", "dWg")
 # not expected to repeat in the non-deterministic module (dq tiles in arrival order): their differences are not noted
@@ -486,6 +546,30 @@ def _flash_forward(q, k, v, *, causal, softmax_scale):
         qh, kh, vh, 0.0, causal, False, scale=softmax_scale
     )
     return result[0].transpose(1, 2), result[1].reshape(q.shape[0], q.shape[2], q.shape[1])
+
+
+def _fa4_forward(fwd, q, k, v, *, causal, softmax_scale):
+    """An ``attn_forward`` on FlashAttention-4's private forward ``fwd`` (``flash_attn.cute.interface._flash_attn_fwd``,
+    not a Cake kernel): ``out`` ``[B, Sq, H, D]``, ``lse`` FP32 ``[B, H, Sq]`` taken as the natural log the routes need
+    (``--check`` judges it); its causal mask is bottom-right, which equals top-left on the square causal calls the
+    routes make."""
+    out, lse = fwd(q, k, v, softmax_scale=softmax_scale, causal=causal, return_lse=True)[:2]
+    return out, lse
+
+
+def _attn_forward(route: Route, name: str) -> Callable[..., Any]:
+    """The ``attn_forward`` of every Cake arm of a row (``--attn-forward``): ``cudnn`` the module's cuDNN helper (the
+    two modules' helpers are the same PyTorch op), ``flash`` :func:`_flash_forward`, ``fa4`` :func:`_fa4_forward`
+    (``Unsupported`` when FlashAttention-4 does not import)."""
+    if name == "cudnn":
+        return route.torch_cudnn_forward
+    if name == "flash":
+        return _flash_forward
+    try:
+        fwd = importlib.import_module("flash_attn.cute.interface")._flash_attn_fwd
+    except Exception as exc:  # noqa: BLE001 -- the row is unsupported, with the reason
+        raise Unsupported(f"--attn-forward fa4: flash_attn.cute.interface: {type(exc).__name__}: {exc}"[:500]) from exc
+    return functools.partial(_fa4_forward, fwd)
 
 
 def _store(cap: dict[str, Any], name: str, grad: torch.Tensor) -> None:
@@ -965,20 +1049,53 @@ class RowRunner:
             self.R = _emulated_rows(rt.world, self.T, args.emulate_world)
         else:
             self.R = self.T
-        # the mode's module serves every Cake arm but kcp_det (the det module on nondet rows)
+        # the mode's module serves every Cake arm but kcp_det and kcp_heads_det (the det module on nondet rows)
         self.route, self.det_route = ROUTES[args.mode], ROUTES["det"]
-        # one forward callable for every Cake arm (the two modules' cuDNN helpers are the same PyTorch op)
-        self.attn_forward = self.route.torch_cudnn_forward if args.attn_forward == "cudnn" else _flash_forward
-        self.ctx_on = self._context(self.route, True)
-        self.ctx_off = self._context(self.route, False)
-        self.ctx_det = self._context(self.det_route, True) if "kcp_det" in args.arms else None
+        # one forward callable for every Cake arm
+        self.attn_forward = _attn_forward(self.route, args.attn_forward)
+        heads = [a for a in args.arms if a in HEADS_ARMS]
+        # the requested Cake arms this row does not run, with the reason (only with a head-split arm requested: the
+        # arms of a split whose contexts do not build, and head-split arms another row measures)
+        self.unsupported: dict[str, str] = {}
+        self.ctx_on = self.ctx_off = self.ctx_det = None
+        if any(a not in HEADS_ARMS for a in args.arms):  # the keys split's contexts
+            try:
+                self.ctx_on = self._context(self.route, True)
+                self.ctx_off = self._context(self.route, False)
+                self.ctx_det = self._context(self.det_route, True) if "kcp_det" in args.arms else None
+            except ValueError as exc:
+                if not heads:  # the row is skipped, as without the head split
+                    raise
+                self.ctx_on = self.ctx_off = self.ctx_det = None
+                reason = f"unsupported: ValueError: {exc}"[:600]
+                self.unsupported.update({a: reason for a in args.arms if a not in HEADS_ARMS})
         self.ctx_dbg: Any = None
+        self.heads_ctx: dict[str, Any] = {}
+        self.heads_dbg: Any = None
+        for arm in heads:
+            if self.emulated:
+                self.unsupported[arm] = "unsupported: emulation is a plan override of the keys split"
+            elif cfg["heads_row"] != cfg["id"]:
+                self.unsupported[arm] = (
+                    "not measured: the head split ignores --pieces, --kv-backward and --dkv-reduce; "
+                    f"row {cfg['heads_row']} measures it"
+                )
+            else:
+                try:
+                    self.heads_ctx[arm] = self._heads_context(self.arm_route(arm), HEADS_ARMS[arm])
+                except ValueError as exc:  # heads not a multiple of W, or heads per rank of the head groups
+                    self.unsupported[arm] = f"unsupported: ValueError: {exc}"[:600]
+        if self.ctx_on is None and not self.heads_ctx:
+            raise Unsupported("; ".join(f"{a}: {reason}" for a, reason in self.unsupported.items()))
         dev = rt.device
         if self.emulated:
             e = args.emulate_world
             self.positions = torch.arange((e - 1) * self.T, e * self.T, device=dev)
-        else:
+        elif self.ctx_on is not None:
             self.positions = self.route.local_positions(self.ctx_on)
+        else:  # no keys-split context: a head-split one (the same positions)
+            arm, ctx = next(iter(self.heads_ctx.items()))
+            self.positions = self.arm_route(arm).local_positions(ctx)
         self.cos, self.sin = _rope_tables(self.positions, self.D)
         self.data = LayerData(self.H, self.D, self.T, self.gate, args.seed, rt.rank, dev)
         self.k_fp32 = args.k_dtype == "fp32"
@@ -1026,24 +1143,66 @@ class RowRunner:
             _emulate_plan(ctx, self.T)
         return ctx
 
+    def _heads_context(self, route: Route, groups: int, debug_order: bool = False) -> Any:
+        """A head-split context of ``route``: ``split="heads"``, ``kv_backward="keep"``, ``overlap=True``, ``groups``
+        head groups (the private ``head_groups`` knob, passed above 1); ``pieces``, ``dkv_reduce``, ``rs_inflight``
+        and ``regather_depth`` are left at the defaults, the only values the split takes."""
+        knobs: dict[str, Any] = {"marks": self.rt.marks}
+        if groups > 1:
+            knobs["head_groups"] = groups
+        return route.build_context(
+            self.rt.cp_group,
+            self.rt.rank,
+            self.rt.device,
+            tokens_per_rank=self.T,
+            heads=self.H,
+            head_dim=self.D,
+            layout=self.layout,
+            causal=self.causal,
+            split="heads",
+            kv_backward="keep",
+            overlap=True,
+            debug_order=debug_order,
+            _kcp_test_knobs=knobs,
+        )
+
     def plan(self) -> dict[str, Any]:
         ctx, route = self.ctx_on, self.route
-        found = {
-            "module": route.facade,
-            "pieces": route.pieces(ctx),
-            "piece_rows": ctx.piece_rows,
-            "rows_sent_per_rank": self.R,
-            "calls": [tuple(c) for c in ctx.calls],
-            "diagonals": [tuple(d) for d in ctx.diagonals],
-            "workspace_bytes": route.workspace_bytes(ctx),
-            "comm_bytes": route.comm_bytes(ctx),
-        }
+        if ctx is None:  # no keys-split context (its arms are unsupported): no piece plan
+            found: dict[str, Any] = {
+                "module": route.facade,
+                "pieces": None,
+                "piece_rows": None,
+                "rows_sent_per_rank": self.R,
+            }
+        else:
+            found = {
+                "module": route.facade,
+                "pieces": route.pieces(ctx),
+                "piece_rows": ctx.piece_rows,
+                "rows_sent_per_rank": self.R,
+                "calls": [tuple(c) for c in ctx.calls],
+                "diagonals": [tuple(d) for d in ctx.diagonals],
+                "workspace_bytes": route.workspace_bytes(ctx),
+                "comm_bytes": route.comm_bytes(ctx),
+            }
         if self.ctx_det is not None:  # kcp_det: the det module's byte queries (the all-to-all)
             found["kcp_det"] = {
                 "module": self.det_route.facade,
                 "pieces": self.det_route.pieces(self.ctx_det),
                 "workspace_bytes": self.det_route.workspace_bytes(self.ctx_det),
                 "comm_bytes": self.det_route.comm_bytes(self.ctx_det),
+            }
+        for arm, heads_ctx in self.heads_ctx.items():  # a head-split arm: its module's byte queries (all-to-alls)
+            heads_route = self.arm_route(arm)
+            found[arm] = {
+                "module": heads_route.facade,
+                "split": heads_ctx.split,
+                "heads_per_rank": heads_ctx.heads_local,
+                "head_groups": heads_ctx.head_groups,
+                "pieces": heads_route.pieces(heads_ctx),
+                "workspace_bytes": heads_route.workspace_bytes(heads_ctx),
+                "comm_bytes": heads_route.comm_bytes(heads_ctx),
             }
         return found
 
@@ -1055,9 +1214,11 @@ class RowRunner:
         return t if fill is None else torch.cat((t, fill), 1)
 
     def arm_route(self, arm: str) -> Route:
-        return self.det_route if arm == "kcp_det" else self.route
+        return self.det_route if arm in OTHER_MODULE_ARMS else self.route
 
     def arm_ctx(self, arm: str) -> Any:
+        if arm in HEADS_ARMS:
+            return self.heads_ctx[arm]
         if arm == "kcp_det":
             return self.ctx_det
         return self.ctx_on if CAKE_ARMS[arm][1] else self.ctx_off
@@ -1715,9 +1876,10 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
         "order": None,
     }
     order = [a for a in CHECK_ORDER if a in arms]
-    # per module (facade name): the label, outputs and route inputs of its first checked step, the reference of its
-    # other steps; no step is compared with the other module's
-    refs: dict[str, tuple[str, dict[str, torch.Tensor], dict[str, torch.Tensor]]] = {}
+    # per module and split (facade name, and a head-split arm's head groups, 0 for the keys split): the label, outputs
+    # and route inputs of its first checked step, the reference of its other steps; no step is compared with the other
+    # module's, and a head-split arm's only with its own A/A repeat
+    refs: dict[tuple[str, int], tuple[str, dict[str, torch.Tensor], dict[str, torch.Tensor]]] = {}
     route_fwd: dict[str, Any] = {}
     for i, arm in enumerate(order):
         route = row.arm_route(arm)
@@ -1728,6 +1890,10 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
             if row.ctx_dbg is None:
                 row.ctx_dbg = row._context(row.route, True, debug_order=True)
             ctx = row.ctx_dbg
+        elif arm == "kcp_heads":  # both steps of its A/A pair on one debug_order context
+            if row.heads_dbg is None:
+                row.heads_dbg = row._heads_context(row.route, HEADS_ARMS[arm], debug_order=True)
+            ctx = row.heads_dbg
         with _det_mode(det) as caught:
             outs, fwd = row.check_step(arm, ctx)
         if det:
@@ -1743,17 +1909,18 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
         if bad:
             mine["nonfinite"][label] = bad
             mine["fails"].append(f"check {label}: non-finite {bad}")
-        if arm == "kcp":
-            reports = row.ctx_dbg.order_reports
+        if arm in ("kcp", "kcp_heads"):
+            reports = ctx.order_reports
             late = list(reports[-1]) if reports else None
-            mine["order"] = {"late_query_path_nodes": late, "ok": late == []}
-        if arm in ("kcp", "kcp_det") and arm not in route_fwd:
+            mine["order" if arm == "kcp" else "order_kcp_heads"] = {"late_query_path_nodes": late, "ok": late == []}
+        if arm in JUDGED_ARMS and arm not in route_fwd:
             route_fwd[arm] = fwd
         inputs = {name: fwd[name] for name in ROUTE_INPUTS if fwd.get(name) is not None}
-        if route.facade not in refs:
-            refs[route.facade] = (label, outs, inputs)
+        ref_key = (route.facade, HEADS_ARMS.get(arm, 0))
+        if ref_key not in refs:
+            refs[ref_key] = (label, outs, inputs)
             continue
-        ref_label, ref_outs, ref_inputs = refs[route.facade]
+        ref_label, ref_outs, ref_inputs = refs[ref_key]
         tab = _compare(ref_outs, outs)
         mine["bits"][label] = tab
         mine["bits_reference"][label] = ref_label
@@ -1766,22 +1933,26 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
     refs.clear()
     # the non-deterministic module: recorded only (no output carries a bit constraint; the judges below are the
     # accuracy verdict); a key that differs from sync but repeats in the A/A pair is noted as a schedule effect.  The
-    # det module's steps have their verdicts above
+    # det module's steps have their verdicts above.  A head-split arm's step is compared with its own first step only
+    # (its A/A repeat): a difference is noted as run to run
     aa = mine["bits"].get("sync#1", {})
     for key, tab in mine["bits"].items():
         if key in mine["det_run_to_run"]:
             continue
+        heads_ref = mine["bits_reference"][key] if key.split("#")[0] in HEADS_ARMS else None
         for k, v in tab.items():
             if v["bitwise"] or k in NONDET_KEYS:
                 continue
-            if key == "sync#1":
+            if heads_ref is not None:
+                mine["notes"].append(f"check {key}: {k} differs from {heads_ref} (its A/A repeat: run to run)")
+            elif key == "sync#1":
                 mine["notes"].append(f"A/A differs in {k} (run to run, not a schedule effect)")
             elif aa.get(k, {}).get("bitwise", False):
                 mine["notes"].append(f"check {key}: {k} differs from sync but is bitwise in the A/A repeat")
             else:
                 mine["notes"].append(f"check {key}: {k} differs from sync (also in the A/A repeat)")
     judges: dict[str, Any] = {}
-    for arm in ("kcp", "kcp_det"):
+    for arm in JUDGED_ARMS:
         fwd = route_fwd.pop(arm, None)
         if fwd is not None:
             judges.update(row.judge(arm, fwd, row.positions, row.emulated, dq=True))
@@ -1821,7 +1992,11 @@ def run_check(row: RowRunner, arms: list[str]) -> dict[str, Any]:
         "nondet_keys": list(NONDET_KEYS),
         "det_route_keys": list(DET_ROUTE_KEYS),
     }
-    for judged in ("kcp", "kcp_dq", "kcp_dkv", "kcp_det", "kcp_det_dq", "kcp_det_dkv"):
+    if any("order_kcp_heads" in e for e in every):  # kcp_heads's debug_order report, in the same verdict
+        heads_order = [e.get("order_kcp_heads") for e in every]
+        report["order_kcp_heads"] = {r: o for r, o in enumerate(heads_order) if o and not o["ok"]}
+        report["order_ok"] = report["order_ok"] and all(o is None or o["ok"] for o in heads_order)
+    for judged in (f"{arm}{part}" for arm in JUDGED_ARMS for part in ("", "_dq", "_dkv")):
         for name, verdict in report["judge"].get(judged, {}).items():
             if not verdict["meets_tier"]:
                 report["fails"].append(f"judge {judged}: {name} misses the BF16 naive tier")
@@ -1846,6 +2021,13 @@ def _arm_info(arm: str, row: RowRunner) -> dict[str, Any]:
         "attn_forward": row.rt.args.attn_forward,
         "collectives": "none: no-op Works (diagnostic lower bound)" if arm == "nocomm" else "engine (NCCL)",
     }
+    if arm in HEADS_ARMS:  # the head split: all-to-alls, no dK / dV reduction (dkv_reduce None)
+        info.update(
+            split=ctx.split,
+            kv_backward=ctx.kv_backward,
+            heads_per_rank=ctx.heads_local,
+            head_groups=ctx.head_groups,
+        )
     return info
 
 
@@ -1967,14 +2149,22 @@ def _aggregate(every: list[dict[str, Any]], arms: list[str], last: int) -> dict[
                     vs_min[op] = _stats([figures[i] / min(sync[base_op][i], naive[base_op][i]) for i in range(n)])
         entry["paired_vs_sync"] = vs_sync
         entry["paired_vs_min_sync_async_naive"] = vs_min
-    kcp = table.get("kcp", {}).get("ms", {})
+    found = {"arms": table, "speedup_baseline_over_kcp": _speedups(table, "kcp")}
+    if "kcp_heads" in table:
+        found["speedup_baseline_over_kcp_heads"] = _speedups(table, "kcp_heads")
+    return found
+
+
+def _speedups(table: dict[str, Any], arm: str) -> dict[str, dict[str, float]]:
+    """Per other arm (``"<base>/<arm>"``) and op: its median over ``arm``'s (above 1: ``arm`` faster)."""
+    ref = table.get(arm, {}).get("ms", {})
     speedups: dict[str, Any] = {}
-    for base in [a for a in table if a != "kcp"]:
+    for base in [a for a in table if a != arm]:
         ms = table[base]["ms"]
-        speedups[f"{base}/kcp"] = {
-            op: ms[op]["median"] / kcp[op]["median"] for op in OPS if op in ms and op in kcp and kcp[op]["median"] > 0
+        speedups[f"{base}/{arm}"] = {
+            op: ms[op]["median"] / ref[op]["median"] for op in OPS if op in ms and op in ref and ref[op]["median"] > 0
         }
-    return {"arms": table, "speedup_baseline_over_kcp": speedups}
+    return speedups
 
 
 def _fmt(s: Optional[dict[str, float]], digits: int = 2) -> str:
@@ -1993,7 +2183,11 @@ def _summary_lines(row: dict[str, Any], world: int) -> list[str]:
             if row.get("emulated")
             else ""
         )
-        + f"  P={row['plan']['pieces']} (piece rows {row['plan']['piece_rows']})"
+        + (
+            f"  P={row['plan']['pieces']} (piece rows {row['plan']['piece_rows']})"
+            if row["plan"]["pieces"] is not None
+            else "  no keys-split context"
+        )
     )
     lines = [head]
     for arm, reason in row.get("unsupported", {}).items():
@@ -2031,8 +2225,10 @@ def _summary_lines(row: dict[str, Any], world: int) -> list[str]:
                 lines.append(f"  paired /sync {arm}: " + " ".join(f"{op} {_fmt(s, 4)}" for op, s in paired.items()))
         for base, ops in row["timing"]["speedup_baseline_over_kcp"].items():
             lines.append(f"  speedup {base}: " + " ".join(f"{op} {v:.4f}" for op, v in ops.items()))
+        for base, ops in row["timing"].get("speedup_baseline_over_kcp_heads", {}).items():
+            lines.append(f"  speedup {base}: " + " ".join(f"{op} {v:.4f}" for op, v in ops.items()))
         last = world - 1
-        for arm in [a for a in ("kcp", "kcp_explicit", "sync", "kcp_det") if a in table]:
+        for arm in [a for a in ("kcp", "kcp_explicit", "sync", "kcp_det", *HEADS_ARMS) if a in table]:
             for rank in sorted({last, 0}, reverse=True):
                 ops = table[arm].get(f"ops_rank{rank}", {})
                 if ops:
@@ -2105,7 +2301,8 @@ def run_row(cfg: dict[str, Any], rt: Runtime) -> tuple[dict[str, Any], int]:
     row = holder.pop("row")
     plan = row.plan()
     record.update(emulated=row.emulated, rows_sent_per_rank=row.R)
-    arms = list(args.arms)
+    record["unsupported"].update(row.unsupported)
+    arms = [a for a in args.arms if a not in row.unsupported]
     arms += _setup_sota(row, record["unsupported"])
     record["arms"] = {a: _arm_info(a, row) for a in arms}
     fails = 0
@@ -2183,6 +2380,10 @@ def run_row(cfg: dict[str, Any], rt: Runtime) -> tuple[dict[str, Any], int]:
 
 def _rows(args: argparse.Namespace) -> list[dict[str, Any]]:
     rows = []
+    # with a head-split arm: per shape, layout and mask the row that measures the head-split arms (the first; they
+    # ignore --pieces, --kv-backward and --dkv-reduce)
+    split_heads = any(a in HEADS_ARMS for a in args.arms)
+    heads_rows: dict[tuple[str, str, int], str] = {}
     for shape, layout, causal, pieces, kv_backward, dkv_reduce in itertools.product(
         args.shapes,
         args.layouts,
@@ -2212,6 +2413,8 @@ def _rows(args: argparse.Namespace) -> list[dict[str, Any]]:
             + (f"-emu{args.emulate_world}" if args.emulate_world else "")
             + ("-det" if args.mode == "det" else "")
         )
+        if split_heads:
+            cfg["heads_row"] = heads_rows.setdefault((shape, layout, causal), cfg["id"])
         rows.append(cfg)
     return rows
 
@@ -2298,13 +2501,19 @@ def main() -> int:
         help="dtype of k given to the start",
     )
     parser.add_argument("--gate", type=int, default=1, choices=(0, 1))
-    parser.add_argument("--attn-forward", default="cudnn", choices=("cudnn", "flash"))
+    parser.add_argument(
+        "--attn-forward",
+        default="cudnn",
+        choices=ATTN_FORWARDS,
+        help="the forward of every Cake arm, none a Cake kernel: PyTorch's private cuDNN op, its private "
+        "FlashAttention-2 op, or FlashAttention-4's private forward (flash_attn.cute)",
+    )
     parser.add_argument(
         "--arms",
         nargs="+",
         default=None,
         choices=list(CAKE_ARMS),
-        help="default: every Cake arm of the mode (kcp_det on nondet rows only)",
+        help="default: every Cake arm of the mode but the head-split ones (kcp_det on nondet rows only)",
     )
     parser.add_argument(
         "--sota",
@@ -2375,10 +2584,12 @@ def main() -> int:
             "the reduce-scatter is --mode nondet's"
         )
     if args.arms is None:
-        args.arms = [a for a in CAKE_ARMS if args.mode == "nondet" or a != "kcp_det"]
-    if args.mode == "det" and "kcp_det" in args.arms:
-        parser.error("--mode det: every Cake arm is the det module already; kcp_det is an arm of --mode nondet rows")
-    if args.mode == "det" or "kcp_det" in args.arms:  # before CUDA starts: cuBLAS reads it when it initializes
+        args.arms = [a for a in CAKE_ARMS if a not in HEADS_ARMS and (args.mode == "nondet" or a != "kcp_det")]
+    for arm in OTHER_MODULE_ARMS:
+        if args.mode == "det" and arm in args.arms:
+            parser.error(f"--mode det: every Cake arm is the det module already; {arm} is an arm of --mode nondet rows")
+    other_module = any(a in OTHER_MODULE_ARMS for a in args.arms)
+    if args.mode == "det" or other_module:  # before CUDA starts: cuBLAS reads it when it initializes
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", DET_CUBLAS_WORKSPACE_CONFIG)
     if "all" in args.sota:
         args.sota = [a for a in args.sota if a != "all"] + list(SOTA_ALL)
@@ -2422,9 +2633,7 @@ def main() -> int:
             "bench": "bench_cake_fmha_kcp",
             "tag": tag,
             "mode": args.mode,
-            "modules": sorted(
-                {ROUTES[args.mode].facade} | ({ROUTES["det"].facade} if "kcp_det" in args.arms else set())
-            ),
+            "modules": sorted({ROUTES[args.mode].facade} | ({ROUTES["det"].facade} if other_module else set())),
             "start": _utc(),
             "world": world,
             "env": env,
@@ -2443,7 +2652,8 @@ def main() -> int:
                 "paired": "per-round ratio of an arm's figure to sync's and to min(sync, async_naive)",
                 "speedup": "baseline median / kcp median (above 1: kcp faster)",
                 "forward": f"attn_forward {args.attn_forward} (not a Cake kernel); cuDNN "
-                f"{torch.backends.cudnn.version()}",
+                f"{torch.backends.cudnn.version()}"
+                + (f"; flash-attn-4 {_version('flash-attn-4')}" if args.attn_forward == "fa4" else ""),
                 "deterministic": "timed samples with torch's deterministic mode off; det arms' check steps under "
                 "use_deterministic_algorithms(True, warn_only=True); CUBLAS_WORKSPACE_CONFIG "
                 f"{os.environ.get('CUBLAS_WORKSPACE_CONFIG')} for every arm of the run",
@@ -2451,6 +2661,8 @@ def main() -> int:
             "rows": [],
             "fails": [],
         }
+        if "kcp_heads" in args.arms:
+            rt.doc["protocol"]["speedup_heads"] = "baseline median / kcp_heads median (above 1: kcp_heads faster)"
         rt.summary = [
             f"bench_cake_fmha_kcp {tag} {_utc()} mode {args.mode}  W={world} nodes={len(set(hosts))} "
             f"gpu={env['gpu']} ({env['arch']}) "

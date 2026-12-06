@@ -27,12 +27,18 @@ its traceback, with ``torch.save``; :func:`spawn` returns every rank's result an
 its process group (the other ranks may wait in a collective it never joins), and ``torch.multiprocessing`` then stops
 the others.
 
+A case names its split by ``"split"`` (``"keys"`` when absent; ``"heads"`` is the head split) and the head split's
+private head groups by ``"G"`` (``_kcp_test_knobs["head_groups"]``, given only when the case has it); a case without
+``"kv_backward"`` takes the facade's default (``"regather"`` for the key split, ``"keep"`` for the head split).
+
 Workers:
 
 * ``"engine"`` (gloo): the cases of ``test_cake_fmha_<mode>_train_kcp_engine.py``, the host alert case of the nondet
   ``..._bits.py`` and the host deterministic-algorithms case of the det ``..._bits.py``, with the exact fake steps of
-  ``cake_fmha_kcp_fake.py``; each case returns its rank's outputs, the collectives it issued, the fake calls, the
-  warnings, the backward node order and the spied gradients.
+  ``cake_fmha_kcp_fake.py``; each case returns its rank's outputs, the collectives it issued (a head-split case also
+  the engine's marks and the waits among them), the fake calls, the warnings, the backward node order and the spied
+  gradients.  A head-split case is ``{"unsupported": reason}`` when gloo cannot run its FP32 all-to-all (probed only
+  when the batch holds one).
 * ``"naive"`` (NCCL): the 32-draw judge of ``..._naive.py``.  Every rank draws the whole sequence on the host from the
   draw's seed, runs one training step of its tokens (``attn_forward`` = the route's PyTorch cuDNN helper, the
   single-rank backward of the mode), and rank 0 judges the whole ``out``, ``lse``, ``dq``, ``dk``, ``dv`` against the
@@ -41,13 +47,14 @@ Workers:
   (``cake_fmha_naive.backward_outputs``) on the route's own ``out`` and ``lse``.  Rank 0 also records, without a
   verdict, the plain single-GPU route on the whole sequence (the cuDNN helper, then the mode's single-rank backward)
   against its own oracle, and the ratio.
-* ``"order"`` (NCCL): the backward node order of one layer with real projections, CUDA events at the reduction issue,
-  the query path's prehooks and the start node (recorded), whether the last piece's reductions were still running
-  when the query path's GEMM node started (recorded), and the device memory after the forward with ``"regather"``
-  and ``"keep"``.
+* ``"order"`` (NCCL): the backward node order of one layer with real projections, CUDA events at the reduction issue
+  (the head split: the ``dK`` / ``dV`` all-to-all issue), the query path's prehooks and the start node (recorded),
+  whether the last piece's reductions were still running when the query path's GEMM node started (recorded), and the
+  device memory after the forward with ``"regather"`` and ``"keep"`` (the head split: both layouts).
 * ``"alert"`` (NCCL, nondet): ``torch.use_deterministic_algorithms`` on the real backward.
 * ``"bits"`` (NCCL, det): run-to-run bits of every output, and the documented invariances, under
-  ``torch.use_deterministic_algorithms(True)``, with the errors and warnings and the outputs' SHA-256 of every run.
+  ``torch.use_deterministic_algorithms(True)``, with the errors and warnings and the outputs' SHA-256 of every run;
+  for a head-split case also rank 0's comparison of the outputs with the single-rank calls on each head group.
 * ``"refusals"`` (NCCL): CUDA-graph capture, and a stream other than the start's (attention entries), the forward's
   (explicit backward start) or the backward start's (explicit finish).
 """
@@ -304,9 +311,28 @@ def _nbytes(t: torch.Tensor) -> int:
     return int(t.numel() * t.element_size())
 
 
+class _LoggedWork:
+    """A collective's Work whose wait is recorded in ``log.waited``: ``(i, m)``, ``i`` the collective's index in
+    ``log.records``, ``m`` the marks recorded before the wait."""
+
+    def __init__(self, work: Any, log: CollectiveLog, index: int) -> None:
+        self._work = work
+        self._log = log
+        self._index = index
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._work, name)
+
+    def wait(self, *args: Any, **kwargs: Any) -> Any:
+        self._log.waited.append((self._index, len(self._log.marks)))
+        return self._work.wait(*args, **kwargs)
+
+
 class CollectiveLog:
     """Records every all-gather, reduce-scatter and all-to-all the engine issues (it calls them through the
-    ``torch.distributed`` module): per call the phase set by the caller, the kind and the payload bytes."""
+    ``torch.distributed`` module): per call the phase set by the caller, the kind and the payload bytes.  With
+    :meth:`mark` as the context's ``marks`` knob, also the engine's marks in ``marks``: ``(name, n)``, ``n`` the
+    collectives recorded before the mark; with ``waits``, also each Work's wait in ``waited`` (:class:`_LoggedWork`)."""
 
     NAMES = {
         "all_gather_into_tensor": "all_gather",
@@ -314,10 +340,16 @@ class CollectiveLog:
         "all_to_all_single": "all_to_all",
     }
 
-    def __init__(self) -> None:
+    def __init__(self, waits: bool = False) -> None:
         self.records: list[dict[str, Any]] = []
+        self.marks: list[tuple[str, int]] = []
+        self.waited: list[tuple[int, int]] = []
         self.phase = "setup"
+        self._waits = waits
         self._saved: dict[str, Callable[..., Any]] = {}
+
+    def mark(self, name: str) -> None:
+        self.marks.append((name, len(self.records)))
 
     def install(self) -> None:
         for name in self.NAMES:
@@ -346,8 +378,10 @@ class CollectiveLog:
                 in_splits = args[3] if len(args) > 3 else kwargs.get("input_split_sizes")
                 record["out_splits"] = [int(n) for n in out_splits]
                 record["in_splits"] = [int(n) for n in in_splits]
+            index = len(self.records)
             self.records.append(record)
-            return original(*args, **kwargs)
+            work = original(*args, **kwargs)
+            return _LoggedWork(work, self, index) if self._waits and work is not None else work
 
         return recorded
 
@@ -376,10 +410,41 @@ def _gloo_probe(world: int) -> str | None:
     return None
 
 
+def _gloo_heads_probe(world: int) -> str | None:
+    """Why this PyTorch's gloo backend cannot run the head split's FP32 all-to-all (its ``lse`` exchange), or None.
+    Probed only for a batch with head-split cases, so a failure here leaves the key split's cases running."""
+    try:
+        send = torch.full((2 * world,), 3.0, dtype=torch.float32)
+        recv = torch.empty(2 * world, dtype=torch.float32)
+        dist.all_to_all_single(recv, send, [2] * world, [2] * world, async_op=True).wait()
+    except (RuntimeError, ValueError, NotImplementedError, TypeError) as error:
+        return f"the gloo backend of this PyTorch cannot run the head split's FP32 all-to-all: {error}"
+    if not bool((recv == 3.0).all()):
+        return "the gloo backend of this PyTorch returned wrong values for the head split's FP32 all-to-all"
+    return None
+
+
+def _split(cfg: dict[str, Any]) -> str:
+    return cfg.get("split", "keys")
+
+
+def keeps(cfg: dict[str, Any]) -> bool:
+    """Whether a case's context keeps the gathered (or exchanged) keys and values: its ``kv_backward``, or the
+    facade's default for its split (``"regather"`` for ``"keys"``, ``"keep"`` for ``"heads"``)."""
+    default = "keep" if _split(cfg) == "heads" else "regather"
+    return (cfg.get("kv_backward") or default) == "keep"
+
+
+def _split_knobs(cfg: dict[str, Any]) -> dict[str, Any]:
+    """The private knob of a case's head groups (``"G"``), only when the case gives it."""
+    return {"head_groups": cfg["G"]} if cfg.get("G") is not None else {}
+
+
 def engine_context(route: Route, rank: int, cfg: dict[str, Any], device: Any = "cpu", **knobs: Any) -> Any:
     """The context of one engine case (``cfg``'s keys; the facade's defaults for the keys it omits) with the host
     knob and the fake backward."""
     test_knobs = {"allow_cpu": True, "attn_backward": fake.fake_attn_backward} if device == "cpu" else {}
+    test_knobs.update(_split_knobs(cfg))
     test_knobs.update(knobs)
     return route.build_context(
         dist.group.WORLD,
@@ -391,8 +456,9 @@ def engine_context(route: Route, rank: int, cfg: dict[str, Any], device: Any = "
         layout=cfg["layout"],
         batch=cfg.get("B", 1),
         causal=cfg.get("causal", True),
+        split=_split(cfg),
         pieces=cfg.get("P"),
-        kv_backward=cfg.get("kv_backward", "regather"),
+        kv_backward=cfg.get("kv_backward"),
         dkv_reduce=cfg.get("dkv_reduce", DEFAULT_REDUCE[route.mode]),
         rs_inflight=cfg.get("rs_inflight", 1),
         regather_depth=cfg.get("regather_depth", 2),
@@ -548,6 +614,60 @@ def _form_materialize(route, ctx, loc, cfg, log, loc2):
     return found
 
 
+def _form_strided(route, ctx, loc, cfg, log, loc2):
+    """The autograd step on operands with a caller's strides (no ``.contiguous()``): ``q`` and ``v`` slices of one
+    fused BF16 ``[B, T, 2, H, D]`` leaf, ``k`` the FP32 second half of the last dimension of a ``[B, T, H, 2 D]``
+    leaf (its first half zero); the gradients reach the leaves through the slices."""
+    batch, tokens, heads, head_dim = loc["q"].shape
+    fused = torch.stack((loc["q"], loc["v"].to(torch.bfloat16)), dim=2).requires_grad_(True)
+    wide = torch.zeros(batch, tokens, heads, 2 * head_dim, dtype=torch.float32)
+    wide[..., head_dim:] = loc["k"].float()
+    wide.requires_grad_(True)
+    q, v, k = fused[:, :, 0], fused[:, :, 1], wide[..., head_dim:]
+    log.phase = "forward"
+    handle = route.start(k, v, ctx)
+    out, lse = route.attention(
+        q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"), return_lse=True
+    )
+    log.phase = "backward"
+    d_fused, d_wide = torch.autograd.grad(out, (fused, wide), loc["dout"])
+    dq, dk, dv = d_fused[:, :, 0], d_wide[..., head_dim:], d_fused[:, :, 1]
+    return {
+        "outputs": {"out": out, "lse": lse, "dq": dq, "dk": dk, "dv": dv},
+        "contiguous": [t.is_contiguous() for t in (q, k, v)],
+        "unused_zero": bool((d_wide[..., :head_dim] == 0).all()),
+    }
+
+
+class _NoGradient(torch.autograd.Function):
+    """``y = x``, whose backward gives ``x`` no gradient: the node before it receives ``None``."""
+
+    @staticmethod
+    def forward(ctx, x):
+        return x.clone()
+
+    @staticmethod
+    def backward(ctx, grad):
+        return None
+
+
+def _form_dout_none(route, ctx, loc, cfg, log, loc2):
+    """A downstream Function returns no gradient for ``out``: the attention node's backward receives ``None`` (a
+    prehook records it) and runs on a zero ``dout``, on every rank alike; the gradients are those of a zero
+    ``dout``."""
+    q, k, v = _leaves(loc)
+    log.phase = "forward"
+    handle = route.start(k, v, ctx)
+    out, lse = route.attention(
+        q, handle, attn_forward=fake.fake_attn_forward, softmax_scale=cfg.get("scale"), return_lse=True
+    )
+    received: list[bool] = []
+    out.grad_fn.register_prehook(lambda grads: received.append(grads[0] is None))
+    log.phase = "backward"
+    dq, dk, dv = torch.autograd.grad(_NoGradient.apply(out), (q, k, v), loc["dout"])
+    return {"outputs": {"out": out, "lse": lse, "dq": dq, "dk": dk, "dv": dv}, "dout_none": received}
+
+
 def _form_alert(route, ctx, loc, cfg, log, loc2):
     """``torch.use_deterministic_algorithms(True)``: the autograd backward and the explicit ``backward_start`` raise
     before any collective of the backward; with ``warn_only=True`` one warning, then the same results."""
@@ -632,11 +752,16 @@ ENGINE_FORMS: dict[str, Callable[..., dict[str, Any]]] = {
     "materialize": _form_materialize,
     "alert": _form_alert,
     "deterministic": _form_deterministic,
+    "strided": _form_strided,
+    "dout_none": _form_dout_none,
 }
 
 
 def _engine_case(route: Route, rank: int, world: int, cfg: dict[str, Any]) -> dict:
-    ctx = engine_context(route, rank, cfg)
+    head_split = _split(cfg) == "heads"
+    # the head split's marks and waits place its exchanges (of equal sizes per phase) in the schedule
+    log = CollectiveLog(waits=head_split)
+    ctx = engine_context(route, rank, cfg, **({"marks": log.mark} if head_split else {}))
     pos = route.local_positions(ctx)
     batch, tokens, heads, head_dim = cfg.get("B", 1), cfg["T"], cfg["H"], cfg["D"]
     kv_dtype = getattr(torch, cfg.get("kv_dtype", "bfloat16"))
@@ -648,7 +773,6 @@ def _engine_case(route: Route, rank: int, world: int, cfg: dict[str, Any]) -> di
         loc2 = {name: x[:, pos].contiguous() for name, x in second.items()}
     route.engine._WARNED.clear()
     fake.CALLS.clear()
-    log = CollectiveLog()
     log.install()
     try:
         with warnings.catch_warnings(record=True) as caught:
@@ -660,6 +784,8 @@ def _engine_case(route: Route, rank: int, world: int, cfg: dict[str, Any]) -> di
     found.update(
         positions=pos,
         collectives=log.records,
+        marks=log.marks,
+        waited=log.waited,
         comm_bytes=route.comm_bytes(ctx),
         pieces=route.pieces(ctx),
         calls=list(fake.CALLS),
@@ -674,7 +800,15 @@ def _engine_worker(rank: int, world: int, payload: dict[str, Any], device: Any) 
     if reason is not None:
         return {"unsupported": reason}
     route = Route(_mode(payload))
-    return {"cases": {cfg["name"]: _engine_case(route, rank, world, cfg) for cfg in payload["configs"]}}
+    heads = any(_split(cfg) == "heads" for cfg in payload["configs"])
+    heads_reason = _gloo_heads_probe(world) if heads else None
+    cases: dict[str, Any] = {}
+    for cfg in payload["configs"]:
+        if heads_reason is not None and _split(cfg) == "heads":
+            cases[cfg["name"]] = {"unsupported": heads_reason}
+        else:
+            cases[cfg["name"]] = _engine_case(route, rank, world, cfg)
+    return {"cases": cases}
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -806,6 +940,7 @@ def _summarize(errors: dict) -> dict:
 
 def device_context(route: Route, rank: int, case: dict[str, Any], device: Any, **knobs: Any) -> Any:
     """The context of one device case (``case``'s keys; the facade's defaults for the keys it omits)."""
+    knobs = {**_split_knobs(case), **knobs}
     extra = {"_kcp_test_knobs": knobs} if knobs else {}
     return route.build_context(
         dist.group.WORLD,
@@ -817,8 +952,9 @@ def device_context(route: Route, rank: int, case: dict[str, Any], device: Any, *
         layout=case["layout"],
         batch=case.get("B", 1),
         causal=case.get("causal", True),
+        split=_split(case),
         pieces=case.get("P"),
-        kv_backward=case.get("kv_backward", "regather"),
+        kv_backward=case.get("kv_backward"),
         dkv_reduce=case.get("dkv_reduce", DEFAULT_REDUCE[route.mode]),
         rs_inflight=case.get("rs_inflight", 1),
         regather_depth=case.get("regather_depth", 2),
@@ -918,7 +1054,9 @@ def _order_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -
 def _order(route: Route, rank: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
     """One layer with real projections (``x @ W``): KV path, start, query path, attention.  The prehooks of the
     attention node, the query path's nodes, the start node and the KV path's nodes, and the route's marks, record the
-    host time and a CUDA event on the current stream; then the device memory after the forward per ``kv_backward``."""
+    host time and a CUDA event on the current stream; then the device memory after the forward per ``kv_backward``
+    (the head split: per layout).  The last issue before the query path is the last piece's reductions
+    (``"bwd_piece{P - 1}"``), or the head split's ``dK`` / ``dV`` all-to-alls (``"bwd_dkv_issue"``)."""
     forward = route.torch_cudnn_forward
     tokens, heads, head_dim, width = payload["T"], payload["H"], payload["D"], payload["d_model"]
     marks: list[tuple[str, int, Any]] = []
@@ -926,8 +1064,9 @@ def _order(route: Route, rank: int, payload: dict[str, Any], device: Any) -> dic
     def mark(name: str) -> None:
         marks.append((name, time.perf_counter_ns(), _event()))
 
-    case = {"T": tokens, "H": heads, "D": head_dim, "layout": payload["layout"], "P": payload["P"]}
+    case = {"T": tokens, "H": heads, "D": head_dim, "layout": payload["layout"], "P": payload.get("P")}
     case.update(dkv_reduce=payload.get("dkv_reduce", DEFAULT_REDUCE[route.mode]), debug_order=True)
+    case.update({key: payload[key] for key in ("split", "kv_backward", "G") if key in payload})
     ctx = device_context(route, rank, case, device, marks=mark)
     generator = torch.Generator().manual_seed(1234 + rank)
 
@@ -977,7 +1116,7 @@ def _order(route: Route, rank: int, payload: dict[str, Any], device: Any) -> dic
         key=lambda item: item[1],
     )
     events = {name: event for name, _, event in timeline}
-    issued = f"bwd_piece{route.pieces(ctx) - 1}"
+    issued = "bwd_dkv_issue" if _split(case) == "heads" else f"bwd_piece{route.pieces(ctx) - 1}"
     elapsed = {
         "issued_to_q_mm": events[issued].elapsed_time(events["q.mm"]),
         "q_mm_to_start": events["q.mm"].elapsed_time(events["start"]),
@@ -1003,8 +1142,10 @@ def _requested_bytes(device: Any) -> int:
 def _memory_after_forward(route: Route, rank: int, payload: dict[str, Any], device: Any) -> dict:
     """Per ``kv_backward``: the device bytes the forward leaves requested (start and attention on leaf operands, after
     a warm-up step), beside the byte query's ``saved`` (``"regather"``) or ``saved + gathered_forward``
-    (``"keep"``).  NCCL may release a gathered piece shortly after its wait, so the count is read again for up to
-    5 s while it is above the expected value."""
+    (``"keep"``).  The head split (``payload["split"] == "heads"``), per layout: ``saved`` (its exchanged ``q``,
+    ``k``, ``v`` and call outputs, in call order) plus the returned ``out`` the caller holds (``B T H D`` BF16; the
+    returned ``lse`` is dropped).  NCCL may release a gathered piece or an exchanged buffer shortly after its wait, so
+    the count is read again for up to 5 s while it is above the expected value."""
     forward = route.torch_cudnn_forward
     tokens, heads, head_dim = payload["T"], payload["H"], payload["D"]
     generator = torch.Generator().manual_seed(77 + rank)
@@ -1013,10 +1154,17 @@ def _memory_after_forward(route: Route, rank: int, payload: dict[str, Any], devi
         t = torch.randn(1, tokens, heads, head_dim, generator=generator).bfloat16().to(device)
         return t.requires_grad_(requires_grad)
 
+    heads_split = _split(payload) == "heads"
+    if heads_split:
+        variants = {layout: {"layout": layout, "split": "heads"} for layout in ("contiguous", "zigzag")}
+    else:
+        variants = {
+            mode: {"layout": "contiguous", "P": payload["memory_P"], "kv_backward": mode}
+            for mode in ("regather", "keep")
+        }
     found = {}
-    for mode in ("regather", "keep"):
-        case = {"T": tokens, "H": heads, "D": head_dim, "layout": "contiguous", "P": payload["memory_P"]}
-        case["kv_backward"] = mode
+    for mode, options in variants.items():
+        case = {"T": tokens, "H": heads, "D": head_dim, **options}
         ctx = device_context(route, rank, case, device)
         q, k, v, dout = leaf(), leaf(), leaf(), leaf(False)
         handle = route.start(k, v, ctx)
@@ -1034,7 +1182,10 @@ def _memory_after_forward(route: Route, rank: int, payload: dict[str, Any], devi
         out = route.attention(q, handle, attn_forward=forward)
         torch.cuda.synchronize(device)
         sizes = route.workspace_bytes(ctx)
-        expected = sizes["saved"] + (sizes["gathered_forward"] if mode == "keep" else 0)
+        if heads_split:
+            expected = sizes["saved"] + tokens * heads * head_dim * 2
+        else:
+            expected = sizes["saved"] + (sizes["gathered_forward"] if mode == "keep" else 0)
         deadline = time.monotonic() + 5.0
         torch.cuda.empty_cache()
         after = _requested_bytes(device) - before
@@ -1136,6 +1287,8 @@ BITS_PAIRS = (
     ("overlap", "checkpoint"),
     ("overlap", "bounds"),
 )
+# the runs whose options apply to split="keys" only (the head split refuses them): not run for a head-split case
+BITS_KEYS_ONLY = ("bounds",)
 
 
 def _differing(a: torch.Tensor, b: torch.Tensor) -> int:
@@ -1182,17 +1335,78 @@ def _bits_step(route: Route, ctx: Any, loc: dict[str, torch.Tensor], form: str, 
     return {"out": out.detach(), "lse": lse, "dq": dq, "dk": dk, "dv": dv}
 
 
+def _single_rank_calls(
+    route: Route,
+    rank: int,
+    world: int,
+    case: dict[str, Any],
+    full: dict[str, torch.Tensor],
+    pos: torch.Tensor,
+    outputs: dict[str, torch.Tensor],
+    device: Any,
+) -> dict[str, int] | None:
+    """Rank 0, a head-split case: one run's outputs of every rank, put back in position order, beside the mode's
+    single-rank calls on each head group.  Per batch element and group of ``Hg = H / (W G)`` heads: the route's cuDNN
+    helper, then the single-rank backward, on ``[1, W T, Hg, D]`` BF16 operands in the call order (position order
+    with the mask; without it the ranks' local rows in rank order, the order of arrival), under
+    ``torch.use_deterministic_algorithms(True)``; ``dk`` / ``dv`` widened to the dtype of ``k`` / ``v``.  Returns per
+    output the count of differing elements (``-1``: another dtype or shape), None on the other ranks.  The route ran
+    the calls of rank ``j`` on GPU ``j`` and these run on GPU 0: equal bits assume the same GPU model, on which cuDNN
+    picks the same engine for the same call."""
+    batch, tokens, heads, head_dim = case.get("B", 1), case["T"], case["H"], case["D"]
+    every_pos: list[Any] = [None] * world
+    dist.all_gather_object(every_pos, pos)
+    every: list[Any] = [None] * world
+    dist.all_gather_object(every, {name: t.cpu() for name, t in outputs.items()})
+    if rank != 0:
+        return None
+    total = world * tokens
+    got = _assemble(every, every_pos, total, device)
+    causal = case.get("causal", True)
+    order = (torch.arange(total) if causal else torch.cat(every_pos)).to(device)
+    scale = case.get("scale")
+    scale_value = head_dim**-0.5 if scale is None else float(scale)
+    kv_dtype = getattr(torch, case.get("kv_dtype", "bfloat16"))
+    width = heads // (world * case.get("G", 1))
+    backward = route.single_rank_backward()
+    g = {name: x.to(device) for name, x in full.items()}
+    differing = {name: 0 for name in got}
+    with deterministic_algorithms():
+        for e in range(batch):
+            for h0 in range(0, heads, width):
+                cols = slice(h0, h0 + width)
+                q, k, v, dout = (g[name][e : e + 1, order, cols].contiguous() for name in ("q", "k", "v", "dout"))
+                out, lse = route.torch_cudnn_forward(q, k, v, causal=causal, softmax_scale=scale_value)
+                out, lse = out.contiguous(), lse.contiguous()
+                dq, dk, dv = backward(q, k, v, out, lse, dout, softmax_scale=scale_value, causal=causal)
+                calls = {"out": out, "lse": lse, "dq": dq, "dk": dk.to(kv_dtype), "dv": dv.to(kv_dtype)}
+                for name, value in calls.items():
+                    if name == "lse":
+                        mine = got[name][e : e + 1, cols][:, :, order]
+                    else:
+                        mine = got[name][e : e + 1, order, cols]
+                    n = _differing(mine, value)
+                    differing[name] = -1 if n < 0 or differing[name] < 0 else differing[name] + n
+    torch.cuda.synchronize(device)
+    return differing
+
+
 def _bits_case(route: Route, rank: int, world: int, case: dict[str, Any], device: Any) -> dict[str, Any]:
     batch, tokens, heads, head_dim = case.get("B", 1), case["T"], case["H"], case["D"]
     kv_dtype = getattr(torch, case.get("kv_dtype", "bfloat16"))
     scale = case.get("scale")
+    heads_split = _split(case) == "heads"
     contexts: dict[tuple[Any, ...], Any] = {}
     full = draw_full(batch, world * tokens, heads, head_dim, case["seed"])
     loc: dict[str, torch.Tensor] | None = None
+    pos: torch.Tensor | None = None
     runs: dict[str, dict[str, torch.Tensor]] = {}
     found: dict[str, Any] = {"errors": {}, "warnings": {}, "finite": {}, "pairs": {}, "digests": {}}
+    found["single_rank"] = None
     for label, (form, options) in BITS_RUNS.items():
-        if form == "checkpoint" and case.get("kv_backward", "regather") != "keep":
+        if form == "checkpoint" and not keeps(case):
+            continue
+        if heads_split and label in BITS_KEYS_ONLY:
             continue
         key = tuple(sorted(options.items()))
         if key not in contexts:
@@ -1220,14 +1434,17 @@ def _bits_case(route: Route, rank: int, world: int, case: dict[str, Any], device
             found["pairs"][f"{first}~{second}"] = {
                 name: _differing(runs[first][name], runs[second][name]) for name in shared
             }
+    if heads_split and pos is not None and runs.get("overlap"):  # every rank alike: the run raised on none
+        found["single_rank"] = _single_rank_calls(route, rank, world, case, full, pos, runs["overlap"], device)
     return found
 
 
 def _bits_worker(rank: int, world: int, payload: dict[str, Any], device: Any) -> dict[str, Any]:
-    """Every case of ``payload["cases"]`` (det): the runs of :data:`BITS_RUNS` on the same inputs, each under
-    ``torch.use_deterministic_algorithms(True)`` with its errors and warnings recorded, per pair of
-    :data:`BITS_PAIRS` the count of differing elements of each output, and per run the SHA-256 of each output (the
-    test compares them across two spawns)."""
+    """Every case of ``payload["cases"]`` (det): the runs of :data:`BITS_RUNS` on the same inputs (a head-split case
+    without :data:`BITS_KEYS_ONLY`), each under ``torch.use_deterministic_algorithms(True)`` with its errors and
+    warnings recorded, per pair of :data:`BITS_PAIRS` the count of differing elements of each output, and per run the
+    SHA-256 of each output (the test compares them across two spawns); a head-split case also gives, on rank 0, the
+    differing elements of the first run against the single-rank calls on each head group (``"single_rank"``)."""
     route = Route(_mode(payload))
     return {case["name"]: _bits_case(route, rank, world, case, device) for case in payload["cases"]}
 
@@ -1310,6 +1527,7 @@ WORKERS: dict[str, Callable[[int, int, Any, Any], Any]] = {
 
 __all__ = [
     "ALERT",
+    "BITS_KEYS_ONLY",
     "BITS_PAIRS",
     "BITS_RUNS",
     "CollectiveLog",
@@ -1330,6 +1548,7 @@ __all__ = [
     "forward_outputs",
     "gpu_skip_reason",
     "host_skip_reason",
+    "keeps",
     "package",
     "prebuild_single_rank",
     "spawn",
