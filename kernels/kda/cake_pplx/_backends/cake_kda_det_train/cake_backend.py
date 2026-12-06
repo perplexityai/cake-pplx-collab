@@ -98,7 +98,8 @@ state recurrences (``fwdh`` / ``fwdh_p3``, ``dhu``) run as the serial walk over
 each document's chunk chain (four CTAs of 32 value columns when that one-wave
 form fits the device, else two of 64) for more than eight heads -- except the
 16-head rows of ``sm_103a`` / ``sm_107a``, which take the segmented route too --
-and as the segmented three passes otherwise (:func:`cake_jit.segment_plan`):
+and for the packs of the short-pack serial band (below), and as the segmented
+three passes otherwise (:func:`cake_jit.segment_plan`):
 pass 1 walks every segment of every document in parallel (the forward's from
 zero and from the identity: the segment offset and transfer; the backward's
 reverse walk from zero), ``seg_carry`` chains the segments' states within
@@ -113,7 +114,13 @@ and VR200 (``sm_107a``, 212 SMs) with 4, 8 or 16 heads, outside the occupancy
 bands of ``cake_jit.TOKEN_SEGMENTS``, a pack too short to save the segment
 states takes fewer segments per document, never more than the occupancy
 rule's, so neither the saved set nor the arena grows; every arena option runs
-the same plan.
+the same plan.  By default the short-pack serial band (``cake_jit.SERIAL_SHORT``,
+checked first, on the same three envelopes) moves packs of many short documents
+to the serial walk: at most 4096 tokens with 1 or 2 heads and at least 16
+(document, head) chains, or with 4 or 8 heads and at least 32 chains.  There the
+segmented passes cost about as much as on one long document while most of their
+segments are empty; the occupancy plan saves no segment state on these packs
+either, so the light set keeps its form.
 
 Memory.  A :class:`CakeKDADetWorkspace` is one arena holding only the internal
 intermediates; buffers with disjoint lifetimes within one call share a slot
@@ -187,7 +194,9 @@ SEG_SAVE_MIN_TOKENS_PER_SEG = 384
 # ``cake_jit.TOKEN_SEGMENTS``: on its measured envelope (``sm_100a`` with 148 SMs, ``sm_103a`` with 152 SMs and
 # ``sm_107a`` with 212 SMs; 4 / 8 / 16 heads; not the packs of its ``occupancy_bands_by_arch``: on ``sm_107a`` the
 # 16-head packs of 8193 to 16383 tokens, for memory) a pack too short to save the segment states takes fewer segments
-# per document, never more than the occupancy rule's, so the saved set and the arena never grow.
+# per document, never more than the occupancy rule's, so the saved set and the arena never grow; and, checked first, the
+# packs of its short-pack serial band ``cake_jit.SERIAL_SHORT`` (the same envelope; many short documents at 1, 2, 4 or 8
+# heads) take the serial route.
 # ``"occupancy"`` is the rule of ``cake_jit.SEGMENTS`` alone, the plans of releases before the token-aware rule, which
 # the context-parallel package's local plans keep.  A saved set has the tables and segment states of its forward's
 # plan, so its backward takes a plan of the same rule.
@@ -260,7 +269,8 @@ class CakeKDADetArena:
     ``lean`` sizes a backward workspace for the saved-set paths only (layouts ``bwd_lean`` / ``bwd_tape_lean``: no
     replay layout, no internal ``dout`` copy), so the workspace serves no checkpoint replay (``cake_kda_det_train_backward`` with
     ``saved=None``; ``torch.utils.checkpoint`` never replays: the node's backward reads the recomputed saved set)
-    and no flag-off row that dispatches the separate ``dav`` program (9 to 15 heads; every other head count in 1..128 is served).
+    and no flag-off row that dispatches the separate ``dav`` program (the serial rows below 16 heads: 9 to 15 heads, and
+    the packs of the short-pack serial band ``cake_jit.SERIAL_SHORT`` at 1, 2, 4 or 8 heads; every other row is served).
     In an in-kernel Q/K L2 norm mode every backward launches ``dav`` (the ``dav_l2n*`` records, ``dAqk`` alone),
     and the lean layouts of two or more tail passes hold that whole-sequence ``dAqk`` (256 B more per internal
     token-head) instead of a per-pass one.
@@ -644,7 +654,8 @@ class Plan:
 
     def check_arena(self, arena: CakeKDADetArena, *, backward: bool = True) -> None:
         """``ValueError`` when ``arena`` cannot serve this plan: a lean arena on a backward row that dispatches the
-        separate ``dav`` program of the flag-off mode (H 9-15; the lean layouts keep no ``dv1`` and no
+        separate ``dav`` program of the flag-off mode (the serial rows below 16 heads: H 9-15 and the short-pack serial
+        band's packs; the lean layouts keep no ``dv1`` and no
         whole-sequence ``dAqk`` there; an in-kernel Q/K L2 norm mode's ``dav_l2n*`` records write ``dAqk`` alone,
         which its lean layouts hold whole, :func:`_lean_slots`), a
         batched arena on a row whose block table gives the documents proportional segment counts (at most
@@ -662,7 +673,8 @@ class Plan:
         ):
             raise ValueError(
                 f"CakeKDADetArena(lean=True) does not serve H={self.H}: the backward of this row launches the separate "
-                "dA / dv program (dav); the lean layouts serve every head count in 1..128 except 9 to 15 with the in-kernel L2 norm off"
+                "dA / dv program (dav); with the in-kernel L2 norm off the lean layouts serve every row except the "
+                "serial rows below 16 heads (9 to 15 heads, and the short-pack serial band cake_jit.SERIAL_SHORT)"
             )
         if arena.batched and self.proportional:
             raise ValueError(
@@ -934,9 +946,10 @@ def plan(
 
     ``segment_rule`` (keyword-only, ``"tokens"`` by default; :data:`SEGMENT_RULES`) is the segment rule of the
     segmented route: ``"tokens"`` the token-aware rule (``cake_jit.segment_route`` with ``num_tokens=S``: on its
-    measured envelope the segment count also reads ``S``, never above the occupancy rule's), ``"occupancy"`` the
-    occupancy rule alone.  The records of the stages whose rules read the segment count are selected at the plan's
-    count (``cake_jit.select_record`` with the same ``num_tokens``).
+    measured envelope the segment count also reads ``S``, never above the occupancy rule's, and the packs of its
+    short-pack serial band ``cake_jit.SERIAL_SHORT`` take the serial route), ``"occupancy"`` the occupancy rule alone.
+    The records of the stages whose rules read the segment count or the route are selected at the plan's count and
+    route (``cake_jit.select_record`` with the same ``num_tokens``).
 
     The plan is a pure function of ``(S, num_docs, H, sm_count, arch, gate, l2n, segment_rule)`` and is cached on
     them: a repeated problem returns the same :class:`Plan` object (its record and grid tables are shared, never

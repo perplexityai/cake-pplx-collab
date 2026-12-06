@@ -185,6 +185,11 @@ SEG_TOKEN_HEADS = (4, 8, 16)
 SEG_TOKEN_SAVE_MIN_TOKENS_PER_SEG = 384
 SEG_TOKEN_MIN_UNIFORM_SEGMENTS = 12
 SEG_TOKEN_MAX_SEGMENT_TOKENS = 1408
+# The short-pack serial band (the plans' default, given the pack's token count S; before the token-aware rule): on the
+# envelope SERIAL_SHORT_SM_COUNTS_BY_ARCH a segmented problem of a band of SERIAL_SHORT_BANDS (its head counts, at
+# most its tokens, at least its (document, head) chains and documents) takes the serial walk instead.
+SERIAL_SHORT_SM_COUNTS_BY_ARCH = {"sm_100a": (148,), "sm_103a": (152,), "sm_107a": (212,)}
+SERIAL_SHORT_BANDS = (((1, 2), 4096, 16, 1), ((4, 8), 4096, 32, 1))
 # The two-level segment carry (seg_carry_v8): the segments of each document's chain in groups of g, the groups'
 # products formed in parallel and chained, the CTAs handing over through CARRY_FLAG_WORDS_PER_CTA release-flag
 # words each under a fresh epoch.  Dispatched on every architecture (CARRY_V8_ARCHES) at most CARRY_V8_MAX_H heads,
@@ -572,15 +577,14 @@ def _gate_fused(arch: str | None) -> bool:
     return (ARCHES[0] if arch is None else arch) in GATE_FUSED_ARCHES
 
 
-def _s1(arch: str, path: str, h: int) -> bool:
-    """Whether the backward of ``path`` runs the S1 pair on ``arch`` at ``h`` heads, spelled independently of the
-    registry: a pure function of the three (the route, the dAqk-hosting form and the hints read the heads alone)."""
+def _s1(arch: str, path: str, h: int, seg: bool) -> bool:
+    """Whether the backward of ``path`` runs the S1 pair on ``arch`` at ``h`` heads on the plan's route (``seg``: the
+    segmented route), spelled independently of the registry: a pure function of the four (the dAqk-hosting form
+    and the hints read the heads and the route alone)."""
     if path not in (*SAVED_PATHS, "replay"):
         return False
-    seg = h <= SEG_MAX_H or h in SEG_PLAN_HEADS_BY_ARCH.get(arch, ())
-    if (
-        not seg and h < DAVQ_MIN_H
-    ):  # the serial rows of 9..15 heads: the det pair everywhere
+    # the serial rows below 16 heads (9..15 heads, and 1..8 in the short-pack serial band): the det pair everywhere
+    if not seg and h < DAVQ_MIN_H:
         return False
     if path == "replay":
         bound = S1_REPLAY_MAX_H[arch]
@@ -1172,9 +1176,14 @@ def _expected_segments(
     n: int, h: int, sm: int, arch: str | None = None, *, S: int | None = None
 ) -> tuple[str, int, int]:
     """``(route, P, NSEG)`` of the problem: the occupancy rule, and given the pack's token count ``S`` (a plan's
-    default) the token-aware rule on its envelope (``arch=None`` has no entry)."""
+    default) the short-pack serial band and the token-aware rule on their envelope (``arch=None`` has no entry)."""
     plan_heads = SEG_PLAN_HEADS_BY_ARCH.get(arch, ()) if arch is not None else ()
     if h <= SEG_MAX_H or h in plan_heads:
+        short = SERIAL_SHORT_SM_COUNTS_BY_ARCH.get(arch, ()) if arch is not None else ()
+        if S is not None and sm in short:
+            for heads, tokens, chains, docs in SERIAL_SHORT_BANDS:
+                if h in heads and 0 <= S <= tokens and n * h >= chains and n >= docs:
+                    return "serial", 1, 0
         p = min(SEG_P_MAX, max(1, -(-SEG_SLOT_FACTOR * sm // (n * h))))
         p = max(1, min(p, sm // h))  # one walk CTA per SM per document at most
         if n * h <= SEG_P_SMALL_MAX_NH:
@@ -1367,7 +1376,7 @@ def _expected_records(
         + ("_nohint" if nohint else "")
     )
     # the S1 cells: the S1 twin of the dAqk-hosting fused gradient and the S1 GLM intra program, always together
-    if _s1(arch, path, h):
+    if _s1(arch, path, h, seg):
         assert davq, (arch, path, h)
         out["dqkg"] = S1_DQKG[out["dqkg"]]
         out["glm_intra"] = S1_GLM[arch]
@@ -2003,6 +2012,40 @@ def test_the_saving_forward_reads_the_token_rows_where_a_program_ships() -> None
                             assert other == INTERNAL_ROW_TWIN[name], (stage, name)
                         else:
                             assert other == name, (stage, name)
+
+
+def test_the_short_pack_serial_band_runs_the_serial_records() -> None:
+    # The short-pack serial band (cake_jit.SERIAL_SHORT, the plans' default): on each entry of its envelope a pack at
+    # an edge of a band plans the serial route and every path selects the serial route's records, the deterministic
+    # pair in the tail (the serial rows below 16 heads run no S1 pair; the dispatch spelled by _expected_records); a
+    # pack just outside a band keeps its segmented plan, and the occupancy rule's plan of a band pack stays segmented.
+    # (S, N, H): the bands' corners, the shortest pack and a pack of 300 documents, then the packs one document, head
+    # or token outside.
+    assert cake_jit.SERIAL_SHORT == {
+        "sm_counts_by_arch": {arch: list(sms) for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items()},
+        "bands": [
+            {"heads": list(heads), "max_tokens": tokens, "min_chains": chains, "min_docs": docs}
+            for heads, tokens, chains, docs in SERIAL_SHORT_BANDS
+        ],
+    }
+    inside = ((4096, 16, 1), (4096, 8, 2), (4096, 8, 4), (4096, 4, 8), (64, 16, 2), (4096, 300, 4), (4096, 300, 8))
+    outside = ((4096, 15, 1), (4096, 7, 2), (4096, 7, 4), (4096, 3, 8), (4097, 8, 4), (4097, 16, 1), (4096, 16, 3))
+    seen = 0
+    for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
+        for (S, n, h), sm in itertools.product(inside + outside, sms):
+            route, segments, nseg = _expected_segments(n, h, sm, arch, S=S)
+            assert (route == "serial") is ((S, n, h) in inside), (S, n, h, arch)
+            p = cake_backend.plan(S, n, h, sm, arch)
+            assert (p.recur, p.P, p.NSEG) == (route, segments, nseg), (S, n, h, arch)
+            for path in p.records:
+                want = _expected_records(p.NC_pad, n, h, sm, arch, path, S=S)
+                assert p.records[path] == want, (S, n, h, arch, path)
+                if route == "serial" and path in (*SAVED_PATHS, "replay"):
+                    assert not S1_RECORDS & set(p.records[path].values()), (S, n, h, arch, path)
+                    seen += 1
+            po = cake_backend.plan(S, n, h, sm, arch, segment_rule="occupancy")
+            assert po.recur == "seg", (S, n, h, arch)
+    assert seen > 0
 
 
 def test_select_record_checks_its_inputs() -> None:
@@ -2668,7 +2711,7 @@ def test_the_fused_gradient_turns_its_l2_hints_off_on_the_large_sm107a_rows() ->
                 davq = seg or h >= DAVQ_MIN_H
                 nohint = davq and h >= DQKG_NOHINT_MIN_H_BY_ARCH.get(arch, h + 1)
                 want = base + ("_davq" if davq else "") + ("_nohint" if nohint else "")
-                if _s1(arch, path, h):
+                if _s1(arch, path, h, seg):
                     want = S1_DQKG[want]
                 got = cake_jit.select_record(
                     "dqkg",
@@ -3456,7 +3499,7 @@ def test_gate_fused_architectures_lay_the_arena_out_without_the_epilogue_buffers
             # the GLM intra program of the light path: the S1 one on the S1 cells, the deterministic one elsewhere,
             # gate-fused alike on sm_103a / sm_107a
             assert p.records["light"]["glm_intra"] == (
-                S1_GLM[arch] if _s1(arch, "light", heads) else DET_GLM[arch]
+                S1_GLM[arch] if _s1(arch, "light", heads, p.recur == "seg") else DET_GLM[arch]
             )
             R, H, NC, NSEG = p.R, p.H, p.NC_pad, p.NSEG
             for mode in cake_backend.MODES:
@@ -4717,11 +4760,10 @@ def _tail_records(p, path: str) -> list[str]:
     return [p.record(stage, path) for stage in TAIL_STAGES if p.dispatched(stage, path)]
 
 
-def _device_route(device: torch.device, n: int, h: int) -> str:
-    """The route of the row on the current device (its SM count and architecture)."""
-    return _expected_segments(
-        n, h, cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
-    )[0]
+def _device_route(device: torch.device, n: int, h: int, S: int | None = None) -> str:
+    """The route of the row on the current device (its SM count and architecture); given the pack's token count
+    ``S``, the route of the plans' default rule (the token-aware rule and its short-pack serial band)."""
+    return _expected_segments(n, h, cake_jit.sm_count(device.index), cake_jit.device_arch(device.index), S=S)[0]
 
 
 def _run_fwd_bwd(inputs, *, scale=SCALE, workspace=None, save=True, save_mode=None):
@@ -4868,7 +4910,7 @@ def test_replay_and_repeats_are_judged(
     bytes."""
     lengths, heads = shape
     S, N = sum(lengths), len(lengths)
-    seg = _device_route(device, N, heads) == "seg"
+    seg = _device_route(device, N, heads, S=S) == "seg"
     tape_ws = CakeKDANondetWorkspace.for_problem(S, N, heads, device, save_mode="tape")
     assert tape_ws.bytes == cake_backend.workspace_bytes(
         S, N, heads, save_mode="tape", sm_count=tape_ws.plan.sm_count
@@ -5142,7 +5184,7 @@ def test_launch_sequences_follow_the_plan(device, manifest, record_property) -> 
             launcher=recording,
         )
         p = ws.plan
-        assert p.recur == _device_route(device, N, heads)
+        assert p.recur == _device_route(device, N, heads, S=S)
         assert p.seg_save is False and p.light_path == "light"
         assert p.dispatched("gate_epilogue", "light") is not p.gate_fused
 
@@ -9424,7 +9466,7 @@ def test_launches_are_this_packages_records_and_s1_on_the_s1_cells(
             dqkg = [n for n in tail if cake_jit.MODULES[n]["stage"] == "dqkg"]
             glm = [n for n in tail if cake_jit.MODULES[n]["stage"] == "glm_intra"]
             assert dqkg == [want["dqkg"]] and glm == [want["glm_intra"]], (tag, tail)
-            s1 = _s1(arch, path, heads)
+            s1 = _s1(arch, path, heads, p.recur == "seg")
             assert (dqkg[0] in S1_RECORDS) is (glm[0] in S1_RECORDS) is s1, tag
             seen_s1 += s1
             seen_det += not s1
