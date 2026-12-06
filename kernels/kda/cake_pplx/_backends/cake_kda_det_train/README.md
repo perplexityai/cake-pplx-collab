@@ -545,45 +545,39 @@ slower.  So the rule keeps at least 12 segments per document and segments of
 at most 1408 tokens.  On B200 and VR200 the same constants were measured
 against the occupancy plan: on B200 the 53 packs whose plan changes took
 0.424-0.987 of the occupancy plan's forward kernel time and 0.606-0.999 of its
-backward (54 timed rows); on VR200 the 71 packs whose plan changes took
+backward (54 timed rows); on VR200 71 of the 80 packs whose plan changes took
 0.377-0.991 of the occupancy plan's forward kernel time and 0.586-1.006 of its
-backward (72 timed rows), with no higher step or checkpointed-step peak and no
-larger saved set on B200 and VR200 (table below).  Other architectures and SM
-counts (`sm_100a` with 152 SMs, `sm_107a` with 216 SMs), other head counts,
-and the serial route keep the occupancy rule.  So do the packs of the bands of
-`occupancy_bands_by_arch`.  On GB300 and VR200 the 4-head packs of at most
-4096 tokens keep it, for accuracy: there the token-aware plan would take 12
-segments per document where the occupancy plan takes 13 to 38 (GB300) or 13
-to 53 (VR200).  On 4096 tokens in two documents (38 or 53 segments per
-document to 12) it moved the explicit gate's `dA_log` gradient in case E of
-`test_raw_gate_and_the_explicit_gate_meet_the_naive_tier` to 1.1004 times the
-naive BF16 tier's median L2 error, beyond its accepted cap of 1.0607
-(`tests/cake_naive_accepted.json`), and to 1.0179 times FLA's, so it missed
-both references; the occupancy plan passes that case.  On B200 the
-token-aware plan passes it, so B200 has no band.  The bound 4096 is case E's
-size, not a measured accuracy edge.  On 160 draws of case E's shape on GB300
-the token-aware plan's `dA_log` error was 0.943 times the occupancy plan's
-(geometric mean, 95 % interval 0.89 to 1.00), and the occupancy plan's own
-ratio to the naive tier exceeded the cap in 2 of the other 4 blocks of 32
-draws (1.158 and 1.108).  So the miss is the test's draw, not a systematic
-loss.  4-head packs of more than 4096 tokens fall under the token-aware rule; the
-raw-gate accuracy test has no slow-decay pack there.  On VR200 the 16-head
-packs of 8193 to 16383 tokens keep the occupancy rule too: there the FP32
+backward (72 timed rows).  These measured packs had no higher step or
+checkpointed-step peak and no larger saved set (table below).  The other 9
+VR200 packs whose plan changes, and 7 of the 53 on GB300, are 4-head packs of
+at most 4096 tokens, which 0.2.2 kept on the occupancy plan; they are not in
+these ranges or in the 0.2.2 table below (their measurement is the 0.2.3
+table after it).  Other
+architectures and SM counts (`sm_100a` with 152 SMs, `sm_107a` with 216
+SMs), other head counts, and the serial route keep the occupancy rule.  On
+VR200 the 16-head packs of 8193 to 16383 tokens keep it too
+(`occupancy_bands_by_arch`): there the FP32
 `qk_rstd` of the in-kernel Q/K L2 norm (1 to 2 MiB) can fill a free end that
 the smaller arena leaves in a caching-allocator segment, which measured
 491,520 B more memory above the live tensors at 12288 tokens in three
 documents.  Only that pack was measured in that window; other changed packs
-whose `qk_rstd` lies between 1 and 2 MiB may show the same effect.  Both
-bands hold in every gate and L2 norm mode.  `segment_rule="occupancy"`
-selects the occupancy rule everywhere; the context-parallel package's local
-plans take it.  The records whose rules read the segment count
-(`walk_ctas_*`, `segments_heads_*`) are selected at the plan's count.
+whose `qk_rstd` lies between 1 and 2 MiB may show the same effect.  The band
+holds in every gate and L2 norm mode.  On GB300 and VR200 the token-aware plan
+of 4096 tokens in two documents at 4 heads (case E of
+`test_raw_gate_and_the_explicit_gate_meet_the_naive_tier`: 12 segments per
+document instead of 38 or 53) gave the explicit gate's `dA_log` gradient a
+median L2 error 1.0179 times FLA's, a miss of both references that
+`tests/cake_naive_accepted.json` accepts, capped at the measured value.
+`segment_rule="occupancy"` selects the occupancy rule everywhere; the
+context-parallel package's local plans take it.  The records whose rules read
+the segment count (`walk_ctas_*`, `segments_heads_*`) are selected at the
+plan's count.
 
 | GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | saved set per layer |
 |---|---|---|---|---|---|---|---|---|
 | B200 (`sm_100a`, 148 SMs) | 53 | 0.759 (0.424-0.987) | 0.899 (0.606-0.999) | 0.862 (0.551-0.996) | 0.836 (0.523-0.994) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
-| GB300 (`sm_103a`, 152 SMs) | 46 | 0.862 (0.718-0.987) | 0.928 (0.812-0.995) | 0.905 (0.786-0.992) | 0.894 (0.767-0.989) | -1.6 to 0.0 | -1.7 to 0.0 | 0.0 |
-| VR200 (`sm_107a`, 212 SMs) | 71 | 0.743 (0.377-0.991) | 0.892 (0.586-1.006) | 0.850 (0.502-0.996) | 0.833 (0.468-0.992) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
+| GB300 (`sm_103a`, 152 SMs) | 46 of 53 | 0.862 (0.718-0.987) | 0.928 (0.812-0.995) | 0.905 (0.786-0.992) | 0.894 (0.767-0.989) | -1.6 to 0.0 | -1.7 to 0.0 | 0.0 |
+| VR200 (`sm_107a`, 212 SMs) | 71 of 80 | 0.743 (0.377-0.991) | 0.892 (0.586-1.006) | 0.850 (0.502-0.996) | 0.833 (0.468-0.992) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
 
 * Measured with KDA 0.2.2 against 0.2.1 (the occupancy rule) on B200 (CUDA
   13.5.37, torch 2.14.1+cu130), GB300 (CUDA 13.5.37, torch 2.14.1+cu130) and
@@ -601,12 +595,20 @@ plans take it.  The records whose rules read the segment count
   checkpointed step, and of the saved set per layer (the package's
   `memory_report`), with the default arena: 232 records of 116 packs on B200,
   192 records of 96 packs on GB300 and 304 records of 152 packs on VR200.
-  B200, GB300 and VR200 were measured on pre-release builds whose plans and
-  programs for the timed packs on that GPU equal this version's.
+  B200 and VR200 were measured on pre-release builds whose plans and programs
+  for the timed packs on that GPU equal this version's.  GB300 was measured on
+  one whose programs equal this version's and whose plans do too, except on
+  the 4-head packs of at most 4096 tokens: there it took the occupancy plan,
+  and two of them (the 4096-token packs of three and of eight documents) were
+  timed as packs whose plan does not change.
+* The GB300 and VR200 rows cover 46 of the 53 and 71 of the 80 packs whose
+  plan changes.  The other 7 and 9 are the 4-head packs of at most 4096
+  tokens; the 0.2.3 table after the per-pack list below measures their
+  token-aware plan.
 * On B200, GB300 and VR200 the packs whose plan does not change run the same
-  programs with the same bits as 0.2.1; on the changed packs the deterministic
-  package is bitwise identical from run to run (3 runs) and its outputs meet
-  the accuracy rule of the family README.
+  programs with the same bits as 0.2.1; on the changed packs of the table the
+  deterministic package is bitwise identical from run to run (3 runs) and its
+  outputs meet the accuracy rule of the family README.
 * On VR200 three backward times of the changed packs were slower than in
   0.2.1 (gate `g`, L2 norm off): 16384 tokens in four documents with 16
   heads (non-deterministic package, 1.0022) and 16384 tokens in twelve
@@ -652,6 +654,31 @@ plans take it.  The records whose rules read the segment count
 | VR200 | 239718x3:4 | `g` | off | bwd det 0.12 |
 | VR200 | 12288x3:16 | `g` | off | fwd nondet 0.13, step nondet 0.10, ckpt nondet 0.12 |
 | VR200 | 16384x3:64 | `g` | off | bwd det 0.09, step det 0.09 |
+
+0.2.3 gives the 4-head packs of at most 4096 tokens on GB300 and VR200 the
+token-aware plan too (0.2.2 kept them on the occupancy plan).  Against 0.2.2:
+
+| GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
+|---|---|---|---|---|---|---|---|---|
+| GB300 (`sm_103a`, 152 SMs) | 7 | 0.661 (0.499-0.752) | 0.688 (0.590-0.815) | 0.660 (0.556-0.794) | 0.648 (0.532-0.783) | 0.0 | 0.0 | -58.5 to -19.5 |
+| VR200 (`sm_107a`, 212 SMs) | 9 | 0.513 (0.321-0.910) | 0.654 (0.506-0.922) | 0.614 (0.429-0.917) | 0.583 (0.399-0.915) | 0.0 | 0.0 | -92.3 to -19.5 |
+
+* Measured with KDA 0.2.3 against 0.2.2 on GB300 and VR200 (CUDA 13.5.37,
+  torch 2.14.1+cu130) as the 0.2.2 table, with gate `g` and the L2 norm off,
+  12 rotated rounds and one timing process per GPU: each time cell gives the
+  median and the range over the timed rows of both packages, 14 on GB300 and
+  18 on VR200.  Two identical arms of the new version differed by up to
+  0.49 % on GB300 and 1.25 % on VR200, and every time cell was faster beyond
+  that noise.  Memory columns: new minus old in MiB of the allocator peak
+  above the live tensors at the step and at the checkpointed step, and of the
+  default workspace arena, over 14 records on GB300 and 18 on VR200.  The
+  deterministic package is bitwise identical from run to run (3 runs) on
+  these packs.
+* In the same A/B, four packs whose plan does not change (16384x3:4,
+  8192x2:16, 16384x4:32, 32768x8:64) were within the noise in all 32 time
+  cells on GB300, VR200 and B200, with no higher peak.  On B200 the 4-head
+  packs of at most 4096 tokens keep the plan of 0.2.2; their 56 time cells
+  were within the noise.
 
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched

@@ -42,9 +42,10 @@ Operands: ``q``, ``out``, ``dout`` BF16 ``[B, Sq, H, D]``; ``k``, ``v`` BF16
 ``[B, Skv, H, D]`` (the same ``H``: no grouped heads); ``lse`` FP32
 ``[B, H, Sq]``.  All contiguous on one CUDA device.  ``D`` is 64 or 128,
 ``H >= 1``, and ``Sq`` and ``Skv`` are positive multiples of 128.  The
-gradients are contiguous BF16 in the operands' layouts.  ``B``, ``H``,
-``Sq`` and ``Skv`` are run-time values: no recompilation, no device-to-host
-read, no synchronization.
+gradients are contiguous BF16 in the operands' layouts; with
+``dkv_fp32=True`` (causal calls only) ``dk`` and ``dv`` are FP32.  ``B``,
+``H``, ``Sq`` and ``Skv`` are run-time values: no recompilation, no
+device-to-host read, no synchronization.
 
 Usage::
 
@@ -86,6 +87,7 @@ def cake_fmha_nondet_train_backward(
     *,
     softmax_scale: Optional[float] = None,
     causal: bool = False,
+    dkv_fp32: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     r"""Backward of dense multi-head attention: ``(dq, dk, dv)``.
 
@@ -111,11 +113,16 @@ def cake_fmha_nondet_train_backward(
     causal : bool
         Top-left causal mask: query row ``i`` sees the keys ``j <= i``.  Needs ``Sq == Skv`` (where top-left and
         bottom-right alignment agree).
+    dkv_fp32 : bool
+        Return ``dk`` and ``dv`` as FP32, unrounded, for a caller that adds the ``dk`` and ``dv`` of several calls
+        (for example a context-parallel causal backward that adds a diagonal block's ``dk`` and ``dv`` to the
+        partials of other ranks) and rounds the sum to BF16 once.  Needs ``causal=True``.  Default False (BF16).
 
     Returns
     -------
     ``(dq, dk, dv)``: contiguous BF16 ``dq [B, Sq, H, D]``, ``dk`` and ``dv [B, Skv, H, D]`` on the operands'
-    device.  An empty batch (``B == 0``) returns empty gradients, launches nothing and raises no alert.
+    device; with ``dkv_fp32=True`` ``dk`` and ``dv`` are FP32, unrounded (the same gradients as the BF16 outputs
+    before rounding).  An empty batch (``B == 0``) returns empty gradients, launches nothing and raises no alert.
 
     Raises
     ------
@@ -123,7 +130,8 @@ def cake_fmha_nondet_train_backward(
         An operand off the CUDA device of ``q``, of another dtype, rank or shape, not contiguous, or not 16-byte
         aligned (``lse``: 4-byte); ``D`` not 64 or 128; ``H < 1``; ``Sq`` or ``Skv`` not a positive multiple of
         128; ``causal`` with ``Sq != Skv``; ``B`` or ``H`` above 65535; ``B * H * max(Sq, Skv) * D >= 2**31``; a
-        non-finite ``softmax_scale``.
+        non-finite ``softmax_scale``; ``dkv_fp32=True`` without ``causal=True`` (raised before any operand
+        check).
     RuntimeError
         A device other than SM100 (``sm_100a``), SM103 (``sm_103a``) or SM107 (``sm_107a``); a local CUDA toolkit
         older than the library's ``build.json`` minimum when it is built; under
@@ -135,8 +143,10 @@ def cake_fmha_nondet_train_backward(
     an FP32 accumulator in arrival order, so ``dq`` may differ in its last bits run to run.  ``dk`` and ``dv`` are
     summed in one fixed order.  A call on the one-launch route (few CTAs, without the mask or with it) runs one
     kernel in which ``dq``, ``dk`` and ``dv`` each have one fixed order; the module makes no bit promise either way.
-    Under ``torch.use_deterministic_algorithms(True)`` the call raises PyTorch's ``RuntimeError`` (``... does not
-    have a deterministic implementation ...``) before it allocates or launches; with ``warn_only=True`` it warns once
+    A ``dkv_fp32=True`` call never takes the one-launch route: it runs the three kernels of its causal route with
+    the FP32 dK / dV build of the main kernel, whose FP32 ``dk`` and ``dv`` double their store bytes.  Under
+    ``torch.use_deterministic_algorithms(True)`` the call raises PyTorch's ``RuntimeError`` (``... does not have a
+    deterministic implementation ...``) before it allocates or launches; with ``warn_only=True`` it warns once
     (``UserWarning``) and runs.  The alert names the deterministic module, :mod:`cake_pplx.cake_fmha_det_train`.
     The kernels run on the current stream of the operands' device (made current for the launches); nothing
     synchronizes.
@@ -150,4 +160,5 @@ def cake_fmha_nondet_train_backward(
         dout,
         softmax_scale=softmax_scale,
         causal=causal,
+        dkv_fp32=dkv_fp32,
     )

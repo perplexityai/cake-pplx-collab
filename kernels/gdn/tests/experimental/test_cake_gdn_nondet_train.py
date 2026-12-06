@@ -10944,9 +10944,10 @@ def test_the_final_state_gradient_table_and_form_are_the_deterministic_packages(
     # table's scan, pass 2 and segment maps where the deterministic package's backward runs its tcgen05 walk there
     # (and the pv_tf32 split route serves a split table), and keeps the call's route elsewhere; PV_DHT_KEEP keeps it
     # for a listed layout (none listed here: the package's list is a choice of times); the key tells the timed layouts
-    # apart
+    # apart.  DHT_WARMUP_FORMS empty: its layout leaves the deterministic package's table (its own test below)
     arch, sm_count = _device_class(monkeypatch, name)
     monkeypatch.setattr(cake_chain, "PV_DHT_KEEP", frozenset())
+    monkeypatch.setattr(cake_chain, "DHT_WARMUP_FORMS", frozenset())
     _det_jit, det_chain = _det_registry()
     props = (sm_count, 232448, 10)
     monkeypatch.setattr(det_chain, "_device_props", lambda _index: props)
@@ -10996,6 +10997,92 @@ def test_the_final_state_gradient_table_and_form_are_the_deterministic_packages(
                 m.setattr(cake_chain, "PV_DHT_KEEP", frozenset({key}))
                 assert cake_chain._dht_form(meta, *heads, 0, options, arch) is None
     assert taken, name
+
+
+# the layout of DHT_WARMUP_FORMS: the (8, 24) pair's chunks per sequence, and (8, 24) layouts of other chunks
+WARMUP_CHUNKS = (172, 188, 153)
+WARMUP_OTHER_LAYOUTS = {
+    "M8-reordered": ((8, 24), (12000, 11000, 9768)),
+    "S24x188": ((8, 24), (12032,)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DEVICE_CLASSES))
+def test_the_warmup_forms_take_the_warmup_price(name, monkeypatch) -> None:
+    # no device: the layout of DHT_WARMUP_FORMS (H = 8, HV = 24 over 11000 / 12000 / 9768 tokens on B200, GB200 and
+    # GB300) prices the final-state gradient's table with the warm-up price and keeps the one-round admission: the
+    # split table of 128-chunk pieces (two per sequence) on dhu_tc2, the table that an empty TC_PLAN_PRESCAN gives, on
+    # the two-CTA segment maps; every other line, (8, 24) layouts of other chunks, every other device class and every
+    # pin keep the table of an empty DHT_WARMUP_FORMS
+    arch, sm_count = _device_class(monkeypatch, name)
+    _cpu_tables(monkeypatch)
+    warm = (arch, sm_count, 8, 24, WARMUP_CHUNKS) in cake_chain.DHT_WARMUP_FORMS
+    assert warm is (name in ("B200", "GB200", "GB300"))
+    layouts = {form[2:] for form in cake_chain.DHT_WARMUP_FORMS}
+    assert layouts == {(8, 24, WARMUP_CHUNKS)}
+    lines = {**DHT_LINES, **WARMUP_OTHER_LAYOUTS}
+    for pins in ({}, {"segment_chunks": 0}, {"dhu_scan": "reg"}):
+        options = cake_chain.make_options(**pins)
+        for line, (heads, seq_lens) in lines.items():
+            got = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+            with monkeypatch.context() as m:
+                m.setattr(cake_chain, "DHT_WARMUP_FORMS", frozenset())
+                base = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+                m.setattr(cake_chain, "TC_PLAN_PRESCAN", {})
+                unpriced = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+            if not (warm and line == "M8" and not pins):
+                assert got == base, (name, line, pins)
+                continue
+            assert got[1] is True and got[0][1] == cake_chain.ScanPlan((64, 1), 128)
+            assert got == unpriced and got != base, (name, got, base)
+            planner = cake_chain.scan_plans(
+                sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens
+            )
+            meta = cake_chain.build_chunk_meta(
+                seq_lens, "cpu", scan_plans=planner, lpt=options.lpt
+            )
+            tables, serial, use_tc, split_tc, maps = cake_chain._dht_form(
+                meta, *heads, 0, options, arch
+            )
+            assert (serial, use_tc, split_tc) == (False, False, True)
+            assert maps == (cake_chain.ADJOINT_MAP_SPLIT_STAGE, 2)
+            assert tables.bwd_segments.num_segments == 6
+            assert tables.bwd_segments.num_summary == 3
+
+
+def _device_key(device) -> tuple[str, int]:
+    """(architecture, SM count) of the test's device."""
+    index = cake_chain._device_index(device)
+    return cake_backend.device_arch(index), int(cake_chain._device_props(index)[0])
+
+
+@pytest.mark.parametrize("save_state", [True, False], ids=["state", "ss0"])
+def test_the_warmup_form_runs_the_split_table_on_the_device(
+    save_state, device, monkeypatch
+) -> None:
+    # on a device of DHT_WARMUP_FORMS the (8, 24) pair with a final-state gradient runs the two-CTA segment maps, the
+    # stitch and the vtape walk of its split table, the state kept or rebuilt, where an empty DHT_WARMUP_FORMS runs the
+    # serial vtape walk
+    arch, sm_count = _device_key(device)
+    if (arch, sm_count, 8, 24, WARMUP_CHUNKS) not in cake_chain.DHT_WARMUP_FORMS:
+        pytest.skip(f"no warm-up form on {arch} with {sm_count} SMs")
+    heads, seq_lens = DHT_LINES["M8"]
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=431)
+    h0, dht = _states(seq_lens, heads[1], device, 432)
+    stages = _record_launches(monkeypatch)
+    kwargs = {"initial_state": h0, "output_final_state": True, "dht": dht}
+    _run(inputs, seq_lens, save_state=save_state, **kwargs)
+    assert (
+        cake_chain.ADJOINT_MAP_SPLIT_STAGE in stages
+        and cake_chain.PV_VTAPE_SCAN in stages
+    ), stages
+    monkeypatch.setattr(cake_chain, "DHT_WARMUP_FORMS", frozenset())
+    stages.clear()
+    _run(inputs, seq_lens, save_state=save_state, **kwargs)
+    assert (
+        cake_chain.ADJOINT_MAP_SPLIT_STAGE not in stages
+        and cake_chain.PV_VTAPE_SCAN in stages
+    ), stages
 
 
 def test_a_device_built_table_keeps_its_route(monkeypatch) -> None:

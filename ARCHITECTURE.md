@@ -75,7 +75,7 @@ flowchart LR
 
 ## Family index
 
-The repository has 24 families and 46 backend packages, about 374 MB in total. About 314 MB of this is generated CUDA in `csrc/`.
+The repository has 24 families and 48 backend packages, about 380 MB in total. About 318 MB of this is generated CUDA in `csrc/`.
 
 | Family | Backend packages | Distribution |
 |---|---|---|
@@ -95,7 +95,7 @@ The repository has 24 families and 46 backend packages, about 374 MB in total. A
 | `dsa_indexer` | det, nondet | `cake-pplx-dsa-indexer` |
 | `dsa_sparse_attention` | det, det_kcp, nondet, nondet_kcp (the `_kcp` packages are Python only: no kernels, `build.json` or `csrc/`; they run the same-mode single-rank package's kernels) | `cake-pplx-dsa-sparse-attention` |
 | `gqa` | det, nondet | `cake-pplx-gqa` |
-| `fmha` | det, nondet | `cake-pplx-fmha` |
+| `fmha` | det, det_kcp, nondet, nondet_kcp (the `_kcp` packages are pure Python, no kernels of their own) | `cake-pplx-fmha` |
 | `gated_act_mxfp8` | det | `cake-pplx-gated-act-mxfp8` |
 | `clamped_swiglu` | det | `cake-pplx-clamped-swiglu` |
 | `situ_glu` | det | `cake-pplx-situ-glu` |
@@ -230,6 +230,6 @@ Run the tests of `tests/cross_family/<family>/` the same way, in an environment 
 ## Open items
 
 - **GPU CI.** The GPU CI runners are not yet configured, and no CI lane runs `tests/cross_family/` yet.
-- **Architecture coverage.** The kernels are validated on GB300 (`sm_103a`) only. `sm_100a` and `sm_107a` are not validated yet. Exceptions: fmha, causal_conv1d, mhc, mhc_head, mok and rmsnorm are validated on GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`), and act_qdq, clamped_swiglu, dsa_sparse_attention, engram_lookup, gated_kv_compression, kda and situ_glu on B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`); attn_res on B200 and GB200 (`sm_100a`), GB300 (`sm_103a`), VR200 and R200 (`sm_107a`).
+- **Architecture coverage.** The kernels are validated on GB300 (`sm_103a`) only. `sm_100a` and `sm_107a` are not validated yet. Exceptions: fmha (its single-rank modules; its KCP modules: see the root README's status), causal_conv1d, mhc, mhc_head, mok and rmsnorm are validated on GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`), and act_qdq, clamped_swiglu, dsa_sparse_attention, engram_lookup, gated_kv_compression, kda and situ_glu on B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`); attn_res on B200 and GB200 (`sm_100a`), GB300 (`sm_103a`), VR200 and R200 (`sm_107a`).
 - **Wheel publication.** We have not decided whether to publish wheels to a package index.
 - **KCP context protocol.** Add the `KCP_CONTEXT_PROTOCOL` version check for the `causal_conv1d`/KDA/GDN KCP context, starting at version 1.

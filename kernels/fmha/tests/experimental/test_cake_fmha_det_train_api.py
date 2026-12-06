@@ -15,13 +15,14 @@ limitations under the License.
 
 Public-API suite of ``cake_pplx.cake_fmha_det_train``, the dense multi-head attention backward of the Cake
 deterministic training package: ``cake_fmha_det_train_backward(q, k, v, out, lse, dout, *, softmax_scale=None,
-causal=False) -> (dq, dk, dv)``.
+causal=False, dkv_fp32=False) -> (dq, dk, dv)``.
 
 Without a device: the entry is a stable API (no ``ExperimentalWarning``) and the module's only public name, importing
 the module imports no backend, the module reads no environment variable, every keyword of the entry is the backend's
 keyword of the same name, the entry documents its behaviour under ``torch.use_deterministic_algorithms``, a
-``deterministic`` keyword is a ``TypeError`` before any work, operands on the CPU are a ``ValueError``, and a device
-of capability (10, 7) maps to ``sm_107a``, for which ``build.json`` lists every record's library.
+``deterministic`` keyword is a ``TypeError`` before any work, operands on the CPU are a ``ValueError``,
+``dkv_fp32=True`` without the mask is a ``ValueError`` before the operand checks, and a device of capability (10, 7)
+maps to ``sm_107a``, for which ``build.json`` lists every record's library.
 
 On SM100 / SM103 / SM107: the entry's ``dq``, ``dk`` and ``dv`` for every variant (head dimension 64 or 128, causal or
 not) meet the naive BF16 tier against an FP64 oracle (``tests/cake_naive.py``, 32 independent draws), with the default
@@ -260,17 +261,31 @@ def test_the_module_reads_no_environment_variable() -> None:
 def test_keywords_match_the_backend() -> None:
     ours = inspect.signature(inspect.unwrap(getattr(api, ENTRY))).parameters
     theirs = inspect.signature(getattr(_backend(), ENTRY)).parameters
-    assert list(ours) == list(theirs) == [*OPERANDS, "softmax_scale", "causal"]
+    assert list(ours) == list(theirs) == [*OPERANDS, "softmax_scale", "causal", "dkv_fp32"]
     for name, param in ours.items():
         assert param.kind == theirs[name].kind, name
         assert param.default == theirs[name].default, name
     assert ours["softmax_scale"].kind is inspect.Parameter.KEYWORD_ONLY and ours["softmax_scale"].default is None
     assert ours["causal"].kind is inspect.Parameter.KEYWORD_ONLY and ours["causal"].default is False
+    assert ours["dkv_fp32"].kind is inspect.Parameter.KEYWORD_ONLY and ours["dkv_fp32"].default is False
 
 
 def test_the_entry_documents_its_determinism() -> None:
     """The entry states its behaviour under ``torch.use_deterministic_algorithms``."""
     assert "use_deterministic_algorithms" in getattr(api, ENTRY).__doc__
+
+
+def test_dkv_fp32_without_the_mask_is_a_value_error() -> None:
+    """``dkv_fp32=True`` without ``causal=True`` is a ``ValueError`` from the entry and from the backend, raised
+    before the operand checks: CPU operands (refused by those checks) and operands of a head dimension the package
+    does not take get this error."""
+    backend = getattr(_backend(), ENTRY)
+    for ops in (_operands("cpu"), _operands("cpu", D=96)):
+        for kwargs in ({"dkv_fp32": True}, {"dkv_fp32": True, "causal": False}):
+            with pytest.raises(ValueError, match="dkv_fp32 needs causal=True"):
+                _call(ops, **kwargs)
+            with pytest.raises(ValueError, match="dkv_fp32 needs causal=True"):
+                backend(*(ops[name] for name in OPERANDS), **kwargs)
 
 
 def test_a_deterministic_keyword_is_a_type_error() -> None:
