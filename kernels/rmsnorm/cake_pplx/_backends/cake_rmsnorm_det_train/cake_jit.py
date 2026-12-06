@@ -5331,21 +5331,21 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "workspace_rule": None,
     },
-    "cake_rmsnorm_det_train_c4d8be677fa70b841877__14336_32768": {
+    "cake_rmsnorm_det_train_ab6cb455e183c44e9383__14336_32768": {
         "arches": [
             "sm_107a",
         ],
         "grid_rule": {
-            "ctas": 64,
+            "ctas": 128,
             "kind": "fixed",
         },
         "hidden": 2048,
-        "kernel": "cake_rmsnorm_det_train_c4d8be677fa70b841877",
+        "kernel": "cake_rmsnorm_det_train_ab6cb455e183c44e9383",
         "launch": {
             "cooperative": False,
             "use_pdl": True,
         },
-        "library": "cake_rmsnorm_det_train_c4d8be677fa70b841877",
+        "library": "cake_rmsnorm_det_train_ab6cb455e183c44e9383",
         "role": "bwd_reduce",
         "select_rule": {
             "above": 14336,
@@ -5354,21 +5354,21 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "workspace_rule": None,
     },
-    "cake_rmsnorm_det_train_c4d8be677fa70b841877__32768_98305": {
+    "cake_rmsnorm_det_train_ab6cb455e183c44e9383__32768_98305": {
         "arches": [
             "sm_107a",
         ],
         "grid_rule": {
-            "ctas": 64,
+            "ctas": 128,
             "kind": "fixed",
         },
         "hidden": 2048,
-        "kernel": "cake_rmsnorm_det_train_c4d8be677fa70b841877",
+        "kernel": "cake_rmsnorm_det_train_ab6cb455e183c44e9383",
         "launch": {
             "cooperative": False,
             "use_pdl": True,
         },
-        "library": "cake_rmsnorm_det_train_c4d8be677fa70b841877",
+        "library": "cake_rmsnorm_det_train_ab6cb455e183c44e9383",
         "role": "bwd_reduce",
         "select_rule": {
             "above": 32768,
@@ -28842,8 +28842,8 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_det_train_845cdcd8145ada631461",
             "cake_rmsnorm_det_train_271082c56c222bf10d77",
             "cake_rmsnorm_det_train_c4d8be677fa70b841877",
-            "cake_rmsnorm_det_train_c4d8be677fa70b841877__14336_32768",
-            "cake_rmsnorm_det_train_c4d8be677fa70b841877__32768_98305",
+            "cake_rmsnorm_det_train_ab6cb455e183c44e9383__14336_32768",
+            "cake_rmsnorm_det_train_ab6cb455e183c44e9383__32768_98305",
             "cake_rmsnorm_det_train_c4d8be677fa70b841877__98305_inf",
         ],
         "bwd_w32_h2048": [
@@ -28856,8 +28856,8 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_det_train_838a9a4054731f7942af",
             "cake_rmsnorm_det_train_271082c56c222bf10d77",
             "cake_rmsnorm_det_train_c4d8be677fa70b841877",
-            "cake_rmsnorm_det_train_c4d8be677fa70b841877__14336_32768",
-            "cake_rmsnorm_det_train_c4d8be677fa70b841877__32768_98305",
+            "cake_rmsnorm_det_train_ab6cb455e183c44e9383__14336_32768",
+            "cake_rmsnorm_det_train_ab6cb455e183c44e9383__32768_98305",
             "cake_rmsnorm_det_train_c4d8be677fa70b841877__98305_inf",
         ],
         "bwd_h256": [
