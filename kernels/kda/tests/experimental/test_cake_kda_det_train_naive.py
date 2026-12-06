@@ -29,7 +29,11 @@ activated FP32 gate, the raw gate activated in the kernels, the in-kernel Q/K L2
 form also under ``torch.utils.checkpoint`` (outputs ``ckpt.*``); and two documents with 12 heads, which take the
 serial walk.  Above 64 heads (issue #264): the raw gate with the in-kernel Q/K L2 norm and ``dt_bias`` ``[H, 128]`` at
 96 heads on the 4,096-token pack the raw gate is judged on at 64 heads, also under ``torch.utils.checkpoint``; the
-activated gate at 96 heads; the raw gate with the L2 norm at 128 heads, the top of the range.
+activated gate at 96 heads; the raw gate with the L2 norm at 128 heads, the top of the range.  The short-pack serial
+band (``cake_jit.SERIAL_SHORT``: on the exported devices' SM counts the serial walk at 1 to 8 heads): sixteen 256-token
+documents at 4 heads, also under ``torch.utils.checkpoint``, and the band's worst packs (one long document and
+one-token ones): 4096 tokens in eight documents at 4 heads in the raw gate with the L2 norm and in sixteen at 1 head
+with the L2 norm.
 """
 
 from __future__ import annotations
@@ -55,6 +59,12 @@ CASES = {
     "h96_raw_l2n": ((1000, 1100, 900, 1096), 96, "raw", True, True),
     "h96": ((63, 1, 65), 96, "g", False, False),
     "h128_raw_l2n": ((63, 1, 65), 128, "raw", True, False),
+    # the short-pack serial band (on the exported devices' SM counts the serial walk below 16 heads): sixteen
+    # 256-token documents at 4 heads, also under torch.utils.checkpoint, and the band's worst packs (one long
+    # document and one-token ones) at 4 heads in the raw gate with the L2 norm and at 1 head with the L2 norm
+    "band": ((256,) * 16, 4, "g", False, True),
+    "band_raw_l2n": ((4089,) + (1,) * 7, 4, "raw", True, False),
+    "band_h1_l2n": ((4081,) + (1,) * 15, 1, "g", True, False),
 }
 # the cases that draw ``dt_bias`` as ``[H, 128]`` (the issue's form)
 DT_BIAS_2D = {"h96_raw_l2n", "h128_raw_l2n"}

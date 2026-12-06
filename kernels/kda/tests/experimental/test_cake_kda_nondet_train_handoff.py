@@ -114,8 +114,9 @@ P8_HEADS = (1, 2, 4, 8, 16, 32)
 P8_H64_ENV = "CAKE_KDA_HANDOFF_TEST_P8_H64"
 # Short documents, unaligned tails, zero-length documents and pad chunks on both routes: the overlap pair's rows
 # (148 SMs; seven 20-token documents at 8 heads are the short-pack serial band's serial row on the exported devices'
-# SM counts), the separate dav program (12 heads; at 8 heads on that band row), the 16-head rows whose light set carries w / u (sm_100a paired
-# serial rows; sm_103a / sm_107a above 32 chains), the fused serial forward (32 heads: no forward w on sm_100a /
+# SM counts), the separate dav program (12 heads; at 8 heads on that band row), the 16-head rows whose light set
+# carries w / u (sm_100a paired serial rows; sm_103a / sm_107a above 32 chains), the fused serial forward (32 heads:
+# no forward w on sm_100a /
 # sm_103a) and the 64-column fused recompute (64 heads); the rows where 148- / 152-SM sm_100a runs the ``wy_fwd``
 # record ((65,) at 4 heads, 256 documents at 16 heads); more than 256 documents (the table / seg_table launches and
 # the intra program past its 256-document form) on the segmented route (2 heads), at 16 heads (serial on sm_100a,
