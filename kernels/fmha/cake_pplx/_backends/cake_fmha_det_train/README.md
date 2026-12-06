@@ -141,9 +141,12 @@ never shares one between two calls in flight at once.
 
 A head-dimension 128 call without the mask, with a key length that is a
 multiple of 256, takes the planes route when `cake_jit.planes_variant` places
-`(B * H, Sq, Skv)` inside a piece of `DD_REGION[arch]` and its dQ planes fit
-`DD_WORKSPACE_CAP` (below).  The pieces are measured on GB200 (`sm_100a`),
-GB300 (`sm_103a`) and VR200 (`sm_107a`).  The variant
+`(B * H, Sq, Skv)` inside a box of `DD_S_REGION[arch]` or a piece of
+`DD_REGION[arch]` and its dQ planes fit `DD_WORKSPACE_CAP` (below); the boxes
+are read first.  A call whose `(B * H, Sq, Skv)` is in `DD_EXCLUDED[arch]`
+takes the route of `cake_jit.fused_record` instead (its longest-walk-first
+record, measured faster there).  The boxes and pieces are measured on GB200
+(`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`).  The variant
 `(128, False, True, "planes", S, W)` runs three kernels through its host
 sequence only (no stage launcher):
 
@@ -153,11 +156,12 @@ sequence only (no stage launcher):
 | `bwd_main_2cta_dqplanes[_qsplit<S>]` | one cluster of two CTAs per 256 keys and per query range (the query tiles walked in S ranges): each CTA pair stores its FP32 dQ partial of a query tile once into its own plane of `dq_part` and counts it in the tile's arrival words; dK and dV as on the pair route, or for S > 1 FP32 partials per range in `dk_part` and `dv_part` |
 | `bwd_post_dqplanes`, `_slice16`, `_qsplit<S>` | a 1-D grid of fold slices of W columns: waits until a tile's words reach the pair count `Np = Skv / 256`, writes `dq = bf16(softmax_scale * ((P_0 + P_1) + ... + P_{Np-1}))`, the planes added in pair order, and leaves the words at the pair count; for S > 1 it also folds the dK and dV partials in range order |
 
-`q_split` S (1, 2, 4 or 8; `cake_jit.planes_split`) and the slice width W
-(16 columns for one query tile, 32 otherwise) come from the shape and the
-architecture only, never from the SM count.  Each dQ element is one sum in
-one order, read only after all its planes are stored, so the bits repeat from
-run to run.
+`q_split` S (1, 2, 4 or 8: inside a box of `DD_S_REGION[arch]` the box's S,
+measured fastest at its measured calls; else `cake_jit.planes_split`) and the
+slice width W (16 columns for one query tile, 32 otherwise) come from the
+shape and the architecture only, never from the SM count.  Each dQ element is
+one sum in one order, read only after all its planes are stored, so the bits
+repeat from run to run.
 
 The postprocess launches with PDL (programmatic dependent launch): it may
 start before the main kernel ends and fold the finished tiles on the SMs the

@@ -97,9 +97,11 @@ of its 1-CTA route.  No ``RECORD_OF`` variant and no host sequence names a
 ``bwd_fused`` record.
 
 The planes route (head dimension 128, no mask, a key length that is a
-multiple of 256): :func:`planes_variant` gives a call inside a piece of
-``DD_REGION`` for its architecture the variant ``(128, False, True,
-"planes", S, W)``, and the backend reads it before :func:`fused_record`.  It
+multiple of 256): :func:`planes_variant` gives a call inside a box of
+``DD_S_REGION`` or a piece of ``DD_REGION`` for its architecture the variant
+``(128, False, True, "planes", S, W)``, and the backend reads it before
+:func:`fused_record`; a call whose ``(B * H, Sq, Skv)`` is in ``DD_EXCLUDED``
+takes the route of :func:`fused_record` instead.  It
 runs three launches.  ``bwd_pre_dqplanes`` makes ``LSE * log2(e)`` and
 ``dPsum`` and clears the ``ARRIVE_WORDS`` arrival words of each query tile in
 ``dQ_arrive``.  The 2-CTA main kernel's planes build
@@ -125,12 +127,13 @@ a call: ``dq_part`` (FP32, ``2 * B * H * Sq * Skv`` bytes, at most
 and for S > 1 ``dk_part`` and ``dv_part`` (FP32 ``[B * S, Skv, H, D]``
 each).  Each buffer is written before it is read: the preprocess clears the
 arrival words and the postprocess leaves them at the pair count, so one
-``dq_arrive`` serves one call in flight at a time.  S (:func:`planes_split`)
-and W (16 columns for one query tile, else 32) come from the shape and the
-architecture only, never from the SM count.
+``dq_arrive`` serves one call in flight at a time.  S (the box's inside a
+box of ``DD_S_REGION``, else :func:`planes_split`) and W (16 columns for one
+query tile, else 32) come from the shape and the architecture only, never
+from the SM count.
 The three records launch only through the variant's host sequence.  The
-pieces of the three architectures are measured on GB200 (``sm_100a``), GB300
-(``sm_103a``) and VR200 (``sm_107a``).
+boxes and pieces of the three architectures are measured on GB200
+(``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``).
 
 The accumulator postprocess (``bwd_post``, ``bwd_post_hd64``,
 ``bwd_post_pair``) and the one-launch backward run in one fixed order in the
@@ -998,21 +1001,34 @@ FUSED_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...] | None
         (306, 16512, 16512, 0),
         (645, 256, 256, 0),
         (642, 512, 256, 0),
+        (648, 256, 256, 0),
+        (648, 256, 128, 0),
+        (654, 256, 128, 0),
+        (648, 128, 128, 0),
+        (654, 128, 128, 0),
     ),
     ("sm_100a", 64): (
         (258, 16512, 16512, 0),
         (528, 1024, 1024, 0),
         (612, 256, 128, 0),
+        (616, 128, 128, 0),
+        (624, 128, 128, 0),
+        (615, 256, 128, 0),
     ),
     ("sm_103a", 128): (
         (288, 16384, 16384, 0),
         (257, 16512, 16512, 0),
         (528, 1024, 1024, 0),
         (387, 16384, 128, 0),
+        (531, 1024, 128, 0),
+        (530, 128, 128, 0),
+        (540, 128, 128, 0),
     ),
     ("sm_103a", 64): (
         (258, 16512, 16512, 0),
         (528, 4096, 4096, 0),
+        (530, 128, 128, 0),
+        (540, 128, 128, 0),
     ),
     ("sm_107a", 128): (
         (480, 16384, 16384, 0),
@@ -1042,11 +1058,54 @@ FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...]
         (0, 2436, 256, 256),
         (0, 8192, 512, 512),
         (0, 528, 0, 1024),
+        (544, 544, 1024, 1024),
+        (612, 612, 1152, 1152),
+        (560, 560, 1024, 1024),
+        (1824, 1824, 768, 768),
+        (2440, 2440, 256, 256),
+        (3660, 3660, 384, 384),
+        (2460, 2460, 256, 256),
+        (8200, 8200, 512, 512),
+        (10250, 10250, 640, 640),
+        (8240, 8240, 512, 512),
+        (530, 530, 128, 128),
+        (540, 540, 128, 128),
+        (2436, 2436, 384, 384),
     ),
-    ("sm_100a", 64): ((0, 258, 0, 16512), (0, 528, 0, 1024), (0, 768, 16384, 16384)),
-    ("sm_103a", 128): ((0, 258, 0, 16512), (0, 544, 0, 2048), (0, 512, 16384, 16384), (0, 2432, 0, 256)),
-    ("sm_103a", 64): ((0, 768, 0, 16512),),
-    ("sm_107a", 128): ((0, 264, 0, 16384), (0, 576, 0, 4096), (0, 2080, 0, 2048)),
+    ("sm_100a", 64): (
+        (0, 258, 0, 16512),
+        (0, 528, 0, 1024),
+        (0, 768, 16384, 16384),
+        (612, 612, 1152, 1152),
+        (1060, 1060, 256, 256),
+        (2436, 2436, 256, 256),
+    ),
+    ("sm_103a", 128): (
+        (0, 258, 0, 16512),
+        (0, 544, 0, 2048),
+        (0, 512, 16384, 16384),
+        (0, 2432, 0, 256),
+        (912, 912, 384, 384),
+        (918, 918, 384, 384),
+        (2436, 2436, 256, 256),
+        (3654, 3654, 384, 384),
+        (2464, 2464, 256, 256),
+    ),
+    ("sm_103a", 64): (
+        (0, 768, 0, 16512),
+        (770, 770, 128, 128),
+        (1540, 1540, 256, 256),
+        (780, 780, 128, 128),
+        (2436, 2436, 256, 256),
+        (2432, 2432, 256, 256),
+    ),
+    ("sm_107a", 128): (
+        (0, 264, 0, 16384),
+        (0, 576, 0, 4096),
+        (0, 2080, 0, 2048),
+        (960, 960, 4096, 4096),
+        (3392, 3392, 256, 256),
+    ),
     ("sm_107a", 64): ((0, 768, 0, 16384), (0, 1056, 0, 2048)),
 }
 
@@ -1070,7 +1129,7 @@ FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int, in
         (160, 160, 4096, 0, 4),
     ),
     ("sm_100a", 64, False): None,
-    ("sm_100a", 128, True): ((256, 256, 2048, 0, 0), (128, 128, 8192, 0, 0)),
+    ("sm_100a", 128, True): ((256, 256, 512, 0, 0), (128, 128, 8192, 0, 0)),
     ("sm_100a", 64, True): ((256, 256, 2048, 0, 0),),
     ("sm_103a", 128, False): ((153, 301, 0, 2, 0), (0, 96, 0, 0, 2)),
     ("sm_103a", 64, False): ((0, 528, 0, 0, 3), (0, 528, 0, 2, 0)),
@@ -1084,7 +1143,7 @@ FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int, in
         (272, 272, 16384, 8, 0),
     ),
     ("sm_107a", 64, False): None,
-    ("sm_107a", 128, True): ((288, 512, 3072, 0, 0),),
+    ("sm_107a", 128, True): ((288, 512, 3072, 0, 0), (960, 960, 4096, 0, 0)),
     ("sm_107a", 64, True): ((288, 768, 3072, 0, 0), (192, 192, 4096, 0, 0)),
 }
 
@@ -1190,12 +1249,14 @@ DD_WORKSPACE_CAP = 2**29
 # ``DD_CTAS[arch][1]`` (:func:`planes_split`).
 DD_SMALL = 64 * 2**20
 # Architecture -> the most CTAs of the main grid ``(Skv / 128, H, B * S)`` of a call split along the queries, for at
-# most ``DD_SMALL`` bytes of planes and for more, or None (no planes region there).  Constants of the architecture,
-# never the SM count of the device.
+# most ``DD_SMALL`` bytes of planes and for more, or None (:func:`planes_split` splits no call there).  Constants of
+# the architecture, never the SM count of the device.
 DD_CTAS: dict[str, tuple[int, int] | None] = {"sm_100a": (136, 128), "sm_103a": (144, 136), "sm_107a": (192, 176)}
-# Architecture -> the pieces of the planes region, or None (no call takes the route): each ``(bh_lo, bh_hi, sq_lo,
-# sq_hi, skv_lo, skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``, measured on GB200 (``sm_100a``),
-# GB300 (``sm_103a``) and VR200 (``sm_107a``).  The pieces may overlap, and their order does not change the route.
+# Architecture -> the pieces of the planes region, or None (no piece): each ``(bh_lo, bh_hi, sq_lo, sq_hi, skv_lo,
+# skv_hi)``, inclusive bounds of ``B * H``, ``Sq`` and ``Skv``, measured on GB200 (``sm_100a``), GB300 (``sm_103a``)
+# and VR200 (``sm_107a``); a call inside a piece takes the S of :func:`planes_split` (a box of ``DD_S_REGION`` is read
+# first), and a call whose ``(B * H, Sq, Skv)`` is in ``DD_EXCLUDED`` takes no planes route.  The pieces may overlap,
+# and their order does not change the route.
 DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
     "sm_100a": (
         (1, 16, 128, 512, 8192, 16384),
@@ -1239,16 +1300,195 @@ DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
         (8, 8, 4096, 4096, 8192, 8192),
     ),
 }
+# Architecture -> the boxes of the planes route with a measured ``q_split``, or None (no box): each ``(S, bh_lo,
+# bh_hi, sq_lo, sq_hi, skv_lo, skv_hi)``, S and the inclusive bounds of ``B * H``, ``Sq`` and ``Skv``.  A call of the
+# planes route's shape (head dimension 128, no mask, ``Sq`` a multiple of 128 and ``Skv`` of 256, at most
+# ``DD_WORKSPACE_CAP`` bytes of planes) inside a box takes the planes variant of the box's S, read before
+# ``DD_REGION`` and :func:`planes_split`.  The boxes are cut to the measured lattice of each architecture, measured on
+# GB200 (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``): the lattice points are the combinations of the
+# ``B * H``, ``Sq`` and ``Skv`` values of the measured calls of the planes route's shape, and every lattice point inside
+# a box is a measured call that was faster at the box's S than on its route of 0.2.1 in every paired round, with CUDA
+# graphs and eager (where more S were, the S of the smallest geometric mean of the paired time ratios).  No lattice
+# point without a reading, and no call of the measurement that lost, gave no reading or was not gated, lies inside a
+# box.  Calls between lattice points inside a box are not measured and take the box's S.  A call that the release A/B
+# measured slower than on its route of 0.2.1 cuts its box too: the box leaves out the call and the calls between its
+# neighbouring lattice points (on ``sm_100a`` the lattice point ``(2, 1024, 1792)``; on ``sm_107a`` the lattice point
+# ``(5, 1024, 2048)`` and the calls between ``(4, 2048, 3072)`` and ``(4, 4096, 3072)``).  Two boxes of different S
+# never overlap, so their order does not change the route, and each S leaves at least four query tiles per range
+# (``Sq >= 512 * S`` in every box).  Constants of the package version, never runtime settings.
+DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | None] = {
+    "sm_100a": (
+        (1, 2, 8, 1024, 2048, 6144, 8192),
+        (1, 1, 8, 1024, 2048, 16384, 16384),
+        (1, 7, 7, 1024, 16384, 1792, 2048),
+        (1, 3, 6, 1024, 1024, 3840, 4096),
+        (1, 6, 9, 1024, 2048, 4096, 4096),
+        (1, 5, 6, 2048, 2048, 2048, 2304),
+        (1, 3, 4, 2048, 2048, 3840, 4096),
+        (1, 8, 9, 1024, 2048, 2048, 2048),
+        (1, 1, 4, 512, 512, 2048, 2048),
+        (1, 1, 4, 4096, 4096, 16384, 16384),
+        (1, 7, 7, 4096, 4096, 3840, 6144),
+        (1, 7, 8, 512, 512, 2048, 2048),
+        (1, 5, 6, 4096, 4096, 8192, 8192),
+        (1, 6, 8, 2048, 2048, 1792, 1792),
+        (1, 1, 1, 1024, 2048, 12288, 12288),
+        (1, 9, 9, 1024, 2048, 8192, 8192),
+        (1, 3, 3, 4096, 4096, 6144, 6144),
+        (1, 3, 3, 4096, 4096, 12288, 12288),
+        (1, 5, 5, 4096, 4096, 12288, 12288),
+        (1, 6, 6, 2048, 2048, 3840, 3840),
+        (1, 6, 6, 4096, 4096, 6144, 6144),
+        (1, 8, 8, 1024, 1024, 1792, 1792),
+        (1, 9, 9, 1024, 1024, 16384, 16384),
+        (2, 5, 9, 4096, 16384, 1024, 1024),
+        (2, 2, 4, 1024, 1024, 2048, 2304),
+        (2, 5, 5, 4096, 16384, 1536, 1792),
+        (2, 1, 1, 1024, 2048, 6144, 8192),
+        (2, 2, 2, 2048, 2048, 3072, 4096),
+        (2, 4, 4, 4096, 16384, 1536, 1536),
+        (2, 6, 6, 4096, 4096, 3840, 4096),
+        (2, 1, 2, 1024, 1024, 4096, 4096),
+        (2, 3, 3, 4096, 8192, 8192, 8192),
+        (2, 1, 1, 1024, 1024, 2048, 2048),
+        (2, 6, 6, 8192, 8192, 4096, 4096),
+        (2, 9, 9, 16384, 16384, 512, 512),
+        (4, 5, 8, 2048, 16384, 512, 512),
+        (4, 1, 2, 2048, 2048, 512, 2304),
+        (4, 3, 4, 2048, 16384, 1024, 1024),
+        (4, 2, 3, 2048, 16384, 1536, 1536),
+        (4, 3, 9, 2048, 2048, 512, 512),
+        (4, 1, 1, 2048, 2048, 3840, 4096),
+        (4, 2, 2, 4096, 8192, 2304, 2304),
+        (4, 9, 9, 4096, 8192, 512, 512),
+        (4, 5, 5, 8192, 8192, 4096, 4096),
+        (8, 1, 2, 4096, 16384, 512, 1024),
+        (8, 3, 4, 4096, 16384, 512, 512),
+        (8, 1, 1, 4096, 16384, 1536, 1536),
+        (8, 1, 1, 4096, 16384, 2304, 2304),
+    ),
+    "sm_103a": (
+        (1, 3, 4, 2048, 2048, 6144, 12288),
+        (1, 7, 9, 2048, 2048, 2048, 2048),
+        (1, 7, 7, 8192, 8192, 3840, 4096),
+        (1, 9, 9, 4096, 4096, 1792, 2048),
+        (1, 8, 8, 2048, 2048, 1792, 2304),
+        (1, 3, 3, 4096, 4096, 12288, 16384),
+        (1, 3, 4, 1024, 1024, 8192, 8192),
+        (1, 3, 3, 4096, 4096, 4096, 6144),
+        (1, 5, 5, 4096, 8192, 6144, 6144),
+        (1, 2, 5, 2048, 2048, 8192, 8192),
+        (1, 3, 3, 8192, 8192, 6144, 6144),
+        (1, 5, 5, 8192, 8192, 3840, 3840),
+        (1, 6, 6, 2048, 2048, 4096, 4096),
+        (1, 7, 7, 4096, 4096, 4096, 4096),
+        (1, 8, 8, 1024, 1024, 2048, 2048),
+        (1, 8, 8, 8192, 8192, 4096, 4096),
+        (2, 6, 6, 8192, 8192, 3840, 4096),
+        (2, 2, 2, 4096, 8192, 12288, 12288),
+        (2, 3, 3, 4096, 8192, 8192, 8192),
+        (2, 4, 4, 4096, 8192, 6144, 6144),
+        (2, 6, 6, 4096, 4096, 4096, 4096),
+        (2, 9, 9, 4096, 4096, 2304, 2304),
+        (2, 10, 10, 4096, 4096, 2048, 2048),
+        (4, 5, 5, 8192, 8192, 4096, 4096),
+    ),
+    "sm_107a": (
+        (1, 4, 6, 1024, 2048, 3840, 8192),
+        (1, 1, 8, 1024, 2048, 16384, 16384),
+        (1, 3, 8, 1024, 2048, 6144, 8192),
+        (1, 1, 8, 512, 512, 2048, 2048),
+        (1, 6, 8, 1024, 1024, 2048, 2048),
+        (1, 4, 5, 2048, 4096, 12288, 12288),
+        (1, 3, 9, 1024, 1024, 4096, 4096),
+        (1, 7, 9, 4096, 4096, 6144, 6144),
+        (1, 10, 10, 4096, 4096, 1792, 2304),
+        (1, 7, 7, 4096, 4096, 2304, 3840),
+        (1, 9, 10, 8192, 8192, 2048, 2048),
+        (1, 3, 4, 4096, 4096, 16384, 16384),
+        (1, 6, 6, 1024, 2048, 3072, 3072),
+        (1, 9, 9, 1024, 2048, 8192, 8192),
+        (1, 1, 1, 1024, 1024, 12288, 12288),
+        (1, 1, 1, 4096, 4096, 16384, 16384),
+        (1, 2, 2, 1024, 1024, 8192, 8192),
+        (1, 2, 2, 4096, 4096, 12288, 12288),
+        (1, 6, 6, 4096, 4096, 2304, 2304),
+        (1, 9, 9, 1024, 1024, 16384, 16384),
+        (1, 9, 9, 8192, 8192, 2304, 2304),
+        (1, 10, 10, 2048, 2048, 2048, 2048),
+        (1, 11, 11, 4096, 4096, 2048, 2048),
+        (2, 6, 8, 4096, 16384, 1536, 1536),
+        (2, 7, 9, 4096, 8192, 1024, 1024),
+        (2, 3, 4, 1024, 1024, 2048, 2304),
+        (2, 1, 2, 1024, 1024, 1792, 2048),
+        (2, 1, 2, 1024, 1024, 4096, 6144),
+        (2, 1, 1, 2048, 16384, 12288, 12288),
+        (2, 6, 6, 4096, 16384, 2048, 2048),
+        (2, 3, 3, 2048, 2048, 3840, 4096),
+        (2, 8, 8, 8192, 8192, 3840, 4096),
+        (2, 7, 8, 4096, 4096, 4096, 4096),
+        (2, 4, 5, 4096, 4096, 2304, 2304),
+        (2, 2, 2, 4096, 8192, 16384, 16384),
+        (2, 2, 2, 8192, 16384, 6144, 6144),
+        (2, 4, 4, 2048, 2048, 3072, 3072),
+        (2, 4, 4, 4096, 4096, 3072, 3072),
+        (2, 4, 4, 4096, 8192, 8192, 8192),
+        (2, 5, 5, 4096, 8192, 1536, 1536),
+        (2, 5, 5, 4096, 8192, 6144, 6144),
+        (2, 7, 7, 8192, 16384, 1792, 1792),
+        (2, 1, 1, 1024, 1024, 8192, 8192),
+        (2, 3, 3, 1024, 1024, 3840, 3840),
+        (2, 5, 5, 8192, 8192, 2304, 2304),
+        (2, 9, 9, 16384, 16384, 1024, 1024),
+        (4, 1, 5, 2048, 2048, 512, 1024),
+        (4, 7, 9, 4096, 16384, 512, 512),
+        (4, 4, 6, 4096, 16384, 1024, 1024),
+        (4, 3, 4, 4096, 16384, 1536, 1536),
+        (4, 8, 9, 8192, 16384, 1792, 1792),
+        (4, 6, 8, 2048, 2048, 512, 512),
+        (4, 1, 2, 2048, 2048, 1536, 1536),
+        (4, 1, 1, 16384, 16384, 6144, 6144),
+        (4, 1, 1, 16384, 16384, 16384, 16384),
+        (4, 2, 2, 16384, 16384, 8192, 8192),
+        (4, 6, 6, 8192, 8192, 2304, 2304),
+        (4, 7, 7, 8192, 8192, 2048, 2048),
+        (4, 7, 7, 8192, 8192, 4096, 4096),
+        (4, 7, 7, 16384, 16384, 2304, 2304),
+        (4, 8, 8, 16384, 16384, 2048, 2048),
+        (8, 1, 2, 4096, 16384, 512, 1536),
+        (8, 3, 6, 4096, 16384, 512, 512),
+        (8, 3, 3, 4096, 16384, 1024, 1024),
+        (8, 7, 8, 16384, 16384, 1024, 1024),
+        (8, 5, 5, 16384, 16384, 1536, 1536),
+        (8, 7, 7, 16384, 16384, 2048, 2048),
+    ),
+}
+# Architecture -> the sizes ``(B * H, Sq, Skv)`` inside a piece of ``DD_REGION`` whose calls take the route of
+# :func:`fused_record` instead of the planes route, or None (no size): each was faster on its longest-walk-first
+# record than on the planes route in every paired round, with CUDA graphs and eager, measured on VR200 (``sm_107a``)
+# as one batch of ``B * H`` heads.  A call of such a size takes that route in any batch split of its heads, as every
+# planes and one-launch table reads ``B * H``; a call of another size keeps its route.  No box of ``DD_S_REGION``
+# holds them.
+DD_EXCLUDED: dict[str, tuple[tuple[int, int, int], ...] | None] = {
+    "sm_100a": None,
+    "sm_103a": None,
+    "sm_107a": (
+        (3, 8192, 4096),
+        (4, 8192, 3072),
+        (8, 4096, 1792),
+    ),
+}
 # The ``q_split`` values of the planes route's main kernel beyond 1, the largest first.
 PLANES_SPLITS = (8, 4, 2)
 
 
 def planes_split(arch: str, B: int, H: int, Sq: int, Skv: int) -> int:
-    """The ``q_split`` S of a call on the planes route of ``arch``: the largest s of ``PLANES_SPLITS`` with
-    ``s <= Sq / 128 / 4`` (each range walks at least four query tiles) and ``2 * Np * B * H * s <= cap`` (the CTAs of
-    the main grid, ``Np = Skv // 256``), else 1.  ``cap`` is ``DD_CTAS[arch][0]`` when the planes hold at most
-    ``DD_SMALL`` bytes (``2 * B * H * Sq * Skv``), else ``DD_CTAS[arch][1]``; an architecture whose ``DD_CTAS``
-    entry is None splits no call.  Reads the shapes and the architecture only."""
+    """The ``q_split`` S of a call on the planes route of ``arch`` outside every box of ``DD_S_REGION[arch]`` (a call
+    inside a box takes the box's S): the largest s of ``PLANES_SPLITS`` with ``s <= Sq / 128 / 4`` (each range walks
+    at least four query tiles) and ``2 * Np * B * H * s <= cap`` (the CTAs of the main grid, ``Np = Skv // 256``),
+    else 1.  ``cap`` is ``DD_CTAS[arch][0]`` when the planes hold at most ``DD_SMALL`` bytes (``2 * B * H * Sq *
+    Skv``), else ``DD_CTAS[arch][1]``; an architecture whose ``DD_CTAS`` entry is None splits no call.  Reads the
+    shapes and the architecture only."""
     caps = DD_CTAS[arch]
     if caps is None:
         return 1
@@ -1265,17 +1505,22 @@ def planes_variant(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal:
     """The ``RECORD_OF`` key ``(128, False, True, "planes", S, W)`` of a call on ``arch`` (one of ``ARCHES``) that
     takes the planes route, or None: the call then takes the route of :func:`fused_record` and :func:`variant`.  A
     call takes the route when ``D == 128``, it has no mask, ``Sq`` is a multiple of 128 and ``Skv`` of 256, its planes
-    hold at most ``DD_WORKSPACE_CAP`` bytes (``2 * B * H * Sq * Skv``), ``DD_REGION[arch]`` is not None and
-    ``(B * H, Sq, Skv)`` is inside one of its pieces.  S is :func:`planes_split`; W, the columns of a fold slice of
-    the postprocess, is 16 for a call of one query tile (``Sq <= 128``), else 32.  Reads the shapes and the
-    architecture only, never the SM count."""
+    hold at most ``DD_WORKSPACE_CAP`` bytes (``2 * B * H * Sq * Skv``) and ``(B * H, Sq, Skv)`` is inside a box of
+    ``DD_S_REGION[arch]`` (S is the box's) or, ``(B * H, Sq, Skv)`` not in ``DD_EXCLUDED[arch]``, inside a piece of
+    ``DD_REGION[arch]`` (S is :func:`planes_split`); the boxes are read first, and a table that is None holds no
+    call.  W, the columns of a fold slice of the postprocess, is 16 for a call of one query tile (``Sq <= 128``),
+    else 32.  Reads the shapes and the architecture only, never the SM count."""
     if D != 128 or causal or Sq % BLOCK or Skv % (2 * BLOCK) or 2 * B * H * Sq * Skv > DD_WORKSPACE_CAP:
         return None
-    region = DD_REGION.get(arch)
-    if region is None:
-        return None
     count = B * H
+    width = 16 if Sq <= BLOCK else 32
+    for split, bh_lo, bh_hi, sq_lo, sq_hi, skv_lo, skv_hi in DD_S_REGION.get(arch) or ():
+        if bh_lo <= count <= bh_hi and sq_lo <= Sq <= sq_hi and skv_lo <= Skv <= skv_hi:
+            return (128, False, True, "planes", split, width)
+    region = DD_REGION.get(arch)
+    if region is None or (count, Sq, Skv) in (DD_EXCLUDED.get(arch) or ()):
+        return None
     for bh_lo, bh_hi, sq_lo, sq_hi, skv_lo, skv_hi in region:
         if bh_lo <= count <= bh_hi and sq_lo <= Sq <= sq_hi and skv_lo <= Skv <= skv_hi:
-            return (128, False, True, "planes", planes_split(arch, B, H, Sq, Skv), 16 if Sq <= BLOCK else 32)
+            return (128, False, True, "planes", planes_split(arch, B, H, Sq, Skv), width)
     return None
