@@ -30,6 +30,10 @@ walk program that the deterministic package runs at value-head groups other
 than two.  At a group other than two the call also takes, on a host-built
 table, that package's adjoint table and form where that table runs the
 tcgen05 walk (see Chain).
+In 0.2.14 one layout at `H = 8`, `HV = 24` leaves that package's table on
+`sm_100a` and `sm_103a`: it takes a split table priced with this package's
+warm-up price (see Chain).  Its gradients can differ from that package's
+bits.
 On `sm_107a` a call may also take a deeper split table (see Chain); the
 outputs that depend on that table can then differ from its bits too.
 Accuracy: the tests record each output's error against an FP64 reference
@@ -625,7 +629,8 @@ It starts from the planner's tables and the serial-scan rule's adjoint plan
 switches never reach it).  It then takes the table priced for `dhu_tc2` and,
 on `sm_107a`, the deeper tables of `CHAIN_PLAN`.  On `sm_100a` and `sm_103a`
 (`TC_PLAN_PRESCAN`) that pricing uses the deterministic package's price of
-the pre-scan.  In microseconds the price is `fixed` + the longest
+the pre-scan, except on the layouts of `DHT_WARMUP_FORMS` (0.2.14, below).
+In microseconds the price is `fixed` + the longest
 pre-scanned segment x `step` x `w`, with (`fixed`, `step`, `co_resident`) =
 (10.0, 2.95, 1.55) on `sm_100a` and (25.0, 2.5, 1.55) on `sm_103a`.  `w` is
 1 while the pre-scan's CTAs fit one per SM, else `co_resident` x their
@@ -654,7 +659,8 @@ wave of the SMs, `sm_100a` and `sm_103a` run `dhu_tc2_dvl32_gm2`, which
 forms each map on two CTAs with the same bits, and `sm_107a` keeps the
 fused pre-scan.  Other groups keep the fused pre-scan.  On the timed layouts
 (named in Speed against the deterministic package), B200 and GB300 run the
-serial walk on `G1h16`, `G4h4`, `P1x16`, `M8`, `M16a` and `U64`.  They run
+serial walk on `G1h16`, `G4h4`, `P1x16`, `M8`, `M16a` and `U64` in 0.2.13
+(0.2.14 changes `M8`, below).  They run
 the maps of `dhu_tc2_dvl32_gm2` on `M1` and those of `dhu_tc2_dvl32_gm` on
 `M2` and `M4`.  `L2`, `L3` and `L6` take a route without the `pv_tf32` walk
 there.  R200 runs `U64` serial; `L2`, `L3`, `L6`, `M16a`, `M8`, `M2` and
@@ -737,6 +743,36 @@ error of 0.2.12.
 
 Speed against the deterministic package gives the time and the backward
 memory of 0.2.13 against 0.2.12.
+
+0.2.14 changes the table of a backward with a final-state gradient on one
+layout of the deterministic package's table and form (a group other than
+two on a host-built table, no plan pin), and adds one switch to
+`cake_chain`.  The layout is `H = 8`, `HV = 24` over 11,000 + 12,000 +
+9,768 tokens in that order (172, 188 and 153 chunks), on `sm_100a` with 148
+or 152 SMs (B200, GB200) and `sm_103a` with 152 (GB300)
+(`DHT_WARMUP_FORMS`, keyed on architecture, SMs, `H`, `HV` and chunks per
+sequence).  There the table priced for `dhu_tc2` takes this package's
+warm-up price of the pre-scan in place of `TC_PLAN_PRESCAN` and keeps the
+one-round admission: a split table of 128-chunk pieces, two per sequence,
+run on the segment maps of `dhu_tc2_dvl32_gm2`, the stitch and the vtape
+walk, where 0.2.13 ran the serial walk.  On B200 and GB300, with FP32
+`beta` and the state kept, it was faster on every measured row: the
+backward, the forward + backward and the checkpointed step, eager and in a
+CUDA graph, under fast-decay, initial-training and slow gates, and the
+backward under four more regimes up to every pre-scan running its exact
+form (B200 166-359 us, GB300 154-320 us).  Of the pinned piece lengths 16,
+32, 64 and 128, the backward in a CUDA graph was fastest at 128.  GB200
+plans this table as GB300 does (the same SM count) and was not timed.
+Every other layout at `H = 8`, `HV = 24`, B300, R200, the direct entry
+points on a caller's `ChunkMeta` and device-built tables keep their 0.2.13
+routes.
+
+| switch | 0.2.13 route | shipped in 0.2.14 | effect |
+|---|---|---|---|
+| `DHT_WARMUP_FORMS` | `frozenset()` | `(sm_100a, 148, 8, 24, (172, 188, 153))`, `(sm_103a, 152, 8, 24, (172, 188, 153))`, `(sm_100a, 152, 8, 24, (172, 188, 153))` | (architecture, SMs, `H`, `HV`, chunks per sequence) whose final-state gradient's table takes the warm-up price with the one-round admission |
+
+`frozenset()` keeps every call on the 0.2.13 route.  Set the switch before
+the first call of a process.
 
 In 0.2.5 `wy_a` is built from newer kernel source under the same program
 name: each compute warp owns the ring slots of its parity.  Routes, launch
@@ -1572,7 +1608,8 @@ threshold.  This cause is inferred, not measured.
 - Head dimension 128 and chunk 64 only; `q`, `k`, `v` BF16.
 - No context parallelism and no cross-rank state passing.  The
   context-parallel packages are those of 0.2.12, file for file, and give
-  0.2.12's results on one rank.  The 0.2.13 changes do not reach them.
+  0.2.12's results on one rank.  The 0.2.13 and 0.2.14 changes do not
+  reach them.
 - `sm_100a`, `sm_103a` and `sm_107a` only (`sm_107a` with CUDA 13.5 or
   newer).
 - Some calls with a final-state gradient miss the BF16 naive tier on `dg`
@@ -1615,6 +1652,8 @@ threshold.  This cause is inferred, not measured.
   four 4,096-token sequences at `H = 16`, `HV = 16` on GB300.  There 0.2.13
   runs the deterministic package's serial scan and measures within noise of
   that package.  Speed against the deterministic package lists the rows.
+- Speed against the deterministic package gives the times of 0.2.13; the
+  0.2.14 change was timed on its own layout (Chain).
 - The compute-sanitizer initcheck tool, with its default options, reports
   reads of uninitialized device memory in the vtape walk and in the tail
   programs: the `pv_tf32` tails, and the package tail also on a call without

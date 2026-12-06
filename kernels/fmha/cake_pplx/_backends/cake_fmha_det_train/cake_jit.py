@@ -1167,7 +1167,6 @@ FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...]
         (0, 528, 0, 1024),
         (0, 768, 16384, 16384),
         (612, 612, 1152, 1152),
-        (560, 560, 1024, 1024),
         (1060, 1060, 256, 256),
         (2436, 2436, 256, 256),
     ),
@@ -1403,10 +1402,10 @@ DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
 # point without a reading, and no call of the measurement that lost, gave no reading or was not gated, lies inside a
 # box.  Calls between lattice points inside a box are not measured and take the box's S.  A call that the release A/B
 # measured slower than on its route of 0.2.1 cuts its box too: the box leaves out the call and the calls between its
-# neighbouring lattice points (on ``sm_107a`` the lattice point ``(5, 1024, 2048)`` and the calls between
-# ``(4, 2048, 3072)`` and ``(4, 4096, 3072)``).  Two boxes of different S never overlap, so their order does not change
-# the route, and each S leaves at least four query tiles per range (``Sq >= 512 * S`` in every box).  Constants of the
-# package version, never runtime settings.
+# neighbouring lattice points (on ``sm_100a`` the lattice point ``(2, 1024, 1792)``; on ``sm_107a`` the lattice point
+# ``(5, 1024, 2048)`` and the calls between ``(4, 2048, 3072)`` and ``(4, 4096, 3072)``).  Two boxes of different S
+# never overlap, so their order does not change the route, and each S leaves at least four query tiles per range
+# (``Sq >= 512 * S`` in every box).  Constants of the package version, never runtime settings.
 DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | None] = {
     "sm_100a": (
         (1, 2, 8, 1024, 2048, 6144, 8192),
@@ -1442,7 +1441,6 @@ DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | No
         (2, 1, 2, 1024, 1024, 4096, 4096),
         (2, 3, 3, 4096, 8192, 8192, 8192),
         (2, 1, 1, 1024, 1024, 2048, 2048),
-        (2, 2, 2, 1024, 1024, 1792, 1792),
         (2, 6, 6, 8192, 8192, 4096, 4096),
         (2, 9, 9, 16384, 16384, 512, 512),
         (4, 5, 8, 2048, 16384, 512, 512),
