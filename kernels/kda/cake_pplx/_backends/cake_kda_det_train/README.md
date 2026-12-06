@@ -599,8 +599,8 @@ plan's count.
   for the timed packs on that GPU equal this version's.  GB300 was measured on
   one whose programs equal this version's and whose plans do too, except on
   the 4-head packs of at most 4096 tokens: there it took the occupancy plan,
-  and two of them (4096 tokens split evenly into three and into eight
-  documents) were timed as packs whose plan does not change.
+  and two of them (the 4096-token packs of three and of eight documents) were
+  timed as packs whose plan does not change.
 * The GB300 and VR200 rows cover 46 of the 53 and 71 of the 80 packs whose
   plan changes.  The other 7 and 9 are the 4-head packs of at most 4096
   tokens; the 0.2.3 table after the per-pack list below measures their
@@ -661,7 +661,7 @@ token-aware plan too (0.2.2 kept them on the occupancy plan).  Against 0.2.2:
 | GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
 |---|---|---|---|---|---|---|---|---|
 | GB300 (`sm_103a`, 152 SMs) | 7 | 0.661 (0.499-0.752) | 0.688 (0.590-0.815) | 0.660 (0.556-0.794) | 0.648 (0.532-0.783) | 0.0 | 0.0 | -58.5 to -19.5 |
-| VR200 (`sm_107a`, 212 SMs) | 9 | 0.513 (0.321-0.910) | 0.654 (0.506-0.922) | 0.614 (0.429-0.917) | 0.583 (0.400-0.915) | 0.0 | 0.0 | -92.3 to -19.5 |
+| VR200 (`sm_107a`, 212 SMs) | 9 | 0.513 (0.321-0.910) | 0.654 (0.506-0.922) | 0.614 (0.429-0.917) | 0.583 (0.399-0.915) | 0.0 | 0.0 | -92.3 to -19.5 |
 
 * Measured with KDA 0.2.3 against 0.2.2 on GB300 and VR200 (CUDA 13.5.37,
   torch 2.14.1+cu130) as the 0.2.2 table, with gate `g` and the L2 norm off,
