@@ -221,6 +221,21 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_fmha_det_train_e1ecdf1edfd40cd34086",
         "stage": "bwd_main",
     },
+    "bwd_main_causal_dkvf32": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_8b848a52bc2341272d19",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 232064,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_8b848a52bc2341272d19",
+        "stage": "bwd_main",
+    },
     "bwd_main_hd64": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
@@ -249,6 +264,21 @@ MODULES: dict[str, dict[str, Any]] = {
             "use_pdl": False,
         },
         "library": "cake_fmha_det_train_735a018721417fe442de",
+        "stage": "bwd_main",
+    },
+    "bwd_main_hd64_causal_dkvf32": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_262cadaad46769cf0bfe",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 182912,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_262cadaad46769cf0bfe",
         "stage": "bwd_main",
     },
     "bwd_main_delayed": {
@@ -281,6 +311,21 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_fmha_det_train_e4e367827cedf7a8a641",
         "stage": "bwd_main",
     },
+    "bwd_main_causal_delayed_dkvf32": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_99882da0a56921660d79",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 232064,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_99882da0a56921660d79",
+        "stage": "bwd_main",
+    },
     "bwd_main_hd64_delayed": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
@@ -311,6 +356,21 @@ MODULES: dict[str, dict[str, Any]] = {
         "library": "cake_fmha_det_train_f04f35986f6dff8c0324",
         "stage": "bwd_main",
     },
+    "bwd_main_hd64_causal_delayed_dkvf32": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_c443f713b65472689f5e",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 182912,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_c443f713b65472689f5e",
+        "stage": "bwd_main",
+    },
     "bwd_main_2cta": {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_pairs"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
@@ -339,6 +399,21 @@ MODULES: dict[str, dict[str, Any]] = {
             "use_pdl": False,
         },
         "library": "cake_fmha_det_train_0f08d61c461047a72e83",
+        "stage": "bwd_main",
+    },
+    "bwd_main_2cta_causal_dkvf32": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_pairs"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_0a2985eb6b982a9d386d",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (2, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 231552,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_0a2985eb6b982a9d386d",
         "stage": "bwd_main",
     },
     "bwd_post": {
@@ -815,6 +890,21 @@ FUSED_LPT_OF: dict[tuple[int, bool], str] = {
     (64, False): "bwd_fused_hd64_k3v2_lpt",
     (128, True): "bwd_fused_causal_lpt",
     (64, True): "bwd_fused_hd64_causal_lpt",
+}
+
+# The main record of a causal ``RECORD_OF`` variant -> its FP32 dK / dV build:
+# the same kernel, the same arithmetic in the same order (the dQ adds take the
+# same turns), storing ``dK`` (times the softmax scale) and ``dV`` as FP32
+# ``[B, Skv, H, D]`` where the record rounds them to BF16.  A causal call with
+# ``dkv_fp32=True`` runs the variant's three records through the stage
+# launchers with this record in place of the main one; no ``RECORD_OF``
+# variant and no host sequence names it.
+DKV_F32_OF: dict[str, str] = {
+    "bwd_main_causal": "bwd_main_causal_dkvf32",
+    "bwd_main_hd64_causal": "bwd_main_hd64_causal_dkvf32",
+    "bwd_main_2cta_causal": "bwd_main_2cta_causal_dkvf32",
+    "bwd_main_causal_delayed": "bwd_main_causal_delayed_dkvf32",
+    "bwd_main_hd64_causal_delayed": "bwd_main_hd64_causal_delayed_dkvf32",
 }
 
 

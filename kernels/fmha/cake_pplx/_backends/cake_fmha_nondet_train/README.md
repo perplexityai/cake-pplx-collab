@@ -31,6 +31,7 @@ dq, dk, dv = cake_fmha_nondet_train_backward(
     q, k, v, out, lse, dout,
     softmax_scale=None,      # default D ** -0.5; must be the forward's
     causal=False,            # True: top-left mask, needs Sq == Skv
+    dkv_fp32=False,          # True: dk and dv as FP32, unrounded; needs causal=True
 )
 ```
 
@@ -44,6 +45,9 @@ dq, dk, dv = cake_fmha_nondet_train_backward(
 | 64 | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal` / `bwd_post_hd64` |
 | 128, pair route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta` / `bwd_post_pair` |
 | 128, pair route | causal | built, not routed | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
+| 128, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_dkvf32` / `bwd_post` |
+| 64, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_dkvf32` / `bwd_post_hd64` |
+| 128, pair route, FP32 dK / dV (`dkv_fp32=True`) | causal | built, not routed | yes | yes | `bwd_pre` / `bwd_main_2cta_causal_dkvf32` / `bwd_post_pair` |
 | 128, one-launch route | none | yes | yes | yes | `bwd_fused` |
 | 64, one-launch route | none | yes | yes | yes | `bwd_fused_hd64` |
 | 128, one-launch route | causal | yes | yes | yes | `bwd_fused_causal` |
@@ -99,6 +103,18 @@ of the first four rows.  On `sm_100a` the causal pair build ships and no call ta
 `build.json` minimum CUDA toolkit is 12.8 for every `sm_100a` library, 12.9
 for every `sm_103a` library and 13.5 for every `sm_107a` library; an older
 local toolkit raises `RuntimeError` when the library is built.
+
+A call with `dkv_fp32=True` returns `dk` and `dv` as FP32, unrounded, for a
+caller that adds the `dk` / `dv` of several calls (for example a
+context-parallel causal backward) and rounds the sum to BF16 once.  It needs
+the causal mask (`ValueError` otherwise).  It takes neither the one-launch
+route nor a host sequence: `cake_jit.variant` gives its variant (the 1-CTA
+route or the pair route, as above), and the stage launchers run the
+variant's preprocess and postprocess records with the main record's FP32
+build `DKV_F32_OF[main]` in `cake_jit.py` (the `dkv_fp32` rows above).  That
+build is the same kernel with the same arithmetic in the same order; it
+stores `dK` (times `softmax_scale`) and `dV` as FP32 `[B, Skv, H, D]` where
+the BF16 record rounds them, so the call stores twice the `dk` / `dv` bytes.
 
 The regions of the one-launch route (`FUSED_REGION`: one or more pieces `(max_ctas, s_max, skv_any, skv_per_sq)`; no
 mask; a call inside any piece takes the route), with CTAs `B * H * (Sq / 128 + Skv / 128)`:
@@ -207,7 +223,7 @@ operands' device:
 | Stage | Kernel |
 |---|---|
 | `bwd_pre` | one CTA per 128 query rows of one (head, batch): `dPsum = rowsum(out * dout)` and `LSE_log2 = lse * log2(e)` (FP32 `[B*H, Sq]`), and the FP32 dQ accumulator cleared |
-| `bwd_main` | one CTA per 128 keys of one (head, batch), walking the query blocks in ascending order (with the causal mask, from the diagonal block on): S, P, dP and dS per query block, dK and dV accumulated in FP32 in tensor memory and stored once as BF16, the dQ tiles added into the FP32 accumulator by bulk reductions |
+| `bwd_main` | one CTA per 128 keys of one (head, batch), walking the query blocks in ascending order (with the causal mask, from the diagonal block on): S, P, dP and dS per query block, dK and dV accumulated in FP32 in tensor memory and stored once as BF16 (as unrounded FP32 in the FP32 dK / dV builds of `DKV_F32_OF`), the dQ tiles added into the FP32 accumulator by bulk reductions |
 | `bwd_main`, pair route | one cluster of two CTAs per 256 keys of one (head, batch), each CTA owning 128 keys: the same work as above with the MMAs issued for the pair, the peer's dS of the CTA's 64 query rows copied in through distributed shared memory for the dQ product; the dQ tiles added in the pair-row order (each CTA adds its 64 rows of a 128-row tile as one block) |
 | `bwd_post` | one CTA per 128 query rows of one (head, batch): `dq = bf16(acc * softmax_scale)` in the layout of `q` |
 | `bwd_post`, pair route | the same, reading the accumulator in the pair-row order |
@@ -235,8 +251,9 @@ elements), `lse_log2` and `dpsum` (`B * H * Sq` elements each), and on the
 split route also `dk_part` and `dv_part` (`B * S * Skv * H * D` elements
 each, after `dq_accum`; the main stage writes every element).  The host call
 takes the workspace through the tvm-ffi environment allocator, on the current
-stream.  A call on the one-launch route allocates its outputs only and needs
-no workspace.
+stream.  A `dkv_fp32=True` call allocates the same workspace from PyTorch's
+caching allocator and launches through the stage launchers.  A call on the
+one-launch route allocates its outputs only and needs no workspace.
 
 ## Determinism
 
