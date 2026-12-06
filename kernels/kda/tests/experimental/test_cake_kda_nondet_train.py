@@ -4057,6 +4057,20 @@ def test_lean_arena_refuses_the_rows_with_a_separate_dav_program() -> None:
             p.check_arena(
                 cake_backend.CakeKDANondetArena()
             )  # the default serves every row
+    # the short-pack serial band's packs (4096 tokens in 16 documents at 1, 2, 4 and 8 heads on each architecture's
+    # band SM count) launch dav_serial too: refused; the occupancy rule's plan of the same pack (segmented) is served
+    for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
+        for H in (1, 2, 4, 8):
+            p = cake_backend.plan(4096, 16, H, sms[0], arch)
+            assert p.recur == "serial" and p.dispatched("dav", "light"), (arch, H)
+            with pytest.raises(ValueError, match="short-pack serial band"):
+                p.check_arena(lean)
+            with pytest.raises(ValueError, match="dav"):
+                cake_backend.workspace_bytes(4096, 16, H, sm_count=sms[0], arch=arch, arena=lean)
+            occ = cake_backend.plan(4096, 16, H, sms[0], arch, segment_rule="occupancy")
+            assert occ.recur == "seg", (arch, H)
+            occ.check_arena(lean)
+            p.check_arena(cake_backend.CakeKDANondetArena())
 
 
 def test_lean_layouts_follow_the_byte_formulas() -> None:
@@ -6633,6 +6647,15 @@ def test_lean_arena_gradients_are_judged(
     default = CakeKDANondetWorkspace.for_problem(S, N, heads, device)
     assert default.arena_option == cake_backend.CakeKDANondetArena()
     p = default.plan
+    if _lean_refuses(p):
+        # the short-pack serial band's 8-head row on this device: the lean option refuses it (dav_serial)
+        for t in (1, 2, 3):
+            arena = cake_backend.CakeKDANondetArena(lean=True, tail_passes=t)
+            with pytest.raises(ValueError, match="separate dA / dv program"):
+                CakeKDANondetWorkspace.for_problem(S, N, heads, device, arena=arena)
+            with pytest.raises(ValueError, match="separate dA / dv program"):
+                cake_backend.workspace_bytes(S, N, heads, sm_count=p.sm_count, arena=arena)
+        return
     lean = {}
     for t in (1, 2, 3):
         arena = cake_backend.CakeKDANondetArena(lean=True, tail_passes=t)
