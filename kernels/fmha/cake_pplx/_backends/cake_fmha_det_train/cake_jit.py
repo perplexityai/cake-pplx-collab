@@ -1401,9 +1401,12 @@ DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
 # a box is a measured call that was faster at the box's S than on its route of 0.2.1 in every paired round, with CUDA
 # graphs and eager (where more S were, the S of the smallest geometric mean of the paired time ratios).  No lattice
 # point without a reading, and no call of the measurement that lost, gave no reading or was not gated, lies inside a
-# box.  Calls between lattice points inside a box are not measured and take the box's S.  Two boxes of different S
-# never overlap, so their order does not change the route, and each S leaves at least four query tiles per range
-# (``Sq >= 512 * S`` in every box).  Constants of the package version, never runtime settings.
+# box.  Calls between lattice points inside a box are not measured and take the box's S.  A call that the release A/B
+# measured slower than on its route of 0.2.1 cuts its box too: the box leaves out the call and the calls between its
+# neighbouring lattice points (on ``sm_107a`` the lattice point ``(5, 1024, 2048)`` and the calls between
+# ``(4, 2048, 3072)`` and ``(4, 4096, 3072)``).  Two boxes of different S never overlap, so their order does not change
+# the route, and each S leaves at least four query tiles per range (``Sq >= 512 * S`` in every box).  Constants of the
+# package version, never runtime settings.
 DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | None] = {
     "sm_100a": (
         (1, 2, 8, 1024, 2048, 6144, 8192),
@@ -1487,7 +1490,7 @@ DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | No
         (1, 1, 8, 1024, 2048, 16384, 16384),
         (1, 3, 8, 1024, 2048, 6144, 8192),
         (1, 1, 8, 512, 512, 2048, 2048),
-        (1, 5, 8, 1024, 1024, 2048, 2048),
+        (1, 6, 8, 1024, 1024, 2048, 2048),
         (1, 4, 5, 2048, 4096, 12288, 12288),
         (1, 3, 9, 1024, 1024, 4096, 4096),
         (1, 7, 9, 4096, 4096, 6144, 6144),
@@ -1519,7 +1522,8 @@ DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | No
         (2, 4, 5, 4096, 4096, 2304, 2304),
         (2, 2, 2, 4096, 8192, 16384, 16384),
         (2, 2, 2, 8192, 16384, 6144, 6144),
-        (2, 4, 4, 2048, 4096, 3072, 3072),
+        (2, 4, 4, 2048, 2048, 3072, 3072),
+        (2, 4, 4, 4096, 4096, 3072, 3072),
         (2, 4, 4, 4096, 8192, 8192, 8192),
         (2, 5, 5, 4096, 8192, 1536, 1536),
         (2, 5, 5, 4096, 8192, 6144, 6144),
