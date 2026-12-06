@@ -55,9 +55,9 @@
     }
   },
   "generator": {
-    "cake_revision": "91416c9433478eb8964064690302ac837d5566f5",
+    "cake_revision": "badcd07a31b868edab10f28c7aeadeac8c3449f3",
     "cuda": "13.5.37",
-    "rendered_at": "2026-12-05T20:21:02Z"
+    "rendered_at": "2026-12-06T17:18:47Z"
   },
   "libraries": [
     {
