@@ -47,6 +47,10 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 128, delayed release | causal | yes | yes | built, not routed | `bwd_pre` / `bwd_main_causal_delayed` / `bwd_post` |
 | 64, delayed release | none | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_delayed` / `bwd_post_hd64` |
 | 64, delayed release | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed` / `bwd_post_hd64` |
+| 128, turn scout | causal | yes | yes | built, not routed | `bwd_pre` / `bwd_main_causal_scout` / `bwd_post` |
+| 64, turn scout | causal | yes | yes | built, not routed | `bwd_pre_hd64` / `bwd_main_hd64_causal_scout` / `bwd_post_hd64` |
+| 128, delayed release, turn scout | causal | yes | yes | built, not routed | `bwd_pre` / `bwd_main_causal_delayed_scout` / `bwd_post` |
+| 64, delayed release, turn scout | causal | yes | yes | built, not routed | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed_scout` / `bwd_post_hd64` |
 | 128, pair route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta` / `bwd_post_pair` |
 | 128, pair route | causal | yes | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
 | 128, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_dkvf32` / `bwd_post` |
@@ -103,6 +107,16 @@ passes a query tile's turn on behind its first adds of the next tile, not right
 after the tile's adds.  The adds keep their order, so the bits are those of the
 immediate form.  An infinite `least` (`sm_107a`, head dimension 128) puts no
 launch in the band: the immediate form only; the delayed records ship and no
+call takes them.  On `cake_jit.SCOUT_ARCHES` (`sm_100a` and `sm_103a`) a
+causal 1-CTA call with at least `SCOUT_LEAST_KV` keys (2048: 16 key blocks)
+takes the turn-scout form of its main kernel, in either release form
+(`bwd_main[_hd64]_causal[_delayed]_scout`): a scout warp polls each query
+tile's turn ahead of the thread that issues the tile's dQ adds and hands the
+turn over through shared memory, so the poll leaves the issuing thread's
+per-tile path.  The ranks, turn words, release form and add order are
+unchanged, so the bits are those of the same call without the scout.  The
+scout domain was measured on GB200 and GB300 (152 SMs); B200 (148 SMs)
+follows the same rule, unmeasured.  On `sm_107a` the scout records ship and no
 call takes them.  The regions and bands of the three architectures are
 measured with this package's programs on GB200 (`sm_100a`, 152 SMs), GB300
 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs).  The postprocess,
@@ -118,7 +132,8 @@ route nor a host sequence: `cake_jit.variant` gives its variant (the 1-CTA
 route in its immediate or delayed form, or the pair route, as above), and
 the stage launchers run the variant's preprocess and postprocess records
 with the main record's FP32 build `DKV_F32_OF[main]` in `cake_jit.py` (the
-`dkv_fp32` rows above).  That build is the same kernel with the same
+`dkv_fp32` rows above; a turn-scout main record maps to the FP32 build of
+the record without the scout).  That build is the same kernel with the same
 arithmetic in the same order, the dQ adds in the same turns; it stores `dK`
 (times `softmax_scale`) and `dV` as FP32 `[B, Skv, H, D]` where the BF16
 record rounds them, so the call stores twice the `dk` / `dv` bytes.  Its

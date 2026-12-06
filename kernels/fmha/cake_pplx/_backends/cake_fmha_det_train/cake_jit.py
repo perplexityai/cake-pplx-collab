@@ -73,6 +73,17 @@ forms add in the same order, so their bits are equal.  Where no band holds a
 call (``sm_107a``, head dimension 128) the delayed records ship and no call
 takes them.
 
+The causal 1-CTA main kernel also ships its turn-scout records
+``bwd_main[_hd64]_causal[_delayed]_scout``, one per release form: a scout
+warp polls each query tile's turn word ahead of the thread that issues the
+tile's dQ adds and hands the turn over through shared memory, so the poll
+leaves the issuing thread's per-tile path.  The ranks, the turn words, the
+release form and the order of every tile's adds are those of the record
+without the ``_scout`` suffix, so the bits are equal.  :func:`variant` takes
+the scout form for a causal 1-CTA call with at least ``SCOUT_LEAST_KV`` keys
+on ``SCOUT_ARCHES`` (``sm_100a`` and ``sm_103a``, measured on GB200 and
+GB300); on ``sm_107a`` the scout records ship and no call takes them.
+
 The one-launch route (head dimension 128 or 64, without the mask or with it):
 one kernel, the ``bwd_fused`` stage (``bwd_fused`` / ``bwd_fused_hd64``
 without the mask, ``bwd_fused_causal`` / ``bwd_fused_hd64_causal`` with it),
@@ -388,6 +399,66 @@ MODULES: dict[str, dict[str, Any]] = {
             "use_pdl": False,
         },
         "library": "cake_fmha_det_train_c443f713b65472689f5e",
+        "stage": "bwd_main",
+    },
+    "bwd_main_causal_scout": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_b8abdac009cceee9babd",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 232064,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_b8abdac009cceee9babd",
+        "stage": "bwd_main",
+    },
+    "bwd_main_hd64_causal_scout": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_37defd200c652c16c3b8",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 182912,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_37defd200c652c16c3b8",
+        "stage": "bwd_main",
+    },
+    "bwd_main_causal_delayed_scout": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_abf8b0f87b37a308b7cf",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 232064,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_abf8b0f87b37a308b7cf",
+        "stage": "bwd_main",
+    },
+    "bwd_main_hd64_causal_delayed_scout": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "dQ_turn"], ["buffer", "dQ_ticket"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["parameter", "det_wide_heads"], ["parameter", "det_wide_width"], ["parameter", "det_width"], ["parameter", "det_kv_blocks"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_det_train_07765e53935110dd2aad",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 182912,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_det_train_07765e53935110dd2aad",
         "stage": "bwd_main",
     },
     "bwd_main_2cta": {
@@ -773,10 +844,14 @@ MODULES: dict[str, dict[str, Any]] = {
 # of the 2-CTA main kernels (``pair`` True, head dimension 128 only) or the
 # tile order of the others.  A key (head dim, causal, pair, "delayed") names
 # the 1-CTA route with the main kernel's delayed release form
-# (:func:`variant`).  A key (128, False, True, "planes", S, W) names the
-# planes route: the preprocess that clears the arrival words, the 2-CTA main
-# kernel's planes build of ``q_split`` S and the postprocess's planes build
-# of S that folds W columns per slice (16 for S = 1 only).
+# (:func:`variant`).  A key (head dim, True, False, "scout") or (head dim,
+# True, False, "delayed", "scout") names the causal 1-CTA route with the
+# main kernel's turn-scout build of that release form: the same ranks, adds
+# and bits, the turns polled by a scout warp (:func:`variant`).  A key (128,
+# False, True, "planes", S, W) names the planes route: the preprocess that
+# clears the arrival words, the 2-CTA main kernel's planes build of
+# ``q_split`` S and the postprocess's planes build of S that folds W columns
+# per slice (16 for S = 1 only).
 RECORD_OF: dict[tuple[Any, ...], tuple[str, str, str]] = {
     (128, False, False): ("bwd_pre", "bwd_main", "bwd_post"),
     (128, True, False): ("bwd_pre", "bwd_main_causal", "bwd_post"),
@@ -788,6 +863,10 @@ RECORD_OF: dict[tuple[Any, ...], tuple[str, str, str]] = {
     (128, True, False, "delayed"): ("bwd_pre", "bwd_main_causal_delayed", "bwd_post"),
     (64, False, False, "delayed"): ("bwd_pre_hd64", "bwd_main_hd64_delayed", "bwd_post_hd64"),
     (64, True, False, "delayed"): ("bwd_pre_hd64", "bwd_main_hd64_causal_delayed", "bwd_post_hd64"),
+    (128, True, False, "scout"): ("bwd_pre", "bwd_main_causal_scout", "bwd_post"),
+    (64, True, False, "scout"): ("bwd_pre_hd64", "bwd_main_hd64_causal_scout", "bwd_post_hd64"),
+    (128, True, False, "delayed", "scout"): ("bwd_pre", "bwd_main_causal_delayed_scout", "bwd_post"),
+    (64, True, False, "delayed", "scout"): ("bwd_pre_hd64", "bwd_main_hd64_causal_delayed_scout", "bwd_post_hd64"),
     (128, False, True, "planes", 1, 32): ("bwd_pre_dqplanes", "bwd_main_2cta_dqplanes", "bwd_post_dqplanes"),
     (128, False, True, "planes", 1, 16): ("bwd_pre_dqplanes", "bwd_main_2cta_dqplanes", "bwd_post_dqplanes_slice16"),
     (128, False, True, "planes", 2, 32): (
@@ -859,6 +938,26 @@ SEQUENCES: dict[tuple[Any, ...], dict[str, Any]] = {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "library": "cake_fmha_det_train_7b6b41662143388ed3a3",
         "records": ("bwd_pre_hd64", "bwd_main_hd64_causal_delayed", "bwd_post_hd64"),
+    },
+    (128, True, False, "scout"): {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "library": "cake_fmha_det_train_fcb222e06f695bdf0ad5",
+        "records": ("bwd_pre", "bwd_main_causal_scout", "bwd_post"),
+    },
+    (64, True, False, "scout"): {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "library": "cake_fmha_det_train_8a68361b7d0a86ecb93f",
+        "records": ("bwd_pre_hd64", "bwd_main_hd64_causal_scout", "bwd_post_hd64"),
+    },
+    (128, True, False, "delayed", "scout"): {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "library": "cake_fmha_det_train_b706c028f1995eefd8a0",
+        "records": ("bwd_pre", "bwd_main_causal_delayed_scout", "bwd_post"),
+    },
+    (64, True, False, "delayed", "scout"): {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "library": "cake_fmha_det_train_2a0df88077c54e540863",
+        "records": ("bwd_pre_hd64", "bwd_main_hd64_causal_delayed_scout", "bwd_post_hd64"),
     },
     (128, False, True, "planes", 1, 32): {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
@@ -932,13 +1031,19 @@ FUSED_LPT_OF: dict[tuple[int, bool], str] = {
 # ``[B, Skv, H, D]`` where the record rounds them to BF16.  A causal call with
 # ``dkv_fp32=True`` runs the variant's three records through the stage
 # launchers with this record in place of the main one; no ``RECORD_OF``
-# variant and no host sequence names it.
+# variant and no host sequence names it.  A turn-scout main record maps to the
+# FP32 build of the record it keeps the bits of (the ``_scout`` suffix
+# dropped): the FP32 builds have no scout form.
 DKV_F32_OF: dict[str, str] = {
     "bwd_main_causal": "bwd_main_causal_dkvf32",
     "bwd_main_hd64_causal": "bwd_main_hd64_causal_dkvf32",
     "bwd_main_2cta_causal": "bwd_main_2cta_causal_dkvf32",
     "bwd_main_causal_delayed": "bwd_main_causal_delayed_dkvf32",
     "bwd_main_hd64_causal_delayed": "bwd_main_hd64_causal_delayed_dkvf32",
+    "bwd_main_causal_scout": "bwd_main_causal_dkvf32",
+    "bwd_main_hd64_causal_scout": "bwd_main_hd64_causal_dkvf32",
+    "bwd_main_causal_delayed_scout": "bwd_main_causal_delayed_dkvf32",
+    "bwd_main_hd64_causal_delayed_scout": "bwd_main_hd64_causal_delayed_dkvf32",
 }
 
 
@@ -1041,6 +1146,22 @@ def delayed_release(arch: str, D: int, causal: bool, batch: int, heads: int, seq
     return ctas > least * wave and (most is None or ctas <= most * wave)
 
 
+# The turn scout of the causal 1-CTA main kernel: in its ``_scout`` builds a
+# scout warp polls each query tile's turn word ahead of the thread that issues
+# the tile's dQ adds and hands the turn over through shared memory, so the
+# poll leaves the issuing thread's per-tile path.  The ranks, the turn words,
+# the release form and the order of every tile's adds are the build's
+# without the scout, so the bits are the same.  ``SCOUTED`` holds the
+# ``RECORD_OF`` keys with a scout form ``(*key, "scout")``: the causal 1-CTA
+# variants in both release forms.  :func:`variant` takes the scout form on
+# ``SCOUT_ARCHES`` for a call with at least ``SCOUT_LEAST_KV`` keys (16 key
+# blocks), the domain where it was measured on GB200 (``sm_100a``) and GB300
+# (``sm_103a``).  On ``sm_107a`` the scout records ship and no call takes them.
+SCOUTED: frozenset[tuple[Any, ...]] = frozenset(key[:-1] for key in RECORD_OF if key[-1] == "scout")
+SCOUT_ARCHES: tuple[str, ...] = ("sm_100a", "sm_103a")
+SCOUT_LEAST_KV = 16 * BLOCK
+
+
 # Architecture -> mask (``causal``) -> the regions of the pair route (:func:`variant`).  A region ``(least, most,
 # length)`` holds the calls with ``least <= B * H`` (and ``B * H <= most`` unless ``most`` is None) and at least
 # ``length`` keys; the regions route only calls with at least as many queries as keys.  The regions are measured with
@@ -1072,7 +1193,8 @@ def variant(
     D: int, causal: bool, *, batch: int, heads: int, seqlen_q: int, seqlen_kv: int, arch: str, sms: int
 ) -> tuple[Any, ...]:
     """The ``RECORD_OF`` key of a call on ``arch`` with ``sms`` SMs:
-    ``(D, causal, pair)``, or ``(D, causal, False, "delayed")``.  ``pair`` is
+    ``(D, causal, pair)`` or ``(D, causal, False, "delayed")``, with
+    ``"scout"`` appended for the turn-scout form.  ``pair`` is
     True for the pair route: head dimension 128, a key length that is a
     multiple of ``2 * BLOCK`` (a CTA pair of the 2-CTA main kernel covers two
     key blocks), and either at least as many queries as keys with
@@ -1080,14 +1202,21 @@ def variant(
     ``PAIR_REGIONS[arch][causal]``, or no mask and fewer queries than keys
     within the bounds ``PAIR_FEWER_QUERIES[arch]``.  A 1-CTA call of a
     ``(D, causal)`` in ``DELAYED`` whose main grid lies in its release band
-    (:func:`delayed_release`) takes the delayed form.  ``arch`` is one of
+    (:func:`delayed_release`) takes the delayed form.  A call on
+    ``SCOUT_ARCHES`` with at least ``SCOUT_LEAST_KV`` keys whose key so far is
+    in ``SCOUTED`` (causal, the 1-CTA route, either release form) takes its
+    turn-scout form.  ``arch`` is one of
     ``ARCHES``; every argument after ``causal`` is keyword-only.  An unknown
     ``arch`` raises ``KeyError`` (the backend's ``device_arch`` raises
     ``RuntimeError`` for a device outside ``ARCHES`` before the call)."""
     causal = bool(causal)
-    key = _pair_key(D, causal, batch=batch, heads=heads, seqlen_q=seqlen_q, seqlen_kv=seqlen_kv, arch=arch)
+    key: tuple[Any, ...] = _pair_key(
+        D, causal, batch=batch, heads=heads, seqlen_q=seqlen_q, seqlen_kv=seqlen_kv, arch=arch
+    )
     if not key[2] and (D, causal) in DELAYED and delayed_release(arch, D, causal, batch, heads, seqlen_kv, sms):
-        return (D, causal, False, "delayed")
+        key = (D, causal, False, "delayed")
+    if arch in SCOUT_ARCHES and seqlen_kv >= SCOUT_LEAST_KV and key in SCOUTED:
+        return (*key, "scout")
     return key
 
 
