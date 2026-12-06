@@ -609,7 +609,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "block": (512, 1, 1),
             "cluster": (1, 1, 1),
             "cooperative": False,
-            "dynamic_smem_bytes": 0,
+            "dynamic_smem_bytes": 182784,
             "use_pdl": False,
         },
         "library": "cake_fmha_det_train_d85997650e64a04a97d0",
