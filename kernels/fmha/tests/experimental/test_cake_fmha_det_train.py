@@ -26,9 +26,10 @@ non-deterministic package), the routing table and its host sequences, the route 
 longest-walk-first record on the calls of its measurement on each architecture and on both sides of each bound of
 its pieces; a call that both packages route to a one-launch build takes the same build in both, here its
 longest-walk-first record where this package's pieces hold the call; the one-launch pieces this version adds or widens:
-each call they change takes its measured record, and the calls next to it keep theirs), the release bands of the
-1-CTA main kernel by value and at their edges, the ticket sections (``det_sections``), the workspace sizes, the stage
-launchers' positional launch of every record (the FFI arguments and grid), the build manifest, and no environment read.
+each call they change takes its measured record, and the calls next to it and the calls that the release A/B measured
+slower than 0.2.1 keep theirs), the release bands of the 1-CTA main kernel by value and at their edges, the ticket
+sections (``det_sections``), the workspace sizes, the stage launchers' positional launch of every record (the FFI
+arguments and grid), the build manifest, and no environment read.
 The planes route without a device: its records (the PDL postprocess records among them) and variants, its rule
 (``planes_variant`` over the boxes of ``DD_S_REGION``, read first, then ``planes_split`` over ``DD_REGION``,
 ``DD_CTAS`` and the workspace cap) on a grid of calls and on every listed call; the pieces of ``DD_REGION`` without
@@ -1438,7 +1439,6 @@ ONE_LAUNCH_ADDED: dict[tuple[str, tuple], tuple[tuple[int, ...], ...]] = {
     ),
     ("FUSED_CAUSAL_REGION", ("sm_100a", 64)): (
         (612, 612, 1152, 1152),
-        (560, 560, 1024, 1024),
         (1060, 1060, 256, 256),
         (2436, 2436, 256, 256),
     ),
@@ -1475,7 +1475,6 @@ ONE_LAUNCH_CHANGED: tuple[tuple[str, int, int, int, int, bool, str | None, str],
     ("sm_100a", 205, 256, 128, 64, False, None, "bwd_fused_hd64"),
     ("sm_100a", 265, 256, 256, 64, True, None, "bwd_fused_hd64_causal"),
     ("sm_100a", 609, 256, 256, 64, True, None, "bwd_fused_hd64_causal"),
-    ("sm_100a", 35, 1024, 1024, 64, True, None, "bwd_fused_hd64_causal"),
     ("sm_100a", 34, 1152, 1152, 64, True, None, "bwd_fused_hd64_causal"),
     ("sm_100a", 323, 128, 128, 128, False, None, "bwd_fused"),
     ("sm_100a", 324, 128, 128, 128, False, None, "bwd_fused"),
@@ -1530,6 +1529,13 @@ ONE_LAUNCH_CHANGED: tuple[tuple[str, int, int, int, int, bool, str | None, str],
     ("sm_107a", 848, 256, 256, 128, True, None, "bwd_fused_causal"),
     ("sm_107a", 15, 4096, 4096, 128, True, None, "bwd_fused_causal_lpt"),
 )
+# Calls that a piece added in this version held until the release A/B counted them slower than on their route of 0.2.1
+# (GB200, ``sm_100a``: with CUDA graphs, a paired round on the slower side in a cell whose A/A noise band was wide in
+# each run): the pieces leave them out, and each keeps its record of 0.2.1, with ``B = 1``: (arch, B * H, Sq, Skv, D,
+# causal, record of 0.2.1 (None: the route of ``variant``)).
+ONE_LAUNCH_SLOWER_IN_RELEASE: tuple[tuple[str, int, int, int, int, bool, str | None], ...] = (
+    ("sm_100a", 35, 1024, 1024, 64, True, None),
+)
 
 
 @pytest.mark.cpu_only
@@ -1539,7 +1545,9 @@ def test_the_one_launch_pieces_added_in_this_version(monkeypatch) -> None:
     ``B * H`` heads and as ``B * H`` batches of one head, and its record of 0.2.1 with the tables of 0.2.1 (the added
     pieces removed, the widened tables of 0.2.1 back); no planes route takes these calls.  The calls next to them (one
     head, one query tile or one key tile more or less; the causal calls one tile more or less of both) keep their record
-    with the tables of 0.2.1, unless they are listed too."""
+    with the tables of 0.2.1, unless they are listed too.  Each call of ``ONE_LAUNCH_SLOWER_IN_RELEASE`` keeps its
+    record of 0.2.1 with both tables, as one batch of ``B * H`` heads and as ``B * H`` batches of one head, and no
+    planes route takes it."""
     before = {}
     for (table, key), pieces in ONE_LAUNCH_ADDED.items():
         shipped = getattr(cake_jit, table)[key]
@@ -1561,7 +1569,13 @@ def test_the_one_launch_pieces_added_in_this_version(monkeypatch) -> None:
             call = (arch, BH + dh, Sq + dq, Skv + dk, D, causal)
             if BH + dh >= 1 and Sq + dq >= 128 and Skv + dk >= 128 and call not in listed:
                 others.add((arch, 1, *call[1:]))
-    calls = sorted(changed) + sorted(others)
+    slower = {}
+    for arch, BH, Sq, Skv, D, causal, old in ONE_LAUNCH_SLOWER_IN_RELEASE:
+        assert (arch, BH, Sq, Skv, D, causal) not in listed, (arch, BH, Sq, Skv, D, causal)
+        assert cake_jit.planes_variant(arch, 1, BH, Sq, Skv, D, causal) is None, (arch, BH, Sq, Skv, D, causal)
+        slower[(arch, 1, BH, Sq, Skv, D, causal)] = old
+        slower[(arch, BH, 1, Sq, Skv, D, causal)] = old
+    calls = sorted(changed) + sorted(others) + sorted(slower)
     shipped = {call: cake_jit.fused_record(*call) for call in calls}
     for (table, key), pieces in before.items():
         monkeypatch.setitem(getattr(cake_jit, table), key, pieces)
@@ -1570,7 +1584,9 @@ def test_the_one_launch_pieces_added_in_this_version(monkeypatch) -> None:
         assert (shipped[call], without[call]) == (new, old), (call, shipped[call], without[call])
     for call in others:
         assert shipped[call] == without[call], (call, shipped[call], without[call])
-    assert len(listed) == len(ONE_LAUNCH_CHANGED) and others
+    for call, old in slower.items():
+        assert shipped[call] == without[call] == old, (call, shipped[call], without[call])
+    assert len(listed) == len(ONE_LAUNCH_CHANGED) and others and slower
 
 
 # The shipped tables of the planes route: ``DD_REGION`` and ``DD_CTAS`` must be these.
@@ -1654,7 +1670,6 @@ SHIPPED_DD_S_REGION = {
         (2, 1, 2, 1024, 1024, 4096, 4096),
         (2, 3, 3, 4096, 8192, 8192, 8192),
         (2, 1, 1, 1024, 1024, 2048, 2048),
-        (2, 2, 2, 1024, 1024, 1792, 1792),
         (2, 6, 6, 8192, 8192, 4096, 4096),
         (2, 9, 9, 16384, 16384, 512, 512),
         (4, 5, 8, 2048, 16384, 512, 512),
@@ -3246,7 +3261,6 @@ S_FASTER: dict[str, tuple[tuple[int, int, int, int, int, int], ...]] = {
         (1, 1, 8192, 1536, 8, 32),  # 0.2.1: no planes route
         (1, 1, 16384, 1536, 8, 32),  # 0.2.1: no planes route
         (1, 2, 512, 2048, 1, 32),  # 0.2.1: no planes route
-        (1, 2, 1024, 1792, 2, 32),  # 0.2.1: no planes route
         (1, 2, 1024, 6144, 1, 32),  # 0.2.1: no planes route
         (1, 2, 2048, 1536, 4, 32),  # 0.2.1: no planes route
         (1, 2, 2048, 1792, 4, 32),  # 0.2.1: no planes route
@@ -4177,10 +4191,11 @@ def test_the_calls_between_and_next_to_the_boxes(arch) -> None:
 
 
 # Calls that a box held until the release A/B measured them slower than on their route of 0.2.1 in every paired round
-# of at least one cell (VR200, ``sm_107a``; the first is a call of the q_split measurement, faster there at S 1): the
-# boxes leave them out, and each takes its route of 0.2.1, (arch, B, H, Sq, Skv, S, record) with S and record as in
-# ``S_OUTSIDE_BOXES``.
+# of at least one cell (GB200, ``sm_100a``, and VR200, ``sm_107a``; the first two are calls of the q_split measurement,
+# faster there at S 2 and S 1): the boxes leave them out, and each takes its route of 0.2.1, (arch, B, H, Sq, Skv, S,
+# record) with S and record as in ``S_OUTSIDE_BOXES``.
 S_SLOWER_IN_RELEASE: tuple[tuple[str, int, int, int, int, int | None, str | None], ...] = (
+    ("sm_100a", 1, 2, 1024, 1792, None, "bwd_fused"),
     ("sm_107a", 1, 5, 1024, 2048, None, "bwd_fused"),
     ("sm_107a", 1, 4, 2944, 3072, None, "bwd_fused"),
 )
@@ -4199,7 +4214,7 @@ def test_the_calls_slower_in_the_release_take_their_route_of_0_2_1() -> None:
         else:
             assert got == (128, False, True, "planes", split, 32) and record is None, (arch, B, H, Sq, Skv, got)
             assert cake_jit.planes_split(arch, B, H, Sq, Skv) == split, (arch, B, H, Sq, Skv)
-    assert {arch for arch, *_ in S_SLOWER_IN_RELEASE} == {"sm_107a"}
+    assert {arch for arch, *_ in S_SLOWER_IN_RELEASE} == {"sm_100a", "sm_107a"}
 
 
 # Calls of the q_split measurement on the planes route that a longest-walk-first piece holds too, where the
