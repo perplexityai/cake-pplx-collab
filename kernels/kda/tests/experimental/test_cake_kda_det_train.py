@@ -147,7 +147,7 @@ SEG_TOKEN_MAX_SEGMENT_TOKENS = 1408
 # envelope SERIAL_SHORT_SM_COUNTS_BY_ARCH a segmented problem of a band of SERIAL_SHORT_BANDS (its head counts, at
 # most its tokens, at least its (document, head) chains and documents) takes the serial walk instead.
 SERIAL_SHORT_SM_COUNTS_BY_ARCH = {"sm_100a": (148,), "sm_103a": (152,), "sm_107a": (212,)}
-SERIAL_SHORT_BANDS = (((1, 2), 4096, 16, 1), ((4, 8), 4096, 32, 1))
+SERIAL_SHORT_BANDS = (((1, 2), 4096, 16, 1), ((4, 8), 4096, 32, 1), ((4, 8), 8192, 32, 32))
 # The segmented twin of the band's row of SHAPES (seven 20-token documents at 8 heads: the serial walk on the three
 # exported devices' SM counts): seven documents at 8 heads one token above the band (4097 tokens), on the segmented
 # route there with the overlap pair's chain-major pass 2 (77 segments at 148 / 152 SMs, 84 at 212).  The lean and
@@ -1725,7 +1725,9 @@ def test_the_short_pack_serial_band_runs_the_serial_records() -> None:
         ],
     }
     inside = ((4096, 16, 1), (4096, 8, 2), (4096, 8, 4), (4096, 4, 8), (64, 16, 2), (4096, 300, 4), (4096, 300, 8))
+    inside += ((8192, 32, 4), (8192, 32, 8), (4097, 32, 4), (8192, 300, 8))
     outside = ((4096, 15, 1), (4096, 7, 2), (4096, 7, 4), (4096, 3, 8), (4097, 8, 4), (4097, 16, 1), (4096, 16, 3))
+    outside += ((8192, 31, 4), (8193, 32, 4), (8192, 31, 8), (8192, 64, 2), (8192, 64, 1))
     seen = 0
     for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
         for (S, n, h), sm in itertools.product(inside + outside, sms):
@@ -3612,17 +3614,18 @@ def test_lean_arena_refuses_the_rows_with_a_separate_dav_program() -> None:
             p.check_arena(
                 cake_backend.CakeKDADetArena()
             )  # the default serves every row
-    # the short-pack serial band's packs (4096 tokens in 16 documents at 1, 2, 4 and 8 heads on each architecture's
-    # band SM count) launch dav_serial too: refused; the occupancy rule's plan of the same pack (segmented) is served
+    # the short-pack serial band's packs (4096 tokens in 16 documents at 1, 2, 4 and 8 heads, 8192 tokens in 32
+    # documents at 4 and 8 heads, on each architecture's band SM count) launch dav_serial too: refused; the occupancy
+    # rule's plan of the same pack (segmented) is served
     for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
-        for H in (1, 2, 4, 8):
-            p = cake_backend.plan(4096, 16, H, sms[0], arch)
+        for S, N, H in ((4096, 16, 1), (4096, 16, 2), (4096, 16, 4), (4096, 16, 8), (8192, 32, 4), (8192, 32, 8)):
+            p = cake_backend.plan(S, N, H, sms[0], arch)
             assert p.recur == "serial" and p.dispatched("dav", "light"), (arch, H)
             with pytest.raises(ValueError, match="short-pack serial band"):
                 p.check_arena(lean)
             with pytest.raises(ValueError, match="dav"):
-                cake_backend.workspace_bytes(4096, 16, H, sm_count=sms[0], arch=arch, arena=lean)
-            occ = cake_backend.plan(4096, 16, H, sms[0], arch, segment_rule="occupancy")
+                cake_backend.workspace_bytes(S, N, H, sm_count=sms[0], arch=arch, arena=lean)
+            occ = cake_backend.plan(S, N, H, sms[0], arch, segment_rule="occupancy")
             assert occ.recur == "seg", (arch, H)
             occ.check_arena(lean)
             p.check_arena(cake_backend.CakeKDADetArena())
@@ -4333,7 +4336,8 @@ def test_forward_and_backward_match_the_exact_reference(
 # The short-pack serial band's packs (cake_jit.SERIAL_SHORT; on the three exported devices' SM counts the serial walk
 # below 16 heads, which the other rows run at 9 to 15 heads and at 8 heads only on SHAPES' seven 20-token documents):
 # even packs and the band's worst packs (one long document and one-token ones) at 1, 2, 4 and 8 heads, zero-length
-# documents, and more (document, head) chains than SMs (the 64-column serial form).
+# documents, more (document, head) chains than SMs (the 64-column serial form), and the 8192-token band's worst
+# and even packs at 4 and 8 heads.
 SERIAL_BAND_ROWS = {
     "even4096x16-h1": ((256,) * 16, 1),
     "worst4096x16-h1": ((4081,) + (1,) * 15, 1),
@@ -4344,6 +4348,8 @@ SERIAL_BAND_ROWS = {
     "even4096x256-h4": ((16,) * 256, 4),
     "even4096x8-h8": ((512,) * 8, 8),
     "worst4096x4-h8": ((4093,) + (1,) * 3, 8),
+    "worst8192x32-h4": ((8161,) + (1,) * 31, 4),
+    "even8192x32-h8": ((256,) * 32, 8),
 }
 
 

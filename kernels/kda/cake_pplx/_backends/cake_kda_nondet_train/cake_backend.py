@@ -168,7 +168,8 @@ rule's, so neither the saved set nor the arena grows; every arena option runs
 the same plan.  By default the short-pack serial band (``cake_jit.SERIAL_SHORT``,
 checked first, on the same three envelopes) moves packs of many short documents
 to the serial walk: at most 4096 tokens with 1 or 2 heads and at least 16
-(document, head) chains, or with 4 or 8 heads and at least 32 chains.  There the
+(document, head) chains or with 4 or 8 heads and at least 32 chains, and at
+most 8192 tokens with 4 or 8 heads and at least 32 documents.  There the
 segmented passes cost about as much as on one long document while most of their
 segments are empty; the occupancy plan saves no segment state on these packs
 either, so the light set keeps its form.

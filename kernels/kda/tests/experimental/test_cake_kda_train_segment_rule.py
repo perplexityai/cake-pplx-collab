@@ -94,13 +94,15 @@ ISSUE_LENGTHS, ISSUE_HEADS = (120001, 70707, 65537, 5148), 4
 # The short-pack serial band (``cake_jit.SERIAL_SHORT``) and the measured worst
 # packs at its edges, ``(S, N, H)``: one document of ``S - N + 1`` tokens beside
 # ``N - 1`` documents of one token (the packing of ``(S, N)`` whose serial walk
-# is the longest), at the bands' least chain counts and at the document counts
-# where the occupancy plan of 1 or 2 heads has 9 to 18 segments per document.
+# is the longest), at the bands' least chain counts, at the document counts
+# where the occupancy plan of 1 or 2 heads has 9 to 18 segments per document,
+# and at 8192 tokens in 32 to 128 documents at 4 and 8 heads.
 SERIAL_SHORT = {
     "sm_counts_by_arch": {"sm_100a": [148], "sm_103a": [152], "sm_107a": [212]},
     "bands": [
         {"heads": [1, 2], "max_tokens": 4096, "min_chains": 16, "min_docs": 1},
         {"heads": [4, 8], "max_tokens": 4096, "min_chains": 32, "min_docs": 1},
+        {"heads": [4, 8], "max_tokens": 8192, "min_chains": 32, "min_docs": 32},
     ],
 }
 SERIAL_SHORT_WORST = (
@@ -112,6 +114,14 @@ SERIAL_SHORT_WORST = (
     (4096, 36, 2),
     (4096, 48, 1),
     (4096, 72, 1),
+    (8192, 32, 4),
+    (8192, 32, 8),
+    (8192, 40, 4),
+    (8192, 40, 8),
+    (8192, 48, 4),
+    (8192, 56, 4),
+    (8192, 64, 4),
+    (8192, 128, 4),
 )
 
 # The measured rows on GB300: (row, the occupancy plan's segments per document
@@ -1192,7 +1202,9 @@ def test_the_short_pack_serial_band(name, arch, sm) -> None:
     jit, backend, Arena = JIT[name], BACKEND[name], ARENA[name]
     serial = ("serial", 1, 0, 0)
     corners = ((4096, 16, 1), (4096, 8, 2), (4096, 8, 4), (4096, 4, 8), (64, 16, 2), (4096, 300, 4), (2048, 64, 8))
+    corners += ((8192, 32, 4), (8192, 32, 8), (4097, 32, 4), (8192, 300, 8))
     outside = ((4096, 15, 1), (4096, 7, 2), (4096, 7, 4), (4096, 3, 8), (4097, 8, 4), (4097, 16, 1), (4096, 16, 3))
+    outside += ((8192, 31, 4), (8193, 32, 4), (8192, 31, 8), (8192, 64, 2), (4097, 31, 4))
     q = {"sm_count": sm, "arch": arch}
     occ = {**q, "segment_rule": "occupancy"}
     totals = (

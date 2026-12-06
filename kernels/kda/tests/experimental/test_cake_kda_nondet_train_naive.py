@@ -33,7 +33,7 @@ activated gate at 96 heads; the raw gate with the L2 norm at 128 heads, the top 
 band (``cake_jit.SERIAL_SHORT``: on the exported devices' SM counts the serial walk at 1 to 8 heads): sixteen 256-token
 documents at 4 heads, also under ``torch.utils.checkpoint``, and the band's worst packs (one long document and
 one-token ones): 4096 tokens in eight documents at 4 heads in the raw gate with the L2 norm and in sixteen at 1 head
-with the L2 norm.
+with the L2 norm, and 8192 tokens in 32 documents at 8 heads in the raw gate with the L2 norm.
 """
 
 from __future__ import annotations
@@ -61,10 +61,12 @@ CASES = {
     "h128_raw_l2n": ((63, 1, 65), 128, "raw", True, False),
     # the short-pack serial band (on the exported devices' SM counts the serial walk below 16 heads): sixteen
     # 256-token documents at 4 heads, also under torch.utils.checkpoint, and the band's worst packs (one long
-    # document and one-token ones) at 4 heads in the raw gate with the L2 norm and at 1 head with the L2 norm
+    # document and one-token ones) at 4 heads in the raw gate with the L2 norm and at 1 head with the L2 norm, and
+    # the 8192-token band's worst pack at 8 heads in the raw gate with the L2 norm
     "band": ((256,) * 16, 4, "g", False, True),
     "band_raw_l2n": ((4089,) + (1,) * 7, 4, "raw", True, False),
     "band_h1_l2n": ((4081,) + (1,) * 15, 1, "g", True, False),
+    "band8k_raw_l2n": ((8161,) + (1,) * 31, 8, "raw", True, False),
 }
 # the cases that draw ``dt_bias`` as ``[H, 128]`` (the issue's form)
 DT_BIAS_2D = {"h96_raw_l2n", "h128_raw_l2n"}

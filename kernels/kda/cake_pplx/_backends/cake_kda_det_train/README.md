@@ -696,43 +696,51 @@ before the token-aware rule when it is given `num_tokens`) sends a segmented
 pack to the serial walk on B200 (`sm_100a` with 148 SMs), GB300 (`sm_103a` with
 152 SMs) and VR200 (`sm_107a` with 212 SMs) when it has at most 4096 tokens and
 either 1 or 2 heads with at least 16 (document, head) chains or 4 or 8 heads
-with at least 32 chains.  On a pack of many short documents most segments of
-the segmented route are empty or one chunk long, but its passes and carry cost
-about as much as on one long document, while the serial walk costs about one
-chunk step per chunk of the longest document.  The host sees only `S`,
-`num_docs` and `H`, so the band holds where the worst packing of them, one
-document of `S - num_docs + 1` tokens beside `num_docs - 1` documents of one
-token, was not slower than the plan without the band (table below).  On VR200
-only the deterministic step of these packs was measured: 0.94 (4089 + 7 x 1 at
-4 heads), 0.48 (4089 + 7 x 1 at 2 heads) and 0.47 (4081 + 15 x 1 at 1 head);
-at 16 chains on 4 or 8 heads its backward was 3.7 and 4.4 % slower (4093 + 3 x
-1 at 4 heads, 4095 + 1 at 8 heads), so those packs keep the segmented route.
-At 8192 tokens the worst packs at 1 head (32 and 48 documents), at 2 heads (32
-documents) and at 4 heads (16 documents) were slower (the backward up to 1.16
-times on B200 and 1.20 on GB300), so the band stops at 4096 tokens.  Inside
-the band the deterministic package's bits change (each version gives the same
-bits from run to run), the light saved set keeps its form (no pack of the band
-saves segment states on the segmented route either), the lower-memory arena
-refuses the band's packs (above), and `segment_rule="occupancy"` and the
+with at least 32 chains, or at most 8192 tokens, 4 or 8 heads and at least 32
+documents.  On a pack of many short documents most segments of the segmented
+route are empty or one chunk long, but its passes and carry cost about as much
+as on one long document, while the serial walk costs about one chunk step per
+chunk of the longest document.  The host sees only `S`, `num_docs` and `H`, so
+the band holds where the worst packing of them, one document of
+`S - num_docs + 1` tokens beside `num_docs - 1` documents of one token, was not
+slower than the plan without the band on any of the three GPUs (table below).
+At 16 chains on 4 or 8 heads an earlier VR200 run measured the backward 3.7 and
+4.4 % slower (4093 + 3 x 1 at 4 heads, 4095 + 1 at 8 heads), so those packs
+keep the segmented route.  At 8192 tokens the worst packs at 1 and 2 heads and
+at 4 heads in 16 documents were slower (last three rows), so only 4 or 8 heads
+with at least 32 documents take the band above 4096 tokens.  Inside the band
+the deterministic package's bits change (each version gives the same bits from
+run to run), the light saved set keeps its form (no pack of the band saves
+segment states on the segmented route either), the lower-memory arena refuses
+the band's packs (above), and `segment_rule="occupancy"` and the
 context-parallel package's local plans do not take the band.
 
-| worst pack (tokens : heads) | chains | B200 fwd / bwd / step / ckpt | GB300 fwd / bwd / step / ckpt |
-|---|---|---|---|
-| 4093 + 3 x 1 : 8 | 32 | 0.807 / 0.919 / 0.884 / 0.864 | 0.813 / 0.924 / 0.888 / 0.869 |
-| 4089 + 7 x 1 : 4 | 32 | 0.835 / 0.919 / 0.885 / 0.867 | 0.839 / 0.927 / 0.894 / 0.872 |
-| 4089 + 7 x 1 : 2 | 16 | 0.430 / 0.638 / 0.569 / 0.536 | 0.506 / 0.631 / 0.584 / 0.558 |
-| 4081 + 15 x 1 : 1 | 16 | 0.437 / 0.642 / 0.577 / 0.546 | 0.514 / 0.634 / 0.585 / 0.563 |
-| 4057 + 39 x 1 : 4 (64-column form) | 160 | 0.710 / 0.738 / 0.727 / 0.720 | 0.711 / 0.736 / 0.727 / 0.721 |
-| 4057 + 39 x 1 : 8 (64-column form) | 320 | 0.472 / 0.510 / 0.499 / 0.494 | 0.463 / 0.504 / 0.493 / 0.486 |
-| 3841 + 255 x 1 : 4 (64-column form) | 1024 | 0.459 / 0.535 / 0.513 / 0.501 | 0.458 / 0.532 / 0.511 / 0.499 |
+| worst pack (tokens : heads) | in band | B200 fwd / bwd / step / ckpt | GB300 fwd / bwd / step / ckpt | VR200 fwd / bwd / step / ckpt |
+|---|---|---|---|---|
+| 4093 + 3 x 1 : 8 | yes | 0.807 / 0.919 / 0.884 / 0.864 | 0.813 / 0.924 / 0.888 / 0.869 | 0.887 / 0.978 / 0.951 / 0.936 |
+| 4089 + 7 x 1 : 4 | yes | 0.835 / 0.919 / 0.885 / 0.867 | 0.839 / 0.927 / 0.894 / 0.872 | 0.889 / 0.988 / 0.954 / 0.933 |
+| 4089 + 7 x 1 : 2 | yes | 0.430 / 0.638 / 0.569 / 0.536 | 0.506 / 0.631 / 0.584 / 0.558 | 0.320 / 0.634 / 0.489 / 0.433 |
+| 4081 + 15 x 1 : 1 | yes | 0.437 / 0.642 / 0.577 / 0.546 | 0.514 / 0.634 / 0.585 / 0.563 | 0.318 / 0.614 / 0.475 / 0.423 |
+| 4057 + 39 x 1 : 4 | yes | 0.710 / 0.738 / 0.727 / 0.720 | 0.711 / 0.736 / 0.727 / 0.721 | 0.585 / 0.691 / 0.652 / 0.629 |
+| 4057 + 39 x 1 : 8 | yes | 0.472 / 0.510 / 0.499 / 0.494 | 0.463 / 0.504 / 0.493 / 0.486 | 0.593 / 0.639 / 0.624 / 0.616 |
+| 3841 + 255 x 1 : 4 | yes | 0.459 / 0.535 / 0.513 / 0.501 | 0.458 / 0.532 / 0.511 / 0.499 | 0.444 / 0.499 / 0.483 / 0.474 |
+| 8161 + 31 x 1 : 4 | yes | 0.757 / 0.804 / 0.792 / 0.784 | 0.771 / 0.801 / 0.790 / 0.785 | 0.833 / 0.909 / 0.887 / 0.875 |
+| 8161 + 31 x 1 : 8 | yes | 0.688 / 0.716 / 0.707 / 0.704 | 0.685 / 0.703 / 0.702 / 0.698 | 0.810 / 0.838 / 0.827 / 0.823 |
+| 8065 + 127 x 1 : 4 | yes | 0.432 / 0.458 / 0.451 / 0.446 | 0.429 / 0.454 / 0.448 / 0.443 | 0.413 / 0.440 / 0.432 / 0.427 |
+| 8177 + 15 x 1 : 4 | no | 0.876 / 1.054 / 1.003 / 0.979 | 0.990 / 1.050 / 1.034 / 1.023 | 0.929 / 1.147 / 1.066 / 1.032 |
+| 8161 + 31 x 1 : 2 | no | 0.842 / 1.046 / 0.996 / 0.967 | 0.946 / 1.091 / 1.041 / 1.012 | 0.795 / 1.132 / 0.996 / 0.935 |
+| 8161 + 31 x 1 : 1 | no | 0.879 / 1.160 / 1.066 / 1.024 | 0.986 / 1.196 / 1.124 / 1.084 | 0.727 / 1.083 / 0.940 / 0.876 |
 
 * Serial walk / the plan without the band (0.2.3's plan), summed GPU kernel
   time (CUPTI; eager, L2 flushed before every call), each variant in its own
   process on the same GPU, 4 rounds, gate `g`, L2 norm off, CUDA 13.5.37 and
   torch 2.14.1+cu130; each cell the larger ratio of the deterministic and the
   non-deterministic package.  Two processes of the plan without the band
-  differed by at most 1.95 %.  The other worst packs measured at 1 or 2 heads
-  (48 to 256 chains) took 0.56 to 0.84 on both GPUs.
+  differed by at most 1.95 %.  The other worst packs measured in the band took
+  0.53 to 0.84 at 1 or 2 heads (48 to 256 chains, 4096 tokens) and 0.47 to 0.87
+  at 4 or 8 heads (40 to 64 documents, 8192 tokens).  Outside it, 8145 + 48 x 1
+  at 1 head (all three GPUs) and 8152 + 40 x 1 at 2 heads (VR200) were slower
+  too (backward up to 1.16).
 
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
