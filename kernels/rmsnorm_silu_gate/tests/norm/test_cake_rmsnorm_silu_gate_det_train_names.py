@@ -363,17 +363,18 @@ def test_the_two_modes_are_separate_modules() -> None:
         for name in det_backend.cake_jit.MODULES
     )
     # the non-deterministic package routes its call roles, the roles its
-    # forward bands (of packed rows, of each layout class of rows that are not
-    # packed and of other rows) and backward bands name, the long roles of its
+    # forward bands (of packed rows, of each class of packed rows and of rows
+    # that are not packed, and of other rows) and backward bands name, the long roles of its
     # banded roles and backward roles of a BF16 weight gradient that no band
     # runs; a backward call role has no module where its bands, whose last has
     # no end, take every row count: the BF16 one on sm_100a and sm_103a, the
-    # FP32 one (its static backward, which a band runs on sm_100a and sm_103a)
-    # on sm_107a
+    # FP32 one (its static backward, routed on sm_100a and sm_103a, where
+    # since version 0.2.21 no band runs it) on sm_107a
     loader = nd_backend.cake_jit
     roles = {record["role"] for record in loader.MODULES.values()}
     forward_tables = (
         loader.FORWARD_BANDS,
+        *loader.PACKED_LAYOUT_FORWARD_BANDS.values(),
         *loader.LAYOUT_FORWARD_BANDS.values(),
         loader.STRIDED_FORWARD_BANDS,
     )
