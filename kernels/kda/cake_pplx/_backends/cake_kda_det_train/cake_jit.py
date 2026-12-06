@@ -437,29 +437,33 @@ TOKEN_SEGMENTS: dict[str, Any] = {
 # sees only the token, document and head counts, so a band holds where the
 # worst packing of them, one document of ``S - N + 1`` tokens beside ``N - 1``
 # documents of one token, was measured not slower than the segmented plan.
-# Measured on B200, GB300 and VR200 (the serial walk against the plan without
-# the band, each in its own process on one GPU, the deterministic and the
-# non-deterministic package, forward, backward, step and checkpointed step,
-# CUPTI kernel time):
+# Measured on B200 and GB300 (the serial walk against the plan without the band
+# on the same GPU, each in its own process, four rounds; the deterministic and
+# the non-deterministic package, forward, backward, step and checkpointed step,
+# CUPTI kernel time; the larger ratio of the two packages):
 # - S <= 4096 at 4 or 8 heads with at least 32 chains: the worst packs (4093
-#   tokens + 3 x 1 at 8 heads, 4089 + 7 x 1 at 4 heads) were not slower beyond
-#   the A/A noise of two processes of the plan without the band; at 16 chains
-#   they were (VR200 backward 3.7 and 4.4 % slower: 4093 + 3 x 1 at 4 heads,
-#   4095 + 1 at 8 heads), so 4096 tokens in two to seven documents at 4 heads
-#   keep the segmented route.
-# - S <= 4096 at 1 or 2 heads with at least 16 chains: the worst packs at the
-#   bound and at the document counts where the occupancy plan has 9 to 18
-#   segments per document were not slower.
-# - Above 4096 tokens a pack of 4096 + 1 tokens or more in one document takes
-#   more chunk steps on the serial walk than the segmented plan's pass time
-#   saves (8192 tokens in four documents at 4 heads: 1.17 to 1.25 times the
-#   segmented step); the band stops at 4096 tokens.
-# Inside the band: 4096 tokens in 16 documents at 4 heads takes 0.40 to 0.44 of
-# the segmented step (B200, GB300, VR200), and the deterministic package's bits
-# change there (each version gives the same bits from run to run).  Every pack
-# of the band saves no segment state on the segmented route either (``S <
-# 384 * NSEG``), so the light set keeps its form.  The context-parallel
-# packages' local plans keep the occupancy rule.
+#   tokens + 3 x 1 at 8 heads, 4089 + 7 x 1 at 4 heads) take 0.81 to 0.93 of
+#   the segmented time, and 0.46 to 0.74 with more chains than SMs (the
+#   64-column serial form).
+# - S <= 4096 at 1 or 2 heads with at least 16 chains: 4081 + 15 x 1 at 1 head
+#   and 4089 + 7 x 1 at 2 heads take 0.43 to 0.64, the worst packs of 48 to 256
+#   chains 0.56 to 0.84.
+# - At 8192 tokens the worst packs at 1 head (32 and 48 documents), at 2 heads
+#   (32 documents) and at 4 heads (16 documents) were slower (the backward up
+#   to 1.16 times on B200, 1.20 on GB300).  At 4 and 8 heads in 32 to 128
+#   documents they took at most 0.84, but VR200 was not measured there, so the
+#   band stops at 4096 tokens.
+# On VR200 the deterministic step of the worst packs took 0.94 (4089 + 7 x 1 at
+# 4 heads), 0.48 (at 2 heads) and 0.47 (4081 + 15 x 1 at 1 head); at 16 chains
+# on 4 or 8 heads its backward was 3.7 and 4.4 % slower (4093 + 3 x 1 at 4
+# heads, 4095 + 1 at 8 heads), so 4096 tokens in two to seven documents at 4
+# heads keep the segmented route.
+# Inside the band 4096 tokens in 64 documents at 4 heads takes 0.43 of the
+# segmented step (B200, GB300), and the deterministic package's bits change
+# there (each version gives the same bits from run to run).  Every pack of the
+# band saves no segment state on the segmented route either (``S < 384 *
+# NSEG``), so the light set keeps its form.  The context-parallel packages'
+# local plans keep the occupancy rule.
 SERIAL_SHORT: dict[str, Any] = {
     "sm_counts_by_arch": {"sm_100a": [148], "sm_103a": [152], "sm_107a": [212]},
     "bands": [
