@@ -4989,7 +4989,7 @@ def test_the_turn_scout_rule(monkeypatch) -> None:
     without = keys()
     reached = set()
     for call, got, twin in zip(calls, shipped, without, strict=True):
-        arch, sms, D, causal, B, H, S = call
+        arch, _, D, causal, _, _, S = call
         assert "scout" not in twin and twin in cake_jit.RECORD_OF, (call, twin)
         scout = causal and not twin[2] and S >= 2048
         assert got == ((*twin, "scout") if scout else twin), (call, got, twin)
