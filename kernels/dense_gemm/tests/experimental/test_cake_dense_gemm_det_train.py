@@ -22241,6 +22241,7 @@ def _tables_0329(m):
     (``PRIOR_0330``) and no other key of the version, and no part of ``NEW_PARTS_0330``; a part or a changed key the
     tables in place do not hold (an older version's tables, a nested application) stays absent.  Version 0.3.30
     changes nothing else."""
+    _tables_0332(m)
     for part, keys in NEW_KEYS_0330.items():
         if part in NEW_PARTS_0330:
             m.delitem(cake_backend.ROW_RULES_BY_SM, part, raising=False)
@@ -28484,6 +28485,7 @@ def test_0330_part_tables(monkeypatch):
     ``ROUTER_0330_ENTRIES`` of version 0.3.29, a key of ``LEFT_OUT_0330`` keeps its rule of version 0.3.29, and
     ``_tables_0329`` (applied twice) gives back the tables of version 0.3.29.  The keys of ``ROWS_0330``,
     ``PLANS_0330`` and ``A0_PLANS_0330`` are the keys of the version, with the counts of ``COUNTS_0330``."""
+    _tables_0332(monkeypatch)  # the tables of version 0.3.32: version 0.3.33 is checked below
     rules = cake_backend.ROW_RULES_BY_SM
     assert set(PARTS_0330) == set(NEW_KEYS_0330) == set(COUNTS_0330)
     assert set(NEW_PARTS_0330) <= set(NEW_KEYS_0330)
@@ -28787,7 +28789,7 @@ def test_gpu_0330_part_keys_meet_the_naive_tier_and_repeat_bitwise(case, monkeyp
     cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
 
 
-def test_0332_fp32_forward_plans():
+def test_0332_fp32_forward_plans(monkeypatch):
     """The forward with an FP32 output of version 0.3.32 (``X[T, K] @ W[N, K].T``, both operands K-major), planned on
     every part of sm_100a (148 and 152 SMs), sm_103a (148, 152 and 160 SMs) and sm_107a (208, 212, 216 and 224 SMs)
     at three L2 sizes: the two rows ``7168 -> 32`` and ``7168 -> 896`` at 1, 17, 129, 1001, 4100, 16380, 16381 and
@@ -28796,6 +28798,7 @@ def test_0332_fp32_forward_plans():
     ``kk_n256_f32_tma1_pro7`` for 896, and the plan with the registry fallback is the same program.  At every point
     the plan with the fallback names a program this checkout registers for the architecture, of the class (K-major
     operands, FP32 output, direct store).  The points where the fallback moves the plan are printed."""
+    _tables_0332(monkeypatch)
     rows = {
         (7168, 32): ("dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
         (7168, 896): ("dense_proj_det_gemm_kk_n256_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
@@ -28844,7 +28847,7 @@ def test_0332_fp32_forward_plans():
     [("7168x32", 16380, 7168, 32), ("7168x896", 16380, 7168, 896), ("6144x576", 257, 6144, 576)],
     ids=lambda row: row[0],
 )
-def test_gpu_0332_fp32_forward_rows_meet_the_naive_tier_and_repeat_bitwise(row, record_property):
+def test_gpu_0332_fp32_forward_rows_meet_the_naive_tier_and_repeat_bitwise(row, record_property, monkeypatch):
     """The forward with an FP32 output of version 0.3.32 on this device: the rows ``7168 -> 32`` and ``7168 -> 896``
     at 16380 tokens and the ``6144 -> 576`` row at 257 tokens.  The prepared launch plans a program this device
     registers, of the class (K-major operands, FP32 output, direct store): for the two 7168 rows the row's program
@@ -28853,6 +28856,7 @@ def test_gpu_0332_fp32_forward_rows_meet_the_naive_tier_and_repeat_bitwise(row, 
     into the bound operands), and three more launches into NaN return the same bits.  The convenience forward plans
     the same plan, returns the same bits on the last draw's operands and is judged against the naive BF16 tier over
     the draws of ``SEED``.  Skips only on a device this checkout registers no program for."""
+    _tables_0332(monkeypatch)
     name, T, K, N = row
     if not _device_supported():
         pytest.skip(
@@ -29055,3 +29059,758 @@ def test_gpu_0332_fp32_forward_no_host_sync(N):
     assert torch.equal(out.view(torch.int32), out2.view(torch.int32)), where
     assert not bool(out.isnan().any()), where
     cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Version 0.3.33: an exact key in the part rules of the 148-SM sm_100a part and of the 152-SM sm_103a part for the
+# forward ``7168 -> 896`` with an FP32 output at 16380 tokens (no other table changes).  Each test of the version holds
+# the constants it reads in its body, derived from the measurements and the planner (never typed by hand):
+# ``PARTS_0333`` (part -> the L2 capacity of its device class), ``NEW_KEYS_0333`` (part -> key -> rule of the version),
+# ``PRIOR_0333`` ((part, key) -> the rule of version 0.3.32 at a key the version changes), ``NEW_PARTS_0333`` (the parts
+# version 0.3.32 did not have), ``LEFT_OUT_0333`` (part -> measured keys the version leaves out), ``COUNTS_0333`` (part
+# -> keys, measured rows and kept rows), ``ROWS_0333`` ((part, key) -> the measured rows that plan the key: op, output
+# dtype, T and view), ``IDS_0333`` ((part, key) -> the id of the key), ``TEMPLATES_0333`` ((part, key) -> the program
+# the key plans) and ``FIELDS_0333`` ((part, key) -> the stream-K fields of its plan: whole tiles, tail tiles, stream-K
+# units and K steps per unit).  A view is ``("proj", d_in, d_out)``.
+# ---------------------------------------------------------------------------
+
+
+def test_0333_fp32_forward_rule_plans(monkeypatch):
+    """The keys of version 0.3.33 and the forward with an FP32 output (``X[T, K] @ W[N, K].T``, both operands K-major).
+    The part rules: each part of ``NEW_KEYS_0333`` holds its keys of version 0.3.32 (the same rules with the same
+    types, but at a changed key of ``PRIOR_0333``) and its keys of the version, each rule equal to the derived
+    literal with the same types at every level, every rule field a keyword of the planner; no other part changes, the
+    router split counts are those of version 0.3.32, and the tables of version 0.3.32 (put back twice) are the tables
+    of version 0.3.32.  The keys of ``ROWS_0333``, ``IDS_0333``, ``TEMPLATES_0333`` and ``FIELDS_0333`` are the keys
+    of the version (FP32-output forward rows), with the counts of ``COUNTS_0333``, and the cases of the GPU tests of
+    the version are its rows (and, for the token-count test, one token below and above).  The plans: on every part of
+    sm_100a (148 and 152 SMs), sm_103a (148, 152 and 160 SMs) and sm_107a (208, 212, 216 and 224 SMs), at the L2
+    sizes 132120576, 132644864 and 135528448, the rows of the version and ``7168 -> 32`` at 1, 17, 129, 1001, 4100,
+    16379, 16380, 16381, 32736 and 32768 tokens and the token counts of those cases.  At a key of the version on its
+    part the call reads the key, the planner reads the derived rule, and the planner's own plan (``_fallback=False``)
+    and the plan with the registry fallback are the program of ``TEMPLATES_0333`` with the stream-K fields of
+    ``FIELDS_0333``, without a fallback, accepted by ``check_stream_k_plan``; the tables of version 0.3.32 plan another
+    plan there.  At every other point both plans are the plans with the tables of version 0.3.32 (the same key, the
+    same plan), and the plan with the fallback names a program this checkout registers for the architecture.  Every
+    key of the version is reached."""
+    # fmt: off
+    PARTS_0333 = {("sm_100a", 148): 132644864, ("sm_103a", 152): 135528448}
+    NEW_KEYS_0333 = {
+        ("sm_100a", 148): {
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+        ("sm_103a", 152): {
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+    }
+    PRIOR_0333 = {
+    }
+    NEW_PARTS_0333 = ()
+    LEFT_OUT_0333 = {}
+    COUNTS_0333 = {("sm_100a", 148): (1, 1, 0), ("sm_103a", 152): (1, 1, 0)}
+    ROWS_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): (("fwd", "f32", 16380, ("proj", 7168, 896)),),
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): (("fwd", "f32", 16380, ("proj", 7168, 896)),),
+    }
+    IDS_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): "K33-B-1",
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): "K33-G-1",
+    }
+    TEMPLATES_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+    }
+    FIELDS_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 222, "tail_tiles": 34, "sk_units": 68, "iters_per_unit": 56},
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 448, "tail_tiles": 0, "sk_units": 0, "iters_per_unit": 112},
+    }
+    # fmt: on
+    parts_sweep = (
+        ("sm_100a", 148),
+        ("sm_100a", 152),
+        ("sm_103a", 148),
+        ("sm_103a", 152),
+        ("sm_103a", 160),
+        ("sm_107a", 208),
+        ("sm_107a", 212),
+        ("sm_107a", 216),
+        ("sm_107a", 224),
+    )
+    l2_sizes = (132120576, 132644864, 135528448)
+    cases = sorted({(view[1], view[2], T) for rows in ROWS_0333.values() for _op, _dtype, T, view in rows})
+    cases_t = sorted({(K, N, T + d) for K, N, T in cases for d in (-1, 0, 1)})
+    sweep_rows = sorted({*((K, N) for K, N, _T in cases), (7168, 32)})
+    sweep_tokens = sorted({1, 17, 129, 1001, 4100, 16379, 16380, 16381, 32736, 32768, *(T for _K, _N, T in cases_t)})
+
+    def tables_0332(m):
+        # the tables of version 0.3.32 (m: a monkeypatch context; putting them back again changes nothing)
+        for part, keys in NEW_KEYS_0333.items():
+            if part in NEW_PARTS_0333:
+                m.delitem(cake_backend.ROW_RULES_BY_SM, part, raising=False)
+                continue
+            table = cake_backend.ROW_RULES_BY_SM.get(part)
+            if table is None:
+                continue
+            for key in keys:
+                if (part, key) not in PRIOR_0333:
+                    m.delitem(table, key, raising=False)
+                elif key in table:
+                    m.setitem(table, key, PRIOR_0333[(part, key)])
+
+    def fwd_plans(X, W, out, arch, sm_count, l2_bytes):
+        kw = dict(sm_count=sm_count, l2_bytes=l2_bytes, arch=arch)
+        own, *_ = cake_dense_gemm_det_train_projection_plan(X, W.t(), out, _fallback=False, **kw)
+        plan, *_ = cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        return own, plan
+
+    def key_plan(plan, part, key, where):
+        fields = FIELDS_0333[(part, key)]
+        assert plan.template == TEMPLATES_0333[(part, key)], (where, plan.template)
+        assert {name: getattr(plan, name) for name in fields} == fields, (where, [getattr(plan, n) for n in fields])
+        assert not _fallbacks_0328(plan), (where, _fallbacks_0328(plan))
+        check_stream_k_plan(plan, arch=part[0])
+
+    for test, want in (
+        (test_gpu_0333_fp32_forward_rule_rows_meet_the_naive_tier_and_repeat_bitwise, cases),
+        (test_gpu_0333_fp32_forward_rule_dynamic_t, cases_t),
+        (test_gpu_0333_fp32_forward_rule_graph_replay, cases),
+        (test_gpu_0333_fp32_forward_rule_no_host_sync, cases),
+    ):
+        (mark,) = [mark for mark in test.pytestmark if mark.name == "parametrize"]
+        assert sorted(mark.args[1]) == want, (test.__name__, mark.args[1], want)
+    rules = cake_backend.ROW_RULES_BY_SM
+    new = {(part, key) for part, keys in NEW_KEYS_0333.items() for key in keys}
+    assert new and set(PARTS_0333) == set(NEW_KEYS_0333) == set(COUNTS_0333)
+    assert set(NEW_PARTS_0333) <= set(NEW_KEYS_0333)
+    with monkeypatch.context() as m:
+        tables_0332(m)
+        before = {part: dict(table) for part, table in rules.items()}
+        router_before = dict(ROUTER_SPLIT_RULES)
+        tables_0332(m)
+        assert {part: dict(table) for part, table in rules.items()} == before
+        assert dict(ROUTER_SPLIT_RULES) == router_before
+    assert dict(ROUTER_SPLIT_RULES) == router_before
+    assert set(rules) == {*before, *NEW_PARTS_0333} and not set(NEW_PARTS_0333) & set(before)
+    keywords = set(inspect.signature(cake_dense_gemm_det_train_projection_plan).parameters) - {"A", "B", "out"}
+    for part, table in before.items():
+        keys = NEW_KEYS_0333.get(part, {})
+        assert set(rules[part]) == {*table, *keys}, part
+        for key, rule in table.items():
+            if key not in keys:
+                assert _same_typed_0328(rules[part][key], rule), (part, key)
+        for key in keys:
+            if (part, key) in PRIOR_0333:
+                assert _same_typed_0328(table[key], PRIOR_0333[(part, key)]), (part, key)
+            else:
+                assert key not in table, (part, key)
+    for part, keys in NEW_KEYS_0333.items():
+        if part in NEW_PARTS_0333:
+            assert set(rules[part]) == set(keys), part
+        for key, rule in keys.items():
+            assert len(key) == 9 and key[0] == part[0], (part, key)
+            assert _same_typed_0328(rules[part][key], rule), (part, key)
+            assert set(rule) <= keywords, (part, key, sorted(set(rule) - keywords))
+    for part, keys in LEFT_OUT_0333.items():
+        for key in keys:
+            assert key not in NEW_KEYS_0333.get(part, {}), (part, key)
+            assert rules.get(part, {}).get(key) == before.get(part, {}).get(key), (part, key)
+    assert set(ROWS_0333) == set(IDS_0333) == set(TEMPLATES_0333) == set(FIELDS_0333) == new
+    for part, (n_keys, n_rows, _n_keep) in COUNTS_0333.items():
+        assert len(NEW_KEYS_0333[part]) == n_keys, part
+        assert sum(len(rows) for (p, _key), rows in ROWS_0333.items() if p == part) == n_rows, part
+    for (part, key), rows in ROWS_0333.items():
+        for op, out_dtype, T, view in rows:
+            assert (op, out_dtype, view[0]) == ("fwd", "f32", "proj"), (part, key, op, out_dtype, view)
+            assert key == (part[0], False, False, True, False, False, view[2], view[1], T), (part, key, view, T)
+    reached, at_keys, points = set(), 0, 0
+    for arch, sm_count in parts_sweep:
+        part = (arch, sm_count)
+        registered = _registered(arch)
+        for K, N in sweep_rows:
+            for T in sweep_tokens:
+                X = torch.empty(T, K, dtype=torch.bfloat16)
+                W = torch.empty(N, K, dtype=torch.bfloat16)
+                out = torch.empty(T, N, dtype=torch.float32)
+                for l2_bytes in l2_sizes:
+                    where = (arch, sm_count, K, N, T, l2_bytes)
+                    own, plan = fwd_plans(X, W, out, arch, sm_count, l2_bytes)
+                    with monkeypatch.context() as m:
+                        tables_0332(m)
+                        old_own, old = fwd_plans(X, W, out, arch, sm_count, l2_bytes)
+                    key = _key_0328(old, arch)
+                    assert _key_0328(plan, arch) == key, (where, _key_0328(plan, arch), key)
+                    assert plan.template in registered, (where, own.template, plan.template)
+                    points += 1
+                    if (part, key) not in new:
+                        assert _plan_signature(own) == _plan_signature(old_own), (where, own.template, old_own.template)
+                        assert _plan_signature(plan) == _plan_signature(old), (where, plan.template, old.template)
+                        continue
+                    assert key == (arch, False, False, True, False, False, N, K, T), (where, key)
+                    key_plan(own, part, key, (where, "own"))
+                    key_plan(plan, part, key, (where, "fallback"))
+                    assert _plan_signature(plan) != _plan_signature(old), (where, old.template)
+                    assert cake_backend._measured_row_rule(*key, sm_count=sm_count) == NEW_KEYS_0333[part][key], where
+                    reached.add((part, key))
+                    at_keys += 1
+    assert reached == new, sorted(new - reached)
+    assert points == len(parts_sweep) * len(sweep_rows) * len(sweep_tokens) * len(l2_sizes), points
+    print(f"PLANS_0333: {points} points, {at_keys} at a key of the version, every other point as in version 0.3.32")
+
+
+@pytest.mark.parametrize("case", [(7168, 896, 16380)], ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}")
+def test_gpu_0333_fp32_forward_rule_rows_meet_the_naive_tier_and_repeat_bitwise(case, monkeypatch, record_property):
+    """Each forward row of version 0.3.33 with an FP32 output (``7168 -> 896`` at 16380 tokens; the cases are the rows
+    of ``ROWS_0333``, checked by ``test_0333_fp32_forward_rule_plans``) on this device, with the device's SM count and
+    L2 capacity.  The prepared launch plans a program this device registers: on a part of ``NEW_KEYS_0333`` the plan of
+    the key (the program of ``TEMPLATES_0333`` with the fields of ``FIELDS_0333``, without a fallback, accepted by
+    ``check_stream_k_plan``), another plan than the tables of version 0.3.32 give; on every other part the plan of
+    version 0.3.32.  For each seed 758, 1, 2, 3 and ``SEED`` its output is judged against the FP64 oracle beside the
+    naive BF16 tier over the draws (written in place into the bound operands), and three more launches into NaN return
+    the same bits.  The convenience forward plans the same plan, returns the same bits on the last draw's operands and
+    is judged against the naive BF16 tier over the draws of ``SEED``.  Skips only on a device this checkout registers
+    no program for."""
+    K, N, T = case
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
+        )
+    # fmt: off
+    NEW_KEYS_0333 = {
+        ("sm_100a", 148): {
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+        ("sm_103a", 152): {
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+    }
+    PRIOR_0333 = {
+    }
+    NEW_PARTS_0333 = ()
+    TEMPLATES_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+    }
+    FIELDS_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 222, "tail_tiles": 34, "sk_units": 68, "iters_per_unit": 56},
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 448, "tail_tiles": 0, "sk_units": 0, "iters_per_unit": 112},
+    }
+    # fmt: on
+
+    def want_0333(device, X, W, out, plan):
+        # "key" at a key of the version on this part (the plan of the key, not the plan of version 0.3.32), else
+        # "as version 0.3.32" (the plan of version 0.3.32); the call reads the same key with either tables
+        dev = cake_backend.device_facts(device)
+        arch = arch_for(device)
+        part = (arch, int(dev.sm_count))
+        with monkeypatch.context() as m:
+            for p, keys in NEW_KEYS_0333.items():
+                if p in NEW_PARTS_0333:
+                    m.delitem(cake_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = cake_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in PRIOR_0333:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, PRIOR_0333[(p, key)])
+            old, *_ = cake_dense_gemm_det_train_projection_plan(
+                X, W.t(), out, sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=arch
+            )
+        key = _key_0328(plan, arch)
+        where = (part, key, plan.template)
+        assert _key_0328(old, arch) == key, (where, _key_0328(old, arch))
+        if key not in NEW_KEYS_0333.get(part, {}):
+            assert _plan_signature(plan) == _plan_signature(old), (where, old.template)
+            return "as version 0.3.32"
+        fields = FIELDS_0333[(part, key)]
+        assert plan.template == TEMPLATES_0333[(part, key)], (where, plan.template)
+        assert {name: getattr(plan, name) for name in fields} == fields, (where, [getattr(plan, n) for n in fields])
+        assert not _fallbacks_0328(plan), (where, _fallbacks_0328(plan))
+        check_stream_k_plan(plan, arch=arch)
+        assert _plan_signature(plan) != _plan_signature(old), (where, old.template)
+        return "key"
+
+    device = torch.device("cuda")
+    arch = arch_for(device)
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    plan = prepared.plan
+    where = (arch, _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    kind = want_0333(device, X, W, out, plan)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def launch_convenience(_inputs):
+        nan_fill([out])
+        cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out)
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, SEED):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+        first = out.clone()
+        for _ in range(3):
+            nan_fill([out])
+            prepared.launch()
+            torch.cuda.synchronize()
+            assert torch.equal(out.view(torch.int32), first.view(torch.int32)), (where, seed)
+    nan_fill([out])
+    cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out)
+    torch.cuda.synchronize()
+    assert [entry.plan for entry in cake_backend._K1_CACHE.values()] == [plan], where
+    assert torch.equal(out.view(torch.int32), first.view(torch.int32)), where
+    judge_gemm(record_property, seed=SEED, draw=draw, launch=launch_convenience, product=product)
+    print(f"ROWS_0333 {where}: {kind}, fallbacks {_fallbacks_0328(plan)}")
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [(7168, 896, 16379), (7168, 896, 16380), (7168, 896, 16381)],
+    ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}",
+)
+def test_gpu_0333_fp32_forward_rule_dynamic_t(case, monkeypatch, record_property):
+    """Each forward row of version 0.3.33 with an FP32 output at its token count and one token below and above it
+    (``7168 -> 896`` at 16379, 16380 and 16381 tokens; checked against ``ROWS_0333`` by
+    ``test_0333_fp32_forward_rule_plans``) on this device: the prepared launch plans a program this device registers,
+    of the class (K-major operands, FP32 output, direct store); at the key's token count on a part of
+    ``NEW_KEYS_0333`` the plan of the key, at every other token count and on every other part the plan of version
+    0.3.32.  For each seed 758, 1, 2, 3 and ``SEED`` its output is judged against the FP64 oracle beside the naive BF16
+    tier over the draws, and three more launches into NaN return the same bits.  Skips only on a device this checkout
+    registers no program for."""
+    K, N, T = case
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
+        )
+    # fmt: off
+    NEW_KEYS_0333 = {
+        ("sm_100a", 148): {
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+        ("sm_103a", 152): {
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+    }
+    PRIOR_0333 = {
+    }
+    NEW_PARTS_0333 = ()
+    TEMPLATES_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+    }
+    FIELDS_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 222, "tail_tiles": 34, "sk_units": 68, "iters_per_unit": 56},
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 448, "tail_tiles": 0, "sk_units": 0, "iters_per_unit": 112},
+    }
+    # fmt: on
+
+    def want_0333(device, X, W, out, plan):
+        # "key" at a key of the version on this part (the plan of the key, not the plan of version 0.3.32), else
+        # "as version 0.3.32" (the plan of version 0.3.32); the call reads the same key with either tables
+        dev = cake_backend.device_facts(device)
+        arch = arch_for(device)
+        part = (arch, int(dev.sm_count))
+        with monkeypatch.context() as m:
+            for p, keys in NEW_KEYS_0333.items():
+                if p in NEW_PARTS_0333:
+                    m.delitem(cake_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = cake_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in PRIOR_0333:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, PRIOR_0333[(p, key)])
+            old, *_ = cake_dense_gemm_det_train_projection_plan(
+                X, W.t(), out, sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=arch
+            )
+        key = _key_0328(plan, arch)
+        where = (part, key, plan.template)
+        assert _key_0328(old, arch) == key, (where, _key_0328(old, arch))
+        if key not in NEW_KEYS_0333.get(part, {}):
+            assert _plan_signature(plan) == _plan_signature(old), (where, old.template)
+            return "as version 0.3.32"
+        fields = FIELDS_0333[(part, key)]
+        assert plan.template == TEMPLATES_0333[(part, key)], (where, plan.template)
+        assert {name: getattr(plan, name) for name in fields} == fields, (where, [getattr(plan, n) for n in fields])
+        assert not _fallbacks_0328(plan), (where, _fallbacks_0328(plan))
+        check_stream_k_plan(plan, arch=arch)
+        assert _plan_signature(plan) != _plan_signature(old), (where, old.template)
+        return "key"
+
+    device = torch.device("cuda")
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    where = (arch_for(device), _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    assert cake_backend._template_class(cake_backend._template_tokens(prepared.template)) == ("kk", True, False), where
+    kind = want_0333(device, X, W, out, prepared.plan)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, SEED):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+        first = out.clone()
+        for _ in range(3):
+            nan_fill([out])
+            prepared.launch()
+            torch.cuda.synchronize()
+            assert torch.equal(out.view(torch.int32), first.view(torch.int32)), (where, seed)
+    print(f"DYNAMIC_T_0333 {where}: {kind}, fallbacks {_fallbacks_0328(prepared.plan)}")
+
+
+@pytest.mark.parametrize("case", [(7168, 896, 16380)], ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}")
+def test_gpu_0333_fp32_forward_rule_graph_replay(case, monkeypatch, record_property):
+    """The prepared launch of each forward row of version 0.3.33 with an FP32 output (``7168 -> 896`` at 16380 tokens;
+    checked against ``ROWS_0333`` by ``test_0333_fp32_forward_rule_plans``) on this device, with the plan of the key on
+    a part of ``NEW_KEYS_0333`` (with its stream-K units where it has them) and the plan of version 0.3.32 elsewhere,
+    captured into a CUDA graph, replays on new values written into the bound operands: every replay into NaN is one
+    draw, judged against the FP64 oracle beside the naive BF16 tier over the draws of each seed 758, 1, 2, 3 and
+    ``SEED``; on the last draw's operands of each seed three more replays into NaN and one eager launch into NaN return
+    the bits of the first replay.  Skips only on a device this checkout registers no program for."""
+    K, N, T = case
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
+        )
+    # fmt: off
+    NEW_KEYS_0333 = {
+        ("sm_100a", 148): {
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+        ("sm_103a", 152): {
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+    }
+    PRIOR_0333 = {
+    }
+    NEW_PARTS_0333 = ()
+    TEMPLATES_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+    }
+    FIELDS_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 222, "tail_tiles": 34, "sk_units": 68, "iters_per_unit": 56},
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 448, "tail_tiles": 0, "sk_units": 0, "iters_per_unit": 112},
+    }
+    # fmt: on
+
+    def want_0333(device, X, W, out, plan):
+        # "key" at a key of the version on this part (the plan of the key, not the plan of version 0.3.32), else
+        # "as version 0.3.32" (the plan of version 0.3.32); the call reads the same key with either tables
+        dev = cake_backend.device_facts(device)
+        arch = arch_for(device)
+        part = (arch, int(dev.sm_count))
+        with monkeypatch.context() as m:
+            for p, keys in NEW_KEYS_0333.items():
+                if p in NEW_PARTS_0333:
+                    m.delitem(cake_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = cake_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in PRIOR_0333:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, PRIOR_0333[(p, key)])
+            old, *_ = cake_dense_gemm_det_train_projection_plan(
+                X, W.t(), out, sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=arch
+            )
+        key = _key_0328(plan, arch)
+        where = (part, key, plan.template)
+        assert _key_0328(old, arch) == key, (where, _key_0328(old, arch))
+        if key not in NEW_KEYS_0333.get(part, {}):
+            assert _plan_signature(plan) == _plan_signature(old), (where, old.template)
+            return "as version 0.3.32"
+        fields = FIELDS_0333[(part, key)]
+        assert plan.template == TEMPLATES_0333[(part, key)], (where, plan.template)
+        assert {name: getattr(plan, name) for name in fields} == fields, (where, [getattr(plan, n) for n in fields])
+        assert not _fallbacks_0328(plan), (where, _fallbacks_0328(plan))
+        check_stream_k_plan(plan, arch=arch)
+        assert _plan_signature(plan) != _plan_signature(old), (where, old.template)
+        return "key"
+
+    device = torch.device("cuda")
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    where = (arch_for(device), _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    kind = want_0333(device, X, W, out, prepared.plan)
+    prepared.launch()
+    torch.cuda.synchronize()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        prepared.launch()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        graph.replay()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, SEED):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+        first = out.clone()
+        for _ in range(3):
+            nan_fill([out])
+            graph.replay()
+            torch.cuda.synchronize()
+            assert torch.equal(out.view(torch.int32), first.view(torch.int32)), (where, seed)
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        assert torch.equal(out.view(torch.int32), first.view(torch.int32)), (where, seed, "eager")
+    print(f"GRAPH_0333 {where}: {kind}")
+
+
+@pytest.mark.parametrize("case", [(7168, 896, 16380)], ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}")
+def test_gpu_0333_fp32_forward_rule_no_host_sync(case, monkeypatch):
+    """In steady state (after one warm-up call of each) the prepared launch and the convenience forward of each forward
+    row of version 0.3.33 with an FP32 output (``7168 -> 896`` at 16380 tokens; checked against ``ROWS_0333`` by
+    ``test_0333_fp32_forward_rule_plans``) on this device, with the plan of the key on a part of ``NEW_KEYS_0333`` and
+    the plan of version 0.3.32 elsewhere, make no host synchronization (``torch.cuda.set_sync_debug_mode("error")``
+    around five calls of each) and allocate nothing on the device; the two write the same bits.  Skips only on a device
+    this checkout registers no program for."""
+    K, N, T = case
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
+        )
+    # fmt: off
+    NEW_KEYS_0333 = {
+        ("sm_100a", 148): {
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+        ("sm_103a", 152): {
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380): {
+                "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+                "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+                "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+                "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+                "store_hint": "none", "stt": False, "sw": 0,
+            },
+        },
+    }
+    PRIOR_0333 = {
+    }
+    NEW_PARTS_0333 = ()
+    TEMPLATES_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+    }
+    FIELDS_0333 = {
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 222, "tail_tiles": 34, "sk_units": 68, "iters_per_unit": 56},
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): {"num_full": 448, "tail_tiles": 0, "sk_units": 0, "iters_per_unit": 112},
+    }
+    # fmt: on
+
+    def want_0333(device, X, W, out, plan):
+        # "key" at a key of the version on this part (the plan of the key, not the plan of version 0.3.32), else
+        # "as version 0.3.32" (the plan of version 0.3.32); the call reads the same key with either tables
+        dev = cake_backend.device_facts(device)
+        arch = arch_for(device)
+        part = (arch, int(dev.sm_count))
+        with monkeypatch.context() as m:
+            for p, keys in NEW_KEYS_0333.items():
+                if p in NEW_PARTS_0333:
+                    m.delitem(cake_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = cake_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in PRIOR_0333:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, PRIOR_0333[(p, key)])
+            old, *_ = cake_dense_gemm_det_train_projection_plan(
+                X, W.t(), out, sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=arch
+            )
+        key = _key_0328(plan, arch)
+        where = (part, key, plan.template)
+        assert _key_0328(old, arch) == key, (where, _key_0328(old, arch))
+        if key not in NEW_KEYS_0333.get(part, {}):
+            assert _plan_signature(plan) == _plan_signature(old), (where, old.template)
+            return "as version 0.3.32"
+        fields = FIELDS_0333[(part, key)]
+        assert plan.template == TEMPLATES_0333[(part, key)], (where, plan.template)
+        assert {name: getattr(plan, name) for name in fields} == fields, (where, [getattr(plan, n) for n in fields])
+        assert not _fallbacks_0328(plan), (where, _fallbacks_0328(plan))
+        check_stream_k_plan(plan, arch=arch)
+        assert _plan_signature(plan) != _plan_signature(old), (where, old.template)
+        return "key"
+
+    device = torch.device("cuda")
+    g = torch.Generator(device=device).manual_seed(SEED + 33)
+    X = torch.randn(T, K, device=device, generator=g).to(torch.bfloat16)
+    W = (torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    out2 = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+    prepared = cake_dense_gemm_det_train_projection_prepare(X, W.t(), out)
+    where = (arch_for(device), _sm_count(), T, K, N, prepared.template)
+    assert generated_program_available(device, prepared.template), where
+    kind = want_0333(device, X, W, out, prepared.plan)
+    prepared.launch()
+    cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out2)
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_stats()["allocation.all.allocated"]
+    mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for _ in range(5):
+            prepared.launch()
+            cake_backend.cake_dense_gemm_det_train_projection_forward(X, W, out2)
+    finally:
+        torch.cuda.set_sync_debug_mode(mode)
+    torch.cuda.synchronize()
+    assert torch.cuda.memory_stats()["allocation.all.allocated"] == before, where
+    assert torch.equal(out.view(torch.int32), out2.view(torch.int32)), where
+    assert not bool(out.isnan().any()), where
+    print(f"NO_HOST_SYNC_0333 {where}: {kind}")
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()
+
+
+# The tables of version 0.3.32 for the pins of the existing tests that plan the changed key or read the tables of an
+# older version.
+# fmt: off
+NEW_KEYS_0333 = {
+    ("sm_100a", 148): {
+        ("sm_100a", False, False, True, False, False, 896, 7168, 16380): {
+            "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+            "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+            "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+            "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+            "store_hint": "none", "stt": False, "sw": 0,
+        },
+    },
+    ("sm_103a", 152): {
+        ("sm_103a", False, False, True, False, False, 896, 7168, 16380): {
+            "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+            "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+            "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+            "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+            "store_hint": "none", "stt": False, "sw": 0,
+        },
+    },
+}
+PRIOR_0333 = {
+}
+NEW_PARTS_0333 = ()
+# fmt: on
+
+
+def _tables_0332(m):
+    """Put the tables of version 0.3.32 back (``m``: a monkeypatch context; applying it again in a nested context
+    changes nothing): in each part of ``NEW_KEYS_0333`` the rule of version 0.3.32 at a key version 0.3.33 changes
+    (``PRIOR_0333``) and no other key of that version, and no part of ``NEW_PARTS_0333``."""
+    for part, keys in NEW_KEYS_0333.items():
+        if part in NEW_PARTS_0333:
+            m.delitem(cake_backend.ROW_RULES_BY_SM, part, raising=False)
+            continue
+        table = cake_backend.ROW_RULES_BY_SM.get(part)
+        if table is None:
+            continue
+        for key in keys:
+            if (part, key) not in PRIOR_0333:
+                m.delitem(table, key, raising=False)
+            elif key in table:
+                m.setitem(table, key, PRIOR_0333[(part, key)])
