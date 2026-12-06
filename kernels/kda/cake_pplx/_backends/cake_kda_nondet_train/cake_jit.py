@@ -500,7 +500,10 @@ SEGMENTS: dict[str, Any] = {
 # forward kernel time and 0.586-1.006 of its backward (72 timed rows).  These
 # measured packs had no higher step or checkpointed-step peak and no larger
 # saved set.  The other 9 VR200 packs whose plan changes, 4-head packs of at
-# most 4096 tokens, are not in these ranges.  Outside the envelope (other
+# most 4096 tokens that 0.2.2 kept on the occupancy plan, took 0.321-0.910 of
+# its forward kernel time and 0.506-0.922 of its backward in 0.2.3 (18 timed
+# rows; on GB300 its 7 such packs took 0.499-0.752 and 0.590-0.815, 14 timed
+# rows), with no higher peak.  Outside the envelope (other
 # architectures and SM counts, such as ``sm_100a`` with 152 SMs or ``sm_107a``
 # with 216 SMs; other head counts; the serial route) and without a token count
 # the occupancy rule alone decides.  So do the packs of a band of

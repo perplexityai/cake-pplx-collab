@@ -550,7 +550,9 @@ backward (54 timed rows); on VR200 71 of the 80 packs whose plan changes took
 backward (72 timed rows).  These measured packs had no higher step or
 checkpointed-step peak and no larger saved set (table below).  The other 9
 VR200 packs whose plan changes, and 7 of the 53 on GB300, are 4-head packs of
-at most 4096 tokens; they are not in these ranges or in the table.  Other
+at most 4096 tokens, which 0.2.2 kept on the occupancy plan; they are not in
+these ranges or in the 0.2.2 table below (their measurement is the 0.2.3
+table after it).  Other
 architectures and SM counts (`sm_100a` with 152 SMs, `sm_107a` with 216
 SMs), other head counts, and the serial route keep the occupancy rule.  On
 VR200 the 16-head packs of 8193 to 16383 tokens keep it too
@@ -600,9 +602,9 @@ plan's count.
   and two of them (4096 tokens split evenly into three and into eight
   documents) were timed as packs whose plan does not change.
 * The GB300 and VR200 rows cover 46 of the 53 and 71 of the 80 packs whose
-  plan changes.  The other 7 and 9 are 4-head packs of at most 4096 tokens:
-  this table and the notes below give no time, peak or run-to-run check of
-  their token-aware plan.
+  plan changes.  The other 7 and 9 are the 4-head packs of at most 4096
+  tokens; the 0.2.3 table after the per-pack list below measures their
+  token-aware plan.
 * On B200, GB300 and VR200 the packs whose plan does not change run the same
   programs with the same bits as 0.2.1; on the changed packs of the table the
   deterministic package is bitwise identical from run to run (3 runs) and its
@@ -652,6 +654,31 @@ plan's count.
 | VR200 | 239718x3:4 | `g` | off | bwd det 0.12 |
 | VR200 | 12288x3:16 | `g` | off | fwd nondet 0.13, step nondet 0.10, ckpt nondet 0.12 |
 | VR200 | 16384x3:64 | `g` | off | bwd det 0.09, step det 0.09 |
+
+0.2.3 gives the 4-head packs of at most 4096 tokens on GB300 and VR200 the
+token-aware plan too (0.2.2 kept them on the occupancy plan).  Against 0.2.2:
+
+| GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
+|---|---|---|---|---|---|---|---|---|
+| GB300 (`sm_103a`, 152 SMs) | 7 | 0.661 (0.499-0.752) | 0.688 (0.590-0.815) | 0.660 (0.556-0.794) | 0.648 (0.532-0.783) | 0.0 | 0.0 | -58.5 to -19.5 |
+| VR200 (`sm_107a`, 212 SMs) | 9 | 0.513 (0.321-0.910) | 0.654 (0.506-0.922) | 0.614 (0.429-0.917) | 0.583 (0.400-0.915) | 0.0 | 0.0 | -92.3 to -19.5 |
+
+* Measured with KDA 0.2.3 against 0.2.2 on GB300 and VR200 (CUDA 13.5.37,
+  torch 2.14.1+cu130) as the 0.2.2 table, with gate `g` and the L2 norm off,
+  12 rotated rounds and one timing process per GPU: each time cell gives the
+  median and the range over the timed rows of both packages, 14 on GB300 and
+  18 on VR200.  Two identical arms of the new version differed by up to
+  0.49 % on GB300 and 1.25 % on VR200, and every time cell was faster beyond
+  that noise.  Memory columns: new minus old in MiB of the allocator peak
+  above the live tensors at the step and at the checkpointed step, and of the
+  default workspace arena, over 14 records on GB300 and 18 on VR200.  The
+  deterministic package is bitwise identical from run to run (3 runs) on
+  these packs.
+* In the same A/B, four packs whose plan does not change (16384x3:4,
+  8192x2:16, 16384x4:32, 32768x8:64) were within the noise in all 32 time
+  cells on GB300, VR200 and B200, with no higher peak.  On B200 the 4-head
+  packs of at most 4096 tokens keep the plan of 0.2.2; their 56 time cells
+  were within the noise.
 
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
