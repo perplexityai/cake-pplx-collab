@@ -57,11 +57,13 @@ Launch sequences.  Forward: table (the serial route; the segmented route above
 route's intra program writes the tables and no table runs), intra (``Aqk`` /
 ``Akk`` and
 the GLM prep's outputs: the gated keys / queries, the gate row and the
-``v_new`` pads), then on the serial route (more than eight heads)
+``v_new`` pads), then on the serial route (more than eight heads, and the
+short-pack serial band's packs)
 the state recurrence, which forms the output itself and, from 32 heads, the
 WY representation too (below that ``wy_fwd`` runs first, forming the gated
 values from the user's ``v`` / ``beta`` token rows), and on the segmented
-route (at most eight heads) ``wy_fwd``, pass 1 of the recurrence, ``seg_carry``
+route (at most eight heads outside that band) ``wy_fwd``, pass 1 of the
+recurrence, ``seg_carry``
 and pass 2 (which forms the output).  With ``save_for_backward`` (the ``fwd``
 path) the recurrence and WY programs read the saved ``Aqk`` / ``Akk`` token rows
 where a program for them ships and the intra program writes no internal copies;

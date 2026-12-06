@@ -1635,7 +1635,9 @@ L2N_ARENA_ROWS = [
     ((20, 20, 20, 20, 20, 20, 20), 8),
     ((129, 300), 16),
     # 9-15 heads: with the norm off a lean arena refuses them (the separate dav
-    # program); with it the dav_l2n* records write a whole dAqk the lean layouts hold
+    # program; so it does the short-pack serial band's rows, the 8-head row above on
+    # the exported devices' SM counts); with it the dav_l2n* records write a whole
+    # dAqk the lean layouts hold
     ((129, 300), 12),
 ]
 

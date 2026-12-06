@@ -170,9 +170,11 @@ term added from the FP32 ``dq`` they already hold.  A fused gradient record of
 :data:`S1_RECORDS` must be followed by a GLM intra record of it and the other
 way round: a mixed pair drops the term or adds it twice.  The rules select
 (``saved`` = the paths ``light`` / ``light_states`` / ``tape``, ``replay`` the
-checkpoint replay; the serial rows of 9 to 15 heads keep the deterministic
-pair ``dqkg`` / ``dqkg_int`` with ``glm_intra`` / ``glm_intra_v14`` /
-``glm_intra_v18`` on every architecture and path)::
+checkpoint replay; ``H <= 8`` below means the segmented rows of up to 8
+heads; the serial rows below 16 heads -- 9 to 15 heads, and the packs of the
+short-pack serial band :data:`SERIAL_SHORT` at 1 to 8 heads -- keep the
+deterministic pair ``dqkg`` / ``dqkg_int`` with ``glm_intra`` /
+``glm_intra_v14`` / ``glm_intra_v18`` on every architecture and path)::
 
     arch       saved                                    replay
     sm_100a    H <= 8: deterministic pair               S1 (dqkg_int_davq_v24, glm_intra_v21)
@@ -11295,13 +11297,13 @@ def _serial_short(n: int, h: int, sm: int, arch: str | None, s: int) -> bool:
     of ``s`` tokens on ``arch`` with ``sm`` SMs lies in a band of
     :data:`SERIAL_SHORT` (``arch=None`` has no entry)."""
     sms = SERIAL_SHORT["sm_counts_by_arch"].get(arch, ()) if arch else ()
-    return sm in sms and any(
-        h in b["heads"]
-        and 0 <= s <= int(b["max_tokens"])
-        and n * h >= int(b["min_chains"])
-        and n >= int(b["min_docs"])
-        for b in SERIAL_SHORT["bands"]
-    )
+    if sm not in sms:
+        return False
+    for b in SERIAL_SHORT["bands"]:
+        tokens_ok = 0 <= s <= int(b["max_tokens"])
+        if h in b["heads"] and tokens_ok and n * h >= int(b["min_chains"]) and n >= int(b["min_docs"]):
+            return True
+    return False
 
 
 def segment_route(
@@ -11385,10 +11387,11 @@ def segment_plan(
     or ``num_heads`` is in ``arch``'s entry of ``SEGMENTS["plan_heads_by_arch"]``
     (the 16-head rows of ``sm_103a`` / ``sm_107a``; ``arch=None`` has no entry),
     else the serial walk ``("serial", 1, 0)``.  Given the pack's token count
-    ``num_tokens`` the token-aware rule of :data:`TOKEN_SEGMENTS` decides on its
-    envelope (:func:`segment_route`; at most the occupancy count, the same
-    route).  A pure function of the scalars: the route the ``route_in`` rules of
-    the records read.
+    ``num_tokens`` the packs of the short-pack serial band (:data:`SERIAL_SHORT`)
+    take the serial walk and elsewhere the token-aware rule of
+    :data:`TOKEN_SEGMENTS` decides on its envelope (:func:`segment_route`; at
+    most the occupancy count, the same route).  A pure function of the scalars:
+    the route the ``route_in`` rules of the records read.
     """
     route, segments, num_segments, _proportional = segment_route(
         num_seqs, num_heads, sm_count, arch, num_tokens=num_tokens

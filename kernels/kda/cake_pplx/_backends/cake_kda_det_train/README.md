@@ -152,7 +152,8 @@ backward returns the raw gate's gradient and the two parameter gradients.
 the mode's extra tensors: for `"light"` (version 4) the fold's `qg`, `256 *
 R * H` bytes on the internal rows (`R = 64 * NC_pad`), the segment-boundary
 states, `3 * NSEG * H * 65536` bytes (`hseg` and the `seg_state` pair, FP32
-`[128, 128]` per segment and head) on the segmented route (`H <= 8`, and the
+`[128, 128]` per segment and head) on the segmented route (`H <= 8` outside the
+short-pack serial band, and the
 16-head rows of `sm_103a` / `sm_107a`) when `S >= 384 * NSEG`, and `w` / `u`,
 `512 * R * H` bytes, on the rows whose light backward reads them from the
 set (the paired serial 16-head rows of `sm_100a`; the segmented 16-head rows
@@ -334,8 +335,10 @@ replay: `cake_kda_det_train_backward` with `saved=None` raises `ValueError` on i
 `torch.utils.checkpoint` is unaffected, since the node's backward always reads
 the recomputed saved set, never the replay path.  A lean arena also refuses
 the flag-off rows whose backward dispatches the separate dA / dv program `dav`
-(9 to 15 heads) with `ValueError` when a backward workspace is built and in
-the byte queries; it serves every other head count in 1..128.  In the
+(9 to 15 heads, and the 1- to 8-head packs of the short-pack serial band,
+`cake_jit.SERIAL_SHORT`, see Kernel structure) with `ValueError` when a
+backward workspace is built and in the byte queries; it serves every other
+row of 1 to 128 heads.  In the
 in-kernel Q/K L2 norm modes every backward launches `dav` (the `dav_l2n*`
 records, which write `dAqk` alone), and a lean arena serves those rows too:
 its layouts of two or more passes hold that whole-sequence `dAqk` instead of a
@@ -510,12 +513,14 @@ set without the segment-boundary states: every serial problem, and a
 segmented pack below the size rule), `light_states` (from a version-4 set that
 carries them: the segmented route only), `tape` (from a version-2 set) and
 `replay` (`saved=None`).  The state recurrence has two routes, chosen by the
-head count and the architecture: the serial walk over each document's chunk
-chain for `H > 8` (the "64-column form" with two CTAs per document and head
+head count, the architecture and, in the short-pack serial band below, the
+pack: the serial walk over each document's chunk chain for `H > 8` and for
+the band's packs (the "64-column form" with two CTAs per document and head
 when `num_docs * H * 4 > 4 * sm_count`, else the "32-column form" with four),
 except the 16-head rows of `sm_103a` / `sm_107a`, which take the segmented
 route (`cake_jit.SEGMENTS["plan_heads_by_arch"]`), and the segmented route
-for `H <= 8` (and those rows): every document is cut into `P` chunk-aligned
+for `H <= 8` outside the band (and those rows): every document is cut into `P`
+chunk-aligned
 segments (`NSEG = num_docs * P` pseudo-sequences described by the block table
 `seg_table`) with `P = clamp(ceil(4 * sm_count / (num_docs * H)), 1, 64)`, at
 most `sm_count // H`, and at most 38 (37 on `sm_100a`) when `num_docs * H <= 4`
@@ -534,7 +539,8 @@ plan to save the segment states (`S < 384 * num_docs * P_old`) takes `P_u =
 max(P_ns, 12, ceil(S / 1408))` segments per document when `P_u < P_old`, where
 `P_ns = S // (384 * num_docs) + 1` is the fewest that save no state either.
 The block table keeps its form (uniform above four chains, proportional at or
-below), so the saved set and the arena never grow, the route never changes,
+below), so the saved set and the arena never grow, this rule never changes the
+route (the short-pack serial band below does),
 and every arena option, the batched one included, runs the same plan.  The
 bounds come from GB300 measurements of the forward and backward kernel time
 against the occupancy plan, on even and skewed packs (one document holding
@@ -861,8 +867,9 @@ are one program, the WY representation from the saved `Akk` on the backward
 and on the saving forward's overlap and paired serial rows; `fwdh_p3_o_ov`,
 `fwdh_p3_o_ov_id` and their `_rows` twins are the only programs launched with
 the programmatic-stream-serialization attribute).  Rules: "serial" `H > 8`
-except the 16-head rows of `sm_103a` / `sm_107a`, "segmented" `H <= 8` and
-those rows; "64-column form" `num_docs * H * 4 > 4 * sm_count`,
+except the 16-head rows of `sm_103a` / `sm_107a`, and the short-pack serial
+band's packs (`cake_jit.SERIAL_SHORT`), "segmented" `H <= 8` outside that band
+and those rows; "64-column form" `num_docs * H * 4 > 4 * sm_count`,
 "32-column form" otherwise; "few chains" `num_docs * H <= 4`.  The stages
 `fwd_intra`, `bwd_prep`, `glm_intra`, `gate_epilogue` and `param_finalize`
 (`cake_jit.GATE_STAGES`) select among the records of the call's gate mode

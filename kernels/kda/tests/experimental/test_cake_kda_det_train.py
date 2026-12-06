@@ -148,6 +148,24 @@ SEG_TOKEN_MAX_SEGMENT_TOKENS = 1408
 # most its tokens, at least its (document, head) chains and documents) takes the serial walk instead.
 SERIAL_SHORT_SM_COUNTS_BY_ARCH = {"sm_100a": (148,), "sm_103a": (152,), "sm_107a": (212,)}
 SERIAL_SHORT_BANDS = (((1, 2), 4096, 16, 1), ((4, 8), 4096, 32, 1))
+# The segmented twin of the band's row of SHAPES (seven 20-token documents at 8 heads: the serial walk on the three
+# exported devices' SM counts): seven documents at 8 heads one token above the band (4097 tokens), on the segmented
+# route there with the overlap pair's chain-major pass 2 (77 segments at 148 / 152 SMs, 84 at 212).  The lean and
+# the lean batched tests run it: a lean arena refuses the band's rows below 16 heads (their backward launches the
+# separate dav program, :meth:`Plan.check_arena`).
+SEG_TWIN_8 = ((20, 20, 20, 20, 20, 20, 3977), 8)
+
+
+def _lean_refuses(p) -> bool:
+    """Whether a lean arena refuses plan ``p``: the flag-off rows whose backward launches the separate ``dav``
+    program (the serial rows below 16 heads: 9 to 15 heads and the short-pack serial band's rows)."""
+    return any(
+        p.dispatched("dav", path) and "l2n" not in cake_jit.MODULES[p.record("dav", path)]
+        for path in p.records
+        if path not in ("fwd", "fwd_nosave")
+    )
+
+
 # The two-level segment carry (seg_carry_v8): the segments of each document's chain in groups of g, the groups'
 # products formed in parallel and chained, the CTAs handing over through CARRY_FLAG_WORDS_PER_CTA release-flag
 # words each under a fresh epoch.  Dispatched on every architecture (CARRY_V8_ARCHES) at most CARRY_V8_MAX_H heads,
@@ -298,7 +316,8 @@ SHAPES = [
     ((100, 0, 300), 2),
     ((100, 640, 77, 1000, 129), 2),
     # the overlap pair's rows (148 SMs): four documents at 2 heads (256 segments: the release order), seven at 8
-    # (77 segments: the chain-major order)
+    # (77 segments: the chain-major order) under the occupancy rule; on the three exported devices' SM counts the
+    # 8-head row is the short-pack serial band's (the serial walk, dav_serial; SEG_TWIN_8 is its segmented twin)
     ((63, 1, 65, 30), 2),
     ((20, 20, 20, 20, 20, 20, 20), 8),
 ]
@@ -2699,8 +2718,9 @@ def test_launch_counts_of_the_paths() -> None:
         assert cake_backend.plan(4096, 1, 16, 148, arch).records["fwd"][
             "fwd_intra"
         ] == ("fwd_intra" if arch == "sm_100a" else "fwd_intra_v14")
-        # above the layout-table document bound the segmented route launches the block table on its own
-        wide = cake_backend.plan(4096, 300, 2, 148, arch)
+        # above the layout-table document bound the segmented route launches the block table on its own (4097
+        # tokens: one above the short-pack serial band, which runs 4096 tokens of 300 documents at 2 heads serially)
+        wide = cake_backend.plan(4097, 300, 2, 148, arch)
         assert wide.records["fwd"]["table"] == "table" and wide.dispatched(
             "seg_table", "fwd"
         )
@@ -3496,6 +3516,7 @@ def _lean_rows():
         ((261393 // 4,) * 4, 64),
         ((2000,) * 300, 1),
         ((129,), 16),  # the paired serial row of sm_100a whose light set carries w / u
+        SEG_TWIN_8,  # the band row's segmented twin: SHAPES' 8-head row is the band's on sm_100a (148 SMs)
     ]
 
 
@@ -3598,6 +3619,16 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
         S, N = sum(lengths), len(lengths)
         p = cake_backend.plan(S, N, heads, 148, arch)
         q = {"sm_count": 148, "arch": arch}
+        if _lean_refuses(p):
+            # the short-pack serial band's 8-head row of sm_100a: the plan and the queries refuse the lean option
+            assert p.recur == "serial" and heads < DAVQ_MIN_H, (lengths, heads, arch)
+            for t in (1, 4):
+                lean = cake_backend.CakeKDADetArena(lean=True, tail_passes=t)
+                with pytest.raises(ValueError, match="separate dA / dv program"):
+                    p.check_arena(lean)
+                with pytest.raises(ValueError, match="separate dA / dv program"):
+                    cake_backend.workspace_bytes(S, N, heads, arena=lean, **q)
+            continue
         R, H, NC, NSEG = p.R, p.H, p.NC_pad, p.NSEG
         block = NSEG * H * D * D * 4
         blocks_over = max(0, 3 * block - 256 * R * H)
@@ -4285,6 +4316,65 @@ def test_forward_and_backward_match_the_exact_reference(
     )
 
 
+# The short-pack serial band's packs (cake_jit.SERIAL_SHORT; on the three exported devices' SM counts the serial walk
+# below 16 heads, which the other rows run at 9 to 15 heads and at 8 heads only on SHAPES' seven 20-token documents):
+# even packs and the band's worst packs (one long document and one-token ones) at 1, 2, 4 and 8 heads, zero-length
+# documents, and more (document, head) chains than SMs (the 64-column serial form).
+SERIAL_BAND_ROWS = {
+    "even4096x16-h1": ((256,) * 16, 1),
+    "worst4096x16-h1": ((4081,) + (1,) * 15, 1),
+    "worst4096x8-h2": ((4089,) + (1,) * 7, 2),
+    "zeros3920x34-h2": ((1000, 0, 1000, 0) + (64,) * 30, 2),
+    "even4096x16-h4": ((256,) * 16, 4),
+    "worst4096x8-h4": ((4089,) + (1,) * 7, 4),
+    "even4096x256-h4": ((16,) * 256, 4),
+    "even4096x8-h8": ((512,) * 8, 8),
+    "worst4096x4-h8": ((4093,) + (1,) * 3, 8),
+}
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", list(SERIAL_BAND_ROWS))
+def test_the_short_pack_serial_band_matches_the_exact_reference(
+    device, manifest, name, gate, record_property
+) -> None:
+    """The band's packs on the device's plan (the route of the plans' default rule, :func:`_device_route`: the serial
+    walk on the band's SM counts): ``out`` and the gradients of the forward with its light set and the backward from
+    it (arm ``""``) and from the tape set (``tape``), in both gate modes (the raw mode's seven results), judged by
+    ``judge_arms`` against the exact FP64 recurrence beside the naive BF16 tier over the judge's draws.  On the first
+    draw both pairs run twice and every result repeats bit for bit (the package's run-to-run contract)."""
+    lengths, heads = SERIAL_BAND_ROWS[name]
+    S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
+    assert p.recur == _device_route(device, N, heads, S=S), (name, p.recur)
+    record_property("route", p.recur)
+
+    def run(inputs, save_mode):
+        if gate == "raw":
+            out, grads, _ = _run_raw(inputs, save_mode=save_mode)
+        else:
+            out, grads, _ = _run_fwd_bwd(inputs, save_mode=save_mode)
+        return {"out": out, **grads}
+
+    def draw(j, s):
+        inputs = draw_case(lengths, heads, gate, False, s, device)
+        arms = {"": run(inputs, None), "tape": run(inputs, "tape")}
+        if j == 0:
+            arms = {arm: {n: t.clone() for n, t in got.items()} for arm, got in arms.items()}
+            for arm, mode in (("", None), ("tape", "tape")):
+                assert_bitwise(arms[arm], run(inputs, mode), tag=("run to run", arm))
+        return arms, inputs
+
+    judge_arms(
+        record_property,
+        draw,
+        seed=_case_seed(f"serial_band_{gate}", SERIAL_BAND_ROWS[name]),
+        scale=SCALE,
+        **({"lower_bound": LOWER_BOUND} if gate == "raw" else {}),
+    )
+
+
 @pytest.mark.parametrize("shape", SHAPES[6:10], ids=_shape_id)
 def test_replay_and_repeats_are_bitwise_identical(device, manifest, shape) -> None:
     lengths, heads = shape
@@ -4541,12 +4631,14 @@ def test_workspace_reuse_and_byte_counts(device, manifest) -> None:
 
 
 def test_launch_sequences_follow_the_plan(device, manifest) -> None:
-    # Seven rows: the segmented route with six chains (the two-level carry), 16 heads (on
+    # Eight rows: the segmented route with six chains (the two-level carry), 16 heads (on
     # sm_100a the 32-column serial form whose light set carries w / u: no wy launch on the light path; segmented
     # on sm_103a / sm_107a), the 64-column serial form at 64 heads (the fused forward and the fused backward
     # recompute), the few-chain segmented rows (the two-CTA adjoint; the fused gradient hosts dAqk) and, on a
     # 148-SM device, the overlap pair's rows (the release-order pass 2 at 2 heads, the chain-major pass 2 at 8
-    # heads, and three documents at 4 heads: one walk CTA per SM per document, exactly the 3.0-wave threshold).
+    # heads: SEG_TWIN_8, and three documents at 4 heads: one walk CTA per SM per document, exactly the 3.0-wave
+    # threshold); seven 20-token documents at 8 heads are the short-pack serial band's row on the exported devices'
+    # SM counts (the serial walk below 16 heads: dav_serial).
     # The gate epilogue launches on sm_100a / sm_107a (sm_103a's GLM intra program fuses it).
     for lengths, heads in (
         ((63, 1, 65), 2),
@@ -4555,6 +4647,7 @@ def test_launch_sequences_follow_the_plan(device, manifest) -> None:
         ((129,), 2),
         ((63, 1, 65, 30), 2),
         ((20, 20, 20, 20, 20, 20, 20), 8),
+        SEG_TWIN_8,
         ((63, 1, 65), 4),
     ):
         S, N = sum(lengths), len(lengths)
@@ -5769,7 +5862,7 @@ def test_lean_tail_passes_launch_the_tail_once_per_range(device, manifest) -> No
         ((129,), 16),
         ((63, 1, 65), 64),
         ((63, 1, 65, 30), 2),
-        ((20, 20, 20, 20, 20, 20, 20), 8),
+        SEG_TWIN_8,
         ((100, 640, 77, 1000, 129), 2),
     ):
         S, N = sum(lengths), len(lengths)
@@ -6009,7 +6102,7 @@ def test_lean_arena_content_never_reaches_a_result(device, manifest) -> None:
         ((129,), 2, "light", 2),
         ((100, 640, 77, 1000, 129), 2, "light", 3),
         ((63, 1, 65, 30), 2, "light", 1),
-        ((20, 20, 20, 20, 20, 20, 20), 8, "light", 2),
+        (*SEG_TWIN_8, "light", 2),
         ((63, 1, 65), 64, "light", 3),
         ((100, 640, 77, 1000, 129), 2, "tape", 2),
     )
@@ -6168,11 +6261,14 @@ def test_batch_plans_pin_the_whole_problems_records_and_segments() -> None:
             ((63, 1, 65), 64),
             ((2000,) * 300, 1),
             ((20,) * 7, 8),
+            SEG_TWIN_8,
         ):
             S, N = sum(lengths), len(lengths)
             p = cake_backend.plan(S, N, heads, sm, arch)
+            # the band's serial 8-head row of sm_100a refuses the lean option: its groups take the default layouts
+            lean = not _lean_refuses(p)
             for _label, kw in _partitions(lengths):
-                arena = cake_backend.CakeKDADetArena(lean=True, tail_passes=4, **kw)
+                arena = cake_backend.CakeKDADetArena(lean=lean, tail_passes=4 if lean else 1, **kw)
                 batches = p.batches(arena, lengths)
                 assert [(b.d0, b.d1) for b in batches] == list(
                     cake_backend.doc_batches(
@@ -6239,7 +6335,7 @@ def test_batch_plans_pin_the_whole_problems_records_and_segments() -> None:
                     exact
                     <= bound
                     <= p.arena_bytes(
-                        arena=cake_backend.CakeKDADetArena(lean=True, tail_passes=4)
+                        arena=cake_backend.CakeKDADetArena(lean=lean, tail_passes=4 if lean else 1)
                     )
                 )
                 assert exact == max(
@@ -6893,7 +6989,7 @@ def test_batched_arena_launches_per_group(device, manifest) -> None:
         ((63, 1, 65), 4),
         ((100, 0, 300), 2),
         ((63, 1, 65, 30), 2),
-        ((20, 20, 20, 20, 20, 20, 20), 8),
+        SEG_TWIN_8,
         ((100, 640, 77, 1000, 129), 2),
         ((63, 1, 65), 64),
         ((129, 300), 16),
@@ -7398,11 +7494,11 @@ def test_batched_arena_content_never_reaches_a_result(device, manifest) -> None:
         ((63, 1, 65, 30), 2, "light", 1, {"batch_tokens": 95}),
         ((100, 640, 77, 1000, 129), 2, "light", 3, {"batch_tokens": 1000}),
         (
-            (20, 20, 20, 20, 20, 20, 20),
+            SEG_TWIN_8[0],
             8,
             "light",
             2,
-            {"batch_tokens": 140, "max_docs_per_batch": 3},
+            {"batch_tokens": 3977, "max_docs_per_batch": 3},
         ),
         ((63, 1, 65), 64, "light", 3, {"batch_tokens": 129, "max_docs_per_batch": 1}),
         ((100, 640, 77, 1000, 129), 2, "tape", 2, {"batch_tokens": 1000}),
@@ -8748,6 +8844,7 @@ def test_raw_gate_launch_sequences_follow_the_plan(
         ((129,), 2),
         ((63, 1, 65, 30), 2),
         ((20, 20, 20, 20, 20, 20, 20), 8),
+        SEG_TWIN_8,
         ((63, 1, 65), 4),
     ):
         S, N = sum(lengths), len(lengths)
@@ -8834,7 +8931,7 @@ def test_raw_gate_launch_sequences_follow_the_plan(
         ((63, 1, 65), 2),
         ((129,), 16),
         ((63, 1, 65, 30), 2),
-        ((20, 20, 20, 20, 20, 20, 20), 8),
+        SEG_TWIN_8,
         ((100, 640, 77, 1000, 129), 2),
     ],
     ids=_shape_id,
@@ -8901,7 +8998,7 @@ def test_raw_gate_lean_tail_passes_give_the_one_pass_results_bitwise(
 RAW_BATCHED_ROWS = [
     ((63, 1, 65), 4),
     ((100, 640, 77, 1000, 129), 2),
-    ((20, 20, 20, 20, 20, 20, 20), 8),
+    SEG_TWIN_8,
     ((63, 1, 65), 64),
     ((129, 300), 16),
     ((63, 1, 65), 96),
@@ -9068,7 +9165,7 @@ def test_raw_gate_arena_and_per_call_content_never_reach_a_result(
         ((129,), 2, "light", None),
         ((100, 640, 77, 1000, 129), 2, "light", None),
         ((63, 1, 65, 30), 2, "light", 3),
-        ((20, 20, 20, 20, 20, 20, 20), 8, "light", 2),
+        (*SEG_TWIN_8, "light", 2),
         ((100, 0, 300), 2, "tape", None),
     )
     original_alloc = cake_backend._alloc
