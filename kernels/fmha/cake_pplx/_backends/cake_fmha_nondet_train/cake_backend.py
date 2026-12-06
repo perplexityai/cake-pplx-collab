@@ -62,8 +62,12 @@ between a quarter of it and the query length in a piece of
 ``cake_jit.QSPLIT_QUARTER``, which ``sm_100a`` and ``sm_103a`` have;
 :func:`.cake_jit.qsplit_piece`) takes the split route: the pair route split
 along the queries into ``q_split`` S of 2 or 4, its ``RECORD_OF`` variant
-``(128, False, True, S)``.  Its main stage writes S unscaled FP32 dK / dV
-partials (``[B * S, Skv, H, D]`` each, every element) in place of dK and dV,
+``(128, False, True, S)``.  So does a call without the mask at head
+dimension 128 whose ``(B * H, Sq, Skv)`` is a call of
+``cake_jit.QSPLIT_WIDE`` for its architecture, in any batch split of its
+heads (:func:`.cake_jit.variant` reads that table first).  The split
+route's main stage writes S unscaled FP32 dK / dV partials
+(``[B * S, Skv, H, D]`` each, every element) in place of dK and dV,
 and its postprocess also folds them, in their order, into dk and dv.  Its
 records launch only through the variant's host sequence.  A call inside a
 piece read before ``cake_jit.FUSED_REGION`` takes the split route even where
@@ -861,7 +865,8 @@ def cake_fmha_nondet_train_backward(
     dK / dV build of the main record (``cake_jit.DKV_F32_OF``), through the stage launchers.
     On the three-kernel routes the dQ tiles of the key blocks of one head are added into an FP32 accumulator in
     arrival order, so ``dq`` may differ in its last bits run to run; ``dk`` and ``dv`` have one fixed order (on the
-    split route, :func:`.cake_jit.qsplit_piece`, the FP32 partials are folded in their order).  On the
+    split route, :func:`.cake_jit.qsplit_piece` or ``cake_jit.QSPLIT_WIDE``, the FP32 partials are folded in their
+    order).  On the
     one-launch route ``dq``, ``dk`` and ``dv`` each have one fixed order.  Under
     ``torch.use_deterministic_algorithms(True)`` the call raises PyTorch's ``RuntimeError`` before it launches
     (``warn_only=True``: one ``UserWarning``, then it runs).  An empty batch returns empty gradients without an

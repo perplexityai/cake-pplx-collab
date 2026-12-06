@@ -61,8 +61,9 @@ The split route (the pair route split along the queries; no mask, head
 dimension 128, one batch, a key length that is a multiple of 256 and at
 least half the query length (at least a quarter of it in a piece of
 ``QSPLIT_QUARTER``) and at most the query length, inside a piece of
-``QSPLIT_REGION`` for the architecture): the main stage is the 2-CTA kernel
-built with ``q_split`` S of 2 or 4 (``bwd_main_2cta_qsplit2`` /
+``QSPLIT_REGION`` for the architecture; or a call of ``QSPLIT_WIDE`` for the
+architecture, in any batch split of its heads): the main stage is the
+2-CTA kernel built with ``q_split`` S of 2 or 4 (``bwd_main_2cta_qsplit2`` /
 ``bwd_main_2cta_qsplit4``), S CTA pairs per 256 keys on the grid
 ``(Skv / 128, H, B * S)``, each over every S-th query block; it adds the dQ
 tiles in the pair-row order and writes unscaled FP32 dK and dV partials
@@ -75,7 +76,7 @@ to BF16 once, so dK and dV keep one fixed order.  These records launch only
 through their host sequence: ``grid`` has no grid for them.
 :func:`qsplit_piece` gives the piece of a call; :func:`variant` and
 :func:`fused_record` find the same piece (they share ``_qsplit_find`` with
-it).
+it).  :func:`variant` reads ``QSPLIT_WIDE`` before the pieces.
 
 The one-launch route (head dimension 128 or 64, without the mask or with it):
 one kernel, the ``bwd_fused`` stage (``bwd_fused`` / ``bwd_fused_hd64``
@@ -710,8 +711,9 @@ PAIR_FEWER_QUERIES: dict[str, tuple[int, int, int, int] | None] = {
 # keys slower with the split than with the one-launch route in eager calls on one node in every counted round, while
 # faster in CUDA-graph replays: so the piece of 4096 queries and 33 to 64 key blocks of ``sm_107a`` is read after
 # ``FUSED_REGION``, as on ``sm_100a`` and ``sm_103a``, and the piece after it, read before ``FUSED_REGION``, begins at
-# 4097 queries.  A call outside every piece keeps the route it had without the split.  An architecture without an entry
-# has no split route.
+# 4097 queries.  A call outside every piece keeps the route it had without the split, but a call of ``QSPLIT_WIDE``
+# (below), which :func:`variant` reads before these pieces: it takes the split in any batch split of its heads.  An
+# architecture without an entry has no split route but the calls of ``QSPLIT_WIDE``.
 QSPLIT_REGION: dict[str, tuple[tuple[int, int, int, int, int, bool], ...]] = {
     "sm_100a": (
         (4, 1, 32, 8192, 8192, True),
@@ -745,6 +747,26 @@ QSPLIT_QUARTER: dict[str, tuple[tuple[int, int, int, int, int, bool], ...]] = {
     "sm_100a": ((4, 1, 32, 8192, 8192, True),),
     "sm_103a": ((4, 1, 32, 8192, 8192, True),),
 }
+# Architecture -> the calls ``(B * H, Sq, Skv): q_split`` (no mask, head dimension 128) that take the split variant
+# ``(128, False, True, q_split)`` in any batch split of their heads, or None (no call): :func:`variant` reads it before
+# the pieces of ``QSPLIT_REGION``, so these calls take the split with more than one batch too, where no piece holds
+# them, and with more than twice as many queries as keys.  The keys are those of the deterministic package's
+# ``DD_WIDE`` on the same architecture: a call that takes the deterministic planes route there takes the split here.
+# Each call was faster with the split than on its route without it (the pair route), and faster than the
+# deterministic package's planes route of the same call, in every paired round, with CUDA graphs and eager, on two
+# nodes, measured on VR200 (``sm_107a``) as ``B * H`` batches of one head and, for ``(8, 32768, 2048)``, also as one
+# batch of eight heads; with one batch, ``(4, 16384, 8192)`` and ``(2, 16384, 16384)`` already take this split in a
+# piece of ``QSPLIT_REGION``.  The FP32 dK and dV partials of a call are ``[B * q_split, Skv, H, D]``, as on every
+# split call.  No call of the table is inside a piece of ``FUSED_REGION``.  Constants of the package version.
+QSPLIT_WIDE: dict[str, dict[tuple[int, int, int], int] | None] = {
+    "sm_100a": None,
+    "sm_103a": None,
+    "sm_107a": {
+        (8, 32768, 2048): 4,
+        (4, 16384, 8192): 4,
+        (2, 16384, 16384): 4,
+    },
+}
 # The least ``least_q`` of all pieces of ``QSPLIT_REGION`` (0 when it has none): a call with fewer queries is inside
 # no piece, so :func:`variant` and :func:`fused_record` do not look for its piece.
 QSPLIT_LEAST_Q: int = min((piece[3] for pieces in QSPLIT_REGION.values() for piece in pieces), default=0)
@@ -775,7 +797,9 @@ def qsplit_piece(
     arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool
 ) -> tuple[int, int, int, int, int, bool] | None:
     """The piece of ``QSPLIT_REGION[arch]`` that holds a call, or None (the
-    call does not take the split route).  The call is a candidate when it has
+    call does not take the split route of a piece; a call of
+    ``QSPLIT_WIDE[arch]`` takes the split without a piece, :func:`variant`).
+    The call is a candidate when it has
     no mask, ``D == 128``, ``B == 1``, ``Skv`` is a multiple of
     ``2 * BLOCK``, ``Skv <= Sq`` and ``Sq <= 2 * Skv`` (``Sq <= 4 * Skv``
     for a piece of ``QSPLIT_QUARTER[arch]``); with ``(q_split, least_kv,
@@ -792,8 +816,10 @@ def variant(
     D: int, causal: bool, *, batch: int, heads: int, seqlen_q: int, seqlen_kv: int, arch: str
 ) -> tuple[int, bool, bool] | tuple[int, bool, bool, int]:
     """The ``RECORD_OF`` key of a call on ``arch``: ``(D, causal, pair)``, or
-    ``(128, False, True, q_split)`` for a call inside a piece of
-    ``QSPLIT_REGION[arch]`` (:func:`qsplit_piece`; the split route).
+    ``(128, False, True, q_split)`` for a call without the mask at head
+    dimension 128 whose ``(batch * heads, seqlen_q, seqlen_kv)`` is a call of
+    ``QSPLIT_WIDE[arch]`` (its listed ``q_split``, read first) or inside a
+    piece of ``QSPLIT_REGION[arch]`` (:func:`qsplit_piece`; the split route).
     Otherwise ``pair`` is True for the pair route: head dimension 128, a key
     length that is a multiple of ``2 * BLOCK`` (a CTA pair of the 2-CTA main
     kernel covers two key blocks), and either at least as many queries as keys
@@ -812,6 +838,10 @@ def variant(
         least_count, least_q, least_kv, most_per_q = bounds
         pair = batch * heads >= least_count and seqlen_q >= least_q and least_kv <= seqlen_kv <= most_per_q * seqlen_q
         return (D, causal, pair)
+    if not causal and D == 128:
+        wide = (QSPLIT_WIDE.get(arch) or {}).get((batch * heads, seqlen_q, seqlen_kv))
+        if wide is not None:
+            return (D, causal, True, wide)
     if not causal and batch == 1 and D == 128 and seqlen_q >= QSPLIT_LEAST_Q:
         piece = _qsplit_find(arch, heads, seqlen_q, seqlen_kv)
         if piece is not None:

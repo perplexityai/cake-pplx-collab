@@ -96,7 +96,12 @@ in `cake_jit.py`, on `sm_100a` and `sm_103a`), takes the split route where
 `cake_jit.qsplit_piece` gives it a piece of `QSPLIT_REGION` in `cake_jit.py`
 (the split-route table below): the pair route with its main kernel split
 along the queries into `q_split` 2 or 4 ranges, the `RECORD_OF` variant
-`(128, False, True, q_split)`.  A call inside a piece read before `FUSED_REGION` takes the split
+`(128, False, True, q_split)`.  A call without the mask at head dimension
+128 whose `(B * H, Sq, Skv)` is a call of `QSPLIT_WIDE` in `cake_jit.py` for
+its architecture takes the split variant of its listed `q_split` in any
+batch split of its heads, also with more than one batch and with more than
+twice as many queries as keys (`cake_jit.variant` reads that table before
+the pieces; the table below).  A call inside a piece read before `FUSED_REGION` takes the split
 route even where that region holds it; the other pieces route only the
 calls that `FUSED_REGION` does not hold.  Every other call takes the records
 of the first four rows.  On `sm_100a` the causal pair build ships and no call takes it.  The
@@ -213,6 +218,25 @@ queries and keys.  The quarter of the piece `(4, 1, 32, 8192, 8192, True)` moves
 route, with the same changes (12,648,448 bytes of workspace for 2048 keys), and two heads with 8192 queries and 2048
 keys from a three-kernel route (the 1-CTA route on `sm_100a`, the pair route on `sm_103a`), whose `dq` already
 reached the accumulator in arrival order; that call now also takes the two partials.
+
+The calls of the split route that no piece needs to hold (`QSPLIT_WIDE`: `(B * H, Sq, Skv): q_split`, no mask, head
+dimension 128; `cake_jit.variant` reads it before `QSPLIT_REGION`, and a call of such a size takes the split in any
+batch split of its heads, with one batch or more):
+
+| architecture | calls |
+|---|---|
+| `sm_100a` | none |
+| `sm_103a` | none |
+| `sm_107a` | `(8, 32768, 2048)`, `(4, 16384, 8192)` and `(2, 16384, 16384)`, each `q_split` 4 |
+
+These are the calls of the deterministic package's `DD_WIDE` on the same architecture: a call that takes the
+deterministic planes route there takes the split route here.  Each was faster with the split than on its route without
+it (the pair route), and faster than the deterministic package's planes route of the same call, in every paired round,
+with CUDA graphs and eager, on two nodes, measured on VR200 (`sm_107a`) as `B * H` batches of one head and, for
+`(8, 32768, 2048)`, also as one batch of eight heads.  With one batch, `(4, 16384, 8192)` and `(2, 16384, 16384)`
+already took this split in the piece `(4, 65, 256, 16384, 16384, True)`; the other calls of these sizes took the pair
+route.  The FP32 partials of a call are `[B * 4, Skv, H, D]` each, as on every split call.  No call of the table is
+inside a piece of `FUSED_REGION`.
 
 ## Kernels
 
