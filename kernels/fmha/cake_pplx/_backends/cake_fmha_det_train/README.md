@@ -227,9 +227,10 @@ the environment allocator, `run_with_workspace` or the stage launchers.  The
 bits may change between package versions.  The module name carries `det` and
 no entry takes a `deterministic` keyword.  Under
 `torch.use_deterministic_algorithms(True)` a call neither raises nor warns:
-the package's scratch buffers are never filled by that mode (every kernel
-writes them before it reads them), and `dq`, `dk` and `dv` come from
-`torch.empty`, which that mode may fill before the kernels write them.
+the scratch buffers of a call without `dkv_fp32` are never filled by that
+mode (every kernel writes them before it reads them), and `dq`, `dk` and
+`dv`, and the scratch buffers of a `dkv_fp32` call, come from `torch.empty`,
+which that mode may fill before the kernels write them.
 
 ## Limitations
 

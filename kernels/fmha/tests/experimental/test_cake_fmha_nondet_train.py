@@ -3028,7 +3028,8 @@ def test_dkv_fp32_matches_the_reference(D, route, case, device, monkeypatch, rec
 def test_dkv_fp32_rounds_to_the_bf16_records(D, route, case, device, monkeypatch) -> None:
     """Rounded to nearest BF16, the FP32 ``dk`` and ``dv`` of a causal ``dkv_fp32=True`` call hold the bytes of the
     ``dk`` and ``dv`` that the BF16 records of the same variant write through the stage launchers on the same inputs
-    (a zero of either sign matching a zero of either sign), and some FP32 ``dk`` element is not a BF16 value."""
+    (a zero of either sign matching a zero of either sign), and some FP32 ``dk`` element and some FP32 ``dv`` element
+    are not BF16 values."""
     variant = _dkv_fp32_variant(D, route, case, device, monkeypatch)
     x = make_inputs(case, D, causal=True, seed=43, device=device)
     dq, dk, dv = _dkv_fp32_call(x)
@@ -3039,3 +3040,4 @@ def test_dkv_fp32_rounds_to_the_bf16_records(D, route, case, device, monkeypatch
     _same_rounded(dk, dk16, "dk")
     _same_rounded(dv, dv16, "dv")
     assert bool((dk != dk.to(torch.bfloat16).float()).any()), "every FP32 dk element is a BF16 value"
+    assert bool((dv != dv.to(torch.bfloat16).float()).any()), "every FP32 dv element is a BF16 value"

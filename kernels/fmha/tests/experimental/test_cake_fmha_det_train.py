@@ -4437,15 +4437,12 @@ MEASURED_SMS = {"sm_100a": GB200_SMS, "sm_103a": GB300_SMS, "sm_107a": VR200_SMS
 def _dkv_fp32_meta_backward(monkeypatch, arch: str, D: int, case: Case) -> tuple:
     """The ``dkv_fp32=True`` causal backward of ``case`` (``Sq == Skv == case.S``) at head dimension ``D`` on ``arch``,
     with meta tensors for the operands (no device): the operand checks give the sizes and the scale ``D ** -0.5``,
-    ``device_arch`` gives ``arch``, ``device_sms`` the SM count of its measuring device and ``_uninitialized`` makes
-    meta tensors.  The caller patches what the call launches."""
+    ``device_arch`` gives ``arch`` and ``device_sms`` the SM count of its measuring device; the outputs and the
+    workspace come from ``torch.empty`` on the operands' meta device.  The caller patches what the call launches."""
     B, H, S = case.B, case.H, case.S
     monkeypatch.setattr(cake_backend, "_accepted", lambda *args: (B, H, S, S, D, D**-0.5))
     monkeypatch.setattr(cake_backend, "device_arch", lambda index: arch)
     monkeypatch.setattr(cake_backend, "device_sms", lambda index: MEASURED_SMS[arch])
-    monkeypatch.setattr(
-        cake_backend, "_uninitialized", lambda shape, dtype, device: torch.empty(shape, dtype=dtype, device="meta")
-    )
     q = torch.empty(B, S, H, D, dtype=torch.bfloat16, device="meta")
     lse = torch.empty(B, H, S, dtype=torch.float32, device="meta")
     return cake_backend.cake_fmha_det_train_backward(q, q, q, q, lse, q, causal=True, dkv_fp32=True)
@@ -4472,9 +4469,10 @@ def test_dkv_fp32_launches_the_fp32_main_build_of_its_variant(D, arch, monkeypat
     the device's SM count, and nothing else: it reads no ``planes_variant`` and no ``fused_record`` (also for a call
     inside the one-launch region), launches no one-launch record and looks up no host sequence.  The main stage writes
     the returned FP32 ``dk`` and ``dv`` (``[B, S, H, D]``) and the postprocess the returned BF16 ``dq``, over the
-    workspace of the stage-launcher path (``_workspace``).  On each architecture and head dimension the calls of
-    ``DKV_F32_CASES`` include one inside the one-launch region, one on the 1-CTA route's immediate form, one on its
-    delayed form where the release band is finite, and, at head dimension 128, one on the pair route."""
+    buffers of the stage-launcher workspace, from ``torch.empty`` (``_dkv_fp32_workspace``).  On each architecture
+    and head dimension the calls of ``DKV_F32_CASES`` include one inside the one-launch region, one on the 1-CTA
+    route's immediate form, one on its delayed form where the release band is finite, and, at head dimension 128, one
+    on the pair route."""
     fused_record = cake_jit.fused_record
     calls = _recorded_stages(monkeypatch)
     fp32, int32 = torch.float32, torch.int32
@@ -5563,11 +5561,33 @@ def test_dkv_fp32_bits_repeat_run_to_run(D, route, case, device, monkeypatch) ->
 
 
 @pytest.mark.parametrize(("D", "route", "case"), DKV_F32_PARAMS)
+def test_dkv_fp32_bits_under_torch_deterministic_mode(D, route, case, device, monkeypatch) -> None:
+    """Under ``torch.use_deterministic_algorithms(True)``, which may fill the scratch buffers of a causal
+    ``dkv_fp32=True`` call, the call neither raises nor warns and gives the bytes of ``dq``, ``dk`` and ``dv`` it gives
+    outside the mode."""
+    import warnings
+
+    _dkv_fp32_variant(D, route, case, device, monkeypatch)
+    x = make_inputs(case, D, causal=True, seed=53, device=device)
+    outside = [t.view(torch.uint8).clone() for t in _dkv_fp32_call(x)]
+    was, warn_only = torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled()
+    torch.use_deterministic_algorithms(True)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            inside = [t.view(torch.uint8) for t in _dkv_fp32_call(x)]
+    finally:
+        torch.use_deterministic_algorithms(was, warn_only=warn_only)
+    for name, a, b in zip(("dq", "dk", "dv"), outside, inside, strict=True):
+        assert torch.equal(a, b), f"{name} bytes differ under the mode ({int((a != b).sum())} bytes)"
+
+
+@pytest.mark.parametrize(("D", "route", "case"), DKV_F32_PARAMS)
 def test_dkv_fp32_rounds_to_the_bf16_records(D, route, case, device, monkeypatch) -> None:
     """Rounded to nearest BF16, the FP32 ``dk`` and ``dv`` of a causal ``dkv_fp32=True`` call hold the bytes of the
     ``dk`` and ``dv`` that the BF16 records of the same variant write through the stage launchers on the same inputs
     (a zero of either sign matching a zero of either sign), its ``dq`` holds the bytes of their ``dq``, and some FP32
-    ``dk`` element is not a BF16 value."""
+    ``dk`` element and some FP32 ``dv`` element are not BF16 values."""
     variant = _dkv_fp32_variant(D, route, case, device, monkeypatch)
     x = make_inputs(case, D, causal=True, seed=43, device=device)
     dq, dk, dv = _dkv_fp32_call(x)
@@ -5579,3 +5599,4 @@ def test_dkv_fp32_rounds_to_the_bf16_records(D, route, case, device, monkeypatch
     _same_rounded(dk, dk16, "dk")
     _same_rounded(dv, dv16, "dv")
     assert bool((dk != dk.to(torch.bfloat16).float()).any()), "every FP32 dk element is a BF16 value"
+    assert bool((dv != dv.to(torch.bfloat16).float()).any()), "every FP32 dv element is a BF16 value"

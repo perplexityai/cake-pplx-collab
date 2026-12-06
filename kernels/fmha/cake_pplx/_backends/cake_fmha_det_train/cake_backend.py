@@ -140,8 +140,9 @@ mask and scale on one GPU architecture, with the same package version and
 build, ``dq``, ``dk`` and ``dv`` are bitwise identical from run to run, on
 every route and every workspace path, on any stream.  Under
 ``torch.use_deterministic_algorithms(True)`` a call neither raises nor warns;
-the package's scratch buffers are never filled by that mode (they are written
-by the kernels before they are read), and ``dq``, ``dk`` and ``dv`` come from
+the scratch buffers of a call without ``dkv_fp32`` are never filled by that
+mode (they are written by the kernels before they are read), and ``dq``,
+``dk`` and ``dv``, and the scratch buffers of a ``dkv_fp32`` call, come from
 ``torch.empty``, which that mode may fill before the kernels write them.
 """
 
@@ -357,10 +358,7 @@ def _uninitialized(shape: tuple[int, ...], dtype: torch.dtype, device: torch.dev
     Unlike ``torch.empty`` it is never filled under ``torch.use_deterministic_algorithms(True)`` (that mode may write
     NaN into every ``torch.empty`` result): the package's scratch buffers are written by its kernels before they are
     read (the preprocess clears the accumulator, the turn words and the ticket, or on the planes route the arrival
-    words, whose planes and partials the main kernel writes).  Outside that mode it is the ``torch.empty`` result,
-    which takes a fraction of the host time of the untyped storage below."""
-    if not torch.are_deterministic_algorithms_enabled():
-        return torch.empty(shape, dtype=dtype, device=device)
+    words, whose planes and partials the main kernel writes)."""
     with torch.cuda.device(device):
         storage = torch.UntypedStorage(math.prod(shape) * dtype.itemsize, device=device)
     return torch.empty(0, dtype=dtype, device=device).set_(storage, 0, shape)
@@ -381,6 +379,19 @@ def _workspace(B: int, H: int, Sq: int, D: int, device: torch.device) -> tuple[t
         _uninitialized((B * H * Sq * D,), torch.float32, device),
         _uninitialized((turn_words(B, H, Sq),), torch.int32, device),
         _uninitialized((cake_jit.TICKET_WORDS,), torch.int32, device),
+    )
+
+
+def _dkv_fp32_workspace(B: int, H: int, Sq: int, D: int, device: torch.device) -> tuple[torch.Tensor, ...]:
+    """The buffers of :func:`_workspace` for a ``dkv_fp32`` call, from ``torch.empty``, which takes less host time
+    than :func:`_uninitialized`.  Under ``torch.use_deterministic_algorithms(True)`` that mode may fill them: a cost
+    in time only, since the preprocess writes or clears each before the main kernel reads it."""
+    return (
+        torch.empty((B * H, Sq), dtype=torch.float32, device=device),
+        torch.empty((B * H, Sq), dtype=torch.float32, device=device),
+        torch.empty((B * H * Sq * D,), dtype=torch.float32, device=device),
+        torch.empty((turn_words(B, H, Sq),), dtype=torch.int32, device=device),
+        torch.empty((cake_jit.TICKET_WORDS,), dtype=torch.int32, device=device),
     )
 
 
@@ -898,7 +909,7 @@ def _dkv_fp32_backward(
     dq = torch.empty(B, Sq, H, D, dtype=torch.bfloat16, device=device)
     dk = torch.empty(B, Skv, H, D, dtype=torch.float32, device=device)
     dv = torch.empty(B, Skv, H, D, dtype=torch.float32, device=device)
-    lse_log2, dpsum, dq_accum, dq_turn, dq_ticket = _workspace(B, H, Sq, D, device)
+    lse_log2, dpsum, dq_accum, dq_turn, dq_ticket = _dkv_fp32_workspace(B, H, Sq, D, device)
     launch_bwd_pre(
         pre, out=out, dout=dout, lse=lse, lse_log2=lse_log2, dpsum=dpsum, dq_accum=dq_accum, dq_turn=dq_turn,
         dq_ticket=dq_ticket,
