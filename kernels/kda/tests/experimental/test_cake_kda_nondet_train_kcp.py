@@ -6601,6 +6601,91 @@ def test_local_stage_values_cover_the_records(H, arch, sm) -> None:
             assert not missing, (record, sorted(missing))
 
 
+def test_host_trim_kcp_local_records_take_the_trimmed_launch() -> None:
+    """Trimmed host path: the KCP-owned local records reach the registry's ``run_module`` through
+    :class:`cake_kcp._PackagePrograms` with ``trim`` set under ``host_trim`` 1 (the shipped path: the cached arch
+    and the raw-stream FFI context, as the KCP walks and merges) and unset under 0 (the previous launch): the
+    forward's ``kcp_fwd_o`` and the backward's ``kcp_dav`` (H 12, where the plan dispatches its dav stage).  Either
+    way the same record launches on the same grid and device index with the same logical names (the registry is a
+    fake: nothing runs).  Another provider gets no ``trim`` keyword: the fakes of
+    ``test_local_stage_values_cover_the_records`` keep the provider form without it under ``host_trim`` 1."""
+    H, arch, sm = 12, "sm_103a", 152
+    part = _small_partition(2)
+    ctx = kp.cake_kda_nondet_train_kcp_build_context(part, None, 0, "cpu", 4, sm_count=sm)
+    assert ctx.T_r > 0
+    plan = cake_backend.plan(ctx.T_r, ctx.n_frag, H, sm, arch, segment_rule=kp.LOCAL_SEGMENT_RULE)
+    assert kp.kcp_dav_needed(plan), "H 12 takes the serial dav route"
+    tb = cake_kcp._Tables(ctx, H, fused_walks=1)
+    runs: list = []
+    local_launches: list = []
+
+    class FakeJit:  # the registry's launch; trim has no default, so the provider must pass it
+        def run_module(self, record, values, *, grid, device_index, trim):
+            runs.append((record, tuple(grid), device_index, trim, sorted(values)))
+
+    class Arena:  # the arena's surface used by begin_call / stage
+        def __init__(self) -> None:
+            self.plan = plan
+            self.device = torch.device("cpu")
+            self.device_index = 0
+            self.arch = arch
+            self.launcher = self._launch
+            self.fwd_layout = cake_kcp.LOCAL_LAYOUT_FWD
+            self._views: dict = {}
+
+        def views(self, mode: str):
+            ns = self._views.get(mode)
+            if ns is None:
+                ns = types.SimpleNamespace()
+                for r in plan.layout(mode):
+                    small = torch.zeros(2, cake_kcp.D) if r.name in ("h", "dh") else torch.zeros(1)
+                    setattr(ns, r.name, small)
+                self._views[mode] = ns
+            return ns
+
+        def _launch(self, record, values, *, grid, device_index) -> None:
+            local_launches.append(record)
+
+    arena = Arena()
+    backend = cake_kcp.KernelBackend(programs=cake_kcp._PackagePrograms(FakeJit()))
+    ops = {n: torch.zeros(1) for n in ("q", "k", "v", "g", "beta")}
+    grads = {n: torch.zeros(1) for n in ("dq", "dk", "dv", "dg", "dbeta")}
+    by_mode: dict = {}
+    for host_trim in (1, 0):
+        for backward, name in ((False, "fwd_o"), (True, "dav")):
+            call = types.SimpleNamespace(
+                local=arena,
+                ctx=ctx,
+                tb=tb,
+                T_r=int(ctx.T_r),
+                H=H,
+                backward=backward,
+                host_trim=host_trim,
+                ops={**ops, "dout": torch.zeros(1)} if backward else ops,
+                scale=0.5,
+                scratch={},
+                local_values=None,
+                out=None if backward else torch.zeros(1),
+                grads=grads if backward else None,
+                device=torch.device("cpu"),
+                opts=cake_kcp._options({"spec3_probe": "off"}),
+            )
+            backend.begin_call(call)
+            backend.stage(name, call)
+            if backward:
+                assert call.scratch["kcp_dav"] == "launched", host_trim
+        by_mode[host_trim] = list(runs)
+        runs.clear()
+    assert not local_launches
+    for host_trim, got in by_mode.items():
+        assert [(r, g, d, t) for r, g, d, t, _ in got] == [
+            ("kcp_fwd_o", cake_kcp.kcp_local_grid("fwd_o", plan), 0, host_trim == 1),
+            ("kcp_dav", cake_kcp.kcp_local_grid("dav", plan), 0, host_trim == 1),
+        ], host_trim
+    # the two host paths launch the same records with the same logical names
+    assert [k for *_, k in by_mode[1]] == [k for *_, k in by_mode[0]]
+
+
 # The reader / launch-count test of the forward tapes: the real drivers (:func:`cake_kcp._forward` /
 # :func:`cake_kcp._backward`) on the CPU, every local launch and every KCP walk logged in one ordered list.
 # Candidate ranks (W, rank, document lengths, H); the test takes the first with a segment plan of P = 1 and of P > 1.

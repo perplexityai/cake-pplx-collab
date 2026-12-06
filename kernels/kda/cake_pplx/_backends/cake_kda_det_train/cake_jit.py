@@ -378,39 +378,27 @@ SEGMENTS: dict[str, Any] = {
 # the one measured safe on both.  The same constants were measured on B200
 # (148 SMs) and VR200 (212 SMs) against the occupancy plan: on B200 the 53
 # packs whose plan changes took 0.424-0.987 of the occupancy plan's forward
-# kernel time and 0.606-0.999 of its backward (54 timed rows); on VR200 the 71
-# packs whose plan changes took 0.377-0.991 of the occupancy plan's forward
-# kernel time and 0.586-1.006 of its backward (72 timed rows), with no higher
-# step or checkpointed-step peak and no larger saved set on B200 and VR200.
-# Outside the envelope (other architectures and SM counts, such as ``sm_100a``
-# with 152 SMs or ``sm_107a`` with 216 SMs; other head counts; the serial
-# route) and without a token count the occupancy rule alone decides.  So do the
-# packs of a band of ``occupancy_bands_by_arch`` (``heads`` heads and more
-# than ``tokens_above``, fewer than ``tokens_below`` tokens on the
-# architecture): on GB300 and VR200 the 4-head packs of at most 4096 tokens,
-# and on VR200 the 16-head packs of 8193 to 16383 tokens.
-#
-# The 4-head band is for accuracy.  There the token-aware plan would take 12
-# segments per document wherever the occupancy plan takes more: 13 to 38 on
-# GB300 (1 to 12 documents), 13 to 53 on VR200 (1 to 17).  On 4096 tokens in
-# two documents (38 or 53 segments per document to 12) it moved the explicit
-# gate's ``dA_log`` gradient in case E of
-# ``test_raw_gate_and_the_explicit_gate_meet_the_naive_tier`` beyond its
-# accepted cap (``tests/cake_naive_accepted.json``: a median L2 error at most
-# 1.0607278 times the naive BF16 tier's): 1.1003996 times on both
-# architectures, and 1.0179 times FLA's, so it missed both references.  The
-# occupancy plan passes that case (on GB300 at the cap itself); on B200 the
-# token-aware plan passes it, so ``sm_100a`` has no band.  The band keeps the
-# occupancy plan below a token bound (every 4-head pack of at most 4096
-# tokens, not that one size) in every gate and L2 norm mode: the rule reads
-# neither.  The bound is case E's size, not a measured accuracy edge.  On 160
-# draws of case E's shape on GB300 the token-aware plan's ``dA_log`` error was
-# 0.943 times the occupancy plan's (geometric mean, 95 % interval 0.89 to
-# 1.00), and the occupancy plan's own ratio to the naive tier exceeded the cap
-# in 2 of the other 4 blocks of 32 draws (1.158 and 1.108): the miss is the
-# test's draw, not a systematic loss.  Packs of more than 4096 tokens fall
-# under the token-aware rule; the raw-gate accuracy test has no slow-decay
-# pack there.
+# kernel time and 0.606-0.999 of its backward (54 timed rows); on VR200 71 of
+# the 80 packs whose plan changes took 0.377-0.991 of the occupancy plan's
+# forward kernel time and 0.586-1.006 of its backward (72 timed rows).  These
+# measured packs had no higher step or checkpointed-step peak and no larger
+# saved set.  The other 9 VR200 packs whose plan changes, 4-head packs of at
+# most 4096 tokens that 0.2.2 kept on the occupancy plan, took 0.321-0.910 of
+# its forward kernel time and 0.506-0.922 of its backward in 0.2.3 (18 timed
+# rows; on GB300 its 7 such packs took 0.499-0.752 and 0.590-0.815, 14 timed
+# rows), with no higher peak.  Outside the envelope (other
+# architectures and SM counts, such as ``sm_100a`` with 152 SMs or ``sm_107a``
+# with 216 SMs; other head counts; the serial route) and without a token count
+# the occupancy rule alone decides.  So do the packs of a band of
+# ``occupancy_bands_by_arch`` (``heads`` heads and more than
+# ``tokens_above``, fewer than ``tokens_below`` tokens on the architecture):
+# on VR200 the 16-head packs of 8193 to 16383 tokens.  On GB300
+# and VR200 the token-aware plan of 4096 tokens in two documents at 4 heads
+# (case E of ``test_raw_gate_and_the_explicit_gate_meet_the_naive_tier``: 12
+# segments per document instead of 38 or 53) gave the explicit gate's
+# ``dA_log`` gradient a median L2 error 1.0179 times FLA's, a miss of both
+# references that ``tests/cake_naive_accepted.json`` accepts, capped at the
+# measured value.
 #
 # In the 16-head band the FP32 ``qk_rstd`` of the in-kernel Q/K L2 norm
 # (``8 * S * H`` bytes, between 1 and 2 MiB) can fill a free end that the
@@ -431,13 +419,7 @@ TOKEN_SEGMENTS: dict[str, Any] = {
     "save_min_tokens_per_seg": 384,
     "min_uniform_segments": 12,
     "max_segment_tokens": 1408,
-    "occupancy_bands_by_arch": {
-        "sm_103a": [{"heads": 4, "tokens_above": -1, "tokens_below": 4097}],
-        "sm_107a": [
-            {"heads": 16, "tokens_above": 8192, "tokens_below": 16384},
-            {"heads": 4, "tokens_above": -1, "tokens_below": 4097},
-        ],
-    },
+    "occupancy_bands_by_arch": {"sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]},
 }
 # The two-level segment carry (``seg_carry_v8``: the segments of each
 # document's chain in groups of ``gsize``, the groups' products formed in
