@@ -22,7 +22,7 @@ reads the device's SM count. It was measured on GB200 and GB300 (152 SMs); B200 
 unmeasured.
 
 The `det` module gives bitwise identical `dq`, `dk` and `dv` run to run, on every route: its main kernels add the dQ
-tiles of a head's key blocks in the order of the key blocks. On `sm_100a` and `sm_103a` its causal calls of at least
+tiles of a head's key blocks in the order of the key blocks. On all three architectures its causal calls of at least
 2048 keys on the 1-CTA route run the main kernel's turn-scout build: a scout warp polls for each tile's turn ahead of
 the thread that issues the adds, with the same order and bits. In the `nondet` module, a call of one batch without the
 mask, with no more keys than queries and at least half as many (at least a quarter as many in one piece on `sm_100a`

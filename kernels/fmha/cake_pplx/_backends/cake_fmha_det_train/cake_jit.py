@@ -81,8 +81,8 @@ leaves the issuing thread's per-tile path.  The ranks, the turn words, the
 release form and the order of every tile's adds are those of the record
 without the ``_scout`` suffix, so the bits are equal.  :func:`variant` takes
 the scout form for a causal 1-CTA call with at least ``SCOUT_LEAST_KV`` keys
-on ``SCOUT_ARCHES`` (``sm_100a`` and ``sm_103a``, measured on GB200 and
-GB300); on ``sm_107a`` the scout records ship and no call takes them.
+on ``SCOUT_ARCHES`` (``sm_100a``, ``sm_103a`` and ``sm_107a``, measured on
+GB200, GB300 and VR200).
 
 The one-launch route (head dimension 128 or 64, without the mask or with it):
 one kernel, the ``bwd_fused`` stage (``bwd_fused`` / ``bwd_fused_hd64``
@@ -1155,10 +1155,10 @@ def delayed_release(arch: str, D: int, causal: bool, batch: int, heads: int, seq
 # ``RECORD_OF`` keys with a scout form ``(*key, "scout")``: the causal 1-CTA
 # variants in both release forms.  :func:`variant` takes the scout form on
 # ``SCOUT_ARCHES`` for a call with at least ``SCOUT_LEAST_KV`` keys (16 key
-# blocks), the domain where it was measured on GB200 (``sm_100a``) and GB300
-# (``sm_103a``).  On ``sm_107a`` the scout records ship and no call takes them.
+# blocks), the domain where it was measured on GB200 (``sm_100a``), GB300
+# (``sm_103a``) and VR200 (``sm_107a``).
 SCOUTED: frozenset[tuple[Any, ...]] = frozenset(key[:-1] for key in RECORD_OF if key[-1] == "scout")
-SCOUT_ARCHES: tuple[str, ...] = ("sm_100a", "sm_103a")
+SCOUT_ARCHES: tuple[str, ...] = ("sm_100a", "sm_103a", "sm_107a")
 SCOUT_LEAST_KV = 16 * BLOCK
 
 

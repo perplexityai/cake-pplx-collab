@@ -67,10 +67,10 @@ the caching allocator's blocks poisoned; the call of 608 CTAs on the route of th
 
 The turn scout: without a device, its records and variants (the records of the variant without the scout, the main
 record's ``_scout`` build in its place) and its rule (``variant`` on ``SCOUT_ARCHES`` for a causal 1-CTA call with at
-least ``SCOUT_LEAST_KV`` keys, in both release forms; fewer keys, no mask, the pair route and ``sm_107a`` keep their
-keys).  On SM100 / SM103 / SM107, causal calls of 16 and 18 key blocks in both release forms: the scout records write
-the bytes of the records without the scout, and the backward on its route gives them over twenty calls and in a
-CUDA-graph replay and meets the naive BF16 tier; two such calls also run the bit tests of every route.
+least ``SCOUT_LEAST_KV`` keys, in both release forms, on all three architectures; fewer keys, no mask and the pair
+route keep their keys).  On SM100 / SM103 / SM107, causal calls of 16 and 18 key blocks in both release forms: the
+scout records write the bytes of the records without the scout, and the backward on its route gives them over twenty
+calls and in a CUDA-graph replay and meets the naive BF16 tier; two such calls also run the bit tests of every route.
 
 The causal backward with FP32 ``dk`` and ``dv`` (``dkv_fp32=True``): without a device, the FP32 dK / dV build of
 each causal main record (``DKV_F32_OF``) and, with meta operands, the call's launches (the variant's preprocess, FP32
@@ -4959,13 +4959,15 @@ def _scout_calls():
 
 @pytest.mark.cpu_only
 def test_the_turn_scout_rule(monkeypatch) -> None:
-    """On ``SCOUT_ARCHES`` (``sm_100a`` and ``sm_103a``) a causal call on the 1-CTA route with at least
-    ``SCOUT_LEAST_KV`` keys (16 key blocks) takes the turn-scout form of its variant: its key gains ``"scout"`` and
-    keeps its head dimension and release form.  A call with fewer keys, a call without the mask, a call on the pair
-    route and every call on ``sm_107a`` keep the key they take without the scout.  The rule reads the SM count only
-    through the release form; both release forms and both head dimensions reach the scout form on both
-    architectures."""
-    assert cake_jit.SCOUT_ARCHES == ("sm_100a", "sm_103a")
+    """On ``SCOUT_ARCHES`` (``sm_100a``, ``sm_103a`` and ``sm_107a``) a causal call on the 1-CTA route with at
+    least ``SCOUT_LEAST_KV`` keys (16 key blocks) takes the turn-scout form of its variant: its key gains ``"scout"``
+    and keeps its head dimension and release form.  A call with fewer keys, a call without the mask and a call on the
+    pair route keep the key they take without the scout.  The calls lie on both sides of ``SCOUT_LEAST_KV`` and of
+    the release bands and pair regions of each architecture, at the SM counts of GB200, GB300 and VR200.  The rule
+    reads the SM count only through the release form; both head dimensions reach the scout form on each
+    architecture, in both release forms where the architecture has a release band (``sm_107a`` at head dimension 128
+    has none: the immediate form only)."""
+    assert cake_jit.SCOUT_ARCHES == ARCHES == ("sm_100a", "sm_103a", "sm_107a")
     assert cake_jit.SCOUT_LEAST_KV == 16 * cake_jit.BLOCK == 2048
     calls = [
         (arch, sms, D, causal, B, H, S)
@@ -4989,12 +4991,19 @@ def test_the_turn_scout_rule(monkeypatch) -> None:
     for call, got, twin in zip(calls, shipped, without, strict=True):
         arch, sms, D, causal, B, H, S = call
         assert "scout" not in twin and twin in cake_jit.RECORD_OF, (call, twin)
-        scout = arch in ("sm_100a", "sm_103a") and causal and not twin[2] and S >= 2048
+        scout = causal and not twin[2] and S >= 2048
         assert got == ((*twin, "scout") if scout else twin), (call, got, twin)
         assert got in cake_jit.RECORD_OF, (call, got)
         if scout:
             reached.add((arch, D, "delayed" in got))
-    want = {(arch, D, delayed) for arch in ("sm_100a", "sm_103a") for D in HEAD_DIMS for delayed in (False, True)}
+    want = {
+        (arch, D, delayed)
+        for arch in ARCHES
+        for D in HEAD_DIMS
+        for delayed in (False, True)
+        if not delayed or math.isfinite(cake_jit.release_band(arch, D, True)[0])
+    }
+    assert ("sm_107a", 128, True) not in want  # no release band there: the immediate form only
     assert reached == want
 
 
@@ -5034,7 +5043,8 @@ def test_the_release_bands_by_value() -> None:
         key = cake_jit.variant(
             128, causal, batch=1, heads=64, seqlen_q=6784, seqlen_kv=6784, arch="sm_107a", sms=VR200_SMS
         )
-        assert key == (128, causal, False), (causal, key)
+        # the immediate form; the causal call takes its turn scout (6784 keys, at least SCOUT_LEAST_KV)
+        assert key == ((128, True, False, "scout") if causal else (128, False, False)), (causal, key)
 
 
 def _sections(B: int, H: int, S: int, D: int) -> tuple[int, int, int]:
@@ -5849,8 +5859,8 @@ SCOUT_PARAMS = [
 
 def _scout_variants(D: int, form: str, case: Case, device: torch.device, monkeypatch) -> tuple[tuple, tuple]:
     """The ``RECORD_OF`` variant a causal call of ``case`` takes on ``device`` with the one-launch, planes and pair
-    routes off and the release form pinned to ``form``, and its scout variant: on ``SCOUT_ARCHES`` the call takes the
-    scout variant, on ``sm_107a`` the variant without the scout."""
+    routes off and the release form pinned to ``form``, and its scout variant: on ``SCOUT_ARCHES`` (every
+    architecture of ``ARCHES``) the call takes the scout variant."""
     _route(monkeypatch, False)
     monkeypatch.setattr(cake_jit, "delayed_release", lambda *args: form == "delayed")
     arch = cake_backend.device_arch(device.index)
@@ -5887,8 +5897,8 @@ def test_the_turn_scout_keeps_the_bits_of_its_variant(D, form, case, device, mon
 
 @pytest.mark.parametrize(("D", "form", "case"), SCOUT_PARAMS)
 def test_the_turn_scout_route_matches_the_reference(D, form, case, device, monkeypatch, record_property) -> None:
-    """On the turn scout's route (``SCOUT_ARCHES``; the variant without the scout on ``sm_107a``) ``dq``, ``dk`` and
-    ``dv`` hold the contract and meet the naive BF16 tier."""
+    """On the turn scout's route (``SCOUT_ARCHES``) ``dq``, ``dk`` and ``dv`` hold the contract and meet the naive
+    BF16 tier."""
     _scout_variants(D, form, case, device, monkeypatch)
 
     def draw(seed: int):
