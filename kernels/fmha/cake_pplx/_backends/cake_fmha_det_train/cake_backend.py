@@ -357,7 +357,10 @@ def _uninitialized(shape: tuple[int, ...], dtype: torch.dtype, device: torch.dev
     Unlike ``torch.empty`` it is never filled under ``torch.use_deterministic_algorithms(True)`` (that mode may write
     NaN into every ``torch.empty`` result): the package's scratch buffers are written by its kernels before they are
     read (the preprocess clears the accumulator, the turn words and the ticket, or on the planes route the arrival
-    words, whose planes and partials the main kernel writes)."""
+    words, whose planes and partials the main kernel writes).  Outside that mode it is the ``torch.empty`` result,
+    which takes a fraction of the host time of the untyped storage below."""
+    if not torch.are_deterministic_algorithms_enabled():
+        return torch.empty(shape, dtype=dtype, device=device)
     with torch.cuda.device(device):
         storage = torch.UntypedStorage(math.prod(shape) * dtype.itemsize, device=device)
     return torch.empty(0, dtype=dtype, device=device).set_(storage, 0, shape)
