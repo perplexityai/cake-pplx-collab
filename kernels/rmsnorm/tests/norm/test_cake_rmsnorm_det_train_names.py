@@ -417,24 +417,112 @@ def test_only_the_nondet_backward_alerts(
             assert messages == [], (name, messages)
 
 
+# Where the det package reads the deterministic settings, each in one place
+# of its backend, only to choose how a call allocates an output or a host copy
+# (``torch.empty``, or a tensor PyTorch does not fill while the settings ask
+# for a fill of new memory): the mode at import, in the binding
+# ``_deterministic_mode`` (PyTorch's query, or the public function where
+# PyTorch has no such binding), and the fill setting in
+# ``_fills_new_memory``.
+DET_SETTING_READS = {
+    "det_backend": [
+        ("<module>", "_get_deterministic_algorithms"),
+        ("<module>", "are_deterministic_algorithms_enabled"),
+        ("_fills_new_memory", "fill_uninitialized_memory"),
+    ],
+    "det_facade": [],
+}
+
+
+def _setting_reads(source: str) -> list[tuple[str, str]]:
+    """``(enclosing function, name)`` of every attribute, name, imported name
+    or identifier string (a ``getattr`` name) in ``source`` that names a
+    deterministic setting (``torch``'s ``*deterministic_algorithms*``
+    functions and ``torch.utils.deterministic.fill_uninitialized_memory``), in
+    source order; ``<module>`` outside a function."""
+    reads: list[tuple[str, str]] = []
+
+    def setting(name: str) -> bool:
+        return "deterministic_algorithms" in name or name.endswith(
+            "fill_uninitialized_memory"
+        )
+
+    def visit(node: ast.AST, function: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            name = None
+            if isinstance(child, ast.Attribute):
+                name = child.attr
+            elif isinstance(child, ast.Name):
+                name = child.id
+            elif isinstance(child, ast.alias):
+                name = child.name
+            elif isinstance(child, ast.Constant) and isinstance(child.value, str):
+                name = child.value if child.value.isidentifier() else None
+            if name is not None and setting(name):
+                reads.append((function, name))
+            inner = function
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inner = child.name
+            visit(child, inner)
+
+    visit(ast.parse(source), "<module>")
+    return reads
+
+
+# Sources the read-site rule refuses: another function reads a setting, the
+# helper reads one twice, a setting is imported by name or read by
+# ``getattr``.
+EXTRA_READS = {
+    "other_function": (
+        "\n\ndef _extra() -> bool:\n"
+        "    return torch.are_deterministic_algorithms_enabled()\n"
+    ),
+    "module_level": "\n_FILL = torch.utils.deterministic.fill_uninitialized_memory\n",
+    "imported_name": (
+        "\nfrom torch import is_deterministic_algorithms_warn_only_enabled\n"
+    ),
+    "private_getter": (
+        "\n\ndef _fills() -> bool:\n"
+        "    return torch._C._get_deterministic_algorithms()\n"
+    ),
+    "string_getter": (
+        "\n_MODE = getattr(torch._C, '_get_deterministic_algorithms', bool)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("extra", sorted(EXTRA_READS))
+def test_the_read_site_rule_refuses_another_read(extra: str) -> None:
+    """The rule of :func:`test_det_package_reads_each_setting_in_one_place`
+    fails a det backend with one more read of a setting, wherever it is."""
+    source = inspect.getsource(det_backend)
+    assert _setting_reads(source) == DET_SETTING_READS["det_backend"]
+    changed = _setting_reads(source + EXTRA_READS[extra])
+    assert changed != DET_SETTING_READS["det_backend"], (extra, changed)
+    twice = source.replace(
+        "    return bool(torch.utils.deterministic.fill_uninitialized_memory)",
+        "    torch.utils.deterministic.fill_uninitialized_memory\n"
+        "    return bool(torch.utils.deterministic.fill_uninitialized_memory)",
+    )
+    assert twice != source
+    assert _setting_reads(twice) != DET_SETTING_READS["det_backend"]
+
+
 @pytest.mark.parametrize("namespace", DET_NAMESPACES)
 @pytest.mark.parametrize("algorithms", ["on", "warn_only"])
-def test_det_package_ignores_deterministic_algorithms(
+def test_det_package_reads_each_setting_in_one_place(
     namespace: str, algorithms: str, no_determinism
 ) -> None:
-    """The det package does not consult ``torch.use_deterministic_algorithms``:
-    its source never reads the setting, and with it on (strict or
-    ``warn_only``) every det entry point refuses a CPU tensor with its own
-    ``ValueError`` only (no ``RuntimeError``, no warning), the helpers answer
-    and the support query answers ``False``."""
+    """The det package reads ``torch.use_deterministic_algorithms`` and
+    ``torch.utils.deterministic.fill_uninitialized_memory`` in one place each
+    -- the backend's import-time binding ``_deterministic_mode`` and its
+    ``_fills_new_memory``, which choose how a call allocates -- and with the
+    setting on (strict or ``warn_only``) every det entry point refuses a CPU
+    tensor with its own ``ValueError`` only (no ``RuntimeError``, no warning),
+    the helpers answer and the support query answers ``False``."""
     module = NAMESPACES[namespace][0]
-    tree = ast.parse(inspect.getsource(module))
-    consulted = [
-        node.attr
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and "deterministic_algorithms" in node.attr
-    ]
-    assert consulted == [], (namespace, consulted)
+    reads = _setting_reads(inspect.getsource(module))
+    assert reads == DET_SETTING_READS[namespace], (namespace, reads)
     torch.use_deterministic_algorithms(True, warn_only=algorithms == "warn_only")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

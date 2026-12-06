@@ -26,10 +26,17 @@ Mode and dispatch rules:
 * The non-deterministic package is :mod:`cake_pplx.cake_rmsnorm_nondet_train`
   (names with ``nondet``; its entry points take no ``deterministic`` keyword
   either).  Neither package runs the other.
-* ``torch.use_deterministic_algorithms`` changes nothing here (every launch
-  is fixed-order).  The non-deterministic package's backward alerts
-  under it (``RuntimeError``; ``warn_only=True``: one ``UserWarning``, then its
-  own backward); its forward and helpers never alert.
+* ``torch.use_deterministic_algorithms`` changes no launch and no bit here
+  (every launch is fixed-order) and never alerts.  Where a call allocates an
+  output or a host copy, it reads it (and, while it is on,
+  ``torch.utils.deterministic.fill_uninitialized_memory``) only to choose how
+  it allocates: with both on (PyTorch then fills new memory with NaN) its
+  outputs and host copies are allocated without that fill (the kernels write
+  every output element); zeroed buffers stay ``torch.zeros``.  A call
+  launches the same kernels and returns the same bits with the setting on or
+  off.  The non-deterministic package's backward alerts under it
+  (``RuntimeError``; ``warn_only=True``: one ``UserWarning``, then its own
+  backward); its forward and helpers never alert.
 * There are no aliases: a name without ``det`` never runs this package, and
   the former helper names ``route_key``, ``program_windows`` and
   ``weight_dtypes`` do not exist (use
