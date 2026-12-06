@@ -36,6 +36,17 @@ batch) each write the dq of one query block and whose other CTAs each write dk
 and dv of one key block.  It makes ``lse * log2(e)`` and ``rowsum(out * dout)``
 itself and needs no workspace.
 
+A call off the one-launch route that :func:`.cake_jit.direct_record` places on
+the one-key-block route (head dimension 64, no mask, ``Skv == 128``, an
+architecture of ``cake_jit.DIRECT_ARCHES``, and ``B * H`` CTAs that fill the
+device's SMs: at least one wave, the waves at least three quarters full on
+average)
+takes the main kernel's direct build, one kernel on the grid ``(1, H, B)``.
+The CTA of a (head, batch) walks every query block of the head, makes ``lse *
+log2(e)`` and ``rowsum(out * dout)`` itself and stores ``dq = bf16(dq *
+softmax_scale)`` beside dk and dv: no workspace, every output element written
+once in one fixed order.
+
 Every other call runs three kernels on the current torch stream of the
 operands' device, in this order:
 
@@ -80,8 +91,8 @@ launchers, and takes ``lse_log2``, ``dpsum`` and ``dq_accum`` (on the split
 route also the two partials) from the tvm-ffi environment allocator
 (PyTorch's caching allocator, on the current stream).  Without an environment
 allocator the backward allocates them and passes them in.  The stage
-launchers ``launch_bwd_pre``, ``launch_bwd_main``, ``launch_bwd_post`` and
-``launch_bwd_fused`` launch one stage each.
+launchers ``launch_bwd_pre``, ``launch_bwd_main``, ``launch_bwd_post``,
+``launch_bwd_main_direct`` and ``launch_bwd_fused`` launch one record each.
 
 ``dkv_fp32=True`` serves a caller that adds the ``dk`` and ``dv`` of several
 calls (for example a context-parallel causal backward that adds a diagonal
@@ -99,7 +110,8 @@ Every launch is a plain stream-ordered launch: nothing cooperative, no PDL, no
 co-residency requirement beyond the clusters of two CTAs of the pair route's
 main kernel, which the launch itself schedules together.  Nothing here
 reads an environment variable, reads device memory or synchronizes; grids and
-buffer sizes come from tensor shapes.
+buffer sizes come from tensor shapes, and the one-key-block route from them
+and the device's SM count.
 
 This is the non-deterministic package of its family (the deterministic package
 is :mod:`cake_pplx.cake_fmha_det_train`): on the three-kernel routes the dQ tiles of the key
@@ -107,7 +119,7 @@ blocks of one head reach the FP32 accumulator in scheduling order, so ``dq``
 may differ in its last bits run to run.  ``dk``, ``dv`` and the preprocess
 outputs have one fixed order (on the split route each partial element has one
 fixed order and the fold adds the S partials in their order, with one BF16
-rounding).  On the one-launch route dq, dk and dv each have
+rounding).  On the one-launch and one-key-block routes dq, dk and dv each have
 one fixed order; the package stays non-deterministic all the same.  Every
 backward call that launches raises PyTorch's deterministic-algorithms alert
 first (:func:`_alert_nondeterministic`).
@@ -135,9 +147,11 @@ __all__ = [
     "arch_for_capability",
     "cake_fmha_nondet_train_backward",
     "device_arch",
+    "device_sms",
     "is_prebuilt",
     "launch_bwd_fused",
     "launch_bwd_main",
+    "launch_bwd_main_direct",
     "launch_bwd_post",
     "launch_bwd_pre",
     "library_name",
@@ -194,6 +208,12 @@ def device_arch(device_index: int) -> str:
             f"target; the exported architectures are {ARCHES}"
         )
     return arch
+
+
+@functools.cache
+def device_sms(device_index: int) -> int:
+    """The SM count of one CUDA device (the rule of :func:`.cake_jit.direct_record`); cached per device index."""
+    return int(torch.cuda.get_device_properties(device_index).multi_processor_count)
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -315,7 +335,8 @@ def _fp32(value: float) -> float:
     return struct.unpack("f", struct.pack("f", value))[0]
 
 
-# The kernel parameters of each stage in the order its stage launcher passes them positionally (``_positional``).
+# The kernel parameters of each stage in the order its stage launcher passes them positionally (``_positional``); the
+# main stage's direct record takes the ``bwd_main_direct`` form.
 _POSITIONAL = {
     "bwd_pre": ("O", "dO", "LSE", "LSE_log2", "dPsum", "dQ_accum", "seqlen_q", "num_heads"),
     "bwd_main": (
@@ -338,6 +359,26 @@ _POSITIONAL = {
         "num_heads",
     ),
     "bwd_post": ("dQ_accum", "dQ", "seqlen_q", "softmax_scale", "num_heads"),
+    "bwd_main_direct": (
+        "dK_gmem",
+        "dV_gmem",
+        "dQ_out",
+        "LSE_gmem",
+        "O_gmem",
+        "dO_gmem",
+        "Q",
+        "K",
+        "V",
+        "dO",
+        "dK",
+        "dV",
+        "seqlen_q",
+        "seqlen_kv",
+        "softmax_scale",
+        "softmax_scale_log2",
+        "num_m_blocks",
+        "num_heads",
+    ),
     "bwd_fused": (
         "dQ",
         "LSE",
@@ -361,13 +402,13 @@ _POSITIONAL = {
 
 
 @functools.cache
-def _positional(name: str, stage: str) -> bool:
-    """Whether record ``name`` serves ``stage``, takes the parameters of ``_POSITIONAL[stage]`` in that order and
-    :func:`.cake_jit.grid` gives ``stage`` the grid of its stage launcher: ``(S / BLOCK, H, B)``, and ``(Sq / BLOCK +
-    Skv / BLOCK, H, B)`` for ``bwd_fused``; the stage launcher then passes the arguments positionally to the FFI
-    entry, and otherwise launches through :func:`_launch`.  An unknown record is the ``KeyError`` of
-    :func:`record`."""
-    if record(name)["stage"] != stage or parameters(name) != _POSITIONAL[stage]:
+def _positional(name: str, stage: str, form: str | None = None) -> bool:
+    """Whether record ``name`` serves ``stage``, takes the parameters of ``_POSITIONAL[form]`` (``form`` None:
+    ``_POSITIONAL[stage]``) in that order and :func:`.cake_jit.grid` gives ``stage`` the grid of its stage launcher:
+    ``(S / BLOCK, H, B)``, and ``(Sq / BLOCK + Skv / BLOCK, H, B)`` for ``bwd_fused``; the stage launcher then passes
+    the arguments positionally to the FFI entry, and otherwise launches through :func:`_launch`.  An unknown record is
+    the ``KeyError`` of :func:`record`."""
+    if record(name)["stage"] != stage or parameters(name) != _POSITIONAL[stage if form is None else form]:
         return False
     # Distinct sizes, each one row past a multiple of BLOCK: a swapped axis, another tile size or a rounded-up tile
     # count gives another grid than the stage launchers' (S // BLOCK, H, B), or (Sq // BLOCK + Skv // BLOCK, H, B).
@@ -503,6 +544,77 @@ def launch_bwd_post(
         "num_heads": dims["H"],
     }
     _launch("bwd_post", name, values, dims, dq.device)
+
+
+def launch_bwd_main_direct(
+    name: str,
+    *,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    dout: torch.Tensor,
+    dq: torch.Tensor,
+    dk: torch.Tensor,
+    dv: torch.Tensor,
+    softmax_scale: float,
+) -> None:
+    """Launch the one-key-block main record ``name`` (stage ``bwd_main``, the direct build: ``Skv == 128``, no mask):
+    from ``q``, ``out``, ``dout`` (BF16 ``[B, Sq, H, D]``), ``k``, ``v`` (BF16 ``[B, 128, H, D]``) and ``lse`` (FP32
+    natural log ``[B, H, Sq]``) it writes ``dq`` (BF16 ``[B, Sq, H, D]``), ``dk`` and ``dv`` (BF16 ``[B, 128, H, D]``),
+    each once and in one fixed order, on the grid ``(1, H, B)``; no workspace."""
+    B, Sq, H, _ = q.shape
+    Skv = k.shape[1]
+    scale = float(softmax_scale)
+    if _positional(name, "bwd_main", "bwd_main_direct"):
+        # The parameters of _POSITIONAL["bwd_main_direct"] in order, then the grid (Skv // BLOCK, H, B).
+        _entry(name, device_arch(q.device.index))(
+            dk,
+            dv,
+            dq,
+            lse,
+            out,
+            dout,
+            q,
+            k,
+            v,
+            dout,
+            dk,
+            dv,
+            Sq,
+            Skv,
+            scale,
+            _fp32(scale * LOG2_E),
+            Sq // BLOCK,
+            H,
+            Skv // BLOCK,
+            H,
+            B,
+        )
+        return
+    dims = {"B": int(B), "H": int(H), "Sq": int(Sq), "Skv": int(Skv)}
+    values = {
+        "dK_gmem": dk,
+        "dV_gmem": dv,
+        "dQ_out": dq,
+        "LSE_gmem": lse,
+        "O_gmem": out,
+        "dO_gmem": dout,
+        "Q": q,
+        "K": k,
+        "V": v,
+        "dO": dout,
+        "dK": dk,
+        "dV": dv,
+        "seqlen_q": dims["Sq"],
+        "seqlen_kv": dims["Skv"],
+        "softmax_scale": scale,
+        "softmax_scale_log2": _fp32(scale * LOG2_E),
+        "num_m_blocks": dims["Sq"] // BLOCK,
+        "num_heads": dims["H"],
+    }
+    _launch("bwd_main", name, values, dims, q.device)
 
 
 def launch_bwd_fused(
@@ -860,14 +972,16 @@ def cake_fmha_nondet_train_backward(
     ``dkv_fp32=True`` returns ``dk`` and ``dv`` as FP32, unrounded (the same gradients as the BF16 outputs); it
     needs ``causal`` (``ValueError`` otherwise, before any operand check).
 
-    A call inside the one-launch region (:func:`.cake_jit.fused_record`) runs one kernel; every other call runs three.
+    A call inside the one-launch region (:func:`.cake_jit.fused_record`) runs one kernel, and so does a call after it
+    on the one-key-block route (:func:`.cake_jit.direct_record`: head dimension 64, no mask, ``Skv == 128``, decided by
+    the device's SM count); every other call runs three.
     A ``dkv_fp32`` call runs three kernels, inside that region too: the three records of its variant with the FP32
     dK / dV build of the main record (``cake_jit.DKV_F32_OF``), through the stage launchers.
     On the three-kernel routes the dQ tiles of the key blocks of one head are added into an FP32 accumulator in
     arrival order, so ``dq`` may differ in its last bits run to run; ``dk`` and ``dv`` have one fixed order (on the
     split route, :func:`.cake_jit.qsplit_piece` or ``cake_jit.QSPLIT_WIDE``, the FP32 partials are folded in their
     order).  On the
-    one-launch route ``dq``, ``dk`` and ``dv`` each have one fixed order.  Under
+    one-launch and one-key-block routes ``dq``, ``dk`` and ``dv`` each have one fixed order.  Under
     ``torch.use_deterministic_algorithms(True)`` the call raises PyTorch's ``RuntimeError`` before it launches
     (``warn_only=True``: one ``UserWarning``, then it runs).  An empty batch returns empty gradients without an
     alert.  The kernels run on the current stream of the operands' device; nothing synchronizes.
@@ -902,6 +1016,17 @@ def cake_fmha_nondet_train_backward(
         dk = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=device)
         dv = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=device)
         launch_bwd_fused(fused, q=q, k=k, v=v, out=out, lse=lse, dout=dout, dq=dq, dk=dk, dv=dv, softmax_scale=scale)
+        return dq, dk, dv
+    direct = cake_jit.direct_record(arch, B, H, Sq, Skv, D, causal, device_sms(device.index))
+    if direct is not None:
+        # The one-key-block route: one kernel writes dq, dk and dv; no workspace.
+        _alert_nondeterministic(_ENTRY)
+        dq = torch.empty(B, Sq, H, D, dtype=torch.bfloat16, device=device)
+        dk = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=device)
+        dv = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device=device)
+        launch_bwd_main_direct(
+            direct, q=q, k=k, v=v, out=out, lse=lse, dout=dout, dq=dq, dk=dk, dv=dv, softmax_scale=scale
+        )
         return dq, dk, dv
     variant = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
     pre, main, post = cake_jit.RECORD_OF[variant]

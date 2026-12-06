@@ -20,8 +20,9 @@ The public names are the facade's ``__all__`` and the backend object it forwards
 entry point takes a ``deterministic`` keyword.  The rules shared by every family are checked with
 ``tests.cake.test_helpers.cake_mode_names``; the checks here are this family's own.  The package raises no
 deterministic-algorithms alert.  Build identities (program and library stems ``cake_fmha_det_train_<hex>``, kernel
-symbols, csrc file names) keep their names; the accumulator postprocess and one-launch records carry the hex digits of
-the non-deterministic package's programs.  The package serves capabilities (10, 0), (10, 3) and (10, 7) only.
+symbols, csrc file names) keep their names; the accumulator postprocess, one-launch and one-key-block records carry the
+hex digits of the non-deterministic package's programs, and both packages route to the one-key-block record by the same
+rule.  The package serves capabilities (10, 0), (10, 3) and (10, 7) only.
 """
 
 import importlib
@@ -56,6 +57,7 @@ INTERNAL = (
     "launch_bwd_main",
     "launch_bwd_post",
     "launch_bwd_fused",
+    "launch_bwd_main_direct",
     "device_arch",
     "device_sms",
     "arch_for_capability",
@@ -66,6 +68,7 @@ ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 ARCH_BY_CAPABILITY = {(10, 0): "sm_100a", (10, 3): "sm_103a", (10, 7): "sm_107a"}
 # The records shipped as the non-deterministic package's programs (one fixed order already).
 VERBATIM = (
+    "bwd_main_hd64_direct",
     "bwd_post",
     "bwd_post_hd64",
     "bwd_post_pair",
@@ -260,3 +263,15 @@ def test_the_records_are_the_nondet_records_without_the_split():
     # each piece list of the non-deterministic package is this package's, or None
     assert all(nondet.FUSED_LPT_REGION[key] in (None, pieces) for key, pieces in det.FUSED_LPT_REGION.items())
     assert not any(name.startswith("QSPLIT") for name in vars(det)), [n for n in vars(det) if "QSPLIT" in n]
+
+
+def test_both_packages_route_to_the_one_key_block_record_by_one_rule():
+    """The one-key-block route has one rule in both packages: the same record, architectures, key block and source of
+    :func:`direct_record`, so a call takes the route in the det package exactly when it takes it in the
+    non-deterministic package (each package checks its own earlier routes first)."""
+    det, nondet = _backend("cake_jit"), importlib.import_module(f"{NONDET_BACKEND}.cake_jit")
+    assert det.DIRECT_RECORD == nondet.DIRECT_RECORD == "bwd_main_hd64_direct"
+    assert tuple(det.DIRECT_ARCHES) == tuple(nondet.DIRECT_ARCHES) == ("sm_100a", "sm_103a")
+    assert det.BLOCK == nondet.BLOCK == 128
+    assert inspect.getsource(det.direct_record) == inspect.getsource(nondet.direct_record)
+    assert det.DIRECT_RECORD in det.MODULES and nondet.DIRECT_RECORD in nondet.MODULES

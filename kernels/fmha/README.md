@@ -15,7 +15,11 @@ is faster on the architecture (without the mask on `sm_100a`, `sm_103a` and `sm_
 and `sm_107a` at `B * H` 2 or more and, in the `det` module only, on `sm_100a` at `B * H` 7 or more). A call on few
 CTAs (short sequences, or long ones with few heads), without the mask or with the causal mask, runs one kernel for the
 whole backward (the one-launch route) for the shapes where it is faster on the architecture (head dimension 64 and 128
-on `sm_100a`, `sm_103a` and `sm_107a`).
+on `sm_100a`, `sm_103a` and `sm_107a`). Off that route, a head-dimension 64 call without the mask and with 128 keys
+runs one kernel for the whole backward, one CTA per head (the one-key-block route), on `sm_100a` and `sm_103a` when its
+`B * H` CTAs fill the device's SMs: at least one wave, and the waves at least three quarters full on average. The rule
+reads the device's SM count. It was measured on GB200 and GB300 (152 SMs); B200 (148 SMs) follows the same rule,
+unmeasured.
 
 The `det` module gives bitwise identical `dq`, `dk` and `dv` run to run, on every route: its main kernels add the dQ
 tiles of a head's key blocks in the order of the key blocks. In the `nondet` module, a call of one batch without the
