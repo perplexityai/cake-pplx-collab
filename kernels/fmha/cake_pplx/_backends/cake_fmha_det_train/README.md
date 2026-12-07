@@ -47,6 +47,10 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 128, delayed release | causal | yes | yes | built, not routed | `bwd_pre` / `bwd_main_causal_delayed` / `bwd_post` |
 | 64, delayed release | none | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_delayed` / `bwd_post_hd64` |
 | 64, delayed release | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed` / `bwd_post_hd64` |
+| 128, turn scout | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_scout` / `bwd_post` |
+| 64, turn scout | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_scout` / `bwd_post_hd64` |
+| 128, delayed release, turn scout | causal | yes | yes | built, not routed | `bwd_pre` / `bwd_main_causal_delayed_scout` / `bwd_post` |
+| 64, delayed release, turn scout | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal_delayed_scout` / `bwd_post_hd64` |
 | 128, pair route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta` / `bwd_post_pair` |
 | 128, pair route | causal | yes | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
 | 128, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_dkvf32` / `bwd_post` |
@@ -62,6 +66,7 @@ dq, dk, dv = cake_fmha_det_train_backward(
 | 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
 | 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
 | 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
+| 64, one-key-block route (`Skv == 128`) | none | yes | yes | built, not routed | `bwd_main_hd64_direct` |
 | 128, planes route, `q_split` 1 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes` |
 | 128, planes route, one query tile | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes` / `bwd_post_dqplanes_slice16` |
 | 128, planes route, `q_split` 2, 4 or 8 | none | yes | yes | yes | `bwd_pre_dqplanes` / `bwd_main_2cta_dqplanes_qsplit<S>` / `bwd_post_dqplanes_qsplit<S>` |
@@ -82,7 +87,15 @@ the same CTAs launched longest walk first (the same bits).  A call without
 the mask outside the region but inside a piece of
 `FUSED_LPT_BEYOND[(arch, D)]` (the CTAs and the longer sequence bounded from
 above, `Skv` at least a multiple of `Sq`) takes that record too, in place of
-its 1-CTA route; the non-deterministic package has no such piece.  Every other
+its 1-CTA route; the non-deterministic package has no such piece.  Any other
+call takes the one-key-block route when `cake_jit.direct_record` gives it the
+record `bwd_main_hd64_direct`: head dimension 64, no mask, `Skv == 128`, an
+architecture of `DIRECT_ARCHES` (`sm_100a`, `sm_103a`), and `B * H` CTAs that
+fill the device's SMs: `B * H >= sms` and the `W = ceil(B * H / sms)` waves
+at least three quarters full on average (`4 * B * H >= 3 * sms * W`), with
+`sms` the SM count of the device.  The rule was measured on GB200 and GB300
+(152 SMs); B200 (148 SMs) follows the same rule, unmeasured.  On `sm_107a`
+the record ships and no call takes it.  Every other
 call takes the route of
 `cake_jit.variant`: the pair route inside a region of `PAIR_REGIONS` (at least
 as many queries as keys) or within the bounds of `PAIR_FEWER_QUERIES` (no
@@ -94,12 +107,23 @@ passes a query tile's turn on behind its first adds of the next tile, not right
 after the tile's adds.  The adds keep their order, so the bits are those of the
 immediate form.  An infinite `least` (`sm_107a`, head dimension 128) puts no
 launch in the band: the immediate form only; the delayed records ship and no
-call takes them.  The regions and bands of the three architectures are
-measured with this package's programs on GB200 (`sm_100a`, 152 SMs), GB300
-(`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs).  The postprocess
-and the one-launch kernels are the programs of the non-deterministic package
-(they already run in one fixed order); the preprocess and the main kernels are
-their deterministic builds.
+call takes them.  On `cake_jit.SCOUT_ARCHES` (`sm_100a`, `sm_103a` and
+`sm_107a`) a causal 1-CTA call with at least `SCOUT_LEAST_KV` keys (2048: 16
+key blocks) takes the turn-scout form of its main kernel, in either release
+form (`bwd_main[_hd64]_causal[_delayed]_scout`; at head dimension 128 on
+`sm_107a`, the immediate form only): a scout warp polls each query tile's
+turn ahead of the thread that issues the tile's dQ adds and hands the turn
+over through shared memory, so the poll leaves the issuing thread's per-tile
+path.  The ranks, turn words, release form and add order are unchanged, so
+the bits are those of the same call without the scout.  The scout domain was
+measured on GB200 and GB300 (152 SMs) and VR200 (212 SMs); B200 (148 SMs)
+follows the same rule, unmeasured.  The regions and bands of the three
+architectures are measured with this package's programs on GB200
+(`sm_100a`, 152 SMs), GB300
+(`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs).  The postprocess,
+the one-launch kernels and the one-key-block main kernel are the programs of
+the non-deterministic package (they already run in one fixed order); the
+preprocess and the other main kernels are their deterministic builds.
 
 A call with `dkv_fp32=True` returns `dk` and `dv` as FP32, unrounded, for a
 caller that adds the `dk` / `dv` of several calls (for example a
@@ -109,7 +133,8 @@ route nor a host sequence: `cake_jit.variant` gives its variant (the 1-CTA
 route in its immediate or delayed form, or the pair route, as above), and
 the stage launchers run the variant's preprocess and postprocess records
 with the main record's FP32 build `DKV_F32_OF[main]` in `cake_jit.py` (the
-`dkv_fp32` rows above).  That build is the same kernel with the same
+`dkv_fp32` rows above; a turn-scout main record maps to the FP32 build of
+the record without the scout).  That build is the same kernel with the same
 arithmetic in the same order, the dQ adds in the same turns; it stores `dK`
 (times `softmax_scale`) and `dV` as FP32 `[B, Skv, H, D]` where the BF16
 record rounds them, so the call stores twice the `dk` / `dv` bytes.  Its
@@ -118,9 +143,9 @@ bits of the BF16 path through the same variant's records.
 
 ## Kernels
 
-A backward call on the one-launch route launches one kernel; every other call
-launches three kernels, in this order, on the current torch stream of the
-operands' device:
+A backward call on the one-launch or the one-key-block route launches one
+kernel; every other call launches three kernels, in this order, on the current
+torch stream of the operands' device:
 
 | Stage | Kernel |
 |---|---|
@@ -130,10 +155,12 @@ operands' device:
 | `bwd_post` | one CTA per 128 query rows of one (head, batch): `dq = bf16(acc * softmax_scale)` in the layout of `q` |
 | `bwd_post`, pair route | the same, reading the accumulator in the pair-row order |
 | `bwd_fused`, one-launch route | per (head, batch), one CTA per 128 query rows (a Q-owner, which writes the dq of those rows) and one CTA per 128 keys (a KV-owner, which writes dK and dV of those keys); the kernel makes `LSE_log2` and `dPsum` itself and stores each output element once |
+| `bwd_main`, one-key-block route | one CTA per (head, batch) with its 128 keys: per query block it makes `LSE_log2` and `dPsum` (in the preprocess's order), S, P, dP and dS, and stores `dq = bf16(dq * softmax_scale)` of the block in the layout of `q`; dK and dV stored once as BF16; each output element is stored once |
 
 Grids are `(Sq / 128, H, B)` for `bwd_pre` and `bwd_post`,
 `(Skv / 128, H, B)` for `bwd_main` (on the pair route in clusters `(2, 1, 1)`:
-`Skv / 128` is even) and `(Sq / 128 + Skv / 128, H, B)` for `bwd_fused`.
+`Skv / 128` is even; on the one-key-block route `(1, H, B)`) and
+`(Sq / 128 + Skv / 128, H, B)` for `bwd_fused`.
 Numerics: FP32 accumulation for the scores, `dP`, `dK`, `dV`, `dQ` and the
 row sums; `P` and `dS` are rounded to BF16 only as MMA operands.  Every
 launch but the planes route's postprocess (below) is a plain stream-ordered
@@ -150,8 +177,8 @@ environment allocator (PyTorch's caching allocator, on the current stream):
 words) and `dq_ticket` (int32, one word).  Without an environment allocator
 the backward allocates the same buffers and passes them to
 `run_with_workspace`.  A `dkv_fp32=True` call allocates the same buffers and
-launches through the stage launchers.  A call on the one-launch route
-allocates its outputs only and needs no workspace.
+launches through the stage launchers.  A call on the one-launch or the
+one-key-block route allocates its outputs only and needs no workspace.
 
 A `dq_turn` / `dq_ticket` pair belongs to one call in flight: it holds 0 when
 the main kernel starts (the preprocess clears it, and a complete main launch

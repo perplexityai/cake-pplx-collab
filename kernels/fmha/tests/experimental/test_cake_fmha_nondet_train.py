@@ -60,7 +60,11 @@ their heads, and the calls next to them on their routes), the launch grids,
 the stage launchers' keywords, their positional launch of
 every routed record (the FFI arguments and grid of the registry-ordered launch), the two layouts of the dQ accumulator
 in the judge's helper, the build manifest (every record's and host sequence's library, the recorded source digests), the
-standalone loader, the prebuilt libraries served first, and no environment read outside the JIT shim.
+standalone loader, the prebuilt libraries served first, and no environment read outside the JIT shim.  The
+one-key-block route without a device: ``direct_record`` on both sides of each bound for 148, 152 and 212 SMs, in every
+split of ``B * H`` and next to its domain; its record; the backward with meta operands (one launch of the record with
+the outputs it returns, the deterministic-algorithms alert before it, read after the one-launch route and with the SM
+count), and the positional launch of the record.
 
 On SM100 / SM103 / SM107, each stage judged on its own against the naive BF16 tier (``tests/cake_naive.py``: the error
 against an FP64 oracle of the same inputs over 32 independent draws, in the L2 and the max norm, median and largest,
@@ -88,7 +92,9 @@ one-launch record alone), and on calls of each ``q_split`` inside a split piece 
 and keys with ``q_split`` 2), through the host sequence's ``run`` and its ``run_with_workspace``, launching the three
 records of its split variant.  On SM107 also on a call of ``QSPLIT_WIDE`` of two batches (one head each, 16384
 queries and keys) on its split variant, in an eager call over free blocks of the caching allocator filled with 0xFF
-and in a CUDA-graph replay over outputs filled with NaN.
+and in a CUDA-graph replay over outputs filled with NaN.  The one-key-block record, forced on six calls of 128 keys:
+the naive BF16 tier and the same bits over twenty calls, on two other streams and in a CUDA-graph replay; the call of
+608 CTAs on the route of the device's architecture and SM count.
 
 The causal backward with FP32 ``dk`` and ``dv`` (``dkv_fp32=True``): without a device, the FP32 dK / dV build of
 each causal main record (``DKV_F32_OF``) and, with meta operands, the call's launches (the variant's preprocess, FP32
@@ -545,9 +551,9 @@ def test_routing_table_names_three_records_per_variant() -> None:
     the preprocess depends on the head dimension only, the postprocess on the head dimension and the route, each
     variant has its own main stage, a 2-CTA main stage goes with the pair-row postprocess and no other (the pair
     route, head dimension 128 only), and every record of the registry serves some variant, is the one-launch record
-    of ``FUSED_OF``, which no variant and no host sequence names, or is an FP32 dK / dV build of ``DKV_F32_OF``.  A
-    split variant ``(128, False, True, q_split)`` runs the preprocess of head dimension 128, the split main stage and
-    the folding postprocess of its ``q_split``."""
+    of ``FUSED_OF`` or the one-key-block main record, which no variant and no host sequence names, or is an FP32
+    dK / dV build of ``DKV_F32_OF``.  A split variant ``(128, False, True, q_split)`` runs the preprocess of head
+    dimension 128, the split main stage and the folding postprocess of its ``q_split``."""
     table = cake_jit.RECORD_OF
     assert set(table) == set(VARIANTS) | set(SPLIT_VARIANTS)
     for variant in SPLIT_VARIANTS:
@@ -570,7 +576,8 @@ def test_routing_table_names_three_records_per_variant() -> None:
     assert len({table[variant][1] for variant in VARIANTS}) == len(VARIANTS)
     one_launch = set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
     assert used.isdisjoint(one_launch)
-    assert used | one_launch | set(cake_jit.DKV_F32_OF.values()) == set(cake_jit.MODULES)
+    assert cake_jit.DIRECT_RECORD not in used | one_launch
+    assert used | one_launch | set(cake_jit.DKV_F32_OF.values()) | {cake_jit.DIRECT_RECORD} == set(cake_jit.MODULES)
     # The host sequence of each variant runs its three records, in order, on the three architectures.
     assert set(cake_jit.SEQUENCES) == set(table)
     for variant, sequence in cake_jit.SEQUENCES.items():
@@ -2368,6 +2375,186 @@ def test_dkv_fp32_without_an_fp32_build_is_a_runtime_error(monkeypatch) -> None:
     assert calls == [], calls
 
 
+# The one-key-block route at both sides of each bound of ``direct_record``: one wave (``B * H`` one below and at the SM
+# count) and a mean fill of three quarters over two and three waves (``4 * B * H`` just below and at ``3 * sms * W``,
+# ``W = ceil(B * H / sms)``), and calls past whole waves, for the SM counts of B200 (148), GB200 and GB300 (152) and
+# VR200 (212): (sms, B * H, the route on ``sm_100a`` and ``sm_103a``).  The deterministic package has the same rule.
+DIRECT_EDGES: tuple[tuple[int, int, bool], ...] = (
+    (148, 147, False),
+    (148, 148, True),
+    (148, 221, False),  # W 2: 4 * 221 = 884 < 888
+    (148, 222, True),
+    (148, 332, False),  # W 3: 1328 < 1332
+    (148, 333, True),
+    (152, 151, False),
+    (152, 152, True),
+    (152, 153, False),  # W 2, a wave and one CTA
+    (152, 227, False),  # W 2: 908 < 912
+    (152, 228, True),
+    (152, 304, True),
+    (152, 305, False),  # W 3: 1220 < 1368
+    (152, 341, False),  # W 3: 1364 < 1368
+    (152, 342, True),
+    (152, 457, True),  # W 4: every B * H past three whole waves
+    (152, 608, True),
+    (212, 211, False),
+    (212, 212, True),
+    (212, 317, False),  # W 2: 1268 < 1272
+    (212, 318, True),
+    (212, 476, False),  # W 3: 1904 < 1908
+    (212, 477, True),
+)
+# Calls next to the one-key-block route that never take it: (Skv, D, causal).
+DIRECT_NEIGHBOURS = ((128, 64, True), (128, 128, False), (128, 128, True), (256, 64, False), (384, 64, False))
+# The SM count of GB200 and GB300.
+DIRECT_SMS = 152
+
+
+def test_the_one_key_block_route_of_a_call() -> None:
+    """``direct_record`` gives ``bwd_main_hd64_direct`` to a head-dimension 64 call without the mask and with 128 keys,
+    on ``sm_100a`` and ``sm_103a``, exactly when its ``B * H`` CTAs make at least one wave of the device's SMs and fill
+    the ``W = ceil(B * H / sms)`` waves at least three quarters on average: each call of ``DIRECT_EDGES``, on both
+    sides of each bound, in every split of ``B * H`` into batches and heads and at any query length.  It never gives
+    it on ``sm_107a`` or to a call of ``DIRECT_NEIGHBOURS`` (the causal mask, head dimension 128, another key
+    length)."""
+    assert cake_jit.DIRECT_RECORD == "bwd_main_hd64_direct"
+    assert tuple(cake_jit.DIRECT_ARCHES) == ("sm_100a", "sm_103a")
+    assert {takes for *_, takes in DIRECT_EDGES} == {False, True}
+    for sms, ctas, takes in DIRECT_EDGES:
+        splits = {(1, ctas), (ctas, 1)} | {(b, ctas // b) for b in (2, 3, 4) if ctas % b == 0}
+        for B, H in sorted(splits):
+            for Sq in (128, 1024, 16384):
+                for arch in ARCHES:
+                    want = cake_jit.DIRECT_RECORD if takes and arch in cake_jit.DIRECT_ARCHES else None
+                    got = cake_jit.direct_record(arch, B, H, Sq, 128, 64, False, sms)
+                    assert got == want, (arch, sms, B, H, Sq, got)
+                    for Skv, D, causal in DIRECT_NEIGHBOURS:
+                        found = cake_jit.direct_record(arch, B, H, Sq, Skv, D, causal, sms)
+                        assert found is None, (arch, sms, B, H, Sq, Skv, D, causal, found)
+
+
+def test_the_one_key_block_record_is_a_main_record_of_its_own() -> None:
+    """``bwd_main_hd64_direct`` is a main-stage record built for the three architectures (``sm_107a`` ships it without
+    a route); no ``RECORD_OF`` variant, one-launch table or host sequence names it, so only ``direct_record`` routes to
+    it."""
+    rec = cake_jit.MODULES[cake_jit.DIRECT_RECORD]
+    assert rec["stage"] == "bwd_main" and tuple(rec["arches"]) == ARCHES
+    assert rec["library"] == "cake_fmha_train_d85997650e64a04a97d0"
+    assert all(cake_jit.DIRECT_RECORD not in records for records in cake_jit.RECORD_OF.values())
+    assert cake_jit.DIRECT_RECORD not in set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
+    assert all(cake_jit.DIRECT_RECORD not in str(seq) for seq in cake_jit.SEQUENCES.values())
+
+
+def _meta_operands(monkeypatch, arch: str, sms: int, B: int, H: int, Sq: int, Skv: int, D: int = 64) -> tuple:
+    """Meta tensors ``(q, k, lse)`` for a call of these sizes without the mask on ``arch`` with ``sms`` SMs (no
+    device): the operand checks give the sizes and the scale ``D ** -0.5``, ``device_arch`` gives ``arch`` and
+    ``device_sms`` gives ``sms``.  The caller patches what the call launches."""
+    monkeypatch.setattr(cake_backend, "_accepted", lambda *args: (B, H, Sq, Skv, D, D**-0.5))
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: arch)
+    monkeypatch.setattr(cake_backend, "device_sms", lambda index: sms)
+    q = torch.empty(B, Sq, H, D, dtype=torch.bfloat16, device="meta")
+    k = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device="meta")
+    lse = torch.empty(B, H, Sq, dtype=torch.float32, device="meta")
+    return q, k, lse
+
+
+def _recorded_routes(monkeypatch) -> list:
+    """Every launch of the backward from now on (the one-key-block and one-launch launchers, a host sequence lookup,
+    the stage launchers) appends ``(what, name, keywords)`` to the returned list instead of launching."""
+    calls = []
+    monkeypatch.setattr(cake_backend, "launch_bwd_main_direct", lambda name, **kw: calls.append(("direct", name, kw)))
+    monkeypatch.setattr(cake_backend, "launch_bwd_fused", lambda name, **kw: calls.append(("fused", name, kw)))
+    monkeypatch.setattr(cake_backend, "_sequence", lambda variant, arch: calls.append(("sequence", variant, {})))
+    for stage in ("launch_bwd_pre", "launch_bwd_main", "launch_bwd_post"):
+        monkeypatch.setattr(cake_backend, stage, lambda name, stage=stage, **kw: calls.append((stage, name, kw)))
+    return calls
+
+
+@pytest.mark.parametrize("arch", ("sm_100a", "sm_103a"))
+def test_the_backward_takes_the_one_key_block_route(arch, monkeypatch) -> None:
+    """A call that ``direct_record`` places on the one-key-block route (``B * H`` 608 with 128 queries and keys, four
+    whole waves of 152 SMs, outside the one-launch region) launches ``bwd_main_hd64_direct`` once through
+    ``launch_bwd_main_direct``, with the six operands, the three outputs it returns and the scale, and nothing else:
+    no one-launch record, host sequence, stage launcher or workspace.  Under
+    ``torch.use_deterministic_algorithms(True)`` it raises PyTorch's alert, naming the det module, before it launches.
+    The route reads the SM count: with 1024 SMs (less than one wave) the same call takes the route of ``variant``.
+    Meta tensors stand for the operands."""
+    B, H, Sq, Skv = 8, 76, 128, 128
+    assert cake_jit.fused_record(arch, B, H, Sq, Skv, 64, False) is None
+    calls = _recorded_routes(monkeypatch)
+    q, k, lse = _meta_operands(monkeypatch, arch, DIRECT_SMS, B, H, Sq, Skv)
+    dq, dk, dv = cake_backend.cake_fmha_nondet_train_backward(q, k, k, q, lse, q)
+    assert [(what, name) for what, name, _ in calls] == [("direct", cake_jit.DIRECT_RECORD)], calls
+    kw = calls[0][2]
+    assert kw["q"] is q and kw["k"] is k and kw["v"] is k and kw["out"] is q and kw["dout"] is q and kw["lse"] is lse
+    assert kw["dq"] is dq and kw["dk"] is dk and kw["dv"] is dv and kw["softmax_scale"] == 64**-0.5
+    assert tuple(dq.shape) == (B, Sq, H, 64) and tuple(dk.shape) == tuple(dv.shape) == (B, Skv, H, 64)
+    assert dq.dtype == dk.dtype == dv.dtype == torch.bfloat16
+    calls.clear()
+    enabled = torch.are_deterministic_algorithms_enabled()
+    warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    torch.use_deterministic_algorithms(True)
+    try:
+        with pytest.raises(RuntimeError, match="cake_fmha_det_train"):
+            cake_backend.cake_fmha_nondet_train_backward(q, k, k, q, lse, q)
+    finally:
+        torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
+    assert calls == [], calls
+    q, k, lse = _meta_operands(monkeypatch, arch, 1024, B, H, Sq, Skv)
+    cake_backend.cake_fmha_nondet_train_backward(q, k, k, q, lse, q)
+    assert calls and all(what != "direct" for what, *_ in calls), calls
+
+
+def test_the_backward_reads_the_one_launch_route_before_the_one_key_block_route(monkeypatch) -> None:
+    """A call that ``fused_record`` gives a one-launch record takes it and never reads ``direct_record``: the call of
+    608 CTAs with 128 queries and keys on 152 SMs, with ``fused_record`` patched to give ``FUSED_OF[(64, False)]``."""
+    read = []
+    calls = _recorded_routes(monkeypatch)
+    monkeypatch.setattr(cake_jit, "direct_record", lambda *args: read.append(args))
+    monkeypatch.setattr(cake_jit, "fused_record", lambda *args: cake_jit.FUSED_OF[(64, False)])
+    for arch in ARCHES:
+        calls.clear()
+        q, k, lse = _meta_operands(monkeypatch, arch, DIRECT_SMS, 8, 76, 128, 128)
+        cake_backend.cake_fmha_nondet_train_backward(q, k, k, q, lse, q)
+        assert [(what, name) for what, name, _ in calls] == [("fused", cake_jit.FUSED_OF[(64, False)])], calls
+    assert read == [], read
+
+
+def test_the_one_key_block_launcher_passes_the_registry_arguments_positionally(monkeypatch) -> None:
+    """``launch_bwd_main_direct`` launches ``bwd_main_hd64_direct`` positionally (``_POSITIONAL["bwd_main_direct"]``),
+    and its FFI entry gets the same arguments and grid, of the same types, as through the registry-ordered launch of
+    ``_launch`` (no device: the FFI entry is a recorder); the grid is ``(1, H, B)``."""
+    calls = []
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: ARCHES[0])
+    monkeypatch.setattr(cake_backend, "_entry", lambda name, arch: lambda *args: calls.append((name, args)))
+    # Sizes all distinct from each other and from the grid's 1, so a swapped integer argument changes the call.
+    B, H, Sq, Skv, D = 2, 3, 5 * cake_jit.BLOCK, cake_jit.BLOCK, 64
+    bf16 = {"dtype": torch.bfloat16}
+    q, out, dout, dq = (torch.empty(B, Sq, H, D, **bf16) for _ in range(4))
+    k, v, dk, dv = (torch.empty(B, Skv, H, D, **bf16) for _ in range(4))
+    lse = torch.empty(B, H, Sq, dtype=torch.float32)
+    name = cake_jit.DIRECT_RECORD
+
+    def launch() -> list:
+        calls.clear()
+        cake_backend.launch_bwd_main_direct(
+            name, q=q, k=k, v=v, out=out, lse=lse, dout=dout, dq=dq, dk=dk, dv=dv, softmax_scale=0.125
+        )
+        return list(calls)
+
+    assert cake_backend._positional(name, "bwd_main", "bwd_main_direct"), name
+    positional = launch()
+    monkeypatch.setattr(cake_backend, "_positional", lambda *args: False)
+    registry = launch()
+    assert [found for found, _ in positional] == [found for found, _ in registry] == [name]
+    (_, got), (_, want) = positional[0], registry[0]
+    assert len(got) == len(want) == len(cake_backend._POSITIONAL["bwd_main_direct"]) + 3
+    for i, (a, b) in enumerate(zip(got, want, strict=True)):
+        assert type(a) is type(b), (i, type(a), type(b))
+        assert a is b if isinstance(a, torch.Tensor) else a == b, (i, a, b)
+    assert tuple(got[-3:]) == (1, H, B), got[-3:]
+
+
 def test_the_package_exports_the_backend_entry() -> None:
     assert pkg.cake_fmha_nondet_train_backward is cake_backend.cake_fmha_nondet_train_backward
     assert ENTRY in pkg.__all__ and ENTRY in cake_backend.__all__
@@ -3184,3 +3371,127 @@ def test_dkv_fp32_rounds_to_the_bf16_records(D, route, case, device, monkeypatch
     _same_rounded(dv, dv16, "dv")
     assert bool((dk != dk.to(torch.bfloat16).float()).any()), "every FP32 dk element is a BF16 value"
     assert bool((dv != dv.to(torch.bfloat16).float()).any()), "every FP32 dv element is a BF16 value"
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The one-key-block route: one launch of the direct main build, each output written in one fixed order
+
+# Cases of the one-key-block route (head dimension 64, 128 keys, no mask), its record launched on every architecture
+# (``sm_107a`` ships it without a route): one query block, uneven head counts, two waves of heads and long queries.
+DIRECT_CASES = (
+    Case(1, 1, 128),
+    Case(2, 4, 256, 128),
+    Case(2, 5, 384, 128),
+    Case(3, 4, 1024, 128),
+    Case(1, 152, 512, 128),
+    Case(1, 2, 8192, 128),
+)
+DIRECT_PARAMS = [pytest.param(case, id=case.id) for case in DIRECT_CASES]
+# Calls compared bit for bit on the one-key-block route.
+DIRECT_REPEATS = 20
+
+
+def _direct_call(x) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return cake_backend.cake_fmha_nondet_train_backward(
+        x.q, x.k, x.v, x.out, x.lse, x.dout, softmax_scale=x.softmax_scale, causal=False
+    )
+
+
+def _direct_bits(grads) -> tuple[torch.Tensor, ...]:
+    return tuple(g.view(torch.int16).clone() for g in grads)
+
+
+def _same_direct_bits(first, second, label: str) -> None:
+    for name, a, b in zip(("dq", "dk", "dv"), first, second, strict=True):
+        assert torch.equal(a, b), f"{label}: {name} bits differ ({int((a != b).sum())} elements)"
+
+
+def _direct_route(monkeypatch) -> list:
+    """Pin the one-key-block route (no one-launch route; ``direct_record`` gives ``bwd_main_hd64_direct`` on every
+    architecture) and return the list each ``launch_bwd_main_direct`` call appends its record name to."""
+    monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
+    monkeypatch.setattr(cake_jit, "direct_record", lambda *args: cake_jit.DIRECT_RECORD)
+    launches = []
+    launch = cake_backend.launch_bwd_main_direct
+
+    def recorded(name, **kwargs):
+        launches.append(name)
+        return launch(name, **kwargs)
+
+    monkeypatch.setattr(cake_backend, "launch_bwd_main_direct", recorded)
+    return launches
+
+
+@pytest.mark.parametrize("case", DIRECT_PARAMS)
+def test_the_one_key_block_backward_matches_the_reference(case, device, monkeypatch, record_property) -> None:
+    """On the one-key-block route ``dq``, ``dk`` and ``dv`` hold the contract and meet the naive BF16 tier, each call
+    one launch of ``bwd_main_hd64_direct``."""
+    launches = _direct_route(monkeypatch)
+
+    def draw(seed: int):
+        x = make_inputs(case, 64, causal=False, seed=seed, device=device)
+        launches.clear()
+        dq, dk, dv = _direct_call(x)
+        assert launches == [cake_jit.DIRECT_RECORD], launches
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)
+
+
+@pytest.mark.parametrize("case", DIRECT_PARAMS)
+def test_the_one_key_block_route_is_run_to_run_bitwise(case, device, monkeypatch) -> None:
+    """The one-key-block route writes ``dq``, ``dk`` and ``dv`` each in one fixed order: twenty calls give the same
+    bits, every element finite; so do calls on two other streams and three replays of a CUDA graph captured on a side
+    stream."""
+    _direct_route(monkeypatch)
+    x = make_inputs(case, 64, causal=False, seed=11, device=device)
+    first = _direct_call(x)
+    assert_backward_contract("first", x, dict(zip(("dq", "dk", "dv"), first, strict=True)))
+    want = _direct_bits(first)
+    for i in range(DIRECT_REPEATS):
+        _same_direct_bits(want, _direct_bits(_direct_call(x)), f"call {i + 2}")
+    side, other = torch.cuda.Stream(device), torch.cuda.Stream(device)
+    side.wait_stream(torch.cuda.current_stream(device))
+    other.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(side):
+        a = _direct_call(x)
+    with torch.cuda.stream(other):
+        b = _direct_call(x)
+    torch.cuda.synchronize(device)
+    _same_direct_bits(want, _direct_bits(a), "side stream")
+    _same_direct_bits(want, _direct_bits(b), "second stream")
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(side), torch.cuda.graph(graph, stream=side):
+        captured = _direct_call(x)
+    for i in range(3):
+        graph.replay()
+        torch.cuda.synchronize(device)
+        _same_direct_bits(want, _direct_bits(captured), f"graph replay {i + 1}")
+
+
+def test_the_shipped_one_key_block_route_on_the_device(device, monkeypatch, record_property) -> None:
+    """Unpatched, the call of 608 CTAs with 128 queries and keys takes the route the device's architecture and SM count
+    give it: ``bwd_main_hd64_direct`` once where ``direct_record`` gives it (B200, GB200 and GB300), else the
+    one-launch route or the route of ``variant``; ``dq``, ``dk`` and ``dv`` meet the naive BF16 tier."""
+    case = Case(8, 76, 128, 128)
+    arch = cake_backend.device_arch(device.index)
+    sms = cake_backend.device_sms(device.index)
+    fused = cake_jit.fused_record(arch, 8, 76, 128, 128, 64, False)
+    want = None if fused is not None else cake_jit.direct_record(arch, 8, 76, 128, 128, 64, False, sms)
+    launches = []
+    launch = cake_backend.launch_bwd_main_direct
+
+    def recorded(name, **kwargs):
+        launches.append(name)
+        return launch(name, **kwargs)
+
+    monkeypatch.setattr(cake_backend, "launch_bwd_main_direct", recorded)
+
+    def draw(seed: int):
+        x = make_inputs(case, 64, causal=False, seed=seed, device=device)
+        launches.clear()
+        dq, dk, dv = _direct_call(x)
+        assert launches == ([want] if want is not None else []), (arch, sms, want, launches)
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)

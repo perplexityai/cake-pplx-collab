@@ -58,7 +58,9 @@ INTERNAL = (
     "launch_bwd_main",
     "launch_bwd_post",
     "launch_bwd_fused",
+    "launch_bwd_main_direct",
     "device_arch",
+    "device_sms",
     "arch_for_capability",
     "library_name",
 )
