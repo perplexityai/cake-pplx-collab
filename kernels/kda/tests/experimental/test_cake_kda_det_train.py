@@ -6182,19 +6182,25 @@ def test_lean_tail_passes_launch_the_tail_once_per_range(device, manifest) -> No
 
 
 @pytest.mark.parametrize("name", list(SERIAL_BAND_ROWS))
-def test_lean_arena_gives_the_default_gradients_bitwise_on_the_serial_band(device, manifest, name) -> None:
+def test_lean_arena_gives_the_default_gradients_bitwise_on_the_serial_band(
+    device, manifest, name, record_property
+) -> None:
     """The short-pack serial band's packs (on the band's SM counts the serial walk, whose ``dav_serial`` writes
     ``dAqk`` alone; a lean tail of two or more passes launches it once per range) under the lean options: for one,
     two, three and four tail passes and one chunk per range (``dav_serial`` over the pair of two ranges, the odd
     range reading the second chunk of the per-pass ``dAqk``), light and tape, the lean workspace's forward gives the
     default's ``out``, its backward the default arena's gradients bit for bit with the default's launch list, the
     tail once per range and ``dav_serial`` at the start of every range of an even first chunk; a batched lean arena
-    of half the pack (four passes) gives the same gradients.  On the band's SM counts the plan is the serial walk."""
+    of half the pack (four passes) gives the same gradients.  On the band's SM counts the plan is the serial walk
+    (the node's SM count and route are recorded: another SM count runs the segmented plan)."""
     lengths, heads = SERIAL_BAND_ROWS[name]
     S, N = sum(lengths), len(lengths)
     sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    route = cake_backend.plan(S, N, heads, sm, arch).recur
+    record_property("sm_count", sm)
+    record_property("route", route)
     if sm in SERIAL_SHORT_SM_COUNTS_BY_ARCH.get(arch, ()):
-        assert cake_backend.plan(S, N, heads, sm, arch).recur == "serial", name
+        assert route == "serial", name
     inputs = make_inputs(lengths, heads, device)
     q, k, v, g, beta, cu, dout = (inputs[n] for n in ("q", "k", "v", "g", "beta", "cu_seqlens", "dout"))
     out, grads, _saved = _run_fwd_bwd(inputs)

@@ -6994,8 +6994,11 @@ def test_lean_arena_on_the_serial_band_is_judged(device, manifest, name, record_
     lengths, heads = SERIAL_BAND_ROWS[name]
     S, N = sum(lengths), len(lengths)
     sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    route = cake_backend.plan(S, N, heads, sm, arch).recur
+    record_property("sm_count", sm)  # another SM count runs the segmented plan
+    record_property("route", route)
     if sm in SERIAL_SHORT_SM_COUNTS_BY_ARCH.get(arch, ()):
-        assert cake_backend.plan(S, N, heads, sm, arch).recur == "serial", name
+        assert route == "serial", name
     launched: list = []
 
     def recording(record, values, *, grid, device_index, _log=launched):
