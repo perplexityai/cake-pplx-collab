@@ -3897,9 +3897,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                 assert (t == 1) or "aqk_int" not in names, (mode, t)
                 assert bool(set(GATE_BUFFERS) & names) is not fused, (mode, t)
                 for r in regions:
-                    if (
-                        r.name in pass_names and t > 1
-                    ):  # one pass keeps the whole-sequence forms
+                    if r.name in pass_names and t > 1:  # one pass keeps the whole-sequence forms
                         # the band's dAqk spans whole chunk pairs (two chunks where a range is one)
                         rows = max(R_b, 2 * BT) if pairs and r.name == "dAqk" else R_b
                         assert r.shape[0] == rows and r.lifetime in ((6, 7), (7, 8)), r
@@ -3949,9 +3947,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                     assert daqk.lifetime == (6, 7), (mode, t)  # per pass: the band's dav_serial writes it per range
                     # the documented packing rule, spelled independently: the per-pass set in order, first-fit
                     # into the dead qg / kg and w slots, the rest into the overflow slot shared with the blocks
-                    assert want == _expected_lean_bytes(
-                        tape, t, R, H, NC, NSEG, fused, pairs=pairs
-                    ), (mode, t)
+                    assert want == _expected_lean_bytes(tape, t, R, H, NC, NSEG, fused, pairs=pairs), (mode, t)
                     if t == 2 and not pairs:
                         # two passes: dq_f / dk_f fill the qg slot, dg_f the w slot; dAkk, dAqk and db_f
                         # overflow (258 B per token-head), with dg_int / db_int 516
@@ -3977,11 +3973,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                 for r in regions:
                     if r.name in pass_names:
                         for o in regions:
-                            if (
-                                o is not r
-                                and o.slot == r.slot
-                                and o.name not in pass_names
-                            ):
+                            if o is not r and o.slot == r.slot and o.name not in pass_names:
                                 assert (
                                     o.lifetime[1] < r.lifetime[0] or o.name in SEG_NAMES
                                 ), (r, o)
@@ -4251,11 +4243,7 @@ def test_saved_set_path_records_bind_only_lean_layout_buffers() -> None:
     band_rows = 0
     for (lengths, heads), arch, gate in itertools.product(_lean_rows(), ARCHES, GATES):
         p = cake_backend.plan(sum(lengths), len(lengths), heads, 148, arch, gate=gate)
-        dav = any(
-            p.dispatched("dav", path)
-            for path in p.records
-            if path not in ("fwd", "fwd_nosave")
-        )
+        dav = any(p.dispatched("dav", path) for path in p.records if path not in ("fwd", "fwd_nosave"))
         if dav and not _lean_dav_per_range(p):
             continue  # the rows a lean arena refuses (H 9 to 15)
         band_rows += dav
@@ -4583,9 +4571,7 @@ SERIAL_BAND_ROWS = {
 
 @pytest.mark.parametrize("gate", GATES)
 @pytest.mark.parametrize("name", list(SERIAL_BAND_ROWS))
-def test_the_short_pack_serial_band_matches_the_exact_reference(
-    device, manifest, name, gate, record_property
-) -> None:
+def test_the_short_pack_serial_band_matches_the_exact_reference(device, manifest, name, gate, record_property) -> None:
     """The band's packs on the device's plan (the route of the plans' default rule, :func:`_device_route`: the serial
     walk on the band's SM counts): ``out`` and the gradients of the forward with its light set and the backward from
     it (arm ``""``) and from the tape set (``tape``), in both gate modes (the raw mode's seven results), judged by
@@ -5987,8 +5973,7 @@ def _check_tail_grids(launched: list, p, path: str, tail_passes: int) -> None:
         spans = [length + length % 2 for c0, length in ranges if c0 % 2 == 0]
         got = [grid for name, grid in launched if name == dav]
         want = [
-            cake_jit.launch_grid(dav, num_chunks_pad=n, num_seqs=p.N, num_heads=p.H, sm_count=p.sm_count)
-            for n in spans
+            cake_jit.launch_grid(dav, num_chunks_pad=n, num_seqs=p.N, num_heads=p.H, sm_count=p.sm_count) for n in spans
         ]
         assert [tuple(g) for g in got] == [tuple(w) for w in want], (dav, got, want)
         assert sum(spans) == p.NC_pad, (spans, p.NC_pad)
@@ -6216,9 +6201,7 @@ def test_lean_arena_gives_the_default_gradients_bitwise_on_the_serial_band(
     for t, save_mode in itertools.product((1, 2, 3, 4, one_chunk), ("light", "tape")):
         tag = (name, save_mode, t)
         arena = cake_backend.CakeKDADetArena(lean=True, tail_passes=t)
-        ws = CakeKDADetWorkspace.for_problem(
-            S, N, heads, device, save_mode=save_mode, arena=arena, launcher=recording
-        )
+        ws = CakeKDADetWorkspace.for_problem(S, N, heads, device, save_mode=save_mode, arena=arena, launcher=recording)
         p = ws.plan
         assert p.recur == _device_route(device, N, heads, S=S), tag
         path = "tape" if save_mode == "tape" else p.light_path
