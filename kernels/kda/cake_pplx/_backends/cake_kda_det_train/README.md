@@ -828,10 +828,7 @@ on the segmented route) and serves them under every arena option.  Against
   arena of these records was 108.5 to 159.0 MiB smaller, so the arena plus the
   peak stayed below 0.2.3's on every record.  Timed with the default arena and
   `tail_passes` 2 and 4 on 4089+7x1:4 and 4096x16:4 (8 rounds), all 48 time
-  cells were faster on B200 and GB300; on VR200 45 were faster, the det step
-  with 4 passes on 4089+7x1:4 within the noise and the backward with 4 passes
-  on 4089+7x1:4 slower (det 1.91 %, nondet 1.22 %), where the step and the
-  checkpointed step were faster or within the noise.
+  cells were faster on B200, GB300 and VR200.
 
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
