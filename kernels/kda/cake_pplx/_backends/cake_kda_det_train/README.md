@@ -345,8 +345,9 @@ passes on).  The flag-off backward of the 1- to 8-head packs of the short-pack
 serial band (`cake_jit.SERIAL_SHORT`, see Kernel structure) launches `dav`
 too (`dav_serial*`: `dAqk` alone from `dout` and `v_new`, one CTA per chunk
 pair), and a lean arena serves those packs as well: with two or more passes
-the tail launches `dav_serial*` once per range, into the per-pass `dAqk`,
-instead of once before the adjoint recurrence, which reads no `dAqk`
+the tail launches `dav_serial*` at the start of its ranges that begin on an
+even chunk (below), into the per-pass `dAqk`, instead of once before the
+adjoint recurrence, which reads no `dAqk`
 (`cake_backend._lean_dav_per_range`).  So on the band's packs the lean arena
 runs the band's serial plan, as the default arena does, with the default
 arena's results bit for bit, and no lean arena of a band pack is larger than
@@ -746,10 +747,11 @@ the deterministic package's bits change (each version gives the same bits from
 run to run), the light saved set keeps its form (no pack of the band saves
 segment states on the segmented route either), every arena option runs the
 band's serial plan (a lean tail of two or more passes launches `dav_serial`
-once per range, see the lower-memory arena above, so a lean arena gives the
-default arena's bits and is no larger than 0.2.3's lean arena of the same
-pack or document group), and `segment_rule="occupancy"` and the
-context-parallel package's local plans do not take the band.
+at the start of each range that begins on an even chunk, see the lower-memory
+arena above, so a lean arena gives the default arena's bits and is no larger
+than 0.2.3's lean arena of the same pack or document group), and
+`segment_rule="occupancy"` and the context-parallel package's local plans do
+not take the band.
 
 | worst pack (tokens : heads) | in band | B200 fwd / bwd / step / ckpt | GB300 fwd / bwd / step / ckpt | VR200 fwd / bwd / step / ckpt |
 |---|---|---|---|---|
