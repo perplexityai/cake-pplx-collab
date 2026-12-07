@@ -367,7 +367,9 @@ SMALL_ROWS_PER_SM = {
 }
 # The bands with a strided program, which has a cut
 # (``NODW_STRIDED_ROWS_PER_SM``) where the band's architecture routes both
-# its strided and its claimed program.
+# its strided and its claimed program for the band's own rows (since version
+# 0.2.22 sm_100a routes both of the repeatable band, its strided programs for
+# the fused band's step only, and that band has no cut).
 NODW_CUT_BANDS = ("bwd_bf16_fused", "bwd_bf16_rep")
 
 # The accuracy matrix (shapes, layouts, edge data and epsilons judged against
@@ -1622,9 +1624,12 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
     with the ``dx`` and ``dz`` bits of the BF16 call on the repeatable
     backward (:func:`_rep_bits`), also at that cut, and the claimed program
     a row past it.  A band
-    without a cut (no claimed program routed) runs its strided program
-    instead at a row per SM fewer than the repeatable band's long cut
-    (``LONG_BACKWARD_ROWS_PER_SM``) and at a row fewer than it."""
+    without a cut runs, at a row per SM fewer than the repeatable band's long
+    cut (``LONG_BACKWARD_ROWS_PER_SM``) and at a row fewer than it, its
+    strided program where no claimed program is routed, else its claimed
+    program (the repeatable band on sm_100a, whose strided programs run only
+    in the fused band's step of ``NODW_REP_STRIDED_ROWS_PER_SM`` since
+    version 0.2.22), with the same bits and workspace checks."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     routes = loader.ROUTES[arch]
@@ -1632,6 +1637,7 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
         pytest.skip(f"{arch} routes no strided program of {band}")
     sm_count = sm_count or loader.device_sm_count(device_index)
     cut = loader.NODW_STRIDED_ROWS_PER_SM[arch].get(band)
+    claimed = routes.get(band + loader.NODW)
     rep_role = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
     rep_cut = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch].get(band)
     if rep_role not in routes:
@@ -1669,7 +1675,9 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
             dx, dz, dw = backward(
                 dy, x, z, w, EPS, compute_grad_weight=False, workspace=ws
             )
-            if cut is None or rows <= cut * sm_count:
+            if cut is None and claimed is not None:
+                assert nodw == claimed and not rep_bits, what
+            elif cut is None or rows <= cut * sm_count:
                 strided = routes[band + loader.NODW + loader.STRIDED]
                 if packed:
                     strided = routes.get(
@@ -1695,8 +1703,10 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
 # ``(band, program, layout)``, the build of packed rows only (packed rows,
 # contiguous, up to its cut), the strided one (on packed rows past that cut,
 # contiguous, its strided program of packed rows where routed; on a gate and
-# ``grad_out`` sliced from projections the strided one) or (the strided ones
-# and the build of packed rows only unrouted) the claimed one of the band.
+# ``grad_out`` sliced from projections the strided one; with the claimed one
+# unrouted where the band has no strided cut but routes it) or (the strided
+# ones, the repeatable band's of the fused band's step among them, and the
+# build of packed rows only unrouted) the claimed one of the band.
 NODW_GRID_CASES = [
     pytest.param(band, program, layout, id=f"{band}-{program}-{layout}")
     for band in NODW_CUT_BANDS
@@ -1720,8 +1730,14 @@ def test_programs_without_the_weight_gradient_at_forced_grids(
     program on packed rows), the build of packed rows only (packed rows up to
     its cut, where routed), the band's strided program (on packed rows its
     strided program of packed rows where routed, on a gate and ``grad_out``
-    sliced from projections the strided one) and its claimed program (the
-    strided ones and the build of packed rows only unrouted, ``ROUTES``
+    sliced from projections the strided one; where the band routes its
+    claimed program too but has no strided cut, ``NODW_STRIDED_ROWS_PER_SM``,
+    so that its own rows run the claimed program, the claimed program
+    unrouted, ``ROUTES`` patched: the repeatable band on sm_100a, whose
+    strided programs run only in the fused band's step of
+    ``NODW_REP_STRIDED_ROWS_PER_SM`` since version 0.2.22) and its claimed
+    program (the strided ones, the repeatable band's strided programs of that
+    step among them, and the build of packed rows only unrouted, ``ROUTES``
     patched), the band's module forced through ``module_for_rows``
     (:func:`_forcing`), give the ``dx`` and ``dz`` bits of the BF16 call on
     the band's module at the host's grid (on the repeatable backward for the
@@ -1733,6 +1749,12 @@ def test_programs_without_the_weight_gradient_at_forced_grids(
     strided = band + loader.NODW + loader.STRIDED
     strided_packed = strided + loader.PACKED
     claimed = band + loader.NODW
+    # the repeatable band's strided programs, which since version 0.2.22 a
+    # call in the fused band runs past the band's strided cut where routed
+    # (``NODW_REP_STRIDED_ROWS_PER_SM``)
+    rep_strided = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
+    rep_strided_packed = rep_strided + loader.PACKED
+    cut = loader.NODW_STRIDED_ROWS_PER_SM[arch].get(band)
     T, H = 257, 48
     if program == "small":
         own = strided in routes or claimed in routes
@@ -1754,8 +1776,11 @@ def test_programs_without_the_weight_gradient_at_forced_grids(
     if program != "small":
         dx_d, dz_d, _ = backward(dy, x, z, w, EPS)
     if program == "claimed":
-        drop = (strided, strided_packed, NODW_SMALL)
+        drop = (strided, strided_packed, rep_strided, rep_strided_packed, NODW_SMALL)
         table = {r: name for r, name in routes.items() if r not in drop}
+        _patch_routes(monkeypatch, arch, table)
+    elif program == "strided" and claimed in routes and cut is None:
+        table = {r: name for r, name in routes.items() if r != claimed}
         _patch_routes(monkeypatch, arch, table)
     monkeypatch.setattr(pkg, "backward_ctas", lambda name, rows, sm_count: ctas)
     launches.clear()
@@ -7417,15 +7442,18 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
     rows from ``LONG_ROWS_PER_SM * SMs`` rows on (of a BF16 weight gradient
     also in the fused band, which holds the cut since version 0.2.20:
     ``PACKED_LONG_BANDS``) and a row fewer the module of the band there (of
-    an FP32 weight gradient the repeatable backward, of a BF16 one the fused
-    backward); forced through ``module_for_rows`` (:func:`_forcing`), the
+    an FP32 weight gradient the repeatable backward, on sm_107a since version
+    0.2.22 the fused backward, whose band holds the cut: :func:`_f32_role`;
+    of a BF16 one the fused backward); forced through ``module_for_rows``
+    (:func:`_forcing`), the
     long role gives the bits of the repeatable backward on the same packed
     inputs and grid, and so do the host's calls where the host runs the
     repeatable backward or its long role: ``dx``, ``dz``, the weight
     gradient, accumulated or not, and for a BF16 weight gradient
     ``compute_grad_weight=False`` (:func:`_rep_calls`; the programs without
     the weight gradient of the two, :func:`_rep_launches`); where the host
-    runs the fused backward (a BF16 weight gradient a row below the cut) a
+    runs the fused backward (a BF16 weight gradient a row below the cut, and
+    an FP32 one there on sm_107a) a
     second host call gives the same ``dx`` and ``dz`` bits and weight
     gradients of the same dtype and shape, finite (:func:`assert_dw_repeats`:
     they may vary).  The host's call without the weight gradient runs the
@@ -7439,14 +7467,18 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
     role = "bwd_f32" if dw_dtype == torch.float32 else "bwd_bf16"
     band = role + "_rep"
     rep, long = routes[band], routes[band + loader.LONG]
-    # a row below the cut: the repeatable backward of an FP32 weight gradient,
-    # the fused backward of a BF16 one (its bits need not be the repeatable
-    # backward's: its launches are checked, and its outputs against a second
-    # host call)
-    fewer = routes["bwd_bf16_fused"] if role == "bwd_bf16" else rep
+    # a row below the cut: the fused backward of a BF16 weight gradient, of an
+    # FP32 one the band of version 0.2.22 there (:func:`_f32_role`: the
+    # repeatable backward, on sm_107a the fused backward); a fused backward's
+    # bits need not be the repeatable backward's: its launches are checked,
+    # and its outputs against a second host call
     calls = 3 if dw_dtype == torch.bfloat16 else 2
     for sm_count in (loader.device_sm_count(device_index), *LONG_BIT_SM_COUNTS):
         start = LONG_ROWS_PER_SM[arch] * sm_count
+        if role == "bwd_bf16":
+            fewer = routes["bwd_bf16_fused"]
+        else:
+            fewer = routes[_f32_role(arch, start - 1, sm_count, True)]
         if shape.startswith("long"):
             rows = start + {"long-1": -1, "long": 0, "long+1": 1}[shape]
             x, z, w, dy = make(rows, 1, layout="flat", seed=46)
@@ -9141,7 +9173,10 @@ def test_pipelined_forward_gives_the_same_bits_on_both_grids(
     layout, role, launches, monkeypatch
 ):
     """The pipelined forward of this device (``pipe``: ``fwd_pipe`` or
-    ``fwd_pipe_packed``, in the bands of the table the call's rows run; or a
+    ``fwd_pipe_packed``, in the bands of the table the call's rows run, or,
+    where that table holds none of its bands, on a forced route at the rows
+    of its bands in every forward table of the architecture: since version
+    0.2.22 sm_107a's contiguous packed rows; or a
     role of ``NEW_PIPE_ROLES`` the device routes, on a forced route), at
     ``_pipe_grid_tokens`` of ``PIPE_GRID_HEADS`` heads, in
     each of ``PIPE_GRID_LAYOUTS``: with its cuts forced to whole waves and to
@@ -9169,6 +9204,12 @@ def test_pipelined_forward_gives_the_same_bits_on_both_grids(
         packed_table = loader.PACKED_LAYOUT_FORWARD_BANDS[packed_class]
         bands = packed_table.get(arch) or loader.FORWARD_BANDS[arch]
         tokens = _pipe_grid_tokens(arch, sms, tables=(bands,))
+        if not tokens:
+            # that table holds no band of it (since version 0.2.22 sm_107a's
+            # table of contiguous packed rows): on a forced route, at the rows
+            # of its bands in every forward table of the architecture
+            tokens = _pipe_grid_tokens(arch, sms)
+            _force_route(monkeypatch, role, routes[role])
     else:
         if role not in routes:
             pytest.skip(f"{arch} routes no {role} module")
