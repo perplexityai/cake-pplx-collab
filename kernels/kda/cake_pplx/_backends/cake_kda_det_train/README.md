@@ -762,6 +762,21 @@ context-parallel package's local plans do not take the band.
   at 1 head (all three GPUs) and 8152 + 40 x 1 at 2 heads (VR200) were slower
   too (backward up to 1.16).
 
+0.2.4 gives the short-pack serial band's packs the serial walk (0.2.3 ran them
+on the segmented route) and serves them under every arena option.  Against
+0.2.3:
+
+TODO(0.2.4 release A/B against 0.2.3 at 1c380f5f, to be filled from the
+measured run; no number here yet): the table `| GPU | packs whose plan changes
+| fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt
+step | workspace arena |` with one row each for B200 (`sm_100a`, 148 SMs),
+GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs), and its notes: CUDA
+and torch, rounds and timing processes, the noise of two identical arms, the
+packs whose plan does not change (time cells within the noise, no higher
+peak), the lean arenas (`tail_passes` 2 and 4) of the band's packs against
+0.2.3's, and the deterministic package's bits from run to run (3 runs) on the
+band's packs.
+
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
 first, computes the layout in its prologue and writes the chunk tables and the
