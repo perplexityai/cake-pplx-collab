@@ -602,6 +602,11 @@ SEQUENCES: dict[tuple[Any, ...], dict[str, Any]] = {
         "library": "cake_fmha_train_5f9dc314733948320c47",
         "records": ("bwd_pre", "bwd_main_causal", "bwd_post"),
     },
+    (128, True, False, "lpt"): {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "library": "cake_fmha_train_14850bfda4a0dfb57d47",
+        "records": ("bwd_pre", "bwd_main_causal_lpt", "bwd_post"),
+    },
     (64, False, False): {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "library": "cake_fmha_train_a69536754fc8eb40cf51",
