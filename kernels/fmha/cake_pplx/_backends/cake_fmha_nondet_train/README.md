@@ -43,6 +43,7 @@ dq, dk, dv = cake_fmha_nondet_train_backward(
 | 128 | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal` / `bwd_post` |
 | 64 | none | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64` / `bwd_post_hd64` |
 | 64 | causal | yes | yes | yes | `bwd_pre_hd64` / `bwd_main_hd64_causal` / `bwd_post_hd64` |
+| 128, longest-first main route | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_lpt` / `bwd_post` |
 | 128, pair route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta` / `bwd_post_pair` |
 | 128, pair route | causal | built, not routed | yes | yes | `bwd_pre` / `bwd_main_2cta_causal` / `bwd_post_pair` |
 | 128, FP32 dK / dV (`dkv_fp32=True`) | causal | yes | yes | yes | `bwd_pre` / `bwd_main_causal_dkvf32` / `bwd_post` |
@@ -114,7 +115,17 @@ twice as many queries as keys (`cake_jit.variant` reads that table before
 the pieces; the table below).  A call inside a piece read before `FUSED_REGION` takes the split
 route even where that region holds it; the other pieces route only the
 calls that `FUSED_REGION` does not hold.  Every other call takes the records
-of the first four rows.  On `sm_100a` the causal pair build ships and no call takes it.  The
+of the first four rows, except a causal head-dimension 128 call whose
+`(B * H, S)` lies in a piece of `MAIN_LPT_REGION[(arch, sms)]` in
+`cake_jit.py`, with `sms` the SM count of the device
+(`cake_jit.main_lpt_variant`, read after `cake_jit.variant`; the
+longest-first table below).  Such a call takes the variant
+`(128, True, False, "lpt")`, the records of the fifth row (the longest-first
+main route): the main record `bwd_main_causal_lpt` launches the CTAs of
+`bwd_main_causal` longest walk first, each over the same blocks in the same
+order, so `dk` and `dv` keep their bits and only the order of the `dq` adds
+changes.  A device with another SM count (B200, 148 SMs) has no
+entry: its calls keep `bwd_main_causal`.  On `sm_100a` the causal pair build ships and no call takes it.  The
 `build.json` minimum CUDA toolkit is 12.8 for every `sm_100a` library, 12.9
 for every `sm_103a` library and 13.5 for every `sm_107a` library; an older
 local toolkit raises `RuntimeError` when the library is built.
@@ -122,11 +133,12 @@ local toolkit raises `RuntimeError` when the library is built.
 A call with `dkv_fp32=True` returns `dk` and `dv` as FP32, unrounded, for a
 caller that adds the `dk` / `dv` of several calls (for example a
 context-parallel causal backward) and rounds the sum to BF16 once.  It needs
-the causal mask (`ValueError` otherwise).  It takes neither the one-launch
-route nor a host sequence: `cake_jit.variant` gives its variant (the 1-CTA
-route or the pair route, as above), and the stage launchers run the
-variant's preprocess and postprocess records with the main record's FP32
-build `DKV_F32_OF[main]` in `cake_jit.py` (the `dkv_fp32` rows above).  That
+the causal mask (`ValueError` otherwise).  It takes no one-launch route, no
+longest-first main route and no host sequence: `cake_jit.variant` gives its
+variant (the 1-CTA route or the pair route, as above), and the stage
+launchers run the variant's preprocess and postprocess records with the
+main record's FP32 build `DKV_F32_OF[main]` in `cake_jit.py` (the
+`dkv_fp32` rows above).  That
 build is the same kernel with the same arithmetic in the same order; it
 stores `dK` (times `softmax_scale`) and `dV` as FP32 `[B, Skv, H, D]` where
 the BF16 record rounds them, so the call stores twice the `dk` / `dv` bytes.
@@ -248,6 +260,25 @@ already took this split in the piece `(4, 65, 256, 16384, 16384, True)`; the oth
 route.  The FP32 partials of a call are `[B * 4, Skv, H, D]` each, as on every split call.  No call of the table is
 inside a piece of `FUSED_REGION`.
 
+The region of the longest-first main route (`MAIN_LPT_REGION`: per architecture and SM count one or more pieces
+`(least_bh, most_bh, least_s, most_s)`; the causal mask, head dimension 128, `Sq == Skv == S`; a call off the
+one-launch route that `cake_jit.variant` places on the 1-CTA route and that lies inside any piece takes the route, and
+a call on another route keeps it):
+
+| architecture | SMs | pieces |
+|---|---|---|
+| `sm_100a` | 152 | `(6, 16, 4224, 6784)`: `6 <= B * H <= 16`, `4224 <= S <= 6784`; `(6, 32, 4224, 4224)`: `6 <= B * H <= 32`, `S == 4224`; `(6, 6, 4224, 12416)`: `B * H == 6`, `4224 <= S <= 12416`; `(6, 12, 8320, 12416)`: `6 <= B * H <= 12`, `8320 <= S <= 12416`; `(8, 16, 2944, 6784)`: `8 <= B * H <= 16`, `2944 <= S <= 6784`; `(8, 32, 2944, 4224)`: `8 <= B * H <= 32`, `2944 <= S <= 4224`; `(12, 16, 2048, 6784)`: `12 <= B * H <= 16`, `2048 <= S <= 6784`; `(12, 32, 2048, 4224)`: `12 <= B * H <= 32`, `2048 <= S <= 4224`; `(12, 48, 2048, 2176)`: `12 <= B * H <= 48`, `2048 <= S <= 2176` |
+| `sm_103a` | 152 | `(6, 32, 4224, 6784)`: `6 <= B * H <= 32`, `4224 <= S <= 6784`; `(6, 6, 4224, 12416)`: `B * H == 6`, `4224 <= S <= 12416`; `(6, 16, 8320, 12416)`: `6 <= B * H <= 16`, `8320 <= S <= 12416`; `(6, 24, 8320, 8320)`: `6 <= B * H <= 24`, `S == 8320`; `(8, 32, 2944, 6784)`: `8 <= B * H <= 32`, `2944 <= S <= 6784`; `(8, 48, 2944, 3200)`: `8 <= B * H <= 48`, `2944 <= S <= 3200`; `(12, 32, 2048, 6784)`: `12 <= B * H <= 32`, `2048 <= S <= 6784`; `(12, 48, 2048, 3200)`: `12 <= B * H <= 48`, `2048 <= S <= 3200`; `(12, 64, 2048, 2048)`: `12 <= B * H <= 64`, `S == 2048`; `(24, 24, 2048, 8320)`: `B * H == 24`, `2048 <= S <= 8320`; `(24, 32, 2048, 7680)`: `24 <= B * H <= 32`, `2048 <= S <= 7680` |
+| `sm_107a` | 212 | `(6, 32, 6272, 12416)`: `6 <= B * H <= 32`, `6272 <= S <= 12416`; `(8, 32, 4224, 12416)`: `8 <= B * H <= 32`, `4224 <= S <= 12416`; `(8, 48, 4224, 4224)`: `8 <= B * H <= 48`, `S == 4224`; `(12, 64, 2944, 3200)`: `12 <= B * H <= 64`, `2944 <= S <= 3200`; `(16, 64, 2048, 3200)`: `16 <= B * H <= 64`, `2048 <= S <= 3200`; `(24, 24, 2048, 12416)`: `B * H == 24`, `2048 <= S <= 12416` |
+
+Each piece is a box of the measured lattice (`B * H` 6, 8, 12, 16, 24, 32, 48, 64 and 128; `S` from 2048 to 12416)
+whose every measured 1-CTA call was faster with `bwd_main_causal_lpt` than with `bwd_main_causal` beyond the
+identical-kernel controls' band in every counted round (per call and per kernel, two environments, two replicate runs
+on two nodes), on GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs); calls
+between lattice values inside a piece take the route of its corners.  No piece holds a measured call that was not
+faster.  The pieces may overlap, and their order does not change the route.  A device with another SM count (B200, 148
+SMs) has no entry.
+
 ## Kernels
 
 A backward call on the one-launch or the one-key-block route launches one
@@ -258,6 +289,7 @@ torch stream of the operands' device:
 |---|---|
 | `bwd_pre` | one CTA per 128 query rows of one (head, batch): `dPsum = rowsum(out * dout)` and `LSE_log2 = lse * log2(e)` (FP32 `[B*H, Sq]`), and the FP32 dQ accumulator cleared |
 | `bwd_main` | one CTA per 128 keys of one (head, batch), walking the query blocks in ascending order (with the causal mask, from the diagonal block on): S, P, dP and dS per query block, dK and dV accumulated in FP32 in tensor memory and stored once as BF16 (as unrounded FP32 in the FP32 dK / dV builds of `DKV_F32_OF`), the dQ tiles added into the FP32 accumulator by bulk reductions |
+| `bwd_main`, longest-first main route | the causal kernel above on the same grid, its key blocks dealt out longest walk first: the CTA of linear index `i` (`x + (Skv / 128) * (y + H * z)`) takes key block `i / (B * H)` of head `j % H` and batch `j / H`, `j = i % (B * H)`, so the first `B * H` CTAs take the first key block of every (head, batch), whose walk is the longest; each CTA does the same work over the same query blocks in the same order |
 | `bwd_main`, pair route | one cluster of two CTAs per 256 keys of one (head, batch), each CTA owning 128 keys: the same work as above with the MMAs issued for the pair, the peer's dS of the CTA's 64 query rows copied in through distributed shared memory for the dQ product; the dQ tiles added in the pair-row order (each CTA adds its 64 rows of a 128-row tile as one block) |
 | `bwd_post` | one CTA per 128 query rows of one (head, batch): `dq = bf16(acc * softmax_scale)` in the layout of `q` |
 | `bwd_post`, pair route | the same, reading the accumulator in the pair-row order |

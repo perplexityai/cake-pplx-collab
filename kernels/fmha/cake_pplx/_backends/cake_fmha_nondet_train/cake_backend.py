@@ -82,7 +82,7 @@ route's main stage writes S unscaled FP32 dK / dV partials
 and its postprocess also folds them, in their order, into dk and dv.  Its
 records launch only through the variant's host sequence.  A call inside a
 piece read before ``cake_jit.FUSED_REGION`` takes the split route even where
-that region holds it.  A causal call on the 1-CTA route with ``Sq == Skv``
+that region holds it.  A causal head-dimension 128 call on the 1-CTA route
 whose ``(B * H, Sq)`` lies in a piece of ``cake_jit.MAIN_LPT_REGION`` for its
 architecture and SM count takes the variant ``(128, True, False, "lpt")``
 (:func:`.cake_jit.main_lpt_variant`): its main record is
@@ -105,9 +105,10 @@ block's ``dk`` and ``dv`` to the partials of other ranks) and rounds the sum
 to BF16 once.  It needs ``causal=True`` (``ValueError`` otherwise): only the
 causal main kernels have an FP32 dK / dV build.  Such a call takes neither
 the one-launch route nor a host sequence.  It runs the three records of its
-``RECORD_OF`` variant (:func:`.cake_jit.variant`) through the stage
-launchers, with the main record's FP32 build ``cake_jit.DKV_F32_OF[main]``
-in place of the main record and the workspace above.  ``dq`` is BF16;
+``RECORD_OF`` variant (:func:`.cake_jit.variant`; never the longest-first
+variant) through the stage launchers, with the main record's FP32 build
+``cake_jit.DKV_F32_OF[main]`` in place of the main record and the workspace
+above.  ``dq`` is BF16;
 ``dk`` and ``dv`` are FP32 ``[B, Skv, H, D]``, unrounded (the same
 gradients as the BF16 path's), which doubles their store bytes.
 
@@ -115,8 +116,8 @@ Every launch is a plain stream-ordered launch: nothing cooperative, no PDL, no
 co-residency requirement beyond the clusters of two CTAs of the pair route's
 main kernel, which the launch itself schedules together.  Nothing here
 reads an environment variable, reads device memory or synchronizes; grids and
-buffer sizes come from tensor shapes, and the one-key-block route from them
-and the device's SM count.
+buffer sizes come from tensor shapes, and the one-key-block and the
+longest-first main routes from them and the device's SM count.
 
 This is the non-deterministic package of its family (the deterministic package
 is :mod:`cake_pplx.cake_fmha_det_train`): on the three-kernel routes the dQ tiles of the key
@@ -217,7 +218,8 @@ def device_arch(device_index: int) -> str:
 
 @functools.cache
 def device_sms(device_index: int) -> int:
-    """The SM count of one CUDA device (the rule of :func:`.cake_jit.direct_record`); cached per device index."""
+    """The SM count of one CUDA device (read by :func:`.cake_jit.direct_record` and :func:`.cake_jit.main_lpt_variant`);
+    cached per device index."""
     return int(torch.cuda.get_device_properties(device_index).multi_processor_count)
 
 
@@ -1035,7 +1037,7 @@ def cake_fmha_nondet_train_backward(
         )
         return dq, dk, dv
     variant = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
-    # The causal 1-CTA route launches its main kernel longest walk first inside MAIN_LPT_REGION.
+    # The causal 1-CTA route of head dimension 128 launches its main kernel longest walk first inside MAIN_LPT_REGION.
     variant = cake_jit.main_lpt_variant(variant, arch, B, H, Sq, Skv, device_sms(device.index))
     pre, main, post = cake_jit.RECORD_OF[variant]
     _alert_nondeterministic(_ENTRY)

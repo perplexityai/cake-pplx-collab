@@ -30,13 +30,18 @@ and `sm_103a`), also splits the pair route's main kernel along the queries into 
 the shapes where it is faster on the architecture (few heads, 4096 to 16384 queries, on `sm_100a`, `sm_103a` and
 `sm_107a`), and on `sm_107a` three listed calls of 16384 or 32768 queries without the mask take the split route in
 any batch split of their heads, with one batch or more; the postprocess adds the ranges' FP32 `dk` / `dv` partials in
-one fixed order. `dq` may differ in its last bits run to run on the `nondet` module's three-kernel routes, and that
-module stays non-deterministic on every route.
+one fixed order. In the `nondet` module, a causal head-dimension 128 call on the 1-CTA route whose `B * H` and length
+lie in the measured region of its architecture and SM count runs the main kernel's longest-first build: the same CTAs,
+with the key blocks of the longest causal walks launched first, so `dk` and `dv` keep their bits. The region covers
+GB200 and GB300 (152 SMs) and VR200 (212 SMs); B200 (148 SMs) keep the plain build. `dq` may differ in its
+last bits run to run on the `nondet` module's three-kernel routes, and that module stays non-deterministic on every
+route.
 
 The two single-rank modules take the opt-in keyword `dkv_fp32=True` for causal calls: `dk` and `dv` come back as FP32,
 unrounded, for a caller that adds the `dk` / `dv` of several calls (for example a context-parallel causal backward) and
 rounds the sum to BF16 once. Such a call runs the three kernels of its causal route with the FP32 `dK` / `dV` build of
-the main kernel, never the one-launch kernel. `dkv_fp32=True` without `causal=True` is a `ValueError`.
+the main kernel, never the one-launch kernel or the `nondet` module's longest-first build. `dkv_fp32=True` without
+`causal=True` is a `ValueError`.
 
 The KCP modules split the sequence over the ranks of a `torch.distributed` group (contiguous or zigzag layout, causal
 or not). With `split="keys"` (the default) they all-gather the keys and values in pieces, run the caller's forward
