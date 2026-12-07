@@ -31,8 +31,10 @@ slower than 0.2.1 keep theirs), the release bands of the 1-CTA main kernel by va
 sections (``det_sections``), the workspace sizes, the stage launchers' positional launch of every record (the FFI
 arguments and grid), the build manifest, and no environment read.
 The planes route without a device: its records (the PDL postprocess records among them) and variants, its rule
-(``planes_variant`` over the boxes of ``DD_S_REGION``, read first, then ``planes_split`` over ``DD_REGION``,
-``DD_CTAS`` and the workspace cap) on a grid of calls and on every listed call; the pieces of ``DD_REGION`` without
+(``planes_variant`` over the sizes of ``DD_WIDE``, read first, then the boxes of ``DD_S_REGION``, then
+``planes_split`` over ``DD_REGION``, ``DD_CTAS`` and the workspace cap) on a grid of calls and on every listed call;
+the sizes of ``DD_WIDE`` above the workspace cap on ``sm_107a`` in every batch split of their heads, the calls next to
+them and the workspace their backward passes when an allocation fails; the pieces of ``DD_REGION`` without
 the boxes on the calls measured on GB200, GB300 and VR200, next to the bounds of the region of each architecture and
 at the CTA caps of ``DD_CTAS`` (on ``sm_103a`` also the calls whose S its second cap changes, and their neighbours);
 the boxes on the calls of the q_split measurement (the S measured fastest, or the route of 0.2.1 kept), on calls
@@ -51,7 +53,8 @@ CUDA-graph replay, under ``torch.use_deterministic_algorithms(True)``, with the 
 with one caller-owned turn workspace reused (it reads 0 after every call), and while another stream keeps the GPU
 busy; calls with more (head, batch) pairs or key blocks than SMs finish within a process timeout.  Each of the five
 planes variants, forced on small calls (one key pair, query ranges of unequal lengths, two batches of three heads,
-one query tile), and the shipped planes route of small calls measured on GB200, GB300 and VR200: the naive BF16 tier
+one query tile), and the shipped planes route of small calls measured on GB200, GB300 and VR200 and of one size of
+``DD_WIDE`` (1 GiB of planes) on VR200: the naive BF16 tier
 and the same bits over twenty calls; on a side stream, in a CUDA-graph replay, under
 ``torch.use_deterministic_algorithms(True)`` and through ``run_with_workspace`` on a poisoned workspace whose arrival
 words read the pair count after every call, the bits of ``run``.
@@ -601,6 +604,7 @@ SM107A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
     (5, 77, 128, 128, 64, True, "fused"),
     (5, 103, 128, 128, 64, True, "fused"),
     (6, 88, 128, 128, 64, True, "fused"),
+    # Since 0.2.4 this call takes the planes route of DD_WIDE, which the backward reads before these routes.
     (1, 2, 16384, 16384, 128, False, "pair"),
     (1, 14, 4096, 4096, 128, False, "pair"),
     (1, 24, 2304, 2304, 128, False, "pair"),
@@ -1844,6 +1848,17 @@ SHIPPED_DD_EXCLUDED = {
         (8, 4096, 1792),
     ),
 }
+# The sizes ``(B * H, Sq, Skv)`` that take the planes variant of their q_split S although their dq_part needs more than
+# ``DD_WORKSPACE_CAP``: ``DD_WIDE`` must be these.
+SHIPPED_DD_WIDE = {
+    "sm_100a": None,
+    "sm_103a": None,
+    "sm_107a": {
+        (8, 32768, 2048): 4,
+        (4, 16384, 8192): 2,
+        (2, 16384, 16384): 2,
+    },
+}
 
 # Calls measured on GB300 (sm_103a) that take the planes route, and the q_split S and fold slice width W the route
 # gives each: (B, H, Sq, Skv, S, W).
@@ -2938,13 +2953,18 @@ PLANES_SPLIT_EDGES: tuple[tuple[str, int, int, int, int, int], ...] = (
 
 def _planes_rule(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> tuple | None:
     """The planes variant of a call by the route's rule, spelled here on its own over the shipped tables, or None: the
-    S of the box that holds the call (two boxes that hold it have the same S), else inside a piece, for a call not
-    excluded, the S of the CTA caps."""
+    S of a size of ``DD_WIDE`` whatever its dq_part, else up to 512 MiB of dq_part the S of the box that holds the
+    call (two boxes that hold it have the same S), else inside a piece, for a call not excluded, the S of the CTA
+    caps."""
     planes = 2 * B * H * Sq * Skv  # the bytes of dq_part
     pieces = SHIPPED_DD_REGION[arch]
-    if D != 128 or causal or Sq % 128 or Skv % 256 or planes > 512 * 2**20:
+    if D != 128 or causal or Sq % 128 or Skv % 256:
         return None
     width = 16 if Sq == 128 else 32
+    if (B * H, Sq, Skv) in (SHIPPED_DD_WIDE[arch] or {}):
+        return (128, False, True, "planes", SHIPPED_DD_WIDE[arch][(B * H, Sq, Skv)], width)
+    if planes > 512 * 2**20:
+        return None
     boxes = {
         s for s, a, b, c, d, e, f in SHIPPED_DD_S_REGION[arch] if a <= B * H <= b and c <= Sq <= d and e <= Skv <= f
     }
@@ -2962,11 +2982,12 @@ def _planes_rule(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
 
 @pytest.mark.cpu_only
 def test_the_planes_rule() -> None:
-    """``DD_S_REGION``, ``DD_EXCLUDED``, ``DD_REGION`` and ``DD_CTAS`` are the shipped tables, ``DD_WORKSPACE_CAP`` is
-    512 MiB and ``DD_SMALL`` 64 MiB, and ``planes_variant`` follows the route's rule (``_planes_rule``) on a grid of
-    calls on both sides of every bound, on each architecture, at both head dimensions and masks, and on every call of
-    the planes lists of each architecture.  Each variant it gives is a key of ``RECORD_OF``; each architecture routes
-    calls, and the grid takes all five variants on each."""
+    """``DD_WIDE``, ``DD_S_REGION``, ``DD_EXCLUDED``, ``DD_REGION`` and ``DD_CTAS`` are the shipped tables,
+    ``DD_WORKSPACE_CAP`` is 512 MiB and ``DD_SMALL`` 64 MiB, and ``planes_variant`` follows the route's rule
+    (``_planes_rule``) on a grid of calls on both sides of every bound, on each architecture, at both head dimensions
+    and masks, and on every call of the planes lists of each architecture.  Each variant it gives is a key of
+    ``RECORD_OF``; each architecture routes calls, and the grid takes all five variants on each."""
+    assert cake_jit.DD_WIDE == SHIPPED_DD_WIDE
     assert cake_jit.DD_S_REGION == SHIPPED_DD_S_REGION and cake_jit.DD_EXCLUDED == SHIPPED_DD_EXCLUDED
     assert cake_jit.DD_REGION == SHIPPED_DD_REGION and cake_jit.DD_CTAS == SHIPPED_DD_CTAS
     assert cake_jit.DD_WORKSPACE_CAP == 2**29 and cake_jit.DD_SMALL == 64 * 2**20
@@ -3845,7 +3866,8 @@ S_KEEP_PLANES: dict[str, tuple[tuple[int, int, int, int, int, int], ...]] = {
     ),
 }
 # The calls on another route, each with its route of 0.2.1: the one-launch record ``fused_record`` gives it, or None
-# (the route of ``variant``): (B, H, Sq, Skv, record).
+# (the route of ``variant``): (B, H, Sq, Skv, record).  Two calls of that measurement on ``sm_107a``,
+# (1, 4, 16384, 8192) and (1, 2, 16384, 16384), take the planes route of ``DD_WIDE`` since 0.2.4 (``WIDE_CALLS``).
 S_KEEP_OTHER: dict[str, tuple[tuple[int, int, int, int, str | None], ...]] = {
     "sm_100a": (
         (1, 5, 4096, 4096, None),  # measured: no S faster
@@ -3903,13 +3925,11 @@ S_KEEP_OTHER: dict[str, tuple[tuple[int, int, int, int, str | None], ...]] = {
         (1, 7, 4096, 8192, None),  # measured: no S faster
         (1, 6, 8192, 8192, None),  # measured: no S faster
         (1, 6, 4096, 12288, None),  # measured: no S faster
-        (1, 4, 16384, 8192, None),  # measured: no S faster
         (1, 4, 8192, 12288, None),  # measured: no S faster
         (1, 9, 4096, 8192, None),  # measured: no S faster
         (1, 8, 8192, 8192, None),  # measured: no S faster
         (1, 8, 4096, 12288, None),  # measured: no S faster
         (1, 5, 2048, 3072, "bwd_fused"),  # measured: no S faster
-        (1, 2, 16384, 16384, None),  # measured: no S faster
         (1, 3, 8192, 16384, None),  # measured: no S faster
         (1, 3, 16384, 8192, None),  # measured: no S faster
         (1, 2, 16384, 12288, "bwd_fused"),  # measured: no S faster
@@ -4418,6 +4438,97 @@ def test_the_planes_workspace_the_backward_allocates(variant, monkeypatch) -> No
     monkeypatch.setattr(cake_backend, "_sequence", lambda key, arch: None)
     with pytest.raises(RuntimeError, match="host sequence"):
         _meta_backward(monkeypatch, "sm_103a", B, H, Sq, Skv)
+
+
+# The sizes of ``DD_WIDE``, measured on VR200 (``sm_107a``) as one batch of ``B * H`` heads: each was faster at its S
+# than on its route of 0.2.2 (the pair route) in every paired round, with CUDA graphs and eager, and not slower than
+# the fastest cuDNN plan in any round, and takes the planes variant of that S although its dq_part, 1 GiB, is above
+# ``DD_WORKSPACE_CAP``: (B, H, Sq, Skv, S, W).
+WIDE_CALLS: tuple[tuple[int, int, int, int, int, int], ...] = (
+    (1, 8, 32768, 2048, 4, 32),
+    (1, 4, 16384, 8192, 2, 32),
+    (1, 2, 16384, 16384, 2, 32),
+)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_wide_calls_take_the_planes_route_above_the_cap(arch, monkeypatch) -> None:
+    """``DD_WIDE`` holds exactly the sizes ``(B * H, Sq, Skv)`` of ``WIDE_CALLS``, on ``sm_107a`` only.  There each call
+    of such a size, as one batch of ``B * H`` heads, as ``B * H`` batches of one head and in every other batch split of
+    its heads, takes the planes variant of its S, its dq_part 1 GiB above ``DD_WORKSPACE_CAP``; at head dimension 64
+    or with the mask it takes no planes route.  On ``sm_100a`` and ``sm_103a`` these calls take no planes route.  With
+    ``DD_WIDE`` None on every architecture these calls take no planes route (their route of 0.2.2), and no other call
+    changes its planes route: the calls next to them (one head, one query tile or one key pair more or less, as one
+    batch and as batches of one head), the calls of the planes lists and of the q_split measurement."""
+    assert cake_jit.DD_WIDE == SHIPPED_DD_WIDE
+    listed = {(each, *size): split for each, sizes in cake_jit.DD_WIDE.items() for size, split in (sizes or {}).items()}
+    assert listed == {("sm_107a", B * H, Sq, Skv): split for B, H, Sq, Skv, split, _ in WIDE_CALLS}, listed
+    wide, calls = {}, set()
+    for B, H, Sq, Skv, split, width in WIDE_CALLS:
+        count = B * H
+        assert 2 * count * Sq * Skv == 2**30 > cake_jit.DD_WORKSPACE_CAP, (count, Sq, Skv)
+        forms = [(b, count // b) for b in range(1, count + 1) if count % b == 0]
+        assert (1, count) in forms and (count, 1) in forms, forms
+        for b, h in forms:
+            got = cake_jit.planes_variant(arch, b, h, Sq, Skv, 128, False)
+            want = (128, False, True, "planes", split, width) if arch == "sm_107a" else None
+            assert got == want, (arch, b, h, Sq, Skv, got)
+            assert cake_jit.planes_variant(arch, b, h, Sq, Skv, 64, False) is None, (arch, b, h, Sq, Skv)
+            assert cake_jit.planes_variant(arch, b, h, Sq, Skv, 128, True) is None, (arch, b, h, Sq, Skv)
+            if arch == "sm_107a":
+                wide[(arch, b, h, Sq, Skv)] = want
+            calls.add((arch, b, h, Sq, Skv))
+        for dh, dq, dk in ((-1, 0, 0), (1, 0, 0), (0, -128, 0), (0, 128, 0), (0, 0, -256), (0, 0, 256)):
+            calls.add((arch, 1, count + dh, Sq + dq, Skv + dk))
+            calls.add((arch, count + dh, 1, Sq + dq, Skv + dk))
+    planes, edges, not_planes = PLANES_CALLS[arch]
+    calls |= {(arch, B, H, Sq, Skv) for B, H, Sq, Skv, *_ in planes + edges + S_FASTER[arch] + S_KEEP_PLANES[arch]}
+    calls |= {(arch, B, H, Sq, Skv) for B, H, Sq, Skv, *_ in not_planes + S_KEEP_OTHER[arch]}
+    shipped = {call: cake_jit.planes_variant(*call, 128, False) for call in calls}
+    for each in ARCHES:
+        monkeypatch.setitem(cake_jit.DD_WIDE, each, None)
+    changed = {call: got for call, got in shipped.items() if cake_jit.planes_variant(*call, 128, False) != got}
+    assert changed == wide, changed
+    for call in wide:
+        assert cake_jit.planes_variant(*call, 128, False) is None, call
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(("B", "H", "Sq", "Skv", "split", "width"), WIDE_CALLS)
+def test_the_wide_calls_take_no_other_route_when_an_allocation_fails(B, H, Sq, Skv, split, width, monkeypatch) -> None:
+    """On ``sm_107a`` the backward of each call of ``WIDE_CALLS`` looks up the host sequence of its planes variant only
+    and, when ``run`` returns False (no environment allocator) or raises ``MemoryError``, calls ``run_with_workspace``
+    once with the planes workspace of its S: 1 GiB of ``dq_part`` and the dK and dV partials ``[B * S, Skv, H, D]``.
+    It never reads ``fused_record``, the SM count or another route: the route does not depend on free memory."""
+    key = (128, False, True, "planes", split, width)
+    read = []
+    monkeypatch.setattr(cake_jit, "fused_record", lambda *args: read.append(("fused_record", args)))
+    monkeypatch.setattr(cake_jit, "variant", lambda *args, **kwargs: read.append(("variant", args)))
+    monkeypatch.setattr(cake_backend, "device_sms", lambda index: read.append(("device_sms", index)))
+
+    def out_of_memory(*args):
+        raise MemoryError
+
+    for run in (lambda *args: False, out_of_memory):
+        looked, calls = [], []
+
+        def sequence(variant, target, run=run, looked=looked, calls=calls):
+            looked.append((variant, target))
+            return None, run, lambda *args: calls.append(args)
+
+        monkeypatch.setattr(cake_backend, "_sequence", sequence)
+        dq, dk, dv = _meta_backward(monkeypatch, "sm_107a", B, H, Sq, Skv)
+        assert looked == [(key, "sm_107a")] and len(calls) == 1, (looked, len(calls))
+        workspace = calls[0][9:-2]
+        assert calls[0][6] is dq and calls[0][7] is dk and calls[0][8] is dv
+        assert [(tuple(t.shape), t.dtype) for t in workspace[2:]] == [
+            ((Skv // 256, B * H * Sq * 128), torch.float32),
+            ((16 * B * H * (Sq // 128),), torch.int32),
+            *[((B * split, Skv, H, 128), torch.float32)] * (2 if split > 1 else 0),
+        ], workspace
+        assert workspace[2].numel() * 4 == 2**30
+    assert read == [], read
 
 
 # The causal calls of the ``dkv_fp32`` route tests (``Sq == Skv == S``): one head pair of 256 queries and keys; 40,
@@ -5261,7 +5372,8 @@ PLANES_CASES = (
 # Calls on the shipped planes route (``planes_variant`` unpatched), measured on GB200 (``sm_100a``), GB300 (``sm_103a``)
 # and VR200 (``sm_107a``), small enough for the suite, and the q_split S and fold slice width W the route gives each
 # on the architecture of its measurement: (arch, case, S, W).  Per architecture they include the smallest call of the
-# q_split measurement that takes each S of its boxes of ``DD_S_REGION``.  On another architecture a call takes the
+# q_split measurement that takes each S of its boxes of ``DD_S_REGION``, and on ``sm_107a`` the size of ``DD_WIDE``
+# with the smallest operands (1 GiB of dq_part, above ``DD_WORKSPACE_CAP``).  On another architecture a call takes the
 # planes variant of that architecture's tables, or its test skips.
 SHIPPED_PLANES = (
     ("sm_100a", Case(1, 1, 128, 4096), 1, 16),
@@ -5283,6 +5395,7 @@ SHIPPED_PLANES = (
     ("sm_107a", Case(1, 1, 1024, 1792), 2, 32),  # a box of DD_S_REGION
     ("sm_107a", Case(1, 1, 2048, 512), 4, 32),  # a box of DD_S_REGION
     ("sm_107a", Case(1, 1, 4096, 512), 8, 32),  # a box of DD_S_REGION
+    ("sm_107a", Case(1, 2, 16384, 16384), 2, 32),  # a size of DD_WIDE
 )
 PLANES_PARAMS = [
     pytest.param(split, width, case, None, id=f"planes-S{split}-W{width}-{case.id}")

@@ -22,8 +22,10 @@ tiles of a head's key blocks in the order of the key blocks. In the `nondet` mod
 mask, with no more keys than queries and at least half as many (at least a quarter as many in one piece on `sm_100a`
 and `sm_103a`), also splits the pair route's main kernel along the queries into 2 or 4 ranges (the split route) for
 the shapes where it is faster on the architecture (few heads, 4096 to 16384 queries, on `sm_100a`, `sm_103a` and
-`sm_107a`); the postprocess adds the ranges' FP32 `dk` / `dv` partials in one fixed order. `dq` may differ in its last
-bits run to run on the `nondet` module's three-kernel routes, and that module stays non-deterministic on every route.
+`sm_107a`), and on `sm_107a` three listed calls of 16384 or 32768 queries without the mask take the split route in
+any batch split of their heads, with one batch or more; the postprocess adds the ranges' FP32 `dk` / `dv` partials in
+one fixed order. `dq` may differ in its last bits run to run on the `nondet` module's three-kernel routes, and that
+module stays non-deterministic on every route.
 
 The two single-rank modules take the opt-in keyword `dkv_fp32=True` for causal calls: `dk` and `dv` come back as FP32,
 unrounded, for a caller that adds the `dk` / `dv` of several calls (for example a context-parallel causal backward) and

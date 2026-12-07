@@ -162,13 +162,14 @@ never shares one between two calls in flight at once.
 ## Planes route
 
 A head-dimension 128 call without the mask, with a key length that is a
-multiple of 256, takes the planes route when `cake_jit.planes_variant` places
-`(B * H, Sq, Skv)` inside a box of `DD_S_REGION[arch]` or a piece of
-`DD_REGION[arch]` and its dQ planes fit `DD_WORKSPACE_CAP` (below); the boxes
-are read first.  A call whose `(B * H, Sq, Skv)` is in `DD_EXCLUDED[arch]`
-takes the route of `cake_jit.fused_record` instead (its longest-walk-first
-record, measured faster there).  The boxes and pieces are measured on GB200
-(`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`).  The variant
+multiple of 256, takes the planes route when `cake_jit.planes_variant` finds
+`(B * H, Sq, Skv)` in `DD_WIDE[arch]` (below), or places it inside a box of
+`DD_S_REGION[arch]` or a piece of `DD_REGION[arch]` and its dQ planes fit
+`DD_WORKSPACE_CAP` (below); `DD_WIDE` is read first, then the boxes.  A call
+whose `(B * H, Sq, Skv)` is in `DD_EXCLUDED[arch]` takes the route of
+`cake_jit.fused_record` instead (its longest-walk-first record, measured
+faster there).  The boxes and pieces are measured on GB200 (`sm_100a`), GB300
+(`sm_103a`) and VR200 (`sm_107a`), the calls of `DD_WIDE` on VR200.  The variant
 `(128, False, True, "planes", S, W)` runs three kernels through its host
 sequence only (no stage launcher):
 
@@ -178,8 +179,9 @@ sequence only (no stage launcher):
 | `bwd_main_2cta_dqplanes[_qsplit<S>]` | one cluster of two CTAs per 256 keys and per query range (the query tiles walked in S ranges): each CTA pair stores its FP32 dQ partial of a query tile once into its own plane of `dq_part` and counts it in the tile's arrival words; dK and dV as on the pair route, or for S > 1 FP32 partials per range in `dk_part` and `dv_part` |
 | `bwd_post_dqplanes`, `_slice16`, `_qsplit<S>` | a 1-D grid of fold slices of W columns: waits until a tile's words reach the pair count `Np = Skv / 256`, writes `dq = bf16(softmax_scale * ((P_0 + P_1) + ... + P_{Np-1}))`, the planes added in pair order, and leaves the words at the pair count; for S > 1 it also folds the dK and dV partials in range order |
 
-`q_split` S (1, 2, 4 or 8: inside a box of `DD_S_REGION[arch]` the box's S,
-measured fastest at its measured calls; else `cake_jit.planes_split`) and the
+`q_split` S (1, 2, 4 or 8: for a call of `DD_WIDE[arch]` its listed S; inside
+a box of `DD_S_REGION[arch]` the box's S, measured fastest at its measured
+calls; else `cake_jit.planes_split`) and the
 slice width W (16 columns for one query tile, 32 otherwise) come from the
 shape and the architecture only, never from the SM count.  Each dQ element is
 one sum in one order, read only after all its planes are stored, so the bits
@@ -203,12 +205,29 @@ backend and passed to `run_with_workspace`.  No buffer needs clearing:
 | `dq_arrive` | int32 | `64 * B * H * Sq / 128` |
 
 `DD_WORKSPACE_CAP` in `cake_jit.py` is 512 MiB (`2**29` bytes): a call whose
-`dq_part` would need more takes another route.  The planes are the price of a
+`dq_part` would need more takes another route, but the calls of `DD_WIDE`
+(below).  The planes are the price of a
 dQ without ordered adds: the deterministic SDPA backward of cuDNN frontend
 1.33.0 (its split-2 plan) needs a workspace of 16,842,992 bytes at `B = 1`,
 `H = 1`, `Sq = 16384`, `Skv = 8192`,
 where the planes route takes 256 MiB of planes, 16 MiB of dK and dV partials
 (`q_split` 2), 128 KiB of row statistics and 8 KiB of arrival words.
+
+`DD_WIDE[arch]` maps a call `(B * H, Sq, Skv)` to its `q_split` S: the call
+takes the planes route at that S although its `dq_part` is above
+`DD_WORKSPACE_CAP`.  It lists three `sm_107a` calls, measured on VR200, each
+faster at its S than on its route of 0.2.2 in every paired round and not
+slower than the fastest cuDNN plan in any round, with CUDA graphs and eager:
+
+| `(B * H, Sq, Skv)` | S | `dq_part` | `dk_part` + `dv_part` | Workspace per call (measured on VR200) | Route of 0.2.2 (measured) |
+|---|---|---|---|---|---|
+| `(8, 32768, 2048)` | 4 | 1 GiB | 64 MiB | 1090 MiB | pair route, 130 MiB |
+| `(4, 16384, 8192)` | 2 | 1 GiB | 64 MiB | 1089 MiB | pair route, 33 MiB |
+| `(2, 16384, 16384)` | 2 | 1 GiB | 64 MiB | 1088 MiB | pair route, 16 MiB |
+
+A call of such a size takes it in any batch split of its heads.  The route of
+a call never depends on free memory: a call whose workspace cannot be
+allocated raises `torch.OutOfMemoryError` and takes no other route.
 
 A `dq_arrive` buffer belongs to one call in flight: the preprocess clears it
 and the postprocess leaves every word at the pair count, so a caller of

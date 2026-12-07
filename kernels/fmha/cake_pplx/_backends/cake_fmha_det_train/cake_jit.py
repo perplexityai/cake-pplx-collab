@@ -97,9 +97,10 @@ of its 1-CTA route.  No ``RECORD_OF`` variant and no host sequence names a
 ``bwd_fused`` record.
 
 The planes route (head dimension 128, no mask, a key length that is a
-multiple of 256): :func:`planes_variant` gives a call inside a box of
-``DD_S_REGION`` or a piece of ``DD_REGION`` for its architecture the variant
-``(128, False, True, "planes", S, W)``, and the backend reads it before
+multiple of 256): :func:`planes_variant` gives a call of ``DD_WIDE``, or a
+call inside a box of ``DD_S_REGION`` or a piece of ``DD_REGION``, for its
+architecture the variant ``(128, False, True, "planes", S, W)``, and the
+backend reads it before
 :func:`fused_record`; a call whose ``(B * H, Sq, Skv)`` is in ``DD_EXCLUDED``
 takes the route of :func:`fused_record` instead.  It
 runs three launches.  ``bwd_pre_dqplanes`` makes ``LSE * log2(e)`` and
@@ -122,18 +123,22 @@ tiles on the SMs the main kernel leaves idle, which changes the time only.
 Each dQ element is one sum in one order, read only after all its planes are
 stored, so dq, dk and dv are bitwise identical run to run.  The workspace of
 a call: ``dq_part`` (FP32, ``2 * B * H * Sq * Skv`` bytes, at most
-``DD_WORKSPACE_CAP``: a call with more takes another route), ``dq_arrive``
+``DD_WORKSPACE_CAP``, 512 MiB: a call with more takes another route, but the
+three ``sm_107a`` calls of ``DD_WIDE``, whose planes need 1 GiB each and,
+with their dK and dV partials, about 1.06 GiB of workspace), ``dq_arrive``
 (``ARRIVE_WORDS * B * H * Sq / 128`` int32 words), ``lse_log2`` and ``dpsum``,
 and for S > 1 ``dk_part`` and ``dv_part`` (FP32 ``[B * S, Skv, H, D]``
 each).  Each buffer is written before it is read: the preprocess clears the
 arrival words and the postprocess leaves them at the pair count, so one
-``dq_arrive`` serves one call in flight at a time.  S (the box's inside a
-box of ``DD_S_REGION``, else :func:`planes_split`) and W (16 columns for one
+``dq_arrive`` serves one call in flight at a time.  S (the listed S of a
+call of ``DD_WIDE``, the box's inside a box of ``DD_S_REGION``, else
+:func:`planes_split`) and W (16 columns for one
 query tile, else 32) come from the shape and the architecture only, never
 from the SM count.
 The three records launch only through the variant's host sequence.  The
 boxes and pieces of the three architectures are measured on GB200
-(``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``).
+(``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``), the calls of
+``DD_WIDE`` on VR200.
 
 The accumulator postprocess (``bwd_post``, ``bwd_post_hd64``,
 ``bwd_post_pair``) and the one-launch backward run in one fixed order in the
@@ -1332,8 +1337,9 @@ def fused_record(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
 # (Sq / BLOCK)`` words.
 ARRIVE_WORDS = 16
 # The most bytes of the FP32 dQ planes ``dq_part`` of a call on the planes route: ``2 * B * H * Sq * Skv`` bytes (one
-# plane of ``B * H * Sq * 128`` FP32 elements per 256 keys).  A call whose planes need more takes another route.  A
-# constant of the package version, never a runtime setting: it decides the route of a call, never its bits there.
+# plane of ``B * H * Sq * 128`` FP32 elements per 256 keys).  A call whose planes need more takes another route, but a
+# call of ``DD_WIDE`` (below: three ``sm_107a`` calls, each 1 GiB of planes).  A constant of the package version, never
+# a runtime setting: it decides the route of a call, never its bits there.
 DD_WORKSPACE_CAP = 2**29
 # The ``dq_part`` bytes up to which ``DD_CTAS[arch][0]`` bounds the main CTAs of a split call, else
 # ``DD_CTAS[arch][1]`` (:func:`planes_split`).
@@ -1568,6 +1574,23 @@ DD_EXCLUDED: dict[str, tuple[tuple[int, int, int], ...] | None] = {
         (8, 4096, 1792),
     ),
 }
+# Architecture -> the calls ``(B * H, Sq, Skv): S`` that take the planes variant of q_split S although their planes need
+# more than ``DD_WORKSPACE_CAP`` bytes, or None (no call); :func:`planes_variant` reads it before the cap, the boxes and
+# the pieces.  Each call was faster at its S than on its route of 0.2.2 in every paired round, with CUDA graphs and
+# eager, and not slower than the fastest cuDNN plan in any round, measured on VR200 (``sm_107a``) as one batch of
+# ``B * H`` heads (of such S, the fastest with CUDA graphs); a call of such a size takes it in any batch split of its
+# heads.  Each needs ``2**30`` bytes (1 GiB) of ``dq_part`` and, at its S, 64 MiB of dK and dV partials: 1088 to 1090
+# MiB of workspace per call on VR200, where its route of 0.2.2 takes 16 to 130 MiB.  The route never depends on free
+# memory: a call whose workspace cannot be allocated raises, it takes no other route.  Constants of the package version.
+DD_WIDE: dict[str, dict[tuple[int, int, int], int] | None] = {
+    "sm_100a": None,
+    "sm_103a": None,
+    "sm_107a": {
+        (8, 32768, 2048): 4,
+        (4, 16384, 8192): 2,
+        (2, 16384, 16384): 2,
+    },
+}
 # The ``q_split`` values of the planes route's main kernel beyond 1, the largest first.
 PLANES_SPLITS = (8, 4, 2)
 
@@ -1594,16 +1617,22 @@ def planes_split(arch: str, B: int, H: int, Sq: int, Skv: int) -> int:
 def planes_variant(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> tuple[Any, ...] | None:
     """The ``RECORD_OF`` key ``(128, False, True, "planes", S, W)`` of a call on ``arch`` (one of ``ARCHES``) that
     takes the planes route, or None: the call then takes the route of :func:`fused_record` and :func:`variant`.  A
-    call takes the route when ``D == 128``, it has no mask, ``Sq`` is a multiple of 128 and ``Skv`` of 256, its planes
-    hold at most ``DD_WORKSPACE_CAP`` bytes (``2 * B * H * Sq * Skv``) and ``(B * H, Sq, Skv)`` is inside a box of
-    ``DD_S_REGION[arch]`` (S is the box's) or, ``(B * H, Sq, Skv)`` not in ``DD_EXCLUDED[arch]``, inside a piece of
-    ``DD_REGION[arch]`` (S is :func:`planes_split`); the boxes are read first, and a table that is None holds no
-    call.  W, the columns of a fold slice of the postprocess, is 16 for a call of one query tile (``Sq <= 128``),
-    else 32.  Reads the shapes and the architecture only, never the SM count."""
-    if D != 128 or causal or Sq % BLOCK or Skv % (2 * BLOCK) or 2 * B * H * Sq * Skv > DD_WORKSPACE_CAP:
+    call takes the route when ``D == 128``, it has no mask, ``Sq`` is a multiple of 128 and ``Skv`` of 256, and either
+    ``(B * H, Sq, Skv)`` is a call of ``DD_WIDE[arch]`` (read first: its listed S, whatever its planes bytes) or its
+    planes hold at most ``DD_WORKSPACE_CAP`` bytes (``2 * B * H * Sq * Skv``) and ``(B * H, Sq, Skv)`` is inside a
+    box of ``DD_S_REGION[arch]`` (S is the box's) or, ``(B * H, Sq, Skv)`` not in ``DD_EXCLUDED[arch]``, inside a
+    piece of ``DD_REGION[arch]`` (S is :func:`planes_split`); the boxes are read before the pieces, and a table that is
+    None holds no call.  W, the columns of a fold slice of the postprocess, is 16 for a call of one query tile
+    (``Sq <= 128``), else 32.  Reads the shapes and the architecture only, never the SM count."""
+    if D != 128 or causal or Sq % BLOCK or Skv % (2 * BLOCK):
         return None
     count = B * H
     width = 16 if Sq <= BLOCK else 32
+    wide = (DD_WIDE.get(arch) or {}).get((count, Sq, Skv))
+    if wide is not None:
+        return (128, False, True, "planes", wide, width)
+    if 2 * B * H * Sq * Skv > DD_WORKSPACE_CAP:
+        return None
     for split, bh_lo, bh_hi, sq_lo, sq_hi, skv_lo, skv_hi in DD_S_REGION.get(arch) or ():
         if bh_lo <= count <= bh_hi and sq_lo <= Sq <= sq_hi and skv_lo <= Skv <= skv_hi:
             return (128, False, True, "planes", split, width)
