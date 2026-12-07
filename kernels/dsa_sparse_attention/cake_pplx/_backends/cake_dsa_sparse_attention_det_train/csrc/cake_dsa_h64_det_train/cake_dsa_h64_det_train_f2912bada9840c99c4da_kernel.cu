@@ -3700,23 +3700,9 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
 #if __CUDA_ARCH__ == 1070
                             int _parity_dp_free = (int)((unsigned int)(tord_3 + i_3) % 2) ^ 1;
                             mbarrier_wait(dp_free_addr, _parity_dp_free);
-#else
-                            int _parity_p_full = (int)((unsigned int)(tord_3 + i_3) % 2);
-                            mbarrier_wait(p_full_addr, _parity_p_full);
-#endif
                             asm volatile("tcgen05.fence::after_thread_sync;");
-#if __CUDA_ARCH__ == 1070
                             int _smem_desc_lo_2 = ((do_k_addr) >> 4) & 0x7FFF;
                             int _smem_desc_lo_3 = ((v_k_addr) >> 4) & 0x7FFF;
-#else
-                            if (i_3 > 0) {
-                                int _parity_dkv_b_drained = (int)((unsigned int)(tord_3 + i_3) % 2) ^ 1;
-                                mbarrier_wait(dkv_b_drained_addr, _parity_dkv_b_drained);
-                                asm volatile("tcgen05.fence::after_thread_sync;");
-                            }
-                            int _smem_desc_lo_4 = ((((qdo_mn_addr + 2048) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_5 = (((p_k_addr) >> 4) & 0x3FFF) | 0x2000000;
-#endif
                             asm volatile(
                         "{\n\t"
                         ".reg .pred p0, p1;\n\t"
@@ -3728,204 +3714,26 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         ""
                         "mov.b32 adhi, 0x40004040;\n\t"
                         "mov.b32 bdhi, 0x40004040;\n\t"
-#if __CUDA_ARCH__ == 1070
                         "mov.b32 id, 68158608;\n\t"
-#else
-                        "mov.b32 id, 135300240;\n\t"
-#endif
                         "mov.b32 alo, %0;\n\t"
                         "mov.b32 blo, %1;\n\t"
                         "mov.b64 da, {alo, adhi};\n\t"
                         "mov.b64 db, {blo, bdhi};\n\t"
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-#if __CUDA_ARCH__ == 1070
                         "add.u32 alo, alo, 2;\n\t"
                         "add.u32 blo, blo, 2;\n\t"
-#else
-                        "}\n"
-                        :: "r"(_smem_desc_lo_4), "r"(_smem_desc_lo_5), "r"((tmem_tmem + (64))), "r"(0) : "memory");
-                            int _smem_desc_lo_6 = ((((qdo_mn_addr + 6144) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_7 = (((p_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
                         "mov.b64 da, {alo, adhi};\n\t"
                         "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "add.u32 alo, alo, 2;\n\t"
                         "add.u32 blo, blo, 2;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-                        "}\n"
-                        :: "r"(_smem_desc_lo_6), "r"(_smem_desc_lo_7), "r"((tmem_tmem + (64))), "r"(1) : "memory");
-                            int _smem_desc_lo_8 = ((((qdo_mn_addr + 10240) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_9 = (((p_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
                         "mov.b64 da, {alo, adhi};\n\t"
                         "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "add.u32 alo, alo, 2;\n\t"
                         "add.u32 blo, blo, 2;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-                        "}\n"
-                        :: "r"(_smem_desc_lo_8), "r"(_smem_desc_lo_9), "r"((tmem_tmem + (64))), "r"(1) : "memory");
-                            int _smem_desc_lo_10 = ((((qdo_mn_addr + 14336) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_11 = (((p_k_addr + 96) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
                         "mov.b64 da, {alo, adhi};\n\t"
                         "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
-                        "add.u32 alo, alo, 506;\n\t"
-                        "add.u32 blo, blo, 506;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-                        "}\n"
-                        :: "r"(_smem_desc_lo_10), "r"(_smem_desc_lo_11), "r"((tmem_tmem + (64))), "r"(1) : "memory");
-                            int _smem_desc_lo_12 = ((((qdo_mn_addr + 2048) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
-                            int _smem_desc_lo_13 = (((p_k_addr) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
-                        "mov.b64 da, {alo, adhi};\n\t"
-                        "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
-                        "add.u32 alo, alo, 2;\n\t"
-                        "add.u32 blo, blo, 2;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-                        "}\n"
-                        :: "r"(_smem_desc_lo_12), "r"(_smem_desc_lo_13), "r"((tmem_tmem + (128))), "r"(0) : "memory");
-                            int _smem_desc_lo_14 = ((((qdo_mn_addr + 6144) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
-                            int _smem_desc_lo_15 = (((p_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
-                        "mov.b64 da, {alo, adhi};\n\t"
-                        "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
-                        "add.u32 alo, alo, 2;\n\t"
-                        "add.u32 blo, blo, 2;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-                        "}\n"
-                        :: "r"(_smem_desc_lo_14), "r"(_smem_desc_lo_15), "r"((tmem_tmem + (128))), "r"(1) : "memory");
-                            int _smem_desc_lo_16 = ((((qdo_mn_addr + 10240) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
-                            int _smem_desc_lo_17 = (((p_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
-                        "mov.b64 da, {alo, adhi};\n\t"
-                        "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
-                        "add.u32 alo, alo, 2;\n\t"
-                        "add.u32 blo, blo, 2;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-                        "}\n"
-                        :: "r"(_smem_desc_lo_16), "r"(_smem_desc_lo_17), "r"((tmem_tmem + (128))), "r"(1) : "memory");
-                            int _smem_desc_lo_18 = ((((qdo_mn_addr + 14336) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
-                            int _smem_desc_lo_19 = (((p_k_addr + 96) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
-                        "mov.b64 da, {alo, adhi};\n\t"
-                        "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "add.u32 alo, alo, 506;\n\t"
                         "add.u32 blo, blo, 506;\n\t"
@@ -4047,19 +3855,34 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         "mov.b64 da, {alo, adhi};\n\t"
                         "mov.b64 db, {blo, bdhi};\n\t"
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-#endif
+                        "add.u32 alo, alo, 506;\n\t"
+                        "add.u32 blo, blo, 506;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
+                        "add.u32 alo, alo, 2;\n\t"
+                        "add.u32 blo, blo, 2;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
+                        "add.u32 alo, alo, 2;\n\t"
+                        "add.u32 blo, blo, 2;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
+                        "add.u32 alo, alo, 2;\n\t"
+                        "add.u32 blo, blo, 2;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "}\n"
-#if __CUDA_ARCH__ == 1070
                         :: "r"(_smem_desc_lo_2), "r"(_smem_desc_lo_3), "r"((tmem_tmem + (1048576))), "r"(0) : "memory");
                             tcgen05_commit(dp_full_addr);
+#else
+#endif
                             int _parity_p_full = (int)((unsigned int)(tord_3 + i_3) % 2);
                             mbarrier_wait(p_full_addr, _parity_p_full);
                             asm volatile("tcgen05.fence::after_thread_sync;");
-#else
-                        :: "r"(_smem_desc_lo_18), "r"(_smem_desc_lo_19), "r"((tmem_tmem + (128))), "r"(1) : "memory");
-#endif
                             int _parity_ds_full = (int)((unsigned int)(tord_3 + i_3) % 2);
                             mbarrier_wait(ds_full_addr, _parity_ds_full);
                             asm volatile("tcgen05.fence::after_thread_sync;");
@@ -4067,8 +3890,8 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                             int _dq_a_lo = ((((k_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (0) * 1024;
                             int _dq_b_lo = (((ds_mn_addr) >> 4) & 0x7FFF) | 0x2000000;
 #else
-                            int _mma_a_lo_1 = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (0) * 1024;
-                            int _mma_b_lo_1 = (((ds_mn_addr) >> 4) & 0x3FFF) | 0x2000000;
+                            int _dq_a_lo = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (0) * 1024;
+                            int _dq_b_lo = (((ds_mn_addr) >> 4) & 0x3FFF) | 0x2000000;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4103,12 +3926,11 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         "mov.b64 db, {blo, bdhi};\n\t"
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "}\n"
-#if __CUDA_ARCH__ == 1070
                         :: "r"(_dq_a_lo), "r"(_dq_b_lo), "r"((tmem_tmem + (192))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
+#if __CUDA_ARCH__ == 1070
                             int _smem_desc_lo_4 = ((((k_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (1) * 1024;
 #else
-                        :: "r"(_mma_a_lo_1), "r"(_mma_b_lo_1), "r"((tmem_tmem + (192))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
-                            int _smem_desc_lo_20 = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (1) * 1024;
+                            int _smem_desc_lo_4 = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (1) * 1024;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4143,12 +3965,11 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         "mov.b64 db, {blo, bdhi};\n\t"
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "}\n"
-#if __CUDA_ARCH__ == 1070
                         :: "r"(_smem_desc_lo_4), "r"(_dq_b_lo), "r"((tmem_tmem + (256))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
+#if __CUDA_ARCH__ == 1070
                             int _smem_desc_lo_5 = ((((k_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (2) * 1024;
 #else
-                        :: "r"(_smem_desc_lo_20), "r"(_mma_b_lo_1), "r"((tmem_tmem + (256))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
-                            int _smem_desc_lo_21 = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (2) * 1024;
+                            int _smem_desc_lo_5 = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (2) * 1024;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4183,12 +4004,11 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         "mov.b64 db, {blo, bdhi};\n\t"
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "}\n"
-#if __CUDA_ARCH__ == 1070
                         :: "r"(_smem_desc_lo_5), "r"(_dq_b_lo), "r"((tmem_tmem + (320))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
+#if __CUDA_ARCH__ == 1070
                             int _smem_desc_lo_6 = ((((k_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (3) * 1024;
 #else
-                        :: "r"(_smem_desc_lo_21), "r"(_mma_b_lo_1), "r"((tmem_tmem + (320))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
-                            int _smem_desc_lo_22 = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (3) * 1024;
+                            int _smem_desc_lo_6 = ((((k_mn_addr) >> 4) & 0x3FFF) | 0x2000000) + (3) * 1024;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4223,12 +4043,11 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         "mov.b64 db, {blo, bdhi};\n\t"
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "}\n"
-#if __CUDA_ARCH__ == 1070
                         :: "r"(_smem_desc_lo_6), "r"(_dq_b_lo), "r"((tmem_tmem + (384))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
+#if __CUDA_ARCH__ == 1070
                             int _smem_desc_lo_7 = (((kr_mn_addr) >> 4) & 0x7FFF) | 0x2000000;
 #else
-                        :: "r"(_smem_desc_lo_22), "r"(_mma_b_lo_1), "r"((tmem_tmem + (384))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
-                            int _smem_desc_lo_23 = (((kr_mn_addr) >> 4) & 0x3FFF) | 0x2000000;
+                            int _smem_desc_lo_7 = (((kr_mn_addr) >> 4) & 0x3FFF) | 0x2000000;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4263,23 +4082,19 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         "mov.b64 db, {blo, bdhi};\n\t"
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
                         "}\n"
-#if __CUDA_ARCH__ == 1070
                         :: "r"(_smem_desc_lo_7), "r"(_dq_b_lo), "r"((tmem_tmem + (448))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
-#else
-                        :: "r"(_smem_desc_lo_23), "r"(_mma_b_lo_1), "r"((tmem_tmem + (448))), "r"(((i_3 == 0) ? 0 : 1)) : "memory");
-#endif
                             tcgen05_commit(k_free_addr);
-#if __CUDA_ARCH__ == 1070
                             if (i_3 > 0) {
                                 int _parity_dkv_b_drained = (int)((unsigned int)(tord_3 + i_3) % 2) ^ 1;
                                 mbarrier_wait(dkv_b_drained_addr, _parity_dkv_b_drained);
                                 asm volatile("tcgen05.fence::after_thread_sync;");
                             }
+#if __CUDA_ARCH__ == 1070
                             int _mma_a_lo_0 = ((((do_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (0) * 1024;
                             int _mma_b_lo_0 = (((p_k_addr) >> 4) & 0x7FFF) | 0x2000000;
 #else
-                            int _smem_desc_lo_24 = ((((qdo_mn_addr) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_25 = (((ds_k_addr) >> 4) & 0x3FFF) | 0x2000000;
+                            int _smem_desc_lo_8 = ((((qdo_mn_addr + 2048) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_9 = (((p_k_addr) >> 4) & 0x3FFF) | 0x2000000;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4321,9 +4136,9 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         :: "r"(_mma_a_lo_0), "r"(_mma_b_lo_0), "r"((tmem_tmem + (64))), "r"(0) : "memory");
                             int _smem_desc_lo_8 = ((((do_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (1) * 1024;
 #else
-                        :: "r"(_smem_desc_lo_24), "r"(_smem_desc_lo_25), "r"((tmem_tmem + (64))), "r"(1) : "memory");
-                            int _smem_desc_lo_26 = ((((qdo_mn_addr + 4096) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_27 = (((ds_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
+                        :: "r"(_smem_desc_lo_8), "r"(_smem_desc_lo_9), "r"((tmem_tmem + (64))), "r"(0) : "memory");
+                            int _smem_desc_lo_10 = ((((qdo_mn_addr + 6144) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_11 = (((p_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4366,9 +4181,9 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                             int _mma_a_lo_2 = ((((q_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (0) * 1024;
                             int _mma_b_lo_2 = (((ds_k_addr) >> 4) & 0x7FFF) | 0x2000000;
 #else
-                        :: "r"(_smem_desc_lo_26), "r"(_smem_desc_lo_27), "r"((tmem_tmem + (64))), "r"(1) : "memory");
-                            int _smem_desc_lo_28 = ((((qdo_mn_addr + 8192) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_29 = (((ds_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
+                        :: "r"(_smem_desc_lo_10), "r"(_smem_desc_lo_11), "r"((tmem_tmem + (64))), "r"(1) : "memory");
+                            int _smem_desc_lo_12 = ((((qdo_mn_addr + 10240) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_13 = (((p_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4410,9 +4225,9 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         :: "r"(_mma_a_lo_2), "r"(_mma_b_lo_2), "r"((tmem_tmem + (64))), "r"(1) : "memory");
                             int _smem_desc_lo_9 = ((((q_mn_addr) >> 4) & 0x7FFF) | 0x2000000) + (1) * 1024;
 #else
-                        :: "r"(_smem_desc_lo_28), "r"(_smem_desc_lo_29), "r"((tmem_tmem + (64))), "r"(1) : "memory");
-                            int _smem_desc_lo_30 = ((((qdo_mn_addr + 12288) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
-                            int _smem_desc_lo_31 = (((ds_k_addr + 96) >> 4) & 0x3FFF) | 0x2000000;
+                        :: "r"(_smem_desc_lo_12), "r"(_smem_desc_lo_13), "r"((tmem_tmem + (64))), "r"(1) : "memory");
+                            int _smem_desc_lo_14 = ((((qdo_mn_addr + 14336) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_15 = (((p_k_addr + 96) >> 4) & 0x3FFF) | 0x2000000;
 #endif
                             asm volatile(
                         "{\n\t"
@@ -4436,36 +4251,9 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
                         "add.u32 blo, blo, 2;\n\t"
 #else
                         "}\n"
-                        :: "r"(_smem_desc_lo_30), "r"(_smem_desc_lo_31), "r"((tmem_tmem + (64))), "r"(1) : "memory");
-                            int _smem_desc_lo_32 = ((((qdo_mn_addr) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
-                            int _smem_desc_lo_33 = (((ds_k_addr) >> 4) & 0x3FFF) | 0x2000000;
-                            asm volatile(
-                        "{\n\t"
-                        ".reg .pred p0, p1;\n\t"
-                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
-                        ".reg .b64 da, db;\n\t"
-                        ""
-                        "setp.ne.b32 p0, %3, 0;\n\t"
-                        "setp.ne.b32 p1, 1, 0;\n\t"
-                        ""
-                        "mov.b32 adhi, 0x40004040;\n\t"
-                        "mov.b32 bdhi, 0x40004040;\n\t"
-                        "mov.b32 id, 135300240;\n\t"
-                        "mov.b32 alo, %0;\n\t"
-                        "mov.b32 blo, %1;\n\t"
-#endif
-                        "mov.b64 da, {alo, adhi};\n\t"
-                        "mov.b64 db, {blo, bdhi};\n\t"
-#if __CUDA_ARCH__ == 1070
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
-                        "add.u32 alo, alo, 128;\n\t"
-                        "add.u32 blo, blo, 2;\n\t"
-#else
-                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
-                        "}\n"
-                        :: "r"(_smem_desc_lo_32), "r"(_smem_desc_lo_33), "r"((tmem_tmem + (128))), "r"(1) : "memory");
-                            int _smem_desc_lo_34 = ((((qdo_mn_addr + 4096) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
-                            int _smem_desc_lo_35 = (((ds_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
+                        :: "r"(_smem_desc_lo_14), "r"(_smem_desc_lo_15), "r"((tmem_tmem + (64))), "r"(1) : "memory");
+                            int _smem_desc_lo_16 = ((((qdo_mn_addr + 2048) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
+                            int _smem_desc_lo_17 = (((p_k_addr) >> 4) & 0x3FFF) | 0x2000000;
                             asm volatile(
                         "{\n\t"
                         ".reg .pred p0, p1;\n\t"
@@ -4490,9 +4278,36 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
 #else
                         "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
                         "}\n"
-                        :: "r"(_smem_desc_lo_34), "r"(_smem_desc_lo_35), "r"((tmem_tmem + (128))), "r"(1) : "memory");
-                            int _smem_desc_lo_36 = ((((qdo_mn_addr + 8192) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
-                            int _smem_desc_lo_37 = (((ds_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
+                        :: "r"(_smem_desc_lo_16), "r"(_smem_desc_lo_17), "r"((tmem_tmem + (128))), "r"(0) : "memory");
+                            int _smem_desc_lo_18 = ((((qdo_mn_addr + 6144) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
+                            int _smem_desc_lo_19 = (((p_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+#endif
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+#if __CUDA_ARCH__ == 1070
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p1;\n\t"
+                        "add.u32 alo, alo, 128;\n\t"
+                        "add.u32 blo, blo, 2;\n\t"
+#else
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_18), "r"(_smem_desc_lo_19), "r"((tmem_tmem + (128))), "r"(1) : "memory");
+                            int _smem_desc_lo_20 = ((((qdo_mn_addr + 10240) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
+                            int _smem_desc_lo_21 = (((p_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
                             asm volatile(
                         "{\n\t"
                         ".reg .pred p0, p1;\n\t"
@@ -4519,6 +4334,174 @@ kernel_cake_dsa_h64_det_train_f2912bada9840c99c4da(const __grid_constant__ CUten
 #if __CUDA_ARCH__ == 1070
                         :: "r"(_smem_desc_lo_9), "r"(_mma_b_lo_2), "r"((tmem_tmem + (128))), "r"(1) : "memory");
 #else
+                        :: "r"(_smem_desc_lo_20), "r"(_smem_desc_lo_21), "r"((tmem_tmem + (128))), "r"(1) : "memory");
+                            int _smem_desc_lo_22 = ((((qdo_mn_addr + 14336) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
+                            int _smem_desc_lo_23 = (((p_k_addr + 96) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_22), "r"(_smem_desc_lo_23), "r"((tmem_tmem + (128))), "r"(1) : "memory");
+                            int _smem_desc_lo_24 = ((((qdo_mn_addr) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_25 = (((ds_k_addr) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_24), "r"(_smem_desc_lo_25), "r"((tmem_tmem + (64))), "r"(1) : "memory");
+                            int _smem_desc_lo_26 = ((((qdo_mn_addr + 4096) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_27 = (((ds_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_26), "r"(_smem_desc_lo_27), "r"((tmem_tmem + (64))), "r"(1) : "memory");
+                            int _smem_desc_lo_28 = ((((qdo_mn_addr + 8192) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_29 = (((ds_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_28), "r"(_smem_desc_lo_29), "r"((tmem_tmem + (64))), "r"(1) : "memory");
+                            int _smem_desc_lo_30 = ((((qdo_mn_addr + 12288) >> 4) & 0x3FFF) | 0x4000000) + (0) * 2048;
+                            int _smem_desc_lo_31 = (((ds_k_addr + 96) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_30), "r"(_smem_desc_lo_31), "r"((tmem_tmem + (64))), "r"(1) : "memory");
+                            int _smem_desc_lo_32 = ((((qdo_mn_addr) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
+                            int _smem_desc_lo_33 = (((ds_k_addr) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_32), "r"(_smem_desc_lo_33), "r"((tmem_tmem + (128))), "r"(1) : "memory");
+                            int _smem_desc_lo_34 = ((((qdo_mn_addr + 4096) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
+                            int _smem_desc_lo_35 = (((ds_k_addr + 32) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
+                        :: "r"(_smem_desc_lo_34), "r"(_smem_desc_lo_35), "r"((tmem_tmem + (128))), "r"(1) : "memory");
+                            int _smem_desc_lo_36 = ((((qdo_mn_addr + 8192) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
+                            int _smem_desc_lo_37 = (((ds_k_addr + 64) >> 4) & 0x3FFF) | 0x2000000;
+                            asm volatile(
+                        "{\n\t"
+                        ".reg .pred p0, p1;\n\t"
+                        ".reg .b32 adhi, bdhi, alo, blo, id;\n\t"
+                        ".reg .b64 da, db;\n\t"
+                        ""
+                        "setp.ne.b32 p0, %3, 0;\n\t"
+                        "setp.ne.b32 p1, 1, 0;\n\t"
+                        ""
+                        "mov.b32 adhi, 0x40004040;\n\t"
+                        "mov.b32 bdhi, 0x40004040;\n\t"
+                        "mov.b32 id, 135300240;\n\t"
+                        "mov.b32 alo, %0;\n\t"
+                        "mov.b32 blo, %1;\n\t"
+                        "mov.b64 da, {alo, adhi};\n\t"
+                        "mov.b64 db, {blo, bdhi};\n\t"
+                        "tcgen05.mma.cta_group::1.kind::f16 [%2], da, db, id, p0;\n\t"
+                        "}\n"
                         :: "r"(_smem_desc_lo_36), "r"(_smem_desc_lo_37), "r"((tmem_tmem + (128))), "r"(1) : "memory");
                             int _smem_desc_lo_38 = ((((qdo_mn_addr + 12288) >> 4) & 0x3FFF) | 0x4000000) + (1) * 2048;
                             int _smem_desc_lo_39 = (((ds_k_addr + 96) >> 4) & 0x3FFF) | 0x2000000;
