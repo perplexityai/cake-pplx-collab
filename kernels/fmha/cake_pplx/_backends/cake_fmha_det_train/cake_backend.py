@@ -68,8 +68,9 @@ A head-dimension 128 call without the mask that :func:`.cake_jit.planes_variant`
 places in a box of ``cake_jit.DD_S_REGION`` or a piece of ``cake_jit.DD_REGION``
 for its architecture (a key length that is a multiple of 256, at most
 ``cake_jit.DD_WORKSPACE_CAP`` bytes of planes; ``(B * H, Sq, Skv)`` not in
-``cake_jit.DD_EXCLUDED``) takes the planes route, read before the one-launch
-region.  Its
+``cake_jit.DD_EXCLUDED``), or that ``cake_jit.DD_WIDE`` lists for its
+architecture (three ``sm_107a`` calls, each 1 GiB of planes, above the cap),
+takes the planes route, read before the one-launch region.  Its
 ``RECORD_OF`` variant ``(128, False, True, "planes", S, W)`` runs three
 kernels: ``bwd_pre_dqplanes`` (``lse_log2`` and ``dpsum`` as above, and the
 arrival words ``dq_arrive`` cleared); the 2-CTA main kernel's planes build of
@@ -958,8 +959,10 @@ def cake_fmha_det_train_backward(
 
     A call on the planes route (:func:`.cake_jit.planes_variant`, read first) runs three kernels with a transient
     workspace from PyTorch's caching allocator: ``2 * B * H * Sq * Skv`` bytes of FP32 dQ planes (at most
-    ``cake_jit.DD_WORKSPACE_CAP``), for ``q_split`` above 1 two FP32 ``[B * q_split, Skv, H, D]`` partials of dK and
-    dV, and the row statistics and arrival words.  Any other call inside the one-launch region
+    ``cake_jit.DD_WORKSPACE_CAP``, 512 MiB, but 1 GiB for the calls of ``cake_jit.DD_WIDE``), for ``q_split`` above 1
+    two FP32 ``[B * q_split, Skv, H, D]`` partials of dK and dV, and the row statistics and arrival words.  The route
+    never depends on free memory: a workspace that cannot be allocated raises ``torch.OutOfMemoryError``.  Any other
+    call inside the one-launch region
     (:func:`.cake_jit.fused_record`) runs one kernel; every other call runs three.  A ``dkv_fp32`` call takes
     neither the planes route nor the one-launch route, inside their regions too: it runs the three records of its
     variant with the FP32 dK / dV build of the main record (``cake_jit.DKV_F32_OF``), through the stage launchers;

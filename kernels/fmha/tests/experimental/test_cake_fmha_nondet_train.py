@@ -54,7 +54,9 @@ and every measured call on its decided route,
 ``DECIDED_QSPLIT``, with the route it has without the split; on ``sm_107a`` the calls inside the split piece of 4096
 queries, which is read after ``FUSED_REGION``, on their routes, ``QSPLIT_AFTER_FUSED_CALLS`` (the one-launch route
 where ``FUSED_REGION`` holds them, else the split); ``QSPLIT_LEAST_Q``, the least queries of all pieces,
-derived from ``QSPLIT_REGION``, below which ``variant`` and ``fused_record`` do not look for a piece), the launch grids,
+derived from ``QSPLIT_REGION``, below which ``variant`` and ``fused_record`` do not look for a piece; the calls of
+``QSPLIT_WIDE``, ``SHIPPED_QSPLIT_WIDE``, on the split variant of their listed ``q_split`` in every batch split of
+their heads, and the calls next to them on their routes), the launch grids,
 the stage launchers' keywords, their positional launch of
 every routed record (the FFI arguments and grid of the registry-ordered launch), the two layouts of the dQ accumulator
 in the judge's helper, the build manifest (every record's and host sequence's library, the recorded source digests), the
@@ -84,7 +86,9 @@ causal one-launch region of every architecture at each head dimension (``B * H``
 one-launch record alone), and on calls of each ``q_split`` inside a split piece of every architecture read before
 ``FUSED_REGION`` (one head: 8192 queries against 4096 keys and 4096 queries and keys with ``q_split`` 4, 8192 queries
 and keys with ``q_split`` 2), through the host sequence's ``run`` and its ``run_with_workspace``, launching the three
-records of its split variant.
+records of its split variant.  On SM107 also on a call of ``QSPLIT_WIDE`` of two batches (one head each, 16384
+queries and keys) on its split variant, in an eager call over free blocks of the caching allocator filled with 0xFF
+and in a CUDA-graph replay over outputs filled with NaN.
 
 The causal backward with FP32 ``dk`` and ``dv`` (``dkv_fp32=True``): without a device, the FP32 dK / dV build of
 each causal main record (``DKV_F32_OF``) and, with meta operands, the call's launches (the variant's preprocess, FP32
@@ -623,7 +627,9 @@ def test_the_route_of_a_call() -> None:
     rule on ``SHIPPED_QSPLIT_REGION``) takes the split variant ``(128, False, True, q_split)`` of that piece instead
     (``test_the_split_route_of_a_call`` checks the split rule).  Such a call has one batch, so its key above is read on
     the call with ``B * H`` batches and one head, which no piece holds unless ``B * H`` is 1 (then the split variant,
-    whose ``pair`` is True)."""
+    whose ``pair`` is True).  A call whose ``(B * H, Sq, Skv)`` is a size of the shipped table of split calls
+    ``SHIPPED_QSPLIT_WIDE`` (head dimension 128, no mask) takes the split variant of its listed ``q_split`` as one batch
+    and as ``B * H`` batches of one head (``test_the_wide_split_calls`` checks that table)."""
     assert set(cake_jit.PAIR_REGIONS) == set(ARCHES) and set(cake_jit.PAIR_LEAST) == set(ARCHES)
     assert dict(cake_jit.PAIR_FEWER_QUERIES) == SHIPPED_PAIR_FEWER_QUERIES
     for (arch, causal), bounded in BOUNDED_PAIR_REGIONS.items():
@@ -727,6 +733,11 @@ def test_the_route_of_a_call() -> None:
                                 found = cake_jit.variant(
                                     D, causal, batch=count, heads=1, seqlen_q=Sq, seqlen_kv=Skv, arch=arch
                                 )
+                            wide = (SHIPPED_QSPLIT_WIDE[arch] or {}).get((count, Sq, Skv))
+                            if D == 128 and not causal and wide is not None:
+                                # A size of the shipped table of split calls: its split in every batch split.
+                                assert found == (128, False, True, wide), (count, Sq, Skv, arch, found)
+                                continue
                             assert found == expected, (D, causal, count, Sq, Skv, arch, found)
                             assert type(found[1]) is bool and type(found[2]) is bool, found
                             assert found in cake_jit.RECORD_OF, found
@@ -1663,6 +1674,16 @@ SHIPPED_QSPLIT_REGION = {
 # ``SHIPPED_QSPLIT_REGION``; every other piece holds only calls with ``Sq / 2 <= Skv``).  ``QSPLIT_QUARTER`` must be
 # this table.
 SHIPPED_QSPLIT_QUARTER = {"sm_100a": ((4, 1, 32, 8192, 8192, True),), "sm_103a": ((4, 1, 32, 8192, 8192, True),)}
+# The shipped calls of the split route that no piece needs to hold, ``(B * H, Sq, Skv): q_split`` per architecture
+# (None: no call), head dimension 128 without the mask, in any batch split of their heads.  ``QSPLIT_WIDE`` must be
+# this table.  Its sizes are those of the deterministic package's planes calls above its workspace cap on the same
+# architecture; on VR200 each was faster with the split than on the pair route and than the deterministic planes route
+# of the same call in every paired round, with CUDA graphs and eager.
+SHIPPED_QSPLIT_WIDE = {
+    "sm_100a": None,
+    "sm_103a": None,
+    "sm_107a": {(8, 32768, 2048): 4, (4, 16384, 8192): 4, (2, 16384, 16384): 4},
+}
 # Calls of one batch at head dimension 128 without the mask on both sides of each bound of each shipped split piece,
 # as ((B, H, Sq, Skv), the q_split of the piece that holds the call, or 0 for none).  ``kv = H * Skv / 128`` is even
 # (the key length is a multiple of 256), so a bound at an odd ``kv`` is probed at the nearest even one a candidate
@@ -1895,7 +1916,8 @@ def test_the_split_route_of_a_call(monkeypatch) -> None:
     and every other call the record it has without the split.  Checked on the shipped region of every architecture
     over a grid of calls (3968 to 16896 queries against 256 keys below half of them up to 256 keys above them; one to
     eight heads; two batches, head dimension 64 and the mask beside them).  An architecture outside ``QSPLIT_REGION``
-    keeps every route of the tables without the split; ``qsplit_piece`` holds no call there."""
+    keeps every route of the tables without the split; ``qsplit_piece`` holds no call there.  ``QSPLIT_WIDE`` stays as
+    shipped here, so a call of its sizes keeps its split in both readings (``test_the_wide_split_calls`` checks it)."""
     shipped = dict(cake_jit.QSPLIT_REGION)
     calls = []
     for Sq in range(3968, 16897, 128):
@@ -1950,8 +1972,8 @@ def test_the_shipped_split_regions(monkeypatch) -> None:
     of each bound of each piece) is inside the piece of its ``q_split`` or inside none, and takes the route that
     follows: the split variant of the piece, no one-launch record inside a piece read before ``FUSED_REGION`` and
     otherwise the record of ``FUSED_REGION``.  No call of ``REFUSED_QSPLIT_CALLS`` takes the split.  Every measured
-    call of ``DECIDED_QSPLIT`` takes its decided route, and with ``QSPLIT_REGION`` emptied its route of 0.1.11; a call
-    whose decided route is not a split keeps that route."""
+    call of ``DECIDED_QSPLIT`` takes its decided route, and with ``QSPLIT_REGION`` and ``QSPLIT_WIDE`` emptied its route
+    of 0.1.11; a call whose decided route is not a split keeps that route."""
     assert dict(cake_jit.QSPLIT_REGION) == SHIPPED_QSPLIT_REGION
     assert dict(cake_jit.QSPLIT_QUARTER) == SHIPPED_QSPLIT_QUARTER
     for arch, pieces in SHIPPED_QSPLIT_QUARTER.items():
@@ -1986,6 +2008,7 @@ def test_the_shipped_split_regions(monkeypatch) -> None:
         for call, (_, now) in DECIDED_QSPLIT[arch].items():
             assert _route_name(arch, *call) == now, (arch, call)
     monkeypatch.setattr(cake_jit, "QSPLIT_REGION", {})
+    monkeypatch.setattr(cake_jit, "QSPLIT_WIDE", {})
     for arch in ARCHES:
         for call, (before, now) in DECIDED_QSPLIT[arch].items():
             assert _route_name(arch, *call) == before, (arch, call)
@@ -2030,6 +2053,64 @@ def test_the_split_of_4096_queries_follows_the_one_launch_region() -> None:
         found = _region_record("sm_107a", B, H, Sq, Skv, 128, False)
         assert found == (FUSED_OF[(128, False)] if route == "fused" else None), (B, H, Sq, Skv, found)
         assert _route_name("sm_107a", B, H, Sq, Skv) == route, (B, H, Sq, Skv)
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_the_wide_split_calls(arch, monkeypatch) -> None:
+    """``QSPLIT_WIDE`` is the shipped table ``SHIPPED_QSPLIT_WIDE``.  On ``sm_107a`` each call of one of its sizes
+    ``(B * H, Sq, Skv)``, head dimension 128 without the mask, takes the split variant ``(128, False, True, q_split)``
+    of its listed ``q_split`` in every batch split of its heads (one batch of ``B * H`` heads, ``B * H`` batches of one
+    head and every other split) and no one-launch record; ``qsplit_piece`` holds only its one-batch calls that a piece
+    holds, at the same ``q_split``; its FP32 partials have fewer than 2^31 elements.  At head dimension 64 or with the
+    mask these calls keep their route, and so do the calls next to them (one head, 128 queries or 256 keys more or
+    less, in every batch split of their heads).  With ``QSPLIT_WIDE`` None on every architecture, exactly the calls of
+    its sizes that no piece holds change their route, each to the pair route (its route of 0.3.0); on ``sm_100a`` and
+    ``sm_103a`` no call changes its route."""
+    assert cake_jit.QSPLIT_WIDE == SHIPPED_QSPLIT_WIDE
+    wide = SHIPPED_QSPLIT_WIDE[arch] or {}
+
+    def splits(count: int) -> list[tuple[int, int]]:
+        return [(b, count // b) for b in range(1, count + 1) if count % b == 0]
+
+    def route(B: int, H: int, Sq: int, Skv: int, D: int, causal: bool) -> tuple:
+        found = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
+        return found, _region_record(arch, B, H, Sq, Skv, D, causal)
+
+    calls, listed = set(), {}
+    for sizes in SHIPPED_QSPLIT_WIDE.values():
+        for (count, Sq, Skv), q_split in (sizes or {}).items():
+            assert q_split * count * Skv * 128 < 2**31, (count, Sq, Skv, q_split)
+            forms = splits(count)
+            assert (1, count) in forms and (count, 1) in forms, forms
+            for B, H in forms:
+                calls |= {(B, H, Sq, Skv, 128, False), (B, H, Sq, Skv, 64, False), (B, H, Sq, Skv, 128, True)}
+                if (count, Sq, Skv) in wide:
+                    listed[(B, H, Sq, Skv)] = wide[(count, Sq, Skv)]
+            for dh, dq, dk in ((-1, 0, 0), (1, 0, 0), (0, -128, 0), (0, 128, 0), (0, 0, -256), (0, 0, 256)):
+                calls |= {(B, H, Sq + dq, Skv + dk, 128, False) for B, H in splits(count + dh)}
+    assert len(listed) == sum(len(splits(count)) for count, _, _ in wide), listed
+    shipped = {call: route(*call) for call in calls}
+    for call, (found, record) in shipped.items():
+        B, H, Sq, Skv, D, causal = call
+        q_split = listed.get((B, H, Sq, Skv)) if D == 128 and not causal else None
+        if q_split is None:
+            assert len(found) == 3 or B == 1, (arch, call, found)
+            continue
+        assert found == (128, False, True, q_split) and found in cake_jit.RECORD_OF, (arch, call, found)
+        assert record is None, (arch, call, record)
+        piece = cake_jit.qsplit_piece(arch, *call)
+        assert piece is None or (B == 1 and piece[0] == q_split), (arch, call, piece)
+    for each in ARCHES:
+        monkeypatch.setitem(cake_jit.QSPLIT_WIDE, each, None)
+    changed = {call: route(*call) for call, got in shipped.items() if route(*call) != got}
+    moved = {
+        (B, H, Sq, Skv, 128, False)
+        for B, H, Sq, Skv in listed
+        if cake_jit.qsplit_piece(arch, B, H, Sq, Skv, 128, False) is None
+    }
+    assert set(changed) == moved, sorted(changed)
+    assert all(got == ((128, False, True), None) for got in changed.values()), changed
+    assert moved if arch == "sm_107a" else not moved, (arch, moved)
 
 
 def test_the_accumulator_layouts() -> None:
@@ -2767,6 +2848,68 @@ def test_the_split_backward_matches_the_reference(
 
     judge_draws(record_property, draw)
     _assert_launched(launched, variant)
+
+
+# A call of more than one batch of a size of ``SHIPPED_QSPLIT_WIDE``: two batches of one head with 16384 queries and
+# keys (the size (2, 16384, 16384), ``q_split`` 4 on ``sm_107a``).
+WIDE_SPLIT_CASES = (Case(2, 1, 16384),)
+
+
+@pytest.mark.parametrize("case", WIDE_SPLIT_CASES, ids=[f"d128-{case.id}" for case in WIDE_SPLIT_CASES])
+def test_the_wide_split_backward_matches_the_reference(case, device, monkeypatch, record_property) -> None:
+    """A head-dimension 128 call without the mask of more than one batch whose ``(B * H, Sq, Skv)`` is a size of
+    ``QSPLIT_WIDE`` for the device's architecture, on the shipped tables: ``variant`` gives it the split variant of the
+    listed ``q_split`` (no piece holds it) and ``fused_record`` no record; the backward looks up the host sequence of
+    that variant only, and its ``dq``, ``dk`` and ``dv`` hold the contract and meet the tier of the backward formula
+    on the same inputs, in an eager call made after every free block of the caching allocator is filled with 0xFF
+    (NaN in BF16 and FP32) and in the replay of a CUDA graph captured on a side stream, its outputs filled with NaN
+    before each replay.  An architecture that lists no such size skips."""
+    arch = cake_backend.device_arch(device.index)
+    q_split = (cake_jit.QSPLIT_WIDE.get(arch) or {}).get((case.B * case.H, case.S, case.kv))
+    if q_split is None:
+        pytest.skip(f"{arch} lists no call of this size in QSPLIT_WIDE: it takes no split route with {case.B} batches")
+    variant = cake_jit.variant(128, False, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.kv, arch=arch)
+    assert case.B > 1 and variant == (128, False, True, q_split), (arch, variant)
+    assert cake_jit.qsplit_piece(arch, case.B, case.H, case.S, case.kv, 128, False) is None, arch
+    assert cake_jit.fused_record(arch, case.B, case.H, case.S, case.kv, 128, False) is None, arch
+    sequence = cake_backend._sequence
+    sequences = []
+    monkeypatch.setattr(cake_backend, "_sequence", lambda *key: sequences.append(key) or sequence(*key))
+    names = ("dq", "dk", "dv")
+
+    def backward(y):
+        return cake_backend.cake_fmha_nondet_train_backward(
+            y.q, y.k, y.v, y.out, y.lse, y.dout, softmax_scale=y.softmax_scale, causal=False
+        )
+
+    static = make_inputs(case, 128, causal=False, seed=11, device=device)
+    backward(static)  # warm the library before the capture
+    side = torch.cuda.Stream(device)
+    side.wait_stream(torch.cuda.current_stream(device))
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(side), torch.cuda.graph(graph, stream=side):
+        captured = backward(static)
+    torch.cuda.synchronize(device)
+
+    def draw(seed: int):
+        y = make_inputs(case, 128, causal=False, seed=seed, device=device)
+        free = torch.cuda.mem_get_info(device)[0]
+        poison = torch.empty(min(free // 2, 1 << 30), dtype=torch.uint8, device=device)
+        poison.fill_(0xFF)
+        del poison
+        eager = backward(y)
+        for name in ("q", "k", "v", "out", "lse", "dout"):
+            getattr(static, name).copy_(getattr(y, name))
+        for t in captured:
+            t.fill_(math.nan)
+        graph.replay()
+        torch.cuda.synchronize(device)
+        replayed = [t.clone() for t in captured]
+        runs = {"eager": dict(zip(names, eager, strict=True)), "graph": dict(zip(names, replayed, strict=True))}
+        return judged_backward(y, runs)
+
+    judge_draws(record_property, draw)
+    assert sequences and set(sequences) == {(variant, arch)}, sequences
 
 
 def _kernels(call, trace: Path) -> tuple[object, list[str]]:
