@@ -64,7 +64,11 @@ standalone loader, the prebuilt libraries served first, and no environment read 
 one-key-block route without a device: ``direct_record`` on both sides of each bound for 148, 152 and 212 SMs, in every
 split of ``B * H`` and next to its domain; its record; the backward with meta operands (one launch of the record with
 the outputs it returns, the deterministic-algorithms alert before it, read after the one-launch route and with the SM
-count), and the positional launch of the record.
+count), and the positional launch of the record.  The longest-first main route without a device: ``main_lpt_variant``
+at each piece's corners and centre of ``MAIN_LPT_REGION`` and one step outside each edge, in every batch split, with
+``Sq != Skv``, the other keys and SM counts without pieces; the probe's faster calls inside the shipped pieces and its
+other calls outside; the backward with meta operands (the longest-first key's host sequence and its main record, the
+1-CTA route on 148 SMs, the FP32 dK / dV build of ``bwd_main_causal`` with ``dkv_fp32=True``).
 
 On SM100 / SM103 / SM107, each stage judged on its own against the naive BF16 tier (``tests/cake_naive.py``: the error
 against an FP64 oracle of the same inputs over 32 independent draws, in the L2 and the max norm, median and largest,
@@ -174,6 +178,12 @@ PAIR_POST = "bwd_post_pair"
 SPLIT_VARIANTS = ((128, False, True, 2), (128, False, True, 4))
 SPLIT_MAINS = {2: "bwd_main_2cta_qsplit2", 4: "bwd_main_2cta_qsplit4"}
 SPLIT_POSTS = {2: "bwd_post_pair_qsplit2", 4: "bwd_post_pair_qsplit4"}
+# The longest-first key of the causal 1-CTA route of head dimension 128 (``main_lpt_variant``), and the variant each
+# stands for: the 1-CTA route's preprocess and postprocess, and the main build ``bwd_main_causal_lpt`` (the same CTAs
+# launched longest walk first); delivered for the three architectures.
+MAIN_LPT_OF = {(128, True, False): (128, True, False, "lpt")}
+LPT_VARIANTS = tuple(MAIN_LPT_OF.values())
+MAIN_LPT_RECORD = "bwd_main_causal_lpt"
 # The one-launch record of each (head dimension, causal): the build without the mask and the causal build.
 FUSED_OF = {
     (128, False): "bwd_fused",
@@ -553,13 +563,18 @@ def test_routing_table_names_three_records_per_variant() -> None:
     route, head dimension 128 only), and every record of the registry serves some variant, is the one-launch record
     of ``FUSED_OF`` or the one-key-block main record, which no variant and no host sequence names, or is an FP32
     dK / dV build of ``DKV_F32_OF``.  A split variant ``(128, False, True, q_split)`` runs the preprocess of head
-    dimension 128, the split main stage and the folding postprocess of its ``q_split``."""
+    dimension 128, the split main stage and the folding postprocess of its ``q_split``.  The longest-first key
+    ``(128, True, False, "lpt")`` runs the preprocess and postprocess of the causal 1-CTA variant and the main build
+    ``bwd_main_causal_lpt``."""
     table = cake_jit.RECORD_OF
-    assert set(table) == set(VARIANTS) | set(SPLIT_VARIANTS)
+    assert set(table) == set(VARIANTS) | set(SPLIT_VARIANTS) | set(LPT_VARIANTS)
     for variant in SPLIT_VARIANTS:
         q_split = variant[3]
         want = (table[(128, False, False)][0], SPLIT_MAINS[q_split], SPLIT_POSTS[q_split])
         assert table[variant] == want, (variant, table[variant])
+    for natural, lpt in MAIN_LPT_OF.items():
+        pre, _, post = table[natural]
+        assert table[lpt] == (pre, MAIN_LPT_RECORD, post), (lpt, table[lpt])
     assert len({names[1] for names in table.values()}) == len(table)
     used = set()
     for variant, names in table.items():
@@ -591,8 +606,10 @@ def test_the_fp32_dkv_builds_of_the_causal_main_records() -> None:
     """``DKV_F32_OF`` maps exactly the main records of the causal ``RECORD_OF`` variants (``DKV_F32_VARIANTS``) to
     their FP32 dK / dV builds, each named ``<main>_dkvf32``: a ``MODULES`` record of stage ``bwd_main`` on the main
     record's architectures with its kernel parameters, which its stage launcher passes positionally.  No ``RECORD_OF``
-    variant and no host sequence names one."""
-    assert {variant for variant in cake_jit.RECORD_OF if variant[1]} == set(DKV_F32_VARIANTS)
+    variant and no host sequence names one.  The longest-first key has none: a ``dkv_fp32=True`` call takes the key
+    of ``variant``."""
+    assert {variant for variant in cake_jit.RECORD_OF if variant[1]} == set(DKV_F32_VARIANTS) | set(LPT_VARIANTS)
+    assert all(cake_jit.RECORD_OF[lpt][1] not in DKV_F32_OF for lpt in LPT_VARIANTS)
     assert dict(cake_jit.DKV_F32_OF) == DKV_F32_OF
     assert set(DKV_F32_OF) == {cake_jit.RECORD_OF[variant][1] for variant in DKV_F32_VARIANTS}
     named = {name for names in cake_jit.RECORD_OF.values() for name in names}
@@ -2120,6 +2137,186 @@ def test_the_wide_split_calls(arch, monkeypatch) -> None:
     assert moved if arch == "sm_107a" else not moved, (arch, moved)
 
 
+# The longest-first main route of the causal 1-CTA calls of head dimension 128: the (architecture, SM count) keys of
+# ``MAIN_LPT_REGION`` (GB200 and GB300 with 152 SMs, VR200 with 212) and SM counts that have no pieces on any
+# architecture (B200 and B300 with 148 SMs, and one other).
+MAIN_LPT_KEYS = (("sm_100a", 152), ("sm_103a", 152), ("sm_107a", 212))
+MAIN_LPT_NO_PIECES_SMS = (148, 132)
+# The probe calls of the route (``B``, ``H``, ``S``; head dimension 128, the mask, ``Sq == Skv == S``) by key:
+# ``MAIN_LPT_FASTER_CALLS`` were faster with ``bwd_main_causal_lpt`` than with ``bwd_main_causal`` beyond the
+# identical-kernel controls' band in every counted round (per call and per kernel, two environments, two replicate runs
+# on two nodes); ``MAIN_LPT_OTHER_CALLS`` were not (or were not measured).  Generated from the probe's verdict table.
+MAIN_LPT_FASTER_CALLS: dict[tuple[str, int], tuple[tuple[int, int, int], ...]] = {
+    ("sm_100a", 152): (  # GB200, 42 calls
+        (1, 6, 4224), (1, 6, 6272), (1, 6, 6784), (1, 6, 8192), (1, 6, 8320), (1, 6, 12416), (1, 8, 2944), (1, 8, 3200),
+        (1, 8, 4224), (1, 8, 6272), (1, 8, 6784), (1, 8, 8320), (1, 8, 12416), (1, 12, 2048), (1, 12, 2176),
+        (1, 12, 2944), (1, 12, 3200), (1, 12, 4224), (1, 12, 6272), (1, 12, 6784), (1, 12, 8320), (1, 12, 12416),
+        (1, 16, 2048), (1, 16, 2176), (1, 16, 2944), (1, 16, 3200), (1, 16, 4224), (1, 16, 6272), (1, 16, 6784),
+        (1, 24, 2048), (1, 24, 2176), (1, 24, 2944), (1, 24, 3200), (1, 24, 4224), (1, 32, 2048), (1, 32, 2176),
+        (2, 16, 2176), (1, 32, 2944), (1, 32, 3200), (1, 32, 4224), (1, 48, 2048), (1, 48, 2176),
+    ),
+    ("sm_103a", 152): (  # GB300, 54 calls
+        (1, 6, 4224), (1, 6, 6272), (1, 6, 6784), (1, 6, 7680), (1, 6, 8320), (1, 6, 12416), (1, 8, 2944), (1, 8, 3200),
+        (1, 8, 4224), (1, 8, 6272), (1, 8, 6784), (1, 8, 8320), (1, 8, 12416), (1, 12, 2048), (1, 12, 2176),
+        (1, 12, 2944), (1, 12, 3200), (1, 12, 4224), (1, 12, 6272), (1, 12, 6784), (1, 12, 8320), (1, 12, 12416),
+        (1, 16, 2048), (1, 16, 2176), (1, 16, 2944), (1, 16, 3200), (1, 16, 4224), (1, 16, 6272), (1, 16, 6784),
+        (1, 16, 8320), (1, 16, 12416), (1, 24, 2048), (1, 24, 2176), (1, 24, 2944), (1, 24, 3200), (1, 24, 4224),
+        (1, 24, 6272), (1, 24, 6784), (1, 24, 7680), (1, 24, 8320), (1, 32, 2048), (1, 32, 2176), (2, 16, 2176),
+        (1, 32, 2944), (1, 32, 3200), (1, 32, 4224), (1, 32, 6272), (1, 32, 6784), (1, 32, 7680), (1, 48, 2048),
+        (1, 48, 2176), (1, 48, 2944), (1, 48, 3200), (1, 64, 2048),
+    ),
+    ("sm_107a", 212): (  # VR200, 56 calls
+        (1, 6, 6272), (1, 6, 6784), (1, 6, 8320), (1, 6, 12416), (1, 8, 4224), (1, 8, 6272), (1, 8, 6784), (1, 8, 8320),
+        (1, 8, 12416), (1, 12, 2944), (1, 12, 3200), (1, 12, 4224), (1, 12, 6272), (1, 12, 6784), (1, 12, 8320),
+        (1, 12, 12416), (1, 16, 2048), (1, 16, 2176), (1, 16, 2944), (1, 16, 3200), (1, 16, 4224), (1, 16, 6272),
+        (1, 16, 6784), (1, 16, 8320), (1, 16, 12416), (1, 24, 2048), (1, 24, 2176), (1, 24, 2944), (1, 24, 3200),
+        (1, 24, 4096), (1, 24, 4224), (1, 24, 6272), (1, 24, 6784), (1, 24, 8320), (1, 24, 12416), (1, 32, 2048),
+        (1, 32, 2176), (2, 16, 2176), (1, 32, 2944), (1, 32, 3200), (1, 32, 4224), (1, 32, 6272), (1, 32, 6784),
+        (1, 32, 8320), (1, 32, 12416), (1, 48, 2048), (1, 48, 2176), (1, 48, 2944), (1, 48, 3200), (1, 48, 4224),
+        (1, 64, 2048), (1, 64, 2176), (1, 64, 2944), (8, 8, 2944), (1, 64, 3200), (4, 16, 3200),
+    ),
+}
+MAIN_LPT_OTHER_CALLS: dict[tuple[str, int], tuple[tuple[int, int, int], ...]] = {
+    ("sm_100a", 152): (  # GB200, 44 calls
+        (1, 6, 2048), (1, 6, 2176), (1, 6, 2944), (1, 6, 3200), (1, 8, 2048), (1, 8, 2176), (1, 16, 8320),
+        (1, 16, 12416), (1, 24, 6272), (1, 24, 6784), (1, 24, 8320), (1, 24, 12416), (1, 32, 6272), (1, 32, 6784),
+        (1, 32, 8192), (1, 32, 8320), (1, 32, 12416), (1, 48, 2944), (1, 48, 3200), (1, 48, 4224), (1, 48, 6272),
+        (1, 48, 6784), (1, 48, 8320), (1, 48, 12416), (1, 64, 2048), (1, 64, 2176), (1, 64, 2944), (8, 8, 2944),
+        (1, 64, 3200), (4, 16, 3200), (1, 64, 4224), (1, 64, 6272), (1, 64, 6784), (1, 64, 8192), (1, 64, 8320),
+        (2, 32, 8320), (1, 64, 12416), (1, 128, 2944), (1, 128, 3200), (4, 32, 4224), (1, 128, 6272), (1, 128, 6784),
+        (4, 32, 8192), (1, 128, 8320),
+    ),
+    ("sm_103a", 152): (  # GB300, 33 calls
+        (1, 6, 2048), (1, 6, 2176), (1, 6, 2944), (1, 6, 3200), (1, 8, 2048), (1, 8, 2176), (1, 24, 12416),
+        (1, 32, 8320), (1, 32, 12416), (1, 48, 4224), (1, 48, 6272), (1, 48, 6784), (1, 48, 7680), (1, 48, 8320),
+        (1, 48, 12416), (1, 64, 2176), (1, 64, 2944), (8, 8, 2944), (1, 64, 3200), (4, 16, 3200), (1, 64, 4224),
+        (1, 64, 6272), (1, 64, 6784), (1, 64, 7680), (1, 64, 8320), (2, 32, 8320), (1, 64, 12416), (1, 128, 2944),
+        (1, 128, 3200), (4, 32, 4224), (1, 128, 6272), (1, 128, 6784), (1, 128, 8320),
+    ),
+    ("sm_107a", 212): (  # VR200, 29 calls
+        (1, 6, 2048), (1, 6, 2176), (1, 6, 2944), (1, 6, 3200), (1, 6, 4224), (1, 8, 2048), (1, 8, 2176), (1, 8, 2944),
+        (1, 8, 3200), (1, 12, 2048), (1, 12, 2176), (1, 48, 6272), (1, 48, 6784), (1, 48, 8320), (1, 48, 12416),
+        (1, 64, 4096), (1, 64, 4224), (1, 64, 6272), (1, 64, 6784), (1, 64, 8320), (2, 32, 8320), (1, 64, 12416),
+        (1, 128, 2944), (1, 128, 3200), (1, 128, 4096), (4, 32, 4224), (1, 128, 6272), (1, 128, 6784), (1, 128, 8320),
+    ),
+}
+
+
+def _main_lpt_inside(key: tuple[str, int], count: int, S: int) -> bool:
+    """Whether a piece of ``MAIN_LPT_REGION[key]`` holds ``B * H == count`` and ``Sq == Skv == S``."""
+    return any(lo <= count <= hi and s_lo <= S <= s_hi for lo, hi, s_lo, s_hi in cake_jit.MAIN_LPT_REGION[key])
+
+
+def _batch_splits(count: int) -> list[tuple[int, int]]:
+    """``(B, H)`` splits of ``count``: one batch of ``count`` heads, ``count`` batches of one head and, for an even
+    ``count``, two batches."""
+    splits = {(1, count), (count, 1)}
+    if count % 2 == 0:
+        splits.add((2, count // 2))
+    return sorted(splits)
+
+
+def test_the_longest_first_main_route_of_a_call() -> None:
+    """``main_lpt_variant(variant, arch, B, H, Sq, Skv, sms)`` gives ``(128, True, False, "lpt")`` to a call whose
+    ``variant`` is the causal 1-CTA key ``(128, True, False)``, with ``Sq == Skv`` and ``(B * H, Sq)`` in a piece of
+    ``MAIN_LPT_REGION[(arch, sms)]``: each piece's four corners and centre, in every batch split.  One step outside
+    each edge (``B * H`` or ``S`` one less or one more, at both ends and the middle of the edge), where no other piece
+    holds the call, keeps ``(128, True, False)``.  Inside a piece every other key keeps its key, and so does a call
+    with ``Sq != Skv`` and a call on an SM count with no pieces on its architecture (148 SMs of B200 and B300, the
+    other keys' counts)."""
+    assert set(cake_jit.MAIN_LPT_REGION) == set(MAIN_LPT_KEYS)
+    assert dict(cake_jit.MAIN_LPT_OF) == MAIN_LPT_OF
+    natural = (128, True, False)
+    lpt = MAIN_LPT_OF[natural]
+    others = [key for key in cake_jit.RECORD_OF if key not in MAIN_LPT_OF and key not in LPT_VARIANTS]
+    assert len(others) == len(VARIANTS) + len(SPLIT_VARIANTS) - 1
+    for arch, sms in MAIN_LPT_KEYS:
+        pieces = cake_jit.MAIN_LPT_REGION[(arch, sms)]
+        assert pieces, (arch, sms)
+        no_pieces = sorted(set(MAIN_LPT_NO_PIECES_SMS) | {count for _, count in MAIN_LPT_KEYS} - {sms})
+        for piece in pieces:
+            lo, hi, s_lo, s_hi = piece
+            assert 1 <= lo <= hi and 1 <= s_lo <= s_hi, (arch, sms, piece)
+            mid, s_mid = (lo + hi) // 2, (s_lo + s_hi) // 2
+            for count, S in [(c, s) for c in (lo, hi) for s in (s_lo, s_hi)] + [(mid, s_mid)]:
+                for B, H in _batch_splits(count):
+                    got = cake_jit.main_lpt_variant(natural, arch, B, H, S, S, sms)
+                    assert got == lpt, (arch, sms, piece, B, H, S, got)
+                    for key in others:
+                        assert cake_jit.main_lpt_variant(key, arch, B, H, S, S, sms) == key, (arch, piece, key)
+                    for Skv in (S - 1, S + 1, S - 128, S + 128):
+                        got = cake_jit.main_lpt_variant(natural, arch, B, H, S, Skv, sms)
+                        assert got == natural, (arch, sms, piece, B, H, S, Skv, got)
+                    for count_sms in no_pieces:
+                        if (arch, count_sms) in cake_jit.MAIN_LPT_REGION:
+                            continue
+                        got = cake_jit.main_lpt_variant(natural, arch, B, H, S, S, count_sms)
+                        assert got == natural, (arch, count_sms, piece, B, H, S, got)
+            outside = [(lo - 1, s) for s in (s_lo, s_mid, s_hi)] + [(hi + 1, s) for s in (s_lo, s_mid, s_hi)]
+            outside += [(c, s_lo - 1) for c in (lo, mid, hi)] + [(c, s_hi + 1) for c in (lo, mid, hi)]
+            for count, S in outside:
+                if count < 1 or S < 1 or _main_lpt_inside((arch, sms), count, S):
+                    continue
+                for B, H in _batch_splits(count):
+                    got = cake_jit.main_lpt_variant(natural, arch, B, H, S, S, sms)
+                    assert got == natural, (arch, sms, piece, B, H, S, got)
+
+
+def test_the_shipped_longest_first_region() -> None:
+    """The pieces of ``MAIN_LPT_REGION`` hold every probe call of ``MAIN_LPT_FASTER_CALLS`` and none of
+    ``MAIN_LPT_OTHER_CALLS`` of their architecture and SM count.  Each faster call reaches the longest-first key in the
+    backward's order of routes: ``fused_record`` and ``direct_record`` give it no record, ``variant`` gives the causal
+    1-CTA key and ``main_lpt_variant`` the longest-first key; each other call keeps the key ``variant`` gives it."""
+    assert set(MAIN_LPT_FASTER_CALLS) == set(MAIN_LPT_OTHER_CALLS) == set(MAIN_LPT_KEYS)
+    natural = (128, True, False)
+    for (arch, sms), calls in MAIN_LPT_FASTER_CALLS.items():
+        assert calls, (arch, sms)
+        for B, H, S in calls:
+            assert _main_lpt_inside((arch, sms), B * H, S), (arch, B, H, S)
+            assert cake_jit.fused_record(arch, B, H, S, S, 128, True) is None, (arch, B, H, S)
+            assert cake_jit.direct_record(arch, B, H, S, S, 128, True, sms) is None, (arch, B, H, S)
+            variant = cake_jit.variant(128, True, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch=arch)
+            assert variant == natural, (arch, B, H, S, variant)
+            got = cake_jit.main_lpt_variant(variant, arch, B, H, S, S, sms)
+            assert got == MAIN_LPT_OF[natural], (arch, B, H, S, got)
+    for (arch, sms), calls in MAIN_LPT_OTHER_CALLS.items():
+        assert calls, (arch, sms)
+        for B, H, S in calls:
+            assert not _main_lpt_inside((arch, sms), B * H, S), (arch, B, H, S)
+            variant = cake_jit.variant(128, True, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch=arch)
+            assert cake_jit.main_lpt_variant(variant, arch, B, H, S, S, sms) == variant, (arch, B, H, S)
+
+
+@pytest.mark.parametrize("key", MAIN_LPT_KEYS, ids=[f"{arch}-{sms}" for arch, sms in MAIN_LPT_KEYS])
+def test_the_backward_takes_the_longest_first_main_route(key, monkeypatch) -> None:
+    """A causal call of head dimension 128 inside a piece of ``MAIN_LPT_REGION[(arch, sms)]`` (the first faster probe
+    call of the key) looks up the host sequence of ``(128, True, False, "lpt")`` and, without one, launches through the
+    stage launchers the 1-CTA route's preprocess, ``bwd_main_causal_lpt`` and the 1-CTA route's postprocess, and
+    nothing else.  The same call on 148 SMs takes ``(128, True, False)`` and ``bwd_main_causal``.  With
+    ``dkv_fp32=True`` it launches the FP32 dK / dV build of ``bwd_main_causal``.  Meta tensors stand for the
+    operands."""
+    arch, sms = key
+    B, H, S = MAIN_LPT_FASTER_CALLS[key][0]
+    natural = (128, True, False)
+    pre, main, post = cake_jit.RECORD_OF[natural]
+    calls = _recorded_routes(monkeypatch)
+    for count, variant, record in ((sms, MAIN_LPT_OF[natural], MAIN_LPT_RECORD), (148, natural, main)):
+        calls.clear()
+        q, k, lse = _meta_operands(monkeypatch, arch, count, B, H, S, S, D=128)
+        dq, dk, dv = cake_backend.cake_fmha_nondet_train_backward(q, k, k, q, lse, q, causal=True)
+        launched = [(what, name) for what, name, _ in calls]
+        want = [("sequence", variant), ("launch_bwd_pre", pre), ("launch_bwd_main", record), ("launch_bwd_post", post)]
+        assert launched == want, (arch, count, launched)
+        assert tuple(dq.shape) == (B, S, H, 128) and tuple(dk.shape) == tuple(dv.shape) == (B, S, H, 128)
+        assert dq.dtype == dk.dtype == dv.dtype == torch.bfloat16
+    stages = _recorded_stages(monkeypatch)
+    monkeypatch.setattr(cake_backend, "device_sms", lambda index: sms)
+    _dkv_fp32_meta_backward(monkeypatch, arch, 128, Case(B, H, S))
+    launched = [(name, record) for name, record, _ in stages]
+    want = [("launch_bwd_pre", pre), ("launch_bwd_main", DKV_F32_OF[main]), ("launch_bwd_post", post)]
+    assert launched == want, (arch, launched)
+
+
 def test_the_accumulator_layouts() -> None:
     """The judge's helper writes and reads the FP32 dQ accumulator in the layout of each main kernel: per 128-row tile
     of a head, element ``(r, d)`` at ``(d // 4) * 512 + r * 4 + d % 4`` (the 1-CTA kernels) or at ``(r // 64) * 8192 +
@@ -3144,13 +3341,16 @@ def _assert_launched(
 
 
 def _route(D: int, causal: bool, case: Case, fused: bool, device: torch.device, monkeypatch):
-    """``(variant, record)`` of a call: its ``RECORD_OF`` key and the one-launch record ``fused_record`` gives it.  With
-    ``fused`` False the one-launch route is turned off first (``fused_record`` patched to give None)."""
+    """``(variant, record)`` of a call: its ``RECORD_OF`` key (``variant``, then ``main_lpt_variant`` with the device's
+    SM count) and the one-launch record ``fused_record`` gives it.  With ``fused`` False the one-launch route is turned
+    off first (``fused_record`` patched to give None)."""
     if not fused:
         monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
     arch = cake_backend.device_arch(device.index)
     record = cake_jit.fused_record(arch, case.B, case.H, case.S, case.kv, D, causal)
     variant = cake_jit.variant(D, causal, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.kv, arch=arch)
+    sms = cake_backend.device_sms(device.index)
+    variant = cake_jit.main_lpt_variant(variant, arch, case.B, case.H, case.S, case.kv, sms)
     return variant, record
 
 

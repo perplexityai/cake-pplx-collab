@@ -112,6 +112,17 @@ workspace and writes dq, dk and dv once each in one fixed order.
 ``B * H`` CTAs fill the SMs of the device, after :func:`fused_record` and
 before :func:`variant`.  No ``RECORD_OF`` variant and no host sequence names
 the record.
+
+The longest-first main route (head dimension 128, causal, ``Sq == Skv``, the
+1-CTA route): the variant ``(128, True, False, "lpt")`` runs the main
+kernel's build ``bwd_main_causal_lpt`` in place of ``bwd_main_causal``: the
+same CTAs launched longest walk first, each over the same blocks in the same
+order, so dk and dv keep the bits of ``bwd_main_causal`` and only the order of
+dq's adds changes.  :func:`main_lpt_variant` picks it for a call whose
+``(B * H, S)`` lies in a piece of ``MAIN_LPT_REGION[(arch, sms)]``, after
+:func:`variant`; a device whose SM count has no entry keeps
+``bwd_main_causal``.  The ``dkv_fp32=True`` backward keeps the variant of
+:func:`variant`.
 """
 
 from __future__ import annotations
@@ -250,6 +261,21 @@ MODULES: dict[str, dict[str, Any]] = {
             "use_pdl": False,
         },
         "library": "cake_fmha_train_21e84d45ca8411abad33",
+        "stage": "bwd_main",
+    },
+    "bwd_main_causal_lpt": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dQ_accum"], ["buffer", "LSE_log2_gmem"], ["buffer", "dPsum_gmem"], ["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_train_fe6536d337f04e34779f",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 231936,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_train_fe6536d337f04e34779f",
         "stage": "bwd_main",
     },
     "bwd_main_2cta": {
@@ -546,10 +572,14 @@ MODULES: dict[str, dict[str, Any]] = {
 # tile order of the others.  A key (head dim, causal, pair, q_split) names
 # the pair route split along the queries (no mask, head dimension 128): its
 # main stage writes q_split FP32 dK / dV partials, one per range of the query
-# blocks, and its postprocess folds them.
+# blocks, and its postprocess folds them.  The key (128, True, False, "lpt")
+# names the causal 1-CTA route with the main kernel launched longest walk
+# first (:func:`main_lpt_variant`); its records are the 1-CTA route's but
+# the main one.
 RECORD_OF: dict[tuple[Any, ...], tuple[str, str, str]] = {
     (128, False, False): ("bwd_pre", "bwd_main", "bwd_post"),
     (128, True, False): ("bwd_pre", "bwd_main_causal", "bwd_post"),
+    (128, True, False, "lpt"): ("bwd_pre", "bwd_main_causal_lpt", "bwd_post"),
     (64, False, False): ("bwd_pre_hd64", "bwd_main_hd64", "bwd_post_hd64"),
     (64, True, False): ("bwd_pre_hd64", "bwd_main_hd64_causal", "bwd_post_hd64"),
     (128, False, True): ("bwd_pre", "bwd_main_2cta", "bwd_post_pair"),
@@ -881,6 +911,70 @@ def variant(
         if low <= count and (high is None or count <= high) and seqlen_kv >= length:
             return (D, causal, True)
     return (D, causal, False)
+
+
+# The longest-first main route: the 1-CTA variant -> its key with the main kernel launched longest walk first.
+MAIN_LPT_OF: dict[tuple[Any, ...], tuple[Any, ...]] = {(128, True, False): (128, True, False, "lpt")}
+# (architecture, SM count) -> the pieces where a causal head-dimension 128 call on the 1-CTA route takes
+# ``MAIN_LPT_OF``'s key: each ``(least_bh, most_bh, least_s, most_s)``.  A call with ``Sq == Skv == S`` is inside a
+# piece when ``least_bh <= B * H <= most_bh`` and ``least_s <= S <= most_s``.  Each piece is a box of the measured
+# lattice (B * H 6, 8, 12, 16, 24, 32, 48, 64 and 128; S from 2048 to 12416) whose every measured 1-CTA call was
+# faster with ``bwd_main_causal_lpt`` than with ``bwd_main_causal`` beyond the identical-kernel controls' band in
+# every counted round (per call and per kernel, two environments, two replicate runs on two nodes), on GB200
+# (``sm_100a``, 152 SMs), GB300 (``sm_103a``, 152 SMs) and VR200 (``sm_107a``, 212 SMs); calls between lattice values
+# inside a piece take the route of its corners.  No measured call that was not faster lies inside a piece.  A device
+# with another SM count (B200 and B300, 148 SMs) has no entry: its calls keep ``bwd_main_causal``.  The pieces may
+# overlap, and their order does not change the route.
+MAIN_LPT_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...]] = {
+    ("sm_100a", 152): (
+        (6, 16, 4224, 6784),
+        (6, 32, 4224, 4224),
+        (6, 6, 4224, 12416),
+        (6, 12, 8320, 12416),
+        (8, 16, 2944, 6784),
+        (8, 32, 2944, 4224),
+        (12, 16, 2048, 6784),
+        (12, 32, 2048, 4224),
+        (12, 48, 2048, 2176),
+    ),
+    ("sm_103a", 152): (
+        (6, 32, 4224, 6784),
+        (6, 6, 4224, 12416),
+        (6, 16, 8320, 12416),
+        (6, 24, 8320, 8320),
+        (8, 32, 2944, 6784),
+        (8, 48, 2944, 3200),
+        (12, 32, 2048, 6784),
+        (12, 48, 2048, 3200),
+        (12, 64, 2048, 2048),
+        (24, 24, 2048, 8320),
+        (24, 32, 2048, 7680),
+    ),
+    ("sm_107a", 212): (
+        (6, 32, 6272, 12416),
+        (8, 32, 4224, 12416),
+        (8, 48, 4224, 4224),
+        (12, 64, 2944, 3200),
+        (16, 64, 2048, 3200),
+        (24, 24, 2048, 12416),
+    ),
+}
+
+
+def main_lpt_variant(
+    variant: tuple[Any, ...], arch: str, B: int, H: int, Sq: int, Skv: int, sms: int
+) -> tuple[Any, ...]:
+    """The ``RECORD_OF`` key of a call whose :func:`variant` is ``variant``, on ``arch`` with ``sms`` SMs:
+    ``MAIN_LPT_OF[variant]`` when ``variant`` has one, ``Sq == Skv`` and ``(B * H, Sq)`` lies in a piece of
+    ``MAIN_LPT_REGION[(arch, sms)]``; else ``variant``.  Reads the shapes, the architecture and the SM count only."""
+    lpt = MAIN_LPT_OF.get(variant)
+    if lpt is None or Sq != Skv:
+        return variant
+    count = B * H
+    for least_bh, most_bh, least_s, most_s in MAIN_LPT_REGION.get((arch, sms), ()):
+        if least_bh <= count <= most_bh and least_s <= Sq <= most_s:
+            return lpt
+    return variant
 
 
 # (architecture, head dim) -> the region of the one-launch route there, or
