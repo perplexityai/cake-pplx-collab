@@ -438,11 +438,14 @@ def test_flat_entry_with_num_segments_plans_one_pass_and_repeats_bit_for_bit(
     monkeypatch, record_property
 ):
     """On the global rows of a packed two-segment row that the policy would split into whole-row passes as one segment
-    (T = 2 x 128, S = 2 x 65,536 keys, top-k 128: one token chunk), the flat rope entry and the rope step backward with
-    ``num_segments=2`` plan one key-range pass, the plan of the varlen entry on the same rows, and repeat bit for bit;
-    the step pair gives the autograd entry's bits; dK / dV keep the bits of the default (multi-pass) plan; every call
-    meets the naive tier over the draws."""
+    (T = 2 x 128, S = 2 x 65,536 keys, top-k 128: one token chunk; the short-row rule, which plans one pass for such a
+    row on sm_100a / sm_103a, set off), the flat rope entry and the rope step backward with ``num_segments=2`` plan one
+    key-range pass, the plan of the varlen entry on the same rows, and repeat bit for bit; the step pair gives the
+    autograd entry's bits; dK / dV keep the bits of the default (multi-pass) plan; every call meets the naive tier over
+    the draws."""
     _require_backward()
+    # the record's passes on this short row: the short-row rule off
+    monkeypatch.setattr(cake_backend, "DET_ONE_PASS_ARCHES", ())
     device = torch.device("cuda")
     _, record = cake_backend.record_for(device)
     stages = cake_jit.registered_stages()

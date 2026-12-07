@@ -619,9 +619,9 @@ def test_key_pass_rule_above_64_heads(monkeypatch, arch):
 def test_prepared_plan_takes_one_pass_above_64_heads(monkeypatch, arch):
     """A prepared runner plans its key passes as :func:`test_key_pass_rule_above_64_heads` states, through the
     planner a call uses: with the record's policy cut to an L2 budget of 32 key rows and the R1 rule (three passes for
-    96 keys), a 40-token runner over 96 keys takes three passes at 64 heads (``bwd_compact`` and ``bwd_main_pass``
-    per pass, the dQ partial) and one pass at 96 and 128 heads (``bwd_main_hw``, no dQ partial); ``key_passes`` 2 / 3
-    above 64 heads runs that many passes of ``bwd_main_pass_hw``."""
+    96 keys) and the short-row rule set off, a 40-token runner over 96 keys takes three passes at 64 heads
+    (``bwd_compact`` and ``bwd_main_pass`` per pass, the dQ partial) and one pass at 96 and 128 heads (``bwd_main_hw``,
+    no dQ partial); ``key_passes`` 2 / 3 above 64 heads runs that many passes of ``bwd_main_pass_hw``."""
     real_record = cake_jit.record
 
     def record(program=cake_jit.PROGRAM):
@@ -633,6 +633,8 @@ def test_prepared_plan_takes_one_pass_above_64_heads(monkeypatch, arch):
         return dict(rec, key_pass_policy=policy)
 
     monkeypatch.setattr(cake_jit, "record", record)
+    # the policy's passes on this short row: the short-row rule off
+    monkeypatch.setattr(cake_backend, "DET_ONE_PASS_ARCHES", ())
     _Host(monkeypatch, arch)
     unswap = {v: k for k, v in HEAD_COUNT_STAGES.items() if k != "fwd"}
     for heads, forced, want in (
