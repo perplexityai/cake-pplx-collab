@@ -149,7 +149,25 @@ so it can differ from the dQ of one launch in the last FP32 places.  `P`
 follows that package's policy (`cake_backend.plan_key_passes`); a row of more
 than one token chunk (4224 tokens at top-k 2048 for rope) takes one pass here,
 because every pass runs all tokens in one launch, and so does a rope backward
-above 64 heads (from 0.13.1; see "96 and 128 query heads").  The NoPE
+above 64 heads (from 0.13.1; see "96 and 128 query heads").  From 0.14.1 a
+short 64-head rope backward takes one pass too: on `sm_100a` and `sm_103a`
+a row of at most 524,288 pair slots (`T * topk`: 256 tokens at top-k 2048,
+4,096 at top-k 128) plans one pass where the policy plans two to four
+(`cake_backend.DET_ONE_PASS_PAIR_SLOTS` / `DET_ONE_PASS_ARCHES`).  There the
+compaction and the per-pass launches cost more than the passes gain.  Timed
+on B200 and GB300 against the policy's two to four passes (backward and
+training step, both forms), one pass was faster or within the noise on every
+row timed: 4-13 % faster at top-k 2048 (`T = 128` / `256`, `S = 49,152` to
+`180,224` keys) and 6-111 % faster at top-k 1024 to 64 (`T = 512` to
+`4,480`, `S = 65,536` to `163,840`).  The cells within the noise are short
+rows (`T = 128` / `256` at top-k 2048, `T = 1,024` at top-k 128), where the
+B200 run-to-run noise was up to 58 %; there the B200 acc backward at
+`T = 128` was 6-9 % slower by the median of same-round ratios in two runs
+(noise 20-28 %).  Above the threshold at top-k 2048 the policy's passes
+stay: at `T = 512` one pass won at most 1.8 % (`S = 65,536`) and lost or tied
+at `S = 131,072`, and from `T = 1,024` the policy's passes were up to 13 %
+faster.  dQ takes the one-pass FP32 summation order there; dK / dV keep their
+bits.  `sm_107a` keeps the policy.  The NoPE
 record's policy is that package's NoPE policy, which never plans a second
 pass.  `key_passes` overrides `P` in both programs.  The redo stays one
 launch.

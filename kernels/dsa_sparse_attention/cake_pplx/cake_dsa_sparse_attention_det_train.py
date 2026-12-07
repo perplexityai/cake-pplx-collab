@@ -83,7 +83,9 @@ package on first access.  The signatures match the non-deterministic package's
 entries; ``key_passes`` and ``dkv_direct`` are accepted there and validated
 here.  The backward of either program may split its main stage into key-range
 passes (as the non-deterministic package's policy does, or as ``key_passes``
-asks; the NoPE policy keeps one pass unless ``key_passes`` asks for more).
+asks; the NoPE policy keeps one pass unless ``key_passes`` asks for more;
+from 0.14.1 a rope row of at most 524,288 pair slots, ``T * topk``, takes one
+pass on ``sm_100a`` / ``sm_103a`` unless ``key_passes`` asks for more).
 Every backward accumulates in one form, and its dK / dV do not depend on the
 pass count.  The flat entries and the step backwards of both forms take
 ``num_segments``, the packed segment count of the key row (default 1): on
@@ -285,7 +287,9 @@ def cake_dsa_sparse_attention_det(
     key_passes : Optional[int]
         Validated as in the non-deterministic package (``None`` or
         ``1 <= key_passes <= S``).  ``None`` lets that package's key-pass policy
-        choose (one pass above 64 heads, from 0.13.1); a count above 1 runs the
+        choose (one pass above 64 heads, from 0.13.1), except that a rope row
+        of at most 524,288 pair slots (``T * topk``) takes one pass on
+        ``sm_100a`` / ``sm_103a`` (from 0.14.1); a count above 1 runs the
         backward's main stage as that many
         key-range passes (a compaction and a main pass each, with their scratch
         in the backward's workspace).  dK / dV are bit for bit those of one
