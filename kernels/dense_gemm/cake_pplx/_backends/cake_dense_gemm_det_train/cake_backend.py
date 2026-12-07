@@ -3049,7 +3049,7 @@ ROW_RULES_BY_SM: dict[tuple[str, int], dict[tuple, dict]] = {
             "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "store_ef": False, "store_hint": "none",
             "stt": False, "sw": 0,
         },
-        # 7168 -> 896 forward, FP32 output, T 16380: kk_n256_f32_tma1_pro7, paired median [[TBD0333_PM_K33_B_1]]
+        # 7168 -> 896 forward, FP32 output, T 16380: kk_n256_f32_tma1_pro7, paired median 1.048
         ('sm_100a', False, False, True, False, False, 896, 7168, 16380): {
             "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
             "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
@@ -3861,7 +3861,7 @@ ROW_RULES_BY_SM: dict[tuple[str, int], dict[tuple, dict]] = {
             "sh": 0, "sk_first": False, "sk_slab": 3, "sk_sync": True, "slots": 1, "store_ef": False,
             "store_hint": "none", "stt": False, "sw": 0,
         },
-        # 7168 -> 896 forward, FP32 output, T 16380: kk_n128_hen_f32_tma1_pro7, paired median [[TBD0333_PM_K33_G_1]]
+        # 7168 -> 896 forward, FP32 output, T 16380: kk_n128_hen_f32_tma1_pro7, paired median 1.097
         ('sm_103a', False, False, True, False, False, 896, 7168, 16380): {
             "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
             "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
