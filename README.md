@@ -116,8 +116,8 @@ The KCP (context-parallel) route of causal_conv1d uses the KCP context object th
 | Validated | NVIDIA GB300 (`sm_103a`), driver 580.159.03, CUDA 13.4.92, torch 2.14.1+cu130, apache-tvm-ffi 0.1.15 |
 | Supported by the code, not yet validated here | `sm_100a`, `sm_107a` |
 | fmha (single-rank modules), causal_conv1d, mhc, mhc_head, mok, rmsnorm | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
-| fmha nondet KCP module (`cake_fmha_nondet_train_kcp`) | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) at 2 and 4 ranks on one node (64 ranks emulated on 4 GPUs in the benchmark); runs above 4 ranks not validated yet |
-| fmha det KCP module (`cake_fmha_det_train_kcp`) | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) at 2 and 4 ranks on one node; runs above 4 ranks not validated yet |
+| fmha nondet KCP module (`cake_fmha_nondet_train_kcp`) | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) at 2 and 4 ranks on one node, both splits (`split="heads"` new in 0.3.2) (64 ranks emulated on 4 GPUs in the benchmark); runs above 4 ranks not validated yet |
+| fmha det KCP module (`cake_fmha_det_train_kcp`) | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) at 2 and 4 ranks on one node, both splits (`split="heads"` new in 0.3.2); runs above 4 ranks not validated yet |
 | engram_lookup | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
 | act_qdq | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
 | clamped_swiglu | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
