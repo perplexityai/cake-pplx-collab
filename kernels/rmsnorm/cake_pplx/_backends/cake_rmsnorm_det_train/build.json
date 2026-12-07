@@ -10620,6 +10620,29 @@
       ]
     },
     {
+      "arch": "sm_107a",
+      "closure_sha256": "aa57e93126e01dc1a8216acddacd2245246b32ec3f5398a8cb068b766785b91b",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_rmsnorm_det_train_ab6cb455e183c44e9383_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_rmsnorm_det_train_ab6cb455e183c44e9383_sm_107a.so",
+      "sha256": {
+        "csrc/cake_rmsnorm_det_train_ab6cb455e183c44e9383_binding.cu": "2269da029b6b08db8018491657575b5f93288c7771ed2dc852be4eb9745b8430",
+        "csrc/cake_rmsnorm_det_train_ab6cb455e183c44e9383_kernel.cu": "48e6316310b80e9ad91719556975378e3523ced50fa15bbcc17c0f1df2d10ef2"
+      },
+      "sources": [
+        "csrc/cake_rmsnorm_det_train_ab6cb455e183c44e9383_kernel.cu",
+        "csrc/cake_rmsnorm_det_train_ab6cb455e183c44e9383_binding.cu"
+      ]
+    },
+    {
       "arch": "sm_100a",
       "closure_sha256": "8464741a44c6e8554fe12e101d29a5cdb37985b9974a98164d0091919249a702",
       "entry": "run",
