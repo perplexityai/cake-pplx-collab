@@ -345,10 +345,11 @@ passes on).  The flag-off backward of the 1- to 8-head packs of the short-pack
 serial band (`cake_jit.SERIAL_SHORT`, see Kernel structure) launches `dav`
 too (`dav_serial*`: `dAqk` alone from `dout` and `v_new`, one CTA per chunk
 pair), and a lean arena serves those packs as well: with two or more passes
-the tail launches `dav_serial*` at the start of its ranges that begin on an
-even chunk (below), into the per-pass `dAqk`, instead of once before the
-adjoint recurrence, which reads no `dAqk`
-(`cake_backend._lean_dav_per_range`).  So on the band's packs the lean arena
+it launches no `dav`, and each range's fused gradient runs its `davq` form
+(`dqkg_davq*`, the fused gradient that also forms `dAqk` from `dout` and
+`v_new`, as on the segmented route) into the per-pass `dAqk` (below); the
+adjoint recurrence reads no `dAqk` (`cake_backend._lean_davq_tail`).  So on
+the band's packs the lean arena
 runs the band's serial plan, as the default arena does, with the default
 arena's results bit for bit, and no lean arena of a band pack is larger than
 the lean arena of the same pack on 0.2.3's segmented plan (below).
@@ -369,15 +370,15 @@ first chunk too, and `param_finalize` runs once after the last range.
 On the short-pack serial band's packs a range holds an even number of chunks,
 `ceil(NC_pad / B)` less one where that is odd (more ranges than passes), or one
 chunk where `ceil(NC_pad / B)` is one (`cake_backend._range_chunks`), and each
-range whose first chunk is even starts with `dav_serial*` over its chunk pairs
-(over the pair of two one-chunk ranges), from the whole `dout` and the offset
-`v_new` into the per-pass `dAqk`, which spans whole pairs: every launch walks
-the default's chunk pairs.
+range's fused gradient is `dqkg_davq*`, which forms the range's `dAqk` from the
+whole `dout` and the offset `v_new` into the per-pass `dAqk` (from its first
+row) with the same tiles in the same order as `dav_serial*`, so that `dAqk` is
+bitwise the default's.
 The same kernels address the same bytes as in one pass (on the band's packs
-`dav_serial*` writes each chunk pair's `dAqk` as in one launch, into the
-per-pass buffer), so the gradients are bitwise those of the default arena; the
-cost is one more launch per tail stage for every range after the first (`B - 1`
-outside the band's packs), the band's per-range `dav_serial*` launches, and the
+the fused gradient's `davq` form writes the range's `dAqk` bits of the
+default's `dav_serial*` launch, into the per-pass buffer), so the gradients are
+bitwise those of the default arena; the cost is one more launch per tail stage
+for every range after the first (`B - 1` outside the band's packs), and the
 speed lost to their smaller grids.
 
 Sizes are in bytes per internal token-head (one of the `R = 64 * NC_pad`
@@ -746,9 +747,9 @@ with at least 32 documents take the band above 4096 tokens.  Inside the band
 the deterministic package's bits change (each version gives the same bits from
 run to run), the light saved set keeps its form (no pack of the band saves
 segment states on the segmented route either), every arena option runs the
-band's serial plan (a lean tail of two or more passes launches `dav_serial`
-at the start of each range that begins on an even chunk, see the lower-memory
-arena above, so a lean arena gives the default arena's bits and is no larger
+band's serial plan (a lean tail of two or more passes launches no
+`dav_serial` and runs the fused gradient's `davq` form per range, see the
+lower-memory arena above, so a lean arena gives the default arena's bits and is no larger
 than 0.2.3's lean arena of the same pack or document group), and
 `segment_rule="occupancy"` and the context-parallel package's local plans do
 not take the band.
@@ -1035,9 +1036,9 @@ record in both modes.
 | `seg_carry` | `seg_carry`, `seg_carry_ov`, `seg_carry_v8` | segmented route: between the forward passes (where pass 1 runs) and, in reverse, between the adjoint passes; `seg_carry_ov` (the release flags) on the forward paths of the rows with `NSEG * H >= 3.0 * sm_count` (`sm_100a` / `sm_103a`) or `>= 2.3 * sm_count` (`sm_107a`), at most 8192 segment-heads; on the other launches `seg_carry_v8` (the two-level carry; grid rule `carry_groups`) with at most two heads where `cake_jit.carry_choice` admits the problem, `seg_carry` elsewhere |
 | `fwdh_p3` | `fwdh_p3_o`, `fwdh_p3_o_ov`, `fwdh_p3_o_ov_id`, `fwdh_p3_o_ov_rows`, `fwdh_p3_o_ov_id_rows`, `fwdh_p3_wy`, `fwdh_p3` | segmented pass 2: `fwdh_p3_o` on the forward paths (the output fused), `fwdh_p3_o_ov` / `fwdh_p3_o_ov_id` (PDL launch; the release order up to 2 heads, the chain-major order above) where `seg_carry_ov` runs on `fwd_nosave` and their token-row twins `fwdh_p3_o_ov_rows` / `fwdh_p3_o_ov_id_rows` (the saved `Aqk`) on `fwd`, `fwdh_p3_wy` on `light_states` with at most 32 chains (the WY representation fused), `fwdh_p3` otherwise (`light`, replay, `light_states` above 32 chains) |
 | `bwd_prep` | `bwd_prep_g8_noqg`, `bwd_prep_g8_noqg_nokb`, `bwd_prep_g8`, `bwd_prep_g8_replay`; raw: the four `_raw` twins | backward; one CTA per chunk and head: `_noqg` on the light paths (the saved `qg`), `_noqg_nokb` on the light paths of the rows whose set carries `w` / `u` (the paired serial 16-head rows of `sm_100a`, the segmented 16-head rows of `sm_103a` / `sm_107a` above 32 chains: no `k * beta`), `bwd_prep_g8` on `tape`, `_replay` on the replay (it keeps the internal `dout` copy) |
-| `dav` | `dav_serial`, `dav_serial_replay`; l2n: `dav_l2n`, `dav_l2n_wt`, `dav_l2n_wtk`, `dav_l2n_replay`, `dav_l2n_replay_wt` | flag-off: serial rows below 16 heads (`dA_qk` alone, no `dv1` output); the `_replay` form on the replay; none elsewhere (the fused gradient hosts `dA_qk`).  In-kernel Q/K L2 norm modes: every backward path and row (`dA_qk` alone, from an FP32 `v_new` the program recomputes from `Akk`, `beta`, `v`, `w` and the `h` tape), reading `w` as the path's WY or recurrence program leaves it: `dav_l2n` / `dav_l2n_replay` behind `wy_bwd` / `wy_bwd_replay` or the saved `w`, the `_wt` forms behind `fwdh_wy_bwd*`, `dav_l2n_wtk` behind `fwdh_p3_wy` |
+| `dav` | `dav_serial`, `dav_serial_replay`; l2n: `dav_l2n`, `dav_l2n_wt`, `dav_l2n_wtk`, `dav_l2n_replay`, `dav_l2n_replay_wt` | flag-off: serial rows below 16 heads (`dA_qk` alone, no `dv1` output), except a lean tail of two or more passes on the short-pack serial band's packs (its fused gradient's `_davq` form hosts `dA_qk`); the `_replay` form on the replay; none elsewhere (the fused gradient hosts `dA_qk`).  In-kernel Q/K L2 norm modes: every backward path and row (`dA_qk` alone, from an FP32 `v_new` the program recomputes from `Akk`, `beta`, `v`, `w` and the `h` tape), reading `w` as the path's WY or recurrence program leaves it: `dav_l2n` / `dav_l2n_replay` behind `wy_bwd` / `wy_bwd_replay` or the saved `w`, the `_wt` forms behind `fwdh_wy_bwd*`, `dav_l2n_wtk` behind `fwdh_p3_wy` |
 | `dhu` | `dhu_v1`, `dhu_v1_replay`, `dhu_v1_wt`, `dhu_v1_wt_replay`, `dhu_v2t`, `dhu_v2t_replay`, `dhu_v3_f`, `dhu_v3_f_wt`, `dhu_v3_f_replay`, `dhu_v3p_f`, `dhu_v3p_f_wt`, `dhu_v3p_f_replay`, `dhu_v3r_f`, `dhu_v3r_f_wt`, `dhu_v3r_f_replay`, `dhu_v3s_f`, `dhu_v3s_f_wt`, `dhu_v3s_f_replay` | serial 64-column form: `dhu_v1_wt*` behind the fused recompute (from 64 heads on `light` / replay), `dhu_v1*` otherwise; 32-column form: `dhu_v2t*`; segmented, two launches each, every form accumulating `dv1`: few chains `dhu_v3s_f` (`light`, `tape`), `dhu_v3s_f_wt` (`light_states`), `dhu_v3s_f_replay`; above four chains `dhu_v3_f*` (TMA tapes) when `NSEG * H < 4 * sm_count` (`<=` at `H <= 4`) -- on `sm_103a` `dhu_v3p_f*` (the form prefetching the next chunk's tiles) below `4 * sm_count` and `dhu_v3_f*` at the boundary alone -- else `dhu_v3r_f*`: the plain form on `light` / `tape` (and `light_states` above 32 chains), `_wt` on `light_states` with at most 32 chains, `_replay` on the replay |
-| `dqkg` | `dqkg`, `dqkg_int`, `dqkg_davq`, `dqkg_int_davq`, `dqkg_davq_nohint`, `dqkg_int_davq_nohint`; l2n: `dqkg_l2n`, `dqkg_int_l2n`, `dqkg_nohint_l2n`, `dqkg_int_nohint_l2n` | backward; `_davq` from 16 serial heads and on every segmented row (hosts `dA_qk`), `_int` on the replay; on `sm_107a` from 16 heads the `_nohint` builds of the two `_davq` forms (the L2 prefetch and evict-first hints off, built for `sm_107a` alone; the hinted builds elsewhere); reads `q` / `k` / `v` on the token rows.  In-kernel Q/K L2 norm modes: the `_l2n` records on every row (`dqkg_v18` built with `davq` 0: no `dA_qk`, which `dav` forms there; on `sm_107a` from 16 heads the `_nohint` ones) |
+| `dqkg` | `dqkg`, `dqkg_int`, `dqkg_davq`, `dqkg_int_davq`, `dqkg_davq_nohint`, `dqkg_int_davq_nohint`; l2n: `dqkg_l2n`, `dqkg_int_l2n`, `dqkg_nohint_l2n`, `dqkg_int_nohint_l2n` | backward; `_davq` from 16 serial heads, on every segmented row and per range in a lean tail of two or more passes on the short-pack serial band's packs (hosts `dA_qk`), `_int` on the replay; on `sm_107a` from 16 heads the `_nohint` builds of the two `_davq` forms (the L2 prefetch and evict-first hints off, built for `sm_107a` alone; the hinted builds elsewhere); reads `q` / `k` / `v` on the token rows.  In-kernel Q/K L2 norm modes: the `_l2n` records on every row (`dqkg_v18` built with `davq` 0: no `dA_qk`, which `dav` forms there; on `sm_107a` from 16 heads the `_nohint` ones) |
 | `glm_intra` | `glm_intra_v14`, `glm_intra_v18`, `glm_intra` | backward; reads `k` / `q` on the token rows; `glm_intra_v14` on `sm_103a` and `glm_intra_v18` on `sm_107a` (the gate epilogue fused: they write the token-row `dg` / `dbeta` themselves; `glm_intra_v18` names every named-barrier slot with an immediate, so two CTAs share an SM on `sm_107a`), `glm_intra` on `sm_100a`; raw gate mode: `glm_intra_raw` on every architecture (the raw gate's gradient formed in its drain: it writes the token-row `dg` / `dbeta` and the per-chunk partials of `dA_log` / `ddt_bias`) |
 | `gate_epilogue` | `gate_epilogue` | backward on `sm_100a` in the default gate mode (the GLM intra programs of `sm_103a` / `sm_107a` host it; none in raw gate mode) |
 | `param_finalize` | `param_finalize` | raw gate mode alone: once per backward call on every path, after the last tail range and document group (grid rule `heads`: one CTA per head); `dA_log` / `ddt_bias` from the per-chunk partials of the real chunks |

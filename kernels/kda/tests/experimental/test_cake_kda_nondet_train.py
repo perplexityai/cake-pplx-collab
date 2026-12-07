@@ -198,13 +198,20 @@ SERIAL_SHORT_BANDS = (((1, 2), 4096, 16, 1), ((4, 8), 4096, 32, 1), ((4, 8), 819
 SEG_TWIN_8 = ((20, 20, 20, 20, 20, 20, 3977), 8)
 
 
-def _lean_dav_per_range(p) -> bool:
-    """Whether a lean tail of two or more passes of plan ``p`` launches the ``dav`` program once per tail range: the
-    short-pack serial band's rows with the in-kernel Q/K L2 norm off (the serial route at most SEG_MAX_H heads, whose
-    ``dav_serial*`` writes ``dAqk`` alone, a chunk pair per CTA).  Their tail ranges hold an even chunk count (one
-    where ``ceil(NC_pad / B)`` is one) and the per-pass ``dAqk`` whole chunk pairs.  The serial rows of 9 to 15 heads
-    launch ``dav_serial*`` too; a lean arena refuses them."""
+def _lean_davq_tail(p) -> bool:
+    """Whether a lean tail of two or more passes of plan ``p`` launches no ``dav`` program and runs the fused
+    gradient's deterministic ``davq`` form per tail range (:data:`LEAN_DAVQ`, which writes the range's ``dAqk``
+    itself): the short-pack serial band's rows with the in-kernel Q/K L2 norm off (the serial route at most SEG_MAX_H
+    heads, whose ``dav_serial*`` writes ``dAqk`` alone, a chunk pair per CTA, in the default).  Their tail ranges
+    hold an even chunk count (one where ``ceil(NC_pad / B)`` is one) and the per-pass ``dAqk`` whole chunk pairs.
+    The serial rows of 9 to 15 heads launch ``dav_serial*`` too; a lean arena refuses them."""
     return p.l2n == "off" and p.recur == "serial" and p.H <= SEG_MAX_H
+
+
+# The fused gradient's deterministic davq form of the band's dqkg record, in each gate mode: the program the
+# segmented route runs at these heads on sm_100a, the same operands and outputs plus dAqk, which the band's lean tail
+# of two or more passes runs per range (the band keeps the deterministic pair)
+LEAN_DAVQ = {"dqkg": "dqkg_davq", "dqkg_raw": "dqkg_davq_raw"}
 
 
 def _band_range_chunks(nc_pad: int, passes: int, pairs: bool) -> int:
@@ -3944,9 +3951,9 @@ def _expected_lean_bytes(
     ``kg`` (512) and ``w`` (256) slots, the rest into an overflow slot shared with the segmented route's three
     state blocks.  In an in-kernel Q/K L2 norm mode (``l2n``) the whole-sequence set holds ``dAqk`` too
     (:data:`L2N_LEAN_DAQK_BYTES` more: 3076, tape 2308) and the per-pass set packs none; one pass is unchanged.
-    On the short-pack serial band's rows (``pairs``: ``dav_serial`` writes the per-pass ``dAqk`` once per range)
-    the per-pass set spans the band's ranges (:func:`_band_range_chunks`) and its ``dAqk`` whole chunk pairs (two
-    chunks where a range is one)."""
+    On the short-pack serial band's rows (``pairs``: the fused gradient's davq form writes the per-pass ``dAqk``
+    per range) the per-pass set spans the band's ranges (:func:`_band_range_chunks`) and its ``dAqk`` whole chunk
+    pairs (two chunks where a range is one)."""
     block = NSEG * H * D * D * 4
     if t == 1:
         single = LEAN_SINGLE_BYTES[gate_fused][tape]
@@ -4098,7 +4105,7 @@ def test_lean_arena_refuses_the_rows_with_a_separate_dav_program() -> None:
             )  # the default serves every row
     # the short-pack serial band's packs (4096 tokens in 16 documents at 1, 2, 4 and 8 heads, 8192 tokens in 32
     # documents at 4 and 8 heads, on each architecture's band SM count) launch dav_serial too, which writes dAqk
-    # alone; a lean arena serves them, its tail of two or more passes launching dav_serial once per range
+    # alone; a lean arena serves them, its tail of two or more passes forming dAqk in the fused gradient's davq form
     # (test_lean_arena_serves_the_short_pack_serial_band), as 0.2.3 served these packs on its segmented plan
     for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
         for S, N, H in ((4096, 16, 1), (4096, 16, 2), (4096, 16, 4), (4096, 16, 8), (8192, 32, 4), (8192, 32, 8)):
@@ -4141,9 +4148,10 @@ SERIAL_BAND_LEAN_PACKS = (
 def test_lean_arena_serves_the_short_pack_serial_band() -> None:
     """The short-pack serial band's packs (on the band's SM counts the serial walk at 1, 2, 4 and 8 heads, whose
     ``dav_serial`` writes ``dAqk`` alone): a lean arena serves them in both gate modes.  Its tail of two or more
-    passes launches ``dav_serial`` once per range, so the layouts keep the per-pass set, ``dAqk`` included (over
-    whole chunk pairs), over the band's ranges of an even chunk count, and no state blocks.  No arena of a band pack
-    is larger than the arena of the same pack on 0.2.3's segmented plan (the token-aware rule without the band):
+    passes forms ``dAqk`` per range (the fused gradient's davq form), so the layouts keep the per-pass set, ``dAqk``
+    included (over whole chunk pairs), over the band's ranges of an even chunk count, and no state blocks.  No
+    arena of a band pack is larger than the arena of the same pack on 0.2.3's segmented plan (the token-aware rule
+    without the band):
     the default arena, the lean arenas at every pass count, the batched option's bound of every group and its exact
     groups of ``doc_lengths`` (one long document and one-token documents: the largest group the long document
     alone, against that group's own 0.2.3 blocks).  ``arena_for_budget`` takes the lean steps there and, at the
@@ -4161,8 +4169,8 @@ def test_lean_arena_serves_the_short_pack_serial_band() -> None:
             assert p.recur == "serial" and p.NSEG == 0 and not p.proportional, case
             assert p.dispatched("dav", "light") and p.dispatched("dav", "tape"), case
             assert "l2n" not in cake_jit.MODULES[p.record("dav", "light")], case
-            assert _lean_dav_per_range(p) and cake_backend._lean_dav_per_range(H, p.NSEG, p.l2n), case
-            assert not cake_backend._lean_dav_per_range(H, nseg_023, p.l2n), case
+            assert _lean_davq_tail(p) and cake_backend._lean_davq_tail(H, p.NSEG, p.l2n), case
+            assert not cake_backend._lean_davq_tail(H, nseg_023, p.l2n), case
             R, NC, fused = p.R, p.NC_pad, p.gate_fused
             q = {"sm_count": sm, "arch": arch, "gate": gate}
             lengths = (S - N + 1,) + (1,) * (N - 1)
@@ -4280,9 +4288,9 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
         fused = _gate_fused(arch)
         assert p.gate_fused is fused
         # the short-pack serial band's 8-head row of sm_100a (148 SMs): a lean tail of two or more passes launches
-        # dav_serial once per range (even ranges, the per-pass dAqk over whole chunk pairs); no state blocks
-        pairs = _lean_dav_per_range(p)
-        assert pairs is cake_backend._lean_dav_per_range(H, NSEG, p.l2n)
+        # the fused gradient's davq form per range (even ranges, the per-pass dAqk over whole chunk pairs); no blocks
+        pairs = _lean_davq_tail(p)
+        assert pairs is cake_backend._lean_davq_tail(H, NSEG, p.l2n)
         assert pairs is (p.recur == "serial" and heads < DAVQ_MIN_H), (lengths, heads, arch)
         pass_names = frozenset(name for name, *_ in _pass_occupants(fused))
         # the default layouts' constants: the saved-set layouts and the replay layouts (the arena of a default
@@ -4389,7 +4397,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                     assert names == whole_names | pass_names | seg, (mode, t)
                     assert "dv1" not in names and "dAqk" in PASS_NAMES
                     daqk = next(r for r in regions if r.name == "dAqk")
-                    assert daqk.lifetime == (6, 7), (mode, t)  # per pass: the band's dav_serial writes it per range
+                    assert daqk.lifetime == (6, 7), (mode, t)  # per pass: the band's davq form writes it per range
                     # the documented packing rule, spelled independently: the per-pass set in order, first-fit
                     # into the dead qg / kg and w slots, the rest into the overflow slot shared with the blocks
                     assert want == _expected_lean_bytes(tape, t, R, H, NC, NSEG, fused, pairs=pairs), (mode, t)
@@ -4683,13 +4691,14 @@ def test_saved_set_path_records_bind_only_lean_layout_buffers() -> None:
     buffers, only ones the lean layouts of two or more passes keep (``h`` / ``v_new`` come from the saved set or
     per-call buffers on the tape layouts; ``seg_state`` is the pair of state blocks): a lean workspace can hand
     every launch its operands.  The short-pack serial band's row (seven 20-token documents at 8 heads on
-    ``sm_100a``) launches ``dav_serial`` and is checked too: a lean arena serves it, the tail launching
-    ``dav_serial`` per range into the per-pass ``dAqk``."""
+    ``sm_100a``) launches ``dav_serial`` and is checked too: a lean arena serves it, its tail of two or more
+    passes running the fused gradient's deterministic davq form (:data:`LEAN_DAVQ`, checked as well), which writes
+    the per-pass ``dAqk``."""
     band_rows = 0
     for (lengths, heads), arch in itertools.product(_lean_rows(), ARCHES):
         p = cake_backend.plan(sum(lengths), len(lengths), heads, 148, arch)
         dav = any(p.dispatched("dav", path) for path in p.records if path not in ("fwd", "fwd_nosave"))
-        if dav and not _lean_dav_per_range(p):
+        if dav and not _lean_davq_tail(p):
             continue  # the rows a lean arena refuses (H 9 to 15)
         band_rows += dav
         for path in p.records:
@@ -4699,7 +4708,10 @@ def test_saved_set_path_records_bind_only_lean_layout_buffers() -> None:
             kept = {r.name for r in p.layout(mode, 2)} | {"h", "v_new", "seg_state"}
             if "w" in kept:
                 kept |= {"w_t", "w_tk"}
-            for stage, name in p.records[path].items():
+            records = list(p.records[path].items())
+            if _davq_tail(p, path, 2):
+                records.append(("dqkg", LEAN_DAVQ[p.record("dqkg", path)]))
+            for stage, name in records:
                 if name is None:
                     continue
                 logical = set(cake_jit.MODULES[name]["logical"].values())
@@ -4744,15 +4756,28 @@ def test_tail_stages_bind_only_range_safe_operands() -> None:
                 )
                 assert logical <= allowed, (name, sorted(logical - allowed))
                 seen.add(name)
-            if _lean_dav_per_range(p) and p.dispatched("dav", path):
-                # the short-pack serial band's dav, which a lean tail of two or more passes launches per range (the
-                # range's v_new view, table slices and pair count, the per-pass dAqk, the whole dout)
-                name = p.record("dav", path)
+            if _davq_tail(p, path, 2):
+                # the short-pack serial band's lean tail: the fused gradient's deterministic davq form (the range's
+                # views, table slices and per-pass buffers, dAqk among them)
+                name = LEAN_DAVQ[p.record("dqkg", path)]
                 logical = set(cake_jit.MODULES[name]["logical"].values())
-                assert not (logical & TAIL_FORBIDDEN) and logical <= allowed, (name, sorted(logical - allowed))
+                assert "dAqk" in logical and not (logical & TAIL_FORBIDDEN), name
+                assert logical <= allowed, (name, sorted(logical - allowed))
                 seen.add(name)
-    assert {*DET_GLM.values(), *S1_GLM.values(), "gate_epilogue", "dav_serial"} <= seen
+    assert {*DET_GLM.values(), *S1_GLM.values(), "gate_epilogue", "dqkg_davq"} <= seen
     assert any(n.startswith("dqkg") and n not in S1_RECORDS for n in seen)
+    # the davq forms of the band's lean tail, in both gate modes: the plan's dqkg record's operands, grid rule,
+    # architectures and gate class, deterministic (the band keeps the deterministic pair)
+    assert cake_backend._LEAN_DAVQ == LEAN_DAVQ
+    for base, name in LEAN_DAVQ.items():
+        twin, rec = cake_jit.MODULES[name], cake_jit.MODULES[base]
+        raw = rec.get("gate") == "raw"
+        assert twin["stage"] == rec["stage"] == "dqkg", name
+        assert twin["variant"] == ("davq_raw" if raw else "davq"), name
+        for key in ("arg_plan", "logical", "grid_rule", "arches"):
+            assert twin[key] == rec[key], (name, key)
+        assert twin.get("gate", "g") == rec.get("gate", "g"), name
+        assert name not in S1_RECORDS and base not in S1_RECORDS, name
     assert {S1_DQKG["dqkg_davq"], S1_DQKG["dqkg_davq_nohint"]} <= seen
 
 
@@ -4995,32 +5020,39 @@ def _expected_launches(
             seq.append(p.record("seg_carry", path))
     if p.dispatched("fwdh_p3", path):
         seq.append(p.record("fwdh_p3", path))
-    # dA / dv; on the short-pack serial band's rows a lean tail of two or more passes launches it per range instead,
-    # at the start of every range whose first chunk is even (its chunk pairs; the pair of two one-chunk ranges)
-    dav_tail = tail_passes > 1 and _lean_dav_per_range(p) and p.dispatched("dav", path)
-    if p.dispatched("dav", path) and not dav_tail:
+    # dA / dv; none on the short-pack serial band's rows under a lean tail of two or more passes (the tail's fused
+    # gradient forms dAqk in its davq form)
+    if p.dispatched("dav", path) and not _davq_tail(p, path, tail_passes):
         seq.append(p.record("dav", path))
     dhu = p.record("dhu", path)
     seq += [dhu, p.record("seg_carry", path), dhu] if seg else [dhu]
-    for c0, _length in _ranges(p, tail_passes):
-        if dav_tail and c0 % 2 == 0:
-            seq.append(p.record("dav", path))
-        seq += _tail_records(p, path)
+    seq += _tail_records(p, path, tail_passes) * len(_ranges(p, tail_passes))
     if finalize and p.dispatched("param_finalize", path):
         seq.append(p.record("param_finalize", path))
     return seq
 
 
-def _tail_records(p, path: str) -> list[str]:
+def _davq_tail(p, path: str, tail_passes: int) -> bool:
+    """Whether the tail of ``tail_passes`` passes on ``path`` runs the fused gradient's davq form and the backward
+    launches no dA / dv: the short-pack serial band's rows (which dispatch ``dav_serial*``) from two passes on."""
+    return tail_passes > 1 and _lean_davq_tail(p) and p.dispatched("dav", path)
+
+
+def _tail_records(p, path: str, tail_passes: int = 1) -> list[str]:
     """The tail's records on ``path`` in launch order: the fused gradient, GLM intra and, where the architecture
-    dispatches it (sm_107a), the gate epilogue."""
-    return [p.record(stage, path) for stage in TAIL_STAGES if p.dispatched(stage, path)]
+    dispatches it (sm_107a), the gate epilogue; the fused gradient in its deterministic davq form
+    (:data:`LEAN_DAVQ`) on the short-pack serial band's rows from two tail passes on."""
+    names = [p.record(stage, path) for stage in TAIL_STAGES if p.dispatched(stage, path)]
+    if _davq_tail(p, path, tail_passes):
+        assert TAIL_STAGES[0] == "dqkg" and p.dispatched("dqkg", path)
+        names[0] = LEAN_DAVQ[names[0]]
+    return names
 
 
 def _ranges(p, tail_passes: int) -> tuple[tuple[int, int], ...]:
     """The ``(first chunk, length)`` tail ranges of plan ``p`` (a group's plan: its own geometry) at ``tail_passes``:
-    on the short-pack serial band's rows the even ranges of a lean tail that launches ``dav_serial`` per range."""
-    return cake_backend._tail_ranges(p.NC_pad, tail_passes, _lean_dav_per_range(p))
+    on the short-pack serial band's rows the even ranges of its lean tail (the band's lean layouts)."""
+    return cake_backend._tail_ranges(p.NC_pad, tail_passes, _lean_davq_tail(p))
 
 
 def _device_route(device: torch.device, n: int, h: int, S: int | None = None) -> str:
@@ -6826,25 +6858,18 @@ def _bits_equal(a: torch.Tensor, b: torch.Tensor) -> bool:
 def _check_tail_grids(launched: list, p, path: str, tail_passes: int) -> None:
     """The tail's launches: the dispatched tail stages (two where the gate epilogue is fused, three on sm_107a)
     once per range, each with the grid of the plan's rule at the range's chunk count (one pass: the plan's
-    grids).  On the short-pack serial band's rows with two or more passes the ``dav`` record runs at the start of
-    every range whose first chunk is even, with the pair grid of the range's chunks (of two chunks where the
-    ranges are one), and nowhere else."""
+    grids).  On the short-pack serial band's rows with two or more passes the fused gradient runs in its
+    deterministic davq form (:data:`LEAN_DAVQ`, the grid rule of the plan's record) and no ``dav`` record runs."""
     stages = [stage for stage in TAIL_STAGES if p.dispatched(stage, path)]
-    tail_names = tuple(p.record(stage, path) for stage in stages)
+    tail_names = tuple(_tail_records(p, path, tail_passes))
     width = len(tail_names)
     assert width == 2 + int(not p.gate_fused)
     tail = [(name, grid) for name, grid in launched if name in tail_names]
     ranges = _ranges(p, tail_passes)
     assert len(tail) == width * len(ranges), (path, tail_passes)
-    if tail_passes > 1 and _lean_dav_per_range(p) and p.dispatched("dav", path):
-        dav = p.record("dav", path)
-        spans = [length + length % 2 for c0, length in ranges if c0 % 2 == 0]
-        got = [grid for name, grid in launched if name == dav]
-        want = [
-            cake_jit.launch_grid(dav, num_chunks_pad=n, num_seqs=p.N, num_heads=p.H, sm_count=p.sm_count) for n in spans
-        ]
-        assert [tuple(g) for g in got] == [tuple(w) for w in want], (dav, got, want)
-        assert sum(spans) == p.NC_pad, (spans, p.NC_pad)
+    if _davq_tail(p, path, tail_passes):
+        assert not any(name == p.record("dav", path) for name, _grid in launched), path
+        assert not any(name == p.record("dqkg", path) for name, _grid in launched), path
     for i, (_c0, length) in enumerate(ranges):
         for j, (stage, name) in enumerate(zip(stages, tail_names, strict=True)):
             got_name, grid = tail[width * i + j]
@@ -6967,11 +6992,11 @@ def test_lean_arena_gradients_are_judged(
 @pytest.mark.parametrize("name", list(SERIAL_BAND_ROWS))
 def test_lean_arena_on_the_serial_band_is_judged(device, manifest, name, record_property) -> None:
     """The short-pack serial band's packs (on the band's SM counts the serial walk, whose ``dav_serial`` writes
-    ``dAqk`` alone; a lean tail of two or more passes launches it once per range) under the lean options: for one,
-    two, three and four tail passes and one chunk per range (``dav_serial`` over the pair of two ranges, the odd
-    range reading the second chunk of the per-pass ``dAqk``) a lean light and a lean tape workspace have the byte
-    queries' bytes and launch the default's list with the tail once per range and ``dav_serial`` at the start of
-    every range of an even first chunk.  Judged: the default arena's call (arm ``""``), per tail-pass count ``t``
+    ``dAqk`` alone; a lean tail of two or more passes launches no ``dav`` and runs the fused gradient's
+    deterministic davq form per range, which writes the range's ``dAqk`` itself) under the lean options: for one,
+    two, three and four tail passes and one chunk per range a lean light and a lean tape workspace have the byte
+    queries' bytes and launch the default's list with the tail once per range (from two passes on without ``dav``,
+    the fused gradient in its davq form).  Judged: the default arena's call (arm ``""``), per tail-pass count ``t``
     the forward and the backward from its own set on a lean workspace (``lean<t>``) and on a lean tape workspace
     (``lean<t>.tape``; ``t`` ``one`` for one chunk per range), a batched lean arena of half the pack at four passes
     (``batched``) and of one document per group at two passes (``batched1``).  On the band's SM counts the plan is
@@ -7102,9 +7127,9 @@ def test_lean_tail_passes_launch_the_tail_once_per_range(
                         t,
                     )
                     ranges = _ranges(p, t)
-                    # the short-pack serial band's row (seven 20-token documents at 8 heads): dav once per range of
-                    # an even first chunk instead of once before the adjoint recurrence
-                    davs = sum(c0 % 2 == 0 for c0, _n in ranges) - 1 if t > 1 and _lean_dav_per_range(p) else 0
+                    # the short-pack serial band's row (seven 20-token documents at 8 heads): no dav from two passes
+                    # on (the tail's fused gradient forms dAqk in its davq form)
+                    davs = -1 if _davq_tail(p, "light", t) else 0
                     extra = len(_tail_records(p, "light")) * (len(ranges) - 1) + davs
                     assert len(names) == p.launch_count("light") + extra
                     _check_tail_grids(launched, p, "light", t)
@@ -7917,29 +7942,18 @@ def _check_group_launches(launched, p, arena, lengths, path, *, passes=None) -> 
         group = launched[pos : pos + len(expected)]
         pos += len(expected)
         assert [n for n, *_ in group] == expected
-        tail_names = set() if forward else set(_tail_records(pb, path))
+        # the tail's records: on the short-pack serial band's group in two or more passes the fused gradient in its
+        # deterministic davq form (no dav launch: the expected list above has none)
+        tail_names = set() if forward else set(_tail_records(pb, path, t))
         width = len(tail_names)
         ranges = _ranges(pb, t)
-        # the short-pack serial band's group in two or more passes: dav over the chunk pairs of every range of an
-        # even first chunk (the group's scalars, the span's chunk count and pair grid)
-        dav_tail = not forward and t > 1 and _lean_dav_per_range(pb) and pb.dispatched("dav", path)
-        dav = pb.record("dav", path) if dav_tail else None
-        spans = [length + length % 2 for c0, length in ranges if c0 % 2 == 0] if dav_tail else []
-        tails, davs = [], []
+        tails = []
         for name, grid, num_seqs, nc in group:
             if name in tail_names and t > 1:
                 tails.append((name, grid, num_seqs, nc))
                 continue
-            if name == dav:
-                davs.append((tuple(grid), num_seqs, nc))
-                continue
             assert (num_seqs, nc) == (pb.N, pb.NC_pad), (name, b)
             assert grid in pb.grids[name], (name, b, grid, pb.grids[name])
-        want_davs = []
-        for n in spans:
-            grid = cake_jit.launch_grid(dav, num_chunks_pad=n, num_seqs=pb.N, num_heads=pb.H, sm_count=pb.sm_count)
-            want_davs.append((tuple(grid), pb.N, n))
-        assert davs == want_davs, (b, davs, spans)
         if tails:
             assert len(tails) == width * len(ranges)
             for i, (_c0, length) in enumerate(ranges):

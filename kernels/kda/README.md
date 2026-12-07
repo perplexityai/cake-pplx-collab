@@ -30,8 +30,8 @@ heads, and at most 8192 tokens in at least 32 documents at 4 or 8 heads (see
 [Kernel structure of one training step](cake_pplx/_backends/cake_kda_det_train/README.md#kernel-structure-of-one-training-step)).
 On those packs the deterministic single-rank package can differ in its bits from 0.2.3. The context-parallel packages
 and `segment_rule="occupancy"` keep their plans. Every arena option serves the band's packs, and no arena of those
-packs is larger than in 0.2.3: with two or more tail passes, a lower-memory arena (`lean=True`) launches the band's dA
-program at the start of each tail range that begins on an even chunk, over that range's chunk pairs. In the
+packs is larger than in 0.2.3: with two or more tail passes, a lower-memory arena (`lean=True`) launches no separate
+dA program there, and each tail range's fused gradient forms that range's `dAqk` (its `davq` form). In the
 deterministic package that arena gives the default arena's bits there. Since 0.2.2 the four packages also take 65 to
 128 heads (before: 1..64, a limit the KCP entries enforced). That change alone changes no program, plan or record of a
 call of at most 64 heads: at a given version, such a call runs the same plan and programs with or without it. Above 64

@@ -402,11 +402,12 @@ class CakeKDANondetArena:
     and, where the gate epilogue launches, ``dg_int, db_int``) sized for one range: the same kernels on the same bytes (bitwise the same gradients), ``B - 1`` more launches
     per tail stage.  The flag-off backward of the packs of the short-pack serial band ``cake_jit.SERIAL_SHORT`` (the
     serial walk at 1, 2, 4 or 8 heads) launches the separate ``dav`` program (``dav_serial*``: ``dAqk`` alone, one CTA
-    per chunk pair); there the tail of two or more passes launches it too, once per range into the per-pass ``dAqk``
-    (:func:`_lean_dav_per_range`), and its ranges hold an even chunk count, ``ceil(NC_pad / B)`` less one where that
-    is odd (more ranges than passes) and one chunk where it is one (``dav`` then runs before every other range, over
-    the pair; :func:`_tail_ranges`), so no lean arena of a band pack is larger than that of the same pack on its
-    segmented plan of 0.2.3.  The arena bytes: :func:`workspace_bytes` / :func:`memory_report` with ``arena=``; the
+    per chunk pair); there the tail of two or more passes launches no ``dav`` and runs the fused gradient's ``davq``
+    form per range instead, which writes the range's ``dAqk`` into the per-pass ``dAqk`` itself, bitwise as
+    ``dav_serial*`` does (:func:`_lean_davq_tail`), and its ranges hold an even chunk count, ``ceil(NC_pad / B)``
+    less one where that is odd (more ranges than passes) and one chunk where it is one (:func:`_tail_ranges`), so no
+    lean arena of a band pack is larger than that of the same pack on its segmented plan of 0.2.3.  The arena
+    bytes: :func:`workspace_bytes` / :func:`memory_report` with ``arena=``; the
     floor from four passes on is 2820 B per internal token-head (3076 in an in-kernel Q/K L2 norm mode; plus three state
     blocks on the segmented route), against
     4488 at head (passes above four buy nothing).
@@ -883,15 +884,15 @@ class Plan:
         separate ``dav`` program of the flag-off mode (H 9-15; the lean layouts keep no ``dv1`` and no
         whole-sequence ``dAqk`` there; an in-kernel Q/K L2 norm mode's ``dav_l2n*`` records write ``dAqk`` alone,
         which its lean layouts hold whole, :func:`_lean_slots`; the ``dav_serial*`` records of the short-pack serial
-        band's packs write ``dAqk`` alone, which a lean tail of two or more passes launches once per range,
-        :func:`_lean_dav_per_range`), a
+        band's packs write ``dAqk`` alone, which a lean tail of two or more passes forms per range in the fused
+        gradient's ``davq`` form instead, :func:`_lean_davq_tail`), a
         batched arena on a row whose block table gives the documents proportional segment counts (at most
         ``prop_max_chains`` (document, head) chains on the segmented route: a group of fewer documents would change
         every document's segments)."""
         if (
             backward
             and arena.lean
-            and not _lean_dav_per_range(self.H, self.NSEG, self.l2n)
+            and not _lean_davq_tail(self.H, self.NSEG, self.l2n)
             and any(
                 self.dispatched("dav", path)
                 and "l2n" not in cake_jit.MODULES[self.record("dav", path)]
@@ -1733,8 +1734,8 @@ SLOTS[HANDOFF_LAYOUT] = _without(_without(SLOTS["bwd_tape"], "gk"), "beta_int")
 # The lean layouts' per-pass buffer kinds: the token kinds sized for one tail range of ``R_b = 64 * ceil(NC_pad /
 # tail_passes)`` internal rows instead of ``R`` (on the short-pack serial band's packs the range of
 # :func:`_range_chunks`); their sub-offsets count in ``R_b * H`` bytes.  ``A32r`` is ``A32`` over ``R_b`` rounded up
-# to a whole chunk pair: the band's per-pass ``dAqk``, which ``dav_serial*`` writes one chunk pair per CTA
-# (:func:`_lean_dav_per_range`; two chunks where a range is one).
+# to a whole chunk pair: the band's per-pass ``dAqk``, which the fused gradient's ``davq`` form writes per range
+# (:func:`_lean_davq_tail`; two chunks where a range is one).
 PASS_KINDS: dict[str, str] = {"F32p": "F32", "A32p": "A32", "V32p": "V32", "A32r": "A32"}
 # the per-pass set of one tail range, in packing order: the fused gradient's outputs (step 6), GLM intra's (7)
 _PASS_OCCUPANTS: tuple[Occupant, ...] = (
@@ -1767,28 +1768,38 @@ _SEG_BLOCKS_BWD: tuple[Occupant, ...] = (
 _L2N_LEAN_DAQK_BYTES = 256
 
 
-def _lean_dav_per_range(H: int, NSEG: int, l2n: str = "off") -> bool:
-    """Whether a lean tail of two or more passes launches the ``dav`` program once per tail range: the packs of the
-    short-pack serial band ``cake_jit.SERIAL_SHORT`` with the in-kernel Q/K L2 norm off, the serial route
-    (``NSEG == 0``) at most ``cake_jit.SEGMENTS["max_heads"]`` heads, where the occupancy rule alone would take the
-    segmented route.  Their backward launches ``dav_serial*``, which writes ``dAqk`` alone from ``dout`` and
-    ``v_new`` (one CTA per chunk pair, every chunk on its own) for the fused gradient and GLM intra to read; the
-    default and the one-pass lean layouts run it once before the adjoint recurrence, into their whole ``dAqk``.  With
-    two or more passes it runs after the adjoint recurrence, which reads no ``dAqk``, at the start of each tail range
-    on the range's chunks, into the per-pass ``dAqk`` (``A32r``: one chunk pair where a range is one chunk, and
-    then once per pair of ranges), so the lean layouts keep the per-pass set of the segmented plan of the same pack
-    and no state blocks (:func:`_lean_slots`); the ranges hold an even chunk count (:func:`_range_chunks`), so every
-    launch walks the default's chunk pairs.  The serial rows of 9 to 15 heads launch ``dav_serial*`` too, but a lean
-    arena refuses them (:meth:`Plan.check_arena`).  A pure function of the scalars of a layout, so a document
+def _lean_davq_tail(H: int, NSEG: int, l2n: str = "off") -> bool:
+    """Whether a lean tail of two or more passes forms ``dAqk`` per tail range in the fused gradient's ``davq`` form
+    (:data:`_LEAN_DAVQ`) instead of the ``dav`` program: the packs of the short-pack serial band
+    ``cake_jit.SERIAL_SHORT`` with the in-kernel Q/K L2 norm off, the serial route (``NSEG == 0``) at most
+    ``cake_jit.SEGMENTS["max_heads"]`` heads, where the occupancy rule alone would take the segmented route.  Their
+    backward launches ``dav_serial*``, which writes ``dAqk`` alone from ``dout`` and ``v_new`` (one CTA per chunk
+    pair, every chunk on its own) for GLM intra to read, and the fused gradient without it; the default and the
+    one-pass lean layouts run it once before the adjoint recurrence, into their whole ``dAqk``.  With two or more
+    passes no ``dav`` runs: the deterministic ``davq`` form of the band's fused gradient (the program of
+    ``dqkg_davq`` / ``dqkg_davq_raw``, which the segmented route runs on ``sm_100a`` at these heads) writes each
+    range's ``dAqk`` into the per-pass ``dAqk`` itself, from the same ``dout`` and ``v_new`` tiles in the same
+    order, bitwise as ``dav_serial*`` does, with the other outputs of the band's fused gradient; one launch per
+    range instead of two.  The lean layouts keep the per-pass set of the segmented plan of the same pack and no
+    state blocks (:func:`_lean_slots`), over ranges of an even chunk count (:func:`_range_chunks`) with the
+    per-pass ``dAqk`` over whole chunk pairs.  The serial rows of 9 to 15 heads launch ``dav_serial*`` too, but a
+    lean arena refuses them (:meth:`Plan.check_arena`).  A pure function of the scalars of a layout, so a document
     group's view (its own ``NSEG``, zero on the serial route) takes the whole problem's form."""
     return l2n == "off" and int(NSEG) == 0 and int(H) <= int(cake_jit.SEGMENTS["max_heads"])
 
 
+# The fused gradient's ``davq`` form of the band's ``dqkg`` record (the same operands, the same outputs and ``dAqk``):
+# what a lean tail of two or more passes launches per range on the short-pack serial band's packs
+# (:func:`_lean_davq_tail`), of each gate class.
+_LEAN_DAVQ: dict[str, str] = {"dqkg": "dqkg_davq", "dqkg_raw": "dqkg_davq_raw"}
+
+
 def _range_chunks(NC_pad: int, passes: int, pairs: bool = False) -> int:
     """The chunks of one tail range of ``passes`` passes over ``NC_pad`` chunks: ``ceil(NC_pad / passes)``; with
-    ``pairs`` (the short-pack serial band's lean tail, :func:`_lean_dav_per_range`) one less where that is odd and
+    ``pairs`` (the short-pack serial band's lean tail, :func:`_lean_davq_tail`) one less where that is odd and
     above one, so every range but a one-chunk one starts and ends on a chunk pair (``NC_pad`` is even) at no more
-    chunks than ``ceil(NC_pad / passes)`` (more ranges than passes where it drops)."""
+    chunks than ``ceil(NC_pad / passes)`` (more ranges than passes where it drops): the band's lean layouts, whose
+    per-pass ``dAqk`` spans whole chunk pairs."""
     length = -(-int(NC_pad) // int(passes))
     if pairs and length > 1:
         length -= length % 2
@@ -1829,14 +1840,14 @@ def _lean_slots(
     ``"off"``) ``dav`` writes the whole ``dAqk`` at 4 (the ``dav_l2n*`` records, on every row) and GLM intra reads it
     per range at 7, so ``dAqk`` leaves the per-pass set for a whole-sequence slot of its own:
     :data:`_L2N_LEAN_DAQK_BYTES` more per internal token-head (3076, tape 2308).  On the short-pack serial band's
-    packs (:func:`_lean_dav_per_range`: the serial route, no state blocks) ``dav_serial*`` writes the per-pass
-    ``dAqk`` at the start of each range, so the per-pass set is the one above, over the band's ranges
+    packs (:func:`_lean_davq_tail`: the serial route, no state blocks) the fused gradient's ``davq`` form writes
+    the per-pass ``dAqk`` in each range, so the per-pass set is the one above, over the band's ranges
     (:func:`_range_chunks`: never more chunks than ``ceil(NC / passes)``), with ``dAqk`` over a whole chunk pair
     (``A32r``).  Packed first-fit as above, that is never more bytes than the layout of the same geometry on the
     segmented route, the band's pack on 0.2.3's plan: the overflow of the per-pass set does not grow with fewer rows
     per range, and where a range is one chunk the whole per-pass set with a two-chunk ``dAqk`` (at most 2824 * 64 B
     per head) is less than three state blocks of one segment (3 * 65536 B per head)."""
-    pairs = _lean_dav_per_range(H, NSEG, l2n)
+    pairs = _lean_davq_tail(H, NSEG, l2n)
     R_b = BT * _range_chunks(NC, passes, pairs)
     unit_w, unit_p = R * H, R_b * H
     whole: list[list[Occupant]] = [
@@ -1867,7 +1878,7 @@ def _lean_slots(
     for name, pass_kind, _sub, life in _PASS_OCCUPANTS:
         if l2n_on and name == "dAqk":
             continue  # whole-sequence in the l2n modes (above)
-        # the band's dAqk: dav_serial writes it per range, a chunk pair per CTA
+        # the band's dAqk: the fused gradient's davq form writes it per range (rows over whole chunk pairs)
         kind = "A32r" if pairs and name == "dAqk" else pass_kind
         nbytes = _kind_bytes(kind, R, H, NC, NSEG, R_b)[0]
         for host in ("qg", "w"):
@@ -2043,7 +2054,7 @@ def _layout(
     )  # one fp32 [NSEG, H, 128, 128] state block of the segmented route
     # the internal rows of one tail range (the per-pass buffers' extent; the short-pack serial band's ranges in this
     # module's lean layouts, _lean_slots)
-    pairs = route is None and mode in LEAN_MODES and _lean_dav_per_range(H, NSEG, l2n)
+    pairs = route is None and mode in LEAN_MODES and _lean_davq_tail(H, NSEG, l2n)
     R_b = BT * _range_chunks(NC, tail_passes, pairs)
     regions: list[Region] = []
     offset = 0
@@ -3199,7 +3210,7 @@ def _host_packing(
         # its own pass count B at each chunk bound (a group in one pass reads no counts; the short-pack serial
         # band's ranges, _range_chunks, on its packs)
         real = sum(-(-n // BT) for n in lengths[b.d0 : b.d1])
-        pairs = _lean_dav_per_range(p.H, p.batch_segments(b), p.l2n)
+        pairs = _lean_davq_tail(p.H, p.batch_segments(b), p.l2n)
         for nc_pad in sorted({b.NC_pad, b.NC_pad_tape}):
             passes = _group_tail_passes(
                 p, b, nc_pad, arena, nbytes=nbytes, save_mode=save_mode
@@ -3708,10 +3719,15 @@ class CakeKDANondetWorkspace:
         }
 
     def load(self) -> None:
-        """Load (or JIT-build) every program this plan launches on its paths; call once before timing."""
+        """Load (or JIT-build) every program this plan launches on its paths (and, on a lean workspace of two or
+        more tail passes on the short-pack serial band's packs, the fused gradient's ``davq`` form its tail runs,
+        :data:`_LEAN_DAVQ`); call once before timing."""
         names = {
             name for by_stage in self.records().values() for name in by_stage.values()
         }
+        p = self.plan
+        if self.tail_passes > 1 and _lean_davq_tail(p.H, p.NSEG, p.l2n):
+            names |= {_LEAN_DAVQ[n] for n in names if n in _LEAN_DAVQ}
         for name in sorted(names):
             cake_jit.load(name, self.arch)
 
@@ -3727,8 +3743,9 @@ class CakeKDANondetWorkspace:
     ) -> None:
         """Launch the record of ``stage`` on ``path`` (its ``launch``-th launch) with the logical argument
         ``values``; ``grid`` replaces the plan's grid (the tail split's per-range grids); ``record`` replaces the
-        plan's record name only (the hand-off's intra twin, the tape path's w-only WY twin: the parent's grid rule
-        and grid).  The default launcher (``cake_jit.run_module``) runs as :func:`_launch`."""
+        plan's record name only (the hand-off's intra twin, the tape path's w-only WY twin, the short-pack serial
+        band's lean tail's ``davq`` form, :data:`_LEAN_DAVQ`: the parent's grid rule and grid).  The default
+        launcher (``cake_jit.run_module``) runs as :func:`_launch`."""
         name = self.plan.record(stage, path) if record is None else record
         launcher = self.launcher
         if launcher is _RUN_MODULE:
@@ -4787,7 +4804,7 @@ def _two_level_operands(
 def _tail_ranges(NC_pad: int, passes: int, pairs: bool = False) -> tuple[tuple[int, int], ...]:
     """The ``(first chunk, length)`` ranges of ``passes`` tail passes over ``NC_pad`` chunks: ``ceil(NC_pad /
     passes)`` chunks each, the last one clipped (fewer ranges than ``passes`` when the clipped tail is empty).  With
-    ``pairs`` (the short-pack serial band's lean tail, :func:`_lean_dav_per_range`) the length of
+    ``pairs`` (the short-pack serial band's lean tail, :func:`_lean_davq_tail`) the length of
     :func:`_range_chunks`: even, so every range starts on a chunk pair and, ``NC_pad`` being even, holds whole pairs
     (more ranges than passes where ``ceil(NC_pad / passes)`` is odd), or one chunk where ``ceil(NC_pad / passes)``
     is one."""
@@ -4817,16 +4834,14 @@ def _tail_passes(
     bound), the lean layout's per-pass buffers as they are (sized for one range) and the token tensors whole (every
     kernel reaches them through the absolute ``chunk_bos``); the grids are the plan's rules at the range's chunk
     count.  The same kernels address the same bytes as in one pass, so the gradients are bitwise the same.
-    On the short-pack serial band's packs (:func:`_lean_dav_per_range`; the ranges of :func:`_range_chunks`) each
-    range whose first chunk is even starts with the ``dav`` program (``dav_serial*``, which the backward did not
-    launch before the adjoint recurrence) over its chunk pairs (one pair where the range is one chunk), from the
-    whole ``dout`` and the offset ``v_new`` into the per-pass ``dAqk``, with ``num_pairs`` and the grid of those
-    pairs: the default's chunk pairs, each written as in one launch; the fused gradient and GLM intra then read
-    the range's rows of that ``dAqk`` (from its second chunk on an odd range of one chunk).
+    On the short-pack serial band's packs (:func:`_lean_davq_tail`; the ranges of :func:`_range_chunks`), where
+    the backward launched no ``dav_serial*`` before the adjoint recurrence, the fused gradient runs in its ``davq``
+    form (:data:`_LEAN_DAVQ`): it also writes the range's ``dAqk`` into the per-pass ``dAqk``, bitwise as
+    ``dav_serial*`` writes it in the default, for GLM intra to read.
     ``nc_vec`` is the real chunk count of every range where the host has it (a batched call's groups: from
     ``doc_lengths``, :class:`_Packing`), else formed on the device."""
     p = ws.plan
-    pairs = _lean_dav_per_range(p.H, p.NSEG, p.l2n)
+    pairs = _lean_davq_tail(p.H, p.NSEG, p.l2n)
     ranges = _tail_ranges(p.NC_pad, ws.tail_passes, pairs)
     if nc_vec is not None and nc_vec.numel() != len(ranges):
         raise RuntimeError(
@@ -4844,7 +4859,8 @@ def _tail_passes(
             ),
         ).clamp_(0, ranges[0][1])
     chunk_bos, chunk_len = tables[0], tables[1]
-    dav = pairs and p.dispatched("dav", path)
+    # the short-pack serial band: the fused gradient's davq form writes each range's dAqk (no dav launch)
+    davq = pairs and p.dispatched("dav", path)
     for i, (c0, length) in enumerate(ranges):
         rows = BT * c0
         pass_values = {
@@ -4864,32 +4880,6 @@ def _tail_passes(
         if p.l2n != "off":
             # an in-kernel Q/K L2 norm mode: dav wrote the whole dAqk (the lean layout holds it whole, _lean_slots)
             pass_values["dAqk"] = values["dAqk"][rows:]
-        if dav:
-            if c0 % 2 == 0:
-                # the short-pack serial band: dav_serial over the range's chunk pairs (a one-chunk range: its pair,
-                # shared with the next range): the whole dout, the range's v_new view, the per-pass dAqk (A32r:
-                # whole pairs), the span's tables and pair count, the call's other scalars
-                span = length + length % 2
-                dav_values = {
-                    **values,
-                    "v_new": pass_values["v_new"],
-                    "chunk_bos": chunk_bos[c0 : c0 + span],
-                    "chunk_len": chunk_len[c0 : c0 + span],
-                    "num_chunks_pad": span,
-                    "num_pairs": span * BT // cake_jit.PAIR_ROWS,
-                }
-                grid = cake_jit.launch_grid(
-                    p.record("dav", path),
-                    num_chunks_pad=span,
-                    num_seqs=p.N,
-                    num_heads=p.H,
-                    sm_count=p.sm_count,
-                    num_segments=p.NSEG,
-                    num_tokens=p.S,
-                )
-                ws.run("dav", dav_values, path=path, grid=grid)
-            # an odd range of one chunk reads the second chunk of its pair
-            pass_values["dAqk"] = values["dAqk"][BT * (c0 % 2) :]
         if "dA_part" in values:
             # raw gate mode: the per-chunk parameter partials (indexed by chunk) offset by the range's first chunk,
             # like gk's rows; param_finalize runs once after the last range
@@ -4898,8 +4888,11 @@ def _tail_passes(
         for stage in ("dqkg", "glm_intra", "qk_pullback", "gate_epilogue"):
             if not p.dispatched(stage, path):
                 continue  # the fused GLM intra program writes dg / dbeta itself
+            name = p.record(stage, path)
+            if davq and stage == "dqkg":
+                name = _LEAN_DAVQ[name]
             grid = cake_jit.launch_grid(
-                p.record(stage, path),
+                name,
                 num_chunks_pad=length,
                 num_seqs=p.N,
                 num_heads=p.H,
@@ -4907,7 +4900,7 @@ def _tail_passes(
                 num_segments=p.NSEG,
                 num_tokens=p.S,
             )
-            ws.run(stage, pass_values, path=path, grid=grid)
+            ws.run(stage, pass_values, path=path, grid=grid, record=name)
 
 
 def _saved_rows(
@@ -5606,8 +5599,9 @@ def _backward_launches(
     the saved states and its tail counts ``nc_vec``; the token tensors, the saved ``Aqk`` / ``Akk`` and the
     gradients always whole): the replay's intra recompute, the prep, WY, the recurrence recompute, dA / dv, the
     adjoint recurrence and the tail (once, or per range of a lean workspace's ``tail_passes``, a group view's own;
-    with two or more passes on the short-pack serial band's packs dA / dv runs in the tail, :func:`_tail_passes`),
-    each where the path and the plan dispatch it.  ``seg_m`` is the forward's transfers where they do not come from
+    with two or more passes on the short-pack serial band's packs no dA / dv: the tail's fused gradient forms
+    ``dAqk``, :func:`_tail_passes`), each where the path and the plan dispatch it.  ``seg_m`` is the forward's
+    transfers where they do not come from
     ``seg_state[1]`` (a tape set's ``seg_m``, a group's blocks of the saved ``seg_state[1]``).  ``prep_path`` (the
     checkpoint hand-off's tape backward: the light path) selects the prep record; a tape backward given ``w``
     launches no ``wy``; ``wy_record`` (a tape backward's: the w-only twin of its WY record, :func:`_tape_wy_record`)
@@ -5712,9 +5706,9 @@ def _backward_launches(
         _forward_recurrence(
             ws, values, path=path, seg_state=seg_state, hseg=hseg, write_tapes=1
         )
-    # dA / dv; on the short-pack serial band's packs a lean tail of two or more passes launches it per tail range
-    # instead, after the adjoint recurrence, which reads no dAqk (_tail_passes)
-    if p.dispatched("dav", path) and not (ws.tail_passes > 1 and _lean_dav_per_range(p.H, p.NSEG, p.l2n)):
+    # dA / dv; on the short-pack serial band's packs a lean tail of two or more passes launches none: the fused
+    # gradient's davq form writes each range's dAqk there (_tail_passes)
+    if p.dispatched("dav", path) and not (ws.tail_passes > 1 and _lean_davq_tail(p.H, p.NSEG, p.l2n)):
         ws.run("dav", values, path=path)
     # the segmented dhu's reverse carry reads the forward's transfers: seg_m where given (the saved seg_m of a tape
     # set, a group's blocks of the saved transfers), else seg_state[1] (the saved one of a version-4 set with the
