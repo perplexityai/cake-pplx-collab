@@ -7043,7 +7043,39 @@ def test_fwd_split_route_rule(monkeypatch) -> None:
     assert route(meta(split), "sm_103a", *tensors(2, 6), True, opts)
     assert not route(meta(split), "sm_107a", *tensors(2, 6), True, opts)
     assert not route(meta(None), "sm_100a", *tensors(2, 6), True, opts)
-    assert not route(meta(split), "sm_100a", *tensors(2, 6, torch.bfloat16), True, opts)
+    # a BF16 beta where the split runs on wy_a's A (FWD_SPLIT_A_BF16_BETA_ARCHS), not on the waves of the WY stage's
+    # w / u (pieces of 48-62 chunks on sm_103a), and an FP16 beta nowhere
+    bf16 = tensors(2, 6, torch.bfloat16)
+    short = types.SimpleNamespace(length=48)
+    assert route(meta(split), "sm_100a", *bf16, True, opts)
+    assert route(meta(split), "sm_103a", *bf16, True, opts)
+    assert route(meta(short), "sm_100a", *bf16, True, opts)
+    assert route(meta(short), "sm_103a", *tensors(2, 6), True, opts)
+    assert not route(meta(short), "sm_103a", *bf16, True, opts)
+    assert not route(meta(split), "sm_107a", *bf16, True, opts)
+    assert not route(meta(split), "sm_100a", *bf16, False, opts)
+    assert not route(meta(split), "sm_100a", *tensors(2, 6, torch.float16), True, opts)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_ARCHS", ())
+        assert not route(meta(split), "sm_100a", *bf16, True, opts)
+        assert route(meta(split), "sm_100a", *tensors(2, 6), True, opts)
+    # a BF16 beta at a value-head group of FWD_SPLIT_A_BF16_BETA_GROUPS (three) alone: groups of one and two take the
+    # split with an FP32 beta and keep the prep forward with a BF16 one
+    bf16_g1, bf16_g2 = tensors(6, 6, torch.bfloat16), tensors(3, 6, torch.bfloat16)
+    for arch in ("sm_100a", "sm_103a"):
+        assert route(meta(split), arch, *tensors(6, 6), True, opts)
+        assert route(meta(split), arch, *tensors(3, 6), True, opts)
+        assert not route(meta(split), arch, *bf16_g1, True, opts)
+        assert not route(meta(split), arch, *bf16_g2, True, opts)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_GROUPS", (2, 3))
+        assert route(meta(split), "sm_100a", *bf16_g2, True, opts)
+        assert route(meta(split), "sm_100a", *bf16, True, opts)
+        assert not route(meta(split), "sm_100a", *bf16_g1, True, opts)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_GROUPS", ())
+        assert not route(meta(split), "sm_100a", *bf16, True, opts)
+        assert route(meta(split), "sm_100a", *tensors(2, 6), True, opts)
     assert not route(meta(split), "sm_100a", *tensors(2, 6), False, opts)
     assert not route(
         meta(split), "sm_100a", *tensors(2, 8), True, opts
@@ -7094,6 +7126,239 @@ def test_fwd_split_a_min_piece(monkeypatch) -> None:
     assert got == [False, False, True, True], got
     lengths = (cake_plan.FORWARD_SPLIT_MIN_PIECE["sm_100a"], 62, 63)
     assert all(cake_chain._fwd_split_a("sm_100a", n) for n in lengths)
+
+
+# (H, HV), tokens per sequence and whether the forward runs the split with an FP32 beta and with a BF16 beta (on wy_a's
+# A) on FWD_SPLIT_ARCHS at the SM counts of B200 and B300 (148) and GB200 / GB300 (152), for the timed lines with a
+# BF16 beta (L3, M2, G1h16, G4h4), the layouts of the timed split lines with an FP32 beta (L2, L6, M8: untimed with a
+# BF16 one) and L3's layout at value-head groups of one and two.  A BF16 beta takes the split on the groups of three
+# (FWD_SPLIT_A_BF16_BETA_GROUPS) whose FP32 call takes it: L3, L2, L6 and M8 (pieces of at least 63 chunks), M8
+# (H = 8, HV = 24) but at 152 SMs (FWD_SPLIT_A_BF16_BETA_KEEP).  The pieces of M2 and G1h16 are shorter than the
+# split's shape class, G4h4 is a group of four, and the groups of one and two keep the prep forward with a BF16 beta
+FWD_SPLIT_BF16_LINES = {
+    "L3": ((2, 6), (131071, 87531, 43385), True, True),
+    "L2": (*FWD_SPLIT_CLASS_ROWS["long2_hv6"][:2], True, True),
+    "L6": (*FWD_SPLIT_CLASS_ROWS["long6_hv6"][:2], True, True),
+    "M8": ((8, 24), PAIR_SEQ_LENS, True, True),
+    "M2": ((2, 6), PAIR_SEQ_LENS, False, False),
+    "G1h16": ((16, 16), (4096,) * 4, False, False),
+    "G4h4": ((4, 16), (4096,) * 4, False, False),
+    "L3-g1": ((6, 6), (131071, 87531, 43385), True, False),
+    "L3-g2": ((3, 6), (131071, 87531, 43385), True, False),
+}
+
+
+def test_fwd_split_a_bf16_beta_archs() -> None:
+    # the split forward on wy_a's A takes a BF16 beta on sm_100a and sm_103a (B200, GB200, GB300, B300), the
+    # architectures where it runs, at a value-head group of three (the timed L3 row's); the serial A form, sm_107a
+    # and the groups of one and two keep FP32 beta only
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS == ("sm_100a", "sm_103a")
+    archs = set(cake_chain.FWD_SPLIT_A_ARCHS) & set(cake_chain.FWD_SPLIT_ARCHS)
+    assert set(cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS) <= archs
+    assert "sm_107a" not in cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_GROUPS == (3,)
+    # the (8, 24) forms of the 152-SM boards keep the prep forward with a BF16 beta; the backward of a BF16 beta's
+    # call whose final state receives a gradient on a kept state reads no M-share maps
+    forms = {("sm_103a", 152, 8, 24), ("sm_100a", 152, 8, 24)}
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_KEEP == forms
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE is False
+
+
+def test_fwd_plan_reaches_the_bf16_beta_switches() -> None:
+    # the forward plan replays only while the module globals of the forward are the recorded objects
+    # (cake_chain._fwd_plan_globals): the three switches of the BF16-beta split forward are among them.  The M-share
+    # switch of its backward is read by the general backward alone (split_a_m_share, only with a final-state gradient,
+    # whose backward records and replays no plan): neither plan reaches it, and the forward is the same either way
+    reached = cake_chain._reached_globals(cake_chain._FWD_PLAN_ROOTS)
+    switches = {
+        "FWD_SPLIT_A_BF16_BETA_ARCHS",
+        "FWD_SPLIT_A_BF16_BETA_GROUPS",
+        "FWD_SPLIT_A_BF16_BETA_KEEP",
+    }
+    assert switches <= reached, switches - reached
+    rule = {"split_a_m_share", "FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE"}
+    assert not rule & reached, rule & reached
+    backward = cake_chain._reached_globals(
+        cake_chain._PLAN_ROOTS, cake_chain._PLAN_SKIP
+    )
+    assert not rule & backward, rule & backward
+    assert rule <= cake_chain._reached_globals(("_general_backward",))
+
+
+def _bf16_beta_line_route(line, arch, sm_count, dtype) -> bool:
+    """Whether the call of a :data:`FWD_SPLIT_BF16_LINES` line with ``dtype`` beta takes the split forward on ``arch``
+    at ``sm_count`` SMs, from the host piece table and the route's rule alone (no device: the caller gives the SM
+    count that :data:`cake_chain.FWD_SPLIT_A_BF16_BETA_KEEP` reads)."""
+    (h, hv), seq_lens, _split32, _split16 = FWD_SPLIT_BF16_LINES[line]
+    length = cake_plan.forward_split_length(
+        arch, cake_plan.pieces(seq_lens, hv, sm_count)
+    )
+    meta = types.SimpleNamespace(
+        seq_lens=seq_lens,
+        num_seqs=len(seq_lens),
+        fwd_split=None if length is None else types.SimpleNamespace(length=length),
+    )
+    q = torch.empty(1, 64, h, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+    v = torch.empty(1, 64, hv, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+    beta = torch.empty(1, 64, hv, dtype=dtype, device="meta")
+    opts = cake_chain.make_options()
+    return cake_chain.fwd_split_route(meta, arch, q, q, v, beta, True, opts)
+
+
+def test_fwd_split_a_bf16_beta_keep_forms(monkeypatch) -> None:
+    # no device: on GB200 and GB300 (152 SMs) a BF16 beta at H = 8, HV = 24 (the M8 line) keeps the prep forward
+    # (FWD_SPLIT_A_BF16_BETA_KEEP); B200 and B300 (148 SMs) take the split there, R200 keeps the prep forward on every
+    # line, and every class takes L3 with a BF16 beta and M8 with an FP32 one as before.  The SM count is read only for
+    # a listed (architecture, H, HV) with a BF16 beta; frozenset() lets M8 take the split on every class it runs on
+    monkeypatch.setattr(cake_chain, "_available", lambda _stage, _arch: True)
+    monkeypatch.setattr(cake_chain, "_tensor_index", lambda _t: 0)
+    f32, bf16 = torch.float32, torch.bfloat16
+    for name, (arch, sm_count) in DEVICE_CLASSES.items():
+        reads = []
+
+        def props(index, sm_count=sm_count, reads=reads):
+            reads.append(index)
+            return (sm_count, 232448, 10)
+
+        monkeypatch.setattr(cake_chain, "_device_props", props)
+        on = arch in cake_chain.FWD_SPLIT_ARCHS
+        kept = name in ("GB200", "GB300")
+        assert _bf16_beta_line_route("M8", arch, sm_count, f32) is on, name
+        assert _bf16_beta_line_route("L3", arch, sm_count, bf16) is on, name
+        assert not reads, name
+        assert _bf16_beta_line_route("M8", arch, sm_count, bf16) is (on and not kept)
+        assert len(reads) == (1 if on else 0), (name, reads)
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_KEEP", frozenset())
+            assert _bf16_beta_line_route("M8", arch, sm_count, bf16) is on, name
+            assert _bf16_beta_line_route("M8", arch, sm_count, f32) is on, name
+
+
+def test_split_a_m_share_rule(monkeypatch) -> None:
+    # the backward reads M-share's maps where the forward kept them (the table's plan), but not the backward of a call
+    # with a BF16 beta whose final state receives a gradient on a kept state ("dht": save_state on): under
+    # save_state=False ("ss0"), without states ("none") and with a final state that receives no gradient ("no-grad")
+    # it reads them, and so does an FP32 beta's backward in every state.  With FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE on,
+    # every planned call's backward reads them; an unplanned call's never does
+    rule = cake_chain.split_a_m_share
+    f32, bf16 = torch.float32, torch.bfloat16
+    # state -> (final_state_grad, save_state)
+    states = {
+        "dht": (True, True),
+        "ss0": (True, False),
+        "none": (False, True),
+        "no-grad": (False, True),
+    }
+    for state, (final, save) in states.items():
+        assert rule(True, bf16, final, save) is (state != "dht"), state
+        assert rule(True, f32, final, save) is True, state
+    cases = [
+        (planned, dtype, final, save)
+        for planned in (True, False)
+        for dtype in (f32, bf16)
+        for final in (True, False)
+        for save in (True, False)
+    ]
+    for planned, dtype, final, save in cases:
+        want = planned and not (dtype == bf16 and final and save)
+        assert rule(planned, dtype, final, save) is want, (planned, dtype, final, save)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE", True)
+    for planned, dtype, final, save in cases:
+        assert rule(planned, dtype, final, save) is planned, (dtype, final, save)
+
+
+def test_general_backward_reads_m_share_by_the_rule(monkeypatch) -> None:
+    # no device: the general backward puts the saved segment state on the chain's tape ("m_share") where the forward
+    # kept it (ctx.m_share) and split_a_m_share's rule lets the backward read it: not for a BF16 beta's backward with
+    # a final-state gradient on a kept state.  The saved list and ctx are the forward's in every case
+    tapes = []
+
+    def chain(tape, do, dht, saved_state, dbeta_dtype, grad_qkv, ex):
+        tapes.append(tape)
+        return dict.fromkeys(("dq", "dk", "dv", "dg", "dbeta", "dinitial_state"))
+
+    monkeypatch.setattr(cake_chain, "_backward_chain", chain)
+    seg_state = torch.zeros(2, 6, HEAD_DIM, 2 * HEAD_DIM)
+    state = [torch.zeros(4) for _ in cake_plan.STATE_NAMES]
+    saved = (*[torch.zeros(4) for _ in range(9)], *state, seg_state)
+    f32, bf16 = torch.float32, torch.bfloat16
+    cases = [
+        (planned, dtype, final, save)
+        for planned in (True, False)
+        for dtype in (f32, bf16)
+        for final in (True, False)
+        for save in (True, False)
+    ]
+    for case in cases:
+        planned, dtype, final, save = case
+        ctx = types.SimpleNamespace(arch="sm_100a", meta=None, scale=1.0, normalize_qk=True, grad_shapes=((4,), (4,)),
+                                    options=cake_chain.make_options(save_state=save), mode=cake_chain._TAPE_MODE,
+                                    dtypes=(f32, dtype), m_share=planned, u_fp32=True)  # fmt: skip
+        tapes.clear()
+        cake_chain._general_backward(
+            ctx, saved, torch.zeros(4), None, None, None, final
+        )
+        (tape,) = tapes
+        want = planned and not (dtype == bf16 and final and save)
+        assert ("m_share" in tape) is want, case
+        assert tape.get("m_share", seg_state) is seg_state, case
+        assert tape["final_state_grad"] is final, case
+
+
+@pytest.mark.parametrize("sm_count", [148, 152])
+@pytest.mark.parametrize("line", sorted(FWD_SPLIT_BF16_LINES))
+def test_fwd_split_bf16_beta_on_the_lines(line, sm_count, monkeypatch) -> None:
+    # from the host piece table and the route's input rule alone (no device): the FP32 and the BF16 call of each line
+    # of FWD_SPLIT_BF16_LINES take the split forward as listed on sm_100a and sm_103a, on wy_a's A where a BF16 call
+    # takes it, a BF16 call of a form of FWD_SPLIT_A_BF16_BETA_KEEP (M8 at 152 SMs) excepted; sm_107a keeps the prep
+    # forward on every line; with FWD_SPLIT_A_BF16_BETA_ARCHS or FWD_SPLIT_A_BF16_BETA_GROUPS empty no BF16 call takes
+    # the split, with FWD_SPLIT_A_BF16_BETA_KEEP empty every BF16 call listed takes it
+    monkeypatch.setattr(cake_chain, "_available", lambda _stage, _arch: True)
+    # the SM count FWD_SPLIT_A_BF16_BETA_KEEP reads
+    monkeypatch.setattr(
+        cake_chain, "_device_props", lambda _index: (sm_count, 232448, 10)
+    )
+    monkeypatch.setattr(cake_chain, "_tensor_index", lambda _t: 0)
+    (h, hv), seq_lens, split32, split16 = FWD_SPLIT_BF16_LINES[line]
+    table = cake_plan.pieces(seq_lens, hv, sm_count)
+    opts = cake_chain.make_options()
+
+    def routes(arch) -> dict:
+        length = cake_plan.forward_split_length(arch, table)
+        meta = types.SimpleNamespace(
+            seq_lens=seq_lens,
+            num_seqs=len(seq_lens),
+            fwd_split=None if length is None else types.SimpleNamespace(length=length),
+        )
+        got = {}
+        for dtype in (torch.float32, torch.bfloat16):
+            q = torch.empty(1, 64, h, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+            v = torch.empty(1, 64, hv, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+            beta = torch.empty(1, 64, hv, dtype=dtype, device="meta")
+            got[dtype] = cake_chain.fwd_split_route(
+                meta, arch, q, q, v, beta, True, opts
+            )
+        if length is not None and got[torch.bfloat16]:
+            assert cake_chain._fwd_split_a(arch, length), (arch, length)
+        return got
+
+    for arch in (*cake_chain.FWD_SPLIT_ARCHS, "sm_107a"):
+        on = arch in cake_chain.FWD_SPLIT_ARCHS
+        kept = (arch, sm_count, h, hv) in cake_chain.FWD_SPLIT_A_BF16_BETA_KEEP
+        want = {
+            torch.float32: split32 and on,
+            torch.bfloat16: split16 and on and not kept,
+        }
+        assert routes(arch) == want, (arch, table.length)
+    for switch in ("FWD_SPLIT_A_BF16_BETA_ARCHS", "FWD_SPLIT_A_BF16_BETA_GROUPS"):
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, switch, ())
+            for arch in cake_chain.FWD_SPLIT_ARCHS:
+                assert routes(arch)[torch.bfloat16] is False, (switch, arch)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_KEEP", frozenset())
+        for arch in cake_chain.FWD_SPLIT_ARCHS:
+            assert routes(arch)[torch.bfloat16] is split16, arch
 
 
 @pytest.mark.usefixtures("fwd_split_test_class")
@@ -7347,13 +7612,28 @@ def test_fwd_split_unnormalized_q_k_keep_the_prep_forward(
 
 
 @pytest.mark.usefixtures("fwd_split_judge_class")
-@pytest.mark.parametrize("reentrant", [False, True], ids=["non-reentrant", "reentrant"])
+@pytest.mark.parametrize(
+    ("reentrant", "beta_dtype"),
+    [
+        (False, torch.float32),
+        (True, torch.float32),
+        (False, torch.bfloat16),
+        (True, torch.bfloat16),
+    ],
+    ids=["non-reentrant", "reentrant", "non-reentrant-bf16beta", "reentrant-bf16beta"],
+)
 def test_fwd_split_checkpoint_writes_the_tape_once(
-    reentrant, device, monkeypatch, record_property
+    reentrant, beta_dtype, device, monkeypatch, record_property
 ) -> None:
     # under torch.utils.checkpoint the first pass keeps no tape and the recompute writes it; the checkpointed call and
-    # the plain call are judged
+    # the plain call are judged.  A BF16 beta runs the split forward on wy_a's A (every piece length on A here): both
+    # passes write its FP32 copy
     _fwd_split_or_skip(device)
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+        monkeypatch.setattr(
+            cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({})
+        )
     heads, seq_lens = FWD_SPLIT_JUDGE_CASES["g3"]
     cu = _cu(seq_lens)
     cu_seqlens = torch.tensor(cu, dtype=torch.int64, device=device)
@@ -7384,7 +7664,7 @@ def test_fwd_split_checkpoint_writes_the_tape_once(
         }
         return {"plain": want, "checkpoint": got}
 
-    _judge_forms(record_property, 433, seq_lens, heads, device, forms, beta_dtype=torch.float32)  # fmt: skip
+    _judge_forms(record_property, 433, seq_lens, heads, device, forms, beta_dtype=beta_dtype)  # fmt: skip
 
 
 @pytest.mark.usefixtures("fwd_split_judge_class")
@@ -7462,6 +7742,260 @@ def test_fwd_split_a_tape_and_the_w_form_naive_tier_verdict(
         return _judged(runs, _oracle(inputs, seq_lens), OUTPUT_NAMES)
 
     _judge(record_property, 437, draw)
+
+
+# the states of the BF16-beta split tests: an initial state and a final-state gradient with the state kept ("dht") or
+# rebuilt on the forward's route ("ss0", save_state=False), and no state ("none")
+BF16_BETA_STATES = ("dht", "ss0", "none")
+
+
+def _bf16_beta_split_or_skip(device) -> str:
+    arch = _fwd_split_or_skip(device)
+    if arch not in cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS:
+        pytest.skip(f"the split forward on wy_a's A takes no BF16 beta on {arch}")
+    return arch
+
+
+def _state_kwargs(state: str, seq_lens, num_v_heads: int, device, seed: int) -> dict:
+    """The :func:`_run` arguments of a state of :data:`BF16_BETA_STATES` (``h0`` / ``dht`` from :func:`_states`)."""
+    if state == "none":
+        return {}
+    h0, dht = _states(seq_lens, num_v_heads, device, seed)
+    kwargs = {"initial_state": h0, "output_final_state": True, "dht": dht}
+    if state == "ss0":
+        kwargs["save_state"] = False
+    return kwargs
+
+
+def _bf16_dbeta_form(stages) -> bool:
+    """Whether the backward launched a tail or WY backward of the BF16 dbeta form."""
+    return any(s.startswith(("tail", "wy_bwd")) and "_bf16" in s for s in stages)
+
+
+@pytest.mark.usefixtures("fwd_split_judge_class")
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+@pytest.mark.parametrize("case", ["g3"])
+def test_fwd_split_a_bf16_beta_naive_tier_verdict(
+    case, state, device, monkeypatch, record_property
+) -> None:
+    # a BF16 beta on the split forward on wy_a's A (every piece length on A here) at a value-head group of three: no
+    # prep launch, the BF16 dbeta form, o and the final state with the bits of the same call with that beta in FP32
+    # (wy_a reads an exact FP32 copy) and the same bits again from the forward's recorded plan (the second call
+    # replays it); it and the prep forward (FWD_SPLIT_A_BF16_BETA_ARCHS empty: the 0.2.14 route) are judged on every
+    # output
+    _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({}))
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
+    names = OUTPUT_NAMES if state == "none" else STATE_OUTPUTS
+    forward = ("o",) if state == "none" else ("o", "final_state")
+    stages = _record_launches(monkeypatch)
+    replays = _counted_forward_replays(monkeypatch)
+
+    def draw(j, s):
+        inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s)
+        kwargs = _state_kwargs(state, seq_lens, heads[1], device, s + 1)
+        stages.clear()
+        got = _run(inputs, seq_lens, **kwargs)
+        assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+        assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+        replays.clear()
+        again = _run(inputs, seq_lens, **kwargs)
+        assert replays, "the second call did not replay the forward's plan"
+        fp32 = _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+        for name in forward:
+            assert torch.equal(again[name], got[name]), name
+            assert torch.equal(fp32[name], got[name]), name
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_ARCHS", ())
+            stages.clear()
+            want = _run(inputs, seq_lens, **kwargs)
+        preps = _preps(stages)
+        assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+        assert "fwd_ho_a" not in stages, stages
+        h0, dht = kwargs.get("initial_state"), kwargs.get("dht")
+        oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
+        return _judged({"split_a": got, "prep": want}, oracle, names)
+
+    _judge(record_property, 461, draw)
+
+
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+def test_fwd_split_a_bf16_beta_on_the_l3_row(state, device, monkeypatch) -> None:
+    # the timed L3 row (131,071 + 87,531 + 43,385 tokens at H = 2, HV = 6) with a BF16 beta at the package's values:
+    # the split forward on wy_a's A (no prep launch) and the BF16 dbeta form; the backward walks on M-share's maps
+    # (stitch_mt) where the device plans M-share (B200: sm_100a, 148 SMs) but with the final state's gradient on a
+    # kept state ("dht", split_a_m_share: there the same call with an FP32 beta walks M-share's maps), else on the
+    # adjoint's own maps (dhu_tc2_dvl32_gm), its seed_lo walks and the plain stitch, and under save_state=False
+    # rebuilds the state on the split forward's route (fwd_ho_a again); finite outputs, o and the final state with the
+    # bits of the same call with that beta in FP32; with FWD_SPLIT_A_BF16_BETA_ARCHS empty the prep forward.  With
+    # "dht" the backward's walk, stitch, tail and WY backward launches are those of the prep forward's call, in order
+    # (0.2.14's walk on every device)
+    arch = _bf16_beta_split_or_skip(device)
+    heads, seq_lens, _split32, _split16 = FWD_SPLIT_BF16_LINES["L3"]
+    index = cake_chain._device_index(device)
+    sms = int(torch.cuda.get_device_properties(index).multi_processor_count)
+    m_share = _m_share_meta(device, heads, seq_lens).m_share
+    assert m_share is ((arch, sms) == ("sm_100a", 148)), (arch, sms)
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=463)
+    kwargs = _state_kwargs(state, seq_lens, heads[1], device, 464)
+    stages = _record_launches(monkeypatch)
+    got = _run(inputs, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+    backward = stages[len(FWD_SPLIT_A_STAGES) :]
+    if m_share and state != "dht":
+        assert "stitch_mt" in backward, backward
+        assert "dhu_tc2_dvl32_gm" not in backward, backward
+    else:
+        assert "dhu_tc2_dvl32_gm" in backward and "stitch_mt" not in backward, backward
+        assert cake_chain.MODES_DV_LO_WALK not in backward, backward
+    if state == "ss0":
+        assert "fwd_ho_a" in backward and "wy_tc2" not in backward, backward
+    split_walk = _backward_walk_and_tails(stages)
+    for name, value in got.items():
+        assert bool(torch.isfinite(value).all()), name
+    stages.clear()
+    fp32 = _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+    assert ("stitch_mt" in stages) is m_share, stages
+    for name in ("o",) if state == "none" else ("o", "final_state"):
+        assert torch.equal(fp32[name], got[name]), name
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_ARCHS", ())
+    stages.clear()
+    _run(inputs, seq_lens, **kwargs)
+    preps = _preps(stages)
+    assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+    assert not {"wy_a", "fwd_ho_a", "fwd_summary_a"} & set(stages), stages
+    if state == "dht":
+        assert split_walk == _backward_walk_and_tails(stages), (split_walk, stages)
+
+
+def _backward_walk_and_tails(stages) -> list[str]:
+    """The adjoint walk, stitch, tail and WY backward launches of one call's backward (after its forward), in order."""
+    prefixes = ("dhu_", "stitch", "tail", "wy_bwd")
+    return [s for s in stages[len(_forward_stages(stages)) :] if s.startswith(prefixes)]
+
+
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+def test_fwd_split_bf16_beta_on_the_m8_row(state, device, monkeypatch) -> None:
+    # the (8, 24) pair of the M8 line (11,000 + 12,000 + 9,768 tokens at H = 8, HV = 24) with a BF16 beta at the
+    # package's values: on a device form of FWD_SPLIT_A_BF16_BETA_KEEP (GB200, GB300: 152 SMs) the prep forward (its
+    # BF16-beta preps, no stage of the A form), which FWD_SPLIT_A_BF16_BETA_KEEP empty turns into the split forward on
+    # wy_a's A; on the other devices (B200, B300: 148 SMs) the split forward on wy_a's A.  The same call with an FP32
+    # beta takes the split forward on wy_a's A on every device; finite outputs
+    _bf16_beta_split_or_skip(device)
+    heads, seq_lens, _split32, _split16 = FWD_SPLIT_BF16_LINES["M8"]
+    kept = (*_device_key(device), *heads) in cake_chain.FWD_SPLIT_A_BF16_BETA_KEEP
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=469)
+    kwargs = _state_kwargs(state, seq_lens, heads[1], device, 470)
+    stages = _record_launches(monkeypatch)
+    got = _run(inputs, seq_lens, **kwargs)
+    if kept:
+        preps = _preps(stages)
+        assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+        assert not {"wy_a", "fwd_ho_a", "fwd_summary_a"} & set(stages), stages
+    else:
+        assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+        assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+    for name, value in got.items():
+        assert bool(torch.isfinite(value).all()), name
+    stages.clear()
+    _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    if kept:
+        monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_KEEP", frozenset())
+        # no backward plan the prep forward's call recorded: the split call records its own
+        monkeypatch.setattr(cake_chain, "_BWD_PLANS", {})
+        stages.clear()
+        _run(inputs, seq_lens, **kwargs)
+        assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+        assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+
+
+# layouts of value-head groups below three whose call with an FP32 beta takes the split forward on wy_a's A: the judged
+# g2 layout, and the judged g3 layout's tokens at a group of one (the same piece tables: HV 6)
+FWD_SPLIT_BF16_PREP_CASES = {
+    "g1": ((6, 6), FWD_SPLIT_JUDGE_CASES["g3"][1]),
+    "g2": FWD_SPLIT_JUDGE_CASES["g2"],
+}
+
+
+@pytest.mark.usefixtures("fwd_split_judge_class")
+@pytest.mark.parametrize("case", sorted(FWD_SPLIT_BF16_PREP_CASES))
+def test_fwd_split_bf16_beta_below_group_three_keeps_the_prep_forward(
+    case, device, monkeypatch
+) -> None:
+    # a BF16 beta at a value-head group of one or two (outside FWD_SPLIT_A_BF16_BETA_GROUPS) keeps the 0.2.14 route,
+    # the prep forward (its BF16-beta preps, no stage of the A form), with a final-state gradient; finite outputs; the
+    # same call with that beta in FP32 takes the split forward on wy_a's A
+    _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({}))
+    heads, seq_lens = FWD_SPLIT_BF16_PREP_CASES[case]
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=465)
+    kwargs = _state_kwargs("dht", seq_lens, heads[1], device, 466)
+    stages = _record_launches(monkeypatch)
+    got = _run(inputs, seq_lens, **kwargs)
+    preps = _preps(stages)
+    assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+    assert not {"wy_a", "fwd_ho_a", "fwd_summary_a"} & set(stages), stages
+    for name, value in got.items():
+        assert bool(torch.isfinite(value).all()), name
+    stages.clear()
+    _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+
+
+@pytest.mark.usefixtures("fwd_split_judge_class")
+def test_fwd_split_a_bf16_beta_under_cuda_graph_capture(
+    device, monkeypatch, record_property
+) -> None:
+    # one capture of the forward and backward of a call with a BF16 beta on the split forward on wy_a's A (its FP32
+    # copy of beta a captured step), replayed three times on each draw's inputs copied into its static leaves and
+    # cotangent (the worst judged), beside an eager call: a replay that missed the copy reads the capture's beta
+    _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({}))
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES["g3"]
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=467)
+    leaves = _leaves(inputs)
+    do = inputs["do"].clone()
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+
+    def step():
+        for leaf in leaves.values():
+            leaf.grad = None
+        o, _ = cake_gdn_nondet(leaves["q"], leaves["k"], leaves["v"], leaves["g"], leaves["beta"],
+                               scale=1.0 / math.sqrt(HEAD_DIM), cu_seqlens=cu_seqlens,
+                               cu_seqlens_cpu=cu_seqlens_cpu, use_qk_l2norm_in_kernel=True)  # fmt: skip
+        (o.float() * do.float()).sum().backward()
+        return o
+
+    warmup = torch.cuda.Stream(device=device)
+    warmup.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(warmup):
+        for _ in range(2):
+            step()
+    torch.cuda.current_stream(device).wait_stream(warmup)
+    stages = _record_launches(monkeypatch)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        o = step()
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+
+    def draw(j, s):
+        new = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s)
+        with torch.no_grad():
+            for name, leaf in leaves.items():
+                leaf.copy_(new[name])
+            do.copy_(new["do"])
+        replays = []
+        for _ in range(3):
+            graph.replay()
+            torch.cuda.synchronize()
+            replays.append({"o": o.detach().clone(), **{"d" + name: leaves[name].grad.clone() for name in leaves}})  # fmt: skip
+        runs = {"graph": replays, "eager": _run(new, seq_lens)}
+        return _judged(runs, _oracle(new, seq_lens), OUTPUT_NAMES)
+
+    _judge(record_property, 467, draw)
 
 
 # the forwards that run fwd_ho_a, which keeps u in FP32: the serial A form and the split forward on wy_a's A
@@ -7771,13 +8305,30 @@ _ADJOINT_WALK_STAGES = (
 
 
 def _force_m_share(
-    monkeypatch, device, min_piece: int = FWD_SPLIT_TEST_MIN_PIECE
+    monkeypatch,
+    device,
+    min_piece: int = FWD_SPLIT_TEST_MIN_PIECE,
+    beta_dtype=None,
+    keep_dht_rule: bool = False,
 ) -> str:
     """Let every layout of FWD_SPLIT_CASES (FWD_SPLIT_JUDGE_CASES with ``min_piece`` FWD_SPLIT_JUDGE_MIN_PIECE) take
     M-share on the device: the split forward's shape class lowered to ``min_piece`` (as :func:`fwd_split_test_class`),
     the adjoint's one-wave split priced on (its pieces are the forward's: the device's own SM count) on two waves (the
     judged layouts' pieces would fit one wave; the larger layouts' do not), the B200 M-share costs under the device's
-    (architecture, SM count) and no least saving; fresh layout and plan caches."""
+    (architecture, SM count) and no least saving; fresh layout and plan caches.  ``beta_dtype`` BF16: the split forward
+    on wy_a's A at every piece length (FWD_SPLIT_A_MIN_PIECE empty: the waves on the WY stage's w / u take no BF16
+    beta), skipped where it takes no BF16 beta (FWD_SPLIT_A_BF16_BETA_ARCHS), and M-share for the backwards of its
+    calls with a final-state gradient on a kept state too (FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE on: the package's rule
+    keeps those on the adjoint's own maps, test_split_a_m_share_rule), so the judged BF16 calls run M-share's walks and
+    tails; with ``keep_dht_rule`` the package's rule stays (the switch off), so those backwards walk the adjoint's own
+    maps on the forced plan."""
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+        monkeypatch.setattr(
+            cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({})
+        )
+        if not keep_dht_rule:
+            monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE", True)
     arch = _fwd_split_or_skip(device)
     if arch not in cake_chain.M_SHARE_ARCHS:
         pytest.skip(f"M-share is not planned on {arch}")
@@ -7915,7 +8466,16 @@ def test_m_share_plan_follows_the_rule(device, monkeypatch) -> None:
     assert arch in cake_chain.M_SHARE_ARCHS
 
 
-@pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+# The judged M-share calls: FWD_SPLIT_JUDGE_CASES with an FP32 beta, and the group of three with a BF16 beta (the split
+# forward on wy_a's A takes it at that group, FWD_SPLIT_A_BF16_BETA_GROUPS; with the final state on a kept state
+# through FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE, _force_m_share): case -> (FWD_SPLIT_JUDGE_CASES key, beta's dtype)
+M_SHARE_JUDGE_CASES = {
+    **{case: (case, torch.float32) for case in FWD_SPLIT_JUDGE_CASES},
+    "g3-bf16beta": ("g3", torch.bfloat16),
+}
+
+
+@pytest.mark.parametrize("case", sorted(M_SHARE_JUDGE_CASES))
 @pytest.mark.usefixtures("vn32_route")
 def test_m_share_matches_the_fp64_recurrence(
     case, device, monkeypatch, record_property
@@ -7924,16 +8484,18 @@ def test_m_share_matches_the_fp64_recurrence(
     # state and every gradient (the initial state's too) are judged.  The call has a final-state gradient: it takes
     # M-share with PV_TF32 off; with it on (the arm "pv", judged too) the M-share forward is followed by the table's
     # split route on the pv_tf32 programs (:func:`_assert_pv_split_route`), or M-share on the dvlo walks and tail where
-    # that route does not serve the table (the arm "lo")
-    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
-    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
+    # that route does not serve the table (the arm "lo"); a BF16 beta's tails are the BF16 dbeta forms
+    layout, beta_dtype = M_SHARE_JUDGE_CASES[case]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
     assert _m_share_meta(device, heads, seq_lens).m_share
     stages = _record_launches(monkeypatch)
-    twins = _pv_twins(arch, heads, torch.float32)
+    twins = _pv_twins(arch, heads, beta_dtype)
+    bf16 = "_bf16" if beta_dtype == torch.bfloat16 else ""
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
 
     def draw(j, s):
-        inputs = _inputs(seq_lens, heads, torch.float32, device, seed=s)
+        inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=s)
         h0, dht = _states(seq_lens, heads[1], device, s + 1)
         stages.clear()
         got = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht)
@@ -7970,7 +8532,8 @@ def test_m_share_matches_the_fp64_recurrence(
         walk = cake_chain.MODES_DV_LO_WALK
         assert _adjoint_walk(stages) == [walk, walk, "stitch_mt", walk], stages
         assert cake_chain.MODES_SEED_LO_WALK not in stages, stages
-        tail = cake_chain.MODES_DV_LO_TAILS[cake_chain.tail_form(*heads, arch=arch)]
+        form = cake_chain.tail_form(*heads, arch=arch) + bf16
+        tail = cake_chain.MODES_DV_LO_TAILS[form]
         assert tail in stages and "dhu_tc2_dvl32_modes" not in stages, stages
         oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
         return _judged({"": got, "pv": pv, "lo": lo}, oracle, STATE_OUTPUTS)
@@ -7979,7 +8542,7 @@ def test_m_share_matches_the_fp64_recurrence(
 
 
 @pytest.mark.parametrize("states", [False, True], ids=["no-states", "h0-dht"])
-@pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+@pytest.mark.parametrize("case", sorted(M_SHARE_JUDGE_CASES))
 @pytest.mark.usefixtures("vn32_route")
 def test_m_share_and_the_summary_naive_tier_verdict(
     case, states, device, monkeypatch, record_property
@@ -7987,15 +8550,16 @@ def test_m_share_and_the_summary_naive_tier_verdict(
     # M-share and the same split backward on the adjoint's own maps (dhu_tc2_dvl32_gm and the plain stitch), both
     # judged.  A call with a final-state gradient takes both with PV_TF32 off; with it on (the arm "pv", judged too)
     # the M-share forward is followed by the table's split route on the pv_tf32 programs
-    # (:func:`_assert_pv_split_route`)
-    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
-    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
+    # (:func:`_assert_pv_split_route`); a BF16 beta's calls run the split forward on wy_a's A
+    layout, beta_dtype = M_SHARE_JUDGE_CASES[case]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
     names = STATE_OUTPUTS if states else OUTPUT_NAMES
-    twins = _pv_twins(arch, heads, torch.float32)
+    twins = _pv_twins(arch, heads, beta_dtype)
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
 
     def draw(j, s):
-        inputs = _inputs(seq_lens, heads, torch.float32, device, seed=s)
+        inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=s)
         h0 = dht = None
         if states:
             h0, dht = _states(seq_lens, heads[1], device, s + 1)
@@ -8028,7 +8592,7 @@ def test_m_share_and_the_summary_naive_tier_verdict(
     _judge(record_property, 443, draw)
 
 
-@pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+@pytest.mark.parametrize("case", sorted(M_SHARE_JUDGE_CASES))
 @pytest.mark.usefixtures("vn32_route")
 def test_m_share_runs_naive_tier_verdict(
     case, device, monkeypatch, record_property
@@ -8036,10 +8600,11 @@ def test_m_share_runs_naive_tier_verdict(
     # M-share run after run (the second run on, the recorded backward plan; the worst of three judged), on one stream,
     # and with wave 1 as one launch (M_SHARE_ONE_LAUNCH), each judged with an initial state and a final-state gradient,
     # with PV_TF32 off; with it on (the arm "pv", judged too) the M-share forward is followed by the table's split route
-    # on the pv_tf32 programs (:func:`_assert_pv_split_route`)
-    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
-    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
-    twins = _pv_twins(arch, heads, torch.float32)
+    # on the pv_tf32 programs (:func:`_assert_pv_split_route`); a BF16 beta's calls run the split forward on wy_a's A
+    layout, beta_dtype = M_SHARE_JUDGE_CASES[case]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
+    twins = _pv_twins(arch, heads, beta_dtype)
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
 
     def forms(inputs, h0, dht, j):
@@ -8061,8 +8626,80 @@ def test_m_share_runs_naive_tier_verdict(
         _assert_pv_split_route(pv_stages, twins, arch)
         return runs
 
-    _judge_forms(record_property, 445, seq_lens, heads, device, forms, beta_dtype=torch.float32, names=STATE_OUTPUTS,
+    _judge_forms(record_property, 445, seq_lens, heads, device, forms, beta_dtype=beta_dtype, names=STATE_OUTPUTS,
                  states=True)  # fmt: skip
+
+
+# the adjoint walk of the split backward on the adjoint's own maps with PV_TF32 off: the summaries, the last pieces'
+# walks, the plain stitch and the other pieces' walks; and on M-share's maps (the middle pieces walked from zero
+# beside the last pieces, stitch_mt)
+SPLIT_SUMMARY_WALK = [
+    "dhu_tc2_dvl32_gm",
+    "dhu_tc2_dvl32_modes",
+    "stitch",
+    "dhu_tc2_dvl32_modes",
+]
+M_SHARE_WALK = [
+    "dhu_tc2_dvl32_modes",
+    "dhu_tc2_dvl32_modes",
+    "stitch_mt",
+    "dhu_tc2_dvl32_modes",
+]
+
+
+@pytest.mark.usefixtures("vn32_route")
+def test_m_share_bf16_beta_dht_rule_naive_tier_verdict(
+    device, monkeypatch, record_property
+) -> None:
+    # the package's rule on the forced M-share plan (FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE off, split_a_m_share): a call
+    # with a BF16 beta, an initial state and a final-state gradient on a kept state runs the split forward on wy_a's A
+    # (M-share's maps on its tape, as planned), and its backward walks the adjoint's own maps (dhu_tc2_dvl32_gm and
+    # the plain stitch, no stitch_mt) with PV_TF32 off, and on the dvlo route (the arm "lo": the pv_tf32 split route
+    # patched off) their seed_lo walks, not M-share's dvlo walk; the second call replays the forward's recorded plan
+    # (the arm "again").  The same call whose final state receives no gradient (the arm "no-grad") reads M-share's
+    # maps (stitch_mt).  Every arm is judged
+    layout, beta_dtype = M_SHARE_JUDGE_CASES["g3-bf16beta"]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype, keep_dht_rule=True)  # fmt: skip
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE is False
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
+    assert _m_share_meta(device, heads, seq_lens).m_share
+    stages = _record_launches(monkeypatch)
+    replays = _counted_forward_replays(monkeypatch)
+    monkeypatch.setattr(cake_chain, "PV_TF32", False)
+    slo = cake_chain.MODES_SEED_LO_WALK
+    form = cake_chain.tail_form(*heads, arch=arch) + "_bf16"
+    tail = cake_chain.MODES_DV_LO_TAILS[form]
+
+    def draw(j, s):
+        inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=s)
+        h0, dht = _states(seq_lens, heads[1], device, s + 1)
+        kwargs = {"initial_state": h0, "output_final_state": True}
+        runs = {}
+        for arm in ("", "again"):
+            stages.clear()
+            replays.clear()
+            runs[arm] = _run(inputs, seq_lens, dht=dht, **kwargs)
+            assert _forward_stages(stages) == FWD_SPLIT_A_STAGES, stages
+            assert _adjoint_walk(stages) == SPLIT_SUMMARY_WALK, stages
+            assert _bf16_dbeta_form(stages), stages
+        assert replays, "the second call did not replay the forward's plan"
+        stages.clear()
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, "PV_TF32", True)
+            m.setattr(cake_chain, "_pv_tf32_split_route", lambda _arch, _segs: False)
+            runs["lo"] = _run(inputs, seq_lens, dht=dht, **kwargs)
+        assert _adjoint_walk(stages) == ["dhu_tc2_dvl32_gm", slo, "stitch", slo], stages
+        assert cake_chain.MODES_DV_LO_WALK not in stages and tail in stages, stages
+        stages.clear()
+        nograd = _run(inputs, seq_lens, **kwargs)
+        assert _forward_stages(stages) == FWD_SPLIT_A_STAGES, stages
+        assert _adjoint_walk(stages) == M_SHARE_WALK, stages
+        oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
+        entries = _judged(runs, oracle, STATE_OUTPUTS)
+        oracle = _oracle(inputs, seq_lens, initial_state=h0)
+        return entries + _judged({"no-grad": nograd}, oracle, STATE_OUTPUTS)
+
+    _judge(record_property, 453, draw)
 
 
 def test_m_share_keeps_the_segment_state_on_the_tape(
@@ -8154,6 +8791,56 @@ def test_m_share_checkpoint_keeps_the_maps_of_the_recompute(
     _judge_forms(record_property, 449, seq_lens, heads, device, forms, beta_dtype=torch.float32)  # fmt: skip
 
 
+@pytest.mark.parametrize("reentrant", [False, True], ids=["non-reentrant", "reentrant"])
+@pytest.mark.usefixtures("vn32_route")
+def test_m_share_bf16_beta_checkpoint_with_a_final_state_gradient(
+    reentrant, device, monkeypatch, record_property
+) -> None:
+    # under torch.utils.checkpoint, a call with a BF16 beta, an initial state and the final state on the forced M-share
+    # plan with the package's rule (FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE off): two split forwards on wy_a's A (the first
+    # pass keeps no tape, the recompute keeps M-share's maps), and with a final-state gradient on the kept state the
+    # backward walks the adjoint's own maps on the dvlo route (dhu_tc2_dvl32_gm, seed_lo walks, the plain stitch; no
+    # stitch_mt): the first pass's context and the recompute's saved list agree.  The checkpointed call and the plain
+    # call are judged
+    layout, beta_dtype = M_SHARE_JUDGE_CASES["g3-bf16beta"]
+    _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype, keep_dht_rule=True)  # fmt: skip
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
+    assert _m_share_meta(device, heads, seq_lens).m_share
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    # the dvlo route of a backward with a final-state gradient (the L3 row's): the pv_tf32 split route patched off
+    monkeypatch.setattr(cake_chain, "PV_TF32", True)
+    monkeypatch.setattr(cake_chain, "_pv_tf32_split_route", lambda _arch, _segs: False)
+    slo = cake_chain.MODES_SEED_LO_WALK
+
+    def layer(q, k, v, g, beta, h0):
+        return cake_gdn_nondet(q, k, v, g, beta, scale=1.0 / math.sqrt(HEAD_DIM), initial_state=h0,
+                               output_final_state=True, cu_seqlens=cu_seqlens, cu_seqlens_cpu=cu_seqlens_cpu,
+                               use_qk_l2norm_in_kernel=True)  # fmt: skip
+
+    stages = _record_launches(monkeypatch)
+
+    def forms(inputs, h0, dht, j):
+        stages.clear()
+        want = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht)  # fmt: skip
+        assert _adjoint_walk(stages) == ["dhu_tc2_dvl32_gm", slo, "stitch", slo], stages
+        leaves = _leaves(inputs)
+        h0_leaf = h0.detach().clone().requires_grad_(True)
+        stages.clear()
+        o, final = checkpoint(layer, *leaves.values(), h0_leaf, use_reentrant=reentrant)
+        loss = (o.float() * inputs["do"].float()).sum() + (final * dht).sum()
+        loss.backward()
+        torch.cuda.synchronize()
+        assert stages.count("wy_a") == 2 and not _preps(stages), stages
+        assert stages.count("dhu_tc2_dvl32_gm") == 1, stages
+        assert "stitch_mt" not in stages and cake_chain.MODES_DV_LO_WALK not in stages, stages  # fmt: skip
+        got = {"o": o.detach(), "final_state": final.detach(), "dh0": h0_leaf.grad,
+               **{"d" + n: leaves[n].grad for n in leaves}}  # fmt: skip
+        return {"plain": want, "checkpoint": got}
+
+    _judge_forms(record_property, 457, seq_lens, heads, device, forms, beta_dtype=beta_dtype, names=STATE_OUTPUTS,
+                 states=True)  # fmt: skip
+
+
 @pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
 def test_m_share_packed_views_and_contiguous_copies_naive_tier_verdict(
     case, device, monkeypatch, record_property
@@ -8232,8 +8919,9 @@ def _table_setup(monkeypatch, device, setup) -> None:
 
 
 def _table_inputs(seq_lens, heads, setup, device, seed) -> dict:
-    """The operands of a :data:`TABLE_ROWS` / :data:`TABLE_LAYOUTS` call: FP32 beta under setup "forward-split" (a
-    condition of the split forward), else BF16."""
+    """The operands of a :data:`TABLE_ROWS` / :data:`TABLE_LAYOUTS` call: FP32 beta under setup "forward-split" (its
+    layout is FWD_SPLIT_JUDGE_CASES["g2"], a value-head group of two, whose split forward takes no BF16 beta:
+    FWD_SPLIT_A_BF16_BETA_GROUPS), else BF16."""
     beta_dtype = torch.float32 if setup == "forward-split" else torch.bfloat16
     return _inputs(seq_lens, heads, beta_dtype, device, seed=seed)
 
@@ -9012,7 +9700,10 @@ FWD_PLAN_CASES = {
     "split_a": ("split_a", None, torch.float32, "views", {}, False),
     # every sequence split (40 and 20 chunks: pieces of 3 chunks at 148 and 152 SMs)
     "split_a-every-sequence": ("split_a", ((2, 6), (2530, 1250)), torch.float32, "views", {}, False),
+    # a BF16 beta: the forward's FP32 copy of beta is a step of the plan
+    "split_a-bf16beta": ("split_a", None, torch.bfloat16, "views", {}, False),
     "m_share": ("m_share", None, torch.float32, "views", {}, False),
+    "m_share-bf16beta": ("m_share", None, torch.bfloat16, "views", {}, False),
     "p_form": ("p_form", None, torch.bfloat16, "views", STREAM_PINS, False),
     "one-stream": ("p_form", None, torch.bfloat16, "views", {**STREAM_PINS, "streams": 1}, False),
     "states-lpt": (None, FWD_A_CASES["g3"], torch.float32, "views", {}, True),
@@ -9029,8 +9720,10 @@ def _fwd_plan_case(case, mode, device, monkeypatch):
     replays of one call (none without a backward, or with the final state's gradient, whose backward has no plan)."""
     route, layout, beta_dtype, form, pins, states = FWD_PLAN_CASES[case]
     found = layout
+    if route == "split_a" and beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
     if route == "m_share":
-        _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
+        _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
         found = FWD_SPLIT_JUDGE_CASES["g3"]
     elif route == "p_form":
         _small_device(monkeypatch, device, STREAM_CASES[(2, 4)])
@@ -9311,10 +10004,17 @@ def test_calls_without_a_forward_plan_keep_the_general_path(
 
 # the module globals a test rebinds: cake_backend.device_arch (an equal function), FWD_A_ARCHS off (serial A takes the
 # prep's forward), FWD_A_SERIAL_KEEP emptied (a setting of the ChunkMeta key, not a global of the plan: the call gets a
-# new ChunkMeta, so a plan key of its own), FWD_SPLIT_A_MIN_PIECE above every piece (the A form takes the W form) and
-# VIEWS_TAKE_PREP_TMA off (packed q / k views follow the prep rule)
+# new ChunkMeta, so a plan key of its own), FWD_SPLIT_A_MIN_PIECE above every piece (the A form takes the W form),
+# VIEWS_TAKE_PREP_TMA off (packed q / k views follow the prep rule) and FWD_SPLIT_A_BF16_BETA_ARCHS off (a call with a
+# BF16 beta takes the prep forward)
 FWD_PLAN_GLOBAL_CHANGES = ("device_arch", "FWD_A_ARCHS", "FWD_A_SERIAL_KEEP", "FWD_SPLIT_A_MIN_PIECE",
-                           "VIEWS_TAKE_PREP_TMA")  # fmt: skip
+                           "VIEWS_TAKE_PREP_TMA", "FWD_SPLIT_A_BF16_BETA_ARCHS")  # fmt: skip
+# the changes whose new value changes the forward's launches
+FWD_PLAN_ROUTE_CHANGES = (
+    "FWD_A_ARCHS",
+    "FWD_SPLIT_A_MIN_PIECE",
+    "FWD_SPLIT_A_BF16_BETA_ARCHS",
+)
 
 
 @pytest.mark.parametrize("change", FWD_PLAN_GLOBAL_CHANGES)
@@ -9329,10 +10029,14 @@ def test_the_forward_plan_follows_the_module_globals(
     # general path (FWD_PLAN off) and its recording and replay are judged (each value's planned calls by the worst)
     arch = cake_backend.device_arch(cake_chain._device_index(device))
     heads, seq_lens = (2, 6), (300, 77, 640, 17)
-    target, value, packed = cake_chain, None, False
+    target, value, packed, beta_dtype = cake_chain, None, False, torch.float32
     if change == "FWD_A_ARCHS":
         (heads, seq_lens), _marker = _route_or_skip("a", device, monkeypatch)
         value = ()
+    elif change == "FWD_SPLIT_A_BF16_BETA_ARCHS":
+        (heads, seq_lens), _marker = _route_or_skip("split_a", device, monkeypatch)
+        _bf16_beta_split_or_skip(device)
+        value, beta_dtype = (), torch.bfloat16
     elif change == "FWD_SPLIT_A_MIN_PIECE":
         (heads, seq_lens), _marker = _route_or_skip("split_a", device, monkeypatch)
         stages = cake_chain.FWD_SPLIT_W_STAGES
@@ -9381,11 +10085,11 @@ def test_the_forward_plan_follows_the_module_globals(
             if change == "FWD_A_SERIAL_KEEP":
                 # the old layout's plan stays, the new ChunkMeta records its own
                 assert len(cake_chain._FWD_PLANS) == 2
-            if change in ("FWD_A_ARCHS", "FWD_SPLIT_A_MIN_PIECE"):
+            if change in FWD_PLAN_ROUTE_CHANGES:
                 assert [e[0] for e in after] != [e[0] for e in before], change
         return {"old": old, "new_general": general, "new": new}
 
-    _judge_forms(record_property, 7201, seq_lens, heads, device, forms, beta_dtype=torch.float32)  # fmt: skip
+    _judge_forms(record_property, 7201, seq_lens, heads, device, forms, beta_dtype=beta_dtype)  # fmt: skip
 
 
 # the dict-valued module globals of the forward: the cached walks, the tables kept by captures, the side streams, the

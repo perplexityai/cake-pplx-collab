@@ -34,6 +34,11 @@ In 0.2.14 one layout at `H = 8`, `HV = 24` leaves that package's table on
 `sm_100a` and `sm_103a`: it takes a split table priced with this package's
 warm-up price (see Chain).  Its gradients can differ from that package's
 bits.
+In 0.2.15 a call with a BF16 `beta` at a value-head group of three on
+`sm_100a` and `sm_103a` takes the split forward with its waves on
+`fwd_ho_a` where the same call with an FP32 `beta` takes it, except at
+`H = 8`, `HV = 24` on GPUs with 152 SMs (see Chain); its outputs then take
+that route's bits, with or without a final-state gradient.
 On `sm_107a` a call may also take a deeper split table (see Chain); the
 outputs that depend on that table can then differ from its bits too.
 Accuracy: the tests record each output's error against an FP64 reference
@@ -309,7 +314,9 @@ The old names fail at import; there are no aliases.
 The forward takes one of three routes, chosen on the host from the call's
 layout, dtypes and alignment, never from tensor contents.  A call on a
 host-built table (the host-table route or an equal-length call) with
-normalized Q/K at 16-byte aligned bases, FP32 `beta`, a value-head group of at
+normalized Q/K at 16-byte aligned bases, FP32 `beta` (the split forward with
+its waves on `fwd_ho_a` also a BF16 one at a value-head group of three,
+below), a value-head group of at
 most three (`WY_A_MAX_GROUP`) and no `prep` pin can take one of the first two,
 both on the WY stage's `A` from `wy_a`: one persistent CTA per SM computes
 `A = bf16(X)`, `X = (I + L)^-1` of every chunk and value head (a tcgen05
@@ -333,13 +340,24 @@ call that neither of the two takes runs the third, the prep forward (below).
   `fwd_summary_a`, which form `u` and `w` in the CTA (`fwd_ho_a` keeps `u`
   in FP32, `fwd_summary_a` rounds it to BF16); on shorter `sm_103a`
   pieces (48 to 62 chunks, not measured) `wy_tc2` forms `w` and `u` from `A`,
-  and the waves run `fwd_fused` and the maps `fwd_summary`.  Where the
+  and the waves run `fwd_fused` and the maps `fwd_summary`.  Since 0.2.15
+  the split forward on `fwd_ho_a` also takes a call with a BF16 `beta` at
+  a value-head group of three on `sm_100a` and `sm_103a`
+  (`FWD_SPLIT_A_BF16_BETA_ARCHS`, `FWD_SPLIT_A_BF16_BETA_GROUPS`): the
+  forward writes an exact FP32 copy of `beta` right before `wy_a`, and the
+  launches and the tape read that copy (see the 0.2.15 paragraphs below).
+  With a BF16 `beta` the waves on `wy_tc2`'s `w` / `u`, the serial A form,
+  value-head groups of one and two, and `H = 8`, `HV = 24` on GPUs with 152
+  SMs (`FWD_SPLIT_A_BF16_BETA_KEEP`) are not taken: the prep forward
+  runs.  Where the
   backward splits its adjoint walk on the same pieces and the device has a
   cost entry that prices it
   (`cake_plan.M_SHARE_COSTS`: B200) at a priced saving of at least
   `cake_plan.M_SHARE_MIN_SAVING` (15 us), the taped forward also keeps the middle
   pieces' maps for the backward's first wave (M-share, `M_SHARE_ARCHS`; see
-  below).
+  below).  The backward of a call with a BF16 `beta` whose final state
+  receives a gradient on a kept state (`save_state=True`) does not read
+  them (`FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE`).
 * The serial A form (`FWD_A_ARCHS`: `sm_100a`, `sm_103a`, `sm_107a`), where
   the forward table splits no sequence: `fwd_ho_a` runs the scan and the
   output on `A`, `qn` and `kn` with one CTA per (segment, value head), forming
@@ -774,6 +792,121 @@ routes.
 `frozenset()` keeps every call on the 0.2.13 route.  Set the switch before
 the first call of a process.
 
+0.2.15 lets the split forward on `fwd_ho_a` take a call with a BF16 `beta`
+at a value-head group of three on `sm_100a` and `sm_103a`, and adds four
+switches to `cake_chain` (`FWD_SPLIT_A_BF16_BETA_ARCHS`,
+`FWD_SPLIT_A_BF16_BETA_GROUPS`, `FWD_SPLIT_A_BF16_BETA_KEEP`,
+`FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE`).  In 0.2.14 every call with a BF16
+`beta` ran the prep forward.  Now, at `HV = 3 H`, where the same call with
+an FP32 `beta` runs the split forward with its waves on `fwd_ho_a` (pieces
+of at least 48 chunks, on `sm_103a` at least 63), the call with a BF16
+`beta` runs it too, except at the device forms of
+`FWD_SPLIT_A_BF16_BETA_KEEP` (below).  The forward writes an FP32 copy of
+`beta` (exact) into its allocation right before `wy_a`, and every launch
+and the tape read that copy.  So `o` and the final state have the bits of the same call with that
+`beta` in FP32.  The backward runs on that tape as it does after the FP32
+call: `u` in FP32, M-share where the call plans it (B200), and under
+`save_state=False` with a final-state gradient the state rebuilt on the
+split forward's route.  One exception: the backward of a call with a BF16
+`beta` whose final state receives a gradient on a kept state
+(`save_state=True`) does not read M-share's maps.  It walks the adjoint's
+own maps (`dhu_tc2_dvl32_gm`, the plain stitch and the walks of 0.2.14's
+backward there).  The forward and its tape are the same either way.  With
+a final-state gradient on that kept state, M-share's backward was not
+faster on B200: on `L3` it was 17.7 us slower than 0.2.14's, eager, beyond
+the noise band (within it in a CUDA graph and in a second run).  Under
+`save_state=False` and without states it was faster, and those backwards
+keep it.  The backward of a call that outputs the final
+state but gives it no gradient keeps M-share too (not timed on its own).
+The backward's tails write `dbeta` in BF16 on all these calls, as after the
+prep forward.  So programs and bits change on these calls
+with and without a final-state gradient.  On the tests' small layouts at `G = 3` with a BF16
+`beta` (B200 and GB300, 32 draws), every output of such a call meets the
+BF16 naive tier: on the split forward with and without states, in a CUDA
+graph, and with M-share on the routes the tests force (the M-share walks
+with `PV_TF32` off, the `MODES_DV_LO` walk and tail, the `pv_tf32` split
+route).  So does the backward of the exception above on the same forced
+plan: the adjoint's own maps with `PV_TF32` off and on the `MODES_DV_LO`
+route (its seed_lo walks and tail), eager and checkpointed.  The largest L2
+error is at most 0.87 times the tier's (`dg` on that `MODES_DV_LO` route
+without M-share).  The serial A
+form, the waves on `wy_tc2`'s `w` / `u` (`sm_103a` pieces of 48 to 62
+chunks), value-head groups of one and two, `sm_107a`, every call with an
+FP32 `beta`, and the deterministic and context-parallel packages keep their
+0.2.14 routes.  Of the timed
+layouts (Speed against the deterministic package) one changes, on B200,
+GB200 and GB300: `L3` (131,071 + 87,531 + 43,385 tokens at `H = 2`,
+`HV = 6`) with a BF16 `beta`, in all three states.  Calls with a BF16
+`beta` on the layouts of `L2` and `L6`, which are timed with an FP32 `beta`
+only, take the route there too, and so do those of the `(8, 24)` pair on
+B200 and B300 (148 SMs).  On GB200 and GB300 (152 SMs) every call with a
+BF16 `beta` at `H = 8`, `HV = 24` keeps the prep forward
+(`FWD_SPLIT_A_BF16_BETA_KEEP`): there the eager checkpointed step of the
+`(8, 24)` pair with a final-state gradient on a kept state was slower on
+the split forward than on the prep forward beyond the noise band, by 183.6
+us on GB300 and 131.5 us on GB200.  The split forward issues more host work per
+forward (the copy of `beta`, the fill of the first pieces' flags and the
+copy of their end states), and the eager step on those Grace hosts is bound by the host's
+issue.  The forward, the forward + backward and the step in a CUDA graph
+were faster or within noise there.
+
+0.2.15 was timed against 0.2.14 with a BF16 `beta` on `L2`, `L3`, `L6`
+and `M8` (the `(8, 24)` pair; Both packages at 0.2.12 gives the layouts),
+with a final-state gradient (`save_state` on and off) and without states,
+eager and in a CUDA graph: decays log-spaced per value head, 12 fresh
+processes per row, CUPTI span, cold L2, every arm on one GPU, and a noise
+band from a second install of 0.2.14 in the same processes.  B200 ran this
+version.  GB300 and GB200 ran the three `(2, 6)` packs on an earlier build
+of 0.2.15 whose launches there are this version's; GB200 did not time the
+forward alone on `L2` and `L6`.  Every changed row is faster or within
+noise: 86 of 96 rows are faster on B200, 60 of 72 on GB300 and 48 of 60 on
+GB200.  A cell gives 0.2.15's time over 0.2.14's, from the lowest to the
+highest row, and in parentheses the time saved per call; the first three
+columns cover all three states.
+
+| GPU, layouts | forward | forward + backward | checkpointed step | backward, final-state gradient, `save_state=True` | backward, final-state gradient, `save_state=False` | backward without states |
+|---|---|---|---|---|---|---|
+| B200 (`sm_100a`, 148 SMs), `L2` / `L3` / `L6` | 0.571-0.769 (343-605 us) | 0.817-0.917 (342-884 us) | 0.760-0.833 (892-1,482 us) | within noise (-2.3 to +1.5 us) | 0.915-0.962 (143-295 us) | 0.981-0.987 (30-48 us) |
+| B200, `M8` | 0.545-0.671 (250-350 us) | 0.812-0.934 (158-564 us) | 0.756-0.949 (162-918 us) | within noise (-1.4 to +0.2 us) | 0.907-0.959 (92-209 us) | within noise (-1.2 to +0.1 us) |
+| GB300 (`sm_103a`, 152 SMs), `L2` / `L3` / `L6` | 0.558-0.779 (297-588 us) | 0.813-0.920 (292-840 us) | 0.757-0.872 (538-1,423 us) | within noise (-3.0 to +0.5 us) | 0.916-0.975 (84-265 us) | within noise (-0.6 to +0.4 us) |
+| GB200 (`sm_100a`, 152 SMs), `L2` / `L3` / `L6` | 0.583-0.769 (322-582 us; `L3` only) | 0.813-0.921 (293-850 us) | 0.759-0.854 (716-1,428 us) | within noise (-0.5 to +0.2 us) | 0.915-0.975 (88-272 us) | within noise (-0.5 to +0.5 us) |
+
+The backward with a final-state gradient on a kept state runs 0.2.14's
+programs on these layouts (on B200's three packs by
+`FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE`) and is within noise.  The backward without states is faster on B200's
+three packs only, by M-share; B200 plans no M-share on `M8`.  On GB300 and
+GB200 every call at `H = 8`, `HV = 24` with a BF16 `beta` keeps 0.2.14's
+launches and bits (`FWD_SPLIT_A_BF16_BETA_KEEP`), and its 24 rows are
+within noise of 0.2.14 on each (GB300 -0.8 to +11.8 us, GB200 -7.0 to +9.4
+us).  On R200 the launches of these four layouts with a BF16 `beta` and
+their bits are 0.2.14's, and every timed row is within noise of 0.2.14.
+Against the deterministic package, timed in the same processes, no row
+above is newly slower beyond the noise band.  0.2.14 was slower on 14 of
+B200's changed rows, 10 of GB300's and 6 of GB200's, and 0.2.15 is not.
+Slower in both versions are, on GB300 and GB200, the backward without
+states of `L3` (eager) and of `L2` (eager and in a CUDA graph), at 1.011 to
+1.024 times the deterministic package's time, and the eager forward of `M8`
+that outputs the final state (1.044 to 1.047 times), which keeps 0.2.14's
+forward there.  On the changed calls the 32-draw BF16 naive tier against
+FP64 held on every output on B200 and GB300.  Under compute-sanitizer on
+`L3` and `M8`, racecheck and memcheck report nothing on these calls,
+initcheck reports the records of 0.2.14's call in its count (the tail, and
+on `M8` the vtape walk), and synccheck reports the `fwd_ho_a` class of
+Limitations under `save_state=False`.
+B300 (`sm_103a`, 148 SMs) was not timed.
+
+| switch | 0.2.14 route | shipped in 0.2.15 | effect |
+|---|---|---|---|
+| `FWD_SPLIT_A_BF16_BETA_ARCHS` | `()` | `("sm_100a", "sm_103a")` | architectures whose split forward on `fwd_ho_a` also takes a BF16 `beta` |
+| `FWD_SPLIT_A_BF16_BETA_GROUPS` | `()` | `(3,)` | value-head groups `HV / H` at which it takes one |
+| `FWD_SPLIT_A_BF16_BETA_KEEP` | - | `(sm_103a, 152, 8, 24)`, `(sm_100a, 152, 8, 24)` | (architecture, SMs, `H`, `HV`) at which a BF16 `beta` keeps the prep forward |
+| `FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE` | - | `False` | `True` lets the backward of a BF16-`beta` call with a final-state gradient on a kept state read M-share's maps |
+
+`()` in either of the first two switches keeps every call with a BF16
+`beta` on the prep forward of 0.2.14.  `frozenset()` in
+`FWD_SPLIT_A_BF16_BETA_KEEP` lets every call the first two admit take the
+split forward.  Set the switches before the first call of a process.
+
 In 0.2.5 `wy_a` is built from newer kernel source under the same program
 name: each compute warp owns the ring slots of its parity.  Routes, launch
 records and output bits are those of 0.2.4.
@@ -1091,7 +1224,10 @@ The one-wave split of the adjoint walk runs on `sm_100a`, `sm_103a` and
   zero for their start adjoints on the side stream beside the last pieces'
   walks, which store theirs; after the join the stitch composes the end
   adjoints with the forward's `M^T` (`stitch_mt`) and wave 2 runs, both on the
-  caller's stream.
+  caller's stream.  The backward of a call with a BF16 `beta` whose final
+  state receives a gradient on a kept state does not read those maps
+  (`FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE`): its wave 1 computes the maps
+  (above).
 * Streams without M-share: the maps, the stitch and wave 2 run on the side
   stream beside the last pieces' walks, every launch bound before the fork.
   Where the shorter of wave 1's two launches costs at most the entry's `fork`
@@ -1608,14 +1744,17 @@ threshold.  This cause is inferred, not measured.
 - Head dimension 128 and chunk 64 only; `q`, `k`, `v` BF16.
 - No context parallelism and no cross-rank state passing.  The
   context-parallel packages are those of 0.2.12, file for file, and give
-  0.2.12's results on one rank.  The 0.2.13 and 0.2.14 changes do not
-  reach them.
+  0.2.12's results on one rank.  The 0.2.13, 0.2.14 and 0.2.15 changes do
+  not reach them.
 - `sm_100a`, `sm_103a` and `sm_107a` only (`sm_107a` with CUDA 13.5 or
   newer).
 - Some calls with a final-state gradient miss the BF16 naive tier on `dg`
   (the `MODES_DV_LO` route at `G = 2` and `3` with an FP32 `beta`, and under
   M-share) and three calls of one small layout on the max-norm error of `o`.
-  Chain lists them.  0.2.13 gives them the values of 0.2.12.
+  Chain lists them.  0.2.13 gives them the values of 0.2.12.  The calls with
+  a BF16 `beta` that 0.2.15 moves to the split forward on `fwd_ho_a` (`G = 3`)
+  meet the tier in the tests, M-share and the `MODES_DV_LO` route included
+  (Chain).
 - The `dg` of a group of two on a BF16-`u` tape meets the BF16 naive tier by
   a thin margin.  On the prep forward at `G = 2` under a `(64, 1)`
   `scan_config` pin, with the split tcgen05 adjoint, its largest L2 error is
@@ -1653,7 +1792,11 @@ threshold.  This cause is inferred, not measured.
   runs the deterministic package's serial scan and measures within noise of
   that package.  Speed against the deterministic package lists the rows.
 - Speed against the deterministic package gives the times of 0.2.13; the
-  0.2.14 change was timed on its own layout (Chain).
+  0.2.14 change was timed on its own layout, and the 0.2.15 change against
+  0.2.14 on `L2`, `L3`, `L6` and `M8` with a BF16 `beta` (Chain).  There,
+  on GB300 and GB200, the backward without states of `L3` and `L2` stays
+  slower than the deterministic package beyond the noise band, at most 1.024
+  times its time, as in 0.2.14.
 - The compute-sanitizer initcheck tool, with its default options, reports
   reads of uninitialized device memory in the vtape walk and in the tail
   programs: the `pv_tf32` tails, and the package tail also on a call without
@@ -1679,6 +1822,20 @@ threshold.  This cause is inferred, not measured.
   on R200 reports that class at the same code locations.  Four racecheck runs
   of the vtape walk on `R01h8` stopped at the one-hour time limit; every
   record they wrote is of that class, at those locations.
+- On `sm_100a` and `sm_103a` the synccheck tool reports one class in
+  `fwd_ho_a`, "Barrier error detected. Missing wait.", on every `fwd_ho_a`
+  launch of a forward that keeps no `h` on its tape: a forward under
+  `save_state=False` and a forward that records no backward.  The records
+  are at one instruction, the store warp's arrive on the barriers that let
+  the load warp reuse a stage slot after the store of `h`.  The load warp
+  waits on those barriers only when the launch keeps `h`; without `h` no
+  store reads the slot, so no read can come early.  Calls with an FP32
+  `beta` report this class in 0.2.14 too, at the same instruction and in
+  the same count; 0.2.15 adds the calls with a BF16 `beta` that it moves to
+  `fwd_ho_a`.  The backward's rebuild of the state on `fwd_ho_a` keeps `h`
+  and reports none.  Racecheck reports no hazard in `fwd_ho_a`, and on B200
+  a build that arrives only when the launch keeps `h` reports none and
+  gives the same bits on every output.
 - `dhu_tc2_dvl32_gm2` uses a 16 B stack and 12 B of spill stores and of
   spill loads on all three architectures, as the deterministic package's
   build of the same program does (Chain).

@@ -2571,7 +2571,9 @@ ADJOINT_CHAIN_STAGES = ("stitch", "piece_chain")
 # state, and ``stitch_mt`` (the stitch's ``transpose_m`` build: ``x -> M^T x + B``, the adjoint of the forward's map)
 # composes the end adjoints.  The adjoint's own map (``dhu_tc2_dvl32_gm``) is not walked.  ``M_SHARE_ONE_LAUNCH``:
 # wave 1 as one launch of the walk form over the last pieces' and the middle pieces' entries (no fork), else the
-# middle pieces' walks take the summaries' place beside the last pieces' walks (the same kernels and bits).
+# middle pieces' walks take the summaries' place beside the last pieces' walks (the same kernels and bits).  The
+# backward of a call with BF16 beta whose final state receives a gradient on a kept state does not read those maps
+# (:func:`split_a_m_share`).
 M_SHARE_ARCHS: frozenset[str] = frozenset({"sm_100a", "sm_103a"})
 M_SHARE_STAGES = ("dhu_tc2_dvl32_modes", "stitch_mt")
 M_SHARE_ONE_LAUNCH = False
@@ -3768,10 +3770,11 @@ def _launch_fwd_ho(arch, qn, kn, w, u, g_cs, initial_state, meta, num_heads, num
 # (:func:`_forward_tape`); o and the final state are the same bits either way.  The tape is the ``T_full`` level's in
 # the same layouts, so the backward reads it unchanged (u is never formed in memory: its entry is a placeholder, as
 # under ``T_full``).  The route serves FP32 beta, normalized q / k, value-head groups of at most :data:`WY_A_MAX_GROUP`
-# and calls without a ``prep`` pin; every other call, and every row whose forward segment table splits a sequence, runs
-# the prep, ``wy_tc2`` and ``fwd_ho`` (the split forward keeps its own route).  On sm_107a (R200, 212 SMs) the route
-# takes the long serial row of 64 sequences of 4096 tokens: fwd 0.77, fwd+bwd 0.92 and checkpoint 0.86 of the prep
-# route's time under both gate regimes, the same bits run to run; the split forward stays off there.
+# and calls without a ``prep`` pin; every other call (BF16 beta among them), and every row whose forward segment table
+# splits a sequence, runs the prep, ``wy_tc2`` and ``fwd_ho`` (the split forward keeps its own route).  On sm_107a
+# (R200, 212 SMs) the route takes the long serial row of 64 sequences of 4096 tokens: fwd 0.77, fwd+bwd 0.92 and
+# checkpoint 0.86 of the prep route's time under both gate regimes, the same bits run to run; the split forward stays
+# off there.
 FWD_A_ARCHS = ("sm_100a", "sm_103a", "sm_107a")
 WY_A_MAX_GROUP = 3
 # On an architecture of ``FWD_A_SERIAL_KEEP`` (price factor, fill) a host-built table without plan pins keeps a SERIAL
@@ -3877,15 +3880,27 @@ def fwd_serial_keep_pricing(
 
 
 def _fwd_a_inputs(
-    meta: ChunkMeta, q, k, v, beta, normalize_qk: bool, options: ChainOptions
+    meta: ChunkMeta,
+    q,
+    k,
+    v,
+    beta,
+    normalize_qk: bool,
+    options: ChainOptions,
+    *,
+    bf16_beta: bool = False,
 ) -> bool:
     """The input conditions of the forwards on wy_a's A (:func:`fwd_a_route`, :func:`fwd_split_route`): normalized
-    q / k, FP32 beta, no ``prep`` pin, a host-built table, value-head groups of at most :data:`WY_A_MAX_GROUP`, q and k
-    16-byte aligned."""
+    q / k, FP32 beta (BF16 beta too with ``bf16_beta``: the split forward on wy_a's A on an architecture of
+    :data:`FWD_SPLIT_A_BF16_BETA_ARCHS` at a value-head group of :data:`FWD_SPLIT_A_BF16_BETA_GROUPS`, outside
+    :data:`FWD_SPLIT_A_BF16_BETA_KEEP`), no ``prep``
+    pin, a host-built table, value-head groups of at most :data:`WY_A_MAX_GROUP`, q and k 16-byte aligned."""
     num_heads, num_v_heads = int(q.shape[-2]), int(v.shape[-2])
     if (
         not normalize_qk
-        or beta.dtype != torch.float32
+        or not (
+            beta.dtype == torch.float32 or (bf16_beta and beta.dtype == torch.bfloat16)
+        )
         or options.prep is not None
         or meta.seq_lens is None
         or num_v_heads > WY_A_MAX_GROUP * num_heads
@@ -4088,8 +4103,9 @@ def _forward_a(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, output
 # outside the split's shape class, whose pieces are shorter than the architecture's
 # :data:`cake_plan.FORWARD_SPLIT_MIN_PIECE`, keep the prep forward (there the split's fixed costs exceed what it
 # saves); so does every call the serial route would refuse (the conditions of :func:`fwd_a_route` but the serial
-# table).  The piece table, the front and the waves are the planned form of a (device, row): another form (the A-form
-# waves on wy_a's A) takes the same tables.
+# table), except a BF16 beta that the split on wy_a's A serves (:data:`FWD_SPLIT_A_BF16_BETA_ARCHS`,
+# :data:`FWD_SPLIT_A_BF16_BETA_GROUPS`, :data:`FWD_SPLIT_A_BF16_BETA_KEEP`).  The piece table, the front and the waves
+# are the planned form of a (device, row): another form (the A-form waves on wy_a's A) takes the same tables.
 FWD_SPLIT_ARCHS = ("sm_100a", "sm_103a")
 # fwd_fused's tape word per tape entry
 FWD_FUSED_TAPE = {"h": 1, "v_new": 2}
@@ -4119,6 +4135,57 @@ FWD_SPLIT_A_ARCHS = ("sm_100a", "sm_103a")
 # (sm_100a) takes the A form on every split row, 63-chunk pieces included (pair_h8_hv24: 0.85 / 0.95 / 0.98).  B300
 # (sm_103a, 148 SMs; the pair_h8_hv24 row cuts 63-chunk pieces there too) is not measured.
 FWD_SPLIT_A_MIN_PIECE: Mapping[str, int] = MappingProxyType({"sm_103a": 63})
+# On an architecture of ``FWD_SPLIT_A_BF16_BETA_ARCHS``, at a value-head group of ``FWD_SPLIT_A_BF16_BETA_GROUPS``, the
+# split forward on wy_a's A (:func:`_fwd_split_a`) also takes a call with BF16 beta: the forward writes an FP32 copy of
+# beta (``beta32``, exact) into its allocation right before ``wy_a``, and the launches and the tape read that copy as
+# they read an FP32 beta.  So o and the final state of such a call have the bits of the same call with that beta in
+# FP32, and its backward runs on that call's tape (u in FP32, the M-share maps where the call plans M-share but the
+# case of :data:`FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE`, and under save_state=False with a final-state gradient the state
+# rebuilt on this route) with the tails' BF16 dbeta form, as after the prep forward.  The serial A form, the split's
+# waves on the WY stage's w / u, the value-head groups of one and two (no split row of theirs was timed; a group of two
+# with a final-state gradient would walk vn32) and the device forms of :data:`FWD_SPLIT_A_BF16_BETA_KEEP` keep FP32
+# beta only: a BF16 beta runs the prep forward there.  ``()`` in either switch keeps every call with BF16 beta on the
+# prep forward (0.2.14).  Timed against 0.2.14 in the same processes (BF16 beta, decays log-spaced per value head, 12
+# fresh processes per row, CUPTI span, cold L2, an A/A noise band; eager and in a CUDA graph; with a final-state
+# gradient, save_state True and False, and without states) on the three H = 2, HV = 6 packs (131,071 + 87,531 + 43,385,
+# 128,147 + 131,027 and 126,565 + 32,714 + 33,696 + 15,081 + 22,979 + 10,782 tokens) and, on B200, the H = 8, HV = 24
+# row, every row is faster or within noise.  0.2.15 / 0.2.14 time (time saved per call): B200 forward 0.545-0.769
+# (250..605 us), forward + backward 0.812-0.934 (158..884 us), checkpointed step 0.756-0.949 (162..1482 us); GB300
+# 0.558-0.779 (297..588 us), 0.813-0.920 (292..840 us) and 0.757-0.872 (538..1423 us); GB200 0.583-0.769 (322..582 us),
+# 0.813-0.921 (293..850 us) and 0.759-0.854 (716..1428 us).  The backward alone: with a final-state gradient under
+# save_state=False 0.907-0.975 (84..295 us; the state is rebuilt on this route), on a kept state within noise (0.2.14's
+# walk), and without states 0.981-0.987 (30..48 us) on B200's three packs (M-share), within noise elsewhere.  The
+# 32-draw BF16 naive tier vs FP64 held on every output of those calls on B200 and GB300.  sm_107a keeps 0.2.14's
+# launches and bits; B300 (sm_103a, 148 SMs) was not timed.
+FWD_SPLIT_A_BF16_BETA_ARCHS: tuple[str, ...] = ("sm_100a", "sm_103a")
+FWD_SPLIT_A_BF16_BETA_GROUPS: tuple[int, ...] = (3,)
+# The device forms (architecture, SM count, H, HV) at which a call with BF16 beta keeps the prep forward although the
+# two switches above admit it (:func:`fwd_split_route`; an FP32 beta is not affected).  Listed: H = 8, HV = 24 on the
+# two 152-SM Grace-host boards (GB300: sm_103a, GB200: sm_100a), every layout and state.  There, on the 11000 / 12000 /
+# 9768-token row with a final-state gradient on a kept state, the eager checkpointed step on the split forward on wy_a's
+# A was slower than on the prep forward beyond the noise band (CUPTI span; GB300 +183.6 us, GB200 +131.5 us), while
+# its forward, forward + backward and the step in a CUDA graph were faster or within noise: the split forward issues
+# more host work per forward (the copy of beta, the fill of the first pieces' flags and the copy of their end states;
+# the package's launches are as many) and the eager step there is bound by the host's issue.  With the prep forward
+# kept, every timed row of that layout there has 0.2.14's launches and bits and is within noise of 0.2.14 (-7.0..+11.8
+# us).  B200 and B300 (148 SMs) take the split forward on that layout.  ``frozenset()``: every call the two switches
+# admit takes it.
+FWD_SPLIT_A_BF16_BETA_KEEP: frozenset[tuple[str, int, int, int]] = frozenset(
+    {("sm_103a", 152, 8, 24), ("sm_100a", 152, 8, 24)}
+)
+# M-share (:data:`M_SHARE_ARCHS`) in the backward of a call with BF16 beta (on the split forward on wy_a's A, the only
+# forward that keeps M-share's maps for one) whose final state receives a gradient on a kept state (``save_state``:
+# the backward rebuilds nothing): ``False`` leaves the maps the forward kept unread where the call's table plans
+# M-share, so that backward walks the adjoint's own maps (``dhu_tc2_dvl32_gm``, the plain stitch and the walks the
+# backward of 0.2.14's prep forward runs there, on the FP32-u tape); ``True`` reads them as planned.  The backward
+# decides it from the gradient autograd gives the final state (:func:`split_a_m_share`, read in
+# :func:`_general_backward`): the forward, its tape and its saved list are the plan's either way.  On B200 (the only
+# device whose plan takes M-share) with a final-state gradient on the kept state of the 131,071 + 87,531 +
+# 43,385-token row, M-share's backward was no faster than that walk, and eager in one of two runs 17.7 us slower than
+# 0.2.14's backward beyond the noise band (that walk: within noise of 0.2.14, -2.3..+1.5 us on the three H = 2, HV = 6
+# packs); under ``save_state=False`` and without states it was faster, and those calls keep M-share, as does a call
+# whose final state receives no gradient.  FP32-beta calls keep M-share as planned.
+FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE = False
 # the stages of the split forward on wy_a's A, and of the split forward on the WY stage's w / u
 FWD_SPLIT_A_STAGES = ("wy_a", "fwd_ho_a", "fwd_summary_a", "stitch")
 FWD_SPLIT_W_STAGES = ("wy_a", "wy_tc2", "fwd_fused", "fwd_summary", "stitch")
@@ -4297,14 +4364,25 @@ def fwd_split_route(
     meta: ChunkMeta, arch: str, q, k, v, beta, normalize_qk: bool, options: ChainOptions
 ) -> bool:
     """Whether a forward on ``meta`` runs the split forward (see :data:`FWD_SPLIT_ARCHS`): ``meta`` carries its tables
-    (:attr:`ChunkMeta.fwd_split`) and the call meets :func:`fwd_a_route`'s other conditions."""
+    (:attr:`ChunkMeta.fwd_split`) and the call meets :func:`fwd_a_route`'s other conditions, a BF16 beta included where
+    the split runs on wy_a's A on an architecture of :data:`FWD_SPLIT_A_BF16_BETA_ARCHS` at a value-head group of
+    :data:`FWD_SPLIT_A_BF16_BETA_GROUPS`, outside the device forms of :data:`FWD_SPLIT_A_BF16_BETA_KEEP`."""
     if meta.fwd_split is None or arch not in FWD_SPLIT_ARCHS:
         return False
-    if not _fwd_a_inputs(meta, q, k, v, beta, normalize_qk, options):
-        return False
-    return _fwd_split_a(arch, meta.fwd_split.length) or all(
-        _available(stage, arch) for stage in FWD_SPLIT_W_STAGES
+    a_form = _fwd_split_a(arch, meta.fwd_split.length)
+    num_heads, num_v_heads = int(q.shape[-2]), int(v.shape[-2])
+    bf16_beta = (
+        a_form
+        and beta.dtype == torch.bfloat16
+        and arch in FWD_SPLIT_A_BF16_BETA_ARCHS
+        and any(num_v_heads == g * num_heads for g in FWD_SPLIT_A_BF16_BETA_GROUPS)
+        and not _bf16_beta_keeps_prep(arch, num_heads, num_v_heads, q)
     )
+    if not _fwd_a_inputs(
+        meta, q, k, v, beta, normalize_qk, options, bf16_beta=bf16_beta
+    ):
+        return False
+    return a_form or all(_available(stage, arch) for stage in FWD_SPLIT_W_STAGES)
 
 
 def _fwd_split_a(arch: str, length: int) -> bool:
@@ -4318,15 +4396,47 @@ def _fwd_split_a(arch: str, length: int) -> bool:
     )
 
 
-def _forward_split(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, output_final_state, normalize_qk, options,
+def _bf16_beta_keeps_prep(arch: str, num_heads: int, num_v_heads: int, q) -> bool:
+    """Whether a call with BF16 beta at ``num_heads`` / ``num_v_heads`` on ``arch`` keeps the prep forward on q's
+    device (:data:`FWD_SPLIT_A_BF16_BETA_KEEP`).  The device's SM count is read only where the switch lists a form of
+    that architecture and those head counts."""
+    heads = (int(num_heads), int(num_v_heads))
+    listed = {(form[0], *form[2:]) for form in FWD_SPLIT_A_BF16_BETA_KEEP}
+    if (arch, *heads) not in listed:
+        return False
+    sm_count = int(_device_props(_tensor_index(q))[0])
+    return (arch, sm_count, *heads) in FWD_SPLIT_A_BF16_BETA_KEEP
+
+
+def split_a_m_share(
+    planned: bool, beta_dtype: torch.dtype, final_state_grad: bool, save_state: bool
+) -> bool:
+    """Whether the backward of a call reads M-share's maps (the segment state its taped split forward kept,
+    :data:`M_SHARE_ARCHS`): where the forward kept them (``planned``: ``ctx.m_share``, the table's
+    :attr:`ChunkMeta.m_share`), except the backward of a call with BF16 beta (``beta_dtype``; only the split forward on
+    wy_a's A keeps the maps for one) whose final state receives a gradient (``final_state_grad``, :func:`_grads_of`) on
+    a kept state (``save_state``) while :data:`FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE` is off.  Read by the backward alone
+    (:func:`_general_backward`): the forward, its tape, the saved segment state or its placeholder and ``ctx.m_share``
+    are the plan's, so a checkpoint's first pass and its recompute agree, and a call with a final-state gradient
+    records and replays no backward plan."""
+    if not planned:
+        return False
+    if FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE or beta_dtype != torch.bfloat16:
+        return True
+    return not (final_state_grad and save_state)
+
+
+def _forward_split(q, k, v, g32, beta, *, meta, arch, scale, initial_state, output_final_state, normalize_qk, options,
                    tape, ex) -> dict[str, Any]:  # fmt: skip
     """The forward of :func:`fwd_split_route`'s calls (:data:`FWD_SPLIT_ARCHS`); the tape of
-    :func:`cake_gdn_nondet_train_forward`.  ``ex``: the forward's executor (:func:`_train_forward`)."""
+    :func:`cake_gdn_nondet_train_forward`.  ``beta``: FP32 rows, or BF16 ones on wy_a's A
+    (:data:`FWD_SPLIT_A_BF16_BETA_ARCHS`).  ``ex``: the forward's executor (:func:`_train_forward`)."""
     split = cast("ForwardSplit", meta.fwd_split)
     if _fwd_split_a(arch, split.length):
-        return _forward_split_a(q, k, v, g32, beta32, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
+        return _forward_split_a(q, k, v, g32, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
                                 output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
                                 tape=tape, ex=ex)  # fmt: skip
+    beta32 = beta  # FP32 (fwd_split_route)
     num_heads, num_v_heads = q.shape[-2], v.shape[-2]
     total_tokens = q.numel() // (num_heads * HEAD_DIM)
     device = q.device
@@ -4541,13 +4651,15 @@ def _forward_split(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, ou
     }  # fmt: skip
 
 
-def _forward_split_a(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, output_final_state, normalize_qk,
+def _forward_split_a(q, k, v, g32, beta, *, meta, arch, scale, initial_state, output_final_state, normalize_qk,
                      options, tape, ex) -> dict[str, Any]:  # fmt: skip
     """The split forward on wy_a's A (:data:`FWD_SPLIT_A_ARCHS`): ``wy_a``, then wave 1 (``fwd_ho_a`` on the first
     pieces, their end states as the final states) beside the middle pieces' maps (``fwd_summary_a``, side stream), the
     copy of those end states into the segment state, the stitch and wave 2 (``fwd_ho_a`` on every other piece from its
     stitched start state); the tape of :func:`cake_gdn_nondet_train_forward`, as the serial route's (u a placeholder).
-    ``ex``: the forward's executor (:func:`_train_forward`)."""
+    ``beta``: FP32 rows, which the launches read, or BF16 ones (:data:`FWD_SPLIT_A_BF16_BETA_ARCHS`), whose FP32 copy
+    (``beta32``, a piece of the forward's allocation) is written right before ``wy_a``.  ``ex``: the forward's executor
+    (:func:`_train_forward`)."""
     split = cast("ForwardSplit", meta.fwd_split)
     num_heads, num_v_heads = q.shape[-2], v.shape[-2]
     total_tokens = q.numel() // (num_heads * HEAD_DIM)
@@ -4562,6 +4674,11 @@ def _forward_split_a(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, 
               ((total_tokens, num_v_heads), f32), ((total_tokens, num_v_heads, CHUNK), bf16)]  # fmt: skip
     if copy_v:
         pieces.append((v.shape, v.dtype))
+    # a BF16 beta's FP32 copy, in beta's shape, the last piece of the call's own tensors (the prep forward keeps its
+    # beta32 in its allocation too)
+    beta_bf16 = beta.dtype == torch.bfloat16
+    if beta_bf16:
+        pieces.append((beta.shape, f32))
     state = [((total_tokens, num_v_heads, HEAD_DIM), bf16), (v.shape, v.dtype),
              ((meta.num_chunks, num_v_heads, HEAD_DIM, HEAD_DIM), bf16), (v.shape, v.dtype)]  # fmt: skip
     # the state the tape keeps are views of the forward's one allocation (w from the waves' tape, never u), the rest
@@ -4573,6 +4690,7 @@ def _forward_split_a(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, 
     )
     qn, kn, rstd_q, rstd_k, g_cs, A = views[:6]
     v_dense = views[6] if copy_v else None
+    beta32 = views[len(pieces) - 1] if beta_bf16 else beta
     kept_views = iter(views[len(pieces) :])
     w, u, h, v_new = (
         next(kept_views) if on else ex.placeholder(shape, dtype, device)
@@ -4682,6 +4800,8 @@ def _forward_split_a(q, k, v, g32, beta32, *, meta, arch, scale, initial_state, 
     )
     if copy_v:
         ex.call(_dense, v, v_dense)
+    if beta_bf16:
+        ex.call(torch.Tensor.copy_, beta32, beta)
     ex.fire(front)
     if split.num_first:
         # the first pieces' segments hold their end states (flag 0: a state, not a map) for the stitch
@@ -7700,7 +7820,12 @@ def _general_backward(ctx, saved, do, dht, grad_qkv, key, final_state_grad):
         for name, t in zip(cake_plan.STATE_NAMES, state_tensors, strict=True)
         if name in kept
     )
-    if ctx.m_share:
+    # the forward's M-share maps where it kept them (``ctx.m_share``), but not for the backward of a call with BF16 beta
+    # whose final state receives a gradient on a kept state (split_a_m_share): that walk reads the adjoint's own maps
+    # and leaves the saved segment state unread
+    if split_a_m_share(
+        ctx.m_share, ctx.dtypes[1], final_state_grad, ctx.options.save_state
+    ):
         tape["m_share"] = m_share
     if getattr(ctx, "k_raw", None) is not None:
         tape["k"] = ctx.k_raw
