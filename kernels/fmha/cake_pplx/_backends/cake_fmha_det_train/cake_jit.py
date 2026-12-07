@@ -1591,18 +1591,22 @@ DD_REGION: dict[str, tuple[tuple[int, int, int, int, int, int], ...] | None] = {
 # bh_hi, sq_lo, sq_hi, skv_lo, skv_hi)``, S and the inclusive bounds of ``B * H``, ``Sq`` and ``Skv``.  A call of the
 # planes route's shape (head dimension 128, no mask, ``Sq`` a multiple of 128 and ``Skv`` of 256, at most
 # ``DD_WORKSPACE_CAP`` bytes of planes) inside a box takes the planes variant of the box's S, read before
-# ``DD_REGION`` and :func:`planes_split`.  The boxes are cut to the measured lattice of each architecture, measured on
-# GB200 (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``): the lattice points are the combinations of the
-# ``B * H``, ``Sq`` and ``Skv`` values of the measured calls of the planes route's shape, and every lattice point inside
-# a box is a measured call that was faster at the box's S than on its route of 0.2.1 in every paired round, with CUDA
-# graphs and eager (where more S were, the S of the smallest geometric mean of the paired time ratios).  No lattice
-# point without a reading, and no call of the measurement that lost, gave no reading or was not gated, lies inside a
-# box.  Calls between lattice points inside a box are not measured and take the box's S.  A call that the release A/B
-# measured slower than on its route of 0.2.1 cuts its box too: the box leaves out the call and the calls between its
-# neighbouring lattice points (on ``sm_100a`` the lattice point ``(2, 1024, 1792)``; on ``sm_107a`` the lattice point
-# ``(5, 1024, 2048)`` and the calls between ``(4, 2048, 3072)`` and ``(4, 4096, 3072)``).  Two boxes of different S
-# never overlap, so their order does not change the route, and each S leaves at least four query tiles per range
-# (``Sq >= 512 * S`` in every box).  Constants of the package version, never runtime settings.
+# ``DD_REGION`` and :func:`planes_split`.  The cut boxes, first in the entry of each architecture, are cut to the
+# measured lattice of each architecture, measured on GB200 (``sm_100a``), GB300 (``sm_103a``) and VR200 (``sm_107a``):
+# the lattice points are the combinations of the ``B * H``, ``Sq`` and ``Skv`` values of the measured calls of the
+# planes route's shape, and every lattice point inside a cut box is a measured call that was faster at the box's S than
+# on its route of 0.2.1 in every paired round, with CUDA graphs and eager (where more S were, the S of the smallest
+# geometric mean of the paired time ratios).  No lattice point without a reading, and no call of the measurement that
+# lost, gave no reading or was not gated, lies inside a cut box.  Calls between lattice points inside a cut box are not
+# measured and take the box's S.  A call that the release A/B measured slower than on its route of 0.2.1 cuts its box
+# too: the box leaves out the call and the calls between its neighbouring lattice points (on ``sm_100a`` the lattice
+# point ``(2, 1024, 1792)``; on ``sm_107a`` the lattice point ``(5, 1024, 2048)`` and the calls between
+# ``(4, 2048, 3072)`` and ``(4, 4096, 3072)``).  The point boxes that follow them each hold one size ``(B * H, Sq,
+# Skv)`` (``bh_lo == bh_hi``, ``sq_lo == sq_hi``, ``skv_lo == skv_hi``), outside every cut box, measured on 0.3.3 with
+# the planes route forced at the box's S: faster than on its route of 0.3.3 in every paired round, with CUDA graphs and
+# eager, in four runs, and in no round faster than the non-deterministic backward beyond the timing noise.  Two boxes
+# of different S never overlap, so their order does not change the route, and each S leaves at least four query tiles
+# per range (``Sq >= 512 * S`` in every box).  Constants of the package version, never runtime settings.
 DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | None] = {
     "sm_100a": (
         (1, 2, 8, 1024, 2048, 6144, 8192),
@@ -1653,6 +1657,27 @@ DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | No
         (8, 3, 4, 4096, 16384, 512, 512),
         (8, 1, 1, 4096, 16384, 1536, 1536),
         (8, 1, 1, 4096, 16384, 2304, 2304),
+        (1, 6, 6, 1024, 1024, 11520, 11520),
+        (1, 9, 9, 1024, 1024, 11520, 11520),
+        (1, 8, 8, 1408, 1408, 11520, 11520),
+        (1, 6, 6, 1920, 1920, 11520, 11520),
+        (1, 5, 5, 1408, 1408, 11520, 11520),
+        (1, 4, 4, 1920, 1920, 11520, 11520),
+        (1, 5, 5, 3072, 3072, 16384, 16384),
+        (1, 4, 4, 2816, 2816, 12288, 12288),
+        (1, 9, 9, 2048, 2048, 11776, 11776),
+        (1, 9, 9, 1408, 1408, 5120, 5120),
+        (1, 1, 1, 1408, 1408, 14080, 14080),
+        (1, 3, 3, 1536, 1536, 11264, 11264),
+        (1, 2, 2, 1024, 1024, 11264, 11264),
+        (1, 5, 5, 2048, 2048, 3072, 3072),
+        (1, 5, 5, 4096, 4096, 6656, 6656),
+        (1, 1, 1, 3072, 3072, 12288, 12288),
+        (1, 7, 7, 2816, 2816, 3584, 3584),
+        (2, 9, 9, 5760, 5760, 1536, 1536),
+        (1, 3, 3, 2944, 2944, 4864, 4864),
+        (1, 2, 2, 1408, 1408, 11520, 11520),
+        (1, 9, 9, 3072, 3072, 5120, 5120),
     ),
     "sm_103a": (
         (1, 3, 4, 2048, 2048, 6144, 12288),
@@ -1679,6 +1704,31 @@ DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | No
         (2, 9, 9, 4096, 4096, 2304, 2304),
         (2, 10, 10, 4096, 4096, 2048, 2048),
         (4, 5, 5, 8192, 8192, 4096, 4096),
+        (1, 3, 3, 1152, 1152, 12288, 12288),
+        (1, 7, 7, 1408, 1408, 12288, 12288),
+        (1, 9, 9, 1152, 1152, 12288, 12288),
+        (1, 6, 6, 1920, 1920, 11776, 11776),
+        (1, 5, 5, 1280, 1280, 11520, 11520),
+        (1, 9, 9, 1280, 1280, 7680, 7680),
+        (1, 9, 9, 1536, 1536, 10240, 10240),
+        (1, 7, 7, 1024, 1024, 8192, 8192),
+        (1, 6, 6, 1792, 1792, 5888, 5888),
+        (1, 5, 5, 1408, 1408, 7936, 7936),
+        (1, 7, 7, 1408, 1408, 4864, 4864),
+        (1, 9, 9, 2048, 2048, 8448, 8448),
+        (1, 7, 7, 1536, 1536, 8192, 8192),
+        (1, 9, 9, 1024, 1024, 5888, 5888),
+        (1, 9, 9, 2048, 2048, 12288, 12288),
+        (1, 3, 3, 6272, 6272, 6144, 6144),
+        (1, 9, 9, 1536, 1536, 3840, 3840),
+        (1, 9, 9, 1152, 1152, 3072, 3072),
+        (1, 9, 9, 1664, 1664, 6400, 6400),
+        (1, 7, 7, 2048, 2048, 7168, 7168),
+        (1, 2, 2, 1280, 1280, 12288, 12288),
+        (1, 5, 5, 1280, 1280, 5632, 5632),
+        (1, 7, 7, 1024, 1024, 4096, 4096),
+        (1, 3, 3, 1024, 1024, 4864, 4864),
+        (1, 8, 8, 5760, 5760, 3840, 3840),
     ),
     "sm_107a": (
         (1, 4, 6, 1024, 2048, 3840, 8192),
@@ -1748,6 +1798,24 @@ DD_S_REGION: dict[str, tuple[tuple[int, int, int, int, int, int, int], ...] | No
         (8, 7, 8, 16384, 16384, 1024, 1024),
         (8, 5, 5, 16384, 16384, 1536, 1536),
         (8, 7, 7, 16384, 16384, 2048, 2048),
+        (1, 4, 4, 1408, 1408, 14080, 14080),
+        (1, 6, 6, 1024, 1024, 11520, 11520),
+        (1, 6, 6, 1408, 1408, 14080, 14080),
+        (1, 9, 9, 1024, 1024, 11520, 11520),
+        (1, 7, 7, 1408, 1408, 8448, 8448),
+        (1, 8, 8, 1408, 1408, 11520, 11520),
+        (1, 9, 9, 1408, 1408, 15616, 15616),
+        (1, 9, 9, 1408, 1408, 6912, 6912),
+        (1, 9, 9, 2048, 2048, 11776, 11776),
+        (1, 11, 11, 5888, 5888, 1792, 1792),
+        (1, 2, 2, 1280, 1280, 11520, 11520),
+        (1, 5, 5, 1408, 1408, 10496, 10496),
+        (1, 2, 2, 1920, 1920, 12288, 12288),
+        (1, 3, 3, 1408, 1408, 11520, 11520),
+        (1, 3, 3, 1024, 1024, 11264, 11264),
+        (1, 10, 10, 5504, 5504, 2304, 2304),
+        (1, 2, 2, 2816, 2816, 12288, 12288),
+        (1, 11, 11, 2816, 2816, 1792, 1792),
     ),
 }
 # Architecture -> the sizes ``(B * H, Sq, Skv)`` inside a piece of ``DD_REGION`` whose calls take the route of
