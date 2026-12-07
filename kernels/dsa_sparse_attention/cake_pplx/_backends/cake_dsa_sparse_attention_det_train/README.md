@@ -163,11 +163,28 @@ row timed: 4-13 % faster at top-k 2048 (`T = 128` / `256`, `S = 49,152` to
 rows (`T = 128` / `256` at top-k 2048, `T = 1,024` at top-k 128), where the
 B200 run-to-run noise was up to 58 %; there the B200 acc backward at
 `T = 128` was 6-9 % slower by the median of same-round ratios in two runs
-(noise 20-28 %).  Above the threshold at top-k 2048 the policy's passes
-stay: at `T = 512` one pass won at most 1.8 % (`S = 65,536`) and lost or tied
+(noise 20-28 %); in a third run one pass was 8 % faster there by the summed
+GPU time of the kernels (noise 0.5 %) and 17 % faster by the span (noise
+28 %).  Above the threshold at top-k 2048 the policy's passes stay: at
+`T = 512` one pass won at most 1.8 % (`S = 65,536`) and lost or tied
 at `S = 131,072`, and from `T = 1,024` the policy's passes were up to 13 %
 faster.  dQ takes the one-pass FP32 summation order there; dK / dV keep their
-bits.  `sm_107a` keeps the policy.  The NoPE
+bits.  `sm_107a` keeps the policy.  From 0.14.2 the limit is 2,097,152
+pair slots at top-k up to 1,024 (`cake_backend.det_one_pass_pair_slots`:
+2,048 tokens at top-k 1024, 4,096 at top-k 512, every row of one token chunk
+at top-k 256 and below); top-k above 1,024 keeps 524,288.  Timed with one
+pass forced against the policy's passes (backward and training step, both
+forms; same kernels) on 30 rows from 573,440 to 2,097,152 pair slots (top-k
+1024 to 128, `T = 768` to `4,480`, `S = 65,536` to `180,224`), one pass was
+faster on every row: 6-109 % on GB300 and 4-109 % on B200; three B200 cells
+were within their span noise (17-64 %) and faster beyond the noise by the
+summed GPU time of the kernels.  Timed 0.14.2 against 0.14.1 (backward,
+training step and recompute, both forms) on 15 rows from 537,600 to
+2,097,152 pair slots (top-k 1024 to 120, `T = 576` to `4,480`, `S = 45,512`
+to `182,044`), 0.14.2 was faster or within the noise in every cell.  The rule
+also covers the top-k, `T` and `S` values between the rows timed; no row was
+timed at top-k 118 to 127 (but 120) or at `S = 45,512` to `65,535` at top-k
+128 to 768.  The NoPE
 record's policy is that package's NoPE policy, which never plans a second
 pass.  `key_passes` overrides `P` in both programs.  The redo stays one
 launch.
