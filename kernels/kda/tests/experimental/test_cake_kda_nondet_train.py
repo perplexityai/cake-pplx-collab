@@ -4403,11 +4403,15 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                         over = 258 if fused else 516
                         assert want == whole * R * H + max(over * R * H, 3 * block)
                     elif t == 2:
-                        # the band's row (14 chunks): two passes of 6 chunks and one of 2; dq_f / dk_f in the qg
-                        # slot, dg_f in w, db_f (and db_int) in qg's rest; dAkk, dAqk (and dg_int) overflow, 512
-                        # (1024) B per token-head of one range, no state blocks
-                        assert NC == 14 and R_b == 6 * BT and NSEG == 0, (mode, t)
-                        assert want == whole * R * H + (512 if fused else 1024) * R_b * H
+                        # the band's row, on sm_100a alone (148 SMs is a band SM count there only; no fused gate
+                        # epilogue): 10 chunks (ceil(140 / 64) + 7), ranges of 4, 4 and 2 (ceil(10 / 2) = 5 is
+                        # odd); per token-head of one range (R / R_b = 2.5) the qg slot holds 1280 B and w 640:
+                        # dq_f, dk_f and dAkk in qg, dg_f, db_f and db_int in w; dAqk and dg_int overflow, 768 B
+                        # per token-head of one range, no state blocks
+                        assert arch == "sm_100a" and not fused, (mode, t)
+                        assert NC == 10 and R_b == 4 * BT and NSEG == 0, (mode, t)
+                        assert cake_backend._tail_ranges(NC, t, pairs) == ((0, 4), (4, 4), (8, 2)), (mode, t)
+                        assert want == whole * R * H + 768 * R_b * H, (mode, t)
                     elif t >= 4 and NC % t == 0:  # from four passes on everything fits
                         assert want == whole * R * H + 3 * block
                     floor = whole * R * H + 3 * block
@@ -4686,15 +4690,20 @@ def test_saved_set_path_records_bind_only_lean_layout_buffers() -> None:
     """Every record a plan selects on a saved-set path (``light``, ``light_states``, ``tape``) binds, of the arena
     buffers, only ones the lean layouts of two or more passes keep (``h`` / ``v_new`` come from the saved set or
     per-call buffers on the tape layouts; ``seg_state`` is the pair of state blocks): a lean workspace can hand
-    every launch its operands."""
+    every launch its operands.  The short-pack serial band's row (seven 20-token documents at 8 heads on
+    ``sm_100a``) launches ``dav_serial`` and is checked too: a lean arena serves it, the tail launching
+    ``dav_serial`` per range into the per-pass ``dAqk``."""
+    band_rows = 0
     for (lengths, heads), arch in itertools.product(_lean_rows(), ARCHES):
         p = cake_backend.plan(sum(lengths), len(lengths), heads, 148, arch)
-        if any(
+        dav = any(
             p.dispatched("dav", path)
             for path in p.records
             if path not in ("fwd", "fwd_nosave")
-        ):
-            continue  # the rows a lean arena refuses
+        )
+        if dav and not _lean_dav_per_range(p):
+            continue  # the rows a lean arena refuses (H 9 to 15)
+        band_rows += dav
         for path in p.records:
             if path in ("fwd", "fwd_nosave", "replay"):
                 continue
@@ -4716,6 +4725,7 @@ def test_saved_set_path_records_bind_only_lean_layout_buffers() -> None:
                     name,
                     sorted(extra),
                 )
+    assert band_rows == 1  # the band's row on sm_100a
 
 
 def test_tail_stages_bind_only_range_safe_operands() -> None:
