@@ -42,6 +42,12 @@ counts above this suite's (64 ranks) are judged, one draw, by the benchmark's ``
 (``benchmarks/bench_cake_fmha_kcp.py --mode det``): ``out`` and ``lse`` on sampled query rows, ``dk`` and ``dv`` on
 sampled key rows (FP64 partials per rank over its own queries, an FP64 all-reduce), each beside an estimate of the
 naive tier defined there.
+
+The head split (``split="heads"``) is judged the same way: 2 and 4 ranks; both layouts; the causal mask and none;
+head dimension 64 and 128; 4 to 32 heads; ``kv_backward="keep"`` and the default; overlap off; two batch elements;
+FP32 keys and values with a given ``softmax_scale``; two head groups, also with two batch elements under the zigzag
+mask (every dimension of the exchanged ``[G, W, 2, B, T / 2, H / (W G), D]`` buffers above 1); and the sweep over 2
+to 16 ranks of 16 heads.  Its cases run in their own spawn per rank count.
 """
 
 from __future__ import annotations
@@ -57,6 +63,10 @@ from tests.cake.test_helpers.cake_fmha_kcp_spawn import (
 
 def _case(world: int, layout: str, tokens: int, heads: int, head_dim: int, pieces, **options) -> dict:
     return {"world": world, "layout": layout, "T": tokens, "H": heads, "D": head_dim, "P": pieces, **options}
+
+
+def _heads_case(world: int, layout: str, tokens: int, heads: int, head_dim: int, **options) -> dict:
+    return {"world": world, "layout": layout, "T": tokens, "H": heads, "D": head_dim, "split": "heads", **options}
 
 
 JUDGED = {
@@ -79,26 +89,49 @@ SWEEP = {
 CASES = {**JUDGED, **SWEEP}
 for _i, (_name, _cfg) in enumerate(CASES.items()):
     _cfg.update(name=_name, seed=9500 + 10 * _i)
+HEADS_JUDGED = {
+    "h_w2_c_d128_h8_t1024_keep": _heads_case(2, "contiguous", 1024, 8, 128, kv_backward="keep"),
+    "h_w4_z_d64_h32_t512": _heads_case(4, "zigzag", 512, 32, 64),
+    "h_w4_z_d128_h4_t512_full": _heads_case(4, "zigzag", 512, 4, 128, causal=False),
+    "h_w2_c_d64_h8_t256_full_b2": _heads_case(2, "contiguous", 256, 8, 64, causal=False, B=2),
+    "h_w2_z_d128_h4_t512_fp32kv_scale": _heads_case(2, "zigzag", 512, 4, 128, kv_dtype="float32", scale=0.1),
+    "h_w4_c_d128_h8_t256_sync": _heads_case(4, "contiguous", 256, 8, 128, overlap=False),
+    "h_w4_z_d64_h16_t512_g2": _heads_case(4, "zigzag", 512, 16, 64, G=2),
+    "h_w2_z_d128_h8_t512_b2_g2": _heads_case(2, "zigzag", 512, 8, 128, B=2, G=2),
+    "h_w4_z_d64_h8_t256_b2_g2": _heads_case(4, "zigzag", 256, 8, 64, B=2, G=2),
+}
+HEADS_SWEEP = {
+    f"h_sweep_w{world}_{layout[0]}": _heads_case(world, layout, 256, 16, 128, plain=False)
+    for world in (2, 4, 8, 16)
+    for layout in ("contiguous", "zigzag")
+}
+HEADS_CASES = {**HEADS_JUDGED, **HEADS_SWEEP}
+for _i, (_name, _cfg) in enumerate(HEADS_CASES.items()):
+    _cfg.update(name=_name, seed=9600 + 10 * _i)
+ALL_CASES = {**CASES, **HEADS_CASES}
 
-_BATCHES: dict[int, object] = {}
+_BATCHES: dict[tuple[int, str], object] = {}
 
 
 def _report(name: str) -> dict:
-    """Rank 0's report of one case (every case of the case's rank count runs in one spawn, once per session)."""
-    world = CASES[name]["world"]
+    """Rank 0's report of one case (every case of the case's rank count and split runs in one spawn, once per
+    session)."""
+    world = ALL_CASES[name]["world"]
+    split = ALL_CASES[name].get("split", "keys")
     reason = gpu_skip_reason(world, "det")
     if reason:
         pytest.skip(reason)
-    if world not in _BATCHES:
+    if (world, split) not in _BATCHES:
         prebuild_single_rank("det")
-        cases = [case for case in CASES.values() if case["world"] == world]
-        _BATCHES[world] = spawn("naive", world, {"mode": "det", "cases": cases}, backend="nccl", timeout=1800.0)
-    batch = _BATCHES[world]
+        cases = [case for case in ALL_CASES.values() if case["world"] == world and case.get("split", "keys") == split]
+        payload = {"mode": "det", "cases": cases}
+        _BATCHES[world, split] = spawn("naive", world, payload, backend="nccl", timeout=1800.0)
+    batch = _BATCHES[world, split]
     assert not batch.failures, "\n".join(batch.failures)
     return batch.results[0][name]
 
 
-@pytest.mark.parametrize("name", list(JUDGED))
+@pytest.mark.parametrize("name", [*JUDGED, *HEADS_JUDGED])
 def test_cake_fmha_det_kcp_meets_the_naive_tier(name: str, record_property) -> None:
     report = _report(name)
     for verdict in report["verdicts"].values():
@@ -108,7 +141,7 @@ def test_cake_fmha_det_kcp_meets_the_naive_tier(name: str, record_property) -> N
     assert not report["failures"], "\n".join(report["failures"])
 
 
-@pytest.mark.parametrize("name", list(SWEEP))
+@pytest.mark.parametrize("name", [*SWEEP, *HEADS_SWEEP])
 def test_kcp_error_over_the_tier_by_rank_count(name: str, record_property) -> None:
     """Recorded, not judged: per output and norm the route's median and largest error over the tier's.  Every
     output still holds its contract (finite, the oracle's shape) on every draw."""
@@ -121,7 +154,7 @@ def test_kcp_error_over_the_tier_by_rank_count(name: str, record_property) -> No
             ratios[output][norm] = (
                 None if tier is None else [a / b if b > 0 else None for a, b in zip(errors["ours"], tier, strict=True)]
             )
-    case = CASES[name]
+    case = ALL_CASES[name]
     record_property("kcp_w_sweep", {"world": case["world"], "layout": case["layout"], "ratio_over_tier": ratios})
     assert report["verdicts"], report["failures"]
     contract = [f for f in report["failures"] if f.startswith("draw ") or "judged on" in f]

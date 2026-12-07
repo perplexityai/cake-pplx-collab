@@ -54,6 +54,12 @@ key, so a row or a block of the reduction at a wrong place (a wrong destination 
 
 Both steps check the operand contract of the single-rank package (BF16 operands, ``lse`` FP32 ``[1, H, Sq]``, query and
 key lengths positive multiples of 128, causal only on squares) and record each call in :data:`CALLS`.
+
+Head split (``split="heads"``).  The heads of a call are numbered from 0 inside the call (the scores' ``a_h``, ``b_h``
+and the backward's channels), so a call that holds a group of ``H / groups`` heads equals :func:`reference` on that
+group alone; :func:`reference_heads` is that run per contiguous group, the groups put back side by side.  A head at a
+wrong place gets another group's value rows, hash and channels, so its bits change; a call of ``Hg`` heads encodes at
+most ``8 * Hg * D`` positions.
 """
 
 from __future__ import annotations
@@ -291,15 +297,48 @@ def reference(
     return {name: torch.stack(values) for name, values in found.items()}
 
 
+def reference_heads(
+    inputs: dict[str, torch.Tensor],
+    groups: int,
+    *,
+    causal: bool,
+    softmax_scale: float,
+    dout: torch.Tensor | None = None,
+) -> dict[str, torch.Tensor]:
+    """The head split's unpartitioned run: :func:`reference` on each of ``groups`` contiguous groups of ``H / groups``
+    heads (one call per group and batch element over the whole sequence, its heads numbered from 0 as the route's
+    calls see them), the groups concatenated along the heads: ``out``, ``dq``, ``dk``, ``dv`` ``[B, S, H, D]`` and
+    ``lse`` ``[B, H, S]`` (``dout``: in place of ``inputs["dout"]``).  ``groups=1`` is :func:`reference`."""
+    dout = inputs["dout"] if dout is None else dout
+    heads = int(inputs["q"].shape[2])
+    if groups < 1 or heads % groups:
+        raise ValueError(f"{heads} heads do not split into {groups} groups")
+    width = heads // groups
+    parts = []
+    for g in range(groups):
+        cols = slice(g * width, (g + 1) * width)
+        group = {name: x[:, :, cols].contiguous() for name, x in inputs.items()}
+        parts.append(
+            reference(group, causal=causal, softmax_scale=softmax_scale, dout=dout[:, :, cols].contiguous())
+        )
+    return {name: torch.cat([part[name] for part in parts], dim=1 if name == "lse" else 2) for name in parts[0]}
+
+
 def reference_chain(
-    first: dict[str, torch.Tensor], second: dict[str, torch.Tensor], *, causal: bool, softmax_scale: float
+    first: dict[str, torch.Tensor],
+    second: dict[str, torch.Tensor],
+    *,
+    causal: bool,
+    softmax_scale: float,
+    groups: int = 1,
 ) -> dict[str, torch.Tensor]:
     """Two chained layers as the engine test builds them: layer 2 takes ``q2 + (out1 - out1.detach())`` and
     ``k2 + (out1 - out1.detach())`` (the values of ``q2`` and ``k2``), so ``out1``'s gradient is the BF16 sum of
-    layer 2's ``dq`` and ``dk``.  Returns ``out1``, ``out2`` and the six gradients (``dq1`` .. ``dv2``, FP64)."""
-    two = reference(second, causal=causal, softmax_scale=softmax_scale)
+    layer 2's ``dq`` and ``dk``.  Returns ``out1``, ``out2`` and the six gradients (``dq1`` .. ``dv2``, FP64);
+    ``groups``: the head split's calls per batch element (:func:`reference_heads`)."""
+    two = reference_heads(second, groups, causal=causal, softmax_scale=softmax_scale)
     dout1 = two["dq"].to(torch.bfloat16) + two["dk"].to(torch.bfloat16)
-    one = reference(first, causal=causal, softmax_scale=softmax_scale, dout=dout1)
+    one = reference_heads(first, groups, causal=causal, softmax_scale=softmax_scale, dout=dout1)
     found = {"out1": one["out"], "out2": two["out"]}
     for layer, ref in (("1", one), ("2", two)):
         for name in ("dq", "dk", "dv"):
@@ -324,5 +363,6 @@ __all__ = [
     "positions",
     "reference",
     "reference_chain",
+    "reference_heads",
     "same_bits",
 ]

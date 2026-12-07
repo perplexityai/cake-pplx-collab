@@ -58,10 +58,11 @@ Inside CUDA graph capture, a backward call given no workspace (and no
 ``g_residual``) selects first among the records of its route's graph windows
 (``GRAPH_ROUTES``, :func:`graph_route_modules`): this package's copies of the
 deterministic package's records of the programs that package runs there (a
-column-task program, or a det pair and its fixed-order dw reduce), each spelling
-``"capture": "graph"`` in its ``select_rule``.  ``ROUTES`` lists none of them, so
-an eager call, a call given a workspace and a row count outside these windows
-select as above.
+column-task program, or a det pair and its fixed-order dw reduce) and, in the
+sm_103a H = 1280 windows, records of this package's single kernel with four
+replicas of the FP32 dw sums, each spelling ``"capture": "graph"`` in its
+``select_rule``.  ``ROUTES`` lists none of them, so an eager call, a call given
+a workspace and a row count outside these windows select as above.
 
 A module record is one (kernel, launch policy) pair.  A kernel launched under
 several policies -- a different persistent grid or row range per stage -- has
@@ -15379,21 +15380,21 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "workspace_rule": None,
     },
-    "cake_rmsnorm_train_c4d8be677fa70b841877__14336_32768": {
+    "cake_rmsnorm_train_ab6cb455e183c44e9383__14336_32768": {
         "arches": [
             "sm_107a",
         ],
         "grid_rule": {
-            "ctas": 64,
+            "ctas": 128,
             "kind": "fixed",
         },
         "hidden": 2048,
-        "kernel": "cake_rmsnorm_train_c4d8be677fa70b841877",
+        "kernel": "cake_rmsnorm_train_ab6cb455e183c44e9383",
         "launch": {
             "cooperative": False,
             "use_pdl": True,
         },
-        "library": "cake_rmsnorm_train_c4d8be677fa70b841877",
+        "library": "cake_rmsnorm_train_ab6cb455e183c44e9383",
         "role": "bwd_reduce",
         "select_rule": {
             "above": 14336,
@@ -15402,21 +15403,21 @@ MODULES: dict[str, dict[str, Any]] = {
         },
         "workspace_rule": None,
     },
-    "cake_rmsnorm_train_c4d8be677fa70b841877__32768_98305": {
+    "cake_rmsnorm_train_ab6cb455e183c44e9383__32768_98305": {
         "arches": [
             "sm_107a",
         ],
         "grid_rule": {
-            "ctas": 64,
+            "ctas": 128,
             "kind": "fixed",
         },
         "hidden": 2048,
-        "kernel": "cake_rmsnorm_train_c4d8be677fa70b841877",
+        "kernel": "cake_rmsnorm_train_ab6cb455e183c44e9383",
         "launch": {
             "cooperative": False,
             "use_pdl": True,
         },
-        "library": "cake_rmsnorm_train_c4d8be677fa70b841877",
+        "library": "cake_rmsnorm_train_ab6cb455e183c44e9383",
         "role": "bwd_reduce",
         "select_rule": {
             "above": 32768,
@@ -25138,6 +25139,73 @@ MODULES: dict[str, dict[str, Any]] = {
             "sum_bytes": 0,
         },
     },
+    # The H = 1280 routes' replica program (four replicas of the FP32 dw sums), selected only inside CUDA graph capture on sm_103a.
+    "cake_rmsnorm_train_dde38436c946c2c4503d__graph_2048_24576": {
+        "arches": [
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 1280,
+        "kernel": "cake_rmsnorm_train_dde38436c946c2c4503d",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_dde38436c946c2c4503d",
+        "role": "bwd_main",
+        "select_rule": {
+            "above": 2048,
+            "at_most": 24576,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 2,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 20480,
+        },
+    },
+    "cake_rmsnorm_train_ce1c00802c525b34390b__graph_4096_24576": {
+        "arches": [
+            "sm_103a",
+        ],
+        "grid_rule": {
+            "ctas_per_sm": 2,
+            "grid_factor": 2,
+            "kind": "claimed_chunks",
+            "launch_bound_ctas_per_sm": 2,
+            "max_halving": 5,
+            "rows_per_issue": 4,
+            "tail_div": 12,
+        },
+        "hidden": 1280,
+        "kernel": "cake_rmsnorm_train_ce1c00802c525b34390b",
+        "launch": {
+            "cooperative": False,
+            "use_pdl": False,
+        },
+        "library": "cake_rmsnorm_train_ce1c00802c525b34390b",
+        "role": "bwd_main_w32",
+        "select_rule": {
+            "above": 4096,
+            "at_most": 24576,
+            "capture": "graph",
+            "kind": "rows_between",
+        },
+        "workspace_rule": {
+            "counters": 2,
+            "kind": "claim_sum_f32",
+            "sum_bytes": 20480,
+        },
+    },
 }
 
 ROUTES: dict[str, dict[str, list[str]]] = {
@@ -26337,8 +26405,8 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_845cdcd8145ada631461__98305_inf",
             "cake_rmsnorm_train_271082c56c222bf10d77",
             "cake_rmsnorm_train_c4d8be677fa70b841877",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__14336_32768",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__32768_98305",
+            "cake_rmsnorm_train_ab6cb455e183c44e9383__14336_32768",
+            "cake_rmsnorm_train_ab6cb455e183c44e9383__32768_98305",
             "cake_rmsnorm_train_c4d8be677fa70b841877__98305_inf",
         ],
         "bwd_w32_h2048": [
@@ -26352,8 +26420,8 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_rmsnorm_train_838a9a4054731f7942af__98305_inf",
             "cake_rmsnorm_train_271082c56c222bf10d77",
             "cake_rmsnorm_train_c4d8be677fa70b841877",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__14336_32768",
-            "cake_rmsnorm_train_c4d8be677fa70b841877__32768_98305",
+            "cake_rmsnorm_train_ab6cb455e183c44e9383__14336_32768",
+            "cake_rmsnorm_train_ab6cb455e183c44e9383__32768_98305",
             "cake_rmsnorm_train_c4d8be677fa70b841877__98305_inf",
         ],
         "bwd_h4096": [
@@ -26476,8 +26544,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
 # The graph windows of the backward routes (the windows module's ``GRAPH_WINDOWS``): inside CUDA graph capture, a
 # backward call given no workspace and no ``g_residual`` selects among these records first (``"capture": "graph"`` in
 # each select_rule); rows outside them, eager calls and calls given a workspace select among ``ROUTES``.  Every window
-# runs the program the deterministic package runs there: a column-task program, or a det pair (main kernel, then its
-# fixed-order dw reduce, listed after the main records).
+# but the sm_103a H = 1280 ones runs the program the deterministic package runs there: a column-task program, or a det
+# pair (main kernel, then its fixed-order dw reduce, listed after the main records); the sm_103a H = 1280 windows run a
+# single kernel with four replicas of the FP32 dw sums.
 GRAPH_ROUTES: dict[str, dict[str, list[str]]] = {
     "sm_100a": {
         "bwd_h1024": [
@@ -26506,6 +26575,12 @@ GRAPH_ROUTES: dict[str, dict[str, list[str]]] = {
         ],
         "bwd_w32_h1024": [
             "cake_rmsnorm_train_153f811937bb0157224b__graph_0_1",
+        ],
+        "bwd_h1280": [
+            "cake_rmsnorm_train_dde38436c946c2c4503d__graph_2048_24576",
+        ],
+        "bwd_w32_h1280": [
+            "cake_rmsnorm_train_ce1c00802c525b34390b__graph_4096_24576",
         ],
         "bwd_h2048": [
             "cake_rmsnorm_train_a1c71cc355c7e9988ab2__graph_0_1",

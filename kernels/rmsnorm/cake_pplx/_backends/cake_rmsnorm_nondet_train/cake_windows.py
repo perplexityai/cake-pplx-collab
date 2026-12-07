@@ -1195,6 +1195,8 @@ GRAPH_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] = {
     "sm_103a": {
         "bwd_h1024": ((0, 1, "cake_rmsnorm_train_2dc3fb268514e9182c6a"),),
         "bwd_w32_h1024": ((0, 1, "cake_rmsnorm_train_153f811937bb0157224b"),),
+        "bwd_h1280": ((2048, 24576, "cake_rmsnorm_train_dde38436c946c2c4503d"),),
+        "bwd_w32_h1280": ((4096, 24576, "cake_rmsnorm_train_ce1c00802c525b34390b"),),
         "bwd_h2048": ((0, 1, "cake_rmsnorm_train_a1c71cc355c7e9988ab2"),),
         "bwd_w32_h2048": ((0, 1, "cake_rmsnorm_train_ab6b18375f52dcec73f7"),),
     },
@@ -3936,6 +3938,8 @@ runs the windows below in place of the route's own (``GRAPH_WINDOWS``): this
 package's copies of the deterministic package's programs there, a column-task
 program or a det pair (main kernel and fixed-order ``dw`` reduce), whose ``dw`` is
 bitwise reproducible for a given token count on devices with the same SM count.
+The sm_103a H = 1280 windows run this package's own program instead (four replicas
+of the FP32 ``dw`` sums), whose ``dw`` is not bitwise reproducible.
 Rows outside these windows, eager calls and calls given a workspace run the windows
 above.
 
@@ -3947,6 +3951,8 @@ above.
 * ``sm_100a`` ``bwd_w32_h2048`` (graph): (0, 1] d22b3e8c
 * ``sm_103a`` ``bwd_h1024`` (graph): (0, 1] 2dc3fb26
 * ``sm_103a`` ``bwd_w32_h1024`` (graph): (0, 1] 153f8119
+* ``sm_103a`` ``bwd_h1280`` (graph): (2048, 24576] dde38436
+* ``sm_103a`` ``bwd_w32_h1280`` (graph): (4096, 24576] ce1c0080
 * ``sm_103a`` ``bwd_h2048`` (graph): (0, 1] a1c71cc3
 * ``sm_103a`` ``bwd_w32_h2048`` (graph): (0, 1] ab6b1837
 """
