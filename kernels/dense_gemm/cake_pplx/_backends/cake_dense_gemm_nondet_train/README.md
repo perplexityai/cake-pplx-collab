@@ -1649,6 +1649,13 @@ B200, GB200, GB300 and VR200.  On each of them the rows `7168 -> 32` and `7168 -
 these architectures and the forward shapes with an FP32 output other than the tested rows run the same programs
 unmeasured.  Every other row, architecture and SM count plans as in version 0.3.30.
 
+Version 0.3.33 keeps every table of this package.  A forward call with an FP32 output (`X[T, K] @ W[N, K].T`, both
+operands K-major) stays on the deterministic plan, so it follows the deterministic package's version 0.3.33: on the
+148-SM `sm_100a` part and on the 152-SM `sm_103a` part, `7168 -> 896` at 16380 tokens runs the plan of that package's
+new exact key of the part (see that package's README).  Measured parts: B200 (`sm_100a`, 148 SMs) and GB300 (`sm_103a`, 152 SMs).
+On B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs) the package tests of version 0.3.33 pass, including every required new test of the forward rule.  No bit rule applies to this package; against version 0.3.32 its bits may change where
+the deterministic package's do.  Every other row, architecture and SM count plans as in version 0.3.32.
+
 ## Helpers of this package
 
 | name (`cake_pplx._backends.cake_dense_gemm_nondet_train`) | reaches |
