@@ -30,6 +30,10 @@ host with 2 gloo ranks and the exact fake steps (the results under ``warn_only``
 the refusal equal the unpartitioned fake run bit for bit, and every uninitialized buffer the deterministic mode fills
 with NaN is overwritten), and on 2 GPUs with the real steps (the single-rank calls add their own warnings under
 ``warn_only``; the gradients are finite).
+
+Both checks run for each split, each split in its own spawn.  The head split (``split="heads"``) raises the same
+alert before its first collective of the backward (the ``dout`` all-to-all); its fake results equal the fake run of
+each rank's head group over the whole sequence.  A host without the gloo FP32 all-to-all skips its host check.
 """
 
 from __future__ import annotations
@@ -60,21 +64,44 @@ HOST_CASE = {
     "seed": 8800,
 }
 DEVICE_CASE = {"T": 256, "H": 4, "D": 128, "layout": "contiguous", "P": 2, "kv_backward": "regather"}
+# the head split: 16 heads over 2 ranks (8 per call, so the fake steps encode all 512 positions); no pieces
+HEADS_HOST_CASE = {
+    "name": "alert_heads",
+    "form": "alert",
+    "layout": "contiguous",
+    "T": 256,
+    "H": 16,
+    "D": 64,
+    "split": "heads",
+    "kv_backward": "keep",
+    "seed": 8810,
+}
+HEADS_DEVICE_CASE = {"T": 256, "H": 4, "D": 128, "layout": "contiguous", "split": "heads", "kv_backward": "keep"}
+SPLITS = ("keys", "heads")
+HOST_CASES = {"keys": HOST_CASE, "heads": HEADS_HOST_CASE}
+DEVICE_CASES = {"keys": DEVICE_CASE, "heads": HEADS_DEVICE_CASE}
 
 
 @pytest.mark.cpu_only
-def test_the_host_engine_raises_the_alert_before_its_collectives() -> None:
+@pytest.mark.parametrize("split", SPLITS)
+def test_the_host_engine_raises_the_alert_before_its_collectives(split: str) -> None:
     reason = host_skip_reason()
     if reason:
         pytest.skip(reason)
-    run = spawn("engine", 2, {"configs": [HOST_CASE]}, backend="gloo", timeout=600.0)
+    case = HOST_CASES[split]
+    run = spawn("engine", 2, {"configs": [case]}, backend="gloo", timeout=600.0)
     assert not run.failures, "\n".join(run.failures)
     if "unsupported" in run.results[0]:
         pytest.skip(run.results[0]["unsupported"])
-    inputs = fake.draw_inputs(1, 2 * HOST_CASE["T"], HOST_CASE["H"], HOST_CASE["D"], HOST_CASE["seed"])
-    ref = fake.reference(inputs, causal=True, softmax_scale=HOST_CASE["D"] ** -0.5)
+    if "unsupported" in run.results[0]["cases"][case["name"]]:
+        pytest.skip(run.results[0]["cases"][case["name"]]["unsupported"])
+    inputs = fake.draw_inputs(1, 2 * case["T"], case["H"], case["D"], case["seed"])
+    if split == "heads":  # one call per rank: its head group over the whole sequence
+        ref = fake.reference_heads(inputs, 2, causal=True, softmax_scale=case["D"] ** -0.5)
+    else:
+        ref = fake.reference(inputs, causal=True, softmax_scale=case["D"] ** -0.5)
     for rank, result in enumerate(run.results):
-        found = result["cases"]["alert"]
+        found = result["cases"][case["name"]]
         assert found["strict"] is not None and ALERT in found["strict"], (rank, found["strict"])
         assert found["strict_collectives"] == [], rank
         assert len([w for w in found["warn_only"] if ALERT in w]) == 1, (rank, found["warn_only"])
@@ -87,12 +114,13 @@ def test_the_host_engine_raises_the_alert_before_its_collectives() -> None:
             assert fake.same_bits(value, want), (rank, output)
 
 
-def test_the_device_route_raises_the_alert_before_its_collectives() -> None:
+@pytest.mark.parametrize("split", SPLITS)
+def test_the_device_route_raises_the_alert_before_its_collectives(split: str) -> None:
     reason = gpu_skip_reason(2)
     if reason:
         pytest.skip(reason)
     prebuild_single_rank()
-    run = spawn("alert", 2, DEVICE_CASE, backend="nccl", timeout=900.0)
+    run = spawn("alert", 2, DEVICE_CASES[split], backend="nccl", timeout=900.0)
     assert not run.failures, "\n".join(run.failures)
     for rank, found in enumerate(run.results):
         assert found["strict"] is not None and ALERT in found["strict"], (rank, found["strict"])

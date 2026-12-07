@@ -17,11 +17,11 @@ limitations under the License.
 # Experimental Cake backend: the non-deterministic context-parallel (KCP) route of dense multi-head attention
 # training, head dimension 64 or 128, on SM100 / SM103 / SM107.  Pure Python: no kernel and no build manifest of
 # its own.  The public entry points are in ``cake_pplx.cake_fmha_nondet_train_kcp``; the engine (gathers, forward
-# calls and merge, backward calls, dK / dV reductions, the autograd Functions) lives in ``cake_kcp`` and the host
-# plan (context, piece rule, call split, positions, byte queries) in ``cake_kcp_plan``.  The backward calls are
-# those of the single-rank package ``cake_fmha_nondet_train`` (``_single_rank``); the forward is the caller's
-# ``attn_forward``.  The names below resolve on first access, so importing the package imports neither
-# ``torch.distributed`` nor the single-rank package.
+# calls and merge, backward calls, dK / dV reductions, the head split's all-to-alls, the autograd Functions) lives in
+# ``cake_kcp`` and the host plan (context, piece rule, call split, head split, positions, byte queries) in
+# ``cake_kcp_plan``.  The backward calls are those of the single-rank package ``cake_fmha_nondet_train``
+# (``_single_rank``); the forward is the caller's ``attn_forward``.  The names below resolve on first access, so
+# importing the package imports neither ``torch.distributed`` nor the single-rank package.
 
 from importlib import import_module
 from typing import Any
