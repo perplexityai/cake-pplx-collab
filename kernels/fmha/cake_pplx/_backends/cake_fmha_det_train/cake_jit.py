@@ -957,7 +957,11 @@ SEQUENCES: dict[tuple[Any, ...], dict[str, Any]] = {
     (64, True, False, "delayed", "scout"): {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
         "library": "cake_fmha_det_train_2a0df88077c54e540863",
-        "records": ("bwd_pre_hd64", "bwd_main_hd64_causal_delayed_scout", "bwd_post_hd64"),
+        "records": (
+            "bwd_pre_hd64",
+            "bwd_main_hd64_causal_delayed_scout",
+            "bwd_post_hd64",
+        ),
     },
     (128, False, True, "planes", 1, 32): {
         "arches": ["sm_100a", "sm_103a", "sm_107a"],
