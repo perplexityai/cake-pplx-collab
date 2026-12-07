@@ -65,6 +65,13 @@ words read the pair count after every call, the bits of ``run``.  The one-key-bl
 128 keys: the naive BF16 tier and the same bits over twenty calls, on two other streams, in a CUDA-graph replay and with
 the caching allocator's blocks poisoned; the call of 608 CTAs on the route of the device's architecture and SM count.
 
+The turn scout: without a device, its records and variants (the records of the variant without the scout, the main
+record's ``_scout`` build in its place) and its rule (``variant`` on ``SCOUT_ARCHES`` for a causal 1-CTA call with at
+least ``SCOUT_LEAST_KV`` keys, in both release forms, on all three architectures; fewer keys, no mask and the pair
+route keep their keys).  On SM100 / SM103 / SM107, causal calls of 16 and 18 key blocks in both release forms: the
+scout records write the bytes of the records without the scout, and the backward on its route gives them over twenty
+calls and in a CUDA-graph replay and meets the naive BF16 tier; two such calls also run the bit tests of every route.
+
 The causal backward with FP32 ``dk`` and ``dv`` (``dkv_fp32=True``): without a device, the FP32 dK / dV build of
 each causal main record (``DKV_F32_OF``) and, with meta operands, the call's launches (the variant's preprocess, FP32
 main build and postprocess through the stage launchers; never the planes or one-launch route or a host sequence), an
@@ -129,15 +136,31 @@ ONE_CTA_MAINS = ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_
 # The 1-CTA main records' delayed turn-release forms, and their RECORD_OF keys.
 DELAYED_MAINS = tuple(f"{name}_delayed" for name in ONE_CTA_MAINS)
 DELAYED_VARIANTS = tuple((*variant, "delayed") for variant in VARIANTS if not variant[2])
+# The causal 1-CTA main records' turn-scout builds, in both release forms, and their RECORD_OF keys: the key of the
+# record without the scout, then "scout".
+SCOUT_MAINS = (
+    "bwd_main_causal_scout",
+    "bwd_main_hd64_causal_scout",
+    "bwd_main_causal_delayed_scout",
+    "bwd_main_hd64_causal_delayed_scout",
+)
+SCOUT_VARIANTS = (
+    (128, True, False, "scout"),
+    (64, True, False, "scout"),
+    (128, True, False, "delayed", "scout"),
+    (64, True, False, "delayed", "scout"),
+)
 # The causal variants, and the FP32 dK / dV build of each one's main record (``DKV_F32_OF``): the same kernel, its dQ
 # adds in the same turns, storing ``dK`` (times the softmax scale) and ``dV`` as FP32 ``[B, Skv, H, D]``, unrounded.
-# A ``dkv_fp32=True`` call runs it in place of its variant's main record.
+# A ``dkv_fp32=True`` call runs it in place of its variant's main record.  A turn-scout main record maps to the FP32
+# build of the record without the scout.
 DKV_F32_VARIANTS = (
     (128, True, False),
     (64, True, False),
     (128, True, True),
     (128, True, False, "delayed"),
     (64, True, False, "delayed"),
+    *SCOUT_VARIANTS,
 )
 DKV_F32_OF = {
     "bwd_main_causal": "bwd_main_causal_dkvf32",
@@ -145,6 +168,10 @@ DKV_F32_OF = {
     "bwd_main_2cta_causal": "bwd_main_2cta_causal_dkvf32",
     "bwd_main_causal_delayed": "bwd_main_causal_delayed_dkvf32",
     "bwd_main_hd64_causal_delayed": "bwd_main_hd64_causal_delayed_dkvf32",
+    "bwd_main_causal_scout": "bwd_main_causal_dkvf32",
+    "bwd_main_hd64_causal_scout": "bwd_main_hd64_causal_dkvf32",
+    "bwd_main_causal_delayed_scout": "bwd_main_causal_delayed_dkvf32",
+    "bwd_main_hd64_causal_delayed_scout": "bwd_main_hd64_causal_delayed_dkvf32",
 }
 # The planes route's records: its preprocess, the 2-CTA main kernel's planes build per q_split S and the postprocess's
 # planes build per (S, fold slice width W), and its RECORD_OF keys (128, False, True, "planes", S, W), in their order.
@@ -251,10 +278,17 @@ def test_registry_records_are_well_formed() -> None:
     CTAs); the accumulator postprocess and one-launch records are the non-deterministic package's records.  The planes
     records take the arrival words and no accumulator, turn word or ticket: the main kernels (clusters of two CTAs)
     and the postprocess records the dQ planes, and with ``q_split`` above 1 the dK / dV partials.  The FP32 dK / dV
-    builds of ``DKV_F32_OF`` are records too."""
+    builds of ``DKV_F32_OF`` are records too, and so are the causal 1-CTA main records' turn-scout builds, each with
+    the argument plan and launch of the record without the scout (its few more shared-memory bytes fit the same
+    dynamic shared memory) and a program of its own."""
     nondet = {name for name in nondet_jit.MODULES if "qsplit" not in name}
     dkv_f32 = set(cake_jit.DKV_F32_OF.values())
-    assert set(cake_jit.MODULES) == nondet | set(DELAYED_MAINS) | set(PLANES_RECORDS) | dkv_f32
+    own = set(DELAYED_MAINS) | set(SCOUT_MAINS) | set(PLANES_RECORDS)
+    assert set(cake_jit.MODULES) == nondet | own | dkv_f32
+    for name in SCOUT_MAINS:
+        mine, twin = cake_jit.MODULES[name], cake_jit.MODULES[name.removesuffix("_scout")]
+        assert mine["arg_plan"] == twin["arg_plan"] and mine["launch"] == twin["launch"], name
+        assert mine["library"] != twin["library"], name
     pdl = set(PLANES_POSTS.values())
     for name, rec in cake_jit.MODULES.items():
         assert rec["stage"] in STAGES, name
@@ -267,7 +301,7 @@ def test_registry_records_are_well_formed() -> None:
         assert rec["kernel_symbol"] == "kernel_" + rec["library"], name
     for name in ("bwd_pre", "bwd_pre_hd64"):
         assert _plan(name) == PRE_PLAN, name
-    for name in (*ONE_CTA_MAINS, *DELAYED_MAINS):
+    for name in (*ONE_CTA_MAINS, *DELAYED_MAINS, *SCOUT_MAINS):
         assert _plan(name) == (*MAIN_PLAN, "det_kv_blocks"), name
         assert tuple(cake_jit.MODULES[name]["launch"]["cluster"]) == (1, 1, 1), name
     for name in PAIR_MAINS:
@@ -294,13 +328,16 @@ def test_registry_records_are_well_formed() -> None:
 @pytest.mark.cpu_only
 def test_routing_table_names_three_records_per_variant() -> None:
     """``RECORD_OF`` holds the six variants of the non-deterministic package without its split variants, then the
-    delayed release form of each 1-CTA variant, then the five planes variants; a 2-CTA main stage of the pair route
-    goes with the pair-row postprocess and no other; a planes variant names the planes preprocess, the planes main
-    kernel of its ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host sequence
-    runs its variant's records; no variant names a one-launch record; every record no variant names is a one-launch
-    record, an FP32 dK / dV build of ``DKV_F32_OF`` or the one-key-block main record."""
-    assert list(cake_jit.RECORD_OF) == [*VARIANTS, *DELAYED_VARIANTS, *PLANES_VARIANTS]
+    delayed release form of each 1-CTA variant, then the turn-scout form of each causal 1-CTA variant in both release
+    forms, then the five planes variants; a 2-CTA main stage of the pair route goes with the pair-row postprocess and
+    no other; a scout variant names the records of the variant without the scout, its main record's ``_scout`` build
+    in place of the main record; a planes variant names the planes preprocess, the planes main kernel of its
+    ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host sequence runs its
+    variant's records; no variant names a one-launch record; every record no variant names is a one-launch record, an
+    FP32 dK / dV build of ``DKV_F32_OF`` or the one-key-block main record."""
+    assert list(cake_jit.RECORD_OF) == [*VARIANTS, *DELAYED_VARIANTS, *SCOUT_VARIANTS, *PLANES_VARIANTS]
     assert cake_jit.DELAYED == {(D, causal) for D, causal, _, _ in DELAYED_VARIANTS}
+    assert cake_jit.SCOUTED == {key[:-1] for key in SCOUT_VARIANTS}
     for key, (pre, main, post) in cake_jit.RECORD_OF.items():
         stages = tuple(cake_jit.MODULES[name]["stage"] for name in (pre, main, post))
         assert stages == ("bwd_pre", "bwd_main", "bwd_post"), key
@@ -308,6 +345,9 @@ def test_routing_table_names_three_records_per_variant() -> None:
         if key in PLANES_VARIANTS:
             split, width = key[4:]
             assert (pre, main, post) == (PLANES_PRE, PLANES_MAINS[split], PLANES_POSTS[(split, width)]), key
+        elif key in SCOUT_VARIANTS:
+            twin = cake_jit.RECORD_OF[key[:-1]]
+            assert (pre, main, post) == (twin[0], f"{twin[1]}_scout", twin[2]), key
         elif len(key) == 4:
             # the immediate variant's records with the main record's delayed form
             immediate = cake_jit.RECORD_OF[key[:3]]
@@ -329,19 +369,21 @@ def test_routing_table_names_three_records_per_variant() -> None:
 @pytest.mark.cpu_only
 def test_the_fp32_dkv_builds_of_the_causal_main_records() -> None:
     """``DKV_F32_OF`` maps exactly the main records of the causal ``RECORD_OF`` variants (``DKV_F32_VARIANTS``: the
-    1-CTA route in both release forms at both head dimensions, the pair route at 128) to their FP32 dK / dV builds,
-    each named ``<main>_dkvf32``: a ``MODULES`` record of stage ``bwd_main`` on the main record's architectures with
-    its kernel parameters and cluster, which no ``RECORD_OF`` variant and no host sequence names.  Without the delayed
-    records the table is the non-deterministic package's."""
+    1-CTA route in both release forms at both head dimensions, with and without the turn scout, the pair route at
+    128) to their FP32 dK / dV builds, each named ``<main>_dkvf32`` (``main`` without its ``_scout`` suffix: a scout
+    record maps to the FP32 build of the record whose bits it keeps): a ``MODULES`` record of stage ``bwd_main`` on
+    the main record's architectures with its kernel parameters and cluster, which no ``RECORD_OF`` variant and no
+    host sequence names.  Without the delayed and scout records the table is the non-deterministic package's."""
     assert {variant for variant in cake_jit.RECORD_OF if variant[1]} == set(DKV_F32_VARIANTS)
     assert dict(cake_jit.DKV_F32_OF) == DKV_F32_OF
     assert set(DKV_F32_OF) == {cake_jit.RECORD_OF[variant][1] for variant in DKV_F32_VARIANTS}
-    immediate = {main: f32 for main, f32 in cake_jit.DKV_F32_OF.items() if main not in DELAYED_MAINS}
+    own = set(DELAYED_MAINS) | set(SCOUT_MAINS)
+    immediate = {main: f32 for main, f32 in cake_jit.DKV_F32_OF.items() if main not in own}
     assert immediate == dict(nondet_jit.DKV_F32_OF)
     named = {name for records in cake_jit.RECORD_OF.values() for name in records}
     named |= {name for seq in cake_jit.SEQUENCES.values() for name in seq["records"]}
     for main, f32 in DKV_F32_OF.items():
-        assert f32 == main + "_dkvf32" and f32 not in named, (main, f32)
+        assert f32 == main.removesuffix("_scout") + "_dkvf32" and f32 not in named, (main, f32)
         assert f32 in cake_jit.MODULES, f"{f32} is not a record of MODULES"
         mine, theirs = cake_jit.MODULES[f32], cake_jit.MODULES[main]
         assert mine["stage"] == "bwd_main" and mine["arches"] == theirs["arches"], f32
@@ -710,7 +752,7 @@ SM100A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
 
 def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool, sms: int) -> str:
     """The route of a call by ``fused_record``, ``direct_record`` and ``variant``: ``fused``, ``direct``, ``pair``,
-    ``1cta`` or ``delayed``."""
+    ``1cta`` or ``delayed`` (the turn scout aside: it keeps the release form)."""
     if cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal) is not None:
         return "fused"
     if cake_jit.direct_record(arch, B, H, Sq, Skv, D, causal, sms) is not None:
@@ -718,7 +760,7 @@ def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bo
     key = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch, sms=sms)
     if key[2]:
         return "pair"
-    return "delayed" if len(key) == 4 else "1cta"
+    return "delayed" if "delayed" in key else "1cta"
 
 
 @pytest.mark.cpu_only
@@ -4787,7 +4829,7 @@ def test_dkv_fp32_launches_the_fp32_main_build_of_its_variant(D, arch, monkeypat
         variant = cake_jit.variant(D, True, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms)
         if fused_record(arch, B, H, S, S, D, True) is not None:
             reached.add("one-launch region")
-        reached.add("pair" if variant[2] else "delayed" if len(variant) == 4 else "one_cta")
+        reached.add("pair" if variant[2] else "delayed" if "delayed" in variant else "one_cta")
         pre, main, post = cake_jit.RECORD_OF[variant]
         calls.clear()
         dq, dk, dv = _dkv_fp32_meta_backward(monkeypatch, arch, D, case)
@@ -4854,6 +4896,7 @@ def test_the_release_form_rule(monkeypatch) -> None:
                 assert least >= 1 and (most is None or most > least), (arch, D, causal, least, most)
     monkeypatch.setattr(cake_jit, "DELAYED", frozenset({(128, False)}))
     monkeypatch.setattr(cake_jit, "RELEASE_WAVES", {("sm_103a", 128): (2, 5)})
+    monkeypatch.setattr(cake_jit, "SCOUT_ARCHES", ())  # the turn scout aside (test_the_turn_scout_rule)
     monkeypatch.setitem(cake_jit.PAIR_REGIONS, "sm_103a", {False: (), True: ()})
     monkeypatch.setitem(cake_jit.PAIR_LEAST, "sm_103a", {False: None, True: None})
     sms = 148
@@ -4906,6 +4949,64 @@ def test_each_one_cta_variant_takes_its_delayed_form_inside_its_release_band(mon
                 assert got == want, (arch, D, causal, heads, got)
 
 
+def _scout_calls():
+    """Calls on both sides of ``SCOUT_LEAST_KV`` (2048 keys) and of the release bands and pair regions of each
+    architecture: (B, H, S), ``Sq == Skv == S``."""
+    for B, H in ((1, 1), (1, 2), (2, 3), (1, 32), (8, 32), (4, 128)):
+        for S in (1792, 1920, 2048, 2176, 3840, 4096, 8192, 16384):
+            yield B, H, S
+
+
+@pytest.mark.cpu_only
+def test_the_turn_scout_rule(monkeypatch) -> None:
+    """On ``SCOUT_ARCHES`` (``sm_100a``, ``sm_103a`` and ``sm_107a``) a causal call on the 1-CTA route with at
+    least ``SCOUT_LEAST_KV`` keys (16 key blocks) takes the turn-scout form of its variant: its key gains ``"scout"``
+    and keeps its head dimension and release form.  A call with fewer keys, a call without the mask and a call on the
+    pair route keep the key they take without the scout.  The calls lie on both sides of ``SCOUT_LEAST_KV`` and of
+    the release bands and pair regions of each architecture, at the SM counts of GB200, GB300 and VR200.  The rule
+    reads the SM count only through the release form; both head dimensions reach the scout form on each
+    architecture, in both release forms where the architecture has a release band (``sm_107a`` at head dimension 128
+    has none: the immediate form only)."""
+    assert cake_jit.SCOUT_ARCHES == ARCHES == ("sm_100a", "sm_103a", "sm_107a")
+    assert cake_jit.SCOUT_LEAST_KV == 16 * cake_jit.BLOCK == 2048
+    calls = [
+        (arch, sms, D, causal, B, H, S)
+        for arch in ARCHES
+        for sms in (148, GB300_SMS, VR200_SMS)
+        for D in HEAD_DIMS
+        for causal in (False, True)
+        for B, H, S in _scout_calls()
+    ]
+
+    def keys() -> list:
+        return [
+            cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=S, seqlen_kv=S, arch=arch, sms=sms)
+            for arch, sms, D, causal, B, H, S in calls
+        ]
+
+    shipped = keys()
+    monkeypatch.setattr(cake_jit, "SCOUT_ARCHES", ())
+    without = keys()
+    reached = set()
+    for call, got, twin in zip(calls, shipped, without, strict=True):
+        arch, _, D, causal, _, _, S = call
+        assert "scout" not in twin and twin in cake_jit.RECORD_OF, (call, twin)
+        scout = causal and not twin[2] and S >= 2048
+        assert got == ((*twin, "scout") if scout else twin), (call, got, twin)
+        assert got in cake_jit.RECORD_OF, (call, got)
+        if scout:
+            reached.add((arch, D, "delayed" in got))
+    want = {
+        (arch, D, delayed)
+        for arch in ARCHES
+        for D in HEAD_DIMS
+        for delayed in (False, True)
+        if not delayed or math.isfinite(cake_jit.release_band(arch, D, True)[0])
+    }
+    assert ("sm_107a", 128, True) not in want  # no release band there: the immediate form only
+    assert reached == want
+
+
 # (architecture, head dim, causal, least, most, SM count of the measuring device, main-grid CTA counts that take the
 # delayed form, counts that take the immediate form): one CTA on each side of ``least`` and of ``most`` waves.
 RELEASE_PINS: tuple[tuple[str, int, bool, float, float | None, int, tuple[int, ...], tuple[int, ...]], ...] = (
@@ -4942,7 +5043,8 @@ def test_the_release_bands_by_value() -> None:
         key = cake_jit.variant(
             128, causal, batch=1, heads=64, seqlen_q=6784, seqlen_kv=6784, arch="sm_107a", sms=VR200_SMS
         )
-        assert key == (128, causal, False), (causal, key)
+        # the immediate form; the causal call takes its turn scout (6784 keys, at least SCOUT_LEAST_KV)
+        assert key == ((128, True, False, "scout") if causal else (128, False, False)), (causal, key)
 
 
 def _sections(B: int, H: int, S: int, D: int) -> tuple[int, int, int]:
@@ -5113,6 +5215,9 @@ BIT_PARAMS = [
     pytest.param(128, False, True, Case(2, 3, 1024), id="d128_pair"),
     pytest.param(128, True, True, Case(2, 3, 1024), id="d128_pair_causal"),
     pytest.param(128, False, False, Case(1, 3, 384, 1280), id="d128-Skv1280"),
+    # causal 1-CTA calls of 16 and 18 key blocks: the turn scout's route on SCOUT_ARCHES
+    pytest.param(128, True, False, Case(1, 2, 2048), id="d128_causal-S2048"),
+    pytest.param(64, True, False, Case(2, 3, 2304), id="d64_causal-S2304"),
 ]
 
 
@@ -5737,6 +5842,71 @@ def test_the_planes_bits_with_a_poisoned_workspace(split, width, case, shipped, 
     for label, run in (("run returns False", lambda *args: False), ("run raises MemoryError", out_of_memory)):
         monkeypatch.setattr(cake_backend, "_sequence", lambda *args, run=run: (library, run, run_with_workspace))
         _same_bits(want, _bits(_call(x, False)), label)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The turn scout on a device
+
+# Causal 1-CTA calls of the turn scout's domain (2048 keys or more): (head dimension, release form, case), the
+# one-launch, planes and pair routes off and the release form pinned with ``delayed_release``.
+SCOUT_PARAMS = [
+    pytest.param(D, form, case, id=f"d{D}_causal-{form}-{case.id}")
+    for D in HEAD_DIMS
+    for form in ("immediate", "delayed")
+    for case in (Case(1, 2, 2048), Case(2, 3, 2304))
+]
+
+
+def _scout_variants(D: int, form: str, case: Case, device: torch.device, monkeypatch) -> tuple[tuple, tuple]:
+    """The ``RECORD_OF`` variant a causal call of ``case`` takes on ``device`` with the one-launch, planes and pair
+    routes off and the release form pinned to ``form``, and its scout variant: on ``SCOUT_ARCHES`` (every
+    architecture of ``ARCHES``) the call takes the scout variant."""
+    _route(monkeypatch, False)
+    monkeypatch.setattr(cake_jit, "delayed_release", lambda *args: form == "delayed")
+    arch = cake_backend.device_arch(device.index)
+    sms = cake_backend.device_sms(device.index)
+    twin = (D, True, False, "delayed") if form == "delayed" else (D, True, False)
+    got = cake_jit.variant(D, True, batch=case.B, heads=case.H, seqlen_q=case.S, seqlen_kv=case.S, arch=arch, sms=sms)
+    assert got == ((*twin, "scout") if arch in cake_jit.SCOUT_ARCHES else twin), (arch, got)
+    return twin, (*twin, "scout")
+
+
+@pytest.mark.parametrize(("D", "form", "case"), SCOUT_PARAMS)
+def test_the_turn_scout_keeps_the_bits_of_its_variant(D, form, case, device, monkeypatch) -> None:
+    """The records of a scout variant, through the stage launchers, write the bytes of ``dq``, ``dk`` and ``dv`` that
+    the records of the variant without the scout write on the same inputs (on every architecture: the scout records
+    ship on all three); the backward of the call, on its route (the scout variant's host sequence on
+    ``SCOUT_ARCHES``), gives the same bytes over twenty calls and in the replays of a CUDA graph."""
+    twin, scout = _scout_variants(D, form, case, device, monkeypatch)
+    x = make_inputs(case, D, causal=True, seed=59, device=device)
+    want = _bits(_bf16_records(x, twin))
+    for i in range(3):
+        _same_bits(want, _bits(_bf16_records(x, scout)), f"scout records, launch {i + 1}")
+    for i in range(REPEATS):
+        _same_bits(want, _bits(_call(x, True)), f"backward call {i + 1}")
+    side = torch.cuda.Stream(device)
+    side.wait_stream(torch.cuda.current_stream(device))
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(side), torch.cuda.graph(graph, stream=side):
+        captured = _call(x, True)
+    for i in range(3):
+        graph.replay()
+        torch.cuda.synchronize(device)
+        _same_bits(want, _bits(captured), f"graph replay {i + 1}")
+
+
+@pytest.mark.parametrize(("D", "form", "case"), SCOUT_PARAMS)
+def test_the_turn_scout_route_matches_the_reference(D, form, case, device, monkeypatch, record_property) -> None:
+    """On the turn scout's route (``SCOUT_ARCHES``) ``dq``, ``dk`` and ``dv`` hold the contract and meet the naive
+    BF16 tier."""
+    _scout_variants(D, form, case, device, monkeypatch)
+
+    def draw(seed: int):
+        x = make_inputs(case, D, causal=True, seed=seed, device=device)
+        dq, dk, dv = _call(x, True)
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)
 
 
 # ----------------------------------------------------------------------------------------------------------------
