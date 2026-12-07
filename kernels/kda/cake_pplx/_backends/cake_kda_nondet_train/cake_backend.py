@@ -392,18 +392,19 @@ class CakeKDANondetArena:
     ``lean`` sizes a backward workspace for the saved-set paths only (layouts ``bwd_lean`` / ``bwd_tape_lean``: no
     replay layout, no internal ``dout`` copy), so the workspace serves no checkpoint replay (``cake_kda_nondet_train_backward`` with
     ``saved=None``; ``torch.utils.checkpoint`` never replays: the node's backward reads the recomputed saved set)
-    and no flag-off row that dispatches the separate ``dav`` program (the serial rows below 16 heads: 9 to 15 heads, and
-    the packs of the short-pack serial band ``cake_jit.SERIAL_SHORT`` at 1, 2, 4 or 8 heads; every other row is served).
-    In an in-kernel Q/K L2 norm mode every backward launches ``dav`` (the ``dav_l2n*`` records, ``dAqk`` alone),
-    and the lean layouts of two or more tail passes hold that whole-sequence ``dAqk`` (256 B more per internal
-    token-head) instead of a per-pass one.
+    and no flag-off row of 9 to 15 heads (the serial rows that dispatch the separate ``dav`` program there; every
+    other head count in 1..128 is served).  In an in-kernel Q/K L2 norm mode every backward launches ``dav`` (the
+    ``dav_l2n*`` records, ``dAqk`` alone), and so does the flag-off backward of the packs of the short-pack serial
+    band ``cake_jit.SERIAL_SHORT`` (the serial walk at 1, 2, 4 or 8 heads: ``dav_serial*``); on both the lean layouts
+    of two or more tail passes hold that whole-sequence ``dAqk`` (256 B more per internal token-head) instead of a
+    per-pass one (:func:`_lean_whole_daqk`).
     ``tail_passes = B`` (which implies ``lean``) runs the three chunk-parallel tail stages of the backward (the
     fused gradient, GLM intra and, on ``sm_100a``, the gate epilogue) once per range of ``ceil(NC_pad / B)`` chunks
     on offset views of the whole-sequence buffers, with the per-pass buffers (``dq_f, dk_f, dg_f, db_f, dAkk, dAqk``
     and, where the gate epilogue launches, ``dg_int, db_int``) sized for one range: the same kernels on the same bytes (bitwise the same gradients), ``B - 1`` more launches
     per tail stage.  The arena bytes: :func:`workspace_bytes` / :func:`memory_report` with ``arena=``; the floor
-    from four passes on is 2820 B per internal token-head (3076 in an in-kernel Q/K L2 norm mode; plus three state
-    blocks on the segmented route), against
+    from four passes on is 2820 B per internal token-head (3076 in an in-kernel Q/K L2 norm mode and on the short-pack
+    serial band's packs; plus three state blocks on the segmented route), against
     4488 at head (passes above four buy nothing).
 
     ``batch_tokens`` runs the forward and the backward over groups of whole, contiguous documents of at most that
@@ -875,16 +876,17 @@ class Plan:
 
     def check_arena(self, arena: CakeKDANondetArena, *, backward: bool = True) -> None:
         """``ValueError`` when ``arena`` cannot serve this plan: a lean arena on a backward row that dispatches the
-        separate ``dav`` program of the flag-off mode (the serial rows below 16 heads: H 9-15 and the short-pack serial
-        band's packs; the lean layouts keep no ``dv1`` and no
-        whole-sequence ``dAqk`` there; an in-kernel Q/K L2 norm mode's ``dav_l2n*`` records write ``dAqk`` alone,
-        which its lean layouts hold whole, :func:`_lean_slots`), a
+        separate ``dav`` program of the flag-off mode where the lean layouts keep no ``dv1`` and no whole-sequence
+        ``dAqk`` (H 9-15; the ``dav_l2n*`` records of an in-kernel Q/K L2 norm mode and the ``dav_serial*`` records of
+        the short-pack serial band's packs write ``dAqk`` alone, which their lean layouts hold whole,
+        :func:`_lean_whole_daqk`), a
         batched arena on a row whose block table gives the documents proportional segment counts (at most
         ``prop_max_chains`` (document, head) chains on the segmented route: a group of fewer documents would change
         every document's segments)."""
         if (
             backward
             and arena.lean
+            and not _lean_whole_daqk(self.H, self.NSEG, self.l2n)
             and any(
                 self.dispatched("dav", path)
                 and "l2n" not in cake_jit.MODULES[self.record("dav", path)]
@@ -894,8 +896,7 @@ class Plan:
         ):
             raise ValueError(
                 f"CakeKDANondetArena(lean=True) does not serve H={self.H}: the backward of this row launches the separate "
-                "dA / dv program (dav); with the in-kernel L2 norm off the lean layouts serve every row except the "
-                "serial rows below 16 heads (9 to 15 heads, and the short-pack serial band cake_jit.SERIAL_SHORT)"
+                "dA / dv program (dav); the lean layouts serve every head count in 1..128 except 9 to 15 with the in-kernel L2 norm off"
             )
         if arena.batched and self.proportional:
             raise ValueError(
@@ -1468,8 +1469,8 @@ def arena_for_budget(
     default, ``lean=True``, two tail passes, four, then four passes over document groups of ``batch_tokens``
     tokens, halving from half the pack down to the longest document and last one document per group
     (``doc_lengths`` required from the batched steps on: the floor is the longest document, and a smaller budget
-    could only fail inside the calls).  An option the row refuses (lean on the flag-off rows with the separate
-    ``dav`` program, batching on the proportional rows) is skipped; the batched steps take the lean four-pass layouts where
+    could only fail inside the calls).  An option the row refuses (lean on the flag-off rows of 9 to 15 heads, batching
+    on the proportional rows) is skipped; the batched steps take the lean four-pass layouts where
     the row admits them.  ``ValueError`` naming the smallest arena seen when nothing fits.  The layouts are those
     of the plan's gate mode (:attr:`Plan.gate`; the raw mode's backward layouts drop the gate epilogue's buffers on
     every architecture)."""
@@ -1752,10 +1753,26 @@ _SEG_BLOCKS_BWD: tuple[Occupant, ...] = (
 )
 
 
-# The bytes per internal token-head the lean layouts of two or more tail passes add in an in-kernel Q/K L2 norm
-# mode: the whole-sequence ``dAqk`` (``A32``) the ``dav_l2n*`` records write (:func:`_lean_slots`).  The one-pass
-# lean layout and the full layouts hold a whole ``dAqk`` in every mode.
+# The bytes per internal token-head the lean layouts of two or more tail passes add where the backward's ``dav``
+# program writes the whole ``dAqk`` before the tail (:func:`_lean_whole_daqk`: an in-kernel Q/K L2 norm mode's
+# ``dav_l2n*`` records, the short-pack serial band's ``dav_serial*``): the whole-sequence ``dAqk`` (``A32``) in place
+# of a per-pass one (:func:`_lean_slots`).  The one-pass lean layout and the full layouts hold a whole ``dAqk`` in
+# every mode.
 _L2N_LEAN_DAQK_BYTES = 256
+
+
+def _lean_whole_daqk(H: int, NSEG: int, l2n: str = "off") -> bool:
+    """Whether the lean layouts of two or more tail passes hold a whole-sequence ``dAqk``: the rows whose backward
+    launches a ``dav`` program, which writes the whole ``dAqk`` at 4 for the fused gradient and GLM intra to read per
+    tail range at 6 and 7, and which a lean arena serves.  Those are every row of an in-kernel Q/K L2 norm mode (the
+    ``dav_l2n*`` records) and, with the norm off, the packs of the short-pack serial band ``cake_jit.SERIAL_SHORT``:
+    the serial route (``NSEG == 0``) at most ``cake_jit.SEGMENTS["max_heads"]`` heads, where the occupancy rule
+    alone would take the segmented route (``dav_serial*``).  The serial rows of 9 to 15 heads launch ``dav_serial*``
+    too, but a lean arena refuses them (:meth:`Plan.check_arena`).  A pure function of the scalars of a layout, so a
+    document group's view (its own ``NSEG``, zero on the serial route) takes the whole problem's form."""
+    if l2n != "off":
+        return True
+    return int(NSEG) == 0 and int(H) <= int(cake_jit.SEGMENTS["max_heads"])
 
 
 def _lean_slots_single(tape: bool) -> tuple[tuple[Occupant, ...], ...]:
@@ -1788,9 +1805,10 @@ def _lean_slots(
     first-fit, in order, into the bytes of the two whole-sequence slots that are dead before the tail (qg / kg: 512
     B per token-head, w: 256); what does not fit goes to an overflow slot shared with the segmented route's state
     blocks (lifetimes [3, 5] against the per-pass [6, 8]).  From four passes on everything fits: 2820 * R * H +
-    3 * block, plus the ceil slack of the last range.  In an in-kernel Q/K L2 norm mode (``l2n`` other than
-    ``"off"``) ``dav`` writes the whole ``dAqk`` at 4 (the ``dav_l2n*`` records, on every row) and GLM intra reads it
-    per range at 7, so ``dAqk`` leaves the per-pass set for a whole-sequence slot of its own:
+    3 * block, plus the ceil slack of the last range.  Where ``dav`` writes the whole ``dAqk`` at 4 and the tail
+    reads it per range (:func:`_lean_whole_daqk`: an in-kernel Q/K L2 norm mode, ``l2n`` other than ``"off"``, whose
+    ``dav_l2n*`` records run on every row, and the short-pack serial band's packs, whose ``dav_serial*`` runs on the
+    serial route at most eight heads), ``dAqk`` leaves the per-pass set for a whole-sequence slot of its own:
     :data:`_L2N_LEAN_DAQK_BYTES` more per internal token-head (3076, tape 2308)."""
     R_b = BT * -(-NC // passes)
     unit_w, unit_p = R * H, R_b * H
@@ -1806,8 +1824,8 @@ def _lean_slots(
         [("w", "B16", 0, (2, 5))],
         [("beta_int", "V32", 0, (1, 7))],
     ]
-    l2n_on = l2n != "off"
-    if l2n_on:
+    whole_daqk = _lean_whole_daqk(H, NSEG, l2n)
+    if whole_daqk:
         whole.append([("dAqk", "A32", 0, (4, 7))])
     if tape:
         whole[2].append(("v_new_scratch", "B16", 0, (1, 1)))
@@ -1820,8 +1838,8 @@ def _lean_slots(
     overflow: list[Occupant] = []
     over_used = 0
     for name, kind, _sub, life in _PASS_OCCUPANTS:
-        if l2n_on and name == "dAqk":
-            continue  # whole-sequence in the l2n modes (above)
+        if whole_daqk and name == "dAqk":
+            continue  # whole-sequence where dav writes it (above)
         nbytes = _kind_bytes(kind, R, H, NC, NSEG, R_b)[0]
         for host in ("qg", "w"):
             if used[host] + nbytes <= capacity[host]:
@@ -2582,8 +2600,8 @@ def memory_report(
     ``sm_count`` and ``arch`` (:func:`_arch_sms`: the current device's
     when ``None``) select the segmented route's segment count.  ``arena`` (:class:`CakeKDANondetArena`) adds the configured
     arenas (``arena_bwd_configured`` / ``arena_fwd_configured``; the default's stays ``arena_bwd``), the floor of
-    the lean layouts (``arena_floor``: 2820 B per internal token-head, 3076 in an in-kernel Q/K L2 norm mode, plus
-    three state blocks) and recomputes the
+    the lean layouts (``arena_floor``: 2820 B per internal token-head, 3076 in an in-kernel Q/K L2 norm mode and on
+    the short-pack serial band's packs, :func:`_lean_whole_daqk`, plus three state blocks) and recomputes the
     totals with the configured backward arena (the replay total keeps the default's: a lean workspace serves no
     replay).  A batched option reports the bound of every group (``arena_bwd_bound_batched``) and, with
     ``doc_lengths``, its exact groups (``batches`` as ``(d0, d1, S, N)``), ``largest_batch_rows``,
@@ -2592,7 +2610,7 @@ def memory_report(
     run of them, at most three per segment) and
     ``arena_floor_batched`` (one document per group under the lean four-pass layouts: ``2820 * R_min * H + 3 * P *
     H * 64 KiB``, ``R_min`` the internal rows of the longest document; 2052 for the tape forms; 256 more in an
-    in-kernel Q/K L2 norm mode).
+    in-kernel Q/K L2 norm mode and on the short-pack serial band's packs).
     ``handoff_bytes`` is one checkpoint hand-off record of the problem (:func:`_handoff_bytes`; reported for every
     ``save_mode``, used by light calls only): the bytes a recompute under ``torch.utils.checkpoint`` adds until its
     backward takes the record (a tape record); ``handoff_bytes_rows`` one row record (``None`` where the problem's
@@ -2676,7 +2694,7 @@ def memory_report(
         )
         arena_fwd_conf = arena_fwd
     block = num_segments * H * D * D * 4
-    per_th = (2052 if tape else 2820) + (_L2N_LEAN_DAQK_BYTES if l2n != "off" else 0)
+    per_th = (2052 if tape else 2820) + (_L2N_LEAN_DAQK_BYTES if _lean_whole_daqk(H, num_segments, l2n) else 0)
     arena_floor = per_th * rows * H + 3 * block
     # the batched option: the bound of every group, and with doc_lengths the exact groups, their scratch and the floor
     bound = batches = largest = scratch = floor_batched = None
@@ -4752,8 +4770,9 @@ def _tail_passes(
     """Steps 6-8 of the backward (the fused gradient, GLM intra and, where it launches, the gate epilogue; never
     ``param_finalize``, which runs once per call) once per tail range
     (:func:`_tail_ranges`) of a lean workspace with ``tail_passes > 1`` (a group's view: its own).  Per range: the
-    whole-sequence arena buffers (``gk``, ``v_new``, ``dv2``, ``beta_int``, the ``h`` / ``dh`` tapes; in an in-kernel
-    Q/K L2 norm mode ``dAqk`` too) as leading-axis
+    whole-sequence arena buffers (``gk``, ``v_new``, ``dv2``, ``beta_int``, the ``h`` / ``dh`` tapes; where ``dav``
+    wrote the whole ``dAqk``, an in-kernel Q/K L2 norm mode and the short-pack serial band's packs
+    (:func:`_lean_whole_daqk`), ``dAqk`` too) as leading-axis
     views offset by the range's first chunk, the chunk tables as the range's slices, ``seq_chunk_start`` as the
     one-entry count of the range's real chunks (``num_seqs = 0`` makes the fused gradient read that entry as its item
     bound), the lean layout's per-pass buffers as they are (sized for one range) and the token tensors whole (every
@@ -4795,8 +4814,9 @@ def _tail_passes(
             "num_seqs": 0,
             "num_chunks_pad": length,
         }
-        if p.l2n != "off":
-            # an in-kernel Q/K L2 norm mode: dav wrote the whole dAqk (the lean layout holds it whole, _lean_slots)
+        if _lean_whole_daqk(p.H, p.NSEG, p.l2n):
+            # an in-kernel Q/K L2 norm mode or a short-pack serial band pack: dav wrote the whole dAqk (the lean
+            # layout holds it whole, _lean_slots)
             pass_values["dAqk"] = values["dAqk"][rows:]
         if "dA_part" in values:
             # raw gate mode: the per-chunk parameter partials (indexed by chunk) offset by the range's first chunk,
