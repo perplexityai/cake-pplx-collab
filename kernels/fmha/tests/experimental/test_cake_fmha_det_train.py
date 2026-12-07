@@ -333,14 +333,14 @@ def test_registry_records_are_well_formed() -> None:
 
 @pytest.mark.cpu_only
 def test_routing_table_names_three_records_per_variant() -> None:
-    """``RECORD_OF`` holds the six variants of the non-deterministic package without its split variants, then the
-    delayed release form of each 1-CTA variant, then the turn-scout form of each causal 1-CTA variant in both release
-    forms, then the five planes variants; a 2-CTA main stage of the pair route goes with the pair-row postprocess and
-    no other; a scout variant names the records of the variant without the scout, its main record's ``_scout`` build
-    in place of the main record; a planes variant names the planes preprocess, the planes main kernel of its
-    ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host sequence runs its
-    variant's records; no variant names a one-launch record; every record no variant names is a one-launch record, an
-    FP32 dK / dV build of ``DKV_F32_OF`` or the one-key-block main record."""
+    """``RECORD_OF`` holds the six variants of the non-deterministic package without its split and longest-first
+    variants, then the delayed release form of each 1-CTA variant, then the turn-scout form of each causal 1-CTA
+    variant in both release forms, then the five planes variants; a 2-CTA main stage of the pair route goes with the
+    pair-row postprocess and no other; a scout variant names the records of the variant without the scout, its main
+    record's ``_scout`` build in place of the main record; a planes variant names the planes preprocess, the planes
+    main kernel of its ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host
+    sequence runs its variant's records; no variant names a one-launch record; every record no variant names is a
+    one-launch record, an FP32 dK / dV build of ``DKV_F32_OF`` or the one-key-block main record."""
     assert list(cake_jit.RECORD_OF) == [*VARIANTS, *DELAYED_VARIANTS, *SCOUT_VARIANTS, *PLANES_VARIANTS]
     assert cake_jit.DELAYED == {(D, causal) for D, causal, _, _ in DELAYED_VARIANTS}
     assert cake_jit.SCOUTED == {key[:-1] for key in SCOUT_VARIANTS}
