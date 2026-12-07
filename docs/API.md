@@ -7,18 +7,18 @@ This page covers the public modules of all 24 kernel families. The content comes
 | Pattern | Example | Meaning |
 |---|---|---|
 | `cake_pplx.cake_<op>_<mode>_train` | `cake_pplx.cake_kda_det_train` | Single-rank module |
-| `cake_pplx.cake_<op>_<mode>_train_kcp` | `cake_pplx.cake_kda_det_train_kcp` | Context-parallel (KCP) module. Exists for kda, gdn, causal_conv1d and fmha. |
+| `cake_pplx.cake_<op>_<mode>_train_kcp` | `cake_pplx.cake_kda_det_train_kcp` | Context-parallel (KCP) module. Exists for kda, gdn, causal_conv1d, fmha and dsa_sparse_attention. |
 | `cake_<op>_<mode>[_kcp]` | `cake_kda_det`, `cake_kda_det_kcp` | Autograd entry point |
 | `cake_<op>_<mode>_train_<step>` | `cake_kda_det_train_forward` | Explicit (non-autograd) step or helper |
 
-`<mode>` is `det` or `nondet`. The module name alone selects the mode. No entry point takes a `deterministic` keyword, and passing one raises `TypeError`. Some families do not follow these patterns: mhc's autograd entries are `cake_mhc_<mode>_train_prepare` / `_finish`, gated_act_mxfp8, act_qdq, dense_gemm and dsa_indexer have no autograd entry, fmha's single-rank modules have only a backward step (`cake_fmha_<mode>_train_backward`) and its KCP autograd entries have two parts, `cake_fmha_<mode>_train_kcp_start` (it starts the all-gathers) and `cake_fmha_<mode>_kcp`, and engram_lookup has only a forward step (`cake_engram_lookup_det_train_forward`) and a helper that splits a packed table (`cake_engram_lookup_det_train_split_packed`). mok has no autograd entry: its entries are `prepare_mok_bf16` (an adapter with forward, recompute and backward methods), `create_mok_bf16_workspace` and `quantize_mok_mxfp8_weights`; its backend package is `cake_mok_bf16`. gated_kv_compression has a second autograd entry, `cake_gated_kv_compression_det_cz`, for one `[T, 1024]` input. Each family section notes these exceptions.
+`<mode>` is `det` or `nondet`. The module name alone selects the mode. No entry point takes a `deterministic` keyword, and passing one raises `TypeError`. Some families do not follow these patterns: mhc's autograd entries are `cake_mhc_<mode>_train_prepare` / `_finish`, gated_act_mxfp8, act_qdq, dense_gemm and dsa_indexer have no autograd entry, fmha's single-rank modules have only a backward step (`cake_fmha_<mode>_train_backward`) and its KCP autograd entries have two parts, `cake_fmha_<mode>_train_kcp_start` (it starts the all-gathers) and `cake_fmha_<mode>_kcp`, and engram_lookup has only a forward step (`cake_engram_lookup_det_train_forward`) and a helper that splits a packed table (`cake_engram_lookup_det_train_split_packed`). mok has no autograd entry: its entries are `prepare_mok_bf16` (an adapter with forward, recompute and backward methods), `create_mok_bf16_workspace` and `quantize_mok_mxfp8_weights`; its backend package is `cake_mok_bf16`. gated_kv_compression has a second autograd entry, `cake_gated_kv_compression_det_cz`, for one `[T, 1024]` input. dsa_sparse_attention's KCP autograd form has two entries per call: `cake_dsa_sparse_attention_<mode>_train_kcp_start` (it starts the key-row all-gather) and `cake_dsa_sparse_attention_<mode>_kcp` (the attention). Each family section notes these exceptions.
 
 The facades load their backends (`cake_pplx._backends.*`, which are private) lazily, on the first call or attribute access. Kernels compile with `nvcc` on first use unless a prebuilt library exists. The JIT environment variables are listed in the [README](../README.md#jit-build-and-cache), and this page lists only variables that are specific to a family.
 
 ## det and nondet
 
 - **det:** reductions run in a fixed order, so the same inputs, hardware and plan give bitwise identical outputs and gradients. Some families add conditions, such as the same token count, the same SM count or the same topology.
-- **nondet:** these modules may use orders that det does not allow, for example atomics or arrival-order partial sums. Results stay within det's accuracy budgets but can differ from det in the last bits. gdn promises neither: see its row below (its tests record each output's error against an FP64 reference beside the BF16 naive implementation's). Several nondet modules still run in a fixed order today. Neither mode ever falls back to the other. fmha has no det module; its accuracy reference is an FP64 oracle beside the same math in BF16. moe_grouped_gemm has no accuracy budget; its tests judge both modules against a naive BF16 implementation, with an FP64 oracle.
+- **nondet:** these modules may use orders that det does not allow, for example atomics or arrival-order partial sums. Results stay within det's accuracy budgets but can differ from det in the last bits. gdn promises neither: see its row below (its tests record each output's error against an FP64 reference beside the BF16 naive implementation's). Several nondet modules still run in a fixed order today. Neither mode ever falls back to the other. fmha's accuracy reference for both modules is an FP64 oracle beside the same math in BF16; its nondet module is not compared bitwise with det. moe_grouped_gemm has no accuracy budget; its tests judge both modules against a naive BF16 implementation, with an FP64 oracle.
 
 | Family | nondet compared with det | nondet under `torch.use_deterministic_algorithms(True)` |
 |---|---|---|
@@ -1523,6 +1523,7 @@ indices, scores = cake_dsa_indexer_det_train_topk(
 - **Rope form:** `O = softmax(softmax_scale * (q_rope . k_rope^T + q_latent . kv_latent^T)) . kv_latent`, over the keys that each row's indices select (K = V = latent).
 - **NoPE form:** `O = softmax(softmax_scale * q . kv^T) . kv`.
 - **NoPE form with a sink** (every NoPE entry of both modules, flat and varlen; `sm_100a`, `sm_103a`, `sm_107a`): `lse = log(sum_j exp(s_j) + exp(sink[h]))` and `O = sum_j exp(s_j - lse) . kv_j`, with `s_j = softmax_scale * q . kv_j`. The sink is not scaled and has no value term.
+- The KCP modules (rope form only, since 0.14.0) split one sequence over a `torch.distributed` group. Each call all-gathers the key rows, runs the same-mode single-rank kernels over them and reduces the FP32 dK / dV partials across the ranks.
 
 The autograd entries run the forward eagerly and the backward through autograd; the `*_train*_forward` / `*_train*_backward` step entries run them as two explicit calls without autograd. The backward recomputes scores from the BF16 inputs and returns `dq` plus `dkv`, or adds `dkv` into a caller's `dkv_acc`.
 
@@ -1596,7 +1597,7 @@ The autograd entries run the forward eagerly and the backward through autograd; 
 
 ### `cake_pplx.cake_dsa_sparse_attention_det_train`
 
-Every output (`out`, `lse`, `dq`, `dkv` / `dkv_acc` rows) repeats bit for bit for the same inputs, architecture and package version. `dK`/`dV` contributions are summed as integers on a power-of-two grid per destination row. The result therefore does not depend on SM count, grid, CUDA graph vs eager, checkpoint recompute, repeated `dkv_dst_map` rows or token order. Bits are not promised across versions or architectures, or against nondet. No alert. There is no KCP module. Source: [`kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_det_train.py`](../kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_det_train.py).
+Every output (`out`, `lse`, `dq`, `dkv` / `dkv_acc` rows) repeats bit for bit for the same inputs, architecture and package version. `dK`/`dV` contributions are summed as integers on a power-of-two grid per destination row. The result therefore does not depend on SM count, grid, CUDA graph vs eager, checkpoint recompute, repeated `dkv_dst_map` rows or token order. Bits are not promised across versions or architectures, or against nondet. No alert. KCP: `cake_pplx.cake_dsa_sparse_attention_det_train_kcp` (below). Source: [`kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_det_train.py`](../kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_det_train.py).
 
 | Name | Signature | Inputs | Returns / notes |
 |---|---|---|---|
@@ -1619,7 +1620,7 @@ Other public names:
 
 ### `cake_pplx.cake_dsa_sparse_attention_nondet_train`
 
-The backward adds `dK`/`dV` into FP32 accumulators with unordered atomics, and no output is promised to repeat bit for bit. Under deterministic algorithms, the forward runs and the backward raises `RuntimeError` before its first backward kernel (`UserWarning` and run with `warn_only=True`). There is no KCP module. Source: [`kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_nondet_train.py`](../kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_nondet_train.py).
+The backward adds `dK`/`dV` into FP32 accumulators with unordered atomics, and no output is promised to repeat bit for bit. Under deterministic algorithms, the forward runs and the backward raises `RuntimeError` before its first backward kernel (`UserWarning` and run with `warn_only=True`). KCP: `cake_pplx.cake_dsa_sparse_attention_nondet_train_kcp` (below). Source: [`kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_nondet_train.py`](../kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_nondet_train.py).
 
 **`with_o_lo`** (`bool`, keyword-only, default `True`; every nondet entry, not det). With `True` the forward also writes `o_lo`, the BF16 rounding residual of `out`, and the backward forms `delta = rowsum(dout * (out + o_lo))` in FP32. This keeps the gradients accurate on peaked rows (rows whose softmax puts almost all weight on one key). With `False` the forward neither computes nor stores `o_lo` (`H` KiB less written and saved per query token: 64 KiB at 64 heads; above 64 heads on the two-window bridge also no `fwd_o_lo` window scratch, 64 KiB per token of workspace, and no `o_lo` window copies), and the backward forms `delta = rowsum(dout * out)` from the BF16 `out`, the form cuDNN's DSA backward uses; on peaked rows the gradient error grows to that class. `out` and `lse` have the same accuracy in both modes. With a sink, `dsink` follows that `delta`: the sink tests bound each head's `dsink` error by `5e-3 * max |dsink_ref|`, and `with_o_lo=False`, which derives `delta` from the BF16 `out`, by 1.5 times that (`7.5e-3 * max |dsink_ref|`); every other bound and the naive BF16 tier are the same in both modes. Any value other than a `bool` raises `ValueError`; no environment variable sets it. The step forwards return `None` in the `o_lo` slot with `False`, and the step backwards take `o_lo=None` with the same `with_o_lo=False`: `o_lo` is `None` exactly when `with_o_lo` is `False`, and a mismatch raises `ValueError` before any plan or launch (a default call with no query rows accepts `o_lo=None`).
 
@@ -1640,6 +1641,62 @@ Other public names:
 
 - `CakeDSASparseAttentionNondetFunction`, `CakeDSASparseAttentionNondetNopeFunction`, `CakeDSASparseAttentionNondetNopeVarlenFunction`.
 - `DKV_DIRECT_ENV`, `CHECK_DST_MAP_ENV`, `BINDING_CACHE_CAPACITY_ENV`.
+
+### `cake_pplx.cake_dsa_sparse_attention_det_train_kcp`
+
+Det + KCP, rope form. One sequence of `S = W * T` tokens is split over a `torch.distributed` group of `W` ranks, `T` tokens per rank. Each call all-gathers the BF16 key rows, runs `cake_pplx.cake_dsa_sparse_attention_det_train`'s kernels over them and reduces the FP32 dK / dV partials with an all-to-all and one fixed-order FP32 sum on the receiver (no NCCL sum). Every output (`out`, `lse`, `dq_latent`, `dq_rope`, dK / dV) repeats bit for bit for the same inputs, `W`, layout, architecture, package version and PyTorch build, whatever the schedule (autograd or explicit), `overlap`, `kv_backward`, `dkv_direct` or an activation-checkpoint recompute. No output is promised to equal the single-rank module's bits, nor to match across `W` or layouts. Nothing raises or warns under `torch.use_deterministic_algorithms(True)`. The facade validates nothing and forwards every argument. Source: [`kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_det_train_kcp.py`](../kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_det_train_kcp.py).
+
+Shard contract (both KCP modules):
+
+- `kv_rows`: this rank's packed key rows, BF16 or FP32 `[T, 576]` (latent `0:512`, rope `512:576`). FP32 rows are cast to a BF16 send buffer; their gradient stays FP32.
+- `q_latent` BF16 `[T, H, 512]`, `q_rope` BF16 `[T, H, 64]`: this rank's queries, with the single-rank module's head counts and layouts.
+- `indices`: int32 `[T, topk]` global positions `0 .. S - 1`; `-1` is an empty slot. `topk_length`: optional int32 `[T]`.
+- `index_k` (optional): BF16 `[T, index_key_dim]` indexer keys, gathered first; no gradient.
+- `layout="contiguous"`: rank `r` holds positions `[r T, (r + 1) T)`. The kernels see the gathered rows `[0, (r + 1) T)`, so a later position is an empty slot. `layout="zigzag"` (`T` even): `2 W` chunks of `T / 2` positions, and rank `r` holds chunk `r`, then chunk `2 W - 1 - r`. The kernels see all `S` rows, and the indices alone define the key set; the engine maps them to rank-major rows with one int32 gather.
+
+| Name | Signature | Inputs | Returns / notes |
+|---|---|---|---|
+| `cake_dsa_sparse_attention_det_train_kcp_build_context` | `(group, rank, device, *, tokens_per_rank, layout, index_key_dim=0, kv_backward="keep", dkv_reduce="all_to_all", overlap=True, debug_sequence=False, debug_order=False, _kcp_test_ops=None)` | An initialized group (`None`: the default group); `rank` must equal `dist.get_rank(group)`; `layout` `'contiguous'` or `'zigzag'` (required); `kv_backward` `'keep'` or `'regather'`; `dkv_reduce` `'all_to_all'` only (`'reduce_scatter'` raises `ValueError`) | Returns a `CakeDSASparseAttentionDetKcpContext`. Every argument is checked before any collective. Reusable across layers and calls with the same `T` and layout. `W * T` is at most 3,728,270 rows. `debug_sequence=True` compares every collective across the ranks first (one host sync each; tests only). |
+| `cake_dsa_sparse_attention_det_train_kcp_local_positions` | `(ctx)` | | int64 `[T]` global positions of this rank's tokens. |
+| `cake_dsa_sparse_attention_det_train_kcp_start` | `(kv_rows, ctx, *, index_k=None)` | Shard | Autograd. Issues the indexer-key and key-row all-gathers (`async_op=True`) and returns a `CakeDSASparseAttentionDetKcpHandle` for one attention call. Call it after the key path and before the query path. `handle.index_keys(*, wait_all=True)` returns the gathered indexer keys BF16 `[S, index_key_dim]` in position order. |
+| `cake_dsa_sparse_attention_det_kcp` | `(q_latent, q_rope, kv, indices, *, topk_length=None, softmax_scale=None, return_lse=False, key_passes=None, dkv_direct=None, overlap_with=())` | `kv` is the start's handle | Autograd. Returns BF16 `out [T, H, 512]`, or `(out, lse)` with `return_lse=True` (`lse` FP32 `[T, H]`, not differentiable). Its backward runs the single-rank backward and issues the dK / dV reduction; the start's backward waits it, so every node created after the start runs under it. Warns when `q_latent`, `q_rope` or an `overlap_with` tensor was created before the start. `dkv_direct` is accepted and has no effect. |
+| `cake_dsa_sparse_attention_det_train_kcp_gather_start` | `(kv_rows, ctx, *, index_k=None)` | Shard | Explicit form of the start (no autograd). Returns a handle for `..._train_kcp_forward`. |
+| `cake_dsa_sparse_attention_det_train_kcp_forward` | `(q_latent, q_rope, handle, indices, *, topk_length=None, softmax_scale=None)` | | Returns `(out, lse, saved)`. Waits the gathers on the current stream. |
+| `cake_dsa_sparse_attention_det_train_kcp_backward_start` | `(dout, saved, *, key_passes=None, dkv_direct=None)` | `dout` BF16 `[T, H, 512]` | Returns `(dq_latent, dq_rope, pending)` and issues the reduction. `saved` is released. |
+| `cake_dsa_sparse_attention_det_train_kcp_backward_finish` | `(pending)` | On the issuing stream | Waits the reduction and returns this rank's FP32 dK / dV rows `[T, 576]`. |
+| `cake_dsa_sparse_attention_det_train_kcp_workspace_bytes` | `(ctx, *, topk=0, kv_dtype=None)` | | Bytes per engine buffer on this rank and the forward / backward peaks (not the single-rank kernels' own workspace). |
+| `cake_dsa_sparse_attention_det_train_kcp_comm_bytes` | `(ctx)` | | Bytes sent and received per collective of one call, and `"total"`. |
+
+Other public names: `CakeDSASparseAttentionDetKcp{Context,Function,Handle,Pending,Saved,StartFunction}`, loaded lazily. `ctx.order_records()` returns, with `debug_order=True`, the query-path backward nodes of each call that ran after its reduction wait.
+
+### `cake_pplx.cake_dsa_sparse_attention_nondet_train_kcp`
+
+Nondet + KCP, rope form. The shard contract, layouts, schedule and entries are det KCP's, with the nondet single-rank kernels and two reduction modes. `dkv_reduce='reduce_scatter'` (the default) sums the FP32 partials with an NCCL reduce-scatter over a zeroed `[S, 576]` FP32 accumulator; `'all_to_all'` moves `[visible_rows, 576]` FP32 partials and sums them on the receiver. No output is promised to repeat bit for bit. Under `torch.use_deterministic_algorithms(True)` the forward runs and the backward raises the single-rank backward's alert before its first backward kernel. `with_o_lo` (default `True`) is the single-rank module's option. Source: [`kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_nondet_train_kcp.py`](../kernels/dsa_sparse_attention/cake_pplx/cake_dsa_sparse_attention_nondet_train_kcp.py).
+
+| Name | Signature | Inputs | Returns / notes |
+|---|---|---|---|
+| `cake_dsa_sparse_attention_nondet_train_kcp_build_context` | `(group, rank, device, *, tokens_per_rank, layout, index_key_dim=0, kv_backward="keep", dkv_reduce="reduce_scatter", overlap=True, debug_sequence=False, debug_order=False, _kcp_test_ops=None)` | As det; `dkv_reduce` `'reduce_scatter'` or `'all_to_all'` | Returns a `CakeDSASparseAttentionNondetKcpContext`. `W * T` is at most `2**31 - 2`. |
+| `cake_dsa_sparse_attention_nondet_train_kcp_local_positions` | `(ctx)` | | As det. |
+| `cake_dsa_sparse_attention_nondet_train_kcp_start` | `(kv_rows, ctx, *, index_k=None)` | As det | Returns a `CakeDSASparseAttentionNondetKcpHandle`. |
+| `cake_dsa_sparse_attention_nondet_kcp` | `(q_latent, q_rope, kv, indices, *, topk_length=None, softmax_scale=None, return_lse=False, with_o_lo=True, key_passes=None, dkv_direct=None, overlap_with=())` | As det | As det. `dkv_direct` is the single-rank backward's option (`None`: the architecture's rule; the `CAKE_PPLX_DSA_DKV_DIRECT` variable is not read). |
+| `cake_dsa_sparse_attention_nondet_train_kcp_gather_start` | `(kv_rows, ctx, *, index_k=None)` | As det | As det. |
+| `cake_dsa_sparse_attention_nondet_train_kcp_forward` | `(q_latent, q_rope, handle, indices, *, topk_length=None, softmax_scale=None, with_o_lo=True)` | As det | Returns `(out, lse, saved)`. |
+| `cake_dsa_sparse_attention_nondet_train_kcp_backward_start` | `(dout, saved, *, key_passes=None, dkv_direct=None)` | As det | Returns `(dq_latent, dq_rope, pending)`. |
+| `cake_dsa_sparse_attention_nondet_train_kcp_backward_finish` | `(pending)` | As det | FP32 `[T, 576]`. |
+| `cake_dsa_sparse_attention_nondet_train_kcp_workspace_bytes` | `(ctx, *, topk=0, kv_dtype=None)` | | As det; with `'reduce_scatter'` the accumulator is `S * 2304` bytes on every rank. |
+| `cake_dsa_sparse_attention_nondet_train_kcp_comm_bytes` | `(ctx)` | | As det. |
+
+Other public names: `CakeDSASparseAttentionNondetKcp{Context,Function,Handle,Pending,Saved,StartFunction}`.
+
+**KCP ordering, checkpointing and limits (both KCP modules).**
+
+- Ordering rests on the autograd engine running the most recently created ready node first: this is engine behavior, not a documented PyTorch promise. The explicit form gives the order by construction. `debug_order=True` records it.
+- All compute runs on the current stream, and every wait is a stream wait. The attention, `index_keys()` and `..._backward_finish` must run on the stream of their start or issue (`ValueError` otherwise).
+- Every rank must issue the same calls in the same order, with the same `requires_grad` of `kv_rows`. A handle serves one attention call.
+- Non-reentrant `torch.utils.checkpoint` is supported over a region that holds both the start and the attention (the recompute gathers again); a region that holds the attention without its start raises `RuntimeError` at the recompute, and a region that holds the start without its attention gathers again at the recompute with no consumer (wasted traffic, matched on every rank). Use `kv_backward='keep'` in checkpointed regions.
+- A partial backward that skips `kv_rows` (for example `torch.autograd.grad` with only query inputs) issues no reduction.
+- Not supported: CUDA-graph capture (`NotImplementedError`), double backward, gradients through `lse`, the NoPE and varlen forms, unequal tokens per rank. The start, attention and explicit-half entries (the ones that issue or wait collectives) are wrapped in `torch.compiler.disable`; `build_context`, `local_positions` and the byte queries are not.
+- The KCP modules read no environment variable. Their backend packages are Python only and need the single-rank sibling package of the same mode.
 
 **Options and environment.**
 
