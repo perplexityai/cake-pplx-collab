@@ -144,7 +144,7 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
         bound = nblocks;
     }
     int rest = nblocks - bound;
-    unsigned int wbits[4];
+    alignas(8) unsigned int wbits[4];
     {
         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(w + col + 0);
         wbits[0 + 0] = _uv4_0.x;
@@ -174,7 +174,7 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
             asm volatile("prefetch.global.L2 [%0];" :: "l"((uint64_t)(z + ((long long)pq * z_tok + (long long)ph * z_head + (long long)col))));
         }
     }
-    float acc_r[8];
+    alignas(8) float acc_r[8];
     acc_r[0] = 0.0f;
     acc_r[1] = 0.0f;
     acc_r[2] = 0.0f;
@@ -278,9 +278,9 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
             long long goff = (long long)tq * dy_tok + (long long)th * dy_head + (long long)col;
             long long xoff = (long long)tq * x_tok + (long long)th * x_head + (long long)col;
             long long zoff = (long long)tq * z_tok + (long long)th * z_head + (long long)col;
-            float gr[8];
-            float xr[8];
-            float zr[8];
+            alignas(8) float gr[8];
+            alignas(8) float xr[8];
+            alignas(8) float zr[8];
             {
                 const uint4* _vptr_4 = reinterpret_cast<const uint4*>(dy + goff + 0);
                 uint4 _vld_4[1];
@@ -324,7 +324,14 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 }
             }
             float total = 0.0f;
-#if __CUDA_ARCH__ == 1030
+#if __CUDA_ARCH__ == 1000
+            float2 dx2_acc = make_float2(0.0f, 0.0f);
+            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[0], xr[1]), make_float2(xr[0], xr[1]), dx2_acc);
+            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[2], xr[3]), make_float2(xr[2], xr[3]), dx2_acc);
+            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[4], xr[5]), make_float2(xr[4], xr[5]), dx2_acc);
+            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[6], xr[7]), make_float2(xr[6], xr[7]), dx2_acc);
+            total = dx2_acc.x + dx2_acc.y;
+#elif __CUDA_ARCH__ == 1030
             float2 dx2_lo = make_float2(0.0f, 0.0f);
             float2 dx2_hi = make_float2(0.0f, 0.0f);
             dx2_lo = fma_f32x2_rn_noftz(make_float2(xr[0], xr[1]), make_float2(xr[0], xr[1]), dx2_lo);
@@ -333,12 +340,14 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
             dx2_hi = fma_f32x2_rn_noftz(make_float2(xr[6], xr[7]), make_float2(xr[6], xr[7]), dx2_hi);
             total = dx2_lo.x + dx2_lo.y + (dx2_hi.x + dx2_hi.y);
 #else
-            float2 dx2_acc = make_float2(0.0f, 0.0f);
-            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[0], xr[1]), make_float2(xr[0], xr[1]), dx2_acc);
-            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[2], xr[3]), make_float2(xr[2], xr[3]), dx2_acc);
-            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[4], xr[5]), make_float2(xr[4], xr[5]), dx2_acc);
-            dx2_acc = fma_f32x2_rn_noftz(make_float2(xr[6], xr[7]), make_float2(xr[6], xr[7]), dx2_acc);
-            total = dx2_acc.x + dx2_acc.y;
+            total = __fmaf_rn(xr[0], xr[0], total);
+            total = __fmaf_rn(xr[1], xr[1], total);
+            total = __fmaf_rn(xr[2], xr[2], total);
+            total = __fmaf_rn(xr[3], xr[3], total);
+            total = __fmaf_rn(xr[4], xr[4], total);
+            total = __fmaf_rn(xr[5], xr[5], total);
+            total = __fmaf_rn(xr[6], xr[6], total);
+            total = __fmaf_rn(xr[7], xr[7], total);
 #endif
             float _shfl_xor_sync_7 = __shfl_xor_sync(0xFFFFFFFF, total, 1);
             total = total + _shfl_xor_sync_7;
@@ -352,8 +361,8 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
             asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(rstd) : "f"(total * 0.0078125f + eps));
             float dot = 0.0f;
             int fast = 1;
-            float wk[2];
-            unsigned int packed_dz[4];
+            alignas(8) float wk[2];
+            alignas(8) unsigned int packed_dz[4];
             if (fast != 0) {
                 float2 rstd2 = make_float2(rstd, rstd);
                 float2 z2_0 = make_float2(zr[0], zr[1]);
@@ -576,6 +585,17 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 }
                 gr[6] = dn2_3.x;
                 gr[7] = dn2_3.y;
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(gr[0], xr[0], dot);
+                dot = __fmaf_rn(gr[1], xr[1], dot);
+                dot = __fmaf_rn(gr[2], xr[2], dot);
+                dot = __fmaf_rn(gr[3], xr[3], dot);
+                dot = __fmaf_rn(gr[4], xr[4], dot);
+                dot = __fmaf_rn(gr[5], xr[5], dot);
+                dot = __fmaf_rn(gr[6], xr[6], dot);
+                dot = __fmaf_rn(gr[7], xr[7], dot);
+#endif
             } else {
                 #pragma unroll
                 for (int _pair = 0; _pair < 1; _pair++) {
@@ -595,6 +615,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_0 = gr[0] * gate_0;
                 float dzj_0 = gr[0] * (nj_0 * wk[0]) * sig_0 * __fmaf_rn(zr[0], 1.0f - sig_0, 1.0f);
                 float dnj_0 = aj_0 * wk[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_0, xr[0], dot);
+#endif
                 acc_r[0] = ((row < rows) ? __fmaf_rn(aj_0, nj_0, acc_r[0]) : acc_r[0]);
                 zr[0] = dzj_0;
                 gr[0] = dnj_0;
@@ -606,6 +630,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_1 = gr[1] * gate_1;
                 float dzj_1 = gr[1] * (nj_1 * wk[1]) * sig_1 * __fmaf_rn(zr[1], 1.0f - sig_1, 1.0f);
                 float dnj_1 = aj_1 * wk[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_1, xr[1], dot);
+#endif
                 acc_r[1] = ((row < rows) ? __fmaf_rn(aj_1, nj_1, acc_r[1]) : acc_r[1]);
                 zr[1] = dzj_1;
                 gr[1] = dnj_1;
@@ -632,6 +660,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_2 = gr[2] * gate_2;
                 float dzj_2 = gr[2] * (nj_2 * wk[0]) * sig_2 * __fmaf_rn(zr[2], 1.0f - sig_2, 1.0f);
                 float dnj_2 = aj_2 * wk[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_2, xr[2], dot);
+#endif
                 acc_r[2] = ((row < rows) ? __fmaf_rn(aj_2, nj_2, acc_r[2]) : acc_r[2]);
                 zr[2] = dzj_2;
                 gr[2] = dnj_2;
@@ -643,6 +675,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_3 = gr[3] * gate_3;
                 float dzj_3 = gr[3] * (nj_3 * wk[1]) * sig_3 * __fmaf_rn(zr[3], 1.0f - sig_3, 1.0f);
                 float dnj_3 = aj_3 * wk[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_3, xr[3], dot);
+#endif
                 acc_r[3] = ((row < rows) ? __fmaf_rn(aj_3, nj_3, acc_r[3]) : acc_r[3]);
                 zr[3] = dzj_3;
                 gr[3] = dnj_3;
@@ -669,6 +705,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_4 = gr[4] * gate_4;
                 float dzj_4 = gr[4] * (nj_4 * wk[0]) * sig_4 * __fmaf_rn(zr[4], 1.0f - sig_4, 1.0f);
                 float dnj_4 = aj_4 * wk[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_4, xr[4], dot);
+#endif
                 acc_r[4] = ((row < rows) ? __fmaf_rn(aj_4, nj_4, acc_r[4]) : acc_r[4]);
                 zr[4] = dzj_4;
                 gr[4] = dnj_4;
@@ -680,6 +720,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_5 = gr[5] * gate_5;
                 float dzj_5 = gr[5] * (nj_5 * wk[1]) * sig_5 * __fmaf_rn(zr[5], 1.0f - sig_5, 1.0f);
                 float dnj_5 = aj_5 * wk[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_5, xr[5], dot);
+#endif
                 acc_r[5] = ((row < rows) ? __fmaf_rn(aj_5, nj_5, acc_r[5]) : acc_r[5]);
                 zr[5] = dzj_5;
                 gr[5] = dnj_5;
@@ -706,6 +750,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_6 = gr[6] * gate_6;
                 float dzj_6 = gr[6] * (nj_6 * wk[0]) * sig_6 * __fmaf_rn(zr[6], 1.0f - sig_6, 1.0f);
                 float dnj_6 = aj_6 * wk[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_6, xr[6], dot);
+#endif
                 acc_r[6] = ((row < rows) ? __fmaf_rn(aj_6, nj_6, acc_r[6]) : acc_r[6]);
                 zr[6] = dzj_6;
                 gr[6] = dnj_6;
@@ -717,6 +765,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float aj_7 = gr[7] * gate_7;
                 float dzj_7 = gr[7] * (nj_7 * wk[1]) * sig_7 * __fmaf_rn(zr[7], 1.0f - sig_7, 1.0f);
                 float dnj_7 = aj_7 * wk[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                dot = __fmaf_rn(dnj_7, xr[7], dot);
+#endif
                 acc_r[7] = ((row < rows) ? __fmaf_rn(aj_7, nj_7, acc_r[7]) : acc_r[7]);
                 zr[7] = dzj_7;
                 gr[7] = dnj_7;
@@ -726,7 +778,14 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     packed_dz[_lp + 3] = *(uint32_t*)&_bf2;
                 }
             }
-#if __CUDA_ARCH__ == 1030
+#if __CUDA_ARCH__ == 1000
+            float2 dx2_acc_0 = make_float2(0.0f, 0.0f);
+            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[0], gr[1]), make_float2(xr[0], xr[1]), dx2_acc_0);
+            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[2], gr[3]), make_float2(xr[2], xr[3]), dx2_acc_0);
+            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[4], gr[5]), make_float2(xr[4], xr[5]), dx2_acc_0);
+            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[6], gr[7]), make_float2(xr[6], xr[7]), dx2_acc_0);
+            dot = dx2_acc_0.x + dx2_acc_0.y;
+#elif __CUDA_ARCH__ == 1030
             float2 dx2_lo_0 = make_float2(0.0f, 0.0f);
             float2 dx2_hi_0 = make_float2(0.0f, 0.0f);
             dx2_lo_0 = fma_f32x2_rn_noftz(make_float2(gr[0], gr[1]), make_float2(xr[0], xr[1]), dx2_lo_0);
@@ -734,13 +793,6 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
             dx2_lo_0 = fma_f32x2_rn_noftz(make_float2(gr[4], gr[5]), make_float2(xr[4], xr[5]), dx2_lo_0);
             dx2_hi_0 = fma_f32x2_rn_noftz(make_float2(gr[6], gr[7]), make_float2(xr[6], xr[7]), dx2_hi_0);
             dot = dx2_lo_0.x + dx2_lo_0.y + (dx2_hi_0.x + dx2_hi_0.y);
-#else
-            float2 dx2_acc_0 = make_float2(0.0f, 0.0f);
-            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[0], gr[1]), make_float2(xr[0], xr[1]), dx2_acc_0);
-            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[2], gr[3]), make_float2(xr[2], xr[3]), dx2_acc_0);
-            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[4], gr[5]), make_float2(xr[4], xr[5]), dx2_acc_0);
-            dx2_acc_0 = fma_f32x2_rn_noftz(make_float2(gr[6], gr[7]), make_float2(xr[6], xr[7]), dx2_acc_0);
-            dot = dx2_acc_0.x + dx2_acc_0.y;
 #endif
             float _shfl_xor_sync_67 = __shfl_xor_sync(0xFFFFFFFF, dot, 1);
             dot = dot + _shfl_xor_sync_67;
@@ -765,7 +817,7 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
             float2 dx2_3 = fma_f32x2_rn_noftz(make_float2(xr[6], xr[7]), coef2, mul_f32x2_noftz(make_float2(gr[6], gr[7]), rstd2b));
             xr[6] = dx2_3.x;
             xr[7] = dx2_3.y;
-            unsigned int packed_dx[4];
+            alignas(8) unsigned int packed_dx[4];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xr[_lp*2 + 0], xr[_lp*2+1 + 0]));
@@ -837,7 +889,11 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
         int _min_71 = ((num_bids) < (rest) ? (num_bids) : (rest));
         int t_sl = ((_min_71) > (1) ? (_min_71) : (1));
         int t_share = (rest + t_sl - 1) / t_sl;
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
         if (t_share <= 96) {
+#else
+        if (t_share <= 64) {
+#endif
             ahead = 1;
         }
         int t_tail = (((t_share + 63) / 64) > (1) ? ((t_share + 63) / 64) : (1));
@@ -938,9 +994,9 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 long long goff_1 = (long long)tq_1 * dy_tok + (long long)th_1 * dy_head + (long long)col;
                 long long xoff_1 = (long long)tq_1 * x_tok + (long long)th_1 * x_head + (long long)col;
                 long long zoff_1 = (long long)tq_1 * z_tok + (long long)th_1 * z_head + (long long)col;
-                float gr_1[8];
-                float xr_1[8];
-                float zr_1[8];
+                alignas(8) float gr_1[8];
+                alignas(8) float xr_1[8];
+                alignas(8) float zr_1[8];
                 {
                     const uint4* _vptr_73 = reinterpret_cast<const uint4*>(dy + goff_1 + 0);
                     uint4 _vld_73[1];
@@ -1015,7 +1071,14 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     }
                 }
                 float total_1 = 0.0f;
-#if __CUDA_ARCH__ == 1030
+#if __CUDA_ARCH__ == 1000
+                float2 dx2_acc_1 = make_float2(0.0f, 0.0f);
+                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[0], xr_1[1]), make_float2(xr_1[0], xr_1[1]), dx2_acc_1);
+                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[2], xr_1[3]), make_float2(xr_1[2], xr_1[3]), dx2_acc_1);
+                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[4], xr_1[5]), make_float2(xr_1[4], xr_1[5]), dx2_acc_1);
+                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[6], xr_1[7]), make_float2(xr_1[6], xr_1[7]), dx2_acc_1);
+                total_1 = dx2_acc_1.x + dx2_acc_1.y;
+#elif __CUDA_ARCH__ == 1030
                 float2 dx2_lo_1 = make_float2(0.0f, 0.0f);
                 float2 dx2_hi_1 = make_float2(0.0f, 0.0f);
                 dx2_lo_1 = fma_f32x2_rn_noftz(make_float2(xr_1[0], xr_1[1]), make_float2(xr_1[0], xr_1[1]), dx2_lo_1);
@@ -1024,12 +1087,14 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 dx2_hi_1 = fma_f32x2_rn_noftz(make_float2(xr_1[6], xr_1[7]), make_float2(xr_1[6], xr_1[7]), dx2_hi_1);
                 total_1 = dx2_lo_1.x + dx2_lo_1.y + (dx2_hi_1.x + dx2_hi_1.y);
 #else
-                float2 dx2_acc_1 = make_float2(0.0f, 0.0f);
-                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[0], xr_1[1]), make_float2(xr_1[0], xr_1[1]), dx2_acc_1);
-                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[2], xr_1[3]), make_float2(xr_1[2], xr_1[3]), dx2_acc_1);
-                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[4], xr_1[5]), make_float2(xr_1[4], xr_1[5]), dx2_acc_1);
-                dx2_acc_1 = fma_f32x2_rn_noftz(make_float2(xr_1[6], xr_1[7]), make_float2(xr_1[6], xr_1[7]), dx2_acc_1);
-                total_1 = dx2_acc_1.x + dx2_acc_1.y;
+                total_1 = __fmaf_rn(xr_1[0], xr_1[0], total_1);
+                total_1 = __fmaf_rn(xr_1[1], xr_1[1], total_1);
+                total_1 = __fmaf_rn(xr_1[2], xr_1[2], total_1);
+                total_1 = __fmaf_rn(xr_1[3], xr_1[3], total_1);
+                total_1 = __fmaf_rn(xr_1[4], xr_1[4], total_1);
+                total_1 = __fmaf_rn(xr_1[5], xr_1[5], total_1);
+                total_1 = __fmaf_rn(xr_1[6], xr_1[6], total_1);
+                total_1 = __fmaf_rn(xr_1[7], xr_1[7], total_1);
 #endif
                 float _shfl_xor_sync_78 = __shfl_xor_sync(0xFFFFFFFF, total_1, 1);
                 total_1 = total_1 + _shfl_xor_sync_78;
@@ -1043,8 +1108,8 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(rstd_1) : "f"(total_1 * 0.0078125f + eps));
                 float dot_1 = 0.0f;
                 int fast_1 = 1;
-                float wk_1[2];
-                unsigned int packed_dz_1[4];
+                alignas(8) float wk_1[2];
+                alignas(8) unsigned int packed_dz_1[4];
                 if (fast_1 != 0) {
                     float2 rstd2_1 = make_float2(rstd_1, rstd_1);
                     float2 z2_4 = make_float2(zr_1[0], zr_1[1]);
@@ -1267,6 +1332,17 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     }
                     gr_1[6] = dn2_7.x;
                     gr_1[7] = dn2_7.y;
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(gr_1[0], xr_1[0], dot_1);
+                    dot_1 = __fmaf_rn(gr_1[1], xr_1[1], dot_1);
+                    dot_1 = __fmaf_rn(gr_1[2], xr_1[2], dot_1);
+                    dot_1 = __fmaf_rn(gr_1[3], xr_1[3], dot_1);
+                    dot_1 = __fmaf_rn(gr_1[4], xr_1[4], dot_1);
+                    dot_1 = __fmaf_rn(gr_1[5], xr_1[5], dot_1);
+                    dot_1 = __fmaf_rn(gr_1[6], xr_1[6], dot_1);
+                    dot_1 = __fmaf_rn(gr_1[7], xr_1[7], dot_1);
+#endif
                 } else {
                     #pragma unroll
                     for (int _pair = 0; _pair < 1; _pair++) {
@@ -1286,6 +1362,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_8 = gr_1[0] * gate_8;
                     float dzj_8 = gr_1[0] * (nj_8 * wk_1[0]) * sig_8 * __fmaf_rn(zr_1[0], 1.0f - sig_8, 1.0f);
                     float dnj_8 = aj_8 * wk_1[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_8, xr_1[0], dot_1);
+#endif
                     acc_r[0] = ((row_1 < rows) ? __fmaf_rn(aj_8, nj_8, acc_r[0]) : acc_r[0]);
                     zr_1[0] = dzj_8;
                     gr_1[0] = dnj_8;
@@ -1297,6 +1377,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_9 = gr_1[1] * gate_9;
                     float dzj_9 = gr_1[1] * (nj_9 * wk_1[1]) * sig_9 * __fmaf_rn(zr_1[1], 1.0f - sig_9, 1.0f);
                     float dnj_9 = aj_9 * wk_1[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_9, xr_1[1], dot_1);
+#endif
                     acc_r[1] = ((row_1 < rows) ? __fmaf_rn(aj_9, nj_9, acc_r[1]) : acc_r[1]);
                     zr_1[1] = dzj_9;
                     gr_1[1] = dnj_9;
@@ -1323,6 +1407,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_10 = gr_1[2] * gate_10;
                     float dzj_10 = gr_1[2] * (nj_10 * wk_1[0]) * sig_10 * __fmaf_rn(zr_1[2], 1.0f - sig_10, 1.0f);
                     float dnj_10 = aj_10 * wk_1[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_10, xr_1[2], dot_1);
+#endif
                     acc_r[2] = ((row_1 < rows) ? __fmaf_rn(aj_10, nj_10, acc_r[2]) : acc_r[2]);
                     zr_1[2] = dzj_10;
                     gr_1[2] = dnj_10;
@@ -1334,6 +1422,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_11 = gr_1[3] * gate_11;
                     float dzj_11 = gr_1[3] * (nj_11 * wk_1[1]) * sig_11 * __fmaf_rn(zr_1[3], 1.0f - sig_11, 1.0f);
                     float dnj_11 = aj_11 * wk_1[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_11, xr_1[3], dot_1);
+#endif
                     acc_r[3] = ((row_1 < rows) ? __fmaf_rn(aj_11, nj_11, acc_r[3]) : acc_r[3]);
                     zr_1[3] = dzj_11;
                     gr_1[3] = dnj_11;
@@ -1360,6 +1452,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_12 = gr_1[4] * gate_12;
                     float dzj_12 = gr_1[4] * (nj_12 * wk_1[0]) * sig_12 * __fmaf_rn(zr_1[4], 1.0f - sig_12, 1.0f);
                     float dnj_12 = aj_12 * wk_1[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_12, xr_1[4], dot_1);
+#endif
                     acc_r[4] = ((row_1 < rows) ? __fmaf_rn(aj_12, nj_12, acc_r[4]) : acc_r[4]);
                     zr_1[4] = dzj_12;
                     gr_1[4] = dnj_12;
@@ -1371,6 +1467,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_13 = gr_1[5] * gate_13;
                     float dzj_13 = gr_1[5] * (nj_13 * wk_1[1]) * sig_13 * __fmaf_rn(zr_1[5], 1.0f - sig_13, 1.0f);
                     float dnj_13 = aj_13 * wk_1[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_13, xr_1[5], dot_1);
+#endif
                     acc_r[5] = ((row_1 < rows) ? __fmaf_rn(aj_13, nj_13, acc_r[5]) : acc_r[5]);
                     zr_1[5] = dzj_13;
                     gr_1[5] = dnj_13;
@@ -1397,6 +1497,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_14 = gr_1[6] * gate_14;
                     float dzj_14 = gr_1[6] * (nj_14 * wk_1[0]) * sig_14 * __fmaf_rn(zr_1[6], 1.0f - sig_14, 1.0f);
                     float dnj_14 = aj_14 * wk_1[0];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_14, xr_1[6], dot_1);
+#endif
                     acc_r[6] = ((row_1 < rows) ? __fmaf_rn(aj_14, nj_14, acc_r[6]) : acc_r[6]);
                     zr_1[6] = dzj_14;
                     gr_1[6] = dnj_14;
@@ -1408,6 +1512,10 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                     float aj_15 = gr_1[7] * gate_15;
                     float dzj_15 = gr_1[7] * (nj_15 * wk_1[1]) * sig_15 * __fmaf_rn(zr_1[7], 1.0f - sig_15, 1.0f);
                     float dnj_15 = aj_15 * wk_1[1];
+#if __CUDA_ARCH__ == 1000 || __CUDA_ARCH__ == 1030
+#else
+                    dot_1 = __fmaf_rn(dnj_15, xr_1[7], dot_1);
+#endif
                     acc_r[7] = ((row_1 < rows) ? __fmaf_rn(aj_15, nj_15, acc_r[7]) : acc_r[7]);
                     zr_1[7] = dzj_15;
                     gr_1[7] = dnj_15;
@@ -1417,7 +1525,14 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                         packed_dz_1[_lp + 3] = *(uint32_t*)&_bf2;
                     }
                 }
-#if __CUDA_ARCH__ == 1030
+#if __CUDA_ARCH__ == 1000
+                float2 dx2_acc_1_1 = make_float2(0.0f, 0.0f);
+                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[0], gr_1[1]), make_float2(xr_1[0], xr_1[1]), dx2_acc_1_1);
+                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[2], gr_1[3]), make_float2(xr_1[2], xr_1[3]), dx2_acc_1_1);
+                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[4], gr_1[5]), make_float2(xr_1[4], xr_1[5]), dx2_acc_1_1);
+                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[6], gr_1[7]), make_float2(xr_1[6], xr_1[7]), dx2_acc_1_1);
+                dot_1 = dx2_acc_1_1.x + dx2_acc_1_1.y;
+#elif __CUDA_ARCH__ == 1030
                 float2 dx2_lo_1_1 = make_float2(0.0f, 0.0f);
                 float2 dx2_hi_1_1 = make_float2(0.0f, 0.0f);
                 dx2_lo_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[0], gr_1[1]), make_float2(xr_1[0], xr_1[1]), dx2_lo_1_1);
@@ -1425,13 +1540,6 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 dx2_lo_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[4], gr_1[5]), make_float2(xr_1[4], xr_1[5]), dx2_lo_1_1);
                 dx2_hi_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[6], gr_1[7]), make_float2(xr_1[6], xr_1[7]), dx2_hi_1_1);
                 dot_1 = dx2_lo_1_1.x + dx2_lo_1_1.y + (dx2_hi_1_1.x + dx2_hi_1_1.y);
-#else
-                float2 dx2_acc_1_1 = make_float2(0.0f, 0.0f);
-                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[0], gr_1[1]), make_float2(xr_1[0], xr_1[1]), dx2_acc_1_1);
-                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[2], gr_1[3]), make_float2(xr_1[2], xr_1[3]), dx2_acc_1_1);
-                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[4], gr_1[5]), make_float2(xr_1[4], xr_1[5]), dx2_acc_1_1);
-                dx2_acc_1_1 = fma_f32x2_rn_noftz(make_float2(gr_1[6], gr_1[7]), make_float2(xr_1[6], xr_1[7]), dx2_acc_1_1);
-                dot_1 = dx2_acc_1_1.x + dx2_acc_1_1.y;
 #endif
                 float _shfl_xor_sync_138 = __shfl_xor_sync(0xFFFFFFFF, dot_1, 1);
                 dot_1 = dot_1 + _shfl_xor_sync_138;
@@ -1456,7 +1564,7 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
                 float2 dx2_7 = fma_f32x2_rn_noftz(make_float2(xr_1[6], xr_1[7]), coef2_1, mul_f32x2_noftz(make_float2(gr_1[6], gr_1[7]), rstd2b_1));
                 xr_1[6] = dx2_7.x;
                 xr_1[7] = dx2_7.y;
-                unsigned int packed_dx_1[4];
+                alignas(8) unsigned int packed_dx_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xr_1[_lp*2 + 0], xr_1[_lp*2+1 + 0]));
@@ -1523,7 +1631,7 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
             }
         }
     }
-    float part32[8];
+    alignas(8) float part32[8];
     float p32_0 = acc_r[0];
     float _shfl_xor_sync_142 = __shfl_xor_sync(0xFFFFFFFF, p32_0, 16);
     p32_0 = p32_0 + _shfl_xor_sync_142;
@@ -1613,7 +1721,7 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
         if (tid < 128) {
             float hs = 0.0f;
             if (short_ != 0) {
-                float w32[8];
+                alignas(8) float w32[8];
                 w32[0] = fold32[tid];
                 w32[1] = fold32[128 + tid];
                 w32[2] = fold32[256 + tid];
@@ -1655,14 +1763,14 @@ kernel_cake_rmsnorm_silu_gate_train_2b5997051e722f263af2(__nv_bfloat16* __restri
         flag[0] = is_last;
     }
     __syncthreads();
-    int flag_word[1];
+    alignas(8) int flag_word[1];
     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&flag_word[0])) : "r"(flag_addr));
     if (flag_word[0] != 0) {
         if (weight_grad != 0) {
             int rcol = tid >> 1;
             int rl = tid & 1;
             float total_2 = 0.0f;
-            float pr[4];
+            alignas(8) float pr[4];
             pr[0] = 0.0f;
             if (rl < 8) {
                 float _atomic_fetch_add_150 = atomicAdd(&dw_sums[rl * 128 + rcol], -0.0f);

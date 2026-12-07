@@ -163,7 +163,7 @@ kernel_cake_rmsnorm_silu_gate_det_train_af462d9e22f9cca8b37d(__nv_bfloat16* __re
         exa[1024 + tid] = 0ull;
         exf[tid] = 0;
     }
-    unsigned int wbits[4];
+    alignas(8) unsigned int wbits[4];
     {
         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(w + col + 0);
         wbits[0 + 0] = _uv4_0.x;
@@ -171,7 +171,7 @@ kernel_cake_rmsnorm_silu_gate_det_train_af462d9e22f9cca8b37d(__nv_bfloat16* __re
         wbits[0 + 2] = _uv4_0.z;
         wbits[0 + 3] = _uv4_0.w;
     }
-    float acc_r[8];
+    alignas(8) float acc_r[8];
     acc_r[0] = 0.0f;
     acc_r[1] = 0.0f;
     acc_r[2] = 0.0f;
@@ -206,9 +206,9 @@ kernel_cake_rmsnorm_silu_gate_det_train_af462d9e22f9cca8b37d(__nv_bfloat16* __re
             long long goff = (long long)tq * dy_tok + (long long)th * dy_head + (long long)col;
             long long xoff = (long long)tq * x_tok + (long long)th * x_head + (long long)col;
             long long zoff = (long long)tq * z_tok + (long long)th * z_head + (long long)col;
-            float gr[8];
-            float xr[8];
-            float zr[8];
+            alignas(8) float gr[8];
+            alignas(8) float xr[8];
+            alignas(8) float zr[8];
             {
                 const uint4* _vptr_1 = reinterpret_cast<const uint4*>(dy + goff + 0);
                 uint4 _vld_1[1];
@@ -270,8 +270,8 @@ kernel_cake_rmsnorm_silu_gate_det_train_af462d9e22f9cca8b37d(__nv_bfloat16* __re
             asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(rstd) : "f"(total * 0.0078125f + eps));
             float dot = 0.0f;
             int fast = 1;
-            float wk[2];
-            unsigned int packed_dz[4];
+            alignas(8) float wk[2];
+            alignas(8) unsigned int packed_dz[4];
             if (fast != 0) {
                 float2 rstd2 = make_float2(rstd, rstd);
                 float2 z2_0 = make_float2(zr[0], zr[1]);
@@ -673,7 +673,7 @@ kernel_cake_rmsnorm_silu_gate_det_train_af462d9e22f9cca8b37d(__nv_bfloat16* __re
             float2 dx2_3 = fma_f32x2_rn_noftz(make_float2(xr[6], xr[7]), coef2, mul_f32x2_noftz(make_float2(gr[6], gr[7]), rstd2b));
             xr[6] = dx2_3.x;
             xr[7] = dx2_3.y;
-            unsigned int packed_dx[4];
+            alignas(8) unsigned int packed_dx[4];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xr[_lp*2 + 0], xr[_lp*2+1 + 0]));
@@ -916,7 +916,7 @@ kernel_cake_rmsnorm_silu_gate_det_train_af462d9e22f9cca8b37d(__nv_bfloat16* __re
                     }
                 }
             }
-            unsigned int words[10];
+            alignas(8) unsigned int words[10];
             long long carry = 0ll;
             unsigned long long t_0 = dsum[0] + (unsigned long long)carry;
             words[0] = (unsigned int)(t_0 & 4294967295ull);

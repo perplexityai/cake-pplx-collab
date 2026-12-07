@@ -49,7 +49,7 @@ each thread's FP32 runs of rows into plain FP32 words and each CTA's FP32
 column words exactly into fixed-point digits, so every output is the same bits
 for the rows and the SM count; the fused and the row-claims
 programs of a BF16 weight gradient, and the fused program of an FP32 one
-(sm_100a and sm_103a), add each CTA's FP32 column sums, one
+(on sm_107a since version 0.2.22), add each CTA's FP32 column sums, one
 plain FP32 word a column, into FP32 replicas with FP32 atomic adds, which the
 CTA that arrives last sums, so only their weight gradient may vary in its
 last bits from run to run).
@@ -70,7 +70,8 @@ version 0.2.21 the deterministic package's own forward builds with its gate
 where their roles are routed; the repeatable backwards and their long
 programs of both weight-gradient dtypes, the deterministic package's fused
 backward programs, are delivered and routed on every architecture, and
-the fused backward of an FP32 weight gradient on sm_100a and sm_103a).
+so is the fused backward of an FP32 weight gradient (on sm_107a since
+version 0.2.22)).
 :func:`module_for_rows` picks a call's module from the rows, the device's SM
 count and the layout of the inputs: the forward of packed rows (``x`` and ``z``
 hold row ``n`` at element ``128 n``, fewer than ``PACKED_ROWS`` rows) by
@@ -192,8 +193,8 @@ routed, and since version 0.2.21 no band runs it (version 0.2.20's band ran
 it past ``F32_REP_LAST`` and up to ``F32_STATIC_LAST`` rows per SM); it
 routes no module on sm_107a, and no claimed backward of an FP32 weight
 gradient ships: past its small-row band an FP32 weight gradient runs its
-fused backward (``bwd_f32_fused``, sm_100a and sm_103a, below) and the
-repeatable backward (``bwd_f32_rep``).  The
+fused backward (``bwd_f32_fused``, below) and the repeatable backward
+(``bwd_f32_rep``).  The
 row-claims backwards of a BF16 weight gradient,
 on sm_100a and sm_103a (256 threads, 16-row blocks, the CTAs past one wave
 claiming blocks from the claim counter; ``_rc_mid``: 5 CTAs per SM, thread
@@ -237,7 +238,8 @@ CTA that arrives last summing the replicas in FP32, so its last bits may
 vary from run to run.
 Its kernel parameters, grid rule and workspace buffers are the row-claims
 backward's (with 8 replicas, not 4).  The fused backward of an FP32 weight
-gradient (``bwd_f32_fused``, sm_100a and sm_103a; build ``{"math": "ax",
+gradient (``bwd_f32_fused``, every architecture, sm_107a since version
+0.2.22; build ``{"math": "ax",
 "min_blocks": 4, "out": "f32", "prefetch_share": None, "slots": 8}``) is
 that build with an FP32 weight gradient: its kernel text but the weight
 gradient's type (the ``dw`` pointer, the read of the weight gradient it
@@ -297,7 +299,11 @@ repeatable backward's waves of 64 rows per SM and up to ``F32_FUSED_LAST``
 (1500) rows per SM, where version 0.2.20 ran the static backward up to two
 of those waves (the band-selection measurement found it saving about 2 to 7 %
 (B200) and 5 to 8 % (GB300) of the checkpointed training step) and the
-repeatable backward past them.
+repeatable backward past them; and on sm_107a, since version 0.2.22, the
+fused backward past 64 and up to ``SM107A_F32_FUSED_LAST`` (2000) rows per
+SM (on packed rows up to the long cut, ``PACKED_LONG_BANDS``), where version
+0.2.21 ran the repeatable backward (the comment of
+``SM107A_F32_FUSED_LAST``).
 ``BACKWARD_BANDS`` gives each backward its rows on each architecture.
 A backward that computes no weight gradient (``compute_grad_weight=False``)
 takes the BF16 bands (on sm_107a the fused band only up to 256 rows per SM
@@ -309,7 +315,8 @@ built without the weight gradient where the architecture routes one
 weight-gradient work removed at build time and the same kernel parameters
 (the weight-gradient and workspace ones unread), so ``dx`` and ``dz`` are
 the bits of the band's program at every grid (but on the packed rows of the
-build of packed rows only, below).  A small-row band runs its
+build of packed rows only, below, and on sm_100a where the fused band runs
+the repeatable band's strided program, below).  A small-row band runs its
 one-cluster program built so (``<band>_nodw``: no weight-gradient sums and
 no cluster synchronization).  On sm_100a and sm_103a the fused band runs
 its strided program (``<band>_nodw_strided``: CTA ``b`` runs the 16-row
@@ -317,7 +324,13 @@ blocks ``b``, ``b + grid``, ... of 256-thread CTAs with no claim, no ticket
 and no workspace, packed rows read at their linear offsets) up to
 ``NODW_STRIDED_ROWS_PER_SM`` rows per SM and its claimed program
 (``<band>_nodw``: the band's claims, ticket, grid and workspace) past it,
-and the repeatable band its claimed program; on sm_107a, which routes no
+but on sm_100a, since version 0.2.22, the repeatable band's strided program
+(on packed rows its 128-thread build) past that cut and up to
+``NODW_REP_STRIDED_ROWS_PER_SM`` rows per SM (not for ``x`` or ``z`` one
+token broadcast over the tokens with fewer heads than
+``NODW_REP_BROADCAST_MIN_HEADS``), whose ``dx`` and ``dz`` are the
+repeatable backward's bits; the repeatable band runs its claimed program;
+on sm_107a, which routes no
 claimed program, the fused and the repeatable band run their strided
 programs at every row count, the repeatable band's on packed rows in its
 128-thread build (``<band>_nodw_strided_packed``: 8-row blocks, a row to
@@ -2619,7 +2632,8 @@ MODULES: dict[str, dict[str, Any]] = {
             "dw_sums": 1024,
         },
     },
-    # The fused backward into a FP32 weight gradient on sm_100a and sm_103a:
+    # The fused backward into a FP32 weight gradient on every architecture
+    # (sm_107a since version 0.2.22):
     # the fused backward above built with an FP32 weight gradient (the dw
     # pointer, the read of the weight gradient it accumulates into and the
     # final store FP32, the sum of the 8 FP32 replicas stored without a
@@ -2632,6 +2646,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "arches": [
             "sm_100a",
             "sm_103a",
+            "sm_107a",
         ],
         "arg_plan": [
             ["buffer", "dy"],
@@ -3461,11 +3476,14 @@ MODULES: dict[str, dict[str, Any]] = {
     # kernel parameters (the weight-gradient and workspace ones unread) and
     # CTA count; a call with compute_grad_weight=False runs it on rows that
     # are not packed (packed rows run bwd_bf16_rep_nodw_strided_packed) in a
-    # repeatable band on sm_107a at every row count (build {"dw": False,
+    # repeatable band on sm_107a at every row count, and on sm_100a in the
+    # fused band past NODW_STRIDED_ROWS_PER_SM and up to
+    # NODW_REP_STRIDED_ROWS_PER_SM rows per SM (build {"dw": False,
     # "math": "ax", "min_blocks": 4, "out": "bf16", "prefetch_share": None,
     # "strided": True, "threads": 256}).
     "cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d": {
         "arches": [
+            "sm_100a",
             "sm_107a",
         ],
         "arg_plan": [
@@ -3549,11 +3567,13 @@ MODULES: dict[str, dict[str, Any]] = {
     # CTAs; a call with compute_grad_weight=False runs it in the strided
     # program's place on packed rows (dy, x and z of head stride 128 and
     # token stride heads * 128) in a repeatable band on sm_107a at every row
-    # count but the long program's (build {"dw": False, "math": "ax",
+    # count but the long program's, and on sm_100a where
+    # bwd_bf16_rep_nodw_strided runs there (build {"dw": False, "math": "ax",
     # "min_blocks": 8, "out": "bf16", "prefetch_share": None, "strided":
     # True, "threads": 128}).
     "cake_rmsnorm_silu_gate_train_07de4b4c9a438a52ff79": {
         "arches": [
+            "sm_100a",
             "sm_107a",
         ],
         "arg_plan": [
@@ -3921,6 +3941,8 @@ ROUTES: dict[str, dict[str, str]] = {
         "bwd_bf16_fused_nodw": "cake_rmsnorm_silu_gate_train_20a7c07ccc0866350d49",
         "bwd_bf16_fused_nodw_strided": "cake_rmsnorm_silu_gate_train_1b2751f09a6c95f35605",
         "bwd_bf16_rep_nodw": "cake_rmsnorm_silu_gate_train_cefc51faec88b7212f3c",
+        "bwd_bf16_rep_nodw_strided": "cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d",
+        "bwd_bf16_rep_nodw_strided_packed": "cake_rmsnorm_silu_gate_train_07de4b4c9a438a52ff79",
         "bwd_bf16_rep_nodw_strided_packed_small": "cake_rmsnorm_silu_gate_train_38d04fbfa79b1461bc0c",
         "bwd_bf16_rep_nodw_long": "cake_rmsnorm_silu_gate_train_d8dd2e7dae0ca8233241",
         "bwd_f32": "cake_rmsnorm_silu_gate_train_421e73578399336342e3",
@@ -3989,6 +4011,7 @@ ROUTES: dict[str, dict[str, str]] = {
         "bwd_bf16_rep_nodw_strided": "cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d",
         "bwd_bf16_rep_nodw_strided_packed": "cake_rmsnorm_silu_gate_train_07de4b4c9a438a52ff79",
         "bwd_f32_t512": "cake_rmsnorm_silu_gate_train_348a297be36a61e8f015",
+        "bwd_f32_fused": "cake_rmsnorm_silu_gate_train_2b5997051e722f263af2",
         "bwd_f32_rep": "cake_rmsnorm_silu_gate_train_ae2073f31d0923e61736",
         "bwd_f32_rep_long": "cake_rmsnorm_silu_gate_train_be861a132bbc76cb6433",
     },
@@ -4070,10 +4093,6 @@ FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (160, "fwd_mid"),
         (400, "fwd_long"),
         (520, "fwd_xlong"),
-        (700, "fwd_flush_pipe"),
-        (775, "fwd_pipe"),
-        (2125, "fwd_flush_pipe"),
-        (2375, "fwd_pipe"),
         (3500, "fwd_flush_pipe"),
         (None, "fwd_pipe"),
     ),
@@ -4412,7 +4431,8 @@ SLICED_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (675, "fwd_xlong"),
+        (578, "fwd_xlong"),
+        (675, "fwd"),
         (700, "fwd_layout_xef_pipe"),
         (1500, "fwd_layout_pipe"),
         (None, "fwd"),
@@ -4693,14 +4713,14 @@ SLICED_FEW3_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (699, "fwd_xlong"),
+        (576, "fwd_xlong"),
         (1501, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (638, "fwd_xlong"),
+        (601, "fwd_xlong"),
         (1675, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -4989,7 +5009,7 @@ PADH_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (619, "fwd_xlong"),
-        (1501, "fwd_layout_pipe"),
+        (1625, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -5078,12 +5098,6 @@ PACKED_CONT_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] = {
         (65, "fwd_tiny"),
         (175, "fwd_mid"),
         (280, "fwd_xlong"),
-        (825, "fwd_flush_pipe_packed"),
-        (950, "fwd_pipe_packed"),
-        (1536, "fwd_flush_pipe_packed"),
-        (1643, "fwd_pipe_packed"),
-        (1875, "fwd_flush_pipe_packed"),
-        (2000, "fwd_pipe_packed"),
         (8192, "fwd_flush_pipe_packed"),
         (None, "fwd_keep_pipe_packed"),
     ),
@@ -5427,15 +5441,13 @@ SLICED_HEADS_XS_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]] 
     "sm_107a": (
         (59, "fwd_short"),
         (255, "fwd_mid"),
-        (267, "fwd_layout_keep_pipe"),
-        (409, "fwd_mid"),
+        (272, "fwd_layout_keep_pipe"),
+        (391, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
-        (1113, "fwd_layout_pipe"),
-        (1313, "fwd"),
+        (1313, "fwd_layout_pipe"),
         (1500, "fwd_layout_keep_pipe"),
-        (1519, "fwd"),
         (None, "fwd_layout_pipe"),
     ),
 }
@@ -5580,8 +5592,8 @@ SLICED_HEADS_PAD_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]]
     "sm_107a": (
         (59, "fwd_short"),
         (255, "fwd_mid"),
-        (257, "fwd_layout_keep_pipe"),
-        (409, "fwd_mid"),
+        (267, "fwd_layout_keep_pipe"),
+        (391, "fwd_mid"),
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
@@ -5723,10 +5735,8 @@ SLICED_HEADS_BOTH_HI_FORWARD_BANDS: dict[str, tuple[tuple[int | None, str], ...]
         (410, "fwd_layout_keep_pipe"),
         (480, "fwd_layout_pipe"),
         (500, "fwd_layout_flush_pipe"),
-        (1113, "fwd_layout_pipe"),
-        (1313, "fwd"),
+        (1313, "fwd_layout_pipe"),
         (1500, "fwd_layout_keep_pipe"),
-        (1519, "fwd"),
         (None, "fwd_layout_pipe"),
     ),
 }
@@ -5983,7 +5993,10 @@ FORWARD_TINY_GAP: dict[str, tuple[int, int, str]] = {"sm_107a": (16, 32, "fwd_sh
 # ``F32_FUSED_LAST`` rows per SM, where version 0.2.20 ran the static
 # backward up to ``F32_STATIC_LAST`` rows per SM and the repeatable backward
 # past it; the measurement that chose the band (against 0.2.19 on B200 and
-# GB300, two runs) passed at every point it measured in the band.  Until
+# GB300, two runs) passed at every point it measured in the band.  Since
+# version 0.2.22 sm_107a runs that fused backward past ``F32_REP_LAST`` and up
+# to ``SM107A_F32_FUSED_LAST`` rows per SM too (the repeatable backward in
+# version 0.2.21; the comment of ``SM107A_F32_FUSED_LAST``).  Until
 # version 0.2.20 the static backward (the call role: 8 CTAs per SM, CTA ``b``
 # running the chunks ``b``, ``b + grid``, ... of 8-row blocks) ran past
 # ``F32_REP_LAST`` and up to ``F32_STATIC_LAST`` rows per SM there: past one
@@ -5998,8 +6011,8 @@ FORWARD_TINY_GAP: dict[str, tuple[int, int, str]] = {"sm_107a": (16, 32, "fwd_sh
 # architecture whose fused band starts past ``F32_REP_LAST`` keeps version
 # 0.2.20's bands below that start (the static band up to
 # ``F32_STATIC_LAST``, or up to the start, and the repeatable band from
-# there).  No claimed FP32 backward ships, nor a static or a fused one on
-# sm_107a.  A BF16 weight gradient runs, past
+# there).  No claimed FP32 backward ships, nor a static one on sm_107a.  A
+# BF16 weight gradient runs, past
 # its small-row bands, the fused backward (``_fused``, whose CTAs claim their
 # blocks) and the repeatable backward (``_rep``, the same schedule with the
 # deterministic package's exact weight-gradient sum): the fused backward's
@@ -6044,11 +6057,21 @@ SOLO = "_solo"
 # and the end of the fused band.
 SM107A_BF16_REP_LAST = 64
 SM107A_BF16_FUSED_LAST = 2000
+# The end of the sm_107a FP32 fused band (past ``F32_REP_LAST``), in rows
+# per SM: since version 0.2.22 an FP32 weight gradient on sm_107a runs the
+# fused backward past 64 and up to 2000 rows per SM (on packed rows up to the
+# long cut, 1536 rows per SM: ``PACKED_LONG_BANDS``).  Its screening
+# measurement against 0.2.21 on VR200 (CUDA Graph replays, CUPTI, cold L2;
+# one GPU in each of two runs, on two nodes) found the backward with an FP32
+# weight gradient faster at every point it measured there (0.766 to 0.944
+# of 0.2.21's time by sub-band; the checkpointed step 0.854 to 0.972).
+SM107A_F32_FUSED_LAST = 2000
 # The sm_100a and sm_103a FP32 cuts in rows per SM: the end of the first
-# repeatable band, the end of version 0.2.20's static band (no band of
-# version 0.2.21 ends there: an architecture whose fused band starts past
-# ``F32_REP_LAST`` puts the static band back below that start, as above)
-# and the end of the fused band.
+# repeatable band (since version 0.2.22 on sm_107a too), the end of version
+# 0.2.20's static band (no band of version 0.2.21 ends there: an
+# architecture whose fused band starts past ``F32_REP_LAST`` puts the static
+# band back below that start, as above) and the end of the fused band (on
+# sm_107a ``SM107A_F32_FUSED_LAST``, above).
 F32_REP_LAST = 64
 F32_STATIC_LAST = 128
 F32_FUSED_LAST = 1500
@@ -6095,6 +6118,8 @@ BACKWARD_BANDS: dict[
         ),
         "bwd_f32": (
             ((ROWS, 512), "bwd_f32_t512"),
+            (F32_REP_LAST, "bwd_f32_rep"),
+            (SM107A_F32_FUSED_LAST, "bwd_f32_fused"),
             (None, "bwd_f32_rep"),
         ),
     },
@@ -6107,9 +6132,10 @@ BACKWARD_BANDS: dict[
 # look-ahead loop, the same bits) is faster there.  The cuts are the
 # deterministic package's for the same pairs of programs (its BF16 and its
 # FP32 backward), the same for both weight-gradient dtypes: 2560 rows per SM
-# on sm_100a and sm_103a and 1536 on sm_107a; of an FP32 weight gradient only
-# its last repeatable band reaches it (on sm_100a and sm_103a past
-# ``F32_FUSED_LAST``), and of a BF16 one, since version 0.2.20, the fused band
+# on sm_100a and sm_103a and 1536 on sm_107a; of an FP32 weight gradient its
+# last repeatable band reaches it (on sm_100a and sm_103a past
+# ``F32_FUSED_LAST``) and, since version 0.2.22, the fused band of sm_107a,
+# and of a BF16 one, since version 0.2.20, the fused band
 # (``PACKED_LONG_BANDS``, below; the repeatable band past it starts past the
 # cut).  Other layouts run the band's module, except a BF16 weight gradient
 # from ``LONG_BACKWARD_STRIDED_ROWS_PER_SM`` (below); fewer rows always.  Host
@@ -6138,7 +6164,13 @@ LONG_BACKWARD_ROWS_PER_SM: dict[str, dict[str, int]] = {
 # 1.0013 to 1.0024 (no faster, so the packed rows of the band end below the
 # cut, though at 2000 the fused backward took 0.9755 to 0.9805).  Host plan
 # only, as the bands.
-PACKED_LONG_BANDS: dict[str, str] = {"bwd_bf16_fused": "bwd_bf16_rep"}
+PACKED_LONG_BANDS: dict[str, str] = {
+    "bwd_bf16_fused": "bwd_bf16_rep",
+    # since version 0.2.22 the FP32 fused band of sm_107a takes the FP32 long
+    # program on packed rows from its cut (1536 rows per SM, inside the band),
+    # as the repeatable band there did before
+    "bwd_f32_fused": "bwd_f32_rep",
+}
 # The rows per SM from which a band role's long role runs in its place on
 # rows that are not packed, for a call that computes the weight gradient, by
 # architecture and band role: the repeatable band of a BF16 weight gradient
@@ -6168,18 +6200,22 @@ LONG_BACKWARD_STRIDED_ROWS_PER_SM: dict[str, dict[str, int]] = {
 # gradient is ``band + NODW`` (claimed, or one cluster for a small-row band),
 # its strided program ``band + NODW + STRIDED`` (on packed rows its
 # 128-thread build ``band + NODW + STRIDED + PACKED`` where routed: the
-# repeatable band's on sm_107a) and its long role's ``band + NODW + LONG``.
+# repeatable band's on sm_100a and sm_107a) and its long role's ``band + NODW
+# + LONG``.
 # A call with ``compute_grad_weight=False`` takes the BF16 bands and, past
 # the long cut on packed rows, runs the band's long program without the
 # weight gradient (or, where none is routed, the band's long role with
 # ``weight_grad`` 0); else the strided program up to this many
-# rows per SM, by architecture and band role; else the claimed program; else
-# the strided program; else the band's module with ``weight_grad`` 0.  A band
-# has a cut where its architecture routes both its strided and its claimed
-# program: the fused band on sm_100a and sm_103a, the cuts measured per
-# architecture (CUDA Graph replays, cold L2), up to which the strided program
-# is the faster.  The repeatable band routes only its claimed program there
-# (its strided program is slower in the band's rows), and sm_107a routes no
+# rows per SM, by architecture and band role; else the repeatable band's
+# strided program up to ``NODW_REP_STRIDED_ROWS_PER_SM`` (below); else the
+# claimed program; else the strided program; else the band's module with
+# ``weight_grad`` 0.  A band has a cut where its architecture routes both its
+# strided and its claimed program for its own rows: the fused band on sm_100a
+# and sm_103a, the cuts measured per architecture (CUDA Graph replays, cold
+# L2), up to which the strided program is the faster.  The repeatable band
+# runs only its claimed program in its own rows there (its strided program is
+# slower in the band's rows; sm_100a routes that strided program for the fused
+# band's rows of ``NODW_REP_STRIDED_ROWS_PER_SM`` only), and sm_107a routes no
 # claimed program (its strided programs are as fast or faster at every row
 # count measured), so neither has a cut.  A strided program launches
 # ``min(blocks, ctas_per_sm * SMs)`` CTAs of its own rule (no claim and no
@@ -6196,6 +6232,39 @@ SMALL = "_small"
 NODW_STRIDED_ROWS_PER_SM: dict[str, dict[str, int]] = {
     "sm_100a": {"bwd_bf16_fused": 512},
     "sm_103a": {"bwd_bf16_fused": 448},
+    "sm_107a": {},
+}
+# Since version 0.2.22, a call without the weight gradient in a band of this
+# table, past the band's ``NODW_STRIDED_ROWS_PER_SM`` cut and up to this many
+# rows per SM, by architecture and band role, runs the repeatable band's
+# strided program (``bwd_bf16_rep + NODW + STRIDED``; on packed rows its
+# 128-thread build ``+ PACKED``) where the architecture routes it: the
+# deterministic package's strided programs, which it runs up to its own
+# strided cut, 768 rows per SM on sm_100a.  Its ``dx`` and ``dz`` are the
+# repeatable backward's bits, which may differ in their last bits from those
+# of the band's own program.  The cut is 560 rows per SM on sm_100a: in a
+# screening measurement against version 0.2.21 on B200 (CUDA Graph replays,
+# CUPTI, cold L2; one GPU in each of two runs, on two nodes) every form but
+# the broadcast one below passed up to 560 rows per SM and several lost from
+# 600.  On sm_103a the same step was slower than 0.2.21's program on GB300
+# at 504 and 560 rows per SM, so sm_103a keeps the fused band's program
+# there.  Host plan only.
+NODW_REP_STRIDED_ROWS_PER_SM: dict[str, dict[str, int]] = {
+    "sm_100a": {"bwd_bf16_fused": 560},
+    "sm_103a": {},
+    "sm_107a": {},
+}
+# The fewest heads at which a call without the weight gradient whose ``x``
+# or ``z`` is one token broadcast over the tokens (token stride 0, more than
+# one token) takes the step of ``NODW_REP_STRIDED_ROWS_PER_SM``, by
+# architecture and band role; with fewer heads such a call keeps the band's
+# own program there.  In that measurement the repeatable band's strided
+# program was slower than the fused band's claimed program on such rows of 2
+# heads (up to 1.25 times its time) and not slower on rows of 16 and 48
+# heads up to 560 rows per SM.  Host plan only.
+NODW_REP_BROADCAST_MIN_HEADS: dict[str, dict[str, int]] = {
+    "sm_100a": {"bwd_bf16_fused": 16},
+    "sm_103a": {},
     "sm_107a": {},
 }
 # The end, in rows per SM, of a band for a call without the weight gradient
@@ -6264,8 +6333,8 @@ ARCH_BY_CAPABILITY: dict[tuple[int, int], str] = {
 # which no band runs), its small-row roles
 # (``BAND_ROLES``), its fused and repeatable roles
 # (``<role>_fused``, ``<role>_rep``: ``bwd_bf16_fused``, ``bwd_bf16_rep``
-# and ``bwd_f32_rep``, every architecture, and ``bwd_f32_fused``, sm_100a and
-# sm_103a) and the repeatable roles' long
+# and ``bwd_f32_rep``, every architecture, and ``bwd_f32_fused``, every
+# architecture since version 0.2.22) and the repeatable roles' long
 # roles (``bwd_bf16_rep_long`` and ``bwd_f32_rep_long``, every
 # architecture, on packed rows from ``LONG_BACKWARD_ROWS_PER_SM`` rows per
 # SM, ``bwd_bf16_rep_long`` there also in the fused band's place,
@@ -6543,7 +6612,12 @@ _EMPTY: dict[str, Any] = {}
 
 
 def nodw_module(
-    arch: str, name: str, rows: int, sm_count: int, packed: bool = False
+    arch: str,
+    name: str,
+    rows: int,
+    sm_count: int,
+    packed: bool = False,
+    broadcast_heads: int = 0,
 ) -> str:
     """The module of a backward without the weight gradient for ``rows``
     rows on ``arch`` with ``sm_count`` SMs, given ``name``, the module
@@ -6554,7 +6628,9 @@ def nodw_module(
     ``packed``, whether ``dy``, ``x`` and ``z`` hold packed rows (the
     caller's test, as for :func:`module_for_rows`; the backward also passes
     one token of head stride 128 as packed rows where
-    ``PACKED_SMALL_ROWS_PER_SM[arch]`` has a cut):
+    ``PACKED_SMALL_ROWS_PER_SM[arch]`` has a cut), and ``broadcast_heads``,
+    the heads of a call whose ``x`` or ``z`` is one token broadcast over more
+    than one token (token stride 0), else 0:
 
     - for a long role (packed rows past its cut) the band's long program
       without the weight gradient (``band + NODW + LONG``, ``band`` the long
@@ -6569,27 +6645,42 @@ def nodw_module(
       ``band + NODW + STRIDED + PACKED`` in its place where ``arch`` routes
       that too) where ``arch`` routes one and ``rows <=
       NODW_STRIDED_ROWS_PER_SM[arch][band] * sm_count``;
+    - else the repeatable band's strided program (``bwd_bf16_rep + NODW +
+      STRIDED``; for packed rows its 128-thread build ``+ PACKED`` where
+      routed) where ``arch`` routes it and ``rows <=
+      NODW_REP_STRIDED_ROWS_PER_SM[arch][band] * sm_count``, but not for
+      ``broadcast_heads`` from 1 to below
+      ``NODW_REP_BROADCAST_MIN_HEADS[arch][band]``;
     - else the band's program without the weight gradient (``band + NODW``:
       claimed, or one cluster for a small-row band) where routed, else the
       strided program where routed (a band without a claimed program has no
       cut: its strided program runs every row count), else ``name``.
 
-    Every one but the build of packed rows only gives the ``dx`` and ``dz``
-    bits of ``name``; that build never runs rows that are not packed.  The
-    modules and cuts of ``arch`` and ``name`` come from :func:`_nodw_plan`,
-    read once at import for every routed architecture and module
-    (``_NODW_PLANS``)."""
+    Every one but the build of packed rows only and the repeatable band's
+    strided programs gives the ``dx`` and ``dz`` bits of ``name``; those give
+    the repeatable backward's, and the build of packed rows only never runs
+    rows that are not packed.  The modules and cuts of ``arch`` and ``name``
+    come from :func:`_nodw_plan`, read once at import for every routed
+    architecture and module (``_NODW_PLANS``)."""
 
     plan = _NODW_PLANS.get(arch, _EMPTY).get(name) or _nodw_plan(arch, name)
-    done, small, small_cut, strided, packed_strided, cut, claimed = plan
+    done, small, small_cut, strided, packed_strided, cut, claimed = plan[:7]
+    rep, packed_rep, rep_cut, rep_heads = plan[7:]
     if done is not None:
         return done
     if packed:
         if rows <= small_cut * sm_count:
             return small
         strided = packed_strided
+        rep = packed_rep
     if strided is not None and cut is not None and rows <= cut * sm_count:
         return strided
+    if (
+        rep is not None
+        and rows <= rep_cut * sm_count
+        and not 0 < broadcast_heads < rep_heads
+    ):
+        return rep
     if claimed is not None:
         return claimed
     return name if strided is None else strided
@@ -6598,11 +6689,22 @@ def nodw_module(
 def _nodw_plan(
     arch: str, name: str
 ) -> tuple[
-    str | None, str | None, int, str | None, str | None, int | None, str | None
+    str | None,
+    str | None,
+    int,
+    str | None,
+    str | None,
+    int | None,
+    str | None,
+    str | None,
+    str | None,
+    int,
+    int,
 ]:
     """What :func:`nodw_module` reads for module ``name`` on ``arch``, from
     ``ROUTES`` and the cut tables: ``(done, small, small_cut, strided,
-    packed_strided, cut, claimed)``.  ``done`` is the answer for a long
+    packed_strided, cut, claimed, rep, packed_rep, rep_cut, rep_heads)``.
+    ``done`` is the answer for a long
     module (its long module without the weight gradient where routed, else
     ``name``), else ``None``; ``small`` the build of packed rows only
     (``PACKED_SMALL_ROLE``) where routed and ``small_cut`` its rows per SM
@@ -6612,14 +6714,19 @@ def _nodw_plan(
     ``packed_strided`` the module of packed rows past ``small_cut`` (``band
     + NODW + STRIDED + PACKED`` where routed, else ``strided``); ``cut`` the
     strided cut (``None`` without one); ``claimed`` the band's program
-    without the weight gradient where routed."""
+    without the weight gradient where routed; ``rep`` / ``packed_rep`` the
+    repeatable band's strided module and its 128-thread build of packed rows
+    where routed and ``rep_cut``, the band's ``NODW_REP_STRIDED_ROWS_PER_SM``
+    cut, is set (else -1 and ``None``), and ``rep_heads`` the band's
+    ``NODW_REP_BROADCAST_MIN_HEADS`` heads (0 without one)."""
 
     routes = ROUTES.get(arch, _EMPTY)
     band = MODULES[name]["role"]
     keys = _NODW_KEYS.get(band) or _nodw_keys(band)
     long_key, strided_key, packed_key, claimed_key = keys
     if long_key is not None:
-        return routes.get(long_key, name), None, -1, None, None, None, None
+        done = routes.get(long_key, name)
+        return done, None, -1, None, None, None, None, None, None, -1, 0
     strided = routes.get(strided_key)
     claimed = routes.get(claimed_key)
     packed_strided = None if strided is None else routes.get(packed_key, strided)
@@ -6628,7 +6735,30 @@ def _nodw_plan(
     if small is not None and (strided is not None or claimed is not None):
         small_cut = PACKED_SMALL_ROWS_PER_SM.get(arch, _EMPTY).get("bwd_bf16", 0)
     cut = NODW_STRIDED_ROWS_PER_SM.get(arch, _EMPTY).get(band)
-    return None, small, small_cut, strided, packed_strided, cut, claimed
+    rep_cut = NODW_REP_STRIDED_ROWS_PER_SM.get(arch, _EMPTY).get(band)
+    rep = packed_rep = None
+    if rep_cut is not None:
+        # the repeatable band of a fused band role (bwd_bf16_fused -> bwd_bf16_rep)
+        rep_band = band[: -len("_fused")] + "_rep" if band.endswith("_fused") else band
+        rep = routes.get(rep_band + NODW + STRIDED)
+        rep_packed_key = rep_band + NODW + STRIDED + PACKED
+        packed_rep = None if rep is None else routes.get(rep_packed_key, rep)
+    rep_heads = NODW_REP_BROADCAST_MIN_HEADS.get(arch, _EMPTY).get(band, 0)
+    if rep is None:
+        rep_cut = -1
+    return (
+        None,
+        small,
+        small_cut,
+        strided,
+        packed_strided,
+        cut,
+        claimed,
+        rep,
+        packed_rep,
+        rep_cut,
+        rep_heads,
+    )
 
 
 # The plan of every routed architecture and module, read once at import: a
@@ -7172,6 +7302,8 @@ __all__ = [
     "MODULES",
     "NODW",
     "NODW_BAND_LAST",
+    "NODW_REP_BROADCAST_MIN_HEADS",
+    "NODW_REP_STRIDED_ROWS_PER_SM",
     "NODW_ROLES",
     "NODW_STRIDED_ROWS_PER_SM",
     "PACKED",

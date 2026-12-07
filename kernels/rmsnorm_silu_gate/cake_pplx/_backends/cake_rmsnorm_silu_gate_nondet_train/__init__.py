@@ -33,13 +33,14 @@ of a BF16 weight gradient the role ``bwd_bf16_fused``, on every architecture
 (not on its packed rows from the repeatable band's long cut,
 ``cake_jit.PACKED_LONG_BANDS``), and since version 0.2.21 of an FP32 weight
 gradient the role ``bwd_f32_fused``, on sm_100a and sm_103a past 64 and up
-to 1500 rows per SM (as
+to 1500 rows per SM and since version 0.2.22 on sm_107a up to 2000, its
+packed rows there below 1536 (as
 would those of the row-claims backwards ``bwd_bf16_rc`` and
 ``bwd_bf16_rc_mid``, sm_100a and sm_103a, which no band runs).  ``y``,
 ``dx`` and ``dz`` are the same bits whatever the grid, and so is the weight
 gradient but in the repeatable bands (``bwd_bf16_rep``, and ``bwd_f32_rep``,
-which runs an FP32 weight gradient past 512 rows but in the fused band of
-sm_100a and sm_103a), whose grid, and so whose weight-gradient bits, the
+which runs an FP32 weight gradient past 512 rows but in its fused band),
+whose grid, and so whose weight-gradient bits, the
 rows and the SM count fix: the same bits for the same rows and SM count,
 possibly other bits on a device with another SM count.  From version 0.2.2
 to 0.2.3 a call with an FP32 weight gradient of more than 512 rows changed
@@ -481,6 +482,41 @@ beside packed ``z`` of 16 heads or more from 268 to 278 rows per SM and from
 376 to 409 rows per SM and ``x`` sliced beside packed ``z`` of fewer than 16
 heads from 376 to 409 rows per SM and from 482 to 500 rows per SM); a band
 keeps its program where such an op was slower in one run only.
+Version 0.2.22 adds no program; it builds three programs for one more
+architecture each and changes host tables.  On sm_107a an FP32 weight
+gradient runs ``bwd_f32_fused`` past 64 and up to 2000 rows per SM
+(``cake_jit.F32_REP_LAST``, ``cake_jit.SM107A_F32_FUSED_LAST``), where
+0.2.21 ran ``bwd_f32_rep``; packed rows from 1536 rows per SM run
+``bwd_f32_rep_long``, as before (``cake_jit.PACKED_LONG_BANDS``).  On
+sm_100a a call with ``compute_grad_weight=False`` in the fused band past its
+strided cut and up to ``cake_jit.NODW_REP_STRIDED_ROWS_PER_SM`` (560 rows per
+SM) runs ``bwd_bf16_rep_nodw_strided`` (packed rows
+``bwd_bf16_rep_nodw_strided_packed``), where 0.2.21 ran
+``bwd_bf16_fused_nodw``, but not where ``x`` or ``z`` is one token broadcast
+over more than one token with fewer heads than
+``cake_jit.NODW_REP_BROADCAST_MIN_HEADS`` (16); sm_103a keeps 0.2.21's
+rule.  The forward tables move bands to ``fwd_flush_pipe`` (sm_100a packed
+rows past 700 up to 775 and past 2125 up to 2375 rows per SM),
+``fwd_flush_pipe_packed`` (sm_107a packed rows of contiguous tokens past 825
+up to 950, past 1536 up to 1643 and past 1875 up to 2000), ``fwd_layout_pipe``,
+``fwd_layout_keep_pipe`` and ``fwd`` (the package README's "What moved").
+Where ``bwd_f32_fused`` runs on sm_107a the FP32 weight gradient's last bits
+may vary from run to run and ``dx`` and ``dz`` are the fused backward's
+bits; where a repeatable strided program runs for a call without the weight
+gradient on sm_100a ``dx`` and ``dz`` are the repeatable backward's bits;
+where ``fwd_flush_pipe`` or ``fwd_flush_pipe_packed`` runs ``y`` is the
+deterministic package's forward bits, +-0 where ``z`` is about -87.34 or
+below; where ``fwd_layout_pipe``, ``fwd_layout_keep_pipe`` or ``fwd`` runs
+in the place of another program ``y`` is the new program's bits (the
+programs associate a row's sum of squares differently); each can differ in
+its last bits from 0.2.21's.  Every other call keeps 0.2.21's bits.  A
+screening measurement against 0.2.21 on the same GPU (B200, GB300 and
+VR200; one GPU in each of two runs, on two nodes) chose every change, where
+no op whose programs differ from 0.2.21's was slower beyond noise.  The
+kernel sources changed only by alignment specifiers (and, for the three
+programs built for one more architecture, by that architecture's branches);
+the machine code of every library 0.2.21 shipped, and of the deterministic
+package, is unchanged.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)
@@ -489,7 +525,9 @@ edges the gain can be smaller), from 0.2.20 also where the measurement
 against 0.2.19 (above) found the backward faster than with 0.2.19's
 programs and no op slower, and from 0.2.21, for an FP32 weight gradient on
 sm_100a and sm_103a, where the measurement that chose its fused band
-(above) passed every point it measured.
+(above) passed every point it measured, and from 0.2.22 on sm_107a, where
+its screening measurement against 0.2.21 (above) found the backward faster
+at every point it measured.
 The forward computes ``rstd`` with ``rsqrt.approx`` and the SiLU gate with
 ``ex2.approx`` and ``rcp.approx`` (the deterministic forward's split gate:
 the reciprocal of a scaled ``1 + e``, a nonzero sigmoid down to where
@@ -597,16 +635,22 @@ its band module's place, that program built without the weight gradient
 where the architecture routes one (``cake_jit.nodw_module``; all of its
 weight-gradient work removed at build time), so ``dx`` and ``dz`` are the
 bits of the BF16 call that computes the weight gradient, at every grid
-(but on the packed rows of the build of packed rows only, below, and on
-sm_107a from 257 to 2000 rows per SM, where that call runs the fused band:
-there they are the repeatable backward's bits, which may differ in their
-last bits from the fused backward's): in
+(but on the packed rows of the build of packed rows only, below, on
+sm_107a from 257 to 2000 rows per SM, where that call runs the fused band,
+and on sm_100a where the fused band runs the repeatable band's strided
+program, below: there they are the repeatable backward's bits, which may
+differ in their last bits from the fused backward's): in
 a small-row band its one-cluster program without the weight gradient; on
 sm_100a and sm_103a in the fused band up to
 ``cake_jit.NODW_STRIDED_ROWS_PER_SM`` rows per SM (measured: 512 on
 sm_100a, 448 on sm_103a) the strided program, 256-thread CTAs walking
 16-row blocks with no claim, no ticket and no workspace word, past it the
-claimed program (the band's claims and ticket on its workspace), and in the
+claimed program (the band's claims and ticket on its workspace), but on
+sm_100a, since version 0.2.22, up to
+``cake_jit.NODW_REP_STRIDED_ROWS_PER_SM`` (560) rows per SM the repeatable
+band's strided program (on packed rows its 128-thread build, below; not
+where ``x`` or ``z`` is one token broadcast over more than one token with
+fewer heads than ``cake_jit.NODW_REP_BROADCAST_MIN_HEADS``), and in the
 repeatable band the claimed program; on sm_107a, which routes no claimed
 program, the strided program at every row count of the fused band (up to
 256 rows per SM) and of the repeatable bands (the repeatable band's on
@@ -885,7 +929,8 @@ Host design (the input layout rules are the deterministic package's):
   256-thread CTAs of 16-row blocks and launch ``G = min(blocks, ctas_per_sm
   * SMs)`` CTAs (4 per SM; 5 for ``_rc_mid``), those past one wave claiming
   blocks from the claim counter.  The fused backwards (a BF16 weight
-  gradient's on every architecture, an FP32 one's on sm_100a and sm_103a)
+  gradient's and an FP32 one's, on every architecture; the FP32 one on
+  sm_107a since version 0.2.22)
   run 256-thread CTAs of 16-row blocks and launch ``G = min(blocks, 4 *
   SMs)`` CTAs, which claim the blocks in chunks when there are more blocks
   than CTAs; so do the repeatable backwards and their long programs (both
@@ -1922,7 +1967,11 @@ def _backward(
         # where routed), else claimed, or the long (module_for_rows names the
         # long role for this call on packed rows only) or the one-cluster
         # one; on packed rows up to the cut of the build of packed rows only,
-        # that build (the repeatable backward's dx and dz bits).
+        # that build (the repeatable backward's dx and dz bits).  A call whose
+        # x or z is one token broadcast over more than one token (token
+        # stride 0 from _kernel_view) passes its heads, every other call 0
+        # (cake_jit.NODW_REP_BROADCAST_MIN_HEADS).
+        broadcast_heads = heads if tokens > 1 and (x_tok == 0 or z_tok == 0) else 0
         if (
             tokens == 1
             and arch in _ONE_TOKEN_PACKED_ARCHES
@@ -1939,7 +1988,7 @@ def _backward(
             # computes the weight gradient and the band's choice above keep 0.
             dy_tok = x_tok = z_tok = heads * HEAD_DIM
             packed = True
-        name = nodw_module(arch, name, rows, sm_count, packed)
+        name = nodw_module(arch, name, rows, sm_count, packed, broadcast_heads)
     ctas = backward_ctas(name, rows, sm_count)
     buffers: dict[str, Any] = {
         "dw_win": None,
@@ -2091,15 +2140,21 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     ``dx`` and ``dz`` the bits of the call that computes it, but on sm_100a
     and sm_103a on packed rows (and one token of head stride 128) up to
     ``cake_jit.PACKED_SMALL_ROWS_PER_SM`` rows per SM, where the
-    repeatable band's build of packed rows only runs instead, and on sm_107a
+    repeatable band's build of packed rows only runs instead, on sm_107a
     from 257 to 2000 rows per SM, where it takes the repeatable band and the
-    call that computes it the fused band: there ``dx``
+    call that computes it the fused band, and on sm_100a (since version
+    0.2.22) in the fused band past ``cake_jit.NODW_STRIDED_ROWS_PER_SM`` and
+    up to ``cake_jit.NODW_REP_STRIDED_ROWS_PER_SM`` rows per SM, where the
+    repeatable band's strided program runs (not where ``x`` or ``z`` is one
+    token broadcast over more than one token with fewer heads than
+    ``cake_jit.NODW_REP_BROADCAST_MIN_HEADS``): there ``dx``
     and ``dz`` are the repeatable backward's bits, which in the one-cluster
     bands, and on sm_103a in the fused band, can differ in their last bits
-    from those of the call that computes the weight gradient (on sm_107a they
-    may differ from the fused backward's).  It uses no
+    from those of the call that computes the weight gradient (on sm_107a and
+    sm_100a they may differ from the fused backward's).  It uses no
     workspace in the small-row bands, on sm_100a and sm_103a in the fused
-    band up to ``cake_jit.NODW_STRIDED_ROWS_PER_SM`` rows per SM, and on
+    band up to ``cake_jit.NODW_STRIDED_ROWS_PER_SM`` rows per SM (on sm_100a
+    also where the repeatable band's strided program runs), and on
     sm_107a in every band short of the long program; the claimed and long
     programs use one.  The arguments are those of
     :func:`cake_pplx.cake_rmsnorm_silu_gate_nondet_train.cake_rmsnorm_silu_gate_nondet_train_backward`;
@@ -2108,8 +2163,9 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     buffer of the current device and stream; during CUDA Graph capture, a
     zero-filled buffer of the capture and capture stream).  Under
     ``torch.use_deterministic_algorithms(True)`` a call that computes the
-    weight gradient where a fused backward runs (a BF16 weight gradient's,
-    or on sm_100a and sm_103a an FP32 one's) raises PyTorch's alert
+    weight gradient where a fused backward runs (a BF16 weight gradient's
+    or an FP32 one's, the FP32 one on sm_107a since version 0.2.22) raises
+    PyTorch's alert
     (``RuntimeError``; a ``UserWarning`` under ``warn_only=True``, then it
     runs) after the argument checks, immediately before the launch; no other
     call alerts.

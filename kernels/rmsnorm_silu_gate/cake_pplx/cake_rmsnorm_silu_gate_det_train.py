@@ -103,8 +103,11 @@ Mode and dispatch rules:
    alerts: every deterministic launch gives the same bits for the same
    inputs on the same device (a sum across CTAs is exact).  A call of
    :mod:`cake_pplx.cake_rmsnorm_silu_gate_nondet_train` alerts only when it
-   is a backward that computes a BF16 weight gradient in the fused band
-   (every architecture, up to 1000 rows per SM; see that module): it raises
+   is a backward that computes the weight gradient where a fused backward
+   runs (a BF16 weight gradient's up to 6000 rows per SM on SM100 and SM103
+   and past 64 up to 2000 on SM107; an FP32 one's past 64 up to 1500 on
+   SM100 and SM103 and up to 2000 on SM107, its packed rows there below 1536;
+   see that module): it raises
    PyTorch's alert immediately before that launch (``RuntimeError``; with
    ``warn_only=True`` a ``UserWarning``, then the call runs), and no other
    call of that module alerts.  The check runs on the host: a CUDA Graph

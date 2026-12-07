@@ -213,7 +213,7 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
     int group = tid >> 4;
     int col = (tid & 15) * 8;
     int nblocks = (rows + 15) / 16;
-    unsigned int wbits[4];
+    alignas(8) unsigned int wbits[4];
     {
         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(w + col + 0);
         wbits[0 + 0] = _uv4_0.x;
@@ -221,7 +221,7 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
         wbits[0 + 2] = _uv4_0.z;
         wbits[0 + 3] = _uv4_0.w;
     }
-    float acc[8];
+    alignas(8) float acc[8];
     acc[0] = 0.0f;
     acc[1] = 0.0f;
     acc[2] = 0.0f;
@@ -239,9 +239,9 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
         long long goff_0 = (long long)tq_0 * dy_tok + (long long)th_0 * dy_head + (long long)col;
         long long xoff_0 = (long long)tq_0 * x_tok + (long long)th_0 * x_head + (long long)col;
         long long zoff_0 = (long long)tq_0 * z_tok + (long long)th_0 * z_head + (long long)col;
-        float gs_0[8];
-        float xs_0[8];
-        float zs_0[8];
+        alignas(8) float gs_0[8];
+        alignas(8) float xs_0[8];
+        alignas(8) float zs_0[8];
         {
             const uint4* _vptr_1 = reinterpret_cast<const uint4*>(dy + goff_0 + 0);
             uint4 _vld_1[1];
@@ -284,7 +284,7 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
                 }
             }
         }
-        float wv[8];
+        alignas(8) float wv[8];
         #pragma unroll
         for (int _pair = 0; _pair < 1; _pair++) {
             asm volatile(
@@ -788,8 +788,8 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
         float2 dx2_3 = fma_f32x2_rn_noftz(make_float2(xs_0[6], xs_0[7]), coef2_0, mul_f32x2_noftz(make_float2(gs_0[6], gs_0[7]), rstd2b_0));
         xs_0[6] = dx2_3.x;
         xs_0[7] = dx2_3.y;
-        unsigned int packed_dx_0[4];
-        unsigned int packed_dz_0[4];
+        alignas(8) unsigned int packed_dx_0[4];
+        alignas(8) unsigned int packed_dz_0[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs_0[_lp*2 + 0], xs_0[_lp*2+1 + 0]));
@@ -836,7 +836,7 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
             reinterpret_cast<int4*>(dz + orow_0)[0] = reinterpret_cast<int4*>(packed_dz_0)[0];
         }
     }
-    float part32[8];
+    alignas(8) float part32[8];
     float p32_0 = acc[0];
     float _shfl_xor_sync_106 = __shfl_xor_sync(0xFFFFFFFF, p32_0, 16);
     p32_0 = p32_0 + _shfl_xor_sync_106;
@@ -881,7 +881,7 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
     }
     __syncthreads();
     if (tid < 128) {
-        float w32[8];
+        alignas(8) float w32[8];
         w32[0] = fold32[tid];
         w32[1] = fold32[128 + tid];
         w32[2] = fold32[256 + tid];
@@ -913,7 +913,7 @@ kernel_cake_rmsnorm_silu_gate_train_cb597a0bebd6145e2024(__nv_bfloat16* __restri
     asm volatile("barrier.cluster.wait.acquire.aligned;" ::: "memory");
     if (weight_grad != 0) {
         if (tid < 32) {
-            float four[4];
+            alignas(8) float four[4];
             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                 : "=r"(*reinterpret_cast<uint32_t*>(&four[0])), "=r"(*reinterpret_cast<uint32_t*>(&four[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&four[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&four[(0) + 3]))
                 : "r"(part_addr + (unsigned int)(16 * tid)));

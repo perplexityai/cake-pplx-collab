@@ -119,7 +119,7 @@ kernel_cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d(__nv_bfloat16* __restri
     int group = tid >> 4;
     int col = (tid & 15) * 8;
     int nblocks = (rows + 15) / 16;
-    unsigned int wbits[4];
+    alignas(8) unsigned int wbits[4];
     {
         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(w + col + 0);
         wbits[0 + 0] = _uv4_0.x;
@@ -143,7 +143,11 @@ kernel_cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d(__nv_bfloat16* __restri
         }
     }
     int s_ahead = 0;
+#if __CUDA_ARCH__ == 1070
     if ((nblocks - 1) / num_bids + 1 <= 64) {
+#else
+    if ((nblocks - 1) / num_bids + 1 <= 96) {
+#endif
         s_ahead = 1;
     }
     if (bid < nblocks) {
@@ -158,9 +162,9 @@ kernel_cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d(__nv_bfloat16* __restri
             long long goff = (long long)tq * dy_tok + (long long)th * dy_head + (long long)col;
             long long xoff = (long long)tq * x_tok + (long long)th * x_head + (long long)col;
             long long zoff = (long long)tq * z_tok + (long long)th * z_head + (long long)col;
-            float gr[8];
-            float xr[8];
-            float zr[8];
+            alignas(8) float gr[8];
+            alignas(8) float xr[8];
+            alignas(8) float zr[8];
             {
                 const uint4* _vptr_1 = reinterpret_cast<const uint4*>(dy + goff + 0);
                 uint4 _vld_1[1];
@@ -243,8 +247,8 @@ kernel_cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d(__nv_bfloat16* __restri
             asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(rstd) : "f"(total * 0.0078125f + eps));
             float dot = 0.0f;
             int fast = 1;
-            float wk[2];
-            unsigned int packed_dz[4];
+            alignas(8) float wk[2];
+            alignas(8) unsigned int packed_dz[4];
             if (fast != 0) {
                 float2 rstd2 = make_float2(rstd, rstd);
                 float2 z2_0 = make_float2(zr[0], zr[1]);
@@ -626,7 +630,7 @@ kernel_cake_rmsnorm_silu_gate_train_cfe88bc164eeaa58821d(__nv_bfloat16* __restri
             float2 dx2_3 = fma_f32x2_rn_noftz(make_float2(xr[6], xr[7]), coef2, mul_f32x2_noftz(make_float2(gr[6], gr[7]), rstd2b));
             xr[6] = dx2_3.x;
             xr[7] = dx2_3.y;
-            unsigned int packed_dx[4];
+            alignas(8) unsigned int packed_dx[4];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xr[_lp*2 + 0], xr[_lp*2+1 + 0]));

@@ -17,8 +17,9 @@ Benchmark of the Cake SiLU-gated RMSNorm training kernels
 (``RMSNorm(x) * w * SiLU(z)`` over ``[T, H, 128]``) of the non-deterministic
 package (``cake_pplx.cake_rmsnorm_silu_gate_nondet_train``: a forward with
 approximate FP32 intrinsics, and one backward kernel: past its one-cluster
-bands, in its fused bands (a BF16 weight gradient, and on SM100 and SM103 an
-FP32 one past 64 and up to 1500 rows per SM), the deterministic package's
+bands, in its fused bands (a BF16 weight gradient, and an FP32 one past 64
+and up to 1500 rows per SM on SM100 and SM103, and since version 0.2.22 up
+to 2000 on SM107, its packed rows below 1536), the deterministic package's
 fused backward's schedule and row arithmetic adding FP32 runs of rows into
 FP32 words and the CTAs' FP32 column sums into FP32 replicas with FP32
 atomic adds, and past those bands, and for an FP32 weight gradient past 512

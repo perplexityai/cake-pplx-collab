@@ -108,8 +108,8 @@ kernel_cake_rmsnorm_silu_gate_train_b9af069174152aae5f62(__nv_bfloat16* __restri
     int n = bid * 4 + (tid >> 5);
     int src = ((n) < (rows - 1) ? (n) : (rows - 1));
     long long off = (long long)src * 128ll;
-    unsigned int xw[4];
-    unsigned int zw[2];
+    alignas(8) unsigned int xw[4];
+    alignas(8) unsigned int zw[2];
     {
         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(reinterpret_cast<unsigned int*>(x + (off + (long long)((lane_1 >> 1) * 8))) + 0);
         xw[0 + 0] = _uv4_0.x;
@@ -124,7 +124,7 @@ kernel_cake_rmsnorm_silu_gate_train_b9af069174152aae5f62(__nv_bfloat16* __restri
         zw[0 + 0] = _ivld_1.x;
         zw[0 + 1] = _ivld_1.y;
     }
-    float wv[4];
+    alignas(8) float wv[4];
     {
         uint2 _vld_2;
         _vld_2 = *reinterpret_cast<const uint2*>(w + col + 0);
@@ -135,7 +135,7 @@ kernel_cake_rmsnorm_silu_gate_train_b9af069174152aae5f62(__nv_bfloat16* __restri
             (&wv[0 + _pair * 2])[1] = __uint_as_float(static_cast<uint32_t>(_vpairs_2[_pair]) & 0xffff0000u);
         }
     }
-    float zs[4];
+    alignas(8) float zs[4];
     zs[0] = __uint_as_float(zw[0] << 16);
     zs[1] = __uint_as_float(zw[0] & 4294901760u);
     zs[2] = __uint_as_float(zw[1] << 16);
@@ -169,7 +169,7 @@ kernel_cake_rmsnorm_silu_gate_train_b9af069174152aae5f62(__nv_bfloat16* __restri
     asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&g2_1) : "l"(*(const unsigned long long*)&z2_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_14));
     zs[2] = g2_1.x;
     zs[3] = g2_1.y;
-    float xa[8];
+    alignas(8) float xa[8];
     xa[0] = __uint_as_float(xw[0] << 16);
     xa[1] = __uint_as_float(xw[0] & 4294901760u);
     xa[2] = __uint_as_float(xw[1] << 16);
@@ -198,7 +198,7 @@ kernel_cake_rmsnorm_silu_gate_train_b9af069174152aae5f62(__nv_bfloat16* __restri
     asm("rsqrt.approx.f32 %0, %1;" : "=f"(rstd) : "f"(total * 0.0078125f + eps));
     xw[0] = ((part != 0) ? xw[2] : xw[0]);
     xw[1] = ((part != 0) ? xw[3] : xw[1]);
-    float xs[4];
+    alignas(8) float xs[4];
     xs[0] = __uint_as_float(xw[0] << 16);
     xs[1] = __uint_as_float(xw[0] & 4294901760u);
     xs[2] = __uint_as_float(xw[1] << 16);
@@ -216,7 +216,7 @@ kernel_cake_rmsnorm_silu_gate_train_b9af069174152aae5f62(__nv_bfloat16* __restri
     asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&y2_1) : "l"(*(const unsigned long long*)&_f32x2_mul_a_21), "l"(*(const unsigned long long*)&_f32x2_mul_b_22));
     xs[2] = y2_1.x;
     xs[3] = y2_1.y;
-    unsigned int packed[2];
+    alignas(8) unsigned int packed[2];
     #pragma unroll
     for (int _lp = 0; _lp < 1; _lp++) {
         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs[_lp*2 + 0], xs[_lp*2+1 + 0]));
