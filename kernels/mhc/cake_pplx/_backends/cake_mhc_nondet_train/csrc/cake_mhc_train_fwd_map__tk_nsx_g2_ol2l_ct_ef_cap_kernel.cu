@@ -254,7 +254,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
             uint32_t f_sm;
             asm volatile("mov.u32 %0, %%smid;" : "=r"(f_sm));
             unsigned int f_sh = (f_sm & 3) * 8;
-            unsigned int f_old = atomicAdd(&ticket[8 + (int)(f_sm >> 2)], 1 << f_sh);
+            unsigned int f_old = atomicAdd(&ticket[8 + (int)(f_sm >> 2)], 1u << f_sh);
             asm volatile("st.shared.b32 [%0], %1;" :: "r"(tk_f_addr), "r"(first) : "memory");
         }
     }
@@ -387,7 +387,7 @@ kernel_cake_mhc_train_fwd_map__tk_nsx_g2_ol2l_ct_ef_cap(const __grid_constant__ 
                                 uint32_t c_sm;
                                 asm volatile("mov.u32 %0, %%smid;" : "=r"(c_sm));
                                 unsigned int c_sh = (c_sm & 3) * 8;
-                                unsigned int c_old = atomicAdd(&ticket[8 + (int)(c_sm >> 2)], 1 << c_sh);
+                                unsigned int c_old = atomicAdd(&ticket[8 + (int)(c_sm >> 2)], 1u << c_sh);
                                 if ((c_old >> c_sh & 255) >= c_cap) {
                                     c_go = 0;
                                 }

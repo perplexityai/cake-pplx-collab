@@ -86,7 +86,8 @@ SEED = 2032
 # The backward workspace's zero prefix: the ticket region (256 bytes) and the column slab's arrival counts (512 bytes),
 # first for every token count and hidden size; every call finds it zero and leaves it zero but arrival-count word 127
 # (bytes 764 to 767), where the column slab that counts its units there (program key with "_srs": GB300 at hidden 7168
-# from 257 to 576 tokens and at hidden 5120 from 449 to 576 tokens) leaves the unit count of its launch until the fn
+# from 257 to 512 and from 545 to 576 tokens and at hidden 5120 from 449 to 576 tokens) leaves the unit count of its
+# launch until the fn
 # split of the next such call stores 0 there. The token counts of this module are outside those bands.
 ZERO_PREFIX_BYTES = 768
 BF16, F32, F64 = torch.bfloat16, torch.float32, torch.float64
