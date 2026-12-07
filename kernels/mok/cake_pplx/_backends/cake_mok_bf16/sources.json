@@ -50,6 +50,7 @@
       "minis_per_macro_div",
       "fused_col_blocks_div",
       "down_col_blocks_div",
+      "dispatch_claims",
       "grid_x",
       "grid_y",
       "grid_z"
@@ -771,6 +772,7 @@
       "minis_per_macro_div",
       "fused_col_blocks_div",
       "down_col_blocks_div",
+      "dispatch_claims",
       "grid_x",
       "grid_y",
       "grid_z"
@@ -1638,6 +1640,7 @@
       "minis_per_macro_div",
       "fused_col_blocks_div",
       "down_col_blocks_div",
+      "dispatch_claims",
       "grid_x",
       "grid_y",
       "grid_z"
@@ -1694,6 +1697,7 @@
       "minis_per_macro_div",
       "fused_col_blocks_div",
       "down_col_blocks_div",
+      "dispatch_claims",
       "grid_x",
       "grid_y",
       "grid_z"

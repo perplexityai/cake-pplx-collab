@@ -33,7 +33,7 @@ struct CakeFastDivmod {
 };
 static_assert(sizeof(CakeFastDivmod) == 12, "CakeFastDivmod CUDA ABI must be 12 bytes");
 static_assert(alignof(CakeFastDivmod) == 4, "CakeFastDivmod CUDA ABI must be 4-byte aligned");
-extern "C" __global__ void CAKE_MOK_KERNEL(const __grid_constant__ CUtensorMap x_shared, const __grid_constant__ CUtensorMap x_routed, const __grid_constant__ CUtensorMap wg_shared, const __grid_constant__ CUtensorMap wu_shared, const __grid_constant__ CUtensorMap wd_shared, const __grid_constant__ CUtensorMap wg_routed, const __grid_constant__ CUtensorMap wu_routed, const __grid_constant__ CUtensorMap wd_routed, const __grid_constant__ CUtensorMap gate_shared_out, const __grid_constant__ CUtensorMap up_shared_out, const __grid_constant__ CUtensorMap gate_routed_out, const __grid_constant__ CUtensorMap up_routed_out, const __grid_constant__ CUtensorMap hidden_shared_out, const __grid_constant__ CUtensorMap hidden_routed_out, const __grid_constant__ CUtensorMap hidden_shared_in, const __grid_constant__ CUtensorMap hidden_routed_in, const __grid_constant__ CUtensorMap y_shared, const __grid_constant__ CUtensorMap y_routed, __nv_bfloat16* __restrict__ x_routed_ptr, __nv_bfloat16* __restrict__ y_routed_ptr, unsigned long long* __restrict__ x_peers, unsigned long long* __restrict__ y_peers, int* __restrict__ schedule_rank, int* __restrict__ schedule_token, int* __restrict__ num_tokens, int* __restrict__ counts, int* __restrict__ hidden_ready, int* __restrict__ x_ready, int* __restrict__ y_ready, int* __restrict__ y_done, int local_tokens, int hidden, int intermediate, int experts, int topk, int comm_sms, int macro_size, int mini_size, float swiglu_limit, CakeFastDivmod mini_tasks_div, CakeFastDivmod minis_per_macro_div, CakeFastDivmod fused_col_blocks_div, CakeFastDivmod down_col_blocks_div);
+extern "C" __global__ void CAKE_MOK_KERNEL(const __grid_constant__ CUtensorMap x_shared, const __grid_constant__ CUtensorMap x_routed, const __grid_constant__ CUtensorMap wg_shared, const __grid_constant__ CUtensorMap wu_shared, const __grid_constant__ CUtensorMap wd_shared, const __grid_constant__ CUtensorMap wg_routed, const __grid_constant__ CUtensorMap wu_routed, const __grid_constant__ CUtensorMap wd_routed, const __grid_constant__ CUtensorMap gate_shared_out, const __grid_constant__ CUtensorMap up_shared_out, const __grid_constant__ CUtensorMap gate_routed_out, const __grid_constant__ CUtensorMap up_routed_out, const __grid_constant__ CUtensorMap hidden_shared_out, const __grid_constant__ CUtensorMap hidden_routed_out, const __grid_constant__ CUtensorMap hidden_shared_in, const __grid_constant__ CUtensorMap hidden_routed_in, const __grid_constant__ CUtensorMap y_shared, const __grid_constant__ CUtensorMap y_routed, __nv_bfloat16* __restrict__ x_routed_ptr, __nv_bfloat16* __restrict__ y_routed_ptr, unsigned long long* __restrict__ x_peers, unsigned long long* __restrict__ y_peers, int* __restrict__ schedule_rank, int* __restrict__ schedule_token, int* __restrict__ num_tokens, int* __restrict__ counts, int* __restrict__ hidden_ready, int* __restrict__ x_ready, int* __restrict__ y_ready, int* __restrict__ y_done, int local_tokens, int hidden, int intermediate, int experts, int topk, int comm_sms, int macro_size, int mini_size, float swiglu_limit, CakeFastDivmod mini_tasks_div, CakeFastDivmod minis_per_macro_div, CakeFastDivmod fused_col_blocks_div, CakeFastDivmod down_col_blocks_div, int* __restrict__ dispatch_claims);
 
 
 namespace cake_host_shim_a0deb48db0f9a0b1 {
@@ -1311,7 +1311,7 @@ inline CUtensorMap EncodeTma_y_routed(const TensorView& t) {
   return tm;
 }
 
-void Run(TensorView arg_x_shared, TensorView arg_x_routed, TensorView arg_wg_shared, TensorView arg_wu_shared, TensorView arg_wd_shared, TensorView arg_wg_routed, TensorView arg_wu_routed, TensorView arg_wd_routed, TensorView arg_gate_shared_out, TensorView arg_up_shared_out, TensorView arg_gate_routed_out, TensorView arg_up_routed_out, TensorView arg_hidden_shared_out, TensorView arg_hidden_routed_out, TensorView arg_hidden_shared_in, TensorView arg_hidden_routed_in, TensorView arg_y_shared, TensorView arg_y_routed, TensorView arg_x_routed_ptr, TensorView arg_y_routed_ptr, TensorView arg_x_peers, TensorView arg_y_peers, TensorView arg_schedule_rank, TensorView arg_schedule_token, TensorView arg_num_tokens, TensorView arg_counts, TensorView arg_hidden_ready, TensorView arg_x_ready, TensorView arg_y_ready, TensorView arg_y_done, int64_t arg_local_tokens, int64_t arg_hidden, int64_t arg_intermediate, int64_t arg_experts, int64_t arg_topk, int64_t arg_comm_sms, int64_t arg_macro_size, int64_t arg_mini_size, double arg_swiglu_limit, tvm::ffi::Shape arg_mini_tasks_div, tvm::ffi::Shape arg_minis_per_macro_div, tvm::ffi::Shape arg_fused_col_blocks_div, tvm::ffi::Shape arg_down_col_blocks_div, int64_t grid_x, int64_t grid_y, int64_t grid_z) {
+void Run(TensorView arg_x_shared, TensorView arg_x_routed, TensorView arg_wg_shared, TensorView arg_wu_shared, TensorView arg_wd_shared, TensorView arg_wg_routed, TensorView arg_wu_routed, TensorView arg_wd_routed, TensorView arg_gate_shared_out, TensorView arg_up_shared_out, TensorView arg_gate_routed_out, TensorView arg_up_routed_out, TensorView arg_hidden_shared_out, TensorView arg_hidden_routed_out, TensorView arg_hidden_shared_in, TensorView arg_hidden_routed_in, TensorView arg_y_shared, TensorView arg_y_routed, TensorView arg_x_routed_ptr, TensorView arg_y_routed_ptr, TensorView arg_x_peers, TensorView arg_y_peers, TensorView arg_schedule_rank, TensorView arg_schedule_token, TensorView arg_num_tokens, TensorView arg_counts, TensorView arg_hidden_ready, TensorView arg_x_ready, TensorView arg_y_ready, TensorView arg_y_done, int64_t arg_local_tokens, int64_t arg_hidden, int64_t arg_intermediate, int64_t arg_experts, int64_t arg_topk, int64_t arg_comm_sms, int64_t arg_macro_size, int64_t arg_mini_size, double arg_swiglu_limit, tvm::ffi::Shape arg_mini_tasks_div, tvm::ffi::Shape arg_minis_per_macro_div, tvm::ffi::Shape arg_fused_col_blocks_div, tvm::ffi::Shape arg_down_col_blocks_div, TensorView arg_dispatch_claims, int64_t grid_x, int64_t grid_y, int64_t grid_z) {
   DLDevice dev = arg_x_shared.device();
   tvm::ffi::CUDADeviceGuard device_guard(dev.device_id);
   {
@@ -1394,6 +1394,9 @@ void Run(TensorView arg_x_shared, TensorView arg_x_routed, TensorView arg_wg_sha
   check_cuda_tensor(arg_y_done, "y_done");
   check_dtype(arg_y_done, DLDataType{kDLInt, 32, 1}, "y_done");
   check_contiguous(arg_y_done, "y_done");
+  check_cuda_tensor(arg_dispatch_claims, "dispatch_claims");
+  check_dtype(arg_dispatch_claims, DLDataType{kDLInt, 32, 1}, "dispatch_claims");
+  check_contiguous(arg_dispatch_claims, "dispatch_claims");
   TVM_FFI_CHECK(arg_local_tokens >= -2147483648LL && arg_local_tokens <= 2147483647LL, ValueError)
       << "scalar 'local_tokens' value " << arg_local_tokens
       << " is outside i32 range [-2147483648, 2147483647]";
@@ -1479,6 +1482,7 @@ void Run(TensorView arg_x_shared, TensorView arg_x_routed, TensorView arg_wg_sha
   check_same_device(arg_x_ready, arg_x_shared, "x_ready", "x_shared");
   check_same_device(arg_y_ready, arg_x_shared, "y_ready", "x_shared");
   check_same_device(arg_y_done, arg_x_shared, "y_done", "x_shared");
+  check_same_device(arg_dispatch_claims, arg_x_shared, "dispatch_claims", "x_shared");
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << "launch grid dimensions must be positive, got (" << grid_x << ", " << grid_y
       << ", " << grid_z << ")";
@@ -1517,6 +1521,7 @@ void Run(TensorView arg_x_shared, TensorView arg_x_routed, TensorView arg_wg_sha
   int* p_x_ready = static_cast<int*>(arg_x_ready.data_ptr());
   int* p_y_ready = static_cast<int*>(arg_y_ready.data_ptr());
   int* p_y_done = static_cast<int*>(arg_y_done.data_ptr());
+  int* p_dispatch_claims = static_cast<int*>(arg_dispatch_claims.data_ptr());
   int32_t v_local_tokens = (int32_t)arg_local_tokens;
   int32_t v_hidden = (int32_t)arg_hidden;
   int32_t v_intermediate = (int32_t)arg_intermediate;
@@ -1530,7 +1535,7 @@ void Run(TensorView arg_x_shared, TensorView arg_x_routed, TensorView arg_wg_sha
   CakeFastDivmod v_minis_per_macro_div{(int32_t)arg_minis_per_macro_div[0], (uint32_t)arg_minis_per_macro_div[1], (uint32_t)arg_minis_per_macro_div[2]};
   CakeFastDivmod v_fused_col_blocks_div{(int32_t)arg_fused_col_blocks_div[0], (uint32_t)arg_fused_col_blocks_div[1], (uint32_t)arg_fused_col_blocks_div[2]};
   CakeFastDivmod v_down_col_blocks_div{(int32_t)arg_down_col_blocks_div[0], (uint32_t)arg_down_col_blocks_div[1], (uint32_t)arg_down_col_blocks_div[2]};
-  void* kargs[] = {&p_x_shared, &p_x_routed, &p_wg_shared, &p_wu_shared, &p_wd_shared, &p_wg_routed, &p_wu_routed, &p_wd_routed, &p_gate_shared_out, &p_up_shared_out, &p_gate_routed_out, &p_up_routed_out, &p_hidden_shared_out, &p_hidden_routed_out, &p_hidden_shared_in, &p_hidden_routed_in, &p_y_shared, &p_y_routed, &p_x_routed_ptr, &p_y_routed_ptr, &p_x_peers, &p_y_peers, &p_schedule_rank, &p_schedule_token, &p_num_tokens, &p_counts, &p_hidden_ready, &p_x_ready, &p_y_ready, &p_y_done, &v_local_tokens, &v_hidden, &v_intermediate, &v_experts, &v_topk, &v_comm_sms, &v_macro_size, &v_mini_size, &v_swiglu_limit, &v_mini_tasks_div, &v_minis_per_macro_div, &v_fused_col_blocks_div, &v_down_col_blocks_div};
+  void* kargs[] = {&p_x_shared, &p_x_routed, &p_wg_shared, &p_wu_shared, &p_wd_shared, &p_wg_routed, &p_wu_routed, &p_wd_routed, &p_gate_shared_out, &p_up_shared_out, &p_gate_routed_out, &p_up_routed_out, &p_hidden_shared_out, &p_hidden_routed_out, &p_hidden_shared_in, &p_hidden_routed_in, &p_y_shared, &p_y_routed, &p_x_routed_ptr, &p_y_routed_ptr, &p_x_peers, &p_y_peers, &p_schedule_rank, &p_schedule_token, &p_num_tokens, &p_counts, &p_hidden_ready, &p_x_ready, &p_y_ready, &p_y_done, &v_local_tokens, &v_hidden, &v_intermediate, &v_experts, &v_topk, &v_comm_sms, &v_macro_size, &v_mini_size, &v_swiglu_limit, &v_mini_tasks_div, &v_minis_per_macro_div, &v_fused_col_blocks_div, &v_down_col_blocks_div, &p_dispatch_claims};
 
   static const bool smem_ready = CakeSetMaxDynamicSmem(
       reinterpret_cast<const void*>(CAKE_MOK_KERNEL), 232448);

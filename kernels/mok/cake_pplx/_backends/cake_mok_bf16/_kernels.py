@@ -1134,6 +1134,9 @@ class MoKForward:
             )
         self.clamped, self.context = clamped, context
         self.weight_before_down, self.situ_glu = weight_before_down, situ_glu
+        # The four SwiGLU roles with a shared expert and no weight before down
+        # run the dispatch helpers and take their claim words.
+        self.dispatch_helpers = not (weight_before_down or situ_glu)
         role = _role(
             "forward",
             clamped,
@@ -1269,8 +1272,17 @@ class MoKForward:
         g = _recall(self._geometry, key)
         if g is None:
             g = _remember(self._geometry, key, _forward_geometry(*key[:6]))
-        x_ready, hidden_ready, y_ready, y_done = _zero_slab(
-            x.device, g.minis, g.shared_rows + g.routed_rows, g.minis, capacity // 128
+        # dispatch_claims holds one claim word per minibatch. Warp 6 of each
+        # compute CTA (a dispatch helper) and the communication CTAs claim each
+        # dispatch unit of 128 ring rows x 512 columns there, so exactly one of
+        # them copies it. Like the counters, the words are zero at launch.
+        x_ready, hidden_ready, y_ready, y_done, *claims = _zero_slab(
+            x.device,
+            g.minis,
+            g.shared_rows + g.routed_rows,
+            g.minis,
+            capacity // 128,
+            *((g.minis,) if self.dispatch_helpers else ()),
         )
         if layout is None:
             layout = expert_layout(self.layout_module, counts, capacity, peer_rank)
@@ -1301,6 +1313,7 @@ class MoKForward:
                 x_ready=x_ready,
                 y_ready=y_ready,
                 y_done=y_done,
+                **({"dispatch_claims": claims[0]} if claims else {}),
                 hidden=hidden,
                 intermediate=intermediate,
                 experts=experts,
@@ -1396,8 +1409,13 @@ class MoKForward:
         g = _recall(self._geometry, key)
         if g is None:
             g = _remember(self._geometry, key, _forward_geometry(*key[:6]))
-        slab, (x_ready, hidden_ready, y_ready, y_done) = _counter_slab(
-            x.device, g.minis, g.shared_rows + g.routed_rows, g.minis, capacity // 128
+        slab, (x_ready, hidden_ready, y_ready, y_done, *claims) = _counter_slab(
+            x.device,
+            g.minis,
+            g.shared_rows + g.routed_rows,
+            g.minis,
+            capacity // 128,
+            *((g.minis,) if self.dispatch_helpers else ()),
         )
         router_weight, split_ranks = {}, None
         if self.weight_before_down:
@@ -1427,6 +1445,7 @@ class MoKForward:
                 x_ready=x_ready,
                 y_ready=y_ready,
                 y_done=y_done,
+                **({"dispatch_claims": claims[0]} if claims else {}),
                 hidden=hidden,
                 intermediate=intermediate,
                 experts=experts,

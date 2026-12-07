@@ -355,11 +355,19 @@ _FACTORY_COMM_SMS = (40, 40)
 # split (24 / 28 from 4.0x) still replaces the row under skew.
 # Absolute times against the previous version: backend README, "Fixed split
 # per launch shape".
+#
+# With warp-6 dispatch helpers enabled on the plain BF16 forward (0.4.15),
+# B200 ((10, 0), 148 SMs) EP8 for H 4096 / I 1024 / top-k 10 moves from
+# 56 / 40 to 32 / 40, GB200 ((10, 0), 152 SMs) EP4 for H 6144 / I 2048 /
+# top-k 8 takes 18 / 40, and Rubin ((10, 7), 212 SMs) EP4 for H 4096 /
+# I 1024 / top-k 8 takes 48 / 40 (three-round screens at 16,384 and 32,768
+# tokens per rank, uniform routing; 10-round confirmation against 0.4.14).
 SHAPE_COMM_SMS = {
     (10, 0): {
-        148: {"bf16": {8: {(4096, 1024, 10): (56, 40), (5120, 2304, 6): (20, 40)}}},
+        148: {"bf16": {8: {(4096, 1024, 10): (32, 40), (5120, 2304, 6): (20, 40)}}},
         152: {
             "bf16": {
+                4: {(6144, 2048, 8): (18, 40)},
                 8: {(4096, 1024, 10): (56, 48)},
                 16: {(4096, 1024, 10): (56, 48)},
                 32: {(4096, 1024, 10): (64, 48)},
@@ -377,7 +385,14 @@ SHAPE_COMM_SMS = {
             }
         },
     },
-    (10, 7): {212: {"bf16": {8: {(4096, 1024, 10): (72, 60)}}}},
+    (10, 7): {
+        212: {
+            "bf16": {
+                4: {(4096, 1024, 8): (48, 40)},
+                8: {(4096, 1024, 10): (72, 60)},
+            }
+        }
+    },
 }
 
 # Per-launch source split of the router-weight-before-down BF16 forward
