@@ -153,7 +153,7 @@ above 64 heads (from 0.13.1; see "96 and 128 query heads").  From 0.14.1 a
 short 64-head rope backward takes one pass too: on `sm_100a` and `sm_103a`
 a row of at most 524,288 pair slots (`T * topk`: 256 tokens at top-k 2048,
 4,096 at top-k 128) plans one pass where the policy plans two to four
-(`cake_backend.DET_ONE_PASS_PAIR_SLOTS` / `DET_ONE_PASS_ARCHES`).  There the
+(`cake_backend.ONE_PASS_PAIR_SLOTS` / `ONE_PASS_ARCHES`).  There the
 compaction and the per-pass launches cost more than the passes gain.  Timed
 on B200 and GB300 against the policy's two to four passes (backward and
 training step, both forms), one pass was faster or within the noise on every
@@ -170,7 +170,7 @@ GPU time of the kernels (noise 0.5 %) and 17 % faster by the span (noise
 at `S = 131,072`, and from `T = 1,024` the policy's passes were up to 13 %
 faster.  dQ takes the one-pass FP32 summation order there; dK / dV keep their
 bits.  `sm_107a` keeps the policy.  From 0.14.2 the limit is 2,097,152
-pair slots at top-k up to 1,024 (`cake_backend.det_one_pass_pair_slots`:
+pair slots at top-k up to 1,024 (`cake_backend.one_pass_pair_slots`:
 2,048 tokens at top-k 1024, 4,096 at top-k 512, every row of one token chunk
 at top-k 256 and below); top-k above 1,024 keeps 524,288.  Timed with one
 pass forced against the policy's passes (backward and training step, both

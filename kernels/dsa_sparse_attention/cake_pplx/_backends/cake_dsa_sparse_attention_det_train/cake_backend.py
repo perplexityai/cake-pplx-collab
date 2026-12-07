@@ -322,10 +322,10 @@ def _check_key_passes(key_passes: Optional[int], num_kv: int) -> None:
 # S = 131,072; three passes) 6-12 %, GB300 (T = 2,048 with S = 65,536 / 131,072 and T = 1,024 with S = 163,840; two /
 # three / four passes) 5-19 %, VR200 (T = 1,024 to 2,176 with S = 131,072 to 1,048,320; two passes) 5-10 %.  One pass
 # also needs no pass scratch.
-# A short 64-head backward plans one pass too: on sm_100a and sm_103a (:data:`DET_ONE_PASS_ARCHES`) a row of at most
-# :func:`det_one_pass_pair_slots` pair slots (``T * topk``) takes one pass where the record's rule plans two to four:
-# :data:`DET_ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to :data:`DET_ONE_PASS_WIDE_TOPK` (2,048 tokens at top-k 1024, 4,096
-# at top-k 512, every row of one token chunk at top-k 256 and below), else :data:`DET_ONE_PASS_PAIR_SLOTS` (256 tokens
+# A short 64-head backward plans one pass too: on sm_100a and sm_103a (:data:`ONE_PASS_ARCHES`) a row of at most
+# :func:`one_pass_pair_slots` pair slots (``T * topk``) takes one pass where the record's rule plans two to four:
+# :data:`ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to :data:`ONE_PASS_WIDE_TOPK` (2,048 tokens at top-k 1024, 4,096
+# at top-k 512, every row of one token chunk at top-k 256 and below), else :data:`ONE_PASS_PAIR_SLOTS` (256 tokens
 # at top-k 2048).  On such a row the passes' compaction and per-pass launches cost more than the L2 locality of the
 # int32 accumulator rows gains.  Forced one pass against the rule's passes on B200 and GB300 (backward and training
 # step, acc and fresh; medians of same-round ratios) was faster or within the noise on every row timed up to 2 ** 19
@@ -361,21 +361,21 @@ KEY_PASS_RULE_FIELDS = (
 )
 _R1_RULE: dict[str, int] = dict.fromkeys(KEY_PASS_RULE_FIELDS, 0)
 # The short-row rule of the RoPE program's 64-head backward (see the comment above): one pass for at most this many
-# pair slots (T * topk), on these architectures; at top-k up to DET_ONE_PASS_WIDE_TOPK the limit is
-# DET_ONE_PASS_WIDE_PAIR_SLOTS (:func:`det_one_pass_pair_slots`).
-DET_ONE_PASS_PAIR_SLOTS = 1 << 19
-DET_ONE_PASS_WIDE_PAIR_SLOTS = 1 << 21
-DET_ONE_PASS_WIDE_TOPK = 1024
-DET_ONE_PASS_ARCHES = ("sm_100a", "sm_103a")
+# pair slots (T * topk), on these architectures; at top-k up to ONE_PASS_WIDE_TOPK the limit is
+# ONE_PASS_WIDE_PAIR_SLOTS (:func:`one_pass_pair_slots`).
+ONE_PASS_PAIR_SLOTS = 1 << 19
+ONE_PASS_WIDE_PAIR_SLOTS = 1 << 21
+ONE_PASS_WIDE_TOPK = 1024
+ONE_PASS_ARCHES = ("sm_100a", "sm_103a")
 
 
-def det_one_pass_pair_slots(topk: int) -> int:
-    """The short-row rule's limit on ``T * topk`` at ``topk``: :data:`DET_ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to
-    :data:`DET_ONE_PASS_WIDE_TOPK`, else :data:`DET_ONE_PASS_PAIR_SLOTS` (see the comment above
+def one_pass_pair_slots(topk: int) -> int:
+    """The short-row rule's limit on ``T * topk`` at ``topk``: :data:`ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to
+    :data:`ONE_PASS_WIDE_TOPK`, else :data:`ONE_PASS_PAIR_SLOTS` (see the comment above
     :class:`KeyPassPolicy`)."""
-    if int(topk) <= DET_ONE_PASS_WIDE_TOPK:
-        return DET_ONE_PASS_WIDE_PAIR_SLOTS
-    return DET_ONE_PASS_PAIR_SLOTS
+    if int(topk) <= ONE_PASS_WIDE_TOPK:
+        return ONE_PASS_WIDE_PAIR_SLOTS
+    return ONE_PASS_PAIR_SLOTS
 
 
 @dataclass(frozen=True)
@@ -510,7 +510,7 @@ def plan_key_passes(
     ``HEAD_WINDOW_ITEMS`` above 64 heads) takes one pass (see the comment above :class:`KeyPassPolicy`), and
     the record's policy (:meth:`KeyPassPolicy.passes`) decides for a row whose pass scratch fits one token chunk
     (``T`` within :meth:`KeyPassPolicy.token_chunk`); a longer row, or a record without a policy, takes one pass.  On
-    :data:`DET_ONE_PASS_ARCHES` a RoPE-program row of at most :func:`det_one_pass_pair_slots` pair slots
+    :data:`ONE_PASS_ARCHES` a RoPE-program row of at most :func:`one_pass_pair_slots` pair slots
     (``T * topk``: 2 ** 21 at top-k up to 1,024, else 2 ** 19) takes one pass where the policy plans more (the
     short-row rule, see the comment above :class:`KeyPassPolicy`)."""
     pass_stages = cake_jit.KEY_PASS_STAGES_OF[program]
@@ -536,8 +536,8 @@ def plan_key_passes(
     if (
         passes > 1
         and program == cake_jit.PROGRAM
-        and arch in DET_ONE_PASS_ARCHES
-        and int(num_queries) * int(topk) <= det_one_pass_pair_slots(topk)
+        and arch in ONE_PASS_ARCHES
+        and int(num_queries) * int(topk) <= one_pass_pair_slots(topk)
     ):
         return 1
     return passes

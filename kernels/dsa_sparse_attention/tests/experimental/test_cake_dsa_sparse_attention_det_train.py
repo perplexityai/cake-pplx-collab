@@ -275,7 +275,7 @@ SHORT_ROWS = {
 def test_key_pass_policy_is_the_nondet_policy():
     """The record's ``key_pass_policy`` is the non-deterministic package's, and the pass count of every row whose
     pass scratch fits one token chunk is that package's but on a short row (the short-row rule: at most
-    ``det_one_pass_pair_slots(topk)`` pair slots on ``DET_ONE_PASS_ARCHES``, one pass); a longer row takes one pass
+    ``one_pass_pair_slots(topk)`` pair slots on ``ONE_PASS_ARCHES``, one pass); a longer row takes one pass
     (every pass runs all tokens in one launch here)."""
     record = cake_jit.record(cake_jit.PROGRAM)
     det = cake_backend.KeyPassPolicy.from_record(record)
@@ -300,8 +300,8 @@ def test_key_pass_policy_is_the_nondet_policy():
                 nondet_record, nd_stages, T, S, 2048, arch=arch
             )
             short = (
-                arch in cake_backend.DET_ONE_PASS_ARCHES
-                and T * 2048 <= cake_backend.DET_ONE_PASS_PAIR_SLOTS
+                arch in cake_backend.ONE_PASS_ARCHES
+                and T * 2048 <= cake_backend.ONE_PASS_PAIR_SLOTS
             )
             assert got == (want if chunk >= T and not short else 1), (
                 arch,
@@ -335,13 +335,13 @@ def test_key_pass_policy_is_the_nondet_policy():
                 record, stages, T, S, topk, 3, arch=arch
             )
             assert forced == 3, (arch, T, S, topk, forced)
-    assert cake_backend.DET_ONE_PASS_PAIR_SLOTS == 256 * 2048
-    assert cake_backend.DET_ONE_PASS_WIDE_PAIR_SLOTS == 2048 * 1024
-    assert cake_backend.DET_ONE_PASS_WIDE_TOPK == 1024
+    assert cake_backend.ONE_PASS_PAIR_SLOTS == 256 * 2048
+    assert cake_backend.ONE_PASS_WIDE_PAIR_SLOTS == 2048 * 1024
+    assert cake_backend.ONE_PASS_WIDE_TOPK == 1024
     limits = {64: 1 << 21, 1024: 1 << 21, 1025: 1 << 19, 2048: 1 << 19}
     for topk, want in limits.items():
-        assert cake_backend.det_one_pass_pair_slots(topk) == want, topk
-    assert cake_backend.DET_ONE_PASS_ARCHES == ("sm_100a", "sm_103a")
+        assert cake_backend.one_pass_pair_slots(topk) == want, topk
+    assert cake_backend.ONE_PASS_ARCHES == ("sm_100a", "sm_103a")
     with pytest.raises(NotImplementedError):
         cake_backend.plan_key_passes(record, cake_jit.STAGES, 64, 4096, 2048, 2)
     with pytest.raises(ValueError):

@@ -445,7 +445,7 @@ def test_flat_entry_with_num_segments_plans_one_pass_and_repeats_bit_for_bit(
     the draws."""
     _require_backward()
     # the record's passes on this short row: the short-row rule off
-    monkeypatch.setattr(cake_backend, "DET_ONE_PASS_ARCHES", ())
+    monkeypatch.setattr(cake_backend, "ONE_PASS_ARCHES", ())
     device = torch.device("cuda")
     _, record = cake_backend.record_for(device)
     stages = cake_jit.registered_stages()
