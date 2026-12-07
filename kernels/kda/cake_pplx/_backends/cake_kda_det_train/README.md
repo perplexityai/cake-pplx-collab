@@ -338,34 +338,46 @@ the flag-off rows whose backward dispatches the separate dA / dv program `dav`
 (9 to 15 heads) with `ValueError` when a backward workspace is built and in
 the byte queries; it serves every other head count in 1..128.  In the
 in-kernel Q/K L2 norm modes every backward launches `dav` (the `dav_l2n*`
-records, which write `dAqk` alone), and so does the flag-off backward of the
-1- to 8-head packs of the short-pack serial band (`cake_jit.SERIAL_SHORT`, see
-Kernel structure: `dav_serial*`, `dAqk` alone too); a lean arena serves those
-rows too: its layouts of two or more passes hold that whole-sequence `dAqk`
-instead of a per-pass one, 256 B more per internal token-head (3076, tape
-2308, from four passes on; `cake_backend._lean_whole_daqk`).  So on the band's
-packs the lean arena runs the band's serial plan, as the default arena does,
-with the default arena's results bit for bit; its arena has no state blocks
-and, without the batched option, is no larger than the lean arena of 0.2.3's
-segmented plan of the same pack (below).
+records, which write `dAqk` alone), and a lean arena serves those rows too:
+its layouts of two or more passes hold that whole-sequence `dAqk` instead of a
+per-pass one, 256 B more per internal token-head (3076, tape 2308, from four
+passes on).  The flag-off backward of the 1- to 8-head packs of the short-pack
+serial band (`cake_jit.SERIAL_SHORT`, see Kernel structure) launches `dav`
+too (`dav_serial*`: `dAqk` alone from `dout` and `v_new`, one CTA per chunk
+pair), and a lean arena serves those packs as well: with two or more passes
+the tail launches `dav_serial*` once per range, into the per-pass `dAqk`,
+instead of once before the adjoint recurrence, which reads no `dAqk`
+(`cake_backend._lean_dav_per_range`).  So on the band's packs the lean arena
+runs the band's serial plan, as the default arena does, with the default
+arena's results bit for bit, and no lean arena of a band pack is larger than
+the lean arena of the same pack on 0.2.3's segmented plan (below).
 
 `tail_passes = B` runs the chunk-parallel tail stages of the backward (the
 fused gradient `dqkg`, the GLM intra program and, on `sm_100a` in the default
 gate mode, the gate epilogue `gate_epilogue`: the last launch steps of the backward's
 lifetime tables) once per range of `ceil(NC_pad / B)` chunks.  Each pass takes views of the
 whole-sequence buffers (`gk`, `v_new`, `dv2`, `beta_int`, the `h` / `dh`
-tapes; `dAqk` where `dav` wrote it whole) offset to the range's first chunk, the
-range's slices of the chunk tables and the per-pass buffers (`dq_f`, `dk_f`,
-`dg_f`, `db_f`, `dAkk`, elsewhere `dAqk` and, on `sm_100a` in the default gate
-mode, the gate epilogue's `dg_int`,
+tapes) offset to the range's first chunk, the range's slices of the chunk
+tables and the per-pass buffers (`dq_f`, `dk_f`, `dg_f`, `db_f`, `dAkk`,
+`dAqk` and, on `sm_100a` in the default gate mode, the gate epilogue's `dg_int`,
 `db_int`), which are sized for one range; the token tensors
 (`q`, `k`, `v`, `dout`, the saved `Aqk` / `Akk`, the gradients) are passed
 whole, every kernel reaching them through the absolute `chunk_bos` offsets.
 In raw gate mode the per-call parameter partials are offset to the range's
 first chunk too, and `param_finalize` runs once after the last range.
-The same kernels address the same bytes as in one pass, so the gradients are
-bitwise those of the default arena; the cost is `B - 1` more launches per tail
-stage and the speed lost to their smaller grids.
+On the short-pack serial band's packs a range holds an even number of chunks,
+`ceil(NC_pad / B)` less one where that is odd (more ranges than passes), or one
+chunk where `ceil(NC_pad / B)` is one (`cake_backend._range_chunks`), and each
+range whose first chunk is even starts with `dav_serial*` over its chunk pairs
+(over the pair of two one-chunk ranges), from the whole `dout` and the offset
+`v_new` into the per-pass `dAqk`, which spans whole pairs: every launch walks
+the default's chunk pairs.
+The same kernels address the same bytes as in one pass (on the band's packs
+`dav_serial*` writes each chunk pair's `dAqk` as in one launch, into the
+per-pass buffer), so the gradients are bitwise those of the default arena; the
+cost is one more launch per tail stage for every range after the first (`B - 1`
+outside the band's packs), the band's per-range `dav_serial*` launches, and the
+speed lost to their smaller grids.
 
 Sizes are in bytes per internal token-head (one of the `R = 64 * NC_pad`
 padded rows times one head), plus, on the segmented route, FP32 state blocks
@@ -403,23 +415,27 @@ the state blocks and the slack come on top where the formulas say so:
 | `tail_passes=2` | 3336; 3078 | 2568; 2310 | no |
 | `tail_passes >= 4` | 2820 | 2052 | no |
 
-In the in-kernel Q/K L2 norm modes, and on the short-pack serial band's packs
-(the serial route at 1 to 8 heads, no state blocks), the layouts of two or
-more passes add the whole-sequence `dAqk` (256 B per internal token-head) and
-drop it from the per-pass set: 3076 (tape 2308) from four passes on, and
-`arena_floor` takes 3076 (tape 2308) in place of 2820 (2052).  The default and
-one-pass lean layouts hold a whole `dAqk` in every mode.  On a band pack the
-three state blocks of 0.2.3's segmented plan of the same pack hold at least
-1125 B per internal token-head (the fewest at 8192 tokens in 74 documents at 8
-heads on `sm_100a`, one segment per document), more than the 256 B and the
-per-pass overflow (at most 388 B at two passes) that replace them, so no lean
-arena of a band pack, at any number of passes and under the batched option's
-bound of every group, is larger than in 0.2.3.  A batched arena sized for exact
-`doc_lengths` takes its largest group's layout, whose state blocks in 0.2.3
-were those of the group's own documents only: where that group is one long
-document (few segments), the whole `dAqk` can outweigh them, and such an arena
-can be larger than 0.2.3's by at most 256 B plus the per-pass overflow per
-internal token-head of that group.
+In the in-kernel Q/K L2 norm modes the layouts of two or more passes add the
+whole-sequence `dAqk` (256 B per internal token-head) and drop it from the
+per-pass set: 3076 (tape 2308) from four passes on, and `arena_floor` takes
+3076 (tape 2308) in place of 2820 (2052).  The default and one-pass lean
+layouts hold a whole `dAqk` in every mode.  On the short-pack serial band's
+packs (the serial route at 1 to 8 heads: no state blocks) the layouts of two
+or more passes keep the per-pass set above, `dAqk` included, over the band's
+ranges (`R_b = 64 * L`, `L` the range length above, never more than
+`ceil(NC_pad / B)`), with `dAqk` over whole chunk pairs (two chunks where `L`
+is one).  No such arena is larger than the arena of the same pack, or document
+group, on 0.2.3's segmented plan, which has the same whole-sequence set, the
+per-pass set over `ceil(NC_pad / B)` chunks and the overflow slot shared with
+three state blocks of at least one segment: the first-fit overflow does not
+grow with fewer rows per range, and where a range is one chunk the whole
+per-pass set with its two-chunk `dAqk` (at most 2824 B per row of one chunk,
+180736 B per head) is smaller than three state blocks of one segment (196608
+B per head).  That holds unbatched, under the batched option's bound of every
+group and for the exact groups of `doc_lengths` (each group against its own
+0.2.3 blocks), at every number of passes.  For example (`sm_100a`, 8 heads,
+8161 + 31 x 1 tokens, `batch_tokens=8161`, four passes, largest group the
+8161-token document, 130 chunks): 187699200 B against 192417792 B in 0.2.3.
 
 The byte queries take the option too: `cake_kda_det_train_workspace_bytes(..., arena=)`
 and `cake_backend.workspace_bytes(..., arena=)` give the configured arena for
@@ -729,10 +745,10 @@ with at least 32 documents take the band above 4096 tokens.  Inside the band
 the deterministic package's bits change (each version gives the same bits from
 run to run), the light saved set keeps its form (no pack of the band saves
 segment states on the segmented route either), every arena option runs the
-band's serial plan (the lean layouts hold the whole `dAqk` that `dav_serial`
-writes there, see the lower-memory arena above, so a lean arena gives the
-default arena's bits and, without the batched option, is no larger than
-0.2.3's lean arena of the same pack), and `segment_rule="occupancy"` and the
+band's serial plan (a lean tail of two or more passes launches `dav_serial`
+once per range, see the lower-memory arena above, so a lean arena gives the
+default arena's bits and is no larger than 0.2.3's lean arena of the same
+pack or document group), and `segment_rule="occupancy"` and the
 context-parallel package's local plans do not take the band.
 
 | worst pack (tokens : heads) | in band | B200 fwd / bwd / step / ckpt | GB300 fwd / bwd / step / ckpt | VR200 fwd / bwd / step / ckpt |

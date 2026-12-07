@@ -198,12 +198,20 @@ SERIAL_SHORT_BANDS = (((1, 2), 4096, 16, 1), ((4, 8), 4096, 32, 1), ((4, 8), 819
 SEG_TWIN_8 = ((20, 20, 20, 20, 20, 20, 3977), 8)
 
 
-def _lean_whole_daqk(p) -> bool:
-    """Whether the lean layouts of two or more tail passes of plan ``p`` hold a whole-sequence ``dAqk``: the rows whose
-    backward launches a ``dav`` program a lean arena serves (an in-kernel Q/K L2 norm mode's ``dav_l2n*`` on every
-    row; with the norm off the short-pack serial band's rows, the serial route at most SEG_MAX_H heads:
-    ``dav_serial*``).  The serial rows of 9 to 15 heads launch ``dav_serial*`` too; a lean arena refuses them."""
-    return p.l2n != "off" or (p.recur == "serial" and p.H <= SEG_MAX_H)
+def _lean_dav_per_range(p) -> bool:
+    """Whether a lean tail of two or more passes of plan ``p`` launches the ``dav`` program once per tail range: the
+    short-pack serial band's rows with the in-kernel Q/K L2 norm off (the serial route at most SEG_MAX_H heads, whose
+    ``dav_serial*`` writes ``dAqk`` alone, a chunk pair per CTA).  Their tail ranges hold an even chunk count (one
+    where ``ceil(NC_pad / B)`` is one) and the per-pass ``dAqk`` whole chunk pairs.  The serial rows of 9 to 15 heads
+    launch ``dav_serial*`` too; a lean arena refuses them."""
+    return p.l2n == "off" and p.recur == "serial" and p.H <= SEG_MAX_H
+
+
+def _band_range_chunks(nc_pad: int, passes: int, pairs: bool) -> int:
+    """The chunks of one tail range, spelled from the rule: ``ceil(nc_pad / passes)``; on the band's lean tail
+    (``pairs``) one less where that is odd and above one."""
+    length = -(-nc_pad // passes)
+    return length - length % 2 if pairs and length > 1 else length
 
 
 # The two-level segment carry (seg_carry_v8): the segments of each document's chain in groups of g, the groups'
@@ -3907,7 +3915,9 @@ def _slot_bytes(slots, R: int, H: int, NSEG: int, R_b: int) -> int:
                 unit = nbytes = block
             elif kind in cake_backend.PASS_KINDS:
                 unit = R_b * H
-                nbytes = unit * KIND_BYTES_PER_TH[cake_backend.PASS_KINDS[kind]]
+                # A32r (the band's per-pass dAqk) spans the range rounded up to a whole chunk pair
+                rows = -(-R_b // (2 * BT)) * 2 * BT if kind == "A32r" else R_b
+                nbytes = rows * H * KIND_BYTES_PER_TH[cake_backend.PASS_KINDS[kind]]
             else:
                 unit = R * H
                 nbytes = unit * KIND_BYTES_PER_TH[kind]
@@ -3925,29 +3935,31 @@ def _expected_lean_bytes(
     NSEG: int,
     gate_fused: bool = False,
     l2n: bool = False,
-    whole_daqk: bool = False,
+    pairs: bool = False,
 ) -> int:
     """The lean layout's bytes from the documented rule: one pass is the saved-set layout without the replay's
     dout copy (4108 B per internal token-head, tape 3340; the fused architectures 4104 / 3336: no db_int slot);
     from two passes on the whole-sequence set (2820 B per internal token-head, tape 2052) plus the per-pass set
     (without dg_int / db_int where the gate epilogue is fused) packed first-fit, in order, into the dead ``qg`` /
     ``kg`` (512) and ``w`` (256) slots, the rest into an overflow slot shared with the segmented route's three
-    state blocks.  In an in-kernel Q/K L2 norm mode (``l2n``) and on the short-pack serial band's rows
-    (``whole_daqk``: ``dav_serial`` writes ``dAqk`` whole) the whole-sequence set holds ``dAqk`` too
-    (:data:`L2N_LEAN_DAQK_BYTES` more: 3076, tape 2308) and the per-pass set packs none; one pass is unchanged."""
-    l2n = l2n or whole_daqk
+    state blocks.  In an in-kernel Q/K L2 norm mode (``l2n``) the whole-sequence set holds ``dAqk`` too
+    (:data:`L2N_LEAN_DAQK_BYTES` more: 3076, tape 2308) and the per-pass set packs none; one pass is unchanged.
+    On the short-pack serial band's rows (``pairs``: ``dav_serial`` writes the per-pass ``dAqk`` once per range)
+    the per-pass set spans the band's ranges (:func:`_band_range_chunks`) and its ``dAqk`` whole chunk pairs (two
+    chunks where a range is one)."""
     block = NSEG * H * D * D * 4
     if t == 1:
         single = LEAN_SINGLE_BYTES[gate_fused][tape]
         return single * R * H + max(0, 3 * block - 256 * R * H)
-    R_b = BT * -(-NC // t)
+    R_b = BT * _band_range_chunks(NC, t, pairs)
     capacity = {"qg": 512 * R * H, "w": 256 * R * H}
     used = {"qg": 0, "w": 0}
     overflow = 0
     for name, kind, _sub, _life in _pass_occupants(gate_fused):
         if l2n and name == "dAqk":
             continue  # whole-sequence in the l2n modes
-        nbytes = R_b * H * KIND_BYTES_PER_TH[cake_backend.PASS_KINDS[kind]]
+        rows = max(R_b, 2 * BT) if pairs and name == "dAqk" else R_b
+        nbytes = rows * H * KIND_BYTES_PER_TH[cake_backend.PASS_KINDS[kind]]
         for host in ("qg", "w"):
             if used[host] + nbytes <= capacity[host]:
                 used[host] += nbytes
@@ -3993,7 +4005,7 @@ def test_arena_option_validation() -> None:
             lean.mode(base)
     assert tuple(cake_backend.LEAN_MODES) == ("bwd_lean", "bwd_tape_lean")
     assert not (set(cake_backend.LEAN_MODES) & set(cake_backend.MODES))
-    assert cake_backend.PASS_KINDS == {"F32p": "F32", "A32p": "A32", "V32p": "V32"}
+    assert cake_backend.PASS_KINDS == {"F32p": "F32", "A32p": "A32", "V32p": "V32", "A32r": "A32"}
     with pytest.raises(ValueError, match="tail_passes"):
         cake_backend._slots_of("bwd", 2, 128, 1, 2, 0)
     with pytest.raises(ValueError, match="layout mode"):
@@ -4025,6 +4037,29 @@ def test_tail_ranges_cover_the_chunk_bound() -> None:
             assert 1 <= len(rs) <= passes and all(0 < ln <= length for _c0, ln in rs)
             assert [c0 for c0, _ln in rs] == [i * length for i in range(len(rs))]
             assert sum(ln for _c0, ln in rs) == nc and rs[-1][0] + rs[-1][1] == nc
+            assert ranges(nc, passes, False) == rs
+    # the short-pack serial band's lean tail (pairs): ranges of an even chunk count, ceil(NC_pad / B) less one where
+    # that is odd (more ranges than passes), one chunk where it is one; never longer than the plain ranges
+    assert ranges(10, 2, True) == ((0, 4), (4, 4), (8, 2))
+    assert ranges(10, 4, True) == ((0, 2), (2, 2), (4, 2), (6, 2), (8, 2))
+    assert ranges(14, 2, True) == ((0, 6), (6, 6), (12, 2))
+    assert ranges(14, 4, True) == ((0, 4), (4, 4), (8, 4), (12, 2))
+    assert ranges(130, 4, True) == ((0, 32), (32, 32), (64, 32), (96, 32), (128, 2))
+    assert ranges(2, 8, True) == ((0, 1), (1, 1))
+    assert ranges(6, 4, True) == ((0, 2), (2, 2), (4, 2))
+    for nc in (2, 4, 6, 8, 10, 14, 64, 130, 4086, 4088):
+        for passes in (1, 2, 3, 4, 5, 8, 16):
+            rs = ranges(nc, passes, True)
+            length = -(-nc // passes)
+            band = _band_range_chunks(nc, passes, True)
+            assert band <= length and (band == 1) is (length == 1) and (band % 2 == 0 or band == 1)
+            assert cake_backend._range_chunks(nc, passes, True) == band
+            assert cake_backend._range_chunks(nc, passes) == length
+            assert [c0 for c0, _ln in rs] == [i * band for i in range(len(rs))]
+            assert all(0 < ln <= band for _c0, ln in rs) and len(rs) == -(-nc // band)
+            assert sum(ln for _c0, ln in rs) == nc and rs[-1][0] + rs[-1][1] == nc
+            # every range but a one-chunk one starts on a chunk pair and holds whole pairs
+            assert band == 1 or all(c0 % 2 == 0 and ln % 2 == 0 for c0, ln in rs)
 
 
 def test_lean_arena_refuses_the_rows_with_a_separate_dav_program() -> None:
@@ -4063,7 +4098,7 @@ def test_lean_arena_refuses_the_rows_with_a_separate_dav_program() -> None:
             )  # the default serves every row
     # the short-pack serial band's packs (4096 tokens in 16 documents at 1, 2, 4 and 8 heads, 8192 tokens in 32
     # documents at 4 and 8 heads, on each architecture's band SM count) launch dav_serial too, which writes dAqk
-    # alone; a lean arena serves them, its layouts of two or more passes holding that dAqk whole
+    # alone; a lean arena serves them, its tail of two or more passes launching dav_serial once per range
     # (test_lean_arena_serves_the_short_pack_serial_band), as 0.2.3 served these packs on its segmented plan
     for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
         for S, N, H in ((4096, 16, 1), (4096, 16, 2), (4096, 16, 4), (4096, 16, 8), (8192, 32, 4), (8192, 32, 8)):
@@ -4105,33 +4140,41 @@ SERIAL_BAND_LEAN_PACKS = (
 
 def test_lean_arena_serves_the_short_pack_serial_band() -> None:
     """The short-pack serial band's packs (on the band's SM counts the serial walk at 1, 2, 4 and 8 heads, whose
-    ``dav_serial`` writes ``dAqk`` alone at 4): a lean arena serves them in both gate modes, its layouts of two or
-    more passes holding that ``dAqk`` whole (256 B per internal token-head more, none per pass: the floor 3076, tape
-    2308), and no lean arena of a band pack is larger than the lean arena of the same pack on 0.2.3's segmented
-    plan (the token-aware rule without the band), unbatched at every pass count and under the batched option's
-    bound of every group; ``arena_for_budget`` takes the lean steps there.  Over every band pack on each band SM
-    count, 0.2.3's three state blocks hold at least 1125 B per internal token-head, more than the whole ``dAqk``
-    and the per-pass overflow of two passes (256 + 388 B) together."""
-    assert cake_backend._L2N_LEAN_DAQK_BYTES == L2N_LEAN_DAQK_BYTES
+    ``dav_serial`` writes ``dAqk`` alone): a lean arena serves them in both gate modes.  Its tail of two or more
+    passes launches ``dav_serial`` once per range, so the layouts keep the per-pass set, ``dAqk`` included (over
+    whole chunk pairs), over the band's ranges of an even chunk count, and no state blocks.  No arena of a band pack
+    is larger than the arena of the same pack on 0.2.3's segmented plan (the token-aware rule without the band):
+    the default arena, the lean arenas at every pass count, the batched option's bound of every group and its exact
+    groups of ``doc_lengths`` (one long document and one-token documents: the largest group the long document
+    alone, against that group's own 0.2.3 blocks).  ``arena_for_budget`` takes the lean steps there and, at the
+    budget of 0.2.3's batched lean arena of 8161 + 31 x 1 tokens at 8 heads (the largest group one document), the
+    same batched step.  The layout rule itself: at every chunk count, pass count and form the band's lean layout of
+    a geometry is no larger than the segmented layout of that geometry with one segment."""
     for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
         sm = sms[0]
         for gate, (S, N, H) in itertools.product(GATES, SERIAL_BAND_LEAN_PACKS):
             case = (arch, gate, S, N, H)
             assert _expected_segments(N, H, sm, arch, S=S)[0] == "serial", case
-            route, _P, nseg_023 = _expected_segments(N, H, sm, arch, S=S, band=False)
-            assert route == "seg" and nseg_023 > 0, case
+            route, P_023, nseg_023 = _expected_segments(N, H, sm, arch, S=S, band=False)
+            assert route == "seg" and nseg_023 == N * P_023 > 0, case
             p = cake_backend.plan(S, N, H, sm, arch, gate=gate)
             assert p.recur == "serial" and p.NSEG == 0 and not p.proportional, case
             assert p.dispatched("dav", "light") and p.dispatched("dav", "tape"), case
             assert "l2n" not in cake_jit.MODULES[p.record("dav", "light")], case
-            assert cake_backend._lean_whole_daqk(H, p.NSEG, p.l2n), case
-            assert not cake_backend._lean_whole_daqk(H, nseg_023, p.l2n), case
+            assert _lean_dav_per_range(p) and cake_backend._lean_dav_per_range(H, p.NSEG, p.l2n), case
+            assert not cake_backend._lean_dav_per_range(H, nseg_023, p.l2n), case
             R, NC, fused = p.R, p.NC_pad, p.gate_fused
             q = {"sm_count": sm, "arch": arch, "gate": gate}
+            lengths = (S - N + 1,) + (1,) * (N - 1)
             for tape in (False, True):
                 mode = "bwd_tape_lean" if tape else "bwd_lean"
                 save_mode = "tape" if tape else "light"
-                whole = LEAN_WHOLE_BYTES[tape] + L2N_LEAN_DAQK_BYTES
+                whole = LEAN_WHOLE_BYTES[tape]
+                # the default arena: the same layouts without state blocks
+                default_023 = cake_backend._arena_bytes(
+                    R, H, NC, nseg_023, backward=True, save_mode=save_mode, gate_fused=fused
+                )
+                assert p.arena_bytes(save_mode=save_mode) <= default_023, (case, tape)
                 for t in (1, 2, 3, 4, 8):
                     tag = (case, tape, t)
                     arena = cake_backend.CakeKDANondetArena(lean=True, tail_passes=t)
@@ -4139,16 +4182,22 @@ def test_lean_arena_serves_the_short_pack_serial_band() -> None:
                     want = p.workspace_bytes(mode, t)
                     assert want == p.arena_bytes(save_mode=save_mode, arena=arena), tag
                     assert want == cake_backend.workspace_bytes(S, N, H, save_mode=save_mode, arena=arena, **q), tag
-                    assert want == _expected_lean_bytes(tape, t, R, H, NC, 0, fused, whole_daqk=True), tag
+                    assert want == _expected_lean_bytes(tape, t, R, H, NC, 0, fused, pairs=True), tag
                     report = cake_backend.memory_report(S, N, H, save_mode, arena=arena, **q)
                     assert report["arena_bwd_configured"] == want, tag
                     assert report["arena_floor"] == whole * R * H <= want, tag
+                    regions = p.layout(mode, t)
+                    assert not any(r.name in SEG_NAMES for r in regions), tag
                     if t > 1:
-                        daqk = next(r for r in p.layout(mode, t) if r.name == "dAqk")
-                        assert daqk.shape[0] == R and daqk.lifetime == (4, 7), tag
-                        assert daqk.nbytes == L2N_LEAN_DAQK_BYTES * R * H, tag
+                        # the per-pass dAqk over the band's range, whole chunk pairs; the tail ranges cover the
+                        # chunks in ranges of an even count (one chunk where ceil(NC / t) is one)
+                        L = _band_range_chunks(NC, t, True)
+                        daqk = next(r for r in regions if r.name == "dAqk")
+                        assert daqk.shape[0] == BT * max(L, 2) and daqk.lifetime == (6, 7), tag
+                        assert cake_backend._tail_ranges(NC, t, True)[0][1] == L <= -(-NC // t), tag
                     # no larger than the lean arena of the same pack on 0.2.3's segmented plan
                     old = cake_backend._mode_bytes(R, H, NC, nseg_023, mode, t, fused)
+                    assert old == _expected_lean_bytes(tape, t, R, H, NC, nseg_023, fused), tag
                     assert want <= old, (tag, want, old)
                     # the batched option's bound of every group of half the pack, against 0.2.3's bound
                     batched = cake_backend.CakeKDANondetArena(lean=True, tail_passes=t, batch_tokens=max(1, S // 2))
@@ -4158,26 +4207,66 @@ def test_lean_arena_serves_the_short_pack_serial_band() -> None:
                     assert bound == cake_backend._mode_bytes(rows_b, H, nc_b, 0, mode, t, fused), tag
                     old_bound = cake_backend._mode_bytes(rows_b, H, nc_b, nseg_023, mode, t, fused)
                     assert bound <= old_bound, (tag, bound, old_bound)
+                    # the exact groups of doc_lengths, the long document alone in the largest one: every group
+                    # against its own 0.2.3 layout (P_023 segments per document)
+                    exact_option = cake_backend.CakeKDANondetArena(lean=True, tail_passes=t, batch_tokens=S - N + 1)
+                    groups = p.batches(exact_option, lengths)
+                    assert (groups[0].d0, groups[0].d1) == (0, 1), tag
+                    exact = p.arena_bytes(save_mode=save_mode, arena=exact_option, doc_lengths=lengths)
+                    old_exact = max(
+                        cake_backend._mode_bytes(b.NC_pad * BT, H, b.NC_pad, b.N * P_023, mode, t, fused)
+                        for b in groups
+                    )
+                    assert exact <= old_exact, (tag, exact, old_exact)
             got = cake_backend.arena_for_budget(p, p.arena_bytes() - 1)
             assert got.lean and not got.batched, (case, got)
-    # 0.2.3's state blocks per internal token-head over every band pack (the band's token bound: the segment counts
-    # do not depend on the tokens there, the rows grow with them): at least 1125 B, the fewest at 8192 tokens in 74
-    # documents at 8 heads on 148 SMs
-    least = None
-    for arch, sms in SERIAL_SHORT_SM_COUNTS_BY_ARCH.items():
-        sm = sms[0]
-        for heads, tokens, chains, docs in SERIAL_SHORT_BANDS:
-            for H in heads:
-                for N in range(max(docs, -(-chains // H)), 2049):
-                    assert _expected_segments(N, H, sm, arch, S=tokens)[0] == "serial", (arch, tokens, N, H)
-                    nseg_023 = _expected_segments(N, H, sm, arch, S=tokens, band=False)[2]
-                    nc = -(-tokens // BT) + N
-                    R = BT * (nc + nc % 2)
-                    share = 3 * nseg_023 * D * D * 4 / R
-                    if least is None or share < least[0]:
-                        least = (share, arch, tokens, N, H)
-    assert least[0] >= 1125 > L2N_LEAN_DAQK_BYTES + 388, least
-    assert least[1:] == ("sm_100a", 8192, 74, 8), least
+    # the review's pack: 8161 + 31 x 1 tokens at 8 heads on 148 SMs, four passes over groups of 8161 tokens; the
+    # largest group is the long document alone (130 chunks).  0.2.3: 2820 * R * H + three blocks of its 3 segments;
+    # here 2820 * R * H (32-chunk ranges: the per-pass set fits the dead slots, no blocks)
+    lengths = (8161,) + (1,) * 31
+    p = cake_backend.plan(8192, 32, 8, 148, "sm_100a")
+    assert p.recur == "serial" and not p.gate_fused
+    route, P_023, _nseg = _expected_segments(32, 8, 148, "sm_100a", S=8192, band=False)
+    assert route == "seg" and P_023 == 3
+    option = cake_backend.CakeKDANondetArena(lean=True, tail_passes=4, batch_tokens=8161)
+    groups = p.batches(option, lengths)
+    assert [(b.d0, b.d1, b.NC_pad) for b in groups] == [(0, 1, 130), (1, 32, 32)]
+    exact = p.arena_bytes(arena=option, doc_lengths=lengths)
+    assert exact == 2820 * 130 * BT * 8 == 187699200
+    old = cake_backend._mode_bytes(130 * BT, 8, 130, P_023, "bwd_lean", 4, False)
+    assert old == 2820 * 130 * BT * 8 + 3 * P_023 * 8 * D * D * 4 == 192417792
+    assert cake_backend.arena_for_budget(p, old, doc_lengths=lengths) == option
+    # the host's chunk counts of the groups' tail ranges follow the band's ranges (the long document's group: five
+    # ranges of 32, 32, 32, 32 and 2 chunks at four passes)
+    packing = cake_backend._host_packing(p, option, lengths, nbytes=exact, save_mode="light")
+    multi = 0
+    for i, b in enumerate(packing.batches):
+        real = _real_chunks(lengths[b.d0 : b.d1])
+        for nc_pad in sorted({b.NC_pad, b.NC_pad_tape}):
+            pb = p.batch_plan(b, tape=nc_pad != b.NC_pad)
+            passes = cake_backend._group_tail_passes(p, b, nc_pad, option, nbytes=exact, save_mode="light")
+            if passes == 1:
+                assert (i, nc_pad) not in packing.tail_at, (b, nc_pad)
+                continue
+            ranges = _ranges(pb, passes)
+            first, n = packing.tail_at[(i, nc_pad)]
+            want = [min(max(real - c0, 0), ranges[0][1]) for c0, _n in ranges]
+            assert list(packing.words[first : first + n]) == want, (b, nc_pad)
+            multi += 1
+    assert multi and _ranges(p.batch_plan(groups[0]), 4) == ((0, 32), (32, 32), (64, 32), (96, 32), (128, 2))
+    # the layout rule at every geometry: the band's lean layout (no state blocks, even ranges, the per-pass dAqk over
+    # whole chunk pairs) against the segmented layout of one segment (the per-pass set over ceil(NC / t) chunks, the
+    # overflow slot shared with three state blocks): the first-fit overflow does not grow with fewer rows per range,
+    # and where a range is one chunk the whole per-pass set with a two-chunk dAqk is less than three blocks
+    for fused in (False, True):
+        one_chunk = (_pass_bytes_per_th(fused) + L2N_LEAN_DAQK_BYTES) * BT
+        assert one_chunk <= (2568 + 256) * BT == 180736 < 3 * D * D * 4 == 196608, fused
+    geometries = list(range(2, 302, 2)) + [512, 1000, 1026, 2050, 4098, 8320]
+    for nc, t, fused, tape in itertools.product(geometries, range(2, 9), (False, True), (False, True)):
+        mode = "bwd_tape_lean" if tape else "bwd_lean"
+        band = cake_backend._mode_bytes(BT * nc, 1, nc, 0, mode, t, fused)
+        assert band == _expected_lean_bytes(tape, t, BT * nc, 1, nc, 0, fused, pairs=True), (nc, t, fused, tape)
+        assert band <= cake_backend._mode_bytes(BT * nc, 1, nc, 1, mode, t, fused), (nc, t, fused, tape)
 
 
 def test_lean_layouts_follow_the_byte_formulas() -> None:
@@ -4190,12 +4279,12 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
         blocks_over = max(0, 3 * block - 256 * R * H)
         fused = _gate_fused(arch)
         assert p.gate_fused is fused
-        # the short-pack serial band's 8-head row of sm_100a (148 SMs): dav_serial writes the whole dAqk, which the
-        # layouts of two or more passes hold whole (256 B per internal token-head more, none per pass)
-        whole_daqk = _lean_whole_daqk(p)
-        assert whole_daqk is cake_backend._lean_whole_daqk(H, NSEG, p.l2n)
-        assert whole_daqk is (p.recur == "serial" and heads < DAVQ_MIN_H), (lengths, heads, arch)
-        pass_names = frozenset(name for name, *_ in _pass_occupants(fused)) - ({"dAqk"} if whole_daqk else set())
+        # the short-pack serial band's 8-head row of sm_100a (148 SMs): a lean tail of two or more passes launches
+        # dav_serial once per range (even ranges, the per-pass dAqk over whole chunk pairs); no state blocks
+        pairs = _lean_dav_per_range(p)
+        assert pairs is cake_backend._lean_dav_per_range(H, NSEG, p.l2n)
+        assert pairs is (p.recur == "serial" and heads < DAVQ_MIN_H), (lengths, heads, arch)
+        pass_names = frozenset(name for name, *_ in _pass_occupants(fused))
         # the default layouts' constants: the saved-set layouts and the replay layouts (the arena of a default
         # backward workspace is the replay's); the gate epilogue's buffers share their slots with h / do_int, so
         # the fused architectures' default layouts are no smaller
@@ -4220,7 +4309,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
         for tape in (False, True):
             mode = "bwd_tape_lean" if tape else "bwd_lean"
             save_mode = "tape" if tape else "light"
-            whole = LEAN_WHOLE_BYTES[tape] + (L2N_LEAN_DAQK_BYTES if whole_daqk else 0)
+            whole = LEAN_WHOLE_BYTES[tape]
             default = cake_backend.memory_report(S, N, heads, save_mode, **q)
             assert default["gate_fused"] is fused
             assert default["lean"] is False and default["tail_passes"] == 1
@@ -4235,7 +4324,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
             for t in (1, 2, 3, 4, 8):
                 arena = cake_backend.CakeKDANondetArena(lean=True, tail_passes=t)
                 regions = p.layout(mode, t)
-                R_b = BT * -(-NC // t)
+                R_b = BT * _band_range_chunks(NC, t, pairs)
                 assert all(r.offset % cake_backend.ALIGN == 0 for r in regions), (
                     mode,
                     t,
@@ -4256,7 +4345,9 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                     if (
                         r.name in pass_names and t > 1
                     ):  # one pass keeps the whole-sequence forms
-                        assert r.shape[0] == R_b and r.lifetime in ((6, 7), (7, 8)), r
+                        # the band's dAqk spans whole chunk pairs (two chunks where a range is one)
+                        rows = max(R_b, 2 * BT) if pairs and r.name == "dAqk" else R_b
+                        assert r.shape[0] == rows and r.lifetime in ((6, 7), (7, 8)), r
                     elif r.name in SEG_NAMES:
                         assert r.shape[0] == NSEG and r.nbytes == block, r
                     elif r.name in ("h", "dh"):
@@ -4296,27 +4387,32 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                         "kg",
                         "w",
                         "beta_int",
-                    } | ({"v_new_scratch"} if tape else {"v_new", "h"}) | ({"dAqk"} if whole_daqk else set())
+                    } | ({"v_new_scratch"} if tape else {"v_new", "h"})
                     assert names == whole_names | pass_names | seg, (mode, t)
                     assert "dv1" not in names and "dAqk" in PASS_NAMES
-                    if whole_daqk:  # written whole by dav_serial at 4, read per range at 6 and 7
-                        daqk = next(r for r in regions if r.name == "dAqk")
-                        assert daqk.lifetime == (4, 7) and daqk.nbytes == 256 * R * H, (mode, t)
+                    daqk = next(r for r in regions if r.name == "dAqk")
+                    assert daqk.lifetime == (6, 7), (mode, t)  # per pass: the band's dav_serial writes it per range
                     # the documented packing rule, spelled independently: the per-pass set in order, first-fit
                     # into the dead qg / kg and w slots, the rest into the overflow slot shared with the blocks
                     assert want == _expected_lean_bytes(
-                        tape, t, R, H, NC, NSEG, fused, whole_daqk=whole_daqk
+                        tape, t, R, H, NC, NSEG, fused, pairs=pairs
                     ), (mode, t)
-                    if t == 2:
+                    if t == 2 and not pairs:
                         # two passes: dq_f / dk_f fill the qg slot, dg_f the w slot; dAkk, dAqk and db_f
-                        # overflow (258 B per token-head), with dg_int / db_int 516; with dAqk whole (the band's
-                        # row) 130 / 388
-                        over = (130 if fused else 388) if whole_daqk else (258 if fused else 516)
+                        # overflow (258 B per token-head), with dg_int / db_int 516
+                        over = 258 if fused else 516
                         assert want == whole * R * H + max(over * R * H, 3 * block)
+                    elif t == 2:
+                        # the band's row (14 chunks): two passes of 6 chunks and one of 2; dq_f / dk_f in the qg
+                        # slot, dg_f in w, db_f (and db_int) in qg's rest; dAkk, dAqk (and dg_int) overflow, 512
+                        # (1024) B per token-head of one range, no state blocks
+                        assert NC == 14 and R_b == 6 * BT and NSEG == 0, (mode, t)
+                        assert want == whole * R * H + (512 if fused else 1024) * R_b * H
                     elif t >= 4 and NC % t == 0:  # from four passes on everything fits
                         assert want == whole * R * H + 3 * block
                     floor = whole * R * H + 3 * block
-                    assert floor <= want <= floor + _pass_bytes_per_th(fused) * R_b * H
+                    pair_extra = L2N_LEAN_DAQK_BYTES * BT * H if pairs and R_b == BT else 0
+                    assert floor <= want <= floor + _pass_bytes_per_th(fused) * R_b * H + pair_extra
                 # the per-pass buffers never share bytes with one another or with a live whole-sequence buffer
                 # at the tail (the layout raises on a lifetime clash; here: the packing keeps them in dead slots)
                 for r in regions:
@@ -4650,7 +4746,14 @@ def test_tail_stages_bind_only_range_safe_operands() -> None:
                 )
                 assert logical <= allowed, (name, sorted(logical - allowed))
                 seen.add(name)
-    assert {*DET_GLM.values(), *S1_GLM.values(), "gate_epilogue"} <= seen
+            if _lean_dav_per_range(p) and p.dispatched("dav", path):
+                # the short-pack serial band's dav, which a lean tail of two or more passes launches per range (the
+                # range's v_new view, table slices and pair count, the per-pass dAqk, the whole dout)
+                name = p.record("dav", path)
+                logical = set(cake_jit.MODULES[name]["logical"].values())
+                assert not (logical & TAIL_FORBIDDEN) and logical <= allowed, (name, sorted(logical - allowed))
+                seen.add(name)
+    assert {*DET_GLM.values(), *S1_GLM.values(), "gate_epilogue", "dav_serial"} <= seen
     assert any(n.startswith("dqkg") and n not in S1_RECORDS for n in seen)
     assert {S1_DQKG["dqkg_davq"], S1_DQKG["dqkg_davq_nohint"]} <= seen
 
@@ -4894,12 +4997,17 @@ def _expected_launches(
             seq.append(p.record("seg_carry", path))
     if p.dispatched("fwdh_p3", path):
         seq.append(p.record("fwdh_p3", path))
-    if p.dispatched("dav", path):
+    # dA / dv; on the short-pack serial band's rows a lean tail of two or more passes launches it per range instead,
+    # at the start of every range whose first chunk is even (its chunk pairs; the pair of two one-chunk ranges)
+    dav_tail = tail_passes > 1 and _lean_dav_per_range(p) and p.dispatched("dav", path)
+    if p.dispatched("dav", path) and not dav_tail:
         seq.append(p.record("dav", path))
     dhu = p.record("dhu", path)
     seq += [dhu, p.record("seg_carry", path), dhu] if seg else [dhu]
-    ranges = cake_backend._tail_ranges(p.NC_pad, tail_passes)
-    seq += _tail_records(p, path) * len(ranges)
+    for c0, _length in _ranges(p, tail_passes):
+        if dav_tail and c0 % 2 == 0:
+            seq.append(p.record("dav", path))
+        seq += _tail_records(p, path)
     if finalize and p.dispatched("param_finalize", path):
         seq.append(p.record("param_finalize", path))
     return seq
@@ -4909,6 +5017,12 @@ def _tail_records(p, path: str) -> list[str]:
     """The tail's records on ``path`` in launch order: the fused gradient, GLM intra and, where the architecture
     dispatches it (sm_107a), the gate epilogue."""
     return [p.record(stage, path) for stage in TAIL_STAGES if p.dispatched(stage, path)]
+
+
+def _ranges(p, tail_passes: int) -> tuple[tuple[int, int], ...]:
+    """The ``(first chunk, length)`` tail ranges of plan ``p`` (a group's plan: its own geometry) at ``tail_passes``:
+    on the short-pack serial band's rows the even ranges of a lean tail that launches ``dav_serial`` per range."""
+    return cake_backend._tail_ranges(p.NC_pad, tail_passes, _lean_dav_per_range(p))
 
 
 def _device_route(device: torch.device, n: int, h: int, S: int | None = None) -> str:
@@ -6716,14 +6830,26 @@ def _bits_equal(a: torch.Tensor, b: torch.Tensor) -> bool:
 def _check_tail_grids(launched: list, p, path: str, tail_passes: int) -> None:
     """The tail's launches: the dispatched tail stages (two where the gate epilogue is fused, three on sm_107a)
     once per range, each with the grid of the plan's rule at the range's chunk count (one pass: the plan's
-    grids)."""
+    grids).  On the short-pack serial band's rows with two or more passes the ``dav`` record runs at the start of
+    every range whose first chunk is even, with the pair grid of the range's chunks (of two chunks where the
+    ranges are one), and nowhere else."""
     stages = [stage for stage in TAIL_STAGES if p.dispatched(stage, path)]
     tail_names = tuple(p.record(stage, path) for stage in stages)
     width = len(tail_names)
     assert width == 2 + int(not p.gate_fused)
     tail = [(name, grid) for name, grid in launched if name in tail_names]
-    ranges = cake_backend._tail_ranges(p.NC_pad, tail_passes)
+    ranges = _ranges(p, tail_passes)
     assert len(tail) == width * len(ranges), (path, tail_passes)
+    if tail_passes > 1 and _lean_dav_per_range(p) and p.dispatched("dav", path):
+        dav = p.record("dav", path)
+        spans = [length + length % 2 for c0, length in ranges if c0 % 2 == 0]
+        got = [grid for name, grid in launched if name == dav]
+        want = [
+            cake_jit.launch_grid(dav, num_chunks_pad=n, num_seqs=p.N, num_heads=p.H, sm_count=p.sm_count)
+            for n in spans
+        ]
+        assert [tuple(g) for g in got] == [tuple(w) for w in want], (dav, got, want)
+        assert sum(spans) == p.NC_pad, (spans, p.NC_pad)
     for i, (_c0, length) in enumerate(ranges):
         for j, (stage, name) in enumerate(zip(stages, tail_names, strict=True)):
             got_name, grid = tail[width * i + j]
@@ -6845,22 +6971,30 @@ def test_lean_arena_gradients_are_judged(
 
 @pytest.mark.parametrize("name", list(SERIAL_BAND_ROWS))
 def test_lean_arena_on_the_serial_band_is_judged(device, manifest, name, record_property) -> None:
-    """The short-pack serial band's packs (on the band's SM counts the serial walk, whose ``dav_serial`` writes the
-    whole ``dAqk`` the lean layouts of two or more passes hold) under the lean options: for one, two and four tail
-    passes a lean light and a lean tape workspace have the byte queries' bytes and launch the default's list with
-    the tail once per range.  Judged: the default arena's call (arm ``""``), per tail-pass count ``t`` the forward
-    and the backward from its own set on a lean workspace (``lean<t>``) and on a lean tape workspace
-    (``lean<t>.tape``), and a batched lean arena of half the pack at four passes (``batched``)."""
+    """The short-pack serial band's packs (on the band's SM counts the serial walk, whose ``dav_serial`` writes
+    ``dAqk`` alone; a lean tail of two or more passes launches it once per range) under the lean options: for one,
+    two, three and four tail passes and one chunk per range (``dav_serial`` over the pair of two ranges, the odd
+    range reading the second chunk of the per-pass ``dAqk``) a lean light and a lean tape workspace have the byte
+    queries' bytes and launch the default's list with the tail once per range and ``dav_serial`` at the start of
+    every range of an even first chunk.  Judged: the default arena's call (arm ``""``), per tail-pass count ``t``
+    the forward and the backward from its own set on a lean workspace (``lean<t>``) and on a lean tape workspace
+    (``lean<t>.tape``; ``t`` ``one`` for one chunk per range), a batched lean arena of half the pack at four passes
+    (``batched``) and of one document per group at two passes (``batched1``).  On the band's SM counts the plan is
+    the serial walk."""
     lengths, heads = SERIAL_BAND_ROWS[name]
     S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    if sm in SERIAL_SHORT_SM_COUNTS_BY_ARCH.get(arch, ()):
+        assert cake_backend.plan(S, N, heads, sm, arch).recur == "serial", name
     launched: list = []
 
     def recording(record, values, *, grid, device_index, _log=launched):
         _log.append((record, tuple(grid)))
         cake_jit.run_module(record, values, grid=grid, device_index=device_index)
 
+    one_chunk = cake_backend.plan(S, N, heads, sm, arch).NC_pad  # as many passes as chunks: one chunk per range
     lean = {}
-    for t, save_mode in itertools.product((1, 2, 4), ("light", "tape")):
+    for t, save_mode in itertools.product((1, 2, 3, 4, one_chunk), ("light", "tape")):
         arena = cake_backend.CakeKDANondetArena(lean=True, tail_passes=t)
         ws = CakeKDANondetWorkspace.for_problem(
             S, N, heads, device, save_mode=save_mode, arena=arena, launcher=recording
@@ -6868,10 +7002,21 @@ def test_lean_arena_on_the_serial_band_is_judged(device, manifest, name, record_
         p = ws.plan
         assert p.recur == _device_route(device, N, heads, S=S), (name, save_mode, t)
         assert ws.bytes == p.workspace_bytes("bwd_tape_lean" if save_mode == "tape" else "bwd_lean", t)
-        lean[f"lean{t}" + (".tape" if save_mode == "tape" else "")] = (t, save_mode, ws)
-    batched = cake_backend.CakeKDANondetArena(lean=True, tail_passes=4, batch_tokens=max(max(lengths), S // 2))
-    batched_ws = CakeKDANondetWorkspace.for_problem(S, N, heads, device, arena=batched, doc_lengths=lengths)
-    assert batched_ws.bytes == batched_ws.plan.arena_bytes(arena=batched, doc_lengths=lengths)
+        label = "one" if t == one_chunk else str(t)
+        lean[f"lean{label}" + (".tape" if save_mode == "tape" else "")] = (t, save_mode, ws)
+    batched_ws = {}
+    for arm, batched in (
+        ("batched", cake_backend.CakeKDANondetArena(lean=True, tail_passes=4, batch_tokens=max(max(lengths), S // 2))),
+        # one document per group at two passes: the long document's group in ranges of an even count, a pack of
+        # one-chunk documents in one-chunk ranges (every group needs the two passes there)
+        (
+            "batched1",
+            cake_backend.CakeKDANondetArena(lean=True, tail_passes=2, batch_tokens=max(lengths), max_docs_per_batch=1),
+        ),
+    ):
+        ws = CakeKDANondetWorkspace.for_problem(S, N, heads, device, arena=batched, doc_lengths=lengths)
+        assert ws.bytes == ws.plan.arena_bytes(arena=batched, doc_lengths=lengths)
+        batched_ws[arm] = ws
 
     def draw(j, s):
         inputs = _draw(lengths, heads, s, device)
@@ -6892,13 +7037,12 @@ def test_lean_arena_on_the_serial_band_is_judged(device, manifest, name, record_
                 assert [r for r, _ in launched] == _expected_launches(p, path, tail_passes=t, tape_wy=tape_wy), arm
                 _check_tail_grids(launched, p, path, t)
             arms[arm] = {"out": o, **_named(got)}
-        o, saved_b = cake_kda_nondet_train_forward(
-            q, k, v, g, beta, cu, workspace=batched_ws, doc_lengths=lengths
-        )
-        got = cake_kda_nondet_train_backward(
-            q, k, v, g, beta, cu, dout, saved=saved_b, workspace=batched_ws, doc_lengths=lengths
-        )
-        arms["batched"] = {"out": o, **_named(got)}
+        for arm, ws in batched_ws.items():
+            o, saved_b = cake_kda_nondet_train_forward(q, k, v, g, beta, cu, workspace=ws, doc_lengths=lengths)
+            got = cake_kda_nondet_train_backward(
+                q, k, v, g, beta, cu, dout, saved=saved_b, workspace=ws, doc_lengths=lengths
+            )
+            arms[arm] = {"out": o, **_named(got)}
         return arms, inputs
 
     _judge(record_property, ("lean_serial_band", name), draw)
@@ -6959,9 +7103,12 @@ def test_lean_tail_passes_launch_the_tail_once_per_range(
                         heads,
                         t,
                     )
-                    assert len(names) == p.launch_count("light") + len(
-                        _tail_records(p, "light")
-                    ) * (len(cake_backend._tail_ranges(p.NC_pad, t)) - 1)
+                    ranges = _ranges(p, t)
+                    # the short-pack serial band's row (seven 20-token documents at 8 heads): dav once per range of
+                    # an even first chunk instead of once before the adjoint recurrence
+                    davs = sum(c0 % 2 == 0 for c0, _n in ranges) - 1 if t > 1 and _lean_dav_per_range(p) else 0
+                    extra = len(_tail_records(p, "light")) * (len(ranges) - 1) + davs
+                    assert len(names) == p.launch_count("light") + extra
                     _check_tail_grids(launched, p, "light", t)
                 arms[f"{row}.lean{t}"] = {"out": o, **_named(got)}
                 # the tail without the saved tables rebuilds them first, as the default does
@@ -7774,14 +7921,27 @@ def _check_group_launches(launched, p, arena, lengths, path, *, passes=None) -> 
         assert [n for n, *_ in group] == expected
         tail_names = set() if forward else set(_tail_records(pb, path))
         width = len(tail_names)
-        ranges = cake_backend._tail_ranges(pb.NC_pad, t)
-        tails = []
+        ranges = _ranges(pb, t)
+        # the short-pack serial band's group in two or more passes: dav over the chunk pairs of every range of an
+        # even first chunk (the group's scalars, the span's chunk count and pair grid)
+        dav_tail = not forward and t > 1 and _lean_dav_per_range(pb) and pb.dispatched("dav", path)
+        dav = pb.record("dav", path) if dav_tail else None
+        spans = [length + length % 2 for c0, length in ranges if c0 % 2 == 0] if dav_tail else []
+        tails, davs = [], []
         for name, grid, num_seqs, nc in group:
             if name in tail_names and t > 1:
                 tails.append((name, grid, num_seqs, nc))
                 continue
+            if name == dav:
+                davs.append((tuple(grid), num_seqs, nc))
+                continue
             assert (num_seqs, nc) == (pb.N, pb.NC_pad), (name, b)
             assert grid in pb.grids[name], (name, b, grid, pb.grids[name])
+        want_davs = []
+        for n in spans:
+            grid = cake_jit.launch_grid(dav, num_chunks_pad=n, num_seqs=pb.N, num_heads=pb.H, sm_count=pb.sm_count)
+            want_davs.append((tuple(grid), pb.N, n))
+        assert davs == want_davs, (b, davs, spans)
         if tails:
             assert len(tails) == width * len(ranges)
             for i, (_c0, length) in enumerate(ranges):
@@ -7822,7 +7982,7 @@ def _check_tail_counts(counts, p, arena, lengths, path, *, passes=None) -> None:
         pb = p.batch_plan(b, tape=_group_rows_sliced(path))
         width = len(_tail_records(pb, path))
         real = _real_chunks(lengths[b.d0 : b.d1])
-        ranges = cake_backend._tail_ranges(pb.NC_pad, t)
+        ranges = _ranges(pb, t)
         for c0, _length in ranges:
             want = min(max(real - c0, 0), ranges[0][1])
             for _ in range(width):
