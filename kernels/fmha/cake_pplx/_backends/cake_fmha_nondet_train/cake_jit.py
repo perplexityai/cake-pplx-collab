@@ -99,6 +99,19 @@ and for a causal call (``Sq == Skv``) inside one of the pieces of
 each over the same blocks in the same order, so it writes the bits of the
 ``FUSED_OF`` record.  No ``RECORD_OF`` variant and no host sequence names a
 ``bwd_fused`` record.
+
+The one-key-block route (head dimension 64, no mask, ``Skv == 128``): one
+kernel, the main kernel's direct build ``bwd_main_hd64_direct`` (stage
+``bwd_main``), does the whole backward of a call with one key block.  On the
+grid ``(1, H, B)`` the CTA of a (head, batch) walks every query block of the
+head: it makes ``LSE * log2(e)`` from ``lse`` and ``dPsum`` from ``out`` and
+``dout`` in the preprocess's order, and stores ``dq = bf16(dq *
+softmax_scale)`` straight to the layout of Q beside dk and dv.  It needs no
+workspace and writes dq, dk and dv once each in one fixed order.
+:func:`direct_record` picks the route on ``DIRECT_ARCHES`` for a call whose
+``B * H`` CTAs fill the SMs of the device, after :func:`fused_record` and
+before :func:`variant`.  No ``RECORD_OF`` variant and no host sequence names
+the record.
 """
 
 from __future__ import annotations
@@ -312,6 +325,21 @@ MODULES: dict[str, dict[str, Any]] = {
             "use_pdl": False,
         },
         "library": "cake_fmha_train_8cd7046dce10a4ee6908",
+        "stage": "bwd_main",
+    },
+    "bwd_main_hd64_direct": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["buffer", "dK_gmem"], ["buffer", "dV_gmem"], ["buffer", "dQ_out"], ["buffer", "LSE_gmem"], ["buffer", "O_gmem"], ["buffer", "dO_gmem"], ["buffer", "Q"], ["buffer", "K"], ["buffer", "V"], ["buffer", "dO"], ["buffer", "dK"], ["buffer", "dV"], ["parameter", "seqlen_q"], ["parameter", "seqlen_kv"], ["parameter", "softmax_scale"], ["parameter", "softmax_scale_log2"], ["parameter", "num_m_blocks"], ["parameter", "num_heads"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_fmha_train_d85997650e64a04a97d0",
+        "launch": {
+            "block": (512, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 182784,
+            "use_pdl": False,
+        },
+        "library": "cake_fmha_train_d85997650e64a04a97d0",
         "stage": "bwd_main",
     },
     "bwd_post": {
@@ -1027,3 +1055,32 @@ def fused_record(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: b
         if Skv <= skv_any or Skv <= skv_per_sq * Sq:
             return FUSED_LPT_OF[(D, False)] if _lpt(arch, B, H, Sq, Skv, D, False) else record
     return None
+
+
+# The one-key-block route (head dimension 64, no mask, ``Skv == BLOCK``): the record of the main kernel's direct build,
+# one CTA per (head, batch) on the grid ``(1, H, B)`` that makes ``LSE * log2(e)`` and ``dPsum`` itself and stores the
+# scaled BF16 dq, dk and dv once each; no workspace.  Read after the one-launch route, before :func:`variant`.
+DIRECT_RECORD = "bwd_main_hd64_direct"
+# The architectures the route serves: measured on GB200 (``sm_100a``) and GB300 (``sm_103a``).  On ``sm_107a`` the
+# record ships and no call takes it.
+DIRECT_ARCHES: tuple[str, ...] = ("sm_100a", "sm_103a")
+
+
+def direct_record(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool, sms: int) -> str | None:
+    """``DIRECT_RECORD`` for a call on ``arch`` with ``sms`` SMs, or None:
+    the call then takes the route of :func:`variant`.  The call takes the
+    record when ``arch`` is in ``DIRECT_ARCHES``, ``D == 64``, without the
+    mask, with ``Skv == BLOCK``, and its ``B * H`` CTAs fill the SMs: ``B * H
+    >= sms`` and the ``W = ceil(B * H / sms)`` waves are at least three
+    quarters full on average (``4 * B * H >= 3 * sms * W``).  ``Sq`` is free.  Each
+    CTA walks every query block of its head, so the route wins only when
+    the CTAs keep the SMs busy; the rule follows the SM count of the device.
+    It was measured on GB200 and GB300 (152 SMs); B200 (148 SMs) follows the
+    same rule, unmeasured."""
+    if arch not in DIRECT_ARCHES or D != 64 or causal or Skv != BLOCK:
+        return None
+    ctas = B * H
+    waves = -(-ctas // sms)
+    if ctas < sms or 4 * ctas < 3 * sms * waves:
+        return None
+    return DIRECT_RECORD

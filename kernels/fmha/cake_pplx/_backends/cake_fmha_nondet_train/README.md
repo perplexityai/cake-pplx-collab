@@ -56,6 +56,7 @@ dq, dk, dv = cake_fmha_nondet_train_backward(
 | 64, one-launch route, longest walks first | none | yes | yes | yes | `bwd_fused_hd64_k3v2_lpt` |
 | 128, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_causal_lpt` |
 | 64, one-launch route, longest walks first | causal | yes | yes | yes | `bwd_fused_hd64_causal_lpt` |
+| 64, one-key-block route (`Skv == 128`) | none | yes | yes | built, not routed | `bwd_main_hd64_direct` |
 | 128, split route | none | yes | yes | yes | `bwd_pre` / `bwd_main_2cta_qsplit2` / `bwd_post_pair_qsplit2` (`q_split` 2), or `bwd_pre` / `bwd_main_2cta_qsplit4` / `bwd_post_pair_qsplit4` (`q_split` 4) |
 
 Every variant takes any head count `H >= 1` (the same `H` for `q` and
@@ -83,7 +84,16 @@ takes the build of `FUSED_LPT_OF[(D, causal)]` instead: the same CTAs launched
 longest walk first, each over the same blocks in the same order, so the bits
 are the same.  Only calls without the mask on `sm_103a` have pieces, and a
 piece holds only calls that the deterministic package routes to the same
-build.  Every other head-dimension 128 call
+build.  Any other call takes the one-key-block route when
+`cake_jit.direct_record` gives it the record `bwd_main_hd64_direct`: head
+dimension 64, no mask, `Skv == 128`, an architecture of `DIRECT_ARCHES`
+(`sm_100a`, `sm_103a`), and `B * H` CTAs that fill the device's SMs: `B * H >=
+sms` and the `W = ceil(B * H / sms)` waves at least three quarters full on
+average (`4 * B * H >= 3 * sms * W`), with `sms` the SM count of the device.  The
+deterministic package has the same rule, read after its own one-launch region.
+The rule was measured on GB200 and GB300 (152 SMs); B200 (148 SMs) follows the
+same rule, unmeasured.  On `sm_107a` the record ships and no call takes it.
+Every other head-dimension 128 call
 whose key length is a multiple of 256 takes the pair route where
 `cake_jit.variant` gives it: with a key length not longer than its query
 length, where a region of `PAIR_REGIONS` in `cake_jit.py` holds its `B * H`
@@ -240,9 +250,9 @@ inside a piece of `FUSED_REGION`.
 
 ## Kernels
 
-A backward call on the one-launch route launches one kernel; every other call
-launches three kernels, in this order, on the current torch stream of the
-operands' device:
+A backward call on the one-launch or the one-key-block route launches one
+kernel; every other call launches three kernels, in this order, on the current
+torch stream of the operands' device:
 
 | Stage | Kernel |
 |---|---|
@@ -254,10 +264,12 @@ operands' device:
 | `bwd_main`, split route | `q_split` S CTA pairs per 256 keys of one (head, batch), each over every S-th query block: the pair route's work on those query blocks, with dK and dV summed in FP32 and stored unscaled as one FP32 partial per range (`[B * S, Skv, H, D]`, every element) |
 | `bwd_post`, split route | the pair route's postprocess for dq, then `2 * S * Skv / 128` more CTAs per (head, batch) that add the S partials in their order into `dk` (times `softmax_scale`) and `dv`, each element rounded to BF16 once |
 | `bwd_fused`, one-launch route | per (head, batch), one CTA per 128 query rows (a Q-owner, which writes the dq of those rows) and one CTA per 128 keys (a KV-owner, which writes dK and dV of those keys); the kernel makes `LSE_log2 = lse * log2(e)` and `dPsum = rowsum(out * dout)` itself and stores each output element once |
+| `bwd_main`, one-key-block route | one CTA per (head, batch) with its 128 keys: per query block it makes `LSE_log2` and `dPsum` (in the preprocess's order), S, P, dP and dS, and stores `dq = bf16(dq * softmax_scale)` of the block in the layout of `q`; dK and dV stored once as BF16; each output element is stored once |
 
 Grids are `(Sq / 128, H, B)` for `bwd_pre` and `bwd_post`,
 `(Skv / 128, H, B)` for `bwd_main` (on the pair route in clusters `(2, 1, 1)`:
-`Skv / 128` is even) and `(Sq / 128 + Skv / 128, H, B)` for `bwd_fused`
+`Skv / 128` is even; on the one-key-block route `(1, H, B)`) and
+`(Sq / 128 + Skv / 128, H, B)` for `bwd_fused`
 (512 threads per CTA).  On the split route the main stage runs on
 `(Skv / 128, H, B * S)` in clusters `(2, 1, 1)` and the postprocess on
 `(Sq / 128 + 2 * S * Skv / 128, H, B)`; these records launch only through
@@ -277,7 +289,8 @@ each, after `dq_accum`; the main stage writes every element).  The host call
 takes the workspace through the tvm-ffi environment allocator, on the current
 stream.  A `dkv_fp32=True` call allocates the same workspace from PyTorch's
 caching allocator and launches through the stage launchers.  A call on the
-one-launch route allocates its outputs only and needs no workspace.
+one-launch or the one-key-block route allocates its outputs only and needs no
+workspace.
 
 ## Determinism
 
@@ -285,8 +298,8 @@ On the three-kernel routes the dQ tiles of the key blocks of one head reach the
 FP32 accumulator in scheduling order, so `dq` may differ in its last bits run
 to run.  `dk`, `dv` and the preprocess outputs have one fixed order (on the
 split route the postprocess adds the S FP32 partials in their order and
-rounds each element to BF16 once).  On the
-one-launch route `dq`, `dk` and `dv` each have one fixed order; the package
+rounds each element to BF16 once).  On the one-launch and the one-key-block
+routes `dq`, `dk` and `dv` each have one fixed order; the package
 stays non-deterministic all the same.  The deterministic package of these
 kernels is `cake_pplx._backends.cake_fmha_det_train` (module
 `cake_pplx.cake_fmha_det_train`); the module name carries `nondet` and no entry

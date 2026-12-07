@@ -41,6 +41,10 @@ the boxes on the calls of the q_split measurement (the S measured fastest, or th
 between measured calls inside a box (its S), next to the boxes and on the calls that the release A/B measured slower
 than 0.2.1 (the route of 0.2.1), and on both sides of each box bound; and the backward with meta operands: the planes
 route read before the one-launch route and without the SM count, and the workspace it passes to ``run_with_workspace``.
+The one-key-block route without a device: ``direct_record`` (one rule with the non-deterministic package) on both sides
+of each bound for 148, 152 and 212 SMs, in every split of ``B * H`` and next to its domain; its record; the backward
+with meta operands (one launch of the record with the outputs it returns, read after the one-launch route and with the
+SM count), and the positional launch of the record.
 
 On SM100 / SM103 / SM107: the backward judged against the naive BF16 tier (``tests/cake_naive.py``) on the cases of
 every variant and of the one-launch route, and on the shipped route of calls that take the longest-walk-first records
@@ -57,7 +61,9 @@ one query tile), and the shipped planes route of small calls measured on GB200, 
 ``DD_WIDE`` (1 GiB of planes) on VR200: the naive BF16 tier
 and the same bits over twenty calls; on a side stream, in a CUDA-graph replay, under
 ``torch.use_deterministic_algorithms(True)`` and through ``run_with_workspace`` on a poisoned workspace whose arrival
-words read the pair count after every call, the bits of ``run``.
+words read the pair count after every call, the bits of ``run``.  The one-key-block record, forced on six calls of
+128 keys: the naive BF16 tier and the same bits over twenty calls, on two other streams, in a CUDA-graph replay and with
+the caching allocator's blocks poisoned; the call of 608 CTAs on the route of the device's architecture and SM count.
 
 The causal backward with FP32 ``dk`` and ``dv`` (``dkv_fp32=True``): without a device, the FP32 dK / dV build of
 each causal main record (``DKV_F32_OF``) and, with meta operands, the call's launches (the variant's preprocess, FP32
@@ -292,7 +298,7 @@ def test_routing_table_names_three_records_per_variant() -> None:
     goes with the pair-row postprocess and no other; a planes variant names the planes preprocess, the planes main
     kernel of its ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host sequence
     runs its variant's records; no variant names a one-launch record; every record no variant names is a one-launch
-    record or an FP32 dK / dV build of ``DKV_F32_OF``."""
+    record, an FP32 dK / dV build of ``DKV_F32_OF`` or the one-key-block main record."""
     assert list(cake_jit.RECORD_OF) == [*VARIANTS, *DELAYED_VARIANTS, *PLANES_VARIANTS]
     assert cake_jit.DELAYED == {(D, causal) for D, causal, _, _ in DELAYED_VARIANTS}
     for key, (pre, main, post) in cake_jit.RECORD_OF.items():
@@ -316,7 +322,8 @@ def test_routing_table_names_three_records_per_variant() -> None:
     assert cake_jit.FUSED_LPT_OF == nondet_jit.FUSED_LPT_OF
     used = {name for records in cake_jit.RECORD_OF.values() for name in records}
     used |= set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
-    assert used | set(cake_jit.DKV_F32_OF.values()) == set(cake_jit.MODULES)
+    assert cake_jit.DIRECT_RECORD not in used
+    assert used | set(cake_jit.DKV_F32_OF.values()) | {cake_jit.DIRECT_RECORD} == set(cake_jit.MODULES)
 
 
 @pytest.mark.cpu_only
@@ -355,8 +362,8 @@ def _calls():
 
 # Calls measured on GB300 (152 SMs) whose measured route is the route of the ``sm_103a`` tables, inside the ``sm_103a``
 # regions and release bands and next to some of their bounds: (B, H, Sq, Skv, D, causal, route), the route one of
-# ``fused`` (the one-launch route), ``pair``, ``1cta`` (the 1-CTA immediate form) and ``delayed`` (the 1-CTA delayed
-# form).
+# ``fused`` (the one-launch route), ``direct`` (the one-key-block route), ``pair``, ``1cta`` (the 1-CTA immediate form)
+# and ``delayed`` (the 1-CTA delayed form).
 SM103A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
     (1, 1, 128, 256, 128, False, "fused"),
     (1, 1, 128, 1024, 128, False, "fused"),
@@ -465,7 +472,7 @@ SM103A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
     (4, 114, 128, 128, 128, False, "1cta"),
     (1, 2, 16512, 16512, 64, False, "1cta"),
     (1, 9, 4096, 4096, 64, False, "1cta"),
-    (8, 76, 128, 128, 64, False, "1cta"),
+    (8, 76, 128, 128, 64, False, "direct"),  # 608 CTAs: four whole waves
     (1, 192, 1024, 1024, 128, False, "delayed"),
     (2, 127, 1024, 1024, 128, False, "delayed"),
     (2, 128, 1024, 1024, 128, False, "delayed"),
@@ -629,7 +636,7 @@ SM107A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
 
 # Calls measured on GB200 (152 SMs) whose latest measured route is the route of the ``sm_100a`` tables, inside the
 # ``sm_100a`` regions and release bands and next to some of their bounds: (B, H, Sq, Skv, D, causal, route), the route
-# one of ``fused``, ``pair``, ``1cta`` and ``delayed`` (as for ``SM103A_ROUTES``).
+# one of ``fused``, ``direct``, ``pair``, ``1cta`` and ``delayed`` (as for ``SM103A_ROUTES``).
 SM100A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
     (1, 1, 16512, 16512, 128, False, "fused"),
     (1, 2, 128, 16512, 128, False, "fused"),
@@ -677,7 +684,7 @@ SM100A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
     (1, 10, 2048, 2048, 64, False, "1cta"),
     (1, 16, 2048, 1024, 64, False, "1cta"),
     (1, 38, 2048, 2048, 64, False, "1cta"),
-    (8, 76, 128, 128, 64, False, "1cta"),
+    (8, 76, 128, 128, 64, False, "direct"),  # 608 CTAs: four whole waves
     (1, 9, 2048, 2048, 128, True, "1cta"),
     (1, 10, 2048, 2048, 128, True, "1cta"),
     (1, 31, 1536, 1536, 128, True, "1cta"),
@@ -702,9 +709,12 @@ SM100A_ROUTES: tuple[tuple[int, int, int, int, int, bool, str], ...] = (
 
 
 def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bool, sms: int) -> str:
-    """The route of a call by ``fused_record`` and ``variant``: ``fused``, ``pair``, ``1cta`` or ``delayed``."""
+    """The route of a call by ``fused_record``, ``direct_record`` and ``variant``: ``fused``, ``direct``, ``pair``,
+    ``1cta`` or ``delayed``."""
     if cake_jit.fused_record(arch, B, H, Sq, Skv, D, causal) is not None:
         return "fused"
+    if cake_jit.direct_record(arch, B, H, Sq, Skv, D, causal, sms) is not None:
+        return "direct"
     key = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch, sms=sms)
     if key[2]:
         return "pair"
@@ -713,13 +723,13 @@ def _route_name(arch: str, B: int, H: int, Sq: int, Skv: int, D: int, causal: bo
 
 @pytest.mark.cpu_only
 def test_the_sm_103a_route_of_a_measured_call_is_its_measured_route() -> None:
-    """On ``sm_103a`` (GB300, 152 SMs) ``fused_record`` and ``variant`` give each call of ``SM103A_ROUTES`` the route
-    its measurement picked: the one-launch, pair, 1-CTA immediate and 1-CTA delayed routes, inside the ``sm_103a``
-    regions and release bands and next to some of their bounds."""
+    """On ``sm_103a`` (GB300, 152 SMs) ``fused_record``, ``direct_record`` and ``variant`` give each call of
+    ``SM103A_ROUTES`` the route its measurement picked: the one-launch, one-key-block, pair, 1-CTA immediate and 1-CTA
+    delayed routes, inside the ``sm_103a`` regions and release bands and next to some of their bounds."""
     for B, H, Sq, Skv, D, causal, route in SM103A_ROUTES:
         got = _route_name("sm_103a", B, H, Sq, Skv, D, causal, GB300_SMS)
         assert got == route, (B, H, Sq, Skv, D, causal, got)
-    assert {route for *_, route in SM103A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
+    assert {route for *_, route in SM103A_ROUTES} == {"fused", "direct", "pair", "1cta", "delayed"}
 
 
 # Calls on ``sm_103a`` and the record ``fused_record`` gives each (None: the route of ``variant``), inside and next to
@@ -1419,13 +1429,196 @@ def test_the_sm_107a_route_of_a_measured_call_is_its_measured_route() -> None:
 
 @pytest.mark.cpu_only
 def test_the_sm_100a_route_of_a_measured_call_is_its_measured_route() -> None:
-    """On ``sm_100a`` (GB200, 152 SMs) ``fused_record`` and ``variant`` give each call of ``SM100A_ROUTES`` the route
-    its latest measurement picked: the one-launch, pair, 1-CTA immediate and 1-CTA delayed routes, inside the
-    ``sm_100a`` regions and release bands and next to some of their bounds."""
+    """On ``sm_100a`` (GB200, 152 SMs) ``fused_record``, ``direct_record`` and ``variant`` give each call of
+    ``SM100A_ROUTES`` the route its latest measurement picked: the one-launch, one-key-block, pair, 1-CTA immediate
+    and 1-CTA delayed routes, inside the ``sm_100a`` regions and release bands and next to some of their bounds."""
     for B, H, Sq, Skv, D, causal, route in SM100A_ROUTES:
         got = _route_name("sm_100a", B, H, Sq, Skv, D, causal, GB200_SMS)
         assert got == route, (B, H, Sq, Skv, D, causal, got)
-    assert {route for *_, route in SM100A_ROUTES} == {"fused", "pair", "1cta", "delayed"}
+    assert {route for *_, route in SM100A_ROUTES} == {"fused", "direct", "pair", "1cta", "delayed"}
+
+
+# The one-key-block route at both sides of each bound of ``direct_record``: one wave (``B * H`` one below and at the SM
+# count) and a mean fill of three quarters over two and three waves (``4 * B * H`` just below and at ``3 * sms * W``,
+# ``W = ceil(B * H / sms)``), and calls past whole waves, for the SM counts of B200 (148), GB200 and GB300 (152) and
+# VR200 (212): (sms, B * H, the route on ``sm_100a`` and ``sm_103a``).
+DIRECT_EDGES: tuple[tuple[int, int, bool], ...] = (
+    (148, 147, False),
+    (148, 148, True),
+    (148, 221, False),  # W 2: 4 * 221 = 884 < 888
+    (148, 222, True),
+    (148, 332, False),  # W 3: 1328 < 1332
+    (148, 333, True),
+    (152, 151, False),
+    (152, 152, True),
+    (152, 153, False),  # W 2, a wave and one CTA
+    (152, 227, False),  # W 2: 908 < 912
+    (152, 228, True),
+    (152, 304, True),
+    (152, 305, False),  # W 3: 1220 < 1368
+    (152, 341, False),  # W 3: 1364 < 1368
+    (152, 342, True),
+    (152, 457, True),  # W 4: every B * H past three whole waves
+    (152, 608, True),
+    (212, 211, False),
+    (212, 212, True),
+    (212, 317, False),  # W 2: 1268 < 1272
+    (212, 318, True),
+    (212, 476, False),  # W 3: 1904 < 1908
+    (212, 477, True),
+)
+# Calls next to the one-key-block route that never take it: (Skv, D, causal).
+DIRECT_NEIGHBOURS = ((128, 64, True), (128, 128, False), (128, 128, True), (256, 64, False), (384, 64, False))
+
+
+@pytest.mark.cpu_only
+def test_the_one_key_block_route_of_a_call() -> None:
+    """``direct_record`` gives ``bwd_main_hd64_direct`` to a head-dimension 64 call without the mask and with 128 keys,
+    on ``sm_100a`` and ``sm_103a``, exactly when its ``B * H`` CTAs make at least one wave of the device's SMs and fill
+    the ``W = ceil(B * H / sms)`` waves at least three quarters on average: each call of ``DIRECT_EDGES``, on both
+    sides of each bound, in every split of ``B * H`` into batches and heads and at any query length.  It never gives
+    it on ``sm_107a`` or to a call of ``DIRECT_NEIGHBOURS`` (the causal mask, head dimension 128, another key length).
+    The non-deterministic package gives the same record to the same calls (one rule for both packages)."""
+    assert cake_jit.DIRECT_RECORD == "bwd_main_hd64_direct"
+    assert tuple(cake_jit.DIRECT_ARCHES) == ("sm_100a", "sm_103a")
+    assert {takes for *_, takes in DIRECT_EDGES} == {False, True}
+    for sms, ctas, takes in DIRECT_EDGES:
+        splits = {(1, ctas), (ctas, 1)} | {(b, ctas // b) for b in (2, 3, 4) if ctas % b == 0}
+        for B, H in sorted(splits):
+            for Sq in (128, 1024, 16384):
+                for arch in ARCHES:
+                    want = cake_jit.DIRECT_RECORD if takes and arch in cake_jit.DIRECT_ARCHES else None
+                    got = cake_jit.direct_record(arch, B, H, Sq, 128, 64, False, sms)
+                    assert got == want, (arch, sms, B, H, Sq, got)
+                    assert nondet_jit.direct_record(arch, B, H, Sq, 128, 64, False, sms) == got, (arch, sms, B, H)
+                    for Skv, D, causal in DIRECT_NEIGHBOURS:
+                        found = cake_jit.direct_record(arch, B, H, Sq, Skv, D, causal, sms)
+                        assert found is None, (arch, sms, B, H, Sq, Skv, D, causal, found)
+
+
+@pytest.mark.cpu_only
+def test_the_one_key_block_record_is_a_main_record_of_its_own() -> None:
+    """``bwd_main_hd64_direct`` is a main-stage record built for the three architectures (``sm_107a`` ships it without
+    a route), the non-deterministic package's program under this package's prefix; no ``RECORD_OF`` variant, one-launch
+    table or host sequence names it, so only ``direct_record`` routes to it."""
+    rec = cake_jit.MODULES[cake_jit.DIRECT_RECORD]
+    assert rec["stage"] == "bwd_main" and tuple(rec["arches"]) == ARCHES
+    assert rec["library"] == "cake_fmha_det_train_d85997650e64a04a97d0"
+    assert all(cake_jit.DIRECT_RECORD not in records for records in cake_jit.RECORD_OF.values())
+    assert cake_jit.DIRECT_RECORD not in set(cake_jit.FUSED_OF.values()) | set(cake_jit.FUSED_LPT_OF.values())
+    assert all(cake_jit.DIRECT_RECORD not in str(seq) for seq in cake_jit.SEQUENCES.values())
+
+
+def _meta_operands(monkeypatch, arch: str, sms: int, B: int, H: int, Sq: int, Skv: int, D: int = 64) -> tuple:
+    """Meta tensors ``(q, k, lse)`` for a call of these sizes without the mask on ``arch`` with ``sms`` SMs (no
+    device): the operand checks give the sizes and the scale ``D ** -0.5``, ``device_arch`` gives ``arch`` and
+    ``device_sms`` gives ``sms``.  The caller patches what the call launches."""
+    monkeypatch.setattr(cake_backend, "_accepted", lambda *args: (B, H, Sq, Skv, D, D**-0.5))
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: arch)
+    monkeypatch.setattr(cake_backend, "device_sms", lambda index: sms)
+    monkeypatch.setattr(
+        cake_backend, "_uninitialized", lambda shape, dtype, device: torch.empty(shape, dtype=dtype, device="meta")
+    )
+    q = torch.empty(B, Sq, H, D, dtype=torch.bfloat16, device="meta")
+    k = torch.empty(B, Skv, H, D, dtype=torch.bfloat16, device="meta")
+    lse = torch.empty(B, H, Sq, dtype=torch.float32, device="meta")
+    return q, k, lse
+
+
+def _recorded_routes(monkeypatch) -> list:
+    """Every launch of the backward from now on (the one-key-block and one-launch launchers, a host sequence lookup,
+    the stage launchers) appends ``(what, name, keywords)`` to the returned list instead of launching."""
+    calls = []
+    monkeypatch.setattr(cake_backend, "launch_bwd_main_direct", lambda name, **kw: calls.append(("direct", name, kw)))
+    monkeypatch.setattr(cake_backend, "launch_bwd_fused", lambda name, **kw: calls.append(("fused", name, kw)))
+    monkeypatch.setattr(cake_backend, "_sequence", lambda variant, arch: calls.append(("sequence", variant, {})))
+    for stage in ("launch_bwd_pre", "launch_bwd_main", "launch_bwd_post"):
+        monkeypatch.setattr(cake_backend, stage, lambda name, stage=stage, **kw: calls.append((stage, name, kw)))
+    return calls
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ("sm_100a", "sm_103a"))
+def test_the_backward_takes_the_one_key_block_route(arch, monkeypatch) -> None:
+    """A call that ``direct_record`` places on the one-key-block route (``B * H`` 608 with 128 queries and keys, four
+    whole waves of 152 SMs, outside the planes route and the one-launch region) launches ``bwd_main_hd64_direct``
+    once through ``launch_bwd_main_direct``, with the six operands, the three outputs it returns and the scale, and
+    nothing else: no one-launch record, host sequence, stage launcher or workspace.  The route reads the SM count:
+    with 1024 SMs (less than one wave) the same call takes the route of ``variant``.  Meta tensors stand for the
+    operands."""
+    B, H, Sq, Skv = 8, 76, 128, 128
+    assert cake_jit.planes_variant(arch, B, H, Sq, Skv, 64, False) is None
+    assert cake_jit.fused_record(arch, B, H, Sq, Skv, 64, False) is None
+    calls = _recorded_routes(monkeypatch)
+    q, k, lse = _meta_operands(monkeypatch, arch, GB300_SMS, B, H, Sq, Skv)
+    dq, dk, dv = cake_backend.cake_fmha_det_train_backward(q, k, k, q, lse, q)
+    assert [(what, name) for what, name, _ in calls] == [("direct", cake_jit.DIRECT_RECORD)], calls
+    kw = calls[0][2]
+    assert kw["q"] is q and kw["k"] is k and kw["v"] is k and kw["out"] is q and kw["dout"] is q and kw["lse"] is lse
+    assert kw["dq"] is dq and kw["dk"] is dk and kw["dv"] is dv and kw["softmax_scale"] == 64**-0.5
+    assert tuple(dq.shape) == (B, Sq, H, 64) and tuple(dk.shape) == tuple(dv.shape) == (B, Skv, H, 64)
+    assert dq.dtype == dk.dtype == dv.dtype == torch.bfloat16
+    calls.clear()
+    q, k, lse = _meta_operands(monkeypatch, arch, 1024, B, H, Sq, Skv)
+    cake_backend.cake_fmha_det_train_backward(q, k, k, q, lse, q)
+    assert calls and all(what != "direct" for what, *_ in calls), calls
+
+
+@pytest.mark.cpu_only
+def test_the_backward_reads_the_one_launch_route_before_the_one_key_block_route(monkeypatch) -> None:
+    """A call that ``fused_record`` gives a one-launch record takes it and never reads ``direct_record``: the measured
+    one-launch call ``(3, 88, 128, 128)`` of ``SM103A_ROUTES`` (264 CTAs, inside the one-key-block rule on 152 SMs),
+    and the call of 608 CTAs with ``fused_record`` patched to give ``FUSED_OF[(64, False)]``."""
+    assert cake_jit.direct_record("sm_103a", 3, 88, 128, 128, 64, False, GB300_SMS) == cake_jit.DIRECT_RECORD
+    assert (3, 88, 128, 128, 64, False, "fused") in SM103A_ROUTES
+    read = []
+    calls = _recorded_routes(monkeypatch)
+    monkeypatch.setattr(cake_jit, "direct_record", lambda *args: read.append(args))
+    for B, H, patched in ((3, 88, False), (8, 76, True)):
+        if patched:
+            monkeypatch.setattr(cake_jit, "fused_record", lambda *args: cake_jit.FUSED_OF[(64, False)])
+        want = cake_jit.fused_record("sm_103a", B, H, 128, 128, 64, False)
+        calls.clear()
+        q, k, lse = _meta_operands(monkeypatch, "sm_103a", GB300_SMS, B, H, 128, 128)
+        cake_backend.cake_fmha_det_train_backward(q, k, k, q, lse, q)
+        assert [(what, name) for what, name, _ in calls] == [("fused", want)], (B, H, calls)
+    assert read == [], read
+
+
+@pytest.mark.cpu_only
+def test_the_one_key_block_launcher_passes_the_registry_arguments_positionally(monkeypatch) -> None:
+    """``launch_bwd_main_direct`` launches ``bwd_main_hd64_direct`` positionally (``_POSITIONAL["bwd_main_direct"]``),
+    and its FFI entry gets the same arguments and grid, of the same types, as through the registry-ordered launch of
+    ``_launch`` (no device: the FFI entry is a recorder); the grid is ``(1, H, B)``."""
+    calls = []
+    monkeypatch.setattr(cake_backend, "device_arch", lambda index: ARCHES[0])
+    monkeypatch.setattr(cake_backend, "_entry", lambda name, arch: lambda *args: calls.append((name, args)))
+    # Sizes all distinct from each other and from the grid's 1, so a swapped integer argument changes the call.
+    B, H, Sq, Skv, D = 2, 3, 5 * cake_jit.BLOCK, cake_jit.BLOCK, 64
+    bf16 = {"dtype": torch.bfloat16}
+    q, out, dout, dq = (torch.empty(B, Sq, H, D, **bf16) for _ in range(4))
+    k, v, dk, dv = (torch.empty(B, Skv, H, D, **bf16) for _ in range(4))
+    lse = torch.empty(B, H, Sq, dtype=torch.float32)
+    name = cake_jit.DIRECT_RECORD
+
+    def launch() -> list:
+        calls.clear()
+        cake_backend.launch_bwd_main_direct(
+            name, q=q, k=k, v=v, out=out, lse=lse, dout=dout, dq=dq, dk=dk, dv=dv, softmax_scale=0.125
+        )
+        return list(calls)
+
+    assert cake_backend._positional(name, "bwd_main", "bwd_main_direct"), name
+    positional = launch()
+    monkeypatch.setattr(cake_backend, "_positional", lambda *args: False)
+    registry = launch()
+    assert [found for found, _ in positional] == [found for found, _ in registry] == [name]
+    (_, got), (_, want) = positional[0], registry[0]
+    assert len(got) == len(want) == len(cake_backend._POSITIONAL["bwd_main_direct"]) + 3
+    for i, (a, b) in enumerate(zip(got, want, strict=True)):
+        assert type(a) is type(b), (i, type(a), type(b))
+        assert a is b if isinstance(a, torch.Tensor) else a == b, (i, a, b)
+    assert tuple(got[-3:]) == (1, H, B), got[-3:]
 
 
 @pytest.mark.cpu_only
@@ -4925,7 +5118,7 @@ BIT_PARAMS = [
 
 def _route(monkeypatch, pair: bool | None) -> None:
     """Pin the route of a bit test, the planes route turned off: the one-launch route (``pair`` None: every call fused
-    where ``FUSED_OF`` has a record), else no one-launch route and the pair or 1-CTA route."""
+    where ``FUSED_OF`` has a record), else no one-launch or one-key-block route and the pair or 1-CTA route."""
     monkeypatch.setattr(cake_jit, "planes_variant", lambda *args: None)
     if pair is None:
         monkeypatch.setattr(
@@ -4933,6 +5126,7 @@ def _route(monkeypatch, pair: bool | None) -> None:
         )
         return
     monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
+    monkeypatch.setattr(cake_jit, "direct_record", lambda *args: None)
     _pin_route(monkeypatch, pair)
 
 
@@ -4956,8 +5150,8 @@ def _digest(grads) -> list[str]:
 
 
 # The fresh interpreter of the second-process and wide-call tests: it pins the route as ``_route`` does (no planes or
-# one-launch route; every call in a pair region, or none), makes the inputs of CASE at head dimension D with SEED, runs
-# the backward RUNS times and prints the digests of each run's ``dq``, ``dk`` and ``dv`` as JSON.
+# one-launch or one-key-block route; every call in a pair region, or none), makes the inputs of CASE at head dimension D
+# with SEED, runs the backward RUNS times and prints the digests of each run's ``dq``, ``dk`` and ``dv`` as JSON.
 _FRESH = """\
 import hashlib, json, torch
 from tests.cake.test_helpers.cake_package import cake_package
@@ -4966,6 +5160,7 @@ jit = cake_package("cake.cake_fmha_det_train", "cake_jit")
 be = cake_package("cake.cake_fmha_det_train", "cake_backend")
 jit.planes_variant = lambda *args: None
 jit.fused_record = lambda *args: None
+jit.direct_record = lambda *args: None
 least = 256 if {pin} else None
 regions = ((1, None, 256),) if {pin} else ()
 for arch in jit.ARCHES:
@@ -4998,10 +5193,11 @@ def _fresh(D: int, causal: bool, pair: bool, case: Case, *, seed: int, runs: int
 @pytest.mark.parametrize(("D", "causal", "pair", "case"), BACKWARD_PARAMS)
 def test_the_backward_matches_the_reference(D, causal, pair, case, device, monkeypatch, record_property) -> None:
     """``dq``, ``dk`` and ``dv`` hold the contract and meet the naive BF16 tier on the cases of each variant, each
-    call on that variant's route with the planes and one-launch routes turned off."""
+    call on that variant's route with the planes, one-launch and one-key-block routes turned off."""
     _pin_route(monkeypatch, pair)
     monkeypatch.setattr(cake_jit, "planes_variant", lambda *args: None)
     monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
+    monkeypatch.setattr(cake_jit, "direct_record", lambda *args: None)
     arch = cake_backend.device_arch(device.index)
     sms = cake_backend.device_sms(device.index)
     found = cake_jit.variant(
@@ -5713,3 +5909,118 @@ def test_dkv_fp32_rounds_to_the_bf16_records(D, route, case, device, monkeypatch
     _same_rounded(dv, dv16, "dv")
     assert bool((dk != dk.to(torch.bfloat16).float()).any()), "every FP32 dk element is a BF16 value"
     assert bool((dv != dv.to(torch.bfloat16).float()).any()), "every FP32 dv element is a BF16 value"
+
+
+# Cases of the one-key-block route (head dimension 64, 128 keys, no mask), its record launched on every architecture
+# (``sm_107a`` ships it without a route): one query block, uneven head counts, two waves of heads and long queries.
+DIRECT_CASES = (
+    Case(1, 1, 128),
+    Case(2, 4, 256, 128),
+    Case(2, 5, 384, 128),
+    Case(3, 4, 1024, 128),
+    Case(1, 152, 512, 128),
+    Case(1, 2, 8192, 128),
+)
+DIRECT_PARAMS = [pytest.param(case, id=case.id) for case in DIRECT_CASES]
+
+
+def _direct_route(monkeypatch) -> list:
+    """Pin the one-key-block route (no planes or one-launch route; ``direct_record`` gives ``bwd_main_hd64_direct`` on
+    every architecture) and return the list each ``launch_bwd_main_direct`` call appends its record name to."""
+    monkeypatch.setattr(cake_jit, "planes_variant", lambda *args: None)
+    monkeypatch.setattr(cake_jit, "fused_record", lambda *args: None)
+    monkeypatch.setattr(cake_jit, "direct_record", lambda *args: cake_jit.DIRECT_RECORD)
+    launches = []
+    launch = cake_backend.launch_bwd_main_direct
+
+    def recorded(name, **kwargs):
+        launches.append(name)
+        return launch(name, **kwargs)
+
+    monkeypatch.setattr(cake_backend, "launch_bwd_main_direct", recorded)
+    return launches
+
+
+@pytest.mark.parametrize("case", DIRECT_PARAMS)
+def test_the_one_key_block_backward_matches_the_reference(case, device, monkeypatch, record_property) -> None:
+    """On the one-key-block route ``dq``, ``dk`` and ``dv`` hold the contract and meet the naive BF16 tier, each call
+    one launch of ``bwd_main_hd64_direct``."""
+    launches = _direct_route(monkeypatch)
+
+    def draw(seed: int):
+        x = make_inputs(case, 64, causal=False, seed=seed, device=device)
+        launches.clear()
+        dq, dk, dv = _call(x, False)
+        assert launches == [cake_jit.DIRECT_RECORD], launches
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)
+
+
+@pytest.mark.parametrize("case", DIRECT_PARAMS)
+def test_the_bits_of_the_one_key_block_route_repeat(case, device, monkeypatch) -> None:
+    """Twenty calls on the one-key-block route give the same bits of ``dq``, ``dk`` and ``dv``, every element finite;
+    so do calls on two other streams and three replays of a CUDA graph captured on a side stream, with every free
+    block of the caching allocator filled with 0xFF before each of three more calls."""
+    _direct_route(monkeypatch)
+    x = make_inputs(case, 64, causal=False, seed=11, device=device)
+    first = _call(x, False)
+    assert_backward_contract("first", x, dict(zip(("dq", "dk", "dv"), first, strict=True)))
+    want = _bits(first)
+    for i in range(REPEATS):
+        _same_bits(want, _bits(_call(x, False)), f"call {i + 2}")
+    side, other = torch.cuda.Stream(device), torch.cuda.Stream(device)
+    side.wait_stream(torch.cuda.current_stream(device))
+    other.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(side):
+        a = _call(x, False)
+    with torch.cuda.stream(other):
+        b = _call(x, False)
+    torch.cuda.synchronize(device)
+    _same_bits(want, _bits(a), "side stream")
+    _same_bits(want, _bits(b), "second stream")
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(side), torch.cuda.graph(graph, stream=side):
+        captured = _call(x, False)
+    for i in range(3):
+        graph.replay()
+        torch.cuda.synchronize(device)
+        _same_bits(want, _bits(captured), f"graph replay {i + 1}")
+    for i in range(3):
+        free = torch.cuda.mem_get_info(device)[0]
+        poison = torch.empty(min(free // 2, 1 << 30), dtype=torch.uint8, device=device)
+        poison.fill_(0xFF)
+        del poison
+        _same_bits(want, _bits(_call(x, False)), f"poisoned call {i + 1}")
+
+
+def test_the_shipped_one_key_block_route_on_the_device(device, monkeypatch, record_property) -> None:
+    """Unpatched, the call of 608 CTAs with 128 queries and keys (``SM103A_ROUTES`` and ``SM100A_ROUTES``) takes the
+    route the device's architecture and SM count give it: ``bwd_main_hd64_direct`` once where ``direct_record`` gives
+    it (B200, GB200 and GB300), else the one-launch route or the route of ``variant``; ``dq``, ``dk`` and ``dv`` meet
+    the naive BF16 tier."""
+    case = Case(8, 76, 128, 128)
+    arch = cake_backend.device_arch(device.index)
+    sms = cake_backend.device_sms(device.index)
+    assert cake_jit.planes_variant(arch, 8, 76, 128, 128, 64, False) is None
+    if arch != "sm_107a":
+        assert cake_jit.fused_record(arch, 8, 76, 128, 128, 64, False) is None
+    fused = cake_jit.fused_record(arch, 8, 76, 128, 128, 64, False)
+    want = None if fused is not None else cake_jit.direct_record(arch, 8, 76, 128, 128, 64, False, sms)
+    launches = []
+    launch = cake_backend.launch_bwd_main_direct
+
+    def recorded(name, **kwargs):
+        launches.append(name)
+        return launch(name, **kwargs)
+
+    monkeypatch.setattr(cake_backend, "launch_bwd_main_direct", recorded)
+
+    def draw(seed: int):
+        x = make_inputs(case, 64, causal=False, seed=seed, device=device)
+        launches.clear()
+        dq, dk, dv = _call(x, False)
+        assert launches == ([want] if want is not None else []), (arch, sms, want, launches)
+        return judged_backward(x, {"backward": {"dq": dq, "dk": dk, "dv": dv}})
+
+    judge_draws(record_property, draw)
