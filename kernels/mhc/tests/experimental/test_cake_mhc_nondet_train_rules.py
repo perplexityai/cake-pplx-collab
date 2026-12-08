@@ -493,7 +493,7 @@ DRAW_CELLS = {
         (1792, "ahead"), (1920, "late"), (None, "ahead"),
     ),
     ("sm_103a", 152, 7168): (
-        (192, "late"), (256, "ahead"), (384, "late"), (544, "ahead"), (576, "late"), (None, "ahead"),
+        (192, "late"), (256, "ahead"), (384, "late"), (None, "ahead"),
     ),
 }  # fmt: skip
 CHAIN_CELLS = {
@@ -569,10 +569,10 @@ FIRST_UNIT_EDGES = {("sm_100a", 148, 4096): (127, 128, 1664, 1665)}
 # (sm_103a with 152 SMs) at 7168 issues the dX bulk stores from the CTA's spare warp 3 ("w3": the record dynr_dxw_sd0)
 # in the token-count spans of DX_STORE_SPANS (first, last token count, both included), and from the epilogue ("epi")
 # at every other token count.
-DX_STORE_CELLS = {("sm_103a", 152, 7168): ((384, "epi"), (544, "w3"), (576, "epi"), (1600, "w3"), (None, "epi"))}
-DX_STORE_SPANS = {("sm_103a", 152, 7168): ((385, 544), (577, 1600))}
+DX_STORE_CELLS = {("sm_103a", 152, 7168): ((384, "epi"), (1600, "w3"), (None, "epi"))}
+DX_STORE_SPANS = {("sm_103a", 152, 7168): ((385, 1600),)}
 # The band edges of the dX-store cells and their outside neighbours (the token counts the edge tests read).
-DX_STORE_EDGES = {("sm_103a", 152, 7168): (384, 385, 544, 545, 576, 577, 1600, 1601)}
+DX_STORE_EDGES = {("sm_103a", 152, 7168): (384, 385, 1600, 1601)}
 # The board cells of record of the warp-3 dX-store fold's X stage (BWD_SLAB_X_STAGE_OVERRIDES), keyed as DRAW_CELLS:
 # GB300 (sm_103a with 152 SMs) at 7168 hands on the X stage per box ("box": the record dynr_dxw_xrb_xfb_sd0, from 385
 # to 512 tokens its unit-end copy dynr_dxw_xrb_xfb_ues_srs_sd0) in the token-count spans of X_STAGE_SPANS (first, last
@@ -602,26 +602,26 @@ UNIT_END_SPANS = {("sm_103a", 152, 7168): ((385, 512),)}
 # dynr_en_late_cf_sd0 and dynr_en_late_cf at 7168), on the route kinds of SLOT_KINDS alone.
 RESET_CELLS = {
     ("sm_103a", 152, 5120): ((448, "last"), (576, "split"), (None, "last")),
-    ("sm_103a", 152, 7168): ((256, "last"), (512, "split"), (544, "last"), (576, "split"), (None, "last")),
+    ("sm_103a", 152, 7168): ((256, "last"), (512, "split"), (None, "last")),
 }
-RESET_SPANS = {("sm_103a", 152, 5120): ((449, 576),), ("sm_103a", 152, 7168): ((257, 512), (545, 576))}
+RESET_SPANS = {("sm_103a", 152, 5120): ((449, 576),), ("sm_103a", 152, 7168): ((257, 512),)}
 SLOT_L2_CELLS = {
-    ("sm_100a", 148, 4096): ((1024, "evict_last"), (1664, "normal"), (None, "evict_last")),
+    ("sm_100a", 148, 4096): (
+        (255, "evict_last"), (511, "normal"), (1024, "evict_last"), (1664, "normal"), (None, "evict_last"),
+    ),
     ("sm_100a", 148, 5120): ((448, "evict_last"), (576, "normal"), (None, "evict_last")),
     ("sm_100a", 148, 7168): (
-        (511, "evict_last"), (576, "normal"), (960, "evict_last"), (1024, "normal"), (None, "evict_last"),
+        (255, "evict_last"), (576, "normal"), (960, "evict_last"), (1024, "normal"), (None, "evict_last"),
     ),
     ("sm_103a", 152, 5120): ((448, "evict_last"), (576, "normal"), (None, "evict_last")),
-    ("sm_103a", 152, 7168): (
-        (256, "evict_last"), (512, "normal"), (544, "evict_last"), (576, "normal"), (None, "evict_last"),
-    ),
+    ("sm_103a", 152, 7168): ((256, "evict_last"), (512, "normal"), (None, "evict_last")),
 }  # fmt: skip
 SLOT_L2_SPANS = {
-    ("sm_100a", 148, 4096): ((1025, 1664),),
+    ("sm_100a", 148, 4096): ((256, 511), (1025, 1664)),
     ("sm_100a", 148, 5120): ((449, 576),),
-    ("sm_100a", 148, 7168): ((512, 576), (961, 1024)),
+    ("sm_100a", 148, 7168): ((256, 576), (961, 1024)),
     ("sm_103a", 152, 5120): ((449, 576),),
-    ("sm_103a", 152, 7168): ((257, 512), (545, 576)),
+    ("sm_103a", 152, 7168): ((257, 512),),
 }
 # The board cells of record of the grid fold's slot drop (BWD_SLAB_SLOT_DROP_OVERRIDES), keyed as DRAW_CELLS: GB300
 # (sm_103a with 152 SMs) at 7168 drops the folded dfn slot lines from the L2 after the grid fold ("discard") in the
@@ -631,17 +631,14 @@ SLOT_L2_SPANS = {
 # SMs) drops them in its slab-fastest fold (dynr_os_dl) at 4096 and 5120, on the route kinds of SLOT_KINDS alone; every
 # other token count leaves them ("none").
 SLOT_DROP_CELLS = {
-    ("sm_100a", 148, 4096): ((3712, "none"), (5184, "discard"), (None, "none")),
-    ("sm_100a", 148, 5120): ((576, "none"), (4096, "discard"), (None, "none")),
-    ("sm_103a", 152, 7168): (
-        (512, "none"), (544, "discard"), (576, "none"), (1152, "discard"), (1407, "none"), (4096, "discard"),
-        (None, "none"),
-    ),
+    ("sm_100a", 148, 4096): ((3712, "none"), (5184, "discard"), (5248, "none"), (16384, "discard"), (None, "none")),
+    ("sm_100a", 148, 5120): ((383, "none"), (448, "discard"), (576, "none"), (16384, "discard"), (None, "none")),
+    ("sm_103a", 152, 7168): ((512, "none"), (6144, "discard"), (None, "none")),
 }  # fmt: skip
 SLOT_DROP_SPANS = {
-    ("sm_100a", 148, 4096): ((3713, 5184),),
-    ("sm_100a", 148, 5120): ((577, 4096),),
-    ("sm_103a", 152, 7168): ((513, 544), (577, 1152), (1408, 4096)),
+    ("sm_100a", 148, 4096): ((3713, 5184), (5249, 16384)),
+    ("sm_100a", 148, 5120): ((384, 448), (577, 16384)),
+    ("sm_103a", 152, 7168): ((513, 6144),),
 }
 # The route kinds of the boards whose slot cells (SLOT_L2_CELLS, SLOT_DROP_CELLS) apply on some kinds alone
 # (BWD_SLAB_SLOT_KINDS): the B200 cells on bwd_finish (bwd_finish_handoff keeps its records); every other board's
@@ -650,40 +647,43 @@ SLOT_KINDS = {("sm_100a", 148, hidden): ("bwd_finish",) for hidden in HIDDEN_SIZ
 # The board cells of record of the column slab's one-size chunk count (BWD_SLAB_PARTS_OVERRIDES), keyed as DRAW_CELLS:
 # GB300 (sm_103a with 152 SMs) at 7168 runs five chunks (560 units) in PARTS_SPANS, where k7_chunks' cost screen gives
 # one; None (the screen's count) at every other token count.
-PARTS_CELLS = {("sm_103a", 152, 7168): ((512, None), (544, 5), (None, None))}
-PARTS_SPANS = {("sm_103a", 152, 7168): ((513, 544, 5),)}
-PARTS_EDGES = {("sm_103a", 152, 7168): (512, 513, 544, 545)}
+PARTS_CELLS = {("sm_103a", 152, 7168): ((512, None), (576, 5), (None, None))}
+PARTS_SPANS = {("sm_103a", 152, 7168): ((513, 576, 5),)}
+PARTS_EDGES = {("sm_103a", 152, 7168): (512, 513, 576, 577)}
 # The band edges of the unit-end, reset, slot-store-hint and slot-drop cells and their outside neighbours (the token
 # counts the edge tests read).
 UNIT_END_EDGES = {("sm_103a", 152, 7168): (384, 385, 512, 513)}
 RESET_EDGES = {
     ("sm_103a", 152, 5120): (448, 449, 576, 577),
-    ("sm_103a", 152, 7168): (256, 257, 512, 513, 544, 545, 576, 577),
+    ("sm_103a", 152, 7168): (256, 257, 512, 513),
 }
 SLOT_L2_EDGES = {
-    ("sm_100a", 148, 4096): (1024, 1025, 1664, 1665),
+    ("sm_100a", 148, 4096): (255, 256, 511, 512, 1024, 1025, 1664, 1665),
     ("sm_100a", 148, 5120): (448, 449, 576, 577),
-    ("sm_100a", 148, 7168): (511, 512, 576, 577, 960, 961, 1024, 1025),
+    ("sm_100a", 148, 7168): (255, 256, 576, 577, 960, 961, 1024, 1025),
     **RESET_EDGES,
 }
 SLOT_DROP_EDGES = {
-    ("sm_100a", 148, 4096): (3712, 3713, 5184, 5185),
-    ("sm_100a", 148, 5120): (576, 577, 4096, 4097),
-    ("sm_103a", 152, 7168): (512, 513, 544, 545, 576, 577, 1152, 1153, 1407, 1408, 4096, 4097),
+    ("sm_100a", 148, 4096): (3712, 3713, 5184, 5185, 5248, 5249, 16384, 16385),
+    ("sm_100a", 148, 5120): (383, 384, 448, 449, 576, 577, 16384, 16385),
+    ("sm_103a", 152, 7168): (512, 513, 6144, 6145),
 }
 # The token-count spans (first, last, both included) where the fn split of a backward call is the "_srs" copy of its
 # chain (fn_split_bwd_program: where the call's column slab carries "_srs"), keyed as DRAW_CELLS: GB300 runs dep_srs
-# at 7168 from 257 to 512 and from 545 to 576 tokens and at 5120 from 449 to 576 (each a "dep" band of its chain cell,
+# at 7168 from 257 to 512 tokens and at 5120 from 449 to 576 (each a "dep" band of its chain cell,
 # or no chain cell); every other board, size and token count runs its chain alone.
-SPLIT_PAIRS = {("sm_103a", 152, 5120): ((449, 576),), ("sm_103a", 152, 7168): ((257, 512), (545, 576))}
+SPLIT_PAIRS = {("sm_103a", 152, 5120): ((449, 576),), ("sm_103a", 152, 7168): ((257, 512),)}
 # The column-slab programs whose every token count of record a later form took over (program -> that form), each
 # record still shipped on its route beside the form: the unit-end copy, run as its EVICT_NORMAL form in every
 # "stg_first" span (and by name with the slot-store-hint table emptied), the warp-3 dX-store copy, run as its
 # slot-drop copy in every "w3" span outside the "box" and "split" spans (and by name with the slot-drop table emptied),
-# and B200's warp-3 arrival copy at 5120, run as its EVICT_NORMAL form in its whole "w3" span on bwd_finish.
+# the per-box X-stage copy, run as its slot-drop copy in every "box" span outside "split" (and by name with the
+# slot-drop table emptied), and B200's warp-3 arrival copy at 5120, run as its EVICT_NORMAL form in its whole "w3"
+# span on bwd_finish.
 KEPT_PROGRAMS = {
     "dynr_dxw_xrb_xfb_ues_srs_sd0": "dynr_en_dxw_xrb_xfb_ues_srs_sd0",
     "dynr_dxw_sd0": "dynr_dl_dxw_sd0",
+    "dynr_dxw_xrb_xfb_sd0": "dynr_dl_dxw_xrb_xfb_sd0",
     "dynr_os_late_cf_w3": "dynr_os_en_late_cf_w3",
 }
 # The board cells of record of the fold's dX-store delay (BWD_SLAB_STORE_DELAY_OVERRIDES), keyed as DRAW_CELLS: B200
@@ -696,16 +696,16 @@ KEPT_PROGRAMS = {
 # count.
 STORE_DELAY_CELLS = {
     ("sm_100a", 148, 7168): ((127, None), (576, 0), (4096, None), (4160, 0), (None, None)),
-    ("sm_103a", 152, 7168): ((384, None), (544, 0), (576, None), (1600, 0), (None, None)),
+    ("sm_103a", 152, 7168): ((384, None), (1600, 0), (None, None)),
 }
 STORE_DELAY_SPANS = {
     ("sm_100a", 148, 7168): ((128, 576, 0), (4097, 4160, 0)),
-    ("sm_103a", 152, 7168): ((385, 544, 0), (577, 1600, 0)),
+    ("sm_103a", 152, 7168): ((385, 1600, 0),),
 }
 # The band edges of the store-delay cells and their outside neighbours (the token counts the edge tests read).
 STORE_DELAY_EDGES = {
     ("sm_100a", 148, 7168): (127, 128, 576, 577, 4096, 4097, 4160, 4161),
-    ("sm_103a", 152, 7168): (384, 385, 544, 545, 576, 577, 1600, 1601),
+    ("sm_103a", 152, 7168): (384, 385, 1600, 1601),
 }
 # The token counts the draw-cell tests read: every 64-token tile to 262144 tokens, both ends.
 DRAW_SPAN = 262144
@@ -2804,10 +2804,10 @@ def test_selection_pairs_the_count_reset(monkeypatch, deterministic_algorithms: 
     reset without its column slab."""
     arch, sm = "sm_103a", 152
     cases = (
-        (7168, "bwd_finish", (257, 320, 576), _slab_en_late_srs(7168)),
+        (7168, "bwd_finish", (257, 320, 384), _slab_en_late_srs(7168)),
         (7168, "bwd_finish", (448,), _slab_en_dxw_xrb_xfb_ues_srs_sd0(7168)),
         (7168, "bwd_finish", (256,), None),
-        (7168, "bwd_finish", (577, 640), _slab_dl_dxw_sd0(7168)),
+        (7168, "bwd_finish", (576, 577, 640), _slab_dl_dxw_sd0(7168)),
         (5120, "bwd_finish", (449, 512, 513, 576), _lpt_en_srs(5120)),
         (5120, "bwd_finish", (448, 577), None),
         (5120, "bwd_finish_handoff", (449, 576), _lpt_en_srs(5120)),
@@ -4066,6 +4066,7 @@ def test_two_size_rule_under_the_former_calibrations(
     monkeypatch.setitem(nd.BWD_SLAB_LPT, arch, calibration)
     monkeypatch.setattr(nd, "BWD_SLAB_LPT_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_ORDER_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
     _clear_plans()
     try:
         for T, geometry in fires.items():
@@ -5210,7 +5211,10 @@ def test_cell_edges_select_their_records(key: tuple) -> None:
         # the warp-3 dX-store copy, or its slot-drop copy where a "discard" band covers its bands
         assert _slab(hidden) in seen and {_slab_dxw_sd0(hidden), _slab_dl_dxw_sd0(hidden)} & seen, seen
     if key in X_STAGE_CELLS:
-        assert {_slab_dl_dxw_sd0(hidden), _slab_dxw_xrb_xfb_sd0(hidden)} <= seen, seen
+        assert (
+            _slab_dl_dxw_sd0(hidden) in seen
+            and {_slab_dxw_xrb_xfb_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden)} & seen
+        ), seen
     if key in UNIT_END_CELLS:
         assert {_slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden), _srs_split(arch, hidden)} <= seen, seen
     if key in RESET_CELLS:
@@ -5248,12 +5252,12 @@ def test_cell_edges_select_their_records(key: tuple) -> None:
         }  # fmt: skip
         assert drops and drops <= seen, seen
     if key in STORE_DELAY_CELLS:
-        # every copy without the dX-store delay the board routes at the size (dynr_dxw_sd0 is routed nowhere)
+        # every copy without the dX-store delay the board routes at the size (dynr_dxw_sd0 and dynr_dxw_xrb_xfb_sd0 are routed nowhere)
         copies = {
             name
             for name in (
                 _slab_sd0(hidden), _slab_late_cf_sd0(hidden), _record_of("dynr_en_late_cf_sd0", hidden),
-                _slab_dl_dxw_sd0(hidden), _slab_dxw_xrb_xfb_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden),
+                _slab_dl_dxw_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden),
                 _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden),
             )
             if arch in OWN.get(name, ())
@@ -6788,7 +6792,10 @@ def test_first_unit_store_delay_and_two_size_route_plans_bind_their_records(
     if key in DX_STORE_CELLS:
         assert {_slab(hidden), _slab_dl_dxw_sd0(hidden)} <= seen, seen
     if key in X_STAGE_CELLS:
-        assert {_slab_dl_dxw_sd0(hidden), _slab_dxw_xrb_xfb_sd0(hidden)} <= seen, seen
+        assert (
+            _slab_dl_dxw_sd0(hidden) in seen
+            and {_slab_dxw_xrb_xfb_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden)} & seen
+        ), seen
     if key in UNIT_END_CELLS:
         assert _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden) in seen, seen
     if key in RESET_CELLS:
@@ -6822,7 +6829,6 @@ def test_first_unit_store_delay_and_two_size_route_plans_bind_their_records(
                 _slab_late_cf_sd0(hidden),
                 SLAB_EN_LATE_CF_SD0 + _suffix(hidden),
                 _slab_dl_dxw_sd0(hidden),
-                _slab_dxw_xrb_xfb_sd0(hidden),
                 SLAB_DL_DXW_XRB_XFB_SD0 + _suffix(hidden),
                 _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden),
             )
@@ -6862,8 +6868,8 @@ DX_STORE_POINTS = (
     (513, "dynr", "dynr_dl_dxw_sd0"),
     (528, "dynr", "dynr_dl_dxw_sd0"),
     (544, "dynr", "dynr_dl_dxw_sd0"),
-    (545, "dynr_late", "dynr_en_late_srs"),
-    (576, "dynr_late", "dynr_en_late_srs"),
+    (545, "dynr", "dynr_dl_dxw_sd0"),
+    (576, "dynr", "dynr_dl_dxw_sd0"),
     (577, "dynr", "dynr_dl_dxw_sd0"),
     (640, "dynr", "dynr_dl_dxw_sd0"),
     (641, "dynr", "dynr_dl_dxw_sd0"),
@@ -6871,9 +6877,9 @@ DX_STORE_POINTS = (
     (1023, "dynr", "dynr_dl_dxw_sd0"),
     (1024, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
     (1152, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
-    (1153, "dynr", "dynr_dxw_xrb_xfb_sd0"),
-    (1280, "dynr", "dynr_dxw_xrb_xfb_sd0"),
-    (1407, "dynr", "dynr_dxw_xrb_xfb_sd0"),
+    (1153, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1280, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1407, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
     (1408, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
     (1536, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
     (1537, "dynr", "dynr_dl_dxw_sd0"),
@@ -6881,7 +6887,9 @@ DX_STORE_POINTS = (
     (1601, "dynr", "dynr_dl"),
     (2048, "dynr", "dynr_dl"),
     (4096, "dynr", "dynr_dl"),
-    (4097, "dynr", "dynr"),
+    (4097, "dynr", "dynr_dl"),
+    (6144, "dynr", "dynr_dl"),
+    (6145, "dynr", "dynr"),
 )
 # Boards and hidden sizes that read no dX-store cell at those token counts (other SM counts of sm_103a, no SM count,
 # the other architectures' boards, the other hidden sizes of the GB300 board).
