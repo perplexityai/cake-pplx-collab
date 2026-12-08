@@ -3349,9 +3349,8 @@ def test_launch_counts_of_the_paths() -> None:
         assert cake_backend.plan(4096, 1, 16, 148, arch).records["fwd"][
             "fwd_intra"
         ] == ("fwd_intra" if arch == "sm_100a" else "fwd_intra_v14")
-        # above the layout-table document bound the segmented route launches the block table on its own (4097
-        # tokens: one above the short-pack serial band, which runs 4096 tokens of 300 documents at 2 heads serially)
-        wide = cake_backend.plan(4097, 300, 2, 148, arch)
+        # above the layout-table document bound the segmented route launches the block table on its own
+        wide = cake_backend.plan(4097, 300, 2, 148, arch, segment_rule="occupancy")
         assert wide.records["fwd"]["table"] == "table" and wide.dispatched(
             "seg_table", "fwd"
         )
@@ -4412,7 +4411,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                         # overflow (258 B per token-head), with dg_int / db_int 516
                         over = 258 if fused else 516
                         assert want == whole * R * H + max(over * R * H, 3 * block)
-                    elif t == 2:
+                    elif t == 2 and NC == 10:
                         # the band's row, on sm_100a alone (148 SMs is a band SM count there only; no fused gate
                         # epilogue): 10 chunks (ceil(140 / 64) + 7), ranges of 4, 4 and 2 (ceil(10 / 2) = 5 is
                         # odd); per token-head of one range (R / R_b = 2.5) the qg slot holds 1280 B and w 640:
@@ -4731,7 +4730,7 @@ def test_saved_set_path_records_bind_only_lean_layout_buffers() -> None:
                     name,
                     sorted(extra),
                 )
-    assert band_rows == 1  # the band's row on sm_100a
+    assert band_rows == 2  # the band and low-P rows on sm_100a
 
 
 def test_tail_stages_bind_only_range_safe_operands() -> None:
@@ -9238,7 +9237,7 @@ def test_host_chain_ranks_and_block_runs_follow_the_tables_rule() -> None:
         groupings = list(RANK_GROUPINGS.get(lengths, ()))
         groupings += [kw for _label, kw in _partitions(lengths) if kw not in groupings]
         for arch in ARCHES:
-            p = cake_backend.plan(S, N, heads, 148, arch)
+            p = cake_backend.plan(S, N, heads, 148, arch, segment_rule="occupancy")
             assert p.recur == "seg" and not p.proportional, (lengths, arch)
             for kw in groupings:
                 for t in (1, 4):
