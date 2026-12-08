@@ -1011,6 +1011,34 @@ those processes (1.044 to 1.047 in the 0.2.15 timings above), is 0.607 to
 
 Set the switches before the first call of a process.
 
+In 0.2.17 a CUDA graph capture on `sm_100a` and `sm_103a` takes the split
+forward on shorter host-plan pieces down to 10 chunks
+(`cake_plan.FORWARD_SPLIT_GRAPH_MIN_PIECE = {"sm_100a": 10, "sm_103a": 10}`,
+where eager calls keep `cake_plan.FORWARD_SPLIT_MIN_PIECE = {"sm_100a": 48,
+"sm_103a": 48}` because eager forward + backward and checkpointed steps on
+short pieces are host-issue bound).  Inside a capture, host issue leaves the
+replay, so `sm_103a` also runs the split forward on `wy_a`'s `A` across
+short pieces (`FWD_SPLIT_A_GRAPH_MIN_PIECE = {}`), which admits BF16 `beta`
+at `HV = 3 H` (`M4`, `M2`, `M1`) as well as FP32 `beta` (`M4`, `M2`, `M1`,
+`G1h16`).  In the graph-only short-piece band (`length < FORWARD_SPLIT_MIN_PIECE`),
+value-head groups in `PV_VN32_U_FP32_GROUPS` (`G = 2`, e.g., `R01h8`) keep
+the W form (`u` in BF16) so a backward with a final-state gradient stays on
+`pv_tf32` instead of walking `vn32`.  The split tables for captured graphs
+are prepared alongside the host table cache (`ChunkMeta.fwd_split_graph` in
+`_FORWARD_SPLITS`) so a capture preceded by warm-up copies no host tables
+into the graph; eager calls, `sm_107a`, deterministic and KCP routes are
+unchanged.  Because captured calls on `10..47`-chunk pieces run the split
+forward while eager calls on the same inputs run the prep forward, graph
+and eager outputs differ in floating-point rounding on those cells (within
+the BF16 naive tier vs FP64).
+
+| switch | 0.2.16 route | shipped in 0.2.17 | effect |
+|---|---|---|---|
+| `cake_plan.FORWARD_SPLIT_GRAPH_MIN_PIECE` | - (48) | `{"sm_100a": 10, "sm_103a": 10}` | shortest piece (chunks) that runs the split forward inside a CUDA graph capture; `{}` restores 0.2.16 |
+| `FWD_SPLIT_A_GRAPH_MIN_PIECE` | - (`sm_103a`: 63) | `{}` | shortest piece (chunks) that runs the A-form split forward inside a CUDA graph capture (`G` in `PV_VN32_U_FP32_GROUPS` keeps the W form below `FORWARD_SPLIT_MIN_PIECE`) |
+
+Set the switches before the first call of a process.
+
 In 0.2.5 `wy_a` is built from newer kernel source under the same program
 name: each compute warp owns the ring slots of its parity.  Routes, launch
 records and output bits are those of 0.2.4.

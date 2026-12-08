@@ -8323,6 +8323,256 @@ def test_split_a_flags_of_two_layouts_past_the_cache(
         assert len(fills) == 1 + rebuilds, fills
 
 
+# --------------------------------------------------------------------------- graph-only short-piece split forward (0.2.17)
+# Inside a CUDA graph capture on sm_100a and sm_103a, pieces down to 10 chunks run the split forward
+# (cake_plan.FORWARD_SPLIT_GRAPH_MIN_PIECE), while eager calls keep FORWARD_SPLIT_MIN_PIECE (48) and the prep forward.
+FWD_SPLIT_GRAPH_ROWS = {
+    "M4": ((4, 12), PAIR_SEQ_LENS, True),
+    "M2": ((2, 6), PAIR_SEQ_LENS, True),
+    "M1": ((1, 3), PAIR_SEQ_LENS, True),
+    "G1h16": ((16, 16), (4096,) * 4, True),
+    "R01h8": ((8, 16), (4096,) * 4, True),
+}
+
+
+@pytest.mark.parametrize("sm_count", [148, 152])
+@pytest.mark.parametrize("row", sorted(FWD_SPLIT_GRAPH_ROWS))
+def test_fwd_split_graph_shape_class(row, sm_count) -> None:
+    # no device: FORWARD_SPLIT_GRAPH_MIN_PIECE admits M4 / M2 / M1 / G1h16 / R01h8 inside a capture on sm_100a and
+    # sm_103a, while eager calls keep None (prep forward) and sm_107a keeps None in both modes
+    assert dict(cake_plan.FORWARD_SPLIT_GRAPH_MIN_PIECE) == {
+        "sm_100a": 10,
+        "sm_103a": 10,
+    }
+    heads, seq_lens, split_graph = FWD_SPLIT_GRAPH_ROWS[row]
+    table = cake_plan.pieces(seq_lens, heads[1], sm_count)
+    assert table.split, table
+    for arch in cake_chain.FWD_SPLIT_ARCHS:
+        assert cake_plan.forward_split_length(arch, table) is None
+        got = cake_plan.forward_split_length(arch, table, capturing=True)
+        assert (got is not None) is split_graph, (row, arch, sm_count, table.length)
+        if got is not None:
+            assert got == table.length
+    assert cake_plan.forward_split_length("sm_107a", table, capturing=True) is None
+
+
+def test_fwd_split_a_graph_min_piece_and_group2_w_form(monkeypatch) -> None:
+    # no device: inside a capture, sm_100a and sm_103a take the A form on short pieces down to 10 chunks for groups
+    # outside PV_VN32_U_FP32_GROUPS (G = 1, 3) and keep the W form for G = 2 (R01h8); outside a capture sm_103a keeps
+    # FWD_SPLIT_A_MIN_PIECE (63); emptying FORWARD_SPLIT_GRAPH_MIN_PIECE restores 0.2.16
+    monkeypatch.setattr(cake_chain, "_available", lambda _stage, _arch: True)
+    assert dict(cake_chain.FWD_SPLIT_A_GRAPH_MIN_PIECE) == {}
+    for arch in ("sm_100a", "sm_103a"):
+        for length in (10, 20, 32, 38):
+            assert cake_chain._fwd_split_a(arch, length, capturing=True, group=1)
+            assert cake_chain._fwd_split_a(arch, length, capturing=True, group=3)
+            assert not cake_chain._fwd_split_a(arch, length, capturing=True, group=2)
+        assert cake_chain._fwd_split_a(arch, 63, capturing=True, group=2)
+    assert not cake_chain._fwd_split_a("sm_103a", 38, capturing=False, group=3)
+    table = cake_plan.pieces(PAIR_SEQ_LENS, 6, 152)
+    with monkeypatch.context() as m:
+        m.setattr(
+            cake_plan, "FORWARD_SPLIT_GRAPH_MIN_PIECE", types.MappingProxyType({})
+        )
+        assert cake_plan.forward_split_length("sm_103a", table, capturing=True) is None
+        assert cake_plan.forward_split_length("sm_100a", table, capturing=True) is None
+
+
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("M2", (2, 6), PAIR_SEQ_LENS, torch.float32, "a"),
+        ("M2", (2, 6), PAIR_SEQ_LENS, torch.bfloat16, "a"),
+        ("G1h16", (16, 16), (4096,) * 4, torch.float32, "a"),
+        ("R01h8", (8, 16), (4096,) * 4, torch.float32, "w"),
+    ],
+    ids=["M2-fp32", "M2-bf16", "G1h16-fp32", "R01h8-fp32"],
+)
+def test_fwd_split_graph_route_switches_inside_capture(
+    case, state, device, monkeypatch
+) -> None:
+    # on sm_100a / sm_103a: eager calls on short-piece layouts (M2, G1h16, R01h8) keep the prep forward, while a CUDA
+    # graph capture preceded by warm-up runs the A-form split forward on M2 (FP32 and BF16 beta) and G1h16 (FP32) and
+    # the W-form split forward on R01h8 (FP32), with matching state rebuild under ss0 and outputs bitwise equal to the
+    # same split route run directly
+    _name, heads, seq_lens, beta_dtype, form = case
+    _fwd_split_or_skip(device)
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+    _fresh_table_caches(monkeypatch)
+    inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=4801)
+    kwargs = _state_kwargs(state, seq_lens, heads[1], device, 4802)
+    names = OUTPUT_NAMES if state == "none" else STATE_OUTPUTS
+    leaves = _leaves(inputs)
+    h0 = kwargs.get("initial_state")
+    if h0 is not None:
+        leaves["h0"] = h0.detach().clone().requires_grad_(True)
+    dht, do = kwargs.get("dht"), inputs["do"].clone()
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    save_state = kwargs.get("save_state", True)
+
+    def step():
+        for leaf in leaves.values():
+            leaf.grad = None
+        o, final = cake_gdn_nondet(leaves["q"], leaves["k"], leaves["v"], leaves["g"], leaves["beta"],
+                                   scale=1.0 / math.sqrt(HEAD_DIM), initial_state=leaves.get("h0"),
+                                   output_final_state=h0 is not None, cu_seqlens=cu_seqlens,
+                                   cu_seqlens_cpu=cu_seqlens_cpu, use_qk_l2norm_in_kernel=True,
+                                   save_state=save_state)  # fmt: skip
+        loss = (o.float() * do.float()).sum()
+        if h0 is not None:
+            loss = loss + (final * dht).sum()
+        loss.backward()
+        return o, final
+
+    stages = _record_launches(monkeypatch)
+    warmup = torch.cuda.Stream(device=device)
+    warmup.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(warmup):
+        for _ in range(2):
+            stages.clear()
+            step()
+            assert (
+                "fwd_ho" in stages
+                and "fwd_ho_a" not in stages
+                and "fwd_fused" not in stages
+            ), stages
+    torch.cuda.current_stream(device).wait_stream(warmup)
+    stages.clear()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        o, final = step()
+    want_prefix = FWD_SPLIT_A_STAGES if form == "a" else FWD_SPLIT_STAGES
+    assert stages[: len(want_prefix)] == want_prefix, stages
+    if state == "ss0":
+        wave = "fwd_ho_a" if form == "a" else "fwd_fused"
+        assert stages.count(wave) == 4, stages
+    graph.replay()
+    torch.cuda.synchronize()
+    got = {"o": o.detach().clone(), **{"d" + n: leaves[n].grad.clone() for n in ("q", "k", "v", "g", "beta")}}  # fmt: skip
+    if h0 is not None:
+        got.update(final_state=final.detach().clone(), dh0=leaves["h0"].grad.clone())
+    # reference: the exact same split form run eagerly by lowering the eager thresholds
+    with monkeypatch.context() as m:
+        _fresh_table_caches(m)
+        m.setattr(
+            cake_plan,
+            "FORWARD_SPLIT_MIN_PIECE",
+            types.MappingProxyType({a: 10 for a in cake_chain.FWD_SPLIT_ARCHS}),
+        )
+        m.setattr(
+            cake_chain,
+            "FWD_SPLIT_A_MIN_PIECE",
+            types.MappingProxyType(
+                {} if form == "a" else {a: 1000 for a in cake_chain.FWD_SPLIT_ARCHS}
+            ),
+        )
+        ref = _run(inputs, seq_lens, **kwargs)
+    differing = _differing(got, ref, names)
+    assert not differing, f"captured graph vs direct split ({form}): {differing}"
+
+
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("g3", torch.float32),
+        ("g3", torch.bfloat16),
+        ("g2", torch.float32),
+    ],
+    ids=["g3-fp32", "g3-bf16", "g2-fp32"],
+)
+def test_fwd_split_graph_naive_tier_verdict(
+    case, state, device, monkeypatch, record_property
+) -> None:
+    # judged 32-draw BF16 naive tier vs FP64 for the graph-only split route (lowered to FWD_SPLIT_JUDGE_MIN_PIECE
+    # while eager keeps FORWARD_SPLIT_MIN_PIECE = 48): g3 FP32/BF16 (A-form) and g2 FP32 (W-form) inside a CUDA graph
+    key, beta_dtype = case
+    _fwd_split_or_skip(device)
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[key]
+    monkeypatch.setattr(
+        cake_plan,
+        "FORWARD_SPLIT_GRAPH_MIN_PIECE",
+        types.MappingProxyType(
+            {a: FWD_SPLIT_JUDGE_MIN_PIECE for a in cake_chain.FWD_SPLIT_ARCHS}
+        ),
+    )
+    _fresh_table_caches(monkeypatch)
+    names = OUTPUT_NAMES if state == "none" else STATE_OUTPUTS
+    want_prefix = FWD_SPLIT_A_STAGES if key == "g3" else FWD_SPLIT_STAGES
+    stages = _record_launches(monkeypatch)
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    state_box: dict = {}
+
+    def draw(j, s):
+        inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=s)
+        kwargs = _state_kwargs(state, seq_lens, heads[1], device, s + 1)
+        h0 = kwargs.get("initial_state")
+        dht = kwargs.get("dht")
+        if not state_box:
+            leaves = _leaves(inputs)
+            if h0 is not None:
+                leaves["h0"] = h0.detach().clone().requires_grad_(True)
+            do_buf = inputs["do"].clone()
+            dht_buf = dht.clone() if dht is not None else None
+            save_state = kwargs.get("save_state", True)
+
+            def step():
+                for leaf in leaves.values():
+                    leaf.grad = None
+                o_t, f_t = cake_gdn_nondet(leaves["q"], leaves["k"], leaves["v"], leaves["g"], leaves["beta"],
+                                           scale=1.0 / math.sqrt(HEAD_DIM), initial_state=leaves.get("h0"),
+                                           output_final_state=h0 is not None, cu_seqlens=cu_seqlens,
+                                           cu_seqlens_cpu=cu_seqlens_cpu, use_qk_l2norm_in_kernel=True,
+                                           save_state=save_state)  # fmt: skip
+                loss = (o_t.float() * do_buf.float()).sum()
+                if h0 is not None:
+                    loss = loss + (f_t * dht_buf).sum()
+                loss.backward()
+                return o_t, f_t
+
+            warmup = torch.cuda.Stream(device=device)
+            warmup.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(warmup):
+                step()
+            torch.cuda.current_stream(device).wait_stream(warmup)
+            stages.clear()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                o_out, final_out = step()
+            assert stages[: len(want_prefix)] == want_prefix, stages
+            state_box.update(
+                leaves=leaves,
+                do=do_buf,
+                dht=dht_buf,
+                graph=graph,
+                o=o_out,
+                final=final_out,
+            )
+        leaves = state_box["leaves"]
+        for name in ("q", "k", "v", "g", "beta"):
+            leaves[name].detach().copy_(inputs[name])
+        state_box["do"].copy_(inputs["do"])
+        if h0 is not None:
+            leaves["h0"].detach().copy_(h0)
+            state_box["dht"].copy_(dht)
+        state_box["graph"].replay()
+        torch.cuda.synchronize()
+        got = {"o": state_box["o"].detach().clone(), **{"d" + n: leaves[n].grad.clone() for n in ("q", "k", "v", "g", "beta")}}  # fmt: skip
+        if h0 is not None:
+            got.update(
+                final_state=state_box["final"].detach().clone(),
+                dh0=leaves["h0"].grad.clone(),
+            )
+        oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
+        return _judged({"graph_split": got}, oracle, names)
+
+    _judge(record_property, 4811, draw)
+
+
 # the forwards that run fwd_ho_a, which keeps u in FP32: the serial A form and the split forward on wy_a's A
 FWD_HO_A_ROUTES = ("a", "split_a")
 
