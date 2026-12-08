@@ -241,8 +241,12 @@ def test_the_records_are_the_nondet_records_without_the_split():
     (``DKV_F32_OF``), plus the turn-scout form of each causal 1-CTA main record and variant in both release forms,
     plus the planes route's records and variants (this package ships the turn scout and the planes route, the
     non-deterministic package does not): no record of the split route, no four-part ``RECORD_OF`` key of a split, and
-    each shared variant names the same records."""
+    each shared variant names the same records.  The non-deterministic package's longest-first main record and its
+    key ``(128, True, False, "lpt")`` are its own too."""
     det, nondet = _backend("cake_jit"), importlib.import_module(f"{NONDET_BACKEND}.cake_jit")
+    lpt_keys = {key for key in nondet.RECORD_OF if key[-1] == "lpt"}
+    lpt = {nondet.RECORD_OF[key][1] for key in lpt_keys}
+    assert lpt == {"bwd_main_causal_lpt"} and not lpt & set(det.MODULES) and not lpt_keys & set(det.RECORD_OF)
     delayed = {f"{name}_delayed" for name in ("bwd_main", "bwd_main_causal", "bwd_main_hd64", "bwd_main_hd64_causal")}
     delayed |= {f"{name}_delayed_dkvf32" for name in ("bwd_main_causal", "bwd_main_hd64_causal")}
     causal_mains = (
@@ -254,15 +258,16 @@ def test_the_records_are_the_nondet_records_without_the_split():
     scout = {f"{name}_scout" for name in causal_mains}
     planes = {name for name in det.MODULES if "_dqplanes" in name}
     assert not (planes | scout) & set(nondet.MODULES)
-    assert set(det.MODULES) == {name for name in nondet.MODULES if "qsplit" not in name} | delayed | scout | planes
+    shared = {name for name in nondet.MODULES if "qsplit" not in name and name not in lpt}
+    assert set(det.MODULES) == shared | delayed | scout | planes
     planes_keys = {key for key in det.RECORD_OF if len(key) == 6 and key[3] == "planes"}
     assert {name for key in planes_keys for name in det.RECORD_OF[key]} == planes
     scout_keys = {key for key in det.RECORD_OF if key[-1] == "scout"}
     assert {det.RECORD_OF[key][1] for key in scout_keys} == scout
-    split = {key for key in nondet.RECORD_OF if len(key) == 4}
+    split = {key for key in nondet.RECORD_OF if len(key) == 4 and isinstance(key[3], int)}
     delayed_keys = {key for key in det.RECORD_OF if len(key) == 4 and key[3] == "delayed"}
     own = delayed_keys | scout_keys | planes_keys
-    assert set(det.RECORD_OF) - own == set(nondet.RECORD_OF) - split
+    assert set(det.RECORD_OF) - own == set(nondet.RECORD_OF) - split - lpt_keys
     # each 1-CTA variant also has its delayed release form, and each causal one in both forms its turn-scout form
     one_cta = {key for key in det.RECORD_OF if len(key) == 3 and key[2] is False}
     assert delayed_keys == {(*key, "delayed") for key in one_cta}

@@ -95,9 +95,14 @@ exchanged with `all_to_all_single` (equal blocks, explicit element splits on
 flat buffers), so that rank `j` holds the heads `[j * H / W, (j + 1) * H / W)`
 of the whole sequence.  There are no pieces, no merge and no reduction: one
 `attn_forward` call and one single-rank backward call per batch element, on
-`[1, S, H / W, D]`.  `heads` must be divisible by `W`; `pieces`,
-`dkv_reduce`, `rs_inflight` and `regather_depth` must keep their defaults,
-and `kv_backward` resolves to `"keep"` (`"regather"` raises).  A private test
+`[1, S, H / W, D]`.  These backward calls take the single-rank routes of
+their shape, including the longest-first main record `bwd_main_causal_lpt`
+on 152- and 212-SM devices; the `split="keys"` calls never take it while
+`dk` / `dv` are needed (the calls over gathered keys have no mask, and the
+causal diagonals run with `dkv_fp32=True`).  `heads` must be divisible by
+`W`; `pieces`, `dkv_reduce`, `rs_inflight` and `regather_depth` must keep
+their defaults, and `kv_backward` resolves to `"keep"` (`"regather"`
+raises).  A private test
 knob splits each rank's heads into `G` groups (one exchange and one call per
 group; default 1); the text below is for `G = 1`.
 

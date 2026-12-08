@@ -191,6 +191,9 @@ PLANES_POSTS = {
 }
 PLANES_VARIANTS = tuple((128, False, True, "planes", split, width) for split, width in PLANES_POSTS)
 PLANES_RECORDS = (PLANES_PRE, *PLANES_MAINS.values(), *PLANES_POSTS.values())
+# The non-deterministic package's own longest-first main record (its key (128, True, False, "lpt")): this package does
+# not ship it.
+NONDET_LPT_MAINS = ("bwd_main_causal_lpt",)
 VERBATIM = (
     "bwd_post",
     "bwd_post_hd64",
@@ -280,8 +283,11 @@ def test_registry_records_are_well_formed() -> None:
     and the postprocess records the dQ planes, and with ``q_split`` above 1 the dK / dV partials.  The FP32 dK / dV
     builds of ``DKV_F32_OF`` are records too, and so are the causal 1-CTA main records' turn-scout builds, each with
     the argument plan and launch of the record without the scout (its few more shared-memory bytes fit the same
-    dynamic shared memory) and a program of its own."""
-    nondet = {name for name in nondet_jit.MODULES if "qsplit" not in name}
+    dynamic shared memory) and a program of its own.  The non-deterministic package's split and longest-first main
+    records are its own."""
+    lpt = {nondet_jit.RECORD_OF[key][1] for key in nondet_jit.RECORD_OF if key[-1] == "lpt"}
+    assert lpt == set(NONDET_LPT_MAINS) and not lpt & set(cake_jit.MODULES)
+    nondet = {name for name in nondet_jit.MODULES if "qsplit" not in name and name not in lpt}
     dkv_f32 = set(cake_jit.DKV_F32_OF.values())
     own = set(DELAYED_MAINS) | set(SCOUT_MAINS) | set(PLANES_RECORDS)
     assert set(cake_jit.MODULES) == nondet | own | dkv_f32
@@ -327,14 +333,14 @@ def test_registry_records_are_well_formed() -> None:
 
 @pytest.mark.cpu_only
 def test_routing_table_names_three_records_per_variant() -> None:
-    """``RECORD_OF`` holds the six variants of the non-deterministic package without its split variants, then the
-    delayed release form of each 1-CTA variant, then the turn-scout form of each causal 1-CTA variant in both release
-    forms, then the five planes variants; a 2-CTA main stage of the pair route goes with the pair-row postprocess and
-    no other; a scout variant names the records of the variant without the scout, its main record's ``_scout`` build
-    in place of the main record; a planes variant names the planes preprocess, the planes main kernel of its
-    ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host sequence runs its
-    variant's records; no variant names a one-launch record; every record no variant names is a one-launch record, an
-    FP32 dK / dV build of ``DKV_F32_OF`` or the one-key-block main record."""
+    """``RECORD_OF`` holds the six variants of the non-deterministic package without its split and longest-first
+    variants, then the delayed release form of each 1-CTA variant, then the turn-scout form of each causal 1-CTA
+    variant in both release forms, then the five planes variants; a 2-CTA main stage of the pair route goes with the
+    pair-row postprocess and no other; a scout variant names the records of the variant without the scout, its main
+    record's ``_scout`` build in place of the main record; a planes variant names the planes preprocess, the planes
+    main kernel of its ``q_split`` and the planes postprocess of its ``q_split`` and fold slice width; each host
+    sequence runs its variant's records; no variant names a one-launch record; every record no variant names is a
+    one-launch record, an FP32 dK / dV build of ``DKV_F32_OF`` or the one-key-block main record."""
     assert list(cake_jit.RECORD_OF) == [*VARIANTS, *DELAYED_VARIANTS, *SCOUT_VARIANTS, *PLANES_VARIANTS]
     assert cake_jit.DELAYED == {(D, causal) for D, causal, _, _ in DELAYED_VARIANTS}
     assert cake_jit.SCOUTED == {key[:-1] for key in SCOUT_VARIANTS}

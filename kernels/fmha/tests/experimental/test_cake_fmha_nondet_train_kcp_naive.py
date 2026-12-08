@@ -45,8 +45,10 @@ defined there.
 The head split (``split="heads"``) is judged the same way: 2 and 4 ranks; both layouts; the causal mask and none;
 head dimension 64 and 128; 4 to 32 heads; ``kv_backward="keep"`` and the default; overlap off; two batch elements;
 FP32 keys and values with a given ``softmax_scale``; two head groups, also with two batch elements under the zigzag
-mask (every dimension of the exchanged ``[G, W, 2, B, T / 2, H / (W G), D]`` buffers above 1); and the sweep over 2
-to 16 ranks of 16 heads.  Its cases run in their own spawn per rank count.
+mask (every dimension of the exchanged ``[G, W, 2, B, T / 2, H / (W G), D]`` buffers above 1); a causal call of 32
+heads over 2 ranks of 1024 tokens (each rank's single-rank call of 16 heads over 2048 positions is on the
+longest-first main route on GB200, GB300 and VR200); and the sweep over 2 to 16 ranks of 16 heads.  Its cases run in
+their own spawn per rank count.
 """
 
 from __future__ import annotations
@@ -106,7 +108,13 @@ HEADS_SWEEP = {
     for world in (2, 4, 8, 16)
     for layout in ("contiguous", "zigzag")
 }
-HEADS_CASES = {**HEADS_JUDGED, **HEADS_SWEEP}
+# Judged as ``HEADS_JUDGED`` is, and placed after the sweep so that every case above keeps its seed: each rank's call
+# is one batch element of 16 heads over the 2048 positions, causal, on the single-rank package's longest-first main
+# route on GB200, GB300 and VR200.
+HEADS_LPT_JUDGED = {
+    "h_w2_c_d128_h32_t1024": _heads_case(2, "contiguous", 1024, 32, 128),
+}
+HEADS_CASES = {**HEADS_JUDGED, **HEADS_SWEEP, **HEADS_LPT_JUDGED}
 for _i, (_name, _cfg) in enumerate(HEADS_CASES.items()):
     _cfg.update(name=_name, seed=9200 + 10 * _i)
 ALL_CASES = {**CASES, **HEADS_CASES}
@@ -131,7 +139,7 @@ def _report(name: str) -> dict:
     return batch.results[0][name]
 
 
-@pytest.mark.parametrize("name", [*JUDGED, *HEADS_JUDGED])
+@pytest.mark.parametrize("name", [*JUDGED, *HEADS_JUDGED, *HEADS_LPT_JUDGED])
 def test_cake_fmha_nondet_kcp_meets_the_naive_tier(name: str, record_property) -> None:
     report = _report(name)
     for verdict in report["verdicts"].values():

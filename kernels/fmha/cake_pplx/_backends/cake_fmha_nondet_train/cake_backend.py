@@ -82,7 +82,12 @@ route's main stage writes S unscaled FP32 dK / dV partials
 and its postprocess also folds them, in their order, into dk and dv.  Its
 records launch only through the variant's host sequence.  A call inside a
 piece read before ``cake_jit.FUSED_REGION`` takes the split route even where
-that region holds it.
+that region holds it.  A causal head-dimension 128 call on the 1-CTA route
+whose ``(B * H, Sq)`` lies in a piece of ``cake_jit.MAIN_LPT_REGION`` for its
+architecture and SM count takes the variant ``(128, True, False, "lpt")``
+(:func:`.cake_jit.main_lpt_variant`): its main record is
+``bwd_main_causal_lpt``, the same CTAs launched longest walk first, so dk and
+dv keep their bits.
 
 The three-kernel backward runs the three launches in one host call: the library
 of the variant's host sequence compiles the three kernel units beside a host
@@ -100,9 +105,10 @@ block's ``dk`` and ``dv`` to the partials of other ranks) and rounds the sum
 to BF16 once.  It needs ``causal=True`` (``ValueError`` otherwise): only the
 causal main kernels have an FP32 dK / dV build.  Such a call takes neither
 the one-launch route nor a host sequence.  It runs the three records of its
-``RECORD_OF`` variant (:func:`.cake_jit.variant`) through the stage
-launchers, with the main record's FP32 build ``cake_jit.DKV_F32_OF[main]``
-in place of the main record and the workspace above.  ``dq`` is BF16;
+``RECORD_OF`` variant (:func:`.cake_jit.variant`; never the longest-first
+variant) through the stage launchers, with the main record's FP32 build
+``cake_jit.DKV_F32_OF[main]`` in place of the main record and the workspace
+above.  ``dq`` is BF16;
 ``dk`` and ``dv`` are FP32 ``[B, Skv, H, D]``, unrounded (the same
 gradients as the BF16 path's), which doubles their store bytes.
 
@@ -110,8 +116,8 @@ Every launch is a plain stream-ordered launch: nothing cooperative, no PDL, no
 co-residency requirement beyond the clusters of two CTAs of the pair route's
 main kernel, which the launch itself schedules together.  Nothing here
 reads an environment variable, reads device memory or synchronizes; grids and
-buffer sizes come from tensor shapes, and the one-key-block route from them
-and the device's SM count.
+buffer sizes come from tensor shapes, and the one-key-block and the
+longest-first main routes from them and the device's SM count.
 
 This is the non-deterministic package of its family (the deterministic package
 is :mod:`cake_pplx.cake_fmha_det_train`): on the three-kernel routes the dQ tiles of the key
@@ -212,7 +218,8 @@ def device_arch(device_index: int) -> str:
 
 @functools.cache
 def device_sms(device_index: int) -> int:
-    """The SM count of one CUDA device (the rule of :func:`.cake_jit.direct_record`); cached per device index."""
+    """The SM count of one CUDA device (read by :func:`.cake_jit.direct_record` and :func:`.cake_jit.main_lpt_variant`);
+    cached per device index."""
     return int(torch.cuda.get_device_properties(device_index).multi_processor_count)
 
 
@@ -283,7 +290,8 @@ def _entry(name: str, arch: str) -> Any:
 @functools.cache
 def _sequence(variant: tuple[Any, ...], arch: str) -> Optional[tuple[Any, Any, Any]]:
     """``(library, run, run_with_workspace)`` of the host sequence of ``variant`` (a ``RECORD_OF`` key ``(D, causal,
-    pair)`` or ``(D, causal, pair, q_split)``, :func:`.cake_jit.variant`) built for ``arch`` (looked up once per
+    pair)``, ``(D, causal, pair, q_split)`` or ``(128, True, False, "lpt")``, :func:`.cake_jit.variant` and
+    :func:`.cake_jit.main_lpt_variant`) built for ``arch`` (looked up once per
     process), or ``None`` when ``SEQUENCES`` has none for the variant on ``arch``; the backward then launches through
     the stage launchers, which have no grid for the records of a ``q_split`` variant (those launch only here).
 
@@ -1029,6 +1037,8 @@ def cake_fmha_nondet_train_backward(
         )
         return dq, dk, dv
     variant = cake_jit.variant(D, causal, batch=B, heads=H, seqlen_q=Sq, seqlen_kv=Skv, arch=arch)
+    # The causal 1-CTA route of head dimension 128 launches its main kernel longest walk first inside MAIN_LPT_REGION.
+    variant = cake_jit.main_lpt_variant(variant, arch, B, H, Sq, Skv, device_sms(device.index))
     pre, main, post = cake_jit.RECORD_OF[variant]
     _alert_nondeterministic(_ENTRY)
     sequence = _sequence(variant, arch)
@@ -1055,7 +1065,7 @@ def cake_fmha_nondet_train_backward(
         lse_log2 = torch.empty(B * H, Sq, dtype=torch.float32, device=device)
         dpsum = torch.empty(B * H, Sq, dtype=torch.float32, device=device)
         dq_accum = torch.empty(B * H * Sq * D, dtype=torch.float32, device=device)  # cleared by bwd_pre
-        if len(variant) > 3:
+        if len(variant) > 3 and isinstance(variant[3], int):
             # The split route: the q_split FP32 dK and dV partials, every element written by the main stage.
             dk_part = torch.empty(B * variant[3], Skv, H, D, dtype=torch.float32, device=device)
             dv_part = torch.empty(B * variant[3], Skv, H, D, dtype=torch.float32, device=device)
