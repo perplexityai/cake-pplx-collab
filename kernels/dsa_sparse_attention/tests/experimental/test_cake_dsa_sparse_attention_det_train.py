@@ -137,8 +137,12 @@ def test_backward_stage_order_is_fixed():
     alternates.add(cake_jit.SCAN_STAGES["fwd"])
     # the head-count builds (in place of five stages above 64 query heads)
     alternates |= set(cake_jit.HEAD_COUNT_STAGES.values())
+    # the fused S / dP head-window main build (in place of bwd_main_hw on sm_107a from FUSED_SDP_MIN_QUERIES tokens up)
+    alternates |= set(cake_jit.FUSED_SDP_STAGES.values())
     # the shared-grid row bound and grid (in place of bwd_bound / bwd_grid above 64 query heads)
     alternates |= set(cake_jit.SHARED_STAGES.values())
+    # the backward pair (in place of bwd_main_hw on a one-pass backward above 64 query heads on sm_100a / sm_103a)
+    alternates |= set(cake_jit.PAIR_STAGES)
     extra = [s for s in rope if s not in cake_jit.STAGES and s not in alternates]
     assert extra in ([], list(cake_jit.KEY_PASS_STAGES)), extra
     assert not set(cake_jit.KEY_PASS_STAGES) & set(
@@ -3641,3 +3645,25 @@ def test_nope_single_index_row_reads_inside_the_row():
 
     want = run(_padded_index_rows(inp.idx_global))
     _assert_same_outputs(run(_single_index_row(inp.idx_global[0], "expand")), want)
+
+
+def test_grid_shift_uses_sparse_shift_on_low_degree_rows(monkeypatch):
+    """Low-degree sparse shapes (at most SPARSE_GRID_AVG_PAIRS pair slots per destination row) take SPARSE_GRID_SHIFT
+    under the default GRID_SHIFT = 12; denser shapes keep GRID_SHIFT = 12 and overrides (such as GRID_SHIFT = 24) pass
+    through unchanged."""
+    # Sparse K rows (avg pairs/row ~ 4.0 .. 6.4) -> 10
+    assert cake_backend.grid_shift(256, 2048, 131072) == cake_backend.SPARSE_GRID_SHIFT
+    assert (
+        cake_backend.grid_shift(2176, 2048, 1048320) == cake_backend.SPARSE_GRID_SHIFT
+    )
+    assert cake_backend.grid_shift(4480, 256, 180224) == cake_backend.SPARSE_GRID_SHIFT
+    # Exact boundary: 16 * R -> 10, 16 * R + 1 -> 12
+    assert cake_backend.grid_shift(16, 1024, 1024) == cake_backend.SPARSE_GRID_SHIFT
+    assert cake_backend.grid_shift(17, 1024, 1024) == cake_backend.GRID_SHIFT
+    # Dense R1-R4 rows (avg pairs/row = 32 .. 2048) -> 12 unchanged
+    assert cake_backend.grid_shift(16380, 2048, 16380) == cake_backend.GRID_SHIFT
+    assert cake_backend.grid_shift(16380, 2048, 524160) == cake_backend.GRID_SHIFT
+    assert cake_backend.grid_shift(16380, 2048, 1048320) == cake_backend.GRID_SHIFT
+    # Override preserved (used by redo tests)
+    monkeypatch.setattr(cake_backend, "GRID_SHIFT", 24)
+    assert cake_backend.grid_shift(256, 2048, 131072) == 24

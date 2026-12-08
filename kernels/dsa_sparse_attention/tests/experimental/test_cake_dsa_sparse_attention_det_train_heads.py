@@ -22,7 +22,10 @@ On sm_100a / sm_103a / sm_107a a call over ``H`` = 96 or 128 heads runs the head
 while ``T * topk < 2 ** 26`` the shared-grid row bound and grid ``bwd_bound_shared`` / ``bwd_grid_shared``
 (``cake_jit.SHARED_STAGES``: one bound and one grid exponent for the latent and rope parts) in place of ``bwd_bound`` /
 ``bwd_grid``.  The key norms, the row bound and its grid, the redo preparation, the fold and the compaction run over
-the ``T`` tokens.  The NoPE program serves 64 heads.
+the ``T`` tokens.  On sm_100a / sm_103a a one-pass backward without a destination-row map at a top-k that is a
+multiple of 64 runs the backward pair ``bwd_pair_main`` / ``bwd_pair_dq`` (``cake_jit.PAIR_STAGES``: dS into the
+workspace's ``ds [Tc, H, topk]``, then dQ from it, per token chunk of ``Tc`` tokens whose dS fits
+``cake_backend.PAIR_DS_CAP_BYTES``) in place of ``bwd_main_hw``.  The NoPE program serves 64 heads.
 
 Host tests (CPU, no device; the planners see the architecture and SM count a test stands in, and every launch goes
 through its generated launcher into a recorder): the records of the five builds; 64-head plans and launches equal with
@@ -31,12 +34,16 @@ per item for the main and pass builds, the redo's persistent grid over ``2 T`` i
 window selector, item order, ``[T, H]`` operands) on every architecture; the pack / pack27 / shared choice from ``T *
 topk``; the shared builds' records; the key-pass rule above 64 heads (one pass unless ``key_passes`` selects more); the
 workspace (``2 T`` dQ partial blocks of 36,864 FP32, ``delta [T, H]``); validation; the architecture rule, the refusals
-without the builds (also a registry without the sm_107a builds) and calls without query rows.  Device tests (sm_100a /
-sm_103a / sm_107a): every floating output against the FP64 oracle at the naive BF16 tier (``tests/cake_naive.py``), and
-bit-for-bit repeats -- eager, autograd, the prepared runner and its CUDA-graph replay, dK / dV over 1, 2 and 3 key
-passes, the forward over other grids, and a forced redo of most rows over its persistent and a per-item grid; rope- and
-latent-heavy inputs at the naive tier (one part's bound far above the other's: the shared grid's worst case); on sm_107a
-the plan on the device's SM count.
+without the builds (also a registry without the sm_107a builds) and calls without query rows; the backward pair's
+records, its plan (order, grids, values, the ``ds`` region), its token chunks and their launches (per chunk: order,
+grids, the chunk's rows of every per-token operand) and the calls that keep the head-window main build.
+Device tests (sm_100a / sm_103a / sm_107a; the one-pass backwards at top-k 256 to 2048 run the pair on sm_100a /
+sm_103a): every floating output against the FP64 oracle at the naive BF16 tier (``tests/cake_naive.py``), and
+bit-for-bit repeats -- eager, autograd, the prepared runner and its CUDA-graph replay, dK / dV over 2 and 3 key passes
+(and 1 where one pass runs the head-window build), the forward over other grids, and a forced redo of most rows over
+its persistent and a per-item grid, and the pair over several token chunks against one chunk (sm_100a / sm_103a);
+rope- and latent-heavy inputs at the naive tier (one part's bound far above the other's: the shared grid's worst
+case); on sm_107a the plan on the device's SM count.
 "Bitwise" is bit-pattern equality (integer views).
 """
 
@@ -69,6 +76,9 @@ SUPPORTED_COMPUTE_CAPABILITIES = cake_backend.SUPPORTED_COMPUTE_CAPABILITIES
 HEAD_COUNT_STAGES = cake_jit.HEAD_COUNT_STAGES
 SHARED_STAGES = cake_jit.SHARED_STAGES
 HEAD_COUNT_ARCHES = ("sm_100a", "sm_103a", "sm_107a")
+PAIR_STAGES = cake_jit.PAIR_STAGES
+#: The architectures the backward pair ships for.
+PAIR_ARCHES = ("sm_100a", "sm_103a")
 #: The architectures whose main launches walk the items down with one key pass (``DESCENDING_TOKEN_PLANS``).
 DESCENDING_ARCHES = ("sm_103a", "sm_107a")
 #: FP32 elements of one dQ partial block (one 64-head work item: 64 x 576).
@@ -201,7 +211,8 @@ def _runner_case(inp, *, key_passes=None, accumulate=False, **kw):
 
 
 def test_head_count_records_are_the_builds_the_backend_launches():
-    """The record registers the five head-count builds after its other stages, for sm_100a, sm_103a and sm_107a, each
+    """The record registers the five head-count builds after its other stages (before the sm_107a fused S / dP
+    head-window main build, ``cake_jit.FUSED_SDP_STAGES``), for sm_100a, sm_103a and sm_107a, each
     with a generated launcher and grid.  ``fwd_h128`` is the non-deterministic package's single-pass forward (the
     same kernel identity, launch shape and arguments); the head-window builds take the arguments of their 64-head
     stage plus ``num_heads`` and ``wsel``, the heads delta those of the 64-head delta plus ``num_heads``."""
@@ -215,7 +226,11 @@ def test_head_count_records_are_the_builds_the_backend_launches():
         "bwd_main_pass": "bwd_main_pass_hw",
     }
     builds = tuple(HEAD_COUNT_STAGES.values())
-    assert stages[-len(builds) :] == builds
+    fused = tuple(cake_jit.FUSED_SDP_STAGES.values())
+    assert (
+        stages[-len(builds) - len(fused) - len(PAIR_STAGES) : -len(PAIR_STAGES)]
+        == builds + fused
+    )
     for build in builds:
         assert cake_jit.stage_arches(build) == HEAD_COUNT_ARCHES, build
         assert build in cake_launch.LAUNCH and build in cake_launch.GRID, build
@@ -262,6 +277,70 @@ def test_shared_records_take_the_pack_stages_arguments():
             )
 
 
+#: The sm_107a head-window main build with S and dP fused (``cake_jit.FUSED_SDP_STAGES``).
+FUSED = "bwd_main_hw_fused_sdp"
+
+
+def test_fused_sdp_record_takes_the_head_window_main_arguments():
+    """The record registers the fused S / dP head-window main build right after the head-count builds (before
+    ``PAIR_STAGES``), for sm_107a only, with the launcher arguments, grid rule, block and cluster of ``bwd_main_hw``
+    (its own library); the rule runs it in place of ``bwd_main_hw`` on sm_107a from ``FUSED_SDP_MIN_QUERIES`` query
+    tokens up and nowhere else."""
+    record = cake_jit.record()
+    assert cake_jit.FUSED_SDP_STAGES == {"bwd_main_hw": FUSED}
+    assert cake_jit.registered_stages()[-len(PAIR_STAGES) - 1] == FUSED
+    assert cake_jit.stage_arches(FUSED) == ("sm_107a",) == cake_backend.FUSED_SDP_ARCHES
+    assert cake_launch.STAGE_ARGS[FUSED] == cake_launch.STAGE_ARGS["bwd_main_hw"]
+    assert record[FUSED]["library"] != record["bwd_main_hw"]["library"]
+    for leaf in ("block", "cluster", "cooperative", "use_pdl"):
+        assert record[FUSED]["launch"][leaf] == record["bwd_main_hw"]["launch"][leaf]
+    hw_grid, fused_grid = cake_launch.GRID["bwd_main_hw"], cake_launch.GRID[FUSED]
+    for q in (1, 40, 16380):
+        assert fused_grid(q, 96, 2048, 96) == hw_grid(q, 96, 2048, 96)
+    assert FUSED in cake_backend.ITEM_GRID_STAGES
+    t0 = cake_backend.FUSED_SDP_MIN_QUERIES
+    assert cake_backend.fused_sdp_stage("bwd_main_hw", "sm_107a", t0) == FUSED
+    assert cake_backend.fused_sdp_stage("bwd_main_hw", "sm_107a", 16380) == FUSED
+    assert cake_backend.fused_sdp_stage("bwd_main_hw", "sm_107a", t0 - 1) is None
+    for arch in ("sm_100a", "sm_103a", None):
+        assert cake_backend.fused_sdp_stage("bwd_main_hw", arch, 16380) is None, arch
+    for main in ("bwd_main", "bwd_main_pass_hw", None):
+        assert cake_backend.fused_sdp_stage(main, "sm_107a", 16380) is None, main
+
+
+@pytest.mark.parametrize("passes", (1, 2))
+@pytest.mark.parametrize("heads", (96, 128))
+@pytest.mark.parametrize("arch", HEAD_COUNT_ARCHES)
+def test_fused_sdp_plan_reads_the_token_count(monkeypatch, arch, heads, passes):
+    """With the threshold at the call's ``T`` a one-pass backward over more than 64 heads on sm_107a launches the
+    fused S / dP build in place of ``bwd_main_hw`` with the same grid and every launch value equal (tensors by shape,
+    strides and dtype); one token more and it launches ``bwd_main_hw``.  sm_100a / sm_103a and a key-range-pass
+    backward never launch it."""
+    T, S, topk = 40, 96, 16
+    inp = _host_inputs(T, S, topk, heads)
+
+    def launches(min_queries):
+        with monkeypatch.context() as mp:
+            host = _Host(mp, arch)
+            mp.setattr(cake_backend, "FUSED_SDP_MIN_QUERIES", min_queries)
+            runner = _runner_case(inp, key_passes=passes)
+            runner.step()
+            grids = {k: tuple(v.grid) for k, v in runner.launches.items()}
+            return runner.backward_order, grids, _described(host.launches)
+
+    order_on, grids_on, on = launches(T)
+    order_off, grids_off, off = launches(T + 1)
+    fused = passes == 1 and arch == "sm_107a"
+    assert order_off == _expected_order(passes, False)
+    assert order_on == tuple(
+        FUSED if fused and key == "bwd_main_hw" else key for key in order_off
+    )
+    assert (FUSED in grids_on) is fused
+    if fused:
+        assert grids_on[FUSED] == grids_off["bwd_main_hw"] == (2 * T, 1, 1)
+    assert [("bwd_main_hw" if s == FUSED else s, v) for s, v in on] == off
+
+
 H64_CASES = {
     "one_pass": dict(),
     "two_passes": dict(key_passes=2),
@@ -283,7 +362,7 @@ def test_h64_plans_ignore_the_head_count_builds(monkeypatch, name, arch):
     found = []
     for strip in (
         (),
-        tuple(HEAD_COUNT_STAGES.values()) + tuple(SHARED_STAGES.values()),
+        tuple(HEAD_COUNT_STAGES.values()) + tuple(SHARED_STAGES.values()) + PAIR_STAGES,
     ):
         with monkeypatch.context() as mp:
             host = _Host(mp, arch, strip=strip)
@@ -610,7 +689,11 @@ def test_key_pass_rule_above_64_heads(monkeypatch, arch):
                 T, S, TOPK, num_heads=heads, key_passes=planned
             ), (T, S, heads)
             if heads != 64:
-                assert size < cake_backend.dsa_train_workspace_size(
+                # one pass on the pair's architectures also holds the pair's dS (``2 H topk`` B per token of its
+                # largest token chunk)
+                Tc = cake_backend.pair_ds_tokens(T, heads, TOPK)
+                ds = Tc * heads * TOPK * 2 if arch in PAIR_ARCHES else 0
+                assert size - ds < cake_backend.dsa_train_workspace_size(
                     T, S, TOPK, num_heads=heads, key_passes=2
                 ), (T, S, heads)
 
@@ -717,6 +800,269 @@ def test_head_count_storage_scales_with_the_heads():
     assert cake_backend.carve_fits(T, 400, 400) == cake_backend.carve_fits(
         T, 400, 400, num_heads=64
     )
+
+
+def test_pair_records_follow_the_head_count_builds():
+    """The record registers the backward pair after the head-count builds, for sm_100a and sm_103a only, each with a
+    generated launcher and grid: the main kernel in ``(2, 1, 1)`` clusters (its grid counts clusters: ``2 T`` CTAs),
+    the dQ kernel one CTA per item of the ``2 T`` it is given; no PDL.  The main kernel takes ``q_latent`` and
+    ``dout`` through two tensor maps each and stores ``ds_out``; the dQ kernel reads ``ds_in``."""
+    record = cake_jit.record()
+    stages = cake_jit.registered_stages()
+    assert PAIR_STAGES == ("bwd_pair_main", "bwd_pair_dq")
+    assert cake_jit.PAIR_ARCHES == PAIR_ARCHES
+    assert stages[-len(PAIR_STAGES) :] == PAIR_STAGES
+    for stage in PAIR_STAGES:
+        assert cake_jit.stage_arches(stage) == PAIR_ARCHES, stage
+        assert stage in cake_launch.LAUNCH and stage in cake_launch.GRID, stage
+        assert record[stage]["launch"]["use_pdl"] is False, stage
+    assert record["bwd_pair_main"]["launch"]["cluster"] == [2, 1, 1]
+    assert record["bwd_pair_dq"]["launch"]["cluster"] == [1, 1, 1]
+    assert "bwd_pair_dq" in cake_backend.ITEM_GRID_STAGES
+    assert "bwd_pair_main" not in cake_backend.ITEM_GRID_STAGES
+    for q in (1, 40, 16380):
+        assert cake_launch.GRID["bwd_pair_main"](q, 96, 2048, 96) == (2 * q, 1, 1)
+        assert cake_launch.GRID["bwd_pair_dq"](2 * q, 96, 2048, 96) == (2 * q, 1, 1)
+    main = cake_launch.STAGE_ARGS["bwd_pair_main"]
+    dq = cake_launch.STAGE_ARGS["bwd_pair_dq"]
+    for name in ("q_k", "q_mn", "do_k", "do_mn", "ds_out", "dkv_acc", "e_lat", "cnt64"):
+        assert name in main, name
+    for name in (
+        "ds_in",
+        "dq_latent",
+        "dq_rope",
+        "dkr_acc",
+        "e_rope",
+        "e_lat",
+        "cnt64",
+    ):
+        assert name in dq, name
+    assert "num_heads" in main and "num_heads" in dq
+
+
+def _pair_order(accumulate: bool) -> tuple:
+    """The one-pass head-count backward order with the backward pair in place of ``bwd_main_hw``."""
+    order = list(_expected_order(1, accumulate))
+    main = order.index("bwd_main_hw")
+    order[main : main + 1] = list(PAIR_STAGES)
+    return tuple(order)
+
+
+@pytest.mark.parametrize("accumulate", (False, True), ids=("fresh", "dkv_acc"))
+@pytest.mark.parametrize("heads", (96, 128))
+@pytest.mark.parametrize("arch", PAIR_ARCHES)
+def test_pair_plan_launches(monkeypatch, arch, heads, accumulate):
+    """A one-pass backward over 96 / 128 heads at top-k 64 on sm_100a / sm_103a launches the pair in place of
+    ``bwd_main_hw``: ``bwd_pair_main`` on ``2 T`` CTAs (``T`` clusters) with ``num_queries = T``, then ``bwd_pair_dq``
+    on ``2 T`` CTAs; ``q_k`` / ``q_mn`` are ``q_latent``, ``do_k`` / ``do_mn`` are ``dout``, ``ds_out`` and ``ds_in``
+    one BF16 ``[T, H, topk]`` tensor, the workspace's ``ds`` region (``2 H topk`` B per token), which
+    ``dsa_train_workspace_size`` counts; ``num_heads = H``; the accumulator, grids and counters are those the
+    head-window redo and the fold read; the eager backward launches the same order."""
+    T, S, topk = 40, 96, 64
+    host = _Host(monkeypatch, arch)
+    inp = _host_inputs(T, S, topk, heads)
+    runner = _runner_case(inp, accumulate=accumulate)
+    assert runner.key_passes == 1
+    assert runner.backward_order == _pair_order(accumulate)
+    assert runner.layout["ds"][1] == T * heads * topk * 2
+    assert runner.layout["total"] == cake_backend.dsa_train_workspace_size(
+        T, S, topk, num_heads=heads, dkv_acc=accumulate
+    )
+    runner.step()
+    assert host.stages() == ["fwd_h128"] + list(_pair_order(accumulate))
+    grids = {k: tuple(v.grid) for k, v in runner.launches.items()}
+    assert grids["bwd_pair_main"] == (2 * T, 1, 1)
+    assert grids["bwd_pair_dq"] == (2 * T, 1, 1)
+    assert grids["bwd_redo_hw"] == (min(2 * T, SMS), 1, 1)
+    (main,) = host.values("bwd_pair_main")
+    (dq,) = host.values("bwd_pair_dq")
+    (redo,) = host.values("bwd_redo_hw")
+    assert main["q_k"] is main["q_mn"] and main["q_k"] is inp.q_latent
+    assert main["do_k"] is main["do_mn"] and main["do_k"] is inp.dout
+    assert main["ds_out"] is dq["ds_in"]
+    ds = main["ds_out"]
+    assert (tuple(ds.shape), ds.dtype) == ((T, heads, topk), torch.bfloat16)
+    assert ds.is_contiguous()
+    for values in (main, dq):
+        assert values["num_heads"] == heads and values["num_queries"] == T
+        assert values["topk"] == topk and values["num_kv"] == S
+        assert values["e_lat"] is redo["e_lat"] and values["cnt64"] is redo["cnt64"]
+    assert main["dkv_acc"] is redo["dkv_acc"] and dq["dkr_acc"] is redo["dkr_acc"]
+    assert dq["e_rope"] is redo["e_rope"]
+    assert (main["dkv_stride"], dq["dkr_stride"], dq["dkr_col0"]) == (
+        redo["dkv_stride"],
+        redo["dkr_stride"],
+        redo["dkr_col0"],
+    )
+    assert tuple(main["lse"].shape) == (T, heads) and main["delta"] is redo["delta"]
+    assert tuple(dq["dq_latent"].shape) == (T, heads, D_LATENT)
+    assert tuple(dq["dq_rope"].shape) == (T, heads, D_ROPE)
+    mark = len(host.launches)
+    out, lse, o_lo = cake_backend.forward(*_args(inp), topk_length=inp.topk_length)
+    eager_kw = {"dkv_acc": torch.zeros(S, D_QK)} if accumulate else {}
+    cake_backend.backward(
+        *_args(inp), out, o_lo, lse, inp.dout, topk_length=inp.topk_length, **eager_kw
+    )
+    assert host.stages()[mark:] == ["fwd_h128"] + list(_pair_order(accumulate))
+    (eager,) = host.values("bwd_pair_main")[1:]
+    assert tuple(eager["ds_out"].shape) == (T, heads, topk)
+
+
+@pytest.mark.parametrize("arch", HEAD_COUNT_ARCHES)
+def test_pair_keeps_the_head_window_main_build_elsewhere(monkeypatch, arch):
+    """The head-window main build stays where the pair does not apply: on sm_107a, with ``key_passes`` 2 (the pass
+    build), with a destination-row map, at a top-k that is not a multiple of 64, at 64 heads (the 64-head main
+    stage), and with a registry without the pair; none of those plans has a ``ds`` region.  On sm_100a / sm_103a
+    the same binding at top-k 64 runs the pair."""
+    T, S = 40, 96
+    pair_arch = arch in PAIR_ARCHES
+    _Host(monkeypatch, arch)
+
+    def order(heads=96, topk=64, **kw):
+        runner = _runner_case(_host_inputs(T, S, topk, heads), **kw)
+        assert ("ds" in runner.layout) == ("bwd_pair_main" in runner.backward_order)
+        return runner.backward_order
+
+    assert ("bwd_pair_main" in order()) == pair_arch
+    assert ("bwd_main_hw" in order()) != pair_arch
+    passes = order(key_passes=2)
+    assert ("bwd_main_pass_hw", 0) in passes and "bwd_pair_main" not in passes
+    mapped = order(accumulate=True, dkv_dst_map=torch.arange(S, dtype=torch.int32))
+    assert "bwd_main_hw" in mapped and "bwd_pair_main" not in mapped
+    for topk in (16, 96):
+        assert "bwd_main_hw" in order(topk=topk), topk
+    assert "bwd_pair_main" not in order(heads=NUM_HEADS)
+    with monkeypatch.context() as mp:
+        _Host(mp, arch, strip=PAIR_STAGES)
+        assert not cake_backend.pair_stages(arch)
+        assert "bwd_main_hw" in order()
+    assert cake_backend.pair_stages(arch) == pair_arch
+
+
+#: The backward pair's token chunk sizes at top-k 2048 under the 1 GiB dS cap: ``(T, H) -> sizes``.
+PAIR_CHUNK_ROWS = {
+    (16380, 96): (2730,) * 6,
+    (16380, 128): (2048,) * 7 + (2044,),
+    (2176, 96): (2176,),
+    (2176, 128): (1088, 1088),
+    (256, 128): (256,),
+    (2730, 96): (2730,),
+    (2731, 96): (1366, 1365),
+    (1, 128): (1,),
+}
+
+
+def test_pair_token_chunks_fit_the_cap():
+    """``pair_token_chunks`` cuts the pair's ``T`` tokens into the fewest chunks whose dS (``2 H topk`` B per token)
+    fits ``PAIR_DS_CAP_BYTES`` (1 GiB), each ``ceil(T / chunks)`` tokens but the last, in token order, covering
+    ``[0, T)``; ``pair_ds_tokens`` is the largest chunk's tokens."""
+    cap = cake_backend.PAIR_DS_CAP_BYTES
+    assert cap == 1 << 30
+    for (T, H), sizes in PAIR_CHUNK_ROWS.items():
+        chunks = cake_backend.pair_token_chunks(T, H, TOPK)
+        assert tuple(hi - lo for lo, hi in chunks) == sizes, (T, H)
+        assert chunks[0][0] == 0 and chunks[-1][1] == T
+        assert all(chunks[i][1] == chunks[i + 1][0] for i in range(len(chunks) - 1)), (
+            T,
+            H,
+        )
+        Tc = cake_backend.pair_ds_tokens(T, H, TOPK)
+        assert Tc == max(sizes) and Tc * 2 * H * TOPK <= cap, (T, H)
+        if len(chunks) > 1:
+            # one chunk fewer would not fit
+            assert -(-T // (len(chunks) - 1)) * 2 * H * TOPK > cap, (T, H)
+
+
+def _same_rows(view: torch.Tensor, whole: torch.Tensor, lo: int, n: int) -> bool:
+    """``view`` is the rows ``[lo, lo + n)`` of ``whole`` (a view: same start, shape and strides)."""
+    return (
+        view.data_ptr() == whole[lo].data_ptr()
+        and tuple(view.shape) == (n, *whole.shape[1:])
+        and view.stride() == whole.stride()
+    )
+
+
+@pytest.mark.parametrize("accumulate", (False, True), ids=("fresh", "dkv_acc"))
+@pytest.mark.parametrize("heads", (96, 128))
+@pytest.mark.parametrize("arch", PAIR_ARCHES)
+def test_pair_launches_per_token_chunk(monkeypatch, arch, heads, accumulate):
+    """Over more than one token chunk (a dS cap of 7 tokens here: 40 tokens in chunks of 7, the last 5) the pair's
+    main and dQ kernels launch per chunk in token order, keyed ``(stage, chunk)``, in place of ``bwd_main_hw``: each
+    launch's ``num_queries`` and grid (``2 Tc`` CTAs) are the chunk's; its per-token operands are the chunk's rows of
+    ``q_latent`` / ``dout`` (both tensor maps), ``q_rope``, ``lse``, ``delta``, the lengths, dQ and the indices (here
+    in a buffer of row stride ``topk + 3`` starting 5 elements in: the vector-aligned view and its element offset);
+    its dS the first rows of one ``ds [7, H, topk]`` region, which the workspace size counts; the keys, the
+    accumulator, its grids and counters are those the head-window redo reads.  The eager backward launches the same
+    chunks."""
+    T, S, topk = 40, 96, 64
+    host = _Host(monkeypatch, arch)
+    monkeypatch.setattr(cake_backend, "PAIR_DS_CAP_BYTES", 7 * 2 * heads * topk)
+    chunks = cake_backend.pair_token_chunks(T, heads, topk)
+    assert [hi - lo for lo, hi in chunks] == [7] * 5 + [5]
+    inp = _host_inputs(T, S, topk, heads)
+    buf = torch.full((T * (topk + 3) + 5,), -1, dtype=torch.int32)
+    inp.indices = buf[5:].as_strided((T, topk), (topk + 3, 1)).copy_(inp.indices)
+    order = list(_pair_order(accumulate))
+    main = order.index("bwd_pair_main")
+    order[main : main + len(PAIR_STAGES)] = [
+        (stage, c) for c in range(len(chunks)) for stage in PAIR_STAGES
+    ]
+    stages = ["fwd_h128"] + [k[0] if isinstance(k, tuple) else k for k in order]
+    runner = _runner_case(inp, accumulate=accumulate)
+    assert runner.key_passes == 1 and runner.backward_order == tuple(order)
+    assert runner.layout["ds"][1] == 7 * heads * topk * 2
+    assert runner.layout["total"] == cake_backend.dsa_train_workspace_size(
+        T, S, topk, num_heads=heads, dkv_acc=accumulate
+    )
+    runner.step()
+    assert host.stages() == stages
+    t = runner.tensors
+    ds = t["ds"]
+    assert (tuple(ds.shape), ds.dtype) == ((7, heads, topk), torch.bfloat16)
+    grids = {k: tuple(v.grid) for k, v in runner.launches.items()}
+    mains, dqs = host.values("bwd_pair_main"), host.values("bwd_pair_dq")
+    (redo,) = host.values("bwd_redo_hw")
+    assert len(mains) == len(dqs) == len(chunks)
+    for c, ((lo, hi), m, d) in enumerate(zip(chunks, mains, dqs, strict=True)):
+        n = hi - lo
+        assert grids[("bwd_pair_main", c)] == grids[("bwd_pair_dq", c)] == (2 * n, 1, 1)
+        for values in (m, d):
+            assert values["num_queries"] == n and values["num_heads"] == heads
+            assert values["topk"] == topk and values["num_kv"] == S
+            assert values["e_lat"] is redo["e_lat"] and values["cnt64"] is redo["cnt64"]
+            assert _same_rows(values["q_rope"], inp.q_rope, lo, n)
+            assert _same_rows(values["topk_length"], inp.topk_length, lo, n)
+            idx = values["indices"]
+            assert idx.storage_offset() % cake_backend.POINTER_GRANULE == 0
+            assert idx.storage_offset() + values["indices_offset"] == 5 + lo * (
+                topk + 3
+            )
+            assert tuple(idx.shape) == (n, topk) and tuple(idx.stride()) == (
+                topk + 3,
+                1,
+            )
+            assert values["idx_stride"] == topk + 3
+        assert m["q_k"] is m["q_mn"] and _same_rows(m["q_k"], inp.q_latent, lo, n)
+        assert m["do_k"] is m["do_mn"] and _same_rows(m["do_k"], inp.dout, lo, n)
+        assert _same_rows(m["lse"], t["lse"], lo, n)
+        assert _same_rows(m["delta"], t["delta"], lo, n)
+        assert _same_rows(d["dq_latent"], t["dq_latent"], lo, n)
+        assert _same_rows(d["dq_rope"], t["dq_rope"], lo, n)
+        for v in (m["ds_out"], d["ds_in"]):
+            assert v.data_ptr() == ds.data_ptr() and tuple(v.shape) == (n, heads, topk)
+        assert m["dkv_acc"] is redo["dkv_acc"] and d["dkr_acc"] is redo["dkr_acc"]
+        assert d["e_rope"] is redo["e_rope"]
+    mark = len(host.launches)
+    out, lse, o_lo = cake_backend.forward(*_args(inp), topk_length=inp.topk_length)
+    eager_kw = {"dkv_acc": torch.zeros(S, D_QK)} if accumulate else {}
+    cake_backend.backward(
+        *_args(inp), out, o_lo, lse, inp.dout, topk_length=inp.topk_length, **eager_kw
+    )
+    assert host.stages()[mark:] == stages
+    eager = host.values("bwd_pair_main")[len(chunks) :]
+    assert [v["num_queries"] for v in eager] == [hi - lo for lo, hi in chunks]
+    for v, (lo, hi) in zip(eager, chunks, strict=True):
+        assert tuple(v["ds_out"].shape) == (hi - lo, heads, topk)
 
 
 @pytest.mark.parametrize("heads", (96, 128))
@@ -1059,9 +1405,12 @@ def test_naive_tier_heads_one_part_heavy(heads, rope_scale, record_property):
 @pytest.mark.parametrize("heads", (96, 128))
 def test_heads_repeat_bit_for_bit(heads):
     """Above 64 heads every output repeats bit for bit: five autograd steps (fresh leaves), five eager backwards
-    over a fresh forward (``o_lo_scratch`` alternating), and the dK / dV of 1, 2 and 3 key passes (one integer sum;
-    dQ is summed through the FP32 partial between passes and follows the pass count)."""
+    over a fresh forward (``o_lo_scratch`` alternating), and the dK / dV of 2 and 3 key passes (one integer sum;
+    dQ is summed through the FP32 partial between passes and follows the pass count) -- and of 1 pass where it runs
+    the head-window main build (sm_107a); on sm_100a / sm_103a one pass runs the backward pair, whose dK / dV
+    integers are its own (one contribution over all heads per pair), and repeats against itself."""
     _require_heads(heads)
+    pair = cake_backend.pair_stages(cake_backend.arch_for(torch.device("cuda")))
     inp = make_inputs([300, 212], [1500, 700], seed=SEED + 1, topk=256, heads=heads)
     args = (inp.q_latent, inp.q_rope, inp.kv_latent, inp.k_rope, inp.idx_global)
     seen = None
@@ -1097,12 +1446,16 @@ def test_heads_repeat_bit_for_bit(heads):
     out, lse, o_lo = cake_backend.forward(
         *args, topk_length=inp.topk_length, softmax_scale=SCALE
     )
+    # dK / dV of the pass builds: those of one pass unless one pass runs the pair, else those of two passes
+    want = None if pair else first
     for p in (2, 3):
         grads = cake_backend.backward(
             *args, out, o_lo, lse, inp.dout, topk_length=inp.topk_length,
             softmax_scale=SCALE, key_passes=p,
         )  # fmt: skip
-        assert _same_bits(grads[2], first[2]) and _same_bits(grads[3], first[3]), p
+        if want is None:
+            want = grads
+        assert _same_bits(grads[2], want[2]) and _same_bits(grads[3], want[3]), p
 
 
 @pytest.mark.parametrize("heads", (96, 128))
@@ -1186,8 +1539,10 @@ def test_heads_forced_redo_repeats_over_both_redo_grids(monkeypatch, heads):
     """With the grid 24 bits finer than the bound needs (``GRID_SHIFT = 24``, ``MIN_BUMP = 25``, not a shipped
     configuration: its accuracy is not judged) most rows overflow and the head-window redo recomputes them over both
     windows: no row is left flagged or non-finite, five steps give the same bits, and the redo's persistent grid
-    gives the bits of a redo with a CTA per work item."""
+    gives the bits of a redo with a CTA per work item.  On sm_100a / sm_103a the main stage is the backward pair
+    (top-k 256, one pass), so its rows are flagged by the pair's counters and redone by the head-window redo."""
     _require_heads(heads)
+    pair = cake_backend.pair_stages(cake_backend.arch_for(torch.device("cuda")))
     inp = make_inputs([256], [1024], seed=SEED + 4, topk=256, heads=heads)
     args = (inp.q_latent, inp.q_rope, inp.kv_latent, inp.k_rope, inp.idx_global)
     T = inp.total_q
@@ -1206,6 +1561,8 @@ def test_heads_forced_redo_repeats_over_both_redo_grids(monkeypatch, heads):
         return runner, [t.clone() for t in runner.backward()]
 
     runner, first = run()
+    assert ("bwd_pair_main" in runner.launches) == pair
+    assert ("bwd_main_hw" in runner.launches) != pair
     sms = torch.cuda.get_device_properties(0).multi_processor_count
     assert tuple(runner.launches["bwd_redo_hw"].grid) == (min(2 * T, sms), 1, 1)
     words = _globals(runner)
@@ -1223,6 +1580,70 @@ def test_heads_forced_redo_repeats_over_both_redo_grids(monkeypatch, heads):
     per_item, got = run()
     assert tuple(per_item.launches["bwd_redo_hw"].grid) == (2 * T, 1, 1)
     for a, b in zip(got, first, strict=True):
+        assert _same_bits(a, b)
+    if pair:
+        # the pair over three token chunks (a dS cap of 100 tokens: 86, 86, 84) flags the same rows and gives the
+        # same bits
+        monkeypatch.setattr(cake_backend, "PAIR_DS_CAP_BYTES", 100 * 2 * heads * 256)
+        chunked, got = run()
+        assert ("bwd_pair_main", 2) in chunked.launches
+        assert ("bwd_pair_main", 3) not in chunked.launches
+        assert (
+            _globals(chunked)[cake_backend.REDO_WORD] == words[cake_backend.REDO_WORD]
+        )
+        for a, b in zip(got, first, strict=True):
+            assert _same_bits(a, b)
+
+
+@pytest.mark.parametrize("heads", (96, 128))
+def test_heads_pair_chunks_give_the_bits_of_one_chunk(monkeypatch, heads):
+    """On sm_100a / sm_103a the backward pair over several token chunks (a dS cap of 100 tokens: 512 tokens in chunks
+    of 86, the last 82, from index rows of row stride ``topk + 3`` starting 5 elements into their buffer) gives the
+    bits of one chunk: dQ and dK / dV of the eager backward, and dQ and the ``dkv_acc`` accumulation of a prepared
+    runner."""
+    _require_heads(heads)
+    if not cake_backend.pair_stages(cake_backend.arch_for(torch.device("cuda"))):
+        pytest.skip("the backward pair ships on sm_100a / sm_103a")
+    topk = 256
+    inp = make_inputs([300, 212], [1500, 700], seed=SEED + 5, topk=topk, heads=heads)
+    T, S = inp.total_q, inp.total_k
+    buf = torch.full((T * (topk + 3) + 5,), -1, dtype=torch.int32, device="cuda")
+    idx = buf[5:].as_strided((T, topk), (topk + 3, 1)).copy_(inp.idx_global)
+    args = (inp.q_latent, inp.q_rope, inp.kv_latent, inp.k_rope, idx)
+    out, lse, o_lo = cake_backend.forward(
+        *args, topk_length=inp.topk_length, softmax_scale=SCALE
+    )
+
+    def run():
+        monkeypatch.setattr(cake_backend, "BINDING_CACHE", cake_backend._BindingCache())
+        grads = cake_backend.backward(
+            *args, out, o_lo, lse, inp.dout, topk_length=inp.topk_length,
+            softmax_scale=SCALE,
+        )  # fmt: skip
+        acc = torch.zeros(S, D_QK, device="cuda")
+        runner = cake_backend.prepare_dsa_train(
+            *args,
+            topk_length=inp.topk_length,
+            dout=inp.dout,
+            dkv_acc=acc,
+            softmax_scale=SCALE,
+        )
+        runner.step()
+        torch.cuda.synchronize()
+        t = runner.tensors
+        return runner, [*grads, acc, t["dq_latent"].clone(), t["dq_rope"].clone()]
+
+    one, want = run()
+    assert "bwd_pair_main" in one.launches
+    assert float(want[3].float().abs().sum()) > 0
+    monkeypatch.setattr(cake_backend, "PAIR_DS_CAP_BYTES", 100 * 2 * heads * topk)
+    chunks = cake_backend.pair_token_chunks(T, heads, topk)
+    assert [hi - lo for lo, hi in chunks] == [86] * 5 + [82]
+    many, got = run()
+    assert ("bwd_pair_dq", len(chunks) - 1) in many.launches
+    assert "bwd_pair_main" not in many.launches
+    assert tuple(many.tensors["ds"].shape) == (86, heads, topk)
+    for a, b in zip(got, want, strict=True):
         assert _same_bits(a, b)
 
 
@@ -1259,3 +1680,80 @@ def test_sm107a_device_plans_the_head_count_builds(heads):
     for _ in range(REPEATS - 1):
         for a, b in zip(runner.step(), first, strict=True):
             assert _same_bits(a, b)
+
+
+@pytest.mark.parametrize("heads", (96, 128))
+def test_sm107a_fused_sdp_gives_the_bits_of_the_head_window_main(monkeypatch, heads):
+    """On an sm_107a device the fused S / dP head-window main build (the threshold lowered to the call's ``T``) gives
+    the bits of ``bwd_main_hw`` (the threshold one token above): dQ and the fresh BF16 key gradients, the FP32 key
+    gradients and the caller's ``dkv_acc``, over index rows with invalid slots; its outputs repeat bit for bit.  The
+    prepared runner binds it in place of ``bwd_main_hw``: one CTA per item (``2 T``), the items walked down from
+    ``2 T - 1``, ``num_heads = H`` and ``wsel = -1``."""
+    if (
+        not _device_supported()
+        or cake_backend.arch_for(torch.device("cuda")) != "sm_107a"
+    ):
+        pytest.skip("requires an sm_107a device")
+    _require_heads(heads)
+    inp = make_inputs([256], [4096], seed=SEED + 6, topk=TOPK, heads=heads)
+    idx = _some_invalid(inp)
+    args = (inp.q_latent, inp.q_rope, inp.kv_latent, inp.k_rope, idx)
+    T = inp.total_q
+    out, lse, o_lo = cake_backend.forward(*args, softmax_scale=SCALE)
+    bwd = args + (out, o_lo, lse, inp.dout)
+
+    def run(min_queries):
+        monkeypatch.setattr(cake_backend, "FUSED_SDP_MIN_QUERIES", min_queries)
+        monkeypatch.setattr(cake_backend, "BINDING_CACHE", cake_backend._BindingCache())
+        got = list(cake_backend.backward(*bwd, softmax_scale=SCALE))
+        got += cake_backend.backward(*bwd, softmax_scale=SCALE, dkv_fp32=True)
+        acc = torch.zeros(inp.total_k, D_QK, device="cuda")
+        grads = cake_backend.backward(*bwd, softmax_scale=SCALE, dkv_acc=acc)
+        got += [g for g in grads if g is not None] + [acc]
+        runner = cake_backend.prepare_dsa_train(
+            *args, dout=inp.dout, softmax_scale=SCALE
+        )
+        torch.cuda.synchronize()
+        return got, runner
+
+    fused, runner = run(T)
+    assert FUSED in runner.backward_order and "bwd_main_hw" not in runner.backward_order
+    launch = runner.launches[FUSED]
+    assert tuple(launch.grid) == (2 * T, 1, 1)
+    assert (launch.values["token_base"], launch.values["token_step"]) == (2 * T - 1, -1)
+    assert launch.values["num_heads"] == heads and launch.values["wsel"] == -1
+    assert float(fused[3].float().abs().sum()) > 0
+    plain, runner = run(T + 1)
+    assert "bwd_main_hw" in runner.backward_order and FUSED not in runner.backward_order
+    for i, (a, b) in enumerate(zip(fused, plain, strict=True)):
+        assert _same_bits(a, b), i
+    for _ in range(2):
+        again, _ = run(T)
+        for i, (a, b) in enumerate(zip(again, fused, strict=True)):
+            assert _same_bits(a, b), i
+
+
+def test_sm107a_device_plans_the_fused_sdp_build_from_the_threshold():
+    """On an sm_107a device a 128-head call of ``FUSED_SDP_MIN_QUERIES`` query tokens (one document of at least 4,096
+    keys) binds the fused S / dP build in place of ``bwd_main_hw`` on its ``2 T`` CTAs, and its steps repeat bit for
+    bit; one token fewer binds ``bwd_main_hw``."""
+    if (
+        not _device_supported()
+        or cake_backend.arch_for(torch.device("cuda")) != "sm_107a"
+    ):
+        pytest.skip("requires an sm_107a device")
+    _require_heads(128)
+    t0 = cake_backend.FUSED_SDP_MIN_QUERIES
+    S = max(4096, t0)  # one document: a query row needs at least as many keys
+    for T, main in ((t0, FUSED), (t0 - 1, "bwd_main_hw")):
+        inp = make_inputs([T], [S], seed=SEED + 7, topk=512, heads=128)
+        args = (inp.q_latent, inp.q_rope, inp.kv_latent, inp.k_rope, inp.idx_global)
+        runner = cake_backend.prepare_dsa_train(
+            *args, topk_length=inp.topk_length, dout=inp.dout, softmax_scale=SCALE
+        )
+        assert runner.key_passes == 1 and main in runner.backward_order, T
+        assert tuple(runner.launches[main].grid) == (2 * T, 1, 1)
+        first = [t.clone() for t in runner.step()]
+        for _ in range(REPEATS - 1):
+            for a, b in zip(runner.step(), first, strict=True):
+                assert _same_bits(a, b)
