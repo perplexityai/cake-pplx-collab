@@ -141,6 +141,7 @@ from __future__ import annotations
 import math
 import threading
 import warnings
+import weakref
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -4114,9 +4115,10 @@ FWD_FUSED_TAPE = {"h": 1, "v_new": 2}
 # tapes of :data:`FWD_A_TAPE`) on the split tables, and the middle pieces' maps are ``fwd_summary_a`` (the same maps
 # and layout as ``fwd_summary``, u and w formed in the CTA, u rounded to BF16 where ``fwd_ho_a`` keeps it in FP32).
 # ``fwd_ho_a`` has no ``split_out``: wave 1 stores the end state of each first piece as its sequence's final state,
-# which is copied into the B half of the segment state, the first pieces' flags zeroed, before the stitch.  B200 (148
-# SMs, CUPTI, cold L2, the issue row of three sequences of 131071 / 87531 / 43385 tokens at HV 6): 145-193 us less per
-# taped forward and 193-238 us less per forward without a tape than the waves on the WY stage's w / u.
+# which is copied into the B half of the segment state, the first pieces' flags 0 (:data:`SPLIT_A_FLAGS`), before the
+# stitch.  B200 (148 SMs, CUPTI, cold L2, the issue row of three sequences of 131071 / 87531 / 43385 tokens at HV 6):
+# 145-193 us less per taped forward and 193-238 us less per forward without a tape than the waves on the WY stage's
+# w / u.
 FWD_SPLIT_A_ARCHS = ("sm_100a", "sm_103a")
 # the shortest piece (chunks, the planned piece length) whose split forward runs on wy_a's A, per architecture (none
 # listed: every split forward).  Ratios are A-form / W-form time (below 1 the A form is faster), CUPTI, cold L2.  GB300
@@ -4160,19 +4162,24 @@ FWD_SPLIT_A_MIN_PIECE: Mapping[str, int] = MappingProxyType({"sm_103a": 63})
 FWD_SPLIT_A_BF16_BETA_ARCHS: tuple[str, ...] = ("sm_100a", "sm_103a")
 FWD_SPLIT_A_BF16_BETA_GROUPS: tuple[int, ...] = (3,)
 # The device forms (architecture, SM count, H, HV) at which a call with BF16 beta keeps the prep forward although the
-# two switches above admit it (:func:`fwd_split_route`; an FP32 beta is not affected).  Listed: H = 8, HV = 24 on the
-# two 152-SM Grace-host boards (GB300: sm_103a, GB200: sm_100a), every layout and state.  There, on the 11000 / 12000 /
-# 9768-token row with a final-state gradient on a kept state, the eager checkpointed step on the split forward on wy_a's
-# A was slower than on the prep forward beyond the noise band (CUPTI span; GB300 +183.6 us, GB200 +131.5 us), while
-# its forward, forward + backward and the step in a CUDA graph were faster or within noise: the split forward issues
-# more host work per forward (the copy of beta, the fill of the first pieces' flags and the copy of their end states;
-# the package's launches are as many) and the eager step there is bound by the host's issue.  With the prep forward
-# kept, every timed row of that layout there has 0.2.14's launches and bits and is within noise of 0.2.14 (-7.0..+11.8
-# us).  B200 and B300 (148 SMs) take the split forward on that layout.  ``frozenset()``: every call the two switches
-# admit takes it.
-FWD_SPLIT_A_BF16_BETA_KEEP: frozenset[tuple[str, int, int, int]] = frozenset(
-    {("sm_103a", 152, 8, 24), ("sm_100a", 152, 8, 24)}
-)
+# two switches above admit it (:func:`fwd_split_route`; an FP32 beta is not affected).  Empty: every call the two
+# switches admit takes the split forward on wy_a's A.  0.2.15 listed H = 8, HV = 24 on the two 152-SM Grace-host boards
+# (GB300: sm_103a, GB200: sm_100a): there, on the 11000 / 12000 / 9768-token row with a final-state gradient on a kept
+# state, the eager checkpointed step on the split forward was slower than on the prep forward beyond the noise band
+# (CUPTI span; GB300 +183.6 us, GB200 +131.5 us), its eager step being bound by the host's issue.  0.2.16 cuts that
+# issue (:data:`SPLIT_A_FLAGS`: no fill of the first pieces' flags; the forward's plan holds the end-state view and
+# the placeholders) and takes the split there.  Against 0.2.15's prep forward on that layout (BF16 beta, decays
+# log-spaced per value head, 12 fresh processes per row, CUPTI span, cold L2, an A/A noise band; eager and in a CUDA
+# graph; with a final-state gradient, save_state True and False, and without states) no row is slower beyond the band
+# on GB300 or GB200: the forward takes 0.53-0.71 times 0.2.15's time, the forward and backward 0.81-0.94 times, the
+# checkpointed step in a CUDA graph 0.75-0.80 times, and the eager checkpointed step with a final-state gradient on a
+# kept state is within noise (GB300 +117.0 us [+49.4, +184.7], and on three more nodes +36.6 us [-7.1, +80.3], +72.9
+# us [+35.2, +110.5] and +123.3 us [+15.0, +231.7]; GB200 +14.2 us [-12.9, +41.2] and on a second node +12.2 us [-27.7,
+# +52.2]), above 0.2.15's median on every GB300 run.  That row's gap depends on the node: 0.2.15's split forward there
+# took +125 to +301 us more than the prep forward on the GB300 nodes timed and +131 to +171 us on GB200 (CUPTI span),
+# and 0.2.16 cuts about 110 us of it.
+# ``{("sm_103a", 152, 8, 24), ("sm_100a", 152, 8, 24)}`` restores 0.2.15's routes there.
+FWD_SPLIT_A_BF16_BETA_KEEP: frozenset[tuple[str, int, int, int]] = frozenset()
 # M-share (:data:`M_SHARE_ARCHS`) in the backward of a call with BF16 beta (on the split forward on wy_a's A, the only
 # forward that keeps M-share's maps for one) whose final state receives a gradient on a kept state (``save_state``:
 # the backward rebuilds nothing): ``False`` leaves the maps the forward kept unread where the call's table plans
@@ -4186,6 +4193,26 @@ FWD_SPLIT_A_BF16_BETA_KEEP: frozenset[tuple[str, int, int, int]] = frozenset(
 # packs); under ``save_state=False`` and without states it was faster, and those calls keep M-share, as does a call
 # whose final state receives no gradient.  FP32-beta calls keep M-share as planned.
 FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE = False
+# The flags of the segment state of the split forward on wy_a's A and of its state rebuild (:func:`_split_flags`):
+# the stitch reads the flag of every first and middle piece of a split sequence (1: the segment holds a map, 0: an
+# end state), ``fwd_summary_a`` sets the flag of each middle piece it summarizes to 1, and no launch writes another
+# flag or another value.  So a flag buffer of one layout (one :class:`ForwardSplit` of the host table cache) and
+# value-head count, zeroed once when it is made, holds every flag the stitch reads on each of that layout's calls: the
+# calls skip the fill of the first pieces' flags (``index_fill_``) that the buffer pooled for every layout needs, one
+# aten launch and its host work per forward and per state rebuild, and a forward plan also keeps the view of the B
+# halves of the pooled segment state (the copy of wave 1's end states writes through it) instead of making it per call.
+# The first call of a layout on a stream makes the buffer (``torch.zeros``, one aten launch), so the saving is for a
+# layout that repeats.  The bits do not change.  A CUDA graph capture, a call on fresh workspaces (``host_cache`` off)
+# and a split built for its call (not cached: ``ready`` ``None``) take the pooled buffer and the fill.  ``False``:
+# every call takes the pooled buffer, the fill and a view per call (0.2.15).
+SPLIT_A_FLAGS = True
+# (device, caller stream, id of the split, HV) -> (weakref to the split, its zeroed flag buffer) of
+# :func:`_split_flags`, for the ``_HOST_TABLES_LIMIT`` most recently used keys (the weakref holds no strong reference
+# to the split so evicting or dropping the table frees it, and its callback drops the entry when the split is collected
+# so the id never aliases a new split); changed and read under ``_SPLIT_FLAGS_LOCK`` (reentrant: a collection during an
+# eviction can run the callback on the same thread)
+_SPLIT_FLAGS: dict = {}
+_SPLIT_FLAGS_LOCK = threading.RLock()
 # the stages of the split forward on wy_a's A, and of the split forward on the WY stage's w / u
 FWD_SPLIT_A_STAGES = ("wy_a", "fwd_ho_a", "fwd_summary_a", "stitch")
 FWD_SPLIT_W_STAGES = ("wy_a", "wy_tc2", "fwd_fused", "fwd_summary", "stitch")
@@ -4424,6 +4451,62 @@ def split_a_m_share(
     if FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE or beta_dtype != torch.bfloat16:
         return True
     return not (final_state_grad and save_state)
+
+
+def _split_flags(
+    split: ForwardSplit, num_v_heads: int, device_index: int, workspaces: Workspaces
+) -> torch.Tensor | None:
+    """The flag buffer ``[num_segments, HV]`` (int32) of ``split``'s layout at ``num_v_heads`` value heads on the
+    current stream of CUDA device ``device_index`` (:data:`SPLIT_A_FLAGS`), made by ``torch.zeros`` on that stream at
+    its first use, so every launch that reads or writes it on that stream runs after its zeros; ``None`` where the call
+    takes the pooled buffer and fills its first pieces' flags: the switch off, ``workspaces`` other than the pooled ones
+    (a CUDA graph capture, ``host_cache`` off), or a split built for its call (``ready`` ``None``: not of the host table
+    cache, so a buffer of its own would be zeroed on each call and kept past it)."""
+    if not SPLIT_A_FLAGS or workspaces is not _POOLED or split.ready is None:
+        return None
+    key = (_stream_key(device_index), id(split), int(num_v_heads))
+    with _SPLIT_FLAGS_LOCK:
+        table = _SPLIT_FLAGS
+        found = table.pop(key, None)
+        if found is not None and found[0]() is split:
+            table[key] = found
+            return found[1]
+    flags = torch.zeros((split.num_segments, int(num_v_heads)), dtype=torch.int32,
+                        device=torch.device("cuda", device_index))  # fmt: skip
+    with _SPLIT_FLAGS_LOCK:
+        table = _SPLIT_FLAGS
+        found = table.pop(key, None)
+        if found is not None and found[0]() is split:
+            table[key] = found
+            return found[1]
+
+        def _evict(ref, *, _key=key, _table=table) -> None:
+            with _SPLIT_FLAGS_LOCK:
+                cur = _table.get(_key)
+                if cur is not None and cur[0] is ref:
+                    del _table[_key]
+
+        ref = weakref.ref(split, _evict)
+        if key not in table and len(table) >= _HOST_TABLES_LIMIT:
+            del table[next(iter(table))]
+        table[key] = (ref, flags)
+    return flags
+
+
+# (device, caller stream) -> the fork and the join event of the state rebuild's side stream (:func:`_fork_events`)
+_FORK_EVENTS: dict = {}
+
+
+def _fork_events(device_index: int, main) -> tuple[torch.cuda.Event, torch.cuda.Event]:
+    """The fork and the join event of the side stream forked from the caller's stream ``main`` by the state rebuild of
+    the split forward on wy_a's A (:func:`_rebuild_state_on_route`), made once per (device, caller stream) and recorded
+    again by each rebuild right before its wait, as a recorded plan's (:class:`_ForwardPlan`): a wait reads the event's
+    latest record."""
+    key = (device_index, main.cuda_stream)
+    found = _FORK_EVENTS.get(key)
+    if found is None:
+        found = _FORK_EVENTS[key] = (torch.cuda.Event(), torch.cuda.Event())
+    return found
 
 
 def _forward_split(q, k, v, g32, beta, *, meta, arch, scale, initial_state, output_final_state, normalize_qk, options,
@@ -4737,8 +4820,14 @@ def _forward_split_a(q, k, v, g32, beta, *, meta, arch, scale, initial_state, ou
         if m_share
         else workspaces.take(table, "f_seg_state", seg_shape, f32, device)
     )
-    seg_flag = workspaces.take(
-        table, "f_seg_flag", (split.num_segments, hv), torch.int32, device
+    # the layout's flags, zeroed once (SPLIT_A_FLAGS), else the pooled buffer, whose first pieces' flags each call fills
+    flags = _split_flags(split, hv, index, workspaces)
+    seg_flag = (
+        flags
+        if flags is not None
+        else workspaces.take(
+            table, "f_seg_flag", (split.num_segments, hv), torch.int32, device
+        )
     )
     seg_start = workspaces.take(
         table, "f_seg_start", (split.num_segments, hv, HEAD_DIM, HEAD_DIM), f32, device
@@ -4803,7 +4892,7 @@ def _forward_split_a(q, k, v, g32, beta, *, meta, arch, scale, initial_state, ou
     if beta_bf16:
         ex.call(torch.Tensor.copy_, beta32, beta)
     ex.fire(front)
-    if split.num_first:
+    if split.num_first and flags is None:
         # the first pieces' segments hold their end states (flag 0: a state, not a map) for the stitch
         ex.call(torch.Tensor.index_fill_, seg_flag, 0, split.first_index, 0)
     if summary is None or wave1 is None or split.one_stream:
@@ -4824,8 +4913,13 @@ def _forward_split_a(q, k, v, g32, beta, *, meta, arch, scale, initial_state, ou
             if split.first_seq is None
             else ex.call(torch.Tensor.index_select, first_final, 0, split.first_seq)
         )
-        # the B halves of the segment state (seg_state[:, :, :, :HEAD_DIM])
-        b_half = ex.call(torch.Tensor.narrow, seg_state, 3, 0, HEAD_DIM)
+        # the B halves of the segment state (seg_state[:, :, :, :HEAD_DIM]): with the layout's flags, a view of the
+        # pooled segment state made here, which a forward plan keeps as a constant (no view per replayed call)
+        b_half = (
+            seg_state.narrow(3, 0, HEAD_DIM)
+            if flags is not None and not m_share
+            else ex.call(torch.Tensor.narrow, seg_state, 3, 0, HEAD_DIM)
+        )
         ex.call(torch.Tensor.index_copy_, b_half, 0, split.first_index, ends)
     ex.fire(stitch)
     ex.fire(wave2)
@@ -5564,8 +5658,9 @@ class _ForwardPlan:
     """One recorded forward (:class:`_FwdRecorder`): its steps, the number of its slots, the stream it runs on (the
     caller's, ``main``, and its side stream), the layout's ``ChunkMeta``, the module globals, pool tables and cached
     walks it was recorded with, the entries of its result (:data:`_FWD_OUTPUTS`, each ``(name, 0, slot)``, ``(name, 1,
-    (shape, dtype, device))`` for a placeholder made again per call, or ``(name, 2, value)``) and the backward's plan
-    key of its calls (``None`` without a kept tape; :func:`_function_forward` decides per call whether it applies).
+    placeholder)`` for a placeholder that the recording made, the same storage-free view on every call, or ``(name, 2,
+    value)``) and the backward's plan key of its calls (``None`` without a kept tape; :func:`_function_forward` decides
+    per call whether it applies).
     ``ops`` is ``None`` for a key whose forward cannot be planned: its calls run the general path without
     recording."""
 
@@ -5635,6 +5730,13 @@ class _FwdRecorder(_SlotRecorder):
         super()._constants(out)
         for _key, entry in self.uses:
             out.add(entry[0].untyped_storage().data_ptr())
+        # the layouts' zeroed flag buffers of the stream (:func:`_split_flags`): the plan keeps the one it reads.  A
+        # snapshot under the cache's lock: another thread's call may change the cache meanwhile
+        with _SPLIT_FLAGS_LOCK:
+            entries = tuple(_SPLIT_FLAGS.items())
+        for key, (ref, flags) in entries:
+            if key[0] == self.stream and ref() is not None:
+                out.add(flags.untyped_storage().data_ptr())
 
     def carve(self, device, pieces):
         views = _carve(device, pieces)
@@ -5701,7 +5803,7 @@ class _FwdRecorder(_SlotRecorder):
 
     def placeholder(self, shape, dtype, device):
         t = cake_plan.placeholder(shape, dtype, device)
-        self.placeholders[id(t)] = (t, (tuple(shape), dtype, device))
+        self.placeholders[id(t)] = t
         return t
 
     def fork(self, index):
@@ -5779,10 +5881,10 @@ class _FwdRecorder(_SlotRecorder):
             if i is not None:
                 outputs.append((name, 0, i))
                 continue
-            found = self.placeholders.get(id(value))
-            if found is None or found[0] is not value:
+            if self.placeholders.get(id(value)) is not value:
                 return None  # an entry that is neither a slot nor a placeholder of the call
-            outputs.append((name, 1, found[1]))
+            # the placeholder itself: a view of one element per (device, dtype) that the plan returns on every call
+            outputs.append((name, 1, value))
         main, side = self.streams or (None, None)
         return _ForwardPlan(tuple(self.ops), len(self.slots), self.stream, main, side, self.meta, _fwd_plan_globals(),
                             self._tables(), tuple(self.uses), len(self.events), tuple(outputs),
@@ -5848,14 +5950,10 @@ def _replay_forward(plan: _ForwardPlan, inputs) -> dict[str, Any]:
     finally:
         if caller is not None and caller != plan.stream[0]:
             torch.cuda.set_device(caller)
-    result: dict[str, Any] = {}
-    for name, kind, value in plan.outputs:
-        if kind == 0:
-            value = slots[value]
-        elif kind == 1:
-            value = cake_plan.placeholder(*value)
-        result[name] = value
-    return result
+    # a slot, or the placeholder or value the plan holds
+    return {
+        name: slots[value] if kind == 0 else value for name, kind, value in plan.outputs
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -6091,8 +6189,15 @@ def _rebuild_state_on_route(forward, qn, kn, v, v_rows, g_cs, beta32, A, initial
         f32,
         device,
     )
-    seg_flag = workspaces.take(
-        table, "f_seg_flag", (split.num_segments, hv), torch.int32, device
+    a_form = _fwd_split_a(arch, split.length)
+    # on wy_a's A the layout's flags, zeroed once (SPLIT_A_FLAGS), else the pooled buffer (filled below on A)
+    flags = _split_flags(split, hv, index, workspaces) if a_form else None
+    seg_flag = (
+        flags
+        if flags is not None
+        else workspaces.take(
+            table, "f_seg_flag", (split.num_segments, hv), torch.int32, device
+        )
     )
     seg_start = workspaces.take(
         table, "f_seg_start", (split.num_segments, hv, HEAD_DIM, HEAD_DIM), f32, device
@@ -6104,15 +6209,30 @@ def _rebuild_state_on_route(forward, qn, kn, v, v_rows, g_cs, beta32, A, initial
                 if launch is not None:
                     launch()
             return
-        main, side = _DIRECT.fork(index)
+        if flags is None:
+            main, side = _DIRECT.fork(index)
+            try:
+                with _DIRECT.on(side):
+                    summary()
+                wave1()
+            finally:
+                _DIRECT.join(main, side)  # the join
+            return
+        # with the layout's flags: the fork and the join on the stream's two events, recorded again per rebuild
+        main = torch.cuda.current_stream(index)
+        side = _side_stream(index, main)
+        fork, join = _fork_events(index, main)
+        fork.record(main)
+        side.wait_event(fork)
         try:
-            with _DIRECT.on(side):
+            with torch.cuda.stream(side):
                 summary()
             wave1()
         finally:
-            _DIRECT.join(main, side)  # the join
+            join.record(side)
+            main.wait_event(join)  # the join
 
-    if _fwd_split_a(arch, split.length):
+    if a_form:
         word = sum(FWD_A_TAPE[name] for name in level if name in FWD_A_TAPE)
         first_final = workspaces.take(
             table, "f_first_final", (meta.num_seqs, hv, HEAD_DIM, HEAD_DIM), f32, device
@@ -6128,7 +6248,7 @@ def _rebuild_state_on_route(forward, qn, kn, v, v_rows, g_cs, beta32, A, initial
                     seg_flag, meta.chunk_start, meta.chunk_len, split.seg_chunk_start, split.middle, split.slot,
                     num_heads, hv, *_SUMMARY_LAYOUT)  # fmt: skip
 
-        if split.num_first:
+        if split.num_first and flags is None:
             seg_flag.index_fill_(0, split.first_index, 0)
         first_wave(
             summary_a if split.num_middle else None,
@@ -7619,11 +7739,11 @@ def _function_forward(ctx, q, k, v, g, beta, scale, initial_state, output_final_
                                  output_final_state=output_final_state, normalize_qk=use_qk_l2norm_in_kernel,
                                  options=options, tape=tape, ex=_DIRECT if recorder is None else recorder)  # fmt: skip
     # the saved list keeps its arity whatever the tape level keeps (a metadata-equal placeholder stands for the rest
-    # of the state, :func:`cake_plan.placeholder`); the backward reads the kept names from the plan, never a
-    # placeholder
+    # of the state, :func:`cake_plan.placeholder`; the forward's own where it made one); the backward reads the kept
+    # names from the plan, never a placeholder
     state_tensors = tuple(
         fwd[name]
-        if name in kept
+        if name in kept or _is_placeholder(fwd[name])
         else cake_plan.placeholder(fwd[name].shape, fwd[name].dtype, fwd[name].device)
         for name in cake_plan.STATE_NAMES
     )
