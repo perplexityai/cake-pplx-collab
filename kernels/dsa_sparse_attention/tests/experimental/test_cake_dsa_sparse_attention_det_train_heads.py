@@ -634,7 +634,7 @@ def test_prepared_plan_takes_one_pass_above_64_heads(monkeypatch, arch):
 
     monkeypatch.setattr(cake_jit, "record", record)
     # the policy's passes on this short row: the short-row rule off
-    monkeypatch.setattr(cake_backend, "DET_ONE_PASS_ARCHES", ())
+    monkeypatch.setattr(cake_backend, "ONE_PASS_ARCHES", ())
     _Host(monkeypatch, arch)
     unswap = {v: k for k, v in HEAD_COUNT_STAGES.items() if k != "fwd"}
     for heads, forced, want in (

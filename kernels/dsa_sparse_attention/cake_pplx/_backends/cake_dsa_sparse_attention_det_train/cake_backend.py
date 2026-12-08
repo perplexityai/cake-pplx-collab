@@ -322,15 +322,23 @@ def _check_key_passes(key_passes: Optional[int], num_kv: int) -> None:
 # S = 131,072; three passes) 6-12 %, GB300 (T = 2,048 with S = 65,536 / 131,072 and T = 1,024 with S = 163,840; two /
 # three / four passes) 5-19 %, VR200 (T = 1,024 to 2,176 with S = 131,072 to 1,048,320; two passes) 5-10 %.  One pass
 # also needs no pass scratch.
-# A short 64-head backward plans one pass too: on sm_100a and sm_103a (:data:`DET_ONE_PASS_ARCHES`) a row of at most
-# :data:`DET_ONE_PASS_PAIR_SLOTS` pair slots (``T * topk``; 256 tokens at top-k 2048, 4,096 at top-k 128) takes one
-# pass where the record's rule plans two to four.  On such a row the passes' compaction and per-pass launches cost more
-# than the L2 locality of the int32 accumulator rows gains.  Forced one pass against the rule's passes on B200 and
-# GB300 (backward and training step, acc and fresh; medians of same-round ratios) was faster or within the noise on
-# every row timed: 4-13 % faster at top-k 2048 (T = 128 / 256, S = 49,152 to 180,224) and 6-111 % at top-k 1024 to
-# 64 (T = 512 to 4,480, S = 65,536 to 163,840); the cells within the noise are short rows (B200 noise up to 58 %).  At
-# top-k 2048 and T = 512 the rule's passes were as fast or faster at S = 131,072 (one pass won at most 1.8 % at
-# S = 65,536), and from T = 1,024 up to 13 % faster.  sm_107a keeps the record's rule.
+# A short 64-head backward plans one pass too: on sm_100a and sm_103a (:data:`ONE_PASS_ARCHES`) a row of at most
+# :func:`one_pass_pair_slots` pair slots (``T * topk``) takes one pass where the record's rule plans two to four:
+# :data:`ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to :data:`ONE_PASS_WIDE_TOPK` (2,048 tokens at top-k 1024, 4,096
+# at top-k 512, every row of one token chunk at top-k 256 and below), else :data:`ONE_PASS_PAIR_SLOTS` (256 tokens
+# at top-k 2048).  On such a row the passes' compaction and per-pass launches cost more than the L2 locality of the
+# int32 accumulator rows gains.  Forced one pass against the rule's passes on B200 and GB300 (backward and training
+# step, acc and fresh; medians of same-round ratios) was faster or within the noise on every row timed up to 2 ** 19
+# pair slots (0.14.1): 4-13 % faster at top-k 2048 (T = 128 / 256, S = 49,152 to 180,224) and 6-111 % at top-k 1024
+# to 64 (T = 512 to 4,480, S = 65,536 to 163,840); the cells within the noise are short rows (B200 noise up to 58 %).
+# Above 2 ** 19 and up to 2 ** 21 pair slots at top-k 1024 to 128 (0.14.2), forced one pass was faster on every one of
+# 30 rows timed (T = 768 to 4,480, S = 65,536 to 180,224): GB300 6-109 %, B200 4-109 % (three B200 cells within a span
+# noise of 17-64 % were faster beyond the noise by the summed GPU time of the kernels).  0.14.2 against 0.14.1
+# (backward, training step and recompute, acc and fresh) was faster or within the noise in every cell of 15 rows from
+# 537,600 to 2 ** 21 pair slots (top-k 1024 to 120, T = 576 to 4,480, S = 45,512 to 182,044).  No row was timed at
+# top-k 118 to 127 (but 120) or at S = 45,512 to 65,535 at top-k 128 to 768.  At top-k 2048 and T = 512 the rule's
+# passes were as fast or faster at S = 131,072 (one pass won at most 1.8 % at S = 65,536), and from T = 1,024 up to
+# 13 % faster.  sm_107a keeps the record's rule.
 # one FP32 dQ / dQ_rope partial row (147,456 B)
 DQ_PARTIAL_BYTES_PER_TOKEN = NUM_HEADS * D_QK * 4
 # The NoPE program carries no rope part: one FP32 dQ partial row is 64 x 512 x 4 B (131,072 B); its record states the
@@ -353,9 +361,21 @@ KEY_PASS_RULE_FIELDS = (
 )
 _R1_RULE: dict[str, int] = dict.fromkeys(KEY_PASS_RULE_FIELDS, 0)
 # The short-row rule of the RoPE program's 64-head backward (see the comment above): one pass for at most this many
-# pair slots (T * topk), on these architectures.
-DET_ONE_PASS_PAIR_SLOTS = 1 << 19
-DET_ONE_PASS_ARCHES = ("sm_100a", "sm_103a")
+# pair slots (T * topk), on these architectures; at top-k up to ONE_PASS_WIDE_TOPK the limit is
+# ONE_PASS_WIDE_PAIR_SLOTS (:func:`one_pass_pair_slots`).
+ONE_PASS_PAIR_SLOTS = 1 << 19
+ONE_PASS_WIDE_PAIR_SLOTS = 1 << 21
+ONE_PASS_WIDE_TOPK = 1024
+ONE_PASS_ARCHES = ("sm_100a", "sm_103a")
+
+
+def one_pass_pair_slots(topk: int) -> int:
+    """The short-row rule's limit on ``T * topk`` at ``topk``: :data:`ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to
+    :data:`ONE_PASS_WIDE_TOPK`, else :data:`ONE_PASS_PAIR_SLOTS` (see the comment above
+    :class:`KeyPassPolicy`)."""
+    if int(topk) <= ONE_PASS_WIDE_TOPK:
+        return ONE_PASS_WIDE_PAIR_SLOTS
+    return ONE_PASS_PAIR_SLOTS
 
 
 @dataclass(frozen=True)
@@ -490,8 +510,9 @@ def plan_key_passes(
     ``HEAD_WINDOW_ITEMS`` above 64 heads) takes one pass (see the comment above :class:`KeyPassPolicy`), and
     the record's policy (:meth:`KeyPassPolicy.passes`) decides for a row whose pass scratch fits one token chunk
     (``T`` within :meth:`KeyPassPolicy.token_chunk`); a longer row, or a record without a policy, takes one pass.  On
-    :data:`DET_ONE_PASS_ARCHES` a RoPE-program row of at most :data:`DET_ONE_PASS_PAIR_SLOTS` pair slots (``T * topk``)
-    takes one pass where the policy plans more (the short-row rule, see the comment above :class:`KeyPassPolicy`)."""
+    :data:`ONE_PASS_ARCHES` a RoPE-program row of at most :func:`one_pass_pair_slots` pair slots
+    (``T * topk``: 2 ** 21 at top-k up to 1,024, else 2 ** 19) takes one pass where the policy plans more (the
+    short-row rule, see the comment above :class:`KeyPassPolicy`)."""
     pass_stages = cake_jit.KEY_PASS_STAGES_OF[program]
     multi_pass = all(stage in stages for stage in pass_stages)
     if key_passes is not None:
@@ -515,8 +536,8 @@ def plan_key_passes(
     if (
         passes > 1
         and program == cake_jit.PROGRAM
-        and arch in DET_ONE_PASS_ARCHES
-        and int(num_queries) * int(topk) <= DET_ONE_PASS_PAIR_SLOTS
+        and arch in ONE_PASS_ARCHES
+        and int(num_queries) * int(topk) <= one_pass_pair_slots(topk)
     ):
         return 1
     return passes

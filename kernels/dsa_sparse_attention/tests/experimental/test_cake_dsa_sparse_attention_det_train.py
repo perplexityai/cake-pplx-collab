@@ -250,25 +250,33 @@ KEY_PASS_ROWS = {
     (2123, 67923): {"sm_100a": 2, "sm_103a": 2, "sm_107a": 1},
     (4096, 268757): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
 }
-# The short-row rule, keyed (T, S, topk): one pass at T = 256 (top-k 2048) and T = 4,096 (top-k 128) on sm_100a /
-# sm_103a where the record's rule plans two to four passes; sm_107a keeps the rule; one token more (2 ** 19 + topk
-# pair slots) keeps the rule everywhere.
+# The short-row rule, keyed (T, S, topk): one pass on sm_100a / sm_103a where the record's rule plans two to four
+# passes, at up to 2 ** 19 pair slots at top-k 2048 (T = 256) and up to 2 ** 21 at top-k 1024 and below (T = 2,048 at
+# top-k 1024, 4,096 at top-k 512, every one-chunk row at top-k 256 and 128); sm_107a keeps the rule; one token more
+# keeps the rule everywhere, and top-k 2048 keeps the 2 ** 19 limit (T = 1,024: 2 ** 21 pair slots, three passes).
 SHORT_ROWS = {
     (256, 65536, 2048): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 1},
     (256, 131072, 2048): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
     (256, 163840, 2048): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
     (257, 131072, 2048): {"sm_100a": 3, "sm_103a": 3, "sm_107a": 2},
+    (1024, 131072, 2048): {"sm_100a": 3, "sm_103a": 3, "sm_107a": 2},
+    (2048, 180224, 1024): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
+    (2049, 180224, 1024): {"sm_100a": 4, "sm_103a": 4, "sm_107a": 2},
+    (4096, 65536, 512): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 1},
+    (4097, 131072, 512): {"sm_100a": 3, "sm_103a": 3, "sm_107a": 2},
+    (4480, 180224, 256): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
     (4096, 65536, 128): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 1},
     (4096, 163840, 128): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
-    (4097, 163840, 128): {"sm_100a": 4, "sm_103a": 4, "sm_107a": 2},
+    (4097, 163840, 128): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
+    (4480, 163840, 128): {"sm_100a": 1, "sm_103a": 1, "sm_107a": 2},
 }
 
 
 def test_key_pass_policy_is_the_nondet_policy():
     """The record's ``key_pass_policy`` is the non-deterministic package's, and the pass count of every row whose
     pass scratch fits one token chunk is that package's but on a short row (the short-row rule: at most
-    ``DET_ONE_PASS_PAIR_SLOTS`` pair slots on ``DET_ONE_PASS_ARCHES``, one pass); a longer row takes one pass (every
-    pass runs all tokens in one launch here)."""
+    ``one_pass_pair_slots(topk)`` pair slots on ``ONE_PASS_ARCHES``, one pass); a longer row takes one pass
+    (every pass runs all tokens in one launch here)."""
     record = cake_jit.record(cake_jit.PROGRAM)
     det = cake_backend.KeyPassPolicy.from_record(record)
     nondet_record = nondet_jit.record(nondet_jit.PROGRAM)
@@ -292,8 +300,8 @@ def test_key_pass_policy_is_the_nondet_policy():
                 nondet_record, nd_stages, T, S, 2048, arch=arch
             )
             short = (
-                arch in cake_backend.DET_ONE_PASS_ARCHES
-                and T * 2048 <= cake_backend.DET_ONE_PASS_PAIR_SLOTS
+                arch in cake_backend.ONE_PASS_ARCHES
+                and T * 2048 <= cake_backend.ONE_PASS_PAIR_SLOTS
             )
             assert got == (want if chunk >= T and not short else 1), (
                 arch,
@@ -327,8 +335,13 @@ def test_key_pass_policy_is_the_nondet_policy():
                 record, stages, T, S, topk, 3, arch=arch
             )
             assert forced == 3, (arch, T, S, topk, forced)
-    assert cake_backend.DET_ONE_PASS_PAIR_SLOTS == 256 * 2048
-    assert cake_backend.DET_ONE_PASS_ARCHES == ("sm_100a", "sm_103a")
+    assert cake_backend.ONE_PASS_PAIR_SLOTS == 256 * 2048
+    assert cake_backend.ONE_PASS_WIDE_PAIR_SLOTS == 2048 * 1024
+    assert cake_backend.ONE_PASS_WIDE_TOPK == 1024
+    limits = {64: 1 << 21, 1024: 1 << 21, 1025: 1 << 19, 2048: 1 << 19}
+    for topk, want in limits.items():
+        assert cake_backend.one_pass_pair_slots(topk) == want, topk
+    assert cake_backend.ONE_PASS_ARCHES == ("sm_100a", "sm_103a")
     with pytest.raises(NotImplementedError):
         cake_backend.plan_key_passes(record, cake_jit.STAGES, 64, 4096, 2048, 2)
     with pytest.raises(ValueError):
