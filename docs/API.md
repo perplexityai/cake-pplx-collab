@@ -2268,6 +2268,19 @@ Other public names:
 - `CakeSiTUGLUDetFunction`: the autograd class, `apply(gate_up_or_gate, up, beta, lb)`.
 - `is_cake_situ_glu_det_train_supported(device)`.
 
+### `cake_pplx.cake_situ_glu_mlp_det_train`
+
+Deterministic fused dense GEMM + SiTU-GLU training steps. Round 1 ships `cake_situ_glu_mlp_det_train_down_dgrad`, computing `dh = BF16(grad_y @ w_down)` and the SiTU-GLU backward `(d_gate, d_up)` (plus optional `h` and `dh_out`) in one persistent 2-CTA launch (whole tiles only, ascending K order in one FP32 accumulator, no split-K/stream-K/atomics, no workspace). `sm_100a` and `sm_103a` load `gate`/`up` through registers (`dynamic_smem_bytes = 230528`); `sm_107a` stages `gate`/`up` through TMA into oversized shared memory (`dynamic_smem_bytes = 296960`). Source: [`kernels/situ_glu/cake_pplx/cake_situ_glu_mlp_det_train.py`](../kernels/situ_glu/cake_pplx/cake_situ_glu_mlp_det_train.py).
+
+| Name | Signature | Inputs | Returns / notes |
+|---|---|---|---|
+| `cake_situ_glu_mlp_det_train_down_dgrad` | `(grad_y, w_down, gate_up_or_gate, up=None, *, beta=4.0, lb=25.0, store_h=False, out=None, grad_gate_up_or_gate=None, grad_up=None, dh_out=None, enable_pdl=None)` | `grad_y` BF16 `[T, H]` (`H` multiple of 8, `<= 8192`); `w_down` BF16 `[H, I]` (`I` multiple of 256, conforming row-major layout, never copied); `gate_up` `[T, 2I]` or `gate`/`up` `[T, I]`; optional non-overlapping output buffers `out`, `grad_gate_up_or_gate`, `grad_up`, `dh_out`; run-time `enable_pdl` | Returns `(h, d_gate_up_or_gate, d_up)` where `h` is `None` unless `store_h=True` or `out` is given, and `d_up` is `None` for merged inputs. `d_gate`/`d_up` match `cake_situ_glu_det_train_backward(dh_out, ...)` bit for bit and `h` matches `cake_situ_glu_det_train_forward(...)` bit for bit. Not autograd. `T == 0` returns empty tensors without a launch. |
+
+Other public names:
+
+- `ARCHES`, `SUPPORTED_COMPUTE_CAPABILITIES`, `WIDTH_MULTIPLE` (256).
+- `is_cake_situ_glu_mlp_det_train_supported(device)`.
+
 **Options and environment.** `beta`, `lb` and the optional output buffers are the only keywords. The facade reads no environment variable.
 
 **Cross-family.** None. The merged `[R, 2I]` form takes the output of a gate/up projection as is, and `h` is the down projection's input.
