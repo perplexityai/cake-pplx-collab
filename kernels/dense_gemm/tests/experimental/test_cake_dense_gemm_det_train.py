@@ -26912,6 +26912,7 @@ def test_0328_keys_plan_the_screened_program(part, monkeypatch):
     form, the stream-K fields, the raster group and the promoted chunk, without a rule, knob, swap or wave fallback.
     With the tables of version 0.3.27 (``_tables_0327``) it reads the same key and plans ``A0_PLANS_0328``.  The rows of
     the batched (MLA) keys also plan the program of the version at 64 and 128 heads, without a fallback."""
+    _tables_0333(monkeypatch)
     arch, sm_count = part
     planned = 0
     for (row_part, key), rows in ROWS_0328.items():
@@ -27864,6 +27865,7 @@ def test_0329_exact_keys_only(monkeypatch):
     sm_103a and sm_107a): the rule differs from the rule with the tables of version 0.3.28 (``_tables_0328``) exactly at
     the keys of the version on their part, and there it is the generated rule (the same types at every level).  Every
     key of the version is reached."""
+    _tables_0333(monkeypatch)
     tails = sorted({key[1:] for keys in NEW_KEYS_0329.values() for key in keys})
     parts = (*PARTS_0329_SWEEP, *((arch, None) for arch in ("sm_100a", "sm_103a", "sm_107a")))
     cells = []
@@ -27986,6 +27988,7 @@ def test_routing_0329_changes_exactly_the_new_keys(monkeypatch):
     swapped form (transposed store, unbatched) ``_single_wgrad_swap`` is false and the generic call keeps its direct
     plan of version 0.3.28; at every other key of a projection's weight gradient the generic call reads the same key
     and changes with the entry.  The count of the changed cells is printed."""
+    _tables_0333(monkeypatch)
     rows = {}
     near = (16172, 16231, 16384, 32736, 32768)
     for measured in (*ROWS_0329.values(), *ROWS_0328.values()):
@@ -28616,6 +28619,7 @@ def test_routing_0330_changes_exactly_the_new_keys(monkeypatch):
     changes at its rows.  At a key of the swapped form (transposed store, unbatched) ``_single_wgrad_swap`` is false and
     the generic call keeps its direct plan of version 0.3.29; at every other key of a projection's weight gradient the
     generic call reads the same key and changes with the entry.  The count of the changed cells is printed."""
+    _tables_0333(monkeypatch)
     rows = {}
     near = (16172, 16231, 16384, 32736, 32768)
     for measured in (*ROWS_0330.values(), *ROWS_0329.values(), *ROWS_0328.values()):
@@ -29093,6 +29097,7 @@ def test_0333_fp32_forward_rule_plans(monkeypatch):
     plan there.  At every other point both plans are the plans with the tables of version 0.3.32 (the same key, the
     same plan), and the plan with the fallback names a program this checkout registers for the architecture.  Every
     key of the version is reached."""
+    _tables_0333(monkeypatch)
     # fmt: off
     PARTS_0333 = {("sm_100a", 148): 132644864, ("sm_103a", 152): 135528448}
     NEW_KEYS_0333 = {
@@ -29802,6 +29807,7 @@ def _tables_0332(m):
     """Put the tables of version 0.3.32 back (``m``: a monkeypatch context; applying it again in a nested context
     changes nothing): in each part of ``NEW_KEYS_0333`` the rule of version 0.3.32 at a key version 0.3.33 changes
     (``PRIOR_0333``) and no other key of that version, and no part of ``NEW_PARTS_0333``."""
+    _tables_0333(m)
     for part, keys in NEW_KEYS_0333.items():
         if part in NEW_PARTS_0333:
             m.delitem(cake_backend.ROW_RULES_BY_SM, part, raising=False)
@@ -29814,3 +29820,73 @@ def _tables_0332(m):
                 m.delitem(table, key, raising=False)
             elif key in table:
                 m.setitem(table, key, PRIOR_0333[(part, key)])
+
+
+# Version 0.3.34 chain pin and rule tests (128 -> 12288 BF16 forward at T=16380 on GB300 sm_103a 152 SMs).
+# fmt: off
+NEW_KEYS_0334 = {('sm_103a', 152): {('sm_103a', False, False, False, False, False, 12288, 128, 16380): {'b_swz': 128, 'batch_group': 0, 'block_n': 256, 'cgrp': True, 'cta1': False, 'cta_rows': 256, 'epi': 'tma', 'f32_v8': False, 'form': '', 'hints': ('none', 'none'), 'htail': True, 'lw': False, 'mg': False, 'ovl': True, 'ovr': False, 'park': False, 'pd': 0, 'pf': 0, 'pro': 7, 'quad_store': False, 'sh': 0, 'sk_first': False, 'sk_slab': 0, 'sk_sync': False, 'slots': 1, 'store_ef': False, 'store_hint': 'none', 'stt': False, 'sw': 0}}}
+PRIOR_0334 = {(('sm_103a', 152), ('sm_103a', False, False, False, False, False, 12288, 128, 16380)): {'b_swz': 128, 'batch_group': 0, 'block_n': 256, 'cgrp': False, 'cta1': False, 'cta_rows': 128, 'epi': 'reg', 'f32_v8': False, 'form': '', 'hints': ('none', 'none'), 'htail': False, 'lw': False, 'mg': False, 'ovl': False, 'ovr': False, 'park': False, 'pd': 0, 'pf': 0, 'pro': 7, 'quad_store': True, 'sh': 0, 'sk_first': False, 'sk_slab': 0, 'sk_sync': False, 'store_ef': False, 'store_hint': 'none', 'stt': False, 'sw': 0}}
+NEW_PARTS_0334 = ()
+# fmt: on
+
+
+def _tables_0333(m):
+    """Restore version 0.3.33 part rules from version 0.3.34."""
+    for part, keys in NEW_KEYS_0334.items():
+        if part in NEW_PARTS_0334:
+            m.delitem(cake_backend.ROW_RULES_BY_SM, part, raising=False)
+            continue
+        table = cake_backend.ROW_RULES_BY_SM.get(part)
+        if table is None:
+            continue
+        for key in keys:
+            if (part, key) not in PRIOR_0334:
+                m.delitem(table, key, raising=False)
+            elif key in table:
+                m.setitem(table, key, PRIOR_0334[(part, key)])
+
+
+def test_0334_pra2_gb300_rule_plans():
+    """Verify 0.3.34 GB300 rule plans the overlapped TMA-store program without fallback."""
+    part = ("sm_103a", 152)
+    rules = cake_backend.ROW_RULES_BY_SM[part]
+    assert len(NEW_KEYS_0334[part]) == 1
+    for key, want_knobs in NEW_KEYS_0334[part].items():
+        assert key in rules, key
+        assert rules[key] == want_knobs, (key, rules[key], want_knobs)
+        N, K, T = key[6], key[7], key[8]
+        x = torch.empty((T, K), dtype=torch.bfloat16, device="meta")
+        w = torch.empty((N, K), dtype=torch.bfloat16, device="meta")
+        y = torch.empty((T, N), dtype=torch.bfloat16, device="meta")
+        plan, _, _, _ = cake_backend.cake_dense_gemm_det_train_projection_plan(
+            x, w.t(), y, sm_count=152, l2_bytes=135528448, arch="sm_103a"
+        )
+        assert plan.template == "dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7", plan
+        assert plan.epi == "tma" and plan.slots == 1 and not plan.knob_fallback and not plan.rule_fallback, plan
+
+
+def test_gpu_0334_pra2_gb300_forward():
+    """Verify 0.3.34 128 -> 12288 T=16380 forward repeats bitwise and matches FP64 on supported GPUs."""
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
+        )
+    props = torch.cuda.get_device_properties(0)
+    is_gb300_152 = (props.major, props.minor) == (10, 3) and props.multi_processor_count == 152
+    for key in NEW_KEYS_0334[("sm_103a", 152)]:
+        N, K, T = key[6], key[7], key[8]
+        torch.manual_seed(758)
+        x = torch.randn((T, K), device="cuda", dtype=torch.bfloat16) * 0.25
+        w = torch.randn((N, K), device="cuda", dtype=torch.bfloat16) * 0.25
+        y0 = cake_backend.cake_dense_gemm_det_train_projection_forward(x, w)
+        y1 = cake_backend.cake_dense_gemm_det_train_projection_forward(x, w)
+        torch.cuda.synchronize()
+        assert torch.equal(y0, y1), key
+        ref = (x[:256].double() @ w.double().T).to(torch.bfloat16)
+        assert float((y0[:256].float() - ref.float()).abs().max().item()) <= 0.125, key
+        if is_gb300_152:
+            y = torch.empty((T, N), device="cuda", dtype=torch.bfloat16)
+            plan, _, _, _ = cake_backend.cake_dense_gemm_det_train_projection_plan(
+                x, w.t(), y, sm_count=props.multi_processor_count, l2_bytes=props.L2_cache_size, arch="sm_103a"
+            )
+            assert plan.template == "dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7" and not plan.knob_fallback, plan

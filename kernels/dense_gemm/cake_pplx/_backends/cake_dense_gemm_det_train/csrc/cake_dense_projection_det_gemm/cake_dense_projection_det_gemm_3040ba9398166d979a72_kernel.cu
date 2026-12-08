@@ -906,7 +906,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                     int lane_addr = taddr + (unsigned int)(epi_warp * 32 << 16) + 0 * 512 + (unsigned int)(row_half * 256) + (unsigned int)tmem_col0;
                     mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                     asm volatile("tcgen05.fence::after_thread_sync;");
-                    float _tmem_load_0[128];
+                    alignas(8) float _tmem_load_0[128];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x64.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32, %33, %34, %35, %36, %37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, %48, %49, %50, %51, %52, %53, %54, %55, %56, %57, %58, %59, %60, %61, %62, %63}, [%64];"
@@ -928,7 +928,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                     epi_chunk_stage += 1;
                     if (epi_chunk_stage == 2) { epi_chunk_stage = 0; }
                     if (part_4 == 0) {
-                        unsigned int _tmem_load_0_bf16[64];
+                        alignas(8) unsigned int _tmem_load_0_bf16[64];
                         #pragma unroll
                         for (int _lp = 0; _lp < 64; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_0[_lp*2 + 0], _tmem_load_0[_lp*2+1 + 0]));
@@ -986,7 +986,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                             }
                         }
                     }
-                    float _tmem_load_1[128];
+                    alignas(8) float _tmem_load_1[128];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x64.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32, %33, %34, %35, %36, %37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, %48, %49, %50, %51, %52, %53, %54, %55, %56, %57, %58, %59, %60, %61, %62, %63}, [%64];"
@@ -1008,7 +1008,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                     epi_chunk_stage += 1;
                     if (epi_chunk_stage == 2) { epi_chunk_stage = 0; }
                     if (part_4 == 0) {
-                        unsigned int tmem_load_0_bf16[64];
+                        alignas(8) unsigned int tmem_load_0_bf16[64];
                         #pragma unroll
                         for (int _lp = 0; _lp < 64; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_1[_lp*2 + 0], _tmem_load_1[_lp*2+1 + 0]));
@@ -1096,7 +1096,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                                 if (nvalid_2 >= 128) {
                                     #pragma unroll
                                     for (int j_3 = 0; j_3 < 32; j_3++) {
-                                        float vec_load[4];
+                                        alignas(8) float vec_load[4];
                                         {
                                             float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_2 + (unsigned long long)(j_3 * 128)) + 0);
                                             vec_load[0 + 0] = _v4.x;
@@ -1115,7 +1115,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                                         if (nvalid_2 > g_2 * 16) {
                                             #pragma unroll
                                             for (int q_4 = 0; q_4 < 4; q_4++) {
-                                                float vec_load_1[4];
+                                                alignas(8) float vec_load_1[4];
                                                 {
                                                     float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_2 + (unsigned long long)((g_2 * 4 + q_4) * 128)) + 0);
                                                     vec_load_1[0 + 0] = _v4.x;
@@ -1132,7 +1132,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                                     }
                                 }
                             }
-                            unsigned int tmem_load_0_bf16_1[64];
+                            alignas(8) unsigned int tmem_load_0_bf16_1[64];
                             #pragma unroll
                             for (int _lp = 0; _lp < 64; _lp++) {
                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_0[_lp*2 + 0], _tmem_load_0[_lp*2+1 + 0]));
@@ -1173,7 +1173,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                                 if (nvalid_0 >= 128) {
                                     #pragma unroll
                                     for (int j_5 = 0; j_5 < 32; j_5++) {
-                                        float vec_load_2[4];
+                                        alignas(8) float vec_load_2[4];
                                         {
                                             float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_3 + (unsigned long long)(j_5 * 128)) + 0);
                                             vec_load_2[0 + 0] = _v4.x;
@@ -1192,7 +1192,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                                         if (nvalid_0 > g_3 * 16) {
                                             #pragma unroll
                                             for (int q_6 = 0; q_6 < 4; q_6++) {
-                                                float vec_load_1_1[4];
+                                                alignas(8) float vec_load_1_1[4];
                                                 {
                                                     float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_3 + (unsigned long long)((g_3 * 4 + q_6) * 128)) + 0);
                                                     vec_load_1_1[0 + 0] = _v4.x;
@@ -1209,7 +1209,7 @@ kernel_cake_dense_projection_det_gemm_3040ba9398166d979a72(const __grid_constant
                                     }
                                 }
                             }
-                            unsigned int tmem_load_0_bf16_0[64];
+                            alignas(8) unsigned int tmem_load_0_bf16_0[64];
                             #pragma unroll
                             for (int _lp = 0; _lp < 64; _lp++) {
                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_0[_lp*2 + 0], _tmem_load_0[_lp*2+1 + 0]));

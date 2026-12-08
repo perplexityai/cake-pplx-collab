@@ -87,10 +87,10 @@ kernel_cake_dense_projection_det_gemm_5b4e87b523f799e09384(float* __restrict__ s
     unsigned long long e0 = (unsigned long long)(bid * 256 + tid) * 8ull;
     unsigned long long e1 = e0 + 4ull;
     int full = ((nn >= e0 + 8ull) ? 1 : 0);
-    float x[8];
-    float hi[8];
-    float mid[8];
-    float lo[8];
+    alignas(8) float x[8];
+    alignas(8) float hi[8];
+    alignas(8) float mid[8];
+    alignas(8) float lo[8];
     if (e0 < nn) {
         unsigned long long src_bits = (unsigned long long)(src + e0);
         int src_vec = full;
@@ -98,7 +98,7 @@ kernel_cake_dense_projection_det_gemm_5b4e87b523f799e09384(float* __restrict__ s
             src_vec = 0;
         }
         if (src_vec == 1) {
-            float _vec_load_0[4];
+            alignas(8) float _vec_load_0[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(src + e0 + 0);
                 _vec_load_0[0 + 0] = _v4.x;
@@ -106,7 +106,7 @@ kernel_cake_dense_projection_det_gemm_5b4e87b523f799e09384(float* __restrict__ s
                 _vec_load_0[0 + 2] = _v4.z;
                 _vec_load_0[0 + 3] = _v4.w;
             }
-            float _vec_load_1[4];
+            alignas(8) float _vec_load_1[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(src + e1 + 0);
                 _vec_load_1[0 + 0] = _v4.x;
@@ -154,7 +154,7 @@ kernel_cake_dense_projection_det_gemm_5b4e87b523f799e09384(float* __restrict__ s
             part_vec_1_0 = 0;
         }
         if (part_vec_1_0 == 1) {
-            unsigned int _packed_0[4];
+            alignas(8) unsigned int _packed_0[4];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(hi[_lp*2 + 0], hi[_lp*2+1 + 0]));
@@ -191,7 +191,7 @@ kernel_cake_dense_projection_det_gemm_5b4e87b523f799e09384(float* __restrict__ s
             part_vec_1_1 = 0;
         }
         if (part_vec_1_1 == 1) {
-            unsigned int _packed_1[4];
+            alignas(8) unsigned int _packed_1[4];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(mid[_lp*2 + 0], mid[_lp*2+1 + 0]));
@@ -228,7 +228,7 @@ kernel_cake_dense_projection_det_gemm_5b4e87b523f799e09384(float* __restrict__ s
             part_vec_1_2 = 0;
         }
         if (part_vec_1_2 == 1) {
-            unsigned int _packed_2[4];
+            alignas(8) unsigned int _packed_2[4];
             #pragma unroll
             for (int _lp = 0; _lp < 1; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(lo[_lp*2 + 0], lo[_lp*2+1 + 0]));
