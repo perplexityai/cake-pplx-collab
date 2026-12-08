@@ -769,6 +769,15 @@ _RESERVE_SIZE = 64
 _RESERVE_LIMIT = 1024
 # (device index, raw stream) -> the stream's area
 _STREAM_AREAS: dict[tuple[int, int], torch.Tensor] = {}
+# ids of the stream areas made (kept for the process), and the counter views
+# calls bind in them: (area id, counters offset, word count) -> (area,
+# counters).  A view costs a call more host time than a lookup, so a stream's
+# calls reuse it; an entry holds its area, so the id of its key names no other
+# object while it lives.  Only stream areas get entries (an area taken during
+# capture may come from the graph's pool, which an entry would keep).
+_STREAM_AREA_IDS: set[int] = set()
+_AREA_VIEWS: dict[tuple[int, int, int], tuple[torch.Tensor, torch.Tensor]] = {}
+_AREA_VIEWS_LIMIT = 1024
 # device index -> {"ready": [area, ...], "pending": [(event recorded after the
 # fill, [area, ...]), ...], "blocks": [allocation, ...], "carved": int}
 _RESERVES: dict[int, dict[str, Any]] = {}
@@ -903,42 +912,98 @@ def _quiescent_area(device: torch.device) -> torch.Tensor:
             area = _STREAM_AREAS.get(key)
             if area is None:
                 area = _STREAM_AREAS[key] = _zeroed_areas(1, device)[1][0]
+                _STREAM_AREA_IDS.add(id(area))
     return area
 
 
-def _uninitialized(nbytes: int, device: torch.device) -> torch.Tensor:
-    """``nbytes`` bytes on ``device`` that no kernel fills: a tensor over a new
+def _uninitialized(nbytes: int, device: torch.device) -> torch.UntypedStorage:
+    """``nbytes`` bytes on ``device`` that no kernel fills: a new
     ``UntypedStorage``.  ``torch.empty`` fills its memory while
     ``torch.use_deterministic_algorithms(True)`` asks for it; a storage made on
     its own is never filled, whatever that setting."""
 
-    storage = torch.UntypedStorage(nbytes, device=device)
-    return torch.empty(0, dtype=torch.uint8, device=device).set_(
-        storage, 0, (nbytes,), (1,)
-    )
+    return torch.UntypedStorage(nbytes, device=device)
 
 
 def _package_views(
     record: dict, *, layout: dict[str, int], rows: int, device: torch.device
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(partial, counters)`` of a backward call given no workspace: the
-    counters in the area at rest of the call's stream (:func:`_quiescent_area`);
-    a pair's partial rows in a buffer of the call's own layout bytes, not
-    filled; a column-task kernel's empty ``partial`` at the end of the area."""
+    counters in the area at rest of the call's stream (:func:`_quiescent_area`,
+    :func:`_area_counters`); a pair's partial rows in a buffer of the call's
+    own layout bytes, not filled (:func:`_pair_rows`); a column-task kernel's
+    empty ``partial`` at the end of the area."""
 
     area = _quiescent_area(device)
-    begin = int(layout["counters_offset"])
-    counters = area[begin : begin + 4 * max(int(layout["counters"]), 1)].view(
-        torch.uint32
-    )
+    counters = _area_counters(area, layout)
     if record["workspace_rule"]["kind"] == "claim_sum_f32":
         end = area.numel()
         return area[end:end].view(torch.float32), counters
     buffer = _uninitialized(int(layout["total_bytes"]), device)
-    partial, _counters, _layout = _workspace_views(
-        buffer, record, rows=rows, device=device, layout=layout
+    return _pair_rows(buffer, record, layout, rows=rows, device=device), counters
+
+
+def _area_counters(area: torch.Tensor, layout: dict[str, int]) -> torch.Tensor:
+    """The ``uint32`` counter words of ``layout`` in ``area``: made once per
+    (stream area, offset, word count) and kept (``_AREA_VIEWS``); made per
+    call in any other area."""
+
+    begin = int(layout["counters_offset"])
+    words = max(int(layout["counters"]), 1)
+    if id(area) not in _STREAM_AREA_IDS:
+        return area[begin : begin + 4 * words].view(torch.uint32)
+    key = (id(area), begin, words)
+    held = _AREA_VIEWS.get(key)
+    if held is not None and held[0] is area:
+        return held[1]
+    counters = area[begin : begin + 4 * words].view(torch.uint32)
+    if len(_AREA_VIEWS) >= _AREA_VIEWS_LIMIT:
+        _AREA_VIEWS.clear()
+    _AREA_VIEWS[key] = (area, counters)
+    return counters
+
+
+def _pair_rows(
+    buffer: torch.UntypedStorage | torch.Tensor,
+    record: dict,
+    layout: dict[str, int],
+    *,
+    rows: int,
+    device: torch.device,
+) -> torch.Tensor:
+    """The ``[n_chunks * partial_rows, hidden]`` FP32 partial rows of a pair
+    call in ``buffer`` (:func:`_uninitialized`: a storage; or a ``uint8``
+    tensor, its bytes from its storage offset), ``partial_offset`` bytes in:
+    one tensor set over the buffer's storage with the dtype, shape, strides
+    and offset of the rows :func:`_workspace_views` binds there (not a view of
+    the buffer), without its checks of a caller's workspace (the buffer is
+    this call's own).  A buffer whose bytes do not fall on FP32 words, or that
+    is too short for the rows, takes :func:`_workspace_views` (and its
+    checks)."""
+
+    hidden = int(record["hidden"])
+    n_rows = int(layout["n_chunks"]) * int(layout["partial_rows"])
+    begin = int(layout["partial_offset"])
+    if isinstance(buffer, torch.UntypedStorage):
+        storage, start, nbytes = buffer, 0, buffer.nbytes()
+    else:
+        storage, start, nbytes = (
+            buffer.untyped_storage(),
+            buffer.storage_offset(),
+            buffer.numel(),
+        )
+    if begin % 4 or nbytes % 4 or start % 4 or begin + 4 * n_rows * hidden > nbytes:
+        if storage is buffer:
+            buffer = torch.empty(0, dtype=torch.uint8, device=device).set_(
+                storage, 0, (nbytes,), (1,)
+            )
+        partial, _counters, _layout = _workspace_views(
+            buffer, record, rows=rows, device=device, layout=layout
+        )
+        return partial
+    return torch.empty(0, dtype=torch.float32, device=device).set_(
+        storage, (start + begin) // 4, (n_rows, hidden), (hidden, 1)
     )
-    return partial, counters
 
 
 # Entries of each host-path memo (``_backward_plan``, ``_launch_plan``,
