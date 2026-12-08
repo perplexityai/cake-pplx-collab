@@ -161,7 +161,7 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
         bound = nblocks;
     }
     int rest = nblocks - bound;
-    unsigned int wbits[4];
+    alignas(8) unsigned int wbits[4];
     {
         uint4 _uv4_0 = *reinterpret_cast<const uint4*>(w + col + 0);
         wbits[0 + 0] = _uv4_0.x;
@@ -169,7 +169,7 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
         wbits[0 + 2] = _uv4_0.z;
         wbits[0 + 3] = _uv4_0.w;
     }
-    float wclaim[8];
+    alignas(8) float wclaim[8];
     int ticket = 2147483647;
     if (tid == 0) {
         if (rest > 0) {
@@ -192,7 +192,7 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
             asm volatile("prefetch.global.L2 [%0];" :: "l"((uint64_t)(z + ((long long)pq_0 * z_tok + (long long)ph_0 * z_head + (long long)col))));
         }
     }
-    float acc[8];
+    alignas(8) float acc[8];
     acc[0] = 0.0f;
     acc[1] = 0.0f;
     acc[2] = 0.0f;
@@ -296,9 +296,9 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
             long long goff_0 = (long long)tq_0 * dy_tok + (long long)th_0 * dy_head + (long long)col;
             long long xoff_0 = (long long)tq_0 * x_tok + (long long)th_0 * x_head + (long long)col;
             long long zoff_0 = (long long)tq_0 * z_tok + (long long)th_0 * z_head + (long long)col;
-            float gs_0[8];
-            float xs_0[8];
-            float zs_0[8];
+            alignas(8) float gs_0[8];
+            alignas(8) float xs_0[8];
+            alignas(8) float zs_0[8];
             {
                 const uint4* _vptr_4 = reinterpret_cast<const uint4*>(dy + goff_0 + 0);
                 uint4 _vld_4[1];
@@ -360,7 +360,7 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
                     asm volatile("prefetch.global.L2 [%0];" :: "l"((uint64_t)(z + ((long long)nq_0 * z_tok + (long long)nh_0 * z_head + (long long)col))));
                 }
             }
-            float wv[8];
+            alignas(8) float wv[8];
             #pragma unroll
             for (int _pair = 0; _pair < 1; _pair++) {
                 asm volatile(
@@ -925,8 +925,8 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
                 float2 dx2_3 = fma_f32x2_rn_noftz(make_float2(xs_0[6], xs_0[7]), coef2_0, mul_f32x2_noftz(make_float2(gs_0[6], gs_0[7]), rstd2b_0));
                 xs_0[6] = dx2_3.x;
                 xs_0[7] = dx2_3.y;
-                unsigned int packed_dx_0[4];
-                unsigned int packed_dz_0[4];
+                alignas(8) unsigned int packed_dx_0[4];
+                alignas(8) unsigned int packed_dz_0[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs_0[_lp*2 + 0], xs_0[_lp*2+1 + 0]));
@@ -1494,8 +1494,8 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
                 float2 dx2_7 = fma_f32x2_rn_noftz(make_float2(xs_0[6], xs_0[7]), coef2_1, mul_f32x2_noftz(make_float2(gs_0[6], gs_0[7]), rstd2b_1));
                 xs_0[6] = dx2_7.x;
                 xs_0[7] = dx2_7.y;
-                unsigned int packed_dx_1[4];
-                unsigned int packed_dz_1[4];
+                alignas(8) unsigned int packed_dx_1[4];
+                alignas(8) unsigned int packed_dz_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs_0[_lp*2 + 0], xs_0[_lp*2+1 + 0]));
@@ -1708,9 +1708,9 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
                 long long goff_1 = (long long)tq_1 * dy_tok + (long long)th_1 * dy_head + (long long)col;
                 long long xoff_1 = (long long)tq_1 * x_tok + (long long)th_1 * x_head + (long long)col;
                 long long zoff_1 = (long long)tq_1 * z_tok + (long long)th_1 * z_head + (long long)col;
-                float gs_1[8];
-                float xs_1[8];
-                float zs_1[8];
+                alignas(8) float gs_1[8];
+                alignas(8) float xs_1[8];
+                alignas(8) float zs_1[8];
                 {
                     const uint4* _vptr_214 = reinterpret_cast<const uint4*>(dy + goff_1 + 0);
                     uint4 _vld_214[1];
@@ -2304,8 +2304,8 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
                     float2 dx2_11 = fma_f32x2_rn_noftz(make_float2(xs_1[6], xs_1[7]), coef2_2, mul_f32x2_noftz(make_float2(gs_1[6], gs_1[7]), rstd2b_2));
                     xs_1[6] = dx2_11.x;
                     xs_1[7] = dx2_11.y;
-                    unsigned int packed_dx_2[4];
-                    unsigned int packed_dz_2[4];
+                    alignas(8) unsigned int packed_dx_2[4];
+                    alignas(8) unsigned int packed_dz_2[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs_1[_lp*2 + 0], xs_1[_lp*2+1 + 0]));
@@ -2873,8 +2873,8 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
                     float2 dx2_15 = fma_f32x2_rn_noftz(make_float2(xs_1[6], xs_1[7]), coef2_3, mul_f32x2_noftz(make_float2(gs_1[6], gs_1[7]), rstd2b_3));
                     xs_1[6] = dx2_15.x;
                     xs_1[7] = dx2_15.y;
-                    unsigned int packed_dx_3[4];
-                    unsigned int packed_dz_3[4];
+                    alignas(8) unsigned int packed_dx_3[4];
+                    alignas(8) unsigned int packed_dz_3[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs_1[_lp*2 + 0], xs_1[_lp*2+1 + 0]));
@@ -2964,7 +2964,7 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
             }
         }
     }
-    float part32[8];
+    alignas(8) float part32[8];
     float p32_0 = acc[0];
     float _shfl_xor_sync_423 = __shfl_xor_sync(0xFFFFFFFF, p32_0, 16);
     p32_0 = p32_0 + _shfl_xor_sync_423;
@@ -3054,7 +3054,7 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
         if (tid < 128) {
             float hs = 0.0f;
             if (short_ != 0) {
-                float w32[8];
+                alignas(8) float w32[8];
                 w32[0] = fold32[tid];
                 w32[1] = fold32[128 + tid];
                 w32[2] = fold32[256 + tid];
@@ -3096,14 +3096,14 @@ kernel_cake_rmsnorm_silu_gate_train_9f2f4d1f2b85a7469a7d(__nv_bfloat16* __restri
         flag[0] = is_last;
     }
     __syncthreads();
-    int flag_word[1];
+    alignas(8) int flag_word[1];
     asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&flag_word[0])) : "r"(flag_addr));
     if (flag_word[0] != 0) {
         if (weight_grad != 0) {
             int rcol = tid >> 1;
             int rl = tid & 1;
             float total = 0.0f;
-            float pr[2];
+            alignas(8) float pr[2];
             pr[0] = 0.0f;
             if (rl < 4) {
                 float _atomic_fetch_add_431 = atomicAdd(&dw_sums[rl * 128 + rcol], -0.0f);

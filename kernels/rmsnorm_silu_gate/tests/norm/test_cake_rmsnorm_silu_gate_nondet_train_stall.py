@@ -154,8 +154,9 @@ each CTA adds its FP32 column sums into 8 FP32 replicas of the workspace
 with FP32 atomic adds and takes a ticket, and the CTA that arrives last sums
 the replicas in FP32 and rounds the sum once into ``dw``; so does the fused
 backward of an FP32 weight gradient (``bwd_f32_fused``, since version 0.2.21
-on SM100 and SM103 past 64 and up to 1500 rows per SM: that build with an
-FP32 ``dw``).  The repeatable
+on SM100 and SM103 past 64 and up to 1500 rows per SM, and since version
+0.2.22 on SM107 past 64 and up to 2000 rows per SM, its packed rows below
+1536: that build with an FP32 ``dw``).  The repeatable
 backward (``bwd_bf16_rep``, a BF16 weight gradient past the fused band on
 every architecture and on sm_107a also before it; grid kind
 ``claimed_row_blocks``: the deterministic package's BF16 backward program) has
@@ -165,10 +166,11 @@ plain FP32 words and each CTA's FP32 column words exactly into fixed-point
 digits of the workspace, so its ``dw`` depends on the rows and
 the SM count only.  The repeatable backward of an FP32 weight gradient
 (``bwd_f32_rep``, past its small-row band on every architecture: from 513
-rows, but on SM100 and SM103 past 64 and up to 1500 rows per SM, where the
-fused backward of an FP32 weight gradient runs since version 0.2.21, version
-0.2.20 the static backward up to 128; the deterministic package's FP32
-backward program)
+rows, but past 64 and up to 1500 rows per SM on SM100 and SM103 (since
+version 0.2.21; version 0.2.20 ran the static backward up to 128 there) and
+up to 2000 on SM107 (since version 0.2.22; packed rows below 1536), where
+the fused backward of an FP32 weight gradient runs; the deterministic
+package's FP32 backward program)
 has the same grid,
 block schedule and workspace, adding each thread's FP32 runs of at most 16
 rows into plain FP32 words of its chunk and each CTA's FP32 column words

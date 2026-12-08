@@ -143,7 +143,7 @@ kernel_cake_rmsnorm_silu_gate_train_a374cf1736d501ae6d3f(__nv_bfloat16* __restri
     int nblocks = (rows + 7) / 8;
     int blk = rank + 16 * team;
     int row = blk * 8 + group;
-    float wv[8];
+    alignas(8) float wv[8];
     {
         const uint4* _vptr_0 = reinterpret_cast<const uint4*>(w + col + 0);
         uint4 _vld_0[1];
@@ -158,9 +158,9 @@ kernel_cake_rmsnorm_silu_gate_train_a374cf1736d501ae6d3f(__nv_bfloat16* __restri
             }
         }
     }
-    float gr[8];
-    float xr[8];
-    float zr[8];
+    alignas(8) float gr[8];
+    alignas(8) float xr[8];
+    alignas(8) float zr[8];
     if (blk < nblocks) {
         int src = ((row) < (rows - 1) ? (row) : (rows - 1));
         uint32_t tq = (heads.divisor != 1) ? (__umulhi((uint32_t)((unsigned int)src), heads.multiplier) >> heads.shift_right) : (uint32_t)((unsigned int)src);
@@ -650,8 +650,8 @@ kernel_cake_rmsnorm_silu_gate_train_a374cf1736d501ae6d3f(__nv_bfloat16* __restri
         float2 dx2_3 = fma_f32x2_rn_noftz(make_float2(xr[6], xr[7]), coef2, mul_f32x2_noftz(make_float2(gr[6], gr[7]), rstd2b));
         xr[6] = dx2_3.x;
         xr[7] = dx2_3.y;
-        unsigned int packed_dx[4];
-        unsigned int packed_dz[4];
+        alignas(8) unsigned int packed_dx[4];
+        alignas(8) unsigned int packed_dz[4];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xr[_lp*2 + 0], xr[_lp*2+1 + 0]));

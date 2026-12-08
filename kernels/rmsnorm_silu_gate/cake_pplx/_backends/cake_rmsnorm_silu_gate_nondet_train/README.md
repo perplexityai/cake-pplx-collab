@@ -26,16 +26,18 @@ CTAs run and the work beside the call on other streams.  `dw` repeats bit for
 bit too, except where a fused backward runs, where its last bits may vary
 from run to run: a BF16 `dw`'s (`bwd_bf16_fused`: the fused band but its
 packed rows from the repeatable backward's long cut) and, since version
-0.2.21, an FP32 `dw`'s on `sm_100a` and `sm_103a` (`bwd_f32_fused`: past 512
-rows, past 64 and up to 1500 rows per SM); see "Programs and routes".
+0.2.21, an FP32 `dw`'s (`bwd_f32_fused`: past 512 rows, past 64 and up to
+1500 rows per SM on `sm_100a` and `sm_103a`, and since version 0.2.22 up to
+2000 on `sm_107a`, its packed rows below 1536); see "Programs and routes".
 `y`, `dx` and `dz` are the same bits whatever the grid; `dw` is too but in
 the repeatable bands (`bwd_bf16_rep` of a BF16 `dw`,
 `bwd_f32_rep` of an FP32 `dw`, and their long programs), whose grid, and so
 whose chunks of the `dw` sum, the rows and the SM count fix: there `dw` is
 the same bits for the same rows and SM count, and a device with another SM
 count may give other bits.  An FP32 `dw` of more than 512 rows runs a
-repeatable band on every architecture, but on `sm_100a` and `sm_103a` past
-64 and up to 1500 rows per SM the fused band (`bwd_f32_fused`); version
+repeatable band on every architecture, but past 64 and up to 1500 rows per
+SM on `sm_100a` and `sm_103a` and up to 2000 on `sm_107a` (since version
+0.2.22; packed rows below 1536) the fused band (`bwd_f32_fused`); version
 0.2.20 ran the static backward (`bwd_f32`, whose `dw` is the same bits
 whatever the grid) past 64 and up to 128 rows per SM there.  In version 0.2.3
 a call in an FP32 repeatable band changed bits from 0.2.2 (`dx`, `dz` and `dw`: they are now
@@ -400,7 +402,9 @@ from the repeatable backward's; on `sm_107a` the release record below gives
 them.  A call with
 `compute_grad_weight=False` gives the fused backward's `dx` and `dz` where it
 takes the fused band (on `sm_107a` up to 256 rows per SM; past it the
-repeatable backward's).
+repeatable backward's; on `sm_100a`, since version 0.2.22, the repeatable
+backward's where the repeatable band's strided program runs in the fused
+band, `cake_jit.NODW_REP_STRIDED_ROWS_PER_SM`).
 Where the fused backward runs in the place of 0.2.19's repeatable backward
 and the forward is 0.2.19's, the release record found `dx` and `dz` 0.2.19's
 bits on `sm_100a` in all 98 compared cases with a BF16 `dw` and in all 16
@@ -720,6 +724,93 @@ from those of the program 0.2.20 ran.  Where `fwd_flush_pipe`,
 about -87.34 or below, so `y` is +-0 there (0.2.20's gate is a nonzero
 sigmoid down to about -88.72), and elsewhere `y` can differ in its last bits
 from 0.2.20's.  Every other call keeps 0.2.20's bits.
+Version 0.2.22 adds no program; it ships three programs on one more
+architecture each and changes host tables.  An FP32 `dw` on `sm_107a` runs
+the fused backward `bwd_f32_fused` (the build of `sm_100a` and `sm_103a`,
+now also built for `sm_107a`) past 64 and up to 2000 rows per SM
+(`cake_jit.F32_REP_LAST`, `cake_jit.SM107A_F32_FUSED_LAST`), where 0.2.21
+ran the repeatable backward `bwd_f32_rep`; packed rows from 1536 rows per
+SM keep running the FP32 repeatable backward's long program
+(`bwd_f32_rep_long`, `cake_jit.PACKED_LONG_BANDS`, as the repeatable band
+did there).  On `sm_100a` a call with `compute_grad_weight=False` in the
+fused band past its strided cut (512 rows per SM) and up to 560 rows per SM
+(`cake_jit.NODW_REP_STRIDED_ROWS_PER_SM`) runs the repeatable band's strided
+program without the weight gradient, `bwd_bf16_rep_nodw_strided` (on packed
+rows its packed build, `bwd_bf16_rep_nodw_strided_packed`; both now also
+built for `sm_100a`), where 0.2.21 ran the fused band's claimed program
+`bwd_bf16_fused_nodw`, but a call whose `x` or `z` is one token broadcast
+over the tokens keeps 0.2.21's program below 16 heads
+(`cake_jit.NODW_REP_BROADCAST_MIN_HEADS`); `sm_103a` keeps 0.2.21's rule.
+The forward tables move bands to the deterministic package's forward
+builds with its gate (`fwd_flush_pipe` on `sm_100a` packed rows,
+`fwd_flush_pipe_packed` on `sm_107a` packed rows of contiguous tokens), to
+`fwd_layout_pipe`, to `fwd_layout_keep_pipe` and to `fwd`.
+What moved, in rows per SM (every other call runs the program of 0.2.21):
+
+| architecture | class or weight gradient | rows per SM | 0.2.21 | 0.2.22 |
+| --- | --- | --- | --- | --- |
+| `sm_100a` | `packed_cont` | (700, 775] | `fwd_pipe` | `fwd_flush_pipe` |
+| `sm_100a` | `packed_cont` | (2125, 2375] | `fwd_pipe` | `fwd_flush_pipe` |
+| `sm_100a` | `packed_bcast` | (700, 775] | `fwd_pipe` | `fwd_flush_pipe` |
+| `sm_100a` | `packed_bcast` | (2125, 2375] | `fwd_pipe` | `fwd_flush_pipe` |
+| `sm_100a` | `sliced_w4` | (578, 675] | `fwd_xlong` | `fwd` |
+| `sm_100a` | `sliced_few3` | (576, 699] | `fwd_xlong` | `fwd_layout_pipe` |
+| `sm_100a` | no `dw` (`compute_grad_weight=False`), fused band | (512, 560] | `bwd_bf16_fused_nodw` | `bwd_bf16_rep_nodw_strided` (packed rows: `bwd_bf16_rep_nodw_strided_packed`) |
+| `sm_103a` | `padh` | (1501, 1625] | `fwd` | `fwd_layout_pipe` |
+| `sm_103a` | `sliced_few3` | (601, 638] | `fwd_xlong` | `fwd_layout_pipe` |
+| `sm_107a` | FP32 `dw` (`BACKWARD_BANDS`) | (64, 2000] | `bwd_f32_rep` | `bwd_f32_fused` (packed rows: below 1536) |
+| `sm_107a` | `packed_cont` | (825, 950] | `fwd_pipe_packed` | `fwd_flush_pipe_packed` |
+| `sm_107a` | `packed_cont` | (1536, 1643] | `fwd_pipe_packed` | `fwd_flush_pipe_packed` |
+| `sm_107a` | `packed_cont` | (1875, 2000] | `fwd_pipe_packed` | `fwd_flush_pipe_packed` |
+| `sm_107a` | `sliced_heads_xs_hi` | (267, 272] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (391, 409] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (1113, 1313] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_xs_hi` | (1500, 1519] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (257, 267] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_pad_hi` | (391, 409] | `fwd_mid` | `fwd_layout_keep_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (1113, 1313] | `fwd` | `fwd_layout_pipe` |
+| `sm_107a` | `sliced_heads_both_hi` | (1500, 1519] | `fwd` | `fwd_layout_pipe` |
+
+Why: each change passed the release measurement against 0.2.21 on the
+same GPU (B200 for `sm_100a`, GB300 for `sm_103a`, VR200 for `sm_107a`;
+four GPUs in each of two runs, on two nodes) in which no op whose programs
+differ from 0.2.21's was slower than 0.2.21's beyond noise in either run:
+the FP32 fused band of `sm_107a` was faster than 0.2.21's repeatable
+backward in its rows (the backward 0.793 to 0.979 of 0.2.21's time, the
+checkpointed step 0.876 to 0.997; the comment of
+`cake_jit.SM107A_F32_FUSED_LAST`), the no-weight-gradient step of `sm_100a`
+up to 560 rows per SM (the comment of
+`cake_jit.NODW_REP_STRIDED_ROWS_PER_SM`), and each moved forward band of
+the table above.  On GB300 the no-weight-gradient step measured slower at
+504 and 560 rows per SM, so `sm_103a` keeps its program.
+Bits: where `bwd_f32_fused` runs on `sm_107a` the FP32 `dw` no longer repeats
+bit for bit: its last bits may vary from run to run (the fused backward's
+FP32 replicas), and under `torch.use_deterministic_algorithms(True)` such a
+call raises PyTorch's alert (below); `dx` and `dz` there are the fused
+backward's bits, which can differ in their last bits from 0.2.21's.  Where
+`bwd_bf16_rep_nodw_strided` or `bwd_bf16_rep_nodw_strided_packed` runs on
+`sm_100a`, `dx` and `dz` are the repeatable backward's bits, which can differ
+in their last bits from 0.2.21's.  Where `fwd_flush_pipe` or
+`fwd_flush_pipe_packed` now runs, `y` is the deterministic package's forward
+bits: its gate is -0 where `z` is about -87.34 or below, so `y` is +-0 there
+(0.2.21's `fwd_pipe` and `fwd_pipe_packed` give a nonzero sigmoid down to
+about -88.72), and elsewhere `y` can differ in its last bits from 0.2.21's;
+with this version those programs run all packed rows past 520 up to 3500
+rows per SM on `sm_100a` and all packed rows of contiguous tokens past 280
+up to 8192 rows per SM on `sm_107a` (and, as in 0.2.21, packed rows of
+contiguous tokens past 2560 up to 2780 rows per SM on `sm_103a`, and
+`fwd_layout_flush_pipe` in the rows its tables give it).  Where
+`fwd_layout_pipe` or `fwd_layout_keep_pipe` runs in the place of another
+program, `y` is the bits of `fwd_pipe` (on `sm_107a` of `fwd_pipe_packed`),
+and where `fwd` runs in the place of `fwd_xlong` (`sm_100a`), `y` is the
+plain forward's bits (two 8-term chains, where `fwd_xlong` on `sm_100a`
+runs 16-term chains); each can differ in its last bits from those of the
+program 0.2.21 ran.  Every other call keeps 0.2.21's bits.  The
+deterministic package's kernel sources changed only by alignment
+specifiers; its machine code is unchanged.  This package's kernel sources
+changed the same way (the three programs built for one more architecture
+also by that architecture's branches), and the machine code of every
+library 0.2.21 shipped is unchanged.
 A band runs a program whose `dw` may vary only where a measurement found it
 faster: until version 0.2.19 where the band-selection measurement found the
 checkpointed training step (2 x forward + backward) about 3 % or more faster
@@ -728,6 +819,8 @@ smaller), from 0.2.20 also where the measurement against 0.2.19 (above)
 found the backward faster than with 0.2.19's programs and no op slower, and
 from 0.2.21, for an FP32 `dw` on `sm_100a` and `sm_103a`, where the
 measurement that chose its fused band (above) passed every point it
+measured, and from 0.2.22 on `sm_107a`, where the release measurement
+against 0.2.21 (above) found the backward faster at every point it
 measured; every other band, and the BF16 fused band's packed rows from the
 long cut, repeat their bits:
 
@@ -741,7 +834,7 @@ long cut, repeat their bits:
 | --- | --- | --- |
 | `sm_100a` | past 512 rows, past 64 and up to 1500 rows per SM | past 512 rows, up to 64 rows per SM; past 1500 rows per SM (packed rows: its long program from 2560 rows per SM) |
 | `sm_103a` | past 512 rows, past 64 and up to 1500 rows per SM | past 512 rows, up to 64 rows per SM; past 1500 rows per SM (packed rows: its long program from 2560 rows per SM) |
-| `sm_107a` | (none) | past 512 rows (packed rows: its long program from 1536 rows per SM) |
+| `sm_107a` | past 512 rows, past 64 and up to 2000 rows per SM (packed rows: below 1536 rows per SM) | past 512 rows, up to 64 rows per SM; past 2000 rows per SM (packed rows: its long program from 1536 rows per SM) |
 
 The fused band runs the fused backward (its build `{"math": "ax",
 "min_blocks": 4, "prefetch_share": None, "slots": 8}`) for a BF16 `dw` (a
@@ -758,7 +851,8 @@ atomic adds and the replicas summed in FP32 by the CTA that arrives last (no
 FP64), so the order of the sum, and the last bits of `dw`, depend on
 scheduling.  The fused band's packed rows from the long cut
 (`cake_jit.PACKED_LONG_BANDS`) run `bwd_bf16_rep_long` instead.  The fused
-band of an FP32 `dw` (`sm_100a`, `sm_103a`) runs `bwd_f32_fused`, the same
+band of an FP32 `dw` (every architecture; `sm_107a` since version 0.2.22)
+runs `bwd_f32_fused`, the same
 build with an FP32 `dw` (its build `{"math": "ax", "min_blocks": 4, "out":
 "f32", "prefetch_share": None, "slots": 8}`): the same grid, workspace and
 replicas, the CTA that arrives last storing the FP32 sum of the replicas (an
@@ -996,7 +1090,7 @@ each program repeats `y` bit for bit for the same inputs on the same device.
 | `bwd_bf16_short` | short backward (a BF16 weight gradient; every architecture): one cluster of 16 CTAs of 256 threads, 16 lanes a row, CTA `r` running the 16-row blocks `r`, `r + 16`, ... with the row-claims backward's row arithmetic; CTA `r` adds every CTA's FP32 partials of the columns `8r` .. `8r + 7` in rank order in FP32 (a fixed order), no workspace | the rows of its band (at most 256) |
 | `bwd_bf16_t512` (`sm_100a`, `sm_107a`), `bwd_f32_t512` | exact tiny backward: one cluster of 16 CTAs of 4 teams of 128 threads, its FP32 weight-gradient terms summed on chip in plain FP32 words in an order of its own, no workspace | the rows of its band (at most 512) |
 | `bwd_bf16_fused` | fused backward (a BF16 weight gradient; every architecture): the deterministic package's fused backward's schedule and row arithmetic (the approximate gate and `rstd`, the next-block L2 prefetch up to the architecture's share of blocks a CTA): 256 threads, 16 lanes a row, 16-row blocks, at most 4 CTAs per SM, which claim the blocks in chunks when there are more blocks than CTAs (`dx` and `dz` the same bits at any grid); each thread's FP32 runs of at most 16 rows added into plain FP32 words, each CTA's FP32 column sums added into 8 FP32 replicas with FP32 atomic adds, the CTA that arrives last summing the replicas in FP32 and rounding the sum once | its backward band, up to 6000 rows per SM (`sm_107a`: past 64, up to 2000 rows per SM), but its packed rows from `LONG_BACKWARD_ROWS_PER_SM` rows per SM |
-| `bwd_f32_fused` (`sm_100a`, `sm_103a`) | fused backward of an FP32 weight gradient: `bwd_bf16_fused`'s build with `"out": "f32"` (the `dw` pointer, the read of the `dw` it accumulates into and the final store FP32): its grid, claims, workspace and 8 FP32 replicas, the CTA that arrives last summing the replicas in FP32 and storing the sum as FP32 | its backward band, past 64 and up to 1500 rows per SM (`F32_REP_LAST`, `F32_FUSED_LAST`) |
+| `bwd_f32_fused` | fused backward of an FP32 weight gradient: `bwd_bf16_fused`'s build with `"out": "f32"` (the `dw` pointer, the read of the `dw` it accumulates into and the final store FP32): its grid, claims, workspace and 8 FP32 replicas, the CTA that arrives last summing the replicas in FP32 and storing the sum as FP32 | its backward band, past 64 and up to 1500 rows per SM (`F32_REP_LAST`, `F32_FUSED_LAST`), on `sm_107a` (since version 0.2.22) up to 2000 (`SM107A_F32_FUSED_LAST`; packed rows below 1536, `PACKED_LONG_BANDS`) |
 | `bwd_bf16_rep` | repeatable backward (a BF16 weight gradient; every architecture): the deterministic package's backward program (its build `{"math": "ax", "min_blocks": 4, "out": "bf16", "prefetch_share": None, "threads": 256}`) under this package's name: 256 threads, 16 lanes a row, 16-row blocks, at most 4 CTAs per SM claiming the blocks in chunks whose rows are fixed by the row count and the grid; each thread's FP32 runs of at most 16 rows of a chunk added into plain FP32 words, each CTA adding a column's FP32 word exactly into 64-bit fixed-point digits in the workspace, the CTA that arrives last rounding the sum once (the deterministic package's `dx`, `dz` and `dw` bits, the same for the rows and the SM count) | its backward bands, past 6000 rows per SM (`sm_107a`: past 512 rows, up to 64 rows per SM, and past 2000 rows per SM), but packed rows from `LONG_BACKWARD_ROWS_PER_SM` rows per SM, which run `bwd_bf16_rep_long` |
 | `bwd_bf16_rep_long` | the repeatable backward's long program (every architecture): the deterministic package's look-ahead program (its build `{"lookahead": True, "math": "ax", "min_blocks": 4, "out": "bf16", "prefetch_share": None, "threads": 256}`) under this package's name: the repeatable backward in a loop that loads a block's rows while the previous block's row math runs, with its grid, block schedule, FP32 operations in the same order and workspace, so its bits | packed rows of the last repeatable band and of the fused band (`PACKED_LONG_BANDS`) from `LONG_BACKWARD_ROWS_PER_SM` rows per SM (2560 on `sm_100a` and `sm_103a`, 1536 on `sm_107a`); rows of other layouts of a call that computes the weight gradient from `LONG_BACKWARD_STRIDED_ROWS_PER_SM` rows per SM (6145 on `sm_100a` and `sm_103a`, 4097 on `sm_107a`) |
 | `bwd_f32_rep` | repeatable backward of an FP32 weight gradient (every architecture): the deterministic package's FP32 backward program (its build `{"math": "ax", "min_blocks": 4, "out": "f32", "prefetch_share": None, "threads": 256}`) under this package's name: the schedule, grid, chunks, FP32 runs, fixed-point digits and workspace of `bwd_bf16_rep`, the CTA that arrives last rounding the sum once to FP32 (the deterministic package's FP32 `dx`, `dz` and `dw` bits, the same for the rows and the SM count) | its backward bands, past 512 rows (`sm_100a`, `sm_103a`: up to 64 rows per SM and past 1500 rows per SM) |
@@ -1010,8 +1104,8 @@ each program repeats `y` bit for bit for the same inputs on the same device.
 | `bwd_bf16_t512_nodw` (`sm_100a`, `sm_107a`) | the exact tiny backward of a BF16 weight gradient built without it: one cluster of 16 CTAs of 4 teams, no column sums and no cluster synchronization, no workspace; `bwd_bf16_t512`'s `dx` and `dz` bits | `compute_grad_weight=False` in `bwd_bf16_t512`'s band |
 | `bwd_bf16_fused_nodw_strided` | the fused backward built without the weight gradient, strided (its build and `"dw": False, "strided": True`): CTA `b` runs the 16-row blocks `b`, `b + grid`, ... with no claim, no ticket and no workspace word; `bwd_bf16_fused`'s `dx` and `dz` bits at any grid | `compute_grad_weight=False` in the fused band up to `NODW_STRIDED_ROWS_PER_SM` (`sm_100a`, `sm_103a`; `sm_107a`: every row count of the band such a call takes, up to `NODW_BAND_LAST`), but on packed rows where `bwd_bf16_rep_long` runs |
 | `bwd_bf16_fused_nodw` (`sm_100a`, `sm_103a`) | the fused backward built without the weight gradient (its build and `"dw": False`): its claims, ticket, grid and workspace; `bwd_bf16_fused`'s `dx` and `dz` bits | `compute_grad_weight=False` in the fused band past `NODW_STRIDED_ROWS_PER_SM`, but on packed rows where `bwd_bf16_rep_long` runs |
-| `bwd_bf16_rep_nodw_strided` (`sm_107a`) | the repeatable backward built without the weight gradient, strided (its build and `"dw": False, "strided": True`): as `bwd_bf16_fused_nodw_strided`; `bwd_bf16_rep`'s `dx` and `dz` bits at any grid | `compute_grad_weight=False` in a repeatable band on rows that are not packed |
-| `bwd_bf16_rep_nodw_strided_packed` (`sm_107a`) | the repeatable backward built without the weight gradient, strided, in 128-thread CTAs (its build with `"threads": 128, "min_blocks": 8, "dw": False, "strided": True`): 16 lanes a row as in `bwd_bf16_rep`, CTA `b` runs the 8-row blocks `b`, `b + grid`, ... with no claim, no ticket and no workspace word, at most 8 CTAs per SM; `bwd_bf16_rep`'s `dx` and `dz` bits at any grid | `compute_grad_weight=False` in a repeatable band on packed rows (`dy`, `x` and `z` of head stride 128 and token stride `H * 128`, more than one token), except past the long cut of packed rows |
+| `bwd_bf16_rep_nodw_strided` (`sm_100a`, `sm_107a`) | the repeatable backward built without the weight gradient, strided (its build and `"dw": False, "strided": True`): as `bwd_bf16_fused_nodw_strided`; `bwd_bf16_rep`'s `dx` and `dz` bits at any grid | `compute_grad_weight=False` in a repeatable band on rows that are not packed; on `sm_100a` (since version 0.2.22) in the fused band past its `NODW_STRIDED_ROWS_PER_SM` cut up to `NODW_REP_STRIDED_ROWS_PER_SM`, on rows that are not packed |
+| `bwd_bf16_rep_nodw_strided_packed` (`sm_100a`, `sm_107a`) | the repeatable backward built without the weight gradient, strided, in 128-thread CTAs (its build with `"threads": 128, "min_blocks": 8, "dw": False, "strided": True`): 16 lanes a row as in `bwd_bf16_rep`, CTA `b` runs the 8-row blocks `b`, `b + grid`, ... with no claim, no ticket and no workspace word, at most 8 CTAs per SM; `bwd_bf16_rep`'s `dx` and `dz` bits at any grid | `compute_grad_weight=False` in a repeatable band on packed rows (`dy`, `x` and `z` of head stride 128 and token stride `H * 128`, more than one token), except past the long cut of packed rows; on `sm_100a` (since version 0.2.22) in the fused band past its `NODW_STRIDED_ROWS_PER_SM` cut up to `NODW_REP_STRIDED_ROWS_PER_SM`, on packed rows |
 | `bwd_bf16_rep_nodw_strided_packed_small` (`sm_100a`, `sm_103a`) | the repeatable backward built without the weight gradient, strided, in 128-thread CTAs of packed rows only (its build with `"threads": 128, "min_blocks": 8, "dw": False, "strided": True, "packed_rows": 1, "schedule": "joint"`: the deterministic package's build of packed rows only): 16 lanes a row as in `bwd_bf16_rep`, CTA `b` runs the 8-row blocks `b`, `b + grid`, ... with no claim, no ticket and no workspace word, no stride test, every row read at its linear offset, a row's sum of squares and dot product reduced across its lanes together, at most 8 CTAs per SM; `bwd_bf16_rep`'s `dx` and `dz` bits at any grid | `compute_grad_weight=False` on packed rows (and one token of head stride 128) up to `PACKED_SMALL_ROWS_PER_SM` (128 rows per SM), in the place of the program without the weight gradient of the band that runs the rows |
 | `bwd_bf16_rep_nodw` (`sm_100a`, `sm_103a`) | the repeatable backward built without the weight gradient (its build and `"dw": False`): its claims, ticket, grid and workspace; `bwd_bf16_rep`'s `dx` and `dz` bits | `compute_grad_weight=False` in a repeatable band, except on packed rows past the long cut |
 | `bwd_bf16_rep_nodw_long` | the repeatable backward's long program built without the weight gradient (its build and `"dw": False`): its look-ahead loop, claims, ticket, grid and workspace; `bwd_bf16_rep`'s `dx` and `dz` bits | `compute_grad_weight=False` on packed rows where `bwd_bf16_rep_long` runs (such a call runs no long program on other layouts) |
@@ -1050,7 +1144,7 @@ the 20 hex digits shown):
 | `bwd_bf16_rc_mid` | `9f2f4d1f2b85a7469a7d` | `9f2f4d1f2b85a7469a7d` | (none) |
 | `bwd_bf16_mid` | `2a3bbf332a501a11ca31` | `2a3bbf332a501a11ca31` | `51408d05160a7056aad8` |
 | `bwd_f32_t512` | `348a297be36a61e8f015` | `348a297be36a61e8f015` | `348a297be36a61e8f015` |
-| `bwd_f32_fused` | `2b5997051e722f263af2` | `2b5997051e722f263af2` | (none) |
+| `bwd_f32_fused` | `2b5997051e722f263af2` | `2b5997051e722f263af2` | `2b5997051e722f263af2` |
 | `bwd_f32` | `421e73578399336342e3` | `421e73578399336342e3` | (none) |
 | `bwd_f32_rep` | `ae2073f31d0923e61736` | `ae2073f31d0923e61736` | `ae2073f31d0923e61736` |
 | `bwd_f32_rep_long` | `be861a132bbc76cb6433` | `be861a132bbc76cb6433` | `be861a132bbc76cb6433` |
@@ -1058,8 +1152,8 @@ the 20 hex digits shown):
 | `bwd_bf16_t512_nodw` | `a374cf1736d501ae6d3f` | (none) | `a374cf1736d501ae6d3f` |
 | `bwd_bf16_fused_nodw_strided` | `1b2751f09a6c95f35605` | `1b2751f09a6c95f35605` | `1b2751f09a6c95f35605` |
 | `bwd_bf16_fused_nodw` | `20a7c07ccc0866350d49` | `20a7c07ccc0866350d49` | (none) |
-| `bwd_bf16_rep_nodw_strided` | (none) | (none) | `cfe88bc164eeaa58821d` |
-| `bwd_bf16_rep_nodw_strided_packed` | (none) | (none) | `07de4b4c9a438a52ff79` |
+| `bwd_bf16_rep_nodw_strided` | `cfe88bc164eeaa58821d` | (none) | `cfe88bc164eeaa58821d` |
+| `bwd_bf16_rep_nodw_strided_packed` | `07de4b4c9a438a52ff79` | (none) | `07de4b4c9a438a52ff79` |
 | `bwd_bf16_rep_nodw_strided_packed_small` | `38d04fbfa79b1461bc0c` | `38d04fbfa79b1461bc0c` | (none) |
 | `bwd_bf16_rep_nodw` | `cefc51faec88b7212f3c` | `cefc51faec88b7212f3c` | (none) |
 | `bwd_bf16_rep_nodw_long` | `d8dd2e7dae0ca8233241` | `d8dd2e7dae0ca8233241` | `d8dd2e7dae0ca8233241` |
@@ -1572,10 +1666,10 @@ ships; on `sm_107a` the fused band only up to `NODW_BAND_LAST`, 256 rows per
 SM, and the repeatable band past it, as in 0.2.19) and runs, in
 its band module's place, that program built without the weight gradient
 (`nodw_module`; `NODW_ROLES`), whose `dx` and `dz` are the bits of the BF16
-call that computes the weight gradient at every grid (but in step 2, and on
-`sm_107a` from 257 to 2000 rows per SM, where that call runs the fused band:
-there the repeatable backward's bits, which may differ in their last bits
-from the fused backward's):
+call that computes the weight gradient at every grid (but in steps 2 and 4,
+and on `sm_107a` from 257 to 2000 rows per SM, where that call runs the
+fused band: there the repeatable backward's bits, which may differ in their
+last bits from the fused backward's):
 
 1. packed rows past the long cut (where `bwd_bf16_rep_long` runs):
    `bwd_bf16_rep_nodw_long`, or, where none is routed, `bwd_bf16_rep_long`
@@ -1593,10 +1687,17 @@ from the fused backward's):
    band's are the repeatable backward's bits);
 3. else `<band>_nodw_strided` where routed and `rows <=
    NODW_STRIDED_ROWS_PER_SM[arch][band] * SMs`;
-4. else `<band>_nodw` where routed (the claimed program, or the
+4. else, on `sm_100a` (since version 0.2.22), `bwd_bf16_rep_nodw_strided`
+   (on packed rows `bwd_bf16_rep_nodw_strided_packed`) where routed, for a band
+   of `NODW_REP_STRIDED_ROWS_PER_SM` (the fused band) and `rows <=
+   NODW_REP_STRIDED_ROWS_PER_SM[arch][band] * SMs`, but not for a call whose
+   `x` or `z` is one token broadcast over more than one token with fewer heads
+   than `NODW_REP_BROADCAST_MIN_HEADS[arch][band]` (16): the repeatable
+   backward's `dx` and `dz` bits;
+5. else `<band>_nodw` where routed (the claimed program, or the
    one-cluster program of a small-row band);
-5. else `<band>_nodw_strided` where routed;
-6. else the band's module with `weight_grad` 0.
+6. else `<band>_nodw_strided` where routed;
+7. else the band's module with `weight_grad` 0.
 
 Version 0.2.20 runs the fused band of a BF16 `dw` on `sm_107a` up to 2000 rows
 per SM, but that of a call without the weight gradient only up to 256, as
@@ -1606,22 +1707,26 @@ gradient slower than 0.2.19's beyond noise at 290 and 297 of the 422 points it
 measured from 256.98 to 2000.00 rows per SM (1.0026 to 1.0342 of 0.2.19's time;
 faster at 2 and 8).
 
-In steps 3 and 5 packed rows (`dy`, `x` and `z` of head stride 128 and
+In steps 3 and 6 packed rows (`dy`, `x` and `z` of head stride 128 and
 token stride `H * 128`, more than one token) run
 `<band>_nodw_strided_packed` in the strided
 program's place where it is routed: the repeatable band's 128-thread build
-on `sm_107a`.  Other layouts run the 256-thread strided program.
+on `sm_107a`; in step 4 (`sm_100a`, since version 0.2.22) they run that
+build, `bwd_bf16_rep_nodw_strided_packed`.  Other layouts run the
+256-thread strided program.
 
 A band has a strided cut where its architecture routes both its strided and
-its claimed program.  The cuts were measured per architecture (CUDA Graph
-replays, cold L2): up to them the strided program is the faster.  The
-repeatable band routes only its claimed program on `sm_100a` and `sm_103a`,
-and `sm_107a` routes no claimed program, so there the fused and the
-repeatable bands run their strided programs at every row count (step 5):
+its claimed program for its own rows.  The cuts were measured per
+architecture (CUDA Graph replays, cold L2): up to them the strided program
+is the faster.  The repeatable band runs only its claimed program in its
+own rows on `sm_100a` and `sm_103a` (`sm_100a` routes its strided programs
+for the fused band's rows of step 4 only, since version 0.2.22), and
+`sm_107a` routes no claimed program, so there the fused and the repeatable
+bands run their strided programs at every row count (step 6):
 
 | architecture | `bwd_bf16_fused` | `bwd_bf16_rep` |
 | --- | --- | --- |
-| `sm_100a` | strided up to 512 rows per SM, claimed past it | claimed |
+| `sm_100a` | strided up to 512 rows per SM; past it, since version 0.2.22, the repeatable band's strided program up to 560 rows per SM (but for `x` or `z` one token broadcast over the tokens with fewer than 16 heads); claimed past those | claimed |
 | `sm_103a` | strided up to 448 rows per SM, claimed past it | claimed |
 | `sm_107a` | strided | strided |
 
@@ -1723,7 +1828,7 @@ The repeatable backwards (BF16 and FP32) and their long programs lay three,
 | `bwd_bf16_t512` | none (`sm_100a`; no program on `sm_103a`) | none |
 | `bwd_f32_t512` | none | none |
 | `bwd_bf16_fused` | `dw_sums` and `dw_done`, 4104 bytes | `dw_sums` and `dw_done`, 4104 bytes |
-| `bwd_f32_fused` | `dw_sums` and `dw_done`, 4104 bytes | (no program) |
+| `bwd_f32_fused` | `dw_sums` and `dw_done`, 4104 bytes | `dw_sums` and `dw_done`, 4104 bytes |
 | `bwd_bf16_rep`, `bwd_bf16_rep_long`, `bwd_f32_rep`, `bwd_f32_rep_long` | `acc`, `flags` and `done`, 18952 bytes | `acc`, `flags` and `done`, 18952 bytes |
 | `bwd_f32` | 4 slots, 29192 bytes | (no program) |
 | `bwd_bf16` | (no program) | 5 slots (4 window copies, then the occupancy words), 36360 bytes |
@@ -1732,7 +1837,7 @@ The repeatable backwards (BF16 and FP32) and their long programs lay three,
 | `bwd_bf16_mid` | 4 slots, 29192 bytes | 4 slots, 29192 bytes |
 | `bwd_bf16_short_nodw`, `bwd_bf16_fused_nodw_strided` | none | none |
 | `bwd_bf16_t512_nodw` | none (`sm_100a`; no program on `sm_103a`) | none |
-| `bwd_bf16_rep_nodw_strided`, `bwd_bf16_rep_nodw_strided_packed` | (no program) | none |
+| `bwd_bf16_rep_nodw_strided`, `bwd_bf16_rep_nodw_strided_packed` | none (`sm_100a`; no program on `sm_103a`) | none |
 | `bwd_bf16_fused_nodw` | `dw_sums` and `dw_done`, 4104 bytes | (no program) |
 | `bwd_bf16_rep_nodw` | `acc`, `flags` and `done`, 18952 bytes | (no program) |
 | `bwd_bf16_rep_nodw_long` | `acc`, `flags` and `done`, 18952 bytes | `acc`, `flags` and `done`, 18952 bytes |
