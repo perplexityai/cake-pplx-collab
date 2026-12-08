@@ -1293,3 +1293,75 @@ def test_the_short_pack_serial_band(name, arch, sm) -> None:
         g = p.batch_plan(b)
         assert (g.recur, g.NSEG) == ("serial", 0) and g.records is p.records, b
         assert backend.plan(b.S, b.N, H, sm, arch).recur == "seg", b
+
+
+@pytest.mark.parametrize(("arch", "sm"), tuple(MEASURED_BY_ENVELOPE), ids=ENVELOPE_IDS)
+@pytest.mark.parametrize("name", PACKAGES, ids=PACKAGE_IDS)
+def test_the_prop_seg_rule_and_batched_packing(name, arch, sm) -> None:
+    """The proportional multi-document segmented rule (``cake_jit.PROP_SEG``) on each entry of its envelope: corners,
+    memory monotonicity, host proportional segment counts / group seg_table invariants, and batched arena admission
+    (while few-chain proportional rows ``N * H <= 4`` keep refusing batching)."""
+    jit, backend = JIT[name], BACKEND[name]
+    Arena = ARENA[name]
+    q = {"sm_count": sm, "arch": arch}
+    occ = {**q, "segment_rule": "occupancy"}
+    prop_cases = (
+        (8192, 16, 4, 2),
+        (8192, 31, 4, 2),
+        (8192, 32, 2, 2),
+        (8192, 16, 1, 2),
+        (8192, 16, 8, 2),
+        (16384, 16, 4, 3),
+        (16384, 32, 4, 2),
+        (16384, 64, 4, 2),
+        (32768, 16, 4, 6),
+        (32768, 32, 4, 3),
+        (32768, 64, 4, 2),
+    )
+    for S, N, H, want_p in prop_cases:
+        key = (arch, sm, S, N, H)
+        route = jit.segment_route(N, H, sm, arch, num_tokens=S)
+        assert route == ("seg", want_p, N * want_p, 1), key
+        assert jit.segment_args(N, H, sm, arch, num_tokens=S) == (1, -N), key
+        for gate, l2n in itertools.product(("g", "raw"), ("off", "fused")):
+            p = backend.plan(S, N, H, sm, arch, gate=gate, l2n=l2n)
+            assert (p.recur, p.P, p.NSEG, p.proportional, p.seg_arg) == ("seg", want_p, N * want_p, 1, -N), key
+            assert not p.seg_save, key
+            _check_records(jit, p, gate, l2n, S, (key, gate, l2n))
+        for save_mode in backend.SAVE_MODES:
+            assert backend.saved_bytes(S, H, N, save_mode=save_mode, **q) <= backend.saved_bytes(
+                S, H, N, save_mode=save_mode, **occ
+            ), key
+            for backward in (False, True):
+                kw = {"backward": backward, "save_mode": save_mode}
+                assert backend.workspace_bytes(S, N, H, **kw, **q) < backend.workspace_bytes(
+                    S, N, H, **kw, **occ
+                ), key
+    # outside PROP_SEG: N < 16, N > 256, H = 3 / 16, or p_prop >= p_old (16384x128:4 has P_old == 2)
+    for S, N, H in ((8192, 15, 4), (8192, 257, 4), (8192, 16, 3), (16384, 16, 16), (16384, 128, 4)):
+        assert jit.segment_route(N, H, sm, arch, num_tokens=S)[3] == 0, (arch, sm, S, N, H)
+    # host proportional counts, group seg_table and batched admission on PROP_SEG rows (few-chain rows still refuse)
+    for lengths, H, bt in (
+        ((512,) * 16, 4, 4096),
+        ((8177,) + (1,) * 15, 4, 8177),
+        ((16353,) + (1,) * 31, 4, 16353),
+    ):
+        S, N = sum(lengths), len(lengths)
+        p = backend.plan(S, N, H, sm, arch)
+        assert p.proportional == 1
+        k_by_doc = backend._prop_seg_counts(lengths, p.NSEG)
+        assert len(k_by_doc) == N and sum(k_by_doc) == p.NSEG and min(k_by_doc) >= 1
+        option = Arena(batch_tokens=bt, lean=True, tail_passes=2)
+        p.check_arena(option)
+        nbytes = p.arena_bytes(arena=option, doc_lengths=lengths)
+        packing = backend._host_packing(p, option, lengths, nbytes=nbytes, save_mode="light")
+        assert sum(packing.group_nsegs) == p.NSEG
+        for i, b in enumerate(packing.batches):
+            g_nseg = packing.group_nseg(i)
+            pb = p.batch_plan(b, nseg=g_nseg)
+            assert pb.proportional == 1 and pb.seg_arg == -b.N and pb.NSEG == g_nseg
+            assert packing.seg_table_at[i][1] == g_nseg + 2 * b.N + 1
+    few = backend.plan(4096, 1, 4, sm, arch)
+    assert few.proportional == 1
+    with pytest.raises(ValueError, match="proportional"):
+        few.check_arena(Arena(batch_tokens=2048))

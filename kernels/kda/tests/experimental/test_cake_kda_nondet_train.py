@@ -5178,6 +5178,54 @@ def test_the_short_pack_serial_band_matches_the_exact_reference(device, manifest
     _judge(record_property, ("serial_band", gate, name), draw)
 
 
+PROP_SEG_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
+    "even8192x16-h4": ((512,) * 16, 4),
+    "worst8192x16-h4": ((8177,) + (1,) * 15, 4),
+    "even8192x31-h4": ((264,) * 30 + (272,), 4),
+    "worst8192x31-h4": ((8162,) + (1,) * 30, 4),
+    "worst8192x32-h2": ((8161,) + (1,) * 31, 2),
+    "worst8192x16-h1": ((8177,) + (1,) * 15, 1),
+    "even16384x16-h4": ((1024,) * 16, 4),
+    "worst16384x16-h4": ((16369,) + (1,) * 15, 4),
+}
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", list(PROP_SEG_ROWS))
+def test_prop_seg_band_matches_the_exact_reference(device, manifest, name, gate, record_property) -> None:
+    """Proportional multi-document segmented packs (``cake_jit.PROP_SEG``) judged against the FP64 reference beside
+    the naive BF16 tier (light, tape, lean4 and batched arenas, both gate modes)."""
+    lengths, heads = PROP_SEG_ROWS[name]
+    S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
+    assert p.recur == "seg" and p.proportional == 1 and not p.seg_save, (name, p.recur, p.P, p.proportional)
+    record_property("sm_count", sm)
+    record_property("route", f"prop:P{p.P}")
+    bt = max(max(lengths), S // 2)
+
+    def run(inputs, save_mode, arena=None, doc_lengths=None):
+        if gate == "raw":
+            out, grads, _ = _rg_run(inputs, save_mode=save_mode, arena=arena, doc_lengths=doc_lengths)
+        else:
+            out, grads, _ = _run_fwd_bwd(inputs, save_mode=save_mode, arena=arena, doc_lengths=doc_lengths)
+        return {"out": out, **grads}
+
+    def draw(j, s):
+        inputs = _draw(lengths, heads, s, device, gate=gate)
+        arms = {
+            "": run(inputs, None),
+            "tape": run(inputs, "tape"),
+            "lean4": run(inputs, None, arena=CakeKDANondetArena(lean=True, tail_passes=4)),
+            "batched": run(
+                inputs, None, arena=CakeKDANondetArena(batch_tokens=bt, lean=True, tail_passes=2), doc_lengths=lengths
+            ),
+        }
+        return arms, inputs
+
+    _judge(record_property, ("prop_seg", gate, name), draw)
+
+
 GRAD_ORDER = ("dq", "dk", "dv", "dbeta", "dg")  # the order the backward returns
 LEAVES = ("q", "k", "v", "g", "beta")
 LEAF_GRADS = (

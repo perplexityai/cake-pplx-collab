@@ -4641,6 +4641,91 @@ def test_the_short_pack_serial_band_matches_the_exact_reference(device, manifest
     )
 
 
+PROP_SEG_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
+    "even8192x16-h4": ((512,) * 16, 4),
+    "worst8192x16-h4": ((8177,) + (1,) * 15, 4),
+    "even8192x31-h4": ((264,) * 30 + (272,), 4),
+    "worst8192x31-h4": ((8162,) + (1,) * 30, 4),
+    "worst8192x32-h2": ((8161,) + (1,) * 31, 2),
+    "worst8192x16-h1": ((8177,) + (1,) * 15, 1),
+    "even16384x16-h4": ((1024,) * 16, 4),
+    "worst16384x16-h4": ((16369,) + (1,) * 15, 4),
+}
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", list(PROP_SEG_ROWS))
+def test_prop_seg_band_matches_the_exact_reference(device, manifest, name, gate, record_property) -> None:
+    """Proportional multi-document segmented packs (``cake_jit.PROP_SEG``) judged against the FP64 reference beside
+    the naive BF16 tier (light and tape sets, both gate modes, run-to-run bitwise on draw 0)."""
+    lengths, heads = PROP_SEG_ROWS[name]
+    S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
+    assert p.recur == "seg" and p.proportional == 1 and not p.seg_save, (name, p.recur, p.P, p.proportional)
+    record_property("sm_count", sm)
+    record_property("route", f"prop:P{p.P}")
+
+    def run(inputs, save_mode):
+        if gate == "raw":
+            out, grads, _ = _run_raw(inputs, save_mode=save_mode)
+        else:
+            out, grads, _ = _run_fwd_bwd(inputs, save_mode=save_mode)
+        return {"out": out, **grads}
+
+    def draw(j, s):
+        inputs = draw_case(lengths, heads, gate, False, s, device)
+        arms = {"": run(inputs, None), "tape": run(inputs, "tape")}
+        if j == 0:
+            arms = {arm: {n: t.clone() for n, t in got.items()} for arm, got in arms.items()}
+            for arm, mode in (("", None), ("tape", "tape")):
+                assert_bitwise(arms[arm], run(inputs, mode), tag=("run to run", arm))
+        return arms, inputs
+
+    judge_arms(
+        record_property,
+        draw,
+        seed=_case_seed(f"prop_seg_{gate}", PROP_SEG_ROWS[name]),
+        scale=SCALE,
+        **({"lower_bound": LOWER_BOUND} if gate == "raw" else {}),
+    )
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", ("even8192x16-h4", "worst8192x16-h4", "even8192x31-h4", "even16384x16-h4"))
+def test_prop_seg_batched_and_lean_match_default_bitwise(device, manifest, name, gate) -> None:
+    """Lean (tail_passes 4) and batched (light, tape, replay) arenas match the default arena bit for bit on
+    ``PROP_SEG`` packs in both gate modes."""
+    lengths, heads = PROP_SEG_ROWS[name]
+    S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
+    assert p.recur == "seg" and p.proportional == 1
+    inputs = draw_case(lengths, heads, gate, False, _case_seed(f"prop_seg_bit_{gate}", PROP_SEG_ROWS[name]), device)
+    bt = max(max(lengths), S // 2)
+    for save_mode in ("light", "tape"):
+        if gate == "raw":
+            o0, g0, _ = _run_raw(inputs, save_mode=save_mode)
+            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, arena=CakeKDADetArena(lean=True, tail_passes=4))
+            ob, gb, _ = _run_raw(
+                inputs,
+                save_mode=save_mode,
+                arena=CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
+                doc_lengths=lengths,
+            )
+        else:
+            o0, g0, _ = _run_fwd_bwd(inputs, save_mode=save_mode)
+            ol, gl, _ = _run_fwd_bwd(inputs, save_mode=save_mode, arena=CakeKDADetArena(lean=True, tail_passes=4))
+            ob, gb, _ = _run_fwd_bwd(
+                inputs,
+                save_mode=save_mode,
+                arena=CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
+                doc_lengths=lengths,
+            )
+        assert_bitwise({"out": o0, **g0}, {"out": ol, **gl}, tag=(name, gate, save_mode, "lean4"))
+        assert_bitwise({"out": o0, **g0}, {"out": ob, **gb}, tag=(name, gate, save_mode, "batched"))
+
+
 @pytest.mark.parametrize("shape", SHAPES[6:10], ids=_shape_id)
 def test_replay_and_repeats_are_bitwise_identical(device, manifest, shape) -> None:
     lengths, heads = shape
