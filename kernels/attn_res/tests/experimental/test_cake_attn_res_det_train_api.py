@@ -20,7 +20,8 @@ environment variable, every keyword of an entry is the backend's keyword of the 
 behaviour under ``torch.use_deterministic_algorithms``, ``values`` that is not a list or tuple of 1 to 9 tensors is a
 ``ValueError``, operands on the CPU are a ``ValueError``, and a device of capability (10, 7) maps to ``sm_107a``.
 
-On SM100 / SM103 / SM107: CUPTI counts the GPU activities of a forward and a backward call; the autograd entry meets
+On SM100 / SM103 / SM107: CUPTI counts the GPU activities of a forward and a backward call; a backward of one value
+launches no Cake kernel and gives ``dv_0 = dout`` bit for bit and a +0 ``dw``; the autograd entry meets
 the naive BF16 tier against an FP64 oracle (``tests/cake_naive.py``, 32 draws) for the output and every gradient; the
 explicit forward and backward give the autograd entry's ``out`` and value gradients bit for bit and write caller
 outputs in place; ``n`` and the token count change from call to call without a new build; ``T = 0`` launches no Cake
@@ -62,7 +63,8 @@ ENTRIES = (
     "cake_attn_res_det_train_workspace_bytes",
     "is_cake_attn_res_det_train_supported",
 )
-# GPU activities of one call: the forward launches ``fwd``; the backward launches ``bwd`` and ``dw_reduce``.
+# GPU activities of one call: the forward launches ``fwd``; the backward of two to nine values launches ``bwd`` and
+# ``dw_reduce`` (of one value, no Cake kernel).
 LAUNCHES = {"forward": 1, "backward": 2}
 # Cycles of the sleep kernel queued before a call on a side stream (about 0.1 s): the call returns long before it ends.
 SLEEP_CYCLES = 200_000_000
@@ -238,7 +240,9 @@ def test_a_device_of_capability_10_7_is_served(monkeypatch) -> None:
         monkeypatch.undo()
         device_arch.cache_clear()
     entries = [entry for entry in json.loads(path.read_text())["libraries"] if entry["arch"] == "sm_107a"]
-    assert sorted(e["name"] for e in entries) == sorted(f"{r['library']}_sm_107a" for r in cake_jit.MODULES.values())
+    assert sorted(e["name"] for e in entries) == sorted(
+        f"{r['library']}_sm_107a" for r in cake_jit.MODULES.values() if "sm_107a" in r["arches"]
+    )
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -281,6 +285,45 @@ def test_launches_per_call(n) -> None:
     assert len(explicit_fwd) == LAUNCHES["forward"], explicit_fwd
     explicit = _gpu_activities(lambda: api.cake_attn_res_det_train_backward(ns.dout, ns.values, ns.w, *state[1:]))
     assert len(explicit) == LAUNCHES["backward"], explicit
+
+
+@pytest.mark.parametrize("T", (1, 129, 4097))
+def test_a_backward_of_one_value_launches_no_cake_kernel(T, monkeypatch) -> None:
+    """``n = 1``: the backward (autograd and explicit) looks up and launches no Cake program (CUPTI sees none among the
+    autograd backward's GPU activities; the FFI entry lookup then fails if called); ``dv_0`` is ``dout`` bit for bit, a
+    -0 of ``dout`` included, and ``dw`` is +0 in all 7168 columns.  The explicit backward returns a new ``dv_0``, or
+    writes the given one in place."""
+    device = _device_or_skip()
+    ns = make_inputs(T, 1, seed=83 + T, device=device)
+    dout = ns.dout.clone()
+    dout[0, :2] = torch.tensor([-0.0, 0.0], dtype=torch.bfloat16, device=device)
+    bits = dout.view(torch.int16).clone()
+
+    def same(dv0: torch.Tensor, dw: torch.Tensor) -> None:
+        assert dv0.dtype == torch.bfloat16 and dv0.is_contiguous() and torch.equal(dv0.view(torch.int16), bits)
+        assert dw.dtype == torch.float32 and tuple(dw.shape) == (HIDDEN,) and not dw.view(torch.int32).any()
+
+    state = api.cake_attn_res_det_train_forward(ns.values, ns.w)
+    values = [v.detach().clone().requires_grad_(True) for v in ns.values]
+    w = ns.w.detach().clone().requires_grad_(True)
+    outs = [api.cake_attn_res_det(values, w) for _ in range(2)]
+    backward = _gpu_activities(lambda: outs[0].backward(dout))
+    if backward is not None:
+        assert not [name for name in backward if "cake_attn_res" in name], backward
+    same(values[0].grad, w.grad)
+    monkeypatch.setattr(_backend(), "_entry", _no_launch)
+    for leaf in (*values, w):
+        leaf.grad = None
+    outs[1].backward(dout)
+    same(values[0].grad, w.grad)
+    dv, dw = api.cake_attn_res_det_train_backward(dout, ns.values, ns.w, *state[1:])
+    assert len(dv) == 1 and dv[0].data_ptr() != dout.data_ptr()
+    same(dv[0], dw)
+    given = [torch.full_like(dout, math.nan)]
+    dv, dw = api.cake_attn_res_det_train_backward(dout, ns.values, ns.w, *state[1:], dv=given)
+    assert dv[0] is given[0]
+    same(given[0], dw)
+    assert torch.equal(dout.view(torch.int16), bits)
 
 
 # (n, T, data, weights)

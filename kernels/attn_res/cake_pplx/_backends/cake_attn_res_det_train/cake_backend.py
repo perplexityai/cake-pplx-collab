@@ -39,16 +39,20 @@ The kernels evaluate ``ds_j`` as ``p_j ((dp_j - dp_c) - sum_i p_i (dp_i - dp_c))
 to 1 in FP32 (a peaked softmax), which would drop the dominant value's term of ``dw``.
 
 One forward call launches ``fwd`` alone: it writes ``out`` and the state the backward reads, ``p``, ``r`` and ``d``
-(FP32 ``[T, n]`` each, row-major).  One backward call launches ``bwd`` and ``dw_reduce``, back to back: ``bwd`` writes
-every ``dv_j`` from ``dout``, the values, ``w`` and that state (no forward sum is recomputed) and one FP32 row of
-``dw`` partial sums per launch group (one CTA) of its grid into a workspace ``dw_rows [G, 7168]`` (every row written
-in full); ``dw_reduce`` adds the ``G`` rows in one fixed order into ``dw``.  The kernels take the values as nine
+(FP32 ``[T, n]`` each, row-major).  One backward call of two to nine values launches ``bwd`` and ``dw_reduce``, back
+to back: ``bwd`` writes every ``dv_j`` from ``dout``, the values, ``w`` and that state (no forward sum is recomputed)
+and one FP32 row of ``dw`` partial sums per launch group (one CTA) of its grid into a workspace ``dw_rows [G, 7168]``
+(every row written in full); ``dw_reduce`` adds the ``G`` rows in one fixed order into ``dw``.  A ``bwd`` record of the
+fold form (:data:`_BWD_FORMS`) adds the rows into ``dw`` itself, in the same launch, so no ``dw_reduce`` follows it.
+A backward of one value launches no Cake kernel: ``p = 1`` exactly, so ``ds = 0``, ``dv_0 = dout`` and ``dw = 0``
+(:func:`_launch_backward`).  The kernels take the values as nine
 pointers (this module passes the first value in the slots past ``n``, which the kernels never read) and ``n``, the
 token count and ``eps`` as run-time scalars.  ``fwd`` and ``bwd`` ship one program per value bound ``nmax`` from 2 to
 9 (``fwd`` holds the ``nmax`` values in registers; ``bwd`` streams them through a ring of shared-memory rows, and
 ``bwd_n5`` and ``bwd_n7`` also hold 5 and 6 of them in registers); a call of ``n`` values runs the program of the
-smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`).  Every program serves every token count, so the libraries
-are a fixed set: no shape compiles a new one.
+smallest bound at least ``n`` (:func:`.cake_jit.nmax_for`) that the registry chooses for the device's architecture
+and SM count (:func:`.cake_jit.record`, :func:`stage_record`).  Every program serves every token count, so the
+libraries are a fixed set: no shape compiles a new one.
 
 ``fwd`` and ``bwd`` run a persistent grid: as many launch groups as the token count and as the device holds at once,
 or fewer where a measured cap is lower (``fwd_n4`` takes at most 64 groups on B200, GB200 and GB300)
@@ -62,7 +66,8 @@ architecture and the SM count.
 
 This is the deterministic package of its family: every sum has one fixed order, so every output repeats bit for bit
 for identical inputs on one device (one grid per token count and device).  Nothing reads torch's deterministic mode:
-there is nothing to alert about.
+there is nothing to alert about.  A fold program's sync words (:func:`_sync_words`) are the one state kept between
+calls: one buffer per device and stream, zeroed once when it is made, and every fold launch leaves its words zero.
 """
 
 from __future__ import annotations
@@ -92,7 +97,9 @@ __all__ = [
     "device_arch",
     "is_cake_attn_res_det_train_supported",
     "is_prebuilt",
+    "bwd_form",
     "launch_bwd",
+    "launch_bwd_fold",
     "launch_dw_reduce",
     "launch_fwd",
     "library_name",
@@ -101,6 +108,7 @@ __all__ = [
     "record",
     "sm_count",
     "specs_for_arch",
+    "stage_record",
 ]
 
 # One build per architecture: B200 / GB200 (``sm_100a``), B300 / GB300 (``sm_103a``) and Rubin (``sm_107a``), each
@@ -118,8 +126,7 @@ _ALIGNMENT = 16
 _MAX_TOKENS = 2**31 - 1
 _BF16 = torch.bfloat16
 _FP32 = torch.float32
-# The record the weight-gradient sum launches, looked up once.
-_DW_REDUCE_RECORD: str = cake_jit.record("dw_reduce")
+# The grid of every ``dw_reduce`` record, computed once.
 _DW_REDUCE_GRID: tuple[int, int, int] = cake_jit.dw_reduce_grid()
 # Bytes of one FP32 [7168] row (a partial row of the backward's weight gradient).
 _ROW_BYTES = HIDDEN * 4
@@ -174,6 +181,12 @@ def _groups(name: str, T: int, device_index: int) -> int:
     """:func:`.cake_jit.groups` of record ``name`` for ``T`` tokens on one CUDA device: the resident groups or the
     record's cap (:data:`.cake_jit.GROUP_CAPS`), never more than ``T``, at least one."""
     return max(1, min(T, _resident(name, device_index)))
+
+
+def stage_record(stage: str, n: int, device_index: int) -> str:
+    """The record a call of ``n`` values launches for ``stage`` on one CUDA device: :func:`.cake_jit.record` for the
+    device's architecture and SM count (``RuntimeError`` on a device outside ``ARCHES``)."""
+    return cake_jit.record(stage, n, device_arch(device_index), sm_count(device_index))
 
 
 def _device_index(device: Union[torch.device, int, str, None]) -> Optional[int]:
@@ -264,24 +277,84 @@ def _entry(name: str, arch: str) -> Any:
 
 _VALUE_SLOTS = tuple(f"v{j}" for j in range(MAX_VALUES))
 _GRAD_SLOTS = tuple(f"dv{j}" for j in range(MAX_VALUES))
-# The kernel parameters each stage's launcher passes, in order (then the grid): every record of a stage takes these.
+# The kernel parameters each stage's launcher passes, in order (then the grid): every record of ``fwd`` and of
+# ``dw_reduce`` takes these; a ``bwd`` record takes those of its form (:data:`_BWD_FORMS`).
 _STAGE_PARAMETERS: dict[str, tuple[str, ...]] = {
     "fwd": (*_VALUE_SLOTS, "w", "out", "p", "r", "d", "T", "n", "eps"),
-    "bwd": ("dout", *_VALUE_SLOTS, "w", "p", "r", "d", *_GRAD_SLOTS, "dw_rows", "T", "n"),
     "dw_reduce": ("dw_rows", "dw", "G"),
 }
+_BWD_HEAD = ("dout", *_VALUE_SLOTS, "w", "p", "r", "d", *_GRAD_SLOTS)
+# The forms of a ``bwd`` record, by the kernel parameters its launcher passes, in order (then the grid).  ``rows``:
+# one FP32 row of ``dw`` partial sums per launch group into ``dw_rows``, which a ``dw_reduce`` launch adds into ``dw``
+# (:func:`launch_bwd`).  ``fold``: the same rows, added into ``dw`` in the same launch in one fixed order, with
+# ``sync`` the self-resetting sync words of the device and stream (:func:`_sync_words`); no ``dw_reduce`` follows
+# (:func:`launch_bwd_fold`).
+_BWD_FORMS: dict[str, tuple[str, ...]] = {
+    "rows": (*_BWD_HEAD, "dw_rows", "T", "n"),
+    "fold": (*_BWD_HEAD, "dw", "dw_rows", "sync", "T", "n"),
+}
+
+
+@functools.cache
+def bwd_form(name: str) -> str:
+    """The form of the ``bwd`` record ``name`` (a key of :data:`_BWD_FORMS`), read off its argument plan;
+    ``ValueError`` for a plan of no form."""
+    found = parameters(name)
+    for form, wanted in _BWD_FORMS.items():
+        if found == wanted:
+            return form
+    raise ValueError(f"record {name} takes {list(found)}; a bwd launcher passes one of {list(_BWD_FORMS.values())}")
 
 
 @functools.cache
 def _plan(name: str, stage: str) -> None:
     """Check, once per record, that record ``name`` serves ``stage`` and that its argument plan takes the parameters
-    :data:`_STAGE_PARAMETERS` lists for the stage, in that order: the launchers pass their arguments by position."""
+    :data:`_STAGE_PARAMETERS` lists for the stage (for ``bwd``, those of one form of :data:`_BWD_FORMS`), in that
+    order: the launchers pass their arguments by position."""
     found = record(name)
     if found["stage"] != stage:
         raise ValueError(f"record {name} serves stage {found['stage']}, not {stage}")
-    if parameters(name) != _STAGE_PARAMETERS[stage]:
+    if stage == "bwd":
+        bwd_form(name)
+    elif parameters(name) != _STAGE_PARAMETERS[stage]:
         passed = list(_STAGE_PARAMETERS[stage])
         raise ValueError(f"record {name} takes {list(parameters(name))}; the {stage} launcher passes {passed}")
+
+
+def _form_of(name: str, form: str) -> None:
+    """``ValueError`` unless the ``bwd`` record ``name`` is of ``form``."""
+    if bwd_form(name) != form:
+        raise ValueError(f"record {name} is a backward of the {bwd_form(name)} form, not of the {form} form")
+
+
+# The fold programs' sync words: one int32 [cake_jit.FOLD_SYNC_WORDS] buffer per (device index, raw stream).
+_SYNC: dict[tuple[int, int], torch.Tensor] = {}
+_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+
+
+def _sync_words(device_index: int) -> torch.Tensor:
+    """The sync words a fold program draws its tickets from on CUDA device ``device_index`` and its current stream:
+    int32 ``[cake_jit.FOLD_SYNC_WORDS]`` (the kernel's u32 words), zero between launches (every fold launch leaves them
+    zero).  One buffer per stream, so launches on two streams never share words and the launches sharing them are
+    ordered by their stream.
+    It is made (``torch.zeros`` on the stream) at the first fold launch on the stream outside a CUDA graph capture and
+    kept for the process; a launch captured into a graph uses its capture stream's buffer, so such a graph must not be
+    replayed while a launch on that stream (or another replay of a graph captured on it) runs.  A launch captured on a
+    stream without a buffer gets a zeroed buffer of its own (its zero fill is a node of the graph), which is not
+    kept."""
+    if _RAW_STREAM is not None:
+        stream = int(_RAW_STREAM(device_index))
+    else:
+        stream = int(torch.cuda.current_stream(device_index).cuda_stream)
+    key = (device_index, stream)
+    words = _SYNC.get(key)
+    if words is None:
+        with torch.cuda.device(device_index):
+            words = torch.zeros(cake_jit.FOLD_SYNC_WORDS, dtype=torch.int32, device=torch.device("cuda", device_index))
+            capturing = torch.cuda.is_current_stream_capturing()
+        if not capturing:
+            _SYNC[key] = words
+    return words
 
 
 def _run(name: str, stage: str, device_index: int, args: tuple[Any, ...]) -> None:
@@ -334,18 +407,44 @@ def launch_bwd(
     dw_rows: torch.Tensor,
     groups: int,
 ) -> None:
-    """Launch the backward record ``name`` over ``T = dout.shape[0] >= 1`` tokens on ``groups`` launch groups: every
-    ``dv_j`` (BF16 ``[T, 7168]``, contiguous) written in full, and ``dw_rows`` (FP32 ``[groups, 7168]``): row ``g`` is
-    group ``g``'s sum of the ``dw`` terms of its tokens, written in full (zero for a group without a token)."""
+    """Launch the rows backward record ``name`` over ``T = dout.shape[0] >= 1`` tokens on ``groups`` launch groups:
+    every ``dv_j`` (BF16 ``[T, 7168]``, contiguous) written in full, and ``dw_rows`` (FP32 ``[groups, 7168]``): row
+    ``g`` is group ``g``'s sum of the ``dw`` terms of its tokens, written in full (zero for a group without a token)."""
+    _form_of(name, "rows")
     grid = cake_jit.cluster_ctas(name) * int(groups)
     args = (dout, *_slots(values), w, p, r, d, *_slots(dv), dw_rows, int(dout.shape[0]), len(values))
+    _run(name, "bwd", dout.get_device(), (*args, grid, 1, 1))
+
+
+def launch_bwd_fold(
+    name: str,
+    *,
+    dout: torch.Tensor,
+    values: Sequence[torch.Tensor],
+    w: torch.Tensor,
+    p: torch.Tensor,
+    r: torch.Tensor,
+    d: torch.Tensor,
+    dv: Sequence[torch.Tensor],
+    dw_rows: torch.Tensor,
+    dw: torch.Tensor,
+    sync: torch.Tensor,
+    groups: int,
+) -> None:
+    """Launch the fold backward record ``name`` over ``T = dout.shape[0] >= 1`` tokens on ``groups`` launch groups:
+    every ``dv_j`` written in full, the rows of ``dw_rows`` (FP32 ``[groups, 7168]``) as :func:`launch_bwd` writes
+    them, and ``dw`` (FP32 ``[7168]``) their sum in one fixed order, in the same launch.  ``sync`` (int32
+    ``[cake_jit.FOLD_SYNC_WORDS]``) must be zero at the launch; the launch leaves it zero."""
+    _form_of(name, "fold")
+    grid = cake_jit.cluster_ctas(name) * int(groups)
+    args = (dout, *_slots(values), w, p, r, d, *_slots(dv), dw, dw_rows, sync, int(dout.shape[0]), len(values))
     _run(name, "bwd", dout.get_device(), (*args, grid, 1, 1))
 
 
 def launch_dw_reduce(name: str, *, dw_rows: torch.Tensor, dw: torch.Tensor) -> None:
     """Launch the finish record ``name``: ``dw`` (FP32 ``[7168]``) is the sum of the ``G`` rows of ``dw_rows`` (FP32
     ``[G, 7168]``) in one fixed order."""
-    args = (dw_rows, dw, int(dw_rows.shape[0]), *cake_jit.dw_reduce_grid())
+    args = (dw_rows, dw, int(dw_rows.shape[0]), *cake_jit.dw_reduce_grid(name))
     _run(name, "dw_reduce", dw_rows.get_device(), args)
 
 
@@ -522,9 +621,11 @@ def _check_outputs(name: str, ts: Any, T: int, n: int, device: torch.device) -> 
 def cake_attn_res_det_train_workspace_bytes(T: int, n: int, device: Union[torch.device, int, str, None] = None) -> int:
     """Bytes of device memory one backward call over ``T`` tokens and ``n`` values on ``device`` (None: the current
     CUDA device) allocates beside its operands and outputs: the ``[G, 7168]`` FP32 rows of ``dw`` partial sums, one per
-    launch group of the backward grid, 28 KiB each (0 for ``T == 0``); ``n`` picks the backward program and so its
+    launch group of the backward grid, 28 KiB each (0 for ``T == 0``, and 0 for ``n == 1``, whose backward launches no
+    kernel); ``n``, the architecture and the SM count pick the backward program (:func:`stage_record`) and so its
     resident groups.  A forward call allocates its outputs alone: ``out`` and the retained state
-    (:func:`cake_attn_res_det_train_retained_bytes`)."""
+    (:func:`cake_attn_res_det_train_retained_bytes`).  A fold program's sync words (:func:`_sync_words`, made once per
+    device and stream) are not counted."""
     T, n = int(T), int(n)
     if T < 0:
         raise ValueError(f"T must be non-negative, got {T}")
@@ -536,8 +637,9 @@ def cake_attn_res_det_train_workspace_bytes(T: int, n: int, device: Union[torch.
     if index is None:
         raise ValueError(f"device must be a CUDA device, got {device}")
     device_arch(index)  # RuntimeError on a device outside ARCHES
-    rows = _groups(cake_jit.record("bwd", n), T, index)
-    return _ROW_BYTES * rows
+    if n == 1:
+        return 0
+    return _ROW_BYTES * _groups(stage_record("bwd", n, index), T, index)
 
 
 def cake_attn_res_det_train_retained_bytes(T: int, n: int) -> int:
@@ -575,8 +677,7 @@ def _forward(
     if T == 0:
         return out, p, r, d, eps_f
     index = device.index
-    device_arch(index)  # RuntimeError on a device outside ARCHES
-    name = cake_jit.record("fwd", n)
+    name = stage_record("fwd", n, index)  # RuntimeError on a device outside ARCHES
     groups = _groups(name, T, index)
     args = (*_slots(values), _weight(w), out, p, r, d, T, n, eps_f)
     _run(name, "fwd", index, (*args, cake_jit.cluster_ctas(name) * groups, 1, 1))
@@ -594,24 +695,46 @@ def _launch_backward(
     dv: Optional[list[torch.Tensor]],
 ) -> tuple[list[torch.Tensor], torch.Tensor]:
     """The backward of checked operands over ``T`` tokens: ``(dv, dw)``.  Every buffer is allocated before the first
-    launch, so no allocation runs between the two launches."""
+    launch, so no allocation runs between the two launches.
+
+    One value (``n == 1``) launches no Cake kernel: ``p = 1`` exactly, so ``ds = 0``, ``dv_0 = dout`` and ``dw = 0``.
+    ``dv_0`` is ``dout`` copied into ``dv[0]`` when ``dv`` is given, else a new tensor (``dout.clone()``, issued before
+    the zero fill so autograd's ``AccumulateGrad`` adopts the sole-owner copy without a post-return copy bubble);
+    ``dw`` is a ``torch.zeros`` fill (+0 in every column).  Bit for bit that is the backward program's result but in two
+    cases: a -0 of ``dout`` (the program's sum may give +0) and inputs that are not finite (the program's sum gives NaN
+    where the copy gives ``dout``)."""
     device = dout.device
     n = len(values)
-    if dv is None:
-        dv = [torch.empty(T, HIDDEN, dtype=_BF16, device=device) for _ in range(n)]
     if T == 0:
         # No token: no Cake kernel; the weight gradient is a zero fill (torch.zeros).
+        if dv is None:
+            dv = [torch.empty(T, HIDDEN, dtype=_BF16, device=device) for _ in range(n)]
         return dv, torch.zeros(HIDDEN, dtype=_FP32, device=device)
     index = device.index
     device_arch(index)  # RuntimeError on a device outside ARCHES
-    name = cake_jit.record("bwd", n)
+    if n == 1:
+        # One value: dv_0 = dout and dw = +0, no Cake kernel.
+        if dv is not None:
+            dv[0].copy_(dout)
+        else:
+            dv = [dout.clone()]
+        return dv, torch.zeros(HIDDEN, dtype=_FP32, device=device)
+    if dv is None:
+        dv = [torch.empty(T, HIDDEN, dtype=_BF16, device=device) for _ in range(n)]
+    name = stage_record("bwd", n, index)
     groups = _groups(name, T, index)
     # One row per launch group, each written in full by its group.
     dw_rows = torch.empty(groups, HIDDEN, dtype=_FP32, device=device)
     dw = torch.empty(HIDDEN, dtype=_FP32, device=device)
-    bwd = (dout, *_slots(values), _weight(w), p, r, d, *_slots(dv), dw_rows, T, n)
-    _run(name, "bwd", index, (*bwd, cake_jit.cluster_ctas(name) * groups, 1, 1))
-    _run(_DW_REDUCE_RECORD, "dw_reduce", index, (dw_rows, dw, groups, *_DW_REDUCE_GRID))
+    bwd = (dout, *_slots(values), _weight(w), p, r, d, *_slots(dv))
+    grid = (cake_jit.cluster_ctas(name) * groups, 1, 1)
+    if bwd_form(name) == "fold":
+        # The rows are added into dw in the same launch: no dw_reduce.
+        _run(name, "bwd", index, (*bwd, dw, dw_rows, _sync_words(index), T, n, *grid))
+        return dv, dw
+    _run(name, "bwd", index, (*bwd, dw_rows, T, n, *grid))
+    dwr = stage_record("dw_reduce", n, index)
+    _run(dwr, "dw_reduce", index, (dw_rows, dw, groups, *cake_jit.dw_reduce_grid(dwr)))
     return dv, dw
 
 
@@ -675,7 +798,8 @@ def cake_attn_res_det_train_backward(
     needed.  ``dv`` is a list of ``n`` BF16 ``[T, 7168]`` gradients (``dv`` given: a list or tuple of ``n`` contiguous
     tensors written in place, none overlapping a value, ``dout``, ``w``, ``p``, ``r``, ``d`` or another entry); ``dw``
     is FP32 ``[7168]``.  ``T == 0`` launches no Cake kernel and returns a zero ``dw`` (a ``torch.zeros`` fill).
-    Every output repeats bit for bit for identical inputs on one device; nothing consults
+    ``n == 1`` launches no Cake kernel either: ``dv[0]`` is a copy of ``dout`` (``dv`` given: written in place) and
+    ``dw`` a zero fill.  Every output repeats bit for bit for identical inputs on one device; nothing consults
     ``torch.use_deterministic_algorithms``."""
     return _backward(dout, values, w, p, r, d, dv)
 
@@ -714,7 +838,8 @@ class CakeAttnResDetFunction(torch.autograd.Function):
     saved set is the inputs (``values`` and ``w``, references) and the forward's FP32 state ``p``, ``r``, ``d``
     (``[T, n]`` each); ``eps`` lives on ``ctx``.  The backward reads that state (no forward sum is recomputed); under
     ``torch.utils.checkpoint`` the state is recomputed with the forward.  The backward returns ``dw`` (FP32) and every
-    ``dv_j`` (BF16)."""
+    ``dv_j`` (BF16); for one value, ``dv_0`` is a copy of the incoming gradient (BF16 and contiguous, after
+    :func:`_grad_out`) and ``dw`` a zero fill, with no Cake kernel."""
 
     @staticmethod
     def forward(ctx: Any, w: torch.Tensor, eps: float, *values: torch.Tensor) -> torch.Tensor:  # type: ignore[override]

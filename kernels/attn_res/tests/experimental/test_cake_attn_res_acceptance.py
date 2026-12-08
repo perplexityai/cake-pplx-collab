@@ -366,7 +366,8 @@ def test_checkpoint(n, record_property) -> None:
 def test_workspace_and_retained_state_are_reported(n, record_property) -> None:
     """``T = 16380``: the retained state (saved beside references to the inputs) and the backward workspace of each
     mode, from the API, checked against what the autograd node saves.  The nondet backward allocates a workspace (the
-    rows of ``dw`` partial sums) for one or two values only."""
+    rows of ``dw`` partial sums) only where the device runs a backward of the rows or fold form for ``n`` (two values
+    in this version), the det backward always."""
     device = _device_or_skip()
     T = 16380
     ns = make_inputs(T, n, seed=9, device=device)
@@ -387,7 +388,9 @@ def test_workspace_and_retained_state_are_reported(n, record_property) -> None:
         print(line)
         record_property(f"{mode}-memory", line)
         assert saved == retained == 12 * T * n
-        assert workspace > 0 if mode == "det" or n <= 2 else workspace == 0
+        backend = importlib.import_module(f"cake_pplx._backends.cake_attn_res_{mode}_train.cake_backend")
+        rows = backend.bwd_form(backend.stage_record("bwd", n, device.index)) != "atomic"
+        assert workspace > 0 if rows else workspace == 0
 
 
 def test_det_repeats_bit_for_bit() -> None:

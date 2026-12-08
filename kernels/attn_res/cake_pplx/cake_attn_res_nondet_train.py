@@ -52,9 +52,11 @@ The mode is part of the name: no entry takes a ``deterministic`` keyword
 order.  In a backward of three to nine values each CTA sums its tokens'
 ``dw`` terms and adds them into the zeroed ``dw`` with FP32 atomics, in the
 order the CTAs finish, so ``dw`` promises no bits run to run.  A backward of
-one or two values runs the deterministic package's backward of two values
-and its finish: one FP32 row of ``dw`` partial sums per CTA in a workspace,
-added in one fixed order; the package still promises no bits of ``dw``.
+two values runs the deterministic package's backward of two values and its
+finish: one FP32 row of ``dw`` partial sums per CTA in a workspace, added in
+one fixed order; a backward of one value launches no Cake kernel (``p = 1``
+exactly, so ``dv_0 = dout`` bit for bit and ``dw`` is a zero fill); the
+package still promises no bits of ``dw``.
 Under ``torch.use_deterministic_algorithms(True)`` a backward of ``T > 0``
 (explicit or autograd, any ``n``) raises ``RuntimeError`` before its
 launches, or warns (``UserWarning``) and runs under ``warn_only=True``; the
@@ -69,15 +71,16 @@ keyword argument: kernel selection and launches read no environment variable
 ``CAKE_PPLX_*`` build settings of the root README).  The token count, ``n``
 and ``eps`` are run-time values: the forward and backward stages each ship
 one program per value bound from 2 to 9 (``dw_reduce`` one program) and a call
-runs the one of the smallest bound at least ``n``, so the libraries are a fixed
-set and no shape compiles a new one; no call reads
+runs the one of the smallest bound at least ``n`` (the program of a bound,
+and its form, may differ per architecture), so the libraries are a fixed set
+and no shape compiles a new one; no call reads
 device memory to the host or synchronizes; the calls are CUDA-graph
 capturable after one eager call of the same ``n``.
 
 Memory: the state kept for the backward is references to the inputs and the
 forward's FP32 ``p``, ``r`` and ``d`` (``[T, n]`` each, ``12 T n`` bytes:
-:func:`cake_attn_res_nondet_train_retained_bytes`).  A backward call of three
-to nine values allocates its outputs alone; one of one or two values also
+:func:`cake_attn_res_nondet_train_retained_bytes`).  A backward call of one or
+of three to nine values allocates its outputs alone; one of two values also
 FP32 ``[7168]`` rows of ``dw`` partial sums, one per CTA of its grid, so
 their count follows ``T`` and the device
 (:func:`cake_attn_res_nondet_train_workspace_bytes`).
@@ -187,6 +190,9 @@ def cake_attn_res_nondet(values: Sequence[torch.Tensor], w: torch.Tensor, *, eps
     (``[T, n]`` each).  ``dw`` promises no bits run to run, so the backward alerts under
     ``torch.use_deterministic_algorithms(True)``; the forward never does.  ``T == 0`` launches no Cake kernel and
     never alerts: the backward's ``dw`` is a zero fill (``torch.zeros``).
+    For one value (``n == 1``) the backward launches no Cake kernel either (it still alerts for ``T > 0``): ``p = 1``
+    exactly, so the gradient of the value is the incoming gradient itself (bit for bit; BF16 and contiguous) and ``dw``
+    is a zero fill.
     """
     return _pkg().cake_attn_res_nondet(values, w, eps=eps)
 
@@ -267,6 +273,8 @@ def cake_attn_res_nondet_train_backward(
     ``dw`` promises no bits run to run.  For ``T > 0``, ``torch.use_deterministic_algorithms(True)`` raises
     ``RuntimeError`` before the launches, or warns (``UserWarning``) and runs under ``warn_only=True``, for any ``n``.
     ``T == 0`` launches no Cake kernel, never alerts and returns a zero ``dw`` (a ``torch.zeros`` fill).
+    ``n == 1`` launches no Cake kernel either (it alerts as above): ``dv[0]`` is a copy of ``dout`` (bit for bit;
+    ``dv`` given: written in place) and ``dw`` a zero fill.
     """
     return _pkg().cake_attn_res_nondet_train_backward(dout, values, w, p, r, d, dv=dv)
 
@@ -285,15 +293,17 @@ def cake_attn_res_nondet_train_workspace_bytes(
         The number of values (1 to 9).
     device : torch.device, int or str, optional
         The CUDA device (None: the current one); a device that is not a CUDA device is a ``ValueError`` for
-        ``T > 0``.  For ``n <= 2`` the number of partial rows follows its SM count: a ``RuntimeError`` on a CUDA
-        device outside ``ARCHES``.
+        ``T > 0``, and a CUDA device outside ``ARCHES`` a ``RuntimeError``.  The number of partial rows follows its
+        architecture and SM count.
 
     Returns
     -------
     For ``n >= 3``, 0: the backward allocates its outputs alone (the ``n`` value gradients and ``dw``, zeroed before
-    the kernel adds into it).  For ``n <= 2``, 28 KiB (``7168`` FP32) for each ``[7168]`` row of ``dw`` partial sums,
+    the kernel adds into it).  For ``n == 2``, 28 KiB (``7168`` FP32) for each ``[7168]`` row of ``dw`` partial sums,
     one per CTA of the backward grid of two CTAs per SM: ``min(T, 2 * SMs)`` rows, 296 on B200 (148 SMs) at
-    ``T >= 296``.  0 for ``T == 0``.
+    ``T >= 296``.  0 for ``T == 0`` and for ``n == 1`` (its backward launches no kernel).  Where the device runs
+    another form of backward for ``n`` (the program of a bound may differ per architecture), a backward that writes
+    rows counts its rows.
 
     Notes
     -----

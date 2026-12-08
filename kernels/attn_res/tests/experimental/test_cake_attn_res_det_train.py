@@ -16,11 +16,13 @@ limitations under the License.
 Backend suite of ``cake_pplx._backends.cake_attn_res_det_train``, the deterministic package of the attention
 residual (values of width 7168).
 
-Without a device: the registry's records, stages, architectures and launch facts; the persistent grid sizes; every
-stage launcher passes every kernel parameter of its records in plan order, the first value in the slots past ``n``
-(the FFI entry replaced by a recorder); the workspace and retained-state sizes; ``build.json`` covers every record on
-every architecture and its source digests; the loader imports standalone; a prebuilt library is preferred; the package
-reads no environment variable but the JIT shim's.
+Without a device: the registry's records, stages, architectures and launch facts; the record each device (architecture
+and SM count) runs per stage and bound, and the choice tables; the persistent grid sizes; every stage launcher passes
+every kernel parameter of its records in plan order, the first value in the slots past ``n`` (the FFI entry replaced by
+a recorder); a backward of one value launches nothing and gives ``dv_0 = dout`` bit for bit and a +0 ``dw``; a fold
+backward chosen for a device runs without ``dw_reduce``; the workspace and retained-state sizes; ``build.json``
+covers every record on its architectures and its source digests; the loader imports standalone; a prebuilt library is
+preferred; the package reads no environment variable but the JIT shim's.
 
 On SM100 / SM103 / SM107: every record loads; the forward record writes every element of NaN-filled ``out``, ``p``,
 ``r`` and ``d`` and meets the naive BF16 tier against an FP64 oracle (``tests/cake_naive.py``, 32 draws); the backward
@@ -57,15 +59,22 @@ PACKAGE_IMPORT = cake_jit.PACKAGE
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 STAGES = ("fwd", "bwd", "dw_reduce")
 NMAX = (2, 3, 4, 5, 6, 7, 8, 9)
-# One fwd and one bwd program per value bound, and the one dw_reduce program.
-PERSISTENT_RECORDS = tuple(sorted(f"{stage}_n{k}" for stage in ("fwd", "bwd") for k in NMAX))
+# Default records and per-architecture variants of the deterministic package.
+PERSISTENT_VARIANTS = ("fwd_n6_st2", "bwd_n3_c224", "bwd_n4_bs4rp", "bwd_n6_bs6rp", "bwd_n7_bs7sr")
+PERSISTENT_RECORDS = tuple(sorted((*(f"{stage}_n{k}" for stage in ("fwd", "bwd") for k in NMAX), *PERSISTENT_VARIANTS)))
 # The forwards of 5 to 9 values and every backward launch one CTA per group (no cluster); the forwards of 2 to 4 values
 # a cluster of four.
-ONE_CTA_RECORDS = (*(f"fwd_n{k}" for k in (5, 6, 7, 8, 9)), *(f"bwd_n{k}" for k in NMAX))
+ONE_CTA_RECORDS = (*(f"fwd_n{k}" for k in (5, 6, 7, 8, 9)), *(f"bwd_n{k}" for k in NMAX), *PERSISTENT_VARIANTS)
 # The launch of each one-CTA backward: (threads, CTAs per SM).
-BWD_LAUNCH = {k: (224, 2) if k == 2 else (896, 1) if k == 6 else (448, 1) for k in NMAX}
+BWD_LAUNCH = {
+    **{f"bwd_n{k}": (224, 2) if k == 2 else (896, 1) if k == 6 else (448, 1) for k in NMAX},
+    "bwd_n3_c224": (224, 2),
+    "bwd_n4_bs4rp": (448, 1),
+    "bwd_n6_bs6rp": (448, 1),
+    "bwd_n7_bs7sr": (448, 1),
+}
 FOUR_CTA_RECORDS = tuple(name for name in PERSISTENT_RECORDS if name not in ONE_CTA_RECORDS)
-RECORDS = tuple(sorted((*PERSISTENT_RECORDS, "dw_reduce")))
+RECORDS = tuple(sorted((*PERSISTENT_RECORDS, "dw_reduce", "dw_reduce_c32")))
 ENTRIES = (
     "cake_attn_res_det",
     "cake_attn_res_det_train_backward",
@@ -107,6 +116,21 @@ def _manifest_or_skip() -> dict:
 # Without a device: the registry and the host plan
 
 
+def _bound(name: str) -> tuple[str, int, str]:
+    """``(stage, nmax, variant)`` of a record name ``<stage>_n<nmax>[_<variant>]`` (nmax 0 for
+    ``dw_reduce[_<variant>]``)."""
+    found = re.fullmatch(r"(fwd|bwd)_n(\d)(?:_(\w+))?|(dw_reduce)(?:_(\w+))?", name)
+    assert found is not None, name
+    if found.group(4):
+        return "dw_reduce", 0, found.group(5) or ""
+    return found.group(1), int(found.group(2)), found.group(3) or ""
+
+
+# The SM counts of the boards of each architecture: B200 (148) and GB200 (152); GB300 (152); R200 (208) and VR200
+# (212).
+SMS = {"sm_100a": (148, 152), "sm_103a": (152,), "sm_107a": (208, 212)}
+
+
 def test_registry_records_are_well_formed() -> None:
     assert tuple(cake_jit.ARCHES) == ARCHES
     assert cake_jit.ARCH_BY_CAPABILITY == {(10, 0): "sm_100a", (10, 3): "sm_103a", (10, 7): "sm_107a"}
@@ -114,25 +138,76 @@ def test_registry_records_are_well_formed() -> None:
     assert cake_jit.HIDDEN == HIDDEN and cake_jit.MAX_VALUES == MAX_VALUES == 9
     assert sorted(cake_jit.MODULES) == sorted(RECORDS)
     for name, rec in cake_jit.MODULES.items():
-        assert rec["arches"] == list(ARCHES), name
+        # a record serves a non-empty subset of the architectures, in their order
+        assert rec["arches"] and rec["arches"] == [arch for arch in ARCHES if arch in rec["arches"]], name
         assert rec["ffi_entry"] == "run", name
-        if name == "dw_reduce":
-            assert rec["stage"] == name and cake_jit.record(name) == name
-        else:
-            stage, k = name.rsplit("_n", 1)
-            assert rec["stage"] == stage, name
-            assert cake_jit.record(stage, int(k)) == name
+        stage, _, _ = _bound(name)
+        assert rec["stage"] == stage, name
         assert rec["library"].startswith(cake_jit.LIBRARY_PREFIX + "_"), name
         assert rec["kernel_symbol"] == f"kernel_{rec['library']}", name
         launch = rec["launch"]
         assert set(launch) == {"block", "cluster", "cooperative", "dynamic_smem_bytes", "use_pdl"}, name
-        assert launch["cooperative"] is False, name
+        assert launch["cooperative"] is False and type(launch["use_pdl"]) is bool, name
         kinds = [kind for kind, _ in rec["arg_plan"]]
         assert kinds[-3:] == ["grid", "grid", "grid"], name
         assert cake_backend.parameters(name), name
         cake_backend._plan(name, rec["stage"])
+        if stage == "bwd":
+            # a deterministic backward writes one FP32 row of dw partial sums per launch group (the fold form also adds
+            # them into dw in the same launch)
+            assert cake_backend.bwd_form(name) in ("rows", "fold"), name
+    assert cake_jit.record("dw_reduce") == "dw_reduce"
     with pytest.raises(ValueError):
         cake_jit.record("main")
+
+
+def test_each_device_runs_one_record_of_each_stage_and_bound() -> None:
+    """Every (stage, bound) has, on every device (architecture and SM count), one record that serves the device's
+    architecture and the bound (:func:`cake_jit.record`); every record is the one of some device, and its ``arches``
+    are exactly the architectures it is chosen on."""
+    chosen_on: dict[str, set[str]] = {}
+    for stage in STAGES:
+        for nmax in NMAX if stage != "dw_reduce" else (NMAX[-1],):
+            for arch in ARCHES:
+                for sms in SMS[arch]:
+                    name = cake_jit.record(stage, nmax, arch, sms)
+                    rec = cake_jit.MODULES[name]
+                    assert rec["stage"] == stage and arch in rec["arches"], (stage, nmax, arch, sms, name)
+                    if stage != "dw_reduce":
+                        assert _bound(name)[1] == nmax, (stage, nmax, name)
+                    chosen_on.setdefault(name, set()).add(arch)
+    assert set(chosen_on) == set(cake_jit.MODULES)
+    for name, arches in chosen_on.items():
+        assert set(cake_jit.MODULES[name]["arches"]) == arches, name
+    for default, choices in cake_jit.ARCH_RECORDS.items():
+        for arch, name in choices.items():
+            assert arch in ARCHES and name in cake_jit.MODULES, (default, arch, name)
+    for (arch, sms), choices in cake_jit.SM_RECORDS.items():
+        for default, name in choices.items():
+            assert arch in ARCHES and name in cake_jit.MODULES, (arch, sms, default, name)
+
+
+def test_the_choice_tables_pick_the_record_of_a_device(monkeypatch) -> None:
+    """:func:`cake_jit.record` takes the ``SM_RECORDS`` entry of the device's (architecture, SM count) first, then the
+    ``ARCH_RECORDS`` entry of its architecture, then the default record; without an architecture, the default record.
+    The backend's :func:`stage_record` asks it for the device's architecture and SM count."""
+    monkeypatch.setitem(cake_jit.ARCH_RECORDS, "bwd_n7", {"sm_107a": "bwd_n7_a"})
+    monkeypatch.setitem(cake_jit.ARCH_RECORDS, "dw_reduce", {"sm_100a": "dw_reduce_a"})
+    monkeypatch.setitem(cake_jit.SM_RECORDS, ("sm_107a", 212), {"bwd_n7": "bwd_n7_b"})
+    assert cake_jit.record("bwd", 7) == "bwd_n7"
+    assert cake_jit.record("bwd", 8, "sm_107a", 208) == "bwd_n8"
+    for arch, sms in (("sm_100a", 148), ("sm_103a", 152)):
+        assert cake_jit.record("bwd", 7, arch, sms) == "bwd_n7"
+    assert cake_jit.record("bwd", 7, "sm_107a", 208) == cake_jit.record("bwd", 7, "sm_107a") == "bwd_n7_a"
+    assert cake_jit.record("bwd", 7, "sm_107a", 212) == "bwd_n7_b"
+    assert cake_jit.record("fwd", 7, "sm_107a", 212) == "fwd_n7"
+    assert cake_jit.record("dw_reduce", 3, "sm_100a", 148) == "dw_reduce_a"
+    assert cake_jit.record("dw_reduce", 3, "sm_103a", 152) == "dw_reduce"
+    _device_is(monkeypatch, "sm_107a", 212)
+    assert cake_backend.stage_record("bwd", 7, 0) == "bwd_n7_b"
+    _device_is(monkeypatch, "sm_107a", 208)
+    assert cake_backend.stage_record("bwd", 7, 0) == "bwd_n7_a"
+    assert cake_backend.stage_record("fwd", 1, 0) == "fwd_n2"
 
 
 def test_each_value_count_runs_the_program_of_the_smallest_bound() -> None:
@@ -152,10 +227,14 @@ def test_each_value_count_runs_the_program_of_the_smallest_bound() -> None:
             cake_jit.record("bwd", bad)
 
 
-def test_no_record_is_delivered_outside_the_architectures() -> None:
-    for name in cake_jit.MODULES:
+def test_no_record_is_delivered_outside_its_architectures() -> None:
+    for name, rec in cake_jit.MODULES.items():
         for arch in ARCHES:
-            assert cake_backend.library_name(name, arch) == f"{cake_jit.MODULES[name]['library']}_{arch}"
+            if arch in rec["arches"]:
+                assert cake_backend.library_name(name, arch) == f"{rec['library']}_{arch}"
+            else:
+                with pytest.raises(RuntimeError):
+                    cake_backend.library_name(name, arch)
         with pytest.raises(RuntimeError):
             cake_backend.library_name(name, "sm_90a")
     with pytest.raises(KeyError):
@@ -210,7 +289,7 @@ def test_the_one_cta_programs_take_their_ctas_per_sm() -> None:
     for name in PERSISTENT_RECORDS:
         launch = cake_jit.MODULES[name]["launch"]
         if name in ONE_CTA_RECORDS:
-            threads, per_sm = BWD_LAUNCH[int(name[-1])] if name.startswith("bwd_") else (448, 1)
+            threads, per_sm = BWD_LAUNCH[name] if name.startswith("bwd_") else (448, 1)
             assert tuple(launch["block"]) == (threads, 1, 1) and tuple(launch["cluster"]) == (1, 1, 1), name
             assert cake_jit.CTAS_PER_SM[name] == per_sm, name
         else:
@@ -303,17 +382,19 @@ def _device_is(monkeypatch, arch: str, sms: int) -> None:
 
 def test_workspace_and_retained_bytes(monkeypatch) -> None:
     """The backward's workspace is one FP32 ``[7168]`` row per launch group (one CTA) of the grid of the program ``n``
-    runs, so it depends on ``n`` (on B200 at ``T = 16380``: 296 rows for ``n <= 2``, two CTAs per SM, and 148 for
-    ``n >= 3``) and is 0 for ``T = 0``; the forward keeps ``p``, ``r``, ``d``: ``12 T n`` bytes."""
+    runs on the device, so it depends on ``n`` (on B200 at ``T = 16380``: 296 rows for ``n = 2``, two CTAs per SM, and
+    148 for ``n >= 3``) and is 0 for ``T = 0`` and for ``n = 1`` (no kernel); the forward keeps ``p``, ``r``, ``d``:
+    ``12 T n`` bytes."""
     _device_is(monkeypatch, "sm_103a", 152)
     for T in (0, 1, 16380):
         for n in (1, 2, 5, 9):
             assert pkg.cake_attn_res_det_train_retained_bytes(T, n) == 12 * T * n
-            rows = cake_jit.groups(cake_jit.record("bwd", n), T, "sm_103a", 152) if T else 0
+            name = cake_jit.record("bwd", n, "sm_103a", 152)
+            rows = cake_jit.groups(name, T, "sm_103a", 152) if T and n > 1 else 0
             assert pkg.cake_attn_res_det_train_workspace_bytes(T, n, "cuda:0") == 4 * HIDDEN * rows
     _device_is(monkeypatch, "sm_100a", 148)
     rows = {n: pkg.cake_attn_res_det_train_workspace_bytes(16380, n, "cuda:0") // (4 * HIDDEN) for n in range(1, 10)}
-    assert rows == {1: 296, 2: 296, **dict.fromkeys(range(3, 10), 148)}, rows
+    assert rows == {1: 0, 2: 296, **dict.fromkeys(range(3, 10), 148)}, rows
     for bad in ((-1, 2), (1, 0), (1, 10)):
         with pytest.raises(ValueError):
             pkg.cake_attn_res_det_train_retained_bytes(*bad)
@@ -321,6 +402,85 @@ def test_workspace_and_retained_bytes(monkeypatch) -> None:
             pkg.cake_attn_res_det_train_workspace_bytes(*bad)
     with pytest.raises(ValueError, match="CUDA"):
         pkg.cake_attn_res_det_train_workspace_bytes(1, 2, "cpu")
+
+
+def _one_value_operands(T: int = 5):
+    """CPU operands of a backward of one value: ``dout`` holds -0, +-inf and NaN among random values."""
+    gen = torch.Generator().manual_seed(5)
+    dout = torch.randn(T, HIDDEN, generator=gen).bfloat16()
+    dout[0, :4] = torch.tensor([-0.0, math.inf, -math.inf, math.nan]).bfloat16()
+    values = [torch.randn(T, HIDDEN, generator=gen).bfloat16()]
+    p, r, d = (torch.ones(T, 1) for _ in range(3))
+    return dout, values, torch.randn(HIDDEN, generator=gen), p, r, d
+
+
+def test_a_backward_of_one_value_launches_no_kernel(monkeypatch) -> None:
+    """``n = 1``: ``p = 1``, so ``ds = 0``: the backward looks up and launches no Cake program; ``dv_0`` is ``dout``
+    bit for bit (-0, infinities and NaN included) and ``dw`` is +0 in all 7168 columns.  It returns a new tensor, or
+    ``dv[0]`` written in place when ``dv`` is given."""
+    monkeypatch.setattr(cake_backend, "_entry", lambda name, arch: pytest.fail(f"Cake program {name} looked up"))
+    _device_is(monkeypatch, "sm_100a", 148)
+    dout, values, w, p, r, d = _one_value_operands()
+    bits = dout.view(torch.int16).clone()
+    dv, dw = cake_backend._launch_backward(dout, values, w, p, r, d, 5, None)
+    assert len(dv) == 1 and dv[0] is not dout and dv[0].data_ptr() != dout.data_ptr()
+    assert torch.equal(dv[0].view(torch.int16), bits)
+    assert dw.dtype == torch.float32 and tuple(dw.shape) == (HIDDEN,)
+    assert not dw.view(torch.int32).any()  # +0 everywhere, no -0
+    given = [torch.full_like(dout, math.nan)]
+    dv, dw = cake_backend._launch_backward(dout, values, w, p, r, d, 5, given)
+    assert dv is given and torch.equal(given[0].view(torch.int16), bits) and not dw.view(torch.int32).any()
+    assert torch.equal(dout.view(torch.int16), bits)  # dout untouched
+
+
+def _with_record(monkeypatch, default: str, arch: str, name: str, plan: list) -> None:
+    """A record ``name`` copied from ``default`` with argument plan ``plan``, chosen for ``arch`` (registry patched)."""
+    rec = {**cake_jit.MODULES[default], "arg_plan": plan, "arches": [arch]}
+    monkeypatch.setitem(cake_jit.MODULES, name, rec)
+    monkeypatch.setitem(cake_jit.CTAS_PER_SM, name, cake_jit.CTAS_PER_SM[default])
+    monkeypatch.setitem(cake_jit.ARCH_RECORDS, default, {arch: name})
+
+
+def _fold_plan(default: str) -> list:
+    """The argument plan of a fold backward made from the rows backward ``default``'s: ``dw`` before ``dw_rows`` and
+    ``sync`` after it."""
+    plan = [list(slot) for slot in cake_jit.MODULES[default]["arg_plan"]]
+    at = plan.index(["buffer", "dw_rows"])
+    return [*plan[:at], ["buffer", "dw"], plan[at], ["buffer", "sync"], *plan[at + 1 :]]
+
+
+def test_a_fold_backward_adds_its_rows_without_dw_reduce(monkeypatch) -> None:
+    """A ``bwd`` record of the fold form (its plan takes ``dw``, ``dw_rows`` and ``sync``) chosen for the device runs
+    alone: the backward passes the rows, ``dw`` and the device's and stream's sync words and launches no
+    ``dw_reduce``; its workspace is the rows of its grid.  Another architecture keeps the rows backward and
+    ``dw_reduce``."""
+    recorder = _Recorder()
+    monkeypatch.setattr(cake_backend, "_entry", recorder.entry)
+    sync = torch.zeros(cake_jit.FOLD_SYNC_WORDS, dtype=torch.int32)
+    monkeypatch.setattr(cake_backend, "_sync_words", lambda index: sync)
+    _with_record(monkeypatch, "bwd_n3", "sm_107a", "bwd_n3_foldtest", _fold_plan("bwd_n3"))
+    assert cake_backend.bwd_form("bwd_n3_foldtest") == "fold" and cake_backend.bwd_form("bwd_n3") == "rows"
+    T, n = 300, 3
+    bf16 = dict(dtype=torch.bfloat16)
+    values = [torch.zeros(T, HIDDEN, **bf16) for _ in range(n)]
+    dout = torch.zeros(T, HIDDEN, **bf16)
+    p, r, d = (torch.zeros(T, n) for _ in range(3))
+    w = torch.zeros(HIDDEN)
+    _device_is(monkeypatch, "sm_107a", 212)
+    dv, dw = cake_backend._launch_backward(dout, values, w, p, r, d, T, None)
+    assert [name for name, _ in recorder.calls] == ["bwd_n3_foldtest"]
+    named = dict(zip(cake_backend.parameters("bwd_n3_foldtest"), recorder.calls[0][1], strict=False))
+    assert named["dw"] is dw and named["sync"] is sync and tuple(named["dw_rows"].shape) == (212, HIDDEN)
+    assert recorder.calls[0][1][-3:] == (212, 1, 1)
+    assert pkg.cake_attn_res_det_train_workspace_bytes(T, n, "cuda:0") == 4 * HIDDEN * 212
+    recorder.calls.clear()
+    _device_is(monkeypatch, "sm_100a", 148)
+    cake_backend._launch_backward(dout, values, w, p, r, d, T, None)
+    assert [name for name, _ in recorder.calls] == ["bwd_n3", "dw_reduce"]
+    with pytest.raises(ValueError, match="the fold form, not of the rows form"):
+        cake_backend.launch_bwd(
+            "bwd_n3_foldtest", dout=dout, values=values, w=w, p=p, r=r, d=d, dv=dv, dw_rows=dw, groups=1
+        )
 
 
 def test_the_package_exports_the_backend_entries() -> None:
@@ -477,7 +637,7 @@ def test_the_package_reads_no_environment_variable() -> None:
 
 def test_every_record_loads(device) -> None:
     arch = cake_backend.device_arch(device.index)
-    for name in cake_jit.MODULES:
+    for name in [name for name, rec in cake_jit.MODULES.items() if arch in rec["arches"]]:
         assert callable(cake_backend.load(name, arch).run), name
 
 
@@ -499,6 +659,8 @@ def test_the_grid_never_exceeds_the_resident_clusters(device) -> None:
     cake_build = cake_package(PACKAGE, "cake_build")
     problems = []
     for name in PERSISTENT_RECORDS:
+        if arch not in cake_jit.MODULES[name]["arches"]:
+            continue
         cake_backend.load(name, arch)
         library = cake_build.library_path(cake_backend.library_name(name, arch))
         found, why = max_active_clusters(library, cake_jit.MODULES[name], index)
@@ -556,7 +718,7 @@ def _forward_state(ns, device):
     out = torch.full((T, HIDDEN), math.nan, dtype=torch.bfloat16, device=device)
     p, r, d = (torch.full((T, n), math.nan, device=device) for _ in range(3))
     arch = cake_backend.device_arch(device.index)
-    name = cake_jit.record("fwd", n)
+    name = cake_backend.stage_record("fwd", n, device.index)
     groups = cake_jit.groups(name, T, arch, cake_backend.sm_count(device.index))
     cake_backend.launch_fwd(name, values=ns.values, w=ns.w, out=out, p=p, r=r, d=d, eps=1e-5, groups=groups)
     return out, p, r, d
@@ -609,8 +771,9 @@ def test_dw_reduce_matches_the_reference(G, device, record_property) -> None:
         cache[j] = rows
         dw = torch.full((HIDDEN,), math.nan, device=device)
         again = torch.full_like(dw, math.nan)
-        cake_backend.launch_dw_reduce("dw_reduce", dw_rows=rows, dw=dw)
-        cake_backend.launch_dw_reduce("dw_reduce", dw_rows=rows, dw=again)
+        dwr = cake_backend.stage_record("dw_reduce", 2, device.index)
+        cake_backend.launch_dw_reduce(dwr, dw_rows=rows, dw=dw)
+        cake_backend.launch_dw_reduce(dwr, dw_rows=rows, dw=again)
         torch.cuda.synchronize(device)
         assert torch.equal(dw.view(torch.int32), again.view(torch.int32))
         return {"dw": dw}, {"dw": rows.double().sum(0)}
