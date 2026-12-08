@@ -4703,27 +4703,38 @@ def test_prop_seg_batched_and_lean_match_default_bitwise(device, manifest, name,
     assert p.recur == "seg" and p.proportional == 1
     inputs = draw_case(lengths, heads, gate, False, _case_seed(f"prop_seg_bit_{gate}", PROP_SEG_ROWS[name]), device)
     bt = max(max(lengths), S // 2)
+    q, k, v, g, beta, cu, dout = (inputs[x] for x in ("q", "k", "v", "g", "beta", "cu_seqlens", "dout"))
+
+    def run_g(save_mode, arena=None, doc_lengths=None):
+        out, saved = cake_backend.cake_kda_det_train_forward(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            cu,
+            scale=SCALE,
+            save_for_backward=True,
+            save_mode=save_mode,
+            arena=arena,
+            doc_lengths=doc_lengths,
+        )
+        dq, dk, dv, dbeta, dg = cake_backend.cake_kda_det_train_backward(
+            q, k, v, g, beta, cu, dout, saved=saved, scale=SCALE, arena=arena, doc_lengths=doc_lengths
+        )
+        return out, {"dq": dq, "dk": dk, "dv": dv, "dbeta": dbeta, "dg": dg}
+
+    al = cake_backend.CakeKDADetArena(lean=True, tail_passes=4)
+    ab = cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2)
     for save_mode in ("light", "tape"):
         if gate == "raw":
             o0, g0, _ = _run_raw(inputs, save_mode=save_mode)
-            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, arena=cake_backend.CakeKDADetArena(lean=True, tail_passes=4))
-            ob, gb, _ = _run_raw(
-                inputs,
-                save_mode=save_mode,
-                arena=cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
-                doc_lengths=lengths,
-            )
+            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, arena=al)
+            ob, gb, _ = _run_raw(inputs, save_mode=save_mode, arena=ab, doc_lengths=lengths)
         else:
-            o0, g0, _ = _run_fwd_bwd(inputs, save_mode=save_mode)
-            ol, gl, _ = _run_fwd_bwd(
-                inputs, save_mode=save_mode, arena=cake_backend.CakeKDADetArena(lean=True, tail_passes=4)
-            )
-            ob, gb, _ = _run_fwd_bwd(
-                inputs,
-                save_mode=save_mode,
-                arena=cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
-                doc_lengths=lengths,
-            )
+            o0, g0 = run_g(save_mode)
+            ol, gl = run_g(save_mode, arena=al)
+            ob, gb = run_g(save_mode, arena=ab, doc_lengths=lengths)
         assert_bitwise({"out": o0, **g0}, {"out": ol, **gl}, tag=(name, gate, save_mode, "lean4"))
         assert_bitwise({"out": o0, **g0}, {"out": ob, **gb}, tag=(name, gate, save_mode, "batched"))
 

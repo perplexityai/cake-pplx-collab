@@ -5207,22 +5207,36 @@ def test_prop_seg_band_matches_the_exact_reference(device, manifest, name, gate,
     def run(inputs, save_mode, arena=None, doc_lengths=None):
         if gate == "raw":
             out, grads, _ = _rg_run(inputs, save_mode=save_mode, arena=arena, doc_lengths=doc_lengths)
-        else:
-            out, grads, _ = _run_fwd_bwd(inputs, save_mode=save_mode, arena=arena, doc_lengths=doc_lengths)
-        return {"out": out, **grads}
+            return {"out": out, **grads}
+        q, k, v, g, beta, cu, dout = (inputs[x] for x in ("q", "k", "v", "g", "beta", "cu_seqlens", "dout"))
+        out, saved = cake_kda_nondet_train_forward(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            cu,
+            scale=SCALE,
+            save_for_backward=True,
+            save_mode=save_mode,
+            arena=arena,
+            doc_lengths=doc_lengths,
+        )
+        dq, dk, dv, dbeta, dg = cake_kda_nondet_train_backward(
+            q, k, v, g, beta, cu, dout, saved=saved, scale=SCALE, arena=arena, doc_lengths=doc_lengths
+        )
+        return {"out": out, "dq": dq, "dk": dk, "dv": dv, "dbeta": dbeta, "dg": dg}
+
+    al = cake_backend.CakeKDANondetArena(lean=True, tail_passes=4)
+    ab = cake_backend.CakeKDANondetArena(batch_tokens=bt, lean=True, tail_passes=2)
 
     def draw(j, s):
         inputs = _draw(lengths, heads, s, device, gate=gate)
         arms = {
             "": run(inputs, None),
             "tape": run(inputs, "tape"),
-            "lean4": run(inputs, None, arena=cake_backend.CakeKDANondetArena(lean=True, tail_passes=4)),
-            "batched": run(
-                inputs,
-                None,
-                arena=cake_backend.CakeKDANondetArena(batch_tokens=bt, lean=True, tail_passes=2),
-                doc_lengths=lengths,
-            ),
+            "lean4": run(inputs, None, arena=al),
+            "batched": run(inputs, None, arena=ab, doc_lengths=lengths),
         }
         return arms, inputs
 
