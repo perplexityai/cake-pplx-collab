@@ -904,7 +904,11 @@ class Plan:
                 f"CakeKDANondetArena(lean=True) does not serve H={self.H}: the backward of this row launches the separate "
                 "dA / dv program (dav); the lean layouts serve every head count in 1..128 except 9 to 15 with the in-kernel L2 norm off"
             )
-        if arena.batched and self.proportional:
+        if (
+            arena.batched
+            and self.proportional
+            and self.N * self.H <= int(cake_jit.SEGMENTS["prop_max_chains"])
+        ):
             raise ValueError(
                 f"CakeKDANondetArena(batch_tokens=...) does not serve num_docs={self.N}, H={self.H}: with at most "
                 f"{cake_jit.SEGMENTS['prop_max_chains']} (document, head) chains the segmented route's block table "
@@ -941,14 +945,23 @@ class Plan:
                 fwd_layout=fwd_layout,
                 l2n=self.l2n,
             )
-        geometries = (
-            [self.batch_bound(arena)]
-            if doc_lengths is None
-            else [
-                (b.NC_pad, b.NC_pad * BT, self.batch_segments(b))
-                for b in self.batches(arena, doc_lengths)
+        if doc_lengths is None:
+            geometries = [self.batch_bound(arena)]
+        else:
+            batches = self.batches(arena, doc_lengths)
+            k_by_doc = (
+                _prop_seg_counts(doc_lengths, self.NSEG)
+                if (self.recur == "seg" and self.proportional)
+                else None
+            )
+            geometries = [
+                (
+                    b.NC_pad,
+                    b.NC_pad * BT,
+                    sum(k_by_doc[b.d0 : b.d1]) if k_by_doc is not None else self.batch_segments(b),
+                )
+                for b in batches
             ]
-        )
         return max(
             _arena_bytes(
                 rows,
@@ -1019,15 +1032,19 @@ class Plan:
         nc_pad = min(self.NC_pad, nc_max + nc_max % 2)
         return nc_pad, nc_pad * BT, self.NSEG
 
-    def batch_plan(self, batch: Batch, *, tape: bool = False) -> Plan:
+    def batch_plan(
+        self, batch: Batch, *, tape: bool = False, nseg: int | None = None
+    ) -> Plan:
         """The plan of one document group: its own geometry (``batch.NC_pad``; with ``tape`` ``NC_pad_tape``, the
         bound of its views of a whole-problem tape), this plan's records (the whole problem's selection: every
         group runs the same programs), ``P`` segments per document with the non-proportional block table
-        (``NSEG = N * P`` on the segmented route), the whole problem's two-level carry group size (its grid at the
+        (``NSEG = N * P`` on the segmented route) or the host-packed proportional segment counts (``nseg``) on a
+        proportional plan, the whole problem's two-level carry group size (its grid at the
         group's chain count: :func:`cake_jit.carry_grid`) and the grids of the records' rules at the group's
         scalars."""
         nc_pad = batch.NC_pad_tape if tape else batch.NC_pad
-        nseg = self.batch_segments(batch)
+        nseg = self.batch_segments(batch) if nseg is None else int(nseg)
+        prop = int(self.recur == "seg" and self.proportional)
         scalars = {
             "num_chunks_pad": nc_pad,
             "num_seqs": batch.N,
@@ -1060,8 +1077,8 @@ class Plan:
             recur=self.recur,
             P=self.P,
             NSEG=nseg,
-            proportional=0,
-            seg_arg=self.P if self.recur == "seg" else self.seg_arg,
+            proportional=prop,
+            seg_arg=(-batch.N if prop else self.P) if self.recur == "seg" else self.seg_arg,
             gsize=self.gsize,
             gate_fused=self.gate_fused,
             records=self.records,
@@ -1074,7 +1091,12 @@ class Plan:
         """``(name, word offset, words)`` of the tables inside one int32 buffer, each 256 B aligned: ``chunk_bos``,
         ``chunk_len``, ``seq_chunk_start``, ``seq_order`` and, on the segmented route, the block table
         ``seg_table`` (``NSEG + 2 * num_docs + 1`` words)."""
-        return _table_layout(self.NC_pad, self.N, self.NSEG)
+        seg_nseg = (
+            max(self.NSEG, self.N * self.P)
+            if (self.recur == "seg" and self.proportional)
+            else self.NSEG
+        )
+        return _table_layout(self.NC_pad, self.N, seg_nseg)
 
     def table_words(self) -> int:
         _name, off, words = self.table_layout()[-1]
@@ -3081,6 +3103,63 @@ def _chain_ranks(lengths: Sequence[int]) -> tuple[int, ...]:
     return tuple(ranks)
 
 
+def _prop_seg_counts(lengths: Sequence[int], nseg: int) -> tuple[int, ...]:
+    """Per-document proportional segment counts matching the device block-table kernel."""
+    chunks = [-(-int(n) // BT) for n in lengths]
+    order = _seq_order(lengths)
+    num_seqs = len(chunks)
+    total = sum(chunks)
+    nseg_t = [0] * num_seqs
+    rem_t = [0] * num_seqs
+    for r, d in enumerate(order):
+        n_a = chunks[d]
+        if total > 0:
+            q, rem = divmod(nseg * n_a, total)
+        else:
+            q, rem = nseg // num_seqs, 0
+        nseg_t[r] = q if q >= 1 else 1
+        rem_t[r] = rem
+    dfix = nseg - sum(nseg_t)
+    if dfix > 0:
+        for r in range(num_seqs):
+            rem = rem_t[r]
+            rank_r = sum(
+                1 for j in range(num_seqs) if rem_t[j] > rem or (rem_t[j] == rem and r > j)
+            )
+            if rank_r < dfix:
+                nseg_t[r] += 1
+    elif dfix < 0:
+        for _ in range(-dfix):
+            best, bestv = 0, 1
+            for j in range(num_seqs):
+                if nseg_t[j] > bestv:
+                    bestv, best = nseg_t[j], j
+            nseg_t[best] = bestv - 1
+    by_doc = [0] * num_seqs
+    for r, d in enumerate(order):
+        by_doc[d] = nseg_t[r]
+    return tuple(by_doc)
+
+
+def _group_prop_seg_table(lengths: Sequence[int], k_by_doc: Sequence[int]) -> list[int]:
+    """Device seg_table words for a group using fixed per-document segment counts."""
+    chunks = [-(-int(n) // BT) for n in lengths]
+    starts = [0]
+    for c in chunks:
+        starts.append(starts[-1] + c)
+    order = _seq_order(lengths)
+    cs = [0]
+    for d in order:
+        cs.append(cs[-1] + k_by_doc[d])
+    tbl = list(cs)
+    for d in order:
+        c0, n_d, k_s = starts[d], chunks[d], k_by_doc[d]
+        for p_s in range(k_s):
+            tbl.append(c0 + (p_s * n_d) // k_s)
+        tbl.append(c0 + n_d)
+    return tbl
+
+
 def _group_tail_passes(
     p: Plan,
     batch: Batch,
@@ -3089,6 +3168,7 @@ def _group_tail_passes(
     *,
     nbytes: int,
     save_mode: str,
+    nseg: int | None = None,
 ) -> int:
     """The tail passes of one document group's backward at chunk bound ``nc_pad`` under the batched ``arena`` in an
     arena of ``nbytes``: the fewest, up to the option's ``tail_passes``, whose lean layouts at the group's geometry
@@ -3099,7 +3179,7 @@ def _group_tail_passes(
     if arena.tail_passes == 1:
         return 1
     modes = ("bwd_tape_lean",) if save_mode == "tape" else ("bwd_lean", "bwd_tape_lean")
-    nseg = p.batch_segments(batch)
+    nseg = p.batch_segments(batch) if nseg is None else int(nseg)
     for passes in range(1, arena.tail_passes):
         if all(
             _mode_bytes(
@@ -3135,6 +3215,8 @@ class _Packing:
     index: tuple[int, ...]
     index_at: dict[int, tuple[int, int]]
     total_at: int | None = None
+    group_nsegs: tuple[int, ...] = ()
+    seg_table_at: dict[int, tuple[int, int]] = dataclasses.field(default_factory=dict)
     words_dev: torch.Tensor | None = None
     index_dev: torch.Tensor | None = None
 
@@ -3164,6 +3246,13 @@ class _Packing:
         at = self.tail_at.get((group, nc_pad))
         return None if at is None else self.words_dev[at[0] : at[0] + at[1]]
 
+    def group_nseg(self, group: int) -> int | None:
+        return self.group_nsegs[group] if self.group_nsegs else None
+
+    def seg_table(self, group: int) -> torch.Tensor | None:
+        at = self.seg_table_at.get(group)
+        return None if at is None else self.words_dev[at[0] : at[0] + at[1]]
+
     @property
     def total_chunks(self) -> torch.Tensor:
         """The one-entry device count of the pack's real chunks, ``sum(ceil(L_d / 64))`` (raw gate mode: the
@@ -3179,7 +3268,12 @@ class _Packing:
         they are one run, else gathered by index."""
         first = self.blocks[group]
         if first is not None:
-            return states[first : first + self.batches[group].N * self.P]
+            count = (
+                self.group_nsegs[group]
+                if self.group_nsegs
+                else self.batches[group].N * self.P
+            )
+            return states[first : first + count]
         return states.index_select(0, self.block_index(group))
 
     def block_index(self, group: int) -> torch.Tensor:
@@ -3200,8 +3294,17 @@ def _host_packing(
     plan (:attr:`Plan.gate`) also the pack's real chunk count, ``param_finalize``'s bound."""
     batches = p.batches(arena, lengths)
     ranks = _chain_ranks(lengths) if p.recur == "seg" else None
+    prop = p.recur == "seg" and bool(p.proportional)
+    k_by_doc = _prop_seg_counts(lengths, p.NSEG) if prop else None
+    whole_cs: list[int] = []
+    if k_by_doc is not None:
+        whole_cs = [0]
+        for d in _seq_order(lengths):
+            whole_cs.append(whole_cs[-1] + k_by_doc[d])
     words = list(lengths)
     tail_at: dict[tuple[int, int], tuple[int, int]] = {}
+    seg_table_at: dict[int, tuple[int, int]] = {}
+    group_nsegs: list[int] = []
     index: list[int] = []
     index_at: dict[int, tuple[int, int]] = {}
     blocks: list[int | None] = []
@@ -3210,10 +3313,19 @@ def _host_packing(
         # its own pass count B at each chunk bound (a group in one pass reads no counts; the short-pack serial
         # band's ranges, _range_chunks, on its packs)
         real = sum(-(-n // BT) for n in lengths[b.d0 : b.d1])
-        pairs = _lean_davq_tail(p.H, p.batch_segments(b), p.l2n)
+        if k_by_doc is not None:
+            g_k = k_by_doc[b.d0 : b.d1]
+            g_nseg = sum(g_k)
+            group_nsegs.append(g_nseg)
+            g_tbl = _group_prop_seg_table(lengths[b.d0 : b.d1], g_k)
+            seg_table_at[i] = (len(words), len(g_tbl))
+            words += g_tbl
+        else:
+            g_nseg = p.batch_segments(b)
+        pairs = _lean_davq_tail(p.H, g_nseg, p.l2n)
         for nc_pad in sorted({b.NC_pad, b.NC_pad_tape}):
             passes = _group_tail_passes(
-                p, b, nc_pad, arena, nbytes=nbytes, save_mode=save_mode
+                p, b, nc_pad, arena, nbytes=nbytes, save_mode=save_mode, nseg=g_nseg
             )
             if passes == 1:
                 continue
@@ -3222,6 +3334,19 @@ def _host_packing(
             words += [min(max(real - c0, 0), ranges[0][1]) for c0, _n in ranges]
         if ranks is None:
             blocks.append(None)
+            continue
+        if k_by_doc is not None:
+            idxs = [
+                whole_cs[ranks[b.d0 + d]] + j
+                for d in _seq_order(lengths[b.d0 : b.d1])
+                for j in range(k_by_doc[b.d0 + d])
+            ]
+            if idxs and idxs == list(range(idxs[0], idxs[0] + len(idxs))):
+                blocks.append(idxs[0])
+            else:
+                blocks.append(None)
+                index_at[i] = (len(index), len(idxs))
+                index += idxs
             continue
         # the whole problem's first block of each of the group's chains, in the group's own rank order
         starts = [p.P * ranks[b.d0 + d] for d in _seq_order(lengths[b.d0 : b.d1])]
@@ -3245,6 +3370,8 @@ def _host_packing(
         tuple(index),
         index_at,
         total_at,
+        tuple(group_nsegs),
+        seg_table_at,
     )
 
 
@@ -3625,16 +3752,18 @@ class CakeKDANondetWorkspace:
             )
         return self._view(plan)
 
-    def batch_view(self, batch: Batch, *, tape: bool = False) -> CakeKDANondetWorkspace:
+    def batch_view(
+        self, batch: Batch, *, tape: bool = False, nseg: int | None = None
+    ) -> CakeKDANondetWorkspace:
         """The view of this arena under the plan of one document group (:meth:`Plan.batch_plan`; ``tape`` selects
         the geometry of the group's views of a whole-problem tape), cached per group geometry: the group's layouts
         on the same bytes (they must fit: :meth:`views` checks), the shared ``eye`` / ``flags`` and epoch counter,
         and the group's own ``tail_passes`` (:func:`_group_tail_passes`: the fewest that fit the arena)."""
         nc_pad = batch.NC_pad_tape if tape else batch.NC_pad
-        key = (batch.S, batch.N, nc_pad)
+        key = (batch.S, batch.N, nc_pad, nseg)
         other = self._batch_views.get(key)
         if other is None:
-            other = self._view(self.plan.batch_plan(batch, tape=tape))
+            other = self._view(self.plan.batch_plan(batch, tape=tape, nseg=nseg))
             other.tail_passes = _group_tail_passes(
                 self.plan,
                 batch,
@@ -3642,6 +3771,7 @@ class CakeKDANondetWorkspace:
                 self.arena_option,
                 nbytes=self.bytes,
                 save_mode=self.save_mode,
+                nseg=nseg,
             )
             self._batch_views[key] = other
         return other
@@ -4957,6 +5087,7 @@ def _forward_launches(
     intra: str | None = None,
     gate_values: dict[str, Any] | None = None,
     l2n_values: dict[str, Any] | None = None,
+    seg_table: torch.Tensor | None = None,
 ) -> None:
     """The launches of one forward on ``ws`` (the whole problem, or one document group through its view, its
     ``cu_seqlens`` slice, its tables and its tape slices; the token tensors always whole): the intra program (the
@@ -5004,6 +5135,8 @@ def _forward_launches(
         write_prep=1,
         record=intra,
     )
+    if seg_table is not None:
+        values["seg_table"] = seg_table
     if p.dispatched("wy_fwd", path):
         ws.run("wy_fwd", values, path=path)
     _forward_recurrence(
@@ -5433,7 +5566,8 @@ def _forward(
             qn = _alloc((S, H, D), torch.bfloat16, ws.device)
             kn = _alloc((S, H, D), torch.bfloat16, ws.device)
         views_b = [
-            (batch, ws.batch_view(batch, tape=row_slices)) for batch in packing.batches
+            (batch, ws.batch_view(batch, tape=row_slices, nseg=packing.group_nseg(i)))
+            for i, batch in enumerate(packing.batches)
         ]
         for _batch, ws_b in views_b:
             ws_b.views(
@@ -5485,6 +5619,7 @@ def _forward(
                 w=None if w_saved is None else w_saved[rows_b],
                 u=None if u_saved is None else u_saved[rows_b],
                 l2n_values=l2n_values(a, qn, kn),
+                seg_table=packing.seg_table(i),
                 **common,
             )
             if run is not None:  # one run: contiguous copies of the halves
@@ -5593,6 +5728,7 @@ def _backward_launches(
     gate_values: dict[str, Any] | None = None,
     l2n_values: dict[str, Any] | None = None,
     late_values: Callable[[], dict[str, Any]] | None = None,
+    seg_table: torch.Tensor | None = None,
 ) -> None:
     """The launches of one backward on ``ws`` (the whole problem, or one document group through its view, its
     ``cu_seqlens`` slice, its tables, its tape slices, its slices of the saved ``qg`` / ``w`` / ``u``, its blocks of
@@ -5698,6 +5834,8 @@ def _backward_launches(
         values.update(late_values())
     if replay and not intra_first:
         replay_intra()
+    if seg_table is not None:
+        values["seg_table"] = seg_table
     # a tape backward given w (the hand-off record's: the forward's) launches no wy (u is dead on the tape path);
     # one without it launches wy_record (the w-only twin) where given
     if p.dispatched("wy", path) and not (tape and w is not None):
@@ -6299,7 +6437,8 @@ def _backward(
         # the groups' views of whole-problem row tensors (the saved tape, the saved qg / w / u) take the tape geometry
         row_slices = tape or qg_saved is not None or w_saved is not None
         views_b = [
-            (batch, ws.batch_view(batch, tape=row_slices)) for batch in packing.batches
+            (batch, ws.batch_view(batch, tape=row_slices, nseg=packing.group_nseg(i)))
+            for i, batch in enumerate(packing.batches)
         ]
         for _batch, ws_b in views_b:
             ws_b.views(
@@ -6363,6 +6502,7 @@ def _backward(
                 nc_vec=packing.tail_counts(i, pb.NC_pad),
                 gate_values=gate_values(batch.c0),
                 l2n_values=lv,
+                seg_table=packing.seg_table(i),
                 **common,
             )
         if gp is not None:
