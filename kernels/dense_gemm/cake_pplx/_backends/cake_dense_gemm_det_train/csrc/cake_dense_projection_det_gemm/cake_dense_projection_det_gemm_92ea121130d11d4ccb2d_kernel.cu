@@ -627,8 +627,8 @@ kernel_cake_dense_projection_det_gemm_92ea121130d11d4ccb2d(const __grid_constant
             const int local_row = warp_row0 + lane;
             unsigned int this_bid_2 = bid;
             unsigned int zero_u32 = 0;
-            float kc_run[64];
-            float kc_part[32];
+            alignas(8) float kc_run[64];
+            alignas(8) float kc_part[32];
             unsigned int _phase_mainloop_done = 0;
             unsigned int _phase_work_full_2 = 0;
             #pragma unroll 1
@@ -877,7 +877,7 @@ kernel_cake_dense_projection_det_gemm_92ea121130d11d4ccb2d(const __grid_constant
                         mbarrier_wait(mainloop_done_addr + (epi_stage) * 8, _phase_mainloop_done);
                         asm volatile("tcgen05.fence::after_thread_sync;");
                     }
-                    float _tmem_load_0[64];
+                    alignas(8) float _tmem_load_0[64];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x64.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32, %33, %34, %35, %36, %37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, %48, %49, %50, %51, %52, %53, %54, %55, %56, %57, %58, %59, %60, %61, %62, %63}, [%64];"
@@ -960,7 +960,7 @@ kernel_cake_dense_projection_det_gemm_92ea121130d11d4ccb2d(const __grid_constant
                                 if (nvalid_1 >= 64) {
                                     #pragma unroll
                                     for (int j_3 = 0; j_3 < 16; j_3++) {
-                                        float _vec_load_0[4];
+                                        alignas(8) float _vec_load_0[4];
                                         {
                                             float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_1 + (unsigned long long)(j_3 * 128)) + 0);
                                             _vec_load_0[0 + 0] = _v4.x;
@@ -979,7 +979,7 @@ kernel_cake_dense_projection_det_gemm_92ea121130d11d4ccb2d(const __grid_constant
                                         if (nvalid_1 > g_1 * 16) {
                                             #pragma unroll
                                             for (int q_1 = 0; q_1 < 4; q_1++) {
-                                                float _vec_load_1[4];
+                                                alignas(8) float _vec_load_1[4];
                                                 {
                                                     float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_1 + (unsigned long long)((g_1 * 4 + q_1) * 128)) + 0);
                                                     _vec_load_1[0 + 0] = _v4.x;

@@ -24274,6 +24274,7 @@ def test_0333_fp32_forward_rule_plans(monkeypatch):
     tables and differs from its plan of version 0.3.32 exactly at the keys of ``DET_0333_PART_KEYS`` on their parts
     (without a fallback there), every one of which is reached.  The rows of ``DET_0333_ROWS`` are the FP32-output
     forward rows of the keys."""
+    _det_tables_0333(monkeypatch)
     # fmt: off
     DET_0333_PART_KEYS = {
         ("sm_100a", 148): (
@@ -24774,6 +24775,7 @@ def _det_tables_0332(m):
     in a nested context changes nothing): in each part of ``DET_0333_PART_KEYS`` its rule of version 0.3.32 at a key
     its version 0.3.33 changes (``DET_0333_PRIOR``) and no other key of that version, and no part of
     ``DET_0333_NEW_PARTS``."""
+    _det_tables_0333(m)
     for part, keys in DET_0333_PART_KEYS.items():
         if part in DET_0333_NEW_PARTS:
             m.delitem(det_backend.ROW_RULES_BY_SM, part, raising=False)
@@ -24786,3 +24788,40 @@ def _det_tables_0332(m):
                 m.delitem(table, key, raising=False)
             elif key in table:
                 m.setitem(table, key, DET_0333_PRIOR[(part, key)])
+
+
+# Version 0.3.34 deterministic chain pin for nondet tests.
+# fmt: off
+DET_0334_PART_KEYS = {('sm_103a', 152): (('sm_103a', False, False, False, False, False, 12288, 128, 16380),)}
+DET_0334_PRIOR = {(('sm_103a', 152), ('sm_103a', False, False, False, False, False, 12288, 128, 16380)): {'b_swz': 128, 'batch_group': 0, 'block_n': 256, 'cgrp': False, 'cta1': False, 'cta_rows': 128, 'epi': 'reg', 'f32_v8': False, 'form': '', 'hints': ('none', 'none'), 'htail': False, 'lw': False, 'mg': False, 'ovl': False, 'ovr': False, 'park': False, 'pd': 0, 'pf': 0, 'pro': 7, 'quad_store': True, 'sh': 0, 'sk_first': False, 'sk_slab': 0, 'sk_sync': False, 'store_ef': False, 'store_hint': 'none', 'stt': False, 'sw': 0}}
+DET_0334_NEW_PARTS = ()
+# fmt: on
+
+
+def _det_tables_0333(m):
+    """Restore deterministic version 0.3.33 part rules from version 0.3.34."""
+    for part, keys in DET_0334_PART_KEYS.items():
+        if part in DET_0334_NEW_PARTS:
+            m.delitem(det_backend.ROW_RULES_BY_SM, part, raising=False)
+            continue
+        table = det_backend.ROW_RULES_BY_SM.get(part)
+        if table is None:
+            continue
+        for key in keys:
+            if (part, key) not in DET_0334_PRIOR:
+                m.delitem(table, key, raising=False)
+            elif key in table:
+                m.setitem(table, key, DET_0334_PRIOR[(part, key)])
+
+
+def test_0334_pra2_gb300_nondet_plans():
+    """Verify nondet delegates to the updated 0.3.34 deterministic GB300 plan."""
+    for key in DET_0334_PART_KEYS[("sm_103a", 152)]:
+        N, K, T = key[6], key[7], key[8]
+        x = torch.empty((T, K), dtype=torch.bfloat16, device="meta")
+        w = torch.empty((N, K), dtype=torch.bfloat16, device="meta")
+        y = torch.empty((T, N), dtype=torch.bfloat16, device="meta")
+        p_det, _, _, _ = det_backend.cake_dense_gemm_det_train_projection_plan(
+            x, w.t(), y, sm_count=152, l2_bytes=135528448, arch="sm_103a"
+        )
+        assert p_det.template == "dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7" and not p_det.knob_fallback, p_det

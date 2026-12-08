@@ -700,7 +700,7 @@ kernel_cake_dense_projection_det_gemm_7ef28d420de555e7a28d(const __grid_constant
                     asm volatile("tcgen05.fence::after_thread_sync;");
                     if (is_half_2 != 0) {
                         int lane_addr_h = taddr + (unsigned int)(epi_warp * 32 << 16) + epi_stage * 256 + (unsigned int)tmem_col0_h;
-                        float _tmem_load_0[64];
+                        alignas(8) float _tmem_load_0[64];
                         asm volatile(
                             "tcgen05.ld.sync.aligned.32x32b.x64.b32"
                             " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32, %33, %34, %35, %36, %37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, %48, %49, %50, %51, %52, %53, %54, %55, %56, %57, %58, %59, %60, %61, %62, %63}, [%64];"
@@ -713,7 +713,7 @@ kernel_cake_dense_projection_det_gemm_7ef28d420de555e7a28d(const __grid_constant
                                 "mbarrier.arrive.release.cta.shared::cluster.b64 _, [%0];"
                                 :: "r"((epilogue_done_addr + (epi_stage) * 8) & 0xFEFFFFFF) : "memory");
                         }
-                        unsigned int _tmem_load_0_bf16[32];
+                        alignas(8) unsigned int _tmem_load_0_bf16[32];
                         #pragma unroll
                         for (int _lp = 0; _lp < 32; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_0[_lp*2 + 0], _tmem_load_0[_lp*2+1 + 0]));
@@ -747,7 +747,7 @@ kernel_cake_dense_projection_det_gemm_7ef28d420de555e7a28d(const __grid_constant
                             asm volatile("cp.async.bulk.wait_group.read 0;");
                         }
                     } else {
-                        float _tmem_load_1[128];
+                        alignas(8) float _tmem_load_1[128];
                         asm volatile(
                             "tcgen05.ld.sync.aligned.32x32b.x64.b32"
                             " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31, %32, %33, %34, %35, %36, %37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, %48, %49, %50, %51, %52, %53, %54, %55, %56, %57, %58, %59, %60, %61, %62, %63}, [%64];"
@@ -767,7 +767,7 @@ kernel_cake_dense_projection_det_gemm_7ef28d420de555e7a28d(const __grid_constant
                                 :: "r"((epilogue_done_addr + (epi_stage) * 8) & 0xFEFFFFFF) : "memory");
                         }
                         if (part_4 == 0) {
-                            unsigned int _tmem_load_1_bf16[64];
+                            alignas(8) unsigned int _tmem_load_1_bf16[64];
                             #pragma unroll
                             for (int _lp = 0; _lp < 64; _lp++) {
                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_1[_lp*2 + 0], _tmem_load_1[_lp*2+1 + 0]));

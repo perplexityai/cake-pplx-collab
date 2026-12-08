@@ -757,7 +757,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                             }
                         }
                     }
-                    float _tmem_load_0[96];
+                    alignas(8) float _tmem_load_0[96];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -789,14 +789,14 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                             #pragma unroll
                             for (int n_chunk = 0; n_chunk < 6; n_chunk++) {
                                 int col = n_chunk * 16;
-                                float out_vals[16];
+                                alignas(8) float out_vals[16];
                                 #pragma unroll
                                 for (int j = 0; j < 16; j++) {
                                     out_vals[j] = _tmem_load_0[n_chunk * 16 + j];
                                 }
                                 if (off_n_1 + col0 + col + 16 <= N) {
                                     if (mis32 == 0) {
-                                        unsigned int packed[8];
+                                        alignas(8) unsigned int packed[8];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals[_lp*2 + 0], out_vals[_lp*2+1 + 0]));
@@ -844,7 +844,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                                 :: "l"((void*)(out + (row_base + (unsigned long long)col))), "r"(_raw_stv8_2[0]), "r"(_raw_stv8_2[1]), "r"(_raw_stv8_2[2]), "r"(_raw_stv8_2[3]), "r"(_raw_stv8_2[4]), "r"(_raw_stv8_2[5]), "r"(_raw_stv8_2[6]), "r"(_raw_stv8_2[7]) : "memory");
                                         }
                                     } else {
-                                        unsigned int packed_1[4];
+                                        alignas(8) unsigned int packed_1[4];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals[_lp*2 + 0], out_vals[_lp*2+1 + 0]));
@@ -866,7 +866,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                             packed_1[_lp + 3] = *(uint32_t*)&_bf2;
                                         }
                                         reinterpret_cast<int4*>(out + (row_base + (unsigned long long)col))[0] = reinterpret_cast<int4*>(packed_1)[0];
-                                        unsigned int packed_2[4];
+                                        alignas(8) unsigned int packed_2[4];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals[_lp*2 + 8], out_vals[_lp*2+1 + 8]));
@@ -890,7 +890,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                         reinterpret_cast<int4*>(out + (row_base + (unsigned long long)(col + 8)))[0] = reinterpret_cast<int4*>(packed_2)[0];
                                     }
                                 } else if (off_n_1 + col0 + col + 8 <= N) {
-                                    unsigned int packed_3[4];
+                                    alignas(8) unsigned int packed_3[4];
                                     #pragma unroll
                                     for (int _lp = 0; _lp < 1; _lp++) {
                                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals[_lp*2 + 0], out_vals[_lp*2+1 + 0]));
@@ -924,14 +924,14 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                 #pragma unroll
                                 for (int n_chunk_1 = 0; n_chunk_1 < 6; n_chunk_1++) {
                                     int col_1 = n_chunk_1 * 16;
-                                    float out_vals_1[16];
+                                    alignas(8) float out_vals_1[16];
                                     #pragma unroll
                                     for (int j_1 = 0; j_1 < 16; j_1++) {
                                         out_vals_1[j_1] = _tmem_load_0[n_chunk_1 * 16 + j_1];
                                     }
                                     if (off_n_1 + col0 + col_1 + 16 <= N) {
                                         if (mis32_1 == 0) {
-                                            unsigned int packed_4[8];
+                                            alignas(8) unsigned int packed_4[8];
                                             #pragma unroll
                                             for (int _lp = 0; _lp < 1; _lp++) {
                                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_1[_lp*2 + 0], out_vals_1[_lp*2+1 + 0]));
@@ -979,7 +979,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                                     :: "l"((void*)(out + (row_base_1 + (unsigned long long)col_1))), "r"(_raw_stv8_3[0]), "r"(_raw_stv8_3[1]), "r"(_raw_stv8_3[2]), "r"(_raw_stv8_3[3]), "r"(_raw_stv8_3[4]), "r"(_raw_stv8_3[5]), "r"(_raw_stv8_3[6]), "r"(_raw_stv8_3[7]) : "memory");
                                             }
                                         } else {
-                                            unsigned int packed_1_1[4];
+                                            alignas(8) unsigned int packed_1_1[4];
                                             #pragma unroll
                                             for (int _lp = 0; _lp < 1; _lp++) {
                                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_1[_lp*2 + 0], out_vals_1[_lp*2+1 + 0]));
@@ -1001,7 +1001,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                                 packed_1_1[_lp + 3] = *(uint32_t*)&_bf2;
                                             }
                                             reinterpret_cast<int4*>(out + (row_base_1 + (unsigned long long)col_1))[0] = reinterpret_cast<int4*>(packed_1_1)[0];
-                                            unsigned int packed_2_1[4];
+                                            alignas(8) unsigned int packed_2_1[4];
                                             #pragma unroll
                                             for (int _lp = 0; _lp < 1; _lp++) {
                                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_1[_lp*2 + 8], out_vals_1[_lp*2+1 + 8]));
@@ -1025,7 +1025,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                             reinterpret_cast<int4*>(out + (row_base_1 + (unsigned long long)(col_1 + 8)))[0] = reinterpret_cast<int4*>(packed_2_1)[0];
                                         }
                                     } else if (off_n_1 + col0 + col_1 + 8 <= N) {
-                                        unsigned int packed_3_1[4];
+                                        alignas(8) unsigned int packed_3_1[4];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_1[_lp*2 + 0], out_vals_1[_lp*2+1 + 0]));
@@ -1093,7 +1093,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                         if (sb_on != 0) {
                             mbarrier_wait(slab_bar_addr + (warp_id_in_role) * 8, _phase_slab_bar);
                             unsigned int base_w = slab_smem_addr + (unsigned int)(sb_slot * 12288 + lane * 16);
-                            unsigned int pv[4];
+                            alignas(8) unsigned int pv[4];
                             int nvalid_2 = N - (off_n_1 + col0);
                             if (nvalid_2 >= 96) {
                                 #pragma unroll
@@ -1131,7 +1131,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                             if (nvalid_3 >= 96) {
                                 #pragma unroll
                                 for (int j_4 = 0; j_4 < 24; j_4++) {
-                                    float vec_load[4];
+                                    alignas(8) float vec_load[4];
                                     {
                                         float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_1 + (unsigned long long)(j_4 * 128)) + 0);
                                         vec_load[0 + 0] = _v4.x;
@@ -1150,7 +1150,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                     if (nvalid_3 > g_2 * 16) {
                                         #pragma unroll
                                         for (int q_2 = 0; q_2 < 4; q_2++) {
-                                            float vec_load_1[4];
+                                            alignas(8) float vec_load_1[4];
                                             {
                                                 float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_1 + (unsigned long long)((g_2 * 4 + q_2) * 128)) + 0);
                                                 vec_load_1[0 + 0] = _v4.x;
@@ -1173,14 +1173,14 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                             #pragma unroll
                             for (int n_chunk_2 = 0; n_chunk_2 < 6; n_chunk_2++) {
                                 int col_2 = n_chunk_2 * 16;
-                                float out_vals_2[16];
+                                alignas(8) float out_vals_2[16];
                                 #pragma unroll
                                 for (int j_5 = 0; j_5 < 16; j_5++) {
                                     out_vals_2[j_5] = _tmem_load_0[n_chunk_2 * 16 + j_5];
                                 }
                                 if (off_n_1 + col0 + col_2 + 16 <= N) {
                                     if (mis32_2 == 0) {
-                                        unsigned int packed_5[8];
+                                        alignas(8) unsigned int packed_5[8];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_2[_lp*2 + 0], out_vals_2[_lp*2+1 + 0]));
@@ -1228,7 +1228,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                                 :: "l"((void*)(out + (row_base_2 + (unsigned long long)col_2))), "r"(_raw_stv8_7[0]), "r"(_raw_stv8_7[1]), "r"(_raw_stv8_7[2]), "r"(_raw_stv8_7[3]), "r"(_raw_stv8_7[4]), "r"(_raw_stv8_7[5]), "r"(_raw_stv8_7[6]), "r"(_raw_stv8_7[7]) : "memory");
                                         }
                                     } else {
-                                        unsigned int packed_1_2[4];
+                                        alignas(8) unsigned int packed_1_2[4];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_2[_lp*2 + 0], out_vals_2[_lp*2+1 + 0]));
@@ -1250,7 +1250,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                             packed_1_2[_lp + 3] = *(uint32_t*)&_bf2;
                                         }
                                         reinterpret_cast<int4*>(out + (row_base_2 + (unsigned long long)col_2))[0] = reinterpret_cast<int4*>(packed_1_2)[0];
-                                        unsigned int packed_2_2[4];
+                                        alignas(8) unsigned int packed_2_2[4];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_2[_lp*2 + 8], out_vals_2[_lp*2+1 + 8]));
@@ -1274,7 +1274,7 @@ kernel_cake_dense_projection_det_gemm_6579637169bec3c2f1d5(const __grid_constant
                                         reinterpret_cast<int4*>(out + (row_base_2 + (unsigned long long)(col_2 + 8)))[0] = reinterpret_cast<int4*>(packed_2_2)[0];
                                     }
                                 } else if (off_n_1 + col0 + col_2 + 8 <= N) {
-                                    unsigned int packed_3_2[4];
+                                    alignas(8) unsigned int packed_3_2[4];
                                     #pragma unroll
                                     for (int _lp = 0; _lp < 1; _lp++) {
                                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_vals_2[_lp*2 + 0], out_vals_2[_lp*2+1 + 0]));

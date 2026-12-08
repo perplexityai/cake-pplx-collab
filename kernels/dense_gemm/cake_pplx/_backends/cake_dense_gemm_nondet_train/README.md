@@ -1656,6 +1656,8 @@ new exact key of the part (see that package's README).  Measured parts: B200 (`s
 On B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs) the package tests of version 0.3.33 pass, including every required new test of the forward rule.  No bit rule applies to this package; against version 0.3.32 its bits may change where
 the deterministic package's do.  Every other row, architecture and SM count plans as in version 0.3.32.
 
+Version 0.3.34 keeps every table of this package. A BF16 forward call stays on the deterministic plan, so on the 152-SM `sm_103a` part (GB300), `128 -> 12288` at 16380 tokens runs the updated deterministic plan (`dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7`).
+
 ## Helpers of this package
 
 | name (`cake_pplx._backends.cake_dense_gemm_nondet_train`) | reaches |

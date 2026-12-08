@@ -757,7 +757,7 @@ kernel_cake_dense_projection_det_gemm_f6c9b40184336f49390d(const __grid_constant
                             }
                         }
                     }
-                    float _tmem_load_0[96];
+                    alignas(8) float _tmem_load_0[96];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -789,7 +789,7 @@ kernel_cake_dense_projection_det_gemm_f6c9b40184336f49390d(const __grid_constant
                             #pragma unroll
                             for (int n_chunk = 0; n_chunk < 6; n_chunk++) {
                                 int col = n_chunk * 16;
-                                float out_vals[16];
+                                alignas(8) float out_vals[16];
                                 #pragma unroll
                                 for (int j = 0; j < 16; j++) {
                                     out_vals[j] = _tmem_load_0[n_chunk * 16 + j];
@@ -833,7 +833,7 @@ kernel_cake_dense_projection_det_gemm_f6c9b40184336f49390d(const __grid_constant
                                 #pragma unroll
                                 for (int n_chunk_1 = 0; n_chunk_1 < 6; n_chunk_1++) {
                                     int col_1 = n_chunk_1 * 16;
-                                    float out_vals_1[16];
+                                    alignas(8) float out_vals_1[16];
                                     #pragma unroll
                                     for (int j_1 = 0; j_1 < 16; j_1++) {
                                         out_vals_1[j_1] = _tmem_load_0[n_chunk_1 * 16 + j_1];
@@ -911,7 +911,7 @@ kernel_cake_dense_projection_det_gemm_f6c9b40184336f49390d(const __grid_constant
                         if (sb_on != 0) {
                             mbarrier_wait(slab_bar_addr + (warp_id_in_role) * 8, _phase_slab_bar);
                             unsigned int base_w = slab_smem_addr + (unsigned int)(sb_slot * 12288 + lane * 16);
-                            unsigned int pv[4];
+                            alignas(8) unsigned int pv[4];
                             int nvalid_2 = N - (off_n_1 + col0);
                             if (nvalid_2 >= 96) {
                                 #pragma unroll
@@ -949,7 +949,7 @@ kernel_cake_dense_projection_det_gemm_f6c9b40184336f49390d(const __grid_constant
                             if (nvalid_3 >= 96) {
                                 #pragma unroll
                                 for (int j_4 = 0; j_4 < 24; j_4++) {
-                                    float vec_load[4];
+                                    alignas(8) float vec_load[4];
                                     {
                                         float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_1 + (unsigned long long)(j_4 * 128)) + 0);
                                         vec_load[0 + 0] = _v4.x;
@@ -968,7 +968,7 @@ kernel_cake_dense_projection_det_gemm_f6c9b40184336f49390d(const __grid_constant
                                     if (nvalid_3 > g_2 * 16) {
                                         #pragma unroll
                                         for (int q_8 = 0; q_8 < 4; q_8++) {
-                                            float vec_load_1[4];
+                                            alignas(8) float vec_load_1[4];
                                             {
                                                 float4 _v4 = *reinterpret_cast<const float4*>(ws + (off_0_1 + (unsigned long long)((g_2 * 4 + q_8) * 128)) + 0);
                                                 vec_load_1[0 + 0] = _v4.x;
@@ -991,7 +991,7 @@ kernel_cake_dense_projection_det_gemm_f6c9b40184336f49390d(const __grid_constant
                             #pragma unroll
                             for (int n_chunk_2 = 0; n_chunk_2 < 6; n_chunk_2++) {
                                 int col_2 = n_chunk_2 * 16;
-                                float out_vals_2[16];
+                                alignas(8) float out_vals_2[16];
                                 #pragma unroll
                                 for (int j_5 = 0; j_5 < 16; j_5++) {
                                     out_vals_2[j_5] = _tmem_load_0[n_chunk_2 * 16 + j_5];

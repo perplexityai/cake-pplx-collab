@@ -286,8 +286,8 @@ kernel_cake_dense_projection_det_gemm_2124bdc6d4e2231c9f9d(const __grid_constant
             const int warp_row0 = epi_warp * 32;
             unsigned int row_off = (unsigned int)(lane * 128);
             int swz = lane & 7;
-            float acc[64];
-            unsigned int acc_bf16[32];
+            alignas(8) float acc[64];
+            alignas(8) unsigned int acc_bf16[32];
             asm volatile("barrier.cluster.wait.acquire.aligned;" ::: "memory");
             asm volatile("griddepcontrol.wait;" ::: "memory");
             unsigned int this_bid = bid;
