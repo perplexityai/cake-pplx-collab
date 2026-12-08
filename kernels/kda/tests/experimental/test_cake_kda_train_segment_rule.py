@@ -1329,14 +1329,11 @@ def test_the_prop_seg_rule_and_batched_packing(name, arch, sm) -> None:
             assert not p.seg_save, key
             _check_records(jit, p, gate, l2n, S, (key, gate, l2n))
         for save_mode in backend.SAVE_MODES:
-            assert backend.saved_bytes(S, H, N, save_mode=save_mode, **q) <= backend.saved_bytes(
-                S, H, N, save_mode=save_mode, **occ
-            ), key
+            s_q = backend.saved_bytes(S, H, N, save_mode=save_mode, **q)
+            assert s_q <= backend.saved_bytes(S, H, N, save_mode=save_mode, **occ), key
             for backward in (False, True):
                 kw = {"backward": backward, "save_mode": save_mode}
-                assert backend.workspace_bytes(S, N, H, **kw, **q) < backend.workspace_bytes(
-                    S, N, H, **kw, **occ
-                ), key
+                assert backend.workspace_bytes(S, N, H, **kw, **q) < backend.workspace_bytes(S, N, H, **kw, **occ), key
     # outside PROP_SEG: N < 16, N > 256, H = 3 / 16, or p_prop >= p_old (16384x128:4 has P_old == 2)
     for S, N, H in ((8192, 15, 4), (8192, 257, 4), (8192, 16, 3), (16384, 16, 16), (16384, 128, 4)):
         assert jit.segment_route(N, H, sm, arch, num_tokens=S)[3] == 0, (arch, sm, S, N, H)

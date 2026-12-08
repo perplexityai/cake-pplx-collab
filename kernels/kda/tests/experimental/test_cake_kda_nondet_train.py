@@ -5216,9 +5216,12 @@ def test_prop_seg_band_matches_the_exact_reference(device, manifest, name, gate,
         arms = {
             "": run(inputs, None),
             "tape": run(inputs, "tape"),
-            "lean4": run(inputs, None, arena=CakeKDANondetArena(lean=True, tail_passes=4)),
+            "lean4": run(inputs, None, arena=cake_backend.CakeKDANondetArena(lean=True, tail_passes=4)),
             "batched": run(
-                inputs, None, arena=CakeKDANondetArena(batch_tokens=bt, lean=True, tail_passes=2), doc_lengths=lengths
+                inputs,
+                None,
+                arena=cake_backend.CakeKDANondetArena(batch_tokens=bt, lean=True, tail_passes=2),
+                doc_lengths=lengths,
             ),
         }
         return arms, inputs

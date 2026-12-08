@@ -4706,20 +4706,22 @@ def test_prop_seg_batched_and_lean_match_default_bitwise(device, manifest, name,
     for save_mode in ("light", "tape"):
         if gate == "raw":
             o0, g0, _ = _run_raw(inputs, save_mode=save_mode)
-            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, arena=CakeKDADetArena(lean=True, tail_passes=4))
+            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, arena=cake_backend.CakeKDADetArena(lean=True, tail_passes=4))
             ob, gb, _ = _run_raw(
                 inputs,
                 save_mode=save_mode,
-                arena=CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
+                arena=cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
                 doc_lengths=lengths,
             )
         else:
             o0, g0, _ = _run_fwd_bwd(inputs, save_mode=save_mode)
-            ol, gl, _ = _run_fwd_bwd(inputs, save_mode=save_mode, arena=CakeKDADetArena(lean=True, tail_passes=4))
+            ol, gl, _ = _run_fwd_bwd(
+                inputs, save_mode=save_mode, arena=cake_backend.CakeKDADetArena(lean=True, tail_passes=4)
+            )
             ob, gb, _ = _run_fwd_bwd(
                 inputs,
                 save_mode=save_mode,
-                arena=CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
+                arena=cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2),
                 doc_lengths=lengths,
             )
         assert_bitwise({"out": o0, **g0}, {"out": ol, **gl}, tag=(name, gate, save_mode, "lean4"))
