@@ -110,8 +110,10 @@ it twice.  `cake_jit.S1_RECORDS` lists the `S1` records, and the host plan
 refuses a plan whose two records disagree on a path.
 
 Dispatch ("saved" = the saved-set paths `light`, `light_states` and `tape`;
-"replay" = `saved=None`).  The serial rows of 9 to 15 heads keep the
-deterministic pair on every architecture and path.
+"replay" = `saved=None`).  The serial rows below 16 heads (9 to 15 heads, and
+the 1- to 8-head packs of the short-pack serial band, `cake_jit.SERIAL_SHORT`)
+keep the deterministic pair on every architecture and path; `H <= 8` below
+means the segmented rows of up to 8 heads.
 
 | arch | saved | replay |
 | --- | --- | --- |
@@ -162,8 +164,9 @@ deterministic `param_finalize`.
   is the deterministic package's.
 - Repeated calls on the same inputs and path give bitwise the same outputs
   (fixed order, no atomic adds).  The checkpoint replay and a saved-set
-  backward take different pairs on the `sm_100a` rows up to 8 heads and the
-  `sm_103a` rows from 16 heads, so their `dg` differ there by FP32 rounding;
+  backward take different pairs on the segmented `sm_100a` rows up to 8 heads
+  and the `sm_103a` rows from 16 heads, so their `dg` differ there by FP32
+  rounding;
   every other gradient stays bitwise the same.  A torch checkpoint re-runs the
   saving forward and takes the saved-set pair, so checkpointed and direct
   training agree bitwise.

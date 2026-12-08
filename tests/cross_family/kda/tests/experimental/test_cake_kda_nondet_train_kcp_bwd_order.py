@@ -194,6 +194,7 @@ def _plans():
                                     arch,
                                     gate=gate,
                                     **cake_kcp_plan.qk_l2norm_plan_kwargs(l2n),
+                                    segment_rule=cake_kcp_plan.LOCAL_SEGMENT_RULE,
                                 )
                             except ValueError:
                                 continue
