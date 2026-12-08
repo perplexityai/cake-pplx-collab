@@ -6060,11 +6060,11 @@ SM107A_BF16_FUSED_LAST = 2000
 # The end of the sm_107a FP32 fused band (past ``F32_REP_LAST``), in rows
 # per SM: since version 0.2.22 an FP32 weight gradient on sm_107a runs the
 # fused backward past 64 and up to 2000 rows per SM (on packed rows up to the
-# long cut, 1536 rows per SM: ``PACKED_LONG_BANDS``).  Its screening
+# long cut, 1536 rows per SM: ``PACKED_LONG_BANDS``).  The release
 # measurement against 0.2.21 on VR200 (CUDA Graph replays, CUPTI, cold L2;
-# one GPU in each of two runs, on two nodes) found the backward with an FP32
-# weight gradient faster at every point it measured there (0.766 to 0.944
-# of 0.2.21's time by sub-band; the checkpointed step 0.854 to 0.972).
+# four GPUs in each of two runs, on two nodes) found the backward with an
+# FP32 weight gradient faster at every point it measured there (0.793 to
+# 0.979 of 0.2.21's time; the checkpointed step 0.876 to 0.997).
 SM107A_F32_FUSED_LAST = 2000
 # The sm_100a and sm_103a FP32 cuts in rows per SM: the end of the first
 # repeatable band (since version 0.2.22 on sm_107a too), the end of version
@@ -6242,13 +6242,14 @@ NODW_STRIDED_ROWS_PER_SM: dict[str, dict[str, int]] = {
 # deterministic package's strided programs, which it runs up to its own
 # strided cut, 768 rows per SM on sm_100a.  Its ``dx`` and ``dz`` are the
 # repeatable backward's bits, which may differ in their last bits from those
-# of the band's own program.  The cut is 560 rows per SM on sm_100a: in a
-# screening measurement against version 0.2.21 on B200 (CUDA Graph replays,
-# CUPTI, cold L2; one GPU in each of two runs, on two nodes) every form but
-# the broadcast one below passed up to 560 rows per SM and several lost from
-# 600.  On sm_103a the same step was slower than 0.2.21's program on GB300
-# at 504 and 560 rows per SM, so sm_103a keeps the fused band's program
-# there.  Host plan only.
+# of the band's own program.  The cut is 560 rows per SM on sm_100a: in the
+# release measurement against version 0.2.21 on B200 (CUDA Graph replays,
+# CUPTI, cold L2; four GPUs in each of two runs, on two nodes) every form
+# but the broadcast one below passed up to 560 rows per SM (0.866 to 1.005
+# of 0.2.21's time; none slower beyond noise, while in pre-release cut
+# selection several forms lost from 600).  On sm_103a the same step was
+# slower than 0.2.21's program on GB300 at 504 and 560 rows per SM, so
+# sm_103a keeps the fused band's program there.  Host plan only.
 NODW_REP_STRIDED_ROWS_PER_SM: dict[str, dict[str, int]] = {
     "sm_100a": {"bwd_bf16_fused": 560},
     "sm_103a": {},

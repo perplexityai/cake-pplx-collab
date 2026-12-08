@@ -509,10 +509,10 @@ deterministic package's forward bits, +-0 where ``z`` is about -87.34 or
 below; where ``fwd_layout_pipe``, ``fwd_layout_keep_pipe`` or ``fwd`` runs
 in the place of another program ``y`` is the new program's bits (the
 programs associate a row's sum of squares differently); each can differ in
-its last bits from 0.2.21's.  Every other call keeps 0.2.21's bits.  A
-screening measurement against 0.2.21 on the same GPU (B200, GB300 and
-VR200; one GPU in each of two runs, on two nodes) chose every change, where
-no op whose programs differ from 0.2.21's was slower beyond noise.  The
+its last bits from 0.2.21's.  Every other call keeps 0.2.21's bits.  Every
+change passed the release measurement against 0.2.21 on the same GPU (B200,
+GB300 and VR200; four GPUs in each of two runs, on two nodes), where no op
+whose programs differ from 0.2.21's was slower beyond noise.  The
 kernel sources changed only by alignment specifiers (and, for the three
 programs built for one more architecture, by that architecture's branches);
 the machine code of every library 0.2.21 shipped, and of the deterministic
@@ -526,7 +526,7 @@ against 0.2.19 (above) found the backward faster than with 0.2.19's
 programs and no op slower, and from 0.2.21, for an FP32 weight gradient on
 sm_100a and sm_103a, where the measurement that chose its fused band
 (above) passed every point it measured, and from 0.2.22 on sm_107a, where
-its screening measurement against 0.2.21 (above) found the backward faster
+the release measurement against 0.2.21 (above) found the backward faster
 at every point it measured.
 The forward computes ``rstd`` with ``rsqrt.approx`` and the SiLU gate with
 ``ex2.approx`` and ``rcp.approx`` (the deterministic forward's split gate:

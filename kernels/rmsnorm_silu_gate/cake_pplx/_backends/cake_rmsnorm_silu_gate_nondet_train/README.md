@@ -771,13 +771,13 @@ What moved, in rows per SM (every other call runs the program of 0.2.21):
 | `sm_107a` | `sliced_heads_both_hi` | (1113, 1313] | `fwd` | `fwd_layout_pipe` |
 | `sm_107a` | `sliced_heads_both_hi` | (1500, 1519] | `fwd` | `fwd_layout_pipe` |
 
-Why: each change was chosen by a screening measurement against 0.2.21 on
-the same GPU (B200 for `sm_100a`, GB300 for `sm_103a`, VR200 for `sm_107a`;
-one GPU in each of two runs, on two nodes) in which no op whose programs
-differ from 0.2.21's was slower than 0.2.21's beyond noise in both runs:
+Why: each change passed the release measurement against 0.2.21 on the
+same GPU (B200 for `sm_100a`, GB300 for `sm_103a`, VR200 for `sm_107a`;
+four GPUs in each of two runs, on two nodes) in which no op whose programs
+differ from 0.2.21's was slower than 0.2.21's beyond noise in either run:
 the FP32 fused band of `sm_107a` was faster than 0.2.21's repeatable
-backward in its rows (the backward 0.766 to 0.944 of 0.2.21's time, the
-checkpointed step 0.854 to 0.972; the comment of
+backward in its rows (the backward 0.793 to 0.979 of 0.2.21's time, the
+checkpointed step 0.876 to 0.997; the comment of
 `cake_jit.SM107A_F32_FUSED_LAST`), the no-weight-gradient step of `sm_100a`
 up to 560 rows per SM (the comment of
 `cake_jit.NODW_REP_STRIDED_ROWS_PER_SM`), and each moved forward band of
@@ -819,7 +819,7 @@ smaller), from 0.2.20 also where the measurement against 0.2.19 (above)
 found the backward faster than with 0.2.19's programs and no op slower, and
 from 0.2.21, for an FP32 `dw` on `sm_100a` and `sm_103a`, where the
 measurement that chose its fused band (above) passed every point it
-measured, and from 0.2.22 on `sm_107a`, where its screening measurement
+measured, and from 0.2.22 on `sm_107a`, where the release measurement
 against 0.2.21 (above) found the backward faster at every point it
 measured; every other band, and the BF16 fused band's packed rows from the
 long cut, repeat their bits:

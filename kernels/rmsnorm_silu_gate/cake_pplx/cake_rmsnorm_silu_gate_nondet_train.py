@@ -439,10 +439,10 @@ by their layout or its build with ``x`` and ``z`` at the L2's default
 policy, or to the plain forward (a gate of one head sliced from a
 projection of three or more rows on SM100 past 578 up to 675 rows per SM).
 Where a band moved, ``y`` can differ from 0.2.21's in its last bits.  Every
-other call runs the program of 0.2.21.  A screening measurement against
-0.2.21 on the same GPU (B200, GB300 and VR200; one GPU in each of two runs,
-on two nodes) chose every change, where no op whose programs differ from
-0.2.21's was slower beyond noise.  The deterministic package's kernel
+other call runs the program of 0.2.21.  Every change passed the release
+measurement against 0.2.21 on the same GPU (B200, GB300 and VR200; four
+GPUs in each of two runs, on two nodes), where no op whose programs differ
+from 0.2.21's was slower beyond noise.  The deterministic package's kernel
 sources changed only by alignment specifiers; its machine code is
 unchanged.
 A band runs a backward whose weight gradient may vary only where a
@@ -453,8 +453,8 @@ edges the gain can be smaller), from 0.2.20 also where the measurement
 against 0.2.19 (above) found the backward faster than with 0.2.19's
 programs and no op slower, and from 0.2.21, for an FP32 weight gradient on
 SM100 and SM103, where the measurement that chose its fused band (above)
-passed every point it measured, and from 0.2.22 on SM107, where its
-screening measurement against 0.2.21 (above) found the backward faster at
+passed every point it measured, and from 0.2.22 on SM107, where the
+release measurement against 0.2.21 (above) found the backward faster at
 every point it measured.  The kernels are those of the standalone package
 ``cake_pplx._backends.cake_rmsnorm_silu_gate_nondet_train``:
 
