@@ -41,16 +41,16 @@ alone.
   window asks for the plan with the capture flag.
 * Device: graph-captured calls at both ends of the graph windows of the
   device's routes launch the graph records when captured, give the eager
-  call's ``dx`` bits on every replay and, outside the sm_103a H = 1280
-  windows, the same ``dw`` bits on every replay; the autograd function's
+  call's ``dx`` bits on every replay (outside :data:`DET_DX_LIBS`) and,
+  outside :data:`REPLICA_LIBS`, the same ``dw`` bits on every replay; the autograd function's
   backward captured in a graph (its forward and warm-up on the capture
   stream) launches the graph records and gives the eager call's ``dx`` bits.
 
-The sm_103a H = 1280 graph windows run this
-package's own replica program (four replicas of the FP32 ``dw`` sums), not a
-deterministic program, so their ``dw`` is not compared bit for bit across
-replays; a device test judges their ``dx`` and ``dw`` against the naive BF16
-tier over the draws, and their ``dx`` against the eager call's bits.
+The sm_103a H = 1280 graph windows run the deterministic package's det pair
+(:data:`DET_DX_LIBS`, whose ``dx`` sums in another order than the eager
+program) below the crossover and this package's four-replica kernel
+(:data:`REPLICA_LIBS`, whose ``dw`` has no fixed order) above it; a device
+test judges both against the naive BF16 tier over the draws.
 """
 
 from __future__ import annotations
@@ -80,15 +80,31 @@ GRAPH_WINDOWS = {
     "sm_103a": {
         "bwd_h1024": ((0, 1),),
         "bwd_w32_h1024": ((0, 1),),
-        "bwd_h1280": ((2048, 24576),),
-        "bwd_w32_h1280": ((4096, 24576),),
+        "bwd_h1280": ((2048, 8192), (8192, 24576)),
+        "bwd_w32_h1280": ((4096, 7168), (7168, 24576)),
         "bwd_h2048": ((0, 1),),
         "bwd_w32_h2048": ((0, 1),),
     },
 }
 # The token counts checked: both sides of every graph window edge.
 ROWS = (1, 2, 64, 65, 768, 769, 1024, 1025, 2047, 2048, 16384, 16385)
-ROWS += (2049, 4096, 4097, 24576, 24577)  # the sm_103a H = 1280 windows
+ROWS += (2049, 4096, 4097, 7168, 7169, 8192, 8193, 24576, 24577)  # the sm_103a H = 1280 windows
+# The graph-window libraries whose det pair computes ``dx`` in another order
+# than the route's own eager program: the test checks no ``dx`` bits there.
+DET_DX_LIBS = frozenset(
+    {
+        "cake_rmsnorm_train_c646e0976e08c6fe8a91",
+        "cake_rmsnorm_train_c66b8cbd5626e2c1f2b4",
+    }
+)
+# The graph-window libraries that run the four-replica single kernel: their
+# ``dw`` has no fixed order across replays.
+REPLICA_LIBS = frozenset(
+    {
+        "cake_rmsnorm_train_dde38436c946c2c4503d",
+        "cake_rmsnorm_train_ce1c00802c525b34390b",
+    }
+)
 W_DTYPES = {"bf16": torch.bfloat16, "f32": torch.float32}
 BOARD_SMS = {"sm_100a": 148, "sm_103a": 160, "sm_107a": 212}
 _ROUTE = re.compile(r"bwd(_w32)?(_residual)?_h(\d+)")
@@ -605,6 +621,8 @@ def test_graph_captured_backwards_run_the_graph_windows(
                 args = (inputs["g"], inputs["x"], inputs["w"], inputs["rstd"])
                 backward = pkg.cake_rmsnorm_nondet_train_backward
                 dx0, _dw0 = backward(*args)
+                if library in DET_DX_LIBS:
+                    dx0 = None  # another dx order than the eager call's program
                 for _ in range(2):  # the stream's area and a ready reserve
                     backward(*args)
                 torch.cuda.synchronize()
@@ -621,9 +639,8 @@ def test_graph_captured_backwards_run_the_graph_windows(
                     replays.append((dx.clone(), dw.clone()))
                 label = (arch, route, rows, library)
                 for dx_r, dw_r in replays:
-                    assert _same(dx_r, dx0), label
-                    # the H = 1280 replica program's dw has no fixed order
-                    if hidden != 1280:
+                    assert dx0 is None or _same(dx_r, dx0), label
+                    if library not in REPLICA_LIBS:
                         assert _same(dw_r, replays[0][1]), label
                 assert captured == _graph(arch, hidden, w, rows), (label, captured)
                 assert any(
@@ -686,7 +703,8 @@ def test_graph_window_replica_outputs_meet_the_naive_tier(
     for route, windows in spans.items():
         hidden, _residual, w = _route(route)
         for above, at_most, library in windows:
-            for rows in sorted({above + 1, 8192, at_most}):
+            mid = {8192} if above < 8192 <= at_most else set()
+            for rows in sorted({above + 1, at_most} | mid):
                 label = (arch, route, rows, library)
                 check = ref.Draws(f"graph window {arch} {route} T={rows}")
                 static = _device_inputs(hidden, w, rows, 13 * rows + hidden)
@@ -713,7 +731,8 @@ def test_graph_window_replica_outputs_meet_the_naive_tier(
                     dx0, _dw0 = backward(*args)
                     graph.replay()
                     torch.cuda.synchronize()
-                    assert _same(dx, dx0), (label, draw)
+                    if library not in DET_DX_LIBS:
+                        assert _same(dx, dx0), (label, draw)
                     outputs = {"dx": dx, "dw": dw}
                     check.backward(draw, outputs, *args, 1e-6)
                 check.check(record_property)

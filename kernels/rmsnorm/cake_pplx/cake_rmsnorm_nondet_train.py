@@ -366,7 +366,7 @@ def cake_rmsnorm_nondet_train_backward(
     (``GRAPH_WINDOWS``), this package's copy of the fixed-order program the
     deterministic package runs there (a column-task program or its pair), so
     its ``dw`` is bitwise reproducible for a given token count on devices
-    with the same SM count; in the sm_103a H = 1280 graph windows it runs a
+    with the same SM count; in the upper sm_103a H = 1280 graph windows it runs a
     single kernel with four replicas of the FP32 ``dw`` sums instead, whose
     ``dw`` is not bitwise reproducible.  Eager calls and calls given a
     workspace run the windows above.

@@ -214,14 +214,22 @@ def test_a_backward_given_no_workspace_keeps_the_bits_of_a_zeroed_one(
     arch = _arch_or_skip(mode)
     pkg = _package(mode)
     real = pkg._uninitialized
+    # the nondet package's pair calls at the default placement take their
+    # bytes from ``_pair_storage``
+    real_pair = getattr(pkg, "_pair_storage", None)
 
     def ones(nbytes: int, device: torch.device) -> torch.Tensor:
         return real(nbytes, device).fill_(255)
+
+    def pair_ones(nbytes: int, device: torch.device) -> torch.UntypedStorage:
+        return real_pair(nbytes, device).fill_(255)
 
     checked = 0
     for poisoned in (False, True):
         if poisoned:
             monkeypatch.setattr(pkg, "_uninitialized", ones)
+            if real_pair is not None:
+                monkeypatch.setattr(pkg, "_pair_storage", pair_ones)
         for case in _cases(mode, arch):
             kind = case[-1]
             inputs = _inputs(mode, case, SEED + 7 * case[3])
