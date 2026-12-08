@@ -1340,6 +1340,8 @@ def _expected_segments(
         envelope = SEG_TOKEN_SM_COUNTS_BY_ARCH.get(arch, ()) if arch is not None else ()
         bands = SEG_TOKEN_OCCUPANCY_BANDS_BY_ARCH.get(arch, ())
         banded = S is not None and any(h == bh and lo < S < hi for bh, lo, hi in bands)
+        if band and S is not None and sm in short and h in (1, 2, 4, 8) and p <= 2:
+            return "serial", 1, 0
         if band and S is not None and sm in short and h in (1, 2, 4, 8) and 16 <= n <= 256 and not banded:
             p_prop = max(2, S // (SEG_TOKEN_SAVE_MIN_TOKENS_PER_SEG * n) + 1)
             if p_prop < p and n * (p_prop - 1) <= 80:
@@ -4737,6 +4739,72 @@ def test_prop_seg_batched_and_lean_match_default_bitwise(device, manifest, name,
             ob, gb = run_g(save_mode, arena=ab, doc_lengths=lengths)
         assert_bitwise({"out": o0, **g0}, {"out": ol, **gl}, tag=(name, gate, save_mode, "lean4"))
         assert_bitwise({"out": o0, **g0}, {"out": ob, **gb}, tag=(name, gate, save_mode, "batched"))
+
+
+SERIAL_LOW_P_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
+    "even16384x128-h4": ((128,) * 128, 4),
+    "worst16384x128-h4": ((16257,) + (1,) * 127, 4),
+    "even16384x64-h8": ((256,) * 64, 8),
+    "worst16384x64-h8": ((16321,) + (1,) * 63, 8),
+}
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", list(SERIAL_LOW_P_ROWS))
+def test_serial_low_p_matches_the_exact_reference(device, manifest, name, gate, record_property) -> None:
+    """Low-segment serial packs (``cake_jit.SERIAL_LOW_P``, ``P_old <= 2``) judged against the FP64 reference beside
+    the naive BF16 tier (light, tape, lean4 and batched bitwise on draw 0)."""
+    lengths, heads = SERIAL_LOW_P_ROWS[name]
+    S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
+    assert (p.recur, p.NSEG) == ("serial", 0), (name, p.recur, p.P, p.NSEG)
+    record_property("sm_count", sm)
+    record_property("route", p.recur)
+    bt = max(max(lengths), S // 2)
+    al = cake_backend.CakeKDADetArena(lean=True, tail_passes=4)
+    ab = cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2)
+
+    def run(inputs, save_mode, arena=None, doc_lengths=None):
+        if gate == "raw":
+            out, grads, _ = _run_raw(inputs, save_mode=save_mode, arena=arena, doc_lengths=doc_lengths)
+            return {"out": out, **grads}
+        q, k, v, g, beta, cu, dout = (inputs[x] for x in ("q", "k", "v", "g", "beta", "cu_seqlens", "dout"))
+        out, saved = cake_backend.cake_kda_det_train_forward(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            cu,
+            scale=SCALE,
+            save_for_backward=True,
+            save_mode=save_mode,
+            arena=arena,
+            doc_lengths=doc_lengths,
+        )
+        dq, dk, dv, dbeta, dg = cake_backend.cake_kda_det_train_backward(
+            q, k, v, g, beta, cu, dout, saved=saved, scale=SCALE, arena=arena, doc_lengths=doc_lengths
+        )
+        return {"out": out, "dq": dq, "dk": dk, "dv": dv, "dbeta": dbeta, "dg": dg}
+
+    def draw(j, s):
+        inputs = draw_case(lengths, heads, gate, False, s, device)
+        arms = {"": run(inputs, None), "tape": run(inputs, "tape")}
+        if j == 0:
+            arms = {arm: {n: t.clone() for n, t in got.items()} for arm, got in arms.items()}
+            assert_bitwise(arms[""], run(inputs, None), tag=("run to run", name))
+            assert_bitwise(arms[""], run(inputs, None, arena=al), tag=("lean4", name))
+            assert_bitwise(arms[""], run(inputs, None, arena=ab, doc_lengths=lengths), tag=("batched", name))
+        return arms, inputs
+
+    judge_arms(
+        record_property,
+        draw,
+        seed=_case_seed(f"serial_low_p_{gate}", SERIAL_LOW_P_ROWS[name]),
+        scale=SCALE,
+        **({"lower_bound": LOWER_BOUND} if gate == "raw" else {}),
+    )
 
 
 @pytest.mark.parametrize("shape", SHAPES[6:10], ids=_shape_id)

@@ -3602,6 +3602,9 @@ def local_segment_rule_kwargs(sm_count: int, H: int) -> dict[str, Any]:
     prop = getattr(jit, "PROP_SEG", None)
     if prop is not None:
         envelopes.append((prop["heads"], prop["sm_counts_by_arch"]))
+    low_p = getattr(jit, "SERIAL_LOW_P", None)
+    if low_p is not None:
+        envelopes.append((low_p["heads"], low_p["sm_counts_by_arch"]))
     for heads, sm_counts in envelopes:
         if int(H) in heads and any(int(sm_count) in sms for sms in sm_counts.values()):
             return {"segment_rule": LOCAL_SEGMENT_RULE}
