@@ -789,24 +789,24 @@ on the segmented route) and serves them under every arena option.  Against
 |---|---|---|---|---|---|---|---|---|
 | B200 (`sm_100a`, 148 SMs) | 18 | 0.431 (0.197-0.836) | 0.609 (0.313-0.923) | 0.548 (0.270-0.889) | 0.518 (0.252-0.870) | 0.0 | 0.0 | -132.0 to -63.5 |
 | GB300 (`sm_103a`, 152 SMs) | 18 | 0.459 (0.224-0.850) | 0.600 (0.304-0.928) | 0.554 (0.269-0.895) | 0.529 (0.254-0.876) | -0.1 to 0.0 | -0.1 to 0.0 | -132.0 to -63.5 |
-| VR200 (`sm_107a`, 212 SMs) | 18 | 0.359 (0.153-0.886) | 0.601 (0.295-0.959) | 0.471 (0.228-0.938) | 0.432 (0.202-0.925) | 0.0 | 0.0 | -180.0 to -63.5 |
+| VR200 (`sm_107a`, 212 SMs) | 18 | 0.359 (0.153-0.885) | 0.603 (0.295-0.984) | 0.481 (0.228-0.949) | 0.433 (0.202-0.934) | 0.0 | 0.0 | -180.0 to -63.5 |
 
 * Measured with KDA 0.2.4 against 0.2.3 on B200, GB300 and VR200 (CUDA
   13.5.37, torch 2.14.1+cu130) as the 0.2.2 table, with gate `g` and the L2
-  norm off, 12 rotated rounds (VR200: 9 on the first 8 packs listed below and
-  8 on the next 4) and one timing process per GPU: each time cell gives the
-  median and the range over the timed rows of both packages, 36 on each GPU.
-  The 18 packs (tokens x documents : heads; `skew`: one document of 0.733 of
-  the tokens among them; `L+nx1`: one document of L tokens beside n of one
-  token): 4096x8:4, 4096x16:4, 4096x32:4, 4096x16:1, 4096x16:2, 4096x16:8,
-  4096xskew16:4, 2048x16:4, 4093+3x1:8, 4089+7x1:4, 4089+7x1:2, 4081+15x1:1,
-  8192x32:4, 8192x64:4, 8192x32:8, 8192xskew32:4, 8161+31x1:4, 8161+31x1:8.
-  Two identical arms of the new version differed by up to 0.72 % on B200, 1.16
-  % on GB300 and 2.99 % on VR200, and every time cell was faster beyond that
-  noise.  Memory columns: new minus old in MiB (2^20 bytes) of the allocator
-  peak above the live tensors at the step and at the checkpointed step, and of
-  the default workspace arena, over 36 records on each GPU.  The deterministic
-  package is bitwise identical from run to run (3 runs) on these packs.
+  norm off, 12 rotated rounds and one timing process per GPU: each time cell
+  gives the median and the range over the timed rows of both packages, 36 on
+  each GPU.  The 18 packs (tokens x documents : heads; `skew`: one document of
+  0.733 of the tokens among them; `L+nx1`: one document of L tokens beside n
+  of one token): 4096x8:4, 4096x16:4, 4096x32:4, 4096x16:1, 4096x16:2,
+  4096x16:8, 4096xskew16:4, 2048x16:4, 4093+3x1:8, 4089+7x1:4, 4089+7x1:2,
+  4081+15x1:1, 8192x32:4, 8192x64:4, 8192x32:8, 8192xskew32:4, 8161+31x1:4,
+  8161+31x1:8.  Two identical arms of the new version differed by up to 0.72 %
+  on B200, 1.16 % on GB300 and 2.70 % on VR200, and every time cell was faster
+  beyond that noise.  Memory columns: new minus old in MiB (2^20 bytes) of the
+  allocator peak above the live tensors at the step and at the checkpointed
+  step, and of the default workspace arena, over 36 records on each GPU.  The
+  deterministic package is bitwise identical from run to run (3 runs) on these
+  packs.
 
 * In the same A/B, the 6 packs whose plan does not change (4096x4:4, 4096x2:4,
   4096x1:4, 16384x16:4, 8192x16:4, 8192x31:4) gave the same deterministic bits
