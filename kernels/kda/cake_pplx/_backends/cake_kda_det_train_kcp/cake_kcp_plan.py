@@ -2817,9 +2817,10 @@ LOCAL_PATH_FWD = "fwd_nosave"
 LOCAL_PATH_BWD = "replay"
 # The single-rank backend's segment rule of the local plans and of the byte queries that size the local arenas
 # (``cake_backend.plan`` / ``workspace_bytes`` / ``tables_bytes`` / ``for_problem``, ``segment_rule``;
-# :func:`local_segment_rule_kwargs`): the occupancy rule.  The single-rank default (the token-aware rule) was
-# measured on whole packs only and selects the records at its own segment count; the local problems keep the
-# segment counts and records the local stages, arenas and byte predictions were validated with.
+# :func:`local_segment_rule_kwargs`): the occupancy rule.  The single-rank default (the token-aware rule and its
+# short-pack serial band) was measured on whole packs only and selects the records at its own segment count and
+# route; the local problems keep the segment counts, routes and records the local stages, arenas and byte
+# predictions were validated with.
 LOCAL_SEGMENT_RULE = "occupancy"
 # The layout of a forward-only local arena: the KCP route's own forward layout (``cake_backend.FWD_KCP_SLOTS``; no
 # state blocks, the internal Akk rows under the h tape), which the existing backend's forward layout contains.
@@ -3178,17 +3179,23 @@ def qk_l2norm_plan_kwargs(mode: str) -> dict[str, Any]:
 
 def local_segment_rule_kwargs(sm_count: int, H: int) -> dict[str, Any]:
     """The ``segment_rule`` keyword of the existing backend's plan, workspace and byte queries for a local problem
-    of ``H`` heads on ``sm_count`` SMs: :data:`LOCAL_SEGMENT_RULE` where the backend's token-aware rule may decide
-    (an SM count and a head count of its ``cake_jit.TOKEN_SEGMENTS``); none elsewhere, where both rules give the
-    same plan and the calls stay the calls they always were (as :func:`qk_l2norm_plan_kwargs` with the flag off),
-    nor with a backend that has no such rule."""
+    of ``H`` heads on ``sm_count`` SMs: :data:`LOCAL_SEGMENT_RULE` where the backend's default rule may differ from
+    it (an SM count and a head count of its ``cake_jit.TOKEN_SEGMENTS`` or of its ``cake_jit.SERIAL_SHORT`` band);
+    none elsewhere, where both rules give the same plan and the calls stay the calls they always were (as
+    :func:`qk_l2norm_plan_kwargs` with the flag off), nor with a backend that has no such rule."""
     from . import _single_rank
 
-    rule = getattr(_single_rank.module("cake_jit"), "TOKEN_SEGMENTS", None)
-    if rule is None or int(H) not in rule["heads"]:
-        return {}
-    if any(int(sm_count) in sms for sms in rule["sm_counts_by_arch"].values()):
-        return {"segment_rule": LOCAL_SEGMENT_RULE}
+    jit = _single_rank.module("cake_jit")
+    envelopes = []
+    token = getattr(jit, "TOKEN_SEGMENTS", None)
+    if token is not None:
+        envelopes.append((token["heads"], token["sm_counts_by_arch"]))
+    short = getattr(jit, "SERIAL_SHORT", None)
+    if short is not None:
+        envelopes.append(([h for b in short["bands"] for h in b["heads"]], short["sm_counts_by_arch"]))
+    for heads, sm_counts in envelopes:
+        if int(H) in heads and any(int(sm_count) in sms for sms in sm_counts.values()):
+            return {"segment_rule": LOCAL_SEGMENT_RULE}
     return {}
 
 

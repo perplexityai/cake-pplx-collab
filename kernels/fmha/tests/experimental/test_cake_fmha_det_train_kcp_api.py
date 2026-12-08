@@ -54,6 +54,16 @@ run, raise nothing, warn nothing that names the route or the deterministic mode,
 fake call bit for bit (every uninitialized buffer the mode fills with NaN is overwritten).  The
 PyTorch cuDNN helper refuses a causal call that is not a square before it launches.  The package reads no environment
 variable, and reaches the single-rank backward through its sibling package by name, not through a facade.
+
+The head split (``split="heads"``): its refusals, each after the checks the two splits share (a head count the rank
+count does not divide, at 3, 4, 8 and 64 ranks, naming the key split; the key split's ``pieces``, ``rs_inflight`` and
+``regather_depth``, ``dkv_reduce="reduce_scatter"`` refused as not deterministic first; ``kv_backward="regather"``;
+the private ``head_groups`` knob with the key split or not dividing ``H / W``); its plan (``H / W`` heads per rank,
+one piece, no calls and no reduction plan, the options that do not apply stored as None, the calls in position order
+with the mask and in the order of arrival without it); the heads of every rank and head group cover each head once;
+a geometry without a valid piece count builds; the byte queries against their formulas and at 8 ranks of the
+production shape.  On the one-rank group the equality, deterministic-algorithms, single-use, skipped-start and
+malformed-argument checks run for both splits, and no buffer of the head split's all-to-alls outlives its pass.
 """
 
 from __future__ import annotations
@@ -96,8 +106,9 @@ SIGNATURES = {
             ("layout", K, REQUIRED),
             ("batch", K, 1),
             ("causal", K, True),
+            ("split", K, "keys"),
             ("pieces", K, None),
-            ("kv_backward", K, "regather"),
+            ("kv_backward", K, None),
             ("dkv_reduce", K, "all_to_all"),
             ("rs_inflight", K, 1),
             ("regather_depth", K, 2),
@@ -146,11 +157,19 @@ SIGNATURES = {
 }
 WORLDS = (1, 2, 3, 4, 8)
 LAYOUTS = ("contiguous", "zigzag")
+SPLITS = ("keys", "heads")
 TWO31 = 2**31
+# the head-groups refusal of the private knob
+DIVIDING = "head_groups must be a positive int dividing heads / world"
 
 
 def _mod(sub: str):
     return importlib.import_module(f"{PACKAGE}.{sub}")
+
+
+def _knobs(**knobs: Any) -> dict[str, Any]:
+    """The host knob and ``knobs``: the private ``_kcp_test_knobs`` of :func:`plan`."""
+    return {"allow_cpu": True, **knobs}
 
 
 @contextlib.contextmanager
@@ -248,12 +267,55 @@ ERRORS = [
     (dict(_kcp_test_knobs={"allow_cpu": True, "attn_backward": 3}), "attn_backward'\\] must be callable"),
     (dict(_kcp_test_knobs={}), "must be a CUDA device"),
 ]
+# split="heads" on 4 ranks: each refusal of the head split, and checks the two splits share that run before it (the
+# reduce-scatter is refused as not deterministic before the head split's own checks)
+HEADS_ERRORS = [
+    (dict(split="rows"), "split must be 'keys' or 'heads'"),
+    (dict(split=None), "split must be 'keys' or 'heads'"),
+    (dict(split="heads", heads=6), "split='heads' needs heads divisible by the group size"),
+    (dict(split="heads"), "split='heads' needs heads divisible by the group size"),
+    (dict(split="heads", heads=4, pieces=2), "pieces applies to split='keys' only"),
+    (dict(split="heads", heads=4, pieces=1), "pieces applies to split='keys' only"),
+    (dict(split="heads", heads=4, dkv_reduce="reduce_scatter"), "is not deterministic"),
+    (dict(split="heads", heads=4, rs_inflight=None), "rs_inflight applies to split='keys' only"),
+    (dict(split="heads", heads=4, rs_inflight=0), "rs_inflight applies to split='keys' only"),
+    (dict(split="heads", heads=4, regather_depth=1), "regather_depth applies to split='keys' only"),
+    (dict(split="heads", heads=4, kv_backward="regather"), "split='heads' keeps the exchanged keys and values"),
+    (dict(split="heads", heads=8, _kcp_test_knobs=_knobs(head_groups=3)), DIVIDING),
+    (dict(split="heads", heads=8, _kcp_test_knobs=_knobs(head_groups=4)), DIVIDING),
+    (dict(split="heads", heads=8, _kcp_test_knobs=_knobs(head_groups=0)), DIVIDING),
+    (dict(split="heads", heads=8, _kcp_test_knobs=_knobs(head_groups=True)), DIVIDING),
+    (dict(split="heads", heads=8, _kcp_test_knobs=_knobs(head_groups=2.0)), DIVIDING),
+    (dict(_kcp_test_knobs=_knobs(head_groups=2)), "head_groups applies to split='heads' only"),
+    (dict(split="heads", heads=6, kv_backward="drop"), "kv_backward must be one of"),
+    (dict(split="heads", heads=6, tokens_per_rank=128, layout="zigzag"), "multiple of 256"),
+    (dict(split="heads", heads=6, head_dim=96), "head_dim must be one of"),
+]
 
 
 @pytest.mark.parametrize(("edit", "match"), ERRORS, ids=[f"error{i}" for i in range(len(ERRORS))])
 def test_build_context_errors(edit: dict, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         plan(4, 1, **edit)
+
+
+@pytest.mark.parametrize(("edit", "match"), HEADS_ERRORS, ids=[f"heads_error{i}" for i in range(len(HEADS_ERRORS))])
+def test_build_context_errors_of_the_head_split(edit: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        plan(4, 1, **edit)
+
+
+@pytest.mark.parametrize(("world", "heads"), [(3, 4), (3, 8), (4, 6), (4, 2), (8, 4), (64, 32)])
+def test_the_head_split_needs_heads_divisible_by_the_group_size(world: int, heads: int) -> None:
+    """Each rank holds ``H / W`` whole heads: a head count the rank count does not divide is refused on every rank,
+    naming both counts and the key split (there is no hybrid split)."""
+    for rank in (0, world - 1):
+        with pytest.raises(ValueError) as refused:
+            plan(world, rank, heads=heads, split="heads")
+        message = str(refused.value)
+        assert "split='heads' needs heads divisible by the group size" in message, message
+        assert f"heads={heads}" in message and f"world={world}" in message, message
+        assert "use split='keys'" in message, message
 
 
 def test_build_context_refuses_the_reduce_scatter_naming_the_nondet_module() -> None:
@@ -273,6 +335,13 @@ def test_build_context_refuses_a_geometry_without_a_valid_piece_count() -> None:
     every piece count; the message names the least count the rule needs (2)."""
     with pytest.raises(ValueError, match=r"no piece count.*pieces >= 2"):
         plan(64, 63, tokens_per_rank=128, heads=4096, head_dim=128)
+
+
+def test_the_head_split_builds_where_the_key_split_has_no_piece_count() -> None:
+    """The piece rule is the key split's only: the geometry above builds with ``split="heads"`` (64 heads per rank,
+    one call per head group over the 8192 tokens, ``64 * 8192 * 128 < 2^31``)."""
+    ctx = plan(64, 63, tokens_per_rank=128, heads=4096, head_dim=128, split="heads")
+    assert (api.cake_fmha_det_train_kcp_pieces(ctx), ctx.heads_local, ctx.group_heads) == (1, 64, 64)
 
 
 def test_build_context_refuses_a_missing_group_and_a_foreign_rank() -> None:
@@ -445,6 +514,59 @@ def test_merge_blocks(world: int, layout: str) -> None:
         assert edge == 512
 
 
+@pytest.mark.parametrize("causal", (True, False), ids=("causal", "full"))
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("world", WORLDS)
+def test_the_head_split_plan(world: int, layout: str, causal: bool) -> None:
+    """``split="heads"``: ``H / W`` heads per rank in one head group, one piece, no calls, diagonals, merge blocks or
+    reduction plan, the key split's ``chunk`` / ``halves`` / ``kinds`` and token positions; ``kv_backward`` resolved
+    to ``"keep"``, the options that do not apply stored as None.  The calls take the whole sequence in position order
+    with the mask (``arrival_order`` False for zigzag; contiguous arrival is position order) and in the order of
+    arrival without it (source rank major, each rank's local rows in order): every local row of every rank lands on
+    exactly one call row, and with the mask that row is its position."""
+    tokens, heads = 512, 24
+    seen = torch.zeros(world * tokens, dtype=torch.int32)
+    for ctx in plans(world, tokens_per_rank=tokens, heads=heads, layout=layout, causal=causal, split="heads"):
+        keys = plan(world, ctx.rank, tokens_per_rank=tokens, heads=heads, layout=layout, causal=causal)
+        assert (ctx.split, keys.split, keys.head_groups) == ("heads", "keys", 1)
+        assert (ctx.heads_local, ctx.head_groups, ctx.group_heads) == (heads // world, 1, heads // world)
+        assert api.cake_fmha_det_train_kcp_pieces(ctx) == ctx.pieces == 1
+        assert (ctx.valid_pieces, ctx.piece_rows) == ((), 0)
+        assert ctx.calls == ctx.diagonals == ctx.blocks == ()
+        assert ctx.send_kinds == ctx.recv_kinds == ctx.recv_runs == ctx.send_base == ctx.recv_base == ()
+        assert (ctx.send_blocks, ctx.recv_blocks) == (0, 0)
+        assert (ctx.kv_backward, ctx.dkv_reduce, ctx.rs_inflight, ctx.regather_depth) == ("keep", None, None, None)
+        assert (ctx.chunk, ctx.halves, ctx.kinds) == (keys.chunk, keys.halves, keys.kinds)
+        assert ctx.arrival_order == (layout == "contiguous" or not causal)
+        pos = api.cake_fmha_det_train_kcp_local_positions(ctx)
+        assert torch.equal(pos, expected_positions(world, ctx.rank, tokens, layout)), ctx.rank
+        row = ctx.rank * tokens + torch.arange(tokens) if ctx.arrival_order else pos
+        if causal:  # the top-left mask of the square call needs position order
+            assert torch.equal(row, pos), ctx.rank
+        seen.index_add_(0, row, torch.ones(tokens, dtype=torch.int32))
+    assert torch.equal(seen, torch.ones(world * tokens, dtype=torch.int32))
+
+
+@pytest.mark.parametrize(("world", "groups"), [(1, 1), (1, 3), (2, 2), (3, 4), (4, 2), (8, 3)])
+def test_the_head_split_partitions_the_heads_once(world: int, groups: int) -> None:
+    """Rank ``j``'s head group ``g`` holds the heads ``j Hl + g Hg + i`` (``Hl = H / W``, ``Hg = Hl / G``, ``G`` the
+    private ``head_groups`` knob): over every rank and group, each head once.  ``signature()`` ends with the split
+    and the group count (the det bits depend on ``G``), and the context's repr names the split; a key-split context
+    has one group."""
+    heads = 24
+    seen = torch.zeros(heads, dtype=torch.int32)
+    for ctx in plans(world, heads=heads, split="heads", _kcp_test_knobs=_knobs(head_groups=groups)):
+        assert (ctx.heads_local, ctx.head_groups, ctx.group_heads) == (heads // world, groups, heads // world // groups)
+        for g in range(ctx.head_groups):
+            for i in range(ctx.group_heads):
+                seen[ctx.rank * ctx.heads_local + g * ctx.group_heads + i] += 1
+        assert ctx.signature()[-2:] == ("heads", groups), ctx.signature()
+        assert "split='heads'" in repr(ctx), repr(ctx)
+    assert torch.equal(seen, torch.ones(heads, dtype=torch.int32))
+    keys = plan(world, 0, heads=heads)
+    assert keys.signature()[-2:] == ("keys", 1) and "split='keys'" in repr(keys), (keys.signature(), repr(keys))
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # Piece rule and byte queries
 
@@ -600,6 +722,86 @@ def test_byte_queries_at_the_production_shape() -> None:
         assert sizes["reduction_in_flight"] == 12_817_793_024
 
 
+HEADS_BYTE_CASES = [
+    dict(world=4, tokens=512, layout="zigzag"),
+    dict(world=4, tokens=256, layout="contiguous"),
+    dict(world=2, tokens=512, layout="zigzag", causal=False),
+    dict(world=4, tokens=256, layout="contiguous", batch=2),
+    dict(world=8, tokens=512, layout="zigzag", batch=3, groups=3),
+    dict(world=3, tokens=256, layout="contiguous", causal=False, groups=2),
+    dict(world=1, tokens=256, layout="zigzag", groups=4),
+]
+
+
+@pytest.mark.parametrize("case", HEADS_BYTE_CASES, ids=[f"heads_bytes{i}" for i in range(len(HEADS_BYTE_CASES))])
+def test_the_head_split_byte_queries_follow_their_formulas(case: dict) -> None:
+    """``split="heads"``, with ``E = B T H D * 2`` (one BF16 tensor of the rank's shape), ``L = B H T * 4`` (one FP32
+    ``lse``), their off-rank parts ``X = (W - 1) / W * E`` and ``Lambda = (W - 1) / W * L``, ``G`` head groups and
+    ``c = 1`` when the exchanged tensors need a reorder copy (zigzag with the mask, or a batch above 1): every
+    exchange is an all-to-all, ``kv`` ``2 G`` calls of ``2 X``, ``query`` ``G`` of ``X``, ``output`` ``2 G`` of
+    ``X + Lambda``, ``grad_out`` and ``dq`` ``G`` of ``X``, ``dkv`` ``2 G`` of ``2 X`` (``8 X + Lambda`` a step);
+    the workspace ``exchanged`` ``E``, ``start`` ``(4 + 2 c) E``, ``saved`` ``4 E + L``, no BF16 copies,
+    ``forward_peak`` ``(6 + c) E + 4 L``, and ``backward_peak`` (an estimate) at least ``saved`` and the exchanged
+    ``dout``."""
+    case = dict(case)
+    world, tokens, groups = case.pop("world"), case.pop("tokens"), case.pop("groups", None)
+    knobs = _knobs() if groups is None else _knobs(head_groups=groups)
+    groups = groups or 1
+    heads, head_dim = 24, 64
+    batch, causal = case.get("batch", 1), case.get("causal", True)
+    e = batch * tokens * heads * head_dim * 2
+    lse = batch * heads * tokens * 4
+    x, lam = (world - 1) * e // world, (world - 1) * lse // world
+    c = int((case["layout"] == "zigzag" and causal) or batch > 1)
+
+    def exchange(count: int, nbytes: int) -> dict:
+        return {"kind": "all_to_all", "count": count, "send": nbytes, "recv": nbytes}
+
+    ctxs = plans(
+        world, tokens_per_rank=tokens, heads=heads, head_dim=head_dim, split="heads", _kcp_test_knobs=knobs, **case
+    )
+    for ctx in ctxs:
+        assert api.cake_fmha_det_train_kcp_comm_bytes(ctx) == {
+            "kv": exchange(2 * groups, 2 * x),
+            "query": exchange(groups, x),
+            "output": exchange(2 * groups, x + lam),
+            "grad_out": exchange(groups, x),
+            "dq": exchange(groups, x),
+            "dkv": exchange(2 * groups, 2 * x),
+        }, ctx.rank
+        sizes = api.cake_fmha_det_train_kcp_workspace_bytes(ctx)
+        assert set(sizes) == {"exchanged", "start", "saved", "bf16_kv_copies", "forward_peak", "backward_peak"}
+        exact = {name: sizes[name] for name in ("exchanged", "start", "saved", "bf16_kv_copies", "forward_peak")}
+        assert exact == {
+            "exchanged": e,
+            "start": (4 + 2 * c) * e,
+            "saved": 4 * e + lse,
+            "bf16_kv_copies": 0,
+            "forward_peak": (6 + c) * e + 4 * lse,
+        }, ctx.rank
+        assert isinstance(sizes["backward_peak"], int) and sizes["backward_peak"] >= sizes["saved"] + e, ctx.rank
+
+
+def test_the_head_split_byte_queries_at_a_production_shape() -> None:
+    """The production shape (64 ranks, 32 heads of 128) is refused by the head split; at 8 ranks of 16384 tokens,
+    zigzag: one exchanged tensor is 128 MiB (112 MiB of it off-rank), a step moves ``8 X + Lambda`` = 0.94 GB of
+    all-to-all payload per rank, the forward saves 0.54 GB and peaks at 0.95 GB."""
+    with pytest.raises(ValueError, match="split='heads' needs heads divisible by the group size"):
+        plan(64, 63, tokens_per_rank=16384, heads=32, head_dim=128, layout="zigzag", split="heads")
+    for rank in (0, 7):
+        ctx = plan(8, rank, tokens_per_rank=16384, heads=32, head_dim=128, layout="zigzag", split="heads")
+        assert (ctx.heads_local, ctx.group_heads) == (4, 4)
+        comm = api.cake_fmha_det_train_kcp_comm_bytes(ctx)
+        assert comm["kv"] == {"kind": "all_to_all", "count": 2, "send": 234_881_024, "recv": 234_881_024}
+        assert comm["output"]["send"] == 117_440_512 + 1_835_008
+        assert sum(entry["send"] for entry in comm.values()) == 8 * 117_440_512 + 1_835_008 == 941_359_104
+        sizes = api.cake_fmha_det_train_kcp_workspace_bytes(ctx)
+        assert sizes["exchanged"] == 16384 * 32 * 128 * 2 == 134_217_728
+        assert sizes["start"] == 6 * 134_217_728 == 805_306_368
+        assert sizes["saved"] == 4 * 134_217_728 + 32 * 16384 * 4 == 538_968_064
+        assert sizes["forward_peak"] == 7 * 134_217_728 + 4 * 2_097_152 == 947_912_704
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # The merge in FP64 (critic N10)
 
@@ -672,10 +874,15 @@ def _one_rank(group, layout: str, **kwargs: Any):
     )
 
 
-@pytest.mark.parametrize("kv_backward", ("regather", "keep"))
+# (split, kv_backward) of the one-rank cases: the head split's default resolves to "keep"
+ONE_RANK_OPTIONS = [("keys", "regather"), ("keys", "keep"), ("heads", None)]
+
+
+@pytest.mark.parametrize(("split", "kv_backward"), ONE_RANK_OPTIONS)
 @pytest.mark.parametrize("layout", LAYOUTS)
-def test_one_rank_equals_the_unpartitioned_fake_call(world_one, layout: str, kv_backward: str) -> None:
-    ctx = _one_rank(world_one, layout, kv_backward=kv_backward)
+def test_one_rank_equals_the_unpartitioned_fake_call(world_one, layout: str, split: str, kv_backward) -> None:
+    ctx = _one_rank(world_one, layout, split=split, kv_backward=kv_backward)
+    assert ctx.kv_backward == (kv_backward or "keep")
     inputs = fake.draw_inputs(1, 256, 2, 64, seed=3)
     pos = api.cake_fmha_det_train_kcp_local_positions(ctx)
     loc = {n: x[:, pos].contiguous() for n, x in inputs.items()}
@@ -710,14 +917,16 @@ def _route_warnings(caught: list) -> list[str]:
     return found
 
 
-@pytest.mark.parametrize("kv_backward", ("regather", "keep"))
+@pytest.mark.parametrize(("split", "kv_backward"), ONE_RANK_OPTIONS)
 @pytest.mark.parametrize("layout", LAYOUTS)
-def test_deterministic_algorithms_mode_raises_and_warns_nothing(world_one, layout: str, kv_backward: str) -> None:
+def test_deterministic_algorithms_mode_raises_and_warns_nothing(
+    world_one, layout: str, split: str, kv_backward
+) -> None:
     """``torch.use_deterministic_algorithms(True)`` (no ``warn_only``): the autograd step and the explicit step run
     without an error and without a warning from the route or about the mode, and both still equal the unpartitioned
     fake call bit for bit (the explicit ``dk`` / ``dv`` in FP32), so every buffer the mode fills with NaN
     is overwritten before it is read."""
-    ctx = _one_rank(world_one, layout, kv_backward=kv_backward)
+    ctx = _one_rank(world_one, layout, split=split, kv_backward=kv_backward)
     inputs = fake.draw_inputs(1, 256, 2, 64, seed=6)
     pos = api.cake_fmha_det_train_kcp_local_positions(ctx)
     loc = {n: x[:, pos].contiguous() for n, x in inputs.items()}
@@ -743,8 +952,9 @@ def test_deterministic_algorithms_mode_raises_and_warns_nothing(world_one, layou
         assert fake.same_bits(value, want.to(value.dtype)), name
 
 
-def test_each_handle_saved_set_and_pending_is_used_once(world_one) -> None:
-    ctx = _one_rank(world_one, "contiguous", kv_backward="keep")
+@pytest.mark.parametrize("split", SPLITS)
+def test_each_handle_saved_set_and_pending_is_used_once(world_one, split: str) -> None:
+    ctx = _one_rank(world_one, "contiguous", split=split, kv_backward="keep")
     inputs = fake.draw_inputs(1, 256, 2, 64, seed=4)
     q, k, v, dout = (inputs[n] for n in ("q", "k", "v", "dout"))
     attend = api.cake_fmha_det_kcp
@@ -774,10 +984,12 @@ def test_each_handle_saved_set_and_pending_is_used_once(world_one) -> None:
         api.cake_fmha_det_train_kcp_backward_finish(pending)
 
 
-def test_a_backward_that_skips_the_start_node_issues_no_reduction(world_one) -> None:
+@pytest.mark.parametrize("split", SPLITS)
+def test_a_backward_that_skips_the_start_node_issues_no_reduction(world_one, split: str) -> None:
     """``torch.autograd.grad(out, q)`` with ``k`` / ``v`` requiring gradients: the start node does not run, so the
-    attention backward issues no ``dK`` / ``dV`` reduction (none would be waited); ``dq`` is still exact."""
-    ctx = _one_rank(world_one, "zigzag")
+    attention backward issues no ``dK`` / ``dV`` reduction or all-to-all (none would be waited); ``dq`` is still
+    exact."""
+    ctx = _one_rank(world_one, "zigzag", split=split)
     inputs = fake.draw_inputs(1, 256, 2, 64, seed=7)
     pos = api.cake_fmha_det_train_kcp_local_positions(ctx)
     loc = {n: x[:, pos].contiguous() for n, x in inputs.items()}
@@ -813,6 +1025,28 @@ class _OneRankDist:
     def all_to_all_single(self, out: torch.Tensor, src: torch.Tensor, *args: Any, **kwargs: Any) -> _LocalWork:
         out.copy_(src)  # one rank: the only split is its own
         return _LocalWork()
+
+
+class _RecordingDist(_OneRankDist):
+    """:class:`_OneRankDist` that keeps a weak reference to both buffers of every all-to-all, under the phase the
+    test sets: the tensor that owns the memory (``_base`` of a view; the engine passes flat views of its buffers, which
+    die when the call returns)."""
+
+    def __init__(self, real: Any) -> None:
+        super().__init__(real)
+        self.phase = "start"
+        self.buffers: dict[str, list[weakref.ref]] = {}
+
+    def all_to_all_single(self, out: torch.Tensor, src: torch.Tensor, *args: Any, **kwargs: Any) -> _LocalWork:
+        owners = (t if t._base is None else t._base for t in (out, src))
+        self.buffers.setdefault(self.phase, []).extend(weakref.ref(t) for t in owners)
+        return super().all_to_all_single(out, src, *args, **kwargs)
+
+    def calls(self, phase: str) -> int:
+        return len(self.buffers.get(phase, ())) // 2
+
+    def alive(self, phase: str) -> int:
+        return sum(ref() is not None for ref in self.buffers.get(phase, ()))
 
 
 def test_regather_frees_each_gathered_piece_after_its_calls(world_one, monkeypatch) -> None:
@@ -872,6 +1106,41 @@ def test_regather_frees_each_gathered_piece_after_its_calls(world_one, monkeypat
         assert fake.same_bits(value, ref[name].to(value.dtype)), name
 
 
+def test_the_head_split_frees_every_exchange_buffer(world_one, monkeypatch) -> None:
+    """``split="heads"``, zigzag with the mask (every exchanged tensor is copied into call order or back, so no
+    all-to-all buffer is a saved or returned tensor): the start issues the ``K`` / ``V`` all-to-alls, the forward the
+    ``q`` and the ``lse`` / ``out`` ones, the backward the ``dout``, ``dq`` and ``dK`` / ``dV`` ones (the byte
+    query's counts); the start's buffers are alive until the forward (a host group waits at the consumer), no buffer
+    of the start's or the forward's all-to-alls is alive after the forward, none of the backward's after the
+    backward, and none once the handle and ``out`` are dropped (weak references to the buffers, the collectives
+    replaced by copies that keep no reference).  The gradients equal the fake call."""
+    kcp = _mod("cake_kcp")
+    recording = _RecordingDist(kcp.dist)
+    monkeypatch.setattr(kcp, "dist", recording)
+    ctx = _one_rank(world_one, "zigzag", split="heads")
+    comm = api.cake_fmha_det_train_kcp_comm_bytes(ctx)
+    inputs = fake.draw_inputs(1, 256, 2, 64, seed=9)
+    pos = api.cake_fmha_det_train_kcp_local_positions(ctx)
+    loc = {n: x[:, pos].contiguous() for n, x in inputs.items()}
+    q, k, v = (loc[n].clone().requires_grad_(True) for n in "qkv")
+    handle = api.cake_fmha_det_train_kcp_start(k, v, ctx)
+    assert recording.alive("start") > 0  # a host group waits the K / V all-to-alls at the forward
+    recording.phase = "forward"
+    out = api.cake_fmha_det_kcp(q, handle, attn_forward=fake.fake_attn_forward)
+    recording.phase = "backward"
+    assert recording.calls("start") == comm["kv"]["count"] > 0
+    assert recording.calls("forward") == comm["query"]["count"] + comm["output"]["count"]
+    assert (recording.alive("start"), recording.alive("forward")) == (0, 0)
+    dq, dk, dv = torch.autograd.grad(out, (q, k, v), loc["dout"])
+    assert recording.calls("backward") == sum(comm[n]["count"] for n in ("grad_out", "dq", "dkv"))
+    assert recording.alive("backward") == 0
+    del handle, out
+    assert sum(recording.alive(phase) for phase in recording.buffers) == 0
+    ref = fake.reference(inputs, causal=True, softmax_scale=64**-0.5)
+    for name, value in (("dq", dq), ("dk", dk), ("dv", dv)):
+        assert fake.same_bits(value, ref[name][:, pos].to(value.dtype)), name
+
+
 def _bad_forward_results() -> list:
     def returns(value):
         return lambda q, k, v, *, causal, softmax_scale: value
@@ -893,8 +1162,9 @@ def _bad_forward_results() -> list:
     ]
 
 
-def test_malformed_arguments_raise_value_error(world_one) -> None:
-    ctx = _one_rank(world_one, "zigzag")
+@pytest.mark.parametrize("split", SPLITS)
+def test_malformed_arguments_raise_value_error(world_one, split: str) -> None:
+    ctx = _one_rank(world_one, "zigzag", split=split)
     inputs = fake.draw_inputs(1, 256, 2, 64, seed=5)
     q, k, v, dout = (inputs[n] for n in ("q", "k", "v", "dout"))
     start, attend, forward = (

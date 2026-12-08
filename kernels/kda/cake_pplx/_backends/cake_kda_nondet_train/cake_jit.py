@@ -84,7 +84,9 @@ too: ``fwdh_o_v1_rows``).
 The state recurrences have two routes.  With more than ``SEGMENTS["max_heads"]``
 heads -- except the head counts of ``SEGMENTS["plan_heads_by_arch"]``: the
 16-head rows of ``sm_103a`` / ``sm_107a`` take the segmented route too -- the
-serial walk over each document's chunk chain runs, in two forms
+serial walk over each document's chunk chain runs -- and on the packs of the
+short-pack serial band (:data:`SERIAL_SHORT`: given the pack's token count, many
+short documents at 1, 2, 4 or 8 heads on the measured envelope) too --, in two forms
 (the ``slots_*`` rules: four CTAs of 32 value columns per document and head
 when that one-wave form fits the device, else two CTAs of 64 columns).  The
 forward's serial walk also forms the output (``fwdh_o_*``) and, from 32 heads,
@@ -97,7 +99,7 @@ so the serial ``dav`` program computes ``dAqk`` alone (``dav_serial*``) and from
 16 heads the fused gradient hosts even that (the ``_davq`` records: no ``dav``
 launch; on ``sm_107a`` from 16 heads their ``_nohint`` forms, the same kernel
 built with its L2 prefetch and evict-first hints off).  With at
-most ``max_heads`` heads the segmented route runs:
+most ``max_heads`` heads outside the serial band the segmented route runs:
 every document is cut into ``segments`` chunk-aligned segments
 (:func:`segment_plan`; the block table, with per-document proportional segment
 counts for at most ``prop_max_chains`` (document, head) chains, is written up
@@ -168,9 +170,11 @@ term added from the FP32 ``dq`` they already hold.  A fused gradient record of
 :data:`S1_RECORDS` must be followed by a GLM intra record of it and the other
 way round: a mixed pair drops the term or adds it twice.  The rules select
 (``saved`` = the paths ``light`` / ``light_states`` / ``tape``, ``replay`` the
-checkpoint replay; the serial rows of 9 to 15 heads keep the deterministic
-pair ``dqkg`` / ``dqkg_int`` with ``glm_intra`` / ``glm_intra_v14`` /
-``glm_intra_v18`` on every architecture and path)::
+checkpoint replay; ``H <= 8`` below means the segmented rows of up to 8
+heads; the serial rows below 16 heads -- 9 to 15 heads, and the packs of the
+short-pack serial band :data:`SERIAL_SHORT` at 1 to 8 heads -- keep the
+deterministic pair ``dqkg`` / ``dqkg_int`` with ``glm_intra`` /
+``glm_intra_v14`` / ``glm_intra_v18`` on every architecture and path)::
 
     arch       saved                                    replay
     sm_100a    H <= 8: deterministic pair               S1 (dqkg_int_davq_v24, glm_intra_v21)
@@ -478,7 +482,8 @@ SEGMENTS: dict[str, Any] = {
 # ``P_u < P_old``.  Elsewhere P_old stays.  The block table keeps the occupancy
 # rule's form: uniform above ``SEGMENTS["prop_max_chains"]`` (document, head)
 # chains, proportional at or below it.  So the count never exceeds P_old, the
-# saved set and the arena never grow, the route never changes, and above
+# saved set and the arena never grow, this rule never changes the route (the
+# short-pack serial band below, :data:`SERIAL_SHORT`, does), and above
 # ``prop_max_chains`` chains every document keeps the same count in a group of
 # documents (the batched arena option) as in the whole pack.
 #
@@ -537,6 +542,51 @@ TOKEN_SEGMENTS: dict[str, Any] = {
     "min_uniform_segments": 12,
     "max_segment_tokens": 1408,
     "occupancy_bands_by_arch": {"sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]},
+}
+# The short-pack serial band (:func:`segment_route` given ``num_tokens``, as the
+# token-aware rule; checked before it).  On its envelope (the SM counts of
+# ``sm_counts_by_arch`` on their architectures, the token-aware rule's) a
+# segmented problem of a band of ``bands`` -- a head count of its ``heads``, at
+# most ``max_tokens`` tokens, at least ``min_chains`` (document, head) chains
+# and at least ``min_docs`` documents -- takes the serial walk instead.  On a
+# pack of many short documents most segments of the segmented route are empty
+# or one chunk long, but its passes and carry cost about the same as on one long
+# document (their grids follow ``NSEG * H``, not the chunks), while the serial
+# walk costs about one chunk step per chunk of the longest document.  The host
+# sees only the token, document and head counts, so a band holds where the
+# worst packing of them, one document of ``S - N + 1`` tokens beside ``N - 1``
+# documents of one token, was measured not slower than the segmented plan.
+# Measured on B200, GB300 and VR200 (the serial walk against the plan without
+# the band on the same GPU, each in its own process, four rounds; the
+# deterministic and the non-deterministic package, forward, backward, step and
+# checkpointed step, CUPTI kernel time; the larger ratio of the two packages):
+# - S <= 4096 at 4 or 8 heads with at least 32 chains: the worst packs at the
+#   chain floor (4093 tokens + 3 x 1 at 8 heads, 4089 + 7 x 1 at 4 heads) take
+#   0.81 to 0.99 of the segmented time, those of 40 to 256 documents 0.44 to
+#   0.74.  At 16 chains an earlier VR200 run measured the backward 3.7 and
+#   4.4 % slower (4093 + 3 x 1 at 4 heads, 4095 + 1 at 8 heads), so 4096 tokens
+#   in two to seven documents at 4 heads keep the segmented route.
+# - S <= 4096 at 1 or 2 heads with at least 16 chains: 4081 + 15 x 1 at 1 head
+#   and 4089 + 7 x 1 at 2 heads take 0.32 to 0.64, the worst packs of 48 to 256
+#   chains 0.53 to 0.84.
+# - S <= 8192 at 4 or 8 heads with at least 32 documents: the worst packs of 32
+#   to 128 documents at 8192 tokens take 0.41 to 0.91.  At 8192 tokens the
+#   worst packs at 1 head (32 and 48 documents), at 2 heads (32 documents; on
+#   VR200 also 40) and at 4 heads in 16 documents were slower (the backward up
+#   to 1.20 times), so those bands stop at 4096 tokens.
+# Inside the band 4096 tokens in 64 documents at 4 heads takes 0.39 to 0.43 of
+# the segmented step, and the deterministic package's bits change there (each
+# version gives the same bits from run to run).  Every pack of the band saves
+# no segment state on the segmented route either (``S < 384 * NSEG``), so the
+# light set keeps its form.  The context-parallel packages' local plans keep
+# the occupancy rule.
+SERIAL_SHORT: dict[str, Any] = {
+    "sm_counts_by_arch": {"sm_100a": [148], "sm_103a": [152], "sm_107a": [212]},
+    "bands": [
+        {"heads": [1, 2], "max_tokens": 4096, "min_chains": 16, "min_docs": 1},
+        {"heads": [4, 8], "max_tokens": 4096, "min_chains": 32, "min_docs": 1},
+        {"heads": [4, 8], "max_tokens": 8192, "min_chains": 32, "min_docs": 32},
+    ],
 }
 # The two-level segment carry (``seg_carry_v8``: the segments of each
 # document's chain in groups of ``gsize``, the groups' products formed in
@@ -6415,6 +6465,7 @@ MODULES: dict[str, dict[str, Any]] = {
                 {"kind": "path_in", "paths": ["light", "light_states", "tape"]},
                 {"kind": "arch_in", "arches": ["sm_100a"]},
                 {"kind": "heads_at_most", "max": 8},
+                {"kind": "route_in", "routes": ["seg"]},
             ],
         },
         "stage": "dqkg",
@@ -6597,6 +6648,7 @@ MODULES: dict[str, dict[str, Any]] = {
                             "rules": [
                                 {"kind": "arch_in", "arches": ["sm_107a"]},
                                 {"kind": "heads_at_most", "max": 8},
+                                {"kind": "route_in", "routes": ["seg"]},
                             ],
                         },
                     ],
@@ -6697,6 +6749,7 @@ MODULES: dict[str, dict[str, Any]] = {
                             "rules": [
                                 {"kind": "arch_in", "arches": ["sm_103a"]},
                                 {"kind": "heads_at_most", "max": 8},
+                                {"kind": "route_in", "routes": ["seg"]},
                             ],
                         },
                         {
@@ -6704,6 +6757,7 @@ MODULES: dict[str, dict[str, Any]] = {
                             "rules": [
                                 {"kind": "arch_in", "arches": ["sm_107a"]},
                                 {"kind": "heads_at_most", "max": 8},
+                                {"kind": "route_in", "routes": ["seg"]},
                             ],
                         },
                     ],
@@ -8463,6 +8517,7 @@ MODULES: dict[str, dict[str, Any]] = {
                             "rules": [
                                 {"kind": "path_in", "paths": ["replay"]},
                                 {"kind": "heads_at_most", "max": 8},
+                                {"kind": "route_in", "routes": ["seg"]},
                             ],
                         },
                     ],
@@ -11239,6 +11294,20 @@ def _occupancy_band(h: int, s: int, arch: str | None) -> bool:
     )
 
 
+def _serial_short(n: int, h: int, sm: int, arch: str | None, s: int) -> bool:
+    """Whether a segmented problem of ``n`` documents and ``h`` heads in a pack
+    of ``s`` tokens on ``arch`` with ``sm`` SMs lies in a band of
+    :data:`SERIAL_SHORT` (``arch=None`` has no entry)."""
+    sms = SERIAL_SHORT["sm_counts_by_arch"].get(arch, ()) if arch else ()
+    if sm not in sms:
+        return False
+    for b in SERIAL_SHORT["bands"]:
+        tokens_ok = 0 <= s <= int(b["max_tokens"])
+        if h in b["heads"] and tokens_ok and n * h >= int(b["min_chains"]) and n >= int(b["min_docs"]):
+            return True
+    return False
+
+
 def segment_route(
     num_seqs: int,
     num_heads: int,
@@ -11255,16 +11324,19 @@ def segment_route(
     decides: ``("seg", P_old, num_seqs * P_old, proportional)``, the table
     proportional at most ``SEGMENTS["prop_max_chains"]`` (document, head)
     chains, or the serial walk ``("serial", 1, 0, 0)``.  With the pack's token
-    count ``num_tokens`` the token-aware rule of :data:`TOKEN_SEGMENTS` decides
-    on its envelope (an architecture and SM count of ``sm_counts_by_arch``, a
-    head count of ``heads``, the segmented route): a pack too short to save the
-    segment states takes ``P_u < P_old`` segments per document, in the table
-    form of the occupancy rule (a negative count raises ``ValueError`` there),
-    except the packs of a band of ``occupancy_bands_by_arch``, which keep the
-    occupancy plan; elsewhere the occupancy rule stays and ``num_tokens`` is
-    not read.  So ``num_segments`` never exceeds the occupancy rule's, and
-    neither the route nor the table form changes.  A pure function of the
-    scalars.
+    count ``num_tokens`` a segmented problem of a band of
+    :data:`SERIAL_SHORT` (on its envelope: a head count, token bound, chain
+    and document count of one of its ``bands``) takes the serial walk
+    ``("serial", 1, 0, 0)``; elsewhere the token-aware rule of
+    :data:`TOKEN_SEGMENTS` decides on its envelope (an architecture and SM
+    count of ``sm_counts_by_arch``, a head count of ``heads``, the segmented
+    route): a pack too short to save the segment states takes ``P_u < P_old``
+    segments per document, in the table form of the occupancy rule (a negative
+    count raises ``ValueError`` there), except the packs of a band of
+    ``occupancy_bands_by_arch``, which keep the occupancy plan; elsewhere the
+    occupancy rule stays and ``num_tokens`` is not read.  So outside the serial
+    band ``num_segments`` never exceeds the occupancy rule's, and neither the
+    route nor the table form changes.  A pure function of the scalars.
     """
     n, h, sm = int(num_seqs), int(num_heads), int(sm_count)
     if n < 1 or h < 1 or sm < 1:
@@ -11275,6 +11347,8 @@ def segment_route(
     route, p_old, nseg_old = _occupancy_segments(n, h, sm, arch)
     few = n * h <= int(SEGMENTS["prop_max_chains"])
     occupancy = (route, p_old, nseg_old, int(route == "seg" and few))
+    if num_tokens is not None and route == "seg" and _serial_short(n, h, sm, arch, int(num_tokens)):
+        return ("serial", 1, 0, 0)
     if num_tokens is None or route != "seg" or not _token_rule_serves(h, sm, arch):
         return occupancy
     s = int(num_tokens)
@@ -11315,10 +11389,11 @@ def segment_plan(
     or ``num_heads`` is in ``arch``'s entry of ``SEGMENTS["plan_heads_by_arch"]``
     (the 16-head rows of ``sm_103a`` / ``sm_107a``; ``arch=None`` has no entry),
     else the serial walk ``("serial", 1, 0)``.  Given the pack's token count
-    ``num_tokens`` the token-aware rule of :data:`TOKEN_SEGMENTS` decides on its
-    envelope (:func:`segment_route`; at most the occupancy count, the same
-    route).  A pure function of the scalars: the route the ``route_in`` rules of
-    the records read.
+    ``num_tokens`` the packs of the short-pack serial band (:data:`SERIAL_SHORT`)
+    take the serial walk and elsewhere the token-aware rule of
+    :data:`TOKEN_SEGMENTS` decides on its envelope (:func:`segment_route`; at
+    most the occupancy count, the same route).  A pure function of the scalars:
+    the route the ``route_in`` rules of the records read.
     """
     route, segments, num_segments, _proportional = segment_route(
         num_seqs, num_heads, sm_count, arch, num_tokens=num_tokens
@@ -11821,6 +11896,7 @@ __all__ = [
     "PATHS",
     "S1_RECORDS",
     "SEGMENTS",
+    "SERIAL_SHORT",
     "STAGES",
     "STAGES_BWD",
     "STAGES_FWD",

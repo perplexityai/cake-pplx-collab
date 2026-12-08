@@ -33,8 +33,10 @@ of small token counts, a column-task program (its CTAs sum whole columns of
 kernel and fixed-order ``dw`` reduce), rendered here.  Inside CUDA graph
 capture, a backward call given no workspace (and no ``g_residual``) runs, in
 the graph windows of its route (``cake_jit.GRAPH_ROUTES``), this package's
-copy of the fixed-order program the deterministic package runs there; eager
-calls and calls given a workspace run the forms above.  The mode is part of the
+copy of the fixed-order program the deterministic package runs there, except
+in the sm_103a H = 1280 graph windows, which run a single kernel with four
+replicas of the FP32 ``dw`` sums; eager calls and calls given a workspace run
+the forms above.  The mode is part of the
 name only: every public name carries ``nondet`` (the constants excepted) and no
 entry point takes a ``deterministic`` keyword (passing one raises Python's
 ``TypeError`` for an unexpected keyword argument); the deterministic package is
@@ -1923,7 +1925,8 @@ def _backward(
         if capturing:
             # Inside CUDA graph capture a call given no workspace runs the graph
             # window of its token count (``cake_jit.GRAPH_ROUTES``): this
-            # package's copy of the program the deterministic package runs there.
+            # package's copy of the program the deterministic package runs there
+            # (sm_103a H = 1280: a single kernel with four replicas of the dw sums).
             names, record, layout, _graph = _backward_plan(
                 device_index, arch, hidden, has_residual, w_dtype, rows, registry, True
             )
@@ -2022,8 +2025,10 @@ def cake_rmsnorm_nondet_train_backward(
     (``GRAPH_WINDOWS``), this package's copy of the fixed-order program the
     deterministic package runs there (a column-task program or its pair), so
     its ``dw`` is bitwise reproducible for a given token count on devices
-    with the same SM count; eager calls and calls given a workspace run the
-    windows above.
+    with the same SM count; in the sm_103a H = 1280 graph windows it runs a
+    single kernel with four replicas of the FP32 ``dw`` sums instead, whose
+    ``dw`` is not bitwise reproducible.  Eager calls and calls given a
+    workspace run the windows above.
 
     While ``torch.use_deterministic_algorithms(True)`` is in effect every call
     raises ``RuntimeError`` naming

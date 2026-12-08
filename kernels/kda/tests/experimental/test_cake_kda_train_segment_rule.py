@@ -17,22 +17,31 @@ The token-aware segment rule of the KDA training packages on the host (no CUDA
 device): ``cake_jit.segment_route`` / ``segment_plan`` / ``segment_args`` given
 the pack's token count, the plans of ``cake_backend.plan`` (its
 ``segment_rule``), the byte queries and the document groups of the batched
-arena option, in the deterministic and the non-deterministic package.
+arena option, in the deterministic and the non-deterministic package; and its
+short-pack serial band (``cake_jit.SERIAL_SHORT``), whose packs take the
+serial route.
 
 - :data:`MEASURED_ROWS` are the rows measured on GB300 (``sm_103a``, 152 SMs)
   with the plan of each: the occupancy rule's segments per document and the
   token-aware rule's choice (``P<n>`` a uniform table of ``n`` segments per
-  document, ``=`` the occupancy plan).  :data:`MEASURED_BY_ENVELOPE` gives the
+  document, ``=`` the occupancy plan, ``S`` the serial route of the short-pack
+  band).  :data:`MEASURED_BY_ENVELOPE` gives the
   same rows with their plans on every entry of the rule's envelope: B200
   (``sm_100a``, 148 SMs), GB300 and VR200 (``sm_107a``, 212 SMs).  Every row
   takes its plan in both packages on each entry, with every record selected
   at that plan's segment count.
 - One row per branch of the rule and the values at each bound.
-- Over a grid of scalars: the route and the block table form never change, the
-  segment count never grows, the light set saves the segment states exactly
-  where the occupancy plan does, and the rule changes nothing outside its
-  envelope nor in its bands that keep the occupancy plan (VR200's 16-head
-  packs of 8193 to 16383 tokens).
+- Over a grid of scalars: outside the short-pack serial band the route and the
+  block table form never change, the segment count never grows, the light set
+  saves the segment states exactly where the occupancy plan does, and the rule
+  changes nothing outside its envelope nor in its bands that keep the
+  occupancy plan (VR200's 16-head packs of 8193 to 16383 tokens); inside the
+  band the segmented route turns serial, and the occupancy plan saves no
+  segment state there either.
+- The short-pack serial band at its edges and on its worst packs (one long
+  document beside one-token documents) on every entry of its envelope: the
+  route, the records, memory at or below the occupancy plan's, the document
+  groups of the batched arena option.
 - The memory of the token-aware plan (saved set, tables, arenas, the totals of
   the memory report) is at or below the occupancy plan's on every measured row
   of every entry of the envelope.
@@ -82,27 +91,60 @@ DOCS3_LENGTHS, DOCS3_HEADS = (4096, 8192, 4096), 4
 # the issue's pack (four documents at 4 heads): a pack whose occupancy plan
 # saves the segment states, so both rules give that plan
 ISSUE_LENGTHS, ISSUE_HEADS = (120001, 70707, 65537, 5148), 4
+# The short-pack serial band (``cake_jit.SERIAL_SHORT``) and the measured worst
+# packs at its edges, ``(S, N, H)``: one document of ``S - N + 1`` tokens beside
+# ``N - 1`` documents of one token (the packing of ``(S, N)`` whose serial walk
+# is the longest), at the bands' least chain counts, at the document counts
+# where the occupancy plan of 1 or 2 heads has 9 to 18 segments per document,
+# and at 8192 tokens in 32 to 128 documents at 4 and 8 heads.
+SERIAL_SHORT = {
+    "sm_counts_by_arch": {"sm_100a": [148], "sm_103a": [152], "sm_107a": [212]},
+    "bands": [
+        {"heads": [1, 2], "max_tokens": 4096, "min_chains": 16, "min_docs": 1},
+        {"heads": [4, 8], "max_tokens": 4096, "min_chains": 32, "min_docs": 1},
+        {"heads": [4, 8], "max_tokens": 8192, "min_chains": 32, "min_docs": 32},
+    ],
+}
+SERIAL_SHORT_WORST = (
+    (4096, 4, 8),
+    (4096, 8, 4),
+    (4096, 8, 2),
+    (4096, 16, 1),
+    (4096, 24, 2),
+    (4096, 36, 2),
+    (4096, 48, 1),
+    (4096, 72, 1),
+    (8192, 32, 4),
+    (8192, 32, 8),
+    (8192, 40, 4),
+    (8192, 40, 8),
+    (8192, 48, 4),
+    (8192, 56, 4),
+    (8192, 64, 4),
+    (8192, 128, 4),
+)
 
 # The measured rows on GB300: (row, the occupancy plan's segments per document
 # (``None``: the serial route), the token-aware plan).  A row is ``S x docs : H
 # : gate : l2n`` (``skew``: one document holds most of the tokens, which the
 # host rule cannot see); ``P<n>`` is the uniform table of ``n`` segments per
 # document (proportional only at most four (document, head) chains, as the
-# occupancy plan's table there), ``=`` the occupancy plan.
+# occupancy plan's table there), ``=`` the occupancy plan, ``S`` the serial
+# route of the short-pack band (``cake_jit.SERIAL_SHORT``).
 MEASURED_ROWS = (
     ("2048x1:4:g:0", 38, "P12"),
     ("2048x3:16:g:0", 9, "="),
-    ("4096x16:4:g:0", 10, "="),
+    ("4096x16:4:g:0", 10, "S"),
     ("4096x1:4:g:0", 38, "P12"),
     ("4096x2:4:g:0", 38, "P12"),
     ("4096x2:8:g:0", 19, "P12"),
     ("4096x3:4:g:0", 38, "P12"),
     ("4096x4:16:g:0", 9, "="),
-    ("4096x8:4:g:0", 19, "P12"),
-    ("4096x8:8:g:0", 10, "="),
-    ("4096xskew16:4:g:0", 10, "="),
+    ("4096x8:4:g:0", 19, "S"),
+    ("4096x8:8:g:0", 10, "S"),
+    ("4096xskew16:4:g:0", 10, "S"),
     ("4096xskew3:4:g:0", 38, "P12"),
-    ("4096xskew8:4:g:0", 19, "P12"),
+    ("4096xskew8:4:g:0", 19, "S"),
     ("8192x12:8:g:0", 7, "="),
     ("8192x16:4:g:0", 10, "="),
     ("8192x1:4:g:0", 38, "P22"),
@@ -222,7 +264,7 @@ MEASURED_ROWS = (
     ("261393xskew8:4:g:0", 19, "="),
     ("262144x16:4:g:0", 10, "="),
 )
-MEASURED_KINDS = {"P": 53, "=": 78}
+MEASURED_KINDS = {"P": 51, "=": 75, "S": 5}
 
 # The same rows on B200 (``sm_100a``, 148 SMs; 16 heads take the serial route
 # there) and on VR200 (``sm_107a``, 212 SMs; the 16-head pack of 12288 tokens
@@ -231,17 +273,17 @@ MEASURED_KINDS = {"P": 53, "=": 78}
 MEASURED_ROWS_B200 = (
     ("2048x1:4:g:0", 37, "P12"),
     ("2048x3:16:g:0", None, "="),
-    ("4096x16:4:g:0", 10, "="),
+    ("4096x16:4:g:0", 10, "S"),
     ("4096x1:4:g:0", 37, "P12"),
     ("4096x2:4:g:0", 37, "P12"),
     ("4096x2:8:g:0", 18, "P12"),
     ("4096x3:4:g:0", 37, "P12"),
     ("4096x4:16:g:0", None, "="),
-    ("4096x8:4:g:0", 19, "P12"),
-    ("4096x8:8:g:0", 10, "="),
-    ("4096xskew16:4:g:0", 10, "="),
+    ("4096x8:4:g:0", 19, "S"),
+    ("4096x8:8:g:0", 10, "S"),
+    ("4096xskew16:4:g:0", 10, "S"),
     ("4096xskew3:4:g:0", 37, "P12"),
-    ("4096xskew8:4:g:0", 19, "P12"),
+    ("4096xskew8:4:g:0", 19, "S"),
     ("8192x12:8:g:0", 7, "="),
     ("8192x16:4:g:0", 10, "="),
     ("8192x1:4:g:0", 37, "P22"),
@@ -364,17 +406,17 @@ MEASURED_ROWS_B200 = (
 MEASURED_ROWS_VR200 = (
     ("2048x1:4:g:0", 38, "P12"),
     ("2048x3:16:g:0", 13, "P12"),
-    ("4096x16:4:g:0", 14, "P12"),
+    ("4096x16:4:g:0", 14, "S"),
     ("4096x1:4:g:0", 38, "P12"),
     ("4096x2:4:g:0", 53, "P12"),
     ("4096x2:8:g:0", 26, "P12"),
     ("4096x3:4:g:0", 53, "P12"),
     ("4096x4:16:g:0", 13, "P12"),
-    ("4096x8:4:g:0", 27, "P12"),
-    ("4096x8:8:g:0", 14, "P12"),
-    ("4096xskew16:4:g:0", 14, "P12"),
+    ("4096x8:4:g:0", 27, "S"),
+    ("4096x8:8:g:0", 14, "S"),
+    ("4096xskew16:4:g:0", 14, "S"),
     ("4096xskew3:4:g:0", 53, "P12"),
-    ("4096xskew8:4:g:0", 27, "P12"),
+    ("4096xskew8:4:g:0", 27, "S"),
     ("8192x12:8:g:0", 9, "="),
     ("8192x16:4:g:0", 14, "P12"),
     ("8192x1:4:g:0", 38, "P22"),
@@ -498,8 +540,8 @@ MEASURED_ROWS_VR200 = (
 # count of each plan kind among them.
 MEASURED_BY_ENVELOPE = {
     (ARCH, SM): (MEASURED_ROWS, MEASURED_KINDS),
-    ("sm_100a", 148): (MEASURED_ROWS_B200, {"P": 53, "=": 78}),
-    ("sm_107a", 212): (MEASURED_ROWS_VR200, {"P": 80, "=": 51}),
+    ("sm_100a", 148): (MEASURED_ROWS_B200, {"P": 51, "=": 75, "S": 5}),
+    ("sm_107a", 212): (MEASURED_ROWS_VR200, {"P": 75, "=": 51, "S": 5}),
 }
 ENVELOPE_IDS = tuple(f"{arch}-{sm}" for arch, sm in MEASURED_BY_ENVELOPE)
 
@@ -546,7 +588,7 @@ def _check_records(jit, p, gate: str, l2n: str, num_tokens: int | None, tag) -> 
 
 def _expected_route(N: int, H: int, p_old: int | None, arm: str):
     """The token-aware route of a measured row from its plan columns."""
-    if p_old is None:
+    if p_old is None or arm == "S":
         return ("serial", 1, 0, 0)
     count = p_old if arm == "=" else int(arm.removeprefix("P"))
     return ("seg", count, N * count, int(N * H <= 4))
@@ -570,6 +612,9 @@ def test_the_rule_constants() -> None:
             "max_segment_tokens": 1408,
             "occupancy_bands_by_arch": {"sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]},
         }
+        assert jit.SERIAL_SHORT == SERIAL_SHORT
+        assert jit.SERIAL_SHORT["sm_counts_by_arch"] == jit.TOKEN_SEGMENTS["sm_counts_by_arch"]
+        assert "SERIAL_SHORT" in jit.__all__
         assert set(MEASURED_BY_ENVELOPE) == {
             (arch, sm)
             for arch, sms in jit.TOKEN_SEGMENTS["sm_counts_by_arch"].items()
@@ -720,14 +765,14 @@ def test_the_bounds_of_each_branch() -> None:
         (64, 3, 4, ("seg", 12, 36, 0)),
         (0, 3, 4, ("seg", 12, 36, 0)),  # an empty pack is a short pack
         (4096, 2, 4, ("seg", 12, 24, 0)),  # P_old 38; the pack of raw-gate case E
-        (4096, 12, 4, ("seg", 12, 144, 0)),  # P_old 13
+        (4097, 12, 4, ("seg", 12, 144, 0)),  # P_old 13 (4096 tokens: the serial band)
         (16384, 3, 4, ("seg", 15, 45, 0)),
         # P_u at or above P_old: the occupancy plan (no proportional count)
         (16384, 13, 4, ("seg", 12, 156, 0)),
         (4096, 4, 16, ("seg", 9, 36, 0)),
         (2048, 3, 16, ("seg", 9, 27, 0)),
         (16384, 16, 4, ("seg", 10, 160, 0)),
-        (4096, 16, 4, ("seg", 10, 160, 0)),
+        (4097, 16, 4, ("seg", 10, 160, 0)),  # (4096 tokens: the serial band)
         (8192, 1, 16, ("seg", 9, 9, 0)),
     )
     for name in PACKAGES:
@@ -771,7 +816,7 @@ def test_the_bounds_of_each_branch() -> None:
             ("sm_107a", 212, 0, 3, 4, ("seg", 12, 36, 0)),  # P_old 53
             ("sm_107a", 212, 4096, 1, 4, ("seg", 12, 12, 1)),  # P_old 38
             ("sm_107a", 212, 4096, 2, 4, ("seg", 12, 24, 0)),  # P_old 53
-            ("sm_107a", 212, 4096, 17, 4, ("seg", 12, 204, 0)),  # P_old 13
+            ("sm_107a", 212, 4097, 17, 4, ("seg", 12, 204, 0)),  # P_old 13
             # VR200's band: 16 heads and 8192 < S < 16384 keep the occupancy
             # plan (P_old 13); at its bounds and at 8 heads the rule decides
             ("sm_107a", 212, 8192, 3, 16, ("seg", 12, 36, 0)),
@@ -812,25 +857,33 @@ def test_the_bounds_of_each_branch() -> None:
 def test_the_rule_never_grows_the_plan() -> None:
     """Over a grid of scalars (every architecture and none, six SM counts, ten
     head counts, document counts up to 300, packs at and around the size rule's
-    and the segment bound's thresholds): the token-aware route and block table
+    and the segment bound's thresholds and the serial band's token bounds):
+    outside the short-pack serial band the token-aware route and block table
     form are the occupancy rule's, its segment count is at most the occupancy
     count, the light set saves the segment states exactly where the occupancy
     plan's does, and outside the envelope and in a band of
-    ``occupancy_bands_by_arch`` the occupancy plan itself; the two packages
-    agree everywhere."""
+    ``occupancy_bands_by_arch`` the occupancy plan itself; inside the serial
+    band (on its envelope, one of its bands' head counts, token bound, chain
+    and document counts) a segmented problem takes the serial route, whose
+    light set saves no segment state, as the occupancy plan's does not either;
+    the two packages agree everywhere."""
     det, nondet = JIT[PACKAGES[0]], JIT[PACKAGES[1]]
     rule = BACKEND[PACKAGES[0]].seg_states_saved
     per_seg = det.TOKEN_SEGMENTS["save_min_tokens_per_seg"]
-    changed = banded = 0
+    changed = banded = serial = 0
     envelope = det.TOKEN_SEGMENTS["sm_counts_by_arch"]
     bands = det.TOKEN_SEGMENTS["occupancy_bands_by_arch"]
+    short = det.SERIAL_SHORT
+    tops = {int(b["max_tokens"]) for b in short["bands"]}
     sm_counts = (132, 148, 152, 160, 212, 216)
     for arch, sm in itertools.product((*det.ARCHES, None), sm_counts):
         served = arch is not None and sm in envelope.get(arch, ())
+        short_served = arch is not None and sm in short["sm_counts_by_arch"].get(arch, ())
         for H in (1, 2, 3, 4, 5, 8, 12, 16, 32, 64):
-            for N in (*range(1, 18), 31, 64, 100, 257, 300):
+            for N in (*range(1, 18), 24, 31, 32, 33, 48, 64, 100, 257, 300):
                 occupancy = det.segment_route(N, H, sm, arch)
                 packs = {0, 1, 63, 1000, 4096, 16384, 65536, 262144}
+                packs |= {t + d for t in tops for d in (-1, 0, 1)}
                 if occupancy[0] == "seg":
                     for k in (1, 2, 3, occupancy[1] - 1, occupancy[1]):
                         packs |= {per_seg * N * k + d for d in (-1, 0, 1)}
@@ -840,6 +893,16 @@ def test_the_rule_never_grows_the_plan() -> None:
                     route = det.segment_route(N, H, sm, arch, num_tokens=S)
                     key = (arch, sm, H, N, S)
                     assert nondet.segment_route(N, H, sm, arch, num_tokens=S) == route
+                    in_band = short_served and any(
+                        H in b["heads"] and S <= b["max_tokens"] and N * H >= b["min_chains"] and N >= b["min_docs"]
+                        for b in short["bands"]
+                    )
+                    if in_band:
+                        assert occupancy[0] == "seg", key
+                        assert route == ("serial", 1, 0, 0), key
+                        assert not rule(S, occupancy[2]), key
+                        serial += 1
+                        continue
                     assert route[0] == occupancy[0], key
                     assert route[3] == occupancy[3], key
                     assert route[2] <= occupancy[2], key
@@ -855,7 +918,7 @@ def test_the_rule_never_grows_the_plan() -> None:
                     ):
                         assert route == occupancy, key
                         banded += occupancy[0] == "seg"
-    assert changed > 0 and banded > 0
+    assert changed > 0 and banded > 0 and serial > 0
 
 
 def _saved_state_bytes(backend, S: int, H: int, p, save_mode: str) -> int:
@@ -1055,22 +1118,29 @@ def test_the_context_parallel_local_plans_keep_the_occupancy_rule(
     name, monkeypatch
 ) -> None:
     """The context-parallel package plans each rank's local problem with the
-    occupancy rule (``LOCAL_SEGMENT_RULE``) where the token-aware rule may
-    decide (its SM and head counts), and passes no rule elsewhere, where both
-    rules give the same plan.  The keyword follows the SM counts of the
-    envelope (148, 152 and 212).  On a CUDA device of GB300's architecture
-    faked on the host: the workspace's local plan, and the plan, arena and
-    table calls of the byte query, at 152 SMs with 4 heads (the keyword), at
-    160 SMs and at 64 heads (none)."""
+    occupancy rule (``LOCAL_SEGMENT_RULE``) where the token-aware rule or its
+    short-pack serial band may decide (their SM and head counts: 1, 2, 4, 8
+    and 16 heads), and passes no rule elsewhere, where both rules give the same
+    plan.  The keyword follows the SM counts of the envelope (148, 152 and
+    212).  So a local problem never takes the serial band's route: a 4-head
+    local pack of 4096 tokens in 16 documents keeps its segmented occupancy
+    plan.  On a CUDA device of GB300's architecture faked on the host: the
+    workspace's local plan, and the plan, arena and table calls of the byte
+    query, at 152 SMs with 4 heads (the keyword), at 160 SMs and at 64 heads
+    (none)."""
     kcp_plan, backend, jit = KCP_PLAN[name], BACKEND[name], JIT[name]
     kcp = cake_package(KCP_PACKAGE[name], "cake_kcp")
     assert kcp_plan.LOCAL_SEGMENT_RULE == "occupancy"
     assert kcp_plan.LOCAL_SEGMENT_RULE in backend.SEGMENT_RULES
     rule = {"segment_rule": "occupancy"}
-    for sm, H in itertools.product((148, SM, 212), (4, 8, 16)):
+    for sm, H in itertools.product((148, SM, 212), (1, 2, 4, 8, 16)):
         assert kcp_plan.local_segment_rule_kwargs(sm, H) == rule, (sm, H)
-    for sm, H in ((160, 4), (216, 8), (SM, 2), (SM, 12), (SM, 64)):
+    for sm, H in ((160, 4), (216, 8), (160, 1), (216, 2), (SM, 3), (SM, 12), (SM, 64)):
         assert kcp_plan.local_segment_rule_kwargs(sm, H) == {}, (sm, H)
+    for (arch, sm), H in itertools.product(MEASURED_BY_ENVELOPE, (1, 2, 4, 8)):
+        local = backend.plan(4096, 16, H, sm, arch, **kcp_plan.local_segment_rule_kwargs(sm, H))
+        assert local.recur == "seg", (arch, sm, H)
+        assert backend.plan(4096, 16, H, sm, arch).recur == "serial", (arch, sm, H)
     S, N = sum(DOCS3_LENGTHS), len(DOCS3_LENGTHS)
     tokens = backend.plan(S, N, DOCS3_HEADS, SM, ARCH)
     local = backend.plan(S, N, DOCS3_HEADS, SM, ARCH, segment_rule="occupancy")
@@ -1113,3 +1183,83 @@ def test_the_context_parallel_local_plans_keep_the_occupancy_rule(
         assert workspace_bytes(_context_on_cuda(name, sm), H=H) > 0
         want = kw.get("segment_rule", "not passed")
         assert seen == [(call, want) for call in LOCAL_BYTE_QUERY_CALLS], (sm, H)
+
+
+@pytest.mark.parametrize(("arch", "sm"), tuple(MEASURED_BY_ENVELOPE), ids=ENVELOPE_IDS)
+@pytest.mark.parametrize("name", PACKAGES, ids=PACKAGE_IDS)
+def test_the_short_pack_serial_band(name, arch, sm) -> None:
+    """The short-pack serial band on an entry of its envelope (``arch`` with
+    ``sm`` SMs): the packs at the bands' corners and the measured worst packs
+    (:data:`SERIAL_SHORT_WORST`) take the serial route in ``segment_route`` /
+    ``segment_plan`` / ``segment_args`` and in the backend's plan of every gate
+    and l2n mode, with every record selected at that route
+    (:func:`_check_records`), while the occupancy rule's plans of the same packs
+    stay segmented and save no segment state; the packs one document, head or
+    token outside keep the occupancy rule's route.  A band pack needs at most
+    the occupancy plan's bytes (the saved set in both modes, the tables, the
+    arenas and the totals of the memory report), and the document groups of the
+    batched arena option keep its serial plan and records."""
+    jit, backend, Arena = JIT[name], BACKEND[name], ARENA[name]
+    serial = ("serial", 1, 0, 0)
+    corners = ((4096, 16, 1), (4096, 8, 2), (4096, 8, 4), (4096, 4, 8), (64, 16, 2), (4096, 300, 4), (2048, 64, 8))
+    corners += ((8192, 32, 4), (8192, 32, 8), (4097, 32, 4), (8192, 300, 8))
+    outside = ((4096, 15, 1), (4096, 7, 2), (4096, 7, 4), (4096, 3, 8), (4097, 8, 4), (4097, 16, 1), (4096, 16, 3))
+    outside += ((8192, 31, 4), (8193, 32, 4), (8192, 31, 8), (8192, 64, 2), (4097, 31, 4))
+    q = {"sm_count": sm, "arch": arch}
+    occ = {**q, "segment_rule": "occupancy"}
+    totals = (
+        "saved",
+        "arena_fwd",
+        "arena_bwd",
+        "fwd_total_fwd_arena",
+        "fwd_total_bwd_arena",
+        "bwd_total",
+        "replay_total",
+    )
+    assert jit.segment_route(16, 1, sm, arch, num_tokens=0) == serial  # an empty pack is a short pack
+    for S, N, H in (*corners, *SERIAL_SHORT_WORST):
+        key = (S, N, H)
+        assert jit.segment_route(N, H, sm, arch, num_tokens=S) == serial, key
+        assert jit.segment_plan(N, H, sm, arch, num_tokens=S) == serial[:3], key
+        assert jit.segment_args(N, H, sm, arch, num_tokens=S) == (0, 1), key
+        assert jit.segment_route(N, H, sm, arch)[0] == "seg", key
+        for gate, l2n in itertools.product(("g", "raw"), ("off", "fused")):
+            p = backend.plan(S, N, H, sm, arch, gate=gate, l2n=l2n)
+            assert (p.recur, p.P, p.NSEG, p.proportional) == serial, (key, gate, l2n)
+            assert "light_states" not in p.records, (key, gate, l2n)
+            _check_records(jit, p, gate, l2n, S, (key, gate, l2n))
+            po = backend.plan(S, N, H, sm, arch, gate=gate, l2n=l2n, segment_rule="occupancy")
+            assert po.recur == "seg" and not po.seg_save, (key, gate, l2n)
+        tables = backend.tables_bytes(S, N, H, **q)
+        assert tables <= backend.tables_bytes(S, N, H, **occ), key
+        for save_mode in backend.SAVE_MODES:
+            mine = backend.saved_bytes(S, H, N, save_mode=save_mode, **q)
+            assert mine <= backend.saved_bytes(S, H, N, save_mode=save_mode, **occ), (key, save_mode)
+            for backward in (False, True):
+                kw = {"backward": backward, "save_mode": save_mode}
+                mine = backend.workspace_bytes(S, N, H, **kw, **q)
+                assert mine <= backend.workspace_bytes(S, N, H, **kw, **occ), (key, kw)
+            mine = backend.memory_report(S, N, H, save_mode, **q)
+            theirs = backend.memory_report(S, N, H, save_mode, **occ)
+            assert mine["num_segments"] == 0 < theirs["num_segments"], (key, save_mode)
+            assert not mine["seg_states_saved"] and not theirs["seg_states_saved"], (key, save_mode)
+            for total in totals:
+                assert mine[total] <= theirs[total], (key, save_mode, total)
+    for S, N, H in outside:
+        route = jit.segment_route(N, H, sm, arch, num_tokens=S)
+        assert route[0] == jit.segment_route(N, H, sm, arch)[0] == "seg", (S, N, H)
+        assert backend.plan(S, N, H, sm, arch).recur == "seg", (S, N, H)
+    # the batched arena option: every document group runs the whole pack's serial plan and records, though a group
+    # planned on its own tokens (four documents at 4 heads: 16 chains) would take the segmented route
+    lengths, H = (256,) * 16, 4
+    S, N = sum(lengths), len(lengths)
+    p = backend.plan(S, N, H, sm, arch)
+    assert p.recur == "serial"
+    option = Arena(batch_tokens=1024)
+    p.check_arena(option)
+    groups = p.batches(option, lengths)
+    assert len(groups) >= 2 and sum(b.N for b in groups) == N
+    for b in groups:
+        g = p.batch_plan(b)
+        assert (g.recur, g.NSEG) == ("serial", 0) and g.records is p.records, b
+        assert backend.plan(b.S, b.N, H, sm, arch).recur == "seg", b
