@@ -313,6 +313,10 @@ void Run(TensorView a_X, TensorView a_dY, TensorView a_dU, TensorView a_dzp, Ten
   check_same_device(a_dbase, a_X, "dbase", "X");
   check_contiguous(a_ticket, "ticket");
   check_same_device(a_ticket, a_X, "ticket", "X");
+  TVM_FFI_CHECK((a_P >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (P >= 1)";
+  TVM_FFI_CHECK((a_T >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (T >= 1)";
   TVM_FFI_CHECK(a_enable_pdl == 0LL || a_enable_pdl == 1LL, ValueError)
       << KERNEL_NAME << ": 'enable_pdl' = " << a_enable_pdl << " is not 0 or 1";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)

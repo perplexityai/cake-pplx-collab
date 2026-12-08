@@ -330,6 +330,14 @@ void Run(TensorView a_X, TensorView a_dY, TensorView a_dU, TensorView a_dzp, Ten
   check_same_device(a_dfn_slot, a_X, "dfn_slot", "X");
   check_contiguous(a_slab_cnt, "slab_cnt");
   check_same_device(a_slab_cnt, a_X, "slab_cnt", "X");
+  TVM_FFI_CHECK((a_P >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (P >= 1)";
+  TVM_FFI_CHECK((a_T >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (T >= 1)";
+  TVM_FFI_CHECK((a_p_big >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (p_big >= 0)";
+  TVM_FFI_CHECK((a_p_big <= a_P), ValueError)
+      << KERNEL_NAME << ": requires (p_big <= P)";
   TVM_FFI_CHECK(a_enable_pdl == 0LL || a_enable_pdl == 1LL, ValueError)
       << KERNEL_NAME << ": 'enable_pdl' = " << a_enable_pdl << " is not 0 or 1";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
