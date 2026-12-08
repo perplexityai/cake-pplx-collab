@@ -11332,11 +11332,7 @@ def _prop_seg(n: int, h: int, sm: int, arch: str | None, s: int, p_old: int) -> 
     ``n`` documents, ``h`` heads and ``s`` tokens on ``arch`` with ``sm`` SMs,
     or ``None`` outside the rule."""
     sms = PROP_SEG["sm_counts_by_arch"].get(arch, ()) if arch else ()
-    if (
-        sm not in sms
-        or h not in PROP_SEG["heads"]
-        or not (int(PROP_SEG["min_docs"]) <= n <= int(PROP_SEG["max_docs"]))
-    ):
+    if sm not in sms or h not in PROP_SEG["heads"] or not (int(PROP_SEG["min_docs"]) <= n <= int(PROP_SEG["max_docs"])):
         return None
     if s < 0:
         raise ValueError(f"segment_plan: num_tokens={s} must be >= 0")

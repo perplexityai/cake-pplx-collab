@@ -1224,6 +1224,10 @@ def _expected_segments(
         envelope = SEG_TOKEN_SM_COUNTS_BY_ARCH.get(arch, ()) if arch is not None else ()
         bands = SEG_TOKEN_OCCUPANCY_BANDS_BY_ARCH.get(arch, ())
         banded = S is not None and any(h == bh and lo < S < hi for bh, lo, hi in bands)
+        if band and S is not None and sm in short and h in (1, 2, 4, 8) and 16 <= n <= 256 and not banded:
+            p_prop = max(2, S // (SEG_TOKEN_SAVE_MIN_TOKENS_PER_SEG * n) + 1)
+            if p_prop < p and n * (p_prop - 1) <= 80:
+                return "seg", p_prop, n * p_prop
         if S is not None and h in SEG_TOKEN_HEADS and sm in envelope and not banded:
             p_u = max(
                 S // (SEG_TOKEN_SAVE_MIN_TOKENS_PER_SEG * n) + 1,

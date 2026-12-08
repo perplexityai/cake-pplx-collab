@@ -686,11 +686,7 @@ class Plan:
                 f"CakeKDADetArena(lean=True) does not serve H={self.H}: the backward of this row launches the separate "
                 "dA / dv program (dav); the lean layouts serve every head count in 1..128 except 9 to 15 with the in-kernel L2 norm off"
             )
-        if (
-            arena.batched
-            and self.proportional
-            and self.N * self.H <= int(cake_jit.SEGMENTS["prop_max_chains"])
-        ):
+        if arena.batched and self.proportional and self.N * self.H <= int(cake_jit.SEGMENTS["prop_max_chains"]):
             raise ValueError(
                 f"CakeKDADetArena(batch_tokens=...) does not serve num_docs={self.N}, H={self.H}: with at most "
                 f"{cake_jit.SEGMENTS['prop_max_chains']} (document, head) chains the segmented route's block table "
@@ -731,11 +727,7 @@ class Plan:
             geometries = [self.batch_bound(arena)]
         else:
             batches = self.batches(arena, doc_lengths)
-            k_by_doc = (
-                _prop_seg_counts(doc_lengths, self.NSEG)
-                if (self.recur == "seg" and self.proportional)
-                else None
-            )
+            k_by_doc = _prop_seg_counts(doc_lengths, self.NSEG) if (self.recur == "seg" and self.proportional) else None
             geometries = [
                 (
                     b.NC_pad,
@@ -814,9 +806,7 @@ class Plan:
         nc_pad = min(self.NC_pad, nc_max + nc_max % 2)
         return nc_pad, nc_pad * BT, self.NSEG
 
-    def batch_plan(
-        self, batch: Batch, *, tape: bool = False, nseg: int | None = None
-    ) -> Plan:
+    def batch_plan(self, batch: Batch, *, tape: bool = False, nseg: int | None = None) -> Plan:
         """The plan of one document group: its own geometry (``batch.NC_pad``; with ``tape`` ``NC_pad_tape``, the
         bound of its views of a whole-problem tape), this plan's records (the whole problem's selection: every
         group runs the same programs), ``P`` segments per document with the non-proportional block table
@@ -873,11 +863,7 @@ class Plan:
         """``(name, word offset, words)`` of the tables inside one int32 buffer, each 256 B aligned: ``chunk_bos``,
         ``chunk_len``, ``seq_chunk_start``, ``seq_order`` and, on the segmented route, the block table
         ``seg_table`` (``NSEG + 2 * num_docs + 1`` words)."""
-        seg_nseg = (
-            max(self.NSEG, self.N * self.P)
-            if (self.recur == "seg" and self.proportional)
-            else self.NSEG
-        )
+        seg_nseg = max(self.NSEG, self.N * self.P) if (self.recur == "seg" and self.proportional) else self.NSEG
         return _table_layout(self.NC_pad, self.N, seg_nseg)
 
     def table_words(self) -> int:
@@ -2740,15 +2726,13 @@ def _prop_seg_counts(lengths: Sequence[int], nseg: int) -> tuple[int, ...]:
             q, rem = divmod(nseg * n_a, total)
         else:
             q, rem = nseg // num_seqs, 0
-        nseg_t[r] = q if q >= 1 else 1
+        nseg_t[r] = max(q, 1)
         rem_t[r] = rem
     dfix = nseg - sum(nseg_t)
     if dfix > 0:
         for r in range(num_seqs):
             rem = rem_t[r]
-            rank_r = sum(
-                1 for j in range(num_seqs) if rem_t[j] > rem or (rem_t[j] == rem and r > j)
-            )
+            rank_r = sum(1 for j in range(num_seqs) if rem_t[j] > rem or (rem_t[j] == rem and r > j))
             if rank_r < dfix:
                 nseg_t[r] += 1
     elif dfix < 0:
@@ -2891,11 +2875,7 @@ class _Packing:
         they are one run, else gathered by index."""
         first = self.blocks[group]
         if first is not None:
-            count = (
-                self.group_nsegs[group]
-                if self.group_nsegs
-                else self.batches[group].N * self.P
-            )
+            count = self.group_nsegs[group] if self.group_nsegs else self.batches[group].N * self.P
             return states[first : first + count]
         return states.index_select(0, self.block_index(group))
 
@@ -2947,9 +2927,7 @@ def _host_packing(
             g_nseg = p.batch_segments(b)
         pairs = _lean_davq_tail(p.H, g_nseg, p.l2n)
         for nc_pad in sorted({b.NC_pad, b.NC_pad_tape}):
-            passes = _group_tail_passes(
-                p, b, nc_pad, arena, nbytes=nbytes, save_mode=save_mode, nseg=g_nseg
-            )
+            passes = _group_tail_passes(p, b, nc_pad, arena, nbytes=nbytes, save_mode=save_mode, nseg=g_nseg)
             if passes == 1:
                 continue
             ranges = _tail_ranges(nc_pad, passes, pairs)
@@ -3354,9 +3332,7 @@ class CakeKDADetWorkspace:
             )
         return self._view(plan)
 
-    def batch_view(
-        self, batch: Batch, *, tape: bool = False, nseg: int | None = None
-    ) -> CakeKDADetWorkspace:
+    def batch_view(self, batch: Batch, *, tape: bool = False, nseg: int | None = None) -> CakeKDADetWorkspace:
         """The view of this arena under the plan of one document group (:meth:`Plan.batch_plan`; ``tape`` selects
         the geometry of the group's views of a whole-problem tape), cached per group geometry: the group's layouts
         on the same bytes (they must fit: :meth:`views` checks), the shared ``eye`` / ``flags`` and epoch counter,
