@@ -14653,7 +14653,7 @@ BWD_SLAB_PARTS_OVERRIDES: dict[
 ] = {
     ("sm_103a", 152, 7168): (
         (512, None),
-        (544, 5),
+        (576, 5),
         (None, None),
     ),
 }
@@ -14742,8 +14742,6 @@ BWD_SLAB_DRAW_OVERRIDES: dict[
         (192, "late"),
         (256, "ahead"),
         (384, "late"),
-        (544, "ahead"),
-        (576, "late"),
         (None, "ahead"),
     ),
 }
@@ -14916,8 +14914,6 @@ BWD_SLAB_DX_STORE_OVERRIDES: dict[
 ] = {
     ("sm_103a", 152, 7168): (
         (384, "epi"),
-        (544, "w3"),
-        (576, "epi"),
         (1600, "w3"),
         (None, "epi"),
     ),
@@ -15012,8 +15008,6 @@ BWD_SLAB_RESET_OVERRIDES: dict[
     ("sm_103a", 152, 7168): (
         (256, "last"),
         (512, "split"),
-        (544, "last"),
-        (576, "split"),
         (None, "last"),
     ),
 }
@@ -15044,6 +15038,8 @@ BWD_SLAB_SLOT_L2_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, str], ...]
 ] = {
     ("sm_100a", 148, 4096): (
+        (255, "evict_last"),
+        (511, "normal"),
         (1024, "evict_last"),
         (1664, "normal"),
         (None, "evict_last"),
@@ -15054,7 +15050,7 @@ BWD_SLAB_SLOT_L2_OVERRIDES: dict[
         (None, "evict_last"),
     ),
     ("sm_100a", 148, 7168): (
-        (511, "evict_last"),
+        (255, "evict_last"),
         (576, "normal"),
         (960, "evict_last"),
         (1024, "normal"),
@@ -15068,8 +15064,6 @@ BWD_SLAB_SLOT_L2_OVERRIDES: dict[
     ("sm_103a", 152, 7168): (
         (256, "evict_last"),
         (512, "normal"),
-        (544, "evict_last"),
-        (576, "normal"),
         (None, "evict_last"),
     ),
 }
@@ -15109,20 +15103,20 @@ BWD_SLAB_SLOT_DROP_OVERRIDES: dict[
     ("sm_100a", 148, 4096): (
         (3712, "none"),
         (5184, "discard"),
+        (5248, "none"),
+        (16384, "discard"),
         (None, "none"),
     ),
     ("sm_100a", 148, 5120): (
+        (383, "none"),
+        (448, "discard"),
         (576, "none"),
-        (4096, "discard"),
+        (16384, "discard"),
         (None, "none"),
     ),
     ("sm_103a", 152, 7168): (
         (512, "none"),
-        (544, "discard"),
-        (576, "none"),
-        (1152, "discard"),
-        (1407, "none"),
-        (4096, "discard"),
+        (6144, "discard"),
         (None, "none"),
     ),
 }
@@ -15175,8 +15169,6 @@ BWD_SLAB_STORE_DELAY_OVERRIDES: dict[
     ),
     ("sm_103a", 152, 7168): (
         (384, None),
-        (544, 0),
-        (576, None),
         (1600, 0),
         (None, None),
     ),

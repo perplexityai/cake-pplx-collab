@@ -125,8 +125,9 @@ BWD_FINISH_ONLY = {
     },
 }
 # The token counts of ROWS at which B200 (sm_100a with 148 SMs) selects a record of BWD_FINISH_ONLY on bwd_finish: the
-# EVICT_NORMAL form of the warp-3 arrival copy from 449 to 576 tokens, the slot-drop copy of dynr_os from 577 to 4096.
-BWD_FINISH_ONLY_SPAN = (449, 4096)
+# slot-drop copy of dynr_os from 384 to 448 and from 577 to 16384 tokens, and the EVICT_NORMAL form of the warp-3
+# arrival copy from 449 to 576 tokens.
+BWD_FINISH_ONLY_SPAN = (384, 16384)
 # The collapse records of the handoff routes per architecture: (sublayer collapse of fwd_prepare_handoff, standalone
 # collapse of collapse_forward, its VJP of collapse_backward), record names without the prefix and the hidden suffix.
 COLLAPSE_RECORDS = {
