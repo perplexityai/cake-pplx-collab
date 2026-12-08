@@ -68,8 +68,9 @@ NO_NONDET_MODULES = (
     "cake_pplx.cake_situ_glu_nondet_train",
     "cake_pplx._backends.cake_situ_glu_nondet_train",
 )
-# A name of the family.
+# A name of the family (both the elementwise activation module and the fused MLP module live in kernels/situ_glu).
 FAMILY = re.compile(r"situ_glu|SiTUGLU|SituGlu")
+FAMILY_MODULES = {MODULE, "cake_situ_glu_mlp_det_train"}
 
 
 def test_all_is_the_mode_names_and_the_constants() -> None:
@@ -151,14 +152,16 @@ def test_modules_sit_at_their_places() -> None:
 
 
 def test_top_level_binds_only_mode_names() -> None:
-    """The ``cake_pplx`` namespace binds no entry point of the family: its only family name is the facade submodule
-    itself (bound by the import system), and ``cake_pplx._backends`` binds only the backend package."""
+    """The ``cake_pplx`` namespace binds no entry point of the family: its only family names are the facade submodules
+    themselves (bound by the import system), and ``cake_pplx._backends`` binds only the backend packages."""
     public = {name for name in vars(cake_pplx) if not name.startswith("_")}
-    assert {name for name in public if FAMILY.search(name)} == {MODULE}
+    found = {name for name in public if FAMILY.search(name)}
+    assert MODULE in found and found <= FAMILY_MODULES
     assert getattr(cake_pplx, MODULE) is facade
     for name in FACADE_FUNCTIONS | {AUTOGRAD}:
         assert not hasattr(cake_pplx, name), name
-    assert {name for name in vars(cake_pplx._backends) if FAMILY.search(name)} == {MODULE}
+    found_backends = {name for name in vars(cake_pplx._backends) if FAMILY.search(name)}
+    assert MODULE in found_backends and found_backends <= FAMILY_MODULES
     assert getattr(cake_pplx._backends, MODULE) is backend
 
 
