@@ -32,7 +32,15 @@ On those packs the deterministic single-rank package can differ in its bits from
 and `segment_rule="occupancy"` keep their plans. Every arena option serves the band's packs, and no arena of those
 packs is larger than in 0.2.3: with two or more tail passes, a lower-memory arena (`lean=True`) launches no separate
 dA program there, and each tail range's fused gradient forms that range's `dAqk` (its `davq` form). In the
-deterministic package that arena gives the default arena's bits there. Since 0.2.2 the four packages also take 65 to
+deterministic package that arena gives the default arena's bits there. Since 0.2.5 the single-rank packages also plan
+segmented multi-document packs in `cake_jit.PROP_SEG` (16 to 256 documents at 1, 2, 4 or 8 heads on B200, GB300 and
+VR200, outside `SERIAL_SHORT` and `occupancy_bands_by_arch`, where `P = max(2, S // (384 * N) + 1) < P_old` and
+`N * (P - 1) <= 80`) with the proportional block table (`proportional = 1`, `NSEG = N * P`), shrinking the workspace
+arena without growing the saved set. Batched arenas (`batch_tokens=...`) serve those packs with the default arena's bits
+by packing each document group's proportional block table on the host from the whole pack's segment counts, while
+few-chain proportional rows (`N * H <= 4`) keep refusing batching. On `PROP_SEG` packs the deterministic single-rank
+package can differ in its bits from 0.2.4; within one version it is bitwise identical from run to run. The
+context-parallel packages and `segment_rule="occupancy"` keep their plans. Since 0.2.2 the four packages also take 65 to
 128 heads (before: 1..64, a limit the KCP entries enforced). That change alone changes no program, plan or record of a
 call of at most 64 heads: at a given version, such a call runs the same plan and programs with or without it. Above 64
 heads the int32 offsets bound the tokens: see [docs/API.md](../../docs/API.md#kda).

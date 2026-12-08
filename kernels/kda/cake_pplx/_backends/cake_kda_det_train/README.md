@@ -830,6 +830,59 @@ on the segmented route) and serves them under every arena option.  Against
   `tail_passes` 2 and 4 on 4089+7x1:4 and 4096x16:4 (8 rounds), all 48 time
   cells were faster on B200, GB300 and VR200.
 
+0.2.5 adds the proportional multi-document segmented rule (`cake_jit.PROP_SEG`,
+checked after `SERIAL_SHORT` and before `TOKEN_SEGMENTS`).  On B200 (`sm_100a`,
+148 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs), a
+segmented pack of 16 to 256 documents at 1, 2, 4 or 8 heads outside
+`occupancy_bands_by_arch` takes `P = max(2, S // (384 * num_docs) + 1)` segments
+per document on average with the proportional block table (`proportional = 1`,
+`NSEG = num_docs * P`) whenever `P < P_old` and `num_docs * (P - 1) <= 80` (so
+the longest document in any packing receives at most 81 segments, `P >= P_ns`
+never flips `seg_save`, and `NSEG < NSEG_old` strictly shrinks the workspace
+arena).  Batched arenas (`batch_tokens=...`) serve `PROP_SEG` packs with the
+default arena's bits by computing the whole pack's proportional segment counts
+on the host (`_prop_seg_counts`) and packing each document group's `seg_table`
+into the host-to-device packing buffer, while few-chain proportional rows
+(`num_docs * H <= 4`) keep refusing batching.  `segment_rule="occupancy"` and
+the context-parallel packages' local plans do not take `PROP_SEG`.  Against
+0.2.4:
+
+| GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
+|---|---|---|---|---|---|---|---|---|
+| B200 (`sm_100a`, 148 SMs) | 16 | 0.701 (0.364-0.818) | 0.782 (0.537-0.874) | 0.766 (0.471-0.841) | 0.757 (0.443-0.834) | 0.0 | 0.0 | -105.0 to -69.8 |
+| GB300 (`sm_103a`, 152 SMs) | 16 | 0.756 (0.424-0.832) | 0.782 (0.516-0.875) | 0.777 (0.475-0.859) | 0.771 (0.456-0.851) | 0.0 | 0.0 | -108.0 to -69.8 |
+| VR200 (`sm_107a`, 212 SMs) | 16 | 0.669 (0.284-0.831) | 0.787 (0.510-0.862) | 0.756 (0.401-0.821) | 0.744 (0.361-0.824) | 0.0 | 0.0 | -153.0 to -108.0 |
+
+* Measured with KDA 0.2.5 against 0.2.4 on B200, GB300 and VR200 (CUDA
+  13.5.37, torch 2.14.1+cu130) as the 0.2.4 table, with gate `g` and the L2
+  norm off, 8-12 rotated rounds (11 on B200, 8-11 on GB300, 12 on VR200) and
+  one timing process per GPU: each time cell gives the median and the range
+  over the timed rows of both packages, 32 on each GPU (128 cells per GPU).
+  The 16 packs: 8192x16:4, 8192x31:4, 8192xskew16:4, 8192xskew31:4,
+  8177+15x1:4, 8162+30x1:4, 8192x32:2, 8161+31x1:2, 8192x16:1, 8177+15x1:1,
+  8192x16:8, 8177+15x1:8, 16384x16:4, 16369+15x1:4, 16384x32:4, 16353+31x1:4.
+  Two identical arms of the new version differed by up to 0.42 % on B200,
+  1.12 % on GB300 and 0.73 % on VR200; all 128 time cells on every GPU were
+  faster beyond that noise (geomean main / PR speedup: 1.4013x on B200,
+  1.3713x on GB300 and 1.4747x on VR200).  Against FLA 0.6.0 on the same 16
+  packs (128 cells per GPU), KDA 0.2.5 was faster on 126/128 cells on each GPU
+  (geomean FLA / KDA: 2.0695x on B200, 2.0942x on GB300 and 2.2520x on VR200;
+  all 112/112 cells at H >= 2 faster, including 8192x16:4 at 1.36-1.54x and
+  8192x31:4 at 1.18-1.39x; only 8192x16:1 bwd was 0.953-0.987x of FLA while
+  its fwd, step and ckpt all beat FLA).
+* Memory columns: new minus old in MiB (2^20 bytes) of the allocator peak above
+  the live tensors and of the workspace arena over default, `lean2` and `lean4`
+  (96 records of the 16 packs per GPU): 0 memory increases on any record on any
+  GPU (default and lean workspace arenas shrank by 69.8 to 105.0 MiB on B200,
+  69.8 to 108.0 MiB on GB300 and 108.0 to 153.0 MiB on VR200; peak above live
+  tensors stayed at 0.0 MiB delta).  The deterministic package is bitwise
+  identical from run to run (3 runs) on all 16 packs and bitwise identical
+  across default, `lean4` and `batch_tokens` arenas.
+* In the same A/B (12 rotated rounds on each GPU), the 6 packs whose plan does
+  not change (4096x16:4, 4096x4:4, 8192x8:4, 16384x4:4, 16384x128:4, 8192x2:16)
+  gave the same deterministic bits as 0.2.4, 0 memory increases, and 48/48 time
+  cells within the noise band (0 slower, 0 faster) on B200, GB300 and VR200.
+
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
 first, computes the layout in its prologue and writes the chunk tables and the
