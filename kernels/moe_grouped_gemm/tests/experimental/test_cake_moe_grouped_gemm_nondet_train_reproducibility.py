@@ -40,13 +40,16 @@ the edge cases of the determinism suites (seeded fixed inputs per case):
 
 No output is compared with the deterministic package's (the owner's rule: no
 deterministic-vs-non-deterministic comparisons).  On the CPU, the registry mirrors
-the deterministic package's routes and stages, and the host plan constants are the
-deterministic package's but for those of ``OWN_CONSTANTS``.
+the deterministic package's routes and stages, the deterministic copies are the
+deterministic package's builds and plan its launches, and the host plan constants are
+the deterministic package's but for those of ``OWN_CONSTANTS``.
 """
 
 import dataclasses
 import json
 import math
+import re
+import warnings
 import zlib
 
 import pytest
@@ -55,7 +58,7 @@ import torch
 pytest.importorskip("tvm_ffi")
 
 import cake_pplx.cake_moe_grouped_gemm_nondet_train as facade
-from tests.cake.test_helpers.cake_moe_judge import judge_draws, product
+from tests.cake.test_helpers.cake_moe_judge import judge_draws, product, sampled_rows
 from tests.cake.test_helpers.cake_naive import draw_seed
 from tests.cake.test_helpers.cake_package import cake_package
 
@@ -64,6 +67,19 @@ cake_jit = cake_package("cake_moe_grouped_gemm_nondet_train", "cake_jit")
 det_cb = cake_package("cake_moe_grouped_gemm_det_train", "cake_backend")
 det_jit = cake_package("cake_moe_grouped_gemm_det_train", "cake_jit")
 HOST_PLAN_CONSTANTS = cake_jit.HOST_PLAN_CONSTANTS
+
+
+def _unposted(stages):
+    """``stages`` (a launch's) with each posted wide twin (``wide_posted_stages``) named by the
+    stage it is the twin of: the stage the selection rules pick, in whose place the host binds
+    the twin for a long reduction (the twin gives its bits; ``cake_backend.wide_posted_stage``)."""
+    of = {
+        twin: stage
+        for table in HOST_PLAN_CONSTANTS["wide_posted_stages"].values()
+        for stage, twin in table.items()
+    }
+    return tuple(of.get(stage, stage) for stage in stages)
+
 
 REPEATS = 10  # launches per output pre-state (zero bytes, then FILL_BYTE)
 RACE_REPEATS = 50  # the #6570 race shape
@@ -114,15 +130,19 @@ K256_TAIL_SIZES = [8192, 8191]
 # The 256-wide k tile's wave-synchronised weight gradient (``main_wave`` on the
 # architectures of ``wave_sync_archs[256]``, else ``main``), on row-padded operands.
 K256_WAVE_NK = (4096, 4096)
-K256_WAVE_SIZES = [2048] * 8
+K256_WAVE_SIZES = [2048, 2048] + [
+    512
+] * 6  # 896 rows per group: below the small-M class (wgrad_small_m)
 ROW_PAD = 256
 
 OPS = ("fwd", "dgrad", "wgrad")
 INT_VIEW = {torch.bfloat16: torch.int16, torch.float32: torch.int32}
 
 # The host plan constants this package states for its own programs: the keys of the
-# one-launch split tail, and the queue walk's rules and counters (each package names
-# the calls that bind its own queue-walk builds).  Every other constant is the
+# one-launch split tail, the queue walk's rules and counters (each package names
+# the calls that bind its own queue-walk builds), the accumulating calls that bind
+# the deterministic copies and those that compose where they would be fused, and the
+# overwriting calls that bind the deterministic copies.  Every other constant is the
 # deterministic package's.
 OWN_CONSTANTS = frozenset(
     {
@@ -131,6 +151,9 @@ OWN_CONSTANTS = frozenset(
         "atomic_tail_plan",
         "queue_walk",
         "queue_sched_words",
+        "det_copy_accumulate_rules",
+        "composed_accumulate_rules",
+        "det_copy_overwrite_rules",
     }
 )
 # The queue walk's stages (``cake_backend.wgrad_queue_walk``): each package's own
@@ -235,6 +258,21 @@ for _e in EXPERT_COUNTS:
     )
 assert _skewed_sizes(4, 112576) == E4_GROUPS[112576]["skewed"]
 assert _skewed_sizes(4, 136064) == E4_GROUPS[136064]["skewed"]
+# The tile-order rule's cases.  ``test_queue_rule_raster_binds_its_tile_order``: eight
+# ragged groups with an empty and a one-row group, the deterministic suite's
+# ``e8_ragged`` queue case.
+# ``test_queue_rule_raster_is_not_worse_than_the_selected_stage``: the down projection
+# over 16 skewed groups, at ``EXPERT_COUNT_SUM_M`` rows and at the 327,680 rows of the
+# shipped rules (group i of weight 16 - i, 32-row aligned, the remainder to the first
+# group), where the selected stage's BF16 output misses the naive tier's near-tie bound
+# on B200 and GB300 too.
+QUEUE_RASTER_NK = (1024, 2048)
+QUEUE_RASTER_SIZES = [4100, 0, 4170, 1, 8000, 3001, 513, 12289]
+_weights = range(16, 0, -1)
+_rows = [327680 * w // sum(_weights) // 32 * 32 for w in _weights]
+_rows[0] += 327680 - sum(_rows)
+_e16 = f"e16_m{EXPERT_COUNT_SUM_M}_skewed"
+QUEUE_SKEWED_RULE_SIZES = {_e16: QUEUE_SIZES[_e16], "e16_m327680_skewed": _rows}
 
 
 def queue_cases():
@@ -341,7 +379,17 @@ OUT_NAMES = {"fwd": "Y", "dgrad": "dX", "wgrad": "dW"}
 
 
 def _judge(
-    record_property, case, launch, a, b, out, device, *, start_of=None, fill=None, then=None
+    record_property,
+    case,
+    launch,
+    a,
+    b,
+    out,
+    device,
+    *,
+    start_of=None,
+    fill=None,
+    then=None,
 ):
     """Judge ``launch``'s whole ``out`` (sampled rows above ``FULL_ORACLE_MACS``) against
     the naive BF16 tier over ``cake_naive.DRAWS`` inputs: draw ``j`` writes the operands
@@ -457,6 +505,10 @@ def _one_launch_plan(arg_plan):
     return out
 
 
+#: The suffixes of the accumulate stages and of their unaligned-C builds.
+ACCUMULATE_SUFFIXES = (cb.ACC_SUFFIX, cb.ACC_SUFFIX + cb.ACC_C4_SUFFIX)
+
+
 def test_routes_mirror_the_deterministic_package():
     """The routes are the deterministic package's with ``det`` removed from their names,
     over the same architectures and, per architecture, the same stages bound to
@@ -470,9 +522,10 @@ def test_routes_mirror_the_deterministic_package():
     (``cake_backend.ROW_BASES``: the same tensors again), which a deterministic build
     of an older kernel does not.  A wave-synchronised stage may be missing on an
     architecture whose host plan never selects it (not in ``wave_sync_archs`` for the
-    route's k tile).  The accumulate stages (``<stage>_acc``) are left out of the
-    mirror on both sides; their twins are mirrored, and ``test_cake_moe_grouped_gemm_nondet_train_acc.py`` checks them against
-    their twins.  The queue walk's stages (``QUEUE_STAGES``) are each package's own
+    route's k tile).  The accumulate stages (``<stage>_acc``, and their unaligned-C
+    builds ``<stage>_acc_c4``) are left out of the mirror on both sides; their twins are mirrored, and ``test_cake_moe_grouped_gemm_nondet_train_acc.py`` checks them against
+    their twins; so are this package's deterministic copies
+    (``test_det_copies_mirror_the_deterministic_builds``).  The queue walk's stages (``QUEUE_STAGES``) are each package's own
     builds and left out on both sides (``test_queue_stages_take_the_half_release_arguments``).  The L2 evict-first twins of the wide tile (``main_wide_ef``) are
     copies like every other fwd / dgrad stage.  (A CPU check; it lives here because
     the backend suite imports no package but its own.)"""
@@ -502,14 +555,15 @@ def test_routes_mirror_the_deterministic_package():
                 s["name"]
                 for s in det_route["stages"]
                 if arch in det_programs[s["program"]]["arches"]
-                and not s["name"].endswith(cb.ACC_SUFFIX)
+                and not s["name"].endswith(ACCUMULATE_SUFFIXES)
                 and s["name"] not in QUEUE_STAGES
             }
             stages = {
                 s["name"]
                 for s in route["stages"]
                 if arch in programs[s["program"]]["arches"]
-                and not s["name"].endswith(cb.ACC_SUFFIX)
+                and not s["name"].endswith(ACCUMULATE_SUFFIXES)
+                and not s["name"].endswith(cb.DET_COPY_SUFFIX)
                 and s["name"] not in QUEUE_STAGES
             }
             expected_stages = det_stages - {"tail_reduce"} if one_launch else det_stages
@@ -553,16 +607,654 @@ def test_routes_mirror_the_deterministic_package():
                 assert binding["program"].startswith("cake_moe_grouped_gemm_")
 
 
+def _det_copy(stage):
+    """Whether ``stage`` is one of this package's deterministic copies (``cake_backend``
+    module docstring, accumulate mode and overwrite copies)."""
+    return stage.endswith(cb.DET_COPY_SUFFIX) or stage == cb.TAIL_REDUCE_ACC
+
+
+def _det(name):
+    """``name`` (a route, program or library of this package) with ``det`` added."""
+    return name.replace("cake_moe_grouped_gemm", "cake_moe_grouped_det_gemm", 1)
+
+
+_STEM = re.compile(r"_([0-9a-f]{20})(?=_|$)")
+
+
+def _split(copy, det_copy, stage):
+    """The renaming of the names of this package's copy program ``copy`` (with ``det``
+    added) to those of the deterministic program ``det_copy``: the identity, but for a
+    tail reduce whose library ships on fewer architectures than the deterministic one (its
+    build split by target set, to the architectures of the copies it sums), whose stem
+    stands for the deterministic stem."""
+    own, det = _STEM.search(copy).group(1), _STEM.search(det_copy).group(1)
+    if own == det:
+        return lambda name: name
+    assert stage in (cb.TAIL_REDUCE_ACC, cb.TAIL_REDUCE_ST), (copy, stage)
+    arches = set(cake_jit.PROGRAMS[copy]["arches"])
+    assert arches < set(det_jit.PROGRAMS[det_copy]["arches"]), copy
+    return lambda name: name.replace(own, det)
+
+
+# The architectures each deterministic copy serves (``cake_backend`` module docstring).
+DET_COPY_ARCHES = {
+    "main_halves_acc_st": {"sm_100a", "sm_103a", "sm_107a"},
+    "main_halves_k256t_acc_st": {"sm_107a"},
+    "main_halves_queue_acc_st": {"sm_100a", "sm_103a"},
+    "main_wave_halves_acc_st": {"sm_100a", "sm_103a"},
+    cb.TAIL_REDUCE_ACC: {"sm_100a", "sm_103a", "sm_107a"},
+    "main_halves_st": {"sm_100a", "sm_103a"},
+    "main_halves_queue_st": {"sm_100a", "sm_103a"},
+    "main_wave_halves_st": {"sm_100a", "sm_103a"},
+    cb.TAIL_REDUCE_ST: {"sm_100a", "sm_103a"},
+}
+
+
+def test_det_copies_mirror_the_deterministic_builds():
+    """Every deterministic copy (``cake_backend`` module docstring, accumulate mode and
+    overwrite copies) is the
+    deterministic package's build of the stage it copies (the copy's name without
+    ``DET_COPY_SUFFIX``; ``TAIL_REDUCE_ACC`` itself) on the route of the same name with
+    ``det`` added, on each architecture it serves: the program of the same name with
+    ``det`` added, with its argument plan, launch shape, FFI entry and specializations,
+    its library and a lead twin's ``twin_of`` with ``det`` removed, and its architectures
+    among the deterministic program's (a tail reduce whose build is split by target set
+    has its own stem in these names and fewer architectures, ``_split``).  The copies serve the architectures of
+    ``DET_COPY_ARCHES``, and each lead twin route serves the copies of its route.  (A CPU
+    check of the registry.)"""
+    found = 0
+    served = {}
+    for name, route in cake_jit.ROUTES.items():
+        for item in route["stages"]:
+            if not _det_copy(item["name"]):
+                continue
+            program = cake_jit.PROGRAMS[item["program"]]
+            for arch in route["arches"]:
+                if arch not in program["arches"]:
+                    continue
+                what = (name, item["name"], arch)
+                served.setdefault(item["name"], set()).add(arch)
+                det_stage = item["name"].removesuffix(cb.DET_COPY_SUFFIX)
+                det_item = det_jit.stage_binding(_det(name), det_stage, arch)
+                own = _split(item["program"], det_item["program"], item["name"])
+                assert own(_det(item["program"])) == det_item["program"], what
+                assert item.get("specializations") == det_item.get("specializations")
+                det_program = det_jit.PROGRAMS[det_item["program"]]
+                for key in ("arg_plan", "launch", "ffi_entry"):
+                    assert program[key] == det_program[key], (what, key)
+                assert own(_det(program["library"])) == det_program["library"], what
+                assert set(program["arches"]) <= set(det_program["arches"]), what
+                twin = program.get("twin_of")
+                assert (twin and own(_det(twin))) == det_program.get("twin_of"), what
+                found += 1
+    assert found, "no deterministic copy in the registry"
+    assert served == DET_COPY_ARCHES, served
+    for name in cake_jit.ROUTES:
+        if cake_jit.is_lead_route(name):
+            continue
+        lead = cake_jit.lead_route(name)
+        for arch in cake_jit.ROUTES[name]["arches"]:
+            for item in cake_jit.ROUTES[name]["stages"]:
+                stage = item["name"]
+                if _det_copy(stage) and cake_jit.stage_served(name, stage, arch):
+                    assert cake_jit.stage_served(lead, stage, arch), (lead, stage)
+
+
+class _NoModule:
+    """A stand-in for a loaded program module: every entry is a no-op."""
+
+    def __getattr__(self, name):
+        return lambda *args: None
+
+
+def _fake_device(monkeypatch, backend, arch, sms):
+    """Run the host of ``backend``'s weight-gradient preparation without a GPU, as the
+    accumulate suites do: the operands' device stands for an ``arch`` device with
+    ``sms`` SMs, programs load as no-op modules, descriptor slots are plain bytes, every
+    accumulate library counts as loadable and ``out`` passes the accumulate checks
+    (meta tensors have no addresses)."""
+    monkeypatch.setattr(
+        backend, "_check_device", lambda tensors: next(iter(tensors.values())).device
+    )
+    monkeypatch.setattr(backend, "arch_for", lambda device: arch)
+    monkeypatch.setattr(backend, "sm_count", lambda device: sms)
+    monkeypatch.setattr(backend, "load_module", lambda *args, **kwargs: _NoModule())
+    monkeypatch.setattr(
+        backend,
+        "_aligned_bytes",
+        lambda n, device, what: torch.empty(n, dtype=torch.uint8, device=device),
+    )
+    monkeypatch.setattr(backend, "_device_index", lambda device: 0)
+    monkeypatch.setattr(backend, "_WARNED", set())
+    monkeypatch.setattr(backend, "acc_library_loadable", lambda *args: True)
+    monkeypatch.setattr(backend, "_check_accumulate_out", lambda *args: None)
+    monkeypatch.setattr(backend, "_accumulate_aligned", lambda out: True)
+
+
+# The plan keys of a weight-gradient launch the two packages share (the form keys of the
+# one-launch tail are this package's own).
+SHARED_PLAN_KEYS = (
+    "grid",
+    "clusters",
+    "tile_k",
+    "tail_tile_k",
+    "num_tail",
+    "tail_splits",
+    "raster_rows",
+    "tail_reduce_grid",
+    "launches",
+    "wave_mode",
+    "accumulate",
+)
+# Weight gradients besides the benchmark rows for ``test_det_copies_plan_the_deterministic_launches``:
+# (sizes, N, K).  The rows after the first four have the groups, rows and N x K of the shapes
+# the sm_100a, sm_103a and sm_107a ``det_copy_accumulate_rules`` rules name.
+DET_COPY_SHAPES = (
+    ([32768] * 4, 6144, 2048),
+    ([300, 0, 1, 700] * 2, 4096, 2048),
+    ([16400, 0, 16666], 4096, 4096),
+    ([131072], 4096, 6144),
+    ([4096] * 33, 4096, 2048),
+    ([8192] * 15 + [8193], 4096, 4096),
+    ([20480] * 16, 6144, 2048),
+    ([4096] * 32, 4096, 6144),
+    ([28144] * 4, 6144, 2048),
+    ([4096] * 32, 4096, 2048),
+    ([1985] * 32 + [2017], 7168, 7168),
+    ([20480] * 32, 4096, 4096),
+    ([2730] * 5 + [2734], 1024, 4096),
+    ([1024] * 8, 256, 4096),
+    ([4096] * 32, 4096, 2048),
+    ([8192] * 16, 4096, 4096),
+    ([32768, 0] * 4, 6144, 2048),
+    ([16384] * 8, 7168, 2048),
+    ([16384] * 8, 4096, 1024),
+    ([1985] * 32 + [2017], 7168, 7168),
+    ([20480] * 32, 3840, 7168),
+    ([2048] * 8, 2048, 4096),
+    ([16384] * 8, 6144, 2048),
+    ([10240] * 32, 4096, 1024),
+)
+# The deterministic copies those calls bind.
+PLANNED_DET_COPIES = {
+    "main_halves_acc_st",
+    "main_halves_k256t_acc_st",
+    "main_halves_queue_acc_st",
+    "main_wave_halves_acc_st",
+}
+
+
+def test_det_copies_plan_the_deterministic_launches(monkeypatch):
+    """On each part a shipped ``det_copy_accumulate_rules`` rule names for an output, every
+    accumulate of the benchmark rows and of ``DET_COPY_SHAPES`` (``[E]`` end offsets and
+    an ``m_indptr`` row table) into an ``out`` of that dtype that binds the deterministic
+    copies plans the launches the deterministic package plans for the same call: the
+    stages of the copies with ``DET_COPY_SUFFIX`` removed, each launch's route and program
+    with ``det`` added, the plan keys of ``SHARED_PLAN_KEYS`` and the size of the
+    ``partials`` workspace; the calls reach every copy of ``PLANNED_DET_COPIES``, with a
+    split tail and without.  (A CPU check of the two host planners; no output is
+    compared.)"""
+    rows = [
+        (list(case.sizes), case.n, case.k)
+        for case in bench_cases()
+        if case.op == "wgrad" and case.out_dtype == torch.bfloat16
+    ]
+    rows += [(list(sizes), n, k) for sizes, n, k in DET_COPY_SHAPES]
+    parts = {  # per output
+        (rule["arch"], int(count), output)
+        for rule in HOST_PLAN_CONSTANTS["det_copy_accumulate_rules"]
+        for count in rule["sm_counts"]
+        for output in rule["outputs"]
+    }
+    assert parts, "no det_copy_accumulate_rules rule"
+    meta = torch.device("meta")
+    seen = set()
+    for arch, sms, output in sorted(parts):
+        out_dtype = getattr(torch, output)
+        for sizes, n, k in rows:
+            for indptr in (False, True):
+                sum_m, e = sum(sizes), len(sizes)
+                g = torch.empty(sum_m, n, dtype=torch.bfloat16, device=meta)
+                x = torch.empty(sum_m, k, dtype=torch.bfloat16, device=meta)
+                offs = torch.empty(e + int(indptr), dtype=torch.int32, device=meta)
+                out = torch.empty(e, n, k, dtype=out_dtype, device=meta)
+                groups = e if indptr else None
+                launches = {}
+                for backend, prepare in (
+                    (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad),
+                    (det_cb, det_cb.cake_moe_grouped_gemm_det_train_prepare_wgrad),
+                ):
+                    with monkeypatch.context() as mp:
+                        _fake_device(mp, backend, arch, sms)
+                        launches[backend] = prepare(
+                            g, x, offs, out=out, num_groups=groups, accumulate=True
+                        )
+                nd, det = launches[cb], launches[det_cb]
+                what = (
+                    arch,
+                    sms,
+                    output,
+                    e,
+                    sum_m,
+                    n,
+                    k,
+                    indptr,
+                    nd.stages,
+                    det.stages,
+                )
+                if not (nd.stages and nd.stages[0].endswith(cb.DET_COPY_SUFFIX)):
+                    continue
+                seen.add((nd.stages[0], nd.plan["tail_splits"] > 1))
+                stages = tuple(s.removesuffix(cb.DET_COPY_SUFFIX) for s in nd.stages)
+                assert stages == det.stages, what
+                assert tuple(map(_det, nd.bound_programs)) == det.bound_programs, what
+                assert tuple(map(_det, nd.bound_routes)) == det.bound_routes, what
+                for key in SHARED_PLAN_KEYS:
+                    assert nd.plan.get(key) == det.plan.get(key), (what, key)
+                partials = [
+                    sorted(
+                        int(w.numel())
+                        for w in launch.workspaces
+                        if w.dtype == torch.float32
+                    )
+                    for launch in (nd, det)
+                ]
+                assert partials[0] == partials[1], (what, partials)
+    assert {stage for stage, _split in seen} == PLANNED_DET_COPIES, seen
+    assert {split for _stage, split in seen} == {False, True}, seen
+
+
+def _class_outs(e, n, k, dtype, align):
+    """Meta ``out`` tensors ``[e, n, k]`` of the storage class ``align``
+    (``cb.OVERWRITE_CLASSES``): 32, a contiguous tensor and a view 32 bytes past the base
+    of a buffer; 16, views 16 bytes past it and with a row pitch 16 bytes past ``k``."""
+    meta = torch.device("meta")
+    size = torch.empty((), dtype=dtype).element_size()
+    flat = e * n * k
+    if align == 32:
+        outs = {
+            "contiguous": torch.empty(e, n, k, dtype=dtype, device=meta),
+            "base32": torch.empty(flat + 64 // size, dtype=dtype, device=meta)[
+                32 // size : 32 // size + flat
+            ].view(e, n, k),
+        }
+    else:
+        outs = {
+            "base16": torch.empty(flat + 64 // size, dtype=dtype, device=meta)[
+                16 // size : 16 // size + flat
+            ].view(e, n, k),
+            "pitch16": torch.empty(e, n, k + 16 // size, dtype=dtype, device=meta)[
+                :, :, :k
+            ],
+        }
+    for label, out in outs.items():
+        assert cb._out_class(out) == align, (label, align)
+    return outs
+
+
+def _misaligned_out(e, n, k, dtype):
+    """A meta ``out`` ``[e, n, k]`` one element past the base of a buffer: of no storage
+    class (``cb._out_class`` None)."""
+    flat = e * n * k
+    buffer = torch.empty(flat + 1, dtype=dtype, device=torch.device("meta"))
+    out = buffer[1 : 1 + flat].view(e, n, k)
+    assert cb._out_class(out) is None
+    return out
+
+
+def _launch_key(launch):
+    """What a prepared launch binds: its stages, programs and plan, and whether it writes
+    through a scratch."""
+    plan = repr(sorted(launch.plan.items()))
+    return (
+        tuple(launch.stages),
+        tuple(launch.bound_programs),
+        plan,
+        launch.copy_from is None,
+    )
+
+
+def test_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
+    """For every shipped ``det_copy_overwrite_rules`` rule (``cake_backend`` module
+    docstring, overwrite copies), on its part, the overwriting weight gradient of its
+    shape (``[E]`` end offsets and an ``m_indptr`` row table; the host reads no group
+    size) into an ``out`` of its output dtype and storage class (``_class_outs``) binds
+    the copy the rule names and plans the launches the deterministic package plans for
+    the same call: the stages with ``DET_COPY_SUFFIX`` removed, each launch's route and
+    program with ``det`` added (a tail reduce whose build is split by target set has its
+    own stem, ``_split``), the plan keys of ``SHARED_PLAN_KEYS``, the size of the
+    ``partials`` workspace and whether the call writes through a scratch
+    (``copy_from``).  With no ``det_copy_overwrite_rules`` rule the same call binds no
+    copy.  The same call into an ``out`` of the other storage class that no rule names,
+    or of none (``_misaligned_out``), binds as with no rule.  (A CPU check of the two
+    host planners; no output is compared.)"""
+    rules = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    assert rules, "no det_copy_overwrite_rules rule"
+    meta = torch.device("meta")
+    checked = other = 0
+    for rule in rules:
+        groups, rows = rule["groups"][0], rule["rows"][0]
+        n, k = rule["n"][0], rule["k"][0]
+        out_dtype = getattr(torch, rule["outputs"][0])
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        align = int(rule["align"])
+        for sms in rule["sm_counts"]:
+            outs = {
+                (label, True): out
+                for label, out in _class_outs(groups, n, k, out_dtype, align).items()
+            }
+            for cls in cb.OVERWRITE_CLASSES:
+                class_rule = cb.wgrad_det_copy_overwrite_rule(
+                    rule["stage"],
+                    rule["outputs"][0],
+                    rule["arch"],
+                    int(sms),
+                    groups,
+                    cls,
+                    total_rows=rows,
+                    n=n,
+                    k=k,
+                )
+                if cls != align and class_rule is None:
+                    for label, out in _class_outs(groups, n, k, out_dtype, cls).items():
+                        outs[(label, False)] = out
+            outs[("misaligned", False)] = _misaligned_out(groups, n, k, out_dtype)
+            for (label, named), out in outs.items():
+                for indptr in (False, True):
+                    g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+                    x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+                    offs = torch.empty(
+                        groups + int(indptr), dtype=torch.int32, device=meta
+                    )
+                    num_groups = groups if indptr else None
+                    launches = {}
+                    for backend, prepare, own in (
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, None),
+                        (
+                            det_cb,
+                            det_cb.cake_moe_grouped_gemm_det_train_prepare_wgrad,
+                            None,
+                        ),
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, []),
+                    ):
+                        with monkeypatch.context() as mp:
+                            _fake_device(mp, backend, rule["arch"], int(sms))
+                            if own is not None:
+                                mp.setitem(
+                                    HOST_PLAN_CONSTANTS,
+                                    "det_copy_overwrite_rules",
+                                    own,
+                                )
+                            launches[len(launches)] = prepare(
+                                g, x, offs, out=out, num_groups=num_groups
+                            )
+                    nd, det, plain = launches[0], launches[1], launches[2]
+                    what = (rule, sms, label, indptr, nd.stages, det.stages)
+                    assert not plain.stages[0].endswith(cb.DET_COPY_SUFFIX), what
+                    if not named:
+                        assert _launch_key(nd) == _launch_key(plain), what
+                        other += 1
+                        continue
+                    assert nd.stages[0] == copy, what
+                    stages = tuple(
+                        s.removesuffix(cb.DET_COPY_SUFFIX) for s in nd.stages
+                    )
+                    assert stages == det.stages, what
+                    assert len(nd.bound_programs) == len(det.bound_programs), what
+                    programs = tuple(
+                        _split(program, det_program, stage)(_det(program))
+                        for stage, program, det_program in zip(
+                            nd.stages, nd.bound_programs, det.bound_programs
+                        )
+                    )
+                    assert programs == det.bound_programs, what
+                    assert tuple(map(_det, nd.bound_routes)) == det.bound_routes
+                    for key in SHARED_PLAN_KEYS:
+                        assert nd.plan.get(key) == det.plan.get(key), (what, key)
+                    partials = [
+                        sorted(
+                            int(w.numel())
+                            for w in launch.workspaces
+                            if w.dtype == torch.float32
+                        )
+                        for launch in (nd, det)
+                    ]
+                    assert partials[0] == partials[1], (what, partials)
+                    assert (nd.copy_from is None) == (det.copy_from is None), what
+                    checked += 1
+    assert checked and other, (checked, other)
+
+
+def test_composed_overwrite_copies_plan_the_deterministic_launches(monkeypatch):
+    """For every shipped ``det_copy_overwrite_rules`` rule with a true
+    ``OVERWRITE_RULE_COMPOSED`` key (``cake_backend`` module docstring, overwrite copies), on
+    its part, the accumulating weight gradient of its shape (``[E]`` end offsets and an
+    ``m_indptr`` row table) into an ``out`` off its 32-byte alignment (the 16-byte class,
+    ``_class_outs``, and of none, ``_misaligned_out``) takes the composed route, binds the
+    copy the rule names for the overwrite into its scratch and plans the launches the
+    deterministic package plans for the same call: the stages with ``DET_COPY_SUFFIX``
+    removed, each launch's route and program with ``det`` added (``_split``), the plan keys
+    of ``SHARED_PLAN_KEYS``, the reason of the composed route, the size of the ``partials``
+    workspace and a scratch to add (``add_from``).  With no ``det_copy_overwrite_rules``
+    rule, or with the rule's ``OVERWRITE_RULE_COMPOSED`` key removed, the same call binds
+    no copy and the overwrite of the same call into a 32-byte class ``out`` still binds
+    it.  (A CPU check of the two host planners; no output is compared.)"""
+    key = cb.OVERWRITE_RULE_COMPOSED
+    rules = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    composed = [rule for rule in rules if rule.get(key)]
+    assert composed, "no det_copy_overwrite_rules rule names a composed accumulate"
+    meta = torch.device("meta")
+    checked = 0
+    for rule in composed:
+        assert int(rule["align"]) == cb.ACC_ALIGN, rule
+        groups, rows = rule["groups"][0], rule["rows"][0]
+        n, k = rule["n"][0], rule["k"][0]
+        out_dtype = getattr(torch, rule["outputs"][0])
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        plain_rules = [
+            {name: v for name, v in r.items() if name != key} if r is rule else r
+            for r in rules
+        ]
+        for sms in rule["sm_counts"]:
+            outs = dict(_class_outs(groups, n, k, out_dtype, 16))
+            outs["misaligned"] = _misaligned_out(groups, n, k, out_dtype)
+            for label, out in outs.items():
+                assert not cb._accumulate_aligned(out), label
+                for indptr in (False, True):
+                    g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+                    x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+                    offs = torch.empty(
+                        groups + int(indptr), dtype=torch.int32, device=meta
+                    )
+                    num_groups = groups if indptr else None
+                    launches = []
+                    for backend, prepare, own in (
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, None),
+                        (
+                            det_cb,
+                            det_cb.cake_moe_grouped_gemm_det_train_prepare_wgrad,
+                            None,
+                        ),
+                        (cb, cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad, []),
+                        (
+                            cb,
+                            cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad,
+                            plain_rules,
+                        ),
+                    ):
+                        with monkeypatch.context() as mp:
+                            _fake_device(mp, backend, rule["arch"], int(sms))
+                            # out is off its 32-byte alignment (checked above), which the
+                            # fake device's accumulate check passes
+                            mp.setattr(
+                                backend, "_accumulate_aligned", lambda out: False
+                            )
+                            if own is not None:
+                                mp.setitem(
+                                    HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", own
+                                )
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("ignore", UserWarning)
+                                launches.append(
+                                    prepare(
+                                        g,
+                                        x,
+                                        offs,
+                                        out=out,
+                                        num_groups=num_groups,
+                                        accumulate=True,
+                                    )
+                                )
+                            if own is not None and own:
+                                overwrite = prepare(
+                                    g,
+                                    x,
+                                    offs,
+                                    out=torch.empty(
+                                        groups, n, k, dtype=out_dtype, device=meta
+                                    ),
+                                    num_groups=num_groups,
+                                )
+                                assert overwrite.stages[0] == copy, (rule, label)
+                    nd, det, plain, unflagged = launches
+                    what = (rule, sms, label, indptr, nd.stages, det.stages)
+                    assert not plain.stages[0].endswith(cb.DET_COPY_SUFFIX), what
+                    assert _launch_key(unflagged) == _launch_key(plain), what
+                    assert nd.plan["accumulate"] == "composed", (what, nd.plan)
+                    assert det.plan["accumulate"] == "composed", (what, det.plan)
+                    assert nd.plan.get("accumulate_reason") == det.plan.get(
+                        "accumulate_reason"
+                    ), what
+                    assert nd.stages[0] == copy, what
+                    stages = tuple(
+                        s.removesuffix(cb.DET_COPY_SUFFIX) for s in nd.stages
+                    )
+                    assert stages == det.stages, what
+                    assert len(nd.bound_programs) == len(det.bound_programs), what
+                    programs = tuple(
+                        _split(program, det_program, stage)(_det(program))
+                        for stage, program, det_program in zip(
+                            nd.stages, nd.bound_programs, det.bound_programs
+                        )
+                    )
+                    assert programs == det.bound_programs, what
+                    assert tuple(map(_det, nd.bound_routes)) == det.bound_routes
+                    for name in SHARED_PLAN_KEYS:
+                        assert nd.plan.get(name) == det.plan.get(name), (what, name)
+                    partials = [
+                        sorted(
+                            int(w.numel())
+                            for w in launch.workspaces
+                            if w.dtype == torch.float32
+                        )
+                        for launch in (nd, det)
+                    ]
+                    assert partials[0] == partials[1], (what, partials)
+                    assert nd.add_from is not None and det.add_from is not None, what
+                    assert nd.copy_from is None and det.copy_from is None, what
+                    checked += 1
+    assert checked, checked
+
+
+class _ReadTrap(dict):
+    """A ``det_copy_overwrite_rules`` rule that fails the test when any of its keys but
+    ``OVERWRITE_RULE_COMPOSED`` (through ``get``) is read."""
+
+    def __getitem__(self, key):
+        raise AssertionError(f"det_copy_overwrite_rules rule read: {key!r}")
+
+    def get(self, key, default=None):
+        if key == cb.OVERWRITE_RULE_COMPOSED:
+            return default
+        raise AssertionError(f"det_copy_overwrite_rules rule read: {key!r}")
+
+
+def test_composed_overwrite_rules_are_read_only_where_a_composed_rule_names_the_call(
+    monkeypatch,
+):
+    """The overwrite of a composed accumulate reads ``det_copy_overwrite_rules`` only where
+    a rule with a true ``OVERWRITE_RULE_COMPOSED`` key names the architecture, the SM count
+    and the output and holds the group count, the rows, N and K (``cake_backend`` module
+    docstring, overwrite copies); every other accumulate reads no rule.  Beside a rule
+    whose keys must not be read (``_ReadTrap``), the accumulate of each shipped composed
+    rule's shape into an ``out`` off its 32-byte alignment still binds the rule's copy,
+    while these accumulates prepare without reading the trap: N 4096 and K 1024 on the
+    rule's architecture and SM count into an ``out`` off its alignment and into an aligned
+    one, the rule's N and K with twice its group count, the rule's shape with a float32
+    ``out`` (which the unaligned-C accumulate builds take, ``ACC_C4_ALIGN``), and the
+    rule's shape on 148-SM sm_100a.  The overwrite of the rule's shape reads every rule,
+    so the trap fails it.  (A CPU check of the host planner.)"""
+    key = cb.OVERWRITE_RULE_COMPOSED
+    shipped = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    composed = [rule for rule in shipped if rule.get(key)]
+    assert composed, "no det_copy_overwrite_rules rule names a composed accumulate"
+    meta = torch.device("meta")
+    prepare = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad
+    checked = 0
+    for rule in composed:
+        groups, rows = rule["groups"][0], rule["rows"][0]
+        n, k = rule["n"][0], rule["k"][0]
+        arch, sms = rule["arch"], int(rule["sm_counts"][0])
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        rules = [_ReadTrap(), rule]
+        bf16, f32 = torch.bfloat16, torch.float32
+        # (arch, SM count, groups, N, K, out dtype, out off its alignment, binds the copy)
+        cases = (
+            (arch, sms, groups, n, k, bf16, True, True),
+            (arch, sms, groups, 4096, 1024, bf16, True, False),
+            (arch, sms, groups, 4096, 1024, bf16, False, False),
+            (arch, sms, 2 * groups, n, k, bf16, True, False),
+            (arch, sms, groups, n, k, f32, True, False),
+            ("sm_100a", 148, groups, n, k, bf16, True, False),
+        )
+        for case in cases:
+            arch_c, sms_c, groups_c, n_c, k_c, out_dtype, off, binds = case
+            what = (rule, case)
+            g = torch.empty(rows, n_c, dtype=bf16, device=meta)
+            x = torch.empty(rows, k_c, dtype=bf16, device=meta)
+            offs = torch.empty(groups_c, dtype=torch.int32, device=meta)
+            if off:
+                out = _misaligned_out(groups_c, n_c, k_c, out_dtype)
+            else:
+                out = torch.empty(groups_c, n_c, k_c, dtype=out_dtype, device=meta)
+            with monkeypatch.context() as mp:
+                _fake_device(mp, cb, arch_c, sms_c)
+                mp.setattr(cb, "_accumulate_aligned", lambda out, off=off: not off)
+                mp.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", rules)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    launch = prepare(g, x, offs, out=out, accumulate=True)
+            assert (launch.stages[0] == copy) == binds, (what, launch.stages)
+            if off:
+                # A float32 ``out`` of ``ACC_C4_ALIGN`` is fused by the
+                # unaligned-C accumulate builds; any other ``out`` off its alignment
+                # is composed.
+                c4 = out_dtype == f32 and cb._accumulate_c4(out)
+                want = "fused" if c4 else "composed"
+                assert launch.plan["accumulate"] == want, (what, launch.plan)
+            checked += 1
+        g = torch.empty(rows, n, dtype=bf16, device=meta)
+        x = torch.empty(rows, k, dtype=bf16, device=meta)
+        offs = torch.empty(groups, dtype=torch.int32, device=meta)
+        out = torch.empty(groups, n, k, dtype=bf16, device=meta)
+        with monkeypatch.context() as mp:
+            _fake_device(mp, cb, arch, sms)
+            mp.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", rules)
+            with pytest.raises(AssertionError, match="det_copy_overwrite_rules rule"):
+                prepare(g, x, offs, out=out)
+    assert checked == 6 * len(composed), checked
+
+
 def test_queue_stages_take_the_half_release_arguments():
-    """The queue walk's stages: served by both 512-wide k tile routes (the accumulate
-    stage by the fp32 route alone) on the architectures of the ``queue_walk`` rules and
+    """The queue walk's stages: served by both 512-wide k tile routes (and their accumulate
+    stage) on the architectures of the ``queue_walk`` rules and
     nowhere else, each program with the launch shape and FFI entry of the route's
     ``main_halves`` program on that architecture and its argument plan plus the
     ``sched`` buffer, which the weight-gradient binding binds to the ``queue_sched``
     stream workspace.  Every rule names a stage the queue walk may stand in for, an
     output kind and a group range that the routes serve, and its other keys are optional
     bounds of ``QUEUE_RULE_BOUNDS``, each a ``[min, max]`` of non-negative integers, one end
-    may be None.  (A CPU check.)"""
+    may be None, and the optional tile order ``QUEUE_RULE_RASTER`` (0 or 1).  (A CPU check.)"""
     assert cb.BINDING_WORKSPACE_KINDS["wgrad"]["sched"] == cb.QUEUE_SCHED
     assert cb.QUEUE_SCHED in cb.WORKSPACE_KINDS
     assert cb.QUEUE_SCHED not in cb.SIZED_STREAM_WORKSPACES
@@ -575,6 +1267,10 @@ def test_queue_stages_take_the_half_release_arguments():
         assert 1 <= low <= high, rule
         assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
         bounds = set(rule) - {"arch", "sm_counts", "stage", "outputs", "groups"}
+        # the optional tile order of the launches the rule binds (QUEUE_RULE_RASTER): 0 or 1
+        if cb.QUEUE_RULE_RASTER in bounds:
+            assert rule[cb.QUEUE_RULE_RASTER] in (0, 1), rule
+            bounds -= {cb.QUEUE_RULE_RASTER}
         assert bounds <= set(cb.QUEUE_RULE_BOUNDS), rule
         for key in bounds:
             low, high = rule[key]
@@ -590,7 +1286,7 @@ def test_queue_stages_take_the_half_release_arguments():
             acc_served = cake_jit.stage_served(
                 name, cb.QUEUE_STAGE + cb.ACC_SUFFIX, arch
             )
-            assert acc_served == (served and out_dtype == "float32"), (name, arch)
+            assert acc_served == served, (name, arch)
             if not served:
                 continue
             for stage, twin in (
@@ -754,7 +1450,7 @@ def test_dgrad_evict_first_gives_the_bits_of_the_plain_tiles(
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
     assert ef == (arch in c["dgrad_evict_first_archs"]), arch
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -786,7 +1482,7 @@ def test_dgrad_evict_first_gives_the_bits_of_the_plain_tiles(
         )
         plain_out = _out(case, device)
         plain = _prepare(cb, case, a, b, offs, plain_out)
-        assert plain.stages[0] == "main_wide", plain.stages
+        assert _unposted(plain.stages)[0] == "main_wide", plain.stages
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         plain_out.view(torch.uint8).fill_(FILL_BYTE)
         plain.launch()
@@ -796,7 +1492,7 @@ def test_dgrad_evict_first_gives_the_bits_of_the_plain_tiles(
         monkeypatch.setitem(c, "wide_dgrad_archs", [])
         narrow_out = _out(case, device)
         narrow = _prepare(cb, case, a, b, offs, narrow_out)
-        assert narrow.stages[0] == "main", narrow.stages
+        assert _unposted(narrow.stages)[0] == "main", narrow.stages
         narrow_out.view(torch.uint8).fill_(FILL_BYTE)
         narrow.launch()
         torch.cuda.synchronize(device)
@@ -832,7 +1528,9 @@ def test_row_padded_wgrad_meets_the_naive_tier(out_dtype, record_property):
     launch = _prepare(cb, case, a, b, offs, out)
     wave = cb.arch_for(device) in HOST_PLAN_CONSTANTS["wave_sync_archs"][256]
     assert launch.plan["tile_k"] == 256, launch.plan
-    assert launch.stages[0] == ("main_wave" if wave else "main"), launch.stages
+    assert _unposted(launch.stages)[0] == ("main_wave" if wave else "main"), (
+        launch.stages
+    )
     _judge(record_property, case, launch, a, b, out, device, fill=FILL_BYTE)
 
 
@@ -907,7 +1605,9 @@ def test_queue_rows_meet_the_naive_tier(label, output, record_property):
     def main_grad0(seed, a, b):
         # A random fp32 main_grad at the scale of the largest |dW| (fp32 product).
         gen = torch.Generator(device=device).manual_seed(seed)
-        scale_mg = float(product("wgrad", a, b, sizes, torch.float32).abs().max()) or 1.0
+        scale_mg = (
+            float(product("wgrad", a, b, sizes, torch.float32).abs().max()) or 1.0
+        )
         return torch.randn(
             len(sizes), n, k, generator=gen, device=device, dtype=torch.float32
         ).mul_(scale_mg)
@@ -916,7 +1616,9 @@ def test_queue_rows_meet_the_naive_tier(label, output, record_property):
     out = (
         start.clone()
         if accumulate
-        else torch.full((len(sizes), n, k), float("nan"), dtype=out_dtype, device=device)
+        else torch.full(
+            (len(sizes), n, k), float("nan"), dtype=out_dtype, device=device
+        )
     )
     launch = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
         a, b, offs, out=out, out_dtype=out_dtype, accumulate=accumulate
@@ -955,6 +1657,7 @@ def test_queue_rows_meet_the_naive_tier(label, output, record_property):
             arch,
             sum_m=sum(sizes),
             num_groups=len(sizes),
+            n=n,
         )
         fused = launch.plan["accumulate"] == "fused"
         kind = "accumulate" if fused else ("float32" if accumulate else output)
@@ -988,6 +1691,135 @@ def test_queue_rows_meet_the_naive_tier(label, output, record_property):
         start_of=start_of,
         fill=None if accumulate else FILL_BYTE,
     )
+
+
+def _forced_raster_rule(device, arch, selected, out_dtype, raster):
+    """A ``queue_walk`` rule for the device, ``selected``'s stage and the output at any
+    group count, with the tile order ``raster`` (``QUEUE_RULE_RASTER``)."""
+    return {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "stage": selected.stages[0],
+        "outputs": ["bfloat16" if out_dtype == torch.bfloat16 else "float32"],
+        "groups": [1, 1 << 30],
+        cb.QUEUE_RULE_RASTER: raster,
+    }
+
+
+@pytest.mark.parametrize("raster", [0, 1])
+@pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
+def test_queue_rule_raster_binds_its_tile_order(
+    out_dtype, raster, monkeypatch, record_property
+):
+    """A ``queue_walk`` rule with a tile order (``QUEUE_RULE_RASTER``; forced here for the
+    device, the selected stage and the output, at any group count) binds the queue walk with
+    that order (``plan["raster_rows"]``) and otherwise the plan of the selected stage in that
+    order.  The weight gradient over ``QUEUE_RASTER_SIZES``: a repeat (output refilled,
+    split-tail slots poisoned) gives the first launch's bits, and the output is judged
+    against the naive BF16 tier over the draws."""
+    device = _device()
+    case = _case(
+        f"e8_ragged_raster{raster}",
+        "wgrad",
+        QUEUE_RASTER_NK,
+        QUEUE_RASTER_SIZES,
+        out_dtype=out_dtype,
+    )
+    _require_programs(case, device)
+    arch = cb.arch_for(device)
+    a, b, offs = _inputs(case, device)
+    out = _out(case, device)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [])
+    with monkeypatch.context() as order:
+        order.setattr(cb, "wgrad_raster_rows", lambda *args, **kwargs: raster)
+        selected = _prepare(cb, case, a, b, offs, out)
+    if selected.plan["tile_k"] != 512 or not cake_jit.stage_served(
+        selected.record_name, cb.QUEUE_STAGE, arch
+    ):
+        pytest.skip(f"no queue-walk weight-gradient build for this call on {arch}")
+    assert selected.plan["raster_rows"] == raster
+    rule = _forced_raster_rule(device, arch, selected, out_dtype, raster)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [rule])
+    launch = _prepare(cb, case, a, b, offs, out)
+    assert launch.stages[0] == cb.QUEUE_STAGE, launch.stages
+    assert launch.plan == selected.plan, (launch.plan, selected.plan)
+    first = None
+    for fill in (0, FILL_BYTE):
+        _poison_tail_sums(device)
+        out.view(torch.uint8).fill_(fill)
+        launch.launch()
+        if first is None:
+            first = out.clone()
+        else:
+            assert torch.equal(_bits(out), _bits(first)), f"fill 0x{fill:02x}"
+    torch.cuda.synchronize(device)
+    record = {
+        "case": case.label,
+        "arch": arch,
+        "sm_count": cb.sm_count(device),
+        "stages": list(launch.stages),
+        "plan": _plan_record(launch),
+    }
+    print("QUEUE_RASTER " + json.dumps(record, sort_keys=True))
+    record_property("queue_raster", json.dumps(record, sort_keys=True))
+    del first
+    _judge(record_property, case, launch, a, b, out, device, fill=FILL_BYTE)
+
+
+@pytest.mark.parametrize("shape", list(QUEUE_SKEWED_RULE_SIZES))
+@pytest.mark.parametrize("raster", [0, 1])
+def test_queue_rule_raster_is_not_worse_than_the_selected_stage(
+    raster, shape, monkeypatch, record_property
+):
+    """With a forced tile-order rule (``test_queue_rule_raster_binds_its_tile_order``)
+    the queue walk's BF16 weight gradient of the down projection over 16 skewed groups
+    (``QUEUE_SKEWED_RULE_SIZES``) is not worse than the selected stage's in that order on
+    the same inputs.  Each draw launches both; on the judge's sampled rows
+    (``cake_moe_judge.sampled_rows``) the selected stage's output stands in for the naive
+    tier, so over the draws, per norm, the queue walk's median and largest error against
+    the float64 oracle are at most ``NEAR_TIE`` times the selected stage's.  (Held to the
+    naive BF16 tier itself, both stages miss its near-tie bound at 327,680 rows on B200
+    and GB300.)"""
+    device = _device()
+    case = _case(
+        f"down_{shape}_vs_selected_raster{raster}",
+        "wgrad",
+        BENCH_PROJ["down"],
+        QUEUE_SKEWED_RULE_SIZES[shape],
+        out_dtype=torch.bfloat16,
+    )
+    _require_programs(case, device)
+    arch = cb.arch_for(device)
+    a, b, offs = _inputs(case, device)
+    out, ref = _out(case, device), _out(case, device)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [])
+    with monkeypatch.context() as order:
+        order.setattr(cb, "wgrad_raster_rows", lambda *args, **kwargs: raster)
+        selected = _prepare(cb, case, a, b, offs, ref)
+    if selected.plan["tile_k"] != 512 or not cake_jit.stage_served(
+        selected.record_name, cb.QUEUE_STAGE, arch
+    ):
+        pytest.skip(f"no queue-walk weight-gradient build for this call on {arch}")
+    rule = _forced_raster_rule(device, arch, selected, torch.bfloat16, raster)
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [rule])
+    launch = _prepare(cb, case, a, b, offs, out)
+    assert launch.stages[0] == cb.QUEUE_STAGE, launch.stages
+    assert launch.plan == selected.plan, (launch.plan, selected.plan)
+
+    def draw(d):
+        na, nb = _operands(case, device, d.seed)
+        a.copy_(na)
+        b.copy_(nb)
+        del na, nb
+        for run, dst in ((launch, out), (selected, ref)):
+            dst.view(torch.uint8).fill_(FILL_BYTE)
+            _poison_tail_sums(device)
+            run.launch()
+        rows = sampled_rows(case.op, a, b, case.sizes)
+        expected = product(case.op, a[:, rows], b, case.sizes, torch.float64)
+        d.output("dW[sampled]", out[:, rows], expected, ref[:, rows])
+
+    judge_draws(record_property, draw, seed=_seed(case))
 
 
 def test_cases_exercise_the_ordered_tail(record_property):

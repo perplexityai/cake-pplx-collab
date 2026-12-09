@@ -12,7 +12,9 @@ table computed on the device; on the other architectures it refuses the call.
 On the CPU: the chunk arithmetic (:func:`check_row_chunks`), the row tables a chunk computes against the
 rows of each group in the chunk (:func:`check_row_tables`), the plan and binding of a call within the span
 (one launch, bound as a call that never chunks: :func:`check_within_span`), the binding of a wide call on
-meta tensors (:func:`check_wide_binding`) and the refusals (:func:`check_refusals`).
+meta tensors (:func:`check_wide_binding`), the order of a wide call's launch: every chunk's stream
+workspaces first, then each chunk's row table right before its launch (:func:`check_launch_order`), and
+the refusals (:func:`check_refusals`).
 
 On a GPU (an architecture of ``wide_rows_archs``, but :func:`check_forced_chunks`, which runs on every
 architecture):
@@ -20,6 +22,11 @@ architecture):
 * :func:`check_forced_chunks`: ``int32_elems`` lowered so that a small call takes several chunks; every
   forward and data-gradient stage the route serves, ``[E]`` and ``m_indptr`` tables, a chunk of no row and
   a first group past the first chunk give the bits of the same call in one launch;
+* :func:`check_chunk_limits`: ``int32_elems`` lowered to :data:`LIMIT_ROWS` rows; one row below, at and
+  one row above 1, 2 and 3 times that limit, with zero-row groups at row 0, at every chunk start and at
+  the end, a two-row group across every chunk start and rows of no group after the last group, both row
+  tables: the chunked call gives the bits of the same call in one launch eager, again on a second launch
+  and from two replays of a CUDA graph that captured it, and leaves the rows of no group untouched;
 * :func:`check_issue_rows`: the issue's shapes (4096 output columns over a reduction of 1024: the down
   projection's forward and the gate/up projection's data gradient) at 655,360 rows over 64 or 32 skewed
   groups (empty groups, one group of 90 % of the rows) and at the boundary row counts 524,287 (one
@@ -28,7 +35,8 @@ architecture):
   before each launch, so an unwritten row fails its contract), and windows of rows (the first and last
   rows, each chunk boundary, row 524,288) bitwise against an independent call within the span over the
   window's rows alone (:func:`check_windows`); at 524,287 rows the one launch gives the bits of the same
-  call in forced chunks;
+  call in forced chunks; the same checks one row below, at and one row above twice the rows of one
+  launch and at 524,286 rows (:data:`CHUNK_LIMIT_ROWS`);
 * :func:`check_slice`: an ``m_indptr`` device slice (first entry above 0, a group across a chunk
   boundary) into ``out`` as a slice of a taller and wider buffer: bitwise the ``[E]`` call over the whole
   table on the slice's rows, every other element of the buffer untouched;
@@ -44,13 +52,56 @@ architecture):
 * :func:`check_repeat`: three launches into outputs prefilled with zero words and with
   :data:`SENTINEL`, and a fresh preparation, give the same bits.
 
+64-bit row twins (``rows64_stages``): where ``rows64_stages`` names the twin of a wide call's stage
+and the route serves it, the host launches the twin once over the whole call instead of the stage in
+row chunks (``main_r64`` of ``main``; ``main_wide_ts22_r64``, served on sm_100a, is named for no
+stage, so a call that selects ``main_wide_ts22`` keeps its row chunks).  The chunk checks
+above empty ``rows64_stages`` wherever they force or expect row chunks (:func:`no_rows64`), so they
+keep checking the chunks; the checks of the issue's calls accept the twin's one launch where the host
+binds it.  :func:`check_rows64_constants` holds the shipped twin constants and registry,
+:func:`check_rows64_binding` the twin each wide call binds (meta tensors, every architecture) and
+:func:`check_rows64_wide` each served twin at 524,288 rows bitwise against the same call in 32-bit
+row chunks, both row tables, eager, on a second launch and from two replays of one CUDA graph.
+
+``main_r64`` within the span (``main_r64_bands``): a call whose span fits and that a band of its
+architecture and op holds launches ``main_r64`` with the 256-column tile in place of the stage it
+selects.  :func:`check_main_r64_band_constants` holds the shipped bands,
+:func:`check_main_r64_band_edge` the bands at their edges, :func:`check_main_r64_band_binding` the
+bind of each call (meta tensors, every architecture, both row tables) and
+:func:`check_main_r64_band_bits` such a call on a GPU bitwise against the same call with the bands
+cleared (both row tables, eager, a second launch and two graph replays).  The forced stages of
+:func:`cake_moe_device_slice.force_row_form` clear the bands.
+
+One claim queue (``one_queue_fwd_min_rows``): on the architectures it names, a forward pass with the
+512-column tile over at least that many rows passes every cluster to claim queue 0 (``c0 =
+clusters``, ``c1 = 0``) in place of the even split; the split only orders the claims, so the bits do
+not depend on it.  :func:`check_one_queue_constants` holds the shipped rows,
+:func:`check_one_queue_edge` the rule at its edges, :func:`check_one_queue_binding` the split each
+forward call binds (meta tensors, every architecture, both row tables) and
+:func:`check_one_queue_bits` such a call on a GPU bitwise against the same call with the rule
+cleared (both row tables, eager, a second launch and two graph replays).
+
+Captured one claim queue (``one_queue_fwd_capture_min_rows``): on the architectures it names, a
+forward pass with the 512-column tile over at least that many rows per launch and a group weight of
+at most ``one_queue_fwd_capture_max_weight_elems`` elements plans ``capture_queue_split ==
+"die_gated"`` and each launch keeps its capture slots; captured on a reserved workspace whose probed
+split differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs, it passes every cluster
+to claim queue 0 (``cake_moe_capture.py`` checks that split).  :func:`check_capture_one_queue_constants`
+holds the shipped rule, :func:`check_capture_one_queue_edge` the rule at its edges and
+:func:`check_capture_one_queue_binding` the slots each forward call binds (meta tensors, every
+architecture, both row tables).
+
 Each GPU check skips when the device has less free memory than it needs (:func:`require_memory`).
 """
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import itertools
 import math
 import random
+import types
 from collections.abc import Sequence
 from typing import Any
 
@@ -71,6 +122,9 @@ REDUCTION = 1024
 ISSUE_ROWS = 655_360
 LAST_FIT = (2**31 - 1) // OUT_COLS
 BOUNDARY_ROWS = (LAST_FIT, LAST_FIT + 1, LAST_FIT + 2, 1 << 20)
+# One row below the rows of one launch, and one row below, at and one row above twice them (two
+# chunks up to 2 * LAST_FIT rows, three past it).
+CHUNK_LIMIT_ROWS = (LAST_FIT - 1, 2 * LAST_FIT - 1, 2 * LAST_FIT, 2 * LAST_FIT + 1)
 #: The group counts of the issue (64 and 32 local experts).
 ISSUE_GROUPS = (64, 32)
 #: The share of the rows the dominant group of a skewed distribution holds.
@@ -84,6 +138,10 @@ FORCED_TAIL = 1000
 FORCED_OUT_COLS = 1024
 FORCED_REDUCTION = 512
 FORCED_CHUNK_ROWS = 1000
+# The row limit of :func:`check_chunk_limits` (``int32_elems`` lowered to this many rows of
+# :data:`FORCED_OUT_COLS` columns) and the multiples of it whose neighbours it calls.
+LIMIT_ROWS = 1000
+LIMIT_MULTIPLES = (1, 2, 3)
 #: The routings of :func:`check_dynamic_rows`: rows used and the seed of their skewed groups.
 DYNAMIC_ROUTINGS = ((300_000, 1), (LAST_FIT + 1, 2), (ISSUE_ROWS, 3))
 GIB = 1 << 30
@@ -218,6 +276,26 @@ def require_wide(P: ds.Package, *ops: str) -> tuple[torch.device, str]:
             "validated there"
         )
     return device, arch
+
+
+def no_rows64(scope, P: ds.Package) -> None:
+    """Under ``scope`` (a monkeypatch context) the host binds no 64-bit row twin: every wide call
+    launches its stage in row chunks."""
+    scope.setitem(P.constants, "rows64_stages", {})
+
+
+def rows64_twins(P: ds.Package) -> set[str]:
+    """The 64-bit row twin stages the shipped constants name on any architecture."""
+    return {
+        twin
+        for table in P.constants["rows64_stages"].values()
+        for twin in table.values()
+    }
+
+
+def binds_rows64(P: ds.Package, launch) -> bool:
+    """Whether ``launch`` binds a 64-bit row twin (one launch over the whole call)."""
+    return bool(launch.stages) and ds.unposted(P, launch.stages)[0] in rows64_twins(P)
 
 
 def wide_record(launch) -> dict[str, Any]:
@@ -418,7 +496,7 @@ def check_within_span(monkeypatch, P: ds.Package, op: str) -> None:
                             what = (arch, sms, op, rows, groups, lead)
                             stage, plan = _plan(P, op, rows, groups, sms, arch, n, k)
                             assert launch.plan == plan, (what, launch.plan, plan)
-                            assert launch.stages == (stage,), what
+                            assert ds.unposted(P, launch.stages) == (stage,), what
                             assert (
                                 launch.row_tables == () and launch.workspaces == ()
                             ), what
@@ -468,7 +546,7 @@ def _assert_wide_binds(
     grids = tuple(p["grid"] for p in plans)
     want = dict(plan, launches=len(chunks), row_chunks=chunks, grids=grids)
     assert launch.plan == want, (what, launch.plan)
-    assert launch.stages == (stage,) * len(chunks), what
+    assert ds.unposted(P, launch.stages) == (stage,) * len(chunks), what
     assert len(binds) == len(chunks) == len(launch.row_tables), what
     name = P.jit.select_module(op, arch)
     route = P.jit.lead_route(name) if lead else name
@@ -479,7 +557,7 @@ def _assert_wide_binds(
         chunks, plans, binds, launch.row_tables, strict=True
     ):
         where = (what, start, r)
-        assert bname == route and bstage == stage, where
+        assert bname == route and ds.unposted(P, (bstage,))[0] == stage, where
         assert kw["A"].shape == (r, cols), where
         assert kw["A"].storage_offset() == start * a.stride(0), where
         assert kw["B"] is w, where
@@ -509,11 +587,13 @@ def check_wide_binding(monkeypatch, P: ds.Package, op: str) -> None:
     stage on the route (the lead twin for an ``m_indptr``) over its rows of the row operand and of
     ``out``, ``sum_m`` its rows, the grid and queue split planned for its rows, and its row table: a
     buffer of the caller's table's shape (``offs``, or ``m_begin`` and the ends), retained by the launch
-    and filled from the caller's table by ``launch()``."""
+    and filled from the caller's table by ``launch()``.  The 64-bit row twins are off
+    (:func:`no_rows64`; :func:`check_rows64_binding` checks them)."""
     ds.ensure_lead_registry(monkeypatch, P)
     for arch in P.constants["wide_rows_archs"]:
         for sms in (148, 152, 216):
             with monkeypatch.context() as scope:
+                no_rows64(scope, P)
                 ds.fake_device(scope, P, arch, sms)
                 binds = ds.record_binds(scope, P)
                 for rows, row_pad in WIDE_BINDING_CASES:
@@ -529,7 +609,8 @@ def check_refusals(monkeypatch, P: ds.Package, op: str) -> None:
     """A wide call on an architecture outside ``wide_rows_archs`` (every architecture is in the shipped
     constants, so each one is taken out of them in turn) is refused with ``ValueError`` before anything
     is bound, while a call within the span there binds; an ``out`` whose row stride alone passes the
-    span is refused on sm_100a too."""
+    span is refused on sm_100a too, where a 64-bit row twin would serve the call (a twin takes the row
+    stride as a 32-bit value)."""
     ds.ensure_lead_registry(monkeypatch, P)
     c = P.constants
     outside = [a for a in ds.ARCHES if a not in c["wide_rows_archs"]]
@@ -565,6 +646,77 @@ def check_refusals(monkeypatch, P: ds.Package, op: str) -> None:
         with pytest.raises(ValueError, match="row stride exceeds"):
             P.prepare[op](a, w, table, out=out)
         assert binds == []
+
+
+def check_launch_order(monkeypatch, P: ds.Package, op: str) -> None:
+    """``launch()`` of a call (meta tensors; 524,287 rows and :data:`WIDE_BINDING_CASES` over both row
+    tables on the architectures of ``wide_rows_archs``) with its entries, stream workspaces, queue splits
+    and row-table fills recorded: the stream workspaces (and queue splits) of every launch first, then for
+    each row chunk in order its row table and right after it its launch, so no host work but one launch
+    follows the first device op before the first chunk's kernel (``cake_backend`` module docstring, wide
+    outputs); a call within the span resolves its workspaces, then launches once and writes no table."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    cb = P.cb
+    events: list[tuple[Any, ...]] = []
+    workspace = torch.empty(64, dtype=torch.uint8, device=torch.device("meta"))
+
+    def launch_workspace(kind, *_args):
+        events.append(("workspace", kind))
+        return workspace
+
+    def probed_split(_sched, _index):
+        events.append(("split",))
+
+    def fill(table):
+        events.append(("table", table.start))
+
+    def entry(index):
+        return lambda *_args: events.append(("launch", index))
+
+    for arch, twins in itertools.product(P.constants["wide_rows_archs"], (True, False)):
+        with monkeypatch.context() as scope:
+            if not twins:
+                no_rows64(scope, P)
+            ds.fake_device(scope, P, arch, 148)
+            scope.setattr(cb, "_keeps_workspaces", lambda _index: True)
+            scope.setattr(cb, "_launch_workspace", launch_workspace)
+            scope.setattr(cb, "_probed_queue_split", probed_split)
+            scope.setattr(cb._RowChunkTable, "fill", fill)
+            scope.setattr(
+                cb,
+                "tvm_ffi",
+                types.SimpleNamespace(use_torch_stream=contextlib.nullcontext),
+            )
+            for rows, row_pad in ((LAST_FIT, 0), *WIDE_BINDING_CASES):
+                for lead in (False, True):
+                    launch = meta_call(P, op, rows, 64, lead=lead, row_pad=row_pad)[0]
+                    recorded = dataclasses.replace(
+                        launch,
+                        launches=tuple(
+                            dataclasses.replace(item, entry=entry(index))
+                            for index, item in enumerate(launch.launches)
+                        ),
+                    )
+                    what = (arch, twins, op, rows, row_pad, lead)
+                    events.clear()
+                    assert recorded.launch() is launch.out, what
+                    slots = sum(len(item.workspace_slots) for item in launch.launches)
+                    splits = sum(bool(item.split_slots) for item in launch.launches)
+                    first = len(events) - (2 * len(launch.row_tables) or 1)
+                    assert slots >= len(launch.launches) >= 1, what
+                    assert first == slots + splits, (what, events)
+                    resolved = {e[0] for e in events[:first]}
+                    assert resolved <= {"workspace", "split"}, (what, events)
+                    chunks = launch.plan.get("row_chunks", ())
+                    if chunks:
+                        want = [
+                            event
+                            for index, (start, _rows) in enumerate(chunks)
+                            for event in (("table", start), ("launch", index))
+                        ]
+                    else:
+                        want = [("launch", 0)]
+                    assert events[first:] == want, (what, events)
 
 
 # ---------------------------------------------------------------------------
@@ -614,13 +766,20 @@ def check_forced_chunks(
         )
         with monkeypatch.context() as scope:
             scope.setitem(c, "int32_elems", limit)
+            no_rows64(scope, P)
             chunked = P.prepare[op](
+                a, wc, tc, out=ds.sentinel((rows, FORCED_OUT_COLS), BF16, device)
+            )
+        with monkeypatch.context() as scope:
+            scope.setitem(c, "int32_elems", limit)
+            twin = P.prepare[op](
                 a, wc, tc, out=ds.sentinel((rows, FORCED_OUT_COLS), BF16, device)
             )
         chunks = P.cb.row_chunks(rows, FORCED_OUT_COLS, limit)
         assert one.plan["launches"] == 1 and "row_chunks" not in one.plan, what
         assert chunked.plan["row_chunks"] == chunks and len(chunks) >= 7, what
-        assert one.stages == (form,) and chunked.stages == (form,) * len(chunks), what
+        assert ds.unposted(P, one.stages) == (form,), what
+        assert ds.unposted(P, chunked.stages) == (form,) * len(chunks), what
         if label == "m_indptr":
             first = sum(FORCED_SIZES[:e0])
             assert first >= 3 * chunks[0][1], (what, first, chunks[:3])
@@ -630,6 +789,15 @@ def check_forced_chunks(
         chunked.launch()
         torch.cuda.synchronize(device)
         ds.assert_same_bits(chunked.out, one.out, what)
+        # Where the host binds the 64-bit row twin of the stage, the wide call is one launch of it.
+        if binds_rows64(P, twin):
+            assert twin.plan["launches"] == 1 and "row_chunks" not in twin.plan, what
+            twin.launch()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(twin.out, one.out, f"{what}: {twin.stages[0]}")
+            record[f"{label} twin"] = wide_record(twin)
+        else:
+            assert twin.stages == chunked.stages, (what, twin.stages)
         start = 0 if label == "[E]" else sum(FORCED_SIZES[:e0])
         ds.assert_untouched(one.out[:start], f"{what}: rows before the groups")
         ds.assert_untouched(
@@ -637,6 +805,112 @@ def check_forced_chunks(
         )
         record[label] = wide_record(chunked)
     record_property("bound", record)
+
+
+def limit_layouts(
+    rows: int, chunks: Sequence[tuple[int, int]]
+) -> list[tuple[str, list[int]]]:
+    """The group layouts of :func:`check_chunk_limits` over ``rows`` rows cut into ``chunks``:
+    ``"edges"``, a zero-row group at row 0, then each chunk's rows as one group followed by a zero-row
+    group (a group ends and a zero-row group sits at every chunk start and at the end); ``"straddle"``, a
+    zero-row group, then groups cut one row before and one row after every chunk start (a two-row group
+    across each start), each followed by a zero-row group; ``"tail"``, a zero-row group and one group up to
+    one row past the last chunk's start (one row for one chunk), then a zero-row group, the rows after it
+    in no group."""
+    starts = [start for start, _rows in chunks[1:]]
+    edges = [0]
+    for _start, part in chunks:
+        edges += [part, 0]
+    cuts = {cut for start in starts for cut in (start - 1, start + 1)}
+    marks = [0, *sorted(cut for cut in cuts if 0 < cut < rows), rows]
+    straddle = [0]
+    for lo, hi in itertools.pairwise(marks):
+        straddle += [hi - lo, 0]
+    tail = [0, (starts[-1] if starts else 0) + 1, 0]
+    return [("edges", edges), ("straddle", straddle), ("tail", tail)]
+
+
+def check_chunk_limits(monkeypatch, P: ds.Package, op: str, record_property) -> None:
+    """``int32_elems`` lowered to :data:`LIMIT_ROWS` rows of :data:`FORCED_OUT_COLS` columns: one row below,
+    at and one row above each multiple of :data:`LIMIT_MULTIPLES` of that limit, over each layout of
+    :func:`limit_layouts`, for the ``[E]`` table and for an ``m_indptr`` slice from the third group (its
+    first entry the end of the second), the call gives ``ceil(rows / LIMIT_ROWS)`` launches with the bits
+    of the same call in one launch eager, again on a second launch and from two replays of one CUDA graph
+    that captured it (each into ``out`` refilled with :data:`SENTINEL`), and leaves the rows of no group
+    untouched.  The device's architecture is added to ``wide_rows_archs`` for the test when it is not
+    listed, as in :func:`check_forced_chunks`."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    c = P.constants
+    if arch not in c["wide_rows_archs"]:
+        monkeypatch.setitem(c, "wide_rows_archs", [*c["wide_rows_archs"], arch])
+    limit = LIMIT_ROWS * FORCED_OUT_COLS
+    shape = (FORCED_OUT_COLS,)
+    record = {}
+    for multiple in LIMIT_MULTIPLES:
+        for rows in (multiple * LIMIT_ROWS + d for d in (-1, 0, 1)):
+            chunks = P.cb.row_chunks(rows, FORCED_OUT_COLS, limit)
+            assert len(chunks) == -(-rows // LIMIT_ROWS), (rows, chunks)
+            for name, group_sizes in limit_layouts(rows, chunks):
+                groups = len(group_sizes)
+                a, w = operands(
+                    op,
+                    rows,
+                    groups,
+                    device,
+                    seed=37 + rows,
+                    out_cols=FORCED_OUT_COLS,
+                    reduction=FORCED_REDUCTION,
+                )
+                table = ends(group_sizes, device, first=0)
+                e0 = 2
+                for form, wc, tc, lo in (
+                    ("[E]", w, table[1:], 0),
+                    ("m_indptr", w[e0:], table[e0:], sum(group_sizes[:e0])),
+                ):
+                    what = f"{op} rows={rows} {name} {form}"
+                    one = P.prepare[op](
+                        a, wc, tc, out=ds.sentinel((rows, *shape), BF16, device)
+                    )
+                    with monkeypatch.context() as scope:
+                        scope.setitem(c, "int32_elems", limit)
+                        no_rows64(scope, P)
+                        chunked = P.prepare[op](
+                            a, wc, tc, out=ds.sentinel((rows, *shape), BF16, device)
+                        )
+                    assert one.plan["launches"] == 1, what
+                    assert "row_chunks" not in one.plan, what
+                    if len(chunks) == 1:
+                        assert chunked.plan["launches"] == 1, what
+                        assert "row_chunks" not in chunked.plan, what
+                    else:
+                        assert chunked.plan["row_chunks"] == chunks, what
+                        assert len(chunked.row_tables) == len(chunks), what
+                    one.launch()
+                    chunked.launch()
+                    torch.cuda.synchronize(device)
+                    ds.assert_same_bits(chunked.out, one.out, what)
+                    ds.assert_untouched(one.out[:lo], f"{what}: rows before the groups")
+                    ds.assert_untouched(
+                        one.out[sum(group_sizes) :], f"{what}: rows after the groups"
+                    )
+                    ds.fill_word(chunked.out, ds.SENTINEL[BF16])
+                    chunked.launch()
+                    torch.cuda.synchronize(device)
+                    ds.assert_same_bits(chunked.out, one.out, f"{what}: second launch")
+                    graph = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(graph):
+                        chunked.launch()
+                    for replay in range(2):
+                        ds.fill_word(chunked.out, ds.SENTINEL[BF16])
+                        graph.replay()
+                        torch.cuda.synchronize(device)
+                        ds.assert_same_bits(
+                            chunked.out, one.out, f"{what}: graph replay {replay}"
+                        )
+                    del graph
+                    record[what] = chunked.plan["launches"]
+    record_property("launches", record)
 
 
 def windows(total: int, chunks: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -705,7 +979,7 @@ def check_issue_rows(
     span = int(P.constants["int32_elems"])
     chunks = P.cb.row_chunks(rows, out_cols, span)
     what = f"{op} rows={rows} E={groups} {dist}"
-    if len(chunks) == 1:
+    if len(chunks) == 1 or binds_rows64(P, launch):
         assert launch.plan["launches"] == 1 and "row_chunks" not in launch.plan, what
     else:
         assert launch.plan["row_chunks"] == chunks, (what, launch.plan)
@@ -724,6 +998,7 @@ def check_issue_rows(
         if len(chunks) == 1:
             with monkeypatch.context() as scope:
                 scope.setitem(P.constants, "int32_elems", (rows // 2 + 1) * out_cols)
+                no_rows64(scope, P)
                 forced = P.prepare[op](
                     a, w, table, out=ds.sentinel((rows, out_cols), BF16, device)
                 )
@@ -772,7 +1047,13 @@ def check_slice(P: ds.Package, op: str, record_property) -> None:
     e0, e1 = 1, groups - 1
     lead = P.prepare[op](a, w[e0:e1], table[e0 : e1 + 1], out=out)
     assert all(P.jit.is_lead_route(r) for r in lead.bound_routes), lead.bound_routes
-    chunks = lead.plan["row_chunks"]
+    span = int(P.constants["int32_elems"])
+    # The 32-bit row chunks of the call (one launch of the 64-bit row twin where the host binds it).
+    chunks = P.cb.row_chunks(rows, out.stride(0), span)
+    assert lead.plan.get("row_chunks", chunks) == chunks, lead.plan
+    assert len(chunks) >= 2 and (lead.plan["launches"] == 1) == binds_rows64(P, lead), (
+        lead.plan
+    )
     spans = bounds(group_sizes)
     r0, r1 = spans[e0][0], spans[e1 - 1][1]
     assert r0 > 0 and r1 < rows, (r0, r1)
@@ -792,7 +1073,9 @@ def check_slice(P: ds.Package, op: str, record_property) -> None:
     ds.assert_untouched(buffer[: guard + r0], f"{what}: rows before the slice")
     ds.assert_untouched(buffer[guard + r1 :], f"{what}: rows after the slice")
     ds.assert_untouched(buffer[guard + r0 : guard + r1, OUT_COLS:], f"{what}: padding")
-    check_windows(P, op, a, w, group_sizes, whole.out, whole.plan["row_chunks"], what)
+    check_windows(
+        P, op, a, w, group_sizes, whole.out, P.cb.row_chunks(rows, OUT_COLS, span), what
+    )
     record_property("bound", {"slice": wide_record(lead), "whole": wide_record(whole)})
 
 
@@ -817,7 +1100,7 @@ def check_dynamic_rows(P: ds.Package, op: str, record_property) -> None:
         launch = P.prepare[op](a, w, offs, out=out)
         launch.launch()  # stream workspaces (and the queue probe) before the capture
     torch.cuda.synchronize(device)
-    assert launch.plan["launches"] == 2, launch.plan
+    assert launch.plan["launches"] == (1 if binds_rows64(P, launch) else 2), launch.plan
     loads = P.jit._load_module.cache_info().misses
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
@@ -949,3 +1232,959 @@ def check_repeat(P: ds.Package, op: str, record_property) -> None:
     torch.cuda.synchronize(device)
     ds.assert_same_bits(fresh.out, first, f"{op} fresh preparation")
     record_property("bound", wide_record(launch))
+
+
+# ---------------------------------------------------------------------------
+# 64-bit row twins
+# ---------------------------------------------------------------------------
+
+#: The reductions of :func:`check_rows64_binding`: below, in and above the bands and the reduction
+#: limit of ``main``'s twin, and the issue's.
+RO64_REDUCTIONS = (256, 384, 448, 512, 576, 1024, 2048)
+
+
+#: The architectures whose forward and data-gradient routes serve each 64-bit row twin.
+#: ``rows64_stages`` names ``main_r64`` (of ``main``) on both of its architectures and
+#: ``main_wide_ts22_r64`` for no stage: a wide call that selects ``main_wide_ts22`` keeps its row
+#: chunks.
+RO64_SERVED = {"main_r64": ("sm_100a", "sm_103a"), "main_wide_ts22_r64": ("sm_100a",)}
+
+
+def check_rows64_constants(P: ds.Package) -> None:
+    """The shipped twin constants, and the registry: every forward and data-gradient route and its lead
+    twin serve ``main_r64`` on sm_100a and sm_103a and ``main_wide_ts22_r64`` on sm_100a
+    (:data:`RO64_SERVED`), and no twin on sm_107a; ``rows64_stages`` names ``main_r64`` alone; a
+    twin's program takes its stage's argument plan (the lead twin's, with ``m_begin``)."""
+    c = P.constants
+    assert c["rows64_stages"] == {
+        "sm_100a": {"main": "main_r64"},
+        "sm_103a": {"main": "main_r64"},
+    }
+    assert int(c["rows64_main_max_reduction"]) == 512
+    assert c["rows64_main_bands"] == {
+        "sm_103a": {"fwd": [384, 512], "dgrad": [384, 512]}
+    }
+    jit = P.jit
+    for op in ROW_OPS:
+        for arch in ds.ARCHES:
+            name = jit.select_module(op, arch)
+            for route in (name, jit.lead_route(name)):
+                for stage, twin in (
+                    ("main", "main_r64"),
+                    ("main_wide_ts22", "main_wide_ts22_r64"),
+                ):
+                    served = jit.stage_served(route, twin, arch)
+                    assert served == (arch in RO64_SERVED[twin]), (route, twin, arch)
+                    if not served:
+                        continue
+                    have = jit.PROGRAMS[jit.stage_binding(route, twin, arch)["program"]]
+                    base = jit.PROGRAMS[
+                        jit.stage_binding(route, stage, arch)["program"]
+                    ]
+                    assert have["arg_plan"] == base["arg_plan"], (route, twin, arch)
+                    assert have["ffi_entry"] == base["ffi_entry"], (route, twin, arch)
+
+
+def _rows64_want(
+    P: ds.Package,
+    route: str,
+    op: str,
+    arch: str,
+    stage: str,
+    tile_n: int,
+    reduction: int,
+):
+    """The rule of ``rows64_stages`` / ``rows64_main_bands`` / ``rows64_main_max_reduction`` spelled
+    out: ``(twin, tile_n)`` of a wide call that selects ``stage`` with ``tile_n``, or None."""
+    c = P.constants
+    band = c["rows64_main_bands"].get(arch, {}).get(op)
+    if band is not None and band[0] <= reduction <= band[1]:
+        stage, tile_n = "main", int(c["block_n"])
+    twin = c["rows64_stages"].get(arch, {}).get(stage)
+    if twin is None or not P.jit.stage_served(route, twin, arch):
+        return None
+    if stage == "main" and reduction > int(c["rows64_main_max_reduction"]):
+        return None
+    return twin, tile_n
+
+
+def check_rows64_binding(monkeypatch, P: ds.Package, op: str) -> None:
+    """A wide call (meta tensors; 524,288 rows of 4096 columns and 655,360 rows at a padded pitch, the
+    reductions of :data:`RO64_REDUCTIONS`, both row tables) on every architecture of ``wide_rows_archs``:
+    where the rule (:func:`_rows64_want`) names a twin, one bind of it over the whole call, planned as
+    one launch of the call (``sum_m`` its rows, the grid of its rows, the caller's table, no row table);
+    elsewhere the row chunks of the stage the call selects.  ``rows64_stage`` returns the rule's twin."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    cb = P.cb
+    seen = set()
+    for arch in P.constants["wide_rows_archs"]:
+        for sms in (148, 152):
+            with monkeypatch.context() as scope:
+                ds.fake_device(scope, P, arch, sms)
+                binds = ds.record_binds(scope, P)
+                for reduction in RO64_REDUCTIONS:
+                    n, k, _cols = dims(op, OUT_COLS, reduction)
+                    for rows, row_pad in ((LAST_FIT + 1, 0), (ISSUE_ROWS, 64)):
+                        for lead in (False, True):
+                            binds.clear()
+                            launch, a, w, table, out = meta_call(
+                                P,
+                                op,
+                                rows,
+                                64,
+                                lead=lead,
+                                reduction=reduction,
+                                row_pad=row_pad,
+                            )
+                            name = P.jit.select_module(op, arch)
+                            route = P.jit.lead_route(name) if lead else name
+                            stage, tile_n = cb.select_row_stage(
+                                name,
+                                op,
+                                n,
+                                k,
+                                arch,
+                                P.constants,
+                                sum_m=rows,
+                                num_groups=64,
+                                ldc=out.stride(0),
+                            )
+                            want = _rows64_want(
+                                P, route, op, arch, stage, tile_n, reduction
+                            )
+                            got = cb.rows64_stage(
+                                route, op, n, k, arch, stage, tile_n, P.constants
+                            )
+                            what = (
+                                arch,
+                                sms,
+                                op,
+                                reduction,
+                                rows,
+                                row_pad,
+                                lead,
+                                stage,
+                                want,
+                            )
+                            assert got == want, (what, got)
+                            if want is None:
+                                assert (
+                                    ds.unposted(P, launch.stages)[0] == stage
+                                    and "row_chunks" in launch.plan
+                                ), what
+                                continue
+                            seen.add((arch, want[0]))
+                            plan = cb.plan_fwd_dgrad(
+                                op,
+                                sum_m=rows,
+                                num_groups=64,
+                                n=n,
+                                k=k,
+                                sm_count=sms,
+                                tile_n=want[1],
+                                constants=P.constants,
+                                arch=arch,
+                            )
+                            assert launch.plan == plan and ds.unposted(
+                                P, launch.stages
+                            ) == (want[0],), (what, launch.plan)
+                            assert (
+                                launch.row_tables == () and launch.workspaces == ()
+                            ), what
+                            assert len(binds) == 1, what
+                            bname, bstage, kw = binds[0]
+                            assert bname == route, what
+                            assert ds.unposted(P, (bstage,))[0] == want[0], what
+                            assert (
+                                kw["A"] is a and kw["B"] is w and kw["sum_m"] == rows
+                            ), what
+                            assert (
+                                kw["ldc"] == out.stride(0)
+                                and kw["grid"] == plan["grid"]
+                            ), what
+                            span_shape = (
+                                ((rows - 1) * out.stride(0) + OUT_COLS,)
+                                if row_pad
+                                else (rows, OUT_COLS)
+                            )
+                            assert tuple(kw["C"].shape) == span_shape, what
+                            if lead:
+                                ds.assert_m_begin_view(binds, table, str(what))
+                            else:
+                                assert kw["offs"] is table and "m_begin" not in kw, what
+    want_seen = {
+        (arch, twin)
+        for arch, table in P.constants["rows64_stages"].items()
+        for twin in table.values()
+    }
+    assert want_seen <= seen, sorted(want_seen - seen)
+
+
+#: The forms of :func:`check_rows64_wide`, the reduction each is called at (``main``'s twin serves
+#: reductions of at most 512) and the twin of each.
+RO64_FORMS = {
+    "main": (512, "main_r64"),
+    "main_wide_ts22": (REDUCTION, "main_wide_ts22_r64"),
+}
+
+
+def check_rows64_wide(
+    monkeypatch, P: ds.Package, op: str, form: str, record_property
+) -> None:
+    """Stage ``form`` forced (:func:`cake_moe_device_slice.force_row_form`) at 524,288 rows of 4096
+    columns over 64 skewed groups (an ``[E]`` table) and over its groups from the fifth on (an
+    ``m_indptr`` slice): where the route serves the 64-bit row twin of the stage, its one launch gives
+    the bits of the same call in 32-bit row chunks (:func:`no_rows64`), again on a second launch and
+    from two replays of one CUDA graph that captured it (each into ``out`` refilled with
+    :data:`SENTINEL`), and leaves the rows of no group untouched.  A served twin that
+    ``rows64_stages`` names for no stage (``main_wide_ts22_r64``) is named for its stage within this
+    check only, so its shipped build keeps its bit check."""
+    device, arch = require_wide(P, op)
+    reduction, twin = RO64_FORMS[form]
+    if not ds.force_row_form(monkeypatch, P, op, form, arch):
+        pytest.skip(f"no {form} {op} form on {arch}")
+    name = P.jit.select_module(op, arch)
+    if not P.jit.stage_served(name, twin, arch):
+        pytest.skip(f"no 64-bit row twin of {form} on {arch}")
+    table = P.constants["rows64_stages"].get(arch, {})
+    if table.get(form) != twin:
+        monkeypatch.setitem(P.constants["rows64_stages"], arch, {**table, form: twin})
+    rows, groups, e0 = LAST_FIT + 1, 64, 4
+    _n, _k, cols = dims(op, OUT_COLS, reduction)
+    require_memory(device, rows * (cols * 2 + OUT_COLS * 6) * 1.3 / GIB + 4)
+    group_sizes = sizes(rows, groups, seed=267)
+    table = ends(group_sizes, device, first=0)
+    a, w = operands(
+        op, rows, groups, device, seed=267, out_cols=OUT_COLS, reduction=reduction
+    )
+    record = {}
+    for label, wc, tc, lo in (
+        ("[E]", w, table[1:], 0),
+        ("m_indptr", w[e0:], table[e0:], sum(group_sizes[:e0])),
+    ):
+        what = f"{op} {form} {label}"
+        one = P.prepare[op](a, wc, tc, out=ds.sentinel((rows, OUT_COLS), BF16, device))
+        with monkeypatch.context() as scope:
+            no_rows64(scope, P)
+            chunked = P.prepare[op](
+                a, wc, tc, out=ds.sentinel((rows, OUT_COLS), BF16, device)
+            )
+        assert ds.unposted(P, one.stages) == (twin,) and one.plan["launches"] == 1, (
+            what,
+            one.stages,
+            one.plan,
+        )
+        assert ds.unposted(P, chunked.stages)[0] == form, (what, chunked.stages)
+        assert len(chunked.plan["row_chunks"]) >= 2, (what, chunked.plan)
+        chunked.launch()
+        one.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(one.out, chunked.out, what)
+        ds.assert_untouched(one.out[:lo], f"{what}: rows before the groups")
+        ds.assert_untouched(
+            one.out[sum(group_sizes) :], f"{what}: rows after the groups"
+        )
+        ds.fill_word(one.out, ds.SENTINEL[BF16])
+        one.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(one.out, chunked.out, f"{what}: second launch")
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            one.launch()
+        for replay in range(2):
+            ds.fill_word(one.out, ds.SENTINEL[BF16])
+            graph.replay()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(one.out, chunked.out, f"{what}: graph replay {replay}")
+        del graph
+        record[label] = {"twin": wide_record(one), "chunks": wide_record(chunked)}
+    record_property("bound", record)
+
+
+# ---------------------------------------------------------------------------
+# main_r64 within the span (main_r64_bands)
+# ---------------------------------------------------------------------------
+
+#: The bands of ``main_r64_bands``: per architecture and op, the calls within the span that launch
+#: ``main_r64`` with the 256-column tile in place of the stage they select: reductions (the forward
+#: ``K``, the data-gradient ``N``) from ``min_reduction`` to ``max_reduction``, at least ``min_rows``
+#: rows and at least ``min_rows_per_group`` rows per group (``sum_m // E``), every end included.
+MAIN_R64_BANDS = {
+    "sm_100a": {
+        "fwd": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+        "dgrad": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+    },
+    "sm_103a": {
+        "fwd": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+        "dgrad": [
+            {
+                "min_reduction": 64,
+                "max_reduction": 512,
+                "min_rows": 262144,
+                "min_rows_per_group": 4096,
+            }
+        ],
+    },
+}
+
+#: The bands at their edges: (label, architecture, op, reduction, groups, sum_m, in a band).  Each
+#: end of the reductions and one 64-column k step past the upper one, rows and rows per group at
+#: their bounds and one below, shapes of the timed gap rows, and sm_107a (no band).
+MAIN_R64_EDGES = (
+    ("d100_r384_e64_rpg4096", "sm_100a", "dgrad", 384, 64, 262144, True),
+    ("d100_r384_e65_rpg4032", "sm_100a", "dgrad", 384, 65, 262144, False),
+    ("d100_r384_rows262143", "sm_100a", "dgrad", 384, 8, 262143, False),
+    ("d100_r64_e16", "sm_100a", "dgrad", 64, 16, 262144, True),
+    ("d100_r512_e8", "sm_100a", "dgrad", 512, 8, 524287, True),
+    ("d100_r576_e8", "sm_100a", "dgrad", 576, 8, 524287, False),
+    ("f100_r448_e8", "sm_100a", "fwd", 448, 8, 524287, True),
+    ("f100_r1024_e8", "sm_100a", "fwd", 1024, 8, 524287, False),
+    ("f100_r64_e1_rows1048575", "sm_100a", "fwd", 64, 1, 1048575, True),
+    ("d103_r384_e8", "sm_103a", "dgrad", 384, 8, 524287, True),
+    ("d103_r512_e128_rpg512", "sm_103a", "dgrad", 512, 128, 65536, False),
+    ("d103_r320_e32_rows163808", "sm_103a", "dgrad", 320, 32, 163808, False),
+    ("d103_r576_e8", "sm_103a", "dgrad", 576, 8, 524287, False),
+    ("f103_r448_e8_rows65536", "sm_103a", "fwd", 448, 8, 65536, False),
+    ("f103_r448_e8", "sm_103a", "fwd", 448, 8, 524287, True),
+    ("f103_r512_e64_rpg4096", "sm_103a", "fwd", 512, 64, 262144, True),
+    ("f107_r448_e8", "sm_107a", "fwd", 448, 8, 524287, False),
+    ("d107_r384_e8", "sm_107a", "dgrad", 384, 8, 524287, False),
+)
+
+#: The calls of :func:`check_main_r64_band_binding` (meta tensors): rows, groups, reduction, output
+#: columns and the row padding of ``out``.  In the bands (each end of the reductions, rows and rows per
+#: group at their bounds, 2048 output columns up to the span, a padded ``out`` within the span), one
+#: step below a bound or past the reductions, and wide calls (dense and padded) that the bands leave to
+#: the 64-bit row twins and the row chunks.
+MAIN_R64_BIND_CASES = (
+    (262144, 64, 384, 4096, 0),
+    (262144, 65, 384, 4096, 0),
+    (262143, 8, 384, 4096, 0),
+    (LAST_FIT, 8, 512, 4096, 0),
+    (LAST_FIT, 8, 448, 4096, 0),
+    (LAST_FIT, 8, 576, 4096, 0),
+    (262144, 16, 64, 2048, 0),
+    ((2**31 - 1) // 2048, 8, 448, 2048, 0),
+    (262144, 8, 384, 4096, 64),
+    (LAST_FIT + 1, 8, 384, 4096, 0),
+    (516223, 8, 384, 4096, 64),
+)
+
+
+def main_r64_oracle(arch: str, op: str, red: int, groups: int, sum_m: int) -> bool:
+    """The bands of :data:`MAIN_R64_BANDS` written out."""
+    rows = sum_m // max(groups, 1)
+    return any(
+        band["min_reduction"] <= red <= band["max_reduction"]
+        and sum_m >= band["min_rows"]
+        and rows >= band["min_rows_per_group"]
+        for band in MAIN_R64_BANDS.get(arch, {}).get(op, ())
+    )
+
+
+def no_main_r64_bands(scope, P: ds.Package) -> None:
+    """Under ``scope`` (a monkeypatch context) no call within the span takes ``main_r64`` by a
+    band."""
+    scope.setitem(P.constants, "main_r64_bands", {})
+
+
+def check_main_r64_band_constants(P: ds.Package) -> None:
+    """The shipped bands are :data:`MAIN_R64_BANDS`, named only for the architectures where
+    ``main_r64`` is ``main``'s 64-bit row twin (``rows64_stages``) and every forward and
+    data-gradient route and its lead twin serve it, with ordered reductions of at most
+    ``rows64_main_max_reduction`` and positive row bounds."""
+    c = P.constants
+    assert c["main_r64_bands"] == MAIN_R64_BANDS
+    jit = P.jit
+    for arch, ops in c["main_r64_bands"].items():
+        assert c["rows64_stages"].get(arch, {}).get("main") == "main_r64", arch
+        for op, bands in ops.items():
+            assert op in ROW_OPS, (arch, op)
+            name = jit.select_module(op, arch)
+            for route in (name, jit.lead_route(name)):
+                assert jit.stage_served(route, "main_r64", arch), (route, arch)
+            for band in bands:
+                lo, hi = int(band["min_reduction"]), int(band["max_reduction"])
+                assert 0 < lo <= hi <= int(c["rows64_main_max_reduction"]), (
+                    arch,
+                    op,
+                    band,
+                )
+                assert int(band["min_rows"]) > 0, (arch, op, band)
+                assert int(band["min_rows_per_group"]) > 0, (arch, op, band)
+
+
+def check_main_r64_band_edge(P: ds.Package, case) -> None:
+    """One :data:`MAIN_R64_EDGES` case: ``main_r64_band`` and the oracle agree with the table."""
+    label, arch, op, red, groups, sum_m, want = case
+    n, k, _cols = dims(op, OUT_COLS, red)
+    assert P.cb.main_r64_band(op, n, k, arch, sum_m, groups, P.constants) == want, label
+    assert main_r64_oracle(arch, op, red, groups, sum_m) == want, label
+
+
+def check_main_r64_band_binding(monkeypatch, P: ds.Package, op: str) -> None:
+    """Each :data:`MAIN_R64_BIND_CASES` call (meta tensors, every architecture, both row tables): where
+    the call fits the span and the oracle holds, one bind of ``main_r64`` on the route (its lead twin
+    for an ``m_indptr``) over the whole call, planned with the 256-column tile (``sum_m`` its rows, the
+    grid of its rows, the caller's operands, ``out`` and table, no row table); with the bands cleared the
+    same call binds the stage it selects, never ``main_r64``.  Every other call binds as with the bands
+    cleared.  The bands change a call on sm_100a and sm_103a and none on sm_107a."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    cb, c = P.cb, P.constants
+    block_n = int(c["block_n"])
+    changed = {arch: 0 for arch in ds.ARCHES}
+    for arch in ds.ARCHES:
+        for sms in (148, 152):
+            with monkeypatch.context() as scope:
+                ds.fake_device(scope, P, arch, sms)
+                binds = ds.record_binds(scope, P)
+                for rows, groups, red, out_cols, row_pad in MAIN_R64_BIND_CASES:
+                    n, k, _cols = dims(op, out_cols, red)
+                    for lead in (False, True):
+                        what = (
+                            arch,
+                            sms,
+                            op,
+                            rows,
+                            groups,
+                            red,
+                            out_cols,
+                            row_pad,
+                            lead,
+                        )
+                        binds.clear()
+                        launch, a, w, table, out = meta_call(
+                            P,
+                            op,
+                            rows,
+                            groups,
+                            lead=lead,
+                            out_cols=out_cols,
+                            reduction=red,
+                            row_pad=row_pad,
+                        )
+                        got = list(binds)
+                        with scope.context() as off:
+                            no_main_r64_bands(off, P)
+                            binds.clear()
+                            plain = meta_call(
+                                P,
+                                op,
+                                rows,
+                                groups,
+                                lead=lead,
+                                out_cols=out_cols,
+                                reduction=red,
+                                row_pad=row_pad,
+                            )[0]
+                        fits = not cb.row_chunked(rows, out.stride(0), c)
+                        if fits:
+                            assert "main_r64" not in plain.stages, (what, plain.stages)
+                        if not (fits and main_r64_oracle(arch, op, red, groups, rows)):
+                            assert launch.stages == plain.stages, (what, launch.stages)
+                            assert launch.plan == plain.plan, what
+                            continue
+                        changed[arch] += 1
+                        name = P.jit.select_module(op, arch)
+                        route = P.jit.lead_route(name) if lead else name
+                        plan = cb.plan_fwd_dgrad(
+                            op,
+                            sum_m=rows,
+                            num_groups=groups,
+                            n=n,
+                            k=k,
+                            sm_count=sms,
+                            tile_n=block_n,
+                            constants=c,
+                            arch=arch,
+                        )
+                        assert launch.stages == ("main_r64",), (what, launch.stages)
+                        assert launch.plan == plan, (what, launch.plan)
+                        assert launch.row_tables == () and launch.workspaces == (), what
+                        assert len(got) == 1, (what, len(got))
+                        bname, bstage, kw = got[0]
+                        assert bname == route and bstage == "main_r64", what
+                        assert kw["A"] is a and kw["B"] is w, what
+                        assert kw["sum_m"] == rows and kw["ldc"] == out.stride(0), what
+                        assert kw["grid"] == plan["grid"], what
+                        assert (kw["c0"], kw["c1"]) == (plan["c0"], plan["c1"]), what
+                        span_shape = (
+                            ((rows - 1) * out.stride(0) + out_cols,)
+                            if row_pad
+                            else (rows, out_cols)
+                        )
+                        assert tuple(kw["C"].shape) == span_shape, what
+                        if lead:
+                            ds.assert_m_begin_view(got, table, str(what))
+                        else:
+                            assert kw["offs"] is table and "m_begin" not in kw, what
+    want = {arch: arch in MAIN_R64_BANDS for arch in ds.ARCHES}
+    assert {arch: n > 0 for arch, n in changed.items()} == want, changed
+
+
+#: The calls of :func:`check_main_r64_band_bits`: rows, groups and output columns (skewed groups), and
+#: the reductions (each end of the bands and one inside).
+R64_BAND_BITS_SHAPE = (262144, 8, 2048)
+R64_BAND_BITS_REDUCTIONS = (64, 384, 512)
+
+
+def check_main_r64_band_bits(
+    monkeypatch, P: ds.Package, op: str, record_property
+) -> None:
+    """GPU: a call in a band of the device's architecture (262,144 rows over 8 skewed groups with empty
+    ones, 2048 output columns, the reductions of :data:`R64_BAND_BITS_REDUCTIONS`), over an ``[E]``
+    table and over its groups from the second on (an ``m_indptr`` slice), launches ``main_r64`` once and
+    gives the bits of the same call with the bands cleared (the stage it selects), again on a second
+    launch and from two replays of one CUDA graph that captured it (each into ``out`` refilled with
+    :data:`SENTINEL`), and leaves the rows of no group untouched."""
+    device = ds.require(P, op)
+    arch = ds.arch_of(P, device)
+    if not P.constants["main_r64_bands"].get(arch, {}).get(op):
+        pytest.skip(f"no main_r64 band for {op} on {arch}")
+    rows, groups, out_cols = R64_BAND_BITS_SHAPE
+    e0 = 1
+    group_sizes = sizes(rows, groups, seed=271)
+    table = ends(group_sizes, device, first=0)
+    record = {}
+    for red in R64_BAND_BITS_REDUCTIONS:
+        _n, _k, cols = dims(op, out_cols, red)
+        require_memory(device, rows * (cols * 2 + out_cols * 4) * 1.3 / GIB + 2)
+        a, w = operands(
+            op, rows, groups, device, seed=271 + red, out_cols=out_cols, reduction=red
+        )
+        for label, wc, tc, lo in (
+            ("[E]", w, table[1:], 0),
+            ("m_indptr", w[e0:], table[e0:], sum(group_sizes[:e0])),
+        ):
+            what = f"{op} {arch} N/K {red} {label}"
+            one = P.prepare[op](
+                a, wc, tc, out=ds.sentinel((rows, out_cols), BF16, device)
+            )
+            with monkeypatch.context() as scope:
+                no_main_r64_bands(scope, P)
+                plain = P.prepare[op](
+                    a, wc, tc, out=ds.sentinel((rows, out_cols), BF16, device)
+                )
+            assert one.stages == ("main_r64",) and one.plan["launches"] == 1, (
+                what,
+                one.stages,
+                one.plan,
+            )
+            assert plain.stages[0] != "main_r64" and plain.plan["launches"] == 1, (
+                what,
+                plain.stages,
+            )
+            plain.launch()
+            one.launch()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(one.out, plain.out, what)
+            ds.assert_untouched(one.out[:lo], f"{what}: rows before the groups")
+            ds.assert_untouched(
+                one.out[sum(group_sizes) :], f"{what}: rows after the groups"
+            )
+            ds.fill_word(one.out, ds.SENTINEL[BF16])
+            one.launch()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(one.out, plain.out, f"{what}: second launch")
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                one.launch()
+            for replay in range(2):
+                ds.fill_word(one.out, ds.SENTINEL[BF16])
+                graph.replay()
+                torch.cuda.synchronize(device)
+                ds.assert_same_bits(
+                    one.out, plain.out, f"{what}: graph replay {replay}"
+                )
+            del graph
+            record[f"{red} {label}"] = {
+                "band": wide_record(one),
+                "plain": wide_record(plain),
+            }
+            del one, plain
+        del a, w
+    record_property("bound", record)
+
+
+# ---------------------------------------------------------------------------
+# One claim queue (one_queue_fwd_min_rows)
+# ---------------------------------------------------------------------------
+
+#: The rows of ``one_queue_fwd_min_rows``: per architecture, a forward pass with the
+#: 512-column tile over at least that many rows passes every cluster to claim queue 0
+#: (``c0 = clusters``, ``c1 = 0``) in place of the even split.
+ONE_QUEUE_FWD_MIN_ROWS = {"sm_100a": 262144}
+
+#: (label, architecture, op, rows, tile, one queue): the floor and one row below it, a
+#: long call, the 256-column tile, the data gradient, the architectures without the
+#: rule and no architecture.
+ONE_QUEUE_EDGES = (
+    ("f100_wide_rows262144", "sm_100a", "fwd", 262144, "wide", True),
+    ("f100_wide_rows262143", "sm_100a", "fwd", 262143, "wide", False),
+    ("f100_wide_rows2097024", "sm_100a", "fwd", 2097024, "wide", True),
+    ("f100_main_rows524287", "sm_100a", "fwd", 524287, "main", False),
+    ("d100_wide_rows524287", "sm_100a", "dgrad", 524287, "wide", False),
+    ("f103_wide_rows524287", "sm_103a", "fwd", 524287, "wide", False),
+    ("f107_wide_rows524287", "sm_107a", "fwd", 524287, "wide", False),
+    ("fnone_wide_rows524287", None, "fwd", 524287, "wide", False),
+)
+
+#: The forward calls of :func:`check_one_queue_binding` (meta tensors): rows, groups,
+#: output columns and reduction.  The floor, one row below it and a long call.
+ONE_QUEUE_BIND_CASES = (
+    (262144, 32, 1536, 1536),
+    (262143, 32, 1536, 1536),
+    (524287, 32, 4096, 1024),
+)
+
+#: The call of :func:`check_one_queue_bits`: rows, groups (skewed), output columns and
+#: reduction.
+ONE_QUEUE_BITS_SHAPE = (262144, 32, 1536, 1536)
+
+
+def even_split(clusters: int) -> tuple[int, int]:
+    """``(c0, c1)`` of the even split of ``clusters`` clusters over the two queues."""
+    return clusters // 2, clusters - clusters // 2
+
+
+def one_queue_oracle(arch, op: str, rows: int, tile_n: int, wide_n: int) -> bool:
+    """The rule of :data:`ONE_QUEUE_FWD_MIN_ROWS` written out."""
+    floor = ONE_QUEUE_FWD_MIN_ROWS.get(arch)
+    return op == "fwd" and floor is not None and tile_n == wide_n and rows >= floor
+
+
+def no_one_queue(scope, P: ds.Package) -> None:
+    """Under ``scope`` (a monkeypatch context) every launch passes the even split."""
+    scope.setitem(P.constants, "one_queue_fwd_min_rows", {})
+
+
+def check_one_queue_constants(P: ds.Package) -> None:
+    """The shipped rows are :data:`ONE_QUEUE_FWD_MIN_ROWS`, named only for architectures whose
+    forward pass takes the wide tile (``wide_fwd_archs``) and whose clusters claim from two
+    queues, one per locality domain (``domain_split_archs``), with positive rows."""
+    c = P.constants
+    assert c["one_queue_fwd_min_rows"] == ONE_QUEUE_FWD_MIN_ROWS
+    for arch, floor in c["one_queue_fwd_min_rows"].items():
+        assert arch in c["wide_fwd_archs"], arch
+        assert arch in c["domain_split_archs"], arch
+        assert int(floor) > 0, (arch, floor)
+
+
+def check_one_queue_edge(monkeypatch, P: ds.Package, case) -> None:
+    """One :data:`ONE_QUEUE_EDGES` case: ``one_queue_fwd`` and the oracle agree with the
+    table; at 148 and 152 SMs the plan passes ``c0 = clusters``, ``c1 = 0`` where the rule
+    holds and the even split elsewhere, and every other field of the plan is the field of
+    the plan with the rule cleared."""
+    label, arch, op, rows, tile, want = case
+    cb, c = P.cb, P.constants
+    wide_n = int(c["wide_block_n"])
+    tile_n = wide_n if tile == "wide" else int(c["block_n"])
+    assert cb.one_queue_fwd(op, arch, rows, tile_n, c) == want, label
+    assert one_queue_oracle(arch, op, rows, tile_n, wide_n) == want, label
+    for sms in (148, 152):
+        what = (label, sms)
+        kw = {"sum_m": rows, "num_groups": 32, "n": 4096, "k": 1024, "sm_count": sms}
+        kw.update(tile_n=tile_n, constants=c, arch=arch)
+        plan = cb.plan_fwd_dgrad(op, **kw)
+        with monkeypatch.context() as off:
+            no_one_queue(off, P)
+            even = cb.plan_fwd_dgrad(op, **kw)
+        clusters = int(plan["clusters"])
+        split = (clusters, 0) if want else even_split(clusters)
+        assert (plan["c0"], plan["c1"]) == split, (what, plan)
+        assert (even["c0"], even["c1"]) == even_split(clusters), (what, even)
+        rest = {k: v for k, v in plan.items() if k not in ("c0", "c1")}
+        assert rest == {k: v for k, v in even.items() if k not in ("c0", "c1")}, what
+
+
+def check_one_queue_binding(monkeypatch, P: ds.Package) -> None:
+    """Each :data:`ONE_QUEUE_BIND_CASES` forward call (meta tensors, every architecture,
+    both row tables) binds the stages of the same call with the rule cleared in one launch,
+    whose plan and bind pass ``c0 = clusters``, ``c1 = 0`` where the oracle holds for the
+    plan's tile and the even split elsewhere.  The rule changes a call on sm_100a and none
+    on sm_103a or sm_107a."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    wide_n = int(P.constants["wide_block_n"])
+    changed = {arch: 0 for arch in ds.ARCHES}
+    for arch in ds.ARCHES:
+        with monkeypatch.context() as scope:
+            ds.fake_device(scope, P, arch, 148)
+            binds = ds.record_binds(scope, P)
+            for rows, groups, out_cols, red in ONE_QUEUE_BIND_CASES:
+                for lead in (False, True):
+                    what = (arch, rows, groups, out_cols, red, lead)
+                    kw = {"lead": lead, "out_cols": out_cols, "reduction": red}
+                    binds.clear()
+                    launch = meta_call(P, "fwd", rows, groups, **kw)[0]
+                    got = list(binds)
+                    with scope.context() as off:
+                        no_one_queue(off, P)
+                        plain = meta_call(P, "fwd", rows, groups, **kw)[0]
+                    assert launch.stages == plain.stages, (what, launch.stages)
+                    assert launch.plan["launches"] == plain.plan["launches"] == 1, what
+                    tile_n = int(launch.plan["tile_n"])
+                    one = one_queue_oracle(arch, "fwd", rows, tile_n, wide_n)
+                    clusters = int(launch.plan["clusters"])
+                    split = (clusters, 0) if one else even_split(clusters)
+                    assert (launch.plan["c0"], launch.plan["c1"]) == split, what
+                    plain_split = (plain.plan["c0"], plain.plan["c1"])
+                    assert plain_split == even_split(clusters), what
+                    assert len(got) == 1, (what, len(got))
+                    assert (got[0][2]["c0"], got[0][2]["c1"]) == split, what
+                    changed[arch] += int(one)
+    want = {arch: arch in ONE_QUEUE_FWD_MIN_ROWS for arch in ds.ARCHES}
+    assert {arch: n > 0 for arch, n in changed.items()} == want, changed
+
+
+def check_one_queue_bits(monkeypatch, P: ds.Package, record_property) -> None:
+    """GPU: a forward call with the wide tile at the rows of :data:`ONE_QUEUE_BITS_SHAPE`
+    (at least the device architecture's ``one_queue_fwd_min_rows``), over an ``[E]`` table
+    and an ``m_indptr`` slice from its second group, passes ``c0 = clusters``, ``c1 = 0``
+    and gives the bits of the same call with the rule cleared (the even split), again on a
+    second launch and from two replays of one CUDA graph that captured it (each into
+    ``out`` refilled with :data:`SENTINEL`), and leaves the rows of no group untouched."""
+    device = ds.require(P, "fwd")
+    arch = ds.arch_of(P, device)
+    floor = P.constants["one_queue_fwd_min_rows"].get(arch)
+    if floor is None:
+        pytest.skip(f"every forward launch passes the even split on {arch}")
+    rows, groups, out_cols, red = ONE_QUEUE_BITS_SHAPE
+    rows = max(rows, int(floor))
+    e0 = 1
+    group_sizes = sizes(rows, groups, seed=307)
+    table = ends(group_sizes, device, first=0)
+    _n, _k, cols = dims("fwd", out_cols, red)
+    require_memory(device, rows * (cols * 2 + out_cols * 4) * 1.3 / GIB + 2)
+    kw = {"seed": 307, "out_cols": out_cols, "reduction": red}
+    a, w = operands("fwd", rows, groups, device, **kw)
+    wide_n = int(P.constants["wide_block_n"])
+    shape = (rows, out_cols)
+    end = sum(group_sizes)
+    record = {}
+    for label, wc, tc, lo in (
+        ("[E]", w, table[1:], 0),
+        ("m_indptr", w[e0:], table[e0:], sum(group_sizes[:e0])),
+    ):
+        what = f"fwd {arch} {label}"
+        one = P.prepare["fwd"](a, wc, tc, out=ds.sentinel(shape, BF16, device))
+        with monkeypatch.context() as scope:
+            no_one_queue(scope, P)
+            plain = P.prepare["fwd"](a, wc, tc, out=ds.sentinel(shape, BF16, device))
+        assert one.stages == plain.stages, (what, one.stages, plain.stages)
+        assert int(one.plan["tile_n"]) == wide_n, (what, one.stages)
+        clusters = int(one.plan["clusters"])
+        assert (one.plan["c0"], one.plan["c1"]) == (clusters, 0), (what, one.plan)
+        assert (plain.plan["c0"], plain.plan["c1"]) == even_split(clusters), what
+        plain.launch()
+        one.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(one.out, plain.out, what)
+        ds.assert_untouched(one.out[:lo], f"{what}: rows before the groups")
+        ds.assert_untouched(one.out[end:], f"{what}: rows after the groups")
+        ds.fill_word(one.out, ds.SENTINEL[BF16])
+        one.launch()
+        torch.cuda.synchronize(device)
+        ds.assert_same_bits(one.out, plain.out, f"{what}: second launch")
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            one.launch()
+        for replay in range(2):
+            ds.fill_word(one.out, ds.SENTINEL[BF16])
+            graph.replay()
+            torch.cuda.synchronize(device)
+            ds.assert_same_bits(one.out, plain.out, f"{what}: graph replay {replay}")
+        del graph
+        record[label] = {"one_queue": wide_record(one), "even": wide_record(plain)}
+        del one, plain
+    del a, w
+    record_property("bound", record)
+
+
+# ---------------------------------------------------------------------------
+# Captured one claim queue (one_queue_fwd_capture_min_rows)
+# ---------------------------------------------------------------------------
+
+#: Per architecture, the rule of ``one_queue_fwd_capture``: the least rows per launch,
+#: the least SM-pair gap of a probed split and the largest group weight (``N * K``).
+CAPTURE_ONE_QUEUE = {"sm_103a": (131072, 4, 12582912)}
+
+#: (label, architecture, op, rows, tile, N, K, die-gated): the floor and one row below
+#: it, a long call, the weight bound and a weight above it, the 256-column tile, the
+#: data gradient, the architectures without the rule and no architecture.
+CAPTURE_ONE_QUEUE_EDGES = (
+    ("f103_r131072", "sm_103a", "fwd", 131072, "wide", 4096, 1024, True),
+    ("f103_r131071", "sm_103a", "fwd", 131071, "wide", 4096, 1024, False),
+    ("f103_r655360", "sm_103a", "fwd", 655360, "wide", 4096, 1024, True),
+    ("f103_wmax", "sm_103a", "fwd", 262144, "wide", 6144, 2048, True),
+    ("f103_wover", "sm_103a", "fwd", 262144, "wide", 6144, 2112, False),
+    ("f103_main", "sm_103a", "fwd", 524287, "main", 4096, 1024, False),
+    ("d103_wide", "sm_103a", "dgrad", 524287, "wide", 4096, 1024, False),
+    ("f100_wide", "sm_100a", "fwd", 524287, "wide", 4096, 1024, False),
+    ("f107_wide", "sm_107a", "fwd", 524287, "wide", 4096, 1024, False),
+    ("fnone_wide", None, "fwd", 524287, "wide", 4096, 1024, False),
+)
+
+#: The forward calls of :func:`check_capture_one_queue_binding` (meta tensors): rows,
+#: groups, output columns, reduction and whether the rule holds for every launch on
+#: an architecture that has it.  The floor, one row below it, a call of two row
+#: chunks of 327680 rows and a weight above the bound.
+CAPTURE_ONE_QUEUE_BIND_CASES = (
+    (131072, 32, 4096, 1024, True),
+    (131071, 32, 4096, 1024, False),
+    (655360, 32, 4096, 1024, True),
+    (262144, 32, 7168, 2048, False),
+)
+
+
+def capture_one_queue_oracle(
+    arch,
+    op: str,
+    rows: int,
+    tile_n: int,
+    wide_n: int,
+    n: int,
+    k: int,
+) -> bool:
+    """The rule of :data:`CAPTURE_ONE_QUEUE` written out."""
+    rule = CAPTURE_ONE_QUEUE.get(arch)
+    if op != "fwd" or rule is None or tile_n != wide_n:
+        return False
+    floor, _gap, weight = rule
+    return rows >= floor and n * k <= weight
+
+
+def no_capture_one_queue(scope, P: ds.Package) -> None:
+    """Under ``scope`` (a monkeypatch context) no plan is die-gated."""
+    scope.setitem(P.constants, "one_queue_fwd_capture_min_rows", {})
+
+
+def check_capture_one_queue_constants(P: ds.Package) -> None:
+    """The shipped rule is :data:`CAPTURE_ONE_QUEUE`, named only for architectures whose
+    forward pass takes the wide tile (``wide_fwd_archs``) and whose capture reserve probes
+    its workspaces (``domain_split_archs``), with positive values; the forward is not in
+    ``domain_split_ops``, so no launch is both probed and die-gated."""
+    c = P.constants
+    keys = ("min_rows", "min_pair_gap", "max_weight_elems")
+    tables = [c[f"one_queue_fwd_capture_{key}"] for key in keys]
+    assert all(set(t) == set(CAPTURE_ONE_QUEUE) for t in tables), tables
+    for arch, rule in CAPTURE_ONE_QUEUE.items():
+        assert tuple(int(t[arch]) for t in tables) == rule, (arch, tables)
+        assert arch in c["wide_fwd_archs"], arch
+        assert arch in c["domain_split_archs"], arch
+        assert all(v > 0 for v in rule), (arch, rule)
+    assert "fwd" not in c["domain_split_ops"], c["domain_split_ops"]
+
+
+def check_capture_one_queue_edge(monkeypatch, P: ds.Package, case) -> None:
+    """One :data:`CAPTURE_ONE_QUEUE_EDGES` case: ``one_queue_fwd_capture`` and the oracle
+    agree with the table; at 148 and 152 SMs the plan has ``capture_queue_split ==
+    "die_gated"`` where the rule holds and no such key elsewhere, and is otherwise the plan
+    with the rule cleared (the split an eager launch passes is unchanged)."""
+    label, arch, op, rows, tile, n, k, want = case
+    cb, c = P.cb, P.constants
+    wide_n = int(c["wide_block_n"])
+    tile_n = wide_n if tile == "wide" else int(c["block_n"])
+    got = cb.one_queue_fwd_capture(op, arch, rows, tile_n, n, k, c)
+    assert got == want, label
+    oracle = capture_one_queue_oracle(arch, op, rows, tile_n, wide_n, n, k)
+    assert oracle == want, label
+    for sms in (148, 152):
+        kw = {"sum_m": rows, "num_groups": 32, "n": n, "k": k}
+        kw.update(sm_count=sms, tile_n=tile_n, constants=c, arch=arch)
+        plan = cb.plan_fwd_dgrad(op, **kw)
+        with monkeypatch.context() as off:
+            no_capture_one_queue(off, P)
+            plain = cb.plan_fwd_dgrad(op, **kw)
+        assert "capture_queue_split" not in plain, (label, sms, plain)
+        gated = plan.pop("capture_queue_split", None)
+        expect = "die_gated" if want else None
+        assert gated == expect, (label, sms, gated)
+        assert plan == plain, (label, sms, plan, plain)
+
+
+def _bind_key(bound) -> tuple:
+    """The route, stage, split and grid of one recorded bind (:func:`record_binds`)."""
+    name, stage, kwargs = bound
+    return name, stage, kwargs["c0"], kwargs["c1"], kwargs["grid"]
+
+
+def _gated_call(scope, P: ds.Package, binds, arch, case, lead) -> bool:
+    """One forward call of :func:`check_capture_one_queue_binding`; whether the rule holds
+    for every launch of it."""
+    rows, groups, out_cols, red, _want = case
+    n, k = out_cols, red
+    c = P.constants
+    what = (arch, case, lead)
+    kw = {"lead": lead, "out_cols": out_cols, "reduction": red}
+    binds.clear()
+    launch = meta_call(P, "fwd", rows, groups, **kw)[0]
+    got = [_bind_key(b) for b in binds]
+    binds.clear()
+    with scope.context() as off:
+        no_capture_one_queue(off, P)
+        plain = meta_call(P, "fwd", rows, groups, **kw)[0]
+    want = [_bind_key(b) for b in binds]
+    assert got == want and launch.stages == plain.stages, what
+    assert not any(item.capture_slots for item in plain.launches), what
+    tile_n, wide = int(launch.plan["tile_n"]), int(c["wide_block_n"])
+    chunks = launch.plan.get("row_chunks", ((0, rows),))
+    assert len(chunks) == len(launch.launches) == len(got), what
+    gated = []
+    for item, (_start, r), bound in zip(launch.launches, chunks, got):
+        one = capture_one_queue_oracle(arch, "fwd", r, tile_n, wide, n, k)
+        gated.append(one)
+        if not one:
+            assert item.capture_slots == (), (what, item.capture_slots)
+            continue
+        plan_args = P.jit.PROGRAMS[item.program]["arg_plan"]
+        names = [arg for _kind, arg in plan_args]
+        slots = tuple(names.index(arg) for arg in ("sched", "c0", "c1"))
+        clusters = int(bound[2]) + int(bound[3])
+        gap = CAPTURE_ONE_QUEUE[arch][1]
+        assert item.capture_slots == (*slots, clusters, gap), what
+    key = launch.plan.get("capture_queue_split")
+    assert key == ("die_gated" if all(gated) else None), (what, key)
+    assert "capture_queue_split" not in plain.plan, what
+    return all(gated)
+
+
+def check_capture_one_queue_binding(monkeypatch, P: ds.Package) -> None:
+    """Each :data:`CAPTURE_ONE_QUEUE_BIND_CASES` forward call (meta tensors, every
+    architecture, both row tables) binds the routes, stages, splits and grids of the same call
+    with the rule cleared, in the same launches; each launch keeps the capture slots of the
+    rule (the positions of ``sched``, ``c0`` and ``c1`` among its program's arguments, its
+    clusters and the gap) where the oracle holds for its rows and tile, and none elsewhere,
+    and the plan has ``capture_queue_split`` where every launch has them.  The rule holds
+    for the calls the table names on the architectures of :data:`CAPTURE_ONE_QUEUE` and for
+    none elsewhere."""
+    ds.ensure_lead_registry(monkeypatch, P)
+    for arch in ds.ARCHES:
+        with monkeypatch.context() as scope:
+            ds.fake_device(scope, P, arch, 148)
+            binds = ds.record_binds(scope, P)
+            for case in CAPTURE_ONE_QUEUE_BIND_CASES:
+                want = case[4] and arch in CAPTURE_ONE_QUEUE
+                for lead in (False, True):
+                    got = _gated_call(scope, P, binds, arch, case, lead)
+                    assert got == want, (arch, case, lead, got)

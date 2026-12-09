@@ -38,7 +38,18 @@ On a GPU (every output judged against the naive BF16 tier over the draws):
 * :func:`check_probed_split`: with ``_CAPTURE_PROBED_SPLIT`` a captured probed data gradient passes the
   split probed for its reserved workspace (without it, the even split of the plan); the bits are the
   eager bits either way;
-* :func:`check_other_device`: a capture on a second device takes that device's reserve.
+* :func:`check_other_device`: a capture on a second device takes that device's reserve;
+* :func:`check_die_gate`: on an architecture of ``one_queue_fwd_capture_min_rows``, a forward call
+  that plans ``capture_queue_split == "die_gated"`` passes the plan's split eager (the kernels of the
+  call with the rule cleared, no queue probe), every cluster in queue 0 when captured on a reserved
+  workspace whose probed split differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs
+  (else the plan's split; with ``_CAPTURE_PROBED_SPLIT`` and without), the plan's split in the
+  fallback (no ready workspace) and for another device, and the eager bits of the call with the
+  rule cleared from every replay.
+
+On the CPU, :func:`check_die_gate_arguments` checks the split such a launch passes (the plan's split
+when it keeps its workspaces, else queue 0 alone where its workspace's split differs by at least the
+gap) with stand-ins for the workspaces and their splits.
 """
 
 from __future__ import annotations
@@ -700,3 +711,255 @@ def check_other_device(P: ds.Package, op: str, monkeypatch, record_property) -> 
             _eager_and_replays(case, launch, [graph], name, d)
 
     judge_draws(record_property, draw, seed=case.seed)
+
+
+# ---------------------------------------------------------------------------
+# Captured one claim queue (one_queue_fwd_capture)
+# ---------------------------------------------------------------------------
+
+#: The forward calls of the captured one claim queue: rows (at least the floor of
+#: ``one_queue_fwd_capture_min_rows``), groups (balanced), N and K.
+CAPTURE_ONE_QUEUE_SHAPE = (131072, 32, 4096, 1024)
+
+
+def _gate_rule(P: ds.Package) -> tuple[str, int, int] | None:
+    """``(architecture, rows, gap)`` of the first architecture of
+    ``one_queue_fwd_capture_min_rows``, or None."""
+    c = P.constants
+    for arch, floor in c["one_queue_fwd_capture_min_rows"].items():
+        gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])
+        return arch, int(floor), gap
+    return None
+
+
+def _split_args(P: ds.Package, launch, args) -> tuple[int, int]:
+    """``(c0, c1)`` among the arguments ``args`` of the one launch of ``launch``."""
+    plan_args = P.jit.PROGRAMS[launch.launches[0].program]["arg_plan"]
+    names = [arg for _kind, arg in plan_args]
+    return int(args[names.index("c0")]), int(args[names.index("c1")])
+
+
+def check_die_gate_arguments(P: ds.Package, monkeypatch) -> None:
+    """On the CPU (meta tensors, :func:`cake_moe_device_slice.fake_device` on the first
+    architecture of ``one_queue_fwd_capture_min_rows``): a die-gated forward launch passes the
+    plan's split when it keeps its workspaces (eager on the current device; the probed split of
+    a kept workspace is never read for it), and otherwise every cluster in queue 0 where the
+    split of its scheduler workspace (``_capture_split``) differs by at least the gap, in either
+    order, and the plan's split where it differs by less or where the workspace has none (not
+    reserved: none ready, another device).  The same call one row below the floor and with the
+    rule cleared passes the plan's split in every case."""
+    cb, c = P.cb, P.constants
+    rule = _gate_rule(P)
+    assert rule is not None, c["one_queue_fwd_capture_min_rows"]
+    arch, floor, gap = rule
+    ds.fake_device(monkeypatch, P, arch, 152)
+    state: dict[str, Any] = {"kept": True, "split": None}
+    workspace = object()
+
+    def launch_workspace(kind, device, index, kept, *rest):
+        return workspace if kind == "sched" else (kind, kept)
+
+    def capture_split(sched, index):
+        assert sched is workspace and not state["kept"], (sched, state)
+        return state["split"]
+
+    def probed(*args):
+        raise AssertionError("a kept workspace's probed split")
+
+    def keeps(index):
+        return state["kept"]
+
+    monkeypatch.setattr(cb, "_keeps_workspaces", keeps)
+    monkeypatch.setattr(cb, "_launch_workspace", launch_workspace)
+    monkeypatch.setattr(cb, "_capture_split", capture_split)
+    monkeypatch.setattr(cb, "_probed_queue_split", probed)
+    _rows, groups, n, k = CAPTURE_ONE_QUEUE_SHAPE
+    meta = torch.device("meta")
+
+    def call(rows):
+        x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+        w = torch.empty(groups, n, k, dtype=torch.bfloat16, device=meta)
+        offs = torch.empty(groups, dtype=torch.int32, device=meta)
+        return P.prepare["fwd"](x, w, offs)
+
+    gated, below = call(floor), call(floor - 1)
+    with monkeypatch.context() as off:
+        off.setitem(c, "one_queue_fwd_capture_min_rows", {})
+        plain = call(floor)
+    assert gated.plan.get("capture_queue_split") == "die_gated", gated.plan
+    assert len(gated.launches) == 1 and gated.launches[0].capture_slots
+    for other in (below, plain):
+        assert "capture_queue_split" not in other.plan, other.plan
+    clusters = int(gated.plan["clusters"])
+    even = (int(gated.plan["c0"]), int(gated.plan["c1"]))
+    assert even == (clusters // 2, clusters - clusters // 2), gated.plan
+    one, big = (clusters, 0), 40
+    cases = (  # (kept, split of the workspace, the gated launch's split)
+        (True, (big, big - gap), even),
+        (False, (big, big - gap), one),
+        (False, (big - gap, big), one),
+        (False, (big, big - gap - 1), one),
+        (False, (big, big - gap + 1), even),
+        (False, (big - 2, big - 2), even),
+        (False, None, even),
+    )
+    for kept, split, want in cases:
+        state.update(kept=kept, split=split)
+        what = (kept, split)
+        pairs = ((gated, want), (below, even), (plain, even))
+        for launch, expect in pairs:
+            args = launch._arguments(launch.launches[0])
+            assert _split_args(P, launch, args) == expect, (what, expect)
+    print(f"CAPTURE_ONE_QUEUE_ARGS {P.mode} {arch} gap={gap}")
+
+
+def _recording_split(P: ds.Package, launch, calls):
+    """``launch`` with every program entry wrapped to record ``(c0, c1, sched data
+    pointer)`` of each launch (the argument positions of its program)."""
+
+    def wrap(item):
+        plan_args = P.jit.PROGRAMS[item.program]["arg_plan"]
+        names = [arg for _kind, arg in plan_args]
+        at = [names.index(arg) for arg in ("c0", "c1", "sched")]
+        entry = item.entry
+
+        def recording(*args):
+            c0, c1, sched = (args[i] for i in at)
+            calls.append((int(c0), int(c1), sched.data_ptr()))
+            return entry(*args)
+
+        return dataclasses.replace(item, entry=recording)
+
+    launches = tuple(wrap(item) for item in launch.launches)
+    return dataclasses.replace(launch, launches=launches)
+
+
+def _gate_operands(device: torch.device, rows: int):
+    """``(x, w, offs)`` of :data:`CAPTURE_ONE_QUEUE_SHAPE` with ``rows`` rows on
+    ``device`` (balanced groups, BF16 normal draws scaled by ``1 / sqrt(K)``)."""
+    _rows, groups, n, k = CAPTURE_ONE_QUEUE_SHAPE
+    gen = torch.Generator(device=device).manual_seed(36)
+    scale = k**-0.5
+    x = torch.randn(rows, k, generator=gen, device=device).mul_(scale)
+    w = torch.randn(groups, n, k, generator=gen, device=device).mul_(scale)
+    sizes = [rows // groups + (e < rows % groups) for e in range(groups)]
+    offs = torch.tensor(sizes, dtype=torch.int32, device=device)
+    offs = offs.cumsum(0, dtype=torch.int32)
+    return x.to(torch.bfloat16), w.to(torch.bfloat16), offs
+
+
+def check_die_gate(P: ds.Package, monkeypatch, record_property) -> None:
+    """GPU, on an architecture of ``one_queue_fwd_capture_min_rows``: a forward call of
+    :data:`CAPTURE_ONE_QUEUE_SHAPE` plans ``capture_queue_split == "die_gated"`` with the wide
+    tile and the stages of the call with the rule cleared.  Eager, it passes the plan's split,
+    launches the kernels of the call with the rule cleared (no queue probe) and gives its bits.
+    Captured after ``fill_capture_reserve`` (with ``_CAPTURE_PROBED_SPLIT`` and without), it
+    takes a reserved workspace and passes every cluster to queue 0 where that workspace's
+    probed split differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs, else the
+    plan's split; captured with no ready workspace (the fallback), and launched for another
+    device (with two devices of the architecture), it passes the plan's split.  Every replay
+    gives the eager bits of the call with the rule cleared."""
+    device = ds.require(P, "fwd")
+    arch = ds.arch_of(P, device)
+    c = P.constants
+    floor = c["one_queue_fwd_capture_min_rows"].get(arch)
+    if floor is None:
+        pytest.skip(f"no captured one claim queue on {arch}")
+    require_profiled_kernels(device)
+    gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])
+    rows = max(CAPTURE_ONE_QUEUE_SHAPE[0], int(floor))
+    wide_n = int(c["wide_block_n"])
+    x, w, offs = _gate_operands(device, rows)
+    with monkeypatch.context() as off:
+        off.setitem(c, "one_queue_fwd_capture_min_rows", {})
+        plain = P.prepare["fwd"](x, w, offs)
+    plain.launch()
+    plain_split = (int(plain.plan["c0"]), int(plain.plan["c1"]))
+    notes = []
+
+    def replays(graph, launch, what):
+        for replay in range(REPLAYS):
+            launch.out.fill_(float("nan"))
+            graph.replay()
+            torch.cuda.synchronize()
+            label = f"{what} replay {replay}"
+            ds.assert_same_bits(launch.out, plain.out, label)
+
+    for probe in (True, False):
+        fresh_reserve(monkeypatch, P)
+        monkeypatch.setattr(P.cb, "_CAPTURE_PROBED_SPLIT", probe)
+        one = P.prepare["fwd"](x, w, offs)
+        assert one.plan.get("capture_queue_split") == "die_gated", one.plan
+        assert int(one.plan["tile_n"]) == wide_n, one.stages
+        assert one.stages == plain.stages, (one.stages, plain.stages)
+        clusters = int(one.plan["clusters"])
+        even = (int(one.plan["c0"]), int(one.plan["c1"]))
+        assert even == plain_split, one.plan
+        calls: list[tuple[int, int, int]] = []
+        recording = _recording_split(P, one, calls)
+        for _ in range(2):  # the stream's workspaces first
+            recording.launch()
+        torch.cuda.synchronize()
+        assert calls and all(call[:2] == even for call in calls), calls
+        ds.assert_same_bits(one.out, plain.out, f"eager probe={probe}")
+        s = P.cb.fill_capture_reserve(device)
+        assert s["ready"] >= 1 and s["fallback"] == 0, s
+        eager, ref = kernel_names(one.launch), kernel_names(plain.launch)
+        assert eager == ref, (dict(eager), dict(ref))
+        assert not any("probe" in name for name in eager), dict(eager)
+        recorded = record_workspaces(monkeypatch, P)
+        del calls[:]
+        graph, taken = capture(P, recorded, recording)
+        assert len(calls) == len(taken) == 1, (calls, taken)
+        (c0, c1, ptr), t = calls[0], taken[0]
+        split = P.cb._capture_split(t, device.index)
+        gated = split is not None and abs(split[0] - split[1]) >= gap
+        expect = (clusters, 0) if gated else even
+        assert ptr == t.data_ptr() and (c0, c1) == expect, (c0, c1, split)
+        assert probe or split is None, split
+        assert stats(P, device)["taken"] == 1, stats(P, device)
+        replays(graph, one, f"probe={probe} split={split}")
+        notes.append(f"probe={probe} split={split} passed={(c0, c1)}")
+        del graph
+    # The fallback: an empty reserve (no eager launch since), a workspace set in the graph.
+    fresh_reserve(monkeypatch, P)
+    one = P.prepare["fwd"](x, w, offs)
+    calls = []
+    recorded = record_workspaces(monkeypatch, P)
+    graph, taken = capture(P, recorded, _recording_split(P, one, calls))
+    assert stats(P, device)["fallback"] == 1, stats(P, device)
+    assert [call[:2] for call in calls] == [even], (calls, even)
+    replays(graph, one, "fallback")
+    notes.append(f"fallback passed={calls[0][:2]}")
+    del graph
+    notes.append(_other_device_split(P, x, w, offs, device))
+    line = " | ".join(notes)
+    print(f"CAPTURE_ONE_QUEUE {P.mode} {arch} gap={gap} {line}")
+    record_property("capture_one_queue", notes)
+
+
+def _other_device_split(P: ds.Package, x, w, offs, device) -> str:
+    """A launch for a second device of the architecture of ``device`` (issued with ``device``
+    current) passes the plan's split and gives the bits of a launch on that device; a note."""
+    if torch.cuda.device_count() < 2:
+        return "other_device=none"
+    second = torch.device("cuda", 1 if device.index != 1 else 0)
+    capability = torch.cuda.get_device_capability
+    if capability(second) != capability(device):
+        return "other_device=other_architecture"
+    x2, w2, offs2 = x.to(second), w.to(second), offs.to(second)
+    with torch.cuda.device(second):
+        launch = P.prepare["fwd"](x2, w2, offs2)
+        want = bits(launch.launch()).clone()
+        torch.cuda.synchronize(second)
+    key = launch.plan.get("capture_queue_split")
+    assert key == "die_gated", launch.plan
+    even = (int(launch.plan["c0"]), int(launch.plan["c1"]))
+    calls: list[tuple[int, int, int]] = []
+    launch.out.fill_(float("nan"))
+    with torch.cuda.device(device):
+        _recording_split(P, launch, calls).launch()
+    torch.cuda.synchronize(second)
+    assert [call[:2] for call in calls] == [even], (calls, even)
+    assert torch.equal(bits(launch.out), want), "another device"
+    return f"other_device={second} passed={calls[0][:2]}"

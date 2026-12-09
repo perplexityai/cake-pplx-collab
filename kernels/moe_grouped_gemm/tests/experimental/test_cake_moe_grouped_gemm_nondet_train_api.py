@@ -40,6 +40,7 @@ mode off.  The names of the module, the removed ones included, are covered by
 """
 
 import contextlib
+import dataclasses
 import importlib
 import inspect
 import json
@@ -630,6 +631,152 @@ def test_fixed_order_launches_never_alert(op, plan, programs, monkeypatch):
         launch.launch()
     assert _user_warnings(rec) == []
     assert log == ["launch"] * programs
+
+
+def test_launch_reads_the_order_flag_made_with_it(monkeypatch):
+    """``order_varying`` is computed once, when the launch is made (a copy made with
+    another plan computes its own), and ``launch()`` (also called as ``launch``) runs the
+    bound programs itself: it neither forwards to ``_run`` nor checks the plan again,
+    and launches every time."""
+    calls = []
+    real = cb.CakeMoEGroupedGemmNondetLaunch._plan_varies
+
+    def counted(self):
+        calls.append(1)
+        return real(self)
+
+    monkeypatch.setattr(cb.CakeMoEGroupedGemmNondetLaunch, "_plan_varies", counted)
+    launch, log = _recorded_launch(monkeypatch, plan=ORDERED_SPLIT_TAIL, programs=2)
+    assert calls == [1] and not launch.order_varying
+
+    def forwarded(self, entry=None):
+        raise AssertionError("launch() forwarded to _run")
+
+    monkeypatch.setattr(cb.CakeMoEGroupedGemmNondetLaunch, "_run", forwarded)
+    launch.launch()
+    launch()
+    assert log == ["launch"] * 4 and calls == [1]
+    assert launch.order_varying is False and calls == [1]
+    varying = dataclasses.replace(launch, plan=dict(SPLIT_TAIL))
+    assert calls == [1, 1] and varying.order_varying and not launch.order_varying
+
+
+@pytest.mark.parametrize(
+    "entry",
+    sorted(cb._ALERT_DET_ENTRIES) + ["an_entry_the_alert_table_does_not_list"],
+)
+def test_run_alerts_with_its_entry_before_it_launches(entry, monkeypatch):
+    """``_run(entry)`` of an order-varying launch raises the alert naming ``entry`` (and
+    the deterministic counterpart the alert table lists for it) before anything
+    launches; of a fixed-order launch it launches with no alert, as ``launch()``."""
+    launch, log = _recorded_launch(monkeypatch, plan=SPLIT_TAIL)
+    with (
+        _TorchDeterministic(warn_only=False),
+        pytest.raises(RuntimeError) as info,
+    ):
+        launch._run(entry)
+    assert log == []
+    assert str(info.value).startswith(f"{entry} does not have"), str(info.value)
+    if entry in cb._ALERT_DET_ENTRIES:
+        assert cb._ALERT_DET_ENTRIES[entry] in str(info.value)
+    fixed, fixed_log = _recorded_launch(monkeypatch, plan=ORDERED_SPLIT_TAIL)
+    with (
+        _TorchDeterministic(warn_only=False),
+        warnings.catch_warnings(record=True) as rec,
+    ):
+        warnings.simplefilter("always")
+        assert fixed._run(entry) is fixed.out
+    assert _user_warnings(rec) == [] and fixed_log == ["launch"]
+
+
+def test_zero_fill_follows_the_alert_and_precedes_the_programs(monkeypatch):
+    """A zero-fill launch zeroes ``out`` before its programs run, at every launch; an
+    order-varying zero-fill launch under torch's strict deterministic mode raises the
+    alert first, and neither zeroes ``out`` nor launches."""
+    fixed, log = _recorded_launch(monkeypatch, plan=ORDERED_SPLIT_TAIL)
+    seen = []
+
+    def made(zero_fill, plan=ORDERED_SPLIT_TAIL):
+        """A launch of ``fixed``'s kind into a new ``out`` of ones, whose program records
+        the sum of ``out`` when it runs."""
+        out = torch.ones(3)
+        program = cb._Launch(
+            entry=lambda *args: seen.append(out.sum().item()), arguments=()
+        )
+        return dataclasses.replace(
+            fixed, zero_fill=zero_fill, plan=dict(plan), out=out, launches=(program,)
+        )
+
+    filled = made(True)
+    for _ in range(2):
+        filled.out.fill_(1.0)
+        assert filled.launch() is filled.out
+    assert seen == [0.0, 0.0] and filled.out.tolist() == [0.0, 0.0, 0.0]
+    plain = made(False)
+    plain.launch()
+    assert seen == [0.0, 0.0, 3.0] and plain.out.tolist() == [1.0, 1.0, 1.0]
+    varying = made(True, SPLIT_TAIL)
+    assert varying.order_varying
+    with _TorchDeterministic(warn_only=False), pytest.raises(RuntimeError):
+        varying.launch()
+    assert seen == [0.0, 0.0, 3.0] and varying.out.tolist() == [1.0, 1.0, 1.0]
+    assert log == []
+
+
+def test_arguments_pass_the_device_read_when_the_launch_was_made(monkeypatch):
+    """A launch reads ``out``'s device once, when it is made: each stream workspace of a
+    launch is taken for that device, and the arguments of a launch do not read ``out``."""
+    launch, _ = _recorded_launch(monkeypatch, plan=ORDERED_SPLIT_TAIL)
+    assert launch._out_device == launch.out.device
+    taken = []
+
+    def workspace(kind, device, index, kept, size=0):
+        taken.append((kind, device, index, kept, size))
+        return kind
+
+    monkeypatch.setattr(cb, "_keeps_workspaces", lambda index: True)
+    monkeypatch.setattr(cb, "_launch_workspace", workspace)
+    item = cb._Launch(
+        entry=lambda *args: None,
+        arguments=(None, None, 7),
+        workspace_slots=((0, cb.QUEUE_SCHED, 0), (1, "tail_sums", 9)),
+    )
+    object.__setattr__(launch, "out", None)  # a read of ``out`` now fails
+    assert launch._arguments(item) == [cb.QUEUE_SCHED, "tail_sums", 7]
+    assert [t[1] for t in taken] == [launch._out_device] * 2
+    assert taken[1] == ("tail_sums", launch._out_device, launch.device_index, True, 9)
+
+
+class _NoSize:
+    """A kept workspace stand-in whose size must not be read."""
+
+    def numel(self):
+        raise AssertionError("the size of an unsized kept workspace was read")
+
+
+def test_unsized_kept_workspace_is_returned_without_reading_its_size(monkeypatch):
+    """A launch takes the kept buffer of an unsized workspace kind (``size`` 0) as it is,
+    without reading its size per launch."""
+    monkeypatch.setattr(cb, "_current_raw_stream", lambda index: 4242)
+    kept = _NoSize()
+    monkeypatch.setitem(cb._stream_workspaces, (cb.QUEUE_SCHED, 0, 4242), kept)
+    got = cb._launch_workspace(cb.QUEUE_SCHED, torch.device("cpu"), 0, True, 0)
+    assert got is kept
+
+
+def test_sized_kept_workspace_grows_only_when_too_small(monkeypatch):
+    """A sized workspace kind (``tail_sums``) keeps a buffer at least as large as the launch
+    needs and replaces a smaller one by a new buffer of the needed size."""
+    monkeypatch.setattr(cb, "_current_raw_stream", lambda index: 4242)
+    key = ("tail_sums", 0, 4242)
+    small = torch.empty(4, dtype=torch.float32)
+    monkeypatch.setitem(cb._stream_workspaces, key, small)
+    cpu = torch.device("cpu")
+    assert cb._launch_workspace("tail_sums", cpu, 0, True, 4) is small
+    grown = cb._launch_workspace("tail_sums", cpu, 0, True, 9)
+    assert grown is not small and grown.numel() == 9 and grown.dtype == torch.float32
+    assert cb._stream_workspaces[key] is grown
+    assert cb._launch_workspace("tail_sums", cpu, 0, True, 6) is grown
 
 
 @pytest.mark.parametrize("via", ["package", "facade"])

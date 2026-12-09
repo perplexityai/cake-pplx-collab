@@ -6,10 +6,11 @@ Every listed test misses the tier (``tests/cake/test_helpers/cake_naive.py``) on
 output only and in the max norm only; its L2 error meets the tier.  All of them but one
 are BF16 rounding near ties: the largest error is about half a BF16 ulp of the top binade, and
 the kernel's FP32 sum lands on the other side of a BF16 rounding midpoint a little more
-often than torch's.  The composed BF16 accumulate (``accumulate=True`` into a bf16
-``out``) rounds as the naive tier does, the weight gradient to BF16 and then
-``out0 + dW`` to BF16; its misses are the same near ties: the weight gradient rounds
-to the other BF16 neighbour, and the second rounding carries that into ``out``.
+often than torch's.  The BF16 accumulate (``accumulate=True`` into a bf16 ``out``,
+fused or composed: the same bits) rounds as the naive tier does, the weight gradient
+to BF16 and then ``out0 + dW`` to BF16; its misses are the same near ties: the weight
+gradient rounds to the other BF16 neighbour, and the second rounding carries that into
+``out``.
 
 One gap is of another kind: the GB300 key of
 ``test_wgrad_queue_walk_gives_the_selected_stage_bits[e4_one_empty-out_dtype0]``
@@ -47,7 +48,7 @@ on the cuBLAS version torch loads; the kernel's error does not.  With nvidia-cub
 13.10.0.20 the largest ratio of the three ``test_short_groups_on_two_concurrent_streams``
 keys of GB200 and GB300 is 1.01661484 (with 13.1.1.3, 1.0165153), which their caps cover, and
 these tests miss the tier beyond what this module lists: on GB200 and GB300
-``test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-gate_up]`` and
+``test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-gate_up]`` and
 ``test_repeat_launches_and_naive_tier[wgrad_gate_up_e4_m136064_one_empty_bf16]``, on VR200
 ``test_five_repeats_under_copy_streams[e32_hot_down_wgrad_bf16]``,
 ``[e32_hot_gate_up_wgrad_bf16]`` and ``[e8_edges_down_wgrad_bf16]`` (each above a listed cap).
@@ -152,9 +153,9 @@ KNOWN_GAPS: dict[str, dict[str, Gap]] = {
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main-out_dtype0]": _near_tie({"dW[sampled]": (1.0138, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main_halves-out_dtype0]": _near_tie({"dW[sampled]": (1.0138, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main_halves_queue-out_dtype0]": _near_tie({"dW[sampled]": (1.0138, NEAR_TIE)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0132)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0065)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e8_m131072_balanced-gate_up]": _near_tie({"out[sampled]": (NEAR_TIE, 1.1143)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0132)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0065)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e8_m131072_balanced-gate_up]": _near_tie({"out[sampled]": (NEAR_TIE, 1.1143)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py::test_accumulate_sequences_give_identical_bits[wgrad_acc_down_e32_m131072_balanced_bf16]": _near_tie({"out[spot]": (1.0101, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py::test_accumulate_sequences_give_identical_bits[wgrad_acc_gate_up_e4_m136064_balanced_bf16]": _near_tie({"out[spot]": (1.0280, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py::test_repeat_launches_give_identical_bits[wgrad_down_e4_m112576_balanced_bf16-planned]": _near_tie({"dW[spot]": (1.0082, NEAR_TIE)}),
@@ -222,9 +223,9 @@ KNOWN_GAPS: dict[str, dict[str, Gap]] = {
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main_wave-out_dtype0]": _near_tie({"dW[sampled]": (1.0157, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main_wave_halves-out_dtype0]": _near_tie({"dW[sampled]": (1.0157, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_accumulate_on_two_concurrent_streams[main_wave_halves-out_dtype1]": _near_tie({"out[sampled]": (1.0061, NEAR_TIE)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0077)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0079)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0114)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0077)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0079)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0114)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_short_groups_accumulate_their_own_rows[mixed-main_halves-out_dtype1]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0068)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_short_groups_accumulate_their_own_rows[mixed-main_halves_queue-out_dtype1]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0068)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_short_groups_accumulate_their_own_rows[mixed-main_wave_halves-out_dtype1]": _near_tie({"out[sampled]": (1.0057, NEAR_TIE)}),
@@ -296,9 +297,9 @@ KNOWN_GAPS: dict[str, dict[str, Gap]] = {
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main_wave-out_dtype0]": _near_tie({"dW[sampled]": (1.0157, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main_wave_halves-out_dtype0]": _near_tie({"dW[sampled]": (1.0157, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_accumulate_on_two_concurrent_streams[main_wave_halves-out_dtype1]": _near_tie({"out[sampled]": (1.0061, NEAR_TIE)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0077)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0079)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0114)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0077)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0079)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0114)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_short_groups_accumulate_their_own_rows[mixed-main_halves-out_dtype1]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0068)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_short_groups_accumulate_their_own_rows[mixed-main_halves_queue-out_dtype1]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0068)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_short_groups_accumulate_their_own_rows[mixed-main_wave_halves-out_dtype1]": _near_tie({"out[sampled]": (1.0057, NEAR_TIE)}),
@@ -372,11 +373,11 @@ KNOWN_GAPS: dict[str, dict[str, Gap]] = {
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train.py::test_wgrad_short_groups_never_include_the_next_group[mixed-main_halves_k256t-out_dtype0]": _near_tie({"dW[sampled]": (1.0122, 1.0157)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_accumulate_on_two_concurrent_streams[main_halves-out_dtype1]": _near_tie({"out[sampled]": (1.0055, NEAR_TIE)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_accumulate_on_two_concurrent_streams[main_halves_k256t-out_dtype1]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0075)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_balanced-down]": _near_tie({"out[sampled]": (1.0069, NEAR_TIE)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0081)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m112576_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0060)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0086)}),
-        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_composed_bf16_accumulate_on_the_benchmark_rows[e4_m136064_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0083)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_balanced-down]": _near_tie({"out[sampled]": (1.0069, NEAR_TIE)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0081)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m112576_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0060)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m136064_one_empty-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0086)}),
+        "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_fused_bf16_accumulate_on_the_benchmark_rows[e4_m136064_skewed-down]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0083)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_acc.py::test_short_groups_accumulate_their_own_rows[mixed-main_halves-out_dtype1]": _near_tie({"out[sampled]": (NEAR_TIE, 1.0092)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py::test_accumulate_sequences_give_identical_bits[wgrad_acc_gate_up_e4_m136064_balanced_bf16]": _near_tie({"out[spot]": (1.0124, 1.0815)}),
         "tests/experimental/test_cake_moe_grouped_gemm_nondet_train_determinism.py::test_accumulate_sequences_give_identical_bits[wgrad_acc_gate_up_e4_m136064_one_empty_bf16]": _near_tie({"out[spot]": (NEAR_TIE, 1.0228)}),

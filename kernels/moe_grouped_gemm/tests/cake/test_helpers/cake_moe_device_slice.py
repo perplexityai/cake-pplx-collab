@@ -59,15 +59,16 @@ POS_ZERO = 0
 # others); the GPU checks record the device's own count (``sm_count``).
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 SM_COUNTS = (148, 152, 160, 208, 212, 216)
-# The accumulating weight gradients the registry builds: ``(out dtype, route)``.  No route serves
-# a fused accumulate of a BF16 output (``check_no_bfloat16_accumulate_build``), so that pair is
-# not a case.
+# The accumulating weight gradients the registry builds: ``(out dtype, route)``.  The BF16 routes
+# serve the FP32 routes' accumulate stages (``check_bfloat16_accumulate_builds``), so both dtypes
+# have both routes.
 ACC_CASES = (
     (torch.float32, "fused"),
     (torch.float32, "composed"),
+    (torch.bfloat16, "fused"),
     (torch.bfloat16, "composed"),
 )
-ACC_IDS = ("f32-fused", "f32-composed", "bf16-composed")
+ACC_IDS = ("f32-fused", "f32-composed", "bf16-fused", "bf16-composed")
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +187,24 @@ def require(
 
 def arch_of(P: Package, device: torch.device) -> str:
     return P.cb.SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
+
+
+def posted_of(P: Package) -> dict[str, str]:
+    """The stage each posted wide twin that ``wide_posted_stages`` names (any architecture) is
+    the twin of."""
+    return {
+        twin: stage
+        for table in P.constants["wide_posted_stages"].values()
+        for stage, twin in table.items()
+    }
+
+
+def unposted(P: Package, stages: Sequence[str]) -> tuple[str, ...]:
+    """``stages`` (a launch's) with each posted wide twin named by the stage it is the twin of:
+    the stage the selection rules pick, in whose place the host binds the twin for a long
+    reduction (the twin gives its bits; ``wide_posted_stage``)."""
+    of = posted_of(P)
+    return tuple(of.get(stage, stage) for stage in stages)
 
 
 def fresh_stream_workspaces(monkeypatch, P: Package) -> None:
@@ -648,8 +667,11 @@ def force_row_form(monkeypatch, P: Package, op: str, form: str, arch: str) -> bo
     names a rule of ``op``; its envelope is opened, ``one_launch`` included, so a call in row
     chunks takes it too).  Every other wide form clears ``wide_ts22_regions`` and
     ``wide_ts22_boxes``, and every wide form clears the short-reduction bands of
-    ``wide_main_bands``.  (The registry must also serve the stage: ``cake_jit.stage_served``.)"""
+    ``wide_main_bands``.  Every form clears the bands of ``main_r64_bands``, so a call within
+    the span takes the form itself.  (The registry must also serve the stage:
+    ``cake_jit.stage_served``.)"""
     c = P.constants
+    monkeypatch.setitem(c, "main_r64_bands", {})
     if form == "main":
         monkeypatch.setitem(c, f"wide_{op}_archs", [])
         return True
@@ -716,9 +738,13 @@ def force_wgrad_form(
     (:data:`WGRAD_FORMS`: k tile and main stage; ``k512_queue`` the queue walk standing in for
     ``main_halves``, in a package whose constants have ``queue_walk`` rules) at any rows per
     group, given a ``K`` of :func:`form_k`; ``(tile_k, main stage)``, or None where ``arch``
-    (or the package) has no such form.  The other forms clear the ``queue_walk`` rules."""
+    (or the package) has no such form.  The other forms clear the ``queue_walk`` rules; every form
+    clears ``split_all_archs`` (the split-all launch binds ``main_linef``, no form's stage)."""
     c = P.constants
     tile = 512 if form.startswith("k512") else 256
+    if "split_all_archs" in c:
+        # The split-all launch (wgrad_split_all) binds main_linef in place of main: no form's stage.
+        monkeypatch.setitem(c, "split_all_archs", [])
     stage = form.split("_", 1)[1]
     queue = stage == "queue"
     if queue:
@@ -916,13 +942,20 @@ def wgrad_plan(
 ):
     """``(main stage, plan)`` a weight gradient of ``sum_m`` rows over ``groups`` groups, ``(N, K)``,
     takes on ``arch`` with ``sms`` SMs under the constants as set (the host's choice, before the
-    queue walk)."""
+    queue walk; ``main_linef`` on every SM pair where ``wgrad_split_all`` holds)."""
     cb, c = P.cb, P.constants
-    tile_k = cb.select_wgrad_tile(k, arch, sum_m, groups, c)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum_m, groups, c, n=n, out_dtype=P.dtype_name(out_dtype)
+    )
     name = P.jit.record_name("wgrad", out_dtype=P.dtype_name(out_dtype), tile_k=tile_k)
     stage, _wave = cb.select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=groups, n=n
     )
+    split_all = cb.wgrad_split_all(
+        name, n, k, tile_k, stage, arch, sms, c, sum_m=sum_m, num_groups=groups
+    )
+    if split_all:
+        stage = cb.LINEF_STAGE
     kwargs: dict[str, Any] = dict(
         sum_m=sum_m,
         num_groups=groups,
@@ -932,6 +965,8 @@ def wgrad_plan(
         sm_count=sms,
         reduce_threads=256,
         k256_tail=stage == "main_halves_k256t",
+        split_all=split_all,
+        split_tail=cb.split_all_tail(arch, c) if split_all else None,
         constants=c,
     )
     if P.nondet:
@@ -1567,18 +1602,46 @@ def check_bind_mismatch(monkeypatch, P: Package) -> None:
         cb._bind(name, "main", {"not_an_argument": 1}, arch)
 
 
-def check_no_bfloat16_accumulate_build(P: Package) -> None:
-    """No BF16 weight-gradient route, nor its lead twin, has an accumulate stage on any
-    architecture: a BF16 ``out`` accumulates on the composed route only, so :data:`ACC_CASES` has
-    no fused BF16 case (a registry that adds such a build fails here until the case is added)."""
+def check_bfloat16_accumulate_builds(P: Package) -> None:
+    """Every BF16 weight-gradient route and its lead twin serve exactly the accumulate stages of
+    the FP32 route of the same k tile, on the same architectures, so :data:`ACC_CASES` has a fused
+    BF16 case (a registry that drops or adds such a build fails here until the cases follow).  The
+    non-deterministic package's deterministic copies (``DET_COPY_SUFFIX``, and its tail reduce's
+    ``TAIL_REDUCE_ACC``), which each route serves for the calls of its own output, are left out
+    on both sides."""
     jit, cb = P.jit, P.cb
+    suffix = getattr(cb, "DET_COPY_SUFFIX", None)
+
+    def copy(stage):
+        return suffix is not None and (
+            stage.endswith(suffix) or stage == cb.TAIL_REDUCE_ACC
+        )
+
     for arch in ARCHES:
-        assert not cb.acc_stage_served("bfloat16", arch), arch
+        assert cb.acc_stage_served("bfloat16", arch) == cb.acc_stage_served(
+            "float32", arch
+        ), arch
+    assert any(cb.acc_stage_served("bfloat16", arch) for arch in ARCHES)
     for tile in (256, 512):
-        name = jit.record_name("wgrad", out_dtype="bfloat16", tile_k=tile)
-        for route in (name, jit.lead_route(name)):
-            stages = [item["name"] for item in jit.ROUTES[route]["stages"]]
-            assert not any(s.endswith(cb.ACC_SUFFIX) for s in stages), (route, stages)
+        bf16 = jit.record_name("wgrad", out_dtype="bfloat16", tile_k=tile)
+        f32 = jit.record_name("wgrad", out_dtype="float32", tile_k=tile)
+        for b, f in ((bf16, f32), (jit.lead_route(bf16), jit.lead_route(f32))):
+            for arch in ARCHES:
+                stages = {
+                    item["name"]
+                    for item in jit.ROUTES[b]["stages"]
+                    if item["name"].endswith(cb.ACC_SUFFIX)
+                    and not copy(item["name"])
+                    and jit.stage_served(b, item["name"], arch)
+                }
+                want = {
+                    item["name"]
+                    for item in jit.ROUTES[f]["stages"]
+                    if item["name"].endswith(cb.ACC_SUFFIX)
+                    and not copy(item["name"])
+                    and jit.stage_served(f, item["name"], arch)
+                }
+                assert stages == want, (b, arch, sorted(stages), sorted(want))
 
 
 # ---------------------------------------------------------------------------
@@ -1868,8 +1931,15 @@ def accumulate_route(
     """Constants under which an accumulating weight gradient takes ``route`` with the main stage of
     ``form`` (one of :data:`ACC_FORMS`; the fused route binds that stage's accumulate build) at any
     rows per group, and for ``composed`` accumulate builds that cannot load; skips where the device
-    has no such form or route.  Returns ``(tile_k, main stage, the stage the launch binds)``."""
+    has no such form or route.  Returns ``(tile_k, main stage, the stage the launch binds)``.  A
+    package with ``composed_accumulate_rules`` and ``det_copy_accumulate_rules`` (non-deterministic)
+    runs the case with no such rule, so the fused case binds the fused build on every part (a
+    rule's calls compose: the composed case; or bind the deterministic copies, which the package's
+    accumulate tests cover)."""
     arch = arch_of(P, device)
+    for key in ("composed_accumulate_rules", "det_copy_accumulate_rules"):
+        if key in P.constants:
+            monkeypatch.setitem(P.constants, key, [])
     forced = force_wgrad_form(monkeypatch, P, form, arch)
     if forced is None:
         pytest.skip(f"no {form} weight gradient on {arch}")
@@ -2003,7 +2073,7 @@ def check_two_streams(
         for (e0, e1), out in zip(chunks, outs, strict=True)
     ]
     if form is not None:
-        assert all(s.lead.stages[0] == stage for s in slices), [
+        assert all(unposted(P, s.lead.stages)[0] == stage for s in slices), [
             s.lead.stages for s in slices
         ]
     for s in slices:

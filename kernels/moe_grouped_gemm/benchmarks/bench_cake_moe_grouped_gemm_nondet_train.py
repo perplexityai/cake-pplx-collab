@@ -81,7 +81,8 @@ add), ``mgX`` (``fuse_wgrad_accumulation=True`` / ``accumulate=True`` into the
 fp32 ``main_grad``, with Megatron's ``grad_added_to_main_grad`` placeholder),
 ``mgXn`` (``mgX`` without the attribute: no placeholder), ``mgX_zero``
 (``mgX`` with ``zero_out_wgrad``), ``accX`` (the same into a bf16
-``main_grad``: the composed route, a bf16 ``dW`` and the same-dtype add),
+``main_grad``: the fused bf16 accumulate, the bits of a bf16 ``dW`` and the
+same-dtype add),
 ``det_acc`` (the deterministic package: its fp32 ``dW`` into a temporary, then
 ``main_grad.add_``, the deterministic weight gradient composed with the add; in
 the step and the backward, through a Function running the deterministic
@@ -94,8 +95,9 @@ deterministic autograd wrapper's bf16 ``w.grad``, then the fp32
 ``cake_moe_grouped_gemm_det_train_prepare_wgrad(..., accumulate=True)`` in ``wgrad_acc``).
 The peak memory includes the placeholder gradient and every temporary.  A
 fused arm records ``plan["accumulate"]`` and, where the device serves an
-accumulate build of its dtype, fails unless the row is fused
-(``--allow-composed`` turns that into a note).  The JSON's ``acc_ratios``
+accumulate build of its dtype, fails unless the row is fused or a
+``composed_accumulate_rules`` rule composes it (``--allow-composed`` turns
+that into a note).  The JSON's ``acc_ratios``
 holds ``mgX/mgF``, ``mgX/mgB``, ``mgX/mgO``, ``mgX/det_acc``,
 ``mgX/det_mgB``, ``accX/acc``, ``mgF/mgO``, ``det_mgX/det_acc``,
 ``det_mgX/det_mgB`` and ``mgX/det_mgX``.  The non-Cake baselines of
@@ -313,7 +315,10 @@ def build_rows():
 # data gradient of a model of hidden size 4096 and expert width 1024 (``[rows, 4096]`` outputs), at the
 # typical receive of 327,680 rows and the receive buffer of 655,360 rows (2^31 - 1 elements pass at
 # 524,288 rows: the call launches in two row chunks), 64 and 32 groups, balanced and skewed.
-WIDE_ROWS_OPS = {"fwd": ("down_h4096", 4096, 1024), "dgrad": ("gate_up_h4096", 1024, 4096)}
+WIDE_ROWS_OPS = {
+    "fwd": ("down_h4096", 4096, 1024),
+    "dgrad": ("gate_up_h4096", 1024, 4096),
+}
 WIDE_ROWS_COUNTS = (327_680, 655_360)
 WIDE_ROWS_EXPERTS = (64, 32)
 WIDE_ROWS_DISTS = ("balanced", "skewed")
@@ -712,30 +717,55 @@ def _accumulate_mode(t, main_grad):
     ``main_grad``, from the host rules (nothing is prepared or allocated)."""
     arch = cb.arch_for(main_grad.device)
     c = cb.host_plan_constants()
-    e, _n, k = (int(v) for v in main_grad.shape)
+    e, n, k = (int(v) for v in main_grad.shape)
     sum_m = int(t["x"].shape[0])
-    tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum_m, e, c, n=n, out_dtype=DTYPE_NAMES[main_grad.dtype]
+    )
     name = cb.select_module(
         "wgrad", arch, out_dtype=DTYPE_NAMES[main_grad.dtype], tile_k=tile_k
     )
     stage, _wave = cb.select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
+    aligned = cb._accumulate_aligned(main_grad)
+    # The route of a two-launch split tail (the deterministic copies' tail reduce).
+    tail = name
+    if stage == "main_halves_k256t":
+        tail = cb.select_module(
+            "wgrad",
+            arch,
+            out_dtype=DTYPE_NAMES[main_grad.dtype],
+            tile_k=cb.K256_TAIL_TILE_K,
+        )
     return cb.wgrad_accumulate_mode(
-        name, stage, tile_k, arch, aligned=cb._accumulate_aligned(main_grad)
+        name,
+        stage,
+        tile_k,
+        arch,
+        reduce_name=tail,
+        aligned=aligned,
+        c4=not aligned and cb._accumulate_c4(main_grad),
+        output=DTYPE_NAMES[main_grad.dtype],
+        sm_count=cb.sm_count(main_grad.device),
+        num_groups=e,
+        total_rows=sum_m,
+        n=n,
+        k=k,
     )
 
 
 def _accumulate_note(arm, row, t):
     """The plan note of a fused arm; raises ``AccumulatePlanError`` when the row composes on a
     device whose registry serves an accumulate build of the arm's dtype (also when that build
-    cannot load here, ``"min_cuda"``), unless ``--allow-composed``."""
+    cannot load here, ``"min_cuda"``), unless ``--allow-composed`` or a
+    ``composed_accumulate_rules`` rule names the row (``"rule"``)."""
     main_grad = t["main_grad32" if FUSED_ARMS[arm] == torch.float32 else "main_grad16"]
     mode, reason = _accumulate_mode(t, main_grad)
     servable = cb.acc_stage_served(
         DTYPE_NAMES[main_grad.dtype], cb.arch_for(main_grad.device)
     )
-    if REQUIRE_FUSED and mode != "fused" and servable:
+    if REQUIRE_FUSED and mode != "fused" and servable and reason != "rule":
         raise AccumulatePlanError(
             f"{row['label']} {arm}: plan['accumulate'] is {mode!r} ({reason}), the device serves "
             "the accumulate build"
@@ -899,7 +929,9 @@ _ITERATION_MARK = "cake_bench_iteration"
 
 def _l2_flush_buffer():
     """A byte buffer twice the L2 size of the current device; zeroing it evicts the L2."""
-    l2_bytes = torch.cuda.get_device_properties(torch.cuda.current_device()).L2_cache_size
+    l2_bytes = torch.cuda.get_device_properties(
+        torch.cuda.current_device()
+    ).L2_cache_size
     return torch.empty(
         max(2 * l2_bytes, 1 << 20), dtype=torch.int8, device=torch.cuda.current_device()
     )
@@ -969,14 +1001,12 @@ def bench_gpu_time(
     windows = sorted(
         (e.time_range.start, e.time_range.end)
         for e in events
-        if e.name == _ITERATION_MARK
-        and e.device_type == torch.autograd.DeviceType.CPU
+        if e.name == _ITERATION_MARK and e.device_type == torch.autograd.DeviceType.CPU
     )
     activity = sorted(
         (e.time_range.start, e.time_range.end)
         for e in events
-        if e.device_type == torch.autograd.DeviceType.CUDA
-        and e.name != _ITERATION_MARK
+        if e.device_type == torch.autograd.DeviceType.CUDA and e.name != _ITERATION_MARK
     )
     times = []
     for lo, hi in windows:

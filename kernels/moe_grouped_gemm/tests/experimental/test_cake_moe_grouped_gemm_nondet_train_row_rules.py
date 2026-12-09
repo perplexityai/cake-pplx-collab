@@ -20,10 +20,13 @@ band, and the reduction floor of the wide programs.  On the CPU: the constants, 
 each rule, the one-launch bound of ``main_wide_ts22`` at a row-padded ``out``, a grid of shapes
 on which each rule changes only its own calls, the binding of ``main_wide_ts22`` on the route
 and its lead twin (meta tensors), the stage of each forced wide stage at and below its
-floor, the short-reduction bands that take ``main`` and the sm_100a boxes of
-``main_wide_ts22`` (constants, edges, grid, binding).  On a GPU: ``main_wide_ts22`` gives the
-bits of the stage the call takes without the rule (either rule), and a call in a
-short-reduction band the bits of its wide stage.
+floor, the short-reduction bands that take ``main``, the sm_100a boxes of
+``main_wide_ts22``, the staged main bands that take ``main_stg`` in place of ``main`` and
+the swapped-tail bands that take ``main_sw`` (constants, edges, grid, binding).  On a GPU:
+``main_wide_ts22`` gives the bits of the stage the call takes without the rule (either rule),
+a call in a short-reduction band the bits of its wide stage, a call in a staged main band the
+bits of ``main``, and a call in a swapped-tail band (``main_sw``, in place of ``main`` or
+``main_wide``) the bits of the stage it takes without the bands.
 """
 
 import pytest
@@ -170,3 +173,111 @@ def test_main_band_gives_the_bits_of_the_wide_stage(op):
 @pytest.mark.parametrize("op", rr.ROW_OPS)
 def test_ts22_boxes_give_the_bits_without_the_rule(op):
     rr.check_ts22_box_bits(P, op)
+
+
+# ---------------------------------------------------------------------------
+# Posted wide twins
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_posted_constants_and_registry():
+    rr.check_posted_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_posted_twin_binds_for_a_long_reduction(op, monkeypatch):
+    rr.check_posted_binding(monkeypatch, P, op)
+
+
+@pytest.mark.parametrize("form", rr.POSTED_FORMS[1:])
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_posted_twin_gives_the_bits_of_its_stage(op, form, monkeypatch):
+    rr.check_posted_bits(monkeypatch, P, op, form)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("op", rr.ROW_OPS)
+def test_posted_skip_boxes_keep_the_stage(op, monkeypatch):
+    rr.check_posted_skip(monkeypatch, P, op)
+
+
+# ---------------------------------------------------------------------------
+# Staged main (main_stg)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_staged_main_constants_are_the_measured_bands():
+    rr.check_staged_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize(
+    "case", rr.STAGED_EDGES, ids=[case[0] for case in rr.STAGED_EDGES]
+)
+def test_staged_main_at_its_edges(case):
+    rr.check_staged_edge(P, case)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_staged_main_changes_only_main_in_its_bands(arch):
+    rr.check_staged_grid(P, arch)
+
+
+@pytest.mark.cpu_only
+def test_staged_main_needs_its_stage_served(monkeypatch):
+    rr.check_staged_unserved(monkeypatch, P)
+
+
+@pytest.mark.cpu_only
+def test_staged_main_binds_on_the_route_and_its_lead_twin(monkeypatch):
+    rr.check_staged_binding(monkeypatch, P)
+
+
+@pytest.mark.parametrize("op", ["fwd", "dgrad"])
+def test_staged_main_gives_the_bits_of_main(op):
+    rr.check_staged_bits(P, op)
+
+
+# ---------------------------------------------------------------------------
+# Swapped tails (main_sw)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cpu_only
+def test_swapped_tail_constants_are_the_measured_bands():
+    rr.check_swap_constants(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("case", rr.SWAP_EDGES, ids=[case[0] for case in rr.SWAP_EDGES])
+def test_swapped_tails_at_their_edges(case):
+    rr.check_swap_edge(P, case)
+
+
+@pytest.mark.cpu_only
+def test_swapped_tails_replace_main_and_main_wide():
+    rr.check_swap_bases(P)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("arch", ARCHES)
+def test_swapped_tails_change_only_the_calls_in_their_bands(arch):
+    rr.check_swap_grid(P, arch)
+
+
+@pytest.mark.cpu_only
+def test_swapped_tails_need_their_stage_served(monkeypatch):
+    rr.check_swap_unserved(monkeypatch, P)
+
+
+@pytest.mark.cpu_only
+def test_swapped_tails_bind_on_the_route_and_its_lead_twin(monkeypatch):
+    rr.check_swap_binding(monkeypatch, P)
+
+
+def test_swapped_tails_give_the_bits_of_their_stage():
+    rr.check_swap_bits(P, "dgrad")

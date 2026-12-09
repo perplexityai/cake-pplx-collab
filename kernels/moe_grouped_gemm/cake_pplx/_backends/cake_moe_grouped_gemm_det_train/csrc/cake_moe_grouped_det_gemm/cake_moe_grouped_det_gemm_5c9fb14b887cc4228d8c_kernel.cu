@@ -1126,12 +1126,12 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
 #if CAKE_WGRAD_OUT == 32
-                float _er_f[128];
+                alignas(8) float _er_f[128];
                 int er_rowf = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 int er_outf = (int)e_ue * stride_e + row_n * ldc + col0 + epi_half * 128;
 #else
-                unsigned int _er_packed[128];
-                float _er_load[32];
+                alignas(8) unsigned int _er_packed[128];
+                alignas(8) float _er_load[32];
                 int er_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                 int er_out = (int)e_ue * stride_e + row_n * ldc + col0 + epi_half * 128;
 #endif  // CAKE_WGRAD_OUT
@@ -2512,7 +2512,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                 if (n_steps_eh > 0) {
                     mbarrier_wait(mainloop_done_addr, _phase_mainloop_done);
                     asm volatile("tcgen05.fence::after_thread_sync;");
-                    float _eh_f[128];
+                    alignas(8) float _eh_f[128];
                     int eh_row = taddr + (unsigned int)(cta_rank * 128 + epi_warp * 32 << 16) + (unsigned int)(epi_half * 128);
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
@@ -2564,7 +2564,7 @@ CAKE_PROGRAM_KERNEL(const __grid_constant__ CUtensorMap A, const __grid_constant
                                 "st.global.v8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8};"
                                 :: "l"((void*)(C + eh_out + (0))), "r"(_stv8_32_0), "r"(_stv8_32_1), "r"(_stv8_32_2), "r"(_stv8_32_3), "r"(_stv8_32_4), "r"(_stv8_32_5), "r"(_stv8_32_6), "r"(_stv8_32_7) : "memory");
 #else
-                        unsigned int _eh_p[8];
+                        alignas(8) unsigned int _eh_p[8];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_eh_f[_lp*2 + 0], _eh_f[_lp*2+1 + 0]));

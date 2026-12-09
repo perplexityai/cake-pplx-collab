@@ -102,8 +102,8 @@ def test_bind_refuses_a_wrong_row_table(monkeypatch):
     ds.check_bind_mismatch(monkeypatch, P)
 
 
-def test_no_bfloat16_accumulate_build():
-    ds.check_no_bfloat16_accumulate_build(P)
+def test_bfloat16_accumulate_builds_mirror_float32():
+    ds.check_bfloat16_accumulate_builds(P)
 
 
 @pytest.mark.parametrize("op", ds.OPS)
@@ -115,7 +115,8 @@ def test_host_binds_the_queue_walk_lead_twins(monkeypatch):
     """CPU sweep of the ``queue_walk`` rules: on each rule's architecture and SM counts, under
     constants that select the rule's stage, a slice of the rule's output whose group count is
     an end of the rule's range, with the least ``N`` and ``K`` the rule's ``"n"`` / ``"k"``
-    bounds and the stage take, binds the lead twin of reference 1's queue stage (its
+    bounds and the stage take (rows no group holds bring the operands up to the rule's
+    least ``"rows"`` bound), binds the lead twin of reference 1's queue stage (its
     accumulate stage for ``"accumulate"``) with reference 1's plan (``ds.assert_lead``)
     where the rule's optional bounds hold the slice's shape (``ds.queue_bounds_hold``: the
     rows of the operands, ``N``, ``K``); one group below the range keeps the selected stage.
@@ -144,7 +145,9 @@ def test_host_binds_the_queue_walk_lead_twins(monkeypatch):
                     suffix = cb.ACC_SUFFIX if accumulate else ""
                     for groups in sorted({low - 1, low, high} - {0}):
                         what = (rule, sms, output, groups)
-                        layout = ds.Layout((600,) * (groups + 1), n=n, k=k)
+                        least = (rule.get("rows") or [None])[0] or 0
+                        tail = max(0, least - 600 * (groups + 1))
+                        layout = ds.Layout((600,) * (groups + 1), n=n, k=k, tail=tail)
                         lead, ref1, _ref2, _chunk = ds.meta_calls(
                             P,
                             "wgrad",

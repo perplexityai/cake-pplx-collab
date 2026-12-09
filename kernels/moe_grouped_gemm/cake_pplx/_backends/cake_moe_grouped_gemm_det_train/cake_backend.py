@@ -64,8 +64,9 @@ host-offset call, with no row, leaves as it is.
 Every program launch is one persistent cluster kernel (one CTA pair per SM
 pair); the weight gradient adds one ordered fp32 tail-reduce kernel when the
 tiles of its last partial wave are split over the clusters, and a wide forward
-or data gradient (wide outputs) launches its program once per row chunk after
-2n - 1 small row-table kernels for n chunks.  Nothing in the plan depends on
+or data gradient (wide outputs) launches its program once per row chunk, each
+right after the small row-table kernels of its chunk (one for the first chunk,
+two for each later one: 2n - 1 for n chunks).  Nothing in the plan depends on
 the group sizes: the grid, the k tile, the tail split and the raster follow
 from host-known scalars (tensor shapes, the SM count, the architecture) so a
 prepared launch is CUDA-graph capturable and stays valid for any ``offs``
@@ -85,15 +86,59 @@ rows ``[start, start + rows)`` of the row operand and of ``out``
 (``sum_m = rows``, the grid of ``rows``) with its own row table: the caller's
 table less ``start``, clamped to ``[0, rows]`` (an ``[E]`` table as ``offs``
 of the route; an ``m_indptr`` as ``m_begin`` and the ends of the lead twin).
-``launch()`` writes those tables on the device from the caller's table before
-the chunks launch (one clamp per chunk and a subtraction from the second on,
-into buffers the preparation allocates; no host read), so a prepared chunked
-launch and a CUDA graph that captured it follow new ``offs`` as one launch
-does.  Every output element is the same ordered k-step sum of its row
+``launch()`` writes each chunk's table on the device from the caller's table
+right before that chunk launches (one clamp per chunk and a subtraction from
+the second on, into buffers the preparation allocates; no host read), after it
+has resolved the stream workspaces of every chunk: only the first chunk's
+launch separates its table from its kernel, and the later chunks' tables and
+launches queue while that kernel runs, so an eager chunked call keeps the
+device busy as a CUDA graph that captured it does.  A prepared chunked launch
+and such a graph follow new ``offs`` as one launch does.  Every output element is the same ordered k-step sum of its row
 whichever chunk holds it (a row shift changes no bit: the lead twins, row
 tables above), so the chunks give the bits of one launch of the stage over the
 whole call (the tests force chunks where one launch fits and compare the
 bits).  A call within the span launches and binds as before.
+
+Where the route serves it, a wide call launches the 64-bit row twin of its
+stage once over the whole call instead (:func:`rows64_stage`): the same build
+with 64-bit row offsets into ``out`` (``row * ldc`` in 64 bits), which gives
+the bits of the stage, so the call has no row chunk, no row-table kernel and
+one launch, bound as a call within the span (``sum_m``, its grid, the caller's
+table).  ``rows64_stages`` names the twin of each stage by architecture
+(``main_r64`` of ``main``, which also stages its stores through shared memory
+and writes them in coalesced 16-byte lines, on sm_100a and sm_103a); ``main``'s
+twin serves a reduction (the forward ``K``, the data gradient's ``N``) of at
+most ``rows64_main_max_reduction``.  The routes also serve
+``main_wide_ts22_r64``, the twin of ``main_wide_ts22`` on sm_100a, but
+``rows64_stages`` names it for no stage: a wide call that selects
+``main_wide_ts22`` keeps its row chunks.  A wide call whose reduction lies in
+a band of
+``rows64_main_bands`` for its architecture and op takes ``main`` and its twin
+in place of the stage it selects (both tiles give the same bits).  Every other
+wide call keeps its row chunks, and an ``out`` whose row stride alone passes the
+span is refused as before (a twin takes the row stride as a 32-bit value).
+
+A call within the span launches ``main_r64`` with the 256-column tile, in
+place of the stage it selects, where a band of ``main_r64_bands`` for its
+architecture and op holds it (:func:`main_r64_band`: a range of reductions, at
+least ``min_rows`` rows and at least ``min_rows_per_group`` rows per group) and
+the route serves the stage: the staged stores serve the long row runs of a
+short reduction.  Every element accumulates its k steps in the same order in
+``main_r64``, ``main`` and the wide tiles, so the band changes no output bit.
+
+Posted wide builds.  A forward or data gradient whose reduction (the forward
+``K``, the data gradient's ``N``) is at least ``wide_posted_min_reduction``
+(513: longer than 512) launches, in place of the wide stage it binds (after the
+64-bit row twin above), the posted twin of that stage that
+``wide_posted_stages`` names for the architecture where the route serves it
+(:func:`wide_posted_stage`): the same build whose leader load thread decodes
+each claimed ticket once and posts the item (column tile, group, first row,
+group end) to a shared work ring the other roles read, in place of every role
+decoding the ticket and walking the group table.  The twin gives the bits of
+the stage; it binds and plans as the stage does, in row chunks where the stage
+would.  A reduction of at most 512 keeps the stage, and so does a call that a box
+of ``wide_posted_skip_boxes`` holds (:func:`wide_posted_skip`: on sm_100a, three
+calls where the twin was slower than the stage in CUDA graphs).
 
 Output alignment.  A program stores ``out`` in vectors of up to 32 bytes
 (``st.global.v8.b32``; ``float4`` stores, ``red.global.v4.f32`` and the TMA
@@ -114,8 +159,18 @@ the launch's ``copy_from``), and the launch then copies the scratch into
 forward or data gradient by the rows of its row table only (``_RowCopy``: two
 atomic integer reductions that leave every other element of ``out`` as it is,
 so slices of disjoint rows may still share an ``out``).  The accumulate builds
-need ``ACC_ALIGN`` (accumulate mode).  An ``out`` aligned to the stores of its
-stages binds as before.
+need ``ACC_ALIGN`` (accumulate mode).  An fp32 overwrite on ``main_halves``
+with tail splits whose ``out`` is 16-byte aligned binds instead
+``F32_OFF32_STAGES`` or the queue walk (``_off32_fits``), into ``out`` where
+their stores fit it, else through the scratch.  A forward pass or data gradient
+that launches in one piece into an ``out`` 16-byte but not 32-byte aligned binds
+instead the 16-byte output twin of its stage where the route serves it
+(:func:`y16_stage`: the stage of the stage's name with ``Y16_SUFFIX``), into
+``out``: the twin stores the stage's values to the same addresses, with the
+stage's plan and bits, in vectors that a 16-byte aligned ``out`` takes (a
+32-byte vector only from a 32-byte boundary of ``out``), so it needs ``out``
+``Y16_ALIGN``-byte aligned.  An ``out`` aligned to the stores
+of its stages binds as before.
 
 Program choice.  ``fwd`` and ``dgrad`` launch the 512-column output tile (the
 route's ``main_wide`` stage) when the output columns are a multiple of
@@ -157,8 +212,19 @@ program needs a reduction of at least its head and tail k steps
 (``wide_min_reduction`` of the architecture and stage, ``wide_takes_reduction``); a
 shorter one takes the 256-column tile.  So does a call in a band of
 ``wide_main_bands`` for the architecture and op (:func:`wide_main_band`: a range of
-reductions and, where the band names it, at most ``max_rows_per_group`` rows per
-group), checked before every wide stage.  On the architectures of
+reductions and, where the band names them, at most ``max_rows_per_group`` rows per
+group, the wide stages it replaces and one launch), checked once the wide stage is
+chosen.  A call that takes the 256-column tile launches the posted build with staged
+stores (``main_stg``) in place of ``main`` where a band of ``staged_main_bands`` for
+the architecture and op holds the reduction, the call launches in one piece and the
+route serves that stage (:func:`staged_main`); it gives the bits of ``main``.  Else a
+data gradient launches the swapped-tail build (``main_sw``) in place of ``main`` where a
+band of ``swap_tail_bands`` for the architecture holds its reduction, output width,
+rows per group and, where the band names them, rows, the call launches in one piece and
+the route serves that stage, and in
+place of its wide stage where such a band says so (:func:`swapped_tails`); it gives the
+bits of ``main``.  On the
+architectures of
 ``fwd_lwh_ef_archs`` the forward pass launches the twin of its wide tile that
 releases the last wave of tiles in halves and stores Y with the L2 evict-first
 policy (``main_wide_ef``) when its reduction ``K`` (the columns of x) is at most
@@ -168,10 +234,24 @@ stores Y with that policy (``main_wide_ef`` too) when ``K`` is at least
 ``fwd_evict_first_min_k``, the gate/up projection.  The weight gradient takes the
 512-wide k tile when ``K`` is a multiple of 512, the architecture is listed in
 ``k512_archs`` and the groups average at least the architecture's
-``k512_min_rows_per_group`` rows, else the 256-wide tile.  It launches the
-wave-synchronised build (``main_wave``) from ``wave_sync_min_k`` on the
-architectures ``wave_sync_archs`` lists for its k tile, with the
-architecture's ``wave_sync_mode``; with the 512-wide k tile on the
+``k512_min_rows_per_group`` rows, or a rule of ``k512_tile_rules`` names the
+call (``wgrad_k512_rule``: the device's architecture and SM count, the output
+-- ``"bfloat16"`` / ``"float32"`` overwrite, ``"accumulate"`` for any call with
+``accumulate=True`` -- a range of group counts and the rule's optional bounds on
+``sum_m``, the mean rows per group, ``N`` and ``K``, read as a ``queue_walk``
+rule's, and its optional storage class of ``out``, ``"align"``: ``ACC_ALIGN``
+where the accumulate builds can add into ``out``, ``F32_OUT_ALIGN`` where its
+base and pitches are 16-byte aligned only), else the 256-wide tile; a float32
+output (the overwrite and the FP32
+accumulate) of the small-M class (``wgrad_small_m``, on its ``archs``: fewer
+rows per group than that threshold but at least its ``min_rows_per_group``,
+``K`` a multiple of 512 from ``min_k`` to ``max_k``, ``N`` from ``min_n`` to
+``max_n`` and a group count in ``groups``) takes the 512-wide k tile too.  It
+launches the wave-synchronised build (``main_wave``) from ``wave_sync_min_k`` on
+the architectures ``wave_sync_archs`` lists for its k tile, with the
+architecture's ``wave_sync_mode``, except for a small-M class call on the
+512-wide k tile, or on the 256-wide k tile with at most the rule's
+``k256_max_out_elems`` output elements (``E * N * K``); with the 512-wide k tile on the
 architectures listed in ``k512_release_archs`` it launches the twin of that
 build that releases the accumulator in two halves (``main_halves`` /
 ``main_wave_halves``).  On the architectures of ``k256_tail_archs``
@@ -180,11 +260,28 @@ waves of the 512-wide k tile as 256-column half tiles, with the split tail and
 tail reduce of the 256-wide k tile (``main_halves_k256t``), when ``K`` (the
 columns of ``dW[e]`` and of x) is at most ``k256_tail_max_k`` and the groups
 average at least ``k256_tail_min_rows`` rows (``sum_m // E``), the down
-projection of an MoE layer over few groups.  Every choice falls back to the
-plain stage where the route serves no such stage on the architecture.
+projection of an MoE layer over few groups.  On the architectures of
+``split_all_archs``, on a device of an SM count of ``split_all_sm_counts``
+(212-SM VR200 GPUs), a weight gradient of one group of at least ``split_all_min_rows``
+and at most ``split_all_max_rows`` rows that takes the 256-wide
+k tile and ``main`` with fewer tiles than SM pairs launches on every SM pair
+instead of one pair per tile: every tile is the split tail, cut into the ``tail_splits``
+k-step units that the launch's cost model (``split_all_tail_plan``, the form of
+``tail_plan``) picks for that grid, and the route's whole-line f32 build
+(``main_linef``) runs in place of ``main``, storing each f32 row it writes (a
+unit's partial, an FP32 ``dW`` tile) in 128-byte row segments
+(:func:`wgrad_split_all`, where that model splits the tiles and the route
+serves ``main_linef``).  The ordered tail reduce sums the units, so the bits
+are those of that split, run to run.  Its kernels write C only into an
+``out`` whose base and row pitch are ``ACC_ALIGN``-byte aligned (the bf16
+builds store C in 32-byte vectors): an overwrite into a less aligned ``out``
+is written into a contiguous scratch and copied into ``out`` (``copy_from``),
+an accumulate there takes the composed route; the plan and the bits are the
+same.  Every choice falls back to the plain stage where the route serves no
+such stage on the architecture.
 
 The queue walk.  On sm_100a and sm_103a the 512-wide k tile routes also serve
-``main_halves_queue`` (and, on the fp32 route, ``main_halves_queue_acc``):
+``main_halves_queue`` and its accumulate build ``main_halves_queue_acc``:
 the wave-free A-collector half-release build whose tiles before the split tail
 are claimed from one global counter in tile order, so the tiles in flight are
 consecutive tile indices and tiles that read the same G or X strip run at
@@ -194,7 +291,8 @@ k-step order, so it gives the bits of the stage it stands in for.  Where a
 rule of ``queue_walk`` names the call (``wgrad_queue_walk``: the device's
 architecture and SM count, the selected ``main_halves`` /
 ``main_wave_halves`` stage, the output -- ``"bfloat16"`` / ``"float32"``,
-or ``"accumulate"`` for a fused accumulate -- and a range of group counts;
+or ``"accumulate"`` for a fused FP32 accumulate (a fused BF16 accumulate is
+``"bfloat16"``) -- and a range of group counts;
 where the rule has them, also optional ``[min, max]`` bounds, both ends
 included and a None end leaving that side open, on the rows ``sum_m``
 (``"rows"``), the mean rows per group (``"rows_per_group"``, compared
@@ -203,8 +301,10 @@ exactly as ``min * E <= sum_m <= max * E``) and the ``N`` and ``K`` of
 that value) and the route serves that stage (for a fused accumulate: its
 accumulate build, loadable), the host binds the queue stage in place of the
 selected one, with the selected stage's plan (grid, tail split, raster; the
-queue program takes no wave arguments, so ``plan["wave_mode"]`` goes unused);
-``stages`` names the bound stage.  Every other call keeps its stage.  The
+queue program takes no wave arguments, so ``plan["wave_mode"]`` goes unused),
+except that a rule with a ``"raster_rows"`` key (``QUEUE_RULE_RASTER``) sets
+the tile order of the launch it binds (``plan["raster_rows"]``, 0: k blocks
+fastest, 1: n blocks fastest); ``stages`` names the bound stage.  Every other call keeps its stage.  The
 bounds read host-known values only: ``sum_m`` is every row of ``g`` and
 ``x``, and ``N`` and ``K`` are the columns of ``g`` and of ``x``.  An
 ``m_indptr`` row table (``[E + 1]``) binds the queue stage of the lead route
@@ -225,7 +325,13 @@ of ``domain_split_archs``, a launch of an op in ``domain_split_ops`` (the data
 gradient) whose group weight has at most ``domain_split_max_weight_elems``
 elements (``N * K``: the down projection of an MoE layer) splits the queues by
 the SM pairs nearer each chunk of its own ``sched`` instead
-(``plan["queue_split"] == "probed"``); the forward keeps the even split.  The
+(``plan["queue_split"] == "probed"``); the forward keeps the even split, except
+that a forward pass with the 512-column tile over at least
+``one_queue_fwd_min_rows`` rows of its architecture (sm_100a) passes every cluster
+to queue 0 (``c0 = clusters``, ``c1 = 0``; :func:`one_queue_fwd`): one
+row-block-major walk that the clusters of both domains share, so each X row block
+is read from DRAM once (with the even split the two domains' walks drift apart
+over a long launch and a row block read late by one domain has left L2).  The
 first such launch on a kept workspace enqueues its probe on the stream (five
 rounds of one CTA per SM timing an add-zero atomic on a line of each chunk; an
 SM pair takes the chunk most of its rounds found nearer) and copies the pair
@@ -246,9 +352,10 @@ streams (launches on one stream are ordered, so a buffer is never live in two
 launches at once).  A launch captured into a CUDA graph, or issued for a
 device other than the current one, takes buffers of its own at their rest
 state, set at the launch (a capture records that set with the launch and
-allocates the buffers from the graph's pool) and the even split, except that a
-captured launch takes its scheduler workspace from the capture reserve (below)
-when one is ready.  The static
+allocates the buffers from the graph's pool) and the plan's split (the even split,
+or queue 0 alone where :func:`one_queue_fwd` holds), except that a captured launch
+takes its scheduler workspace from the capture reserve (below) when one is ready,
+and with it the split the reserve gives (below).  The static
 sm_107a forward and data-gradient programs take ``sched``, ``c0`` and ``c1`` and
 ignore them.  The weight gradient's queue-walk programs name their two tile
 counters (the next tile and the clusters retired) ``sched`` too; the host
@@ -284,9 +391,20 @@ own in the graph, as a launch for another device does.  With
 ``_CAPTURE_PROBED_SPLIT`` the reserve also runs the queue probe on each
 workspace it sets, on the architectures of ``domain_split_archs``, and a
 captured launch whose plan has ``queue_split == "probed"`` passes the split
-probed for its reserved workspace; otherwise a captured launch passes the even
-split.  The output bits depend on neither.  ``capture_reserve_stats(device)``
-returns the reserve's counts.
+probed for its reserved workspace.  A captured forward pass whose plan has
+``capture_queue_split == "die_gated"`` (:func:`one_queue_fwd_capture`: the
+512-column tile over at least ``one_queue_fwd_capture_min_rows`` rows of its
+architecture (sm_103a) per launch, a group weight of at most
+``one_queue_fwd_capture_max_weight_elems`` elements) passes every cluster to
+queue 0 (``c0 = clusters``, ``c1 = 0``) where the split probed for its reserved
+workspace differs by at least ``one_queue_fwd_capture_min_pair_gap`` SM pairs:
+two dies of unequal size (80 and 72 SMs of a 152-SM GPU: 40 and 36 pairs),
+where the even split's two walks drift apart and read X from DRAM again, as
+for :func:`one_queue_fwd` (stream workspaces).  Every other captured launch
+passes the plan's split, and so does every eager launch and every launch for
+another device: neither takes a reserved workspace, and an eager launch
+enqueues no probe for this rule.  The output bits depend on none of these
+splits.  ``capture_reserve_stats(device)`` returns the reserve's counts.
 
 Accumulate mode.  ``cake_moe_grouped_gemm_det_train_prepare_wgrad(..., out=out, accumulate=True)``
 (also ``cake_moe_grouped_gemm_det_train_wgrad`` and the autograd wrapper's
@@ -306,13 +424,21 @@ adds the sum into C once; every such build's library can load by the loader's
 static rule (its prebuilt file under ``aot/``, else the JIT shim's toolkit with
 ``nvcc``, JIT not disabled, at its ``build.json`` ``min_cuda``:
 :func:`acc_library_loadable`, nothing built or probed), and C is
-``ACC_ALIGN``-byte aligned (its base, row pitch and expert pitch).  The programs
-write ``out`` in place; no scratch.  ``"composed"``
+``ACC_ALIGN``-byte aligned (its base, row pitch and expert pitch).  An f32 ``out``
+that is not, but whose base is 4-byte and whose row and expert pitch are 16-byte
+aligned (``ACC_C4_ALIGN``), binds the unaligned-C builds instead (the names of
+those builds with ``ACC_C4_SUFFIX``, for the main stage and a split tail's
+reduce, served and loadable): they read C's alignment from the pointer and add
+each element once in smaller pieces, the same bits.  The programs
+write ``out`` in place; no scratch.  A bf16 build adds the bf16 overwrite's
+result: it rounds the fp32 accumulator to bf16, then adds that into C in fp32
+and rounds once more, the bits of the composed route.  ``"composed"``
 (``plan["accumulate_reason"]``, the first that fails in this order:
 ``"tile_k"`` the 256-wide k tile, ``"stage"`` a main stage without an
-accumulate build (every bf16 ``out``), ``"tail"`` a split tail whose route
+accumulate build (``main``, ``main_wave``), ``"tail"`` a split tail whose route
 serves no ``TAIL_REDUCE_ACC``, ``"min_cuda"`` a build that cannot load,
-``"alignment"``; the last two with one ``UserWarning`` per process each): the
+``"alignment"``, an ``out`` neither aligned nor taken by the unaligned-C builds; the
+last two with one ``UserWarning`` per process each): the
 bound programs write the overwrite into a contiguous scratch of ``out.dtype``
 (``E * N * K`` elements) that the preparation allocates and the launch owns, and
 the launch adds it with ``out.add_`` on the same stream.  Both routes give
@@ -381,6 +507,9 @@ DESCRIPTOR_ALIGN = 128  # bytes; CUtensorMap slots of the caller-owned workspace
 # after the full waves of its 512-wide k tile: its split tail is the 256-wide k tile's,
 # summed by the tail-reduce stage of that tile's route.
 K256_TAIL_TILE_K = 256
+# The stage a weight gradient of the 256-wide k tile binds in place of ``main`` where it launches on every SM
+# pair (:func:`wgrad_split_all`): the whole-line f32 build, the bits of ``main`` on the same plan.
+LINEF_STAGE = "main_linef"
 _DTYPE_NAMES = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 # Accumulate mode (module docstring): the stage that adds into C is the overwrite stage's name with this
 # suffix, on the same weight-gradient route.
@@ -392,6 +521,43 @@ TAIL_REDUCE_ACC = TAIL_REDUCE + ACC_SUFFIX
 # The byte alignment of C's base, row pitch and expert pitch the accumulate builds need (the width of
 # their vector accesses of C); a less aligned ``out`` takes the composed route.
 ACC_ALIGN = 32
+# The byte alignment of C's base and pitches of the 16-byte vector stores (the TMA stores of the 512-wide k
+# tile's fp32 builds, the register drains of the 256-wide one's): an fp32 overwrite on ``F32_OFF32_FROM``
+# with tail splits whose ``out`` has it binds ``F32_OFF32_STAGES`` or the queue walk (into ``out`` where
+# their stores fit it; module docstring, output alignment); the pitch of a single expert is never read
+# (``_expert_pitch``).
+F32_OUT_ALIGN = 16
+# The stage whose fp32 builds store an empty group's exact zeros in vectors of 32 bytes on a plan with tail
+# splits (``plan["tail_splits"] > 1``), every other store of C in vectors of 16 bytes.
+F32_OFF32_FROM = "main_halves"
+# Per architecture, the stage an fp32 overwrite binds in place of ``F32_OFF32_FROM`` on a plan with tail splits
+# when ``out`` is 16-byte but not ``ACC_ALIGN``-byte aligned (``_off32_fits``; its plan, the deterministic
+# bits of ``main_halves``); elsewhere the route's queue walk where it serves it, else the scratch.
+F32_OFF32_STAGES = {"sm_100a": "main_wave_halves", "sm_103a": "main_wave_halves"}
+# Per architecture, the most groups a call may have to bind its ``F32_OFF32_STAGES`` stage (an
+# architecture not listed: any count); a call with more groups takes the queue walk.
+# On 152-SM sm_103a (GB300) ``main_wave_halves`` binds a call of at most four groups
+# (``F32_OFF32_MAX_GROUPS``): at N 6144, K 2048, four groups and 131072 skewed rows, with ``out``
+# 16 bytes off (base, or a row pitch of K + 4), it ran 2019.7 against 2078.1 us per call in a CUDA
+# graph (deterministic) and 2074.0 against 2078.5 us (2034.3 against 2056.5 us eager, non-deterministic)
+# against the queue walk; at six groups and 131072 rows the queue walk was faster (1996.4 against 2018.2
+# us in a CUDA graph), so a call with more groups keeps it.
+F32_OFF32_MAX_GROUPS = {"sm_103a": 4}
+# An f32 ``out`` the accumulate builds cannot take (not ``ACC_ALIGN``-byte aligned) binds the unaligned-C
+# build of the accumulate stage where the route serves it: the stage of the accumulate stage's name with
+# this suffix, whose build needs C's base ``ACC_C4_ALIGN[0]``-byte and its row and expert pitch
+# ``ACC_C4_ALIGN[1]``-byte aligned (module docstring, accumulate mode).
+ACC_C4_SUFFIX = "_c4"
+ACC_C4_ALIGN = (4, 16)
+# A forward pass or data gradient launched in one piece into an ``out`` 16-byte but
+# not 32-byte aligned binds the 16-byte output twin of its stage where the route
+# serves it: the stage of the stage's name with this suffix (``y16_stage``), which
+# stores the stage's values to the same addresses with its plan and bits and needs
+# ``out`` ``Y16_ALIGN``-byte aligned: its 32-byte vectors start on 32-byte
+# boundaries of ``out``, its other stores are at most 16 bytes wide (module
+# docstring, output alignment).
+Y16_SUFFIX = "_y16"
+Y16_ALIGN = 16
 # ``plan["accumulate"]`` of a weight gradient: an overwrite, the accumulate builds adding into ``out`` in
 # place, or the overwrite into a scratch and an add (module docstring, accumulate mode).
 ACCUMULATE_MODES = ("off", "fused", "composed")
@@ -852,18 +1018,96 @@ def wgrad_reduce_grid(
     return num_tail * (cluster_m // rows_per_cta)
 
 
+def wgrad_small_m(
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a weight gradient ``dW[e]`` (``N`` x ``K``) over ``sum_m`` rows in ``num_groups`` groups is
+    in the small-M class of ``wgrad_small_m`` (module docstring, program choice): its architecture is one of
+    the rule's ``archs`` (and of ``k512_archs``), ``K`` is a multiple of 512 from ``min_k`` to ``max_k``,
+    ``N`` is from ``min_n`` to ``max_n``, the group count lies in ``groups`` and the groups average at
+    least ``min_rows_per_group`` rows (``min_rows_per_group * E <= sum_m``) but fewer than the
+    architecture's ``k512_min_rows_per_group`` (``sum_m / E``, the rows where the production tile rule
+    keeps the 256-wide k tile); every end is included.  Its float32 output takes the 512-wide k tile
+    (:func:`select_wgrad_tile`); it launches without wave synchronisation where
+    :func:`wgrad_small_m_wave_free` holds (:func:`select_wgrad_stage`)."""
+    c = constants or host_plan_constants()
+    rule = c.get("wgrad_small_m")
+    if not rule or arch not in rule["archs"] or arch not in c["k512_archs"]:
+        return False
+    e = int(num_groups)
+    low, high = (int(v) for v in rule["groups"])
+    return (
+        1 <= e
+        and low <= e <= high
+        and k % 512 == 0
+        and int(rule["min_k"]) <= k <= int(rule["max_k"])
+        and int(rule["min_n"]) <= n <= int(rule["max_n"])
+        and int(rule["min_rows_per_group"]) * e <= sum_m
+        and sum_m / e < int(c["k512_min_rows_per_group"][arch])
+    )
+
+
+def wgrad_small_m_wave_free(
+    n: int,
+    k: int,
+    tile_k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a weight gradient of the small-M class (:func:`wgrad_small_m`) on the k tile ``tile_k``
+    launches without wave synchronisation: on the 512-wide k tile (its float32 output) always, on the
+    256-wide k tile (its bfloat16 output) when ``dW`` has at most the rule's ``k256_max_out_elems``
+    elements (``num_groups * n * k``)."""
+    c = constants or host_plan_constants()
+    if not wgrad_small_m(n, k, arch, sum_m, num_groups, c):
+        return False
+    if tile_k == 512:
+        return True
+    return int(num_groups) * n * k <= int(c["wgrad_small_m"]["k256_max_out_elems"])
+
+
 def select_wgrad_tile(
     k: int,
     arch: str,
     sum_m: int,
     num_groups: int,
     constants: Optional[dict[str, Any]] = None,
+    *,
+    n: int,
+    out_dtype: str,
+    output: str | None = None,
+    sm_count: int | None = None,
+    align: int | None = None,
 ) -> int:
-    """The production k-tile rule for a weight gradient of shape ``(sum_m, num_groups, k)``:
-    the row threshold is the architecture's ``k512_min_rows_per_group``."""
+    """The production k-tile rule for a weight gradient ``dW[e]`` (``n`` x ``k``) of shape
+    ``(sum_m, num_groups, k)`` into an output of ``out_dtype`` (``"bfloat16"`` / ``"float32"``; the FP32
+    accumulate plans as the float32 overwrite): the row threshold is the architecture's
+    ``k512_min_rows_per_group``; a float32 output of the small-M class (:func:`wgrad_small_m`) takes the
+    512-wide k tile below it, and so does a call a ``k512_tile_rules`` rule names
+    (:func:`wgrad_k512_rule`; it needs ``output`` and ``sm_count``, and a rule with a storage class
+    ``align``, which the preparation passes), where ``K`` is a multiple of 512 and the architecture is in
+    ``k512_archs``."""
+    if out_dtype not in ("bfloat16", "float32"):
+        raise ValueError(
+            f"select_wgrad_tile: out_dtype must be 'bfloat16' or 'float32', got {out_dtype!r}"
+        )
     c = constants or host_plan_constants()
+    if out_dtype == "float32" and wgrad_small_m(n, k, arch, sum_m, num_groups, c):
+        return 512
     k512_archs = tuple(c["k512_archs"])
     min_rows = c["k512_min_rows_per_group"]
+    rule = wgrad_k512_rule(
+        arch, sm_count, num_groups, output, c, total_rows=sum_m, n=n, k=k, align=align
+    )
+    if k % 512 == 0 and arch in k512_archs and rule is not None:
+        return 512
     return wgrad_tile_k(
         k,
         arch,
@@ -887,9 +1131,14 @@ def plan_fwd_dgrad(
 ) -> dict[str, Any]:
     """Launch plan of ``fwd`` / ``dgrad``: one persistent launch over output tiles ``tile_n``
     columns wide (``block_n`` by default).  ``c0`` / ``c1`` are the even split of the
-    clusters over the claim queues; ``queue_split`` is ``"probed"`` where a launch of
+    clusters over the claim queues, or all of them in queue 0 where :func:`one_queue_fwd` holds
+    the launch; ``queue_split`` is ``"probed"`` where a launch of
     ``op`` on ``arch`` passes the probed split of its scheduler workspace instead
-    (module docstring), else ``"even"``."""
+    (module docstring), else ``"even"``.  Where :func:`one_queue_fwd_capture` holds the
+    launch, the plan has ``capture_queue_split == "die_gated"`` (captured on a reserved
+    workspace whose probed split differs by at least ``one_queue_fwd_capture_min_pair_gap``
+    SM pairs, it passes every cluster to queue 0; module docstring, capture reserve);
+    no other plan has that key."""
     c = constants or host_plan_constants()
     cols = n if op == "fwd" else k
     tile_n = int(c["block_n"]) if tile_n is None else int(tile_n)
@@ -904,20 +1153,82 @@ def plan_fwd_dgrad(
     grid_x = persistent_grid(sm_count, tiles, cta_group=cta_group)
     clusters = grid_x // cta_group
     c0 = clusters // 2
+    c1 = clusters - c0
     probed = (
         op in c["domain_split_ops"]
         and arch in c["domain_split_archs"]
         and n * k <= int(c["domain_split_max_weight_elems"])
     )
-    return dict(
+    if one_queue_fwd(op, arch, sum_m, tile_n, c):
+        # A long forward pass with the wide tile: one claim queue for every cluster (module
+        # docstring, stream workspaces); the output bits are the even split's.
+        c0, c1 = clusters, 0
+    plan = dict(
         grid=[grid_x, 1, 1],
         clusters=clusters,
         c0=c0,
-        c1=clusters - c0,
+        c1=c1,
         queue_split="probed" if probed else "even",
         launches=1,
         tile_n=tile_n,
         tile_k=None,
+    )
+    if one_queue_fwd_capture(op, arch, sum_m, tile_n, n, k, c):
+        # A long captured forward pass with the wide tile: one claim queue on a GPU
+        # whose dies differ in size (module docstring, capture reserve).
+        plan["capture_queue_split"] = "die_gated"
+    return plan
+
+
+def one_queue_fwd(
+    op: str,
+    arch: str | None,
+    sum_m: int,
+    tile_n: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a launch of ``op`` on ``arch`` over ``sum_m`` rows with the ``tile_n``-column tile
+    passes every cluster to claim queue 0 (``c0 = clusters``, ``c1 = 0``; module docstring, stream
+    workspaces): a forward pass (``op == "fwd"``) with the 512-column tile (``wide_block_n``) over
+    at least ``one_queue_fwd_min_rows[arch]`` rows.  The split only orders the claims, so the
+    output bits do not depend on it."""
+    c = constants or host_plan_constants()
+    floor = c["one_queue_fwd_min_rows"].get(arch) if arch is not None else None
+    return (
+        op == "fwd"
+        and floor is not None
+        and int(tile_n) == int(c["wide_block_n"])
+        and int(sum_m) >= int(floor)
+    )
+
+
+def one_queue_fwd_capture(
+    op: str,
+    arch: str | None,
+    sum_m: int,
+    tile_n: int,
+    n: int,
+    k: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a launch of ``op`` on ``arch`` over ``sum_m`` rows with the ``tile_n``-column tile and
+    group weights ``[N, K]`` plans ``capture_queue_split == "die_gated"``: a forward pass (``op ==
+    "fwd"``) with the 512-column tile (``wide_block_n``) over at least
+    ``one_queue_fwd_capture_min_rows[arch]`` rows whose weight has at most
+    ``one_queue_fwd_capture_max_weight_elems[arch]`` elements (``N * K``).  Captured into a CUDA graph
+    on a reserved scheduler workspace whose probed split differs by at least
+    ``one_queue_fwd_capture_min_pair_gap[arch]`` SM pairs, such a launch passes every cluster to claim
+    queue 0 (``c0 = clusters``, ``c1 = 0``; module docstring, capture reserve); every other launch of
+    it passes the plan's split.  The split only orders the claims, so the output bits do not depend
+    on it."""
+    c = constants or host_plan_constants()
+    floor = c["one_queue_fwd_capture_min_rows"].get(arch) if arch else None
+    return (
+        op == "fwd"
+        and floor is not None
+        and int(tile_n) == int(c["wide_block_n"])
+        and int(sum_m) >= int(floor)
+        and n * k <= int(c["one_queue_fwd_capture_max_weight_elems"][arch])
     )
 
 
@@ -957,9 +1268,17 @@ def plan_wgrad(
     sm_count: int,
     reduce_threads: int,
     k256_tail: bool = False,
+    split_all: bool = False,
+    split_tail: dict[str, Any] | None = None,
     constants: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Launch plan of ``wgrad`` for the selected ``tile_k``.
+
+    ``split_all`` (:func:`wgrad_split_all`) plans the launch on every SM pair:
+    the grid is not capped by the tile count, so a call with fewer tiles than
+    pairs has every tile in its tail, split as the cost model picks on that
+    grid.  ``split_tail`` is the cost model of that split in place of the
+    constants' (the split-all launch's, :func:`split_all_tail`).
 
     ``reduce_threads`` is the thread count of the tail-reduce program (its
     launch block); it sizes the reduce grid.  ``k256_tail`` plans the 512-wide
@@ -973,7 +1292,13 @@ def plan_wgrad(
     block_n, block_k = int(c["block_n"]), int(c["block_k"])
     cluster_m, cta_group = int(c["cluster_m"]), int(c["cta_group"])
     tiles = num_groups * (n // block_n) * (k // tile_k)
-    grid_x = persistent_grid(sm_count, tiles, cta_group=cta_group)
+    # split_all (wgrad_split_all): one cluster per SM pair, not capped by the tiles, so a call with fewer
+    # tiles than pairs has every tile in its tail.
+    grid_x = (
+        max(1, sm_count // cta_group) * cta_group
+        if split_all
+        else persistent_grid(sm_count, tiles, cta_group=cta_group)
+    )
     clusters = grid_x // cta_group
     tail_tile_k = K256_TAIL_TILE_K if k256_tail else tile_k
     num_tail = 0
@@ -983,7 +1308,7 @@ def plan_wgrad(
         )
     splits = 1
     if num_tail:
-        tail = c["tail_plan"]
+        tail = split_tail or c["tail_plan"]
         splits = wgrad_tail_plan(
             num_tail,
             clusters,
@@ -1187,24 +1512,119 @@ def wide_main_band(
     sum_m: int,
     num_groups: int,
     constants: dict[str, Any] | None = None,
+    *,
+    stage: str | None = None,
+    ldc: int | None = None,
 ) -> bool:
-    """Whether a forward pass or data gradient lies in a band of ``wide_main_bands`` for
-    ``arch`` and ``op``, so that it takes the 256-column tile (``main``) in place of its
-    wide stage.
+    """Whether a forward pass or data gradient whose wide stage is ``stage`` lies in a
+    band of ``wide_main_bands`` for ``arch`` and ``op``, so that it takes the 256-column
+    tile (``main``) in place of that stage.
 
     The reduction is ``k`` for ``fwd`` (the forward ``K``) and ``n`` for ``dgrad`` (the
-    dgrad ``N``, ``w.shape[1]``).  A band holds a call whose reduction lies from its
-    ``min_reduction`` to its ``max_reduction`` and, where the band has
-    ``max_rows_per_group``, whose groups average at most that many rows
-    (``sum_m // num_groups``), every end included.  Every element accumulates its k
-    steps in the same order in both tiles, so the band changes no output bit."""
+    dgrad ``N``, ``w.shape[1]``); the output width is ``n`` for ``fwd`` and ``k`` for
+    ``dgrad``.  A band holds a call whose reduction lies from its ``min_reduction`` to
+    its ``max_reduction`` and, where the band has ``max_rows_per_group``, whose groups
+    average at most that many rows (``sum_m // num_groups``), every end included;
+    where the band has ``stages``, whose wide stage is one of them (a band with
+    ``stages`` never holds for ``stage`` None); and, where the band has
+    ``one_launch``, that launches in one piece: :func:`row_chunked` does not hold for
+    ``sum_m`` and the row pitch ``ldc`` of ``out`` (the output width when ``ldc`` is
+    None, a dense ``out``).  Every element accumulates its k steps in the same order
+    in both tiles, so the band changes no output bit."""
     c = constants or host_plan_constants()
-    reduction = k if op == "fwd" else n
+    reduction, width = (k, n) if op == "fwd" else (n, k)
     rows = sum_m // max(num_groups, 1)
+    pitch = width if ldc is None else int(ldc)
     return any(
         int(band["min_reduction"]) <= reduction <= int(band["max_reduction"])
         and rows <= int(band.get("max_rows_per_group", rows))
+        and ("stages" not in band or stage in band["stages"])
+        and not (band.get("one_launch") and row_chunked(sum_m, pitch, c))
         for band in c["wide_main_bands"].get(arch, {}).get(op, ())
+    )
+
+
+def staged_main(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    ldc: int | None = None,
+) -> bool:
+    """Whether a forward pass or data gradient of route ``name`` that takes the 256-column
+    tile launches the posted build with staged stores (``main_stg``) in place of ``main``.
+
+    It does where a band ``[lo, hi]`` of ``staged_main_bands`` for ``arch`` and ``op`` holds
+    the reduction (``k`` of ``fwd``, ``n`` of ``dgrad``; both ends included), the call
+    launches in one piece (:func:`row_chunked` does not hold for ``sum_m`` and the row pitch
+    ``ldc`` of ``out``, the output width when ``ldc`` is None) and the route serves
+    ``main_stg`` on ``arch``.  The build claims its tiles from the scheduler workspace's
+    queues and writes each Y tile through shared memory in coalesced 16-byte lines; every
+    tile accumulates its k steps in the order of ``main``, so it gives the bits of
+    ``main``."""
+    c = constants or host_plan_constants()
+    reduction, width = (k, n) if op == "fwd" else (n, k)
+    pitch = width if ldc is None else int(ldc)
+    return (
+        any(
+            int(band[0]) <= reduction <= int(band[1])
+            for band in c["staged_main_bands"].get(arch, {}).get(op, ())
+        )
+        and not row_chunked(sum_m, pitch, c)
+        and stage_served(name, "main_stg", arch)
+    )
+
+
+def swapped_tails(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    ldc: int | None = None,
+    stage: str = "main",
+) -> bool:
+    """Whether a data gradient of route ``name`` launches the swapped-tail build (``main_sw``)
+    with the 256-column tile in place of ``stage``, the stage it takes without the bands:
+    ``main``, or the wide stage it selects.
+
+    It does where a band of ``swap_tail_bands`` for ``arch`` and ``op`` holds the call: the
+    reduction (``n`` of ``dgrad``) from ``min_reduction`` to ``max_reduction``, the output
+    width (``k``) from ``min_width`` to ``max_width``, the rows per group (``sum_m //
+    num_groups``) from ``min_rows_per_group`` to ``max_rows_per_group`` and the rows
+    (``sum_m``) at most ``max_rows`` where the band names them (every end included) and,
+    for a wide ``stage``, a band whose ``stages`` name it;
+    the call launches in one piece (:func:`row_chunked` does not hold for
+    ``sum_m`` and the row pitch ``ldc`` of ``out``, the output width when ``ldc`` is None)
+    and the route serves ``main_sw`` on ``arch``.  The build is ``main`` whose clusters
+    compute the last 256-row tile of a group, when it holds fewer than 256 rows, with the
+    operands swapped: the weight's 256 columns are the MMA's M side and the tile's rows,
+    rounded up to 16, its N side, on the same pair of CTAs.  Every element accumulates its
+    k steps in the order of ``main``, so it gives the bits of ``main``."""
+    c = constants or host_plan_constants()
+    reduction, width = (k, n) if op == "fwd" else (n, k)
+    rows = sum_m // max(num_groups, 1)
+    pitch = width if ldc is None else int(ldc)
+    return (
+        any(
+            int(band["min_reduction"]) <= reduction <= int(band["max_reduction"])
+            and int(band["min_width"]) <= width <= int(band["max_width"])
+            and int(band.get("min_rows_per_group", 0)) <= rows
+            and rows <= int(band.get("max_rows_per_group", rows))
+            and sum_m <= int(band.get("max_rows", sum_m))
+            and (stage == "main" or stage in band.get("stages", ()))
+            for band in c["swap_tail_bands"].get(arch, {}).get(op, ())
+        )
+        and not row_chunked(sum_m, pitch, c)
+        and stage_served(name, "main_sw", arch)
     )
 
 
@@ -1338,6 +1758,86 @@ def wgrad_k256_tail(
     )
 
 
+def split_all_tail(
+    arch: str, constants: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The cost model of the split-all launch on ``arch`` (``split_all_tail_plan``, the form of
+    ``tail_plan``; :func:`wgrad_split_all`), or ``tail_plan`` where it lists no model."""
+    c = constants or host_plan_constants()
+    return c.get("split_all_tail_plan", {}).get(arch, c["tail_plan"])
+
+
+def wgrad_split_all(
+    name: str,
+    n: int,
+    k: int,
+    tile_k: int,
+    stage: str,
+    arch: str,
+    sm_count: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    sum_m: int,
+    num_groups: int,
+) -> bool:
+    """Whether a weight gradient of route ``name`` launches on every SM pair, every tile split, in the
+    whole-line f32 build (``LINEF_STAGE``, ``main_linef``) in place of ``stage`` (module docstring,
+    program choice).
+
+    It does on the architectures of ``split_all_archs`` on a device of an SM count that
+    ``split_all_sm_counts`` lists for the architecture (the launch was timed on 212-SM VR200 GPUs; a
+    device of another SM count keeps its plan) for one group (``num_groups`` 1: the launch
+    was timed on one group; more groups keep their plan) of at least ``split_all_min_rows`` and at most
+    ``split_all_max_rows`` rows for the architecture (``sum_m``: the launch was timed slower than
+    ``main`` below the first and above the second; a call of fewer or more rows keeps its plan), the
+    256-wide k tile and ``main`` when the
+    call has fewer tiles than the device has SM pairs (``N / block_n * K / tile_k`` below
+    ``sm_count // cta_group``: the persistent grid would hold one pair per tile), the cost model of
+    that launch (:func:`wgrad_tail_plan` with :func:`split_all_tail`, every tile in the tail of a grid
+    of every SM pair) cuts each tile into more than one unit, and the route serves ``main_linef`` on
+    ``arch``.  :func:`plan_wgrad` with ``split_all`` and that model plans the launch.  Its kernels write
+    C only into an ``out`` whose base and row pitch are ``ACC_ALIGN``-byte aligned (``_out_aligned``; the
+    one group's expert pitch is never read); the preparation binds a contiguous scratch for a less
+    aligned ``out`` (an overwrite's ``copy_from``, the composed accumulate's), with the same plan."""
+    c = constants or host_plan_constants()
+    counts = c.get("split_all_sm_counts", {}).get(arch, ())
+    max_rows = c.get("split_all_max_rows", {}).get(arch)
+    min_rows = c.get("split_all_min_rows", {}).get(arch, 0)
+    if (
+        num_groups != 1
+        or tile_k != 256
+        or stage != "main"
+        or arch not in c.get("split_all_archs", ())
+        or int(sm_count) not in {int(v) for v in counts}
+        or max_rows is None
+        or int(sum_m) > int(max_rows)
+        or int(sum_m) < int(min_rows)
+        or not int(c["wgrad_tail_split"])
+    ):
+        return False
+    block_n, cta_group = int(c["block_n"]), int(c["cta_group"])
+    tiles = num_groups * (n // block_n) * (k // tile_k)
+    pairs = int(sm_count) // cta_group
+    if not 0 < tiles < pairs:
+        return False
+    tail = split_all_tail(arch, c)
+    splits = wgrad_tail_plan(
+        tiles,
+        pairs,
+        sum_m,
+        num_groups,
+        tile_k,
+        block_k=int(c["block_k"]),
+        cluster_m=int(c["cluster_m"]),
+        max_splits=int(tail["max_splits"]),
+        sm_clock_ghz=float(tail["sm_clock_ghz"]),
+        dram_tbps=float(tail["dram_tbps"]),
+        launch_us=float(tail["launch_us"]),
+        cycles_per_step=tail["cycles_per_step"],
+    )
+    return splits > 1 and stage_served(name, LINEF_STAGE, arch)
+
+
 def select_row_stage(
     name: str,
     op: str,
@@ -1352,21 +1852,29 @@ def select_row_stage(
 ) -> tuple[str, int]:
     """``(stage, tile_n)`` of route ``name`` for ``fwd`` / ``dgrad``: ``main_wide`` with the wide
     tile (``fwd_dgrad_tile_n``) where the route serves it on ``arch``, else ``main`` with
-    ``block_n``, as for a call in a band of ``wide_main_bands`` (``wide_main_band``,
-    checked first); in place of ``main_wide``, first ``main_wide_ts22`` where ``wide_ts22``
+    ``block_n``; in place of ``main_wide``, first ``main_wide_ts22`` where ``wide_ts22``
     holds (``ldc``: the row pitch of ``out``, None for a dense ``out``) or
     ``wide_ts22_box`` holds, and the route serves it on ``arch``; else a data
     gradient takes ``main_wide_ef``
     where ``dgrad_evict_first`` holds, and a forward pass where ``fwd_lwh_ef`` or
     ``fwd_evict_first`` holds, when the route serves that stage on ``arch``; else
     ``main_wide_ts33`` where ``dgrad_wide_ts33`` (a data gradient) or ``fwd_wide_ts33``
-    (a forward pass) holds and the route serves it on ``arch``.  A wide stage whose
-    floor (``wide_min_reduction``) passes the reduction gives way to ``main``."""
+    (a forward pass) holds and the route serves it on ``arch``.  A call in a band of
+    ``wide_main_bands`` for the wide stage so chosen (``wide_main_band``, ``ldc`` as
+    above) takes ``main`` with ``block_n``, and so does a call whose wide stage's floor
+    (``wide_min_reduction``) passes the reduction.  Where
+    ``staged_main`` holds, ``main_stg`` takes the place of ``main``; else where
+    ``swapped_tails`` holds, ``main_sw`` does.  A call whose wide stage is chosen, outside
+    the bands of ``wide_main_bands``, takes ``main_sw`` with ``block_n`` where
+    ``swapped_tails`` holds for it and that stage."""
     c = constants or host_plan_constants()
+    main = "main"
+    if staged_main(name, op, n, k, arch, sum_m, c, ldc=ldc):
+        main = "main_stg"
+    elif swapped_tails(name, op, n, k, arch, sum_m, num_groups, c, ldc=ldc):
+        main = "main_sw"
     tile_n = fwd_dgrad_tile_n(op, n, k, arch, c)
     if tile_n != int(c["block_n"]) and stage_served(name, "main_wide", arch):
-        if wide_main_band(op, n, k, arch, sum_m, num_groups, c):
-            return "main", int(c["block_n"])
         stage = "main_wide"
         if (
             wide_ts22(op, n, k, arch, sum_m, num_groups, c, ldc=ldc)
@@ -1383,9 +1891,15 @@ def select_row_stage(
             or (op == "fwd" and fwd_wide_ts33(k, arch, sum_m, num_groups, c))
         ) and stage_served(name, "main_wide_ts33", arch):
             stage = "main_wide_ts33"
+        if wide_main_band(op, n, k, arch, sum_m, num_groups, c, stage=stage, ldc=ldc):
+            return main, int(c["block_n"])
+        if swapped_tails(
+            name, op, n, k, arch, sum_m, num_groups, c, ldc=ldc, stage=stage
+        ):
+            return "main_sw", int(c["block_n"])
         if wide_takes_reduction(op, n, k, arch, stage, c):
             return stage, tile_n
-    return "main", int(c["block_n"])
+    return main, int(c["block_n"])
 
 
 def wide_takes_reduction(
@@ -1409,6 +1923,139 @@ def wide_takes_reduction(
     return floor is None or reduction >= int(floor)
 
 
+def rows64_stage(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    stage: str,
+    tile_n: int,
+    constants: dict[str, Any] | None = None,
+) -> tuple[str, int] | None:
+    """``(stage, tile_n)`` of the 64-bit row twin that launches a wide ``fwd`` / ``dgrad`` of route
+    ``name`` (its output span passes ``int32_elems``, :func:`row_chunked`) in one launch, in place of
+    ``stage`` with ``tile_n`` (:func:`select_row_stage`) in row chunks; None when the call keeps its row
+    chunks (module docstring, wide outputs).  Where a band of ``rows64_main_bands`` for ``arch`` and
+    ``op`` holds the reduction (``k`` of ``fwd``, ``n`` of ``dgrad``; both ends included), the call
+    takes ``main`` with ``block_n`` first.  The twin is ``rows64_stages[arch][stage]`` where the route
+    serves it on ``arch``, ``main``'s for a reduction of at most ``rows64_main_max_reduction`` alone."""
+    c = constants or host_plan_constants()
+    reduction = k if op == "fwd" else n
+    band = c["rows64_main_bands"].get(arch, {}).get(op)
+    if band is not None and int(band[0]) <= reduction <= int(band[1]):
+        stage, tile_n = "main", int(c["block_n"])
+    twin = c["rows64_stages"].get(arch, {}).get(stage)
+    if twin is None or not stage_served(name, twin, arch):
+        return None
+    if stage == "main" and reduction > int(c["rows64_main_max_reduction"]):
+        return None
+    return twin, tile_n
+
+
+def main_r64_band(
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a forward pass or data gradient lies in a band of ``main_r64_bands`` for ``arch``
+    and ``op``, so that a call whose output span fits ``int32_elems`` launches ``main_r64`` (the
+    64-bit row twin of ``main``, which stages its stores through shared memory and writes them in
+    coalesced 16-byte lines) with the 256-column tile in place of the stage it selects (module
+    docstring, wide outputs).
+
+    The reduction is ``k`` for ``fwd`` (the forward ``K``) and ``n`` for ``dgrad`` (the dgrad
+    ``N``, ``w.shape[1]``).  A band holds a call whose reduction lies from its ``min_reduction``
+    to its ``max_reduction``, with at least ``min_rows`` rows (``sum_m``) and groups that average
+    at least ``min_rows_per_group`` rows (``sum_m // num_groups``), every end included.  Every
+    element accumulates its k steps in the same order in ``main_r64``, ``main`` and the wide tiles,
+    so the band changes no output bit."""
+    c = constants or host_plan_constants()
+    reduction = k if op == "fwd" else n
+    rows = sum_m // max(num_groups, 1)
+    return any(
+        int(band["min_reduction"]) <= reduction <= int(band["max_reduction"])
+        and sum_m >= int(band["min_rows"])
+        and rows >= int(band["min_rows_per_group"])
+        for band in c["main_r64_bands"].get(arch, {}).get(op, ())
+    )
+
+
+def wide_posted_stage(
+    name: str,
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    stage: str,
+    constants: dict[str, Any] | None = None,
+    *,
+    sum_m: int | None = None,
+    num_groups: int | None = None,
+) -> str:
+    """The stage a ``fwd`` / ``dgrad`` of route ``name`` binds in place of ``stage`` (module
+    docstring, posted wide builds): ``wide_posted_stages[arch][stage]``, the posted twin of the wide
+    stage, where the reduction (``k`` of ``fwd``, ``n`` of ``dgrad``) is at least
+    ``wide_posted_min_reduction`` and the route serves the twin on ``arch``; else ``stage``.  With
+    ``sum_m`` and ``num_groups`` given, a call that a box of ``wide_posted_skip_boxes`` holds
+    (:func:`wide_posted_skip`) keeps ``stage`` too.  The twin gives the bits of ``stage``."""
+    c = constants or host_plan_constants()
+    twin = c["wide_posted_stages"].get(arch, {}).get(stage)
+    reduction = k if op == "fwd" else n
+    if twin is None or reduction < int(c["wide_posted_min_reduction"]):
+        return stage
+    if (
+        sum_m is not None
+        and num_groups is not None
+        and wide_posted_skip(op, n, k, arch, sum_m, num_groups, c)
+    ):
+        return stage
+    return twin if stage_served(name, twin, arch) else stage
+
+
+def y16_stage(name: str, stage: str, arch: str) -> str | None:
+    """The 16-byte output twin of ``stage`` that route ``name`` serves on ``arch`` (the stage of
+    the stage's name with ``Y16_SUFFIX``), else None (module docstring, output alignment).  The
+    twin gives the bits and the plan of ``stage`` and needs ``out`` ``Y16_ALIGN``-byte aligned."""
+    twin = stage + Y16_SUFFIX
+    return twin if stage_served(name, twin, arch) else None
+
+
+def wide_posted_skip(
+    op: str,
+    n: int,
+    k: int,
+    arch: str,
+    sum_m: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a forward pass or data gradient lies in a box of ``wide_posted_skip_boxes`` for
+    ``arch`` and ``op``, so that it keeps its wide stage in place of the posted twin
+    (:func:`wide_posted_stage`).  A box gives ``[min, max]`` ranges, both ends included, of some
+    of: the ``reduction`` (``k`` of ``fwd``, the forward ``K``; ``n`` of ``dgrad``, the dgrad
+    ``N``), the output ``width`` (``n`` of ``fwd``, ``k`` of ``dgrad``), the ``groups``
+    (``num_groups``) and the ``rows_per_group`` (``sum_m // num_groups``); a field the box leaves
+    out holds any value.  The stage and its twin give the same bits and the same plan."""
+    c = constants or host_plan_constants()
+    boxes = c["wide_posted_skip_boxes"].get(arch, {}).get(op, ())
+    red, width = (k, n) if op == "fwd" else (n, k)
+    value = {
+        "reduction": red,
+        "width": width,
+        "groups": num_groups,
+        "rows_per_group": sum_m // max(num_groups, 1),
+    }
+    return any(
+        all(int(lo) <= value[f] <= int(hi) for f, (lo, hi) in box.items())
+        for box in boxes
+    )
+
+
 def select_wgrad_stage(
     name: str,
     k: int,
@@ -1418,15 +2065,19 @@ def select_wgrad_stage(
     *,
     sum_m: int,
     num_groups: int,
+    n: int,
 ) -> tuple[str, bool]:
     """``(main stage, wave)`` of weight-gradient route ``name`` (module docstring, program choice).
 
-    ``k`` is the weight-gradient ``K``, the columns of ``dW[e]`` and of ``x``; ``sum_m``
-    and ``num_groups`` are the routed rows and the groups they are split over."""
+    ``k`` is the weight-gradient ``K``, the columns of ``dW[e]`` and of ``x``; ``n`` is ``N``, the
+    rows of ``dW[e]`` (the columns of ``g``); ``sum_m`` and ``num_groups`` are the routed rows and
+    the groups they are split over.  A call of the small-M class launches without wave synchronisation
+    where :func:`wgrad_small_m_wave_free` holds."""
     c = constants or host_plan_constants()
     wave = (
         k >= int(c["wave_sync_min_k"])
         and arch in c["wave_sync_archs"][tile_k]
+        and not wgrad_small_m_wave_free(n, k, tile_k, arch, sum_m, num_groups, c)
         and stage_served(name, "main_wave", arch)
     )
     stage = "main_wave" if wave else "main"
@@ -1441,6 +2092,44 @@ def select_wgrad_stage(
     ):
         stage = "main_halves_k256t"
     return stage, wave
+
+
+# Per rule list of the host plan constants (its key, and whether its rules are read by their ``"stage"``): the list
+# the index was built from, held, so that an identity match is the same list (a caller that changes the rules
+# replaces the list), and the index (:func:`_rule_bucket`).
+_rule_indexes: dict[tuple[str, bool], tuple[Any, dict[Any, list[Any]]]] = {}
+
+
+def _rule_bucket(
+    c: dict[str, Any],
+    key: str,
+    staged: bool,
+    arch: str,
+    sm_count: int,
+    stage: str | None,
+    output: str,
+) -> Any:
+    """The rules of the list ``c[key]`` that name ``arch``, the SM count ``sm_count`` (``"sm_counts"``), the output
+    ``output`` (``"outputs"``) and, for a list read by stage (``staged``), the main stage ``stage`` (``"stage"``), in
+    list order.  A lookup that tests its other conditions on these rules alone finds the first rule of the list that
+    a test of every rule finds: any other rule fails one of these tests.  The index is built once per list object (a
+    rule's ``"arch"``, ``"sm_counts"``, ``"outputs"`` and, read by stage, ``"stage"``), so a call reads no rule that
+    names another architecture, SM count, stage or output."""
+    rules = c.get(key, ())
+    held = _rule_indexes.get((key, staged))
+    if held is None or held[0] is not rules:
+        index: dict[Any, list[Any]] = {}
+        for rule in rules:
+            named = {
+                (rule["arch"], int(sms), rule["stage"] if staged else None, name)
+                for sms in rule["sm_counts"]
+                for name in rule["outputs"]
+            }
+            for entry in named:
+                index.setdefault(entry, []).append(rule)
+        held = (rules, index)
+        _rule_indexes[(key, staged)] = held
+    return held[1].get((arch, int(sm_count), stage if staged else None, output), ())
 
 
 def wgrad_queue_walk(
@@ -1459,9 +2148,10 @@ def wgrad_queue_walk(
     stage for a fused accumulate) in place of the main stage ``stage`` the host selected
     (:func:`select_wgrad_stage`, one of ``QUEUE_SELECTED_STAGES``): some rule of ``queue_walk`` names ``arch``,
     the device's ``sm_count``, ``stage``, the ``output`` (``"bfloat16"`` / ``"float32"`` for the overwrite of
-    that dtype, the bound programs of a composed accumulate included; ``"accumulate"`` for a fused FP32
-    accumulate) and a group range ``[min, max]`` that holds ``num_groups``, and the call meets every
-    optional bound of that rule (``QUEUE_RULE_BOUNDS``; module docstring, the queue walk).
+    that dtype, the bound programs of a composed accumulate and a fused BF16 accumulate included;
+    ``"accumulate"`` for a fused FP32 accumulate) and a group range ``[min, max]`` that holds
+    ``num_groups``, and the call meets every optional bound of that rule (``QUEUE_RULE_BOUNDS``; module
+    docstring, the queue walk).
 
     Each optional bound is a ``[min, max]`` pair, both ends included and a None end leaving that side
     open, that constrains the call only where the rule has its key: ``"rows"`` holds ``total_rows``;
@@ -1473,21 +2163,48 @@ def wgrad_queue_walk(
     every row of the operands, not the rows of the slice: module docstring, row tables), and ``n`` and
     ``k``, the columns of ``g`` and of ``x`` (``dW[e]`` is ``N x K``).
     The caller also needs the route to serve the queue stage on ``arch``."""
+    return (
+        wgrad_queue_rule(
+            stage,
+            output,
+            arch,
+            sm_count,
+            num_groups,
+            constants,
+            total_rows=total_rows,
+            n=n,
+            k=k,
+        )
+        is not None
+    )
+
+
+def wgrad_queue_rule(
+    stage: str,
+    output: str,
+    arch: str,
+    sm_count: int,
+    num_groups: int,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+) -> dict[str, Any] | None:
+    """The first rule of ``queue_walk`` that names the call (:func:`wgrad_queue_walk`, the same arguments
+    and the same test), or None where none does.  The host reads its ``QUEUE_RULE_RASTER`` key: a rule
+    with it sets the tile order of the launches it binds (``plan["raster_rows"]``)."""
     c = constants or host_plan_constants()
     if stage not in QUEUE_SELECTED_STAGES:
-        return False
-    for rule in c.get("queue_walk", ()):
+        return None
+    # The rules that name arch, sm_count, stage and output (_rule_bucket), in list order.
+    for rule in _rule_bucket(c, "queue_walk", True, arch, sm_count, stage, output):
         low, high = (int(v) for v in rule["groups"])
-        if (
-            rule["arch"] == arch
-            and int(sm_count) in {int(v) for v in rule["sm_counts"]}
-            and rule["stage"] == stage
-            and output in rule["outputs"]
-            and low <= int(num_groups) <= high
-            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+        if low <= int(num_groups) <= high and _queue_bounds_hold(
+            rule, int(num_groups), total_rows, n, k
         ):
-            return True
-    return False
+            return rule
+    return None
 
 
 def _queue_bounds_hold(
@@ -1520,6 +2237,52 @@ def _queue_bounds_hold(
     return True
 
 
+def wgrad_k512_rule(
+    arch: str,
+    sm_count: int | None,
+    num_groups: int,
+    output: str | None,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+    n: int | None = None,
+    k: int | None = None,
+    align: int | None = None,
+) -> dict[str, Any] | None:
+    """The first rule of ``k512_tile_rules`` that names a weight-gradient call, or None where none does
+    (module docstring, program choice): the rule names ``arch``, the device's ``sm_count``, the ``output``
+    (``"bfloat16"`` / ``"float32"`` for an overwrite of that dtype, ``"accumulate"`` for any call with
+    ``accumulate=True``) and a group range ``[min, max]`` that holds ``num_groups``, and the call meets every
+    optional bound of the rule (``QUEUE_RULE_BOUNDS``, read as for a ``queue_walk`` rule: ``"rows"`` on
+    ``total_rows``, ``"rows_per_group"`` on ``total_rows / num_groups`` compared exactly, ``"n"`` and ``"k"``
+    on ``N`` and ``K`` of ``dW[e]``) and its optional storage class: a rule with an ``"align"`` key names
+    only a call whose ``align`` (the storage class of ``out``, :func:`_storage_class`) is that value.  A
+    call that leaves ``sm_count`` or ``output`` as None matches no rule, and a bound or storage class whose
+    value is None fails."""
+    c = constants or host_plan_constants()
+    if sm_count is None or output is None:
+        return None
+    # The rules that name arch, sm_count and output (_rule_bucket), in list order.
+    for rule in _rule_bucket(c, "k512_tile_rules", False, arch, sm_count, None, output):
+        low, high = (int(v) for v in rule["groups"])
+        if (
+            low <= int(num_groups) <= high
+            and _queue_bounds_hold(rule, int(num_groups), total_rows, n, k)
+            and _storage_class_holds(rule, align)
+        ):
+            return rule
+    return None
+
+
+def _storage_class_holds(rule: dict[str, Any], align: int | None) -> bool:
+    """Whether a call whose ``out`` has the storage class ``align`` (:func:`_storage_class`) meets the
+    optional ``"align"`` key of a ``k512_tile_rules`` ``rule``: no such key, or ``align`` equal to it (a
+    None ``align`` fails)."""
+    if "align" not in rule:
+        return True
+    return align is not None and int(align) == int(rule["align"])
+
+
 def wgrad_accumulate_mode(
     name: str,
     stage: str,
@@ -1528,6 +2291,7 @@ def wgrad_accumulate_mode(
     *,
     reduce_name: Optional[str] = None,
     aligned: bool = True,
+    c4: bool = False,
 ) -> tuple[str, Optional[str]]:
     """``(plan["accumulate"], plan["accumulate_reason"])`` of a weight gradient that adds into its output,
     for the route ``name``, main stage ``stage`` and k tile ``tile_k`` the overwrite of the same output dtype
@@ -1541,7 +2305,10 @@ def wgrad_accumulate_mode(
     ``arch``), ``"tail"`` (a split tail whose route serves no ``TAIL_REDUCE_ACC`` on ``arch``: the
     overwriting tail reduce would store over C), ``"min_cuda"`` (the library of one of those builds cannot
     load, :func:`acc_library_loadable`) or ``"alignment"`` (``out`` is not ``ACC_ALIGN``-byte aligned,
-    ``aligned``)."""
+    ``aligned``).  An ``out`` that is not aligned is fused where ``c4`` holds (an f32 ``out`` of
+    ``ACC_C4_ALIGN``, :func:`_accumulate_c4`) and the routes serve the unaligned-C builds of those stages
+    (their names with ``ACC_C4_SUFFIX``) on ``arch`` (else ``"alignment"``), whose libraries must load too
+    (else ``"min_cuda"``)."""
     if tile_k != 512:
         return "composed", "tile_k"
     acc_stage = stage + ACC_SUFFIX
@@ -1555,7 +2322,15 @@ def wgrad_accumulate_mode(
     if not all(acc_library_loadable(route, build, arch) for route, build in builds):
         return "composed", "min_cuda"
     if not aligned:
-        return "composed", "alignment"
+        c4_builds = [(route, build + ACC_C4_SUFFIX) for route, build in builds]
+        if not (
+            c4 and all(stage_served(route, build, arch) for route, build in c4_builds)
+        ):
+            return "composed", "alignment"
+        if not all(
+            acc_library_loadable(route, build, arch) for route, build in c4_builds
+        ):
+            return "composed", "min_cuda"
     return "fused", None
 
 
@@ -1607,6 +2382,9 @@ QUEUE_SELECTED_STAGES = ("main_halves", "main_wave_halves")
 # The optional bounds a ``queue_walk`` rule may add, each a ``[min, max]`` of the call (``wgrad_queue_walk``):
 # the rows ``sum_m``, the mean rows per group, and ``N`` and ``K`` of ``dW[e]``.
 QUEUE_RULE_BOUNDS = ("rows", "rows_per_group", "n", "k")
+# The optional key of a ``queue_walk`` rule that sets the tile order of the launches it binds (``plan["raster_rows"]``:
+# 0 or 1, ``wgrad_raster_rows``'s values) instead of the order ``plan_wgrad`` picks (``wgrad_queue_rule``).
+QUEUE_RULE_RASTER = "raster_rows"
 # Arguments a generated program may name beside the operands it addresses through TMA descriptors: the
 # operands' row-addressed bases, the same tensors as ``A`` / ``B`` (``_bind`` passes them where the
 # argument plan names them).  A build on an architecture of ``ROW_BASE_READ_ARCHS`` reads rows through
@@ -1686,7 +2464,7 @@ HOST_ARGUMENTS: dict[str, frozenset[str]] = {
 def host_binding(op: str, stage: str) -> str:
     """The host binding (a key of ``HOST_ARGUMENTS``) that binds ``stage`` of a route of ``op``: the tail
     reduce's for ``TAIL_REDUCE`` and its accumulate build, else the weight gradient's or the row op's."""
-    if stage in (TAIL_REDUCE, TAIL_REDUCE_ACC):
+    if stage in (TAIL_REDUCE, TAIL_REDUCE_ACC, TAIL_REDUCE_ACC + ACC_C4_SUFFIX):
         return "tail_reduce"
     return "wgrad" if op == "wgrad" else "row_op"
 
@@ -2137,6 +2915,11 @@ class _Launch:
     # (sched, c0, c1) argument positions of a launch that passes the probed queue
     # split of its kept scheduler workspace (module docstring), else empty.
     split_slots: tuple[int, ...] = ()
+    # (sched, c0, c1) argument positions, the cluster count and the least SM-pair
+    # gap of a launch whose plan has capture_queue_split "die_gated": captured on a
+    # reserved workspace whose probed split differs by at least that gap, it passes
+    # every cluster to queue 0 (module docstring, capture reserve); else empty.
+    capture_slots: tuple[int, ...] = ()
     # The route and the program ``_bind`` bound (the lead twin route and program for
     # an ``m_indptr`` row table).
     route: str = ""
@@ -2241,7 +3024,9 @@ class CakeMoEGroupedGemmDetLaunch:
     of its programs for ``m_indptr[E + 1]`` (module docstring, row tables).
     The scheduler and wave workspaces are the
     current stream's (module docstring), resolved at every launch, as is the
-    probed queue split where ``plan["queue_split"]`` is ``"probed"``.
+    probed queue split where ``plan["queue_split"]`` is ``"probed"`` and, for a
+    captured launch, the one claim queue where ``plan["capture_queue_split"]``
+    is ``"die_gated"`` (module docstring, capture reserve).
 
     A weight gradient prepared with ``accumulate=True`` adds into ``out`` at
     every ``launch()`` and every replay of a graph that captured it (it is not
@@ -2263,27 +3048,30 @@ class CakeMoEGroupedGemmDetLaunch:
     allocates the scratch from, and returns it to, the graph's pool within that
     backward.
 
-    A forward or data gradient whose output span passes the kernels' 32-bit
-    element addressing launches its stage once per row chunk
-    (``plan["row_chunks"]``, module docstring, wide outputs): ``launch()``
-    first writes each chunk's row table from the caller's row table on the
-    current stream (``row_tables``: device ops, no host read), then launches
-    the chunks in order.  The row-table buffers are owned by the prepared
-    launch (``workspaces``) as the composed scratch is, with the same rules:
-    one prepared chunked launch must not be in flight on two streams at once,
-    it must be kept alive while any graph that captured it may replay, and
-    after a launch on another stream it must be kept alive until that launch
-    completes (the buffers are allocated on the stream current at the
-    preparation, with no ``record_stream``).
-
     An ``out`` that a bound stage cannot store to (module docstring, output
-    alignment) is written through ``copy_from``, a contiguous scratch of its
+    alignment), or the ``out`` of a split-all weight gradient written without
+    ``accumulate`` that is not ``ACC_ALIGN``-byte aligned (``wgrad_split_all``),
+    is written through ``copy_from``, a contiguous scratch of its
     shape and dtype that the bound programs write, as a contiguous ``out``
     would be: the launch then copies the scratch into ``out`` on the same
     stream, outside autograd, with ``out.copy_`` (a weight gradient) or with
     ``row_copy`` (a forward or data gradient: the rows of the row table only).
     The scratch and the row copy's buffers are owned by the prepared launch
     (``workspaces``), with the rules of the composed scratch above.
+
+    A forward or data gradient whose output span passes the kernels' 32-bit
+    element addressing launches its stage once per row chunk
+    (``plan["row_chunks"]``, module docstring, wide outputs): ``launch()``
+    resolves the stream workspaces of every chunk first, then launches the
+    chunks in order, each right after it writes that chunk's row table from the
+    caller's row table on the current stream (``row_tables``: device ops, no
+    host read).  The row-table buffers are owned by the prepared
+    launch (``workspaces``) as the composed scratch is, with the same rules:
+    one prepared chunked launch must not be in flight on two streams at once,
+    it must be kept alive while any graph that captured it may replay, and
+    after a launch on another stream it must be kept alive until that launch
+    completes (the buffers are allocated on the stream current at the
+    preparation, with no ``record_stream``).
     """
 
     op: str
@@ -2301,14 +3089,15 @@ class CakeMoEGroupedGemmDetLaunch:
     # Composed accumulate: the contiguous scratch of ``out.dtype`` the bound programs write, added into
     # ``out`` after them; None otherwise.
     add_from: Optional[torch.Tensor] = field(default=None, repr=False)
-    # Fused accumulate: the programs wrote ``out`` in place; bump its version counter after the launch.
-    bump_version: bool = False
-    # An ``out`` a bound stage cannot store to (module docstring, output alignment): the contiguous scratch
-    # the bound programs write, copied into ``out`` after them (by ``row_copy`` for a forward or data
-    # gradient, else with ``out.copy_``); None otherwise.
+    # An ``out`` a bound stage cannot store to (module docstring, output alignment), or a split-all overwrite
+    # into an ``out`` not ``ACC_ALIGN``-byte aligned (``wgrad_split_all``): the contiguous scratch the bound
+    # programs write, copied into ``out`` after them (by ``row_copy`` for a forward or data gradient, else
+    # with ``out.copy_``); None otherwise.
     copy_from: torch.Tensor | None = field(default=None, repr=False)
     row_copy: _RowCopy | None = field(default=None, repr=False)
-    # A wide forward or data gradient: the row table of each row chunk, written before the launches.
+    # Fused accumulate: the programs wrote ``out`` in place; bump its version counter after the launch.
+    bump_version: bool = False
+    # A wide forward or data gradient: the row table of each row chunk, written right before its launch.
     row_tables: tuple[_RowChunkTable, ...] = field(default=(), repr=False)
 
     @property
@@ -2324,28 +3113,16 @@ class CakeMoEGroupedGemmDetLaunch:
     def launch(self) -> torch.Tensor:
         if self.zero_fill:
             self.out.zero_()
-        for table in self.row_tables:
-            table.fill()
         with tvm_ffi.use_torch_stream():
-            for item in self.launches:
-                arguments: tuple | list[Any] = item.arguments
-                if item.workspace_slots:
-                    bound = list(item.arguments)
-                    kept = _keeps_workspaces(self.device_index)
-                    for position, kind in item.workspace_slots:
-                        bound[position] = _launch_workspace(
-                            kind, self.out.device, self.device_index, kept
-                        )
-                    if item.split_slots:
-                        sched, c0, c1 = item.split_slots
-                        if kept:
-                            split = _probed_queue_split(bound[sched], self.device_index)
-                        else:
-                            split = _capture_split(bound[sched], self.device_index)
-                        if split is not None:
-                            bound[c0], bound[c1] = split
-                    arguments = bound
-                item.entry(*arguments)
+            # Every launch's arguments first (host work; a stream's first launch also sets its
+            # workspaces and enqueues its queue probe, an eager launch keeps the capture reserve
+            # filled), then each row chunk's table right before its launch (module docstring,
+            # wide outputs).
+            arguments = [self._arguments(item) for item in self.launches]
+            for index, item in enumerate(self.launches):
+                if self.row_tables:
+                    self.row_tables[index].fill()
+                item.entry(*arguments[index])
         if self.add_from is not None:
             # Outside autograd, as the fused route's in-place write: ``out`` may be a leaf that requires
             # grad, or an inference tensor (updated in place only in inference mode).
@@ -2363,6 +3140,40 @@ class CakeMoEGroupedGemmDetLaunch:
         return self.out
 
     __call__ = launch
+
+    def _arguments(self, item: _Launch) -> tuple | list[Any]:
+        """The arguments of ``item`` for a launch on the current stream: its bound arguments with the
+        stream workspaces and, where it passes one, the queue split filled in (the split probed for
+        its scheduler workspace; captured, the one probed for its reserved workspace) (module
+        docstring); captured with ``plan["capture_queue_split"] == "die_gated"``, every cluster in
+        queue 0 where the probed split of its reserved workspace differs by the gap of
+        ``one_queue_fwd_capture_min_pair_gap`` (module docstring, capture reserve)."""
+        if not item.workspace_slots:
+            return item.arguments
+        bound = list(item.arguments)
+        kept = _keeps_workspaces(self.device_index)
+        for position, kind in item.workspace_slots:
+            bound[position] = _launch_workspace(
+                kind, self.out.device, self.device_index, kept
+            )
+        if item.split_slots:
+            sched, c0, c1 = item.split_slots
+            if kept:
+                split = _probed_queue_split(bound[sched], self.device_index)
+            else:
+                split = _capture_split(bound[sched], self.device_index)
+            if split is not None:
+                bound[c0], bound[c1] = split
+        elif item.capture_slots and not kept:
+            # Captured: one claim queue where the probed split of the reserved workspace
+            # shows dies that differ by the gap (module docstring, capture reserve).  A
+            # workspace that is not reserved (a launch for another device, a capture
+            # that found none ready) has no probed split: the plan's split.
+            sched, c0, c1, clusters, gap = item.capture_slots
+            split = _capture_split(bound[sched], self.device_index)
+            if split is not None and abs(split[0] - split[1]) >= gap:
+                bound[c0], bound[c1] = clusters, 0
+        return bound
 
 
 def _span_view(t: torch.Tensor) -> torch.Tensor:
@@ -2523,6 +3334,22 @@ def _bind(
     )
 
 
+def _capture_gated(item: _Launch, plan: dict, arch: str) -> _Launch:
+    """``item`` (bound for ``plan`` on ``arch``) with its capture slots where
+    ``plan["capture_queue_split"]`` is ``"die_gated"`` (:func:`one_queue_fwd_capture`): the
+    positions of ``sched``, ``c0`` and ``c1`` in its arguments, the plan's cluster count and the
+    least SM-pair gap ``one_queue_fwd_capture_min_pair_gap[arch]`` (module docstring, capture
+    reserve); else ``item``."""
+    if plan.get("capture_queue_split") != "die_gated":
+        return item
+    names = [arg for _kind, arg in PROGRAMS[item.program]["arg_plan"]]
+    slots = tuple(names.index(arg) for arg in ("sched", "c0", "c1"))
+    c = host_plan_constants()
+    gap = int(c["one_queue_fwd_capture_min_pair_gap"][arch])
+    clusters = int(plan["clusters"])
+    return replace(item, capture_slots=(*slots, clusters, gap))
+
+
 def _finish(
     op: str,
     name: str,
@@ -2534,9 +3361,9 @@ def _finish(
     *,
     zero_fill: bool = False,
     add_from: Optional[torch.Tensor] = None,
+    copy_from: torch.Tensor | None = None,
     bump_version: bool = False,
     row_tables: tuple[_RowChunkTable, ...] = (),
-    copy_from: torch.Tensor | None = None,
 ) -> CakeMoEGroupedGemmDetLaunch:
     return CakeMoEGroupedGemmDetLaunch(
         op=op,
@@ -2549,9 +3376,9 @@ def _finish(
         workspaces=tuple(workspaces),
         device_index=_device_index(out.device),
         add_from=add_from,
+        copy_from=copy_from,
         bump_version=bump_version,
         row_tables=row_tables,
-        copy_from=copy_from,
     )
 
 
@@ -2671,6 +3498,27 @@ def _prepare_row_op(
     stage, tile_n = select_row_stage(
         name, op, n, k, arch, c, sum_m=sum_m, num_groups=num_groups, ldc=ldc
     )
+    if wide and ldc <= int(c["int32_elems"]):
+        # The 64-bit row twin of the stage covers a wide call in one launch where the route
+        # serves it (module docstring, wide outputs).  It takes the row stride as a 32-bit
+        # value, so a row stride past int32_elems keeps the refusal of row_chunks.
+        twin = rows64_stage(bound, op, n, k, arch, stage, tile_n, c)
+        if twin is not None:
+            (stage, tile_n), wide = twin, False
+    elif (
+        not wide
+        and main_r64_band(op, n, k, arch, sum_m, num_groups, c)
+        and stage_served(bound, "main_r64", arch)
+    ):
+        # A call within the span in a band of main_r64_bands launches main's 64-bit row twin
+        # with the 256-column tile (module docstring, wide outputs): the same bits as its stage.
+        stage, tile_n = "main_r64", int(c["block_n"])
+    # A long reduction binds the posted twin of a wide stage where the route serves it, but in a
+    # box of wide_posted_skip_boxes (module docstring, posted wide builds); it gives the stage's
+    # bits and plans as the stage.
+    stage = wide_posted_stage(
+        bound, op, n, k, arch, stage, c, sum_m=sum_m, num_groups=num_groups
+    )
     plan = plan_fwd_dgrad(
         op,
         sum_m=sum_m,
@@ -2684,7 +3532,16 @@ def _prepare_row_op(
     )
     if sum_m == 0:
         return _finish(op, name, plan, out, (), [], [])
-    if not _out_aligned(out, stage_store_bytes(bound, stage, arch)):
+    need = stage_store_bytes(bound, stage, arch)
+    y16 = None
+    if not wide and not _out_aligned(out, need):
+        y16 = y16_stage(bound, stage, arch)
+    if y16 is not None and _out_aligned(out, Y16_ALIGN):
+        # A call in one piece into an out 16-byte but not 32-byte aligned binds
+        # the 16-byte output twin of its stage (module docstring, output
+        # alignment): the stage's plan and bits.
+        stage, need = y16, Y16_ALIGN
+    if not _out_aligned(out, need):
         # An out the stage cannot store to (module docstring, output alignment): the call into a
         # contiguous scratch (its stage, plan and bits), whose launch copies the rows of the row table
         # into out.
@@ -2723,6 +3580,7 @@ def _prepare_row_op(
     if m_begin is not None:
         kwargs[M_BEGIN] = m_begin
     launch = _bind(bound, stage, kwargs, arch, split=plan["queue_split"] == "probed")
+    launch = _capture_gated(launch, plan, arch)
     return _finish(op, name, plan, out, (stage,), [launch], [])
 
 
@@ -2747,7 +3605,8 @@ def _prepare_row_chunks(
     :func:`plan_fwd_dgrad` plans for ``rows`` and its row table (``table`` less ``start``, clamped to
     ``[0, rows]``: ``offs`` of an ``[E]`` table, ``m_begin`` and the ends of an ``m_indptr`` (``lead``) for
     the lead twin).  ``plan`` is the whole call's, with ``launches`` (the chunk count), ``row_chunks`` and
-    ``grids`` (each chunk's grid)."""
+    ``grids`` (each chunk's grid); it keeps ``capture_queue_split`` only where every chunk's plan has it
+    (each chunk's launch is die-gated by its own plan)."""
     c = constants
     sum_m, num_groups = int(a.shape[0]), int(w.shape[0])
     n, k = (int(w.shape[1]), int(w.shape[2]))
@@ -2787,13 +3646,15 @@ def _prepare_row_chunks(
         }
         if lead:
             kwargs[M_BEGIN] = buffer[:1]
-        launches.append(
-            _bind(
-                bound, stage, kwargs, arch, split=chunk_plan["queue_split"] == "probed"
-            )
+        item = _bind(
+            bound, stage, kwargs, arch, split=chunk_plan["queue_split"] == "probed"
         )
+        launches.append(_capture_gated(item, chunk_plan, arch))
         grids.append(chunk_plan["grid"])
     plan = dict(plan, launches=len(chunks), row_chunks=chunks, grids=tuple(grids))
+    if not all(item.capture_slots for item in launches):
+        # The whole call's key only where every chunk's launch is die-gated.
+        plan.pop("capture_queue_split", None)
     return _finish(
         op,
         name,
@@ -2823,7 +3684,9 @@ def cake_moe_grouped_gemm_det_train_prepare_forward(
     ``fwd_wide_ts33`` holds; ahead of these, its 2 / 2 head / tail twin where
     ``wide_ts22`` or ``wide_ts22_box`` holds; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).
+    of ``wide_main_bands``; the 256-column tile is the posted build with staged
+    stores, ``main_stg``, where ``staged_main`` holds for ``K``, ``sum_m`` and the
+    row stride of ``out``).
     ``out`` may be row-padded (any row stride, unit column
     stride).
     """
@@ -2849,7 +3712,9 @@ def cake_moe_grouped_gemm_det_train_prepare_dgrad(
     ``E`` and the row stride of ``out``, or ``wide_ts22_box`` holds for ``N``, ``K``,
     ``sum_m`` and ``E``; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).
+    of ``wide_main_bands``; the 256-column tile is the swapped-tail build,
+    ``main_sw``, where ``swapped_tails`` holds for ``N``, ``K``, ``sum_m``, ``E``
+    and the row stride of ``out``).
     """
     return _prepare_row_op("dgrad", g, w, offs, out)
 
@@ -3609,16 +4474,19 @@ def stage_store_bytes(
     )
 
 
-def _out_aligned(out: torch.Tensor, align: int) -> bool:
-    """Whether the base of ``out`` and the pitch of each of its dimensions but the last (the row pitch; the
-    expert pitch of a weight gradient) are ``align``-byte aligned: what a build that writes ``align`` bytes at
-    a time needs of ``out`` (module docstring, output alignment).  A meta tensor has no address: its storage
-    counts as aligned, its storage offset as the base."""
-    size = out.element_size()
-    base = int(out.storage_offset()) * size if out.is_meta else int(out.data_ptr())
-    return base % align == 0 and all(
-        int(stride) * size % align == 0 for stride in out.stride()[:-1]
-    )
+def _wgrad_store_bytes(
+    route: str, stage: str, reduce_route: str, plan: dict[str, Any], arch: str
+) -> int:
+    """The widest store that may write the ``out`` of a weight-gradient overwrite on ``plan``: of ``stage``
+    of ``route`` and, on a plan with a tail reduce, of the tail reduce of ``reduce_route`` (module docstring,
+    output alignment)."""
+    tail = plan["tail_splits"] > 1
+    widest = stage_store_bytes(route, stage, arch, tail_splits=tail)
+    if tail:
+        widest = max(
+            widest, stage_store_bytes(reduce_route, TAIL_REDUCE, arch, tail_splits=True)
+        )
+    return widest
 
 
 def _accumulate_aligned(out: torch.Tensor) -> bool:
@@ -3628,6 +4496,71 @@ def _accumulate_aligned(out: torch.Tensor) -> bool:
     if int(out.data_ptr()) % ACC_ALIGN or int(out.stride(1)) * size % ACC_ALIGN:
         return False
     return out.shape[0] <= 1 or int(out.stride(0)) * size % ACC_ALIGN == 0
+
+
+def _out_aligned(out: torch.Tensor, align: int) -> bool:
+    """Whether the base of ``out`` and the pitch of each of its dimensions but the last (the row pitch; the
+    expert pitch of a weight gradient of more than one expert: no launch reads a single expert's,
+    ``_expert_pitch``) are ``align``-byte aligned: what a build that writes ``align`` bytes at a time needs
+    of ``out`` (module docstring, output alignment).  A meta tensor has no address: its storage counts as
+    aligned, its storage offset as the base."""
+    size = out.element_size()
+    base = int(out.storage_offset()) * size if out.is_meta else int(out.data_ptr())
+    pitches = out.stride()[:-1]
+    if out.dim() == 3 and out.shape[0] <= 1:
+        pitches = pitches[1:]
+    return base % align == 0 and all(
+        int(stride) * size % align == 0 for stride in pitches
+    )
+
+
+def _storage_class(out: torch.Tensor) -> int | None:
+    """The storage class of a weight gradient's ``out`` that a ``k512_tile_rules`` rule's ``"align"`` key
+    names (:func:`wgrad_k512_rule`): ``ACC_ALIGN`` where the accumulate builds can add into it
+    (:func:`_accumulate_aligned`: its base, row pitch and expert pitch ``ACC_ALIGN``-byte aligned, as a
+    dense ``out`` or a view 32 bytes in), else ``F32_OUT_ALIGN`` where they are ``F32_OUT_ALIGN``-byte
+    aligned (:func:`_out_aligned`: a view 16 bytes in, a row pitch 16 bytes over ``K``), else None."""
+    if _accumulate_aligned(out):
+        return ACC_ALIGN
+    if _out_aligned(out, F32_OUT_ALIGN):
+        return F32_OUT_ALIGN
+    return None
+
+
+def _expert_pitch(t: torch.Tensor) -> int:
+    """The expert pitch the programs take for ``t`` (``[E, N, K]``): ``t.stride(0)``, or 0 for a single fp32
+    expert whose pitch is not a multiple of 16 bytes.  No launch reads the pitch of a single expert (expert
+    0 starts at the base), and the TMA descriptor of C that the 512-wide k tile's fp32 builds take needs
+    every stride on a multiple of 16 bytes."""
+    pitch = int(t.stride(0))
+    if t.shape[0] == 1 and t.dtype == torch.float32 and pitch * t.element_size() % 16:
+        return 0
+    return pitch
+
+
+def _off32_fits(route: str, stage: str, alt: str, arch: str) -> bool:
+    """Whether route ``route`` serves stage ``alt`` on ``arch`` with a program that takes the split-tail
+    buffers of ``stage``'s program (``F32_OFF32_STAGES``).  Whether its stores fit ``out`` is read after
+    (:func:`stage_store_bytes`): where they do not, it writes through the scratch."""
+    if not stage_served(route, alt, arch):
+        return False
+    keys = {("buffer", "tail_sums"), ("buffer", "tail_tickets"), ("buffer", "partials")}
+    progs = [stage_binding(route, s, arch)["program"] for s in (stage, alt)]
+    tails = [{tuple(item) for item in PROGRAMS[p]["arg_plan"]} & keys for p in progs]
+    return tails[0] == tails[1]
+
+
+def _accumulate_c4(out: torch.Tensor) -> bool:
+    """Whether ``out`` is an f32 tensor whose base is ``ACC_C4_ALIGN[0]``-byte and whose row pitch and (more
+    than one expert) expert pitch are ``ACC_C4_ALIGN[1]``-byte aligned, as the unaligned-C accumulate builds
+    need."""
+    if out.dtype != torch.float32:
+        return False
+    base, pitch = ACC_C4_ALIGN
+    size = out.element_size()
+    if int(out.data_ptr()) % base or int(out.stride(1)) * size % pitch:
+        return False
+    return out.shape[0] <= 1 or int(out.stride(0)) * size % pitch == 0
 
 
 def cake_moe_grouped_gemm_det_train_prepare_wgrad(
@@ -3733,7 +4666,20 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
             "the output span exceeds the 32-bit element addressing of the kernel"
         )
     arch = arch_for(device)
-    tile_k = select_wgrad_tile(k, arch, sum_m, num_groups, c)
+    # A k512_tile_rules rule reads host-known values only (module docstring): the shape, the device and the
+    # storage class of out (its base and pitches).
+    tile_k = select_wgrad_tile(
+        k,
+        arch,
+        sum_m,
+        num_groups,
+        c,
+        n=n,
+        out_dtype=_DTYPE_NAMES[out_dtype],
+        output="accumulate" if accumulate else _DTYPE_NAMES[out_dtype],
+        sm_count=sm_count(device),
+        align=_storage_class(out),
+    )
     if n % block_n or k % tile_k:
         raise ValueError(
             f"wgrad needs N % {block_n} == 0 and K % {tile_k} == 0 (got N={n}, K={k})"
@@ -3742,8 +4688,24 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         "wgrad", arch, out_dtype=_DTYPE_NAMES[out_dtype], tile_k=tile_k
     )
     main_stage, wave = select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=num_groups
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=num_groups, n=n
     )
+    # Fewer tiles than SM pairs on split_all_archs: every SM pair, every tile split, main_linef
+    # (wgrad_split_all; module docstring, program choice).
+    split_all = wgrad_split_all(
+        name,
+        n,
+        k,
+        tile_k,
+        main_stage,
+        arch,
+        sm_count(device),
+        c,
+        sum_m=sum_m,
+        num_groups=num_groups,
+    )
+    if split_all:
+        main_stage = LINEF_STAGE
     k256_tail = main_stage == "main_halves_k256t"
     # The k256-tail stage's split tail is the 256-wide k tile's: the tail-reduce
     # stage of that tile's route sums its partials.
@@ -3776,21 +4738,28 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         sm_count=sm_count(device),
         reduce_threads=reduce_threads,
         k256_tail=k256_tail,
+        split_all=split_all,
+        split_tail=split_all_tail(arch, c) if split_all else None,
         constants=c,
     )
     plan["wave_mode"] = int(c["wave_sync_mode"][arch]) if wave else 0
     mode, reason = "off", None
+    aligned = True
     if accumulate:
         # The route, the tile, the stage and the plan are the overwrite's (the twin's); only the
         # binding differs (module docstring, accumulate mode).
-        # The builds the launch binds: the lead twins' for an m_indptr row table.
+        # The builds the launch binds: the lead twins' for an m_indptr row table.  An out the
+        # accumulate builds cannot take binds the unaligned-C builds where they can (an f32 out of
+        # ACC_C4_ALIGN).
+        aligned = _accumulate_aligned(out)
         mode, reason = wgrad_accumulate_mode(
             bound,
             main_stage,
             tile_k,
             arch,
             reduce_name=bound_reduce if plan["tail_splits"] > 1 else None,
-            aligned=_accumulate_aligned(out),
+            aligned=aligned,
+            c4=not aligned and _accumulate_c4(out),
         )
         if reason == "min_cuda":
             _warn_once(
@@ -3808,7 +4777,9 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
             _warn_once(
                 "accumulate_alignment",
                 "cake_moe_grouped_gemm_det_train_prepare_wgrad(accumulate=True): out is not "
-                f"{ACC_ALIGN}-byte aligned (base, row pitch or expert pitch), so the weight "
+                f"{ACC_ALIGN}-byte aligned (base, row pitch or expert pitch) and no unaligned-C build "
+                f"takes it (a float32 out with a {ACC_C4_ALIGN[0]}-byte base and {ACC_C4_ALIGN[1]}-byte "
+                "row and expert pitch), so the weight "
                 "gradient is written to a scratch and added with out.add_ (the composed route, same "
                 'bits, plan["accumulate"] == "composed"); this warning is issued once per process',
             )
@@ -3819,26 +4790,64 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     # plan (the queue programs take no wave arguments); an m_indptr row table binds the queue stage of the
     # lead route, as every other stage.  A rule's optional bounds read the host-known shape: sum_m (every
     # row of g and x, for an m_indptr row table too) and N and K of dW[e].
-    suffix = ACC_SUFFIX if mode == "fused" else ""
+    suffix = (
+        (ACC_SUFFIX + ("" if aligned else ACC_C4_SUFFIX)) if mode == "fused" else ""
+    )
     queue_stage = QUEUE_STAGE + suffix
+    queue_rule = wgrad_queue_rule(
+        main_stage,
+        "accumulate"
+        if mode == "fused" and out_dtype == torch.float32
+        else _DTYPE_NAMES[out_dtype],
+        arch,
+        sm_count(device),
+        num_groups,
+        c,
+        total_rows=sum_m,
+        n=n,
+        k=k,
+    )
     queue = (
-        wgrad_queue_walk(
-            main_stage,
-            "accumulate" if mode == "fused" else _DTYPE_NAMES[out_dtype],
-            arch,
-            sm_count(device),
-            num_groups,
-            c,
-            total_rows=sum_m,
-            n=n,
-            k=k,
-        )
+        queue_rule is not None
         and stage_served(bound, queue_stage, arch)
         and (mode != "fused" or acc_library_loadable(bound, queue_stage, arch))
     )
+    if queue and queue_rule.get(QUEUE_RULE_RASTER) is not None:
+        # The rule's tile order (QUEUE_RULE_RASTER): the queue walk runs adjacent tile indices together.
+        plan["raster_rows"] = int(queue_rule[QUEUE_RULE_RASTER])
     if sum_m == 0:
         # No row: an overwrite stores exact zeros, an accumulate leaves out as it is (no launch, no add).
         return _finish("wgrad", name, plan, out, (), [], [], zero_fill=not accumulate)
+    # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
+    # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
+    copied = False
+    if not accumulate:
+        first = queue_stage if queue else main_stage
+        need = _wgrad_store_bytes(bound, first, bound_reduce, plan, arch)
+        copied = not _out_aligned(out, need)
+        tail = first == F32_OFF32_FROM and plan["tail_splits"] > 1
+        tail = tail and out.dtype == torch.float32
+        if copied and tail and _out_aligned(out, F32_OUT_ALIGN):
+            # Off 32 bytes only, for main_halves' zeros: the architecture's F32_OFF32_STAGES stage
+            # (16-byte stores of C, the same split tail, its wave mode, the bits of main_halves) for
+            # at most F32_OFF32_MAX_GROUPS groups, else the route's queue walk (the bits of
+            # main_halves), binds instead: into out where its stores fit it, else through the scratch.
+            alt = F32_OFF32_STAGES.get(arch)
+            fits = alt is not None and "k256t" not in alt
+            fits = fits and num_groups <= F32_OFF32_MAX_GROUPS.get(arch, num_groups)
+            if fits and _off32_fits(bound, first, alt, arch):
+                main_stage, wave = alt, alt.startswith("main_wave")
+                plan["wave_mode"] = int(c["wave_sync_mode"][arch]) if wave else 0
+            else:
+                queue = stage_served(bound, queue_stage, arch)
+            first = queue_stage if queue else main_stage
+            need = _wgrad_store_bytes(bound, first, bound_reduce, plan, arch)
+            copied = not _out_aligned(out, need)
+    # A split-all launch (wgrad_split_all) writes C only into an out ACC_ALIGN-byte aligned (base and row
+    # pitch; the bf16 builds store C in 32-byte vectors): an overwrite into a less aligned out is written into
+    # a contiguous scratch and copied into out, the same plan and bits; an accumulate there is composed.
+    if split_all and not accumulate and not _out_aligned(out, ACC_ALIGN):
+        copied = True
     grid_x, clusters, splits = plan["grid"][0], plan["clusters"], plan["tail_splits"]
     slots = _aligned_bytes(
         grid_x * int(c["tmap_slots_per_cta"]) * int(c["tmap_slot_bytes"]),
@@ -3853,29 +4862,18 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     )
     workspaces: list = [slots, partials]
     # The tensor the bound programs write: out (an overwrite, or the fused route adding in place), or on
-    # the composed route a contiguous scratch of its dtype (allocated here, owned by the launch; from the
-    # graph's pool when the preparation runs under capture).
+    # the composed route and for a copied overwrite a contiguous scratch of its dtype (allocated here,
+    # owned by the launch; from the graph's pool when the preparation runs under capture).
     add_from = copy_from = None
     target = out
     if mode == "composed":
         add_from = target = torch.empty(
             num_groups, n, k, dtype=out.dtype, device=device
         )
-    elif mode == "off":
-        # An overwrite into an out its stages cannot store to (module docstring, output alignment): the
-        # weight gradient is written into a contiguous scratch (as for a contiguous out) and copied into out.
-        need = stage_store_bytes(
-            bound, queue_stage if queue else main_stage, arch, tail_splits=splits > 1
+    elif copied:
+        copy_from = target = torch.empty(
+            num_groups, n, k, dtype=out.dtype, device=device
         )
-        if splits > 1:
-            need = max(
-                need,
-                stage_store_bytes(bound_reduce, TAIL_REDUCE, arch, tail_splits=True),
-            )
-        if not _out_aligned(out, need):
-            copy_from = target = torch.empty(
-                num_groups, n, k, dtype=out.dtype, device=device
-            )
     c_view = _span_view(target)
     main_kwargs = dict(
         A=g,
@@ -3891,7 +4889,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         N=n,
         K=k,
         ldc=int(target.stride(1)),
-        stride_e=int(target.stride(0)),
+        stride_e=_expert_pitch(target),
         lda=int(g.stride(0)),
         ldb=int(x.stride(0)),
         wave_mode=plan["wave_mode"],
@@ -3910,7 +4908,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
             N=n,
             K=k,
             ldc=int(target.stride(1)),
-            stride_e=int(target.stride(0)),
+            stride_e=_expert_pitch(target),
             num_clusters=clusters,
             tail_splits=splits,
             raster_rows=plan["raster_rows"],
@@ -3929,8 +4927,8 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         launches,
         workspaces,
         add_from=add_from,
-        bump_version=mode == "fused",
         copy_from=copy_from,
+        bump_version=mode == "fused",
     )
 
 

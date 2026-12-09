@@ -76,6 +76,12 @@ void Run(TensorView a_partials, TensorView a_C, TensorView a_offs, int64_t a_num
   check_same_device(a_offs, a_partials, "offs", "partials");
   TVM_FFI_CHECK((a_ldc >= 256LL), ValueError)
       << KERNEL_NAME << ": requires (ldc >= 256)";
+  TVM_FFI_CHECK((a_N >= 256LL), ValueError)
+      << KERNEL_NAME << ": requires (N >= 256)";
+  TVM_FFI_CHECK((a_K >= 256LL), ValueError)
+      << KERNEL_NAME << ": requires (K >= 256)";
+  TVM_FFI_CHECK((a_num_clusters >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (num_clusters >= 1)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)

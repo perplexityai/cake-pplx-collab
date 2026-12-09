@@ -17,12 +17,17 @@ On the CPU:
   reaches) and on written ``build.json`` entries;
 * :func:`check_store_bytes`: every build of the package's ``build.json`` stores at a width the
   reader found in its source, on a plan without tail splits at most as wide as on one with;
-  each forward and data-gradient build stores 32 bytes, each accumulate build at most
+  each forward and data-gradient build stores 16 or 32 bytes, each accumulate build at most
   ``ACC_ALIGN``, each fp32 weight-gradient stage 16 bytes but those of :data:`F32_STORES_32`;
 * :func:`check_rule`: per op, row-table form, architecture, shape and ``out`` layout of
   :data:`LAYOUTS` (meta tensors): the launch copies exactly when ``out`` is less aligned than a
-  stage the host would bind into it needs; an aligned ``out`` binds as without the rule, a copied
-  one as a contiguous ``out`` does;
+  stage the host would bind into it needs, but for the off-32 alternative (an fp32 ``out``
+  16-byte aligned on ``F32_OFF32_FROM`` with tail splits: ``F32_OFF32_STAGES`` or the queue
+  walk, into ``out`` where its stores fit it, else through the scratch) and for the 16-byte
+  output twin (a forward pass or data gradient in one piece into an ``out`` 16-byte but not
+  32-byte aligned binds the twin of its stage where the route serves it, into ``out``, with
+  the stage's plan: on :data:`Y16_ARCHES` alone); an aligned ``out`` binds as without the rule,
+  a copied one as a contiguous ``out`` does;
 * :func:`check_row_copy`: the row copy on CPU tensors: the rows of the row table hold the
   scratch's words, every other element of ``out`` keeps its word (an empty table range too).
 
@@ -30,7 +35,8 @@ On a GPU, :func:`check_layout`: per op (with the accumulating weight gradient), 
 row-table form (``[E]``, and an ``m_indptr`` device slice whose first entry is above 0) and
 ``out`` layout of :data:`GPU_LAYOUTS` (in a :data:`~cake_moe_device_slice.SENTINEL` buffer):
 judged against the naive BF16 tier over the family's draws; the bits of the same call into a
-contiguous ``out``; every element of the buffer the call does not write keeps the sentinel; a
+contiguous ``out`` (but for a non-deterministic binding other than the contiguous ``out``'s, the
+off-32 alternative's own plan); every element of the buffer the call does not write keeps the sentinel; a
 second launch and two replays of a CUDA graph that captured the launch give the same bits.
 
 On a GPU too, :func:`check_class`: each program class of :data:`CLASSES` forced at a moderate shape
@@ -55,6 +61,9 @@ from tests.cake.test_helpers.cake_moe_judge import OUTPUT_NAMES, judge_draws
 
 ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 SMS = {"sm_100a": 148, "sm_103a": 152, "sm_107a": 212}
+#: The architectures whose routes serve the 16-byte output twins (``y16_stage``)
+#: of the forward and data-gradient stages that :data:`SHAPES` ``[1]`` binds.
+Y16_ARCHES = ("sm_103a",)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -395,9 +404,10 @@ def check_store_bytes(P: ds.Package) -> None:
     """Every build of ``build.json`` stores ``out`` at a width found in its source, on a plan without
     tail splits and on one with: a power of two from 4 to ``C_STORE_MAX`` (no build falls back to it
     for want of a store), the first at most the second; each stage has its build's widths; the
-    forward and data-gradient builds store 32 bytes (``st.global.v8.b32``); an accumulate build at most ``ACC_ALIGN``, the alignment the accumulate
+    forward and data-gradient builds store 16 or 32 bytes (``main_r64``: 16); an accumulate build at most ``ACC_ALIGN``, the alignment the accumulate
     route needs of ``out``; an fp32 weight-gradient overwrite stage 16 bytes, but those of
-    :data:`F32_STORES_32`."""
+    :data:`F32_STORES_32`; the non-deterministic package's copy of a deterministic
+    overwrite stage (``DET_COPY_SUFFIX``) as the deterministic stage it copies."""
     cb = P.cb
     names = list(P.build.libraries_by_name())
     assert names
@@ -423,11 +433,15 @@ def check_store_bytes(P: ds.Package) -> None:
         )
         assert got == widths[library], (name, stage, arch, got, widths[library])
         if op in ("fwd", "dgrad"):
-            assert got == (32, 32), (name, stage, arch, got)
+            assert got in ((16, 16), (32, 32)), (name, stage, arch, got)
         if stage.endswith(cb.ACC_SUFFIX):
             assert max(got) <= cb.ACC_ALIGN, (name, stage, arch)
         elif name in f32:
-            want = F32_STORES_32.get((P.mode, arch, stage), (16, 16))
+            key = (P.mode, arch, stage)
+            copied = getattr(cb, "DET_COPY_SUFFIX", None)
+            if copied and stage.endswith(copied):
+                key = ("det", arch, stage.removesuffix(copied))
+            want = F32_STORES_32.get(key, (16, 16))
             assert got == want, (name, stage, arch, got, want)
             wide += want != (16, 16)
         seen += 1
@@ -472,11 +486,17 @@ def _meta_call(P: ds.Package, op: str, form: str, shape, out, dtype):
 def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
     """Per op (and wgrad dtype), form, shape and layout of :data:`LAYOUTS` on ``arch``: copied
     exactly when ``out`` is less aligned than the widest store of ``out`` of the stages the host
-    binds into it without the rule, on its plan (``_out_aligned`` forced true); an aligned ``out`` binds exactly as without
-    the rule; a copied one binds as a contiguous ``out`` and copies (rows for ``fwd`` / ``dgrad``)."""
+    binds into it without the rule, on its plan (``_out_aligned`` forced true), but for the off-32 alternative (module
+    docstring; into ``out`` where its stores fit it, else through the scratch); an aligned ``out``
+    binds exactly as without the rule; a copied one binds as a contiguous ``out`` and copies
+    (rows for ``fwd`` / ``dgrad``).  The non-deterministic package's
+    ``det_copy_overwrite_rules`` (copies chosen by the storage class of ``out``, with their own
+    tests) are left out."""
     ds.fake_device(monkeypatch, P, arch, SMS[arch])
+    if "det_copy_overwrite_rules" in P.constants:
+        monkeypatch.setitem(P.constants, "det_copy_overwrite_rules", [])
     meta = torch.device("meta")
-    cases = copied = 0
+    cases = copied = off32 = y16 = 0
     for op, dtype in (
         ("fwd", torch.bfloat16),
         ("dgrad", torch.bfloat16),
@@ -512,6 +532,47 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
                         assert launch.row_copy is None, what
                         assert _binding(launch) == _binding(bare), what
                         continue
+                    twin = None
+                    if op != "wgrad" and "row_chunks" not in bare.plan:
+                        route = bare.bound_routes[0]
+                        stage = bare.stages[0]
+                        twin = P.cb.y16_stage(route, stage, arch)
+                    if twin and layout.aligned(P.cb.Y16_ALIGN):
+                        # The 16-byte output twin: into out, the stage's plan.
+                        y16 += 1
+                        assert arch in Y16_ARCHES, what
+                        assert launch.copy_from is None, what
+                        assert launch.row_copy is None, what
+                        assert twin == stage + P.cb.Y16_SUFFIX, what
+                        assert launch.stages == (twin,), what
+                        assert launch.bound_routes[0] == route, what
+                        assert launch.plan == bare.plan, what
+                        continue
+                    if op == "wgrad" and launch.copy_from is None:
+                        # The off-32 alternative: into out, by a stage whose stores fit it.
+                        off32 += 1
+                        assert dtype == torch.float32, what
+                        assert layout.aligned(P.cb.F32_OUT_ALIGN), what
+                        assert bare.stages[0] == P.cb.F32_OFF32_FROM, what
+                        assert bare.plan["tail_splits"] > 1, what
+                        alt = (P.cb.F32_OFF32_STAGES.get(arch), P.cb.QUEUE_STAGE)
+                        assert launch.stages[0] in alt, what
+                        assert layout.aligned(_needs(P, launch, arch)), what
+                        continue
+                    if op == "wgrad" and launch.stages[0] != bare.stages[0]:
+                        # The off-32 alternative through the scratch: its stores do not fit out.
+                        off32 += 1
+                        assert dtype == torch.float32, what
+                        assert layout.aligned(P.cb.F32_OUT_ALIGN), what
+                        assert bare.stages[0] == P.cb.F32_OFF32_FROM, what
+                        assert bare.plan["tail_splits"] > 1, what
+                        alt = (P.cb.F32_OFF32_STAGES.get(arch), P.cb.QUEUE_STAGE)
+                        assert launch.stages[0] in alt, what
+                        assert not layout.aligned(_needs(P, launch, arch)), what
+                        scratch = launch.copy_from
+                        assert scratch.is_contiguous(), what
+                        assert scratch.shape == out.shape, what
+                        continue
                     copied += 1
                     scratch = launch.copy_from
                     assert scratch is not None, what
@@ -519,13 +580,15 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
                     assert scratch.dtype == out.dtype, what
                     assert (launch.row_copy is not None) == (op != "wgrad"), what
                     assert _binding(launch) == _binding(base), what
-    assert cases > 0 and copied > 0, (cases, copied)
+    assert cases > 0 and copied > 0, (cases, copied, off32, y16)
+    assert (y16 > 0) == (arch in Y16_ARCHES), (arch, y16)
 
 
 def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
     """Facts of the shipped builds: an ``out`` off by two bytes (bf16) or four (fp32) is always
     copied, one 32-byte aligned never; a 16-byte aligned bf16 ``out`` of a forward or data gradient
-    is copied (32-byte stores)."""
+    is copied (32-byte stores), but on :data:`Y16_ARCHES`, where the call binds the 16-byte output
+    twin of its stage into ``out``."""
     ds.fake_device(monkeypatch, P, arch, SMS[arch])
     meta = torch.device("meta")
     rows, e, n, k = SHAPES[1]
@@ -537,6 +600,7 @@ def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
     ):
         shape = (e, n, k) if op == "wgrad" else (rows, n if op == "fwd" else k)
         size = torch.empty((), dtype=dtype).element_size()
+        y16 = arch in Y16_ARCHES
         for layout, want in (
             (OutLayout("off", base=size), True),
             (OutLayout("pitch", pitch=size), True),
@@ -544,8 +608,8 @@ def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
             (OutLayout("pitch32", pitch=32), False),
             *(
                 (
-                    (OutLayout("off16", base=16), True),
-                    (OutLayout("p16", pitch=16), True),
+                    (OutLayout("off16", base=16), not y16),
+                    (OutLayout("p16", pitch=16), not y16),
                 )
                 if op != "wgrad"
                 else ()
@@ -556,6 +620,9 @@ def check_anchors(monkeypatch, P: ds.Package, arch: str) -> None:
             with ds.quiet():
                 launch = _meta_call(P, op, "E", (rows, e, n, k), out, dtype)
             assert (launch.copy_from is not None) == want, (op, dtype, layout, arch)
+            twin = launch.stages[0].endswith(P.cb.Y16_SUFFIX)
+            want_twin = y16 and layout.name in ("off16", "p16")
+            assert twin == want_twin, (op, layout, arch, launch.stages)
 
 
 # ---------------------------------------------------------------------------
@@ -703,7 +770,8 @@ def _check_draws(
     bound=None,
 ) -> None:
     """The call of ``call`` into ``out`` of ``layout``: judged against the naive BF16 tier over the
-    family's draws; the bits of the same call into a contiguous ``out``; every element of the buffer
+    family's draws; the bits of the same call into a contiguous ``out`` (but for a non-deterministic
+    binding other than the contiguous ``out``'s, the off-32 alternative's own plan); every element of the buffer
     the call does not write keeps the sentinel; a second launch and two replays of a CUDA graph that
     captured the launch give the same bits.  ``bound(launch)`` checks the binding of the call."""
     n, k, rows = call.n, call.k, call.rows
@@ -793,9 +861,16 @@ def _check_draws(
         # the bits of the same call into a contiguous out
         dense = torch.empty(shape, dtype=dtype, device=device)
         fresh(dense, start)
-        prepare(a, b, dense).launch()
+        contiguous = prepare(a, b, dense)
+        contiguous.launch()
         torch.cuda.synchronize(device)
-        ds.assert_same_bits(got, dense, "a contiguous out")
+        # A 16-byte output twin gives the bits of its stage.
+        sfx = P.cb.Y16_SUFFIX
+        plain = tuple(s.removesuffix(sfx) for s in launch.stages)
+        own = P.nondet and plain != contiguous.stages
+        record_property("own_plan", own)
+        if not own:
+            ds.assert_same_bits(got, dense, "a contiguous out")
         # a second launch (no host synchronisation), then two replays of a CUDA graph that
         # captured the launch
         fresh(view, start)

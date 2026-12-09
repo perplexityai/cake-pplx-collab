@@ -292,7 +292,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_forward(
     ``fwd_wide_ts33`` holds; ahead of these, its 2 / 2 head / tail twin where
     ``wide_ts22`` or ``wide_ts22_box`` holds; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).
+    of ``wide_main_bands``; the 256-column tile is the posted build with staged
+    stores, ``main_stg``, where ``staged_main`` holds for ``K``, ``sum_m`` and the
+    row stride of ``out``).
     ``out`` may be row-padded (any row stride, unit column
     stride).  The programs are copies of the deterministic package's and give
     its bits.
@@ -324,7 +326,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_dgrad(
     ``E`` and the row stride of ``out``, or ``wide_ts22_box`` holds for ``N``, ``K``,
     ``sum_m`` and ``E``; a reduction below the stage's
     ``wide_min_reduction`` takes the 256-column tile, and so does a call in a band
-    of ``wide_main_bands``).  The programs are copies of the deterministic
+    of ``wide_main_bands``; the 256-column tile is the swapped-tail build,
+    ``main_sw``, where ``swapped_tails`` holds for ``N``, ``K``, ``sum_m``, ``E``
+    and the row stride of ``out``).  The programs are copies of the deterministic
     package's and give its bits.
     """
     from ._backends.cake_moe_grouped_gemm_nondet_train.cake_backend import (
@@ -358,9 +362,11 @@ def cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
     With the 512-wide k tile a split tail is finished in the same launch by the
     ordered one-launch tail (``plan["ordered_tail"]`` and
     ``plan["tail_splits"] > 1``: each unit stores its fp32 partial to a slot of
-    ``tail_sums`` and the tile's last unit sums the slots in slot order); with
-    the 256-wide k tile the deterministic program and its ordered tail reduce
-    run.  Either way ``dW`` repeats bit for bit for the same inputs, shapes,
+    ``tail_sums`` and the tile's last unit sums the slots in slot order), but
+    for a call a ``det_copy_overwrite_rules`` rule names, which runs this
+    package's copy of the deterministic program and the ordered tail reduce
+    (module docstring, overwrite copies); with the 256-wide k tile the
+    deterministic program and its ordered tail reduce run.  Either way ``dW`` repeats bit for bit for the same inputs, shapes,
     device SM count and configuration, and no launch alerts under
     ``torch.use_deterministic_algorithms(True)`` (the alert serves only an
     architecture listed in ``unordered_tail_archs``: module docstring).
@@ -369,8 +375,9 @@ def cake_moe_grouped_gemm_nondet_train_prepare_wgrad(
     ``out[e] <- out[e] + G[e].T @ X[e]`` into the caller's ``out`` (required, bf16
     or fp32; ``out_dtype`` None or ``out.dtype``; rows and experts that do not
     overlap, no memory shared with ``g``, ``x`` or ``offs``; ``ValueError``
-    otherwise).  Empty groups are not written by the fused route, and no row
-    (``sum_m == 0``) launches nothing and leaves ``out`` unchanged; an
+    otherwise).  Empty groups are not written by this package's own fused builds
+    (the deterministic copies add their exact zeros, as the composed route does),
+    and no row (``sum_m == 0``) launches nothing and leaves ``out`` unchanged; an
     ``m_indptr`` slice with no row launches (on the composed route its add of
     zeros turns a ``-0.0`` of ``out`` into ``+0.0``: module docstring, row
     tables).

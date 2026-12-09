@@ -47,8 +47,8 @@ limitations under the License.
 # bits must also equal the planned arm's.
 #
 # Beyond the cases: every 512-wide k tile form forced onto a split-tail shape; sequences
-# of 1 and 4 accumulate launches (``accumulate=True``: the fused route into fp32, the
-# composed one into bf16) over the benchmark rows; autograd steps (plain, under a
+# of 1 and 4 accumulate launches (``accumulate=True``: the fused route into fp32 and
+# into bf16) over the benchmark rows; autograd steps (plain, under a
 # non-reentrant checkpoint, under torch's deterministic mode) and
 # ``fuse_wgrad_accumulation`` micro-steps; CUDA graph replays against the eager bits;
 # and two concurrent streams against a quiet one.  ``test_route_coverage`` checks that
@@ -244,11 +244,11 @@ ARMS = [
 
 # Accumulate cases (``accumulate=True``): every weight-gradient row of the benchmark
 # (``base.BENCH_WGRAD_ROWS``, the 512-wide k tile) of both projections, into an fp32
-# ``out`` (the fused route) and a bf16 one (the composed route: no bf16 accumulate build
-# ships).  Each runs ``ACC_SEQUENCES`` times a sequence of each length of ``ACC_STEPS``
-# launches into one ``out`` from the same ``out0``; ``out``'s bits are compared after
-# every launch where ``out`` has at most ``ACC_STEP_BITS_MAX_ELEMS`` elements, else
-# after the first and the last launch of the sequence.
+# and a bf16 ``out`` (the fused route of each dtype).  Each runs ``ACC_SEQUENCES`` times
+# a sequence of each length of ``ACC_STEPS`` launches into one ``out`` from the same
+# ``out0``; ``out``'s bits are compared after every launch where ``out`` has at most
+# ``ACC_STEP_BITS_MAX_ELEMS`` elements, else after the first and the last launch of the
+# sequence.
 ACC_CASES = [
     _case(f"acc_{proj}_{label}", "wgrad", BENCH_PROJ[proj], sizes, out_dtype=dtype)
     for label, sizes in base.BENCH_WGRAD_ROWS
@@ -359,7 +359,9 @@ def _operands(case, device, seed):
         return t.mul_(scale).to(torch.bfloat16)
 
     if case.op == "fwd":
-        return randn(sum_m, case.k, scale=scale), randn(num_groups, case.n, case.k, scale=scale)
+        return randn(sum_m, case.k, scale=scale), randn(
+            num_groups, case.n, case.k, scale=scale
+        )
     if case.op == "dgrad":
         return randn(sum_m, case.n), randn(num_groups, case.n, case.k, scale=scale)
     return randn(sum_m, case.n), randn(sum_m, case.k, scale=scale)
@@ -462,12 +464,17 @@ def _tail_form(launch):
     """How a weight-gradient launch finishes its tail: ``"ordered_split"`` (the ordered
     one-launch tail, split), ``"ordered_whole"`` (that form, unsplit), ``"unordered"``
     (never planned by the shipped constants), ``"tail_reduce"`` (the 256-wide k tile's
-    two-launch reduce) or ``"none"``."""
+    two-launch reduce), ``"copy_reduce"`` / ``"copy_whole"`` (a launch that binds the
+    deterministic copies, ``_det_copy_launch``: the deterministic package's two-launch
+    tail with the copy of its tail reduce, split, or no tail reduce, unsplit) or
+    ``"none"``."""
     plan = launch.plan
     if plan.get("unordered_tail"):
         return "unordered"
     if plan.get("ordered_tail"):
         return "ordered_split" if plan["tail_splits"] > 1 else "ordered_whole"
+    if _det_copy_launch(launch):
+        return "copy_reduce" if len(launch.stages) > 1 else "copy_whole"
     return "tail_reduce" if "tail_reduce" in launch.stages else "none"
 
 
@@ -489,16 +496,61 @@ def _assert_split_ordered(launch):
     assert not launch.order_varying, plan
 
 
+def _det_copy_launch(launch):
+    """Whether ``launch`` binds the deterministic copies (``cake_backend`` module docstring,
+    accumulate mode: an accumulate that a shipped ``det_copy_accumulate_rules`` rule
+    names: on the 212-SM sm_107a part a bf16 stage, three bf16 single shapes and one
+    fp32 single shape, on the 148-SM sm_100a and 152-SM sm_103a parts bf16 and fp32
+    single shapes; overwrite copies: an overwrite that a shipped
+    ``det_copy_overwrite_rules`` rule names, single shapes on the 148-SM sm_100a and
+    152-SM sm_103a parts)."""
+    return bool(launch.stages) and launch.stages[0].endswith(cb.DET_COPY_SUFFIX)
+
+
+def _assert_split_tail(launch):
+    """``_assert_split_ordered``, but for a launch that binds the deterministic copies,
+    which plan the deterministic package's two-launch tail: not ordered, the copy of the
+    tail reduce exactly when the tail is split, not order-varying."""
+    if not _det_copy_launch(launch):
+        _assert_split_ordered(launch)
+        return
+    plan = launch.plan
+    split = plan["tail_splits"] > 1
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    assert launch.stages[1:] == ((cb.TAIL_REDUCE_ACC,) if split else ()), launch.stages
+    assert plan["launches"] == len(launch.stages), plan
+    assert not launch.order_varying, plan
+
+
+def _assert_copy_tail(launch):
+    """A weight gradient that binds the deterministic copies (``_det_copy_launch``) plans
+    the deterministic package's two-launch tail: neither the ordered nor the unordered
+    one-launch tail, the copy of the tail reduce (``TAIL_REDUCE_ACC`` after an accumulate
+    build's copy, ``TAIL_REDUCE_ST`` after an overwrite build's) exactly when the tail is
+    split, one launch per stage, not order-varying."""
+    plan = launch.plan
+    acc = launch.stages[0].endswith(cb.ACC_SUFFIX + cb.DET_COPY_SUFFIX)
+    reduce = cb.TAIL_REDUCE_ACC if acc else cb.TAIL_REDUCE_ST
+    split = plan["tail_splits"] > 1
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    assert launch.stages[1:] == ((reduce,) if split else ()), launch.stages
+    assert plan["launches"] == len(launch.stages), plan
+    assert not launch.order_varying, plan
+
+
 def _assert_acc_route(plan, out_dtype):
-    """An fp32 ``out`` takes the fused route (or composes with ``"min_cuda"`` where its
-    build's library cannot load here); a bf16 one composes (no bf16 accumulate build
-    ships)."""
-    if out_dtype == torch.float32:
-        assert (
-            plan["accumulate"] == "fused" or plan.get("accumulate_reason") == "min_cuda"
-        ), plan
-    else:
-        assert plan["accumulate"] == "composed", plan
+    """An fp32 or a bf16 ``out`` takes the fused route (or composes with ``"min_cuda"``
+    where its build's library cannot load here, and a bf16 ``out`` with ``"rule"`` where
+    a shipped ``composed_accumulate_rules`` rule names the call: on the 152-SM sm_103a
+    part and, for the main_halves stage, the 212-SM sm_107a part a call whose
+    deterministic copies cannot bind)."""
+    assert out_dtype in (torch.float32, torch.bfloat16), out_dtype
+    reason = plan.get("accumulate_reason")
+    assert (
+        plan["accumulate"] == "fused"
+        or reason == "min_cuda"
+        or (reason == "rule" and out_dtype == torch.bfloat16)
+    ), plan
 
 
 def _prefill_tail_sums(device, fill, stream=None):
@@ -684,9 +736,12 @@ def test_repeat_launches_give_identical_bits(label, arm, record_property):
     launch = _prepare(case, a, b, offs, out)
     assert not launch.order_varying, launch.plan
     if case.op == "wgrad" and launch.plan["tile_k"] == 512:
-        assert launch.plan["ordered_tail"] and not launch.plan["unordered_tail"], (
-            launch.plan
-        )
+        if _det_copy_launch(launch):
+            _assert_copy_tail(launch)
+        else:
+            assert launch.plan["ordered_tail"] and not launch.plan["unordered_tail"], (
+                launch.plan
+            )
     split_tail = _split_ordered(launch.plan)
     probed = launch.plan.get("queue_split") == "probed"
     split = _settle_probe(launch, device)
@@ -751,7 +806,9 @@ def test_repeat_launches_give_identical_bits(label, arm, record_property):
 
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("form", base.K512_FORMS)
-def test_forced_forms_give_identical_bits(form, out_dtype, monkeypatch, record_property):
+def test_forced_forms_give_identical_bits(
+    form, out_dtype, monkeypatch, record_property
+):
     """Every 512-wide k tile form the device's architecture serves (forced through the host
     plan constants, ``base._force_form``) on a ``K512_E3`` shape whose plan splits its
     ordered tail (``base._split_tail_shape``): the launches of both pre-states give
@@ -803,8 +860,9 @@ def test_forced_forms_give_identical_bits(form, out_dtype, monkeypatch, record_p
 @pytest.mark.parametrize("label", list(ACC_CASE_BY_LABEL))
 def test_accumulate_sequences_give_identical_bits(label, record_property):
     """A prepared accumulate (``accumulate=True``, the fused route into fp32, the composed
-    one into bf16) of a benchmark row, run ``ACC_SEQUENCES`` times as a sequence of 1 and
-    of 4 launches into the same ``out`` from the same ``out0``, the stream's slots filled
+    one into bf16, or the deterministic copies where they bind) of a benchmark row, run
+    ``ACC_SEQUENCES`` times as a sequence of 1 and of 4 launches into the same ``out``
+    from the same ``out0``, the stream's slots filled
     with zero bytes (first run) or ``FILL_BYTE`` (the others) before every launch: every
     run gives the first run's bits after each launch (after the first and the last where
     ``out`` is large), the 1-launch result is the first launch of the 4-launch sequence,
@@ -819,7 +877,8 @@ def test_accumulate_sequences_give_identical_bits(label, record_property):
     out.copy_(out0)
     launch = _prepare(case, a, b, offs, out, accumulate=True)
     plan = launch.plan
-    assert plan["tile_k"] == 512 and plan["ordered_tail"], plan
+    assert plan["tile_k"] == 512, plan
+    assert plan["ordered_tail"] or _det_copy_launch(launch), (plan, launch.stages)
     assert not plan["unordered_tail"] and not launch.order_varying, plan
     _assert_acc_route(plan, case.out_dtype)
     split_tail = _split_ordered(plan)
@@ -934,7 +993,7 @@ def test_main_grad_accumulation_gives_identical_bits(
 ):
     """``cake_moe_grouped_gemm_nondet(..., fuse_wgrad_accumulation=True)`` on the shape of
     ``test_autograd_steps_give_identical_bits``: two micro-steps from the same
-    ``main_grad`` (fp32: the fused route, bf16: the composed one), plain twice and under a
+    ``main_grad`` (the fused route, fp32 and bf16), plain twice and under a
     non-reentrant checkpoint with the early stop on and off, leave the same ``main_grad``
     and ``x.grad`` bits with ``w.grad`` None, and a plain run's ``main_grad`` is judged
     against the naive BF16 tier of ``mg0 + dW1 + dW2`` over ``cake_naive.DRAWS``
@@ -950,7 +1009,7 @@ def test_main_grad_accumulation_gives_identical_bits(
         out_dtype
     )
     planned = base.prepare_wgrad(g1, x0, offs, out=mg0.clone(), accumulate=True)
-    _assert_split_ordered(planned)
+    _assert_split_tail(planned)
     _assert_acc_route(planned.plan, out_dtype)
     del planned
     fn = lambda a, b: pkg.cake_moe_grouped_gemm_nondet(
@@ -1003,7 +1062,7 @@ def test_graph_replays_give_the_eager_bits(kind, monkeypatch, record_property):
     and the weight gradient on a 512-wide k tile shape whose ordered tail splits,
     overwriting (``out`` and the graph's slots filled with ``FILL_BYTE`` before every
     replay) or accumulating (``r`` replays from ``out0`` give the bits of ``r`` eager
-    launches from ``out0``; fp32: the fused route, bf16: the composed one).  One replay
+    launches from ``out0``; the fused route, fp32 and bf16).  One replay
     (from ``out0``) is judged against the naive BF16 tier over ``cake_naive.DRAWS``
     inputs, the overwriting weight gradient with exact-zero empty groups."""
     base._fresh_stream_workspaces(monkeypatch)
@@ -1034,7 +1093,7 @@ def test_graph_replays_give_the_eager_bits(kind, monkeypatch, record_property):
             _assert_acc_route(launch.plan, out_dtype)
         else:
             launch = base.prepare_wgrad(g, x, offs, out_dtype=out_dtype)
-        _assert_split_ordered(launch)
+        _assert_split_tail(launch)
     out = launch.out
     _settle_probe(launch, device)
     eager = {}
@@ -1164,7 +1223,7 @@ def test_two_concurrent_streams_give_the_quiet_stream_bits(
             _assert_acc_route(launch.plan, out_dtype)
         else:
             launch = base.prepare_wgrad(g, x, offs, out_dtype=out_dtype)
-        _assert_split_ordered(launch)
+        _assert_split_tail(launch)
         return launch
 
     def reset(launch):
@@ -1241,7 +1300,9 @@ def test_two_concurrent_streams_give_the_quiet_stream_bits(
         g.copy_(ng)
         start = None
         if accumulate:
-            gen_draw = torch.Generator(device=device).manual_seed(draw_seed(10, d.index))
+            gen_draw = torch.Generator(device=device).manual_seed(
+                draw_seed(10, d.index)
+            )
             start = torch.randn(len(sizes), n, k, generator=gen_draw, device=device)
             start = start.mul_(ACC_OUT0_SCALE).to(out_dtype)
             isolated.out.copy_(start)
@@ -1249,7 +1310,15 @@ def test_two_concurrent_streams_give_the_quiet_stream_bits(
             quiet.wait_stream(main)
             isolated.launch()
         main.wait_stream(quiet)
-        d.op("dW" if start is None else "out", isolated.out, "wgrad", g, x, sizes, start=start)
+        d.op(
+            "dW" if start is None else "out",
+            isolated.out,
+            "wgrad",
+            g,
+            x,
+            sizes,
+            start=start,
+        )
 
     judge_draws(record_property, draw, seed=12)
 
@@ -1263,8 +1332,10 @@ def test_route_coverage(record_property):
     """The cases reach, on this device, the 256-wide k tile's tail reduce and the 512-wide
     k tile's split ordered one-launch tail for both output dtypes (so the repeat test runs
     split ordered tails and cannot pass on unsplit tails alone), every 512-wide k tile
-    plan takes the ordered tail, no launch is order-varying, and (where the plan probes it)
-    the probed queue split of the data gradient is reached."""
+    plan takes the ordered tail but one that binds the deterministic copies, which takes the
+    deterministic package's two-launch tail (``_assert_copy_tail``), no launch is
+    order-varying, and (where the plan probes it) the probed queue split of the data
+    gradient is reached."""
     device = _device()
     arch = cb.arch_for(device)
     if not any(cb.generated_program_available(device, op=op) for op in OPS):
@@ -1280,6 +1351,8 @@ def test_route_coverage(record_property):
         plan = launch.plan
         if launch.order_varying:
             varying.append(case.label)
+        if case.op == "wgrad" and _det_copy_launch(launch):
+            _assert_copy_tail(launch)
         key = (
             case.op,
             str(case.out_dtype).replace("torch.", ""),
@@ -1297,7 +1370,12 @@ def test_route_coverage(record_property):
     assert not varying, f"order-varying launches: {varying[:8]}"
     for key, labels in seen.items():
         if key[0] == "wgrad" and key[2] == 512:
-            assert key[5] in ("ordered_split", "ordered_whole"), (key, labels[:4])
+            assert key[5] in (
+                "ordered_split",
+                "ordered_whole",
+                "copy_reduce",
+                "copy_whole",
+            ), (key, labels[:4])
         elif key[0] == "wgrad":
             assert key[5] in ("tail_reduce", "none"), (key, labels[:4])
     for dtype in ("bfloat16", "float32"):

@@ -466,11 +466,11 @@ kernel_cake_moe_grouped_gemm_276cec1f1d2c8ba1e4cb(const __grid_constant__ CUtens
                     int row = cta_rank * 128 + epi_warp * 32;
                     int col = epi_stage * (unsigned int)BLOCK_N + (unsigned int)(n_chunk * EPI_CHUNK);
                     int tmem_addr = taddr + (unsigned int)(row << 16) + (unsigned int)col;
-                    float _tmem_load_0[16];
+                    alignas(8) float _tmem_load_0[16];
                     tmem_ld_x16(&_tmem_load_0[0], tmem_addr);
                     asm volatile("tcgen05.wait::ld.sync.aligned;");
                     if (row_g < row_end) {
-                        unsigned int _packed_0[8];
+                        alignas(8) unsigned int _packed_0[8];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_0[_lp*2 + 0], _tmem_load_0[_lp*2+1 + 0]));

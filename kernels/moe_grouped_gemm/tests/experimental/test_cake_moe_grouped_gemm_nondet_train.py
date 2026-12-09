@@ -64,6 +64,20 @@ cake_jit = cake_package(PACKAGE, "cake_jit")
 cake_autograd = cake_package(PACKAGE, "cake_autograd")
 SUPPORTED_COMPUTE_CAPABILITIES = cb.SUPPORTED_COMPUTE_CAPABILITIES
 HOST_PLAN_CONSTANTS = cake_jit.HOST_PLAN_CONSTANTS
+
+
+def _unposted(stages):
+    """``stages`` (a launch's) with each posted wide twin (``wide_posted_stages``) named by the
+    stage it is the twin of: the stage the selection rules pick, in whose place the host binds
+    the twin for a long reduction (the twin gives its bits; ``cake_backend.wide_posted_stage``)."""
+    of = {
+        twin: stage
+        for table in HOST_PLAN_CONSTANTS["wide_posted_stages"].values()
+        for stage, twin in table.items()
+    }
+    return tuple(of.get(stage, stage) for stage in stages)
+
+
 PROGRAMS = cake_jit.PROGRAMS
 ROUTES = cake_jit.ROUTES
 
@@ -116,7 +130,9 @@ CHANGED_SHAPES = ((7168, 1024), (4864, 1536))
 # The 256-wide k tile's wave-synchronised weight gradient (``main_wave`` where
 # ``wave_sync_archs[256]`` lists the architecture, sm_100a / sm_103a; ``main``
 # elsewhere): average rows below k512_min_rows_per_group, K >= wave_sync_min_k.
-K256_WAVE_SIZES = [2048] * 8
+K256_WAVE_SIZES = [2048, 2048] + [
+    512
+] * 6  # 896 rows per group: below the small-M class (wgrad_small_m)
 K256_WAVE_SHAPE = (4096, 4096)  # (N, K)
 ROW_PAD = 256  # extra columns of the wider tensors row-padded operands are cut from
 # extra columns of a row pitch no build takes: (cols + 4) BF16 elements, not a multiple of 16
@@ -232,6 +248,66 @@ def _tile_k(name):
     return 512 if base.endswith("_k512") else 256
 
 
+def _det_copy(stage):
+    """Whether ``stage`` (a stage name) is a deterministic copy (``cake_backend`` module
+    docstring, accumulate mode and overwrite copies): a main stage's or the 512-wide tail
+    reduce's (``DET_COPY_SUFFIX``) or the tail reduce's accumulate build
+    (``TAIL_REDUCE_ACC``), which take the two-launch tail's ``partials``."""
+    return stage.endswith(cb.DET_COPY_SUFFIX) or stage == cb.TAIL_REDUCE_ACC
+
+
+def _overwrite_copy(stage):
+    """Whether ``stage`` is a deterministic copy of an overwrite build (``cake_backend``
+    module docstring, overwrite copies): a main stage's or the tail reduce's at the
+    512-wide k tile (``TAIL_REDUCE_ST``), not an accumulate build's copy."""
+    copy = cb.ACC_SUFFIX + cb.DET_COPY_SUFFIX
+    return stage.endswith(cb.DET_COPY_SUFFIX) and not stage.endswith(copy)
+
+
+# The deterministic copies of the overwrite builds this release ships (``cake_backend``
+# module docstring, overwrite copies), route -> architecture -> stages: on the fp32
+# 512-wide k tile route the copies of the deterministic package's queue walk, its
+# ``main_halves`` (the planned walk's) and its ``main_wave_halves`` on sm_100a and
+# sm_103a; on the bf16 one the copy of the queue walk on sm_100a and sm_103a; on
+# both, the tail reduce at the 512-wide k tile (``TAIL_REDUCE_ST``) where the copies it
+# sums run, on sm_100a and sm_103a (that build is a program of its own on the
+# architectures of its copies; a stage builds its program on every architecture of its
+# route the program serves).  No overwrite copy ships on sm_107a.  The registry serves
+# exactly these (``test_overwrite_copies_are_the_shipped_set``).
+F32_K512_ROUTE = cake_jit.record_name("wgrad", out_dtype="float32", tile_k=512)
+BF16_K512_ROUTE = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+OVERWRITE_COPY_FORMS = ("main_halves", "main_wave_halves", cb.QUEUE_STAGE)
+SHIPPED_OVERWRITE_COPIES = {
+    F32_K512_ROUTE: {
+        arch: (
+            *(form + cb.DET_COPY_SUFFIX for form in OVERWRITE_COPY_FORMS),
+            cb.TAIL_REDUCE_ST,
+        )
+        for arch in ("sm_100a", "sm_103a")
+    },
+    BF16_K512_ROUTE: {
+        arch: (cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX, cb.TAIL_REDUCE_ST)
+        for arch in ("sm_100a", "sm_103a")
+    },
+}
+
+
+def _overwrite_copy_bindings():
+    """``(route, stage, arch)`` of every deterministic copy of an overwrite build the
+    registry's public routes serve (``_overwrite_copy``)."""
+    found = []
+    for name, route in ROUTES.items():
+        if cake_jit.is_lead_route(name):
+            continue
+        for item in route["stages"]:
+            if not _overwrite_copy(item["name"]):
+                continue
+            for arch in route["arches"]:
+                if arch in PROGRAMS[item["program"]]["arches"]:
+                    found.append((name, item["name"], arch))
+    return found
+
+
 def _operands(op, x, w, g):
     """The operands of ``op``: fwd (x, w), dgrad (g, w), wgrad (g, x)."""
     return {"fwd": (x, w), "dgrad": (g, w), "wgrad": (g, x)}[op]
@@ -271,7 +347,9 @@ def _assert_empty_groups_zero(out, sizes):
             )
 
 
-def _judge_launch(record_property, op, launch, case, *, launches=1, name=None, then=None):
+def _judge_launch(
+    record_property, op, launch, case, *, launches=1, name=None, then=None
+):
     """Judge the prepared ``launch`` of ``op`` on ``case`` over the draws of ``case.seed``:
     each draw refills the inputs, then ``launches`` launches into an output refilled with
     NaN each judge it and give the bits of the draw's first launch (run to run).
@@ -485,13 +563,20 @@ def _wgrad_plan(sizes, n, k, arch, sm_count, out_dtype=torch.bfloat16):
     ``(N, K)`` on ``arch`` with ``sm_count`` SMs, under the constants as the test set them."""
     c = HOST_PLAN_CONSTANTS
     sum_m, e = sum(sizes), len(sizes)
-    tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
+    tile_k = cb.select_wgrad_tile(
+        k, arch, sum_m, e, c, n=n, out_dtype=DTYPE_NAMES[out_dtype]
+    )
     name = cake_jit.record_name(
         "wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=tile_k
     )
     stage, _wave = cb.select_wgrad_stage(
-        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e
+        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=e, n=n
     )
+    split_all = cb.wgrad_split_all(
+        name, n, k, tile_k, stage, arch, sm_count, c, sum_m=sum_m, num_groups=e
+    )
+    if split_all:
+        stage = cb.LINEF_STAGE
     plan = cb.plan_wgrad(
         sum_m=sum_m,
         num_groups=e,
@@ -501,6 +586,8 @@ def _wgrad_plan(sizes, n, k, arch, sm_count, out_dtype=torch.bfloat16):
         sm_count=sm_count,
         reduce_threads=256,
         k256_tail=stage == "main_halves_k256t",
+        split_all=split_all,
+        split_tail=cb.split_all_tail(arch, c) if split_all else None,
         unordered_tail=cb.wgrad_unordered_tail(tile_k, arch, c),
         ordered_tail=cb.wgrad_ordered_tail(tile_k, arch, c),
         constants=c,
@@ -600,7 +687,9 @@ def test_plan_invariants(sm_count, sizes):
     atomic = c["atomic_tail_plan"]
     for arch in ("sm_100a", "sm_103a", "sm_107a"):
         for n, k in ((4096, 6144), (6144, 2048), (256, 256), (1536, 3072)):
-            tile_k = cb.select_wgrad_tile(k, arch, sum_m, e, c)
+            tile_k = cb.select_wgrad_tile(
+                k, arch, sum_m, e, c, n=n, out_dtype="bfloat16"
+            )
             assert tile_k in (256, 512) and k % tile_k == 0
             for k256_tail in (False, True) if tile_k == 512 else (False,):
                 unordered = cb.wgrad_unordered_tail(tile_k, arch, c)
@@ -716,7 +805,9 @@ def test_ordered_tail_archs_bind_the_ordered_k512_builds():
     ``tail_reduce`` stage): every architecture of the k512 routes.
     ``unordered_tail_archs`` is empty (the registry holds no unordered build), and no
     architecture is in both lists.  ``wgrad_ordered_tail`` and ``wgrad_unordered_tail``
-    follow the lists, and the 256-wide k tile always binds the deterministic programs."""
+    follow the lists, and the 256-wide k tile always binds the deterministic programs.
+    The deterministic copies (``_det_copy``) take the two-launch tail's ``partials``
+    and no slots or tickets on every route."""
     c = HOST_PLAN_CONSTANTS
     supported = set(SUPPORTED_COMPUTE_CAPABILITIES.values())
     assert c["unordered_tail_archs"] == []
@@ -740,6 +831,11 @@ def test_ordered_tail_archs_bind_the_ordered_k512_builds():
                 if arch not in program["arches"] or stage["name"] == "tail_reduce":
                     continue
                 plan = [tuple(item) for item in program["arg_plan"]]
+                if _det_copy(stage["name"]):
+                    assert ("buffer", "partials") in plan, (name, arch, stage["name"])
+                    assert ("buffer", "tail_sums") not in plan, (name, arch)
+                    assert ("buffer", "tail_tickets") not in plan, (name, arch)
+                    continue
                 assert (("buffer", "tail_sums") in plan) == ordered, (name, arch)
                 assert (("buffer", "tail_tickets") in plan) == ordered, (name, arch)
                 assert (("buffer", "partials") in plan) == (not ordered), (name, arch)
@@ -817,9 +913,15 @@ def test_program_choice_follows_the_host_plan_constants():
                     assert cake_jit.stage_served(name, "main_halves_k256t", arch)
                 for k, sum_m in ((min_k, 4096), (min_k // 2, EXPERT_ROWS)):
                     stage, wave = cb.select_wgrad_stage(
-                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=4
+                        name, k, tile_k, arch, c, sum_m=sum_m, num_groups=4, n=4096
                     )
-                    expect_wave = k >= min_k and arch in c["wave_sync_archs"][tile_k]
+                    expect_wave = (
+                        k >= min_k
+                        and arch in c["wave_sync_archs"][tile_k]
+                        and not cb.wgrad_small_m_wave_free(
+                            4096, k, tile_k, arch, sum_m, 4, c
+                        )
+                    )
                     assert wave == expect_wave, (name, arch, k)
                     if tile_k == 512 and arch in c["k512_release_archs"]:
                         assert "halves" in stage, (name, arch, stage)
@@ -835,10 +937,28 @@ def test_expert_rows_take_the_measured_wgrad_stage(arch, out_dtype):
     name = cake_jit.record_name("wgrad", out_dtype=out_dtype, tile_k=512)
     for groups in EXPERT_GROUPS:
         for k in (2048, 6144):
-            assert cb.select_wgrad_tile(k, arch, EXPERT_ROWS, groups, c) == 512
+            assert (
+                cb.select_wgrad_tile(
+                    k,
+                    arch,
+                    EXPERT_ROWS,
+                    groups,
+                    c,
+                    n=7168 - k // 2,
+                    out_dtype=out_dtype,
+                )
+                == 512
+            )
             k256t = arch == "sm_107a" and k == 2048 and groups in (4, 8, 16)
             stage, wave = cb.select_wgrad_stage(
-                name, k, 512, arch, c, sum_m=EXPERT_ROWS, num_groups=groups
+                name,
+                k,
+                512,
+                arch,
+                c,
+                sum_m=EXPERT_ROWS,
+                num_groups=groups,
+                n=7168 - k // 2,
             )
             base = "main_wave" if wave else "main"
             assert stage == ("main_halves_k256t" if k256t else f"{base}_halves"), (
@@ -973,9 +1093,9 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
     take the listed stages, sm_107a has none of the rules, and over a grid of shapes
     every stage the rules change is one of those three swaps, at a reduction of at
     most 1024 (sm_100a) or of 512 to 1024 (sm_103a).  The 2 / 2 head / tail rule, the
-    sm_107a evict-first band, the reduction floors, the short-reduction bands and the
-    sm_100a boxes of the 2 / 2 twin are left out (``cake_moe_row_rules`` checks
-    them)."""
+    sm_107a evict-first band, the reduction floors, the short-reduction bands, the
+    sm_100a boxes of the 2 / 2 twin and the swapped-tail bands are left out
+    (``cake_moe_row_rules`` checks them)."""
     c = dict(
         HOST_PLAN_CONSTANTS,
         wide_ts22_regions={},
@@ -983,6 +1103,7 @@ def test_short_reductions_take_the_measured_wide_twins(arch):
         wide_min_reduction={},
         wide_main_bands={},
         wide_ts22_boxes={},
+        swap_tail_bands={},
     )
     assert set(c["dgrad_evict_first_skip_max_n"]) <= set(c["dgrad_evict_first_archs"])
     assert set(c["dgrad_wide_ts33_short_n"]) <= set(c["dgrad_wide_ts33_archs"])
@@ -1093,6 +1214,47 @@ QUEUE_WALK_SHAPES = (
     {"total_rows": 327680, "n": 7169, "k": 2048},
     {"total_rows": 327680, "n": 6144, "k": 2047},
     {"total_rows": 327680, "n": 6144, "k": 2049},
+    # the exact shapes of the tile-order rules (QUEUE_RULE_RASTER) and one past their bounds
+    {"total_rows": 655360, "n": 6144, "k": 1024},
+    {"total_rows": 655361, "n": 6144, "k": 1024},
+    {"total_rows": 655359, "n": 6144, "k": 1024},
+    {"total_rows": 655360, "n": 6144, "k": 1025},
+    {"total_rows": 655360, "n": 6145, "k": 1024},
+    {"total_rows": 327680, "n": 6144, "k": 2048},
+    {"total_rows": 327679, "n": 6144, "k": 2048},
+    {"total_rows": 131072, "n": 6144, "k": 2048},
+    {"total_rows": 131073, "n": 6144, "k": 2048},
+    {"total_rows": 131073, "n": 7168, "k": 2048},
+    {"total_rows": 131072, "n": 7168, "k": 2048},
+    {"total_rows": 131071, "n": 7168, "k": 2048},
+    {"total_rows": 131074, "n": 7168, "k": 2048},
+    {"total_rows": 131073, "n": 7167, "k": 2048},
+    {"total_rows": 131073, "n": 7169, "k": 2048},
+    {"total_rows": 131073, "n": 7168, "k": 2047},
+    {"total_rows": 131073, "n": 7168, "k": 2049},
+    # the exact shape of the 4-group float32 rule (N 2048, K 7168, 16384 rows) and one
+    # past its bounds
+    {"total_rows": 16384, "n": 2048, "k": 7168},
+    {"total_rows": 16383, "n": 2048, "k": 7168},
+    {"total_rows": 16385, "n": 2048, "k": 7168},
+    {"total_rows": 16384, "n": 2047, "k": 7168},
+    {"total_rows": 16384, "n": 2049, "k": 7168},
+    {"total_rows": 16384, "n": 2048, "k": 7167},
+    {"total_rows": 16384, "n": 2048, "k": 7169},
+    # the exact shapes of the two small-M rules and one past their bounds
+    {"total_rows": 65536, "n": 4096, "k": 7168},
+    {"total_rows": 65535, "n": 4096, "k": 7168},
+    {"total_rows": 65537, "n": 4096, "k": 7168},
+    {"total_rows": 65536, "n": 4095, "k": 7168},
+    {"total_rows": 65536, "n": 4097, "k": 7168},
+    {"total_rows": 65536, "n": 4096, "k": 7167},
+    {"total_rows": 65536, "n": 4096, "k": 7169},
+    {"total_rows": 65537, "n": 7168, "k": 7168},
+    {"total_rows": 65538, "n": 7168, "k": 7168},
+    {"total_rows": 65537, "n": 7167, "k": 7168},
+    {"total_rows": 65537, "n": 7169, "k": 7168},
+    {"total_rows": 65537, "n": 7168, "k": 7167},
+    {"total_rows": 65537, "n": 7168, "k": 7169},
 )
 # The group counts of the rule checks: each end of the shipped group ranges and one past it.
 QUEUE_WALK_GROUPS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 31, 32, 33, 64)
@@ -1267,6 +1429,536 @@ QUEUE_BOUND_CASES = [
 ]
 
 
+# The tile-order rules of this package's ``queue_walk`` (``QUEUE_RULE_RASTER``): (arch, SM count,
+# output, groups, rows, N, K), each the one call it was timed at, bound with k blocks fastest.
+# The 64-group rules (the calls of ``k512_tile_rules``) also bind the balanced row count below
+# their timed call (``QUEUE_RASTER_LOW_ROWS``).
+QUEUE_RASTER_CALLS = (
+    ("sm_103a", 152, "float32", 16, 655360, 6144, 1024),
+    ("sm_100a", 148, "float32", 16, 655360, 6144, 1024),
+    ("sm_103a", 152, "bfloat16", 16, 327680, 6144, 2048),
+    ("sm_103a", 152, "float32", 6, 131072, 6144, 2048),
+    ("sm_100a", 148, "bfloat16", 64, 131073, 7168, 2048),
+    ("sm_103a", 152, "bfloat16", 64, 131073, 7168, 2048),
+)
+# The lowest rows a rule of ``QUEUE_RASTER_CALLS`` binds where it is below the timed call:
+# (arch, output, groups) -> rows.
+QUEUE_RASTER_LOW_ROWS = {
+    ("sm_100a", "bfloat16", 64): 131072,
+    ("sm_103a", "bfloat16", 64): 131072,
+}
+
+
+def test_wgrad_queue_rule_is_the_first_rule_naming_the_call():
+    """``wgrad_queue_rule`` returns the first rule of ``queue_walk`` that names the call (the
+    test of ``wgrad_queue_walk``), or None, and ``wgrad_queue_walk`` holds exactly where it is
+    not None.  Of two rules naming a call the first gives its tile order.  The rules with a
+    tile order (``QUEUE_RULE_RASTER``) are exactly the timed calls of
+    ``QUEUE_RASTER_CALLS`` (from ``QUEUE_RASTER_LOW_ROWS`` rows where given), each bound
+    with k blocks fastest (0).  (A CPU check.)"""
+    c = HOST_PLAN_CONSTANTS
+    stages = ("main", *cb.QUEUE_SELECTED_STAGES)
+    for arch in cake_jit.ARCHES:
+        for sms in (148, 152, 160, 212):
+            for stage in stages:
+                for output in ("bfloat16", "float32", "accumulate"):
+                    for groups in QUEUE_WALK_GROUPS:
+                        for shape in QUEUE_WALK_SHAPES:
+                            want = None
+                            if stage in cb.QUEUE_SELECTED_STAGES:
+                                want = next(
+                                    (
+                                        rule
+                                        for rule in c["queue_walk"]
+                                        if rule["arch"] == arch
+                                        and sms in rule["sm_counts"]
+                                        and rule["stage"] == stage
+                                        and output in rule["outputs"]
+                                        and rule["groups"][0] <= groups
+                                        and groups <= rule["groups"][1]
+                                        and _queue_bounds_hold(rule, groups, shape)
+                                    ),
+                                    None,
+                                )
+                            got = cb.wgrad_queue_rule(
+                                stage, output, arch, sms, groups, c, **shape
+                            )
+                            call = (arch, sms, stage, output, groups, shape)
+                            assert got is want, call
+                            assert cb.wgrad_queue_walk(
+                                stage, output, arch, sms, groups, c, **shape
+                            ) == (got is not None)
+    two = {
+        "queue_walk": [
+            dict(QUEUE_BOUND_RULE, **{cb.QUEUE_RULE_RASTER: 1}),
+            dict(QUEUE_BOUND_RULE, **{cb.QUEUE_RULE_RASTER: 0}),
+        ]
+    }
+    first = cb.wgrad_queue_rule(
+        "main_halves", "bfloat16", "sm_100a", 148, 32, two, **QUEUE_BOUND_SHAPE
+    )
+    assert first[cb.QUEUE_RULE_RASTER] == 1
+    assert cb.wgrad_queue_rule("main", "bfloat16", "sm_100a", 148, 32, two) is None
+    pinned = [rule for rule in c["queue_walk"] if cb.QUEUE_RULE_RASTER in rule]
+    assert len(pinned) == len(QUEUE_RASTER_CALLS)
+    for arch, sms, output, groups, rows, n, k in QUEUE_RASTER_CALLS:
+        rule = cb.wgrad_queue_rule(
+            "main_halves", output, arch, sms, groups, c, total_rows=rows, n=n, k=k
+        )
+        assert rule is not None, (arch, output, rows)
+        assert rule[cb.QUEUE_RULE_RASTER] == 0, (arch, output, rows)
+        low = QUEUE_RASTER_LOW_ROWS.get((arch, output, groups), rows)
+        assert rule["groups"] == [groups, groups] and rule["rows"] == [low, rows]
+        assert rule["n"] == [n, n] and rule["k"] == [k, k]
+        shape = {"total_rows": low, "n": n, "k": k}
+        got = cb.wgrad_queue_rule("main_halves", output, arch, sms, groups, c, **shape)
+        assert got is rule, (arch, output, low)
+
+
+# The full scans that the indexed rule lookups replaced (``cb._rule_bucket``),
+# test for test: each returns the first rule of its list that names the call,
+# reading every rule.
+def _scan(rules, test):
+    return next((rule for rule in rules if test(rule)), None)
+
+
+def _scan_queue(c, arch, sms, stage, output, groups, rows, n, k, **_):
+    if stage not in cb.QUEUE_SELECTED_STAGES:
+        return None
+
+    def test(rule):
+        low, high = (int(v) for v in rule["groups"])
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and low <= int(groups) <= high
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(c.get("queue_walk", ()), test)
+
+
+def _scan_k512(c, arch, sms, output, groups, rows, n, k, align=None, **_):
+    def test(rule):
+        low, high = (int(v) for v in rule["groups"])
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and output in rule["outputs"]
+            and low <= int(groups) <= high
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+            and cb._storage_class_holds(rule, align)
+        )
+
+    return _scan(c.get("k512_tile_rules", ()), test)
+
+
+def _open_groups(rule, groups):
+    low, high = rule["groups"]
+    return int(low) <= int(groups) and (high is None or int(groups) <= int(high))
+
+
+def _scan_composed(c, arch, sms, stage, output, groups, rows, n, k, **_):
+    def test(rule):
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule.get("stage", stage) == stage
+            and output in rule["outputs"]
+            and _open_groups(rule, groups)
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(c.get("composed_accumulate_rules", ()), test)
+
+
+def _scan_det_copy(c, arch, sms, stage, output, groups, rows, n, k, **_):
+    def test(rule):
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and _open_groups(rule, groups)
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(c.get("det_copy_accumulate_rules", ()), test)
+
+
+def _scan_det_copy_overwrite(
+    c, arch, sms, stage, output, groups, rows, n, k, align, composed, **_
+):
+    rules = c.get("det_copy_overwrite_rules", ())
+    if composed:
+        rules = [rule for rule in rules if rule.get(cb.OVERWRITE_RULE_COMPOSED)]
+
+    def test(rule):
+        return (
+            rule["arch"] == arch
+            and int(sms) in {int(v) for v in rule["sm_counts"]}
+            and rule["stage"] == stage
+            and output in rule["outputs"]
+            and int(rule["align"]) == int(align)
+            and _open_groups(rule, groups)
+            and cb._queue_bounds_hold(rule, int(groups), rows, n, k)
+        )
+
+    return _scan(rules, test)
+
+
+def _indexed(key, c, call):
+    """The package's lookup of the rule list ``key`` for ``call``."""
+    shape = {"total_rows": call["rows"], "n": call["n"], "k": call["k"]}
+    a, s, st, o, g = (call[x] for x in ("arch", "sms", "stage", "output", "groups"))
+    if key == "queue_walk":
+        return cb.wgrad_queue_rule(st, o, a, s, g, c, **shape)
+    if key == "k512_tile_rules":
+        return cb.wgrad_k512_rule(a, s, g, o, c, align=call["align"], **shape)
+    if key == "composed_accumulate_rules":
+        return cb.wgrad_composed_rule(st, o, a, s, g, c, **shape)
+    if key == "det_copy_accumulate_rules":
+        return cb.wgrad_det_copy_rule(st, o, a, s, g, c, **shape)
+    return cb.wgrad_det_copy_overwrite_rule(
+        st, o, a, s, g, call["align"], c, composed=call["composed"], **shape
+    )
+
+
+RULE_SCANS = {
+    "queue_walk": _scan_queue,
+    "k512_tile_rules": _scan_k512,
+    "composed_accumulate_rules": _scan_composed,
+    "det_copy_accumulate_rules": _scan_det_copy,
+    "det_copy_overwrite_rules": _scan_det_copy_overwrite,
+}
+
+
+def _ends(pair, scale=1):
+    """Each end of a ``[min, max]`` pair (scaled), and one past it on either side."""
+    found = set()
+    for end in pair:
+        if end is not None:
+            found |= {int(end) * scale + d for d in (-1, 0, 1)}
+    return found
+
+
+def _inside(pair, default):
+    """The low end of a ``[min, max]`` pair, else its high end, else ``default``."""
+    return next((int(end) for end in pair if end is not None), default)
+
+
+def _rule_calls(rules, overwrite):
+    """Calls that probe ``rules``: per rule, a call at the low end of its group range
+    and of each bound it has, and that call with one value changed at a time (every
+    architecture, SM count, stage and output a rule of the list names, and the shipped
+    ones; each end of the group range and of each bound, and one past it; no bound
+    value), and for an overwrite rule both storage classes and both composed forms; for
+    another list with a rule that has an ``"align"`` key, each storage class of ``out``
+    and none."""
+    archs = {r["arch"] for r in rules} | {"sm_100a", "sm_103a", "sm_107a"}
+    smss = {int(v) for r in rules for v in r["sm_counts"]} | {148, 152, 212}
+    stages = {r["stage"] for r in rules if "stage" in r}
+    stages |= {"main", "main_wave", "main_halves", "main_wave_halves"}
+    outputs = {o for r in rules for o in r["outputs"]}
+    outputs |= {"bfloat16", "float32", "accumulate"}
+    classed = any("align" in r for r in rules)
+    calls = []
+    for rule in rules:
+        groups = int(rule["groups"][0])
+        rpg = rule.get("rows_per_group", (None, None))
+        rows = _inside(rule.get("rows", (None, None)), None)
+        if rows is None:
+            rows = _inside(rpg, None)
+            rows = 131072 if rows is None else int(rows) * groups
+        base = {
+            "arch": rule["arch"],
+            "sms": int(rule["sm_counts"][0]),
+            "stage": rule.get("stage", "main_halves"),
+            "output": rule["outputs"][0],
+            "groups": groups,
+            "rows": rows,
+            "n": _inside(rule.get("n", (None, None)), 4096),
+            "k": _inside(rule.get("k", (None, None)), 2048),
+            "align": int(rule.get("align", 32)),
+            "composed": bool(rule.get(cb.OVERWRITE_RULE_COMPOSED)),
+        }
+        varied = {
+            "arch": archs,
+            "sms": smss,
+            "stage": stages,
+            "output": outputs,
+            "groups": _ends(rule["groups"]) | {groups + 8},
+            "rows": _ends(rule.get("rows", (None, None))) | _ends(rpg, groups),
+            "n": _ends(rule.get("n", (None, None))) | {base["n"]},
+            "k": _ends(rule.get("k", (None, None))) | {base["k"]},
+        }
+        for name in ("rows", "n", "k"):
+            varied[name] = varied[name] | {None}
+        if overwrite:
+            varied.update(align={16, 32}, composed={False, True})
+        elif classed:
+            varied["align"] = {*STORAGE_CLASSES, None}
+        calls.append(base)
+        for name, values in varied.items():
+            for value in sorted(values, key=repr):
+                calls.append(dict(base, **{name: value}))
+    return calls
+
+
+@pytest.mark.parametrize("key", list(RULE_SCANS))
+def test_rule_lookups_read_their_bucket(key, monkeypatch):
+    """Each indexed rule lookup (``cb._rule_bucket``) returns the same rule, by
+    identity, as a full scan of the whole list with the lookup's own tests, on calls
+    that probe every shipped rule of the list (``_rule_calls``); a list replaced
+    through ``monkeypatch.setitem`` is indexed again (a rule of the new list binds, and
+    no call binds it after the shipped list is restored)."""
+    c = HOST_PLAN_CONSTANTS
+    rules = c.get(key, ())
+    assert rules, f"no {key} rule"
+    scan = RULE_SCANS[key]
+    calls = _rule_calls(rules, key == "det_copy_overwrite_rules")
+    bound = 0
+    for call in calls:
+        want = scan(c, **call)
+        got = _indexed(key, c, call)
+        assert got is want, (key, call)
+        bound += want is not None
+    assert bound > 0 and len(calls) > len(rules), (key, bound, len(calls))
+    probe = {
+        "arch": "sm_test",
+        "sm_counts": [7],
+        "stage": "main_halves",
+        "outputs": ["bfloat16"],
+        "groups": [1, 64],
+        "align": 32,
+        "copy": "main_halves_queue",
+        cb.OVERWRITE_RULE_COMPOSED: True,
+    }
+    call = dict(_rule_calls([probe], key == "det_copy_overwrite_rules")[0])
+    with monkeypatch.context() as mp:
+        mp.setitem(c, key, [probe])
+        assert _indexed(key, c, call) is scan(c, **call)
+        assert scan(c, **call) is probe, (key, call)
+    assert _indexed(key, c, call) is None
+    first = _rule_calls(rules[:1], key == "det_copy_overwrite_rules")[0]
+    assert _indexed(key, c, first) is scan(c, **first)
+
+
+# The calls of ``k512_tile_rules`` (``wgrad_k512_rule``): (arch, SM count, groups, rows,
+# N, K), the bfloat16 overwrite each rule was timed at (131073 rows; 65536 and 65537 rows at
+# K 7168) and, for the 64-group rules, the balanced count below it.
+K512_TILE_CALLS = (
+    ("sm_100a", 148, 64, 131072, 7168, 2048),
+    ("sm_100a", 148, 64, 131073, 7168, 2048),
+    ("sm_103a", 152, 64, 131072, 7168, 2048),
+    ("sm_103a", 152, 64, 131073, 7168, 2048),
+    ("sm_103a", 152, 32, 65536, 4096, 7168),
+    ("sm_103a", 152, 33, 65537, 7168, 7168),
+)
+# The calls of ``K512_TILE_CALLS`` whose ``queue_walk`` rule has no tile-order key (the
+# plan's own order): (arch, groups, N, K).  The others bind with k blocks fastest.
+K512_TILE_PLAN_ORDER = {("sm_103a", 32, 4096, 7168), ("sm_103a", 33, 7168, 7168)}
+# One step off each bound of a ``K512_TILE_CALLS`` call: (rows, groups, N, K) deltas.
+K512_TILE_STEPS = (
+    (-2, 0, 0, 0),
+    (2, 0, 0, 0),
+    (0, -1, 0, 0),
+    (0, 1, 0, 0),
+    (0, 0, -256, 0),
+    (0, 0, 256, 0),
+    (0, 0, 0, -512),
+    (0, 0, 0, 512),
+)
+
+
+def test_k512_tile_rules_bind_exactly_their_calls():
+    """Each rule of ``k512_tile_rules`` names an architecture of ``k512_archs``, its SM
+    counts, outputs among ``"bfloat16"`` / ``"float32"`` / ``"accumulate"``, a group
+    range and only bounds of ``QUEUE_RULE_BOUNDS``.  ``select_wgrad_tile`` gives the
+    512-wide k tile at each call of ``K512_TILE_CALLS`` (below
+    ``k512_min_rows_per_group``) for the bfloat16 overwrite when the preparation's
+    ``output`` and ``sm_count`` are passed, and the 256-wide tile without them,
+    for the accumulate output, for the float32 output (except where the small-M class,
+    ``wgrad_small_m``, gives it the 512-wide tile), on another SM count or architecture,
+    and one step off any bound (``K512_TILE_STEPS``).  The selected stage there is
+    ``main_halves``, which a ``queue_walk`` rule replaces with the queue walk (a stage the
+    route serves) with k blocks fastest, or in the plan's own order at the calls of
+    ``K512_TILE_PLAN_ORDER``, and a call at the row threshold keeps the 512-wide tile.
+    (A CPU check.)"""
+    c = HOST_PLAN_CONSTANTS
+    rules = c["k512_tile_rules"]
+    assert rules, "no k512_tile_rules rule"
+    for rule in rules:
+        assert rule["arch"] in c["k512_archs"], rule
+        assert set(rule["outputs"]) <= {"bfloat16", "float32", "accumulate"}, rule
+        low, high = rule["groups"]
+        assert 1 <= low <= high, rule
+        assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
+        keys = {"arch", "sm_counts", "outputs", "groups", "align"}
+        bounds = set(rule) - keys
+        assert bounds <= set(cb.QUEUE_RULE_BOUNDS), rule
+        assert rule.get("align", cb.ACC_ALIGN) in STORAGE_CLASSES, rule
+    name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+    for arch, sms, groups, rows, n, k in K512_TILE_CALLS:
+        assert rows / groups < int(c["k512_min_rows_per_group"][arch])
+        call = {"n": n, "out_dtype": "bfloat16", "output": "bfloat16", "sm_count": sms}
+        assert cb.select_wgrad_tile(k, arch, rows, groups, c, **call) == 512
+        rule = cb.wgrad_k512_rule(
+            arch, sms, groups, "bfloat16", c, total_rows=rows, n=n, k=k
+        )
+        assert rule is not None, (arch, rows)
+        plain = {"n": n, "out_dtype": "bfloat16"}
+        assert cb.select_wgrad_tile(k, arch, rows, groups, c, **plain) == 256
+        for output in ("float32", "accumulate"):
+            dtype = "float32" if output == "float32" else "bfloat16"
+            other = dict(call, output=output, out_dtype=dtype)
+            small = dtype == "float32" and cb.wgrad_small_m(n, k, arch, rows, groups, c)
+            want = 512 if small else 256
+            assert cb.select_wgrad_tile(k, arch, rows, groups, c, **other) == want
+        for count in (132, 144, 148, 152, 160, 212):
+            if count != sms:
+                other = dict(call, sm_count=count)
+                assert cb.select_wgrad_tile(k, arch, rows, groups, c, **other) == 256
+        assert cb.select_wgrad_tile(k, "sm_107a", rows, groups, c, **call) == 256
+        for d_rows, d_groups, d_n, d_k in K512_TILE_STEPS:
+            r, e, kk = rows + d_rows, groups + d_groups, k + d_k
+            if r in (131072, 131073) and (e, d_n, kk) == (groups, 0, k):
+                continue
+            other = dict(call, n=n + d_n)
+            got = cb.select_wgrad_tile(kk, arch, r, e, c, **other)
+            assert got == 256, (arch, r, e, n + d_n, kk)
+        stage, wave = cb.select_wgrad_stage(
+            name, k, 512, arch, c, sum_m=rows, num_groups=groups, n=n
+        )
+        assert (stage, wave) == ("main_halves", False), (arch, stage, wave)
+        assert cake_jit.stage_served(name, stage, arch)
+        queue = cb.wgrad_queue_rule(
+            stage, "bfloat16", arch, sms, groups, c, total_rows=rows, n=n, k=k
+        )
+        assert queue is not None, arch
+        if (arch, groups, n, k) in K512_TILE_PLAN_ORDER:
+            assert cb.QUEUE_RULE_RASTER not in queue, (arch, queue)
+        else:
+            assert queue[cb.QUEUE_RULE_RASTER] == 0, (arch, queue)
+        assert cake_jit.stage_served(name, cb.QUEUE_STAGE, arch)
+        at = int(c["k512_min_rows_per_group"][arch]) * groups
+        assert cb.select_wgrad_tile(k, arch, at, groups, c, **call) == 512
+    call = {"total_rows": 131073, "n": 7168, "k": 2048}
+    assert cb.wgrad_k512_rule("sm_103a", None, 64, "bfloat16", c, **call) is None
+    assert cb.wgrad_k512_rule("sm_103a", 152, 64, None, c, **call) is None
+    none = {**c, "k512_tile_rules": []}
+    call = {"n": 7168, "out_dtype": "bfloat16", "output": "bfloat16", "sm_count": 152}
+    assert cb.select_wgrad_tile(2048, "sm_103a", 131073, 64, none, **call) == 256
+
+
+# The storage classes a ``k512_tile_rules`` rule's ``"align"`` key may name
+# (``cb._storage_class``).
+STORAGE_CLASSES = (cb.ACC_ALIGN, cb.F32_OUT_ALIGN)
+# The accumulate calls of the ``k512_tile_rules`` rules with an ``"align"`` key: (arch,
+# SM count, groups, rows, N, K, storage class).
+K512_CLASS_CALLS = (("sm_103a", 152, 33, 65537, 7168, 7168, cb.ACC_ALIGN),)
+
+
+def test_k512_tile_rules_name_the_storage_class():
+    """The ``k512_tile_rules`` rules with an ``"align"`` key are exactly the accumulate calls
+    of ``K512_CLASS_CALLS``: ``select_wgrad_tile`` gives the bf16 accumulate of each call the
+    512-wide k tile where ``out`` has the rule's storage class, and the 256-wide tile with the
+    other class, with none (``align`` None), on another SM count or architecture and one step
+    off any bound (``K512_TILE_STEPS``).  The rule changes no other output of the call: the
+    bfloat16 overwrite keeps the 512-wide tile its own rule gives (any storage class) and the
+    float32 accumulate the one of the small-M class.  The selected stage is ``main_halves``,
+    whose ``queue_walk`` rule (the bfloat16 overwrite's, which the fused bf16 accumulate
+    reads) binds the queue walk in the plan's own order.  A rule names only its own class.
+    (A CPU check.)"""
+    c = HOST_PLAN_CONSTANTS
+    classed = [rule for rule in c["k512_tile_rules"] if "align" in rule]
+    named = []
+    for rule in classed:
+        assert rule["outputs"] == ["accumulate"] and len(rule["sm_counts"]) == 1, rule
+        bounds = [rule[key] for key in ("groups", "rows", "n", "k")]
+        assert all(low == high for low, high in bounds), rule
+        named.append(
+            (rule["arch"], rule["sm_counts"][0], *(low for low, _high in bounds))
+            + (rule["align"],)
+        )
+    assert named == list(K512_CLASS_CALLS), named
+    name = cake_jit.record_name("wgrad", out_dtype="bfloat16", tile_k=512)
+
+    def tile(k, arch, rows, groups, constants=c, **call):
+        return cb.select_wgrad_tile(k, arch, rows, groups, constants, **call)
+
+    for arch, sms, groups, rows, n, k, align in K512_CLASS_CALLS:
+        acc = {"n": n, "out_dtype": "bfloat16", "output": "accumulate", "sm_count": sms}
+        assert tile(k, arch, rows, groups, **acc, align=align) == 512
+        shape = {"total_rows": rows, "n": n, "k": k, "align": align}
+        rule = cb.wgrad_k512_rule(arch, sms, groups, "accumulate", c, **shape)
+        assert rule is not None and rule["align"] == align, rule
+        for value in (*(a for a in STORAGE_CLASSES if a != align), None):
+            assert tile(k, arch, rows, groups, **acc, align=value) == 256, value
+        for count in (132, 144, 148, 160, 212):
+            if count != sms:
+                moved = dict(acc, sm_count=count, align=align)
+                assert tile(k, arch, rows, groups, **moved) == 256, count
+        for part in ("sm_100a", "sm_107a"):
+            assert tile(k, part, rows, groups, **acc, align=align) == 256, part
+        for d_rows, d_groups, d_n, d_k in K512_TILE_STEPS:
+            r, e, kk = rows + d_rows, groups + d_groups, k + d_k
+            moved = dict(acc, n=n + d_n, align=align)
+            assert tile(kk, arch, r, e, **moved) == 256, (arch, r, e, n + d_n, kk)
+        assert cb.wgrad_small_m(n, k, arch, rows, groups, c)
+        for value in (*STORAGE_CLASSES, None):
+            ovw = dict(acc, output="bfloat16", align=value)
+            f32 = dict(acc, out_dtype="float32", align=value)
+            assert tile(k, arch, rows, groups, **ovw) == 512, value
+            assert tile(k, arch, rows, groups, **f32) == 512, value
+        stage, wave = cb.select_wgrad_stage(
+            name, k, 512, arch, c, sum_m=rows, num_groups=groups, n=n
+        )
+        assert (stage, wave) == ("main_halves", False), (arch, stage, wave)
+        queue = cb.wgrad_queue_rule(
+            stage, "bfloat16", arch, sms, groups, c, total_rows=rows, n=n, k=k
+        )
+        assert queue is not None and cb.QUEUE_RULE_RASTER not in queue, (arch, queue)
+        assert cake_jit.stage_served(name, cb.QUEUE_STAGE + cb.ACC_SUFFIX, arch)
+    arch, sms, groups, rows, n, k, _align = K512_CLASS_CALLS[0]
+    acc = {"n": n, "out_dtype": "bfloat16", "output": "accumulate", "sm_count": sms}
+    for value in STORAGE_CLASSES:
+        bare = {**c, "k512_tile_rules": [dict(classed[0], align=value)]}
+        for got in (*STORAGE_CLASSES, None):
+            want = 512 if got == value else 256
+            assert tile(k, arch, rows, groups, bare, **acc, align=got) == want, got
+
+
+def test_storage_class_reads_the_base_and_the_pitches():
+    """``_storage_class`` gives ``ACC_ALIGN`` for an ``out`` whose base, row pitch and expert pitch
+    the accumulate builds can add into (dense, or a view 32 bytes in), ``F32_OUT_ALIGN`` for one
+    aligned to 16 bytes only (a view 16 bytes in, a row pitch 16 bytes over ``K``) and None below
+    (a view 8 bytes in), for a bf16 and an fp32 ``out``; the expert pitch of a single expert is not
+    read.  (A CPU check.)"""
+    e, n, k = 3, 4, 64
+    for dtype in (torch.bfloat16, torch.float32):
+        size = torch.empty((), dtype=dtype).element_size()
+
+        def at(off, shape, strides, dtype=dtype, size=size):
+            buf = torch.empty(4096 // size, dtype=dtype)
+            lead = (-buf.data_ptr() % 512) // size
+            return buf.as_strided(shape, strides, lead + off // size)
+
+        dense = (n * k, k, 1)
+        assert cb._storage_class(at(0, (e, n, k), dense)) == cb.ACC_ALIGN, dtype
+        assert cb._storage_class(at(32, (e, n, k), dense)) == cb.ACC_ALIGN, dtype
+        assert cb._storage_class(at(16, (e, n, k), dense)) == cb.F32_OUT_ALIGN, dtype
+        assert cb._storage_class(at(8, (e, n, k), dense)) is None, dtype
+        row = k + 16 // size
+        pitch = at(0, (e, n, k), (n * row, row, 1))
+        assert cb._storage_class(pitch) == cb.F32_OUT_ALIGN, dtype
+        odd = (n * k + 8 // size, k, 1)
+        assert cb._storage_class(at(0, (e, n, k), odd)) is None, dtype
+        assert cb._storage_class(at(0, (1, n, k), odd)) == cb.ACC_ALIGN, dtype
+
+
 @pytest.mark.parametrize("key,bound,groups,shape,want", QUEUE_BOUND_CASES)
 def test_wgrad_queue_walk_bound_edges(key, bound, groups, shape, want):
     """An optional bound of a ``queue_walk`` rule holds its value with both ends included
@@ -1351,14 +2043,26 @@ def test_wgrad_queue_walk_bounds_combine():
 
 def test_workspace_arguments_of_the_argument_plans():
     """``sched`` is followed by ``c0``, ``c1`` (a queue-walk program's ``sched``, its tile
-    counters, is its last argument before the grid); ``wave_sync`` by ``wave_mode``; ``tail_sums`` by
+    counters, is its last argument before the grid, as is the deterministic copy's of
+    the queue walk); ``wave_sync`` by ``wave_mode``; ``tail_sums`` by
     ``tail_tickets``.  The 512-wide k tile's stages take the split tail's slots and
-    tickets and no partials; every other program takes no tail slots."""
+    tickets and no partials, but for the deterministic copies (``_det_copy``), which take
+    the partials; every other program takes no tail slots."""
+    # The queue walk's stage, its accumulate stage, that stage's unaligned-C build and its
+    # deterministic copy, and the copy of the overwrite queue walk.
+    queue_acc = cb.QUEUE_STAGE + cb.ACC_SUFFIX
+    queue_stages = {
+        cb.QUEUE_STAGE,
+        queue_acc,
+        queue_acc + cb.ACC_C4_SUFFIX,
+        queue_acc + cb.DET_COPY_SUFFIX,
+        cb.QUEUE_STAGE + cb.DET_COPY_SUFFIX,
+    }
     queue_programs = {
         stage["program"]
         for route in ROUTES.values()
         for stage in route["stages"]
-        if stage["name"].removesuffix(cb.ACC_SUFFIX) == cb.QUEUE_STAGE
+        if stage["name"] in queue_stages
     }
     for program_name, program in PROGRAMS.items():
         plan = [tuple(item) for item in program["arg_plan"]]
@@ -1380,10 +2084,14 @@ def test_workspace_arguments_of_the_argument_plans():
             program = PROGRAMS[stage["program"]]
             plan = [tuple(item) for item in program["arg_plan"]]
             tile_k = _tile_k(name)
-            one_launch = route["op"] == "wgrad" and any(
-                cb.wgrad_ordered_tail(tile_k, arch)
-                or cb.wgrad_unordered_tail(tile_k, arch)
-                for arch in program["arches"]
+            one_launch = (
+                route["op"] == "wgrad"
+                and not _det_copy(stage["name"])
+                and any(
+                    cb.wgrad_ordered_tail(tile_k, arch)
+                    or cb.wgrad_unordered_tail(tile_k, arch)
+                    for arch in program["arches"]
+                )
             )
             assert (("buffer", "tail_sums") in plan) == one_launch, (name, stage)
             if one_launch:
@@ -1391,6 +2099,68 @@ def test_workspace_arguments_of_the_argument_plans():
             if stage["name"] in ("main_wave", "main_wave_halves"):
                 assert ("buffer", "wave_sync") in plan
     assert set(cb.SIZED_STREAM_WORKSPACES) <= set(cb.STREAM_WORKSPACES)
+
+
+def test_overwrite_copies_are_the_shipped_set():
+    """The registry serves exactly the deterministic copies of the overwrite builds of
+    ``SHIPPED_OVERWRITE_COPIES`` (``cake_backend`` module docstring, overwrite copies; the
+    lead twin routes mirror them).  A main stage's copy (``<stage>`` + ``DET_COPY_SUFFIX``)
+    is served where its stage is (same route and architecture), with the tail reduce at
+    the 512-wide k tile (``TAIL_REDUCE_ST``); each copy takes the two-launch tail's
+    ``partials`` and no slots or tickets, and no new name contains ``det`` (the
+    reproducibility suite checks each copy against the deterministic package's build it
+    copies and the launches it plans).  Every ``det_copy_overwrite_rules`` rule names an
+    architecture, its SM counts, one output, a selected stage of
+    ``QUEUE_SELECTED_STAGES``, a storage class of ``OVERWRITE_CLASSES``, a group range, a
+    copy of ``OVERWRITE_COPY_FORMS`` whose route serves it and ``TAIL_REDUCE_ST`` on the
+    rule's architecture, and only the bounds of ``QUEUE_RULE_BOUNDS`` and the tile order
+    ``QUEUE_RULE_RASTER`` (0 or 1) besides, and the optional ``OVERWRITE_RULE_COMPOSED`` key
+    (a bool, true only on a rule of the ``ACC_ALIGN`` class).  (A CPU check of the
+    registry.)"""
+    found = _overwrite_copy_bindings()
+    shipped = [
+        (name, stage, arch)
+        for name, arches in SHIPPED_OVERWRITE_COPIES.items()
+        for arch, stages in arches.items()
+        for stage in stages
+    ]
+    assert sorted(found) == sorted(shipped)
+    for name, stage, arch in found:
+        binding = cake_jit.stage_binding(name, stage, arch)
+        program = PROGRAMS[binding["program"]]
+        plan = [tuple(item) for item in program["arg_plan"]]
+        assert ("buffer", "partials") in plan, (name, stage, arch)
+        assert ("buffer", "tail_sums") not in plan, (name, stage, arch)
+        assert ("buffer", "tail_tickets") not in plan, (name, stage, arch)
+        for label in (name, stage, binding["program"], program["library"]):
+            assert "det" not in label.lower(), label
+        if stage != cb.TAIL_REDUCE_ST:
+            form = stage.removesuffix(cb.DET_COPY_SUFFIX)
+            assert form in OVERWRITE_COPY_FORMS, (name, stage)
+            assert cake_jit.stage_served(name, form, arch), (name, stage, arch)
+            assert cake_jit.stage_served(name, cb.TAIL_REDUCE_ST, arch), (name, arch)
+    rules = HOST_PLAN_CONSTANTS["det_copy_overwrite_rules"]
+    assert rules, "no det_copy_overwrite_rules rule"
+    keys = {"arch", "sm_counts", "stage", "outputs", "align", "groups", "copy"}
+    optional = set(cb.QUEUE_RULE_BOUNDS) | {cb.QUEUE_RULE_RASTER}
+    optional.add(cb.OVERWRITE_RULE_COMPOSED)
+    for rule in rules:
+        assert keys <= set(rule) and set(rule) - keys <= optional, rule
+        assert rule["stage"] in cb.QUEUE_SELECTED_STAGES, rule
+        assert rule["copy"] in OVERWRITE_COPY_FORMS, rule
+        assert int(rule["align"]) in cb.OVERWRITE_CLASSES, rule
+        assert rule.get(cb.QUEUE_RULE_RASTER, 0) in (0, 1), rule
+        assert rule.get(cb.OVERWRITE_RULE_COMPOSED, False) in (False, True), rule
+        if rule.get(cb.OVERWRITE_RULE_COMPOSED):
+            assert int(rule["align"]) == cb.ACC_ALIGN, rule
+        low, high = rule["groups"]
+        assert 1 <= low and (high is None or low <= high), rule
+        assert rule["sm_counts"] and all(int(v) > 0 for v in rule["sm_counts"]), rule
+        assert len(rule["outputs"]) == 1, rule
+        name = cake_jit.record_name("wgrad", out_dtype=rule["outputs"][0], tile_k=512)
+        copy = cb.wgrad_det_copy_overwrite_stage(rule)
+        assert cake_jit.stage_served(name, copy, rule["arch"]), rule
+        assert cake_jit.stage_served(name, cb.TAIL_REDUCE_ST, rule["arch"]), rule
 
 
 def test_every_program_argument_is_bound_by_the_host():
@@ -1479,7 +2249,9 @@ def test_bind_accepts_row_strided_operands_of_the_row_base_programs(monkeypatch)
                     operand = kwargs[cb.ROW_BASES[arg]]
                     assert value.data_ptr() == operand.data_ptr(), (name, arch, arg)
                     if arch in cb.ROW_BASE_READ_ARCHS:
-                        span = (operand.size(0) - 1) * operand.stride(0) + operand.size(1)
+                        span = (operand.size(0) - 1) * operand.stride(0) + operand.size(
+                            1
+                        )
                         assert value.shape == (span,) and value.is_contiguous()
                     else:
                         assert value.shape == (1,) and value.is_contiguous()
@@ -1557,6 +2329,84 @@ def test_dgrad_matches_reference(sizes, n, k, record_property):
         d.op("dX", out, "dgrad", g, w, sizes)
 
     judge_draws(record_property, draw, seed=0)
+
+
+# Eight ragged groups (one empty, one of one row) averaging 1614 rows, below every
+# architecture's ``k512_min_rows_per_group``, with K a multiple of 512.
+K512_RULE_SIZES = [2000, 0, 2100, 1, 2600, 3001, 513, 2700]
+
+
+@pytest.mark.parametrize("queue", [False, True], ids=["stage", "queue"])
+@pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
+def test_wgrad_k512_tile_rule_gives_the_512_wide_tile(
+    out_dtype, queue, monkeypatch, record_property
+):
+    """A ``k512_tile_rules`` rule (forced here for the device's architecture, its SM
+    count and the output, at any group count) gives a call below
+    ``k512_min_rows_per_group`` the 512-wide k tile; without it, or with a rule for the
+    other output, the call keeps the 256-wide tile.  The bound launch has the stages and
+    the plan of the same call with the threshold lowered to its rows; judged against the
+    naive BF16 tier and run to run, it gives that launch's bits.  With ``queue`` a
+    ``queue_walk`` rule with k blocks fastest (forced for the selected ``main_halves``
+    stage, as the shipped rules of the ``k512_tile_rules`` calls) binds the queue walk
+    on both launches."""
+    device = _require_program("wgrad", out_dtype)
+    _fresh_stream_workspaces(monkeypatch)
+    arch = SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
+    if arch not in HOST_PLAN_CONSTANTS["k512_archs"]:
+        pytest.skip(f"no 512-wide k tile on {arch}")
+    case = _Case(K512_RULE_SIZES, 1024, 2048, device, seed=23)
+    if queue:
+        name = cake_jit.record_name(
+            "wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=512
+        )
+        if not cake_jit.stage_served(name, cb.QUEUE_STAGE, arch):
+            pytest.skip(f"no queue walk on {arch}")
+        walk = {
+            "arch": arch,
+            "sm_counts": [cb.sm_count(device)],
+            "stage": "main_halves",
+            "outputs": [DTYPE_NAMES[out_dtype]],
+            "groups": [1, 1 << 30],
+            cb.QUEUE_RULE_RASTER: 0,
+        }
+        monkeypatch.setitem(HOST_PLAN_CONSTANTS, "queue_walk", [walk])
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "k512_tile_rules", [])
+    plain = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
+    assert plain.plan["tile_k"] == 256, plain.plan
+    rule = {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "outputs": [DTYPE_NAMES[out_dtype]],
+        "groups": [1, 1 << 30],
+    }
+    flip = "float32" if out_dtype == torch.bfloat16 else "bfloat16"
+    other = dict(rule, outputs=[flip])
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "k512_tile_rules", [other])
+    kept = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
+    assert kept.plan["tile_k"] == 256, kept.plan
+    # A new dict, not an in-place change: the route memo keys on the identity of every
+    # value of the constants, and this test has prepared the call before.
+    min_rows = {**HOST_PLAN_CONSTANTS["k512_min_rows_per_group"], arch: 1}
+    with monkeypatch.context() as low:
+        low.setitem(HOST_PLAN_CONSTANTS, "k512_min_rows_per_group", min_rows)
+        lowered = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
+    assert lowered.plan["tile_k"] == 512, lowered.plan
+    if queue:
+        assert lowered.stages[0] == cb.QUEUE_STAGE, lowered.stages
+        assert lowered.plan["raster_rows"] == 0, lowered.plan
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "k512_tile_rules", [rule])
+    launch = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
+    assert launch.stages == lowered.stages, (launch.stages, lowered.stages)
+    assert launch.plan == lowered.plan, (launch.plan, lowered.plan)
+
+    def after():
+        out = launch.out.clone()
+        torch.cuda.synchronize()
+        bits = {torch.bfloat16: torch.int16, torch.float32: torch.int32}[out.dtype]
+        assert torch.equal(lowered.launch().view(bits), out.view(bits))
+
+    _judge_launch(record_property, "wgrad", launch, case, launches=2, then=after)
 
 
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
@@ -1639,7 +2489,7 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
     assert ef == (arch in c["dgrad_evict_first_archs"]), arch
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -1659,13 +2509,13 @@ def test_dgrad_evict_first_gives_the_wide_tile_bits(monkeypatch, record_property
             dict.fromkeys(c["dgrad_evict_first_min_rows"], 1 << 30),
         )
         plain = prepare_dgrad(g, w, offs)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch(), launch.out)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_dgrad_archs", [])
         narrow = prepare_dgrad(g, w, offs)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch(), launch.out)
 
@@ -1704,7 +2554,7 @@ def test_fwd_evict_first_gives_the_wide_tile_bits(sizes, monkeypatch, record_pro
         and cb.fwd_wide_ts33(k, arch, sum(sizes), len(sizes), c)
         and cake_jit.stage_served(name, "main_wide_ts33", arch)
     )
-    assert launch.stages[0] == (
+    assert _unposted(launch.stages)[0] == (
         "main_wide_ef"
         if ef
         else "main_wide_ts33"
@@ -1728,13 +2578,13 @@ def test_fwd_evict_first_gives_the_wide_tile_bits(sizes, monkeypatch, record_pro
         assert torch.equal(launch.out.view(torch.int16), first)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "fwd_evict_first_archs", [])
         plain = prepare_fwd(x, w, offs)
-        assert plain.stages[0] == "main_wide"
+        assert _unposted(plain.stages)[0] == "main_wide"
         assert plain.plan["tile_n"] == launch.plan["tile_n"]
         torch.cuda.synchronize()
         assert torch.equal(plain.launch().view(torch.int16), first)
         monkeypatch.setitem(HOST_PLAN_CONSTANTS, "wide_fwd_archs", [])
         narrow = prepare_fwd(x, w, offs)
-        assert narrow.stages[0] == "main"
+        assert _unposted(narrow.stages)[0] == "main"
         torch.cuda.synchronize()
         assert torch.equal(narrow.launch().view(torch.int16), first)
 
@@ -1786,7 +2636,9 @@ def test_wgrad_group_counts_match_reference(out_dtype, monkeypatch, record_prope
 
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("form", K512_FORMS)
-def test_ordered_tail_forms_match_reference(form, out_dtype, monkeypatch, record_property):
+def test_ordered_tail_forms_match_reference(
+    form, out_dtype, monkeypatch, record_property
+):
     """Every 512-wide k tile form the device's architecture serves, on a shape whose plan
     splits its tail: the launch is one kernel with the ordered one-launch tail, the first
     launch of every draw meets the naive tier with the empty group exact zeros, every
@@ -1845,6 +2697,169 @@ def test_ordered_tail_forms_match_reference(form, out_dtype, monkeypatch, record
     )
 
 
+# Group sizes the overwrite-copy cases search for a shape (``_overwrite_copy_case``).
+OVERWRITE_COPY_SIZES = (K512_E3, RAGGED_E4) + tuple(
+    [300 * m, 0, 1, 700 * m] for m in (4, 8, 16)
+)
+# The overwrite-copy GPU cases: (selected stage, copy, storage class, output).  The copy
+# of ``main_wave_halves`` bound at ``main_halves`` into a 16-byte class ``out`` is the
+# deterministic package's off-32 stage.
+OVERWRITE_COPY_GPU_CASES = (
+    ("main_halves", "main_halves", 32, torch.float32),
+    ("main_halves", "main_halves", 16, torch.float32),
+    ("main_halves", cb.QUEUE_STAGE, 32, torch.float32),
+    ("main_halves", cb.QUEUE_STAGE, 32, torch.bfloat16),
+    ("main_halves", cb.QUEUE_STAGE, 16, torch.bfloat16),
+    ("main_wave_halves", "main_wave_halves", 32, torch.float32),
+    ("main_wave_halves", cb.QUEUE_STAGE, 32, torch.float32),
+    ("main_halves", "main_wave_halves", 16, torch.float32),
+)
+
+
+def _class_out(e, n, k, dtype, device, align, fill_bits):
+    """An ``[e, n, k]`` view of a larger buffer whose every element holds ``fill_bits``:
+    its base ``align`` bytes past a 512-byte aligned base (32: ``ACC_ALIGN``-byte aligned,
+    16: ``F32_OUT_ALIGN``-byte aligned only).  Returns ``(out, buffer)``."""
+    size = torch.empty((), dtype=dtype).element_size()
+    pad = 64 // size
+    buffer = torch.empty(e * n * k + 2 * pad, dtype=dtype, device=device)
+    assert buffer.data_ptr() % 512 == 0, buffer.data_ptr()
+    buffer.view(_BIT_VIEWS[dtype]).fill_(fill_bits)
+    start = align // size
+    out = buffer[start : start + e * n * k].view(e, n, k)
+    assert cb._out_class(out) == align, (align, out.data_ptr() % 512)
+    return out, buffer
+
+
+def _overwrite_copy_case(device, form, copy, split, out_dtype):
+    """``(sizes, n, k)``: group sizes of ``OVERWRITE_COPY_SIZES`` and a shape on which
+    ``device`` selects ``form`` on the 512-wide k tile (the constants as the test set
+    them) and the deterministic package's two-launch plan splits the tail (``split``) or
+    does not, within the 32-bit element addressing; None when no candidate does."""
+    arch, sms = _arch(device), cb.sm_count(device)
+    name = cake_jit.record_name("wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=512)
+    reduce = cake_jit.stage_binding(name, cb.TAIL_REDUCE_ST, arch)["program"]
+    threads = int(PROGRAMS[reduce]["launch"]["block"][0])
+    span = int(HOST_PLAN_CONSTANTS["int32_elems"])
+    for sizes in OVERWRITE_COPY_SIZES:
+        for k in _form_ks(form):
+            for blocks in range(1, 65):
+                n = 256 * blocks
+                if len(sizes) * (n + 2) * (k + 32) > span:
+                    break
+                stage, plan = _wgrad_plan(sizes, n, k, arch, sms, out_dtype)
+                if stage != form or plan["tile_k"] != 512:
+                    continue
+                det = cb.plan_wgrad(
+                    sum_m=sum(sizes),
+                    num_groups=len(sizes),
+                    n=n,
+                    k=k,
+                    tile_k=512,
+                    sm_count=sms,
+                    reduce_threads=threads,
+                )
+                if (det["tail_splits"] > 1) == split:
+                    return list(sizes), n, k
+    return None
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["unsplit", "split"])
+@pytest.mark.parametrize(
+    "form,copy,align,out_dtype",
+    OVERWRITE_COPY_GPU_CASES,
+    ids=[
+        f"{form}-{copy}-{align}-{DTYPE_NAMES[dtype]}"
+        for form, copy, align, dtype in OVERWRITE_COPY_GPU_CASES
+    ],
+)
+def test_overwrite_copies_match_reference(
+    form, copy, align, out_dtype, split, monkeypatch, record_property
+):
+    """The deterministic copy ``copy`` of an overwrite build (``SHIPPED_OVERWRITE_COPIES``;
+    skips on an architecture or output without it), bound by a
+    ``det_copy_overwrite_rules`` rule forced for the device's SM count, the output, the
+    forced stage ``form`` and the storage class ``align`` of ``out`` (``_class_out``), with
+    a split tail and without (``_overwrite_copy_case``): the launch binds the copy and,
+    with a split tail, the tail reduce at the 512-wide k tile (``TAIL_REDUCE_ST``) with the
+    two-launch plan, never ``order_varying``; the first launch of every draw meets the
+    naive tier with the empty group exact zeros, every repeat (the output refilled with
+    NaN, then with garbage bytes) gives its bits, a CUDA graph replay gives the bits of
+    the eager launch, and the rest of the buffer is untouched."""
+    device = _require_program("wgrad", out_dtype)
+    _fresh_stream_workspaces(monkeypatch)
+    arch = _arch(device)
+    name = cake_jit.record_name("wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=512)
+    stage = copy + cb.DET_COPY_SUFFIX
+    if not cake_jit.stage_served(name, stage, arch):
+        pytest.skip(f"no copy {stage} on {arch} for {out_dtype}")
+    if not _force_form(monkeypatch, form, arch):
+        pytest.skip(f"no {form} build on {arch}")
+    for build in (stage, cb.TAIL_REDUCE_ST):
+        if not cb.acc_library_loadable(name, build, arch):
+            pytest.skip(f"the {build} library cannot load here")
+    rule = {
+        "arch": arch,
+        "sm_counts": [cb.sm_count(device)],
+        "stage": form,
+        "outputs": [DTYPE_NAMES[out_dtype]],
+        "align": align,
+        "groups": [1, None],
+        "copy": copy,
+    }
+    monkeypatch.setitem(HOST_PLAN_CONSTANTS, "det_copy_overwrite_rules", [rule])
+    found = _overwrite_copy_case(device, form, copy, split, out_dtype)
+    assert found is not None, f"no candidate shape {'splits' if split else 'leaves'}"
+    sizes, n, k = found
+    case = _Case(sizes, n, k, device, seed=81)
+    fill = 0x7FA5A5A5 if out_dtype == torch.float32 else 0x7FA5
+    out, buffer = _class_out(len(sizes), n, k, out_dtype, device, align, fill)
+    rest = buffer.view(_BIT_VIEWS[out_dtype]).clone()
+    launch = prepare_wgrad(case.g, case.x, case.offs, out=out)
+    plan = launch.plan
+    assert plan["tile_k"] == 512 and (plan["tail_splits"] > 1) == split, plan
+    assert launch.stages == (stage,) + ((cb.TAIL_REDUCE_ST,) if split else ())
+    assert not plan["ordered_tail"] and not plan["unordered_tail"], plan
+    assert plan["launches"] == len(launch.stages) and not launch.order_varying, plan
+
+    def check(d, got):
+        _empty_groups_zero(d, got, sizes)
+
+    def after():
+        out.fill_(float("nan"))
+        launch.launch()
+        torch.cuda.synchronize()
+        first = out.clone()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            launch.launch()
+        for replay in range(2):
+            out.fill_(float("nan"))
+            graph.replay()
+            torch.cuda.synchronize(device)
+            _assert_same_bits(out, first, f"{launch.stages} graph replay {replay}")
+        words = buffer.view(_BIT_VIEWS[out_dtype]).clone()
+        start = out.storage_offset()
+        words[start : start + out.numel()] = rest[start : start + out.numel()]
+        assert torch.equal(words, rest), "the buffer outside out was written"
+        print(
+            f"OVWCOPY form={form} copy={copy} align={align} {out_dtype} split={split} "
+            f"{arch} sizes={sizes} n={n} k={k} splits={plan['tail_splits']} "
+            f"stages={launch.stages}"
+        )
+
+    _judge_repeats(
+        record_property,
+        "wgrad",
+        launch,
+        case,
+        REPEATS,
+        fills=(None, GARBAGE_BYTE),
+        check=check,
+        then=after,
+    )
+
+
 @pytest.mark.parametrize("label,sizes", ACCURACY_ROWS)
 @pytest.mark.parametrize("proj", list(BENCH_PROJ))
 @pytest.mark.parametrize("op", ["fwd", "dgrad"])
@@ -1867,18 +2882,30 @@ def test_bench_row_ops_match_reference(op, proj, label, sizes, record_property):
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("label,sizes", ACCURACY_ROWS)
 @pytest.mark.parametrize("proj", list(BENCH_PROJ))
-def test_bench_wgrad_rows_match_reference(proj, label, sizes, out_dtype, record_property):
+def test_bench_wgrad_rows_match_reference(
+    proj, label, sizes, out_dtype, record_property
+):
     """The #5678 MoE projection rows (gate/up K 6144, down K 2048; the benchmark rows
     and the E1 / E8-32 customer rows) of the weight gradient: the first launch of every
     draw judged against the naive tier (on sampled rows:
     ``cake_moe_judge.FULL_ORACLE_MACS``) with empty groups exact zeros, and a repeat
-    (output refilled, split-tail slots poisoned) with the same bits."""
+    (output refilled, split-tail slots poisoned) with the same bits.  A row that binds
+    the deterministic copies of the overwrite builds (``_overwrite_copy``) plans the
+    deterministic package's two-launch tail: not ordered, the copy of the tail reduce at
+    the 512-wide k tile (``TAIL_REDUCE_ST``) exactly when the tail is split."""
     device = _require_program("wgrad", out_dtype)
     n, k = BENCH_PROJ[proj]
     case = _Case(sizes, n, k, device, seed=len(label))
     launch = prepare_wgrad(case.g, case.x, case.offs, out_dtype=out_dtype)
     plan = launch.plan
-    assert plan["ordered_tail"] == (plan["tile_k"] == 512), plan
+    if _overwrite_copy(launch.stages[0]):
+        split = plan["tail_splits"] > 1
+        assert not plan["ordered_tail"], plan
+        assert launch.stages[1:] == ((cb.TAIL_REDUCE_ST,) if split else ()), (
+            launch.stages
+        )
+    else:
+        assert plan["ordered_tail"] == (plan["tile_k"] == 512), plan
     assert not plan["unordered_tail"] and not launch.order_varying, plan
 
     def check(d, out):
@@ -1970,7 +2997,9 @@ RACE6570_SHAPE = (1024, 6144)
 
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("form", (*K512_FORMS, "race6570"))
-def test_short_groups_on_two_concurrent_streams(form, out_dtype, monkeypatch, record_property):
+def test_short_groups_on_two_concurrent_streams(
+    form, out_dtype, monkeypatch, record_property
+):
     """Two prepared weight gradients launched interleaved on two streams in flight
     together while a long-running kernel stays resident on a third stream and copies and
     GEMMs run on a fourth (correctness must not depend on other streams being idle): the mixed short / long groups with the 512-wide
@@ -2127,7 +3156,9 @@ def test_cuda_graph_replay_with_changed_offsets(op, monkeypatch, record_property
             if key[0] in cb.SIZED_STREAM_WORKSPACES:
                 # A graph that used them would read the sentinel into its sums.
                 buffer.view(torch.int32).fill_(SENTINEL_WORD)
-        snapshot = {key: buffer.view(torch.int32).clone() for key, buffer in kept.items()}
+        snapshot = {
+            key: buffer.view(torch.int32).clone() for key, buffer in kept.items()
+        }
         captured = []
         launch_workspace = cb._launch_workspace
 
@@ -2276,7 +3307,9 @@ def test_changed_shapes_reuse_and_garbage_filled_scratch(monkeypatch, record_pro
 
 
 @pytest.mark.parametrize("op", ["dgrad", "wgrad"])
-def test_prepared_launches_allocate_nothing_after_the_first(op, monkeypatch, record_property):
+def test_prepared_launches_allocate_nothing_after_the_first(
+    op, monkeypatch, record_property
+):
     """After the first launch on a stream (which creates its stream workspaces), a
     prepared launch allocates no device memory: dgrad, and the weight gradient with a
     split ordered one-launch tail."""
@@ -2405,7 +3438,7 @@ def test_wgrad_accepts_row_padded_operands(out_dtype, record_property):
     g_pad, x_pad = _row_padded(g), _row_padded(x)
     assert g_pad.stride(0) == n + ROW_PAD and x_pad.stride(0) == k + ROW_PAD
     launch = prepare_wgrad(g_pad, x_pad, offs, out_dtype=out_dtype)
-    assert launch.stages[0] == stage, launch.stages
+    assert _unposted(launch.stages)[0] == stage, launch.stages
 
     def draw(d):
         x1, _w1, g1, _ = _inputs(sizes, n, k, device, seed=d.seed)
@@ -2438,14 +3471,16 @@ def test_wgrad_refuses_row_pitches_off_16_bytes(operand, out_dtype):
     operands = {"g": g, "x": x}
     dense = operands[operand]
     cols = dense.size(1)
-    wide = torch.zeros(dense.size(0), cols + PITCH_OFF_16, dtype=dense.dtype, device=device)
+    wide = torch.zeros(
+        dense.size(0), cols + PITCH_OFF_16, dtype=dense.dtype, device=device
+    )
     wide[:, :cols] = dense
     operands[operand] = wide[:, :cols]
     pitch = operands[operand].stride(0) * operands[operand].element_size()
     assert pitch % 16, pitch
     out = torch.full((len(sizes), n, k), float("nan"), dtype=out_dtype, device=device)
     launch = prepare_wgrad(operands["g"], operands["x"], offs, out=out)
-    assert launch.stages[0] == stage, launch.stages
+    assert _unposted(launch.stages)[0] == stage, launch.stages
     torch.cuda.synchronize()
     before = out.clone()
     with pytest.raises(ValueError, match="multiples of 16 bytes"):
@@ -3053,7 +4088,9 @@ def test_reentrant_and_nested_checkpoints(structure, monkeypatch):
     _assert_same_step(checkpointed, plain)
 
 
-def test_checkpointed_gradient_accumulation_and_retain_graph(monkeypatch, record_property):
+def test_checkpointed_gradient_accumulation_and_retain_graph(
+    monkeypatch, record_property
+):
     """``test_gradient_accumulation`` with each step under a non-reentrant checkpoint: one
     forward launch per step, ``x.grad`` the bf16 sum of the two data gradients and
     ``w.grad`` that of the two weight gradients (bitwise), each weight gradient with the
@@ -3344,3 +4381,361 @@ def test_direct_apply_keeps_the_in_forward_launch(monkeypatch):
             pkg.cake_moe_grouped_gemm_nondet(
                 x, bad_w.clone().requires_grad_(True), bad_offs
             )
+
+
+@pytest.mark.parametrize(
+    ("pitch", "elems"),
+    [
+        ("base address", 1),
+        ("base address", 4),
+        ("row stride", 1),
+        ("row stride", 4),
+        ("expert stride", 1),
+        ("expert stride", 4),
+    ],
+)
+def test_wgrad_fp32_misaligned_out_goes_through_a_scratch(monkeypatch, pitch, elems):
+    """An fp32 ``out`` written without ``accumulate`` whose base address, row stride or
+    expert stride is ``elems`` elements (4 or 16 bytes) off a multiple of 32 bytes, with
+    an empty group on the 512-wide k tile: off 16 bytes, or off 32 bytes where a bound
+    build stores C in 32-byte vectors on the plan (``stage_store_bytes``), the preparation
+    binds a contiguous scratch (``copy_from``) that the launch copies into ``out``,
+    or, off 32 bytes only on ``main_halves`` with tail splits, the architecture's
+    ``F32_OFF32_STAGES`` stage (at most ``F32_OFF32_MAX_GROUPS`` groups), else the queue
+    walk where the route serves it (through the scratch where that stage's build
+    stores 32-byte vectors); else it binds ``out``.  The plan is the contiguous ``out``'s (the stage's own for that
+    stage), the prepared launch and the one-shot entry give its bits, and the
+    NaN-filled bytes around the view keep theirs.  (Bound directly, such an
+    ``out`` could fault the launch on the device: a misaligned vector store.)"""
+    device = _require_program("wgrad", torch.float32)
+    sizes, n, k = [8192, 0, 8192, 8192], 256, 1024
+    x, _w, g, offs = _inputs(sizes, n, k, device, seed=41)
+    e = len(sizes)
+    ref = torch.empty(e, n, k, dtype=torch.float32, device=device)
+    direct = prepare_wgrad(g, x, offs, out=ref)
+    assert direct.plan["tile_k"] == 512 and direct.copy_from is None, direct.plan
+    direct.launch()
+    span = e * (n + elems) * (k + elems) + 8
+    flat = torch.full((span,), float("nan"), dtype=torch.float32, device=device)
+    out = {
+        "base address": flat[elems : elems + e * n * k].view(e, n, k),
+        "row stride": flat[: e * n * (k + elems)].view(e, n, k + elems)[:, :, :k],
+        "expert stride": flat.as_strided((e, n, k), (n * k + elems, k, 1)),
+    }[pitch]
+    inside = torch.zeros(span, dtype=torch.bool, device=device)
+    index = torch.arange(span, device=device)
+    inside[index.as_strided(out.shape, out.stride(), out.storage_offset())] = True
+    arch = cb.SUPPORTED_COMPUTE_CAPABILITIES[torch.cuda.get_device_capability(device)]
+    need = max(
+        cb.stage_store_bytes(
+            route, stage, arch, tail_splits=direct.plan["tail_splits"] > 1
+        )
+        for route, stage in zip(direct.bound_routes, direct.stages, strict=True)
+    )
+    tail = direct.stages[0] == cb.F32_OFF32_FROM and direct.plan["tail_splits"] > 1
+    route, alt = direct.bound_routes[0], cb.F32_OFF32_STAGES.get(arch)
+    off32 = elems % 4 == 0 and tail and need > cb.F32_OUT_ALIGN
+    twin = off32 and alt is not None
+    twin = twin and e <= cb.F32_OFF32_MAX_GROUPS.get(arch, e)
+    twin = twin and cb._off32_fits(route, direct.stages[0], alt, arch)
+    queue = off32 and not twin and cb.stage_served(route, cb.QUEUE_STAGE, arch)
+    launch = prepare_wgrad(g, x, offs, out=out)
+    # Copied where the bound builds' widest store does not fit out (any stage, the alternative's too).
+    bound = max(
+        cb.stage_store_bytes(
+            route, stage, arch, tail_splits=launch.plan["tail_splits"] > 1
+        )
+        for route, stage in zip(launch.bound_routes, launch.stages, strict=True)
+    )
+    scratch = elems * 4 % bound != 0
+    assert (launch.copy_from is not None) == scratch, launch.stages
+    if twin:
+        # The stage's own plan and bits: those of a contiguous out bound to it.
+        stage = (alt, alt.startswith("main_wave"))
+        monkeypatch.setattr(cb, "select_wgrad_stage", lambda *a, **kw: stage)
+        direct = prepare_wgrad(g, x, offs, out=ref)
+        direct.launch()
+    stages = [cb.QUEUE_STAGE] + direct.stages[1:] if queue else direct.stages
+    assert launch.plan == direct.plan and launch.stages == stages, launch.plan
+    launch.launch()
+    torch.cuda.synchronize()
+    assert torch.equal(out.view(torch.int32), ref.view(torch.int32)), "bits differ"
+    out.fill_(float("nan"))
+    pkg.cake_moe_grouped_gemm_nondet_train_wgrad(g, x, offs, out=out)
+    torch.cuda.synchronize()
+    assert torch.equal(out.view(torch.int32), ref.view(torch.int32)), "one-shot bits"
+    assert bool(flat[~inside].isnan().all()), "a launch wrote outside the view"
+
+
+# The off-32 calls of 152-SM sm_103a (GB300): N 6144, K 2048 and 131072 rows, whose plan
+# takes ``main_halves`` with tail splits; four groups (at most ``F32_OFF32_MAX_GROUPS``)
+# and six.
+OFF32_PART = ("sm_103a", 152)
+OFF32_CALLS = ((4, 131072, 6144, 2048), (6, 131072, 6144, 2048))
+
+
+def _offset_aligned(out, align):
+    """``cb._out_aligned`` of a meta tensor, read from its storage offset (no address)."""
+    size = out.element_size()
+    if int(out.storage_offset()) * size % align or int(out.stride(1)) * size % align:
+        return False
+    return out.shape[0] <= 1 or int(out.stride(0)) * size % align == 0
+
+
+def test_wgrad_fp32_off32_stage_by_group_count(monkeypatch):
+    """On 152-SM sm_103a an fp32 ``out`` written without ``accumulate`` that is 16 but not
+    32 bytes aligned (a base 16 bytes off, or a row pitch of ``K + 4``) on a plan whose
+    ``main_halves`` has tail splits binds, into ``out`` (no scratch), the part's
+    ``F32_OFF32_STAGES`` stage (``main_wave_halves``) for a call of at most
+    ``F32_OFF32_MAX_GROUPS`` groups, and the queue walk with the plan of ``main_halves``
+    for a call with more; both row tables alike.  A contiguous ``out`` binds
+    ``main_halves``.  The calls prepare with no ``queue_walk`` rule (one binds the
+    queue walk for the six-group call into any ``out``) and no ``det_copy_overwrite_rules``
+    rule (the overwrite copies of a storage class have their own tests).  (A CPU check:
+    meta tensors, the alignment read from the storage offset.)"""
+    from tests.cake.test_helpers import cake_moe_device_slice as ds
+
+    arch, sms = OFF32_PART
+    alt = cb.F32_OFF32_STAGES[arch]
+    limit = cb.F32_OFF32_MAX_GROUPS[arch]
+    assert alt == "main_wave_halves" and limit == 4, (alt, limit)
+    prepare = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad
+    meta = torch.device("meta")
+    seen = set()
+    with monkeypatch.context() as mp:
+        package = ds.Package("cake_moe_grouped_gemm_nondet_train")
+        ds.fake_device(mp, package, arch, sms)
+        mp.setattr(cb, "_out_aligned", _offset_aligned)
+        mp.setitem(package.constants, "queue_walk", [])
+        mp.setitem(package.constants, "det_copy_overwrite_rules", [])
+        for e, rows, n, k in OFF32_CALLS:
+            g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+            x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+            flat = torch.empty(e * n * k + 4, dtype=torch.float32, device=meta)
+            pitched = torch.empty(e, n, k + 4, dtype=torch.float32, device=meta)
+            outs = {"base": flat[4:].view(e, n, k), "row pitch": pitched[:, :, :k]}
+            contiguous = torch.empty(e, n, k, dtype=torch.float32, device=meta)
+            want = alt if e <= limit else cb.QUEUE_STAGE
+            for form in ("E", "L"):
+                extra = {} if form == "E" else {"num_groups": e}
+                offs = torch.empty(e + (form == "L"), dtype=torch.int32, device=meta)
+                plain = prepare(g, x, offs, out=contiguous, **extra)
+                what = (e, form, plain.stages)
+                assert plain.stages[0] == "main_halves", what
+                assert plain.plan["tail_splits"] > 1 and plain.copy_from is None, what
+                for label, out in outs.items():
+                    launch = prepare(g, x, offs, out=out, **extra)
+                    got = (launch.stages[0], launch.copy_from is None)
+                    assert got == (want, True), (what, label, launch.stages)
+                    assert launch.stages[1:] == plain.stages[1:], (what, label)
+                    if e > limit:
+                        assert launch.plan == plain.plan, (what, label)
+                    seen.add(e <= limit)
+    assert seen == {True, False}, seen
+
+
+# The calls of the weight-gradient route memo tests (``cake_backend`` module
+# docstring, the route memo): on 152-SM sm_103a, 148-SM sm_100a and 212-SM sm_107a,
+# overwrites and accumulates that bind the deterministic copies, the queue walk and
+# the selected stages: (arch, SMs, groups, rows, N, K, out dtype, accumulate).
+MEMO_CALLS = (
+    ("sm_103a", 152, 8, 131072, 6144, 2048, torch.bfloat16, False),
+    ("sm_103a", 152, 8, 131072, 6144, 2048, torch.bfloat16, True),
+    ("sm_103a", 152, 8, 131072, 4096, 1024, torch.bfloat16, True),
+    ("sm_103a", 152, 8, 131072, 4096, 1024, torch.bfloat16, False),
+    ("sm_103a", 152, 8, 8192, 256, 4096, torch.float32, False),
+    ("sm_103a", 152, 6, 16384, 1024, 4096, torch.float32, True),
+    ("sm_100a", 148, 8, 131072, 6144, 2048, torch.bfloat16, False),
+    ("sm_100a", 148, 8, 131072, 4096, 1024, torch.bfloat16, True),
+    ("sm_107a", 212, 8, 131072, 4096, 1024, torch.bfloat16, True),
+    ("sm_107a", 212, 8, 131072, 4096, 1024, torch.bfloat16, False),
+)
+
+
+def _memo_structure(launch):
+    """What a weight-gradient preparation binds: its stages, plan, launches (route,
+    program, argument count, workspace and split slots) and flags."""
+    launches = [
+        (
+            item.route,
+            item.program,
+            len(item.arguments),
+            [list(slot) for slot in item.workspace_slots],
+            list(item.split_slots),
+        )
+        for item in launch.launches
+    ]
+    flags = (
+        launch.add_from is None,
+        launch.copy_from is None,
+        bool(launch.zero_fill),
+        bool(launch.bump_version),
+        bool(launch.order_varying),
+    )
+    return tuple(launch.stages), dict(launch.plan), launches, flags
+
+
+@pytest.mark.parametrize("loadable", [True, False])
+def test_wgrad_route_memo_binds_what_it_read(monkeypatch, loadable):
+    """A repeated weight-gradient preparation reads its route from the memo
+    (``cake_backend`` module docstring, the route memo) and binds what the first
+    preparation bound: the same stages, plan, launches and flags, for both row
+    tables, an aligned and an unaligned ``out``, and accumulate builds that load or
+    not, on calls that bind the deterministic copies, the composed route, the queue
+    walk and the selected stages.  A repeat adds no memo entry, and each launch gets
+    its own plan.  (A CPU check: meta tensors on a fake device.)"""
+    from tests.cake.test_helpers import cake_moe_device_slice as ds
+
+    prepare = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad
+    meta = torch.device("meta")
+    checked = 0
+    for arch, sms, e, rows, n, k, dtype, acc in MEMO_CALLS:
+        with monkeypatch.context() as mp:
+            package = ds.Package("cake_moe_grouped_gemm_nondet_train")
+            ds.fake_device(mp, package, arch, sms, loadable=loadable)
+            g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+            x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+            for aligned in (True, False):
+                flat = torch.empty(e * n * k + 4, dtype=dtype, device=meta)
+                out = (flat[: e * n * k] if aligned else flat[4:]).view(e, n, k)
+                if acc:
+                    mp.setattr(cb, "_accumulate_aligned", lambda out, a=aligned: a)
+                for form in ("E", "L"):
+                    extra = {} if form == "E" else {"num_groups": e}
+                    if acc:
+                        extra["accumulate"] = True
+                    offs = torch.empty(
+                        e + (form == "L"), dtype=torch.int32, device=meta
+                    )
+                    what = (arch, e, rows, n, k, dtype, acc, aligned, form, loadable)
+                    cb.clear_prepare_memo()
+                    first = prepare(g, x, offs, out=out, **extra)
+                    kept = len(cb._wgrad_route_memo_entries)
+                    again = prepare(g, x, offs, out=out, **extra)
+                    assert kept >= 1, what
+                    assert len(cb._wgrad_route_memo_entries) == kept, what
+                    assert _memo_structure(again) == _memo_structure(first), what
+                    assert again.plan is not first.plan, what
+                    assert again.plan["grid"] is not first.plan["grid"], what
+                    checked += 1
+    assert checked == len(MEMO_CALLS) * 4, checked
+
+
+def test_wgrad_route_memo_signature(monkeypatch):
+    """The route memo reads the route again (``cb._wgrad_route``) where the call's
+    signature differs: another shape, a replaced value of the host plan constants, a
+    replaced module function the route reads; and after ``clear_prepare_memo``.
+    A replaced ``det_copy_overwrite_rules`` list binds at the next call (the overwrite
+    copy of the 8-group bf16 overwrite at N 6144, K 2048 and 131072 rows on 152-SM
+    sm_103a binds only while the list names it), and the list put back is the kept
+    signature again.  The warnings of a call are issued from the memo too.  A call
+    that raises keeps nothing, and the memo keeps at most ``_WGRAD_ROUTE_MEMO_MAX``
+    signatures, the oldest dropped first.  (A CPU check: meta tensors on a fake
+    device.)"""
+    from tests.cake.test_helpers import cake_moe_device_slice as ds
+
+    prepare = cb.cake_moe_grouped_gemm_nondet_train_prepare_wgrad
+    meta = torch.device("meta")
+    route = cb._wgrad_route
+    reads = []
+
+    def counted(*args):
+        reads.append(args[3])
+        return route(*args)
+
+    def broken(*args):
+        reads.append("raise")
+        raise ValueError("forced route failure")
+
+    e, rows, n, k = 8, 131072, 6144, 2048
+    with monkeypatch.context() as mp:
+        package = ds.Package("cake_moe_grouped_gemm_nondet_train")
+        ds.fake_device(mp, package, "sm_103a", 152)
+        mp.setattr(cb, "_wgrad_route", counted)
+        g = torch.empty(rows, n, dtype=torch.bfloat16, device=meta)
+        x = torch.empty(rows, k, dtype=torch.bfloat16, device=meta)
+        offs = torch.empty(e, dtype=torch.int32, device=meta)
+        out = torch.empty(e, n, k, dtype=torch.bfloat16, device=meta)
+        cb.clear_prepare_memo()
+        copy = prepare(g, x, offs, out=out)
+        assert copy.stages[0].endswith(cb.DET_COPY_SUFFIX), copy.stages
+        assert _memo_structure(prepare(g, x, offs, out=out)) == _memo_structure(copy)
+        assert reads == [rows], reads
+        cb.clear_prepare_memo()
+        prepare(g, x, offs, out=out)
+        assert reads == [rows, rows], reads
+        rules = package.constants["det_copy_overwrite_rules"]
+        mp.setitem(package.constants, "det_copy_overwrite_rules", [])
+        plain = prepare(g, x, offs, out=out)
+        assert not plain.stages[0].endswith(cb.DET_COPY_SUFFIX), plain.stages
+        assert len(reads) == 3, reads
+        mp.setitem(package.constants, "det_copy_overwrite_rules", rules)
+        assert prepare(g, x, offs, out=out).stages == copy.stages
+        assert len(reads) == 3, reads
+        served = cb.stage_served
+        mp.setattr(cb, "stage_served", lambda *args: served(*args))
+        assert prepare(g, x, offs, out=out).stages == copy.stages
+        assert len(reads) == 4, reads
+        prepare(g[:-256], x[:-256], offs, out=out)
+        assert reads[-1] == rows - 256 and len(reads) == 5, reads
+        # A composed accumulate (the "alignment" reason, 8 groups, N 4096, K 1024) warns
+        # from the memo too: the warnings are issued at every call.
+        ge = torch.empty(rows, 4096, dtype=torch.bfloat16, device=meta)
+        xe = torch.empty(rows, 1024, dtype=torch.bfloat16, device=meta)
+        acc = torch.empty(e, 4096, 1024, dtype=torch.bfloat16, device=meta)
+        mp.setattr(cb, "_accumulate_aligned", lambda out: False)
+        for _ in range(2):
+            mp.setattr(cb, "_WARNED", set())
+            with pytest.warns(UserWarning, match="32-byte aligned"):
+                composed = prepare(ge, xe, offs, out=acc, accumulate=True)
+            assert composed.plan["accumulate_reason"] == "alignment", composed.plan
+        assert len(reads) == 6, reads
+        mp.setattr(cb, "_wgrad_route", broken)
+        cb.clear_prepare_memo()
+        for _ in range(2):
+            with pytest.raises(ValueError, match="forced route failure"):
+                prepare(g, x, offs, out=out)
+        assert reads[-2:] == ["raise", "raise"], reads
+        assert not cb._wgrad_route_memo_entries
+        mp.setattr(cb, "_wgrad_route", counted)
+        limit = cb._WGRAD_ROUTE_MEMO_MAX
+        for i in range(limit + 8):
+            m = 256 * (i + 1)
+            prepare(g[:m], x[:m], offs, out=out)
+            assert len(cb._wgrad_route_memo_entries) <= limit, i
+        assert len(cb._wgrad_route_memo_entries) == limit
+        before = len(reads)
+        prepare(g[: 256 * (limit + 8)], x[: 256 * (limit + 8)], offs, out=out)
+        assert len(reads) == before, "the newest signature was dropped"
+        prepare(g[:256], x[:256], offs, out=out)
+        assert len(reads) == before + 1, "the oldest signature was kept"
+
+
+@pytest.mark.parametrize("pitch_off", [1, 2])
+def test_wgrad_fp32_one_expert_takes_any_expert_stride(pitch_off):
+    """A one-expert fp32 ``out`` whose expert stride (``N * K + pitch_off`` elements)
+    is not a multiple of 16 bytes: no launch reads the stride of a single expert, so
+    the weight gradient on the 512-wide k tile is written into ``out`` in place (no
+    scratch) as into a contiguous ``out``, bit for bit (the host gives the programs an
+    expert stride of 0 there, which the TMA descriptor of C accepts), and nothing past
+    the view changes."""
+    device = _require_program("wgrad", torch.float32)
+    sizes, n, k = [8192], 512, 1024
+    x, _w, g, offs = _inputs(sizes, n, k, device, seed=43)
+    ref = torch.full((1, n, k), float("nan"), dtype=torch.float32, device=device)
+    launch = prepare_wgrad(g, x, offs, out=ref)
+    assert launch.plan["tile_k"] == 512, launch.plan
+    launch.launch()
+    flat = torch.full(
+        (n * k + pitch_off + 4,), float("nan"), dtype=torch.float32, device=device
+    )
+    out = flat.as_strided((1, n, k), (n * k + pitch_off, k, 1))
+    assert out.stride(0) * out.element_size() % 16, out.stride()
+    strided = prepare_wgrad(g, x, offs, out=out)
+    assert strided.copy_from is None, strided.plan
+    strided.launch()
+    torch.cuda.synchronize()
+    assert torch.equal(out.view(torch.int32), ref.view(torch.int32)), (
+        "bits differ from the contiguous out"
+    )
+    assert bool(flat[n * k :].isnan().all()), "the launch wrote past the view"

@@ -284,19 +284,23 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
             unsigned int work_stage = 0;
             int num_iters = N / BLOCK_K;
             unsigned int grid_c_u = (unsigned int)(K / BLOCK_N);
-            unsigned int rows = 0;
-            int p_start = 0;
+            unsigned int part = 0;
             #pragma unroll 1
-            for (int gp = 0; gp < (unsigned int)num_groups; gp++) {
+            for (int gp = (int)lane; gp < (unsigned int)num_groups; gp += 32) {
                 int p_end = offs[gp];
-                rows = rows + (unsigned int)((p_end - p_start + CLUSTER_M - 1) / CLUSTER_M);
-                p_start = p_end;
+                int p_start = 0;
+                if (gp > 0) {
+                    p_start = offs[gp - 1];
+                }
+                part = part + (unsigned int)((p_end - p_start + CLUSTER_M - 1) / CLUSTER_M);
             }
+            unsigned int rows_w;
+            asm volatile("redux.sync.add.u32 %0, %1, 0xFFFFFFFF;" : "=r"(rows_w) : "r"(part));
             unsigned int cl = (unsigned int)(c0 + c1);
             unsigned int w0 = grid_c_u * (unsigned int)c0;
             unsigned int w1 = grid_c_u * (unsigned int)c1;
-            unsigned int t0 = rows * w0 / cl;
-            unsigned int t1 = rows * grid_c_u - t0;
+            unsigned int t0 = rows_w * w0 / cl;
+            unsigned int t1 = rows_w * grid_c_u - t0;
             unsigned int g_cur = 0;
             unsigned int g_row0 = 0;
             int g_start = 0;
@@ -366,14 +370,52 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
                         if (claim_ends == 2) {
                             tk = 4294967295u;
                         }
-                        asm volatile("st.shared.b32 [%0], %1;" :: "r"(work_ring_addr + work_stage * 16), "r"(tk) : "memory");
+                        unsigned int p_col = 4294967295u;
+                        unsigned int p_grp = 0;
+                        int p_row0 = 0;
+                        int p_end_1 = 0;
+                        if (tk != 4294967295u) {
+                            unsigned int q = tk >> 31;
+                            unsigned int k = tk & 2147483647;
+                            unsigned int w0s = ((w0 > 0) ? w0 : 1);
+                            unsigned int w1s = ((w1 > 0) ? w1 : 1);
+                            unsigned int r0 = ((k + 1) * cl - 1) / w0s;
+                            unsigned int r1 = k * cl / w1s;
+                            unsigned int n0 = k - r0 * w0s / cl;
+                            unsigned int n1 = grid_c_u - 1 - (k - (r1 * w1s + cl - 1) / cl);
+                            unsigned int row = ((q == 1) ? r1 : r0);
+                            unsigned int col = ((q == 1) ? n1 : n0);
+                            if (row < g_row0) {
+                                g_cur = 0;
+                                g_row0 = 0;
+                                g_start = 0;
+                                g_end = offs[0];
+                                g_rows = (unsigned int)((g_end + CLUSTER_M - 1) / CLUSTER_M);
+                            }
+                            #pragma unroll 1
+                            for (unsigned int _gs = 0; _gs < (unsigned int)num_groups; _gs++) {
+                                if (row < g_row0 + g_rows) {
+                                    break;
+                                }
+                                g_row0 = g_row0 + g_rows;
+                                g_start = g_end;
+                                g_cur = g_cur + 1;
+                                g_end = offs[g_cur];
+                                g_rows = (unsigned int)((g_end - g_start + CLUSTER_M - 1) / CLUSTER_M);
+                            }
+                            p_col = col;
+                            p_grp = g_cur;
+                            p_row0 = g_start + (int)(row - g_row0) * CLUSTER_M;
+                            p_end_1 = g_end;
+                        }
+                        asm volatile("st.shared.v4.b32 [%0], {%1,%2,%3,%4};" :: "r"(work_ring_addr + work_stage * 16), "r"(p_col), "r"(p_grp), "r"(p_row0), "r"(p_end_1) : "memory");
                         asm volatile(
                             "{\n\t"
                             ".reg .b32 remAddr32;\n\t"
                             "mapa.shared::cluster.u32 remAddr32, %0, %1;\n\t"
                             "mbarrier.arrive.expect_tx.relaxed.cluster.shared::cluster.b64 _, [remAddr32], %2;\n\t"
                             "}"
-                            :: "r"(work_full_addr + (work_stage) * 8), "r"(1), "r"((uint32_t)(4)) : "memory");
+                            :: "r"(work_full_addr + (work_stage) * 8), "r"(1), "r"((uint32_t)(16)) : "memory");
                         uint32_t _cluster_mapa_0;
                         asm volatile(
                             "mapa.shared::cluster.u32 %0, %1, %2;"
@@ -383,11 +425,14 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
                             "mapa.shared::cluster.u32 %0, %1, %2;"
                             : "=r"(_mbar_peer_1) : "r"(work_full_addr + (work_stage) * 8), "r"(1));
                         asm volatile(
-                            "st.async.shared::cluster.mbarrier::complete_tx::bytes.b32 [%0], %1, [%2];"
-                            :: "r"(_cluster_mapa_0), "r"(tk), "r"(_mbar_peer_1) : "memory");
+                            "st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.v4.b32 [%0], {%1, %2, %3, %4}, [%5];"
+                            :: "r"(_cluster_mapa_0), "r"(p_col), "r"(p_grp), "r"(p_row0), "r"(p_end_1), "r"(_mbar_peer_1) : "memory");
                         mbarrier_arrive(work_full_addr + (work_stage) * 8);
                     }
                     mbarrier_wait(work_full_addr + (work_stage) * 8, _phase_work_full);
+                    unsigned int it_grp = (work_ring + work_stage * 4)[1];
+                    int it_row0 = (int)(work_ring + work_stage * 4)[2];
+                    int it_end = (int)(work_ring + work_stage * 4)[3];
                     unsigned int ticket = work_ring[work_stage * 4];
                     if (cta_rank != 0) {
                         asm volatile("fence.release.sync_restrict::shared::cta.cluster;" ::: "memory");
@@ -412,42 +457,12 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
                     if (ticket == 4294967295u) {
                         break;
                     }
-                    unsigned int q = ticket >> 31;
-                    unsigned int k = ticket & 2147483647;
-                    unsigned int w0s = ((w0 > 0) ? w0 : 1);
-                    unsigned int w1s = ((w1 > 0) ? w1 : 1);
-                    unsigned int r0 = ((k + 1) * cl - 1) / w0s;
-                    unsigned int r1 = k * cl / w1s;
-                    unsigned int n0 = k - r0 * w0s / cl;
-                    unsigned int n1 = grid_c_u - 1 - (k - (r1 * w1s + cl - 1) / cl);
-                    unsigned int row = ((q == 1) ? r1 : r0);
-                    unsigned int col = ((q == 1) ? n1 : n0);
-                    if (row < g_row0) {
-                        g_cur = 0;
-                        g_row0 = 0;
-                        g_start = 0;
-                        g_end = offs[0];
-                        g_rows = (unsigned int)((g_end + CLUSTER_M - 1) / CLUSTER_M);
-                    }
-                    #pragma unroll 1
-                    for (unsigned int _gs = 0; _gs < (unsigned int)num_groups; _gs++) {
-                        if (row < g_row0 + g_rows) {
-                            break;
-                        }
-                        g_row0 = g_row0 + g_rows;
-                        g_start = g_end;
-                        g_cur = g_cur + 1;
-                        g_end = offs[g_cur];
-                        g_rows = (unsigned int)((g_end - g_start + CLUSTER_M - 1) / CLUSTER_M);
-                    }
-                    int off_m = g_start + (int)(row - g_row0) * CLUSTER_M + cta_rank * BLOCK_M;
-                    int off_k = (int)col * BLOCK_N + cta_rank * (BLOCK_N / CTA_GROUP);
                     #pragma unroll 1
                     for (int iter_n = 0; iter_n < num_iters; iter_n++) {
                         mbarrier_wait(mma_done_addr + (load_stage) * 8, _phase_mma_done);
-                        tma_3d_gmem2smem_cta2(smem_a_addr + load_stage * 32768, (&A), 0, off_m, iter_n, ((tma_full_addr + (load_stage) * 8) & 0xFEFFFFFF));
-                        tma_3d_gmem2smem_cta2(smem_b_addr + load_stage * 32768, (&B), off_k, iter_n * BLOCK_K, (int)g_cur, ((tma_full_addr + (load_stage) * 8) & 0xFEFFFFFF));
-                        tma_3d_gmem2smem_cta2(smem_b_addr + load_stage * 32768 + 8192, (&B), off_k + 64, iter_n * BLOCK_K, (int)g_cur, ((tma_full_addr + (load_stage) * 8) & 0xFEFFFFFF));
+                        tma_3d_gmem2smem_cta2(smem_a_addr + load_stage * 32768, (&A), 0, it_row0 + cta_rank * BLOCK_M, iter_n, ((tma_full_addr + (load_stage) * 8) & 0xFEFFFFFF));
+                        tma_3d_gmem2smem_cta2(smem_b_addr + load_stage * 32768, (&B), (int)ticket * BLOCK_N + cta_rank * (BLOCK_N / CTA_GROUP), iter_n * BLOCK_K, (int)it_grp, ((tma_full_addr + (load_stage) * 8) & 0xFEFFFFFF));
+                        tma_3d_gmem2smem_cta2(smem_b_addr + load_stage * 32768 + 8192, (&B), (int)ticket * BLOCK_N + cta_rank * (BLOCK_N / CTA_GROUP) + 64, iter_n * BLOCK_K, (int)it_grp, ((tma_full_addr + (load_stage) * 8) & 0xFEFFFFFF));
                         asm volatile(
                             "mbarrier.arrive.expect_tx.release.cta.shared::cluster.b64 _, [%0], %1;"
                             :: "r"((tma_full_addr + (load_stage) * 8) & 0xFEFFFFFF), "r"((uint32_t)(32768)) : "memory");
@@ -482,19 +497,23 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
             unsigned int work_stage_m = 0;
             int num_iters_m = N / BLOCK_K;
             unsigned int grid_c_m = (unsigned int)(K / BLOCK_N);
-            unsigned int rows_1 = 0;
-            int p_start_1 = 0;
+            unsigned int part_1 = 0;
             #pragma unroll 1
-            for (int gp_1 = 0; gp_1 < (unsigned int)num_groups; gp_1++) {
-                int p_end_1 = offs[gp_1];
-                rows_1 = rows_1 + (unsigned int)((p_end_1 - p_start_1 + CLUSTER_M - 1) / CLUSTER_M);
-                p_start_1 = p_end_1;
+            for (int gp_1 = (int)lane; gp_1 < (unsigned int)num_groups; gp_1 += 32) {
+                int p_end_2 = offs[gp_1];
+                int p_start_1 = 0;
+                if (gp_1 > 0) {
+                    p_start_1 = offs[gp_1 - 1];
+                }
+                part_1 = part_1 + (unsigned int)((p_end_2 - p_start_1 + CLUSTER_M - 1) / CLUSTER_M);
             }
+            unsigned int rows_w_1;
+            asm volatile("redux.sync.add.u32 %0, %1, 0xFFFFFFFF;" : "=r"(rows_w_1) : "r"(part_1));
             unsigned int cl_1 = (unsigned int)(c0 + c1);
             unsigned int w0_1 = grid_c_m * (unsigned int)c0;
             unsigned int w1_1 = grid_c_m * (unsigned int)c1;
-            unsigned int t0_1 = rows_1 * w0_1 / cl_1;
-            unsigned int t1_2 = rows_1 * grid_c_m - t0_1;
+            unsigned int t0_1 = rows_w_1 * w0_1 / cl_1;
+            unsigned int t1_2 = rows_w_1 * grid_c_m - t0_1;
             unsigned int _phase_work_full_1 = 0;
             unsigned int _phase_epilogue_done = 1;
             unsigned int _phase_tma_full = 0;
@@ -577,29 +596,31 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
             const int epi_warp = warp % 4;
             const int epi_tid = epi_warp * 32 + lane;
             unsigned int grid_c_e = (unsigned int)(K / BLOCK_N);
-            unsigned int rows_2 = 0;
-            int p_start_2 = 0;
+            unsigned int part_2 = 0;
             #pragma unroll 1
-            for (int gp_2 = 0; gp_2 < (unsigned int)num_groups; gp_2++) {
-                int p_end_2 = offs[gp_2];
-                rows_2 = rows_2 + (unsigned int)((p_end_2 - p_start_2 + CLUSTER_M - 1) / CLUSTER_M);
-                p_start_2 = p_end_2;
+            for (int gp_2 = (int)lane; gp_2 < (unsigned int)num_groups; gp_2 += 32) {
+                int p_end_3 = offs[gp_2];
+                int p_start_2 = 0;
+                if (gp_2 > 0) {
+                    p_start_2 = offs[gp_2 - 1];
+                }
+                part_2 = part_2 + (unsigned int)((p_end_3 - p_start_2 + CLUSTER_M - 1) / CLUSTER_M);
             }
+            unsigned int rows_w_2;
+            asm volatile("redux.sync.add.u32 %0, %1, 0xFFFFFFFF;" : "=r"(rows_w_2) : "r"(part_2));
             unsigned int cl_2 = (unsigned int)(c0 + c1);
             unsigned int w0_2 = grid_c_e * (unsigned int)c0;
             unsigned int w1_2 = grid_c_e * (unsigned int)c1;
-            unsigned int t0_2 = rows_2 * w0_2 / cl_2;
-            unsigned int t1_3 = rows_2 * grid_c_e - t0_2;
-            unsigned int g_cur_e = 0;
-            unsigned int g_row0_e = 0;
-            int g_start_e = 0;
-            int g_end_e = offs[0];
-            unsigned int g_rows_e = (unsigned int)((g_end_e + CLUSTER_M - 1) / CLUSTER_M);
+            unsigned int t0_2 = rows_w_2 * w0_2 / cl_2;
+            unsigned int t1_3 = rows_w_2 * grid_c_e - t0_2;
             unsigned int _phase_work_full_2 = 0;
             unsigned int _phase_mainloop_done = 0;
             #pragma unroll 1
             for (unsigned int _item_e = 0; _item_e < t0_2 + t1_3 + 1; _item_e++) {
                 mbarrier_wait(work_full_addr + (work_stage_e) * 8, _phase_work_full_2);
+                unsigned int it_grp_1 = (work_ring + work_stage_e * 4)[1];
+                int it_row0_1 = (int)(work_ring + work_stage_e * 4)[2];
+                int it_end_1 = (int)(work_ring + work_stage_e * 4)[3];
                 unsigned int ticket_2 = work_ring[work_stage_e * 4];
                 asm volatile("tcgen05.fence::before_thread_sync;");
                 if (cta_rank != 0) {
@@ -625,47 +646,18 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
                 if (ticket_2 == 4294967295u) {
                     break;
                 }
-                unsigned int q_1 = ticket_2 >> 31;
-                unsigned int k_1 = ticket_2 & 2147483647;
-                unsigned int w0s_1 = ((w0_2 > 0) ? w0_2 : 1);
-                unsigned int w1s_1 = ((w1_2 > 0) ? w1_2 : 1);
-                unsigned int r0_1 = ((k_1 + 1) * cl_2 - 1) / w0s_1;
-                unsigned int r1_1 = k_1 * cl_2 / w1s_1;
-                unsigned int n0_1 = k_1 - r0_1 * w0s_1 / cl_2;
-                unsigned int n1_1 = grid_c_e - 1 - (k_1 - (r1_1 * w1s_1 + cl_2 - 1) / cl_2);
-                unsigned int row_1 = ((q_1 == 1) ? r1_1 : r0_1);
-                unsigned int col_1 = ((q_1 == 1) ? n1_1 : n0_1);
-                if (row_1 < g_row0_e) {
-                    g_cur_e = 0;
-                    g_row0_e = 0;
-                    g_start_e = 0;
-                    g_end_e = offs[0];
-                    g_rows_e = (unsigned int)((g_end_e + CLUSTER_M - 1) / CLUSTER_M);
-                }
-                #pragma unroll 1
-                for (unsigned int _gs_1 = 0; _gs_1 < (unsigned int)num_groups; _gs_1++) {
-                    if (row_1 < g_row0_e + g_rows_e) {
-                        break;
-                    }
-                    g_row0_e = g_row0_e + g_rows_e;
-                    g_start_e = g_end_e;
-                    g_cur_e = g_cur_e + 1;
-                    g_end_e = offs[g_cur_e];
-                    g_rows_e = (unsigned int)((g_end_e - g_start_e + CLUSTER_M - 1) / CLUSTER_M);
-                }
-                int row_g = g_start_e + (int)(row_1 - g_row0_e) * CLUSTER_M + cta_rank * BLOCK_M + epi_tid;
                 mbarrier_wait(mainloop_done_addr + (epi_stage) * 8, _phase_mainloop_done);
                 asm volatile("tcgen05.fence::after_thread_sync;");
                 #pragma unroll
                 for (int n_chunk = 0; n_chunk < BLOCK_N / EPI_CHUNK; n_chunk++) {
                     int row_0 = cta_rank * 128 + epi_warp * 32;
-                    int col_1_1 = epi_stage * (unsigned int)BLOCK_N + (unsigned int)(n_chunk * EPI_CHUNK);
-                    int tmem_addr = taddr + (unsigned int)(row_0 << 16) + (unsigned int)col_1_1;
-                    float _tmem_load_0[16];
+                    int col_1 = epi_stage * (unsigned int)BLOCK_N + (unsigned int)(n_chunk * EPI_CHUNK);
+                    int tmem_addr = taddr + (unsigned int)(row_0 << 16) + (unsigned int)col_1;
+                    alignas(8) float _tmem_load_0[16];
                     tmem_ld_x16(&_tmem_load_0[0], tmem_addr);
                     asm volatile("tcgen05.wait::ld.sync.aligned;");
-                    if (row_g < g_end_e) {
-                        unsigned int _packed_0[8];
+                    if (it_row0_1 + cta_rank * BLOCK_M + epi_tid < it_end_1) {
+                        alignas(8) unsigned int _packed_0[8];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(_tmem_load_0[_lp*2 + 0], _tmem_load_0[_lp*2+1 + 0]));
@@ -710,7 +702,7 @@ kernel_cake_moe_grouped_gemm_7e39db00fc7c99693f3e(const __grid_constant__ CUtens
                             const unsigned* _raw_stv8_0 = reinterpret_cast<const unsigned*>(_packed_0);
                             asm volatile(
                                 "st.global.v8.b32 [%0], {%1, %2, %3, %4, %5, %6, %7, %8};"
-                                :: "l"((void*)(C + (row_g * ldc + ((int)col_1 * BLOCK_N + n_chunk * EPI_CHUNK)))), "r"(_raw_stv8_0[0]), "r"(_raw_stv8_0[1]), "r"(_raw_stv8_0[2]), "r"(_raw_stv8_0[3]), "r"(_raw_stv8_0[4]), "r"(_raw_stv8_0[5]), "r"(_raw_stv8_0[6]), "r"(_raw_stv8_0[7]) : "memory");
+                                :: "l"((void*)(C + ((it_row0_1 + cta_rank * BLOCK_M + epi_tid) * ldc + ((int)ticket_2 * BLOCK_N + n_chunk * EPI_CHUNK)))), "r"(_raw_stv8_0[0]), "r"(_raw_stv8_0[1]), "r"(_raw_stv8_0[2]), "r"(_raw_stv8_0[3]), "r"(_raw_stv8_0[4]), "r"(_raw_stv8_0[5]), "r"(_raw_stv8_0[6]), "r"(_raw_stv8_0[7]) : "memory");
                         }
                     }
                 }
