@@ -6239,7 +6239,7 @@ def test_ticket_arg_arches_name_exactly_the_drawing_programs_of_their_architectu
                 continue
             if not key.startswith("scan:"):
                 continue
-            # the static kinds of the key's form (on sm_107a every FP8 kind is static)
+            # the static kinds of the key's form (on sm_107a the FP8 narrow and split kinds)
             static = set(policy_for(arch, scan_key_form(key)).static_scan_kinds)
             parts = key.split(":")
             reads = cake_backend.reads_ticket_word(name, arch)
@@ -6283,7 +6283,8 @@ def test_ticket_arg_arches_name_exactly_the_drawing_programs_of_their_architectu
 
 def test_static_scan_kinds_are_registered_ticket_architecture_kinds():
     """Every architecture is a ticket architecture; a record's ``static_scan_kinds`` names the physical scan kinds whose
-    programs keep the static enumeration there (no BF16 record names one; sm_107a's FP8 record does), each a kind the
+    programs keep the static enumeration there (no BF16 record names one; sm_107a's FP8 record names its narrow and
+    split kinds), each a kind the
     architecture registers, and a kind with an ``:lsf`` copy is never static (the copy reorders ticket draws)."""
     assert tuple(cake_jit.POLICY) == cake_jit.TICKET_TAIL_ARCHES
     assert {arch: policy_for(arch).static_scan_kinds for arch in cake_jit.POLICY} == {

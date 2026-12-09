@@ -718,15 +718,35 @@ def test_windows_module_is_the_registry() -> None:
         for _a, _b, names in _launches(arch, route)
         if len(names) == 2 and (_parse(route)[3] != "f32" or (arch, route) in listed)
     )
+    # the graph windows (GRAPH_WINDOWS) follow the route lines under a paragraph
+    # of their own, whose lines mark the det pairs of the graph routes: one per
+    # dw reduce record the registry's GRAPH_ROUTES list
+    eager_bwd, _, graph_bwd = windows.SECTIONS["bwd"].partition(
+        "\nInside CUDA graph capture"
+    )
+    assert graph_bwd, "the backward section has no graph paragraph"
     marked = {
         kind: sum(
             line.count("(det pair)")
-            for line in windows.SECTIONS[kind].splitlines()
+            for line in text.splitlines()
             if line.startswith(("* ``", "  "))
         )
-        for kind in ("fwd", "bwd")
+        for kind, text in (
+            ("fwd", windows.SECTIONS["fwd"]),
+            ("bwd", eager_bwd),
+            ("graph", graph_bwd),
+        )
     }
-    assert marked == {"fwd": 0, "bwd": pairs}, (marked, pairs)
+    graph_pairs = sum(
+        1
+        for by_route in loader.GRAPH_ROUTES.values()
+        for names in by_route.values()
+        for name in names
+        if loader.MODULES[name]["role"] == "bwd_reduce"
+    )
+    assert graph_pairs > 0
+    want = {"fwd": 0, "bwd": pairs, "graph": graph_pairs}
+    assert marked == want, (marked, want)
 
 
 def test_build_manifest_builds_every_library() -> None:

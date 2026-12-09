@@ -17,9 +17,11 @@ Program selection by token count of the Cake BF16 RMSNorm training kernels with 
 non-deterministic weight gradient (SM100 / SM103 / SM107), rendered from the registry
 of this package (:mod:`.cake_jit`) by its exporter; do not edit.  ``PROGRAM_WINDOWS``
 is the table ``cake_jit.program_windows`` derives from the registry's ``MODULES`` and
-``ROUTES`` at call time; ``EDGES`` the measured outcome at every window edge; ``NOTES``
-the contract of the outputs across the windows; ``SECTIONS`` the text the host module
-appends to the forward and backward docstrings.
+``ROUTES`` at call time; ``GRAPH_WINDOWS`` the graph windows ``cake_jit.graph_windows``
+derives from ``GRAPH_ROUTES`` (a backward call given no workspace while the current
+stream captures a CUDA graph); ``EDGES`` the measured outcome at every window edge;
+``NOTES`` the contract of the outputs across the windows; ``SECTIONS`` the text the host
+module appends to the forward and backward docstrings.
 """
 
 from __future__ import annotations
@@ -259,15 +261,19 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (1, 128, "cake_rmsnorm_train_a5f2942d61e591f57a76"),
             (128, 512, "cake_rmsnorm_train_809235a3965d337a6877"),
             (512, 4096, "cake_rmsnorm_train_12bbedff93fcaafa475d"),
-            (4096, 8192, "cake_rmsnorm_train_c646e0976e08c6fe8a91"),
-            (8192, None, "cake_rmsnorm_train_b2cf87e64c9399e38407"),
+            (4096, 8192, "cake_rmsnorm_train_72a918b00d72b017830c"),
+            (8192, 45055, "cake_rmsnorm_train_b2cf87e64c9399e38407"),
+            (45055, 65535, "cake_rmsnorm_train_e53e7b5c5a2e260e1a8e"),
+            (65535, None, "cake_rmsnorm_train_d057f0aca062310fb42e"),
         ),
         "bwd_w32_h1280": (
             (0, 1, "cake_rmsnorm_train_103805d93149c8668264"),
             (1, 128, "cake_rmsnorm_train_8d8ef930b7d650c5538a"),
             (128, 512, "cake_rmsnorm_train_e476d0b2c0bd4285f16d"),
             (512, 4096, "cake_rmsnorm_train_80956d258172dfa76c2a"),
-            (4096, None, "cake_rmsnorm_train_f6956a41e69eb126197e"),
+            (4096, 45055, "cake_rmsnorm_train_f6956a41e69eb126197e"),
+            (45055, 65535, "cake_rmsnorm_train_923808f2c568fa546e75"),
+            (65535, None, "cake_rmsnorm_train_cf5c5039493401693d85"),
         ),
         "bwd_h1536": (
             (0, 2, "cake_rmsnorm_train_db218c92c4c86b9da85a"),
@@ -299,7 +305,7 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (64, 336, "cake_rmsnorm_train_64e6aa82bb2c6d4ea978"),
             (336, 3072, "cake_rmsnorm_train_caf6978ed0a17fbf65b9"),
             (3072, 4096, "cake_rmsnorm_train_9ac8d21e46a658e7913f"),
-            (4096, 7168, "cake_rmsnorm_train_c73074cf44f07fcf3bb6"),
+            (4096, 7168, "cake_rmsnorm_train_cc26e316ae40d683a118"),
             (7168, 11264, "cake_rmsnorm_train_0fa4f255caf709d09f66"),
             (11264, 16384, "cake_rmsnorm_train_c73074cf44f07fcf3bb6"),
             (16384, 58880, "cake_rmsnorm_train_ceeef043ac64f37fc529"),
@@ -325,7 +331,7 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (4, 12, "cake_rmsnorm_train_41f44b4bc0b765350a50"),
             (12, 64, "cake_rmsnorm_train_82b84544dba8e2b70bc1"),
             (64, 1152, "cake_rmsnorm_train_4822793ea0c954c11af6"),
-            (1152, 4096, "cake_rmsnorm_train_9a830956447d4e304914"),
+            (1152, 4096, "cake_rmsnorm_train_5572b2671862fe670ef4"),
             (4096, 4608, "cake_rmsnorm_train_35a0b0ca6b2060313255"),
             (4608, 16384, "cake_rmsnorm_train_cf4c213e50482afdacdb"),
             (16384, 36864, "cake_rmsnorm_train_681b33d9c9d0ac4d29a4"),
@@ -368,7 +374,7 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (0, 4, "cake_rmsnorm_train_e37752b056dd4e4a0bee"),
             (4, 64, "cake_rmsnorm_train_e6475d8fa504ef4d7d2d"),
             (64, 1152, "cake_rmsnorm_train_44508df7dab2ab688f85"),
-            (1152, 4096, "cake_rmsnorm_train_5c804aed7ad14b99e1d0"),
+            (1152, 4096, "cake_rmsnorm_train_61421bc72e57d14d8a32"),
             (4096, 42496, "cake_rmsnorm_train_b93bf060d4d3defc8150"),
             (42496, 65536, "cake_rmsnorm_train_9433061da18b2db4299d"),
             (65536, 131072, "cake_rmsnorm_train_301133b646c4197fe462"),
@@ -622,14 +628,18 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (1, 128, "cake_rmsnorm_train_a5f2942d61e591f57a76"),
             (128, 512, "cake_rmsnorm_train_809235a3965d337a6877"),
             (512, 2048, "cake_rmsnorm_train_12bbedff93fcaafa475d"),
-            (2048, None, "cake_rmsnorm_train_b2cf87e64c9399e38407"),
+            (2048, 45055, "cake_rmsnorm_train_b2cf87e64c9399e38407"),
+            (45055, 65535, "cake_rmsnorm_train_e53e7b5c5a2e260e1a8e"),
+            (65535, None, "cake_rmsnorm_train_d057f0aca062310fb42e"),
         ),
         "bwd_w32_h1280": (
             (0, 1, "cake_rmsnorm_train_103805d93149c8668264"),
             (1, 128, "cake_rmsnorm_train_8d8ef930b7d650c5538a"),
             (128, 512, "cake_rmsnorm_train_e476d0b2c0bd4285f16d"),
             (512, 4096, "cake_rmsnorm_train_80956d258172dfa76c2a"),
-            (4096, None, "cake_rmsnorm_train_f6956a41e69eb126197e"),
+            (4096, 45055, "cake_rmsnorm_train_f6956a41e69eb126197e"),
+            (45055, 65535, "cake_rmsnorm_train_923808f2c568fa546e75"),
+            (65535, None, "cake_rmsnorm_train_cf5c5039493401693d85"),
         ),
         "bwd_h1536": (
             (0, 4, "cake_rmsnorm_train_db218c92c4c86b9da85a"),
@@ -863,14 +873,16 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (1024, 8192, "cake_rmsnorm_train_a4da85136fba4588239f"),
             (8192, 12288, "cake_rmsnorm_train_0ad4d53c4a0df501a99d"),
             (12288, 16384, "cake_rmsnorm_train_0ad4d53c4a0df501a99d"),
-            (16384, None, "cake_rmsnorm_train_bde56bd5a68c493f07a2"),
+            (16384, 38912, "cake_rmsnorm_train_bde56bd5a68c493f07a2"),
+            (38912, None, "cake_rmsnorm_train_bde56bd5a68c493f07a2"),
         ),
         "fwd_w32_h2048": (
             (0, 1024, "cake_rmsnorm_train_0da8e18d4af432c6927a"),
             (1024, 8192, "cake_rmsnorm_train_a72c6ece1900f748eaa2"),
             (8192, 12288, "cake_rmsnorm_train_595f506004038a65cc63"),
             (12288, 16384, "cake_rmsnorm_train_40210950f2e7ee48bc3e"),
-            (16384, None, "cake_rmsnorm_train_40210950f2e7ee48bc3e"),
+            (16384, 38912, "cake_rmsnorm_train_40210950f2e7ee48bc3e"),
+            (38912, None, "cake_rmsnorm_train_40210950f2e7ee48bc3e"),
         ),
         "fwd_h256": (
             (0, 6144, "cake_rmsnorm_train_c5ca409f44e169148301"),
@@ -1057,18 +1069,20 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (16, 31, "cake_rmsnorm_train_518cf16a7bf8e88042ee"),
             (31, 256, "cake_rmsnorm_train_6720b4a159be2b84b325"),
             (256, 1024, "cake_rmsnorm_train_845cdcd8145ada631461"),
-            (1024, 16384, "cake_rmsnorm_train_cc26e316ae40d683a118"),
-            (16384, 32768, "cake_rmsnorm_train_c2fb3bd94c8fb01529f7"),
-            (32768, None, "cake_rmsnorm_train_845cdcd8145ada631461"),
+            (1024, 14336, "cake_rmsnorm_train_cc26e316ae40d683a118"),
+            (14336, 32768, "cake_rmsnorm_train_c2fb3bd94c8fb01529f7"),
+            (32768, 98305, "cake_rmsnorm_train_c2fb3bd94c8fb01529f7"),
+            (98305, None, "cake_rmsnorm_train_845cdcd8145ada631461"),
         ),
         "bwd_w32_h2048": (
             (0, 4, "cake_rmsnorm_train_0017ab41f68d8689ebc2"),
             (4, 16, "cake_rmsnorm_train_65e5f2024d26a36f2e18"),
             (16, 256, "cake_rmsnorm_train_23c900134dc889302136"),
             (256, 1024, "cake_rmsnorm_train_838a9a4054731f7942af"),
-            (1024, 16384, "cake_rmsnorm_train_c83c314c6dcf28ad7369"),
-            (16384, 32768, "cake_rmsnorm_train_291e3f7beab5be29efeb"),
-            (32768, None, "cake_rmsnorm_train_838a9a4054731f7942af"),
+            (1024, 14336, "cake_rmsnorm_train_c83c314c6dcf28ad7369"),
+            (14336, 32768, "cake_rmsnorm_train_291e3f7beab5be29efeb"),
+            (32768, 98305, "cake_rmsnorm_train_291e3f7beab5be29efeb"),
+            (98305, None, "cake_rmsnorm_train_838a9a4054731f7942af"),
         ),
         "bwd_h4096": (
             (0, 4, "cake_rmsnorm_train_945a0afdb82ab47eb643"),
@@ -1124,8 +1138,9 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (4, 16, "cake_rmsnorm_train_fdfb73350c1a926a4929"),
             (16, 960, "cake_rmsnorm_train_0dafdf094615d080fcc9"),
             (960, 1151, "cake_rmsnorm_train_5d292172df772adb17ae"),
-            (1151, 1152, "cake_rmsnorm_train_0dafdf094615d080fcc9"),
-            (1152, 19456, "cake_rmsnorm_train_5d292172df772adb17ae"),
+            (1151, 1664, "cake_rmsnorm_train_0dafdf094615d080fcc9"),
+            (1664, 3072, "cake_rmsnorm_train_af220b26c5465e3f8b94"),
+            (3072, 19456, "cake_rmsnorm_train_5d292172df772adb17ae"),
             (19456, 30720, "cake_rmsnorm_train_9cc51adfe9826056658b"),
             (30720, 131072, "cake_rmsnorm_train_ffbcfda26d306410e01f"),
             (131072, None, "cake_rmsnorm_train_ddedaa3be7466a4faa97"),
@@ -1159,6 +1174,38 @@ PROGRAM_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] =
             (7168, 131072, "cake_rmsnorm_train_b394bc75f9df18f002f2"),
             (131072, None, "cake_rmsnorm_train_647589443d4915ca8fde"),
         ),
+    },
+}
+
+# Per architecture and backward route: the graph windows ``above < T <= at_most`` and the program
+# each launches for a call given no workspace while the current stream captures a CUDA graph (the
+# registry's ``GRAPH_ROUTES``; rows outside them take the route's own window).
+GRAPH_WINDOWS: dict[str, dict[str, tuple[tuple[int, int | None, str], ...]]] = {
+    "sm_100a": {
+        "bwd_h1024": ((0, 1, "cake_rmsnorm_train_2dc3fb268514e9182c6a"),),
+        "bwd_w32_h1024": ((0, 1, "cake_rmsnorm_train_153f811937bb0157224b"),),
+        "bwd_h2048": (
+            (0, 1, "cake_rmsnorm_train_b13b0c73ece62938899a"),
+            (64, 768, "cake_rmsnorm_train_923e668c53f60f0b256b"),
+            (768, 1024, "cake_rmsnorm_train_cc26e316ae40d683a118"),
+            (1024, 2047, "cake_rmsnorm_train_c73074cf44f07fcf3bb6"),
+            (2047, 16384, "cake_rmsnorm_train_cc26e316ae40d683a118"),
+        ),
+        "bwd_w32_h2048": ((0, 1, "cake_rmsnorm_train_d22b3e8ce96e49997448"),),
+    },
+    "sm_103a": {
+        "bwd_h1024": ((0, 1, "cake_rmsnorm_train_2dc3fb268514e9182c6a"),),
+        "bwd_w32_h1024": ((0, 1, "cake_rmsnorm_train_153f811937bb0157224b"),),
+        "bwd_h1280": (
+            (2048, 8192, "cake_rmsnorm_train_c646e0976e08c6fe8a91"),
+            (8192, 24576, "cake_rmsnorm_train_dde38436c946c2c4503d"),
+        ),
+        "bwd_w32_h1280": (
+            (4096, 7168, "cake_rmsnorm_train_c66b8cbd5626e2c1f2b4"),
+            (7168, 24576, "cake_rmsnorm_train_ce1c00802c525b34390b"),
+        ),
+        "bwd_h2048": ((0, 1, "cake_rmsnorm_train_a1c71cc355c7e9988ab2"),),
+        "bwd_w32_h2048": ((0, 1, "cake_rmsnorm_train_ab6b18375f52dcec73f7"),),
     },
 }
 
@@ -1313,12 +1360,16 @@ EDGES: dict[str, dict[str, tuple[tuple[int, str], ...]]] = {
             (512, "unmeasured"),
             (4096, "unmeasured"),
             (8192, "unmeasured"),
+            (45055, "unmeasured"),
+            (65535, "unmeasured"),
         ),
         "bwd_w32_h1280": (
             (1, "unmeasured"),
             (128, "unmeasured"),
             (512, "unmeasured"),
             (4096, "unmeasured"),
+            (45055, "unmeasured"),
+            (65535, "unmeasured"),
         ),
         "bwd_h1536": (
             (2, "unmeasured"),
@@ -1578,12 +1629,16 @@ EDGES: dict[str, dict[str, tuple[tuple[int, str], ...]]] = {
             (128, "unmeasured"),
             (512, "unmeasured"),
             (2048, "unmeasured"),
+            (45055, "unmeasured"),
+            (65535, "unmeasured"),
         ),
         "bwd_w32_h1280": (
             (1, "unmeasured"),
             (128, "unmeasured"),
             (512, "unmeasured"),
             (4096, "unmeasured"),
+            (45055, "unmeasured"),
+            (65535, "unmeasured"),
         ),
         "bwd_h1536": (
             (4, "unmeasured"),
@@ -1786,12 +1841,19 @@ EDGES: dict[str, dict[str, tuple[tuple[int, str], ...]]] = {
         ),
         "fwd_h1536": ((2048, "ulp"), (12288, "same")),
         "fwd_w32_h1536": ((2048, "ulp"), (12288, "same")),
-        "fwd_h2048": ((1024, "ulp"), (8192, "same"), (12288, "same"), (16384, "same")),
+        "fwd_h2048": (
+            (1024, "ulp"),
+            (8192, "same"),
+            (12288, "same"),
+            (16384, "same"),
+            (38912, "unmeasured"),
+        ),
         "fwd_w32_h2048": (
             (1024, "ulp"),
             (8192, "same"),
             (12288, "same"),
             (16384, "same"),
+            (38912, "unmeasured"),
         ),
         "fwd_h256": ((6144, "same"), (32768, "same"), (98304, "same")),
         "fwd_w32_h256": ((6144, "same"), (32768, "same"), (98304, "same")),
@@ -1924,16 +1986,18 @@ EDGES: dict[str, dict[str, tuple[tuple[int, str], ...]]] = {
             (31, "same"),
             (256, "same"),
             (1024, "ulp"),
-            (16384, "unmeasured"),
+            (14336, "unmeasured"),
             (32768, "unmeasured"),
+            (98305, "unmeasured"),
         ),
         "bwd_w32_h2048": (
             (4, "unmeasured"),
             (16, "unmeasured"),
             (256, "same"),
             (1024, "ulp"),
-            (16384, "unmeasured"),
+            (14336, "unmeasured"),
             (32768, "unmeasured"),
+            (98305, "unmeasured"),
         ),
         "bwd_h4096": (
             (4, "unmeasured"),
@@ -1985,7 +2049,8 @@ EDGES: dict[str, dict[str, tuple[tuple[int, str], ...]]] = {
             (16, "unmeasured"),
             (960, "same"),
             (1151, "same"),
-            (1152, "same"),
+            (1664, "ulp"),
+            (3072, "dx"),
             (19456, "same"),
             (30720, "unmeasured"),
             (131072, "unmeasured"),
@@ -2062,7 +2127,9 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (128, 512, None),
             (512, 4096, None),
             (4096, 8192, None),
-            (8192, None, None),
+            (8192, 45055, None),
+            (45055, 65535, None),
+            (65535, None, None),
         ),
         "bwd_h1536": (
             (0, 2, 100),
@@ -2104,7 +2171,7 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (4, 12, 100),
             (12, 64, None),
             (64, 1152, None),
-            (1152, 4096, 132),
+            (1152, 4096, 100),
             (4096, 4608, 132),
             (4608, 16384, 100),
             (16384, 36864, 100),
@@ -2136,7 +2203,7 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (0, 4, 100),
             (4, 64, None),
             (64, 1152, 132),
-            (1152, 4096, 132),
+            (1152, 4096, 100),
             (4096, 42496, 100),
             (42496, 65536, 100),
             (65536, 131072, 100),
@@ -2174,7 +2241,9 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (1, 128, None),
             (128, 512, None),
             (512, 4096, None),
-            (4096, None, None),
+            (4096, 45055, None),
+            (45055, 65535, None),
+            (65535, None, None),
         ),
         "bwd_w32_h1536": (
             (0, 2, 100),
@@ -2281,7 +2350,9 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (1, 128, None),
             (128, 512, None),
             (512, 2048, None),
-            (2048, None, None),
+            (2048, 45055, None),
+            (45055, 65535, None),
+            (65535, None, None),
         ),
         "bwd_h1536": (
             (0, 4, 100),
@@ -2399,7 +2470,9 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (1, 128, None),
             (128, 512, None),
             (512, 4096, None),
-            (4096, None, None),
+            (4096, 45055, None),
+            (45055, 65535, None),
+            (65535, None, None),
         ),
         "bwd_w32_h1536": (
             (0, 4, 100),
@@ -2535,9 +2608,10 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (16, 31, None),
             (31, 256, None),
             (256, 1024, 100),
-            (1024, 16384, 100),
-            (16384, 32768, 100),
-            (32768, None, 100),
+            (1024, 14336, 100),
+            (14336, 32768, 100),
+            (32768, 98305, 100),
+            (98305, None, 100),
         ),
         "bwd_h256": (
             (0, 4, 100),
@@ -2586,8 +2660,9 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (4, 16, 100),
             (16, 960, 132),
             (960, 1151, 100),
-            (1151, 1152, 132),
-            (1152, 19456, 100),
+            (1151, 1664, None),
+            (1664, 3072, 100),
+            (3072, 19456, 100),
             (19456, 30720, 100),
             (30720, 131072, 100),
             (131072, None, 100),
@@ -2643,9 +2718,10 @@ SMEM_WAITS: dict[str, dict[str, tuple[tuple[int, int | None, int | None], ...]]]
             (4, 16, 100),
             (16, 256, None),
             (256, 1024, 100),
-            (1024, 16384, 100),
-            (16384, 32768, 100),
-            (32768, None, 100),
+            (1024, 14336, 100),
+            (14336, 32768, 100),
+            (32768, 98305, 100),
+            (98305, None, 100),
         ),
         "bwd_w32_h256": (
             (0, 4, 100),
@@ -2720,8 +2796,8 @@ WHOLE_SM: dict[str, dict[str, tuple[tuple[int, int | None], ...]]] = {
         "fwd_w32_h6144": ((4096, None),),
         "bwd_h1536": ((12288, 65536),),
         "bwd_w32_h1536": ((16384, 65536),),
-        "bwd_h2048": ((256, 1024), (32768, None)),
-        "bwd_w32_h2048": ((256, 1024), (32768, None)),
+        "bwd_h2048": ((256, 1024), (98305, None)),
+        "bwd_w32_h2048": ((256, 1024), (98305, None)),
         "bwd_h4096": ((1024, 24064),),
         "bwd_w32_h4096": ((1024, 65536),),
         "bwd_residual_h6144": ((320, 447), (3584, 7168)),
@@ -2887,8 +2963,10 @@ time of the program it replaces at every sampled token
 count.  On sm_100a ``bwd_h2048`` from T 45056 to 58880
 runs the single kernel of its window from T 7168 to 11264 and ``bwd_w32_h2048`` from T
 45056 to 58880 the single kernel of its neighbouring windows, within 2 % of the det
-pair's time.  On sm_107a ``bwd_h6144`` from T 19456 to 30720 runs the det pair the
-deterministic package runs there.  On sm_100a ``bwd_h512`` and ``bwd_w32_h512`` up to T
+pair's time.  On sm_107a ``bwd_h6144`` from T 1664 to 3072 and from T 19456 to 30720
+runs the det pair the
+deterministic package runs there, and from T 1151 to 1664 its column-task program of
+those token counts.  On sm_100a ``bwd_h512`` and ``bwd_w32_h512`` up to T
 227 run the deterministic package's column-task program of that window, which is faster
 there.  On sm_103a ``bwd_h512`` up to T 64, ``bwd_w32_h512`` up to T 227, ``bwd_h1536``
 and ``bwd_w32_h1536`` from T 64 to 214, ``bwd_h2048`` from T 63 and ``bwd_w32_h2048``
@@ -3104,8 +3182,10 @@ time of the program it replaces at every sampled token
 count.  On sm_100a ``bwd_h2048`` from T 45056 to 58880
 runs the single kernel of its window from T 7168 to 11264 and ``bwd_w32_h2048`` from T
 45056 to 58880 the single kernel of its neighbouring windows, within 2 % of the det
-pair's time.  On sm_107a ``bwd_h6144`` from T 19456 to 30720 runs the det pair the
-deterministic package runs there.  On sm_100a ``bwd_h512`` and ``bwd_w32_h512`` up to T
+pair's time.  On sm_107a ``bwd_h6144`` from T 1664 to 3072 and from T 19456 to 30720
+runs the det pair the
+deterministic package runs there, and from T 1151 to 1664 its column-task program of
+those token counts.  On sm_100a ``bwd_h512`` and ``bwd_w32_h512`` up to T
 227 run the deterministic package's column-task program of that window, which is faster
 there.  On sm_103a ``bwd_h512`` up to T 64, ``bwd_w32_h512`` up to T 227, ``bwd_h1536``
 and ``bwd_w32_h1536`` from T 64 to 214, ``bwd_h2048`` from T 63 and ``bwd_w32_h2048``
@@ -3272,9 +3352,11 @@ Beside those, leave some SMs free of the resident kernel.
 * ``sm_107a`` ``fwd_h1536``: (0, 2048] 1ea88523 ~ (2048, 12288] 4cdc4c49 =
   (12288, inf) 682675bd
 * ``sm_107a`` ``fwd_h2048``: (0, 1024] b44107e0 ~ (1024, 8192] a4da8513 =
-  (8192, 12288] 0ad4d53c = (12288, 16384] 0ad4d53c = (16384, inf) bde56bd5
+  (8192, 12288] 0ad4d53c = (12288, 16384] 0ad4d53c = (16384, 38912] bde56bd5 ?
+  (38912, inf) bde56bd5
 * ``sm_107a`` ``fwd_w32_h2048``: (0, 1024] 0da8e18d ~ (1024, 8192] a72c6ece =
-  (8192, 12288] 595f5060 = (12288, 16384] 40210950 = (16384, inf) 40210950
+  (8192, 12288] 595f5060 = (12288, 16384] 40210950 = (16384, 38912] 40210950 ?
+  (38912, inf) 40210950
 * ``sm_107a`` ``fwd_h256``: (0, 6144] c5ca409f = (6144, 32768] bbb05314 =
   (32768, 98304] 466331ff = (98304, inf) 37f66318
 * ``sm_107a`` ``fwd_h4096``: (0, 512] 8392d1a0 ~ (512, 1024] fd913ecd =
@@ -3456,8 +3538,10 @@ time of the program it replaces at every sampled token
 count.  On sm_100a ``bwd_h2048`` from T 45056 to 58880
 runs the single kernel of its window from T 7168 to 11264 and ``bwd_w32_h2048`` from T
 45056 to 58880 the single kernel of its neighbouring windows, within 2 % of the det
-pair's time.  On sm_107a ``bwd_h6144`` from T 19456 to 30720 runs the det pair the
-deterministic package runs there.  On sm_100a ``bwd_h512`` and ``bwd_w32_h512`` up to T
+pair's time.  On sm_107a ``bwd_h6144`` from T 1664 to 3072 and from T 19456 to 30720
+runs the det pair the
+deterministic package runs there, and from T 1151 to 1664 its column-task program of
+those token counts.  On sm_100a ``bwd_h512`` and ``bwd_w32_h512`` up to T
 227 run the deterministic package's column-task program of that window, which is faster
 there.  On sm_103a ``bwd_h512`` up to T 64, ``bwd_w32_h512`` up to T 227, ``bwd_h1536``
 and ``bwd_w32_h1536`` from T 64 to 214, ``bwd_h2048`` from T 63 and ``bwd_w32_h2048``
@@ -3537,18 +3621,18 @@ route not listed is unmeasured.
 
 * ``sm_100a`` ``bwd_h1024``: (0, 4] -, (4, 8] -, (8, 64] -, (64, 128] -, (128, 1024] -, (1024, 2048] -, (2048, 32768] -, (32768, inf) -
 * ``sm_100a`` ``bwd_h128``: (0, 1024] -, (1024, 2048] -, (2048, 8192] -, (8192, 12288] -, (12288, 16384] -, (16384, inf) -
-* ``sm_100a`` ``bwd_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 4096] -, (4096, 8192] -, (8192, inf) -
+* ``sm_100a`` ``bwd_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 4096] -, (4096, 8192] -, (8192, 45055] -, (45055, 65535] -, (65535, inf) -
 * ``sm_100a`` ``bwd_h1536``: (0, 2] >= 100, (2, 64] -, (64, 384] -, (384, 1024] >= 132, (1024, 1184] >= 100, (1184, 77824] >= 132, (77824, 78784] >= 100, (78784, 131072] -, (131072, 214016] >= 132, (214016, inf) -
 * ``sm_100a`` ``bwd_h2048``: (0, 4] >= 100, (4, 12] >= 100, (12, 64] -, (64, 336] -, (336, 3072] >= 100, (3072, 4096] >= 100, (4096, 7168] >= 100, (7168, 11264] >= 132, (11264, 16384] >= 100, (16384, 58880] >= 100, (58880, 131072] -, (131072, inf) >= 132
 * ``sm_100a`` ``bwd_h256``: (0, 4] >= 100, (4, 24] >= 100, (24, 64] >= 100, (64, 20480] -, (20480, 92160] -, (92160, 524288] -, (524288, inf) -
-* ``sm_100a`` ``bwd_h4096``: (0, 4] >= 100, (4, 12] >= 100, (12, 64] -, (64, 1152] -, (1152, 4096] >= 132, (4096, 4608] >= 132, (4608, 16384] >= 100, (16384, 36864] >= 100, (36864, 44032] >= 132, (44032, 65536] >= 100, (65536, 131072] -, (131072, inf) -
+* ``sm_100a`` ``bwd_h4096``: (0, 4] >= 100, (4, 12] >= 100, (12, 64] -, (64, 1152] -, (1152, 4096] >= 100, (4096, 4608] >= 132, (4608, 16384] >= 100, (16384, 36864] >= 100, (36864, 44032] >= 132, (44032, 65536] >= 100, (65536, 131072] -, (131072, inf) -
 * ``sm_100a`` ``bwd_h512``: (0, 4] >= 100, (4, 16] >= 100, (16, 227] -, (227, 1024] -, (1024, 1280] >= 132, (1280, 4096] -, (4096, 32768] >= 100, (32768, inf) >= 100
 * ``sm_100a`` ``bwd_h5120``: (0, 4] >= 100, (4, 64] >= 100, (64, 767] -, (767, 36864] -, (36864, 56256] -, (56256, 131072] >= 132, (131072, inf) -
-* ``sm_100a`` ``bwd_h6144``: (0, 4] >= 100, (4, 64] -, (64, 1152] >= 132, (1152, 4096] >= 132, (4096, 42496] >= 100, (42496, 65536] >= 100, (65536, 131072] >= 100, (131072, inf) >= 100
+* ``sm_100a`` ``bwd_h6144``: (0, 4] >= 100, (4, 64] -, (64, 1152] >= 132, (1152, 4096] >= 100, (4096, 42496] >= 100, (42496, 65536] >= 100, (65536, 131072] >= 100, (131072, inf) >= 100
 * ``sm_100a`` ``bwd_residual_h6144``: (0, 2] >= 100, (2, 64] -, (64, 1408] >= 100, (1408, 65536] >= 100, (65536, 131072] >= 100, (131072, inf) >= 100
 * ``sm_100a`` ``bwd_w32_h1024``: (0, 4] -, (4, 8] -, (8, 1024] -, (1024, 2048] -, (2048, 4096] -, (4096, 12288] -, (12288, 32768] -, (32768, inf) -
 * ``sm_100a`` ``bwd_w32_h128``: (0, 1024] -, (1024, 1536] -, (1536, 2048] -, (2048, 8192] -, (8192, 12288] -, (12288, 16384] -, (16384, inf) -
-* ``sm_100a`` ``bwd_w32_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 4096] -, (4096, inf) -
+* ``sm_100a`` ``bwd_w32_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 4096] -, (4096, 45055] -, (45055, 65535] -, (65535, inf) -
 * ``sm_100a`` ``bwd_w32_h1536``: (0, 2] >= 100, (2, 64] -, (64, 384] -, (384, 1024] >= 132, (1024, 1184] -, (1184, 77824] >= 132, (77824, 131072] -, (131072, 214016] >= 132, (214016, inf) -
 * ``sm_100a`` ``bwd_w32_h2048``: (0, 4] >= 100, (4, 14] >= 100, (14, 64] -, (64, 336] -, (336, 1024] -, (1024, 4096] >= 132, (4096, 15403] >= 100, (15403, 45056] >= 132, (45056, 58880] >= 132, (58880, 65536] >= 100, (65536, 131072] -, (131072, inf) >= 132
 * ``sm_100a`` ``bwd_w32_h256``: (0, 4] >= 100, (4, 24] >= 100, (24, 64] >= 100, (64, 20480] -, (20480, 92160] -, (92160, 864240] -, (864240, inf) -
@@ -3559,7 +3643,7 @@ route not listed is unmeasured.
 * ``sm_100a`` ``bwd_w32_residual_h6144``: (0, 4] >= 100, (4, 64] -, (64, 1408] >= 100, (1408, 65536] >= 100, (65536, 131072] >= 100, (131072, inf) >= 100
 * ``sm_103a`` ``bwd_h1024``: (0, 4] -, (4, 64] -, (64, 128] -, (128, 1024] -, (1024, 1536] -, (1536, 2048] -, (2048, 32768] -, (32768, inf) -
 * ``sm_103a`` ``bwd_h128``: (0, 1024] -, (1024, 2048] -, (2048, 8192] -, (8192, 12288] -, (12288, 16384] -, (16384, inf) -
-* ``sm_103a`` ``bwd_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 2048] -, (2048, inf) -
+* ``sm_103a`` ``bwd_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 2048] -, (2048, 45055] -, (45055, 65535] -, (65535, inf) -
 * ``sm_103a`` ``bwd_h1536``: (0, 4] >= 100, (4, 5] >= 100, (5, 64] -, (64, 214] -, (214, 1024] >= 132, (1024, 1216] >= 100, (1216, 4096] >= 132, (4096, 46592] >= 132, (46592, 53184] -, (53184, inf) >= 132
 * ``sm_103a`` ``bwd_h2048``: (0, 4] >= 100, (4, 16] >= 100, (16, 63] -, (63, 171] -, (171, 16384] >= 132, (16384, 32768] >= 100, (32768, 58496] >= 100, (58496, 61952] >= 100, (61952, 68160] >= 100, (68160, 131072] -, (131072, inf) >= 132
 * ``sm_103a`` ``bwd_h256``: (0, 4] >= 100, (4, 24] >= 100, (24, 64] >= 100, (64, 1080] -, (1080, 2048] -, (2048, 262144] -, (262144, 720896] -, (720896, 1572864] -, (1572864, inf) -
@@ -3570,7 +3654,7 @@ route not listed is unmeasured.
 * ``sm_103a`` ``bwd_residual_h6144``: (0, 4] >= 100, (4, 6] >= 100, (6, 31] -, (31, 32] >= 100, (32, 48] -, (48, 56] >= 100, (56, 304] >= 100, (304, 1920] >= 100, (1920, 131072] >= 100, (131072, inf) >= 100
 * ``sm_103a`` ``bwd_w32_h1024``: (0, 4] -, (4, 8] -, (8, 1024] -, (1024, 1536] -, (1536, 2048] -, (2048, 4096] -, (4096, 12288] -, (12288, 32768] -, (32768, 131072] -, (131072, inf) -
 * ``sm_103a`` ``bwd_w32_h128``: (0, 1024] -, (1024, 2048] -, (2048, 8192] -, (8192, 12288] -, (12288, 16384] -, (16384, inf) -
-* ``sm_103a`` ``bwd_w32_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 4096] -, (4096, inf) -
+* ``sm_103a`` ``bwd_w32_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 4096] -, (4096, 45055] -, (45055, 65535] -, (65535, inf) -
 * ``sm_103a`` ``bwd_w32_h1536``: (0, 4] >= 100, (4, 6] >= 100, (6, 64] -, (64, 214] -, (214, 1024] >= 132, (1024, 1216] >= 100, (1216, 4096] >= 132, (4096, 46592] >= 132, (46592, 53184] >= 100, (53184, inf) >= 132
 * ``sm_103a`` ``bwd_w32_h2048``: (0, 4] >= 100, (4, 16] >= 100, (16, 64] -, (64, 171] -, (171, 16384] >= 132, (16384, 32768] >= 100, (32768, 58496] >= 100, (58496, 61952] >= 100, (61952, 68160] >= 100, (68160, 131072] -, (131072, inf) >= 132
 * ``sm_103a`` ``bwd_w32_h256``: (0, 4] >= 100, (4, 24] >= 100, (24, 64] >= 100, (64, 1080] -, (1080, 2048] -, (2048, 262144] -, (262144, 720896] -, (720896, 1572864] -, (1572864, inf) -
@@ -3583,18 +3667,18 @@ route not listed is unmeasured.
 * ``sm_107a`` ``bwd_h128``: (0, 1024] -, (1024, 2047] -, (2047, 65536] -, (65536, inf) -
 * ``sm_107a`` ``bwd_h1280``: (0, 1] -, (1, 128] -, (128, 512] -, (512, 6143] -, (6143, 32767] -, (32767, 65536] -, (65536, 131072] -, (131072, 163840] -, (163840, inf) -
 * ``sm_107a`` ``bwd_h1536``: (0, 4] >= 100, (4, 16] >= 100, (16, 320] -, (320, 1024] -, (1024, 12288] >= 100, (12288, 16384] >= 100, (16384, 45056] >= 100, (45056, 65536] >= 100, (65536, inf) -
-* ``sm_107a`` ``bwd_h2048``: (0, 4] >= 100, (4, 16] >= 100, (16, 31] -, (31, 256] -, (256, 1024] >= 100, (1024, 16384] >= 100, (16384, 32768] >= 100, (32768, inf) >= 100
+* ``sm_107a`` ``bwd_h2048``: (0, 4] >= 100, (4, 16] >= 100, (16, 31] -, (31, 256] -, (256, 1024] >= 100, (1024, 14336] >= 100, (14336, 32768] >= 100, (32768, 98305] >= 100, (98305, inf) >= 100
 * ``sm_107a`` ``bwd_h256``: (0, 4] >= 100, (4, 24] >= 100, (24, 64] >= 100, (64, 786432] -, (786432, inf) -
 * ``sm_107a`` ``bwd_h4096``: (0, 4] >= 100, (4, 16] >= 100, (16, 256] -, (256, 1024] >= 100, (1024, 4096] >= 100, (4096, 24064] >= 100, (24064, 24576] >= 100, (24576, 65536] >= 100, (65536, inf) >= 132
 * ``sm_107a`` ``bwd_h512``: (0, 4] >= 100, (4, 16] >= 100, (16, 576] -, (576, 1024] -, (1024, 4096] >= 100, (4096, 16384] >= 100, (16384, 49152] >= 100, (49152, inf) -
 * ``sm_107a`` ``bwd_h5120``: (0, 4] >= 100, (4, 12] >= 100, (12, 31] >= 100, (31, 256] -, (256, 511] >= 100, (511, 640] -, (640, 895] >= 100, (895, 896] -, (896, 4096] >= 100, (4096, 19968] >= 100, (19968, 49152] >= 100, (49152, inf) >= 132
-* ``sm_107a`` ``bwd_h6144``: (0, 4] >= 100, (4, 16] >= 100, (16, 960] >= 132, (960, 1151] >= 100, (1151, 1152] >= 132, (1152, 19456] >= 100, (19456, 30720] >= 100, (30720, 131072] >= 100, (131072, inf) >= 100
+* ``sm_107a`` ``bwd_h6144``: (0, 4] >= 100, (4, 16] >= 100, (16, 960] >= 132, (960, 1151] >= 100, (1151, 1664] -, (1664, 3072] >= 100, (3072, 19456] >= 100, (19456, 30720] >= 100, (30720, 131072] >= 100, (131072, inf) >= 100
 * ``sm_107a`` ``bwd_residual_h6144``: (0, 4] >= 100, (4, 15] >= 100, (15, 320] >= 100, (320, 447] >= 100, (447, 576] >= 100, (576, 3584] >= 100, (3584, 7168] >= 100, (7168, 131072] >= 100, (131072, inf) >= 100
 * ``sm_107a`` ``bwd_w32_h1024``: (0, 4] -, (4, 16] -, (16, 1536] -, (1536, 4095] -, (4095, inf) -
 * ``sm_107a`` ``bwd_w32_h128``: (0, 1024] -, (1024, 2047] -, (2047, 65536] -, (65536, inf) -
 * ``sm_107a`` ``bwd_w32_h1280``: (0, 4] -, (4, 128] -, (128, 512] -, (512, 4096] -, (4096, 6143] -, (6143, 32767] -, (32767, 65536] -, (65536, 131072] -, (131072, 163840] -, (163840, inf) -
 * ``sm_107a`` ``bwd_w32_h1536``: (0, 4] >= 100, (4, 16] >= 100, (16, 320] -, (320, 1024] -, (1024, 16384] -, (16384, 45056] >= 100, (45056, 65536] >= 100, (65536, inf) -
-* ``sm_107a`` ``bwd_w32_h2048``: (0, 4] >= 100, (4, 16] >= 100, (16, 256] -, (256, 1024] >= 100, (1024, 16384] >= 100, (16384, 32768] >= 100, (32768, inf) >= 100
+* ``sm_107a`` ``bwd_w32_h2048``: (0, 4] >= 100, (4, 16] >= 100, (16, 256] -, (256, 1024] >= 100, (1024, 14336] >= 100, (14336, 32768] >= 100, (32768, 98305] >= 100, (98305, inf) >= 100
 * ``sm_107a`` ``bwd_w32_h256``: (0, 4] >= 100, (4, 24] >= 100, (24, 64] >= 100, (64, 786432] -, (786432, inf) -
 * ``sm_107a`` ``bwd_w32_h4096``: (0, 4] >= 100, (4, 16] >= 100, (16, 256] -, (256, 1024] >= 100, (1024, 4096] >= 100, (4096, 24064] >= 100, (24064, 65536] >= 100, (65536, inf) >= 132
 * ``sm_107a`` ``bwd_w32_h512``: (0, 4] >= 100, (4, 16] >= 100, (16, 384] -, (384, 1024] -, (1024, 4096] -, (4096, 16384] >= 100, (16384, 49152] >= 100, (49152, inf) -
@@ -3609,8 +3693,8 @@ Beside those, leave some SMs free of the resident kernel.
 
 * ``sm_107a`` ``bwd_h1536``: (12288, 65536]
 * ``sm_107a`` ``bwd_w32_h1536``: (16384, 65536]
-* ``sm_107a`` ``bwd_h2048``: (256, 1024], (32768, inf)
-* ``sm_107a`` ``bwd_w32_h2048``: (256, 1024], (32768, inf)
+* ``sm_107a`` ``bwd_h2048``: (256, 1024], (98305, inf)
+* ``sm_107a`` ``bwd_w32_h2048``: (256, 1024], (98305, inf)
 * ``sm_107a`` ``bwd_h4096``: (1024, 24064]
 * ``sm_107a`` ``bwd_w32_h4096``: (1024, 65536]
 * ``sm_107a`` ``bwd_residual_h6144``: (320, 447], (3584, 7168]
@@ -3646,10 +3730,11 @@ Beside those, leave some SMs free of the resident kernel.
   ? (2048, 4096] 1a45ade5 ? (4096, 12288] 1a45ade5 ? (12288, 32768] 1a45ade5 ?
   (32768, inf) b201ba67 (det pair)
 * ``sm_100a`` ``bwd_h1280``: (0, 1] 8895b022 ? (1, 128] a5f2942d ? (128, 512] 809235a3 ?
-  (512, 4096] 12bbedff (det pair) ? (4096, 8192] c646e097 (det pair) ?
-  (8192, inf) b2cf87e6
+  (512, 4096] 12bbedff (det pair) ? (4096, 8192] 72a918b0 (det pair) ?
+  (8192, 45055] b2cf87e6 ? (45055, 65535] e53e7b5c ? (65535, inf) d057f0ac
 * ``sm_100a`` ``bwd_w32_h1280``: (0, 1] 103805d9 ? (1, 128] 8d8ef930 ?
-  (128, 512] e476d0b2 ? (512, 4096] 80956d25 (det pair) ? (4096, inf) f6956a41
+  (128, 512] e476d0b2 ? (512, 4096] 80956d25 (det pair) ? (4096, 45055] f6956a41 ?
+  (45055, 65535] 923808f2 ? (65535, inf) cf5c5039
 * ``sm_100a`` ``bwd_h1536``: (0, 2] db218c92 (one cluster) ? (2, 64] 02e761bc =
   (64, 384] dc478ac1 = (384, 1024] 7dc29629 (det pair) =
   (1024, 1184] c1a9efdf (det pair) ? (1184, 77824] 38e32d90 (det pair) ?
@@ -3662,7 +3747,7 @@ Beside those, leave some SMs free of the resident kernel.
 * ``sm_100a`` ``bwd_h2048``: (0, 4] c5f62407 (one cluster) ?
   (4, 12] a951623c (one cluster) ? (12, 64] 518cf16a = (64, 336] 64e6aa82 =
   (336, 3072] caf6978e (det pair) = (3072, 4096] 9ac8d21e (det pair) =
-  (4096, 7168] c73074cf (det pair) = (7168, 11264] 0fa4f255 =
+  (4096, 7168] cc26e316 (det pair) = (7168, 11264] 0fa4f255 =
   (11264, 16384] c73074cf (det pair) ? (16384, 58880] ceeef043 (det pair) ?
   (58880, 131072] 8404aa43 = (131072, inf) 0fa4f255
 * ``sm_100a`` ``bwd_w32_h2048``: (0, 4] 0017ab41 (one cluster) ?
@@ -3672,7 +3757,7 @@ Beside those, leave some SMs free of the resident kernel.
   ? (65536, 131072] 54f6e4b8 = (131072, inf) ba7dbf6a
 * ``sm_100a`` ``bwd_h4096``: (0, 4] 945a0afd (one cluster) ?
   (4, 12] 41f44b4b (one cluster) ? (12, 64] 82b84544 = (64, 1152] 4822793e =
-  (1152, 4096] 9a830956 (det pair) = (4096, 4608] 35a0b0ca (det pair) ?
+  (1152, 4096] 5572b267 (det pair) = (4096, 4608] 35a0b0ca (det pair) ?
   (4608, 16384] cf4c213e ? (16384, 36864] 681b33d9 ? (36864, 44032] 35a0b0ca (det pair)
   ? (44032, 65536] 35a0b0ca (det pair) ? (65536, 131072] cda582bb =
   (131072, inf) 15e157d2
@@ -3689,7 +3774,7 @@ Beside those, leave some SMs free of the resident kernel.
   (36864, 56256] 9479b129 (det pair) ? (56256, 131072] 13bd0c5f ?
   (131072, inf) f9b2d42c (det pair)
 * ``sm_100a`` ``bwd_h6144``: (0, 4] e37752b0 (one cluster) ? (4, 64] e6475d8f =
-  (64, 1152] 44508df7 = (1152, 4096] 5c804aed (det pair) =
+  (64, 1152] 44508df7 = (1152, 4096] 61421bc7 (det pair) =
   (4096, 42496] b93bf060 (det pair) ? (42496, 65536] 9433061d = (65536, 131072] 301133b6
   = (131072, inf) 9433061d
 * ``sm_100a`` ``bwd_residual_h6144``: (0, 2] deeb1876 (one cluster) ? (2, 64] 3a55646d =
@@ -3724,9 +3809,11 @@ Beside those, leave some SMs free of the resident kernel.
   ? (1536, 2048] 1a45ade5 ? (2048, 4096] 1a45ade5 ? (4096, 12288] 1a45ade5 ?
   (12288, 32768] 1a45ade5 ? (32768, 131072] 1a45ade5 ? (131072, inf) 2980f513
 * ``sm_103a`` ``bwd_h1280``: (0, 1] 8895b022 ? (1, 128] a5f2942d ? (128, 512] 809235a3 ?
-  (512, 2048] 12bbedff (det pair) ? (2048, inf) b2cf87e6
+  (512, 2048] 12bbedff (det pair) ? (2048, 45055] b2cf87e6 ? (45055, 65535] e53e7b5c ?
+  (65535, inf) d057f0ac
 * ``sm_103a`` ``bwd_w32_h1280``: (0, 1] 103805d9 ? (1, 128] 8d8ef930 ?
-  (128, 512] e476d0b2 ? (512, 4096] 80956d25 (det pair) ? (4096, inf) f6956a41
+  (128, 512] e476d0b2 ? (512, 4096] 80956d25 (det pair) ? (4096, 45055] f6956a41 ?
+  (45055, 65535] 923808f2 ? (65535, inf) cf5c5039
 * ``sm_103a`` ``bwd_h1536``: (0, 4] db218c92 (one cluster) ?
   (4, 5] c2a523de (one cluster) ? (5, 64] 02e761bc = (64, 214] 4aef8d1f =
   (214, 1024] 7dc29629 (det pair) = (1024, 1216] c1a9efdf (det pair) ?
@@ -3820,12 +3907,13 @@ Beside those, leave some SMs free of the resident kernel.
   (45056, 65536] 64ffe19b (det pair) ? (65536, inf) c9dc9e43
 * ``sm_107a`` ``bwd_h2048``: (0, 4] c5f62407 (one cluster) ?
   (4, 16] a951623c (one cluster) ? (16, 31] 518cf16a = (31, 256] 6720b4a1 =
-  (256, 1024] 845cdcd8 (det pair) ~ (1024, 16384] cc26e316 (det pair) ?
-  (16384, 32768] c2fb3bd9 (det pair) ? (32768, inf) 845cdcd8 (det pair)
+  (256, 1024] 845cdcd8 (det pair) ~ (1024, 14336] cc26e316 (det pair) ?
+  (14336, 32768] c2fb3bd9 (det pair) ? (32768, 98305] c2fb3bd9 (det pair) ?
+  (98305, inf) 845cdcd8 (det pair)
 * ``sm_107a`` ``bwd_w32_h2048``: (0, 4] 0017ab41 (one cluster) ?
   (4, 16] 65e5f202 (one cluster) ? (16, 256] 23c90013 = (256, 1024] 838a9a40 (det pair)
-  ~ (1024, 16384] c83c314c (det pair) ? (16384, 32768] 291e3f7b (det pair) ?
-  (32768, inf) 838a9a40 (det pair)
+  ~ (1024, 14336] c83c314c (det pair) ? (14336, 32768] 291e3f7b (det pair) ?
+  (32768, 98305] 291e3f7b (det pair) ? (98305, inf) 838a9a40 (det pair)
 * ``sm_107a`` ``bwd_h4096``: (0, 4] 945a0afd (one cluster) ?
   (4, 16] 41f44b4b (one cluster) ? (16, 256] c1de7e41 = (256, 1024] a647fccc (det pair)
   = (1024, 4096] d41a514f (det pair) = (4096, 24064] ee4a9053 (det pair) ?
@@ -3847,8 +3935,9 @@ Beside those, leave some SMs free of the resident kernel.
   (19968, 32767] de0cf457 (det pair) ? (32767, 131072] e7cb6972 ? (131072, inf) 13bd0c5f
 * ``sm_107a`` ``bwd_h6144``: (0, 4] e37752b0 (one cluster) ?
   (4, 16] fdfb7335 (one cluster) ? (16, 960] 0dafdf09 = (960, 1151] 5d292172 (det pair)
-  = (1151, 1152] 0dafdf09 = (1152, 19456] 5d292172 (det pair) =
-  (19456, 30720] 9cc51adf (det pair) ? (30720, 131072] ffbcfda2 ? (131072, inf) ddedaa3b
+  = (1151, 1664] 0dafdf09 ~ (1664, 3072] af220b26 (det pair) dx
+  (3072, 19456] 5d292172 (det pair) = (19456, 30720] 9cc51adf (det pair) ?
+  (30720, 131072] ffbcfda2 ? (131072, inf) ddedaa3b
 * ``sm_107a`` ``bwd_residual_h6144``: (0, 4] deeb1876 (one cluster) ?
   (4, 15] 94c547ec (one cluster) ? (15, 320] ee1be07a = (320, 447] 0dcdc563 (det pair) =
   (447, 576] ee1be07a = (576, 3584] 864e84f3 = (3584, 7168] 0dcdc563 (det pair) ?
@@ -3859,6 +3948,31 @@ Beside those, leave some SMs free of the resident kernel.
 * ``sm_107a`` ``bwd_w32_residual_h6144``: (0, 4] a6b1a6e5 (one cluster) ?
   (4, 16] c29a8f85 (one cluster) ? (16, 768] 3bbd4f84 = (768, 3584] 71d36617 =
   (3584, 7168] 56f988dd (det pair) ? (7168, 131072] b394bc75 ? (131072, inf) 64758944
+
+Inside CUDA graph capture, a backward call given no workspace (and no ``g_residual``)
+runs the windows below in place of the route's own (``GRAPH_WINDOWS``): this
+package's copies of the deterministic package's programs there, a column-task
+program or a det pair (main kernel and fixed-order ``dw`` reduce), whose ``dw`` is
+bitwise reproducible for a given token count on devices with the same SM count.
+The upper sm_103a H = 1280 windows run this package's own program instead (four
+replicas of the FP32 ``dw`` sums), whose ``dw`` is not bitwise reproducible.
+Rows outside these windows, eager calls and calls given a workspace run the windows
+above.
+
+* ``sm_100a`` ``bwd_h1024`` (graph): (0, 1] 2dc3fb26
+* ``sm_100a`` ``bwd_w32_h1024`` (graph): (0, 1] 153f8119
+* ``sm_100a`` ``bwd_h2048`` (graph): (0, 1] b13b0c73 (64, 768] 923e668c
+  (768, 1024] cc26e316 (det pair) (1024, 2047] c73074cf (det pair)
+  (2047, 16384] cc26e316 (det pair)
+* ``sm_100a`` ``bwd_w32_h2048`` (graph): (0, 1] d22b3e8c
+* ``sm_103a`` ``bwd_h1024`` (graph): (0, 1] 2dc3fb26
+* ``sm_103a`` ``bwd_w32_h1024`` (graph): (0, 1] 153f8119
+* ``sm_103a`` ``bwd_h1280`` (graph): (2048, 8192] c646e097 (det pair)
+  (8192, 24576] dde38436
+* ``sm_103a`` ``bwd_w32_h1280`` (graph): (4096, 7168] c66b8cbd (det pair)
+  (7168, 24576] ce1c0080
+* ``sm_103a`` ``bwd_h2048`` (graph): (0, 1] a1c71cc3
+* ``sm_103a`` ``bwd_w32_h2048`` (graph): (0, 1] ab6b1837
 """
 
 SECTIONS: dict[str, str] = {"fwd": FORWARD_SECTION, "bwd": BACKWARD_SECTION}
@@ -3869,6 +3983,7 @@ __all__ = [
     "EDGES",
     "EDGE_CLASSES",
     "FORWARD_SECTION",
+    "GRAPH_WINDOWS",
     "NOTES",
     "PROGRAM_WINDOWS",
     "SECTIONS",

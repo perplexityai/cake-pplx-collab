@@ -130,7 +130,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
     int base = tid * 8;
     int jl = ((lane) < (4) ? (lane) : (4));
     int act = ((lane < n) ? 1 : 0);
-    float wf[16];
+    alignas(8) float wf[16];
     #pragma unroll
     for (int half_0 = 0; half_0 < 2; half_0++) {
         {
@@ -161,15 +161,15 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
             wf[8 + 4 * half_1 + 3] = __uint_as_float(_v4_1_3);
         }
     }
-    unsigned int vw[40];
-    float pj[5];
-    float q[8];
+    alignas(8) unsigned int vw[40];
+    alignas(8) float pj[5];
+    alignas(8) float q[8];
     #pragma unroll
     for (int i = 0; i < 8; i++) {
         q[i] = 0.0f;
     }
-    float ch[4];
-    float tot[4];
+    alignas(8) float ch[4];
+    alignas(8) float tot[4];
     int xs = 0;
     if (first < T) {
         if (0 < n) {
@@ -533,7 +533,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
                 }
             }
             __syncthreads();
-            float tr_w[14];
+            alignas(8) float tr_w[14];
             #pragma unroll
             for (int wi = 0; wi < 14; wi++) {
                 tr_w[wi] = wtab[tv_row + jl + wi * 12];
@@ -552,7 +552,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
             tr_w[8] = tr_w[8] + tr_w[12];
             tr_w[0] = tr_w[0] + tr_w[8];
             float tv_ss = tr_w[0];
-            float tr_w_0[14];
+            alignas(8) float tr_w_0[14];
             #pragma unroll
             for (int wi_1 = 0; wi_1 < 14; wi_1++) {
                 tr_w_0[wi_1] = wtab[tv_row + 5 + jl + wi_1 * 12];
@@ -606,7 +606,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
             pj[3] = _shfl_sync_17;
             float _shfl_sync_18 = __shfl_sync(0xFFFFFFFF, tk_p, 4);
             pj[4] = _shfl_sync_18;
-            float to_o_0[8];
+            alignas(8) float to_o_0[8];
             #pragma unroll
             for (int i_3_1 = 0; i_3_1 < 8; i_3_1++) {
                 to_o_0[i_3_1] = 0.0f;
@@ -646,14 +646,14 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
                 to_o_0[2 * m_4_1] = tj_o_4.x;
                 to_o_0[2 * m_4_1 + 1] = tj_o_4.y;
             }
-            unsigned int ss_packed[4];
+            alignas(8) unsigned int ss_packed[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(to_o_0[_lp*2 + 0], to_o_0[_lp*2+1 + 0]));
                 ss_packed[_lp] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int4*>(out + ((long long)t * 7168ll + (long long)base))[0] = reinterpret_cast<int4*>(ss_packed)[0];
-            float to_o_1[8];
+            alignas(8) float to_o_1[8];
             #pragma unroll
             for (int i_4_1 = 0; i_4_1 < 8; i_4_1++) {
                 to_o_1[i_4_1] = 0.0f;
@@ -693,7 +693,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
                 to_o_1[2 * m_9_1] = tj_o_9.x;
                 to_o_1[2 * m_9_1 + 1] = tj_o_9.y;
             }
-            unsigned int ss_packed_0[4];
+            alignas(8) unsigned int ss_packed_0[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(to_o_1[_lp*2 + 0], to_o_1[_lp*2+1 + 0]));
@@ -1041,7 +1041,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
                 }
             }
             __syncthreads();
-            float tr_w_1[14];
+            alignas(8) float tr_w_1[14];
             #pragma unroll
             for (int wi_2 = 0; wi_2 < 14; wi_2++) {
                 tr_w_1[wi_2] = wtab[tv_row_1 + jl + wi_2 * 12];
@@ -1060,7 +1060,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
             tr_w_1[8] = tr_w_1[8] + tr_w_1[12];
             tr_w_1[0] = tr_w_1[0] + tr_w_1[8];
             float tv_ss_1 = tr_w_1[0];
-            float tr_w_1_1[14];
+            alignas(8) float tr_w_1_1[14];
             #pragma unroll
             for (int wi_3 = 0; wi_3 < 14; wi_3++) {
                 tr_w_1_1[wi_3] = wtab[tv_row_1 + 5 + jl + wi_3 * 12];
@@ -1129,7 +1129,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
                 float _shfl_sync_35 = __shfl_sync(0xFFFFFFFF, tk_p_1, 4);
                 pj[4] = _shfl_sync_35;
             }
-            float to_o_2[8];
+            alignas(8) float to_o_2[8];
             #pragma unroll
             for (int i_8_1 = 0; i_8_1 < 8; i_8_1++) {
                 to_o_2[i_8_1] = 0.0f;
@@ -1179,14 +1179,14 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
                     to_o_2[2 * m_14_1 + 1] = tj_o_14.y;
                 }
             }
-            unsigned int ss_packed_1[4];
+            alignas(8) unsigned int ss_packed_1[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(to_o_2[_lp*2 + 0], to_o_2[_lp*2+1 + 0]));
                 ss_packed_1[_lp] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int4*>(out + ((long long)t_1 * 7168ll + (long long)base))[0] = reinterpret_cast<int4*>(ss_packed_1)[0];
-            float to_o_3[8];
+            alignas(8) float to_o_3[8];
             #pragma unroll
             for (int i_9_1 = 0; i_9_1 < 8; i_9_1++) {
                 to_o_3[i_9_1] = 0.0f;
@@ -1236,7 +1236,7 @@ kernel_cake_attn_res_train_8ba012f8bc640ba0f589(__nv_bfloat16* __restrict__ v0, 
                     to_o_3[2 * m_19_1 + 1] = tj_o_19.y;
                 }
             }
-            unsigned int ss_packed_1_1[4];
+            alignas(8) unsigned int ss_packed_1_1[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(to_o_3[_lp*2 + 0], to_o_3[_lp*2+1 + 0]));

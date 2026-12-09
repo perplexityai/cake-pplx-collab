@@ -97,7 +97,7 @@ kernel_cake_rmsnorm_det_train_45057834f9e0e017b6ef(__nv_bfloat16* __restrict__ g
     long long gh_stride = g_h_stride_p0;
     int rg = warp / 3;
     int tir = tid - rg * 96;
-    float ww[16];
+    alignas(8) float ww[16];
     {
         unsigned _ldv8_0_0;
         unsigned _ldv8_0_1;
@@ -140,7 +140,7 @@ kernel_cake_rmsnorm_det_train_45057834f9e0e017b6ef(__nv_bfloat16* __restrict__ g
         ww[8 + 6] = __uint_as_float(_ldv8_1_6);
         ww[8 + 7] = __uint_as_float(_ldv8_1_7);
     }
-    float acc[16];
+    alignas(8) float acc[16];
     acc[0] = 0.0f;
     acc[1] = 0.0f;
     acc[2] = 0.0f;
@@ -159,21 +159,21 @@ kernel_cake_rmsnorm_det_train_45057834f9e0e017b6ef(__nv_bfloat16* __restrict__ g
     acc[15] = 0.0f;
     int c = 0;
     int first_c = 0;
-    unsigned int gw[8];
-    unsigned int xw[8];
-    unsigned int hw[1];
-    float rr[1];
-    float dot[1];
+    alignas(8) unsigned int gw[8];
+    alignas(8) unsigned int xw[8];
+    alignas(8) unsigned int hw[1];
+    alignas(8) float rr[1];
+    alignas(8) float dot[1];
     int n_rows = (T + 3) / 4;
     int n_items = n_rows + 32;
     if (T == 1) {
         n_items = n_rows;
         n_items = 0;
         if ((int)bid == 0) {
-            unsigned int gq[2];
-            unsigned int xq[2];
-            unsigned int hq[2];
-            float wq[4];
+            alignas(8) unsigned int gq[2];
+            alignas(8) unsigned int xq[2];
+            alignas(8) unsigned int hq[2];
+            alignas(8) float wq[4];
             float rq = r[0];
             {
                 uint2 _vld_2;
@@ -198,7 +198,7 @@ kernel_cake_rmsnorm_det_train_45057834f9e0e017b6ef(__nv_bfloat16* __restrict__ g
             }
             float2 rr2 = make_float2(rq, rq);
             float2 zero2 = make_float2(0.0f, 0.0f);
-            float o4_0[4];
+            alignas(8) float o4_0[4];
             float2 _f32x2_mul_a_5 = make_float2(__uint_as_float(gq[0] << 16), __uint_as_float(gq[0] & 4294901760u));
             float2 _f32x2_mul_b_6 = make_float2(__uint_as_float(xq[0] << 16), __uint_as_float(xq[0] & 4294901760u));
             float2 gx_0;
@@ -230,7 +230,7 @@ kernel_cake_rmsnorm_det_train_45057834f9e0e017b6ef(__nv_bfloat16* __restrict__ g
                 dots[warp] = ws;
             }
             __syncthreads();
-            float tree[12];
+            alignas(8) float tree[12];
             tree[0] = dots[0];
             tree[1] = dots[1];
             tree[2] = dots[2];
@@ -259,7 +259,7 @@ kernel_cake_rmsnorm_det_train_45057834f9e0e017b6ef(__nv_bfloat16* __restrict__ g
             cq = _fdiv_9;
             float kx = rq * rq * rq * cq;
             float nkx = -kx;
-            float out[4];
+            alignas(8) float out[4];
             float g0_0 = __uint_as_float(gq[0] << 16);
             float g1_0 = __uint_as_float(gq[0] & 4294901760u);
             float x0_0 = __uint_as_float(xq[0] << 16);
@@ -276,7 +276,7 @@ kernel_cake_rmsnorm_det_train_45057834f9e0e017b6ef(__nv_bfloat16* __restrict__ g
             float y1_1 = __fmaf_rn(nkx, x1_1, rq * (g1_1 * wq[3]));
             out[2] = y0_1;
             out[3] = y1_1;
-            unsigned int packed[2];
+            alignas(8) unsigned int packed[2];
             #pragma unroll
             for (int _lp = 0; _lp < 2; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));

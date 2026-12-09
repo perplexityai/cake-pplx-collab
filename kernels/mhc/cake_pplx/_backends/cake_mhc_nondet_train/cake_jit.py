@@ -154,12 +154,181 @@ The deterministic column-slab records (``bwd_slab``) and final-reduction records
   ``BWD_SLAB_STORE_DELAY_OVERRIDES``: B200 with 148 SMs at hidden 7168, from 128
   to 576 and from 4097 to 4160 tokens) names a delay of 0 ns, also under
   ``torch.use_deterministic_algorithms(True)``;
+* ``cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168`` (sm_103a; program key
+  ``dynr_dxw_sd0``): the record ``dynr__h7168`` with its ``dX`` bulk stores
+  issued by the CTA's spare warp 3 and without its dX-store delay (100 ns on
+  sm_103a).  Each epilogue warp still writes its rows of a tile's ``dX`` into
+  the tile's stage and fences them, then marks the tile ready; warp 3 waits
+  until the eight epilogue warps have marked it, issues the tile's 16 bulk
+  stores, commits them, waits until they have read the stage and then frees
+  the stage for the next load.  The epilogue no longer issues, drains or
+  releases the ``dX`` stores.  The stores, their data and their boxes are the
+  record's, so every output is the same bits.
+  :func:`bwd_slab_atomic_program` appends ``_dxw`` to ``dynr`` where
+  :func:`bwd_slab_dx_store` (the board's cell of
+  ``BWD_SLAB_DX_STORE_OVERRIDES``: GB300 with 152 SMs at hidden 7168, from 385
+  to 544 and from 577 to 1600 tokens) names ``"w3"``, then ``_sd0``, as
+  :func:`bwd_slab_store_delay` (that board's cell of
+  ``BWD_SLAB_STORE_DELAY_OVERRIDES``) names 0 ns in the same bands, also under
+  ``torch.use_deterministic_algorithms(True)``.  The per-box X stage, the
+  count reset and the slot drop take every token count of those bands, so no
+  cell routes the record (it still ships);
+* ``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168`` (sm_103a;
+  program key ``dynr_dxw_xrb_xfb_sd0``): the warp-3 dX-store record
+  ``dynr_dxw_sd0__h7168`` with its X stage released and consumed per box.  A
+  tile's X stage holds one box of 64 tokens by 64 columns per stream (four
+  boxes of 8192 bytes), into which the epilogue writes the tile's ``dX``.
+  Warp 3 commits the tile's 16 ``dX`` bulk stores as four groups, one per box
+  (its four stores, in the same issue order), waits until each group has read
+  its box and frees that box alone, so the load warp loads the next tile's X
+  into a box as soon as the stores of that box have read it.  Each box lands
+  on its own barrier: the MMA warp waits for boxes 0 and 1 before the ``dfn``
+  MMAs that read them and for boxes 2 and 3 before the others (the MMA order
+  is the same), and each epilogue warp waits for its own two boxes.  The
+  units, their MMAs and MMA order, the ``dX`` stores and every fold are
+  ``dynr_dxw_sd0``'s, so every output is the same bits.
+  :func:`bwd_slab_atomic_program` appends ``_xrb_xfb`` after ``_dxw`` where
+  :func:`bwd_slab_x_stage` (the board's cell of
+  ``BWD_SLAB_X_STAGE_OVERRIDES``: GB300 with 152 SMs at hidden 7168, from 385
+  to 512 and from 1024 to 1536 tokens) names ``"box"``, also under
+  ``torch.use_deterministic_algorithms(True)``;
+* ``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168``
+  (sm_103a; program key ``dynr_dxw_xrb_xfb_ues_srs_sd0``): the per-box
+  X-stage record ``dynr_dxw_xrb_xfb_sd0__h7168`` with two changes.  First,
+  the two store streams of a unit's last tile are ordered: on that
+  tile, warp 3 waits on a two-entry ring of shared-memory barriers
+  (``ue_ready``, eight arrivals each) before it issues the tile's dX stores;
+  each epilogue warp arrives there after it has issued its stores of the
+  unit's ``dfn`` slots.  Second, the grid fold no longer counts departures:
+  each CTA adds its unit count to ``slab_cnt`` word 127 (a release
+  reduction) after its last unit and waits (acquire loads) until the word
+  reaches every unit; no CTA counts its fold on word 1 and no CTA resets a
+  word, so word 127 holds the launch's unit count when the launch ends.  The
+  backward fn split of the same call
+  (``cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168``, below) stores 0
+  there before the column slab reads it.  The units, their MMAs and MMA
+  order, the ``dX`` stores and every fold are ``dynr_dxw_xrb_xfb_sd0``'s, so
+  every output is the same bits.  :func:`bwd_slab_atomic_program` appends
+  ``_ues`` after ``_xrb_xfb`` where :func:`bwd_slab_unit_end` (the board's
+  cell of ``BWD_SLAB_UNIT_END_OVERRIDES``: GB300 with 152 SMs at hidden 7168,
+  from 385 to 512 tokens) names ``"stg_first"``, and ``_srs`` after it where
+  :func:`bwd_slab_reset` (the board's cell of ``BWD_SLAB_RESET_OVERRIDES``:
+  from 257 to 512 and from 545 to 576 tokens) names ``"split"``, also under
+  ``torch.use_deterministic_algorithms(True)``.  In that whole band the
+  board's cell of ``BWD_SLAB_SLOT_L2_OVERRIDES`` names ``"normal"``, so the
+  call runs this record's ``_en`` copy
+  (``cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168``,
+  below); the record itself stays in the package;
+* ``cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168`` (sm_103a; program
+  key ``dep_srs``): the fn split ``cake_mhc_train_fn_split_atomic__tv128_dep__h7168``
+  with one more store: after it releases its dependent and before its wait
+  for the token-owner pass, thread 0 of CTA 0 stores 0 to ``slab_cnt`` word
+  127 of the backward workspace (the kernel's added argument ``slab_cnt``).
+  It starts only once the token-owner pass of the call, which first waits
+  for the kernels before it, releases it, and the column slab reads the
+  word only after its own wait for this grid, so the store falls after the
+  previous column slab on the stream and before this one's first read.  Its
+  other stores are ``dep__h7168``'s, so every output is the same bits.
+  :func:`fn_split_bwd_program` appends ``_srs`` to the chain where the call's
+  column slab program (:func:`bwd_slab_atomic_program` at the same token
+  count, SM count, architecture, hidden size, mode and route kind) carries
+  ``_srs``, so the paired fn split runs exactly with that column slab (at
+  hidden 7168 the unit-end record's ``_en`` copy and the late-draw record
+  ``dynr_en_late_srs__h7168``, below);
+* ``cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168``
+  (sm_103a; program key ``dynr_en_dxw_xrb_xfb_ues_srs_sd0``): the unit-end
+  record ``dynr_dxw_xrb_xfb_ues_srs_sd0__h7168`` with its ``dfn`` slot stores
+  hinted EVICT_NORMAL in place of EVICT_LAST, so the slots leave more of the
+  L2 to the kernels after it.  The stores, their data and their addresses are
+  the record's, so every output is the same bits;
+* ``cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168`` (sm_103a; program
+  key ``dynr_en_late_srs``): the late-draw record ``dynr_late__h7168`` with
+  its ``dfn`` slot stores hinted EVICT_NORMAL and the count of the unit-end
+  record: each CTA adds its unit count to ``slab_cnt`` word 127 after its last
+  unit and waits until the word reaches every unit, no CTA counts its fold on
+  word 1 and no CTA resets a word, and the fn split of the call
+  (``cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168``) stores 0 there
+  before the column slab reads it.  The units, their draw and every fold are
+  ``dynr_late``'s, so every output is the same bits;
+* ``cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168`` (sm_103a; program
+  key ``dynr_dl_dxw_sd0``): the warp-3 dX-store record ``dynr_dxw_sd0__h7168``
+  whose grid fold drops the ``dfn`` slot lines it has folded from the L2.  The
+  slot stores keep EVICT_LAST, so the slots are still in the L2 when they are
+  folded.  After the fold's loop each epilogue warp meets at a warp barrier,
+  so every read of its slot lines is done, and then drops each 128-byte line
+  of those slots (``discard.global.L2``, no write-back).  No thread reads a
+  slot after that point of the launch, so every value and every store are the
+  record's and every output is the same bits; the contents of ``dfn_slot``
+  after a launch are indeterminate (the workspace places ``dfn_slot`` at a
+  256-byte offset, so its lines are whole 128-byte lines);
+* ``cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168`` and
+  ``cake_mhc_train_bwd_slab_fold__dynr_dl__h7168`` (sm_103a; program keys
+  ``dynr_dl_dxw_xrb_xfb_sd0`` / ``dynr_dl``), and
+  ``cake_mhc_train_bwd_slab_fold__dynr_os_dl`` and
+  ``cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120`` (sm_100a; program key
+  ``dynr_os_dl``): the per-box X-stage record ``dynr_dxw_xrb_xfb_sd0__h7168``,
+  the record ``dynr__h7168`` and the slab-fastest folds ``dynr_os`` and
+  ``dynr_os__h5120`` with the slot drop of ``dynr_dl_dxw_sd0__h7168``: the
+  grid fold drops the ``dfn`` slot lines it has folded from the L2 after the
+  same warp barrier.  Every value and every store are the record's, so every
+  output is the same bits, and the contents of ``dfn_slot`` after a launch are
+  indeterminate;
+* ``cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs``,
+  ``cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168``,
+  ``cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168`` and
+  ``cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120`` (sm_100a;
+  program keys ``dynr_en_late_cf_fs``, ``dynr_en_late_cf``,
+  ``dynr_en_late_cf_sd0`` and ``dynr_os_en_late_cf_w3``): the after-loop
+  records ``dynr_late_cf_fs``, ``dynr_late_cf__h7168``,
+  ``dynr_late_cf_sd0__h7168`` and the warp-3 arrival form
+  ``dynr_os_late_cf_w3__h5120`` with their ``dfn`` slot stores hinted
+  EVICT_NORMAL in place of EVICT_LAST.  The stores, their data and their
+  addresses, the per-slab arrival counts and every fold are the record's, so
+  every output is the same bits;
+* ``cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120`` (sm_103a; program key
+  ``lpt_en_srs``): the record ``dynr__h5120`` over the two-size chunks of
+  :func:`lpt_chunks` (below), with its ``dfn`` slot stores hinted
+  EVICT_NORMAL and the count of the unit-end record on ``slab_cnt`` word 127
+  (the fn split of the call,
+  ``cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120``, stores 0 there
+  before the column slab reads it).  Where the geometry has two chunk sizes
+  its chunks cover other token ranges than the one-size chunks of
+  ``dynr__h5120``, so its ``dfn`` sums run in another order (``dfn`` error
+  against FP64 inside the BF16 tier); every other output is the same bits;
+* ``cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120`` (sm_103a; program
+  key ``dep_srs``): the fn split ``cake_mhc_train_fn_split_atomic__tv128_dep__h5120``
+  with the store of ``dep_srs__h7168``: after it releases its dependent and
+  before its wait for the token-owner pass, thread 0 of CTA 0 stores 0 to
+  ``slab_cnt`` word 127.  Its other stores are ``dep__h5120``'s, so every
+  output is the same bits.
+  :func:`bwd_slab_atomic_program` appends ``_en`` to the fold ``dynr`` /
+  ``lpt`` (after ``_os``) where :func:`bwd_slab_slot_l2` (the board's cell of
+  ``BWD_SLAB_SLOT_L2_OVERRIDES``: GB300 with 152 SMs at hidden 7168 from 257
+  to 512 and from 545 to 576 tokens and at hidden 5120 from 449 to 576
+  tokens; B200 with 148 SMs at hidden 4096 from 1025 to 1664 tokens, at hidden
+  5120 from 449 to 576 tokens and at hidden 7168 from 512 to 576 and from 961
+  to 1024 tokens) names ``"normal"``, ``_dl`` in the same place where
+  :func:`bwd_slab_slot_drop` (the board's cell of
+  ``BWD_SLAB_SLOT_DROP_OVERRIDES``: GB300 with 152 SMs at hidden 7168 from 513
+  to 544, from 577 to 1152 and from 1408 to 4096 tokens; B200 with 148 SMs at
+  hidden 4096 from 3713 to 5184 tokens and at hidden 5120 from 577 to 4096
+  tokens) names ``"discard"`` (the B200 cells of both tables on ``bwd_finish``
+  alone, ``BWD_SLAB_SLOT_KINDS``: ``bwd_finish_handoff`` keeps its records
+  there), and ``_srs`` where :func:`bwd_slab_reset` (the board's cell of
+  ``BWD_SLAB_RESET_OVERRIDES``: the ``"normal"`` bands of GB300) names
+  ``"split"``; in the hidden-5120 band the board's cell of
+  ``BWD_SLAB_LPT_OVERRIDES`` names the geometry, so that band runs
+  ``lpt_en_srs__h5120``, on ``bwd_finish`` and on ``bwd_finish_handoff``, and
+  :func:`fn_split_bwd_program` pairs it with ``dep_srs__h5120``; each also
+  under ``torch.use_deterministic_algorithms(True)``;
 * ``cake_mhc_train_bwd_slab_fold__lpt__h7168`` (sm_100a; program key
   ``lpt``): the record ``dynr__h7168`` over the two-size chunks of
   :func:`lpt_chunks` (below), with no dX-store delay.
   :func:`bwd_slab_atomic_program` names ``lpt`` where :func:`lpt_chunks`
   gives a geometry, also under ``torch.use_deterministic_algorithms(True)``:
-  on B200 with 148 SMs at hidden 7168 from 4033 to 4096 tokens alone;
+  on B200 with 148 SMs at hidden 7168 from 4033 to 4096 tokens, and (as
+  ``lpt_en_srs__h5120``, above) on GB300 with 152 SMs at hidden 5120 from 449
+  to 576 tokens;
 * ``cake_mhc_train_bwd_slab_red__dynr`` and ``cake_mhc_train_bwd_slab_red__dynr_os``
   (sm_107a; program keys ``dynr_red`` / ``dynr_os_red``): the reduction forms of
   the two records above (``BWD_SLAB_DFN``).  They run the same units in the
@@ -179,16 +348,29 @@ The host rule also holds a two-size tail schedule for the column slab
 4096, per size by ``BWD_SLAB_LPT_HIDDEN`` and per board by
 ``BWD_SLAB_LPT_OVERRIDES``, whose bands may also name one geometry;
 :func:`bwd_slab_atomic_program` names ``lpt`` where it returns a geometry).  No
-table entry of record calibrates it (every entry is ``None``); the one board
-cell, B200 with 148 SMs at hidden 7168, names the geometry ``(7, 768, 5, 128)``
+table entry of record calibrates it (every entry is ``None``); two board cells
+name geometries.  B200 with 148 SMs at hidden 7168 names ``(7, 768, 5, 128)``
 from 4033 to 4096 tokens (64 tiles: five chunks of 768 tokens, then two of
 128), where the record ``lpt__h7168`` runs.  Its chunks cover other token
 ranges than the deterministic chunks, so its ``dfn`` error against FP64 is
 another draw than the deterministic package's: at hidden 4096 the former
 calibrations exceeded 1.1x of it on GB300 and R200; at that B200 cell the
 median worst-element ``dfn`` error read about 1.03x the deterministic
-package's, single and accumulated four times, inside the BF16 tier.  Every
-other call runs the one-size chunks of :func:`k7_chunks`.
+package's, single and accumulated four times, inside the BF16 tier.  GB300
+with 152 SMs at hidden 5120 names ``(5, 128, 3, 64)`` from 449 to 512 tokens
+(8 tiles: three chunks of 128 tokens, then two of 64) and ``(3, 192, 3, 192)``
+from 513 to 576 tokens (9 tiles: three chunks of 192 tokens, the one-size
+chunks of :func:`k7_chunks` there), where the record ``lpt_en_srs__h5120``
+runs; both are the plans the two-size rule computes there with ``o_tiles``
+0.35 (:func:`_lpt_plan`).  Every other call runs the one-size chunks of
+:func:`k7_chunks` of the board: the deterministic chunks, but where the board's
+cell of ``BWD_SLAB_PARTS_OVERRIDES`` names a part count (:func:`bwd_slab_parts`).
+GB300 with 152 SMs at hidden 7168 names five from 513 to 544 tokens (9 tiles:
+five chunks of 128 tokens, the last of them holding 1 to 32 tokens; the
+deterministic chunks are one of 576), where the slot-drop record
+``dynr_dl_dxw_sd0__h7168`` runs: its ``dfn`` sums run over five slots in
+place of one (``dfn`` error against FP64 inside the BF16 tier), and every
+other output is the same bits.
 
 At hidden 5120 and 7168 the atomic fn split and the dynamic column slab have
 records per size under the deterministic suffix ``__h<H>``: the fn split
@@ -225,13 +407,46 @@ sm_100a / sm_103a also ship ``cake_mhc_train_fn_split_atomic__tv128_dep1__h7168`
 ``BWD_SLAB_FOLD_AT_OVERRIDES``), the copies without the dX-store delay
 ``cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168`` and
 ``cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0__h7168`` (by
-``BWD_SLAB_STORE_DELAY_OVERRIDES``) and the two-size record
-``cake_mhc_train_bwd_slab_fold__lpt__h7168`` (by
-``BWD_SLAB_LPT_OVERRIDES``); at 5120 sm_100a also ships
+``BWD_SLAB_STORE_DELAY_OVERRIDES``), the EVICT_NORMAL forms
+``cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168`` and
+``cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168`` of the after-loop
+records (by ``BWD_SLAB_SLOT_L2_OVERRIDES``, on ``bwd_finish``) and the two-size
+record ``cake_mhc_train_bwd_slab_fold__lpt__h7168`` (by
+``BWD_SLAB_LPT_OVERRIDES``), and sm_103a the warp-3 dX-store record
+``cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168`` (by
+``BWD_SLAB_DX_STORE_OVERRIDES`` with ``BWD_SLAB_STORE_DELAY_OVERRIDES``), its
+slot-drop copy ``cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168`` (by
+``BWD_SLAB_SLOT_DROP_OVERRIDES``; from 513 to 544 tokens over the five chunks
+of ``BWD_SLAB_PARTS_OVERRIDES``), the slot-drop copy
+``cake_mhc_train_bwd_slab_fold__dynr_dl__h7168`` of the record ``dynr__h7168``
+(by ``BWD_SLAB_SLOT_DROP_OVERRIDES``) and its per-box X-stage record
+``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168`` (by
+``BWD_SLAB_X_STAGE_OVERRIDES``) with its slot-drop copy
+``cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168`` (by
+``BWD_SLAB_SLOT_DROP_OVERRIDES``) and its unit-end copy
+``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168`` (by
+``BWD_SLAB_UNIT_END_OVERRIDES`` with ``BWD_SLAB_RESET_OVERRIDES``) and that
+copy's EVICT_NORMAL form
+``cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168`` (by
+``BWD_SLAB_SLOT_L2_OVERRIDES``), the late draw's EVICT_NORMAL form
+``cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168`` (by
+``BWD_SLAB_SLOT_L2_OVERRIDES`` with ``BWD_SLAB_RESET_OVERRIDES``) and the fn
+split they pair with,
+``cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168``; at 5120 sm_100a also ships
 ``cake_mhc_train_fn_split_atomic__tv128_dep1__h5120`` (the ``_dep1`` chain)
 and the warp-3 arrival form
 ``cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3__h5120`` (by
-``BWD_SLAB_ARRIVAL_OVERRIDES``, on ``bwd_finish`` alone); 5120 has no other
+``BWD_SLAB_ARRIVAL_OVERRIDES``, on ``bwd_finish`` alone) with its EVICT_NORMAL
+form ``cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120`` (by
+``BWD_SLAB_SLOT_L2_OVERRIDES``) and the slot-drop copy
+``cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120`` of ``dynr_os__h5120`` (by
+``BWD_SLAB_SLOT_DROP_OVERRIDES``), both on ``bwd_finish`` alone
+(``BWD_SLAB_SLOT_KINDS``), and sm_103a the
+two-size record ``cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120`` (by
+``BWD_SLAB_LPT_OVERRIDES`` with ``BWD_SLAB_SLOT_L2_OVERRIDES`` and
+``BWD_SLAB_RESET_OVERRIDES``, on ``bwd_finish`` and ``bwd_finish_handoff``)
+and the fn split it pairs with,
+``cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120``; 5120 has no other
 late-draw or after-loop record.
 
 So ``bwd_finish`` is the deterministic token-owner pass (with its group-row
@@ -246,8 +461,9 @@ but ``dfn`` under the reduction forms of sm_107a, whose additions follow the
 schedule; the package makes no run-to-run bit promise.  ``dscale`` and ``dbase`` fold
 the token-owner pass's parameter rows in a fixed order.  Under the fold ``dfn`` is the FP32
 sum of at most ``P`` per-chunk slots ``x_p`` (``P <= 32``: the chunk count of
-:func:`k7_chunks`, the deterministic column slab's chunks, or of the two-size
-geometry of the ``lpt`` record) in ascending chunk
+:func:`k7_chunks` of the board, the deterministic column slab's chunks but in a
+cell of ``BWD_SLAB_PARTS_OVERRIDES``, or of the two-size geometry of the ``lpt``
+record) in ascending chunk
 order and the entry value ``in`` last under ``accumulate``: within
 ``gamma_n (|in| + sum |x_p|)`` of ``in + sum x_p`` (``n`` the additions,
 ``gamma_n = n u / (1 - n u)``, ``u = 2^-24``); no addition flushes a
@@ -302,8 +518,13 @@ column slab's two-size geometry is this package's own rule
 (:func:`lpt_chunks`, with its launch values :func:`slab_plan`), still a
 pure function of ``(T, SM count, architecture, hidden size)``; where
 it fires, the column slab's chunks differ from the deterministic
-chunks (the board cell of record lets it fire on B200 at hidden 7168 from 4033 to
-4096 tokens alone).  Which program a call launches is a rule of the same kind
+chunks (the board cells of record let it fire on B200 at hidden 7168 from 4033 to
+4096 tokens and on GB300 at hidden 5120 from 449 to 512 tokens; from 513 to 576
+tokens its GB300 geometry is the one-size chunks).  So does the board's one-size
+part count (:func:`bwd_slab_parts`, a cell of ``BWD_SLAB_PARTS_OVERRIDES``, which
+:func:`k7_chunks` of the board and so :func:`host_plan` take): GB300 with 152 SMs
+at hidden 7168 runs five one-size chunks from 513 to 544 tokens, where the
+deterministic chunks are one.  Which program a call launches is a rule of the same kind
 (rounds 2-7): :func:`fwd_map_program`, :func:`fwd_coef_program` and
 :func:`bwd_token_program` name the mapping-pass, coefficient-pass and
 token-owner forms of record per token count and board (the mapping pass's
@@ -319,29 +540,59 @@ its launch grid :func:`fn_split_grid` (``FN_SPLIT_GRID`` per program:
 H / 16 CTAs, 256 at hidden 4096, and H / 8 for the 128-thread form);
 the column-slab pass's form is :func:`bwd_slab_atomic_program`:
 ``dynr``, or ``lpt`` where :func:`lpt_chunks` returns a geometry (on B200 at
-hidden 7168 from 4033 to 4096 tokens alone under the cells of record), with
+hidden 7168 from 4033 to 4096 tokens and on GB300 at hidden 5120 from 449 to
+576 tokens under the cells of record), with
 ``_os`` where
 :func:`bwd_slab_order` names the slab-fastest unit order (both read the cell
 of the device's board in ``BWD_SLAB_LPT_OVERRIDES`` / ``BWD_SLAB_ORDER_OVERRIDES``
 where one exists: the SM count picks it), and ``_red`` after ``dynr`` /
 ``dynr_os`` where ``BWD_SLAB_DFN`` names ``"red"`` outside
-``torch.use_deterministic_algorithms(True)``, or ``_late`` after them where
+``torch.use_deterministic_algorithms(True)``, or else ``_en`` after the fold
+``dynr`` / ``lpt`` (and ``_os``) where :func:`bwd_slab_slot_l2` names the slot
+stores' L2 hint EVICT_NORMAL (``BWD_SLAB_SLOT_L2_OVERRIDES``, whose
+``"normal"`` bands hold the token counts of ``dynr_en_late_srs``,
+``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` and ``lpt_en_srs`` on GB300 and of
+``dynr_en_late_cf_fs``, ``dynr_os_en_late_cf_w3``, ``dynr_en_late_cf_sd0`` and
+``dynr_en_late_cf`` on B200 alone) and ``_dl`` in
+its place where :func:`bwd_slab_slot_drop` names the slot drop after the grid
+fold (``BWD_SLAB_SLOT_DROP_OVERRIDES``, whose ``"discard"`` bands hold the
+token counts of ``dynr_dl_dxw_sd0``, ``dynr_dl_dxw_xrb_xfb_sd0`` and
+``dynr_dl`` on GB300 and of ``dynr_os_dl`` on B200 alone; both tables on the
+call's route kind: the B200 cells on ``bwd_finish`` alone,
+``BWD_SLAB_SLOT_KINDS``), and ``_late`` after them where
 :func:`bwd_slab_draw` names the late draw (``BWD_SLAB_DRAW_OVERRIDES``), and
 ``_cf`` after ``_late`` where :func:`bwd_slab_fold_at` names the after-loop
 fold (``BWD_SLAB_FOLD_AT_OVERRIDES``, whose ``"cta_end"`` bands hold
-``dynr_late`` token counts alone), and ``_late_cf_w3`` after ``dynr`` /
-``dynr_os`` where :func:`bwd_slab_arrival` names the warp-3 arrival on the
-call's route (``BWD_SLAB_ARRIVAL_OVERRIDES``, whose ``"w3"`` bands hold
-``dynr_os`` token counts alone; ``bwd_finish`` reads them, the handoff
-backward does not), and ``_fs`` after ``_cf`` where
-:func:`bwd_slab_first_unit` names the static first unit
+``dynr_late`` and ``dynr_en_late`` token counts alone), and ``_late_cf_w3``
+after ``dynr`` / ``dynr_os`` (and ``_en``) where :func:`bwd_slab_arrival` names
+the warp-3 arrival on the call's route (``BWD_SLAB_ARRIVAL_OVERRIDES``, whose
+``"w3"`` bands hold ``dynr_os`` and ``dynr_os_en`` token counts alone;
+``bwd_finish`` reads them, the handoff backward does not), and ``_fs`` after
+``_cf`` where :func:`bwd_slab_first_unit` names the static first unit
 (``BWD_SLAB_FIRST_UNIT_OVERRIDES``, whose ``"static"`` bands hold
-``dynr_late_cf`` token counts alone), and ``_sd<ns>`` last after a ``dynr``
+``dynr_late_cf`` and ``dynr_en_late_cf`` token counts alone), and ``_dxw``
+after ``dynr`` (and ``_en`` / ``_dl``) where :func:`bwd_slab_dx_store` names the
+warp-3 dX store (``BWD_SLAB_DX_STORE_OVERRIDES``, whose ``"w3"`` bands hold
+``dynr``, ``dynr_en`` and ``dynr_dl`` token counts alone), and ``_xrb_xfb``
+after ``_dxw`` where :func:`bwd_slab_x_stage` names the per-box X stage
+(``BWD_SLAB_X_STAGE_OVERRIDES``, whose ``"box"`` bands hold ``dynr_dxw``,
+``dynr_en_dxw`` and ``dynr_dl_dxw`` token counts alone), and ``_ues`` after them where
+:func:`bwd_slab_unit_end` names the ordered unit end
+(``BWD_SLAB_UNIT_END_OVERRIDES``, whose ``"stg_first"`` bands hold
+``dynr_dxw_xrb_xfb`` token counts alone), and ``_srs`` after them where
+:func:`bwd_slab_reset` names the count reset in the fn split
+(``BWD_SLAB_RESET_OVERRIDES``, whose ``"split"`` bands hold
+``dynr_en_late``, ``dynr_en_dxw_xrb_xfb_ues`` and ``lpt_en`` token counts
+alone), and ``_sd<ns>`` last after a ``dynr``
 program where :func:`bwd_slab_store_delay` names a dX-store delay
-(``BWD_SLAB_STORE_DELAY_OVERRIDES``, whose bands of 0 ns hold ``dynr`` and
-``dynr_late_cf`` token counts alone); the
-backward fn split's chain is :func:`fn_split_bwd_program` where a form ships
-in both chains (``FN_SPLIT_CHAIN_OVERRIDES``); the residual
+(``BWD_SLAB_STORE_DELAY_OVERRIDES``, whose bands of 0 ns hold ``dynr``,
+``dynr_dxw``, ``dynr_dl_dxw``, ``dynr_dxw_xrb_xfb``, ``dynr_dl_dxw_xrb_xfb``,
+``dynr_en_dxw_xrb_xfb_ues_srs``, ``dynr_late_cf`` and ``dynr_en_late_cf``
+token counts alone); the
+backward fn split's chain is
+:func:`fn_split_bwd_program` where a form ships in both chains
+(``FN_SPLIT_CHAIN_OVERRIDES``), with ``_srs`` where the call's column-slab
+program carries ``_srs``; the residual
 mixing's program of record is per architecture
 too (``FWD_FINISH_PROGRAM`` / :func:`fwd_finish_program`, its
 launch grid :func:`k4_grid_of_record`), and the token-owner band
@@ -366,9 +617,21 @@ records but the backward fn split, the column slab and the reduction, and a
 ``__h<H>`` and the column slab ``dynr__h<H>`` and ``dynr_os__h<H>`` (at 7168
 also the ``_dep1`` split and the late draw ``dynr_late__h7168`` on sm_100a /
 sm_103a and its after-loop fold ``dynr_late_cf__h7168``, the copies
-``dynr_sd0__h7168`` / ``dynr_late_cf_sd0__h7168`` without the dX-store delay
-and the two-size record ``lpt__h7168`` on sm_100a, at 5120 the ``_dep1``
-split and the warp-3 arrival form ``dynr_os_late_cf_w3__h5120`` on sm_100a),
+``dynr_sd0__h7168`` / ``dynr_late_cf_sd0__h7168`` without the dX-store delay,
+the EVICT_NORMAL forms ``dynr_en_late_cf__h7168`` /
+``dynr_en_late_cf_sd0__h7168`` and the two-size record ``lpt__h7168`` on
+sm_100a, the warp-3 dX-store record ``dynr_dxw_sd0__h7168``, its slot-drop
+copy ``dynr_dl_dxw_sd0__h7168``, the slot-drop copy ``dynr_dl__h7168`` of
+``dynr__h7168``, the per-box X-stage record ``dynr_dxw_xrb_xfb_sd0__h7168``,
+its slot-drop copy ``dynr_dl_dxw_xrb_xfb_sd0__h7168``, its unit-end
+copy ``dynr_dxw_xrb_xfb_ues_srs_sd0__h7168`` and that copy's EVICT_NORMAL form
+``dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168``, the late draw's EVICT_NORMAL form
+``dynr_en_late_srs__h7168`` and their paired fn split ``dep_srs__h7168`` on
+sm_103a, at 5120 the ``_dep1`` split, the warp-3 arrival form
+``dynr_os_late_cf_w3__h5120`` with its EVICT_NORMAL form
+``dynr_os_en_late_cf_w3__h5120`` and the slot-drop copy ``dynr_os_dl__h5120``
+on sm_100a and the two-size record
+``lpt_en_srs__h5120`` with its paired fn split ``dep_srs__h5120`` on sm_103a),
 and (sm_107a) the
 reduction forms ``dynr__h<H>`` and ``dynr_os__h<H>`` of the
 ``cake_mhc_train_bwd_slab_red`` records.
@@ -380,8 +643,12 @@ order ``BWD_SLAB_ORDER`` instead, and a board's cells of
 ``BWD_SLAB_LPT_OVERRIDES`` / ``BWD_SLAB_ORDER_OVERRIDES`` /
 ``BWD_SLAB_DRAW_OVERRIDES`` / ``BWD_SLAB_FOLD_AT_OVERRIDES`` /
 ``BWD_SLAB_ARRIVAL_OVERRIDES`` / ``BWD_SLAB_FIRST_UNIT_OVERRIDES`` /
-``BWD_SLAB_STORE_DELAY_OVERRIDES`` / ``FN_SPLIT_CHAIN_OVERRIDES``, whose keys
-name the hidden size), and
+``BWD_SLAB_DX_STORE_OVERRIDES`` / ``BWD_SLAB_X_STAGE_OVERRIDES`` /
+``BWD_SLAB_UNIT_END_OVERRIDES`` / ``BWD_SLAB_RESET_OVERRIDES`` /
+``BWD_SLAB_SLOT_L2_OVERRIDES`` / ``BWD_SLAB_SLOT_DROP_OVERRIDES`` /
+``BWD_SLAB_STORE_DELAY_OVERRIDES`` / ``BWD_SLAB_PARTS_OVERRIDES`` /
+``FN_SPLIT_CHAIN_OVERRIDES`` and the entries of ``BWD_SLAB_SLOT_KINDS``, whose
+keys name the hidden size), and
 the workspace regions sized by the flattened token (``fnp``, ``fnTp``,
 ``dfn_slot``) are spelled in ``n = 4 H``.
 
@@ -432,9 +699,16 @@ reads ``pre_in`` in place of the coefficient pass's ``pre`` and writes
 ``bwd_token__<form>__h5120`` replaced by ``bwd_token__<form>_ho__h5120`` (the
 base record with ``pre_in``, ``dpre_next`` and ``dpre_in`` after the parameter
 record; same grid, block and selection) and without the warp-3 arrival form
-``bwd_slab_fold__dynr_os_late_cf_w3__h5120`` (sm_100a): its column slab reads
-no cell of ``BWD_SLAB_ARRIVAL_OVERRIDES`` and runs ``dynr_os__h5120`` where
-``bwd_finish_h5120`` runs that form; ``collapse_forward_h5120`` is one
+``bwd_slab_fold__dynr_os_late_cf_w3__h5120``, its EVICT_NORMAL form
+``bwd_slab_fold__dynr_os_en_late_cf_w3__h5120`` and the slot-drop copy
+``bwd_slab_fold__dynr_os_dl__h5120`` (sm_100a): its column slab reads no cell
+of ``BWD_SLAB_ARRIVAL_OVERRIDES`` and none of the sm_100a cells of
+``BWD_SLAB_SLOT_L2_OVERRIDES`` / ``BWD_SLAB_SLOT_DROP_OVERRIDES``
+(``BWD_SLAB_SLOT_KINDS``), and runs ``dynr_os__h5120`` where
+``bwd_finish_h5120`` runs those forms (the sm_103a two-size record
+``bwd_slab_fold__lpt_en_srs__h5120`` and its fn split
+``fn_split_atomic__tv128_dep_srs__h5120`` are on both routes, in the same
+band); ``collapse_forward_h5120`` is one
 record on sm_100a / sm_103a (``collapse_fwd__h5120``: own library stem, no
 workspace; the per-call PDL attribute on its own edge ``K4->C``, no band), and
 ``collapse_backward_h5120`` there is selected by the token count
@@ -4912,6 +5186,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 64,
+        },
+        "hidden": 4096,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_en_late_cf_fs",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_red__dynr": {
         "arches": [
             "sm_107a",
@@ -5146,6 +5501,87 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dynr_os",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_os_dl": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 64,
+        },
+        "hidden": 4096,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_os_dl",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_os_dl",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_os_dl",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_os_dl",
             "rule": "bwd_slab_atomic_program",
         },
         "workspace_rule": {
@@ -5395,6 +5831,55 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dep",
+            "rule": "fn_split_bwd_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "fn"],
+            ["buffer", "fnTp"],
+            ["buffer", "dfn"],
+            ["parameter", "accumulate"],
+            ["buffer", "slab_cnt"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas": 320,
+            "kind": "fixed",
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": True,
+        },
+        "library": "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120",
+        "logical": {
+            "accumulate": "accumulate",
+            "dfn": "dfn",
+            "fn": "fn",
+            "fnTp": "fnTp",
+            "slab_cnt": "slab_cnt",
+        },
+        "role": "fn_split_bwd",
+        "select_rule": {
+            "kind": "program",
+            "program": "dep_srs",
             "rule": "fn_split_bwd_program",
         },
         "workspace_rule": {
@@ -6637,6 +7122,91 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["parameter", "p_big"],
+            ["parameter", "rpc_small"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "lpt_chunks",
+            "kind": "slab_chunks",
+            "slabs": 80,
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120",
+        "logical": {
+            "P": "lpt_parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "p_big": "lpt_big_parts",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "lpt_rows_per_chunk",
+            "rpc_small": "lpt_small_rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "lpt_en_srs",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_red__dynr__h5120": {
         "arches": [
             "sm_107a",
@@ -6795,6 +7365,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 80,
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_os_dl",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3__h5120": {
         "arches": [
             "sm_100a",
@@ -6869,6 +7520,87 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dynr_os_late_cf_w3",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 80,
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_os_en_late_cf_w3",
             "rule": "bwd_slab_atomic_program",
         },
         "workspace_rule": {
@@ -7037,6 +7769,55 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dep",
+            "rule": "fn_split_bwd_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "fn"],
+            ["buffer", "fnTp"],
+            ["buffer", "dfn"],
+            ["parameter", "accumulate"],
+            ["buffer", "slab_cnt"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas": 448,
+            "kind": "fixed",
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168",
+        "launch": {
+            "block": (256, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": True,
+        },
+        "library": "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168",
+        "logical": {
+            "accumulate": "accumulate",
+            "dfn": "dfn",
+            "fn": "fn",
+            "fnTp": "fnTp",
+            "slab_cnt": "slab_cnt",
+        },
+        "role": "fn_split_bwd",
+        "select_rule": {
+            "kind": "program",
+            "program": "dep_srs",
             "rule": "fn_split_bwd_program",
         },
         "workspace_rule": {
@@ -8214,6 +8995,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_dl__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dl__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dl__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dl__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dl",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168": {
         "arches": [
             "sm_100a",
@@ -8288,6 +9150,492 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dynr_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dxw_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dl_dxw_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dxw_xrb_xfb_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dl_dxw_xrb_xfb_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dxw_xrb_xfb_ues_srs_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_en_dxw_xrb_xfb_ues_srs_sd0",
             "rule": "bwd_slab_atomic_program",
         },
         "workspace_rule": {
@@ -8377,6 +9725,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_en_late_srs",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__dynr_late_cf__h7168": {
         "arches": [
             "sm_100a",
@@ -8458,6 +9887,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_en_late_cf",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0__h7168": {
         "arches": [
             "sm_100a",
@@ -8532,6 +10042,87 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dynr_late_cf_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 112,
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_en_late_cf_sd0",
             "rule": "bwd_slab_atomic_program",
         },
         "workspace_rule": {
@@ -11349,13 +12940,36 @@ MODULES: dict[str, dict[str, Any]] = {
 # ``dynr_late`` record by its after-loop record (``_cf``: ``BWD_SLAB_FOLD_AT_OVERRIDES``)
 # where the architecture has one (sm_100a at 4096 and 7168, sm_103a at 4096).  On sm_100a
 # at 4096 the after-loop record is followed by its static-first-unit record (``_fs``:
-# ``BWD_SLAB_FIRST_UNIT_OVERRIDES``); at 7168 ``dynr`` and the after-loop record are each
+# ``BWD_SLAB_FIRST_UNIT_OVERRIDES``), that by its EVICT_NORMAL form (``_en_late_cf_fs``:
+# ``BWD_SLAB_SLOT_L2_OVERRIDES``), and ``dynr_os`` by its slot-drop copy (``_os_dl``:
+# ``BWD_SLAB_SLOT_DROP_OVERRIDES``); at 7168 ``dynr`` and the after-loop record are each
 # followed by their record without the dX-store delay (``_sd0``:
-# ``BWD_SLAB_STORE_DELAY_OVERRIDES``), the latter then by the two-size record ``lpt``
-# (``BWD_SLAB_LPT_OVERRIDES``).  On sm_100a
-# at 5120 ``bwd_finish`` holds ``dynr_os`` followed by its warp-3 arrival record
-# (``_late_cf_w3``: ``BWD_SLAB_ARRIVAL_OVERRIDES``); ``bwd_finish_handoff`` does not hold
-# it (the handoff backward reads no arrival cell).  On sm_107a each
+# ``BWD_SLAB_STORE_DELAY_OVERRIDES``), the after-loop record and its ``_sd0`` copy each by
+# its EVICT_NORMAL form (``_en_late_cf`` / ``_en_late_cf_sd0``: ``BWD_SLAB_SLOT_L2_OVERRIDES``),
+# then the two-size record ``lpt`` (``BWD_SLAB_LPT_OVERRIDES``).  These sm_100a copies
+# (``BWD_SLAB_SLOT_KINDS``) and the 5120 ones below are on ``bwd_finish`` alone.  On sm_103a
+# at 7168 ``dynr`` is followed by its slot-drop copy (``_dl``: ``BWD_SLAB_SLOT_DROP_OVERRIDES``)
+# and its warp-3
+# dX-store record without the dX-store delay (``_dxw_sd0``: ``BWD_SLAB_DX_STORE_OVERRIDES``
+# with ``BWD_SLAB_STORE_DELAY_OVERRIDES``), that by its slot-drop copy (``_dl_dxw_sd0``:
+# ``BWD_SLAB_SLOT_DROP_OVERRIDES``) and its per-box X-stage record
+# (``_dxw_xrb_xfb_sd0``: ``BWD_SLAB_X_STAGE_OVERRIDES``), that by its slot-drop copy
+# (``_dl_dxw_xrb_xfb_sd0``: ``BWD_SLAB_SLOT_DROP_OVERRIDES``) and its unit-end
+# record (``_dxw_xrb_xfb_ues_srs_sd0``: ``BWD_SLAB_UNIT_END_OVERRIDES`` with
+# ``BWD_SLAB_RESET_OVERRIDES``) and that record's EVICT_NORMAL form
+# (``_en_dxw_xrb_xfb_ues_srs_sd0``: ``BWD_SLAB_SLOT_L2_OVERRIDES``), the late-draw
+# record by its EVICT_NORMAL form with the count reset in the fn split
+# (``_en_late_srs``: ``BWD_SLAB_SLOT_L2_OVERRIDES`` with ``BWD_SLAB_RESET_OVERRIDES``),
+# and the ``_dep`` fn split by the fn split those records pair with (``_dep_srs``:
+# ``fn_split_bwd_program``); at 5120 ``dynr`` is followed by the two-size record
+# ``lpt_en_srs`` (``BWD_SLAB_LPT_OVERRIDES`` with ``BWD_SLAB_SLOT_L2_OVERRIDES`` and
+# ``BWD_SLAB_RESET_OVERRIDES``) and the ``_dep`` fn split by ``_dep_srs``, on
+# ``bwd_finish`` and on ``bwd_finish_handoff``.  On sm_100a
+# at 5120 ``bwd_finish`` holds ``dynr_os`` followed by its slot-drop copy (``_os_dl``:
+# ``BWD_SLAB_SLOT_DROP_OVERRIDES``) and its warp-3 arrival record (``_late_cf_w3``:
+# ``BWD_SLAB_ARRIVAL_OVERRIDES``), that by its EVICT_NORMAL form (``_os_en_late_cf_w3``:
+# ``BWD_SLAB_SLOT_L2_OVERRIDES``); ``bwd_finish_handoff`` holds none of the three (the
+# handoff backward reads no arrival cell and no sm_100a slot cell).  On sm_107a each
 # fold record is followed by its reduction form (``cake_mhc_train_bwd_slab_red__*``:
 # ``BWD_SLAB_DFN``), which a call with ``accumulation="fp32"`` (the default)
 # selects outside ``torch.use_deterministic_algorithms(True)``.  On
@@ -11381,7 +12995,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_slab_fold__dynr_late",
             "cake_mhc_train_bwd_slab_fold__dynr_late_cf",
             "cake_mhc_train_bwd_slab_fold__dynr_late_cf_fs",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs",
             "cake_mhc_train_bwd_slab_fold__dynr_os",
+            "cake_mhc_train_bwd_slab_fold__dynr_os_dl",
             "cake_mhc_train_bwd_slab_fold__dynr_os_late",
         ],
         "bwd_prepare_h4096": [
@@ -11446,7 +13062,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_fn_split_atomic__tv128_dep1__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120",
         ],
         "bwd_prepare_h5120": [
             "cake_mhc_train_bwd_prepare__t160__h5120",
@@ -11494,7 +13112,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_late__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_late_cf__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168",
             "cake_mhc_train_bwd_slab_fold__lpt__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h7168",
         ],
@@ -11641,7 +13261,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__dot_ao8_trows_dyn__h5120",
             "cake_mhc_train_bwd_token__rt64__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_dep__h5120",
+            "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
+            "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
         ],
         "bwd_prepare_h5120": [
@@ -11683,9 +13305,18 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__dot_ao8_trows_dyn__h7168",
             "cake_mhc_train_bwd_token__rt64__h7168",
             "cake_mhc_train_fn_split_atomic__tv128_dep__h7168",
+            "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168",
             "cake_mhc_train_fn_split_atomic__tv128_dep1__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_late__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h7168",
         ],
         "bwd_prepare_h7168": [
@@ -11727,7 +13358,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__dot_ao8_trows_dyn_ho__h5120",
             "cake_mhc_train_bwd_token__rt64_ho__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_dep__h5120",
+            "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
+            "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
         ],
         "collapse_backward_h5120": [
@@ -12014,14 +13647,21 @@ PARAM_ROW_COLS = PARAM_COLS  # a group row: one FP32 word per parameter column, 
 TOKEN_GROUP = 8  # tokens per group row
 # TICKET_WORDS: one 256-byte region of uint32 per workspace, zero on first use; the opt-in ticket schedule of the
 # mapping pass (forward) and the column-slab forms (backward) draw their units from word 0 (the static-first-unit
-# fold dynr_late_cf_fs all but each CTA's first), the group-row token owner (backward) its groups after the first wave
+# folds dynr_late_cf_fs and dynr_en_late_cf_fs all but each CTA's first), the group-row token owner (backward) its
+# groups after the first wave
 # from word 32, and each leaves its word 0 again; the static forms leave them unread
 TICKET_WORDS = 64
 # SLAB_CNT_WORDS: the column slab's arrival counts, zero on first use.  The grid fold counts the grid's finished units
-# on word 0 and the CTAs past the wait for them on word 1, and the last CTA of every grid-fold launch leaves both 0
+# on word 0 and the CTAs past the wait for them on word 1, and the last CTA of each such launch leaves both 0
 # again; the after-loop folds (``dynr_late_cf`` with its copies ``_fs`` and ``_sd0``, and ``dynr_os_late_cf_w3``,
-# whose spare warp 3 makes each unit's arrival) count each column slab's arrived units on its own word (0 to
+# whose spare warp 3 makes each unit's arrival, and their EVICT_NORMAL forms ``_en`` on sm_100a) count each column
+# slab's arrived units on its own word (0 to
 # H / 64 - 1), and the slab's last unit leaves it 0 again (the reduction forms of sm_107a leave every word unread).
+# The grid fold without departures (``_srs``, sm_103a: ``dynr_dxw_xrb_xfb_ues_srs_sd0__h7168``, its ``_en`` form and
+# ``dynr_en_late_srs__h7168`` at hidden 7168, ``lpt_en_srs__h5120`` at hidden 5120) counts the grid's finished units
+# on word 127 alone and resets no word: word 127 keeps the unit count of the last such launch, the fn split paired
+# with it (``dep_srs__h7168`` / ``dep_srs__h5120``) stores 0 there before the next such launch reads it, and no other
+# program reads word 127 (the after-loop folds use words 0 to H / 64 - 1, at most 111).
 SLAB_CNT_WORDS = 128
 STATS_LAYOUT: dict[str, tuple[int, int]] = {
     "r": (0, 1),
@@ -12061,11 +13701,16 @@ PARAM_LAYOUT: dict[str, tuple[int, int]] = {
 # left them -- zero -- instead of reading them from bytes another token count's
 # layout used for partials or records.  ``fwd`` is the deterministic package's.
 # ``bwd`` puts the column slab's arrival counts (``slab_cnt``, SLAB_CNT_WORDS
-# uint32, of which the grid fold uses two and the after-loop folds
+# uint32, of which the grid fold uses two, the grid fold without departures
+# (``_srs``) word 127 alone and the after-loop folds
 # ``dynr_late_cf`` (with its copies ``_fs`` and ``_sd0``) and ``dynr_os_late_cf_w3``
-# one per column slab, H / 64) right after the ticket region, at offset
+# (and their ``_en`` forms) one per column slab, H / 64) right after the ticket region, at offset
 # 256 for every token count and hidden size, so the first 768 bytes of a
-# backward buffer hold every word a call must find zero and leaves zero.  The
+# backward buffer hold every word a call must find zero.  A call leaves them
+# zero but ``slab_cnt`` word 127 (byte 764): a grid fold without departures
+# leaves there the unit count of its launch, which no other program reads, and
+# the fn split paired with it (``_srs``) stores 0 there before the next such
+# fold reads it.  The
 # deterministic package's regions follow (``fnTp``, ``dzp``, ``tokp`` and the
 # parameter region ``param_partial``: the per-CTA partials ``[G6, 32]``, or the
 # group rows ``[32, ceil(T / 8)]`` inside ``BWD_ROW_BANDS``), each 512 bytes
@@ -12076,10 +13721,15 @@ PARAM_LAYOUT: dict[str, tuple[int, int]] = {
 # values as ``[P, 24, n]``: the units' FP32 sums), which a fold record folds
 # into ``dfn`` (the grid fold once every unit has stored its slots; the
 # after-loop folds ``dynr_late_cf`` (with its copies ``_fs`` and ``_sd0``) and
-# ``dynr_os_late_cf_w3`` each column slab in the CTA that ran the
+# ``dynr_os_late_cf_w3`` (and their ``_en`` forms) each column slab in the CTA that ran the
 # slab's last unit, once the slab's units have stored theirs; the reduction
 # forms of sm_107a add each unit's sums into ``dfn`` and leave ``dfn_slot`` and
-# ``slab_cnt`` unread).  The slot region depends on
+# ``slab_cnt`` unread; the slot-drop records (``_dl``: ``dynr_dl_dxw_sd0__h7168``,
+# ``dynr_dl_dxw_xrb_xfb_sd0__h7168`` and ``dynr_dl__h7168`` on sm_103a,
+# ``dynr_os_dl`` and ``dynr_os_dl__h5120`` on sm_100a) drop the
+# slot lines they have folded from the L2, so their contents after such a launch are
+# indeterminate: every launch writes its slots before it reads them, and the
+# region's 256-byte offset keeps every 128-byte line whole).  The slot region depends on
 # the token count alone, never on the two-size screen, so the workspace envelope
 # never runs that screen.  A deterministic backward workspace does not serve
 # this package.
@@ -12214,7 +13864,11 @@ RULES_T_VALUES = (
 # BWD_SLAB_ORDER per hidden size and architecture; a board (architecture, SM
 # count, hidden size) with a cell of BWD_SLAB_LPT_OVERRIDES or
 # BWD_SLAB_ORDER_OVERRIDES reads that cell instead (a band of the former may
-# name one geometry, which lpt_chunks takes without the screen).
+# name one geometry, which lpt_chunks takes without the screen).  So is
+# :data:`BWD_SLAB_PARTS_OVERRIDES` with :func:`bwd_slab_parts`: k7_chunks with
+# an architecture (the board; host_plan and slab_plan pass it) takes the part
+# count its cell names in place of the screen, and without one it is the
+# deterministic package's rule.
 
 
 # Rounds 2-7: the per-architecture dispatch of record. sm_103a (GB300) carries the forms paired on GB300 in
@@ -12678,9 +14332,10 @@ BWD_SLAB_ORDER = {
 # (bwd_slab_atomic_program, lpt_chunks and slab_plan pass the device's, so the selection, the launch grid and the route
 # plans follow it); every other board and a call without an SM count read the tables above. A key names its hidden
 # size: a cell of every size would apply a 4096 calibration at 5120 and 7168, where None routes no lpt__h<H> record
-# (B200's cell at 7168 routes lpt__h7168 on its own band). The SM count stands for the board: every sm_107a device with
-# 212 SMs reads the cells of ("sm_107a", 212, <hidden>) below, every sm_103a device with 152 SMs the order cell of
-# ("sm_103a", 152, 7168), every sm_100a device with 148 SMs the two-size cell of ("sm_100a", 148, 7168).
+# (B200's cell at 7168 routes lpt__h7168 on its own band, GB300's cell at 5120 lpt_en_srs__h5120 on its own band). The
+# SM count stands for the board: every sm_107a device with 212 SMs reads the cells of ("sm_107a", 212, <hidden>) below,
+# every sm_103a device with 152 SMs the order cell of ("sm_103a", 152, 7168) and the two-size cell of ("sm_103a", 152,
+# 5120), every sm_100a device with 148 SMs the two-size cell of ("sm_100a", 148, 7168).
 # sm_107a with 212 SMs (R200) at hidden 4096, by the package-level A/B of BWD_SLAB_ORDER (2 runs, 16 replay groups x 30
 # replays, each after a 512 MiB L2 flush, backward and checkpointed-step graphs, 103 token counts in 256..65592): the
 # slab arm (the slab order, with (0.5, 0.985) to 33600 tokens, (0.5, 0.98) to 34368 and (0.5, 0.97) above, at every
@@ -12947,19 +14602,58 @@ BWD_SLAB_ORDER_OVERRIDES: dict[
         (None, "slab"),
     ),
 }
-# BWD_SLAB_LPT_OVERRIDES holds one cell, B200 (sm_100a with 148 SMs) at hidden 7168: from 4033 to 4096 tokens (64
+# BWD_SLAB_LPT_OVERRIDES holds two cells. B200 (sm_100a with 148 SMs) at hidden 7168: from 4033 to 4096 tokens (64
 # tiles at every token count of the band) the column slab runs the two-size schedule of the one geometry (P 7, rpc 768,
 # p_big 5, rpc_small 128): five chunks of 12 tiles, then two of 2 tiles, which end the kernel on the SMs the big chunks
 # leave free (the record cake_mhc_train_bwd_slab_fold__lpt__h7168, program key "lpt", in the chunk order of the band;
 # without the dX-store delay of the one-size fold). Its dfn chunk sums group the tokens in other chunks than the
 # one-size fold's, so dfn may differ from dynr's in its last bits there; dX keeps dynr's bits. The ends of the band are
-# measured token counts at which the two-size fold ran no slower than dynr. The 212-SM board's
-# bands above were its cell of ("sm_107a", 212, 4096) until the tables of record stopped calibrating the two-size
-# schedule (BWD_SLAB_LPT); that board keeps its order cell.
+# measured token counts at which the two-size fold ran no slower than dynr. GB300 (sm_103a with 152 SMs) at hidden
+# 5120: from 449 to 576 tokens the column slab runs the two-size record cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120
+# (program key "lpt_en_srs", with the slot-store hint of BWD_SLAB_SLOT_L2_OVERRIDES and the count reset of
+# BWD_SLAB_RESET_OVERRIDES) over the geometry of each band, the best geometry of _lpt_plan at o_tiles 0.35 there: from
+# 449 to 512 tokens (8 tiles) P 5, rpc 128, p_big 3, rpc_small 64 (three chunks of 2 tiles, then two of 1 tile), whose
+# dfn chunk sums group the tokens in other chunks than dynr's (P 3, rpc 192), so dfn may differ from dynr's in its last
+# bits there; from 513 to 576 tokens (9 tiles) P 3, rpc 192, p_big 3, rpc_small 192, the one-size chunks of k7_chunks,
+# so dfn keeps dynr's bits there. dX, dscale and dbase keep dynr's bits in both bands. The ends of the band are
+# measured token counts at which the record ran no slower than dynr__h5120 (measured at 449, 512 and 576; 448 and 577
+# run dynr__h5120). The 212-SM board's bands above were its cell of ("sm_107a", 212, 4096) until the tables of record
+# stopped calibrating the two-size schedule (BWD_SLAB_LPT); that board keeps its order cell.
 BWD_SLAB_LPT_OVERRIDES: dict[tuple[str, int, int], Any] = {
     ("sm_100a", 148, 7168): (
         (4032, None),
         (4096, (7, 768, 5, 128)),
+        (None, None),
+    ),
+    ("sm_103a", 152, 5120): (
+        (448, None),
+        (512, (5, 128, 3, 64)),
+        (576, (3, 192, 3, 192)),
+        (None, None),
+    ),
+}
+# BWD_SLAB_PARTS_OVERRIDES: the column slab's one-size chunk count per board (keys as BWD_SLAB_DRAW_OVERRIDES) ->
+# token-count bands of None or a chunk count P (1 <= P <= min(32, the 64-token tiles)), read by bwd_slab_parts at the
+# device's SM count. None runs the chunk count of the deterministic rule (k7_chunks' makespan model). A count names the
+# one-size chunks of P parts in its place: rows_per_chunk 64 ceil(tiles / P), (H / 64) P units and a grid of
+# min(SMs, units), the values k7_chunks returns for that board (given the architecture) and host_plan, slab_plan and the
+# launch grid read. The fold adds the slots of the chunks that hold tokens in ascending chunk order, as everywhere, so
+# dX, dscale and dbase keep their bits; dfn sums its tokens in other chunks, so it may differ from the deterministic
+# chunks' dfn in its last bits there (dfn error against FP64 inside the BF16 tier). A cell names no board with a
+# two-size calibration (BWD_SLAB_LPT_OVERRIDES), whose screen _lpt_plan reads the deterministic chunk count. The one
+# cell holds
+# GB300 (sm_103a with 152 SMs) at hidden 7168: five chunks of 128 tokens (560 units) from 513 to 544 tokens, where
+# k7_chunks' model gives one chunk of 576 (112 units), with the slot-drop form of the warp-3 dX store
+# (__dynr_dl_dxw_sd0__h7168: BWD_SLAB_DX_STORE_OVERRIDES, BWD_SLAB_SLOT_DROP_OVERRIDES) in place of the late draw's
+# EVICT_NORMAL form with the count reset (measured at 513 and 544, none slower beyond noise than that form, dfn inside
+# the BF16 tier at both; 512 and 545 keep their records). Other token counts, every other board and hidden
+# size and a call without an SM count run the deterministic chunk count.
+BWD_SLAB_PARTS_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, int | None], ...]
+] = {
+    ("sm_103a", 152, 7168): (
+        (512, None),
+        (576, 5),
         (None, None),
     ),
 }
@@ -12968,7 +14662,8 @@ BWD_SLAB_LPT_OVERRIDES: dict[tuple[str, int, int], Any] = {
 # every unit in its chunk's slots and, once the units have stored them, folds the slots in ascending chunk order: an
 # order fixed by the chunk geometry (the grid fold once every unit has stored them; the after-loop folds
 # "dynr_late_cf", BWD_SLAB_FOLD_AT_OVERRIDES, with its copies "_fs" and "_sd0", and "dynr_os_late_cf_w3",
-# BWD_SLAB_ARRIVAL_OVERRIDES, each column slab in the CTA that ran the slab's last unit, once the slab's units have).
+# BWD_SLAB_ARRIVAL_OVERRIDES, and their "_en" forms, each column slab in the CTA that ran the slab's last unit, once the
+# slab's units have).
 # "red" (the records cake_mhc_train_bwd_slab_red__*, program keys "dynr_red" /
 # "dynr_os_red", sm_107a only) adds the FP32 dfn sums of every unit into dfn with relaxed reductions
 # (red.global.add.f32) when the unit ends, with no slots, no arrival counts and no grid-wide fold: the order of the
@@ -12987,9 +14682,14 @@ BWD_SLAB_DFN: dict[str, str] = {"sm_100a": "fold", "sm_103a": "fold", "sm_107a":
 # ((H / 64) P <= grid, k7_chunks), and at once for a unit without tiles; with more units than CTAs it draws ahead as
 # the fold does. A CTA that starts early then takes no unit that a CTA still starting would take. The units, their
 # slots and the fold order are the fold's, so the outputs are the fold's bits; a launch still makes n_units + grid
-# draws. bwd_slab_atomic_program appends "_late" to "dynr" / "dynr_os" in a "late" band (never to an lpt or a
-# reduction program), with or without torch.use_deterministic_algorithms(True). The "late" bands of a cell are the
-# 64-token tiles where k7_chunks gives at most one unit per SM on the board; on every other tile the fold draws ahead.
+# draws. bwd_slab_atomic_program appends "_late" to "dynr" / "dynr_os" (after "_en" where BWD_SLAB_SLOT_L2_OVERRIDES
+# names "normal": the record __dynr_en_late_srs__h7168 of GB300 at hidden 7168 and the after-loop records
+# __dynr_en_late_cf_fs, __dynr_en_late_cf_sd0__h7168 and __dynr_en_late_cf__h7168 of B200) in a "late" band (never to
+# an lpt or a reduction program), with or without torch.use_deterministic_algorithms(True). The "late" bands of a cell
+# are the token counts where k7_chunks of the board (its chunk count of BWD_SLAB_PARTS_OVERRIDES where that names one)
+# gives at most one unit per SM: whole 64-token tiles, but on GB300 at hidden 7168 the tile from 513 to 576 tokens,
+# whose token counts from 513 to 544 run the five chunks of BWD_SLAB_PARTS_OVERRIDES (560 units) and draw ahead; on
+# every other tile the fold draws ahead.
 # The cells hold B200 (sm_100a with 148 SMs) and GB300 (sm_103a with 152 SMs) at hidden 4096 and 7168. Every other
 # board, hidden 5120 and a call without an SM count draw ahead everywhere (the warp-3 arrival form of B200 at 5120,
 # BWD_SLAB_ARRIVAL_OVERRIDES, is a late-draw build too, but its band has more units than SMs: it draws ahead there).
@@ -13042,8 +14742,6 @@ BWD_SLAB_DRAW_OVERRIDES: dict[
         (192, "late"),
         (256, "ahead"),
         (384, "late"),
-        (512, "ahead"),
-        (576, "late"),
         (None, "ahead"),
     ),
 }
@@ -13100,7 +14798,8 @@ FN_SPLIT_CHAIN_OVERRIDES: dict[
 # grid-wide wait. Both forms add the same slots in the same order, so the outputs are the same bits.
 # bwd_slab_atomic_program appends "_cf" to a late-draw program in a "cta_end" band, with or without
 # torch.use_deterministic_algorithms(True); every "cta_end" band holds token counts where the program is "dynr_late"
-# (one unit per CTA, the chunk order) alone. The cells hold B200 (sm_100a with 148 SMs) at hidden 4096 and 7168 and
+# (one unit per CTA, the chunk order; "dynr_en_late" in a "normal" band of B200's cells of
+# BWD_SLAB_SLOT_L2_OVERRIDES) alone. The cells hold B200 (sm_100a with 148 SMs) at hidden 4096 and 7168 and
 # GB300 (sm_103a with 152 SMs) at hidden 4096. B200 folds after the loop from 1 to 1664 and from 1729 to 2047 tokens
 # at 4096 (2048 runs the slab-fastest order), and in the four "late" bands of its draw cell at 7168; GB300 from 1 to
 # 384, from 449 to 768 and from 1024 to 1152 tokens. The ends of these bands are measured token counts at which the
@@ -13145,11 +14844,15 @@ BWD_SLAB_FOLD_AT_OVERRIDES: dict[
 # epilogue names the unit's slab in a two-entry shared-memory ring, warp 3 reads the entry, every one of its 32 lanes
 # frees it, and its first thread adds the unit to the slab's word while the epilogue goes on to the CTA's next unit. Its
 # units, slots and fold order are dynr_os's, so the outputs are the same bits. bwd_slab_atomic_program appends
-# "_late_cf_w3" to the fold "dynr" / "dynr_os" in a "w3" band, with or without torch.use_deterministic_algorithms(True);
-# every "w3" band holds token counts where the program is "dynr_os" (more units than SMs, so the late draw draws ahead)
-# alone. The one cell holds B200 (sm_100a with 148 SMs) at hidden 5120: the warp-3 form from 449 to 576 tokens. The ends
-# of the band are measured token counts at which the warp-3 form ran no slower than dynr_os. The pre-handoff backward
-# (bwd_finish_handoff) reads no cell, and its route holds no warp-3 record: it runs dynr_os there. Other token counts,
+# "_late_cf_w3" to the fold "dynr" / "dynr_os" (after "_en" where BWD_SLAB_SLOT_L2_OVERRIDES names "normal") in a "w3"
+# band, with or without torch.use_deterministic_algorithms(True); every "w3" band holds token counts where the program
+# is "dynr_os" (more units than SMs, so the late draw draws ahead; "dynr_os_en" in the "normal" band of B200's cell of
+# BWD_SLAB_SLOT_L2_OVERRIDES at 5120, which runs the record __dynr_os_en_late_cf_w3__h5120) alone. The one cell holds
+# B200 (sm_100a with 148 SMs) at hidden 5120: the warp-3 form from 449 to 576 tokens. The ends of the band are measured
+# token counts at which the warp-3 form ran no slower than dynr_os. Since B200's "normal" band of
+# BWD_SLAB_SLOT_L2_OVERRIDES at 5120 is this band, no cell routes the record __dynr_os_late_cf_w3__h5120 (it still
+# ships). The pre-handoff backward (bwd_finish_handoff) reads
+# no cell, and its route holds no warp-3 record: it runs dynr_os there. Other token counts,
 # every other board and hidden size and a call without an SM count make the arrivals in the epilogue.
 BWD_SLAB_ARRIVAL_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, str], ...]
@@ -13172,7 +14875,9 @@ BWD_SLAB_ARRIVAL_KINDS = ("bwd_finish",)
 # that has not started holds back no other CTA, since the after-loop fold has no grid-wide wait. Its units, slots and
 # folds are dynr_late_cf's, so the outputs are the same bits. bwd_slab_atomic_program appends "_fs" to "dynr_late_cf" in
 # a "static" band, with or without torch.use_deterministic_algorithms(True); every "static" band holds token counts
-# where the program is "dynr_late_cf" alone. The one cell holds B200 (sm_100a with 148 SMs) at hidden 4096: the static
+# where the program is "dynr_late_cf" ("dynr_en_late_cf" in the "normal" band of B200's cell of
+# BWD_SLAB_SLOT_L2_OVERRIDES at 4096, which runs the record __dynr_en_late_cf_fs) alone. The one cell holds B200
+# (sm_100a with 148 SMs) at hidden 4096: the static
 # first unit from 128 to 1664 tokens (measured at 128, 1024 and 1664, each no slower than dynr_late_cf; below 128 is not
 # measured). Other token counts, every other board and hidden size and a call without an SM count draw the first unit.
 BWD_SLAB_FIRST_UNIT_OVERRIDES: dict[
@@ -13184,20 +14889,274 @@ BWD_SLAB_FIRST_UNIT_OVERRIDES: dict[
         (None, "ticket"),
     ),
 }
+# BWD_SLAB_DX_STORE_OVERRIDES: which warps issue the column slab fold's dX bulk stores per board (keys as
+# BWD_SLAB_DRAW_OVERRIDES) -> token-count bands of "epi" or "w3", read by bwd_slab_dx_store at the device's SM count.
+# Every record but one issues them from the epilogue ("epi"): each epilogue warp writes its rows of a tile's dX into
+# the tile's stage, fences them, issues their bulk stores, waits until the stores have read the stage and releases it.
+# The warp-3 dX store ("w3"; the record cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168, program key "dynr_dxw_sd0")
+# is dynr__h7168 with those stores moved to the CTA's spare warp 3: each epilogue warp still writes and fences its rows,
+# then marks the tile ready; warp 3 waits until the eight epilogue warps have marked it, issues the tile's 16 bulk
+# stores, commits them, waits until they have read the stage and frees the stage for the next load. It is built
+# without the dX-store delay (BWD_SLAB_STORE_DELAY_OVERRIDES names 0 ns in each of its bands). The stores, their data
+# and their boxes are the epilogue's, so the outputs are the same bits. bwd_slab_atomic_program appends "_dxw" to the
+# fold "dynr" (after "_en" / "_dl") in a "w3" band, before the delay's "_sd<ns>", with or without
+# torch.use_deterministic_algorithms(True); every "w3" band holds token counts where the program is "dynr", "dynr_en"
+# or "dynr_dl" alone. The one cell holds GB300 (sm_103a with 152 SMs) at hidden 7168: the warp-3 dX store from 385 to
+# 544 tokens and from 577 to 1600 (from 385 to 512 and from 577 to 1600 each band measured at both ends, from 577 to
+# 1600 also at 640 and 641, none slower than dynr beyond noise; from 513 to 544 the slot-drop form with the five chunks
+# of BWD_SLAB_PARTS_OVERRIDES, measured at 513 and 544, none slower beyond noise than the late draw's EVICT_NORMAL form
+# it replaces; 384, 545 and 576 run the late draw, 1601 the dynamic fold), from 385 to 512 and from 1024 to 1536 with
+# the per-box X stage of BWD_SLAB_X_STAGE_OVERRIDES and from 513 to 544, from 577 to 1152 and from 1408 to 1600 with
+# the slot drop of BWD_SLAB_SLOT_DROP_OVERRIDES. Other token counts, every other board and hidden size and a call
+# without an SM count issue the dX stores from the epilogue.
+BWD_SLAB_DX_STORE_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, str], ...]
+] = {
+    ("sm_103a", 152, 7168): (
+        (384, "epi"),
+        (1600, "w3"),
+        (None, "epi"),
+    ),
+}
+# BWD_SLAB_X_STAGE_OVERRIDES: how the warp-3 dX-store fold hands on each tile's X stage per board (keys as
+# BWD_SLAB_DRAW_OVERRIDES) -> token-count bands of "tile" or "box", read by bwd_slab_x_stage at the device's SM count.
+# Every record but one hands on the X stage whole ("tile"): the tile's X lands on one barrier, and the stage is freed
+# once all of the tile's 16 dX stores have read it. The per-box X stage ("box"; the record
+# cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168, program key "dynr_dxw_xrb_xfb_sd0") is
+# dynr_dxw_sd0__h7168 with the stage's four X boxes (one per stream, 64 tokens by 64 columns) handed on one by one:
+# warp 3 commits the tile's dX stores as four groups, one per box, and frees each box once its own group has read it,
+# so the load warp refills a box without waiting for the others; each box lands on its own barrier, and the MMA warp
+# and each epilogue warp wait only for the boxes they read. The units, the MMAs and their order, the stores and every
+# fold are dynr_dxw_sd0's, so the outputs are the same bits. bwd_slab_atomic_program appends "_xrb_xfb" to the fold
+# "dynr_dxw" (or "dynr_en_dxw" / "dynr_dl_dxw") in a "box" band, before the delay's "_sd<ns>", with or without
+# torch.use_deterministic_algorithms(True); every "box" band holds token counts where the program is "dynr_dxw",
+# "dynr_en_dxw" or "dynr_dl_dxw" alone. The one cell holds GB300 (sm_103a with 152 SMs) at hidden 7168: the per-box X
+# stage from 385 to 512 tokens, with the ordered unit end of BWD_SLAB_UNIT_END_OVERRIDES, the count reset of
+# BWD_SLAB_RESET_OVERRIDES and the slot-store hint of BWD_SLAB_SLOT_L2_OVERRIDES (measured at 385, 448 and 512, none
+# slower than dynr_dxw_sd0 beyond noise; 384 runs the late draw, 513 the warp-3 dX store without the per-box X stage),
+# and from 1024 to 1536 tokens (measured at 1024, 1280 and 1536, none slower than dynr_dxw_sd0 beyond noise; 1023 and
+# 1537 run the slot-drop form of dynr_dxw_sd0), from 1024 to 1152 and from 1408 to 1536 with the slot drop of
+# BWD_SLAB_SLOT_DROP_OVERRIDES (the record __dynr_dl_dxw_xrb_xfb_sd0__h7168). Other token counts, every other board and
+# hidden size and a call without an SM count hand on the X stage whole.
+BWD_SLAB_X_STAGE_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, str], ...]
+] = {
+    ("sm_103a", 152, 7168): (
+        (384, "tile"),
+        (512, "box"),
+        (1023, "tile"),
+        (1536, "box"),
+        (None, "tile"),
+    ),
+}
+# BWD_SLAB_UNIT_END_OVERRIDES: how the per-box X-stage fold orders the two store streams of a unit's last tile per
+# board (keys as BWD_SLAB_DRAW_OVERRIDES) -> token-count bands of "overlap" or "stg_first", read by bwd_slab_unit_end
+# at the device's SM count. Every record but one lets warp 3 issue the dX stores of a unit's last tile while the
+# epilogue warps still store the unit's dfn slots ("overlap"). The ordered unit end ("stg_first"; the record
+# cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168, program key "dynr_dxw_xrb_xfb_ues_srs_sd0", and its
+# form with the slot-store hint of BWD_SLAB_SLOT_L2_OVERRIDES __dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168) adds
+# a two-entry ring of shared-memory barriers (ue_ready, eight arrivals each): each epilogue warp arrives there after it
+# has issued its stores of the unit's dfn slots, and warp 3 waits on it at the unit's last tile before it issues that
+# tile's dX stores. No value changes, so the outputs are the same bits. bwd_slab_atomic_program appends "_ues" to the
+# fold "dynr_dxw_xrb_xfb" (or "dynr_en_dxw_xrb_xfb") in a "stg_first" band, before the reset's "_srs" and the delay's
+# "_sd<ns>", with or without torch.use_deterministic_algorithms(True); every "stg_first" band holds token counts where
+# the program is "dynr_dxw_xrb_xfb" or "dynr_en_dxw_xrb_xfb" alone, and lies inside a "split" band of
+# BWD_SLAB_RESET_OVERRIDES (both records carry both). The one cell holds GB300 (sm_103a with 152 SMs) at hidden 7168:
+# from 385 to 512 tokens (see BWD_SLAB_X_STAGE_OVERRIDES), where the slot-store hint names "normal". Other token
+# counts, every other board and hidden size and a call without an SM count run "overlap".
+BWD_SLAB_UNIT_END_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, str], ...]
+] = {
+    ("sm_103a", 152, 7168): (
+        (384, "overlap"),
+        (512, "stg_first"),
+        (None, "overlap"),
+    ),
+}
+# BWD_SLAB_RESET_OVERRIDES: where the grid fold's unit count is reset per board (keys as BWD_SLAB_DRAW_OVERRIDES) ->
+# token-count bands of "last" or "split", read by bwd_slab_reset at the device's SM count. Every grid-fold record but
+# the "_srs" ones counts the grid's finished units on slab_cnt word 0 and the CTAs past the wait on word 1, and the
+# last CTA to leave resets both ("last"). The count reset in the fn split ("split"; the records whose program key
+# carries "_srs": cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168, its copy with the slot-store hint
+# of BWD_SLAB_SLOT_L2_OVERRIDES __dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168, the late-draw fold __dynr_en_late_srs__h7168
+# and the two-size fold __lpt_en_srs__h5120) counts the grid's finished units on slab_cnt word 127 (a release reduction
+# per CTA after its last unit; acquire loads until the word reaches every unit), counts no departures and resets no
+# word, so word 127 holds the launch's unit count when it ends. The backward fn split of the same call stores 0 to word
+# 127 before the column slab reads it: fn_split_bwd_program appends "_srs" to the chain where the call's column-slab
+# program carries "_srs" (the records cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168 and
+# __tv128_dep_srs__h5120), and selected_modules refuses a selection holding one "_srs" record without the other. The
+# fold, its order and every output are the grid fold's bits. bwd_slab_atomic_program appends "_srs" to a grid fold of
+# the dynamic form "dynr" or of the two-size form "lpt" (no "_red", no "_cf") in a "split" band, after "_ues" and
+# before the delay's "_sd<ns>", with or without torch.use_deterministic_algorithms(True); every "split" band holds
+# token counts where the program is "dynr_en_late", "dynr_en_dxw_xrb_xfb_ues" or "lpt_en" alone. The cells hold GB300
+# (sm_103a with 152 SMs) at hidden 7168 from 257 to 512 and from 545 to 576 tokens (the late-draw fold from 257 to 384
+# and from 545 to 576, measured at 257, 320, 384 and 576, none slower than dynr_late; 256 runs dynr, 513 to 544 the
+# slot-drop form of the dX-store issuer fold of BWD_SLAB_DX_STORE_OVERRIDES with the five chunks of
+# BWD_SLAB_PARTS_OVERRIDES, and 577 the slot-drop form of the dX-store issuer fold; from 385 to 512 the per-box X-stage
+# fold, see BWD_SLAB_X_STAGE_OVERRIDES) and at hidden 5120 from 449 to 576 tokens (the two-size fold, see
+# BWD_SLAB_LPT_OVERRIDES). Since the slot-store hint of BWD_SLAB_SLOT_L2_OVERRIDES covers the same bands, no cell routes
+# the record __dynr_dxw_xrb_xfb_ues_srs_sd0__h7168 (it still ships). Other token counts, every other board and hidden
+# size and a call without an SM count run "last".
+BWD_SLAB_RESET_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, str], ...]
+] = {
+    ("sm_103a", 152, 5120): (
+        (448, "last"),
+        (576, "split"),
+        (None, "last"),
+    ),
+    ("sm_103a", 152, 7168): (
+        (256, "last"),
+        (512, "split"),
+        (None, "last"),
+    ),
+}
+# BWD_SLAB_SLOT_L2_OVERRIDES: the L2 hint of the column slab fold's dfn slot stores per board (keys as
+# BWD_SLAB_DRAW_OVERRIDES) -> token-count bands of "evict_last" or "normal", read by bwd_slab_slot_l2 at the device's
+# SM count. Every fold record but the "_en" ones stores each unit's dfn slots with the hint EVICT_LAST ("evict_last"),
+# which keeps the slots in L2 until the fold reads them but also holds those lines against the kernels that run after
+# the column slab and rely on L2 reuse (the backward prepare and, in a checkpointed step, the next forward). The
+# "normal" form (the records cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168,
+# __dynr_en_late_srs__h7168 and __lpt_en_srs__h5120 of sm_103a and __dynr_en_late_cf_fs,
+# __dynr_os_en_late_cf_w3__h5120, __dynr_en_late_cf_sd0__h7168 and __dynr_en_late_cf__h7168 of sm_100a, program-key
+# suffix "_en") stores them with the hint EVICT_NORMAL: the store's cache policy alone changes, so every value, every
+# store and the fold order are the base record's. bwd_slab_atomic_program appends "_en" to a fold of the dynamic form
+# "dynr" or of the two-size form "lpt" (no "_red") right after the unit order's "_os" in a "normal" band, with or
+# without torch.use_deterministic_algorithms(True), on the route kinds of the board's entry of BWD_SLAB_SLOT_KINDS.
+# The cells hold GB300 (sm_103a with 152 SMs) at hidden 7168 from 257 to 512 and from 545 to 576 tokens (with the
+# count reset of BWD_SLAB_RESET_OVERRIDES; measured at 257, 320, 384, 385, 448, 512 and 576, none slower than the
+# programs they replace, dynr_late and dynr_dxw_xrb_xfb_ues_srs_sd0) and at hidden 5120 from 449 to 576 tokens (with the
+# two-size schedule of BWD_SLAB_LPT_OVERRIDES and the count reset; measured at 449, 512 and 576, none slower than
+# dynr__h5120), and B200 (sm_100a with 148 SMs) on the bwd_finish route: at hidden 4096 from 1025 to 1664 tokens (the
+# static-first-unit after-loop fold dynr_late_cf_fs; measured at 1025 and 1664), at hidden 5120 from 449 to 576
+# tokens (the warp-3 arrival form dynr_os_late_cf_w3; measured at 449, 512 and 576) and at hidden 7168 from 512 to 576
+# tokens (dynr_late_cf_sd0; measured at 512 and 576) and from 961 to 1024 tokens (dynr_late_cf; measured at 961 and
+# 1024), each none slower beyond noise than the program it replaces. Other token counts, every other board and hidden
+# size, a call without an SM count and the route kinds a board's entry of BWD_SLAB_SLOT_KINDS leaves out store with
+# EVICT_LAST.
+BWD_SLAB_SLOT_L2_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, str], ...]
+] = {
+    ("sm_100a", 148, 4096): (
+        (255, "evict_last"),
+        (511, "normal"),
+        (1024, "evict_last"),
+        (1664, "normal"),
+        (None, "evict_last"),
+    ),
+    ("sm_100a", 148, 5120): (
+        (448, "evict_last"),
+        (576, "normal"),
+        (None, "evict_last"),
+    ),
+    ("sm_100a", 148, 7168): (
+        (255, "evict_last"),
+        (576, "normal"),
+        (960, "evict_last"),
+        (1024, "normal"),
+        (None, "evict_last"),
+    ),
+    ("sm_103a", 152, 5120): (
+        (448, "evict_last"),
+        (576, "normal"),
+        (None, "evict_last"),
+    ),
+    ("sm_103a", 152, 7168): (
+        (256, "evict_last"),
+        (512, "normal"),
+        (None, "evict_last"),
+    ),
+}
+# BWD_SLAB_SLOT_DROP_OVERRIDES: what the column slab grid fold does with its dfn slot lines after it has folded them,
+# per board (keys as BWD_SLAB_DRAW_OVERRIDES) -> token-count bands of "none" or "discard", read by bwd_slab_slot_drop at
+# the device's SM count. Every fold record but the "_dl" ones leaves the folded lines in L2 ("none"), where their
+# EVICT_LAST hint holds them against the kernels that run after the column slab. The "discard" form (the records
+# cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168, __dynr_dl_dxw_xrb_xfb_sd0__h7168 and __dynr_dl__h7168 of sm_103a
+# and __dynr_os_dl and __dynr_os_dl__h5120 of sm_100a, program-key suffix "_dl") keeps the EVICT_LAST slot stores, so
+# the slots stay in L2 until the fold reads them; after the grid fold's loop each epilogue warp meets at a warp barrier
+# (the eight lanes that read a 128-byte slot line, 16 bytes each, belong to one warp, so past that barrier every read
+# of the warp's lines is done), and then its lanes drop the slot lines the warp folded from L2 without a write-back
+# (discard.global.L2). No thread reads a slot after that point, and each call writes every slot it folds before its
+# grid-wide wait, so every value, every store and the fold order are the base record's (the slots' contents after a
+# call are not specified). The
+# records' dfn_slot base must be 128-byte aligned (their bindings check it): the backward workspace is 256-byte aligned
+# and dfn_slot starts at a 256-byte offset. bwd_slab_atomic_program appends "_dl" to a fold of the dynamic form "dynr"
+# or of the two-size form "lpt" (no "_red") right after the unit order's "_os" in a "discard" band, with or without
+# torch.use_deterministic_algorithms(True), on the route kinds of the board's entry of BWD_SLAB_SLOT_KINDS; no band
+# names "discard" where BWD_SLAB_SLOT_L2_OVERRIDES names "normal". The cells hold GB300 (sm_103a with 152 SMs) at hidden
+# 7168: from 513 to 544 tokens the dX-store issuer fold of BWD_SLAB_DX_STORE_OVERRIDES with the five chunks of
+# BWD_SLAB_PARTS_OVERRIDES (measured at 513 and 544, none slower beyond noise than the late draw's EVICT_NORMAL form
+# with the count reset that 512 and 545 run), from 577 to 1023 tokens that fold (measured at 577, 640, 641 and 1023,
+# none slower than dynr_dxw_sd0), from 1024 to 1152 and from 1408 to 1536 tokens its per-box X-stage fold (measured
+# at 1024, 1152, 1408 and 1536, none slower beyond noise than dynr_dxw_xrb_xfb_sd0, which 1153 to 1407 run), from 1537
+# to 1600 tokens the dX-store issuer fold again (measured at 1537, 1568 and 1600, none slower beyond noise than
+# dynr_dxw_sd0) and from 1601 to 4096 tokens the dynamic fold (measured at 1601, 2048 and 4096, none slower beyond
+# noise than dynr, which 4097 runs); and B200 (sm_100a with 148 SMs) on the bwd_finish route: at hidden 4096 from 3713
+# to 5184 tokens and at hidden 5120 from 577 to 4096 tokens the slab-fastest fold dynr_os (measured at 3713, 4096 and
+# 5184 and at 577, 1024 and 4096, none slower beyond noise than dynr_os). Since the GB300 "discard" bands cover every
+# "w3" band of BWD_SLAB_DX_STORE_OVERRIDES outside its "box" bands, no cell routes the record __dynr_dxw_sd0__h7168
+# (it still ships). Other token counts, every other board and hidden size, a call without an SM count and the route
+# kinds a board's entry of BWD_SLAB_SLOT_KINDS leaves out leave the folded lines in L2.
+BWD_SLAB_SLOT_DROP_OVERRIDES: dict[
+    tuple[str, int, int], tuple[tuple[int | None, str], ...]
+] = {
+    ("sm_100a", 148, 4096): (
+        (3712, "none"),
+        (5184, "discard"),
+        (5248, "none"),
+        (16384, "discard"),
+        (None, "none"),
+    ),
+    ("sm_100a", 148, 5120): (
+        (383, "none"),
+        (448, "discard"),
+        (576, "none"),
+        (16384, "discard"),
+        (None, "none"),
+    ),
+    ("sm_103a", 152, 7168): (
+        (512, "none"),
+        (6144, "discard"),
+        (None, "none"),
+    ),
+}
+# BWD_SLAB_SLOT_KINDS: the route kinds whose column slab reads a board's cells of BWD_SLAB_SLOT_L2_OVERRIDES and
+# BWD_SLAB_SLOT_DROP_OVERRIDES, per board (keys as BWD_SLAB_DRAW_OVERRIDES); a board it does not name reads them on
+# every route kind (GB300's cells: bwd_finish and, at hidden 5120, bwd_finish_handoff). B200's cells (sm_100a with 148
+# SMs) are read on bwd_finish alone: the pre-handoff backward (bwd_finish_handoff, hidden 5120) keeps dynr_os__h5120 at
+# every token count, and its route holds none of the sm_100a "_en" / "_dl" records.
+BWD_SLAB_SLOT_KINDS: dict[tuple[str, int, int], tuple[str, ...]] = {
+    ("sm_100a", 148, 4096): ("bwd_finish",),
+    ("sm_100a", 148, 5120): ("bwd_finish",),
+    ("sm_100a", 148, 7168): ("bwd_finish",),
+}
 # BWD_SLAB_STORE_DELAY_OVERRIDES: the column slab fold's dX-store delay per board (keys as BWD_SLAB_DRAW_OVERRIDES) ->
 # token-count bands of None or a delay in ns, read by bwd_slab_store_delay at the device's SM count. None runs the
 # program's record, whose dX bulk store of each tile waits the delay its form measured fastest (100 ns for dynr__h7168
-# and dynr_late_cf__h7168 on sm_100a) after the tile's FP32 promotion, so that the producer's refill loads of the stage
-# the epilogue released reach the bulk-copy engine first. A delay names the record's copy built with that delay (0 ns:
-# the records cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168 and __dynr_late_cf_sd0__h7168, program keys "dynr_sd0" /
-# "dynr_late_cf_sd0", which store at once). The delay changes no value, so the outputs are the same bits.
-# bwd_slab_atomic_program appends "_sd<ns>" as the last suffix to a fold of the dynamic form "dynr" (never to an lpt or
-# a reduction program) in a band of a delay, with or without torch.use_deterministic_algorithms(True); every such band
-# holds token counts where the program is "dynr" or "dynr_late_cf" alone. The one cell holds B200 (sm_100a with 148 SMs)
-# at hidden 7168: 0 ns from 128 to 576 tokens (dynr_late_cf; measured at 128, 512 and 576, each no slower than the
-# record; below 128 is not measured) and from 4097 to 4160 (dynr; the copy measured no slower at 4033, 4096 and 4160,
-# and from 4033 to 4096 the two-size record of BWD_SLAB_LPT_OVERRIDES runs). Other token counts, every other board and
-# hidden size and a call without an SM count run the records' own delay.
+# and dynr_late_cf__h7168 on sm_100a and for dynr__h7168 on sm_103a) after the tile's FP32 promotion, so that the
+# producer's refill loads of the stage the epilogue released reach the bulk-copy engine first. A delay names the
+# record's copy built with that delay (0 ns: the records cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168 and
+# __dynr_late_cf_sd0__h7168, program keys "dynr_sd0" / "dynr_late_cf_sd0", the warp-3 dX-store record
+# __dynr_dxw_sd0__h7168, program key "dynr_dxw_sd0", its per-box X-stage record __dynr_dxw_xrb_xfb_sd0__h7168,
+# program key "dynr_dxw_xrb_xfb_sd0", that record's unit-end copy __dynr_dxw_xrb_xfb_ues_srs_sd0__h7168, program
+# key "dynr_dxw_xrb_xfb_ues_srs_sd0", with its EVICT_NORMAL form __dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168, the
+# warp-3 dX-store record's slot-drop copy __dynr_dl_dxw_sd0__h7168, the per-box X-stage record's slot-drop copy
+# __dynr_dl_dxw_xrb_xfb_sd0__h7168 and the EVICT_NORMAL form of the after-loop copy __dynr_en_late_cf_sd0__h7168, which
+# store at once). The delay changes no value, so the outputs are the same bits. bwd_slab_atomic_program appends
+# "_sd<ns>" as the last suffix to a fold of the dynamic form "dynr" (never to an lpt or a reduction program) in a band
+# of a delay, with or without torch.use_deterministic_algorithms(True); every such band holds token counts where the
+# program is "dynr", "dynr_late_cf", "dynr_en_late_cf", "dynr_dxw", "dynr_dl_dxw", "dynr_dxw_xrb_xfb",
+# "dynr_dl_dxw_xrb_xfb" or "dynr_en_dxw_xrb_xfb_ues_srs" alone.
+# The B200 cell (sm_100a with
+# 148 SMs) at hidden 7168: 0 ns from 128 to 576 tokens (dynr_late_cf, from 512 to 576 its EVICT_NORMAL form of
+# BWD_SLAB_SLOT_L2_OVERRIDES; measured at 128, 512 and 576, each no slower than the record; below 128 is not measured)
+# and from 4097 to 4160 (dynr; the copy measured no slower at 4033, 4096 and 4160, and from 4033 to 4096 the two-size
+# record of BWD_SLAB_LPT_OVERRIDES runs). The GB300 cell (sm_103a with 152 SMs) at hidden 7168: 0 ns in the two "w3"
+# bands of its BWD_SLAB_DX_STORE_OVERRIDES cell, 385 to 544 and 577 to 1600 tokens (dynr_en_dxw_xrb_xfb_ues_srs_sd0
+# from 385 to 512, dynr_dl_dxw_sd0 from 513 to 544, from 577 to 1023 and from 1537 to 1600, dynr_dl_dxw_xrb_xfb_sd0
+# from 1024 to 1152 and from 1408 to 1536, dynr_dxw_xrb_xfb_sd0 from 1153 to 1407; sm_103a carries no dynr_sd0
+# record). Other token counts, every other board and hidden size and a call without an SM count run the records' own
+# delay.
 BWD_SLAB_STORE_DELAY_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, int | None], ...]
 ] = {
@@ -13206,6 +15165,11 @@ BWD_SLAB_STORE_DELAY_OVERRIDES: dict[
         (576, 0),
         (4096, None),
         (4160, 0),
+        (None, None),
+    ),
+    ("sm_103a", 152, 7168): (
+        (384, None),
+        (1600, 0),
         (None, None),
     ),
 }
@@ -13567,10 +15531,17 @@ def k4_grid_of_record(
 
 
 def k7_chunks(
-    T, sm_count, slab_d=64, hidden=HIDDEN
-):  # -> (P, units, grid, rows_per_chunk)
+    T, sm_count, slab_d=64, hidden=HIDDEN, *, arch=None
+):  # -> (P, units, grid, rows_per_chunk): the deterministic column slab's one-size chunks (the cost screen below);
+    # with ``arch``, the column slab's launched chunks of the board (arch, sm_count): the part count bwd_slab_parts
+    # names there (its BWD_SLAB_PARTS_OVERRIDES cell), else the screen's
     S = STREAMS * hidden // (4 * slab_d)
     tiles = -(-T // 64)
+    if arch is not None:
+        parts = bwd_slab_parts(T, arch, hidden, sm_count=sm_count)
+        if parts is not None:
+            units = S * parts
+            return parts, units, min(sm_count, units), 64 * (-(-tiles // parts))
     b_unit = 3 * 4 * slab_d * 2 + slab_d * 2 + 192 + 96
     best = None
     for p in range(1, min(32, tiles) + 1):
@@ -13833,6 +15804,125 @@ def bwd_slab_first_unit(
     return first_unit
 
 
+def bwd_slab_dx_store(
+    T, arch, hidden=HIDDEN, *, sm_count=None
+):  # -> which warps issue the column slab fold's dX bulk stores at T tokens: "epi" or "w3" (the board's
+    # BWD_SLAB_DX_STORE_OVERRIDES cell; "epi" on every other board and without an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_DX_STORE_OVERRIDES, arch, sm_count, hidden)
+    if board is None:
+        return "epi"
+    key, bands = board
+    table = f"BWD_SLAB_DX_STORE_OVERRIDES[{key!r}]"
+    dx_store = _band(T, bands, table)
+    if dx_store not in ("epi", "w3"):
+        raise ValueError(f"{table} names the dX store {dx_store!r}: 'epi' or 'w3'")
+    return dx_store
+
+
+def bwd_slab_x_stage(
+    T, arch, hidden=HIDDEN, *, sm_count=None
+):  # -> how the warp-3 dX-store fold hands on each tile's X stage at T tokens: "tile" or "box" (the board's
+    # BWD_SLAB_X_STAGE_OVERRIDES cell; "tile" on every other board and without an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_X_STAGE_OVERRIDES, arch, sm_count, hidden)
+    if board is None:
+        return "tile"
+    key, bands = board
+    table = f"BWD_SLAB_X_STAGE_OVERRIDES[{key!r}]"
+    x_stage = _band(T, bands, table)
+    if x_stage not in ("tile", "box"):
+        raise ValueError(f"{table} names the X stage {x_stage!r}: 'tile' or 'box'")
+    return x_stage
+
+
+def bwd_slab_unit_end(
+    T, arch, hidden=HIDDEN, *, sm_count=None
+):  # -> how the per-box X-stage fold orders the two store streams of a unit's last tile at T tokens: "overlap" or
+    # "stg_first" (the board's BWD_SLAB_UNIT_END_OVERRIDES cell; "overlap" on every other board and without an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_UNIT_END_OVERRIDES, arch, sm_count, hidden)
+    if board is None:
+        return "overlap"
+    key, bands = board
+    table = f"BWD_SLAB_UNIT_END_OVERRIDES[{key!r}]"
+    unit_end = _band(T, bands, table)
+    if unit_end not in ("overlap", "stg_first"):
+        raise ValueError(
+            f"{table} names the unit end {unit_end!r}: 'overlap' or 'stg_first'"
+        )
+    return unit_end
+
+
+def bwd_slab_reset(
+    T, arch, hidden=HIDDEN, *, sm_count=None
+):  # -> where the grid fold's unit count is reset at T tokens: "last" or "split" (the board's BWD_SLAB_RESET_OVERRIDES
+    # cell; "last" on every other board and without an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_RESET_OVERRIDES, arch, sm_count, hidden)
+    if board is None:
+        return "last"
+    key, bands = board
+    table = f"BWD_SLAB_RESET_OVERRIDES[{key!r}]"
+    reset = _band(T, bands, table)
+    if reset not in ("last", "split"):
+        raise ValueError(f"{table} names the count reset {reset!r}: 'last' or 'split'")
+    return reset
+
+
+def _slot_kind_applies(
+    key, kind
+):  # -> whether a slot cell of the board ``key`` applies on the route kind ``kind`` (BWD_SLAB_SLOT_KINDS; every kind
+    # where the board is not listed)
+    if kind not in KINDS and kind not in HANDOFF_KINDS:
+        raise ValueError(f"kind must be one of {KINDS + HANDOFF_KINDS}, got {kind!r}")
+    return kind in BWD_SLAB_SLOT_KINDS.get(key, (kind,))
+
+
+def bwd_slab_slot_l2(
+    T, arch, hidden=HIDDEN, *, sm_count=None, kind="bwd_finish"
+):  # -> the L2 hint of the column slab fold's dfn slot stores at T tokens on the route kind ``kind``: "evict_last" or
+    # "normal" (the board's BWD_SLAB_SLOT_L2_OVERRIDES cell on a kind its BWD_SLAB_SLOT_KINDS entry lists, every kind
+    # where it has none; "evict_last" on every other board and kind and without an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_SLOT_L2_OVERRIDES, arch, sm_count, hidden)
+    if board is None or not _slot_kind_applies(board[0], kind):
+        return "evict_last"
+    key, bands = board
+    table = f"BWD_SLAB_SLOT_L2_OVERRIDES[{key!r}]"
+    slot_l2 = _band(T, bands, table)
+    if slot_l2 not in ("evict_last", "normal"):
+        raise ValueError(
+            f"{table} names the slot-store hint {slot_l2!r}: 'evict_last' or 'normal'"
+        )
+    return slot_l2
+
+
+def bwd_slab_slot_drop(
+    T, arch, hidden=HIDDEN, *, sm_count=None, kind="bwd_finish"
+):  # -> what the column slab grid fold does with its folded dfn slot lines at T tokens on the route kind ``kind``:
+    # "none" or "discard" (the board's BWD_SLAB_SLOT_DROP_OVERRIDES cell on a kind its BWD_SLAB_SLOT_KINDS entry
+    # lists, every kind where it has none; "none" on every other board and kind and without an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_SLOT_DROP_OVERRIDES, arch, sm_count, hidden)
+    if board is None or not _slot_kind_applies(board[0], kind):
+        return "none"
+    key, bands = board
+    table = f"BWD_SLAB_SLOT_DROP_OVERRIDES[{key!r}]"
+    slot_drop = _band(T, bands, table)
+    if slot_drop not in ("none", "discard"):
+        raise ValueError(
+            f"{table} names the slot drop {slot_drop!r}: 'none' or 'discard'"
+        )
+    return slot_drop
+
+
 def bwd_slab_store_delay(
     T, arch, hidden=HIDDEN, *, sm_count=None
 ):  # -> the column slab fold's dX-store delay at T tokens: None (the record's own) or a delay in ns (the board's
@@ -13854,6 +15944,32 @@ def bwd_slab_store_delay(
     return delay
 
 
+def bwd_slab_parts(
+    T, arch, hidden=HIDDEN, *, sm_count=None
+):  # -> the column slab's one-size part count at T tokens: None (k7_chunks's cost screen) or a part count P with
+    # 1 <= P <= min(32, ceil(T / 64)) (the board's BWD_SLAB_PARTS_OVERRIDES cell; None on every other board and without
+    # an SM count)
+    if hidden not in HIDDEN_SIZES:
+        raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    board = _board_cell(BWD_SLAB_PARTS_OVERRIDES, arch, sm_count, hidden)
+    if board is None:
+        return None
+    key, bands = board
+    table = f"BWD_SLAB_PARTS_OVERRIDES[{key!r}]"
+    parts = _band(T, bands, table)
+    tiles = -(-int(T) // SLAB_TILE_T)
+    if parts is not None and (
+        isinstance(parts, bool)
+        or not isinstance(parts, int)
+        or not 1 <= parts <= min(32, tiles)
+    ):
+        raise ValueError(
+            f"{table} names the part count {parts!r} at T = {T}: None or 1 <= P <= min(32, {tiles}) "
+            "(the 64-token tiles)"
+        )
+    return parts
+
+
 def bwd_slab_atomic_program(
     T,
     sm_count,
@@ -13865,12 +15981,23 @@ def bwd_slab_atomic_program(
 ):  # -> "lpt" where lpt_chunks gives a geometry, else "dynr"; "_os" appended where bwd_slab_order is "slab" (both at
     # the device's SM count: its board's cells); "_red" appended to "dynr" where BWD_SLAB_DFN names "red", unless
     # ``deterministic_algorithms`` (a call under torch.use_deterministic_algorithms(True)), which keeps the fold;
-    # "_late_cf_w3" appended to the fold "dynr" / "dynr_os" where bwd_slab_arrival is "w3" on the route kind ``kind``
-    # (the warp-3 arrival form; its bands hold "dynr_os" token counts alone), else "_late" where bwd_slab_draw is "late"
-    # (at the device's SM count), then "_cf" where bwd_slab_fold_at is "cta_end" (the after-loop fold; its bands hold
-    # "dynr_late" token counts alone); "_fs" appended to the after-loop fold "dynr_late_cf" where bwd_slab_first_unit is
-    # "static", and last "_sd<ns>" to a "dynr" fold where bwd_slab_store_delay names a delay (both at the device's SM
-    # count, with or without ``deterministic_algorithms``)
+    # "_en" appended to a fold ("dynr" / "lpt", no "_red") where bwd_slab_slot_l2 is "normal" (the EVICT_NORMAL slot
+    # stores) and "_dl" where bwd_slab_slot_drop is "discard" (the folded slot lines dropped from L2), both on the route
+    # kind ``kind`` (BWD_SLAB_SLOT_KINDS); "_late_cf_w3" appended to the fold "dynr" / "dynr_os" (after "_en") where
+    # bwd_slab_arrival is "w3" on the route kind ``kind`` (the warp-3 arrival form; its bands hold "dynr_os" and
+    # "dynr_os_en" token counts alone), else "_late" where bwd_slab_draw is "late" (at the device's SM count), then
+    # "_cf" where bwd_slab_fold_at is "cta_end" (the after-loop fold; its bands hold "dynr_late" and "dynr_en_late"
+    # token counts alone); "_fs" appended to the after-loop fold "dynr_late_cf" / "dynr_en_late_cf" where
+    # bwd_slab_first_unit is "static", "_dxw" to the fold "dynr" (after "_en" / "_dl") where bwd_slab_dx_store is "w3"
+    # (the warp-3 dX store; its bands hold "dynr", "dynr_en" and "dynr_dl" token counts alone), "_xrb_xfb" after "_dxw"
+    # where bwd_slab_x_stage is "box" (the per-box X stage; its bands hold "dynr_dxw", "dynr_en_dxw" and "dynr_dl_dxw"
+    # token counts alone),
+    # "_ues" after "_xrb_xfb" where bwd_slab_unit_end is "stg_first" (the ordered unit end; its bands hold
+    # "dynr_en_dxw_xrb_xfb" token counts alone), "_srs" to a "dynr" /
+    # "lpt" grid fold (no "_red", no "_cf") where bwd_slab_reset is "split" (the count reset in the fn split; its bands
+    # hold "dynr_en_late", "dynr_en_dxw_xrb_xfb_ues" and "lpt_en" token counts alone), and last "_sd<ns>" to a "dynr"
+    # fold where bwd_slab_store_delay names a delay (each at the device's SM count, with or without
+    # ``deterministic_algorithms``)
     if hidden not in HIDDEN_SIZES:
         raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
     base = "dynr" if lpt_chunks(T, sm_count, arch, hidden=hidden) is None else "lpt"
@@ -13879,6 +16006,15 @@ def bwd_slab_atomic_program(
         base == "dynr"
         and BWD_SLAB_DFN.get(arch) == "red"
         and not deterministic_algorithms
+    )
+    en = (
+        not red
+        and bwd_slab_slot_l2(T, arch, hidden, sm_count=sm_count, kind=kind) == "normal"
+    )
+    dl = (
+        not red
+        and bwd_slab_slot_drop(T, arch, hidden, sm_count=sm_count, kind=kind)
+        == "discard"
     )
     w3 = (
         base == "dynr"
@@ -13898,6 +16034,19 @@ def bwd_slab_atomic_program(
         and not w3
         and bwd_slab_first_unit(T, arch, hidden, sm_count=sm_count) == "static"
     )
+    dxw = (
+        base == "dynr"
+        and not red
+        and not late
+        and bwd_slab_dx_store(T, arch, hidden, sm_count=sm_count) == "w3"
+    )
+    xbox = dxw and bwd_slab_x_stage(T, arch, hidden, sm_count=sm_count) == "box"
+    ues = dxw and bwd_slab_unit_end(T, arch, hidden, sm_count=sm_count) == "stg_first"
+    srs = (
+        not red
+        and not cf
+        and bwd_slab_reset(T, arch, hidden, sm_count=sm_count) == "split"
+    )
     delay = (
         bwd_slab_store_delay(T, arch, hidden, sm_count=sm_count)
         if base == "dynr" and not red
@@ -13907,29 +16056,55 @@ def bwd_slab_atomic_program(
         base
         + ("_os" if order == "slab" else "")
         + ("_red" if red else "")
+        + ("_en" if en else "")
+        + ("_dl" if dl else "")
         + ("_late" if late else "")
         + ("_cf" if cf else "")
         + ("_w3" if w3 else "")
         + ("_fs" if fs else "")
+        + ("_dxw" if dxw else "")
+        + ("_xrb_xfb" if xbox else "")
+        + ("_ues" if ues else "")
+        + ("_srs" if srs else "")
         + ("" if delay is None else f"_sd{delay}")
     )
 
 
 def fn_split_bwd_program(
-    T, sm_count, arch, hidden=HIDDEN
+    T,
+    sm_count,
+    arch,
+    hidden=HIDDEN,
+    *,
+    deterministic_algorithms=False,
+    kind="bwd_finish",
 ):  # -> the backward fn split's chain at T tokens: "dep" or "dep1" (the board's FN_SPLIT_CHAIN_OVERRIDES cell; "dep"
-    # on every other board and without an SM count), the program key of the fn split records that ship in both chains
+    # on every other board and without an SM count), the program key of the fn split records that ship in both chains,
+    # with "_srs" appended where the column slab of the same call (bwd_slab_atomic_program at the same token count, SM
+    # count, architecture, hidden size, ``deterministic_algorithms`` and route kind ``kind``) carries "_srs": the fn
+    # split that stores 0 to slab_cnt word 127 runs exactly with the column slab that counts its units there
     if hidden not in HIDDEN_SIZES:
         raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
+    srs = bwd_slab_reset(
+        T, arch, hidden, sm_count=sm_count
+    ) == "split" and "_srs" in bwd_slab_atomic_program(
+        T,
+        sm_count,
+        arch,
+        hidden,
+        deterministic_algorithms=deterministic_algorithms,
+        kind=kind,
+    )
+    suffix = "_srs" if srs else ""
     board = _board_cell(FN_SPLIT_CHAIN_OVERRIDES, arch, sm_count, hidden)
     if board is None:
-        return "dep"
+        return "dep" + suffix
     key, bands = board
     table = f"FN_SPLIT_CHAIN_OVERRIDES[{key!r}]"
     chain = _band(T, bands, table)
     if chain not in ("dep", "dep1"):
         raise ValueError(f"{table} names the chain {chain!r}: 'dep' or 'dep1'")
-    return chain
+    return chain + suffix
 
 
 def k6_ctas_per_sm(hidden=HIDDEN, arch=None):  # -> the token owner's ring CTAs per SM (K6_CTAS_PER_SM)
@@ -14000,7 +16175,10 @@ def host_plan(
     K-unit count and grid of the mapping pass, the coefficient grid, the chunk
     count, grid and rows per chunk of the column-slab pass, the token-owner
     chunking and the flattened token ``n = 4 hidden``: the deterministic
-    package's plan, then the column slab's launch values of the parameter rows
+    package's plan (but the column-slab chunks: :func:`k7_chunks` of the board,
+    which takes the part count of its :data:`BWD_SLAB_PARTS_OVERRIDES` cell where
+    one is named: GB300 with 152 SMs at hidden 7168 runs five chunks from 513 to
+    544 tokens), then the column slab's launch values of the parameter rows
     (``prow``: 1 for the group rows, 0 for the per-CTA rows; ``param_rows``: the
     row count) and its slot count ``slot_parts``.  ``rows`` must be positive."""
 
@@ -14014,7 +16192,7 @@ def host_plan(
     if hidden not in HIDDEN_SIZES:
         raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
     p_k, units1, grid1 = k1_units(rows, sm_count, arch, hidden)
-    parts, units7, grid7, rpc = k7_chunks(rows, sm_count, hidden=hidden)
+    parts, units7, grid7, rpc = k7_chunks(rows, sm_count, hidden=hidden, arch=arch)
     g6, r6 = k6_grid(rows, sm_count, hidden, arch)
     padded = t_pad(rows)
     groups = _ceil_div(rows, TOKEN_GROUP)
@@ -14060,11 +16238,13 @@ def slab_plan(
     rows: int, sm_count: int, arch: str, hidden: int = HIDDEN
 ) -> dict[str, int]:
     """The chunks of the column slab's ``lpt`` records of hidden size ``hidden`` for ``rows`` tokens:
-    :func:`lpt_chunks`'s two-size geometry of the size, else the one-size chunks of :func:`k7_chunks` at the size
-    (``lpt_big_parts == lpt_parts``; always these where the size's calibration is ``None``, as at every size and
-    architecture under the tables of record, and off the band of the one board cell of
+    :func:`lpt_chunks`'s two-size geometry of the size, else the one-size chunks of :func:`k7_chunks` of the board at
+    the size (``lpt_big_parts == lpt_parts``; always these where the size's calibration is ``None``, as at every size
+    and architecture under the tables of record, and off the bands of the two board cells of
     :data:`BWD_SLAB_LPT_OVERRIDES`: B200 with 148 SMs at hidden 7168, whose geometry ``(7, 768, 5, 128)`` from 4033 to
-    4096 tokens is taken as it is).  A size :data:`HIDDEN_SIZES` does not list is a ``ValueError`` (as in
+    4096 tokens is taken as it is, and GB300 with 152 SMs at hidden 5120, whose geometries ``(5, 128, 3, 64)`` from 449
+    to 512 tokens and ``(3, 192, 3, 192)`` from 513 to 576 are).  A size :data:`HIDDEN_SIZES` does not list is a
+    ``ValueError`` (as in
     :func:`host_plan`).  Read at call time (not cached: :func:`_lpt_plan` caches the screen) and kept out of
     :func:`host_plan`, which the workspace envelope reads at every 64-token tile.  A geometry that is not a two-size
     partition of the rows is a ``ValueError``."""
@@ -14076,7 +16256,7 @@ def slab_plan(
         raise ValueError("sm_count must be positive")
     if hidden not in HIDDEN_SIZES:
         raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
-    parts, _, _, rows_per_chunk = k7_chunks(rows, sm_count, hidden=hidden)
+    parts, _, _, rows_per_chunk = k7_chunks(rows, sm_count, hidden=hidden, arch=arch)
     geometry = lpt_chunks(rows, sm_count, arch, hidden=hidden) or (
         parts,
         rows_per_chunk,
@@ -14195,8 +16375,11 @@ def rules_row(T: int, sm_count: int, arch: str, hidden: int = HIDDEN) -> dict[st
     record): the deterministic package's row without its column-slab and
     reduction program columns (this package's column-slab selection is its own,
     :func:`bwd_slab_atomic_program`; no reduction), with this package's
-    ``bwd_workspace_bytes``.  ``T == 0`` is the no-launch row (its T-dependent
-    program columns are empty)."""
+    ``bwd_workspace_bytes`` and the column slab's chunks of the board
+    (``P``, ``k7_units``, ``k7_grid``, ``rows_per_chunk``: :func:`host_plan`'s,
+    the deterministic chunks but in a band of ``BWD_SLAB_PARTS_OVERRIDES``).
+    ``T == 0`` is the no-launch row (its T-dependent program columns are
+    empty)."""
 
     row: dict[str, Any] = {
         "T": T,
@@ -14501,7 +16684,7 @@ def _selects(
                 f"unknown Cake mHC training program rule: {rule['rule']!r}"
             )
         host_rule = globals()[rule["rule"]]
-        if rule["rule"] == "bwd_slab_atomic_program":
+        if rule["rule"] in ("bwd_slab_atomic_program", "fn_split_bwd_program"):
             program = host_rule(
                 rows,
                 sm_count,
@@ -14539,6 +16722,10 @@ def _selects(
         if not (grid <= bound if rule["hi_inclusive"] else grid < bound):
             return False
     return True
+
+
+def _program_key(name: str) -> str:  # -> the record's select-rule program key ("" for a record without one)
+    return (MODULES[name]["select_rule"] or {}).get("program", "")
 
 
 def selected_modules(
@@ -14594,8 +16781,9 @@ def selected_modules(
     deterministic package's selection on every route but the column slab's,
     this package's column-slab rule at every hidden size, at the call's SM
     count: on sm_103a at 5120 / 7168, whose route holds the ``dynr__h<H>`` and
-    ``dynr_os__h<H>`` records, the rule names one of these at every token
-    count, and on sm_107a, whose route holds each fold record beside its
+    ``dynr_os__h<H>`` records (at 5120 also the two-size record below, at 7168
+    also the late-draw, warp-3 dX-store and per-box X-stage records below), the
+    rule names one of these at every token count, and on sm_107a, whose route holds each fold record beside its
     reduction record (``dynr`` / ``dynr_red`` and ``dynr_os`` / ``dynr_os_red``
     at every hidden size), it names the reduction form unless ``deterministic_algorithms``
     and ``dynr_os`` / ``dynr_os_red`` only on the boards whose cell of
@@ -14616,19 +16804,57 @@ def selected_modules(
     ``dynr_late_cf_sd0``), which it names in the 0-ns bands of
     ``BWD_SLAB_STORE_DELAY_OVERRIDES``, and ``dynr`` beside the two-size record
     ``lpt``, which it names in the geometry band of ``BWD_SLAB_LPT_OVERRIDES``;
+    on sm_100a ``bwd_finish`` also holds the EVICT_NORMAL forms
+    ``dynr_en_late_cf_fs`` (4096), ``dynr_os_en_late_cf_w3`` (5120),
+    ``dynr_en_late_cf`` and ``dynr_en_late_cf_sd0`` (7168), which the rule
+    names in the ``"normal"`` bands of ``BWD_SLAB_SLOT_L2_OVERRIDES``, and the
+    slot-drop copy ``dynr_os_dl`` (4096 and 5120), which it names in the
+    ``"discard"`` bands of ``BWD_SLAB_SLOT_DROP_OVERRIDES``, both on that kind
+    alone (``BWD_SLAB_SLOT_KINDS``; ``bwd_finish_handoff`` holds none of them);
+    on sm_103a at 7168 the route holds ``dynr`` beside its warp-3 dX-store
+    record without the dX-store delay (``dynr_dxw_sd0``), which the rule names
+    in the ``"w3"`` bands of ``BWD_SLAB_DX_STORE_OVERRIDES`` (the 0-ns bands of
+    that board's ``BWD_SLAB_STORE_DELAY_OVERRIDES`` cell), and that beside its
+    per-box X-stage record (``dynr_dxw_xrb_xfb_sd0``), which the rule names in
+    the ``"box"`` bands of ``BWD_SLAB_X_STAGE_OVERRIDES``, and that beside its
+    unit-end record (``dynr_dxw_xrb_xfb_ues_srs_sd0``, which no cell names) and
+    that record's copy with the EVICT_NORMAL slot stores
+    (``dynr_en_dxw_xrb_xfb_ues_srs_sd0``), which the rule names in the
+    ``"stg_first"`` bands of ``BWD_SLAB_UNIT_END_OVERRIDES`` with the
+    ``"split"`` bands of ``BWD_SLAB_RESET_OVERRIDES`` and the ``"normal"``
+    bands of ``BWD_SLAB_SLOT_L2_OVERRIDES``, ``dynr``, ``dynr_dxw_sd0`` and
+    ``dynr_dxw_xrb_xfb_sd0`` each beside its record that drops the folded slot
+    lines from L2 (``dynr_dl``, ``dynr_dl_dxw_sd0``, ``dynr_dl_dxw_xrb_xfb_sd0``),
+    which the rule names in the ``"discard"`` bands of
+    ``BWD_SLAB_SLOT_DROP_OVERRIDES`` (from 513 to 544 tokens over the five
+    chunks of ``BWD_SLAB_PARTS_OVERRIDES``),
+    and ``dynr_late`` beside its departure-free copy with the EVICT_NORMAL slot
+    stores (``dynr_en_late_srs``), which the rule names in the ``"split"`` and
+    ``"normal"`` bands; on sm_103a at 5120 (``bwd_finish`` and
+    ``bwd_finish_handoff``) the route holds ``dynr`` beside the two-size record
+    ``lpt_en_srs``, which the rule names in the geometry bands of
+    ``BWD_SLAB_LPT_OVERRIDES`` (with the ``"split"`` and ``"normal"`` bands);
     the fn split of ``bwd_finish`` is one
     record per architecture and hidden size, except on sm_100a at every hidden
-    size and on sm_103a at 4096 and 7168: there the route holds the ``_dep`` and
-    ``_dep1`` records, and :func:`fn_split_bwd_program` picks one at every token
-    count).  A route
+    size and on sm_103a at 4096 and 7168, where the route holds the ``_dep`` and
+    ``_dep1`` records (on sm_103a at 7168 also the ``_dep_srs`` record), and on
+    sm_103a at 5120, where both route kinds hold the ``_dep`` and ``_dep_srs``
+    records; there :func:`fn_split_bwd_program` (at the call's mode and route
+    kind) picks one at every token count).  A route
     with column-slab records selects exactly one of them: a call whose
     column-slab program (``BWD_SLAB_LPT``, ``BWD_SLAB_LPT_HIDDEN``,
     ``BWD_SLAB_ORDER``, ``BWD_SLAB_LPT_OVERRIDES``,
     ``BWD_SLAB_ORDER_OVERRIDES``, ``BWD_SLAB_DRAW_OVERRIDES``,
     ``BWD_SLAB_FOLD_AT_OVERRIDES``, ``BWD_SLAB_ARRIVAL_OVERRIDES``,
-    ``BWD_SLAB_FIRST_UNIT_OVERRIDES``, ``BWD_SLAB_STORE_DELAY_OVERRIDES``) has no
-    record on the route is a
-    ``ValueError``, never a backward without the column slab.  With
+    ``BWD_SLAB_FIRST_UNIT_OVERRIDES``, ``BWD_SLAB_DX_STORE_OVERRIDES``,
+    ``BWD_SLAB_X_STAGE_OVERRIDES``, ``BWD_SLAB_UNIT_END_OVERRIDES``,
+    ``BWD_SLAB_RESET_OVERRIDES``, ``BWD_SLAB_SLOT_L2_OVERRIDES``,
+    ``BWD_SLAB_SLOT_DROP_OVERRIDES``, ``BWD_SLAB_SLOT_KINDS``,
+    ``BWD_SLAB_STORE_DELAY_OVERRIDES``) has no record on the route is a
+    ``ValueError``, never a backward without the column slab.  A selection
+    that holds a column slab counting its units on ``slab_cnt`` word 127
+    (``_srs``) without the fn split that stores 0 there (``_srs``), or that fn
+    split without that column slab, is a ``ValueError`` too.  With
     ``accumulation="fp32x2"`` (:func:`check_accumulation`) the records of the
     roles of :data:`ACC_WORDS_ROLES` are then replaced by their two-word
     programs (:func:`two_word_modules`).
@@ -14690,6 +16916,15 @@ def selected_modules(
         raise ValueError(
             f"the {route_key(hidden, kind)!r} route on {arch!r} selects {len(slabs)} column-slab records for "
             f"{rows} rows on {sm_count} SMs ({slabs}): the column-slab program of the call needs exactly one"
+        )
+    srs_slabs = [name for name in slabs if "_srs" in _program_key(name)]
+    splits = [name for name in names if MODULES[name]["role"] == "fn_split_bwd"]
+    srs_splits = [name for name in splits if "_srs" in _program_key(name)]
+    if bool(srs_slabs) != bool(srs_splits):
+        raise ValueError(
+            f"the {route_key(hidden, kind)!r} route on {arch!r} selects the column slab {slabs} with the fn split "
+            f"{splits} for {rows} rows on {sm_count} SMs: a column slab that counts its units on slab_cnt word 127 "
+            "('_srs') runs only with the fn split that stores 0 there ('_srs'), and that fn split only with it"
         )
     if accumulation != ACCUMULATION:
         names = two_word_modules(names, arch, hidden, rows=rows, sm_count=sm_count)
@@ -14977,10 +17212,12 @@ def launch_grid(
     ``k6_grid`` rule is :func:`k6_ctas_per_sm` of the device's architecture, the G6 of
     :func:`k6_grid`: two on sm_107a at hidden 7168).  ``slab_chunks``
     modules launch ``min(SM count, slabs * P)`` CTAs over (column slab, token
-    chunk) units (the column-slab pass; ``P`` from :func:`k7_chunks`, or
+    chunk) units (the column-slab pass; ``P`` from :func:`host_plan`, the
+    :func:`k7_chunks` of the board, or
     :func:`slab_plan`'s ``lpt_parts`` for the ``lpt_chunks`` rule; every form
     draws the units from the backward workspace's self-resetting ticket word,
-    but ``dynr_late_cf_fs`` starts each CTA on unit ``bid`` without a draw).
+    but ``dynr_late_cf_fs`` and ``dynr_en_late_cf_fs`` start each CTA on unit
+    ``bid`` without a draw).
     Every rule reads the record's hidden size (``record["hidden"]``): ``P_K``,
     ``P`` and the fixed grids and slab counts of the records follow it.
     ``rows`` must be positive; the public API returns empty outputs for zero
@@ -15194,7 +17431,15 @@ __all__ = [
     "BWD_SLAB_ARRIVAL_OVERRIDES",
     "BWD_SLAB_ARRIVAL_KINDS",
     "BWD_SLAB_FIRST_UNIT_OVERRIDES",
+    "BWD_SLAB_DX_STORE_OVERRIDES",
+    "BWD_SLAB_X_STAGE_OVERRIDES",
+    "BWD_SLAB_UNIT_END_OVERRIDES",
+    "BWD_SLAB_RESET_OVERRIDES",
+    "BWD_SLAB_SLOT_L2_OVERRIDES",
+    "BWD_SLAB_SLOT_DROP_OVERRIDES",
+    "BWD_SLAB_SLOT_KINDS",
     "BWD_SLAB_STORE_DELAY_OVERRIDES",
+    "BWD_SLAB_PARTS_OVERRIDES",
     "FN_SPLIT_CHAIN_OVERRIDES",
     "BWD_TOKEN_BANDS",
     "BWD_TOKEN_PROGRAM",
@@ -15228,10 +17473,17 @@ __all__ = [
     "bwd_slab_arrival",
     "bwd_slab_atomic_program",
     "bwd_slab_draw",
+    "bwd_slab_dx_store",
     "bwd_slab_first_unit",
     "bwd_slab_fold_at",
     "bwd_slab_order",
+    "bwd_slab_parts",
+    "bwd_slab_reset",
+    "bwd_slab_slot_drop",
+    "bwd_slab_slot_l2",
     "bwd_slab_store_delay",
+    "bwd_slab_unit_end",
+    "bwd_slab_x_stage",
     "bwd_token_program",
     "device_arch",
     "enable_pdl",

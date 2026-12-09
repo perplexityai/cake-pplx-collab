@@ -58,12 +58,35 @@ deterministic registry's records, routes and record scalars of this package's
   (``BWD_SLAB_STORE_DELAY_OVERRIDES``: program keys ``dynr_sd0`` /
   ``dynr_late_cf_sd0``) ``cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168`` and
   ``cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0__h7168`` (sm_100a), the
-  two-size record ``cake_mhc_train_bwd_slab_fold__lpt__h7168`` (sm_100a;
-  ``BWD_SLAB_LPT_OVERRIDES``: one geometry on B200 at 7168),
+  warp-3 dX-store copy of ``dynr__h7168`` without the dX-store delay
+  (``BWD_SLAB_DX_STORE_OVERRIDES`` with ``BWD_SLAB_STORE_DELAY_OVERRIDES``:
+  program key ``dynr_dxw_sd0``)
+  ``cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168`` (sm_103a), its
+  per-box X-stage copy (``BWD_SLAB_X_STAGE_OVERRIDES``: program key
+  ``dynr_dxw_xrb_xfb_sd0``)
+  ``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168`` (sm_103a), that
+  copy's unit-end copy (``BWD_SLAB_UNIT_END_OVERRIDES`` with
+  ``BWD_SLAB_RESET_OVERRIDES``: program key ``dynr_dxw_xrb_xfb_ues_srs_sd0``)
+  ``cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168``
+  (sm_103a), the EVICT_NORMAL copies (``BWD_SLAB_SLOT_L2_OVERRIDES`` with
+  ``BWD_SLAB_RESET_OVERRIDES``: program-key suffix ``_en``)
+  ``cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168`` and
+  ``cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168`` (sm_103a), the
+  slot-drop copy of ``dynr_dxw_sd0__h7168`` (``BWD_SLAB_SLOT_DROP_OVERRIDES``:
+  program key ``dynr_dl_dxw_sd0``)
+  ``cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168`` (sm_103a), the
+  two-size records ``cake_mhc_train_bwd_slab_fold__lpt__h7168`` (sm_100a;
+  ``BWD_SLAB_LPT_OVERRIDES``: one geometry on B200 at 7168) and
+  ``cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120`` (sm_103a; two geometries
+  on GB300 at 5120, with the EVICT_NORMAL slot stores and the count reset),
   and the ``"dep1"`` fn splits ``cake_mhc_train_fn_split_atomic__tv128_dep1`` and
   ``__tv128_dep1__h7168`` (sm_100a, sm_103a) and ``__tv128_dep1__h5120``
   (sm_100a) (``FN_SPLIT_CHAIN_OVERRIDES``: each split of a form that ships in
-  both chains selects its chain by ``fn_split_bwd_program``); the
+  both chains selects its chain by ``fn_split_bwd_program``) and the fn splits
+  that store 0 to arrival-count word 127, ``__tv128_dep_srs__h7168`` and
+  ``__tv128_dep_srs__h5120`` (sm_103a; ``fn_split_bwd_program`` names
+  ``"dep_srs"`` exactly where the column slab of the call carries ``_srs``,
+  :data:`SPLIT_PAIRS`); the
   two-word column slab ``cake_mhc_train_bwd_slab_fold__dynr_pair`` (hidden 4096,
   all three; in no route: only ``accumulation="fp32x2"`` selects it, beside the
   copied two-word records of the mapping pass and the token owner); on sm_107a
@@ -117,9 +140,15 @@ deterministic registry's records, routes and record scalars of this package's
   ``BWD_SLAB_ORDER``, ``BWD_SLAB_ORDER_OVERRIDES``, ``BWD_SLAB_LPT_OVERRIDES``,
   ``BWD_SLAB_DRAW_OVERRIDES``, ``BWD_SLAB_FOLD_AT_OVERRIDES``,
   ``BWD_SLAB_ARRIVAL_OVERRIDES``, ``BWD_SLAB_ARRIVAL_KINDS``,
-  ``BWD_SLAB_FIRST_UNIT_OVERRIDES``, ``BWD_SLAB_STORE_DELAY_OVERRIDES``,
-  ``lpt_chunks``, ``bwd_slab_order``, ``bwd_slab_draw``, ``bwd_slab_fold_at``,
-  ``bwd_slab_arrival``, ``bwd_slab_first_unit``, ``bwd_slab_store_delay``,
+  ``BWD_SLAB_FIRST_UNIT_OVERRIDES``, ``BWD_SLAB_DX_STORE_OVERRIDES``,
+  ``BWD_SLAB_X_STAGE_OVERRIDES``, ``BWD_SLAB_UNIT_END_OVERRIDES``,
+  ``BWD_SLAB_RESET_OVERRIDES``, ``BWD_SLAB_SLOT_L2_OVERRIDES``,
+  ``BWD_SLAB_SLOT_DROP_OVERRIDES``,
+  ``BWD_SLAB_STORE_DELAY_OVERRIDES``, ``lpt_chunks``, ``bwd_slab_order``,
+  ``bwd_slab_draw``, ``bwd_slab_fold_at``, ``bwd_slab_arrival``,
+  ``bwd_slab_first_unit``, ``bwd_slab_dx_store``, ``bwd_slab_x_stage``,
+  ``bwd_slab_unit_end``, ``bwd_slab_reset``, ``bwd_slab_slot_l2``,
+  ``bwd_slab_slot_drop``, ``bwd_slab_store_delay``,
   ``bwd_slab_atomic_program``, ``slab_plan``) and fn split
   rule (``FN_SPLIT_CHAIN_OVERRIDES``, ``fn_split_bwd_program``): the draw
   cells of B200 (148 SMs) and GB300 (152 SMs) at 4096 and 7168, whose ``"late"``
@@ -137,9 +166,46 @@ deterministic registry's records, routes and record scalars of this package's
   ``dynr_late_cf`` alone, the store-delay cell of B200 at 7168, whose 0-ns bands
   (the forms without the dX-store delay ``dynr_late_cf_sd0``, 128 to 576 tokens,
   and ``dynr_sd0``, 4097 to 4160: :data:`STORE_DELAY_SPANS`) hold token counts
-  where the column slab is ``dynr_late_cf`` or ``dynr`` alone, the two-size cell
+  where the column slab is ``dynr_late_cf`` or ``dynr`` alone, the slot-store-hint
+  and slot-drop cells of B200 at 4096, 5120 and 7168, read on ``bwd_finish``
+  alone (:data:`SLOT_KINDS`), whose ``"normal"`` bands (the EVICT_NORMAL forms of
+  the after-loop folds ``dynr_en_late_cf_fs``, 1025 to 1664 tokens at 4096,
+  ``dynr_os_en_late_cf_w3``, 449 to 576 at 5120, ``dynr_en_late_cf_sd0`` and
+  ``dynr_en_late_cf``, 512 to 576 and 961 to 1024 at 7168) hold token counts
+  where the column slab is an after-loop fold and whose ``"discard"`` bands (the
+  slot-drop form ``dynr_os_dl``, 3713 to 5184 tokens at 4096 and 577 to 4096 at
+  5120) hold token counts where it is ``dynr_os``, the dX-store cell
+  of GB300 at 7168 with that board's store-delay cell, whose ``"w3"`` bands, each
+  of 0 ns (the warp-3 dX-store form without the dX-store delay
+  ``dynr_dxw_sd0``, 385 to 544 and 577 to 1600 tokens: :data:`DX_STORE_SPANS`),
+  hold token counts where the column slab is ``dynr`` alone, the X-stage cell
+  of GB300 at 7168, whose ``"box"`` bands (the per-box X-stage form
+  ``dynr_dxw_xrb_xfb_sd0``, 385 to 512 and 1024 to 1536 tokens:
+  :data:`X_STAGE_SPANS`) hold token counts where the column slab is
+  ``dynr_dxw`` / ``dynr_en_dxw`` alone, the unit-end cell of GB300 at 7168,
+  whose ``"stg_first"`` band (the unit-end forms, 385 to 512 tokens:
+  :data:`UNIT_END_SPANS`) holds token counts where the column slab is
+  ``dynr_en_dxw_xrb_xfb`` alone, the reset and slot-store-hint cells of GB300
+  at 7168 and 5120, whose ``"split"`` and ``"normal"`` bands (257 to 512 and 545
+  to 576 tokens at 7168, 449 to 576 at 5120: :data:`RESET_SPANS`,
+  :data:`SLOT_L2_SPANS`; the forms ``dynr_en_late_srs``,
+  ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` and ``lpt_en_srs``) hold token counts
+  where the column slab is ``dynr_late``, ``dynr_dxw_xrb_xfb_ues`` or ``lpt``
+  without the two cells and where the fn split of the call is ``dep_srs``
+  (:data:`SPLIT_PAIRS`), the slot-drop cell of GB300 at 7168, whose
+  ``"discard"`` bands (the forms ``dynr_dl_dxw_sd0``, 513 to 544, 577 to 1023
+  and 1537 to 1600 tokens, ``dynr_dl_dxw_xrb_xfb_sd0``, 1024 to 1152 and 1408 to
+  1536, and ``dynr_dl``, 1601 to 4096: :data:`SLOT_DROP_SPANS`) hold token counts
+  where the column slab is ``dynr_dxw``, ``dynr_dxw_xrb_xfb`` or ``dynr``
+  without the cell, the part-count cell of GB300 at 7168, whose band (five
+  chunks of 128 tokens, 513 to 544 tokens: :data:`PARTS_SPANS`) moves the
+  column slab's one-size chunks there (``k7_chunks`` of the board,
+  ``host_plan``, ``slab_plan``), the two-size cells
   of B200 at 7168, whose one band of a geometry (``(7, 768, 5, 128)``, 4033 to
   4096 tokens: :data:`LPT_OVERRIDES`) holds token counts where the column slab
+  is ``dynr`` alone without the cell, and of GB300 at 5120, whose two bands of
+  a geometry (``(5, 128, 3, 64)`` from 449 to 512 tokens and
+  ``(3, 192, 3, 192)`` from 513 to 576) hold token counts where the column slab
   is ``dynr`` alone without the cell,
   and the chain cells of B200 at 4096, 5120 and 7168 (``"dep1"`` to 4096 tokens
   at 4096, but not from 1665 to 1728, and at 7168; from 2048 to 4096 tokens at
@@ -158,7 +224,8 @@ deterministic registry's records, routes and record scalars of this package's
   without them, also in the route plans) and
   its selection at every hidden size (no table of record calibrates an
   architecture, so every call off B200's two-size band runs the one-size chunks
-  of ``k7_chunks``, the deterministic column slab's; the rule under the former
+  of ``k7_chunks``, the deterministic column slab's but in GB300's part-count
+  band; the rule under the former
   calibrations and the
   kernel test's screen), its
   call-time lookup and a workspace envelope that never runs its screen;
@@ -256,7 +323,7 @@ OWN = {
     # The slab-fastest copies of dynr, on the architectures whose BWD_SLAB_ORDER bands of the size, or a board cell of
     # BWD_SLAB_ORDER_OVERRIDES at the size (sm_107a: the 212-SM board's), hold a "slab" band. No two-size record of a
     # calibration (lpt, lpt_os) ships: no two-size calibration of record is other than None (LPT_OF_RECORD), so no table
-    # can name one; the one two-size record is that of B200's geometry band (below).
+    # can name one; the two-size records are those of the geometry bands of B200 at 7168 and GB300 at 5120 (below).
     "cake_mhc_train_bwd_slab_fold__dynr_os": ("sm_100a", "sm_103a", "sm_107a"),
     "cake_mhc_train_bwd_slab_fold__dynr_os__h5120": ("sm_100a", "sm_103a", "sm_107a"),
     "cake_mhc_train_bwd_slab_fold__dynr_os__h7168": ("sm_100a", "sm_103a", "sm_107a"),
@@ -292,8 +359,44 @@ OWN = {
     # band of 0 ns (STORE_DELAY_CELLS).
     "cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168": ("sm_100a",),
     "cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0__h7168": ("sm_100a",),
+    # The warp-3 dX-store copy of dynr without the dX-store delay (program key ``dynr_dxw_sd0``): on the architectures
+    # of a board cell of BWD_SLAB_DX_STORE_OVERRIDES at the size with a "w3" band (DX_STORE_CELLS), each such band of
+    # 0 ns in the board's cell of BWD_SLAB_STORE_DELAY_OVERRIDES.
+    "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0__h7168": ("sm_103a",),
+    # Its per-box X-stage copy (program key ``dynr_dxw_xrb_xfb_sd0``): on the architectures of a board cell of
+    # BWD_SLAB_X_STAGE_OVERRIDES at the size with a "box" band (X_STAGE_CELLS), each such band inside a "w3" band.
+    "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168": ("sm_103a",),
+    # That copy's unit-end copy (program key ``dynr_dxw_xrb_xfb_ues_srs_sd0``: the ordered unit end and the unit count
+    # on arrival-count word 127, reset by the fn split of the call): on the architectures of a board cell of
+    # BWD_SLAB_UNIT_END_OVERRIDES at the size with a "stg_first" band (UNIT_END_CELLS), each such band a "split" band
+    # of BWD_SLAB_RESET_OVERRIDES (RESET_CELLS) inside a "box" band.
+    "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0__h7168": ("sm_103a",),
+    # The EVICT_NORMAL copies of the grid folds (program-key suffix ``_en`` right after the base: the dfn slot stores
+    # hinted EVICT_NORMAL): on the architectures of a board cell of BWD_SLAB_SLOT_L2_OVERRIDES at the size with a
+    # "normal" band (SLOT_L2_CELLS), each band a "split" band of BWD_SLAB_RESET_OVERRIDES (RESET_CELLS): the unit-end
+    # copy's form, the late draw's form with the count reset (``dynr_en_late_srs``) and, at 5120, the two-size form
+    # with the count reset (``lpt_en_srs``, in the geometry bands of the board's two-size cell).
+    "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h7168": ("sm_103a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_srs__h7168": ("sm_103a",),
+    "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120": ("sm_103a",),
+    # The EVICT_NORMAL copies of the after-loop folds of B200 (no count reset: each slab counts on its own word), in the
+    # "normal" bands of its slot-store-hint cells (SLOT_L2_CELLS), on bwd_finish alone (SLOT_KINDS).
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs": ("sm_100a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120": ("sm_100a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168": ("sm_100a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168": ("sm_100a",),
+    # The slot-drop copies of the grid folds (program-key ``_dl`` right after the base and its ``_os``: the folded dfn
+    # slot lines dropped from the L2 after the grid fold): on the architectures of a board cell of
+    # BWD_SLAB_SLOT_DROP_OVERRIDES at the size with a "discard" band (SLOT_DROP_CELLS): the warp-3 dX-store fold's
+    # (each band inside a "w3" band of 0 ns), its per-box X-stage fold's (inside a "box" band), dynr's above the "w3"
+    # bands at 7168 on sm_103a, and the slab-fastest fold's at 4096 and 5120 on sm_100a (bwd_finish alone).
+    "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168": ("sm_103a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168": ("sm_103a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_dl__h7168": ("sm_103a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_os_dl": ("sm_100a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120": ("sm_100a",),
     # The two-size record of dynr (program key ``lpt``): on the architectures of a board cell of BWD_SLAB_LPT_OVERRIDES
-    # at the size with a band of a geometry (LPT_OVERRIDES).
+    # at the size with a band of a geometry (LPT_OVERRIDES) outside a "normal" band of the slot-store hint.
     "cake_mhc_train_bwd_slab_fold__lpt__h7168": ("sm_100a",),
     # The "dep1" fn splits of the (architecture, hidden size) pairs with a "dep1" band in a chain cell
     # (FN_SPLIT_CHAIN_OVERRIDES: CHAIN_CELLS): sm_100a at every hidden size, sm_103a at 4096 and 7168, beside the
@@ -301,6 +404,11 @@ OWN = {
     "cake_mhc_train_fn_split_atomic__tv128_dep1": ("sm_100a", "sm_103a"),
     "cake_mhc_train_fn_split_atomic__tv128_dep1__h5120": ("sm_100a",),
     "cake_mhc_train_fn_split_atomic__tv128_dep1__h7168": ("sm_100a", "sm_103a"),
+    # The "dep" fn split that also stores 0 to arrival-count word 127 (program key ``dep_srs``): on the architectures
+    # of a board cell of BWD_SLAB_RESET_OVERRIDES at the size with a "split" band in a "dep" band of its chain cell,
+    # beside the "dep" one (SPLIT_PAIRS).
+    "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120": ("sm_103a",),
+    "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h7168": ("sm_103a",),
 }
 # The (architecture, hidden size) pairs whose atomic fn split is the "dep1" form (only the last CTA waits for the
 # token-owner pass); the "dep" form elsewhere.
@@ -315,6 +423,9 @@ SPLIT_BOTH = (
     ("sm_103a", 7168),
 )
 SPLIT_RULE = "fn_split_bwd_program"
+# The (architecture, hidden size) pairs whose route holds the "dep" fn split's "_srs" copy (program key ``dep_srs``)
+# right after it: the fn split of the calls whose column slab carries "_srs" (at 5120 on both backward routes).
+SPLIT_SRS = (("sm_103a", 5120), ("sm_103a", 7168))
 # The late-draw copies of the fold's two records (program keys ``dynr_late`` / ``dynr_os_late``).
 SLAB_LATE = "cake_mhc_train_bwd_slab_fold__dynr_late"
 SLAB_OS_LATE = "cake_mhc_train_bwd_slab_fold__dynr_os_late"
@@ -330,6 +441,37 @@ SLAB_LATE_CF_FS = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_fs"
 # The copies of dynr and dynr_late_cf without the dX-store delay (program keys ``dynr_sd0`` / ``dynr_late_cf_sd0``).
 SLAB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_sd0"
 SLAB_LATE_CF_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0"
+# The warp-3 dX-store copy of dynr without the dX-store delay (program key ``dynr_dxw_sd0``: the CTA's spare warp 3
+# issues each tile's dX bulk stores in place of the epilogue).
+SLAB_DXW_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0"
+# Its per-box X-stage copy (program key ``dynr_dxw_xrb_xfb_sd0``: warp 3 frees each X box of the stage once its own
+# dX stores have read it, and each X box lands on its own barrier).
+SLAB_DXW_XRB_XFB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0"
+# That copy's unit-end copy (program key ``dynr_dxw_xrb_xfb_ues_srs_sd0``: warp 3 issues the dX stores of a unit's last
+# tile once the epilogue warps have issued the unit's dfn slot stores, and the grid counts its units on arrival-count
+# word 127, which the fn split of the call zeroes, with no departure count and no reset).
+SLAB_DXW_XRB_XFB_UES_SRS_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0"
+# The fn split that pairs with it (program key ``dep_srs``: the "dep" fn split that also stores 0 to word 127).
+SPLIT_DEP_SRS = "cake_mhc_train_fn_split_atomic__tv128_dep_srs"
+# The EVICT_NORMAL forms (program-key suffix ``_en``: the dfn slot stores hinted EVICT_NORMAL in place of EVICT_LAST)
+# of the unit-end copy, of the late draw with the count reset and of the two-size record with the count reset.
+SLAB_EN_DXW_XRB_XFB_UES_SRS_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0"
+SLAB_EN_LATE_SRS = "cake_mhc_train_bwd_slab_fold__dynr_en_late_srs"
+LPT_EN_SRS = "cake_mhc_train_bwd_slab_fold__lpt_en_srs"
+# The slot-drop copy of the warp-3 dX-store fold (program key ``dynr_dl_dxw_sd0``: after the grid fold each epilogue
+# warp drops the dfn slot lines it folded from the L2).
+SLAB_DL_DXW_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0"
+# The other slot-drop copies (program-key ``_dl`` right after the base and its ``_os``): of the per-box X-stage fold, of
+# dynr and of dynr_os.
+SLAB_DL_DXW_XRB_XFB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0"
+SLAB_DL = "cake_mhc_train_bwd_slab_fold__dynr_dl"
+SLAB_OS_DL = "cake_mhc_train_bwd_slab_fold__dynr_os_dl"
+# The EVICT_NORMAL forms of the after-loop folds (B200): of dynr_late_cf_fs, dynr_os_late_cf_w3, dynr_late_cf_sd0 and
+# dynr_late_cf.
+SLAB_EN_LATE_CF_FS = "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs"
+SLAB_OS_EN_LATE_CF_W3 = "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3"
+SLAB_EN_LATE_CF_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0"
+SLAB_EN_LATE_CF = "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf"
 # The board cells of record of the fold's draw (BWD_SLAB_DRAW_OVERRIDES) and of the fn split's chain
 # (FN_SPLIT_CHAIN_OVERRIDES), keyed (arch, SM count, hidden): B200 (sm_100a with 148 SMs) and GB300 (sm_103a with 152
 # SMs) draw late at 4096 and 7168 on the 64-token tiles where k7_chunks gives at most one unit per SM (one unit per
@@ -351,7 +493,7 @@ DRAW_CELLS = {
         (1792, "ahead"), (1920, "late"), (None, "ahead"),
     ),
     ("sm_103a", 152, 7168): (
-        (192, "late"), (256, "ahead"), (384, "late"), (512, "ahead"), (576, "late"), (None, "ahead"),
+        (192, "late"), (256, "ahead"), (384, "late"), (None, "ahead"),
     ),
 }  # fmt: skip
 CHAIN_CELLS = {
@@ -423,14 +565,148 @@ FIRST_UNIT_CELLS = {("sm_100a", 148, 4096): ((127, "ticket"), (1664, "static"), 
 FIRST_UNIT_SPANS = {("sm_100a", 148, 4096): ((128, 1664),)}
 # The band edges of the first-unit cells and their outside neighbours (the token counts the edge tests read).
 FIRST_UNIT_EDGES = {("sm_100a", 148, 4096): (127, 128, 1664, 1665)}
+# The board cells of record of the fold's dX-store issuer (BWD_SLAB_DX_STORE_OVERRIDES), keyed as DRAW_CELLS: GB300
+# (sm_103a with 152 SMs) at 7168 issues the dX bulk stores from the CTA's spare warp 3 ("w3": the record dynr_dxw_sd0)
+# in the token-count spans of DX_STORE_SPANS (first, last token count, both included), and from the epilogue ("epi")
+# at every other token count.
+DX_STORE_CELLS = {("sm_103a", 152, 7168): ((384, "epi"), (1600, "w3"), (None, "epi"))}
+DX_STORE_SPANS = {("sm_103a", 152, 7168): ((385, 1600),)}
+# The band edges of the dX-store cells and their outside neighbours (the token counts the edge tests read).
+DX_STORE_EDGES = {("sm_103a", 152, 7168): (384, 385, 1600, 1601)}
+# The board cells of record of the warp-3 dX-store fold's X stage (BWD_SLAB_X_STAGE_OVERRIDES), keyed as DRAW_CELLS:
+# GB300 (sm_103a with 152 SMs) at 7168 hands on the X stage per box ("box": the record dynr_dxw_xrb_xfb_sd0, from 385
+# to 512 tokens its unit-end copy dynr_dxw_xrb_xfb_ues_srs_sd0) in the token-count spans of X_STAGE_SPANS (first, last
+# token count, both included; each inside a "w3" span of the board's dX-store cell), and whole ("tile") at every
+# other token count.
+X_STAGE_CELLS = {
+    ("sm_103a", 152, 7168): ((384, "tile"), (512, "box"), (1023, "tile"), (1536, "box"), (None, "tile")),
+}
+X_STAGE_SPANS = {("sm_103a", 152, 7168): ((385, 512), (1024, 1536))}
+# The band edges of the X-stage cells and their outside neighbours (the token counts the edge tests read).
+X_STAGE_EDGES = {("sm_103a", 152, 7168): (384, 385, 512, 513, 1023, 1024, 1536, 1537)}
+# The board cells of record of the per-box X-stage fold's unit end (BWD_SLAB_UNIT_END_OVERRIDES), keyed as DRAW_CELLS:
+# GB300 (sm_103a with 152 SMs) at 7168 orders the unit end ("stg_first": the records dynr_dxw_xrb_xfb_ues_srs_sd0 and
+# its EVICT_NORMAL form) in the token-count spans of UNIT_END_SPANS (first, last token count, both included; each
+# inside a "box" span of the board's X-stage cell and a "split" span of its reset cell), and runs "overlap" at every
+# other token count.
+UNIT_END_CELLS = {("sm_103a", 152, 7168): ((384, "overlap"), (512, "stg_first"), (None, "overlap"))}
+UNIT_END_SPANS = {("sm_103a", 152, 7168): ((385, 512),)}
+# The board cells of record of the grid fold's count reset (BWD_SLAB_RESET_OVERRIDES) and of the slot stores' L2 hint
+# (BWD_SLAB_SLOT_L2_OVERRIDES), keyed as DRAW_CELLS: GB300 (sm_103a with 152 SMs) counts the units on arrival-count
+# word 127, which the fn split of the call zeroes ("split"), and stores the dfn slots with EVICT_NORMAL ("normal") in
+# the same token-count spans of RESET_SPANS / SLOT_L2_SPANS: at 7168 from 257 to 512 and from 545 to 576 tokens (the
+# records dynr_en_late_srs, 257 to 384 and 545 to 576, and dynr_en_dxw_xrb_xfb_ues_srs_sd0, 385 to 512), at 5120 from
+# 449 to 576 (the record lpt_en_srs, in the geometry bands of the board's two-size cell); "last" / "evict_last" at
+# every other token count. B200 (sm_100a with 148 SMs) stores the dfn slots with EVICT_NORMAL in the "normal" spans of
+# its SLOT_L2_CELLS (no reset cell: the after-loop records dynr_en_late_cf_fs at 4096, dynr_os_en_late_cf_w3 at 5120,
+# dynr_en_late_cf_sd0 and dynr_en_late_cf at 7168), on the route kinds of SLOT_KINDS alone.
+RESET_CELLS = {
+    ("sm_103a", 152, 5120): ((448, "last"), (576, "split"), (None, "last")),
+    ("sm_103a", 152, 7168): ((256, "last"), (512, "split"), (None, "last")),
+}
+RESET_SPANS = {("sm_103a", 152, 5120): ((449, 576),), ("sm_103a", 152, 7168): ((257, 512),)}
+SLOT_L2_CELLS = {
+    ("sm_100a", 148, 4096): (
+        (255, "evict_last"), (511, "normal"), (1024, "evict_last"), (1664, "normal"), (None, "evict_last"),
+    ),
+    ("sm_100a", 148, 5120): ((448, "evict_last"), (576, "normal"), (None, "evict_last")),
+    ("sm_100a", 148, 7168): (
+        (255, "evict_last"), (576, "normal"), (960, "evict_last"), (1024, "normal"), (None, "evict_last"),
+    ),
+    ("sm_103a", 152, 5120): ((448, "evict_last"), (576, "normal"), (None, "evict_last")),
+    ("sm_103a", 152, 7168): ((256, "evict_last"), (512, "normal"), (None, "evict_last")),
+}  # fmt: skip
+SLOT_L2_SPANS = {
+    ("sm_100a", 148, 4096): ((256, 511), (1025, 1664)),
+    ("sm_100a", 148, 5120): ((449, 576),),
+    ("sm_100a", 148, 7168): ((256, 576), (961, 1024)),
+    ("sm_103a", 152, 5120): ((449, 576),),
+    ("sm_103a", 152, 7168): ((257, 512),),
+}
+# The board cells of record of the grid fold's slot drop (BWD_SLAB_SLOT_DROP_OVERRIDES), keyed as DRAW_CELLS: GB300
+# (sm_103a with 152 SMs) at 7168 drops the folded dfn slot lines from the L2 after the grid fold ("discard") in the
+# token-count spans of SLOT_DROP_SPANS (first, last token count, both included): the record dynr_dl_dxw_sd0 in the "w3"
+# spans of the board's dX-store cell outside its "box" spans (from 513 to 544 tokens over the five chunks of
+# PARTS_CELLS), dynr_dl_dxw_xrb_xfb_sd0 in its "box" spans and dynr_dl above the "w3" spans; B200 (sm_100a with 148
+# SMs) drops them in its slab-fastest fold (dynr_os_dl) at 4096 and 5120, on the route kinds of SLOT_KINDS alone; every
+# other token count leaves them ("none").
+SLOT_DROP_CELLS = {
+    ("sm_100a", 148, 4096): ((3712, "none"), (5184, "discard"), (5248, "none"), (16384, "discard"), (None, "none")),
+    ("sm_100a", 148, 5120): ((383, "none"), (448, "discard"), (576, "none"), (16384, "discard"), (None, "none")),
+    ("sm_103a", 152, 7168): ((512, "none"), (6144, "discard"), (None, "none")),
+}  # fmt: skip
+SLOT_DROP_SPANS = {
+    ("sm_100a", 148, 4096): ((3713, 5184), (5249, 16384)),
+    ("sm_100a", 148, 5120): ((384, 448), (577, 16384)),
+    ("sm_103a", 152, 7168): ((513, 6144),),
+}
+# The route kinds of the boards whose slot cells (SLOT_L2_CELLS, SLOT_DROP_CELLS) apply on some kinds alone
+# (BWD_SLAB_SLOT_KINDS): the B200 cells on bwd_finish (bwd_finish_handoff keeps its records); every other board's
+# cells apply on every kind.
+SLOT_KINDS = {("sm_100a", 148, hidden): ("bwd_finish",) for hidden in HIDDEN_SIZES}
+# The board cells of record of the column slab's one-size chunk count (BWD_SLAB_PARTS_OVERRIDES), keyed as DRAW_CELLS:
+# GB300 (sm_103a with 152 SMs) at 7168 runs five chunks (560 units) in PARTS_SPANS, where k7_chunks' cost screen gives
+# one; None (the screen's count) at every other token count.
+PARTS_CELLS = {("sm_103a", 152, 7168): ((512, None), (576, 5), (None, None))}
+PARTS_SPANS = {("sm_103a", 152, 7168): ((513, 576, 5),)}
+PARTS_EDGES = {("sm_103a", 152, 7168): (512, 513, 576, 577)}
+# The band edges of the unit-end, reset, slot-store-hint and slot-drop cells and their outside neighbours (the token
+# counts the edge tests read).
+UNIT_END_EDGES = {("sm_103a", 152, 7168): (384, 385, 512, 513)}
+RESET_EDGES = {
+    ("sm_103a", 152, 5120): (448, 449, 576, 577),
+    ("sm_103a", 152, 7168): (256, 257, 512, 513),
+}
+SLOT_L2_EDGES = {
+    ("sm_100a", 148, 4096): (255, 256, 511, 512, 1024, 1025, 1664, 1665),
+    ("sm_100a", 148, 5120): (448, 449, 576, 577),
+    ("sm_100a", 148, 7168): (255, 256, 576, 577, 960, 961, 1024, 1025),
+    **RESET_EDGES,
+}
+SLOT_DROP_EDGES = {
+    ("sm_100a", 148, 4096): (3712, 3713, 5184, 5185, 5248, 5249, 16384, 16385),
+    ("sm_100a", 148, 5120): (383, 384, 448, 449, 576, 577, 16384, 16385),
+    ("sm_103a", 152, 7168): (512, 513, 6144, 6145),
+}
+# The token-count spans (first, last, both included) where the fn split of a backward call is the "_srs" copy of its
+# chain (fn_split_bwd_program: where the call's column slab carries "_srs"), keyed as DRAW_CELLS: GB300 runs dep_srs
+# at 7168 from 257 to 512 tokens and at 5120 from 449 to 576 (each a "dep" band of its chain cell,
+# or no chain cell); every other board, size and token count runs its chain alone.
+SPLIT_PAIRS = {("sm_103a", 152, 5120): ((449, 576),), ("sm_103a", 152, 7168): ((257, 512),)}
+# The column-slab programs whose every token count of record a later form took over (program -> that form), each
+# record still shipped on its route beside the form: the unit-end copy, run as its EVICT_NORMAL form in every
+# "stg_first" span (and by name with the slot-store-hint table emptied), the warp-3 dX-store copy, run as its
+# slot-drop copy in every "w3" span outside the "box" and "split" spans (and by name with the slot-drop table emptied),
+# the per-box X-stage copy, run as its slot-drop copy in every "box" span outside "split" (and by name with the
+# slot-drop table emptied), and B200's warp-3 arrival copy at 5120, run as its EVICT_NORMAL form in its whole "w3"
+# span on bwd_finish.
+KEPT_PROGRAMS = {
+    "dynr_dxw_xrb_xfb_ues_srs_sd0": "dynr_en_dxw_xrb_xfb_ues_srs_sd0",
+    "dynr_dxw_sd0": "dynr_dl_dxw_sd0",
+    "dynr_dxw_xrb_xfb_sd0": "dynr_dl_dxw_xrb_xfb_sd0",
+    "dynr_os_late_cf_w3": "dynr_os_en_late_cf_w3",
+}
 # The board cells of record of the fold's dX-store delay (BWD_SLAB_STORE_DELAY_OVERRIDES), keyed as DRAW_CELLS: B200
-# (sm_100a with 148 SMs) at 7168 stores dX without a delay (0 ns: the records dynr_late_cf_sd0 and dynr_sd0) in the
-# token-count spans of STORE_DELAY_SPANS (first, last token count, both included; each span's delay in ns), and with
-# each record's own delay (None) at every other token count.
-STORE_DELAY_CELLS = {("sm_100a", 148, 7168): ((127, None), (576, 0), (4096, None), (4160, 0), (None, None))}
-STORE_DELAY_SPANS = {("sm_100a", 148, 7168): ((128, 576, 0), (4097, 4160, 0))}
+# (sm_100a with 148 SMs) at 7168 stores dX without a delay (0 ns: the records dynr_late_cf_sd0 and dynr_sd0) and GB300
+# (sm_103a with 152 SMs) at 7168 too (0 ns in the "w3" spans of its dX-store cell: the records dynr_dxw_sd0, its
+# slot-drop copy dynr_dl_dxw_sd0, dynr_dxw_xrb_xfb_sd0, its slot-drop copy dynr_dl_dxw_xrb_xfb_sd0,
+# dynr_dxw_xrb_xfb_ues_srs_sd0 and its EVICT_NORMAL form dynr_en_dxw_xrb_xfb_ues_srs_sd0; on B200 also the EVICT_NORMAL
+# form dynr_en_late_cf_sd0) in the token-count spans of STORE_DELAY_SPANS (first, last
+# token count, both included; each span's delay in ns), and with each record's own delay (None) at every other token
+# count.
+STORE_DELAY_CELLS = {
+    ("sm_100a", 148, 7168): ((127, None), (576, 0), (4096, None), (4160, 0), (None, None)),
+    ("sm_103a", 152, 7168): ((384, None), (1600, 0), (None, None)),
+}
+STORE_DELAY_SPANS = {
+    ("sm_100a", 148, 7168): ((128, 576, 0), (4097, 4160, 0)),
+    ("sm_103a", 152, 7168): ((385, 1600, 0),),
+}
 # The band edges of the store-delay cells and their outside neighbours (the token counts the edge tests read).
-STORE_DELAY_EDGES = {("sm_100a", 148, 7168): (127, 128, 576, 577, 4096, 4097, 4160, 4161)}
+STORE_DELAY_EDGES = {
+    ("sm_100a", 148, 7168): (127, 128, 576, 577, 4096, 4097, 4160, 4161),
+    ("sm_103a", 152, 7168): (384, 385, 1600, 1601),
+}
 # The token counts the draw-cell tests read: every 64-token tile to 262144 tokens, both ends.
 DRAW_SPAN = 262144
 SLAB = "cake_mhc_train_bwd_slab_fold__dynr"
@@ -468,8 +744,10 @@ FOLD_TAIL = [["buffer", "dfn_slot"], ["buffer", "slab_cnt"], ["parameter", "prow
 FOLD_KEYS = ("prow", "param_rows", "slot_parts")
 # The column slab's arrival counts (room for one uint32 per column slab, at most H / 64 = 112: the after-loop folds
 # dynr_late_cf (with its copies _fs and _sd0) and dynr_os_late_cf_w3 count each slab on its own word, the grid fold
-# uses words 0 and 1) and the workspace prefix every call must find zero and leaves zero: the ticket region (256
-# bytes) and the arrival counts (512 bytes).
+# uses words 0 and 1, the grid fold without departures (_srs) word 127 alone) and the workspace prefix, zero on first
+# use: the ticket region (256 bytes) and the arrival counts (512 bytes).  Every call finds the prefix zero and leaves
+# it zero but word 127, which holds the unit count of the latest _srs launch on the buffer until the _srs fn split of
+# the next such call stores 0 there; no other program reads the word.
 SLAB_CNT_WORDS = 128
 ZERO_PREFIX_BYTES = 768
 # The column slab's tables of record: the unit order per hidden size and architecture (BWD_SLAB_ORDER: on sm_100a
@@ -508,7 +786,7 @@ LPT_OF_RECORD = {"sm_100a": None, "sm_103a": None, "sm_107a": None}
 # keeps the chunk order), its last band from 62465 running into the table's slab band from 63092. B200 (sm_100a with 148
 # SMs) at hidden 7168 has a two-size cell alone: one geometry (LPT_CELL_GEOMETRY) from 4033 to 4096 tokens (64 tiles at
 # every token count of the band), no two-size schedule below and above (its record lpt__h7168; its unit order is the
-# table's chunk order there).
+# table's chunk order there); so has GB300 at hidden 5120 (LPT_CELL_5120, below).
 ORDER_OVERRIDES = {
     ("sm_107a", 212, 4096): ((1876, "chunk"), (None, "slab")),
     ("sm_107a", 212, 5120): (
@@ -712,11 +990,23 @@ ORDER_OVERRIDES = {
 }
 LPT_CELL = ("sm_100a", 148, 7168)
 LPT_CELL_GEOMETRY = (7, 768, 5, 128)
-LPT_OVERRIDES = {LPT_CELL: ((4032, None), (4096, LPT_CELL_GEOMETRY), (None, None))}
-# The token-count spans of the two-size cells' geometry bands (first, last token count, both included) and the band
-# edges with their outside neighbours (the token counts the edge tests read).
-LPT_CELL_SPANS = {LPT_CELL: ((4033, 4096),)}
-LPT_CELL_EDGES = {LPT_CELL: (4032, 4033, 4096, 4097)}
+# GB300 (sm_103a with 152 SMs) at hidden 5120 has a two-size cell too: (5, 128, 3, 64) from 449 to 512 tokens (8
+# tiles: three chunks of 128 tokens, then two of 64) and (3, 192, 3, 192) from 513 to 576 (9 tiles: the one-size chunks
+# of k7_chunks there), each the plan of the two-size rule at o_tiles LPT_CELL_5120_O_TILES (_lpt_plan) at every token
+# count of its band, no two-size schedule below and above; there the column slab runs lpt_en_srs (the cell's bands are
+# "normal" bands of the board's slot-store-hint cell and "split" bands of its reset cell); no plain lpt record of 5120
+# ships.
+LPT_CELL_5120 = ("sm_103a", 152, 5120)
+LPT_CELL_5120_O_TILES = 0.35
+LPT_OVERRIDES = {
+    LPT_CELL: ((4032, None), (4096, LPT_CELL_GEOMETRY), (None, None)),
+    LPT_CELL_5120: ((448, None), (512, (5, 128, 3, 64)), (576, (3, 192, 3, 192)), (None, None)),
+}
+# The token-count spans of the two-size cells' geometry bands (first, last token count, both included), each span's
+# geometry, and the band edges with their outside neighbours (the token counts the edge tests read).
+LPT_CELL_SPANS = {LPT_CELL: ((4033, 4096),), LPT_CELL_5120: ((449, 512), (513, 576))}
+LPT_CELL_GEOMETRIES = {LPT_CELL: (LPT_CELL_GEOMETRY,), LPT_CELL_5120: ((5, 128, 3, 64), (3, 192, 3, 192))}
+LPT_CELL_EDGES = {LPT_CELL: (4032, 4033, 4096, 4097), LPT_CELL_5120: (448, 449, 512, 513, 576, 577)}
 # The GB300 order cell and the token counts it changes: BWD_SLAB_ORDER of sm_103a at 7168 runs the chunk order to
 # 63091 tokens and the slab order above, so the cell differs from it in its "slab" bands in GB300_CELL_SPAN alone, at
 # GB300_CELL_SLAB_T token counts, each with a column-slab chunk count (k7_chunks at 152 SMs and hidden 7168) of at
@@ -791,7 +1081,8 @@ LPT_FORMER_FIRES = (
 )  # fmt: skip
 # At hidden 5120 and 7168, the token counts the two-size rule of the size is pinned at (the benchmark token counts and
 # 24576), and per board and size the geometries the tables of record (BWD_SLAB_LPT_HIDDEN, and the board's two-size
-# cell) pick there: none, but the geometry of B200's cell at 7168 at 4096 tokens.
+# cell) pick there: none, but the geometry of B200's cell at 7168 at 4096 tokens (GB300's cell at 5120 holds none of
+# these token counts).
 # LPT_SCREEN_FIRES_HIDDEN: on B200 the geometries the kernel test's screen (1.0, 0.99) picks at token counts where the
 # former calibrations of these sizes fired (H 5120 (1.0, 0.99), H 7168 (1.0, 0.98)).
 LPT_HIDDEN_T = tuple(sorted({*BENCH_T, 24576}))
@@ -989,13 +1280,41 @@ def _chain_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
     return ((None, "dep"),)
 
 
-def _split_at(T: int, sm: int | None, arch: str, hidden: int = HIDDEN) -> str:
-    """The atomic fn split the ``bwd_finish`` selection holds at ``T``: the ``_dep1`` copy where the pair ships both
-    chains and the board's chain band of ``T`` (:func:`_chain_cell`) is ``"dep1"``, else :func:`_atomic_split`."""
+def _srs_split(arch: str, hidden: int = HIDDEN) -> str | None:
+    """The ``_srs`` copy of the ``"dep"`` fn split on the ``bwd_finish`` route of ``arch`` at ``hidden`` (program key
+    ``dep_srs``), or ``None`` where the pair is not one of :data:`SPLIT_SRS`."""
+    return SPLIT_DEP_SRS + _suffix(hidden) if (arch, hidden) in SPLIT_SRS else None
+
+
+def _route_splits(arch: str, hidden: int = HIDDEN) -> list[str]:
+    """The fn splits on the ``bwd_finish`` route of ``arch`` at ``hidden`` (and on its handoff twin), in route order:
+    :func:`_atomic_split`, its ``_srs`` copy where the pair is one of :data:`SPLIT_SRS`, then its ``_dep1`` copy where
+    the pair is one of :data:`SPLIT_BOTH`."""
     splits = _atomic_splits(arch, hidden)
+    srs = _srs_split(arch, hidden)
+    return splits[:1] + ([srs] if srs else []) + splits[1:]
+
+
+def _split_at(
+    T: int,
+    sm: int | None,
+    arch: str,
+    hidden: int = HIDDEN,
+    deterministic_algorithms: bool = False,
+    kind: str = "bwd_finish",
+) -> str:
+    """The atomic fn split the ``bwd_finish`` selection holds at ``T``: the ``_dep1`` copy where the pair ships both
+    chains and the board's chain band of ``T`` (:func:`_chain_cell`) is ``"dep1"``, else :func:`_atomic_split`; its
+    ``_srs`` name (``<chain>_srs``) where the call's column slab (:func:`_program_at` at the same mode and route kind)
+    carries ``_srs``."""
+    splits = _atomic_splits(arch, hidden)
+    split = splits[0]
     if len(splits) == 2 and _band_at(T, _chain_cell(arch, sm, hidden)) == "dep1":
-        return splits[1]
-    return splits[0]
+        split = splits[1]
+    if sm is not None and "_srs" in _program_at(T, sm, arch, hidden, deterministic_algorithms, kind):
+        stem = split.removesuffix(_suffix(hidden))
+        return f"{stem}_srs{_suffix(hidden)}"
+    return split
 
 
 def _draw_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
@@ -1058,6 +1377,139 @@ def _first_unit_want(key: tuple, T: int) -> str:
     return "static" if any(lo <= T <= hi for lo, hi in FIRST_UNIT_SPANS.get(key, ())) else "ticket"
 
 
+def _dx_store_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
+    """The dX-store bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` reads at call time:
+    the cell of ``BWD_SLAB_DX_STORE_OVERRIDES`` under the exact key ``(arch, sm, hidden)``, else ``"epi"``
+    everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_DX_STORE_OVERRIDES:
+        return nd.BWD_SLAB_DX_STORE_OVERRIDES[key]
+    return ((None, "epi"),)
+
+
+def _dx_store_want(key: tuple, T: int) -> str:
+    """The dX store of the cell ``key`` at ``T`` by :data:`DX_STORE_SPANS`: ``"w3"`` inside a span, ``"epi"``
+    everywhere else (and on every board without a cell)."""
+    return "w3" if any(lo <= T <= hi for lo, hi in DX_STORE_SPANS.get(key, ())) else "epi"
+
+
+def _x_stage_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
+    """The X-stage bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` reads at call time:
+    the cell of ``BWD_SLAB_X_STAGE_OVERRIDES`` under the exact key ``(arch, sm, hidden)``, else ``"tile"``
+    everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_X_STAGE_OVERRIDES:
+        return nd.BWD_SLAB_X_STAGE_OVERRIDES[key]
+    return ((None, "tile"),)
+
+
+def _x_stage_want(key: tuple, T: int) -> str:
+    """The X stage of the cell ``key`` at ``T`` by :data:`X_STAGE_SPANS`: ``"box"`` inside a span, ``"tile"``
+    everywhere else (and on every board without a cell)."""
+    return "box" if any(lo <= T <= hi for lo, hi in X_STAGE_SPANS.get(key, ())) else "tile"
+
+
+def _unit_end_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
+    """The unit-end bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` reads at call
+    time: the cell of ``BWD_SLAB_UNIT_END_OVERRIDES`` under the exact key ``(arch, sm, hidden)``, else ``"overlap"``
+    everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_UNIT_END_OVERRIDES:
+        return nd.BWD_SLAB_UNIT_END_OVERRIDES[key]
+    return ((None, "overlap"),)
+
+
+def _unit_end_want(key: tuple, T: int) -> str:
+    """The unit end of the cell ``key`` at ``T`` by :data:`UNIT_END_SPANS`: ``"stg_first"`` inside a span,
+    ``"overlap"`` everywhere else (and on every board without a cell)."""
+    return "stg_first" if any(lo <= T <= hi for lo, hi in UNIT_END_SPANS.get(key, ())) else "overlap"
+
+
+def _reset_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
+    """The count-reset bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` reads at call
+    time: the cell of ``BWD_SLAB_RESET_OVERRIDES`` under the exact key ``(arch, sm, hidden)``, else ``"last"``
+    everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_RESET_OVERRIDES:
+        return nd.BWD_SLAB_RESET_OVERRIDES[key]
+    return ((None, "last"),)
+
+
+def _reset_want(key: tuple, T: int) -> str:
+    """The count reset of the cell ``key`` at ``T`` by :data:`RESET_SPANS`: ``"split"`` inside a span, ``"last"``
+    everywhere else (and on every board without a cell)."""
+    return "split" if any(lo <= T <= hi for lo, hi in RESET_SPANS.get(key, ())) else "last"
+
+
+def _slot_kind(key: tuple, kind: str) -> bool:
+    """Whether the slot cells of the board ``key`` apply on the route kind ``kind`` at call time: the kinds of its
+    ``BWD_SLAB_SLOT_KINDS`` entry, every kind where it has none."""
+    return kind in nd.BWD_SLAB_SLOT_KINDS.get(key, (kind,))
+
+
+def _slot_l2_cell(arch: str, sm: int | None, hidden: int = HIDDEN, kind: str = "bwd_finish") -> tuple:
+    """The slot-store-hint bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` on the route
+    kind ``kind`` reads at call time: the cell of ``BWD_SLAB_SLOT_L2_OVERRIDES`` under the exact key ``(arch, sm,
+    hidden)`` on a kind it applies on (:func:`_slot_kind`), else ``"evict_last"`` everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_SLOT_L2_OVERRIDES and _slot_kind(key, kind):
+        return nd.BWD_SLAB_SLOT_L2_OVERRIDES[key]
+    return ((None, "evict_last"),)
+
+
+def _slot_l2_want(key: tuple, T: int, kind: str = "bwd_finish") -> str:
+    """The slot-store hint of the cell ``key`` at ``T`` on the route kind ``kind`` by :data:`SLOT_L2_SPANS`:
+    ``"normal"`` inside a span on a kind of the board's :data:`SLOT_KINDS` entry (every kind without one),
+    ``"evict_last"`` everywhere else (and on every board without a cell)."""
+    inside = any(lo <= T <= hi for lo, hi in SLOT_L2_SPANS.get(key, ()))
+    return "normal" if inside and kind in SLOT_KINDS.get(key, (kind,)) else "evict_last"
+
+
+def _slot_drop_cell(arch: str, sm: int | None, hidden: int = HIDDEN, kind: str = "bwd_finish") -> tuple:
+    """The slot-drop bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` on the route kind
+    ``kind`` reads at call time: the cell of ``BWD_SLAB_SLOT_DROP_OVERRIDES`` under the exact key ``(arch, sm,
+    hidden)`` on a kind it applies on (:func:`_slot_kind`), else ``"none"`` everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_SLOT_DROP_OVERRIDES and _slot_kind(key, kind):
+        return nd.BWD_SLAB_SLOT_DROP_OVERRIDES[key]
+    return ((None, "none"),)
+
+
+def _slot_drop_want(key: tuple, T: int, kind: str = "bwd_finish") -> str:
+    """The slot drop of the cell ``key`` at ``T`` on the route kind ``kind`` by :data:`SLOT_DROP_SPANS`: ``"discard"``
+    inside a span on a kind of the board's :data:`SLOT_KINDS` entry (every kind without one), ``"none"`` everywhere
+    else (and on every board without a cell)."""
+    inside = any(lo <= T <= hi for lo, hi in SLOT_DROP_SPANS.get(key, ()))
+    return "discard" if inside and kind in SLOT_KINDS.get(key, (kind,)) else "none"
+
+
+def _parts_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
+    """The part-count bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` reads at call
+    time: the cell of ``BWD_SLAB_PARTS_OVERRIDES`` under the exact key ``(arch, sm, hidden)``, else ``None`` (the cost
+    screen's count) everywhere."""
+    key = (arch, sm, hidden)
+    if sm is not None and key in nd.BWD_SLAB_PARTS_OVERRIDES:
+        return nd.BWD_SLAB_PARTS_OVERRIDES[key]
+    return ((None, None),)
+
+
+def _parts_want(key: tuple, T: int) -> int | None:
+    """The part count of the cell ``key`` at ``T`` by :data:`PARTS_SPANS`: the span's count inside a span, ``None``
+    everywhere else (and on every board without a cell)."""
+    return next((parts for lo, hi, parts in PARTS_SPANS.get(key, ()) if lo <= T <= hi), None)
+
+
+def _chunks_at(T: int, sm: int, arch: str, hidden: int = HIDDEN) -> tuple:
+    """The column slab's launched one-size chunks ``(P, units, grid, rows_per_chunk)`` at ``T`` on the board: the
+    part count of its parts band (:func:`_parts_cell`) where that names one, else the deterministic chunks of
+    ``det.k7_chunks``."""
+    parts = _band_at(T, _parts_cell(arch, sm, hidden))
+    if parts is None:
+        return det.k7_chunks(T, sm, hidden=hidden)
+    tiles, units = -(-T // 64), (4 * hidden // 256) * parts
+    return parts, units, min(sm, units), 64 * (-(-tiles // parts))
+
+
 def _store_delay_cell(arch: str, sm: int | None, hidden: int = HIDDEN) -> tuple:
     """The dX-store delay bands a call on ``arch`` with ``sm`` SMs (``None``: no SM count) at ``hidden`` reads at call
     time: the cell of ``BWD_SLAB_STORE_DELAY_OVERRIDES`` under the exact key ``(arch, sm, hidden)``, else ``None`` (each
@@ -1075,10 +1527,27 @@ def _store_delay_want(key: tuple, T: int) -> int | None:
 
 
 def _lpt_cell_want(key: tuple, T: int) -> tuple | None:
-    """The geometry of the two-size cell ``key`` at ``T`` by :data:`LPT_CELL_SPANS`: :data:`LPT_CELL_GEOMETRY` inside a
-    span of :data:`LPT_CELL`, ``None`` everywhere else (and on every board without a cell)."""
-    inside = any(lo <= T <= hi for lo, hi in LPT_CELL_SPANS.get(key, ()))
-    return LPT_CELL_GEOMETRY if inside else None
+    """The geometry of the two-size cell ``key`` at ``T`` by :data:`LPT_CELL_SPANS`: the span's geometry of
+    :data:`LPT_CELL_GEOMETRIES` inside a span, ``None`` everywhere else (and on every board without a cell)."""
+    spans = zip(LPT_CELL_SPANS.get(key, ()), LPT_CELL_GEOMETRIES.get(key, ()), strict=True)
+    return next((geometry for (lo, hi), geometry in spans if lo <= T <= hi), None)
+
+
+def _dxw_want(key: tuple, T: int) -> str:
+    """The warp-3 dX-store program of the cell ``key`` at ``T`` (inside a ``"w3"`` span of :data:`DX_STORE_SPANS`, 0
+    ns) by the spans of record: ``dynr`` with ``_en`` in a ``"normal"`` span, ``_dl`` in a ``"discard"`` span,
+    ``_dxw``, ``_xrb_xfb`` in a ``"box"`` span, ``_ues`` in a ``"stg_first"`` span, ``_srs`` in a ``"split"`` span and
+    ``_sd0``."""
+    return (
+        "dynr"
+        + ("_en" if _slot_l2_want(key, T) == "normal" else "")
+        + ("_dl" if _slot_drop_want(key, T) == "discard" else "")
+        + "_dxw"
+        + ("_xrb_xfb" if _x_stage_want(key, T) == "box" else "")
+        + ("_ues" if _unit_end_want(key, T) == "stg_first" else "")
+        + ("_srs" if _reset_want(key, T) == "split" else "")
+        + "_sd0"
+    )
 
 
 def _slab(hidden: int = HIDDEN) -> str:
@@ -1121,9 +1590,50 @@ def _slab_late_cf_sd0(hidden: int = HIDDEN) -> str:
     return SLAB_LATE_CF_SD0 + _suffix(hidden)
 
 
+def _slab_dxw_sd0(hidden: int = HIDDEN) -> str:
+    """The column slab's ``dynr_dxw_sd0`` record (``dynr`` with the warp-3 dX store, without the dX-store delay) of
+    ``hidden``."""
+    return SLAB_DXW_SD0 + _suffix(hidden)
+
+
+def _slab_dxw_xrb_xfb_sd0(hidden: int = HIDDEN) -> str:
+    """The column slab's ``dynr_dxw_xrb_xfb_sd0`` record (``dynr_dxw_sd0`` with the per-box X stage) of ``hidden``."""
+    return SLAB_DXW_XRB_XFB_SD0 + _suffix(hidden)
+
+
+def _slab_dxw_xrb_xfb_ues_srs_sd0(hidden: int = HIDDEN) -> str:
+    """The column slab's ``dynr_dxw_xrb_xfb_ues_srs_sd0`` record (``dynr_dxw_xrb_xfb_sd0`` with the ordered unit end
+    and the unit count on arrival-count word 127) of ``hidden``."""
+    return SLAB_DXW_XRB_XFB_UES_SRS_SD0 + _suffix(hidden)
+
+
+def _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden: int = HIDDEN) -> str:
+    """The column slab's ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` record (``dynr_dxw_xrb_xfb_ues_srs_sd0`` with the dfn slot
+    stores hinted EVICT_NORMAL) of ``hidden``."""
+    return SLAB_EN_DXW_XRB_XFB_UES_SRS_SD0 + _suffix(hidden)
+
+
+def _slab_en_late_srs(hidden: int = HIDDEN) -> str:
+    """The column slab's ``dynr_en_late_srs`` record (``dynr_late`` with the EVICT_NORMAL slot stores and the unit
+    count on arrival-count word 127) of ``hidden``."""
+    return SLAB_EN_LATE_SRS + _suffix(hidden)
+
+
+def _slab_dl_dxw_sd0(hidden: int = HIDDEN) -> str:
+    """The column slab's ``dynr_dl_dxw_sd0`` record (``dynr_dxw_sd0`` with the folded slot lines dropped from the L2)
+    of ``hidden``."""
+    return SLAB_DL_DXW_SD0 + _suffix(hidden)
+
+
 def _lpt(hidden: int = HIDDEN) -> str:
     """The column slab's two-size ``lpt`` record of ``hidden``."""
     return LPT + _suffix(hidden)
+
+
+def _lpt_en_srs(hidden: int = HIDDEN) -> str:
+    """The column slab's ``lpt_en_srs`` record (``lpt`` with the EVICT_NORMAL slot stores and the unit count on
+    arrival-count word 127) of ``hidden``."""
+    return LPT_EN_SRS + _suffix(hidden)
 
 
 def _slab_os(hidden: int = HIDDEN) -> str:
@@ -1149,34 +1659,78 @@ def _lpt_os(hidden: int = HIDDEN) -> str:
 def _slabs(arch: str, hidden: int = HIDDEN, kind: str = "bwd_finish") -> list[str]:
     """The column slab's records on the ``kind`` route of ``arch`` at ``hidden`` (``bwd_finish``, or its handoff twin
     ``bwd_finish_handoff``, which holds no warp-3 arrival copy: :data:`ARRIVAL_KINDS`), in route order: ``dynr``,
-    ``dynr_sd0``, ``dynr_late``, ``dynr_late_cf``, ``dynr_late_cf_sd0``, ``dynr_late_cf_fs``, ``dynr_red``, ``lpt``,
-    ``dynr_os``, ``dynr_os_late_cf_w3``, ``dynr_os_late``, ``dynr_os_red``, ``lpt_os``, each where the architecture
+    ``dynr_dl``, ``dynr_sd0``, ``dynr_dxw_sd0``, ``dynr_dl_dxw_sd0``, ``dynr_dxw_xrb_xfb_sd0``,
+    ``dynr_dl_dxw_xrb_xfb_sd0``, ``dynr_dxw_xrb_xfb_ues_srs_sd0``, ``dynr_en_dxw_xrb_xfb_ues_srs_sd0``, ``dynr_late``,
+    ``dynr_en_late_srs``, ``dynr_late_cf``, ``dynr_en_late_cf``, ``dynr_late_cf_sd0``, ``dynr_en_late_cf_sd0``,
+    ``dynr_late_cf_fs``, ``dynr_en_late_cf_fs``, ``dynr_red``, ``lpt``, ``lpt_en_srs``, ``dynr_os``, ``dynr_os_dl``,
+    ``dynr_os_late_cf_w3``, ``dynr_os_en_late_cf_w3``, ``dynr_os_late``, ``dynr_os_red``, ``lpt_os``, each where the
+    architecture
     has the record of the size (a size's ``_os`` record exists only where some architecture's ``BWD_SLAB_ORDER`` of
     the size has a ``"slab"`` band; a reduction form only where the architecture's ``dfn`` form of record is
     ``"red"``; a late-draw copy only where a draw cell routes it, its after-loop copy only where a fold-at cell routes
     it, the warp-3 arrival copy only where an arrival cell routes it, the copies without the dX-store delay only where
-    a store-delay cell routes them, the static-first-unit copy only where a first-unit cell routes it, the two-size
-    record only where a two-size cell routes it)."""
+    a store-delay cell routes them, the warp-3 dX-store copy only where a dX-store cell routes it, its per-box X-stage
+    copy only where an X-stage cell routes it, that copy's unit-end copy only where the unit-end and reset cells route
+    it, the EVICT_NORMAL forms only where a slot-store-hint cell routes them, the slot-drop copy only where a
+    slot-drop cell routes it, the
+    static-first-unit copy only where a first-unit cell routes it, the two-size record only where a two-size cell
+    routes it); each slot copy (``_dl`` / ``_en``) right after the record it copies, and on a kind of the board's
+    :data:`SLOT_KINDS` entry alone (:func:`_slot_kind_records`)."""
     return [
         name
         for name in (
             _slab(hidden),
+            SLAB_DL + _suffix(hidden),
             _slab_sd0(hidden),
+            _slab_dxw_sd0(hidden),
+            _slab_dl_dxw_sd0(hidden),
+            _slab_dxw_xrb_xfb_sd0(hidden),
+            SLAB_DL_DXW_XRB_XFB_SD0 + _suffix(hidden),
+            _slab_dxw_xrb_xfb_ues_srs_sd0(hidden),
+            _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden),
             _slab_late(hidden),
+            _slab_en_late_srs(hidden),
             _slab_late_cf(hidden),
+            SLAB_EN_LATE_CF + _suffix(hidden),
             _slab_late_cf_sd0(hidden),
+            SLAB_EN_LATE_CF_SD0 + _suffix(hidden),
             _slab_late_cf_fs(hidden),
+            SLAB_EN_LATE_CF_FS + _suffix(hidden),
             _red(hidden),
             _lpt(hidden),
+            _lpt_en_srs(hidden),
             _slab_os(hidden),
+            SLAB_OS_DL + _suffix(hidden),
             _slab_os_late_cf_w3(hidden),
+            SLAB_OS_EN_LATE_CF_W3 + _suffix(hidden),
             _slab_os_late(hidden),
             _red_os(hidden),
             _lpt_os(hidden),
         )
         if arch in OWN.get(name, ())
-        and (kind in ARRIVAL_KINDS or name != _slab_os_late_cf_w3(hidden))
+        and (
+            kind in ARRIVAL_KINDS
+            or name not in (_slab_os_late_cf_w3(hidden), SLAB_OS_EN_LATE_CF_W3 + _suffix(hidden))
+        )
+        and (kind == "bwd_finish" or name not in _slot_kind_records(arch, hidden))
     ]
+
+
+def _slot_kind_records(arch: str, hidden: int = HIDDEN) -> set[str]:
+    """The slot copies (``_dl`` / ``_en``) of ``arch`` at ``hidden`` that a slot cell routes on the kinds of its
+    board's :data:`SLOT_KINDS` entry alone (B200: on ``bwd_finish``); none on an architecture without such an entry."""
+    if not any(key[0] == arch for key in SLOT_KINDS):
+        return set()
+    return {
+        name + _suffix(hidden)
+        for name in (SLAB_OS_DL, SLAB_EN_LATE_CF_FS, SLAB_OS_EN_LATE_CF_W3, SLAB_EN_LATE_CF_SD0, SLAB_EN_LATE_CF)
+    }
+
+
+def _slotless(program: str) -> str:
+    """The program key ``program`` without its slot copies: its ``_en`` (EVICT_NORMAL slot stores) and ``_dl`` (slot
+    drop) parts removed."""
+    return "_".join(part for part in program.split("_") if part not in ("en", "dl"))
 
 
 def _lpt_table(hidden: int = HIDDEN) -> dict:
@@ -1237,31 +1791,51 @@ def _program_at(
 ) -> str:
     """The column slab's program at ``T`` on the route kind ``kind`` under the tables read at call time: ``lpt`` where
     ``lpt_chunks`` gives a geometry, else ``dynr``; ``_os`` appended where the board's unit-order band of ``T``
-    (:func:`_order_cell`) is ``"slab"``; ``_red`` appended where :func:`_dfn_suffix` names it; ``_late_cf_w3``
-    appended to the fold ``dynr`` / ``dynr_os`` where the board's arrival band of ``T`` on ``kind``
+    (:func:`_order_cell`) is ``"slab"``; ``_red`` appended where :func:`_dfn_suffix` names it; ``_en`` appended to a
+    fold (``dynr`` / ``lpt``, no ``_red``) where the board's slot-store-hint band of ``T`` (:func:`_slot_l2_cell`) is
+    ``"normal"``, then ``_dl`` where its slot-drop band of ``T`` (:func:`_slot_drop_cell`) is ``"discard"`` (both on
+    ``kind``);
+    ``_late_cf_w3`` appended to the fold ``dynr`` / ``dynr_os`` where the board's arrival band of ``T`` on ``kind``
     (:func:`_arrival_cell`) is ``"w3"``, else ``_late`` where its draw band of ``T`` (:func:`_draw_cell`) is
     ``"late"``, then ``_cf`` where its fold-at band of ``T`` (:func:`_fold_at_cell`) is ``"cta_end"``; ``_fs``
     appended to the after-loop fold (not the warp-3 form) where its first-unit band of ``T``
-    (:func:`_first_unit_cell`) is ``"static"``; last ``_sd<ns>`` appended to a ``dynr`` fold where its store-delay
-    band of ``T`` (:func:`_store_delay_cell`) names a delay."""
+    (:func:`_first_unit_cell`) is ``"static"``; ``_dxw`` appended to the fold ``dynr`` (no late draw) where its
+    dX-store band of ``T`` (:func:`_dx_store_cell`) is ``"w3"``; ``_xrb_xfb`` appended to ``dynr_dxw`` where its
+    X-stage band of ``T`` (:func:`_x_stage_cell`) is ``"box"``; ``_ues`` appended to ``dynr_dxw`` (after
+    ``_xrb_xfb``) where its unit-end band of ``T`` (:func:`_unit_end_cell`) is ``"stg_first"``; ``_srs`` appended to
+    a ``dynr`` / ``lpt`` grid fold (no ``_red``, no ``_cf``) where its reset band of ``T`` (:func:`_reset_cell`) is
+    ``"split"``; last ``_sd<ns>`` appended to a ``dynr`` fold where its store-delay band of ``T``
+    (:func:`_store_delay_cell`) names a delay."""
     base = "lpt" if nd.lpt_chunks(T, sm, arch, hidden=hidden) else "dynr"
     order = _band_at(T, _order_cell(arch, sm, hidden))
     red = _dfn_suffix(arch, base, deterministic_algorithms)
+    en = not red and _band_at(T, _slot_l2_cell(arch, sm, hidden, kind)) == "normal"
+    dl = not red and _band_at(T, _slot_drop_cell(arch, sm, hidden, kind)) == "discard"
     w3 = base == "dynr" and not red and _band_at(T, _arrival_cell(arch, sm, hidden, kind)) == "w3"
     late = (
         base == "dynr" and not red and (w3 or _band_at(T, _draw_cell(arch, sm, hidden)) == "late")
     )
     cf = late and (w3 or _band_at(T, _fold_at_cell(arch, sm, hidden)) == "cta_end")
     fs = cf and not w3 and _band_at(T, _first_unit_cell(arch, sm, hidden)) == "static"
+    dxw = base == "dynr" and not red and not late and _band_at(T, _dx_store_cell(arch, sm, hidden)) == "w3"
+    xbox = dxw and _band_at(T, _x_stage_cell(arch, sm, hidden)) == "box"
+    ues = dxw and _band_at(T, _unit_end_cell(arch, sm, hidden)) == "stg_first"
+    srs = not red and not cf and _band_at(T, _reset_cell(arch, sm, hidden)) == "split"
     delay = _band_at(T, _store_delay_cell(arch, sm, hidden)) if base == "dynr" and not red else None
     return (
         base
         + ("_os" if order == "slab" else "")
         + red
+        + ("_en" if en else "")
+        + ("_dl" if dl else "")
         + ("_late" if late else "")
         + ("_cf" if cf else "")
         + ("_w3" if w3 else "")
         + ("_fs" if fs else "")
+        + ("_dxw" if dxw else "")
+        + ("_xrb_xfb" if xbox else "")
+        + ("_ues" if ues else "")
+        + ("_srs" if srs else "")
         + ("" if delay is None else f"_sd{delay}")
     )
 
@@ -1282,6 +1856,20 @@ def _record_of(program: str, hidden: int = HIDDEN) -> str:
         "dynr_late_cf_fs": SLAB_LATE_CF_FS,
         "dynr_sd0": SLAB_SD0,
         "dynr_late_cf_sd0": SLAB_LATE_CF_SD0,
+        "dynr_dxw_sd0": SLAB_DXW_SD0,
+        "dynr_dxw_xrb_xfb_sd0": SLAB_DXW_XRB_XFB_SD0,
+        "dynr_dxw_xrb_xfb_ues_srs_sd0": SLAB_DXW_XRB_XFB_UES_SRS_SD0,
+        "dynr_en_dxw_xrb_xfb_ues_srs_sd0": SLAB_EN_DXW_XRB_XFB_UES_SRS_SD0,
+        "dynr_en_late_srs": SLAB_EN_LATE_SRS,
+        "dynr_dl_dxw_sd0": SLAB_DL_DXW_SD0,
+        "dynr_dl_dxw_xrb_xfb_sd0": SLAB_DL_DXW_XRB_XFB_SD0,
+        "dynr_dl": SLAB_DL,
+        "dynr_os_dl": SLAB_OS_DL,
+        "dynr_en_late_cf_fs": SLAB_EN_LATE_CF_FS,
+        "dynr_os_en_late_cf_w3": SLAB_OS_EN_LATE_CF_W3,
+        "dynr_en_late_cf_sd0": SLAB_EN_LATE_CF_SD0,
+        "dynr_en_late_cf": SLAB_EN_LATE_CF,
+        "lpt_en_srs": LPT_EN_SRS,
     }
     return names[program] + _suffix(hidden)
 
@@ -1327,6 +1915,16 @@ def _fold_plan(plan: dict) -> dict:
         "param_rows": plan["groups"] if group_rows else plan["chunks"],
         "slot_parts": slot_parts,
     }
+
+
+def _board_plan(T: int, sm: int, arch: str, hidden: int = HIDDEN) -> dict:
+    """The host plan of record at ``T`` on the board ``(arch, sm)``: the deterministic plan with the column slab's
+    values (:func:`_fold_plan`) and the column slab's launched one-size chunks of the board (:func:`_chunks_at`: the
+    part count of its :data:`PARTS_CELLS` band where one is named, never more than ``slot_parts``)."""
+    plan = _fold_plan(det.host_plan(T, sm, arch, hidden))
+    parts, units, grid, rows_per_chunk = _chunks_at(T, sm, arch, hidden)
+    assert parts <= plan["slot_parts"], (T, sm, arch, hidden, parts)
+    return {**plan, "parts": parts, "k7_units": units, "k7_grid": grid, "rows_per_chunk": rows_per_chunk}
 
 
 @contextlib.contextmanager
@@ -1440,8 +2038,18 @@ def test_own_records_keep_the_deterministic_launch() -> None:
     copy of ``dynr_late`` (program ``dynr_late_cf``) of the late-draw record, and the warp-3 arrival copy of
     ``dynr_os`` (program ``dynr_os_late_cf_w3``: the same kernel parameters, launch, dynamic shared memory and chunk
     rule) of the ``dynr_os`` record; so are the static-first-unit copy of ``dynr_late_cf`` (program
-    ``dynr_late_cf_fs``) of the after-loop record and the copies without the dX-store delay (programs ``dynr_sd0`` /
-    ``dynr_late_cf_sd0``) of the ``dynr`` / after-loop records."""
+    ``dynr_late_cf_fs``) of the after-loop record, the copies without the dX-store delay (programs ``dynr_sd0`` /
+    ``dynr_late_cf_sd0``) of the ``dynr`` / after-loop records and the warp-3 dX-store copy without the dX-store delay
+    (program ``dynr_dxw_sd0``: the same kernel parameters, launch, dynamic shared memory and chunk rule) and its
+    per-box X-stage copy (program ``dynr_dxw_xrb_xfb_sd0``: likewise) and that copy's unit-end copy (program
+    ``dynr_dxw_xrb_xfb_ues_srs_sd0``: likewise), its EVICT_NORMAL form (program
+    ``dynr_en_dxw_xrb_xfb_ues_srs_sd0``: likewise) and the slot-drop copy of the warp-3 dX-store copy (program
+    ``dynr_dl_dxw_sd0``: likewise) of the ``dynr`` record, and the EVICT_NORMAL form of the late draw (program
+    ``dynr_en_late_srs``) of the late-draw record; the ``lpt_en_srs`` record (the EVICT_NORMAL form of ``lpt``) is
+    built as the ``lpt`` record, and on the architectures of a size the two-size records of the size together cover
+    exactly its calibrated ones; the ``_srs`` copy of the ``"dep"`` fn split
+    (program ``dep_srs``) is its ``"dep"`` record under its own name with the arrival counts ``slab_cnt`` bound right
+    after ``accumulate``."""
     for name, arches in OWN.items():
         record = nd.MODULES[name]
         hidden = record["hidden"]
@@ -1464,6 +2072,13 @@ def test_own_records_keep_the_deterministic_launch() -> None:
                 "program": name.removesuffix(_suffix(hidden)).rsplit("_", 1)[1],
                 "rule": SPLIT_RULE,
             }, name
+        elif any(name == _srs_split(a, hidden) for a, h in SPLIT_SRS if h == hidden):
+            # the "_srs" copy of the "dep" fn split selects by the chain and the call's column slab
+            assert record["select_rule"] == {
+                "kind": "program",
+                "program": "dep_srs",
+                "rule": SPLIT_RULE,
+            }, name
         else:
             assert record["select_rule"] is None, name
         assert record["workspace_rule"] == {"kind": "regions", "workspace": "bwd"}
@@ -1484,6 +2099,26 @@ def test_own_records_keep_the_deterministic_launch() -> None:
             "library": dep1,
             "select_rule": {**reference["select_rule"], "program": "dep1"},
         }, dep1
+    # the "_srs" copy of the "dep" fn split: its "dep" record under its own name and program key ``dep_srs``, on the
+    # architectures of the SPLIT_SRS pairs of its size, with the arrival counts ``slab_cnt`` bound right after
+    # ``accumulate`` (the word it stores 0 to)
+    for arch, hidden in SPLIT_SRS:
+        dep, srs = _atomic_split(arch, hidden), _srs_split(arch, hidden)
+        record, reference = nd.MODULES[srs], nd.MODULES[dep]
+        arches = tuple(a for a in nd.ARCHES if (a, hidden) in SPLIT_SRS)
+        assert tuple(record["arches"]) == arches, (srs, record["arches"])
+        assert set(arches) <= set(reference["arches"]), srs
+        at = reference["arg_plan"].index(["parameter", "accumulate"]) + 1
+        assert record == {
+            **reference,
+            "arches": record["arches"],
+            "arg_plan": [*reference["arg_plan"][:at], ["buffer", "slab_cnt"], *reference["arg_plan"][at:]],
+            "kernel": srs,
+            "kernel_symbol": f"kernel_{srs}",
+            "library": srs,
+            "logical": {**reference["logical"], "slab_cnt": "slab_cnt"},
+            "select_rule": {**reference["select_rule"], "program": "dep_srs"},
+        }, srs
     # the late-draw copy of a fold record: the record under its own name and program key ``<program>_late``
     lates = 0
     for hidden in HIDDEN_SIZES:
@@ -1522,7 +2157,8 @@ def test_own_records_keep_the_deterministic_launch() -> None:
             "library": name,
             "select_rule": {**reference["select_rule"], "program": "dynr_late_cf"},
         }, name
-    assert cfs == len([n for n in OWN if n.removesuffix(_suffix(7168)).endswith("_cf")]) == 2, cfs
+    own_cfs = [n for n in OWN if n.removesuffix(_suffix(7168)).endswith("_cf") and "_en_" not in n]
+    assert cfs == len(own_cfs) == 2, cfs
     # the warp-3 arrival copy of dynr_os: that record under its own name and program key ``dynr_os_late_cf_w3``
     w3s = 0
     for hidden in HIDDEN_SIZES:
@@ -1542,15 +2178,36 @@ def test_own_records_keep_the_deterministic_launch() -> None:
             "library": name,
             "select_rule": {**reference["select_rule"], "program": "dynr_os_late_cf_w3"},
         }, name
-    assert w3s == len([n for n in OWN if "_w3" in n]) == 1, w3s
-    # the static-first-unit copy of dynr_late_cf and the copies of dynr / dynr_late_cf without the dX-store delay: each
-    # its base record under its own name and program key (``dynr_late_cf_fs``, ``dynr_sd0``, ``dynr_late_cf_sd0``)
+    assert w3s == len([n for n in OWN if "_w3" in n and "_en_" not in n]) == 1, w3s
+    # the static-first-unit copy of dynr_late_cf, the copies of dynr / dynr_late_cf without the dX-store delay, the
+    # warp-3 dX-store copy of dynr without it, its slot-drop copy, its per-box X-stage copy and that copy's slot-drop
+    # copy, its unit-end copy and its EVICT_NORMAL form, the EVICT_NORMAL form of the late draw, the slot-drop copies
+    # of dynr and dynr_os and the EVICT_NORMAL forms of the after-loop records: each its base record (dynr's,
+    # dynr_os's, the after-loop record, its static-first-unit copy, its copy without the dX-store delay, the warp-3
+    # arrival copy or the late-draw record) under its own name and program key
+    # (``dynr_late_cf_fs``, ``dynr_sd0``, ``dynr_late_cf_sd0``, ``dynr_dxw_sd0``, ``dynr_dl_dxw_sd0``,
+    # ``dynr_dxw_xrb_xfb_sd0``, ``dynr_dl_dxw_xrb_xfb_sd0``, ``dynr_dxw_xrb_xfb_ues_srs_sd0``,
+    # ``dynr_en_dxw_xrb_xfb_ues_srs_sd0``, ``dynr_en_late_srs``, ``dynr_dl``, ``dynr_os_dl``, ``dynr_en_late_cf_fs``,
+    # ``dynr_os_en_late_cf_w3``, ``dynr_en_late_cf_sd0``, ``dynr_en_late_cf``)
     copies = 0
     for hidden in HIDDEN_SIZES:
         for base, name, program in (
             (_slab_late_cf(hidden), _slab_late_cf_fs(hidden), "dynr_late_cf_fs"),
             (_slab(hidden), _slab_sd0(hidden), "dynr_sd0"),
             (_slab_late_cf(hidden), _slab_late_cf_sd0(hidden), "dynr_late_cf_sd0"),
+            (_slab(hidden), _slab_dxw_sd0(hidden), "dynr_dxw_sd0"),
+            (_slab(hidden), _slab_dl_dxw_sd0(hidden), "dynr_dl_dxw_sd0"),
+            (_slab(hidden), _slab_dxw_xrb_xfb_sd0(hidden), "dynr_dxw_xrb_xfb_sd0"),
+            (_slab(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden), "dynr_dl_dxw_xrb_xfb_sd0"),
+            (_slab(hidden), _slab_dxw_xrb_xfb_ues_srs_sd0(hidden), "dynr_dxw_xrb_xfb_ues_srs_sd0"),
+            (_slab(hidden), _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden), "dynr_en_dxw_xrb_xfb_ues_srs_sd0"),
+            (_slab_late(hidden), _slab_en_late_srs(hidden), "dynr_en_late_srs"),
+            (_slab(hidden), _record_of("dynr_dl", hidden), "dynr_dl"),
+            (_slab_os(hidden), _record_of("dynr_os_dl", hidden), "dynr_os_dl"),
+            (_slab_late_cf_fs(hidden), _record_of("dynr_en_late_cf_fs", hidden), "dynr_en_late_cf_fs"),
+            (_slab_os_late_cf_w3(hidden), _record_of("dynr_os_en_late_cf_w3", hidden), "dynr_os_en_late_cf_w3"),
+            (_slab_late_cf_sd0(hidden), _record_of("dynr_en_late_cf_sd0", hidden), "dynr_en_late_cf_sd0"),
+            (_slab_late_cf(hidden), _record_of("dynr_en_late_cf", hidden), "dynr_en_late_cf"),
         ):
             if name not in OWN:
                 assert name not in nd.MODULES, name
@@ -1567,8 +2224,14 @@ def test_own_records_keep_the_deterministic_launch() -> None:
                 "library": name,
                 "select_rule": {**reference["select_rule"], "program": program},
             }, name
-    own_copies = [n for n in OWN if n.removesuffix(_suffix(7168)).endswith(("_fs", "_sd0"))]
-    assert copies == len(own_copies) == 3, copies
+    own_copies = [
+        n
+        for n in OWN
+        if n.removesuffix(_suffix(7168)).endswith(("_fs", "_sd0", "_late_srs", "_dl"))
+        or (n.startswith(SLAB) and "_en_late_cf" in n)
+        or n.removesuffix(_suffix(5120)).endswith("_dl")
+    ]
+    assert copies == len(own_copies) == 17, copies
     for arch in det.ARCHES:
         for hidden in _arch_sizes(arch):
             what = (arch, hidden)
@@ -1626,28 +2289,33 @@ def test_own_records_keep_the_deterministic_launch() -> None:
             for (arch, _sm, size), cell in nd.BWD_SLAB_LPT_OVERRIDES.items()
             if size == hidden and any(value is not None for _t, value in cell)
         }
-        if _lpt(hidden) not in nd.MODULES:
-            assert not calibrated and _lpt(hidden) not in OWN, hidden
+        twos = [name for name in (_lpt(hidden), _lpt_en_srs(hidden)) if name in nd.MODULES]
+        assert twos == [name for name in (_lpt(hidden), _lpt_en_srs(hidden)) if name in OWN], hidden
+        if not twos:
+            assert not calibrated, hidden
             continue
-        slab, lpt = nd.MODULES[_slab(hidden)], nd.MODULES[_lpt(hidden)]
-        assert lpt["role"] == "bwd_slab" and lpt["hidden"] == hidden, hidden
-        assert set(lpt["arches"]) <= set(slab["arches"]), hidden
-        assert set(lpt["arches"]) == calibrated, hidden
-        assert lpt["launch"] == slab["launch"], hidden
-        assert lpt["grid_rule"] == {**slab["grid_rule"], "chunks_rule": "lpt_chunks"}
-        assert lpt["arg_plan"] == [
-            *slab["arg_plan"][:-7],
-            ["parameter", "p_big"],
-            ["parameter", "rpc_small"],
-            *slab["arg_plan"][-7:],
-        ], hidden
-        assert lpt["logical"] == {
-            **slab["logical"],
-            "P": "lpt_parts",
-            "rpc": "lpt_rows_per_chunk",
-            "p_big": "lpt_big_parts",
-            "rpc_small": "lpt_small_rows_per_chunk",
-        }, hidden
+        slab = nd.MODULES[_slab(hidden)]
+        assert set().union(*(nd.MODULES[name]["arches"] for name in twos)) == calibrated, hidden
+        for name in twos:
+            lpt = nd.MODULES[name]
+            assert lpt["role"] == "bwd_slab" and lpt["hidden"] == hidden, name
+            assert set(lpt["arches"]) <= set(slab["arches"]), name
+            assert lpt["launch"] == slab["launch"], name
+            assert lpt["grid_rule"] == {**slab["grid_rule"], "chunks_rule": "lpt_chunks"}
+            assert lpt["arg_plan"] == [
+                *slab["arg_plan"][:-7],
+                ["parameter", "p_big"],
+                ["parameter", "rpc_small"],
+                *slab["arg_plan"][-7:],
+            ], name
+            assert lpt["logical"] == {
+                **slab["logical"],
+                "P": "lpt_parts",
+                "rpc": "lpt_rows_per_chunk",
+                "p_big": "lpt_big_parts",
+                "rpc_small": "lpt_small_rows_per_chunk",
+            }, name
+            assert lpt["select_rule"]["program"] == name.removesuffix(_suffix(hidden)).rsplit("__", 1)[1], name
     for hidden in HIDDEN_SIZES:
         for base, name in (
             (_slab(hidden), _slab_os(hidden)),
@@ -1808,11 +2476,15 @@ def test_routes_are_the_deterministic_routes_but_bwd_finish() -> None:
     architecture), and the deterministic pre-handoff route keys (``HANDOFF_KINDS``) at the deterministic package's
     handoff sizes; every route the renamed deterministic route except ``bwd_finish`` and ``bwd_finish_handoff``, which
     are the deterministic token-owner records (renamed, in route order: the group-row forms ``_trows_dyn`` where the
-    deterministic route holds them; the handoff forms ``_ho`` on the handoff route), the atomic fn split of the
-    architecture and size and the column slab's forms of the size (``dynr``, ``lpt``, ``dynr_os``, ``lpt_os``; on
-    sm_103a at 5120 and 7168 ``dynr`` and ``dynr_os``; on sm_107a each ``dynr`` / ``dynr_os`` record followed by its
+    deterministic route holds them; the handoff forms ``_ho`` on the handoff route), the atomic fn splits of the
+    architecture and size (:func:`_route_splits`: on sm_103a at 5120 and 7168 the ``"dep"`` split followed by its
+    ``_srs`` copy, at 5120 on both routes)
+    and the column slab's forms of the size (``dynr``, ``lpt``, ``dynr_os``, ``lpt_os``; on
+    sm_103a at 5120 ``dynr``, ``lpt_en_srs`` and ``dynr_os``, at 7168 ``dynr``, its copies and forms and ``dynr_os``;
+    on sm_107a each ``dynr`` / ``dynr_os`` record followed by its
     reduction form ``_red``; on sm_100a at 5120 ``dynr_os`` followed by its warp-3 arrival copy on ``bwd_finish``
-    alone: :func:`_slabs`).  Every record is routed, on exactly its architectures, but the
+    alone; each slot copy, ``_dl`` / ``_en``, right after the record it copies, B200's on ``bwd_finish`` alone:
+    :func:`_slabs`).  Every record is routed, on exactly its architectures, but the
     two-word programs of ``accumulation="fp32x2"``, which the two-word table (``ACC_WORDS_PROGRAMS``) names on exactly
     theirs."""
     assert set(nd.ROUTES) == set(det.ROUTES) == set(det.ARCHES)
@@ -1844,7 +2516,7 @@ def test_routes_are_the_deterministic_routes_but_bwd_finish() -> None:
             tokens = [_renamed(n) for n in det_route if _det_role(n) == "bwd_token"]
             assert tokens, (arch, key)
             slabs = _slabs(arch, hidden, key.rsplit("_h", 1)[0])
-            assert route == [*tokens, *_atomic_splits(arch, hidden), *slabs], (arch, key)
+            assert route == [*tokens, *_route_splits(arch, hidden), *slabs], (arch, key)
             assert {nd.MODULES[n]["hidden"] for n in route} == {hidden}, (arch, key)
             assert {_det_role(n) for n in det_route} == {
                 "fn_split_bwd",
@@ -1960,14 +2632,18 @@ def _possible_programs(arch: str, hidden: int) -> set[str]:
     time, on every board: the size's ``BWD_SLAB_ORDER`` and calibration entries (every SM count without a board cell)
     and, per SM count with a board cell of the size in ``BWD_SLAB_ORDER_OVERRIDES`` or ``BWD_SLAB_LPT_OVERRIDES``, the
     pair the board resolves (:func:`_order_cell`, :func:`_lpt_cell`; a board reads its two cells together, never one
-    board's order with another's calibration).  Per pair, on each stretch of token counts where both its order band
-    and its calibration band are constant, ``dynr`` (the screen may pick no geometry) and ``lpt`` where the
-    calibration is not ``None``, each with ``_os`` where the order is ``"slab"``; where the architecture's ``dfn``
-    form (``BWD_SLAB_DFN``) is ``"red"`` each ``dynr`` program also with ``_red`` (the fold stays possible: a call
-    under ``torch.use_deterministic_algorithms(True)`` runs it); where the board's arrival band on ``bwd_finish`` is
-    ``"w3"`` the warp-3 arrival program ``_late_cf_w3``, else where its draw band is ``"late"`` the late-draw program,
-    with ``_cf`` where its fold-at band is ``"cta_end"``, then ``_fs`` where its first-unit band is ``"static"``; each
-    fold program of ``dynr`` with ``_sd<ns>`` where its store-delay band names a delay."""
+    board's order with another's calibration).  Per pair, on each stretch of token counts where every band is
+    constant, the fold of ``dynr`` unless the band names a geometry (a calibration may pick none) and ``lpt`` where
+    the band is not ``None``, each with ``_os`` where the order is ``"slab"``, then ``_en`` where the board's
+    slot-store-hint band is ``"normal"`` and ``_dl`` where its slot-drop band is ``"discard"``; where the
+    architecture's ``dfn`` form (``BWD_SLAB_DFN``) is ``"red"`` each ``dynr`` program also with ``_red`` (the fold
+    stays possible: a call under ``torch.use_deterministic_algorithms(True)`` runs it); where the board's arrival band
+    on ``bwd_finish`` is ``"w3"`` the warp-3 arrival program ``_late_cf_w3``, else where its draw band is ``"late"``
+    the late-draw program, with ``_cf`` where its fold-at band is ``"cta_end"``, then ``_fs`` where its first-unit
+    band is ``"static"``; else the fold ``dynr`` with ``_dxw`` where its dX-store band is ``"w3"``, then ``_xrb_xfb``
+    where its X-stage band is ``"box"``, then ``_ues`` where its unit-end band is ``"stg_first"``; a grid fold (no
+    ``_cf``), ``lpt`` too, with ``_srs`` where its reset band is ``"split"``; each fold program of ``dynr`` with
+    ``_sd<ns>`` where its store-delay band names a delay."""
     boards = {None} | {
         sm
         for cells in (
@@ -1977,6 +2653,12 @@ def _possible_programs(arch: str, hidden: int) -> set[str]:
             nd.BWD_SLAB_FOLD_AT_OVERRIDES,
             nd.BWD_SLAB_ARRIVAL_OVERRIDES,
             nd.BWD_SLAB_FIRST_UNIT_OVERRIDES,
+            nd.BWD_SLAB_DX_STORE_OVERRIDES,
+            nd.BWD_SLAB_X_STAGE_OVERRIDES,
+            nd.BWD_SLAB_UNIT_END_OVERRIDES,
+            nd.BWD_SLAB_RESET_OVERRIDES,
+            nd.BWD_SLAB_SLOT_L2_OVERRIDES,
+            nd.BWD_SLAB_SLOT_DROP_OVERRIDES,
             nd.BWD_SLAB_STORE_DELAY_OVERRIDES,
         )
         for a, sm, h in cells
@@ -1988,24 +2670,39 @@ def _possible_programs(arch: str, hidden: int) -> set[str]:
         draw, fold = _draw_cell(arch, sm, hidden), _fold_at_cell(arch, sm, hidden)
         arrival = _arrival_cell(arch, sm, hidden)
         first, store = _first_unit_cell(arch, sm, hidden), _store_delay_cell(arch, sm, hidden)
+        dx_store, x_stage = _dx_store_cell(arch, sm, hidden), _x_stage_cell(arch, sm, hidden)
+        unit_end, reset = _unit_end_cell(arch, sm, hidden), _reset_cell(arch, sm, hidden)
+        slot_l2, slot_drop = _slot_l2_cell(arch, sm, hidden), _slot_drop_cell(arch, sm, hidden)
         bands = entry if entry is not None and isinstance(entry[0], tuple) else ()
-        edges = sorted(
-            {t for t, _ in (*order, *bands, *draw, *fold, *arrival, *first, *store) if t is not None}
-        )
+        cells = (
+            *order, *bands, *draw, *fold, *arrival, *first, *dx_store, *x_stage, *unit_end, *reset, *slot_l2,
+            *slot_drop, *store,
+        )  # fmt: skip
+        edges = sorted({t for t, _ in cells if t is not None})
         for T in (1, *(t + 1 for t in edges)):
             suffix = "_os" if _band_at(T, order) == "slab" else ""
+            suffix += "_en" if _band_at(T, slot_l2) == "normal" else ""
+            suffix += "_dl" if _band_at(T, slot_drop) == "discard" else ""
             delay = _band_at(T, store)
             sd = "" if delay is None else f"_sd{delay}"
-            programs.add("dynr" + suffix + sd)
-            programs.add("dynr" + suffix + _dfn_suffix(arch, "dynr"))
+            srs = "_srs" if _band_at(T, reset) == "split" else ""
+            calibration = _calibration_at(entry, T)
+            programs.add("dynr" + suffix.removesuffix("_dl").removesuffix("_en") + _dfn_suffix(arch, "dynr"))
+            if calibration is not None:
+                programs.add("lpt" + suffix + srs)
+            if calibration is not None and len(calibration) == 4:
+                continue
             if _band_at(T, arrival) == "w3":
                 programs.add("dynr" + suffix + "_late_cf_w3" + sd)
             elif _band_at(T, draw) == "late":
                 cf = "_cf" if _band_at(T, fold) == "cta_end" else ""
                 fs = "_fs" if cf and _band_at(T, first) == "static" else ""
-                programs.add("dynr" + suffix + "_late" + cf + fs + sd)
-            if _calibration_at(entry, T) is not None:
-                programs.add("lpt" + suffix)
+                programs.add("dynr" + suffix + "_late" + cf + fs + ("" if cf else srs) + sd)
+            else:
+                dxw = "_dxw" if _band_at(T, dx_store) == "w3" else ""
+                dxw += "_xrb_xfb" if dxw and _band_at(T, x_stage) == "box" else ""
+                dxw += "_ues" if dxw and _band_at(T, unit_end) == "stg_first" else ""
+                programs.add("dynr" + suffix + dxw + srs + sd)
     return programs
 
 
@@ -2018,10 +2715,14 @@ def test_slab_tables_route_every_program_they_name() -> None:
     route is one they can name: ``dynr_os`` (and ``dynr_os_red``) needs a ``"slab"`` band of the size, ``lpt_os`` a
     calibration band other than ``None`` that overlaps one on the same board; every reduction form on the route is
     one they can name too (``_red``: the architecture's ``dfn`` form is ``"red"``), and so is every two-size,
-    late-draw, after-loop, warp-3 arrival, static-first-unit or named-delay (``_sd<ns>``) record, except that a
+    late-draw, after-loop, warp-3 arrival, static-first-unit, warp-3 dX-store (``_dxw``, with or without the per-box X
+    stage ``_xrb_xfb``, the unit end ``_ues`` and the count reset ``_srs``), EVICT_NORMAL (``_en``), slot-drop
+    (``_dl``), count-reset (``_srs``) or named-delay (``_sd<ns>``)
+    record, except that a
     late-draw ``dynr_late`` whose after-loop copy they name stays
     routed as the record that copy is made from (on B200 every chunk-order ``"late"`` band at 4096 and every one at
-    7168 is a ``"cta_end"`` band, so its board selects the copy alone).  A size an architecture does not
+    7168 is a ``"cta_end"`` band, so its board selects the copy alone), and a program of :data:`KEPT_PROGRAMS` stays
+    routed beside the form that took it over.  A size an architecture does not
     route has ``"chunk"`` bands alone (a ``"slab"`` band would name a slab-fastest program that has no record there)."""
     for hidden, by_arch in nd.BWD_SLAB_ORDER.items():
         for arch, bands in by_arch.items():
@@ -2051,14 +2752,17 @@ def test_slab_tables_route_every_program_they_name() -> None:
                 if (
                     program.removesuffix("_red").endswith("_os")
                     or program.startswith("lpt")
-                    or program.endswith(("_red", "_late", "_cf", "_w3", "_fs"))
+                    or program.endswith(("_red", "_late", "_cf", "_w3", "_fs", "_srs"))
+                    or "_dxw" in program
+                    or "_en_" in program
+                    or "_dl_" in program
                     or re.search(r"_sd\d+$", program)
                 ):
-                    assert program in possible or f"{program}_cf" in possible, (
-                        what,
-                        name,
-                        sorted(possible),
-                    )
+                    assert (
+                        program in possible
+                        or f"{program}_cf" in possible
+                        or KEPT_PROGRAMS.get(program) in possible
+                    ), (what, name, sorted(possible))
                     checked += 1
     assert checked
 
@@ -2083,6 +2787,57 @@ def test_selection_refuses_a_column_slab_the_route_lacks(monkeypatch) -> None:
                 nd.selected_modules(arch, hidden, kind, rows=T, sm_count=sm)
                 == before[kind]
             ), kind
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("deterministic_algorithms", (False, True))
+def test_selection_pairs_the_count_reset(monkeypatch, deterministic_algorithms: bool) -> None:
+    """The column slab that counts its units on arrival-count word 127 (``_srs``) runs only with the fn split that
+    stores 0 there (``_srs``), and that fn split only with it, in both directions: on GB300 (sm_103a with 152 SMs),
+    with and without ``deterministic_algorithms``, the ``bwd_finish`` selection at 7168 holds ``dep_srs`` with
+    ``dynr_en_late_srs`` at 257, 320 and 576 tokens and with ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` at 448, and ``dep``
+    with ``dynr_dl_dxw_sd0`` at 577 and 640 and with the column slab of :func:`_program_at` (no ``_srs``) at 256; at
+    5120 the ``bwd_finish`` and ``bwd_finish_handoff`` selections hold ``dep_srs`` with ``lpt_en_srs`` at 449, 512,
+    513 and 576 tokens and ``dep`` with the column slab of :func:`_program_at` (no ``_srs``) at 448 and 577; a fn
+    split rule that names the plain ``"dep"`` at a paired token count or
+    ``"dep_srs"`` at a plain one makes the selection a ``ValueError``, never a column slab without its reset or a
+    reset without its column slab."""
+    arch, sm = "sm_103a", 152
+    cases = (
+        (7168, "bwd_finish", (257, 320, 384), _slab_en_late_srs(7168)),
+        (7168, "bwd_finish", (448,), _slab_en_dxw_xrb_xfb_ues_srs_sd0(7168)),
+        (7168, "bwd_finish", (256,), None),
+        (7168, "bwd_finish", (576, 577, 640), _slab_dl_dxw_sd0(7168)),
+        (5120, "bwd_finish", (449, 512, 513, 576), _lpt_en_srs(5120)),
+        (5120, "bwd_finish", (448, 577), None),
+        (5120, "bwd_finish_handoff", (449, 576), _lpt_en_srs(5120)),
+        (5120, "bwd_finish_handoff", (448, 577), None),
+    )
+
+    def select(hidden: int, kind: str, T: int) -> tuple:
+        return nd.selected_modules(
+            arch, hidden, kind, rows=T, sm_count=sm, deterministic_algorithms=deterministic_algorithms
+        )
+
+    selected = {}
+    for hidden, kind, token_counts, slab in cases:
+        for T in token_counts:
+            names = select(hidden, kind, T)
+            want = _record_of(_program_at(T, sm, arch, hidden, deterministic_algorithms, kind), hidden)
+            assert want == (slab or want), (hidden, kind, T, want)
+            paired = "_srs" in want
+            assert paired == (_reset_want((arch, sm, hidden), T) == "split"), (hidden, kind, T, want)
+            split = _srs_split(arch, hidden) if paired else _atomic_split(arch, hidden)
+            assert names[-2:] == (split, want), (hidden, kind, T, names)
+            selected[hidden, kind, T] = (names, paired)
+    rule = nd.fn_split_bwd_program
+    for (hidden, kind, T), (names, paired) in selected.items():
+        wrong = "dep" if paired else "dep_srs"
+        monkeypatch.setattr(nd, "fn_split_bwd_program", lambda *_args, _wrong=wrong, **_kw: _wrong)
+        with pytest.raises(ValueError, match="slab_cnt word 127"):
+            select(hidden, kind, T)
+        monkeypatch.setattr(nd, "fn_split_bwd_program", rule)
+        assert select(hidden, kind, T) == names, (hidden, kind, T)
 
 
 @pytest.mark.cpu_only
@@ -2117,7 +2872,7 @@ def test_pdl_follows_the_deterministic_edges(arch: str, sm: int) -> None:
     slabs = {
         hidden: (
             _slabs(arch, hidden),
-            _atomic_splits(arch, hidden),
+            _route_splits(arch, hidden),
             [
                 n
                 for n in det.route_modules(arch, hidden, "bwd_finish")
@@ -2762,6 +3517,10 @@ _OWN_RULES = (
     "BWD_SLAB_ARRIVAL_OVERRIDES",
     "BWD_SLAB_ARRIVAL_KINDS",
     "BWD_SLAB_FIRST_UNIT_OVERRIDES",
+    "BWD_SLAB_DX_STORE_OVERRIDES",
+    "BWD_SLAB_X_STAGE_OVERRIDES",
+    "BWD_SLAB_UNIT_END_OVERRIDES",
+    "BWD_SLAB_RESET_OVERRIDES",
     "BWD_SLAB_STORE_DELAY_OVERRIDES",
     "FN_SPLIT_CHAIN_OVERRIDES",
     "lpt_chunks",
@@ -2770,6 +3529,10 @@ _OWN_RULES = (
     "bwd_slab_fold_at",
     "bwd_slab_arrival",
     "bwd_slab_first_unit",
+    "bwd_slab_dx_store",
+    "bwd_slab_x_stage",
+    "bwd_slab_unit_end",
+    "bwd_slab_reset",
     "bwd_slab_store_delay",
     "bwd_slab_atomic_program",
     "fn_split_bwd_program",
@@ -2849,7 +3612,7 @@ def test_host_rules_are_copies_of_the_deterministic_ones(arch: str, sm: int) -> 
         assert row == expected, T
         if T == 0:
             continue
-        assert nd.host_plan(T, sm, arch) == _fold_plan(det.host_plan(T, sm, arch)), T
+        assert nd.host_plan(T, sm, arch) == _board_plan(T, sm, arch), T
         for rule in (
             "fwd_map_program",
             "fwd_coef_program",
@@ -2871,8 +3634,11 @@ def test_host_rules_are_copies_of_the_deterministic_ones(arch: str, sm: int) -> 
 def test_host_rules_at_the_new_hidden_sizes(arch: str, sm: int) -> None:
     """At hidden 5120 and 7168 on every board (the rules are functions of the size's tables; sm_107a routes neither
     size): a rules row is the deterministic row without its column-slab and reduction program columns, with this
-    package's backward workspace bytes, on every token count of record; the host plan and every copied rule give the
-    deterministic outputs (the host plan with the column slab's :data:`FOLD_KEYS`: :func:`_fold_plan`); the per-size
+    package's backward workspace bytes and the column slab's chunks of the board (``P``, ``k7_units``, ``k7_grid``,
+    ``rows_per_chunk``: :func:`_chunks_at`, the deterministic chunks but in a band of :data:`PARTS_CELLS`), on every
+    token count of record and at the edges of :data:`PARTS_EDGES`; the host plan and every copied rule give the
+    deterministic outputs (the host plan with the column slab's :data:`FOLD_KEYS` and those chunks:
+    :func:`_board_plan`); the per-size
     tables are read through ``_tab`` (a size it does not spell is a ``KeyError``, never the H 4096 value; the column
     slab's ``BWD_SLAB_LPT`` / ``BWD_SLAB_LPT_HIDDEN`` / ``BWD_SLAB_ORDER`` and its board cells
     ``BWD_SLAB_ORDER_OVERRIDES`` / ``BWD_SLAB_LPT_OVERRIDES`` are no per-size tables of ``_tab``).
@@ -2891,7 +3657,7 @@ def test_host_rules_at_the_new_hidden_sizes(arch: str, sm: int) -> None:
         assert nd.fwd_finish_program(arch, hidden) == det.fwd_finish_program(
             arch, hidden
         )
-        for T in det.RULES_T_VALUES:
+        for T in (*det.RULES_T_VALUES, *PARTS_EDGES.get((arch, sm, hidden), ())):
             what = (hidden, T)
             row = nd.rules_row(T, sm, arch, hidden)
             reference = det.rules_row(T, sm, arch, hidden)
@@ -2899,12 +3665,16 @@ def test_host_rules_at_the_new_hidden_sizes(arch: str, sm: int) -> None:
             expected["bwd_workspace_bytes"] = nd.workspace_bytes(
                 "bwd", T, sm, arch, hidden
             )
+            if T:
+                chunks = _chunks_at(T, sm, arch, hidden)
+                expected.update(zip(("P", "k7_units", "k7_grid", "rows_per_chunk"), chunks, strict=True))
+                assert (chunks == det.k7_chunks(T, sm, hidden=hidden)) == (
+                    _parts_want((arch, sm, hidden), T) is None
+                ), what
             assert row == expected, what
             if T == 0:
                 continue
-            assert nd.host_plan(T, sm, arch, hidden) == _fold_plan(
-                det.host_plan(T, sm, arch, hidden)
-            ), what
+            assert nd.host_plan(T, sm, arch, hidden) == _board_plan(T, sm, arch, hidden), what
             for rule in (
                 "fwd_map_program",
                 "fwd_coef_program",
@@ -3067,17 +3837,25 @@ def test_two_size_rule(arch: str, sm: int, hidden: int, calibration: str) -> Non
     the size's table of record (``BWD_SLAB_LPT`` at 4096, ``BWD_SLAB_LPT_HIDDEN`` at 5120 and 7168; the board's cell
     of ``BWD_SLAB_LPT_OVERRIDES`` where it has one: :func:`_lpt_cell`) and under the kernel test's screen
     ``(1.0, 0.99)`` where the architecture has the size's ``lpt`` record (with the size's unit order set to
-    ``"chunk"`` at every token count and no board cell of the order, the two-size schedule or the arrival: no
-    two-size record of the slab order ships):
-    ``None`` never fires and a band's geometry is that geometry; ``bwd_slab_atomic_program`` is ``lpt`` exactly where
+    ``"chunk"`` at every token count and no board cell of the order, the two-size schedule, the arrival, the
+    slot-store hint or the slot drop: no two-size record of the slab order, the EVICT_NORMAL form without the count
+    reset or the slot drop ships):
+    ``None`` never fires and a band's geometry is that geometry (also at the edges of the board's two-size cell:
+    :data:`LPT_CELL_EDGES`); ``bwd_slab_atomic_program`` is ``lpt`` exactly where
     ``lpt_chunks`` gives a geometry, else ``dynr``, with ``_os``
     where the board's unit-order band (:func:`_order_cell`: the size's ``BWD_SLAB_ORDER``, or the board's cell) is
-    ``"slab"`` (``dynr`` with ``_red`` on an architecture whose ``dfn`` form is ``"red"``: :func:`_dfn_suffix`, and
+    ``"slab"`` (``dynr`` with ``_red`` on an architecture whose ``dfn`` form is ``"red"``: :func:`_dfn_suffix`, else
+    ``_en`` in a ``"normal"`` band of the board's slot-store-hint cell: :func:`_slot_l2_cell`, then ``_dl`` in a
+    ``"discard"`` band of its slot-drop cell: :func:`_slot_drop_cell`; and
     the fold ``dynr`` / ``dynr_os`` with ``_late_cf_w3`` in a ``"w3"`` band of the board's arrival cell:
     :func:`_arrival_cell`, else ``_late`` in a ``"late"`` band of its draw cell: :func:`_draw_cell`, then ``_cf`` in a
     ``"cta_end"`` band of its fold-at cell: :func:`_fold_at_cell`, then ``_fs`` in a ``"static"`` band of its
-    first-unit cell: :func:`_first_unit_cell`; a ``dynr`` fold last with ``_sd<ns>`` in a band of a delay of its
-    store-delay cell: :func:`_store_delay_cell`),
+    first-unit cell: :func:`_first_unit_cell`; the fold ``dynr`` with ``_dxw`` in a ``"w3"`` band of its dX-store
+    cell: :func:`_dx_store_cell`, then ``_xrb_xfb`` in a ``"box"`` band of its X-stage cell: :func:`_x_stage_cell`, then
+    ``_ues`` in a ``"stg_first"`` band of its unit-end cell: :func:`_unit_end_cell`; a grid fold (``lpt`` too) with
+    ``_srs`` in a ``"split"`` band of its reset cell: :func:`_reset_cell`; a
+    ``dynr`` fold last with ``_sd<ns>`` in a band of a delay of its store-delay cell:
+    :func:`_store_delay_cell`),
     and the selection holds that one column-slab record of the size; ``slab_plan`` is the geometry, else
     the one-size chunks of ``host_plan``.  A geometry is 64-token multiples, ``1 <= p_big <= P <= 32``, big chunks
     within six tiles under the one-size chunks, covering the tokens: two sizes (the big chunks leave tokens, a smaller
@@ -3094,9 +3872,11 @@ def test_two_size_rule(arch: str, sm: int, hidden: int, calibration: str) -> Non
             patch.setattr(nd, "BWD_SLAB_ORDER_OVERRIDES", {})
             patch.setattr(nd, "BWD_SLAB_LPT_OVERRIDES", {})
             patch.setattr(nd, "BWD_SLAB_ARRIVAL_OVERRIDES", {})
+            patch.setattr(nd, "BWD_SLAB_SLOT_L2_OVERRIDES", {})
+            patch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
         _clear_plans()
         try:
-            for T in sorted(set(T_VALUES) | set(LPT_SWEEP)):
+            for T in sorted(set(T_VALUES) | set(LPT_SWEEP) | set(LPT_CELL_EDGES.get((arch, sm, hidden), ()))):
                 counted += 1
                 what = (arch, sm, hidden, calibration, T)
                 geometry = nd.lpt_chunks(T, sm, arch, hidden=hidden)
@@ -3109,14 +3889,24 @@ def test_two_size_rule(arch: str, sm: int, hidden: int, calibration: str) -> Non
                 program = nd.bwd_slab_atomic_program(T, sm, arch, hidden)
                 base = "lpt" if geometry else "dynr"
                 red = _dfn_suffix(arch, base)
+                en = not red and _band_at(T, _slot_l2_cell(arch, sm, hidden)) == "normal"
+                dl = not red and _band_at(T, _slot_drop_cell(arch, sm, hidden)) == "discard"
                 w3 = base == "dynr" and not red and _band_at(T, _arrival_cell(arch, sm, hidden)) == "w3"
                 late = base == "dynr" and not red and (w3 or _band_at(T, _draw_cell(arch, sm, hidden)) == "late")
                 cf = late and (w3 or _band_at(T, _fold_at_cell(arch, sm, hidden)) == "cta_end")
                 fs = cf and not w3 and _band_at(T, _first_unit_cell(arch, sm, hidden)) == "static"
+                dxw = base == "dynr" and not red and not late and _band_at(T, _dx_store_cell(arch, sm, hidden)) == "w3"
+                xbox = dxw and _band_at(T, _x_stage_cell(arch, sm, hidden)) == "box"
+                ues = dxw and _band_at(T, _unit_end_cell(arch, sm, hidden)) == "stg_first"
+                srs = not red and not cf and _band_at(T, _reset_cell(arch, sm, hidden)) == "split"
                 delay = _band_at(T, _store_delay_cell(arch, sm, hidden)) if base == "dynr" and not red else None
-                assert program == base + ("_os" if order == "slab" else "") + red + (
+                assert program == base + ("_os" if order == "slab" else "") + red + ("_en" if en else "") + (
+                    "_dl" if dl else ""
+                ) + (
                     "_late" if late else ""
                 ) + ("_cf" if cf else "") + ("_w3" if w3 else "") + ("_fs" if fs else "") + (
+                    "_dxw" if dxw else ""
+                ) + ("_xrb_xfb" if xbox else "") + ("_ues" if ues else "") + ("_srs" if srs else "") + (
                     "" if delay is None else f"_sd{delay}"
                 ), what
                 names = nd.selected_modules(
@@ -3180,8 +3970,17 @@ def test_two_size_rule_fires_where_calibrated(arch: str, sm: int, fires: dict) -
     from 2048; ``_late_cf_w3`` after the fold exactly in a ``"w3"`` band of the board's arrival cell
     (:func:`_arrival_cell`), else ``_late`` exactly in a ``"late"`` band of its draw cell (:func:`_draw_cell`), then
     ``_cf`` exactly in a ``"cta_end"`` band of its fold-at cell (:func:`_fold_at_cell`), then ``_fs`` exactly in a
-    ``"static"`` band of its first-unit cell (:func:`_first_unit_cell`: on B200 ``dynr_late_cf_fs`` at 1024 and 1536),
-    and a ``dynr`` fold last with ``_sd<ns>`` exactly in a band of a delay of its store-delay cell
+    ``"static"`` band of its first-unit cell (:func:`_first_unit_cell`: on B200 ``dynr_late_cf_fs`` at 1024 and
+    ``dynr_en_late_cf_fs`` at 1536), ``_en`` after the base exactly in a ``"normal"`` band of its slot-store-hint cell
+    (:func:`_slot_l2_cell`)
+    and ``_dl`` after it exactly in a ``"discard"`` band of its slot-drop cell (:func:`_slot_drop_cell`: on B200
+    ``dynr_os_dl`` at 4096), the fold ``dynr`` with ``_dxw`` exactly in a ``"w3"`` band of its dX-store cell
+    (:func:`_dx_store_cell`; none at
+    hidden 4096), then ``_xrb_xfb`` exactly in a ``"box"`` band of its X-stage cell (:func:`_x_stage_cell`; none at
+    hidden 4096), then ``_ues`` exactly in a ``"stg_first"`` band of its unit-end cell (:func:`_unit_end_cell`; none
+    at hidden 4096), a grid fold with ``_srs`` exactly in a ``"split"`` band of its reset cell (:func:`_reset_cell`;
+    none at
+    hidden 4096), and a ``dynr`` fold last with ``_sd<ns>`` exactly in a band of a delay of its store-delay cell
     (:func:`_store_delay_cell`; none at hidden 4096)."""
     _clear_plans()
     try:
@@ -3217,16 +4016,32 @@ def test_two_size_rule_fires_where_calibrated(arch: str, sm: int, fires: dict) -
         sd = "" if delay is None else f"_sd{delay}"
         assert (re.search(r"_sd\d+$", program) or [""])[0] == sd, (T, program)
         program = program.removesuffix(sd) if sd else program
+        dxw = not late and not red and not program.startswith("lpt") and _band_at(T, _dx_store_cell(arch, sm)) == "w3"
+        xbox = dxw and _band_at(T, _x_stage_cell(arch, sm)) == "box"
+        ues = dxw and _band_at(T, _unit_end_cell(arch, sm)) == "stg_first"
+        srs = not cf and not red and not program.startswith("lpt") and _band_at(T, _reset_cell(arch, sm)) == "split"
+        assert program.endswith("_srs") == srs, (T, program)
+        program = program.removesuffix("_srs")
+        assert program.endswith("_ues") == ues, (T, program)
+        program = program.removesuffix("_ues")
+        assert program.endswith("_xrb_xfb") == xbox, (T, program)
+        program = program.removesuffix("_xrb_xfb")
+        assert program.endswith("_dxw") == dxw, (T, program)
+        program = program.removesuffix("_dxw")
         assert program.endswith("_fs") == fs, (T, program)
         program = program.removesuffix("_fs")
         assert program.endswith("_w3") == w3, (T, program)
         program = program.removesuffix("_w3")
         assert program.removesuffix("_cf").endswith("_late") == late, (T, program)
         assert program.endswith("_cf") == cf, (T, program)
-        assert (
-            program.removesuffix("_cf").removesuffix("_red").removesuffix("_late").endswith("_os")
-            == slab_order
-        ), (T, program)
+        program = program.removesuffix("_cf").removesuffix("_late")
+        dl = not red and _band_at(T, _slot_drop_cell(arch, sm)) == "discard"
+        en = not red and _band_at(T, _slot_l2_cell(arch, sm)) == "normal"
+        assert program.endswith("_dl") == dl, (T, program)
+        program = program.removesuffix("_dl")
+        assert program.endswith("_en") == en, (T, program)
+        program = program.removesuffix("_en")
+        assert program.removesuffix("_red").endswith("_os") == slab_order, (T, program)
     if (arch, sm) == ("sm_107a", 212):
         assert {T: programs[T] for T in (1024, 1536, 2048)} == {
             1024: "dynr_red",
@@ -3236,7 +4051,7 @@ def test_two_size_rule_fires_where_calibrated(arch: str, sm: int, fires: dict) -
     if (arch, sm) == ("sm_100a", 148):
         assert {T: programs[T] for T in (1024, 1536)} == {
             1024: "dynr_late_cf_fs",
-            1536: "dynr_late_cf_fs",
+            1536: "dynr_en_late_cf_fs",
         }, programs
 
 
@@ -3251,6 +4066,7 @@ def test_two_size_rule_under_the_former_calibrations(
     monkeypatch.setitem(nd.BWD_SLAB_LPT, arch, calibration)
     monkeypatch.setattr(nd, "BWD_SLAB_LPT_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_ORDER_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
     _clear_plans()
     try:
         for T, geometry in fires.items():
@@ -3291,8 +4107,9 @@ def test_two_size_rule_fires_where_calibrated_at_the_new_hidden_sizes(
     )
     for T, program in programs.items():
         slab_order = _band_at(T, _order_cell(arch, sm, hidden)) == "slab"
-        program = re.sub(r"_sd\d+$", "", program)
-        assert program.removesuffix("_red").endswith("_os") == slab_order, (T, program)
+        # the unit order's "_os" right after the base, before every other part (_red, _en, _dl, _late, ...)
+        order = re.match(r"^(dynr|lpt)(_os)?(?:_|$)", program)
+        assert order is not None and bool(order[2]) == slab_order, (T, program)
     assert fires == {
         T: _lpt_cell_want((arch, sm, hidden), T)
         for T in LPT_HIDDEN_T
@@ -3381,7 +4198,8 @@ def test_two_size_makespan_runs_are_the_unit_by_unit_schedule() -> None:
 @pytest.mark.parametrize("hidden", HIDDEN_SIZES, ids=lambda h: f"H{h}")
 def test_forced_geometry_is_read_at_call_time(monkeypatch, hidden: int) -> None:
     """``lpt_chunks`` is a module global read at call time, at every hidden size (on B200, the size's order set to
-    ``"chunk"`` for every token count): a replacement that forces a geometry at one token count moves ``slab_plan``
+    ``"chunk"`` for every token count and the board's slot-store-hint and slot-drop cells emptied): a replacement
+    that forces a geometry at one token count moves ``slab_plan``
     and ``bwd_slab_atomic_program`` (``lpt``) there; where the architecture ships no two-size record of the size (B200
     at 4096 and 5120) the ``bwd_finish`` selection refuses the call (a ``ValueError``, never a backward without the
     column slab), and where it ships one (B200 at 7168: ``lpt__h7168``, :data:`LPT_CELL`) the selection holds that
@@ -3394,6 +4212,9 @@ def test_forced_geometry_is_read_at_call_time(monkeypatch, hidden: int) -> None:
     monkeypatch.setattr(nd, "sm_count", lambda _index: sm)
     monkeypatch.setattr(nd, "device_arch", lambda _index: arch)
     monkeypatch.setitem(nd.BWD_SLAB_ORDER[hidden], arch, ((None, "chunk"),))
+    # the board's slot copies (_en / _dl) are cut for its unit order of record: their cells emptied
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_L2_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
     rule, forced, seen = nd.lpt_chunks, {}, []
 
     def forcing(t, s, a, hidden=HIDDEN):
@@ -3483,8 +4304,8 @@ def test_workspace_envelope_never_runs_the_screen(monkeypatch) -> None:
 
 
 # (arch, sm, hidden): the boards and sizes other than 4096 whose size's table holds no calibration of the
-# architecture (none of these sizes is calibrated yet); the board of a two-size cell (B200 at 7168) runs that cell's
-# geometry in its geometry band.
+# architecture (none of these sizes is calibrated yet); the board of a two-size cell (B200 at 7168, GB300 at 5120)
+# runs that cell's geometry in its geometry bands.
 _ONE_SIZE_CASES = [
     pytest.param(arch, sm, hidden, id=f"{arch}-{sm}-H{hidden}")
     for arch, sm in det.RULES_BOARDS
@@ -3501,19 +4322,31 @@ def test_column_slab_rule_without_a_calibration_of_the_size(
     """At hidden 5120 and 7168 the size's table is ``None`` on every architecture and the column slab runs its
     one-size ``dynr`` record (``dynr_os`` where the board's unit-order band, the size's ``BWD_SLAB_ORDER`` or the
     board's cell: :func:`_order_cell`, is ``"slab"``) at every token count but those of a geometry band of the board's
-    two-size cell (B200 at 7168, 4033 to 4096 tokens: :data:`LPT_CELL_SPANS`), where it runs ``lpt`` over the band's
+    two-size cell (B200 at 7168, 4033 to 4096 tokens, and GB300 at 5120, 449 to 576 tokens: :data:`LPT_CELL_SPANS`),
+    where it runs ``lpt`` over the band's
     geometry.  With ``_lpt_plan`` replaced by a function that raises (the rule never runs the screen there), at the
     token counts of record, of ``LPT_SWEEP``, of ``LPT_HIDDEN_T`` and of the two-size cell's edges: ``lpt_chunks`` is
     ``None`` (the band's geometry inside a geometry band) and ``bwd_slab_atomic_program`` ``dynr`` / ``dynr_os``
-    (with ``_red`` where the architecture's ``dfn`` form is ``"red"``, ``_late_cf_w3`` in a ``"w3"`` band of the
+    (with ``_red`` where the architecture's ``dfn`` form is ``"red"``, else ``_en`` in a ``"normal"`` band of the
+    board's slot-store-hint cell: :func:`_slot_l2_cell`, then ``_dl`` in a ``"discard"`` band of its slot-drop cell:
+    :func:`_slot_drop_cell`; ``_late_cf_w3`` in a ``"w3"`` band of the
     board's arrival cell: :func:`_arrival_cell`, else ``_late`` in a ``"late"`` band of its draw cell:
-    :func:`_draw_cell`, then ``_cf`` in a ``"cta_end"`` band of its fold-at cell: :func:`_fold_at_cell`, and a fold
-    last with ``_sd<ns>`` in a band of a delay of its store-delay cell: :func:`_store_delay_cell`; ``lpt`` in a
-    geometry band); ``slab_plan`` is the one-size chunks of ``k7_chunks`` at the size (``P`` and the rows per chunk of
-    the deterministic ``host_plan`` of the size: both backwards sum the partials of the same chunks), the band's
-    geometry inside a geometry band; where the architecture routes the size the ``bwd_finish`` selection holds that
-    record of the size.  The order of some of these token counts is the board's cell's, not the table's, on GB300 at
-    7168 (:data:`GB300_CELL`) alone."""
+    :func:`_draw_cell`, then ``_cf`` in a ``"cta_end"`` band of its fold-at cell: :func:`_fold_at_cell`, the fold
+    ``dynr`` with ``_dxw`` in a ``"w3"`` band of its dX-store cell: :func:`_dx_store_cell`, then ``_xrb_xfb`` in a
+    ``"box"`` band of its X-stage cell: :func:`_x_stage_cell`, then ``_ues`` in a ``"stg_first"`` band of its
+    unit-end cell: :func:`_unit_end_cell`, a grid fold (``lpt`` too) with ``_srs`` in a ``"split"`` band of its reset
+    cell: :func:`_reset_cell`, and a fold last with
+    ``_sd<ns>`` in a band of a delay of its store-delay cell: :func:`_store_delay_cell`; ``lpt`` in a geometry band),
+    also at the dX-store, X-stage, unit-end, reset, slot-store-hint, slot-drop and part-count cells' edges
+    (:data:`DX_STORE_EDGES`, :data:`X_STAGE_EDGES`, :data:`UNIT_END_EDGES`, :data:`RESET_EDGES`,
+    :data:`SLOT_L2_EDGES`, :data:`SLOT_DROP_EDGES`, :data:`PARTS_EDGES`, and 528); ``k7_chunks`` without the board is
+    the deterministic rule, and ``slab_plan`` is the one-size chunks of ``k7_chunks`` of the board at the size
+    (:func:`_chunks_at`: ``P`` and the rows per chunk of the deterministic ``host_plan`` of the size, so that both
+    backwards sum the partials of the same chunks, but in a band of the board's part-count cell, GB300 at 7168 from
+    513 to 544 tokens, where its five chunks replace the deterministic one), the band's geometry inside a geometry
+    band; where the architecture routes the size
+    the ``bwd_finish`` selection holds that record of the size.  The order of some of these token counts is the
+    board's cell's, not the table's, on GB300 at 7168 (:data:`GB300_CELL`) alone."""
 
     def screen(*_args, **_kwargs):
         raise AssertionError(
@@ -3523,7 +4356,12 @@ def test_column_slab_rule_without_a_calibration_of_the_size(
     assert _lpt_table(hidden)[arch] is None, (arch, hidden)
     monkeypatch.setattr(nd, "_lpt_plan", screen)
     checked = by_cell = in_band = 0
-    edges = LPT_CELL_EDGES.get((arch, sm, hidden), ())
+    key = (arch, sm, hidden)
+    edges = (
+        *LPT_CELL_EDGES.get(key, ()), *DX_STORE_EDGES.get(key, ()), *X_STAGE_EDGES.get(key, ()),
+        *UNIT_END_EDGES.get(key, ()), *RESET_EDGES.get(key, ()), *SLOT_L2_EDGES.get(key, ()),
+        *SLOT_DROP_EDGES.get(key, ()), *PARTS_EDGES.get(key, ()), 528,
+    )  # fmt: skip
     for T in sorted(set(T_VALUES) | set(LPT_SWEEP) | set(LPT_HIDDEN_T) | set(edges)):
         what = (arch, sm, hidden, T)
         geometry = _lpt_cell_want((arch, sm, hidden), T)
@@ -3534,21 +4372,29 @@ def test_column_slab_rule_without_a_calibration_of_the_size(
         by_cell += order != _band_at(T, nd.BWD_SLAB_ORDER[hidden][arch])
         base = "dynr" if geometry is None else "lpt"
         red = _dfn_suffix(arch, base)
+        en = not red and _band_at(T, _slot_l2_cell(arch, sm, hidden)) == "normal"
+        dl = not red and _band_at(T, _slot_drop_cell(arch, sm, hidden)) == "discard"
         w3 = base == "dynr" and not red and _band_at(T, _arrival_cell(arch, sm, hidden)) == "w3"
         late = base == "dynr" and not red and (w3 or _band_at(T, _draw_cell(arch, sm, hidden)) == "late")
         cf = late and (w3 or _band_at(T, _fold_at_cell(arch, sm, hidden)) == "cta_end")
+        dxw = base == "dynr" and not red and not late and _band_at(T, _dx_store_cell(arch, sm, hidden)) == "w3"
+        xbox = dxw and _band_at(T, _x_stage_cell(arch, sm, hidden)) == "box"
+        ues = dxw and _band_at(T, _unit_end_cell(arch, sm, hidden)) == "stg_first"
+        srs = not red and not cf and _band_at(T, _reset_cell(arch, sm, hidden)) == "split"
         delay = _band_at(T, _store_delay_cell(arch, sm, hidden)) if base == "dynr" and not red else None
         program = (
-            base + ("_os" if order == "slab" else "") + red + ("_late" if late else "") + ("_cf" if cf else "")
-            + ("_w3" if w3 else "") + ("" if delay is None else f"_sd{delay}")
+            base + ("_os" if order == "slab" else "") + red + ("_en" if en else "") + ("_dl" if dl else "")
+            + ("_late" if late else "") + ("_cf" if cf else "")
+            + ("_w3" if w3 else "") + ("_dxw" if dxw else "") + ("_xrb_xfb" if xbox else "")
+            + ("_ues" if ues else "") + ("_srs" if srs else "") + ("" if delay is None else f"_sd{delay}")
         )
         assert nd.bwd_slab_atomic_program(T, sm, arch, hidden) == program, what
         plan = det.host_plan(T, sm, arch, hidden)
-        parts, _units, _grid, rows_per_chunk = nd.k7_chunks(T, sm, hidden=hidden)
-        assert (parts, rows_per_chunk) == (
-            plan["parts"],
-            plan["rows_per_chunk"],
-        ), what
+        assert nd.k7_chunks(T, sm, hidden=hidden) == det.k7_chunks(T, sm, hidden=hidden), what
+        assert (plan["parts"], plan["rows_per_chunk"]) == det.k7_chunks(T, sm, hidden=hidden)[::3], what
+        parts, _units, _grid, rows_per_chunk = _chunks_at(T, sm, arch, hidden)
+        assert nd.k7_chunks(T, sm, hidden=hidden, arch=arch) == _chunks_at(T, sm, arch, hidden), what
+        assert (parts == plan["parts"]) == (_parts_want(key, T) is None), what
         assert nd.slab_plan(T, sm, arch, hidden) == dict(
             zip(
                 LPT_HOST_KEYS,
@@ -3563,7 +4409,7 @@ def test_column_slab_rule_without_a_calibration_of_the_size(
         checked += 1
     assert checked
     assert (by_cell > 0) == ((arch, sm, hidden) == GB300_CELL), by_cell
-    assert (in_band > 0) == ((arch, sm, hidden) == LPT_CELL), in_band
+    assert (in_band > 0) == ((arch, sm, hidden) in LPT_OVERRIDES), in_band
 
 
 def _valid_calibration(value) -> bool:
@@ -3646,7 +4492,8 @@ def test_slab_order_bands(arch: str, sm: int) -> None:
     bands ending in an unbounded one, each order ``"chunk"`` or ``"slab"``; ``bwd_slab_order`` is the band's order on
     both sides of every band edge, and another order or bands that leave a token count uncovered are a
     ``ValueError``.  The table is read at call time: with the bands ``((2049, "slab"), (None, "chunk"))`` at every
-    hidden size of the board's architecture, 2049 tokens select the ``_os`` copy of the form ``lpt_chunks`` picks
+    hidden size of the board's architecture (and the slot-store-hint and slot-drop cells, cut for the unit order of
+    record, emptied), 2049 tokens select the ``_os`` copy of the form ``lpt_chunks`` picks
     where the architecture has that record of the size (on sm_107a at 208 and 216 SMs too: its H 4096 route holds
     the ``_os`` records for the 212-SM board's cell; where an architecture has none the ``"slab"`` band is a
     ``ValueError`` of the selection, never a backward without the column slab) and 2050 tokens the form itself.  The
@@ -3673,6 +4520,9 @@ def test_slab_order_bands(arch: str, sm: int) -> None:
     cells = {h for a, s, h in nd.BWD_SLAB_ORDER_OVERRIDES if (a, s) == (arch, sm)}
     assert cells == ({GB300_CELL[2]} if (arch, sm) == GB300_CELL[:2] else set()), cells
     with pytest.MonkeyPatch.context() as patch:
+        # the slot copies (_en / _dl) are cut for the unit order of record: their cells emptied
+        patch.setattr(nd, "BWD_SLAB_SLOT_L2_OVERRIDES", {})
+        patch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
         _clear_plans()
         try:
             for hidden in _arch_sizes(arch):
@@ -3740,11 +4590,13 @@ def test_slab_overrides_of_record() -> None:
     SM count that is a positive int (never ``None``: the table itself is the cell of every SM count) and a hidden size
     the architecture routes (an int, never ``None``: a cell of every size would apply a 4096 calibration at 5120 and
     7168); an order cell is token-count bands of ``"chunk"`` / ``"slab"``, a calibration cell ``None``, one
-    ``(o_tiles, keep)`` or bands of such values or of a two-size geometry (one calibration cell is of record: B200's at
-    7168, :data:`LPT_CELL`, whose one band other than ``None`` names a geometry).  On each board with a cell, on both
+    ``(o_tiles, keep)`` or bands of such values or of a two-size geometry (two calibration cells are of record:
+    B200's at 7168, :data:`LPT_CELL`, whose one band other than ``None`` names a geometry, and GB300's at 5120,
+    :data:`LPT_CELL_5120`, whose two bands other than ``None`` name one each).  On each board with a cell, on both
     sides of every band edge of its
     two cells: every program they can name has its record on the ``bwd_finish`` route of the size (a ``"slab"`` band
-    the ``dynr_os`` record, and ``lpt`` / ``lpt_os`` where the calibration is not ``None``); ``bwd_slab_order`` and
+    the ``dynr_os`` record, and ``lpt`` / ``lpt_os`` where the calibration is not ``None``, with ``_en`` and ``_srs``
+    where the board's slot-store-hint and count-reset cells name ``"normal"`` and ``"split"``); ``bwd_slab_order`` and
     ``_lpt_calibration`` read the cells with the board's SM count and the tables without one.  On a board with an
     order cell, below the order cell's first ``"slab"`` band the calibration cell has no band of its own (its first
     bound at or above that band's lower edge) and reads the table's calibration: the bands start where the slab order
@@ -3790,8 +4642,10 @@ def test_slab_overrides_of_record() -> None:
                 table_entry, T
             ), what
             suffix = "_os" if _band_at(T, order) == "slab" else ""
+            forms = "_en" if _band_at(T, _slot_l2_cell(arch, sm, hidden)) == "normal" else ""
+            forms += "_srs" if _band_at(T, _reset_cell(arch, sm, hidden)) == "split" else ""
             programs = ["dynr" + suffix] + (
-                ["lpt" + suffix] if calibration is not None else []
+                ["lpt" + suffix + forms] if calibration is not None else []
             )
             for program in programs:
                 assert _record_of(program, hidden) in route, (what, program)
@@ -3954,9 +4808,11 @@ def test_draw_and_chain_cells_of_record() -> None:
 @pytest.mark.cpu_only
 def test_draw_cells_follow_the_unit_count() -> None:
     """Each draw cell of record holds the rule it was cut by: on every 64-token tile up to :data:`DRAW_SPAN` tokens,
-    at both ends of the tile, the board draws ``"late"`` exactly where ``k7_chunks`` at the board's SM count and
-    hidden size gives at most one unit per SM (one unit per CTA) and the tile is not one of the cell's
-    :data:`DRAW_DROPPED` tiles, and ``"ahead"`` everywhere else; the cell's last band names ``"ahead"``.  A change of
+    at both ends of the tile, the board draws ``"late"`` exactly where ``k7_chunks`` of the board (its SM count,
+    hidden size and architecture: the part count of its cell in :data:`PARTS_CELLS` where one is named) gives at
+    most one unit per SM (one unit per CTA) and the tile is not one of the cell's :data:`DRAW_DROPPED` tiles, and
+    ``"ahead"`` everywhere else (GB300 at 7168 draws ahead from 513 to 544 tokens, whose five chunks give 560 units,
+    and late at 576 tokens, one chunk of 112 units); the cell's last band names ``"ahead"``.  A change of
     ``k7_chunks`` or of a cell that moves the unit count under the bands fails here, not on a device."""
     assert set(nd.BWD_SLAB_DRAW_OVERRIDES) == set(DRAW_CELLS)
     for key, cell in nd.BWD_SLAB_DRAW_OVERRIDES.items():
@@ -3966,13 +4822,19 @@ def test_draw_cells_follow_the_unit_count() -> None:
         late = 0
         for tile in range(1, DRAW_SPAN // 64 + 1):
             for T in (64 * tile - 63, 64 * tile):
-                units = nd.k7_chunks(T, sm, hidden=hidden)[1]
+                units = nd.k7_chunks(T, sm, hidden=hidden, arch=arch)[1]
+                assert units == _chunks_at(T, sm, arch, hidden)[1], (key, T)
                 kept = any(lo <= T <= hi for lo, hi in dropped)
                 want = "late" if units <= sm and not kept else "ahead"
                 assert _band_at(T, cell) == want, (key, T, units)
                 assert nd.bwd_slab_draw(T, arch, hidden, sm_count=sm) == want, (key, T)
                 late += want == "late"
         assert late, key
+        # inside a tile: the edges of the board's part-count bands (GB300 at 7168: 512 / 513 and 544 / 545)
+        for T in PARTS_EDGES.get(key, ()):
+            units = _chunks_at(T, sm, arch, hidden)[1]
+            want = "late" if units <= sm and not any(lo <= T <= hi for lo, hi in dropped) else "ahead"
+            assert _band_at(T, cell) == want == nd.bwd_slab_draw(T, arch, hidden, sm_count=sm), (key, T, units)
 
 
 def _relay_want(key: tuple, T: int) -> str:
@@ -4030,7 +4892,8 @@ def test_late_and_relay_records_ship_where_the_cells_route_them() -> None:
     ``dynr_late`` / ``dynr_os_late`` record (the warp-3 arrival form of 5120, a late-draw build too, ships by its
     arrival cell: :func:`test_arrival_records_ship_where_the_cells_route_them`).  A fn split's ``"dep1"`` copy ships
     on exactly the architectures of its size's chain cells with a ``"dep1"`` band, and the ``bwd_finish`` routes of
-    each of them (and its pre-handoff route at 5120) hold it right after its ``"dep"`` split."""
+    each of them (and its pre-handoff route at 5120) hold it right after its ``"dep"`` split (after that split's
+    ``_srs`` copy where the pair is one of :data:`SPLIT_SRS`)."""
     for hidden in HIDDEN_SIZES:
         for name, want_order in (
             (_slab_late(hidden), "chunk"),
@@ -4066,7 +4929,9 @@ def test_late_and_relay_records_ship_where_the_cells_route_them() -> None:
             kinds.append("bwd_finish_handoff")
         for kind in kinds:
             route = list(nd.route_modules(arch, hidden, kind))
-            assert route[route.index(dep) + 1] == dep1, (arch, hidden, kind)
+            srs = _srs_split(arch, hidden)
+            after = [srs, dep1] if srs else [dep1]
+            assert route[route.index(dep) + 1 : route.index(dep) + 1 + len(after)] == after, (arch, hidden, kind)
 
 
 # The boards the draw / chain cells are checked against: the boards of record, GB200 (sm_100a with 152 SMs), B300
@@ -4081,10 +4946,11 @@ CELL_BOARDS = (*det.RULES_BOARDS, ("sm_100a", 152), ("sm_103a", 148), ("sm_107a"
 def test_relay_sweep(arch: str, sm: int | None) -> None:
     """On every board of :data:`CELL_BOARDS` and without an SM count, at every hidden size the architecture routes,
     ``fn_split_bwd_program`` names ``"dep1"`` exactly at the token counts of the board's chain cell that
-    :func:`_relay_want` gives ``"dep1"`` (:data:`RELAY_SPANS` without :data:`CHAIN_DROPPED`), and ``"dep"`` at every
-    other token count and on every board without a cell: every token count up to :data:`RELAY_SWEEP`, then both ends
-    of every 64-token tile up to :data:`DRAW_SPAN`.  Where the rule names ``"dep1"``, the ``bwd_finish`` route of the
-    size holds the ``"dep1"`` split."""
+    :func:`_relay_want` gives ``"dep1"`` (:data:`RELAY_SPANS` without :data:`CHAIN_DROPPED`), ``"dep_srs"`` at the
+    token counts of the board's :data:`SPLIT_PAIRS` spans (the column slab's count reset, in a ``"dep"`` band), and
+    ``"dep"`` at every other token count and on every board without a cell: every token count up to
+    :data:`RELAY_SWEEP`, then both ends of every 64-token tile up to :data:`DRAW_SPAN`.  Where the rule names
+    ``"dep1"`` (``"dep_srs"``), the ``bwd_finish`` route of the size holds the ``"dep1"`` (``"dep_srs"``) split."""
     tiles = range(RELAY_SWEEP // 64 + 1, DRAW_SPAN // 64 + 1)
     token_counts = (
         *range(1, RELAY_SWEEP + 1),
@@ -4092,15 +4958,22 @@ def test_relay_sweep(arch: str, sm: int | None) -> None:
     )
     for hidden in _arch_sizes(arch):
         key = (arch, sm, hidden)
-        relay = 0
+        relay = paired = 0
         for T in token_counts:
             want = _relay_want(key, T) if key in RELAY_SPANS else "dep"
+            if any(lo <= T <= hi for lo, hi in SPLIT_PAIRS.get(key, ())):
+                assert want == "dep", (key, T, want)
+                want = "dep_srs"
             assert nd.fn_split_bwd_program(T, sm, arch, hidden) == want, (key, T)
             relay += want == "dep1"
+            paired += want == "dep_srs"
         assert bool(relay) == (key in RELAY_SPANS), (key, relay)
+        assert bool(paired) == (key in SPLIT_PAIRS), (key, paired)
+        route = nd.route_modules(arch, hidden, "bwd_finish")
         if relay:
-            route = nd.route_modules(arch, hidden, "bwd_finish")
             assert _atomic_splits(arch, hidden)[1] in route, key
+        if paired:
+            assert _srs_split(arch, hidden) in route, key
 
 
 @pytest.mark.cpu_only
@@ -4109,18 +4982,31 @@ def test_relay_sweep(arch: str, sm: int | None) -> None:
 def test_draw_and_chain_cells_change_only_their_board(
     arch: str, sm: int, deterministic_algorithms: bool, monkeypatch
 ) -> None:
-    """The draw, fold-at, arrival, first-unit, store-delay, two-size and chain cells of record change the
-    ``bwd_finish`` selection of their own board alone: on every board of :data:`CELL_BOARDS`, at every hidden size the
-    architecture routes, at the token counts of record and on both sides of every band edge of the cells, with
-    ``torch.use_deterministic_algorithms(True)`` and without, the selection equals the one with the seven tables
+    """The draw, fold-at, arrival, first-unit, dX-store, X-stage, unit-end, reset, slot-store-hint, slot-drop,
+    store-delay, two-size and chain cells
+    of record change the ``bwd_finish`` selection of their own board alone: on every board of :data:`CELL_BOARDS`, at
+    every hidden size the architecture routes, at the token counts of record and on both sides of every band edge of
+    the cells, with ``torch.use_deterministic_algorithms(True)`` and without, the selection equals the one with the
+    thirteen tables
     emptied -- except on a cell's board in its bands: in a geometry band of a two-size cell the column slab is the
-    ``lpt`` record in place of the ``dynr`` record selected without the cells; in a ``"w3"`` band it is the warp-3
+    ``lpt`` record (``lpt_en_srs`` in a ``"split"`` and ``"normal"`` band) in place of the ``dynr`` record selected
+    without the cells; in a ``"w3"`` band it is the warp-3
     arrival copy of the ``dynr_os`` record selected without the cells; elsewhere in a ``"late"`` band it is the
-    late-draw copy of the record selected without the cells (``dynr`` / ``dynr_os`` of the size) and, in a
+    late-draw copy of the record selected without the cells (``dynr`` / ``dynr_os`` of the size; ``dynr_en_late_srs``
+    in a ``"split"`` and ``"normal"`` band) and, in a
     ``"cta_end"`` band too, the after-loop copy of the late-draw ``dynr_late``, and in a ``"static"`` band too its
-    static-first-unit copy; in a band of a delay of a store-delay cell the ``dynr`` / after-loop record so named is
-    its copy without the dX-store delay; in a ``"dep1"`` band the fn split is the ``"dep1"`` copy of the ``"dep"``
-    split, every other record the same."""
+    static-first-unit copy; in a ``"w3"`` band of a dX-store cell (each of 0 ns in the board's store-delay cell) the
+    ``dynr`` record is its warp-3 dX-store copy without the dX-store delay, in a ``"box"`` band of an X-stage cell
+    that copy's per-box X-stage copy, in a ``"discard"`` band of a slot-drop cell the slot-drop copy of either
+    (:func:`_dxw_want`), and in a ``"stg_first"`` band of a unit-end cell (a ``"split"`` band of a reset cell, a
+    ``"normal"`` band of a slot-store-hint cell) the EVICT_NORMAL form of the per-box copy's unit-end copy; each column
+    slab with ``_srs`` runs with the ``_srs`` copy of the ``"dep"`` fn split; elsewhere in a band of a delay
+    of a
+    store-delay cell the ``dynr`` / after-loop record so named is its copy without the dX-store delay; in a
+    ``"normal"`` band of the slot-store-hint cell of a board without a reset cell (B200) the after-loop and warp-3
+    arrival records are their EVICT_NORMAL forms; outside the ``"w3"`` bands a ``"discard"`` band names the slot-drop
+    copy of the ``dynr`` / ``dynr_os`` record; in a ``"dep1"`` band the fn split is the ``"dep1"`` copy of the
+    ``"dep"`` split, every other record the same."""
     edges = {
         t + side
         for cells in (
@@ -4128,6 +5014,12 @@ def test_draw_and_chain_cells_change_only_their_board(
             nd.BWD_SLAB_FOLD_AT_OVERRIDES,
             nd.BWD_SLAB_ARRIVAL_OVERRIDES,
             nd.BWD_SLAB_FIRST_UNIT_OVERRIDES,
+            nd.BWD_SLAB_DX_STORE_OVERRIDES,
+            nd.BWD_SLAB_X_STAGE_OVERRIDES,
+            nd.BWD_SLAB_UNIT_END_OVERRIDES,
+            nd.BWD_SLAB_RESET_OVERRIDES,
+            nd.BWD_SLAB_SLOT_L2_OVERRIDES,
+            nd.BWD_SLAB_SLOT_DROP_OVERRIDES,
             nd.BWD_SLAB_STORE_DELAY_OVERRIDES,
             nd.BWD_SLAB_LPT_OVERRIDES,
             nd.FN_SPLIT_CHAIN_OVERRIDES,
@@ -4158,6 +5050,12 @@ def test_draw_and_chain_cells_change_only_their_board(
     monkeypatch.setattr(nd, "BWD_SLAB_FOLD_AT_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_ARRIVAL_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_FIRST_UNIT_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_DX_STORE_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_X_STAGE_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_UNIT_END_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_RESET_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_L2_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_STORE_DELAY_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_LPT_OVERRIDES", {})
     monkeypatch.setattr(nd, "FN_SPLIT_CHAIN_OVERRIDES", {})
@@ -4168,46 +5066,78 @@ def test_draw_and_chain_cells_change_only_their_board(
     for (hidden, T), names in shipped.items():
         key, base = (arch, sm, hidden), list(without[hidden, T])
         lpt = _lpt_cell_want(key, T) is not None
+        en = _slot_l2_want(key, T) == "normal"
+        dl = _slot_drop_want(key, T) == "discard"
         w3 = not lpt and key in ARRIVAL_CELLS and _band_at(T, ARRIVAL_CELLS[key]) == "w3"
         late = not lpt and not w3 and key in DRAW_CELLS and _band_at(T, DRAW_CELLS[key]) == "late"
         relay = key in CHAIN_CELLS and _band_at(T, CHAIN_CELLS[key]) == "dep1"
         cf = late and key in FOLD_AT_CELLS and _band_at(T, FOLD_AT_CELLS[key]) == "cta_end"
         fs = cf and _first_unit_want(key, T) == "static"
+        dxw = not lpt and not w3 and not late and _dx_store_want(key, T) == "w3"
+        xbox = dxw and _x_stage_want(key, T) == "box"
+        ues = dxw and _unit_end_want(key, T) == "stg_first"
+        srs = not w3 and not cf and _reset_want(key, T) == "split"
         delay = None if lpt else _store_delay_want(key, T)
+        # a count reset runs EVICT_NORMAL; the other EVICT_NORMAL forms of record are after-loop folds of a board
+        # without a reset cell, and the slot drop runs on a grid fold without the late draw or the count reset
+        assert en == srs or (en and (cf or w3) and key not in RESET_CELLS), (hidden, T, en, srs)
+        assert not dl or not (en or srs or late or w3 or lpt), (hidden, T, dl)
         if lpt:
             assert base[-1] == _slab(hidden), (hidden, T, base)
-            base[-1] = _lpt(hidden)
+            base[-1] = _lpt_en_srs(hidden) if srs else _lpt(hidden)
         if w3:
             assert base[-1] == _slab_os(hidden), (hidden, T, base)
-            base[-1] = _slab_os_late_cf_w3(hidden)
+            base[-1] = _record_of("dynr_os" + ("_en" if en else "") + "_late_cf_w3", hidden)
         if late:
             copies = {_slab(hidden): _slab_late(hidden), _slab_os(hidden): _slab_os_late(hidden)}
             assert base[-1] in copies, (hidden, T, base)
             base[-1] = copies[base[-1]]
+            if srs:
+                assert base[-1] == _slab_late(hidden), (hidden, T, base)
+                base[-1] = _slab_en_late_srs(hidden)
         if cf:
             assert base[-1] == _slab_late(hidden), (hidden, T, base)
             base[-1] = _slab_late_cf(hidden)
         if fs:
             base[-1] = _slab_late_cf_fs(hidden)
-        if delay is not None:
+        if dxw:
+            assert delay == 0 and base[-1] == _slab(hidden), (hidden, T, delay, base)
+            if ues or srs:
+                assert xbox and ues and srs, (hidden, T, xbox, ues, srs)
+            # the warp-3 dX-store copy: its slot-drop copy, per-box X-stage copy, unit-end and count-reset copy
+            base[-1] = _record_of(_dxw_want(key, T), hidden)
+        elif delay is not None:
             assert delay == 0, (hidden, T, delay)
             copies = {_slab(hidden): _slab_sd0(hidden), _slab_late_cf(hidden): _slab_late_cf_sd0(hidden)}
             assert base[-1] in copies, (hidden, T, base)
             base[-1] = copies[base[-1]]
+        if cf and en:
+            # the EVICT_NORMAL form of the after-loop record (B200: no count reset)
+            program = nd.MODULES[base[-1]]["select_rule"]["program"]
+            base[-1] = _record_of(program.replace("dynr", "dynr_en", 1), hidden)
+        if dl and not dxw:
+            # the slot-drop copy of the grid fold (dynr above the dX-store bands on GB300, dynr_os on B200)
+            assert base[-1] in (_slab(hidden), _slab_os(hidden)), (hidden, T, base)
+            base[-1] = _record_of(nd.MODULES[base[-1]]["select_rule"]["program"] + "_dl", hidden)
         if relay:
             dep, dep1 = _atomic_splits(arch, hidden)
             base[base.index(dep)] = dep1
+        if srs:
+            assert not relay and (dxw or late or lpt), (hidden, T, base)
+            base[base.index(_atomic_split(arch, hidden))] = _srs_split(arch, hidden)
         assert names == tuple(base), (hidden, T, names, without[hidden, T])
         if names != without[hidden, T]:
             changed.add((hidden, T))
-        if lpt or w3 or late or relay or delay is not None:
+        if lpt or w3 or late or relay or dxw or srs or dl or delay is not None:
             expected.add((hidden, T))
     assert changed == expected, sorted(changed ^ expected)[:10]
     boards = {
         (a, s)
         for a, s, _h in (
-            *DRAW_CELLS, *FOLD_AT_CELLS, *ARRIVAL_CELLS, *FIRST_UNIT_CELLS, *STORE_DELAY_CELLS, *LPT_OVERRIDES,
-            *CHAIN_CELLS,
+            *DRAW_CELLS, *FOLD_AT_CELLS, *ARRIVAL_CELLS, *FIRST_UNIT_CELLS, *DX_STORE_CELLS, *X_STAGE_CELLS,
+            *UNIT_END_CELLS, *RESET_CELLS, *SLOT_L2_CELLS, *SLOT_DROP_CELLS,
+            *STORE_DELAY_CELLS,
+            *LPT_OVERRIDES, *CHAIN_CELLS,
         )
     }  # fmt: skip
     assert bool(changed) == ((arch, sm) in boards), (arch, sm)
@@ -4218,24 +5148,40 @@ def test_draw_and_chain_cells_change_only_their_board(
     "key",
     sorted(
         {
-            *DRAW_CELLS, *FOLD_AT_CELLS, *ARRIVAL_CELLS, *FIRST_UNIT_CELLS, *STORE_DELAY_CELLS, *LPT_OVERRIDES,
-            *CHAIN_CELLS,
+            *DRAW_CELLS, *FOLD_AT_CELLS, *ARRIVAL_CELLS, *FIRST_UNIT_CELLS, *DX_STORE_CELLS, *X_STAGE_CELLS,
+            *UNIT_END_CELLS, *RESET_CELLS, *SLOT_L2_CELLS, *SLOT_DROP_CELLS,
+            *STORE_DELAY_CELLS,
+            *LPT_OVERRIDES, *CHAIN_CELLS,
         }
     ),
 )  # fmt: skip
 def test_cell_edges_select_their_records(key: tuple) -> None:
-    """On a cell's board, on both sides of every band edge of its draw, fold-at, arrival, first-unit, store-delay,
-    two-size and chain cells (and at 1 token), the ``bwd_finish`` selection holds one fn split and one column slab:
-    the column slab of :func:`_program_at` (the late-draw copy in a ``"late"`` band, its after-loop copy in a
-    ``"cta_end"`` band, the warp-3 arrival copy in a ``"w3"`` band, the static-first-unit copy in a ``"static"``
-    band, the copies without the dX-store delay in a band of 0 ns, the ``lpt`` record in a geometry band) and the fn
-    split of :func:`_split_at` (the ``"dep1"`` copy in a ``"dep1"`` band), with and without
-    ``torch.use_deterministic_algorithms(True)`` (these forms keep the fold, so both select the same records)."""
+    """On a cell's board, on both sides of every band edge of its draw, fold-at, arrival, first-unit, dX-store,
+    X-stage, unit-end, reset, slot-store-hint, slot-drop, store-delay, two-size and chain cells (and at 1 token), the
+    ``bwd_finish`` selection
+    holds one fn split and one column slab: the column slab of :func:`_program_at` (the late-draw copy in a ``"late"``
+    band, its after-loop copy in a ``"cta_end"`` band, the warp-3 arrival copy in a ``"w3"`` band of an arrival cell,
+    the static-first-unit copy in a ``"static"`` band, the warp-3 dX-store copy without the dX-store delay in a
+    ``"w3"`` band of a dX-store cell, its slot-drop copy in a ``"discard"`` band of a slot-drop cell, its per-box
+    X-stage copy in a ``"box"`` band of an X-stage cell, the EVICT_NORMAL form of that copy's unit-end copy in a
+    ``"stg_first"`` band of a unit-end cell, the EVICT_NORMAL form of the late draw or of the ``lpt`` record with the
+    count reset in a ``"split"`` band of a reset cell, the slot-drop copies of the per-box X-stage copy, ``dynr`` and
+    ``dynr_os`` and the EVICT_NORMAL forms of the after-loop records in the ``"discard"`` / ``"normal"`` bands of the
+    board's slot cells, each of them seen, the copies
+    without the dX-store delay the board routes in a band of 0 ns, the ``lpt`` record in a geometry band)
+    and the fn
+    split of :func:`_split_at` (the ``"dep1"`` copy in a ``"dep1"`` band, the ``_srs`` copy of the ``"dep"`` split with
+    a column slab that carries ``_srs``), with and without
+    ``torch.use_deterministic_algorithms(True)`` (these forms keep the fold, so both select the same records); no
+    record of :data:`KEPT_PROGRAMS` is selected."""
     arch, sm, hidden = key
     cells = [
         c[key]
         for c in (
-            DRAW_CELLS, FOLD_AT_CELLS, ARRIVAL_CELLS, FIRST_UNIT_CELLS, STORE_DELAY_CELLS, LPT_OVERRIDES, CHAIN_CELLS,
+            DRAW_CELLS, FOLD_AT_CELLS, ARRIVAL_CELLS, FIRST_UNIT_CELLS, DX_STORE_CELLS, X_STAGE_CELLS, UNIT_END_CELLS,
+            RESET_CELLS, SLOT_L2_CELLS, SLOT_DROP_CELLS,
+            STORE_DELAY_CELLS,
+            LPT_OVERRIDES, CHAIN_CELLS,
         )
         if key in c
     ]  # fmt: skip
@@ -4249,22 +5195,81 @@ def test_cell_edges_select_their_records(key: tuple) -> None:
             slabs = [n for n in names if nd.MODULES[n]["role"] == "bwd_slab"]
             splits = [n for n in names if nd.MODULES[n]["role"] == "fn_split_bwd"]
             assert slabs == [_slab_record(T, sm, arch, hidden, flag)], (T, flag, names)
-            assert splits == [_split_at(T, sm, arch, hidden)], (T, flag, names)
+            assert splits == [_split_at(T, sm, arch, hidden, flag)], (T, flag, names)
             seen |= {*slabs, *splits}
     if key in DRAW_CELLS:
         assert seen & {_slab_late(hidden), _slab_os_late(hidden), _slab_late_cf(hidden)}, seen
     if key in FOLD_AT_CELLS:
         assert _slab_late_cf(hidden) in seen, seen
     if key in ARRIVAL_CELLS:
-        assert {_slab_os(hidden), _slab_os_late_cf_w3(hidden)} <= seen, seen
+        # the warp-3 arrival copy, or its EVICT_NORMAL form where a "normal" band covers its band
+        arrivals = {_slab_os_late_cf_w3(hidden), _record_of("dynr_os_en_late_cf_w3", hidden)}
+        assert _slab_os(hidden) in seen and arrivals & seen, seen
     if key in FIRST_UNIT_CELLS:
         assert {_slab_late_cf(hidden), _slab_late_cf_fs(hidden)} <= seen, seen
+    if key in DX_STORE_CELLS:
+        # the warp-3 dX-store copy, or its slot-drop copy where a "discard" band covers its bands
+        assert _slab(hidden) in seen and {_slab_dxw_sd0(hidden), _slab_dl_dxw_sd0(hidden)} & seen, seen
+    if key in X_STAGE_CELLS:
+        assert (
+            _slab_dl_dxw_sd0(hidden) in seen
+            and {_slab_dxw_xrb_xfb_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden)} & seen
+        ), seen
+    if key in UNIT_END_CELLS:
+        assert {_slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden), _srs_split(arch, hidden)} <= seen, seen
+    if key in RESET_CELLS:
+        paired = {
+            name
+            for name in (_slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden), _slab_en_late_srs(hidden), _lpt_en_srs(hidden))
+            if arch in OWN.get(name, ())
+        }
+        assert paired and {_slab(hidden), _atomic_split(arch, hidden), _srs_split(arch, hidden)} | paired <= seen, seen
+    if key in SLOT_L2_CELLS:
+        # every EVICT_NORMAL form the board routes at the size
+        forms = {
+            name
+            for name in (
+                _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden), _slab_en_late_srs(hidden), _lpt_en_srs(hidden),
+                *(
+                    _record_of(program, hidden)
+                    for program in (
+                        "dynr_en_late_cf_fs", "dynr_os_en_late_cf_w3", "dynr_en_late_cf_sd0", "dynr_en_late_cf",
+                    )
+                ),
+            )
+            if arch in OWN.get(name, ())
+        }  # fmt: skip
+        assert forms and forms <= seen, seen
+    if key in SLOT_DROP_CELLS:
+        # every slot-drop copy the board routes at the size
+        drops = {
+            name
+            for name in (
+                _slab_dl_dxw_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden), _record_of("dynr_dl", hidden),
+                _record_of("dynr_os_dl", hidden),
+            )
+            if arch in OWN.get(name, ())
+        }  # fmt: skip
+        assert drops and drops <= seen, seen
     if key in STORE_DELAY_CELLS:
-        assert {_slab_sd0(hidden), _slab_late_cf_sd0(hidden)} <= seen, seen
+        # every copy without the dX-store delay the board routes at the size (dynr_dxw_sd0 and dynr_dxw_xrb_xfb_sd0 are routed nowhere)
+        copies = {
+            name
+            for name in (
+                _slab_sd0(hidden), _slab_late_cf_sd0(hidden), _record_of("dynr_en_late_cf_sd0", hidden),
+                _slab_dl_dxw_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden),
+                _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden),
+            )
+            if arch in OWN.get(name, ())
+        }  # fmt: skip
+        assert copies and copies <= seen, seen
     if key in LPT_OVERRIDES:
-        assert {_slab(hidden), _lpt(hidden)} <= seen, seen
+        assert {_slab(hidden)} <= seen and {_lpt(hidden), _lpt_en_srs(hidden)} & seen, seen
     if key in CHAIN_CELLS:
         assert _atomic_splits(arch, hidden)[1] in seen, seen
+    # the records no cell routes any more (KEPT_PROGRAMS): never selected
+    kept = {_record_of(program, hidden) for program in KEPT_PROGRAMS}
+    assert not kept & seen, sorted(kept & seen)
 
 
 @pytest.mark.cpu_only
@@ -4314,23 +5319,26 @@ def test_fold_at_bands_hold_late_draw_cells(deterministic_algorithms: bool) -> N
     ``dynr_late`` on its board: ``k7_chunks`` at the board's SM count and hidden size gives at most one unit per SM,
     the draw band is ``"late"``, the unit order ``"chunk"`` and no two-size geometry fires, so the column-slab rule
     names ``dynr_late_cf`` there (``dynr_late_cf_fs`` in a ``"static"`` band of the board's first-unit cell, with
-    ``_sd<ns>`` in a band of a delay of its store-delay cell), with and without
-    ``torch.use_deterministic_algorithms(True)``, and ``dynr_late`` (with that ``_sd<ns>``) with the fold-at table
-    emptied; at the outside neighbours of every span it names no after-loop program."""
+    ``_sd<ns>`` in a band of a delay of its store-delay cell, and its EVICT_NORMAL form ``dynr_en_late_cf`` in a
+    ``"normal"`` band of its slot-store-hint cell), with and without ``torch.use_deterministic_algorithms(True)``, and
+    ``dynr_late`` (with that ``_en`` and ``_sd<ns>``) with the fold-at table emptied; at the outside neighbours of
+    every span it names no after-loop program."""
     for key, spans in FOLD_AT_SPANS.items():
         arch, sm, hidden = key
         for lo, hi in spans:
             for T in range(lo, hi + 1):
-                assert nd.k7_chunks(T, sm, hidden=hidden)[1] <= sm, (key, T)
+                assert nd.k7_chunks(T, sm, hidden=hidden, arch=arch)[1] <= sm, (key, T)
                 assert _band_at(T, _draw_cell(arch, sm, hidden)) == "late", (key, T)
                 assert _band_at(T, _order_cell(arch, sm, hidden)) == "chunk", (key, T)
                 assert nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T)
                 got = nd.bwd_slab_atomic_program(
                     T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms
                 )
+                en = "_en" if _slot_l2_want(key, T) == "normal" else ""
                 fs = "_fs" if _first_unit_want(key, T) == "static" else ""
                 delay = _store_delay_want(key, T)
-                assert got == "dynr_late_cf" + fs + ("" if delay is None else f"_sd{delay}"), (key, T, got)
+                want = "dynr" + en + "_late_cf" + fs + ("" if delay is None else f"_sd{delay}")
+                assert got == want, (key, T, got)
             for T in (lo - 1, hi + 1):
                 if T > 0 and _fold_at_want(key, T) == "grid":
                     got = nd.bwd_slab_atomic_program(
@@ -4347,7 +5355,8 @@ def test_fold_at_bands_hold_late_draw_cells(deterministic_algorithms: bool) -> N
                     )
                     delay = _store_delay_want((arch, sm, hidden), T)
                     sd = "" if delay is None else f"_sd{delay}"
-                    assert got == "dynr_late" + sd, (arch, sm, hidden, T, got)
+                    en = "_en" if _slot_l2_want((arch, sm, hidden), T) == "normal" else ""
+                    assert got == "dynr" + en + "_late" + sd, (arch, sm, hidden, T, got)
 
 
 @pytest.mark.cpu_only
@@ -4389,8 +5398,9 @@ def test_fold_at_sweep(arch: str, sm: int | None, deterministic_algorithms: bool
     with ``torch.use_deterministic_algorithms(True)`` and without, ``bwd_slab_atomic_program`` names ``dynr_late_cf``
     exactly at the token counts of the board's ``"cta_end"`` spans (:data:`FOLD_AT_SPANS`) and, at every other token
     count, the program it names with ``BWD_SLAB_FOLD_AT_OVERRIDES`` emptied (inside a span that program is
-    ``dynr_late``; both with ``_sd<ns>`` in a band of a delay of the board's store-delay cell, and the after-loop
-    program with ``_fs`` in a ``"static"`` band of its first-unit cell): every token count up to
+    ``dynr_late``; both with ``_en`` in a ``"normal"`` band of the board's slot-store-hint cell and ``_sd<ns>`` in a
+    band of a delay of its store-delay cell, and the after-loop program with ``_fs`` in a ``"static"`` band of its
+    first-unit cell): every token count up to
     :data:`FOLD_AT_SWEEP`, then both ends of every 64-token tile up to :data:`DRAW_SPAN`."""
     tiles = range(FOLD_AT_SWEEP // 64 + 1, DRAW_SPAN // 64 + 1)
     token_counts = (
@@ -4418,7 +5428,9 @@ def test_fold_at_sweep(arch: str, sm: int | None, deterministic_algorithms: bool
             fs = "_fs" if _first_unit_want(key, T) == "static" else ""
             delay = _store_delay_want(key, T)
             sd = "" if delay is None else f"_sd{delay}"
-            assert (program, without[hidden, T]) == ("dynr_late_cf" + fs + sd, "dynr_late" + sd), (key, T, program)
+            en = "_en" if _slot_l2_want(key, T) == "normal" else ""
+            want = ("dynr" + en + "_late_cf" + fs + sd, "dynr" + en + "_late" + sd)
+            assert (program, without[hidden, T]) == want, (key, T, program)
             moved += 1
         else:
             assert program == without[hidden, T] and not program.endswith("_cf"), (key, T, program)
@@ -4442,25 +5454,35 @@ def test_fold_at_route_plans_bind_the_after_loop_record(
     neighbours, with ``torch.use_deterministic_algorithms(True)`` and without: the one column-slab launch is an
     after-loop record of the size inside a span and never outside one: ``dynr_late_cf``, or its static-first-unit
     copy in a ``"static"`` band of the board's first-unit cell, or its copy without the dX-store delay in a band of 0
-    ns of its store-delay cell (:func:`_route_plan_slabs`: the record ``bwd_slab_atomic_program`` names)."""
+    ns of its store-delay cell, each in its EVICT_NORMAL form (``dynr_en_late_cf...``) in a ``"normal"`` band of its
+    slot-store-hint cell (:func:`_route_plan_slabs`: the record ``bwd_slab_atomic_program`` names)."""
     arch, sm, hidden = key
     ends = {T + side for span in FOLD_AT_SPANS[key] for T in span for side in (-1, 0, 1)}
     token_counts = tuple(sorted(T for T in ends if T > 0))
     found = _route_plan_slabs(
         monkeypatch, arch, hidden, sm, token_counts, deterministic_algorithms
     )
+    after_loop = {
+        _record_of(program, hidden)
+        for program in (
+            "dynr_late_cf", "dynr_late_cf_fs", "dynr_late_cf_sd0", "dynr_en_late_cf", "dynr_en_late_cf_fs",
+            "dynr_en_late_cf_sd0",
+        )
+    }  # fmt: skip
     for T, (name, lpt) in found.items():
         assert lpt is None, (key, T)
         cta_end = _fold_at_want(key, T) == "cta_end"
         if not cta_end:
             want = None
-        elif _first_unit_want(key, T) == "static":
-            want = _slab_late_cf_fs(hidden)
-        elif _store_delay_want(key, T) == 0:
-            want = _slab_late_cf_sd0(hidden)
         else:
-            want = _slab_late_cf(hidden)
-        after_loop = {_slab_late_cf(hidden), _slab_late_cf_fs(hidden), _slab_late_cf_sd0(hidden)}
+            en = "_en" if _slot_l2_want(key, T) == "normal" else ""
+            if _first_unit_want(key, T) == "static":
+                form = "_fs"
+            elif _store_delay_want(key, T) == 0:
+                form = "_sd0"
+            else:
+                form = ""
+            want = _record_of("dynr" + en + "_late_cf" + form, hidden)
         assert (name in after_loop) == cta_end and (want is None or name == want), (key, T, name)
 
 
@@ -4536,10 +5558,12 @@ def test_arrival_bands_hold_slab_fold_cells(deterministic_algorithms: bool) -> N
     """Every token count of every ``"w3"`` span of :data:`ARRIVAL_SPANS` is a multi-unit cell of the slab-fastest fold
     ``dynr_os`` on its board: ``k7_chunks`` at the board's SM count and hidden size gives more units than SMs, the unit
     order is ``"slab"``, the draw band ``"ahead"``, the fold-at band ``"grid"``, the architecture's ``dfn`` form the
-    fold and no two-size geometry fires, so the column-slab rule names ``dynr_os_late_cf_w3`` there on ``bwd_finish``,
-    with and without ``torch.use_deterministic_algorithms(True)``, ``dynr_os`` on every other route kind
-    (``bwd_finish_handoff`` among them), and ``dynr_os`` with the arrival table emptied; at the outside neighbours of
-    every span it names no warp-3 program."""
+    fold and no two-size geometry fires, so the column-slab rule names ``dynr_os_late_cf_w3`` there on ``bwd_finish``
+    (its EVICT_NORMAL form ``dynr_os_en_late_cf_w3`` in a ``"normal"`` band of the board's slot-store-hint cell), with
+    and without ``torch.use_deterministic_algorithms(True)``, ``dynr_os`` on every other route kind
+    (``bwd_finish_handoff`` among them: the board's slot cells apply on the kinds of :data:`SLOT_KINDS` alone), and
+    ``dynr_os`` (with that ``_en``) with the arrival table emptied; at the outside neighbours of every span it names
+    no warp-3 program."""
     others = [kind for kind in (*nd.KINDS, *nd.HANDOFF_KINDS) if kind not in ARRIVAL_KINDS]
     assert "bwd_finish_handoff" in others
     for key, spans in ARRIVAL_SPANS.items():
@@ -4555,12 +5579,14 @@ def test_arrival_bands_hold_slab_fold_cells(deterministic_algorithms: bool) -> N
                 got = nd.bwd_slab_atomic_program(
                     T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms
                 )
-                assert got == "dynr_os_late_cf_w3", (key, T, got)
+                en = "_en" if _slot_l2_want(key, T) == "normal" else ""
+                assert got == "dynr_os" + en + "_late_cf_w3", (key, T, got)
                 for kind in others:
                     got = nd.bwd_slab_atomic_program(
                         T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms, kind=kind
                     )
-                    assert got == "dynr_os", (key, T, kind, got)
+                    en = "_en" if _slot_l2_want(key, T, kind) == "normal" else ""
+                    assert got == "dynr_os" + en, (key, T, kind, got)
             for T in (lo - 1, hi + 1):
                 if T > 0 and _arrival_want(key, T) == "epi":
                     got = nd.bwd_slab_atomic_program(
@@ -4575,15 +5601,18 @@ def test_arrival_bands_hold_slab_fold_cells(deterministic_algorithms: bool) -> N
                     got = nd.bwd_slab_atomic_program(
                         T, sm, arch, hidden, deterministic_algorithms=deterministic_algorithms
                     )
-                    assert got == "dynr_os", (arch, sm, hidden, T, got)
+                    en = "_en" if _slot_l2_want((arch, sm, hidden), T) == "normal" else ""
+                    assert got == "dynr_os" + en, (arch, sm, hidden, T, got)
 
 
 @pytest.mark.cpu_only
 def test_arrival_records_ship_where_the_cells_route_them() -> None:
     """The warp-3 arrival record of a size ships on exactly the architectures of the size's arrival cells with a
     ``"w3"`` band, and the ``bwd_finish`` route of each of them holds it right after the size's slab-fastest fold
-    ``dynr_os``; no other route kind holds it (the handoff backward ``bwd_finish_handoff`` of such a size holds
-    ``dynr_os`` without it), and a size without such a cell (4096, 7168) has no warp-3 arrival record.  The record is
+    ``dynr_os`` and that fold's slot-drop copy ``dynr_os_dl`` where it ships, and its EVICT_NORMAL form
+    ``dynr_os_en_late_cf_w3`` right after it where it ships; no other route kind holds either (the handoff backward
+    ``bwd_finish_handoff`` of such a size holds ``dynr_os`` without them), and a size without such a cell (4096, 7168)
+    has no warp-3 arrival record.  The record is
     the size's ``dynr_os`` record under its own name with the program key ``dynr_os_late_cf_w3``, on those
     architectures alone."""
     for hidden in HIDDEN_SIZES:
@@ -4606,10 +5635,15 @@ def test_arrival_records_ship_where_the_cells_route_them() -> None:
             if hidden not in _arch_sizes(arch):
                 continue
             route = list(nd.route_modules(arch, hidden, "bwd_finish"))
+            en = SLAB_OS_EN_LATE_CF_W3 + _suffix(hidden)
             if arch in arches:
-                assert route[route.index(_slab_os(hidden)) + 1] == name, (arch, hidden)
+                at = route.index(_slab_os(hidden)) + 1
+                at += route[at] == SLAB_OS_DL + _suffix(hidden)
+                assert route[at] == name, (arch, hidden)
+                assert (en in route) == (arch in OWN.get(en, ())), (arch, hidden)
+                assert en not in route or route[at + 1] == en, (arch, hidden)
             else:
-                assert name not in route, (arch, hidden)
+                assert name not in route and en not in route, (arch, hidden)
             kinds = [kind for kind in nd.KINDS if kind != "bwd_finish"]
             if hidden in nd.handoff_hidden_sizes(arch):
                 kinds += [*nd.HANDOFF_KINDS]
@@ -4618,6 +5652,7 @@ def test_arrival_records_ship_where_the_cells_route_them() -> None:
                     assert _slab_os(hidden) in handoff, (arch, hidden)
             for kind in kinds:
                 assert name not in nd.route_modules(arch, hidden, kind), (arch, hidden, kind)
+                assert en not in nd.route_modules(arch, hidden, kind), (arch, hidden, kind)
 
 
 @pytest.mark.cpu_only
@@ -4630,8 +5665,10 @@ def test_arrival_sweep(arch: str, sm: int | None, deterministic_algorithms: bool
     with ``torch.use_deterministic_algorithms(True)`` and without, on ``bwd_finish`` ``bwd_slab_atomic_program`` names
     ``dynr_os_late_cf_w3`` exactly at the token counts of the board's ``"w3"`` spans (:data:`ARRIVAL_SPANS`) and, at
     every other token count, the program it names with ``BWD_SLAB_ARRIVAL_OVERRIDES`` emptied (inside a span that
-    program is ``dynr_os``); on ``bwd_finish_handoff`` it names the program of the emptied table at every token count:
-    every token count up to :data:`FOLD_AT_SWEEP`, then both ends of every 64-token tile up to :data:`DRAW_SPAN`."""
+    program is ``dynr_os``; both with ``_en`` in a ``"normal"`` band of the board's slot-store-hint cell); on
+    ``bwd_finish_handoff`` it names the program of the emptied table at every token count, without the slot copies
+    (``_en`` / ``_dl``) of a board whose slot cells apply on ``bwd_finish`` alone (:data:`SLOT_KINDS`): every token
+    count up to :data:`FOLD_AT_SWEEP`, then both ends of every 64-token tile up to :data:`DRAW_SPAN`."""
     tiles = range(FOLD_AT_SWEEP // 64 + 1, DRAW_SPAN // 64 + 1)
     token_counts = (
         *range(1, FOLD_AT_SWEEP + 1),
@@ -4656,9 +5693,12 @@ def test_arrival_sweep(arch: str, sm: int | None, deterministic_algorithms: bool
     moved = 0
     for (kind, hidden, T), program in shipped.items():
         key, before = (arch, sm, hidden), without[kind, hidden, T]
-        assert before == without["bwd_finish", hidden, T], (key, kind, T, before)
+        finish = without["bwd_finish", hidden, T]
+        assert before == (finish if _slot_kind(key, kind) else _slotless(finish)), (key, kind, T, before)
         if _arrival_want(key, T, kind) == "w3":
-            assert (program, before) == ("dynr_os_late_cf_w3", "dynr_os"), (key, kind, T, program)
+            en = "_en" if _slot_l2_want(key, T, kind) == "normal" else ""
+            want = ("dynr_os" + en + "_late_cf_w3", "dynr_os" + en)
+            assert (program, before) == want, (key, kind, T, program)
             moved += 1
         else:
             assert program == before and not program.endswith("_w3"), (key, kind, T, program)
@@ -4680,8 +5720,9 @@ def test_arrival_route_plans_bind_the_warp3_record(
     """The route plans of the backward on an arrival cell's board (the device's SM count, architecture and module
     loader replaced: nothing is built or launched), at the band edges of :data:`ARRIVAL_EDGES` and at both ends of
     every ``"w3"`` span and their outside neighbours, with ``torch.use_deterministic_algorithms(True)`` and without:
-    on ``bwd_finish`` the one column-slab launch is the warp-3 arrival record ``dynr_os_late_cf_w3`` of the size inside
-    a span and never outside one; the handoff backward ``bwd_finish_handoff`` launches the size's ``dynr_os`` record
+    on ``bwd_finish`` the one column-slab launch is the warp-3 arrival record ``dynr_os_late_cf_w3`` of the size (its
+    EVICT_NORMAL form ``dynr_os_en_late_cf_w3`` in a ``"normal"`` band of the board's slot-store-hint cell) inside a
+    span and never outside one; the handoff backward ``bwd_finish_handoff`` launches the size's ``dynr_os`` record
     there (:func:`_route_plan_slabs`: the record ``bwd_slab_atomic_program`` names at the route kind)."""
     arch, sm, hidden = key
     ends = {T + side for span in ARRIVAL_SPANS[key] for T in span for side in (-1, 0, 1)}
@@ -4689,15 +5730,19 @@ def test_arrival_route_plans_bind_the_warp3_record(
     found = _route_plan_slabs(
         monkeypatch, arch, hidden, sm, token_counts, deterministic_algorithms
     )
+    warp3 = {_slab_os_late_cf_w3(hidden), SLAB_OS_EN_LATE_CF_W3 + _suffix(hidden)}
     for T, (name, lpt) in found.items():
         assert lpt is None, (key, T)
-        assert (name == _slab_os_late_cf_w3(hidden)) == (_arrival_want(key, T) == "w3"), (key, T, name)
+        assert (name in warp3) == (_arrival_want(key, T) == "w3"), (key, T, name)
+        if name in warp3:
+            en = "_en" if _slot_l2_want(key, T) == "normal" else ""
+            assert name == _record_of("dynr_os" + en + "_late_cf_w3", hidden), (key, T, name)
     if hidden in nd.handoff_hidden_sizes(arch):
         found = _route_plan_slabs(
             monkeypatch, arch, hidden, sm, token_counts, deterministic_algorithms, "bwd_finish_handoff"
         )
         for T, (name, lpt) in found.items():
-            assert lpt is None and name != _slab_os_late_cf_w3(hidden), (key, T, name)
+            assert lpt is None and name not in warp3, (key, T, name)
             if _arrival_want(key, T) == "w3":
                 assert name == _slab_os(hidden), (key, T, name)
 
@@ -4724,34 +5769,135 @@ def _cell_spans(cell: tuple, inside) -> tuple:
 
 @pytest.mark.cpu_only
 def test_first_unit_store_delay_and_two_size_cells_of_record() -> None:
-    """``BWD_SLAB_FIRST_UNIT_OVERRIDES`` / ``BWD_SLAB_STORE_DELAY_OVERRIDES`` / ``BWD_SLAB_LPT_OVERRIDES`` are the
-    cells of record (:data:`FIRST_UNIT_CELLS`, :data:`STORE_DELAY_CELLS`, :data:`LPT_OVERRIDES`), exported and well
+    """``BWD_SLAB_FIRST_UNIT_OVERRIDES`` / ``BWD_SLAB_DX_STORE_OVERRIDES`` / ``BWD_SLAB_X_STAGE_OVERRIDES`` /
+    ``BWD_SLAB_UNIT_END_OVERRIDES`` / ``BWD_SLAB_RESET_OVERRIDES`` / ``BWD_SLAB_SLOT_L2_OVERRIDES`` /
+    ``BWD_SLAB_SLOT_DROP_OVERRIDES`` / ``BWD_SLAB_PARTS_OVERRIDES`` / ``BWD_SLAB_STORE_DELAY_OVERRIDES`` /
+    ``BWD_SLAB_LPT_OVERRIDES`` are the cells of record (:data:`FIRST_UNIT_CELLS`, :data:`DX_STORE_CELLS`,
+    :data:`X_STAGE_CELLS`, :data:`UNIT_END_CELLS`, :data:`RESET_CELLS`, :data:`SLOT_L2_CELLS`,
+    :data:`SLOT_DROP_CELLS`, :data:`PARTS_CELLS`, :data:`STORE_DELAY_CELLS`, :data:`LPT_OVERRIDES`) and
+    ``BWD_SLAB_SLOT_KINDS`` the route kinds of the slot cells of record (:data:`SLOT_KINDS`), exported and well
     formed: each
     key ``(arch, sm, hidden)`` names an architecture, a positive SM count and a hidden size the architecture exports; a
-    first-unit cell is token-count bands of ``"ticket"`` / ``"static"`` closed by ``"ticket"``, a store-delay cell
-    bands of ``None`` / an int delay in ns (at least 0) closed by ``None``, the two-size cell bands of ``None`` / a
-    geometry closed by ``None``; their ``"static"`` bands, bands of a delay and geometry bands are the spans of
-    :data:`FIRST_UNIT_SPANS`, :data:`STORE_DELAY_SPANS` and :data:`LPT_CELL_SPANS`, and their band edges with the
-    outside neighbours :data:`FIRST_UNIT_EDGES` (B200 at 4096: 127 / 1665 ``"ticket"``, 128 / 1664 ``"static"``),
-    :data:`STORE_DELAY_EDGES` (B200 at 7168: 0 ns at 128 / 576 and 4097 / 4160, ``None`` at 127 / 577 / 4096 / 4161)
-    and :data:`LPT_CELL_EDGES` (B200 at 7168: the geometry at 4033 / 4096, ``None`` at 4032 / 4097).  At 1 token and at
-    the edges ``bwd_slab_first_unit`` / ``bwd_slab_store_delay`` / ``lpt_chunks`` read the cell with its board's SM
-    count, and ``"ticket"`` / ``None`` / ``None`` without an SM count, with another one and at another hidden size; a
-    cell naming another value or an unknown hidden size is a ``ValueError``, and ``sm_count`` is a keyword."""
+    first-unit cell is token-count bands of ``"ticket"`` / ``"static"`` closed by ``"ticket"``, a dX-store cell bands
+    of ``"epi"`` / ``"w3"`` closed by ``"epi"``, an X-stage cell bands of ``"tile"`` / ``"box"`` closed by
+    ``"tile"``, a unit-end cell bands of ``"overlap"`` / ``"stg_first"`` closed by ``"overlap"``, a reset cell bands
+    of ``"last"`` / ``"split"`` closed by ``"last"``, a slot-store-hint cell bands of ``"evict_last"`` /
+    ``"normal"`` closed by ``"evict_last"``, a slot-drop cell bands of ``"none"`` / ``"discard"`` closed by
+    ``"none"``, a part-count cell bands of ``None`` / an int part count (1 to 32) closed by ``None``, a store-delay
+    cell bands of ``None`` / an int delay in ns (at least 0)
+    closed by ``None``, a two-size cell bands of ``None`` / a geometry closed by ``None``; their ``"static"`` bands,
+    ``"w3"`` bands, ``"box"`` bands, ``"stg_first"`` bands, ``"split"`` bands, ``"normal"`` bands, ``"discard"``
+    bands, part-count bands, bands of a delay and geometry bands are the spans of :data:`FIRST_UNIT_SPANS`,
+    :data:`DX_STORE_SPANS`, :data:`X_STAGE_SPANS`, :data:`UNIT_END_SPANS`, :data:`RESET_SPANS`,
+    :data:`SLOT_L2_SPANS`, :data:`SLOT_DROP_SPANS`, :data:`PARTS_SPANS`, :data:`STORE_DELAY_SPANS` and
+    :data:`LPT_CELL_SPANS` (with :data:`LPT_CELL_GEOMETRIES`), and their
+    band edges with the outside neighbours :data:`FIRST_UNIT_EDGES` (B200 at 4096: 127 / 1665 ``"ticket"``, 128 / 1664
+    ``"static"``), :data:`DX_STORE_EDGES` (GB300 at 7168: ``"w3"`` at 385 / 544 and 577 / 1600, ``"epi"`` at 384 /
+    545 / 576 / 1601), :data:`X_STAGE_EDGES` (GB300 at 7168: ``"box"`` at 385 / 512 and 1024 / 1536, ``"tile"`` at
+    384 / 513 / 1023 / 1537), :data:`UNIT_END_EDGES` (GB300 at 7168: ``"stg_first"`` at 385 / 512, ``"overlap"`` at
+    384 / 513), :data:`RESET_EDGES` and :data:`SLOT_L2_EDGES` (GB300: ``"split"`` / ``"normal"`` at 7168 at 257 /
+    512 and 545 / 576, at 5120 at 449 / 576; ``"last"`` / ``"evict_last"`` at 256 / 513 / 544 / 577 and 448 / 577;
+    B200 ``"normal"`` at 4096 at 1025 / 1664, at 5120 at 449 / 576, at 7168 at 512 / 576 and 961 / 1024),
+    :data:`SLOT_DROP_EDGES` (GB300 at 7168: ``"discard"`` at 513 / 544, 577 / 1152 and 1408 / 4096, ``"none"`` at
+    512 / 545 / 576 / 1153 / 1407 / 4097; B200: ``"discard"`` at 4096 at 3713 / 5184, at 5120 at 577 / 4096),
+    :data:`PARTS_EDGES` (GB300 at 7168: 5 at 513 / 544, ``None`` at 512 / 545),
+    :data:`STORE_DELAY_EDGES` (B200 at 7168: 0 ns at 128 / 576 and 4097 / 4160, ``None`` at 127 / 577 / 4096 /
+    4161; GB300 at 7168: 0 ns at 385 / 544 and 577 / 1600, ``None`` at 384 / 545 / 576 / 1601) and
+    :data:`LPT_CELL_EDGES` (B200 at 7168: the geometry at 4033 / 4096, ``None`` at 4032 / 4097; GB300 at 5120: the
+    first geometry at 449 / 512, the second at 513 / 576, ``None`` at 448 / 577); every ``"w3"`` span
+    of a dX-store cell is a span of 0 ns of its board's store-delay cell, every ``"box"`` span of an X-stage cell
+    lies inside a ``"w3"`` span of its board's dX-store cell, every ``"stg_first"`` span of a unit-end cell lies
+    inside a ``"split"`` span of its board's reset cell and a ``"box"`` span of its X-stage cell, the ``"split"``
+    spans of a board are its ``"normal"`` spans and its :data:`SPLIT_PAIRS` (each record with the count reset is an
+    EVICT_NORMAL form), every ``"normal"`` span of a board without a reset cell lies inside a ``"cta_end"`` span of
+    its fold-at cell or a ``"w3"`` span of its arrival cell (an after-loop fold), every ``"discard"`` span lies
+    outside its board's ``"normal"``, ``"cta_end"`` and arrival ``"w3"`` spans, every part-count span inside a
+    ``"discard"`` span and a ``"w3"`` span of its board's dX-store cell, and the geometry bands of the GB300 two-size
+    cell at 5120 fill its ``"split"`` span.  At 1 token and at the edges
+    ``bwd_slab_first_unit`` / ``bwd_slab_dx_store`` / ``bwd_slab_x_stage`` / ``bwd_slab_unit_end`` /
+    ``bwd_slab_reset`` / ``bwd_slab_slot_l2`` / ``bwd_slab_slot_drop`` / ``bwd_slab_parts`` /
+    ``bwd_slab_store_delay`` / ``lpt_chunks`` read the cell with its board's SM count, and ``"ticket"`` / ``"epi"`` /
+    ``"tile"`` / ``"overlap"`` / ``"last"`` / ``"evict_last"`` / ``"none"`` / ``None`` / ``None`` / ``None`` without
+    an SM count, with another one and at another hidden size; ``bwd_slab_slot_l2`` / ``bwd_slab_slot_drop`` read the
+    cell of a board of :data:`SLOT_KINDS` on its kinds alone (``"evict_last"`` / ``"none"`` on every other kind) and
+    every other board's cell on every kind; a cell naming another value, an unknown route kind or an unknown hidden
+    size is a ``ValueError``, and ``sm_count`` is a keyword."""
     assert nd.BWD_SLAB_FIRST_UNIT_OVERRIDES == FIRST_UNIT_CELLS
+    assert nd.BWD_SLAB_DX_STORE_OVERRIDES == DX_STORE_CELLS
+    assert nd.BWD_SLAB_X_STAGE_OVERRIDES == X_STAGE_CELLS
+    assert nd.BWD_SLAB_UNIT_END_OVERRIDES == UNIT_END_CELLS
+    assert nd.BWD_SLAB_RESET_OVERRIDES == RESET_CELLS
+    assert nd.BWD_SLAB_SLOT_L2_OVERRIDES == SLOT_L2_CELLS
+    assert nd.BWD_SLAB_SLOT_DROP_OVERRIDES == SLOT_DROP_CELLS
+    assert nd.BWD_SLAB_SLOT_KINDS == SLOT_KINDS
+    assert nd.BWD_SLAB_PARTS_OVERRIDES == PARTS_CELLS
     assert nd.BWD_SLAB_STORE_DELAY_OVERRIDES == STORE_DELAY_CELLS
     assert nd.BWD_SLAB_LPT_OVERRIDES == LPT_OVERRIDES
     assert {
         "BWD_SLAB_FIRST_UNIT_OVERRIDES",
+        "BWD_SLAB_DX_STORE_OVERRIDES",
+        "BWD_SLAB_X_STAGE_OVERRIDES",
+        "BWD_SLAB_UNIT_END_OVERRIDES",
+        "BWD_SLAB_RESET_OVERRIDES",
+        "BWD_SLAB_SLOT_L2_OVERRIDES",
+        "BWD_SLAB_SLOT_DROP_OVERRIDES",
+        "BWD_SLAB_SLOT_KINDS",
+        "BWD_SLAB_PARTS_OVERRIDES",
         "BWD_SLAB_STORE_DELAY_OVERRIDES",
         "BWD_SLAB_LPT_OVERRIDES",
         "bwd_slab_first_unit",
+        "bwd_slab_dx_store",
+        "bwd_slab_x_stage",
+        "bwd_slab_unit_end",
+        "bwd_slab_reset",
+        "bwd_slab_slot_l2",
+        "bwd_slab_slot_drop",
+        "bwd_slab_parts",
         "bwd_slab_store_delay",
         "lpt_chunks",
     } <= set(nd.__all__)
     assert set(FIRST_UNIT_CELLS) == set(FIRST_UNIT_SPANS) == set(FIRST_UNIT_EDGES)
+    assert set(DX_STORE_CELLS) == set(DX_STORE_SPANS) == set(DX_STORE_EDGES)
+    assert set(X_STAGE_CELLS) == set(X_STAGE_SPANS) == set(X_STAGE_EDGES)
+    assert set(UNIT_END_CELLS) == set(UNIT_END_SPANS) == set(UNIT_END_EDGES)
+    assert set(RESET_CELLS) == set(RESET_SPANS) == set(RESET_EDGES) == set(SPLIT_PAIRS)
+    assert set(SLOT_L2_CELLS) == set(SLOT_L2_SPANS) == set(SLOT_L2_EDGES)
+    assert set(SLOT_DROP_CELLS) == set(SLOT_DROP_SPANS) == set(SLOT_DROP_EDGES)
+    assert set(PARTS_CELLS) == set(PARTS_SPANS) == set(PARTS_EDGES)
     assert set(STORE_DELAY_CELLS) == set(STORE_DELAY_SPANS) == set(STORE_DELAY_EDGES)
-    assert set(LPT_OVERRIDES) == set(LPT_CELL_SPANS) == set(LPT_CELL_EDGES) == {LPT_CELL}
+    for key, spans in DX_STORE_SPANS.items():
+        assert key in STORE_DELAY_SPANS, key
+        assert set(spans) <= {(lo, hi) for lo, hi, ns in STORE_DELAY_SPANS[key] if ns == 0}, (key, spans)
+    for key, spans in X_STAGE_SPANS.items():
+        assert key in DX_STORE_SPANS, key
+        for lo, hi in spans:
+            assert any(w_lo <= lo and hi <= w_hi for w_lo, w_hi in DX_STORE_SPANS[key]), (key, lo, hi)
+    for key, spans in UNIT_END_SPANS.items():
+        for lo, hi in spans:
+            assert any(s_lo <= lo and hi <= s_hi for s_lo, s_hi in RESET_SPANS[key]), (key, lo, hi)
+            assert any(b_lo <= lo and hi <= b_hi for b_lo, b_hi in X_STAGE_SPANS[key]), (key, lo, hi)
+    assert RESET_SPANS == SPLIT_PAIRS == {key: SLOT_L2_SPANS[key] for key in RESET_SPANS}
+    for key, spans in SLOT_L2_SPANS.items():
+        if key in RESET_SPANS:
+            continue
+        # an EVICT_NORMAL record without the count reset: an after-loop fold (fold-at "cta_end" or arrival "w3")
+        after_loop = (*FOLD_AT_SPANS.get(key, ()), *ARRIVAL_SPANS.get(key, ()))
+        for lo, hi in spans:
+            assert any(a_lo <= lo and hi <= a_hi for a_lo, a_hi in after_loop), (key, lo, hi)
+    assert set(SLOT_KINDS) <= set(SLOT_L2_CELLS) | set(SLOT_DROP_CELLS), sorted(SLOT_KINDS)
+    for key, spans in SLOT_DROP_SPANS.items():
+        for lo, hi in spans:
+            for o_lo, o_hi in (*SLOT_L2_SPANS.get(key, ()), *FOLD_AT_SPANS.get(key, ()), *ARRIVAL_SPANS.get(key, ())):
+                assert hi < o_lo or o_hi < lo, (key, lo, hi, o_lo, o_hi)
+    for key, spans in PARTS_SPANS.items():
+        for lo, hi, _parts in spans:
+            assert any(d_lo <= lo and hi <= d_hi for d_lo, d_hi in SLOT_DROP_SPANS[key]), (key, lo, hi)
+            assert any(w_lo <= lo and hi <= w_hi for w_lo, w_hi in DX_STORE_SPANS[key]), (key, lo, hi)
+    assert set(LPT_OVERRIDES) == set(LPT_CELL_SPANS) == set(LPT_CELL_GEOMETRIES) == set(LPT_CELL_EDGES)
+    assert set(LPT_OVERRIDES) == {LPT_CELL, LPT_CELL_5120}
+    lpt_spans = LPT_CELL_SPANS[LPT_CELL_5120]
+    assert all(lpt_spans[i][1] + 1 == lpt_spans[i + 1][0] for i in range(len(lpt_spans) - 1)), lpt_spans
+    assert ((lpt_spans[0][0], lpt_spans[-1][1]),) == RESET_SPANS[LPT_CELL_5120], lpt_spans
     checks = (
         (
             nd.BWD_SLAB_FIRST_UNIT_OVERRIDES,
@@ -4762,6 +5908,76 @@ def test_first_unit_store_delay_and_two_size_cells_of_record() -> None:
             FIRST_UNIT_EDGES,
             lambda key, T: _first_unit_want(key, T),
             lambda T, arch, sm, hidden: nd.bwd_slab_first_unit(T, arch, hidden, sm_count=sm),
+        ),
+        (
+            nd.BWD_SLAB_DX_STORE_OVERRIDES,
+            lambda value: value in ("epi", "w3"),
+            "epi",
+            lambda value: value == "w3",
+            lambda key: tuple((lo, hi, "w3") for lo, hi in DX_STORE_SPANS[key]),
+            DX_STORE_EDGES,
+            lambda key, T: _dx_store_want(key, T),
+            lambda T, arch, sm, hidden: nd.bwd_slab_dx_store(T, arch, hidden, sm_count=sm),
+        ),
+        (
+            nd.BWD_SLAB_X_STAGE_OVERRIDES,
+            lambda value: value in ("tile", "box"),
+            "tile",
+            lambda value: value == "box",
+            lambda key: tuple((lo, hi, "box") for lo, hi in X_STAGE_SPANS[key]),
+            X_STAGE_EDGES,
+            lambda key, T: _x_stage_want(key, T),
+            lambda T, arch, sm, hidden: nd.bwd_slab_x_stage(T, arch, hidden, sm_count=sm),
+        ),
+        (
+            nd.BWD_SLAB_UNIT_END_OVERRIDES,
+            lambda value: value in ("overlap", "stg_first"),
+            "overlap",
+            lambda value: value == "stg_first",
+            lambda key: tuple((lo, hi, "stg_first") for lo, hi in UNIT_END_SPANS[key]),
+            UNIT_END_EDGES,
+            lambda key, T: _unit_end_want(key, T),
+            lambda T, arch, sm, hidden: nd.bwd_slab_unit_end(T, arch, hidden, sm_count=sm),
+        ),
+        (
+            nd.BWD_SLAB_RESET_OVERRIDES,
+            lambda value: value in ("last", "split"),
+            "last",
+            lambda value: value == "split",
+            lambda key: tuple((lo, hi, "split") for lo, hi in RESET_SPANS[key]),
+            RESET_EDGES,
+            lambda key, T: _reset_want(key, T),
+            lambda T, arch, sm, hidden: nd.bwd_slab_reset(T, arch, hidden, sm_count=sm),
+        ),
+        (
+            nd.BWD_SLAB_SLOT_L2_OVERRIDES,
+            lambda value: value in ("evict_last", "normal"),
+            "evict_last",
+            lambda value: value == "normal",
+            lambda key: tuple((lo, hi, "normal") for lo, hi in SLOT_L2_SPANS[key]),
+            SLOT_L2_EDGES,
+            lambda key, T: _slot_l2_want(key, T),
+            lambda T, arch, sm, hidden: nd.bwd_slab_slot_l2(T, arch, hidden, sm_count=sm),
+        ),
+        (
+            nd.BWD_SLAB_SLOT_DROP_OVERRIDES,
+            lambda value: value in ("none", "discard"),
+            "none",
+            lambda value: value == "discard",
+            lambda key: tuple((lo, hi, "discard") for lo, hi in SLOT_DROP_SPANS[key]),
+            SLOT_DROP_EDGES,
+            lambda key, T: _slot_drop_want(key, T),
+            lambda T, arch, sm, hidden: nd.bwd_slab_slot_drop(T, arch, hidden, sm_count=sm),
+        ),
+        (
+            nd.BWD_SLAB_PARTS_OVERRIDES,
+            lambda value: value is None or (type(value) is int and 1 <= value <= 32),
+            None,
+            lambda value: value is not None,
+            lambda key: PARTS_SPANS[key],
+            PARTS_EDGES,
+            lambda key, T: _parts_want(key, T),
+            lambda T, arch, sm, hidden: nd.bwd_slab_parts(T, arch, hidden, sm_count=sm),
         ),
         (
             nd.BWD_SLAB_STORE_DELAY_OVERRIDES,
@@ -4778,7 +5994,10 @@ def test_first_unit_store_delay_and_two_size_cells_of_record() -> None:
             lambda value: value is None or _valid_geometry(value),
             None,
             lambda value: value is not None,
-            lambda key: tuple((lo, hi, LPT_CELL_GEOMETRY) for lo, hi in LPT_CELL_SPANS[key]),
+            lambda key: tuple(
+                (lo, hi, geometry)
+                for (lo, hi), geometry in zip(LPT_CELL_SPANS[key], LPT_CELL_GEOMETRIES[key], strict=True)
+            ),
             LPT_CELL_EDGES,
             lambda key, T: _lpt_cell_want(key, T),
             lambda T, arch, sm, hidden: _lpt_geometry_at(T, arch, sm, hidden),
@@ -4806,21 +6025,91 @@ def test_first_unit_store_delay_and_two_size_cells_of_record() -> None:
                     if (arch, sm, size) not in cells:
                         assert rule(T, arch, sm, size) == default, (key, size, T)
             for lo, hi, value in spans:
+                # outside a span: the default, or the value of the span it touches (adjacent geometry bands)
+                after = next((v for s_lo, _hi, v in spans if s_lo == hi + 1), default)
+                before = next((v for _lo, s_hi, v in spans if s_hi == lo - 1), default)
                 assert want_of(key, lo) == want_of(key, hi) == value, (key, lo, hi)
-                assert want_of(key, hi + 1) == default, (key, hi)
-                assert lo == 1 or want_of(key, lo - 1) == default, (key, lo)
+                assert want_of(key, hi + 1) == after != value, (key, hi)
+                assert lo == 1 or want_of(key, lo - 1) == before != value, (key, lo)
     for T in (1, 128, 4097):
         assert nd.bwd_slab_first_unit(T, "sm_100a", HIDDEN) == "ticket", T
         assert nd.bwd_slab_store_delay(T, "sm_100a", 7168) is None, T
+    for T in (1, 257, 385, 448, 449, 512, 513, 544, 545, 576, 577, 641, 1023, 1024, 1153, 1408, 1537, 1601, 3713):
+        assert nd.bwd_slab_dx_store(T, "sm_103a", 7168) == "epi", T
+        assert nd.bwd_slab_x_stage(T, "sm_103a", 7168) == "tile", T
+        assert nd.bwd_slab_unit_end(T, "sm_103a", 7168) == "overlap", T
+        assert nd.bwd_slab_store_delay(T, "sm_103a", 7168) is None, T
+        assert nd.bwd_slab_slot_drop(T, "sm_103a", 7168) == "none", T
+        assert nd.bwd_slab_parts(T, "sm_103a", 7168) is None, T
+        assert nd.lpt_chunks(T, 152, "sm_103a", hidden=7168) is None, T
+        for hidden in (5120, 7168):
+            assert nd.bwd_slab_reset(T, "sm_103a", hidden) == "last", (hidden, T)
+            assert nd.bwd_slab_slot_l2(T, "sm_103a", hidden) == "evict_last", (hidden, T)
+        for hidden in HIDDEN_SIZES:
+            assert nd.bwd_slab_slot_l2(T, "sm_100a", hidden) == "evict_last", (hidden, T)
+            assert nd.bwd_slab_slot_drop(T, "sm_100a", hidden) == "none", (hidden, T)
+    # the slot cells of a board of SLOT_KINDS on its kinds alone; every other board's on every kind
+    kinds = (*nd.KINDS, *nd.HANDOFF_KINDS)
+    for cells, edges_of, want_of, default, rule in (
+        (SLOT_L2_CELLS, SLOT_L2_EDGES, _slot_l2_want, "evict_last", nd.bwd_slab_slot_l2),
+        (SLOT_DROP_CELLS, SLOT_DROP_EDGES, _slot_drop_want, "none", nd.bwd_slab_slot_drop),
+    ):
+        for key in cells:
+            arch, sm, hidden = key
+            for T in edges_of[key]:
+                for kind in kinds:
+                    want = want_of(key, T, kind)
+                    assert want == (want_of(key, T) if kind in SLOT_KINDS.get(key, kinds) else default), (key, kind)
+                    assert rule(T, arch, hidden, sm_count=sm, kind=kind) == want, (key, kind, T)
+        with pytest.raises(ValueError, match="kind must be one of"):
+            rule(513, "sm_103a", 7168, sm_count=152, kind="bwd_slab")
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(nd.BWD_SLAB_FIRST_UNIT_OVERRIDES, ("sm_100a", 148, HIDDEN), ((None, "first"),))
         with pytest.raises(ValueError, match="names the first unit"):
             nd.bwd_slab_first_unit(1, "sm_100a", HIDDEN, sm_count=148)
+        for bad in ("w4", None, 3, True):
+            patch.setitem(nd.BWD_SLAB_DX_STORE_OVERRIDES, ("sm_103a", 152, 7168), ((None, bad),))
+            with pytest.raises(ValueError, match="names the dX store"):
+                nd.bwd_slab_dx_store(1, "sm_103a", 7168, sm_count=152)
+        for bad in ("w3", None, 3, True):
+            patch.setitem(nd.BWD_SLAB_X_STAGE_OVERRIDES, ("sm_103a", 152, 7168), ((None, bad),))
+            with pytest.raises(ValueError, match="names the X stage"):
+                nd.bwd_slab_x_stage(1, "sm_103a", 7168, sm_count=152)
+        for bad in ("box", None, 3, True):
+            patch.setitem(nd.BWD_SLAB_UNIT_END_OVERRIDES, ("sm_103a", 152, 7168), ((None, bad),))
+            with pytest.raises(ValueError, match="names the unit end"):
+                nd.bwd_slab_unit_end(1, "sm_103a", 7168, sm_count=152)
+        for bad in ("first", None, 3, True):
+            patch.setitem(nd.BWD_SLAB_RESET_OVERRIDES, ("sm_103a", 152, 7168), ((None, bad),))
+            with pytest.raises(ValueError, match="names the count reset"):
+                nd.bwd_slab_reset(1, "sm_103a", 7168, sm_count=152)
+        for bad in ("discard", "evict_first", None, 3, True):
+            patch.setitem(nd.BWD_SLAB_SLOT_L2_OVERRIDES, ("sm_103a", 152, 7168), ((None, bad),))
+            with pytest.raises(ValueError, match="names the slot-store hint"):
+                nd.bwd_slab_slot_l2(1, "sm_103a", 7168, sm_count=152)
+        for bad in ("normal", "invalidate", None, 3, True):
+            patch.setitem(nd.BWD_SLAB_SLOT_DROP_OVERRIDES, ("sm_103a", 152, 7168), ((None, bad),))
+            with pytest.raises(ValueError, match="names the slot drop"):
+                nd.bwd_slab_slot_drop(1, "sm_103a", 7168, sm_count=152)
+        for T, bad in ((2048, 0), (2048, 33), (2048, True), (2048, "5"), (2048, 5.0), (512, 9)):
+            patch.setitem(nd.BWD_SLAB_PARTS_OVERRIDES, ("sm_103a", 152, 7168), ((None, bad),))
+            with pytest.raises(ValueError, match="names the part count"):
+                nd.bwd_slab_parts(T, "sm_103a", 7168, sm_count=152)
         for bad in (-1, 0.5, True, "0"):
             patch.setitem(nd.BWD_SLAB_STORE_DELAY_OVERRIDES, ("sm_100a", 148, 7168), ((None, bad),))
             with pytest.raises(ValueError, match="names the dX-store delay"):
                 nd.bwd_slab_store_delay(1, "sm_100a", 7168, sm_count=148)
-    for rule in (nd.bwd_slab_first_unit, nd.bwd_slab_store_delay):
+    for rule in (
+        nd.bwd_slab_first_unit,
+        nd.bwd_slab_dx_store,
+        nd.bwd_slab_x_stage,
+        nd.bwd_slab_unit_end,
+        nd.bwd_slab_reset,
+        nd.bwd_slab_slot_l2,
+        nd.bwd_slab_slot_drop,
+        nd.bwd_slab_parts,
+        nd.bwd_slab_store_delay,
+    ):
         with pytest.raises(ValueError, match="hidden must be one of"):
             rule(128, "sm_100a", 6144, sm_count=148)
         with pytest.raises(TypeError):
@@ -4830,28 +6119,153 @@ def test_first_unit_store_delay_and_two_size_cells_of_record() -> None:
 @pytest.mark.cpu_only
 @pytest.mark.parametrize("deterministic_algorithms", (False, True))
 def test_first_unit_store_delay_and_two_size_bands_hold_their_cells(deterministic_algorithms: bool) -> None:
-    """Every token count of every span of the three cells holds the column slab its cell is cut for, with and without
+    """Every token count of every span of the ten cells holds the column slab its cell is cut for, with and without
     ``torch.use_deterministic_algorithms(True)``: a ``"static"`` span of :data:`FIRST_UNIT_SPANS` one-unit cells of the
     after-loop fold (``k7_chunks`` gives at most one unit per SM, the draw ``"late"``, the fold-at ``"cta_end"``, the
-    chunk order, no two-size geometry), where the rule names ``dynr_late_cf_fs`` and ``dynr_late_cf`` with the
-    first-unit table emptied; a span of a delay of :data:`STORE_DELAY_SPANS` cells of ``dynr`` or ``dynr_late_cf`` (no
-    two-size geometry), where it names that program with ``_sd<ns>`` and the program itself with the store-delay table
-    emptied; a geometry span of :data:`LPT_CELL_SPANS` cells of ``dynr`` in the chunk order, where it names ``lpt``,
-    ``slab_plan`` is the band's geometry (64 tiles: every token count of the span covered, no empty chunk), and
-    ``dynr`` with the two-size table emptied.  At the outside neighbours of every span the rule names no copy of that
-    cell."""
+    chunk order, no two-size geometry), where the rule names ``dynr_late_cf_fs`` (``dynr_en_late_cf_fs`` in a
+    ``"normal"`` span of the board's slot-store-hint cell) and that program without ``_fs`` with the first-unit table
+    emptied; a ``"w3"`` span of :data:`DX_STORE_SPANS` cells of ``dynr`` (the draw ``"ahead"``, the
+    arrival ``"epi"``, the chunk order, no two-size geometry, 0 ns in the board's store-delay cell), where it names
+    the warp-3 dX-store program of :func:`_dxw_want` (``dynr_dxw_sd0``; ``_dl`` after ``dynr`` in a ``"discard"`` span
+    of the board's slot-drop cell, ``dynr_dxw_xrb_xfb_sd0`` in a ``"box"`` span of its X-stage cell,
+    ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` where its unit-end, count-reset and slot-store-hint cells name
+    ``"stg_first"``, ``"split"`` and ``"normal"`` too) and that program without ``_dxw``, ``_xrb_xfb`` and ``_ues``
+    with the dX-store table emptied; a ``"box"`` span of :data:`X_STAGE_SPANS` cells of ``dynr_dxw`` (inside a
+    ``"w3"`` span, 0 ns), where it names ``dynr_dxw_xrb_xfb_sd0`` (``dynr_dl_dxw_xrb_xfb_sd0`` in a ``"discard"``
+    span, ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` in a ``"stg_first"`` span) and the program without ``_xrb_xfb`` with
+    the X-stage table emptied; a ``"stg_first"`` span
+    of :data:`UNIT_END_SPANS` cells of the per-box X-stage fold (inside a ``"box"``, a ``"split"`` and a
+    ``"normal"`` span, 0 ns), where it names ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` and the program without ``_ues``
+    with the unit-end table emptied; a ``"split"`` span of :data:`RESET_SPANS` (a ``"normal"`` span of
+    :data:`SLOT_L2_SPANS`), where it names ``lpt_en_srs`` in a geometry band of the board's two-size cell,
+    ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` in a ``"stg_first"`` span and ``dynr_en_late_srs`` (the draw ``"late"``, the
+    fold-at ``"grid"``) at every other token count, each with the fn split of its chain's ``_srs`` form, the program
+    without ``_srs`` with the plain chain with the count-reset table emptied and without ``_en`` with the
+    slot-store-hint table emptied; a ``"discard"`` span of :data:`SLOT_DROP_SPANS` cells of a grid fold (the draw
+    ``"ahead"``, the fold-at ``"grid"``, the arrival ``"epi"``, outside the ``"split"`` and ``"normal"`` spans, no
+    two-size geometry), where it names the warp-3 dX-store program of :func:`_dxw_want` in a ``"w3"`` span (0 ns) and
+    ``dynr_dl`` (``dynr_os_dl`` in the slab order) outside one (no delay), with the plain chain, and that program
+    without ``_dl`` with the slot-drop table emptied; a part-count span of :data:`PARTS_SPANS` (inside a
+    ``"discard"`` and a ``"w3"`` span), where ``k7_chunks`` of the board, :func:`_chunks_at` and ``slab_plan`` give
+    the span's part count in place of the deterministic package's (every chunk holds a tile), the program is
+    unchanged with the part-count table emptied and ``k7_chunks`` is the deterministic package's at the outside
+    neighbours; a span
+    of a delay of :data:`STORE_DELAY_SPANS` cells of ``dynr``, ``dynr_late_cf`` (or its EVICT_NORMAL form) or (in a
+    ``"w3"`` span) one of the warp-3 dX-store programs (no two-size geometry), where it names that program with
+    ``_sd<ns>`` and the program itself with the store-delay table emptied; a geometry span of
+    :data:`LPT_CELL_SPANS` cells of ``dynr`` in the chunk order, where it names ``lpt`` (``lpt_en_srs`` in a
+    ``"split"`` and ``"normal"`` span), ``slab_plan`` is the band's geometry (64-token tiles: every token count of the
+    span covered, no empty chunk), and the program with ``dynr`` in place of ``lpt`` with the two-size table
+    emptied.  At the outside neighbours of every span the rule names no copy of that cell."""
     flag = {"deterministic_algorithms": deterministic_algorithms}
+    for key, spans in DX_STORE_SPANS.items():
+        arch, sm, hidden = key
+        for lo, hi in spans:
+            for T in range(lo, hi + 1):
+                assert _band_at(T, _draw_cell(arch, sm, hidden)) == "ahead", (key, T)
+                assert _band_at(T, _arrival_cell(arch, sm, hidden)) == "epi", (key, T)
+                assert _band_at(T, _order_cell(arch, sm, hidden)) == "chunk", (key, T)
+                assert nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T)
+                assert _store_delay_want(key, T) == 0, (key, T)
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                assert got == _dxw_want(key, T), (key, T, got)
+            for T in (lo - 1, hi + 1):
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                assert "_dxw" not in got, (key, T, got)
+    for key, spans in X_STAGE_SPANS.items():
+        arch, sm, hidden = key
+        for lo, hi in spans:
+            for T in range(lo, hi + 1):
+                assert _dx_store_want(key, T) == "w3", (key, T)
+                assert _store_delay_want(key, T) == 0, (key, T)
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                assert got == _dxw_want(key, T), (key, T, got)
+                box = ("dynr_dxw_xrb_xfb_sd0", "dynr_dl_dxw_xrb_xfb_sd0", "dynr_en_dxw_xrb_xfb_ues_srs_sd0")
+                assert got in box, (key, T, got)
+            for T in (lo - 1, hi + 1):
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                assert "_xrb_xfb" not in got, (key, T, got)
+    for key, spans in UNIT_END_SPANS.items():
+        arch, sm, hidden = key
+        for lo, hi in spans:
+            for T in range(lo, hi + 1):
+                assert (_dx_store_want(key, T), _x_stage_want(key, T)) == ("w3", "box"), (key, T)
+                assert (_reset_want(key, T), _slot_l2_want(key, T)) == ("split", "normal"), (key, T)
+                assert _store_delay_want(key, T) == 0, (key, T)
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                assert got == "dynr_en_dxw_xrb_xfb_ues_srs_sd0", (key, T, got)
+            for T in (lo - 1, hi + 1):
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                assert "_ues" not in got, (key, T, got)
+    for key, spans in RESET_SPANS.items():
+        arch, sm, hidden = key
+        for lo, hi in spans:
+            for T in range(lo, hi + 1):
+                assert (_slot_l2_want(key, T), _slot_drop_want(key, T)) == ("normal", "none"), (key, T)
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                if _lpt_cell_want(key, T) is not None:
+                    want = "lpt_en_srs"
+                elif _unit_end_want(key, T) == "stg_first":
+                    want = "dynr_en_dxw_xrb_xfb_ues_srs_sd0"
+                else:
+                    assert _band_at(T, _draw_cell(arch, sm, hidden)) == "late", (key, T)
+                    assert _band_at(T, _fold_at_cell(arch, sm, hidden)) == "grid", (key, T)
+                    want = "dynr_en_late_srs"
+                assert got == want, (key, T, got)
+                split = nd.fn_split_bwd_program(T, sm, arch, hidden, **flag)
+                assert split == _band_at(T, _chain_cell(arch, sm, hidden)) + "_srs", (key, T, split)
+            for T in (lo - 1, hi + 1):
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                split = nd.fn_split_bwd_program(T, sm, arch, hidden, **flag)
+                assert "_srs" not in got and "_en" not in got and not split.endswith("_srs"), (key, T, got, split)
+    for key, spans in SLOT_DROP_SPANS.items():
+        arch, sm, hidden = key
+        for lo, hi in spans:
+            for T in range(lo, hi + 1):
+                assert (_reset_want(key, T), _slot_l2_want(key, T)) == ("last", "evict_last"), (key, T)
+                assert (_fold_at_want(key, T), _arrival_want(key, T)) == ("grid", "epi"), (key, T)
+                assert _band_at(T, _draw_cell(arch, sm, hidden)) == "ahead", (key, T)
+                assert nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T)
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                if _dx_store_want(key, T) == "w3":
+                    assert _store_delay_want(key, T) == 0, (key, T)
+                    want = _dxw_want(key, T)
+                else:
+                    assert _store_delay_want(key, T) is None, (key, T)
+                    want = "dynr_os_dl" if _band_at(T, _order_cell(arch, sm, hidden)) == "slab" else "dynr_dl"
+                assert got == want, (key, T, got)
+                split = nd.fn_split_bwd_program(T, sm, arch, hidden, **flag)
+                assert split == _band_at(T, _chain_cell(arch, sm, hidden)), (key, T, split)
+            for T in (lo - 1, hi + 1):
+                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+                assert "_dl" not in got, (key, T, got)
+    for key, spans in PARTS_SPANS.items():
+        arch, sm, hidden = key
+        for lo, hi, parts in spans:
+            for T in range(lo, hi + 1):
+                assert (_slot_drop_want(key, T), _dx_store_want(key, T)) == ("discard", "w3"), (key, T)
+                chunks = nd.k7_chunks(T, sm, hidden=hidden, arch=arch)
+                assert chunks == _chunks_at(T, sm, arch, hidden) and chunks[0] == parts, (key, T, chunks)
+                assert det.k7_chunks(T, sm, hidden=hidden)[0] != parts, (key, T)
+                rows = chunks[3]
+                assert (parts - 1) * rows < -(-T // 64) * 64 <= parts * rows, (key, T, chunks)
+                geometry = (parts, rows, parts, rows)
+                assert nd.slab_plan(T, sm, arch, hidden) == dict(zip(LPT_HOST_KEYS, geometry, strict=True))
+                assert nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag) == _dxw_want(key, T), (key, T)
+            for T in (lo - 1, hi + 1):
+                assert nd.k7_chunks(T, sm, hidden=hidden, arch=arch) == det.k7_chunks(T, sm, hidden=hidden), (key, T)
     for key, spans in FIRST_UNIT_SPANS.items():
         arch, sm, hidden = key
         for lo, hi in spans:
             for T in range(lo, hi + 1):
-                assert nd.k7_chunks(T, sm, hidden=hidden)[1] <= sm, (key, T)
+                assert nd.k7_chunks(T, sm, hidden=hidden, arch=arch)[1] <= sm, (key, T)
                 assert _band_at(T, _draw_cell(arch, sm, hidden)) == "late", (key, T)
                 assert _band_at(T, _fold_at_cell(arch, sm, hidden)) == "cta_end", (key, T)
                 assert _band_at(T, _order_cell(arch, sm, hidden)) == "chunk", (key, T)
                 assert nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T)
                 got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
-                assert got == "dynr_late_cf_fs", (key, T, got)
+                en = "_en" if _slot_l2_want(key, T) == "normal" else ""
+                assert got == "dynr" + en + "_late_cf_fs", (key, T, got)
             for T in (lo - 1, hi + 1):
                 if T > 0:
                     got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
@@ -4862,30 +6276,49 @@ def test_first_unit_store_delay_and_two_size_bands_hold_their_cells(deterministi
             for T in range(lo, hi + 1):
                 assert nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T)
                 got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
-                assert got in (f"dynr_sd{ns}", f"dynr_late_cf_sd{ns}"), (key, T, got)
+                assert got in (
+                    f"dynr_sd{ns}",
+                    f"dynr_late_cf_sd{ns}",
+                    f"dynr_en_late_cf_sd{ns}",
+                    f"dynr_dxw_sd{ns}",
+                    f"dynr_dl_dxw_sd{ns}",
+                    f"dynr_dxw_xrb_xfb_sd{ns}",
+                    f"dynr_dl_dxw_xrb_xfb_sd{ns}",
+                    f"dynr_en_dxw_xrb_xfb_ues_srs_sd{ns}",
+                ), (key, T, got)
             for T in (lo - 1, hi + 1):
                 if T > 0:
                     got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
                     assert not re.search(r"_sd\d+$", got), (key, T, got)
     for key, spans in LPT_CELL_SPANS.items():
         arch, sm, hidden = key
-        for lo, hi in spans:
+        for (lo, hi), geometry in zip(spans, LPT_CELL_GEOMETRIES[key], strict=True):
+            P, rpc, p_big, rpc_small = geometry
+            total = p_big * rpc + (P - p_big) * rpc_small
+            last = rpc_small if P > p_big else rpc
             for T in range(lo, hi + 1):
                 assert _band_at(T, _order_cell(arch, sm, hidden)) == "chunk", (key, T)
                 assert _band_at(T, _draw_cell(arch, sm, hidden)) == "ahead", (key, T)
                 assert _band_at(T, _arrival_cell(arch, sm, hidden)) == "epi", (key, T)
-                assert tuple(nd.lpt_chunks(T, sm, arch, hidden=hidden)) == LPT_CELL_GEOMETRY, (key, T)
-                P, rpc, p_big, rpc_small = LPT_CELL_GEOMETRY
-                assert p_big * rpc < T <= p_big * rpc + (P - p_big) * rpc_small, (key, T)
-                assert p_big * rpc + (P - p_big - 1) * rpc_small < T, (key, T)
-                assert nd.slab_plan(T, sm, arch, hidden) == dict(zip(LPT_HOST_KEYS, LPT_CELL_GEOMETRY, strict=True))
+                assert tuple(nd.lpt_chunks(T, sm, arch, hidden=hidden)) == geometry, (key, T)
+                assert total - last < T <= total, (key, T)
+                assert nd.slab_plan(T, sm, arch, hidden) == dict(zip(LPT_HOST_KEYS, geometry, strict=True))
                 got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
-                assert got == "lpt", (key, T, got)
-            for T in (lo - 1, hi + 1):
-                got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
-                assert not got.startswith("lpt") and nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T, got)
+                want = "lpt_en_srs" if _reset_want(key, T) == "split" else "lpt"
+                assert _slot_l2_want(key, T) == ("normal" if want == "lpt_en_srs" else "evict_last"), (key, T)
+                assert got == want, (key, T, got)
+        for T in (spans[0][0] - 1, spans[-1][1] + 1):
+            got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+            assert not got.startswith("lpt") and nd.lpt_chunks(T, sm, arch, hidden=hidden) is None, (key, T, got)
     for table, spans_by_key in (
         ("BWD_SLAB_FIRST_UNIT_OVERRIDES", FIRST_UNIT_SPANS),
+        ("BWD_SLAB_DX_STORE_OVERRIDES", DX_STORE_SPANS),
+        ("BWD_SLAB_X_STAGE_OVERRIDES", X_STAGE_SPANS),
+        ("BWD_SLAB_UNIT_END_OVERRIDES", UNIT_END_SPANS),
+        ("BWD_SLAB_RESET_OVERRIDES", RESET_SPANS),
+        ("BWD_SLAB_SLOT_L2_OVERRIDES", SLOT_L2_SPANS),
+        ("BWD_SLAB_SLOT_DROP_OVERRIDES", SLOT_DROP_SPANS),
+        ("BWD_SLAB_PARTS_OVERRIDES", PARTS_SPANS),
         ("BWD_SLAB_STORE_DELAY_OVERRIDES", STORE_DELAY_SPANS),
         ("BWD_SLAB_LPT_OVERRIDES", LPT_CELL_SPANS),
     ):
@@ -4900,68 +6333,230 @@ def test_first_unit_store_delay_and_two_size_bands_hold_their_cells(deterministi
             for (key, T), program in shipped.items():
                 before = nd.bwd_slab_atomic_program(T, key[1], key[0], key[2], **flag)
                 if table == "BWD_SLAB_FIRST_UNIT_OVERRIDES":
-                    assert (program, before) == ("dynr_late_cf_fs", "dynr_late_cf"), (key, T, program, before)
+                    assert program in ("dynr_late_cf_fs", "dynr_en_late_cf_fs"), (key, T, program)
+                    assert before == program.removesuffix("_fs"), (key, T, program, before)
+                elif table == "BWD_SLAB_DX_STORE_OVERRIDES":
+                    assert program in ("dynr_dxw_sd0", "dynr_dl_dxw_sd0", "dynr_en_dxw_xrb_xfb_ues_srs_sd0"), (
+                        key,
+                        T,
+                        program,
+                    )
+                    stripped = program.replace("_dxw", "").replace("_xrb_xfb", "").replace("_ues", "")
+                    assert before == stripped, (key, T, program, before)
+                elif table == "BWD_SLAB_X_STAGE_OVERRIDES":
+                    assert (program, before) in (
+                        ("dynr_dxw_xrb_xfb_sd0", "dynr_dxw_sd0"),
+                        ("dynr_dl_dxw_xrb_xfb_sd0", "dynr_dl_dxw_sd0"),
+                        ("dynr_en_dxw_xrb_xfb_ues_srs_sd0", "dynr_en_dxw_ues_srs_sd0"),
+                    ), (key, T, program, before)
+                elif table == "BWD_SLAB_UNIT_END_OVERRIDES":
+                    assert program == "dynr_en_dxw_xrb_xfb_ues_srs_sd0", (key, T, program)
+                    assert before == program.replace("_ues", ""), (key, T, program, before)
+                elif table == "BWD_SLAB_RESET_OVERRIDES":
+                    assert program in ("dynr_en_late_srs", "dynr_en_dxw_xrb_xfb_ues_srs_sd0", "lpt_en_srs"), (
+                        key,
+                        T,
+                        program,
+                    )
+                    assert before == program.replace("_srs", ""), (key, T, program, before)
+                    split = nd.fn_split_bwd_program(T, key[1], key[0], key[2], **flag)
+                    assert split == _band_at(T, _chain_cell(key[0], key[1], key[2])), (key, T, split)
+                elif table == "BWD_SLAB_SLOT_L2_OVERRIDES":
+                    assert program in (
+                        "dynr_en_late_srs",
+                        "dynr_en_dxw_xrb_xfb_ues_srs_sd0",
+                        "lpt_en_srs",
+                        "dynr_en_late_cf",
+                        "dynr_en_late_cf_sd0",
+                        "dynr_en_late_cf_fs",
+                        "dynr_os_en_late_cf_w3",
+                    ), (key, T, program)
+                    assert before == program.replace("_en", ""), (key, T, program, before)
+                elif table == "BWD_SLAB_SLOT_DROP_OVERRIDES":
+                    assert program in ("dynr_dl_dxw_sd0", "dynr_dl_dxw_xrb_xfb_sd0", "dynr_dl", "dynr_os_dl"), (
+                        key,
+                        T,
+                        program,
+                    )
+                    assert before == program.replace("_dl", ""), (key, T, program, before)
+                elif table == "BWD_SLAB_PARTS_OVERRIDES":
+                    assert program == before == "dynr_dl_dxw_sd0", (key, T, program, before)
+                    assert nd.k7_chunks(T, key[1], hidden=key[2], arch=key[0]) == det.k7_chunks(
+                        T, key[1], hidden=key[2]
+                    ), (key, T)
                 elif table == "BWD_SLAB_STORE_DELAY_OVERRIDES":
                     ns = _store_delay_want(key, T)
-                    assert before in ("dynr", "dynr_late_cf") and program == f"{before}_sd{ns}", (key, T, program)
+                    folds = (
+                        "dynr",
+                        "dynr_late_cf",
+                        "dynr_en_late_cf",
+                        "dynr_dxw",
+                        "dynr_dl_dxw",
+                        "dynr_dxw_xrb_xfb",
+                        "dynr_dl_dxw_xrb_xfb",
+                        "dynr_en_dxw_xrb_xfb_ues_srs",
+                    )
+                    assert before in folds and program == f"{before}_sd{ns}", (
+                        key,
+                        T,
+                        program,
+                    )
                 else:
-                    assert (program, before) == ("lpt", "dynr"), (key, T, program, before)
+                    assert program in ("lpt", "lpt_en_srs"), (key, T, program)
+                    assert before == program.replace("lpt", "dynr", 1), (key, T, program, before)
 
 
 @pytest.mark.cpu_only
 def test_first_unit_store_delay_and_two_size_records_ship_where_the_cells_route_them() -> None:
-    """The static-first-unit record ``dynr_late_cf_fs`` of a size ships on exactly the architectures of the size's
-    first-unit cells with a ``"static"`` band, the records without the dX-store delay (``dynr_sd<ns>``,
-    ``dynr_late_cf_sd<ns>``) on exactly those of the size's store-delay cells with a band of that delay, the two-size
-    record ``lpt`` on exactly those of the size's two-size cells with a geometry band; the ``bwd_finish`` route of
-    each of them holds the record (the static-first-unit and named-delay copies right after the record they copy, the
-    two-size record after the after-loop records), and no other route kind holds it; a size without such a cell has
-    no such record (4096: no named-delay or two-size record; 5120: none; 7168: no static-first-unit record)."""
+    """The static-first-unit record ``dynr_late_cf_fs`` of a size, the records without the dX-store delay
+    (``dynr_sd<ns>``, ``dynr_late_cf_sd<ns>``), the warp-3 dX-store record without it (``dynr_dxw_sd<ns>``), its
+    slot-drop copy (``dynr_dl_dxw_sd<ns>``), its per-box X-stage record (``dynr_dxw_xrb_xfb_sd<ns>``), that record's
+    ordered-unit-end and count-reset copy (``dynr_dxw_xrb_xfb_ues_srs_sd<ns>``) and its EVICT_NORMAL form
+    (``dynr_en_dxw_xrb_xfb_ues_srs_sd<ns>``), the EVICT_NORMAL form of the late draw with the count reset
+    (``dynr_en_late_srs``), the two-size record ``lpt`` and its EVICT_NORMAL form with the count reset
+    (``lpt_en_srs``), the slot-drop copies (``dynr_dl``, ``dynr_dl_dxw_xrb_xfb_sd0``, ``dynr_os_dl``) and the
+    EVICT_NORMAL forms of the after-loop folds (``dynr_en_late_cf``, ``dynr_en_late_cf_sd0``, ``dynr_en_late_cf_fs``,
+    ``dynr_os_en_late_cf_w3``) each ship on exactly the architectures whose board cells of the size (first-unit,
+    dX-store, X-stage, unit-end, count-reset, slot-store-hint, slot-drop, store-delay and two-size cells) make the rule
+    name the record's program (or, for a program of :data:`KEPT_PROGRAMS`, the form that took it over) at some token
+    count of their spans (:func:`_program_at`): ``dynr_late_cf_fs`` in a ``"static"`` band, ``dynr_dl_dxw_sd0`` in a
+    ``"w3"`` and ``"discard"`` band of 0 ns outside the ``"box"`` bands (in place of ``dynr_dxw_sd0``),
+    ``dynr_dxw_xrb_xfb_sd0`` in a ``"box"`` band outside the ``"stg_first"`` and ``"discard"`` bands and
+    ``dynr_dl_dxw_xrb_xfb_sd0`` in one inside a ``"discard"`` band, the unit-end copy and its EVICT_NORMAL form in a
+    ``"stg_first"``, ``"split"`` and ``"normal"`` band, ``dynr_en_late_srs`` in a ``"split"`` and ``"normal"`` band
+    of the late draw, ``dynr_sd0`` / ``dynr_late_cf_sd0`` in another band of 0 ns, ``dynr_dl`` / ``dynr_os_dl`` in a
+    ``"discard"`` band outside the ``"w3"`` bands, the ``_en`` after-loop forms in a ``"normal"`` band without a
+    count reset, ``lpt`` in a geometry band outside the ``"split"`` bands and ``lpt_en_srs`` in one inside them; each
+    column-slab route of the size (``bwd_finish``, and ``bwd_finish_handoff`` at a size with the handoff routes, but
+    for the slot copies of a board of :data:`SLOT_KINDS`, on ``bwd_finish`` alone) holds the record (the copies and
+    forms after the record they follow and that record's slot copies, ``lpt`` after the after-loop records), and no
+    other route kind holds it; the ``_srs`` fn split of a size ships on the same architectures as the ``_srs`` column
+    slabs, right after the plain ``dep`` fn split it copies on the same routes; a size without such a cell has no
+    such record (4096: no named-delay, warp-3 dX-store, X-stage, unit-end, count-reset or two-size record, and of the
+    EVICT_NORMAL and slot-drop forms ``dynr_en_late_cf_fs`` and ``dynr_os_dl`` alone; 5120: ``lpt_en_srs``,
+    ``dynr_os_dl`` and ``dynr_os_en_late_cf_w3`` alone; 7168: no static-first-unit record and no ``lpt_en_srs``)."""
+
+    def routed(program: str, hidden: int) -> set[str]:
+        names = {program, KEPT_PROGRAMS.get(program)}
+        arches = set()
+        for spans_by_key in (
+            FIRST_UNIT_SPANS,
+            DX_STORE_SPANS,
+            X_STAGE_SPANS,
+            UNIT_END_SPANS,
+            RESET_SPANS,
+            SLOT_L2_SPANS,
+            SLOT_DROP_SPANS,
+            STORE_DELAY_SPANS,
+            LPT_CELL_SPANS,
+        ):
+            for (arch, sm, size), spans in spans_by_key.items():
+                if size == hidden and any(
+                    _program_at(T, sm, arch, size) in names for span in spans for T in range(span[0], span[1] + 1)
+                ):
+                    arches.add(arch)
+        return arches
+
+    def slab_kinds(arch: str, hidden: int) -> tuple[str, ...]:
+        return ("bwd_finish", "bwd_finish_handoff") if hidden in nd.handoff_hidden_sizes(arch) else ("bwd_finish",)
+
+    def other_kinds(arch: str, hidden: int) -> list[str]:
+        kinds = [*nd.KINDS]
+        if hidden in nd.handoff_hidden_sizes(arch):
+            kinds += [*nd.HANDOFF_KINDS]
+        return [kind for kind in kinds if kind not in slab_kinds(arch, hidden)]
+
     for hidden in HIDDEN_SIZES:
         copies = [
+            (_slab_late_cf_fs(hidden), _slab_late_cf(hidden), "dynr_late_cf_fs"),
+            (_slab_sd0(hidden), _slab(hidden), "dynr_sd0"),
+            (_slab_dxw_sd0(hidden), _slab(hidden), "dynr_dxw_sd0"),
+            (_slab_dl_dxw_sd0(hidden), _slab_dxw_sd0(hidden), "dynr_dl_dxw_sd0"),
+            (_slab_dxw_xrb_xfb_sd0(hidden), _slab_dl_dxw_sd0(hidden), "dynr_dxw_xrb_xfb_sd0"),
             (
-                _slab_late_cf_fs(hidden),
-                _slab_late_cf(hidden),
-                nd.BWD_SLAB_FIRST_UNIT_OVERRIDES,
-                lambda value: value == "static",
+                _slab_dxw_xrb_xfb_ues_srs_sd0(hidden),
+                _slab_dxw_xrb_xfb_sd0(hidden),
+                "dynr_dxw_xrb_xfb_ues_srs_sd0",
             ),
-            (_slab_sd0(hidden), _slab(hidden), nd.BWD_SLAB_STORE_DELAY_OVERRIDES, lambda value: value == 0),
             (
-                _slab_late_cf_sd0(hidden),
-                _slab_late_cf(hidden),
-                nd.BWD_SLAB_STORE_DELAY_OVERRIDES,
-                lambda value: value == 0,
+                _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden),
+                _slab_dxw_xrb_xfb_ues_srs_sd0(hidden),
+                "dynr_en_dxw_xrb_xfb_ues_srs_sd0",
             ),
-            (_lpt(hidden), None, nd.BWD_SLAB_LPT_OVERRIDES, lambda value: value is not None),
+            (_slab_en_late_srs(hidden), _slab_late(hidden), "dynr_en_late_srs"),
+            (_slab_late_cf_sd0(hidden), _slab_late_cf(hidden), "dynr_late_cf_sd0"),
+            (_lpt(hidden), None, "lpt"),
+            (_lpt_en_srs(hidden), _slab(hidden), "lpt_en_srs"),
+            (SLAB_DL + _suffix(hidden), _slab(hidden), "dynr_dl"),
+            (SLAB_DL_DXW_XRB_XFB_SD0 + _suffix(hidden), _slab_dxw_xrb_xfb_sd0(hidden), "dynr_dl_dxw_xrb_xfb_sd0"),
+            (SLAB_OS_DL + _suffix(hidden), _slab_os(hidden), "dynr_os_dl"),
+            (SLAB_EN_LATE_CF + _suffix(hidden), _slab_late_cf(hidden), "dynr_en_late_cf"),
+            (SLAB_EN_LATE_CF_SD0 + _suffix(hidden), _slab_late_cf_sd0(hidden), "dynr_en_late_cf_sd0"),
+            (SLAB_EN_LATE_CF_FS + _suffix(hidden), _slab_late_cf_fs(hidden), "dynr_en_late_cf_fs"),
+            (SLAB_OS_EN_LATE_CF_W3 + _suffix(hidden), _slab_os_late_cf_w3(hidden), "dynr_os_en_late_cf_w3"),
         ]
-        for name, base, cells, inside in copies:
-            arches = {
-                arch
-                for (arch, _sm, size), cell in cells.items()
-                if size == hidden and any(inside(value) for _t, value in cell)
-            }
+        split = SPLIT_DEP_SRS + _suffix(hidden)
+        srs_programs = ("dynr_en_dxw_xrb_xfb_ues_srs_sd0", "dynr_en_late_srs", "lpt_en_srs")
+        arches = set().union(*(routed(program, hidden) for program in srs_programs))
+        assert {arch for arch, size in SPLIT_SRS if size == hidden} == arches, (hidden, sorted(arches))
+        assert set(OWN.get(split, ())) == arches and (split in nd.MODULES) == bool(arches), split
+        for arch in det.ARCHES:
+            if hidden not in _arch_sizes(arch):
+                continue
+            for kind in slab_kinds(arch, hidden):
+                route = list(nd.route_modules(arch, hidden, kind))
+                if arch in arches:
+                    assert route[route.index(_atomic_split(arch, hidden)) + 1] == split, (arch, hidden, kind, route)
+                else:
+                    assert split not in route, (arch, hidden, kind, split)
+            for kind in other_kinds(arch, hidden):
+                assert split not in nd.route_modules(arch, hidden, kind), (arch, hidden, kind, split)
+        for name, base, program in copies:
+            arches = routed(program, hidden)
             assert set(OWN.get(name, ())) == arches, (name, sorted(arches))
             assert (name in nd.MODULES) == bool(arches), name
             for arch in det.ARCHES:
                 if hidden not in _arch_sizes(arch):
                     continue
-                route = list(nd.route_modules(arch, hidden, "bwd_finish"))
-                if arch in arches:
-                    if base is None:
-                        assert name in route, (arch, hidden, name)
-                        assert route.index(name) > route.index(_slab_late_cf(hidden)), (arch, hidden, route)
+                for kind in slab_kinds(arch, hidden):
+                    route = list(nd.route_modules(arch, hidden, kind))
+                    if arch in arches and (kind == "bwd_finish" or name not in _slot_kind_records(arch, hidden)):
+                        if base is None:
+                            assert name in route, (arch, hidden, kind, name)
+                            assert route.index(name) > route.index(_slab_late_cf(hidden)), (arch, hidden, route)
+                        else:
+                            # right after the record it copies and that record's slot copies (_en / _dl)
+                            at = route.index(base)
+                            assert route.index(name) > at, (arch, hidden, kind, name)
+                            between = route[at + 1 : route.index(name)]
+                            base_program = nd.MODULES[base]["select_rule"]["program"]
+                            assert all(
+                                _slotless(nd.MODULES[n]["select_rule"]["program"]) == base_program for n in between
+                            ), (arch, hidden, kind, name, between)
                     else:
-                        assert route[route.index(base) + 1] == name, (arch, hidden, name)
-                else:
-                    assert name not in route, (arch, hidden, name)
-                kinds = [kind for kind in nd.KINDS if kind != "bwd_finish"]
-                if hidden in nd.handoff_hidden_sizes(arch):
-                    kinds += [*nd.HANDOFF_KINDS]
-                for kind in kinds:
+                        assert name not in route, (arch, hidden, kind, name)
+                for kind in other_kinds(arch, hidden):
                     assert name not in nd.route_modules(arch, hidden, kind), (arch, hidden, kind, name)
     assert {
-        name for name in OWN if name.removesuffix(_suffix(7168)).endswith(("_fs", "_sd0")) or "__lpt" in name
-    } == {_slab_late_cf_fs(HIDDEN), _slab_sd0(7168), _slab_late_cf_sd0(7168), _lpt(7168)}
+        name
+        for name in OWN
+        if name.removesuffix(_suffix(7168)).endswith(("_fs", "_sd0", "_late_srs")) or "__lpt" in name
+    } == {
+        _slab_late_cf_fs(HIDDEN),
+        SLAB_EN_LATE_CF_FS + _suffix(HIDDEN),
+        _slab_sd0(7168),
+        _slab_dxw_sd0(7168),
+        _slab_dl_dxw_sd0(7168),
+        _slab_dxw_xrb_xfb_sd0(7168),
+        SLAB_DL_DXW_XRB_XFB_SD0 + _suffix(7168),
+        _slab_dxw_xrb_xfb_ues_srs_sd0(7168),
+        _slab_en_dxw_xrb_xfb_ues_srs_sd0(7168),
+        _slab_en_late_srs(7168),
+        _slab_late_cf_sd0(7168),
+        SLAB_EN_LATE_CF_SD0 + _suffix(7168),
+        _lpt(7168),
+        _lpt_en_srs(5120),
+    }
 
 
 @pytest.mark.cpu_only
@@ -4974,13 +6569,27 @@ def test_first_unit_store_delay_and_two_size_sweep(
 ) -> None:
     """On every board of :data:`CELL_BOARDS` and without an SM count, at every hidden size the architecture routes,
     with ``torch.use_deterministic_algorithms(True)`` and without, ``bwd_slab_atomic_program`` differs from the program
-    it names with the three cells' tables (``BWD_SLAB_FIRST_UNIT_OVERRIDES``, ``BWD_SLAB_STORE_DELAY_OVERRIDES``,
-    ``BWD_SLAB_LPT_OVERRIDES``) emptied exactly at the token counts of the board's spans: ``dynr_late_cf_fs`` for
-    ``dynr_late_cf`` in a ``"static"`` span (:data:`FIRST_UNIT_SPANS`), the program with ``_sd<ns>`` in a span of a
-    delay (:data:`STORE_DELAY_SPANS`), ``lpt`` for ``dynr`` in a geometry span (:data:`LPT_CELL_SPANS`), and the same
-    program, without ``_fs``, ``_sd<ns>`` or ``lpt``, at every other token count and on every board without these
-    cells: every token count up to :data:`FOLD_AT_SWEEP`, then both ends of every 64-token tile up to
-    :data:`DRAW_SPAN`."""
+    it names with the nine cells' tables (``BWD_SLAB_FIRST_UNIT_OVERRIDES``, ``BWD_SLAB_DX_STORE_OVERRIDES``,
+    ``BWD_SLAB_X_STAGE_OVERRIDES``, ``BWD_SLAB_UNIT_END_OVERRIDES``, ``BWD_SLAB_RESET_OVERRIDES``,
+    ``BWD_SLAB_SLOT_L2_OVERRIDES``, ``BWD_SLAB_SLOT_DROP_OVERRIDES``, ``BWD_SLAB_STORE_DELAY_OVERRIDES``,
+    ``BWD_SLAB_LPT_OVERRIDES``) emptied exactly at the token counts of the board's
+    spans: ``dynr_late_cf_fs`` for ``dynr_late_cf`` in a ``"static"`` span (:data:`FIRST_UNIT_SPANS`),
+    ``dynr_dxw_sd0`` for ``dynr`` in a ``"w3"`` span (:data:`DX_STORE_SPANS`; GB300 at 7168, 385 to 544 and 577 to
+    1600 tokens), ``dynr_dxw_xrb_xfb_sd0`` for ``dynr`` in a ``"box"`` span (:data:`X_STAGE_SPANS`; GB300 at 7168, 385
+    to 512 and 1024 to 1536 tokens), ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` for ``dynr`` in a ``"stg_first"`` span
+    (:data:`UNIT_END_SPANS`; GB300 at 7168, 385 to 512 tokens), ``_en`` after the base and ``_srs`` last but the delay
+    in a ``"split"`` span (:data:`RESET_SPANS`, :data:`SLOT_L2_SPANS`; GB300 at 7168, 257 to 512 and 545 to 576
+    tokens: ``dynr_en_late_srs`` for ``dynr_late`` outside the ``"stg_first"`` span; at 5120, 449 to 576 tokens),
+    ``_en`` after the base of the after-loop fold ``dynr_late_cf`` / ``dynr_os_late_cf_w3`` in a ``"normal"`` span of
+    a board without a reset cell (B200 at 4096, 5120 and 7168), ``_dl`` after the base of ``dynr`` / ``dynr_os`` in a
+    ``"discard"`` span (:data:`SLOT_DROP_SPANS`; GB300 at 7168, 513 to 544, 577 to 1152 and 1408 to 4096 tokens; B200
+    at 4096, 3713 to 5184, and at 5120, 577 to 4096 tokens), the program
+    with ``_sd<ns>`` in a span of a delay (:data:`STORE_DELAY_SPANS`), ``lpt`` for ``dynr`` in a geometry span
+    (:data:`LPT_CELL_SPANS`; ``lpt_en_srs`` in a ``"split"`` span), and the same program, without ``_en``, ``_dl``,
+    ``_fs``, ``_dxw``, ``_xrb_xfb``, ``_ues``, ``_srs``,
+    ``_sd<ns>`` or ``lpt``, at every other token count and on every board without these cells (the other SM counts of
+    each architecture and a call without an SM count included): every token count up to :data:`FOLD_AT_SWEEP`, then
+    both ends of every 64-token tile up to :data:`DRAW_SPAN`."""
     tiles = range(FOLD_AT_SWEEP // 64 + 1, DRAW_SPAN // 64 + 1)
     token_counts = (
         *range(1, FOLD_AT_SWEEP + 1),
@@ -4999,69 +6608,151 @@ def test_first_unit_store_delay_and_two_size_sweep(
     shipped = programs()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(nd, "BWD_SLAB_FIRST_UNIT_OVERRIDES", {})
+        patch.setattr(nd, "BWD_SLAB_DX_STORE_OVERRIDES", {})
+        patch.setattr(nd, "BWD_SLAB_X_STAGE_OVERRIDES", {})
+        patch.setattr(nd, "BWD_SLAB_UNIT_END_OVERRIDES", {})
+        patch.setattr(nd, "BWD_SLAB_RESET_OVERRIDES", {})
+        patch.setattr(nd, "BWD_SLAB_SLOT_L2_OVERRIDES", {})
+        patch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
         patch.setattr(nd, "BWD_SLAB_STORE_DELAY_OVERRIDES", {})
         patch.setattr(nd, "BWD_SLAB_LPT_OVERRIDES", {})
         without = programs()
     moved = 0
     for (hidden, T), program in shipped.items():
         key, before = (arch, sm, hidden), without[hidden, T]
-        assert "_fs" not in before and not re.search(r"_sd\d+$", before) and not before.startswith("lpt"), (
-            key,
-            T,
-            before,
-        )
+        assert (
+            "_en" not in before
+            and "_dl" not in before
+            and "_fs" not in before
+            and "_dxw" not in before
+            and "_xrb_xfb" not in before
+            and "_ues" not in before
+            and "_srs" not in before
+            and not re.search(r"_sd\d+$", before)
+            and not before.startswith("lpt")
+        ), (key, T, before)
+        en = _slot_l2_want(key, T) == "normal"
+        dl = _slot_drop_want(key, T) == "discard"
         fs = _first_unit_want(key, T) == "static"
+        dxw = _dx_store_want(key, T) == "w3"
+        xbox = _x_stage_want(key, T) == "box"
+        ues = _unit_end_want(key, T) == "stg_first"
+        srs = _reset_want(key, T) == "split"
         delay = _store_delay_want(key, T)
         geometry = _lpt_cell_want(key, T)
+        # the forms after the base (and its order and reduction parts): "_en", then "_dl"
+        head = ("_en" if en else "") + ("_dl" if dl else "")
+        # a count reset runs EVICT_NORMAL; an EVICT_NORMAL form without it is an after-loop fold (no reset cell)
+        assert en == srs or (en and key not in RESET_SPANS), (key, T, en, srs)
         if geometry is not None:
-            assert (program, before) == ("lpt", "dynr"), (key, T, program, before)
-        elif fs or delay is not None:
-            assert program == before + ("_fs" if fs else "") + ("" if delay is None else f"_sd{delay}"), (
-                key,
-                T,
-                program,
-                before,
+            assert before == "dynr" and not dl, (key, T, before)
+            assert program == "lpt" + head + ("_srs" if srs else ""), (key, T, program, before)
+        elif en or dl or fs or dxw or srs or delay is not None:
+            suffixes = (
+                ("_fs" if fs else "")
+                + ("_dxw" if dxw else "")
+                + ("_xrb_xfb" if xbox else "")
+                + ("_ues" if ues else "")
+                + ("_srs" if srs else "")
+                + ("" if delay is None else f"_sd{delay}")
             )
+            want = re.sub(r"^(dynr|lpt)(_os)?(_red)?", r"\g<0>" + head, before, count=1) + suffixes
+            assert program == want, (key, T, program, before)
             if fs:
                 assert before == "dynr_late_cf", (key, T, before)
+            if dxw:
+                assert (before, delay) == ("dynr", 0), (key, T, before, delay)
+            if xbox:
+                assert dxw, (key, T, program)
+            if ues:
+                assert xbox and srs, (key, T, program)
+            if srs:
+                assert ues or before == "dynr_late", (key, T, program, before)
+            if en and not srs:
+                assert before in ("dynr_late_cf", "dynr_os_late_cf_w3"), (key, T, program, before)
+            if dl:
+                assert not en and before in ("dynr", "dynr_os"), (key, T, program, before)
             if delay is not None:
                 assert before in ("dynr", "dynr_late_cf"), (key, T, before)
         else:
             assert program == before, (key, T, program, before)
         moved += program != before
     tiled = set(token_counts)
-    want = sum(
-        1
-        for spans_by_key, lo_hi in (
-            (FIRST_UNIT_SPANS, lambda span: span),
-            (STORE_DELAY_SPANS, lambda span: span[:2]),
-            (LPT_CELL_SPANS, lambda span: span),
-        )
-        for (a, s, _h), spans in spans_by_key.items()
-        if (a, s) == (arch, sm)
-        for span in spans
-        for T in range(lo_hi(span)[0], lo_hi(span)[1] + 1)
-        if T in tiled
+    want = len(
+        {
+            (h, T)
+            for spans_by_key in (
+                FIRST_UNIT_SPANS,
+                DX_STORE_SPANS,
+                X_STAGE_SPANS,
+                UNIT_END_SPANS,
+                RESET_SPANS,
+                SLOT_L2_SPANS,
+                SLOT_DROP_SPANS,
+                STORE_DELAY_SPANS,
+                LPT_CELL_SPANS,
+            )
+            for (a, s, h), spans in spans_by_key.items()
+            if (a, s) == (arch, sm)
+            for span in spans
+            for T in range(span[0], span[1] + 1)
+            if T in tiled
+        }
     )
     assert moved == want, (arch, sm, moved, want)
 
 
 @pytest.mark.cpu_only
 @pytest.mark.parametrize("deterministic_algorithms", (False, True))
-@pytest.mark.parametrize("key", sorted({*FIRST_UNIT_CELLS, *STORE_DELAY_CELLS, *LPT_OVERRIDES}))
+@pytest.mark.parametrize(
+    "key",
+    sorted(
+        {
+            *FIRST_UNIT_CELLS,
+            *DX_STORE_CELLS,
+            *X_STAGE_CELLS,
+            *UNIT_END_CELLS,
+            *RESET_CELLS,
+            *SLOT_L2_CELLS,
+            *SLOT_DROP_CELLS,
+            *PARTS_CELLS,
+            *STORE_DELAY_CELLS,
+            *LPT_OVERRIDES,
+        }
+    ),
+)
 def test_first_unit_store_delay_and_two_size_route_plans_bind_their_records(
     monkeypatch, key: tuple, deterministic_algorithms: bool
 ) -> None:
-    """The route plans of the backward on the board of a first-unit, store-delay or two-size cell (the device's SM
-    count, architecture and module loader replaced: nothing is built or launched), at the edges of the board's cells
-    of the size (:data:`FIRST_UNIT_EDGES`, :data:`STORE_DELAY_EDGES`, :data:`LPT_CELL_EDGES`) and at 1 token, with
-    ``torch.use_deterministic_algorithms(True)`` and without: the one column-slab launch is the record of
-    :func:`_program_at` (the static-first-unit copy in a ``"static"`` span, the copy without the dX-store delay in a
-    span of 0 ns, the two-size record in a geometry span, binding the band's geometry as its ``lpt_*`` values;
-    :func:`_route_plan_slabs`), and every other launch is the one with the three cells' tables emptied."""
+    """The route plans of the backward on the board of a first-unit, dX-store, X-stage, unit-end, count-reset,
+    slot-store-hint, slot-drop, store-delay or two-size cell (the device's SM count, architecture and module loader
+    replaced: nothing is built or launched), at the edges of the board's cells of the size
+    (:data:`FIRST_UNIT_EDGES`, :data:`DX_STORE_EDGES`, :data:`X_STAGE_EDGES`, :data:`UNIT_END_EDGES`,
+    :data:`RESET_EDGES`, :data:`SLOT_L2_EDGES`, :data:`SLOT_DROP_EDGES`, :data:`STORE_DELAY_EDGES`,
+    :data:`LPT_CELL_EDGES`) and at 1 token, with ``torch.use_deterministic_algorithms(True)`` and without: the one
+    column-slab launch is the record of :func:`_program_at` (the static-first-unit copy in a ``"static"`` span, the
+    warp-3 dX-store copy without the dX-store delay in a ``"w3"`` span, its slot-drop copy in a ``"discard"`` span,
+    its per-box X-stage copy in a ``"box"`` span, the EVICT_NORMAL form of that copy's unit-end and count-reset copy
+    in a ``"stg_first"`` span, the EVICT_NORMAL form of the late draw with the count reset elsewhere in a
+    ``"split"`` span, the EVICT_NORMAL forms of B200's after-loop folds in a ``"normal"`` span, the slot-drop copy of
+    ``dynr`` / ``dynr_os`` in a ``"discard"`` span outside the ``"w3"`` spans, the copy without the dX-store delay in
+    another span of 0 ns, the two-size record (its EVICT_NORMAL form with the count reset in a ``"split"`` span) in a
+    geometry span, binding the band's geometry as its ``lpt_*`` values; :func:`_route_plan_slabs`; never a record
+    of :data:`KEPT_PROGRAMS`), binding the board's one-size chunks (``parts``, ``rows_per_chunk``:
+    :func:`_chunks_at`, five chunks in GB300's part-count band at the edges of :data:`PARTS_EDGES`), the one backward
+    fn split launch is the record of :func:`_split_at` (its ``_srs`` copy beside an ``_srs`` column slab, the plain
+    split with the nine cells' tables emptied), and every other launch is the one with the nine cells' tables
+    emptied."""
     arch, sm, hidden = key
     edges = {
         *FIRST_UNIT_EDGES.get(key, ()),
+        *DX_STORE_EDGES.get(key, ()),
+        *X_STAGE_EDGES.get(key, ()),
+        *UNIT_END_EDGES.get(key, ()),
+        *RESET_EDGES.get(key, ()),
+        *SLOT_L2_EDGES.get(key, ()),
+        *SLOT_DROP_EDGES.get(key, ()),
+        *PARTS_EDGES.get(key, ()),
         *STORE_DELAY_EDGES.get(key, ()),
         *LPT_CELL_EDGES.get(key, ()),
     }
@@ -5073,19 +6764,209 @@ def test_first_unit_store_delay_and_two_size_route_plans_bind_their_records(
         assert name == _slab_record(T, sm, arch, hidden, deterministic_algorithms), (key, T, name)
         assert lpt == _lpt_cell_want(key, T), (key, T, lpt)
         seen.add(name)
+    split_at = {T: _split_at(T, sm, arch, hidden, deterministic_algorithms) for T in token_counts}
     monkeypatch.setattr(nd, "BWD_SLAB_FIRST_UNIT_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_DX_STORE_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_X_STAGE_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_UNIT_END_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_RESET_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_L2_OVERRIDES", {})
+    monkeypatch.setattr(nd, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_STORE_DELAY_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_LPT_OVERRIDES", {})
     without = _route_plan_launches(monkeypatch, arch, hidden, sm, token_counts, deterministic_algorithms)
     for T in token_counts:
-        others = [(n, b) for n, b in launches[T] if nd.MODULES[n]["role"] != "bwd_slab"]
-        assert others == [(n, b) for n, b in without[T] if nd.MODULES[n]["role"] != "bwd_slab"], (key, T)
+        own = ("bwd_slab", "fn_split_bwd")
+        others = [(n, b) for n, b in launches[T] if nd.MODULES[n]["role"] not in own]
+        assert others == [(n, b) for n, b in without[T] if nd.MODULES[n]["role"] not in own], (key, T)
+        splits = [n for n, _ in launches[T] if nd.MODULES[n]["role"] == "fn_split_bwd"]
+        plain = [n for n, _ in without[T] if nd.MODULES[n]["role"] == "fn_split_bwd"]
+        assert splits == [split_at[T]], (key, T, splits)
+        assert plain == [name.replace("_srs", "") for name in splits], (key, T, plain)
+        seen.update(splits)
     if key in FIRST_UNIT_CELLS:
         assert {_slab_late_cf(hidden), _slab_late_cf_fs(hidden)} <= seen, seen
+    # the records no cell routes any more (KEPT_PROGRAMS): never launched
+    kept = {_record_of(program, hidden) for program in KEPT_PROGRAMS}
+    assert not kept & seen, sorted(kept & seen)
+    if key in DX_STORE_CELLS:
+        assert {_slab(hidden), _slab_dl_dxw_sd0(hidden)} <= seen, seen
+    if key in X_STAGE_CELLS:
+        assert (
+            _slab_dl_dxw_sd0(hidden) in seen
+            and {_slab_dxw_xrb_xfb_sd0(hidden), _record_of("dynr_dl_dxw_xrb_xfb_sd0", hidden)} & seen
+        ), seen
+    if key in UNIT_END_CELLS:
+        assert _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden) in seen, seen
+    if key in RESET_CELLS:
+        split = _srs_split(arch, hidden)
+        slabs = {
+            name
+            for name in (_slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden), _slab_en_late_srs(hidden), _lpt_en_srs(hidden))
+            if arch in OWN.get(name, ())
+        }
+        assert split and slabs and slabs | {split, _atomic_split(arch, hidden)} <= seen, seen
+    if key in SLOT_L2_CELLS and key not in RESET_CELLS:
+        # the EVICT_NORMAL forms of the after-loop folds (B200)
+        slabs = {
+            name + _suffix(hidden)
+            for name in (SLAB_EN_LATE_CF, SLAB_EN_LATE_CF_SD0, SLAB_EN_LATE_CF_FS, SLAB_OS_EN_LATE_CF_W3)
+            if arch in OWN.get(name + _suffix(hidden), ())
+        }
+        assert slabs and slabs <= seen, seen
+    if key in SLOT_DROP_CELLS:
+        slabs = {
+            name + _suffix(hidden)
+            for name in (SLAB_DL_DXW_SD0, SLAB_DL_DXW_XRB_XFB_SD0, SLAB_DL, SLAB_OS_DL)
+            if arch in OWN.get(name + _suffix(hidden), ())
+        }
+        assert slabs and slabs <= seen, seen
     if key in STORE_DELAY_CELLS:
-        assert {_slab_sd0(hidden), _slab_late_cf_sd0(hidden)} <= seen, seen
+        copies = {
+            name
+            for name in (
+                _slab_sd0(hidden),
+                _slab_late_cf_sd0(hidden),
+                SLAB_EN_LATE_CF_SD0 + _suffix(hidden),
+                _slab_dl_dxw_sd0(hidden),
+                SLAB_DL_DXW_XRB_XFB_SD0 + _suffix(hidden),
+                _slab_en_dxw_xrb_xfb_ues_srs_sd0(hidden),
+            )
+            if arch in OWN.get(name, ())
+        }
+        assert copies and copies <= seen, seen
+    if key in PARTS_CELLS:
+        # the column slab binds the board's chunks: P and the rows per chunk of k7_chunks of the board
+        for T in token_counts:
+            ((slab, bound),) = [(n, b) for n, b in launches[T] if nd.MODULES[n]["role"] == "bwd_slab"]
+            parts, _units, _grid, rows_per_chunk = _chunks_at(T, sm, arch, hidden)
+            assert (bound["parts"], bound["rows_per_chunk"]) == (parts, rows_per_chunk), (key, T, slab, bound)
+        assert any(_parts_want(key, T) is not None for T in token_counts), token_counts
     if key in LPT_OVERRIDES:
-        assert _lpt(hidden) in seen, seen
+        assert {_lpt(hidden), _lpt_en_srs(hidden)} & seen, seen
+
+
+# The token counts the dX-store, X-stage, unit-end, count-reset, slot-store-hint and slot-drop cells of record are
+# read at on their board (GB300: sm_103a with 152 SMs, at 7168): their band edges with their outside neighbours and
+# interior points, each with the column slab's program there with the GB300 cells of BWD_SLAB_PARTS_OVERRIDES,
+# BWD_SLAB_DX_STORE_OVERRIDES, BWD_SLAB_X_STAGE_OVERRIDES, BWD_SLAB_UNIT_END_OVERRIDES, BWD_SLAB_RESET_OVERRIDES,
+# BWD_SLAB_SLOT_L2_OVERRIDES, BWD_SLAB_SLOT_DROP_OVERRIDES and BWD_SLAB_STORE_DELAY_OVERRIDES removed (the program
+# before those cells) and with them (the slot-drop copy of the warp-3 dX-store copy without the dX-store delay inside
+# the "w3" and "discard" bands 513 to 544, 577 to 1023 and 1537 to 1600, the slot-drop copy of its per-box X-stage
+# copy inside the "box" and "discard" bands 1024 to 1152 and 1408 to 1536, that per-box copy from 1153 to 1407, the
+# slot-drop copy of dynr inside the "discard" band 1601 to 4096, the EVICT_NORMAL form of the per-box copy's
+# ordered-unit-end and count-reset copy inside the "box", "stg_first", "split" and "normal" band 385 to 512, and the
+# EVICT_NORMAL form of the late draw with the count reset in place of dynr_late inside the "split" and "normal" bands
+# 257 to 384 and 545 to 576).
+DX_STORE_POINTS = (
+    (256, "dynr", "dynr"),
+    (257, "dynr_late", "dynr_en_late_srs"),
+    (384, "dynr_late", "dynr_en_late_srs"),
+    (385, "dynr", "dynr_en_dxw_xrb_xfb_ues_srs_sd0"),
+    (448, "dynr", "dynr_en_dxw_xrb_xfb_ues_srs_sd0"),
+    (512, "dynr", "dynr_en_dxw_xrb_xfb_ues_srs_sd0"),
+    (513, "dynr", "dynr_dl_dxw_sd0"),
+    (528, "dynr", "dynr_dl_dxw_sd0"),
+    (544, "dynr", "dynr_dl_dxw_sd0"),
+    (545, "dynr", "dynr_dl_dxw_sd0"),
+    (576, "dynr", "dynr_dl_dxw_sd0"),
+    (577, "dynr", "dynr_dl_dxw_sd0"),
+    (640, "dynr", "dynr_dl_dxw_sd0"),
+    (641, "dynr", "dynr_dl_dxw_sd0"),
+    (800, "dynr", "dynr_dl_dxw_sd0"),
+    (1023, "dynr", "dynr_dl_dxw_sd0"),
+    (1024, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1152, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1153, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1280, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1407, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1408, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1536, "dynr", "dynr_dl_dxw_xrb_xfb_sd0"),
+    (1537, "dynr", "dynr_dl_dxw_sd0"),
+    (1600, "dynr", "dynr_dl_dxw_sd0"),
+    (1601, "dynr", "dynr_dl"),
+    (2048, "dynr", "dynr_dl"),
+    (4096, "dynr", "dynr_dl"),
+    (4097, "dynr", "dynr_dl"),
+    (6144, "dynr", "dynr_dl"),
+    (6145, "dynr", "dynr"),
+)
+# Boards and hidden sizes that read no dX-store cell at those token counts (other SM counts of sm_103a, no SM count,
+# the other architectures' boards, the other hidden sizes of the GB300 board).
+DX_STORE_OTHERS = (
+    ("sm_103a", 148, 7168),
+    ("sm_103a", 160, 7168),
+    ("sm_103a", None, 7168),
+    ("sm_100a", 148, 7168),
+    ("sm_100a", 152, 7168),
+    ("sm_107a", 208, 7168),
+    ("sm_107a", 212, 7168),
+    ("sm_107a", 216, 7168),
+    ("sm_103a", 152, HIDDEN),
+    ("sm_103a", 152, 5120),
+)
+
+
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("deterministic_algorithms", (False, True))
+def test_dx_store_cell_points_of_record(deterministic_algorithms: bool) -> None:
+    """On GB300 (sm_103a with 152 SMs) at hidden 7168, with and without ``torch.use_deterministic_algorithms(True)``,
+    at the token counts of :data:`DX_STORE_POINTS` (the dX-store cell's band edges 384 / 385, 544 / 545, 576 / 577 and
+    1600 / 1601, the X-stage cell's band edges 384 / 385, 512 / 513, 1023 / 1024 and 1536 / 1537, the unit-end
+    cell's band edges 384 / 385 and 512 / 513, the count-reset and slot-store-hint cells' band edges 256 / 257,
+    512 / 513, 544 / 545 and 576 / 577, the slot-drop cell's band edges 512 / 513, 544 / 545, 576 / 577,
+    1152 / 1153, 1407 / 1408 and 4096 / 4097, the former band edges 640 / 641 and 1023 / 1024 and the interior points
+    448, 528, 800, 1280 and 2048): ``bwd_slab_atomic_program`` names the slot-drop copy of the warp-3 dX-store copy
+    without the dX-store delay ``dynr_dl_dxw_sd0`` inside the ``"discard"`` bands 513 to 544, 577 to 1023 and 1537
+    to 1600, the slot-drop copy of its per-box X-stage copy ``dynr_dl_dxw_xrb_xfb_sd0`` inside the ``"discard"``
+    bands 1024 to 1152 and 1408 to 1536, that per-box copy ``dynr_dxw_xrb_xfb_sd0`` from 1153 to 1407, the slot-drop
+    copy of the column slab ``dynr_dl`` from 1601 to 4096, the EVICT_NORMAL form of the per-box copy's
+    ordered-unit-end and count-reset copy ``dynr_en_dxw_xrb_xfb_ues_srs_sd0`` inside the band 385 to 512, the
+    EVICT_NORMAL form of the late draw with the count reset ``dynr_en_late_srs`` from 257 to 384 and from 545 to 576
+    and ``dynr`` outside them, the ``bwd_finish`` selection holds that one column-slab record and the fn split of
+    :func:`_split_at` (``dep_srs`` beside an ``_srs`` column slab), and with the board's part-count, dX-store,
+    X-stage, unit-end, count-reset, slot-store-hint, slot-drop and store-delay cells removed the rule names the
+    point's program before those cells (``dynr`` / ``dynr_late`` inside the bands, by the draw cell).  At the same
+    token counts every board and hidden size of :data:`DX_STORE_OTHERS` names the program it names with those eight
+    cells removed, never a ``_dxw`` or ``_dl`` program, and an ``_srs`` program exactly inside a ``"split"`` span of
+    its own count-reset cell (GB300 at 5120)."""
+    flag = {"deterministic_algorithms": deterministic_algorithms}
+    key = ("sm_103a", 152, 7168)
+    assert key in DX_STORE_CELLS and key in X_STAGE_CELLS and key in STORE_DELAY_CELLS
+    assert key in UNIT_END_CELLS and key in RESET_CELLS and key in SLOT_L2_CELLS and key in SLOT_DROP_CELLS
+    others = {}
+    for T, _before, want in DX_STORE_POINTS:
+        assert want == _program_at(T, 152, "sm_103a", 7168, deterministic_algorithms), T
+        assert nd.bwd_slab_atomic_program(T, 152, "sm_103a", 7168, **flag) == want, T
+        names = nd.selected_modules("sm_103a", 7168, "bwd_finish", rows=T, sm_count=152, **flag)
+        slabs = [n for n in names if nd.MODULES[n]["role"] == "bwd_slab"]
+        assert slabs == [_record_of(want, 7168)], (T, names)
+        splits = [n for n in names if nd.MODULES[n]["role"] == "fn_split_bwd"]
+        assert splits == [_split_at(T, 152, "sm_103a", 7168, deterministic_algorithms)], (T, names)
+        assert ("_srs" in splits[0]) == ("_srs" in want), (T, splits)
+        for arch, sm, hidden in DX_STORE_OTHERS:
+            got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
+            assert "_dxw" not in got and "_dl" not in got, (arch, sm, hidden, T, got)
+            split = _reset_want((arch, sm, hidden), T) == "split"
+            assert ("_srs" in got) == split, (arch, sm, hidden, T, got)
+            others[arch, sm, hidden, T] = got
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delitem(nd.BWD_SLAB_DX_STORE_OVERRIDES, key)
+        patch.delitem(nd.BWD_SLAB_X_STAGE_OVERRIDES, key)
+        patch.delitem(nd.BWD_SLAB_UNIT_END_OVERRIDES, key)
+        patch.delitem(nd.BWD_SLAB_RESET_OVERRIDES, key)
+        patch.delitem(nd.BWD_SLAB_SLOT_L2_OVERRIDES, key)
+        patch.delitem(nd.BWD_SLAB_SLOT_DROP_OVERRIDES, key)
+        patch.delitem(nd.BWD_SLAB_STORE_DELAY_OVERRIDES, key)
+        patch.delitem(nd.BWD_SLAB_PARTS_OVERRIDES, key)
+        _clear_plans()
+        try:
+            for T, before, _want in DX_STORE_POINTS:
+                assert nd.bwd_slab_atomic_program(T, 152, "sm_103a", 7168, **flag) == before, T
+            for (arch, sm, hidden, T), got in others.items():
+                assert nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag) == got, (arch, sm, hidden, T)
+        finally:
+            _clear_plans()
 
 
 # A test table for the lookup of the board cells, which reads the cells of the exact key (arch, SM count, hidden
@@ -5121,12 +7002,17 @@ def test_slab_override_lookup(monkeypatch) -> None:
     a call with an SM count reads the cells of the exact key ``(arch, sm_count, hidden)``; every other call -- another
     SM count or architecture, no SM count -- reads ``BWD_SLAB_ORDER`` / ``BWD_SLAB_LPT``, and the keys with ``None``
     match nothing (:data:`SLAB_PRECEDENCE`).  ``bwd_slab_atomic_program`` and ``lpt_chunks`` pass the SM count:
-    ``_os`` exactly where the order read is ``"slab"``, no geometry where the calibration read is ``None``,
+    ``_os`` exactly where the order read is ``"slab"``, no geometry where the calibration read is ``None``, ``_en``
+    in a ``"normal"`` band of the board's slot-store-hint cell (:func:`_slot_l2_cell`) and ``_dl`` in a ``"discard"``
+    band of its slot-drop cell (:func:`_slot_drop_cell`) after a fold,
     ``_late_cf_w3`` after the fold in a ``"w3"`` band of the board's arrival cell (:func:`_arrival_cell`), else
     ``_late`` in a ``"late"`` band of its draw cell (:func:`_draw_cell`), then ``_cf`` in a ``"cta_end"`` band of its
     fold-at cell (:func:`_fold_at_cell`), then ``_fs`` in a ``"static"`` band of its first-unit cell
-    (:func:`_first_unit_cell`), and a ``dynr`` fold last with ``_sd<ns>`` in a band of a delay of its store-delay
-    cell (:func:`_store_delay_cell`).  An error
+    (:func:`_first_unit_cell`), the fold ``dynr`` with ``_dxw`` in a ``"w3"`` band of its dX-store cell
+    (:func:`_dx_store_cell`), then ``_xrb_xfb`` in a ``"box"`` band of its X-stage cell (:func:`_x_stage_cell`), then
+    ``_ues`` in a ``"stg_first"`` band of its unit-end cell (:func:`_unit_end_cell`), a ``dynr`` / ``lpt`` grid fold
+    with ``_srs`` in a ``"split"`` band of its count-reset cell (:func:`_reset_cell`), and a ``dynr`` fold last with
+    ``_sd<ns>`` in a band of a delay of its store-delay cell (:func:`_store_delay_cell`).  An error
     names what it read (the cell's key, or the table, architecture and size), and ``sm_count`` is a keyword: as a
     fourth positional argument it is a ``TypeError``, never a value bound to another parameter."""
     monkeypatch.setattr(nd, "BWD_SLAB_ORDER_OVERRIDES", SLAB_PRECEDENCE_ORDER)
@@ -5159,10 +7045,20 @@ def test_slab_override_lookup(monkeypatch) -> None:
             late = base == "dynr" and not red and (w3 or _band_at(T, _draw_cell(arch, sm)) == "late")
             cf = late and (w3 or _band_at(T, _fold_at_cell(arch, sm)) == "cta_end")
             fs = cf and not w3 and _band_at(T, _first_unit_cell(arch, sm)) == "static"
+            dxw = base == "dynr" and not red and not late and _band_at(T, _dx_store_cell(arch, sm)) == "w3"
+            xbox = dxw and _band_at(T, _x_stage_cell(arch, sm)) == "box"
+            ues = dxw and _band_at(T, _unit_end_cell(arch, sm)) == "stg_first"
+            srs = not red and not cf and _band_at(T, _reset_cell(arch, sm)) == "split"
+            en = not red and _band_at(T, _slot_l2_cell(arch, sm)) == "normal"
+            dl = not red and _band_at(T, _slot_drop_cell(arch, sm)) == "discard"
             delay = _band_at(T, _store_delay_cell(arch, sm)) if base == "dynr" and not red else None
-            assert program == base + ("_os" if order == "slab" else "") + red + (
+            assert program == base + ("_os" if order == "slab" else "") + red + ("_en" if en else "") + (
+                "_dl" if dl else ""
+            ) + (
                 "_late" if late else ""
             ) + ("_cf" if cf else "") + ("_w3" if w3 else "") + ("_fs" if fs else "") + (
+                "_dxw" if dxw else ""
+            ) + ("_xrb_xfb" if xbox else "") + ("_ues" if ues else "") + ("_srs" if srs else "") + (
                 "" if delay is None else f"_sd{delay}"
             ), what
     assert on_212 == [
@@ -5208,7 +7104,8 @@ def _cell_changes(arch: str, sm: int, hidden: int, T: int) -> bool:
     where the board's order cell names another order than the size's ``BWD_SLAB_ORDER`` -- on R200 with 212 SMs at
     4096 from 1877 tokens (its calibration cell differs from the table there alone), at 5120 and 7168 in the cells'
     ``"slab"`` bands, on GB300 at 7168 in the cell's ``"slab"`` bands in :data:`GB300_CELL_SPAN` -- or its two-size
-    cell another calibration than the size's table: on B200 at 7168 in the cell's geometry band (4033 to 4096).  The
+    cell another calibration than the size's table: on B200 at 7168 in the cell's geometry band (4033 to 4096), on
+    GB300 at 5120 in the cell's geometry bands (449 to 576).  The
     size's two-size table is the module's at call time: ask before a test writes a cell into it."""
     key = (arch, sm, hidden)
     order = key in ORDER_OVERRIDES and _band_at(T, ORDER_OVERRIDES[key]) != _band_at(
@@ -5232,10 +7129,14 @@ def test_slab_overrides_change_only_their_board(
     ``slab_plan``, the ``bwd_finish`` selection and its column-slab launch's per-call PDL argument on every path equal
     their values with both tables of board cells emptied -- except on sm_107a with 212 SMs at hidden 4096 from 1877
     tokens and at 5120 and 7168 in the ``"slab"`` bands of its cells, and on sm_103a with 152 SMs at hidden 7168 in
-    the ``"slab"`` bands of its cell up to 63091, and on sm_100a with 148 SMs at hidden 7168 in the geometry band of
-    its two-size cell (:func:`_cell_changes`).  There the program is the ``_os`` copy of a form where the tables name a
-    chunk-order form (``lpt`` with the band's geometry where they name ``dynr``, in the two-size cell's band), the
-    selection holds its record as its one column slab after the same token owner and fn split, and the PDL argument is
+    the ``"slab"`` bands of its cell up to 63091 and at hidden 5120 in the geometry bands of its two-size cell, and on
+    sm_100a with 148 SMs at hidden 7168 in the geometry band of
+    its two-size cell (:func:`_cell_changes`; the count-reset and slot-store-hint cells of a two-size cell's board and
+    size, whose forms run with it, are emptied with it).  There the program is the ``_os`` copy of a form where the
+    tables name a chunk-order form (``lpt`` with the band's geometry where they name ``dynr``, in the two-size cell's
+    band; ``lpt_en_srs`` in a ``"split"`` band), the
+    selection holds its record as its one column slab after the same token owner and fn split (its ``_srs`` copy
+    beside an ``_srs`` column slab), and the PDL argument is
     unchanged.  On every board each value is also its value
     with the board's cells (where it has them) written into ``BWD_SLAB_ORDER`` / ``BWD_SLAB_LPT`` instead: a cell is
     the table entry of its board."""
@@ -5265,7 +7166,19 @@ def test_slab_overrides_change_only_their_board(
     cell_changes = {key: _cell_changes(arch, sm, *key) for key in shipped}
     monkeypatch.setattr(nd, "BWD_SLAB_ORDER_OVERRIDES", {})
     monkeypatch.setattr(nd, "BWD_SLAB_LPT_OVERRIDES", {})
+    # the count-reset and slot-store-hint cells of a two-size cell's board and size run their forms with it alone
+    paired = {
+        key: (nd.BWD_SLAB_RESET_OVERRIDES[key], nd.BWD_SLAB_SLOT_L2_OVERRIDES[key])
+        for key in LPT_OVERRIDES
+        if key in nd.BWD_SLAB_RESET_OVERRIDES
+    }
+    for key in paired:
+        monkeypatch.delitem(nd.BWD_SLAB_RESET_OVERRIDES, key)
+        monkeypatch.delitem(nd.BWD_SLAB_SLOT_L2_OVERRIDES, key)
     tables = column_slab()
+    for key, (reset, slot_l2) in paired.items():
+        monkeypatch.setitem(nd.BWD_SLAB_RESET_OVERRIDES, key, reset)
+        monkeypatch.setitem(nd.BWD_SLAB_SLOT_L2_OVERRIDES, key, slot_l2)
     own = [h for h in _arch_sizes(arch) if (arch, sm, h) in ORDER_OVERRIDES or (arch, sm, h) in LPT_OVERRIDES]
     for hidden in own:
         key = (arch, sm, hidden)
@@ -5284,7 +7197,7 @@ def test_slab_overrides_change_only_their_board(
         table_program, _table_plan, table_names, table_pdl = tables[hidden, T]
         geometry = _lpt_cell_want((arch, sm, hidden), T)
         if geometry is not None:
-            assert (program, table_program) == ("lpt", "dynr"), (what, program, table_program)
+            assert program in ("lpt", "lpt_en_srs") and table_program == "dynr", (what, program, table_program)
             assert tuple(plan[k] for k in LPT_HOST_KEYS) == geometry, (what, plan)
         else:
             assert program.removesuffix("_red").endswith(
@@ -5294,7 +7207,10 @@ def test_slab_overrides_change_only_their_board(
                 program,
                 table_program,
             )
-        assert names[:-1] == table_names[:-1], (what, names, table_names)
+        srs = _srs_split(arch, hidden)
+        assert (srs in names) == ("_srs" in program), (what, names)
+        plain = [_atomic_split(arch, hidden) if name == srs else name for name in names[:-1]]
+        assert plain == list(table_names[:-1]), (what, names, table_names)
         assert names[-1] == _record_of(program, hidden), (what, names)
         assert pdl == table_pdl, what
         changed.add((hidden, T))
@@ -5322,6 +7238,11 @@ def test_slab_overrides_change_only_their_board(
             (GB300_CELL[2], T)
             for T in token_counts
             if lo <= T <= hi and _band_at(T, cell) == "slab"
+        } | {
+            (LPT_CELL_5120[2], T)
+            for T in token_counts
+            for s_lo, s_hi in LPT_CELL_SPANS[LPT_CELL_5120]
+            if s_lo <= T <= s_hi
         }, changed
 
 
@@ -5393,8 +7314,8 @@ def _route_plan_slabs(
     """The backward's column-slab launch in the route plans of :func:`_route_plan_launches` on the route kind
     ``kind``, per token count of ``token_counts``: ``(record, lpt)``.  Each plan holds one column-slab launch, the
     record ``bwd_slab_atomic_program`` names with the device's SM count at that kind; ``lpt`` is the ``lpt_*`` values
-    an ``lpt`` / ``lpt_os`` launch binds, those of ``slab_plan`` (``None`` for another record, which binds none of
-    them)."""
+    an ``lpt`` / ``lpt_os`` / ``lpt_en_srs`` launch binds, those of ``slab_plan`` (``None`` for another record, which
+    binds none of them)."""
     found = {}
     for T, launches in _route_plan_launches(
         monkeypatch, arch, hidden, sm, token_counts, deterministic_algorithms, kind
@@ -5412,7 +7333,7 @@ def _route_plan_slabs(
         )
         assert name == _record_of(program, hidden), (what, name, program)
         lpt = None
-        if name in (_lpt(hidden), _lpt_os(hidden)):
+        if name in (_lpt(hidden), _lpt_os(hidden), _lpt_en_srs(hidden)):
             lpt = tuple(bound[key] for key in LPT_HOST_KEYS)
             plan = nd.slab_plan(T, sm, arch, hidden)
             assert lpt == tuple(plan[key] for key in LPT_HOST_KEYS), (what, lpt)

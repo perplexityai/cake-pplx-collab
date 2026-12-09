@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -283,8 +283,8 @@ kernel_cake_dense_projection_det_gemm_d6e198988a709b87e469(const __grid_constant
             const int warp_row0 = epi_warp * 32;
             unsigned int row_off = (unsigned int)(lane * 128);
             int swz = lane & 7;
-            float acc[64];
-            unsigned int acc_bf16[32];
+            alignas(8) float acc[64];
+            alignas(8) unsigned int acc_bf16[32];
             asm volatile("barrier.cluster.wait.acquire.aligned;" ::: "memory");
             asm volatile("griddepcontrol.wait;" ::: "memory");
             unsigned int this_bid = bid;

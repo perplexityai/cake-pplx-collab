@@ -156,9 +156,12 @@ BLOCK_TOKENS = 8192
 SEED = 2032
 # Backward launches of this package per judged draw: every launch's outputs are judged (the largest error counts).
 REPEATS = 5
-# The backward workspace's zero prefix: the ticket region (256 bytes) and the column slab's arrival counts (512 bytes),
-# first for every token count and hidden size; every call finds it zero and leaves it zero.
+# The backward workspace's prefix: the ticket region (256 bytes) and the column slab's arrival counts (512 bytes),
+# first for every token count and hidden size; every call finds it zero and leaves it zero but arrival-count word 127
+# (bytes 764 to 767), where the column slab that counts its units there (program key with "_srs") leaves the unit
+# count of its launch: no other program reads the word, and the fn split of the next such call stores 0 there first.
 ZERO_PREFIX_BYTES = 768
+UNIT_COUNT_BYTE = 764
 # The judged token counts: hidden 4096 every one; hidden 5120 and 7168 small ones, a middle one (2049: 257 token
 # groups, below the token owner's 2 x SMs at 5120 and above its SM count at 7168) and large ones where the token
 # owner's grid G6 = min(K6_CTAS_PER_SM x SMs, ceil(T / 8)) reaches its bound at both sizes (4096, 16263, 32768).
@@ -194,25 +197,45 @@ T_ACCURACY_CELL = {5120: (8000, 8064, 8065, 9280, 9281), 7168: (13568, 13569)}
 T_ACCURACY_CELL_CAP = (131072, 131073)
 R200_CELL_CAP_BOARD = ("sm_107a", 212, 7168)
 # Both sides of band edges of the draw cells (BWD_SLAB_DRAW_OVERRIDES), the fold-at cells (BWD_SLAB_FOLD_AT_OVERRIDES),
-# the arrival cells (BWD_SLAB_ARRIVAL_OVERRIDES), the first-unit cells (BWD_SLAB_FIRST_UNIT_OVERRIDES), the store-delay
-# cells (BWD_SLAB_STORE_DELAY_OVERRIDES), the two-size cells (BWD_SLAB_LPT_OVERRIDES) and the chain cells
-# (FN_SPLIT_CHAIN_OVERRIDES), judged on every device
+# the arrival cells (BWD_SLAB_ARRIVAL_OVERRIDES), the first-unit cells (BWD_SLAB_FIRST_UNIT_OVERRIDES), the dX-store
+# cells (BWD_SLAB_DX_STORE_OVERRIDES), the X-stage cells (BWD_SLAB_X_STAGE_OVERRIDES), the unit-end and reset cells
+# (BWD_SLAB_UNIT_END_OVERRIDES, BWD_SLAB_RESET_OVERRIDES), the slot-store-hint and slot-drop cells
+# (BWD_SLAB_SLOT_L2_OVERRIDES, BWD_SLAB_SLOT_DROP_OVERRIDES), the store-delay cells
+# (BWD_SLAB_STORE_DELAY_OVERRIDES), the two-size cells
+# (BWD_SLAB_LPT_OVERRIDES) and the chain cells (FN_SPLIT_CHAIN_OVERRIDES), judged on every device
 # (where a board has no cell its records of record run): at 4096 the B200 (148 SMs) draw edges 1664 / 1665,
 # 2048 / 2049 and 5248 / 5249 and the GB300 (152 SMs) edge 1920 / 1921, at 7168 the B200 edge 1024 / 1025 and the
-# GB300 edge 576 / 577; the fold-at edges of B200 at 4096 (1664 / 1665, 1728 / 1729, 2047 / 2048) and 7168
-# (576 / 577, 640 / 641, 704 / 705, 768 / 769, 832 / 833, 960 / 961, 1024 / 1025) and of GB300 at 4096 (384 / 385,
-# 448 / 449, 768 / 769, 1023 / 1024, 1152 / 1153); the B200 arrival edges 448 / 449 and 576 / 577 at 5120; the B200
-# first-unit edges 127 / 128 and 1664 / 1665 at 4096; the B200 store-delay edges 127 / 128, 576 / 577, 4096 / 4097 and
-# 4160 / 4161 and two-size edges 4032 / 4033 and 4096 / 4097 at 7168 (the two-size record from 4033 to 4096); the B200
+# GB300 edges 544 / 545 and 576 / 577; the fold-at edges of B200 at 4096 (1664 / 1665, 1728 / 1729, 2047 / 2048) and
+# 7168 (576 / 577, 640 / 641, 704 / 705, 768 / 769, 832 / 833, 960 / 961, 1024 / 1025) and of GB300 at 4096
+# (384 / 385, 448 / 449, 768 / 769, 1023 / 1024, 1152 / 1153); the B200 arrival edges 448 / 449 and 576 / 577 at
+# 5120; the B200 first-unit edges 127 / 128 and 1664 / 1665 at 4096; the B200 store-delay edges 127 / 128, 576 / 577,
+# 4096 / 4097 and 4160 / 4161 and two-size edges 4032 / 4033 and 4096 / 4097 at 7168 (the two-size record from 4033
+# to 4096); the B200 slot-store-hint edges 1024 / 1025 and 1664 / 1665 at 4096, 448 / 449 and 576 / 577 at 5120 and
+# 511 / 512, 576 / 577, 960 / 961 and 1024 / 1025 at 7168 (the EVICT_NORMAL forms dynr_en_late_cf_fs from 1025 to
+# 1664, dynr_os_en_late_cf_w3 from 449 to 576, dynr_en_late_cf_sd0 from 512 to 576 and dynr_en_late_cf from 961 to
+# 1024) and slot-drop edges 3712 / 3713 and 5184 / 5185 at 4096 and 576 / 577 and 4096 / 4097 at 5120 (the slot-drop
+# copy dynr_os_dl from 3713 to 5184 and from 577 to 4096); the GB300 dX-store and store-delay edges 384 / 385,
+# 544 / 545, 576 / 577 and 1600 / 1601, X-stage edges 384 / 385, 512 / 513, 1023 / 1024 and 1536 / 1537, unit-end
+# edges 384 / 385 and 512 / 513, reset and slot-store-hint edges 256 / 257, 512 / 513, 544 / 545 and 576 / 577,
+# part-count edges 512 / 513 and 544 / 545 and slot-drop edges 512 / 513, 544 / 545, 576 / 577, 1152 / 1153,
+# 1407 / 1408 and 4096 / 4097 at 7168 (the late draw's EVICT_NORMAL form with the count reset dynr_en_late_srs from
+# 257 to 384 and from 545 to 576, the warp-3 dX-store record's slot-drop copy dynr_dl_dxw_sd0 from 513 to 544 over
+# five chunks and from 577 to 1023 and from 1537 to 1600, the per-box X-stage record's slot-drop copy
+# dynr_dl_dxw_xrb_xfb_sd0 from 1024 to 1152 and from 1408 to 1536, that record dynr_dxw_xrb_xfb_sd0 from 1153 to 1407,
+# the slot-drop copy dynr_dl from 1601 to 4096 and the EVICT_NORMAL form of the per-box record's unit-end copy
+# dynr_en_dxw_xrb_xfb_ues_srs_sd0 from 385 to 512, each record with the count reset beside the fn split dep_srs);
+# the GB300 reset, slot-store-hint and two-size edges 448 / 449, 512 / 513 and 576 / 577 at 5120 (the two-size
+# record's EVICT_NORMAL form with the count reset lpt_en_srs from 449 to 576, with the fn split dep_srs); the B200
 # chain edges 1664 / 1665 and 1728 / 1729 at 4096, 4096 / 4097 at 4096 and 7168, 2047 / 2048 and 4096 / 4097 at 5120,
 # and the GB300 chain edges 4095 / 4096 and 8192 / 8193 at 4096 and 1023 / 1024 and 49152 / 49153 at 7168 (the token
 # counts T_ACCURACY / T_ACCURACY_NEW already judge at the size are not repeated).
 T_ACCURACY_DRAW = {
-    4096: (127, 128, 384, 385, 448, 449, 768, 769, 1023, 1152, 1153, 1664, 1665, 1728, 1729, 1920, 1921, 2047, 2048,
-           4095, 4097, 5248, 5249, 8193),
-    5120: (448, 449, 576, 577, 2047, 2048, 4097),
-    7168: (127, 128, 576, 577, 640, 641, 704, 705, 768, 769, 832, 833, 960, 961, 1023, 1024, 1025, 4032, 4033, 4097,
-           4160, 4161, 49152, 49153),
+    4096: (127, 128, 255, 256, 384, 385, 448, 449, 511, 512, 768, 769, 1023, 1025, 1152, 1153, 1664, 1665, 1728, 1729,
+           1920, 1921, 2047, 2048, 3712, 3713, 4095, 4097, 5184, 5185, 5248, 5249, 8193, 16384, 16385),
+    5120: (383, 384, 448, 449, 512, 513, 576, 577, 2047, 2048, 4097, 16384, 16385),
+    7168: (127, 128, 255, 256, 257, 384, 385, 511, 512, 513, 544, 545, 576, 577, 640, 641, 704, 705, 768, 769, 832, 833,
+           960, 961, 1023, 1024, 1025, 1152, 1153, 1407, 1408, 1536, 1537, 1600, 1601, 4032, 4033, 4097, 4160, 4161,
+           6144, 6145, 49152, 49153),
 }  # fmt: skip
 # The 19 benchmark token counts of the performance tables.
 T_BENCH = (1024, 1536, 2048, 2304, 2560, 3072, 3584, 4096, 8192, 14928, 15288, 15566, 15590, 16114, 16132, 16164,
@@ -240,12 +263,36 @@ SLAB_LATE_CF = "cake_mhc_train_bwd_slab_fold__dynr_late_cf"
 # The warp-3 arrival copy of dynr_os (program key ``dynr_os_late_cf_w3``: the late draw, the after-loop fold and each
 # unit's arrival made by the CTA's spare warp 3; cake_jit.BWD_SLAB_ARRIVAL_OVERRIDES, on ``bwd_finish`` alone).
 SLAB_OS_LATE_CF_W3 = "cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3"
-# The static-first-unit copy of dynr_late_cf (program key ``dynr_late_cf_fs``; cake_jit.BWD_SLAB_FIRST_UNIT_OVERRIDES)
-# and the copies of dynr / dynr_late_cf without the dX-store delay (program keys ``dynr_sd0`` / ``dynr_late_cf_sd0``;
-# cake_jit.BWD_SLAB_STORE_DELAY_OVERRIDES).
+# The static-first-unit copy of dynr_late_cf (program key ``dynr_late_cf_fs``; cake_jit.BWD_SLAB_FIRST_UNIT_OVERRIDES),
+# the copies of dynr / dynr_late_cf without the dX-store delay (program keys ``dynr_sd0`` / ``dynr_late_cf_sd0``;
+# cake_jit.BWD_SLAB_STORE_DELAY_OVERRIDES), the warp-3 dX-store copy of dynr without the dX-store delay (program
+# key ``dynr_dxw_sd0``; cake_jit.BWD_SLAB_DX_STORE_OVERRIDES with BWD_SLAB_STORE_DELAY_OVERRIDES) and its per-box
+# X-stage copy (program key ``dynr_dxw_xrb_xfb_sd0``; cake_jit.BWD_SLAB_X_STAGE_OVERRIDES) and that copy's unit-end copy
+# (program key ``dynr_dxw_xrb_xfb_ues_srs_sd0``; cake_jit.BWD_SLAB_UNIT_END_OVERRIDES with BWD_SLAB_RESET_OVERRIDES);
+# the slot-drop copy of the warp-3 dX-store copy (program key ``dynr_dl_dxw_sd0``;
+# cake_jit.BWD_SLAB_SLOT_DROP_OVERRIDES) and the EVICT_NORMAL forms of the unit-end copy, of the late draw with the
+# count reset and of the two-size record with the count reset (program keys ``dynr_en_dxw_xrb_xfb_ues_srs_sd0``,
+# ``dynr_en_late_srs`` and ``lpt_en_srs``; cake_jit.BWD_SLAB_SLOT_L2_OVERRIDES with BWD_SLAB_RESET_OVERRIDES); the
+# other slot-drop copies (program keys ``dynr_dl_dxw_xrb_xfb_sd0``, ``dynr_dl``, ``dynr_os_dl``) and the EVICT_NORMAL
+# forms of the after-loop folds without the count reset (program keys ``dynr_en_late_cf``, ``dynr_en_late_cf_sd0``,
+# ``dynr_en_late_cf_fs``, ``dynr_os_en_late_cf_w3``; B200's cells on ``bwd_finish`` alone).
 SLAB_LATE_CF_FS = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_fs"
 SLAB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_sd0"
 SLAB_LATE_CF_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_late_cf_sd0"
+SLAB_DXW_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_sd0"
+SLAB_DXW_XRB_XFB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0"
+SLAB_DXW_XRB_XFB_UES_SRS_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_ues_srs_sd0"
+SLAB_DL_DXW_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0"
+SLAB_EN_DXW_XRB_XFB_UES_SRS_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0"
+SLAB_EN_LATE_SRS = "cake_mhc_train_bwd_slab_fold__dynr_en_late_srs"
+LPT_EN_SRS = "cake_mhc_train_bwd_slab_fold__lpt_en_srs"
+SLAB_DL_DXW_XRB_XFB_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0"
+SLAB_DL = "cake_mhc_train_bwd_slab_fold__dynr_dl"
+SLAB_OS_DL = "cake_mhc_train_bwd_slab_fold__dynr_os_dl"
+SLAB_EN_LATE_CF = "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf"
+SLAB_EN_LATE_CF_SD0 = "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0"
+SLAB_EN_LATE_CF_FS = "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs"
+SLAB_OS_EN_LATE_CF_W3 = "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3"
 # The column-slab record of each program key (the size suffix appended at 5120 and 7168).
 SLAB_RECORDS = {
     "dynr": SLAB,
@@ -261,6 +308,20 @@ SLAB_RECORDS = {
     "dynr_late_cf_fs": SLAB_LATE_CF_FS,
     "dynr_sd0": SLAB_SD0,
     "dynr_late_cf_sd0": SLAB_LATE_CF_SD0,
+    "dynr_dxw_sd0": SLAB_DXW_SD0,
+    "dynr_dxw_xrb_xfb_sd0": SLAB_DXW_XRB_XFB_SD0,
+    "dynr_dxw_xrb_xfb_ues_srs_sd0": SLAB_DXW_XRB_XFB_UES_SRS_SD0,
+    "dynr_dl_dxw_sd0": SLAB_DL_DXW_SD0,
+    "dynr_en_dxw_xrb_xfb_ues_srs_sd0": SLAB_EN_DXW_XRB_XFB_UES_SRS_SD0,
+    "dynr_en_late_srs": SLAB_EN_LATE_SRS,
+    "lpt_en_srs": LPT_EN_SRS,
+    "dynr_dl_dxw_xrb_xfb_sd0": SLAB_DL_DXW_XRB_XFB_SD0,
+    "dynr_dl": SLAB_DL,
+    "dynr_os_dl": SLAB_OS_DL,
+    "dynr_en_late_cf": SLAB_EN_LATE_CF,
+    "dynr_en_late_cf_sd0": SLAB_EN_LATE_CF_SD0,
+    "dynr_en_late_cf_fs": SLAB_EN_LATE_CF_FS,
+    "dynr_os_en_late_cf_w3": SLAB_OS_EN_LATE_CF_W3,
 }
 # The lpt record's chunk scalars (cake_jit.slab_plan), in kernel-parameter order (P, rpc, p_big, rpc_small).
 LPT_HOST_KEYS = (
@@ -361,10 +422,13 @@ def _require_lpt(hidden: int, order: str = "chunk") -> int:
     ``BWD_SLAB_ORDER_OVERRIDES`` at the size has a ``"slab"`` band (a band of a board cell other than ``None`` counts
     only where it meets a ``"slab"`` band of its own board's unit order); a calibrated size without the record fails.
     No table of record calibrates the two-size schedule (``BWD_SLAB_LPT`` and ``BWD_SLAB_LPT_HIDDEN`` are None on
-    every architecture and hidden size); the one board cell of ``BWD_SLAB_LPT_OVERRIDES``, B200 (sm_100a with 148
-    SMs) at 7168, names one geometry from 4033 to 4096 tokens, where its unit order is ``"chunk"``.  So the sm_100a
-    route of 7168 holds ``lpt__h7168``, no route holds ``lpt_os``, and the cases that call this run on sm_100a at 7168
-    in the chunk order and skip everywhere else."""
+    every architecture and hidden size); of the two board cells of ``BWD_SLAB_LPT_OVERRIDES``, B200 (sm_100a with 148
+    SMs) at 7168 names one geometry from 4033 to 4096 tokens, where its unit order is ``"chunk"``, and GB300 (sm_103a
+    with 152 SMs) at 5120 names two from 449 to 576 tokens, all in a ``"split"`` band of the board's count-reset cell,
+    where the record is the two-size record's EVICT_NORMAL form with the count reset ``lpt_en_srs`` (a cell band
+    counts here only outside such bands).  So the sm_100a route of 7168 holds ``lpt__h7168``, no route holds
+    ``lpt_os`` and no plain lpt record of 5120 ships, and the cases that call this run on sm_100a at 7168 in the chunk
+    order and skip everywhere else."""
     _require_hidden(hidden)
     arch = _arch()
     name = (LPT_OS if order == "slab" else LPT) + _suffix(hidden)
@@ -383,20 +447,24 @@ def _require_lpt(hidden: int, order: str = "chunk") -> int:
         def band(T: int, bands: tuple):
             return next(value for t_upper, value in bands if t_upper is None or t_upper >= T)
 
-        def meets(cell, board_order: tuple) -> bool:
-            # a band of the cell other than None in the order asked for, on the cell's own board
+        def meets(key: tuple, cell, board_order: tuple) -> bool:
+            # a band of the cell other than None in the order asked for, on the cell's own board, outside the board's
+            # count-reset bands (there the record is the cell's lpt_en_srs form)
             if cell is None or not isinstance(cell[0], tuple):
                 cell = ((None, cell),)
-            edges = sorted({t for t, _ in (*cell, *board_order) if t is not None})
+            reset = loader.BWD_SLAB_RESET_OVERRIDES.get(key, ())
+            edges = sorted({t for t, _ in (*cell, *board_order, *reset) if t is not None})
             return any(
-                band(T, cell) is not None and (order == "chunk" or band(T, board_order) == "slab")
+                band(T, cell) is not None
+                and (order == "chunk" or band(T, board_order) == "slab")
+                and loader.bwd_slab_reset(T, arch, hidden, sm_count=key[1]) != "split"
                 for T in (1, *(t + 1 for t in edges))
             )
 
         slab_band = any(o == "slab" for bands in orders for _, o in bands)
         calibrated = table[arch] is not None and (order == "chunk" or slab_band)
         calibrated = calibrated or any(
-            meets(cell, loader.BWD_SLAB_ORDER_OVERRIDES.get(key, orders[0]))
+            meets(key, cell, loader.BWD_SLAB_ORDER_OVERRIDES.get(key, orders[0]))
             for key, cell in loader.BWD_SLAB_LPT_OVERRIDES.items()
             if (key[0], key[2]) == (arch, hidden)
         )
@@ -590,11 +658,26 @@ def _poison_workspace(ws: torch.Tensor) -> None:
     ws[ZERO_PREFIX_BYTES:].fill_(0xFF)
 
 
-def _assert_zero_prefix(ws: torch.Tensor, what: str) -> None:
+def _unit_count(T: int, hidden: int = HIDDEN, before: int = 0) -> int:
+    """Arrival-count word 127 of a backward workspace after one backward of ``T`` tokens at ``hidden`` on this
+    device, the word holding ``before`` until then: the launch's unit count (the column slabs of ``k7_chunks`` times
+    the chunk count of ``slab_plan``, the two-size geometry's where the call runs one) where the call's column slab
+    carries ``"_srs"``, else ``before`` (no other program writes or reads the word)."""
+    program = loader.bwd_slab_atomic_program(T, _sm_count(), _arch(), hidden)
+    if "_srs" not in program:
+        return before
+    parts, units = loader.k7_chunks(T, _sm_count(), hidden=hidden)[:2]
+    return int(units) // int(parts) * int(loader.slab_plan(T, _sm_count(), _arch(), hidden)["lpt_parts"])
+
+
+def _assert_zero_prefix(ws: torch.Tensor, what: str, unit_count: int = 0) -> None:
+    """The ticket region and the arrival counts but word 127 are zero, and word 127 holds ``unit_count``."""
     torch.cuda.synchronize()
-    nonzero = int(torch.count_nonzero(ws[:ZERO_PREFIX_BYTES]))
-    assert nonzero == 0, (
-        f"{what}: {nonzero} non-zero bytes in the ticket region and the arrival counts"
+    nonzero = int(torch.count_nonzero(ws[:UNIT_COUNT_BYTE]))
+    word = int(ws[UNIT_COUNT_BYTE:ZERO_PREFIX_BYTES].cpu().view(torch.int32)[0])
+    assert nonzero == 0 and word == unit_count, (
+        f"{what}: {nonzero} non-zero bytes in the ticket region and the arrival counts but word 127, "
+        f"word 127 = {word} (want {unit_count})"
     )
 
 
@@ -646,9 +729,10 @@ def _judge_nd(
     ``dbase``) of ``launches`` backward launches, each launch's error recorded (a draw keeps the largest).  The
     launches alternate: even launches on the default workspace with fresh outputs (launch 2 passes ``B=None``, whose
     contribution is in the gradient statistics, with ``without_b``), odd launches on one caller workspace whose bytes
-    past the zero prefix are 0xFF before the launch, into NaN-filled outputs, the zero prefix checked zero after it
-    (``caller_workspace``).  With ``accumulate`` every launch adds into a fresh copy of the draw's carried-in values
-    (the oracle: those values plus the FP64 gradients; the tier: the BF16 values plus the BF16 gradients).
+    past the zero prefix are 0xFF before the launch, into NaN-filled outputs, the zero prefix checked after it: zero
+    but arrival-count word 127, which holds :func:`_unit_count` (``caller_workspace``).  With ``accumulate`` every
+    launch adds into a fresh copy of the draw's carried-in values (the oracle: those values plus the FP64 gradients;
+    the tier: the BF16 values plus the BF16 gradients).
     ``check(i, outs, expected)`` runs on every draw (``outs`` the backward launches' outputs)."""
 
     def case(j: int, s: int):
@@ -677,7 +761,11 @@ def _judge_nd(
             inputs = {**i, "B": None} if (launch == 2 and without_b) else i
             outs.append(_snapshot(_nd_backward(inputs, prep, **kwargs)))
             if "workspace" in kwargs:
-                _assert_zero_prefix(ws, f"{prefix}T={T} H={hidden} launch {launch}")
+                _assert_zero_prefix(
+                    ws,
+                    f"{prefix}T={T} H={hidden} launch {launch}",
+                    _unit_count(T, hidden),
+                )
         expected, naive = expected_and_naive(i, OUTPUTS)
         if carried is not None:
             for k in _PARAMETER:
@@ -751,19 +839,36 @@ def test_nondeterministic_backward_matches_fp64(
 def test_draw_and_chain_cell_edges_match_fp64(
     hidden: int, T: int, record_property
 ) -> None:
-    """Both sides of the band edges of the draw, fold-at, arrival, first-unit, store-delay, two-size and chain cells
-    (:data:`T_ACCURACY_DRAW`), judged as
+    """Both sides of the band edges of the draw, fold-at, arrival, first-unit, dX-store, X-stage, unit-end, reset,
+    slot-store-hint, slot-drop, store-delay, two-size and chain cells (:data:`T_ACCURACY_DRAW`), judged as
     :func:`test_nondeterministic_backward_matches_fp64` judges each case: on B200 (148 SMs) and GB300 (152 SMs) the
     late-draw column slab on one side of a draw edge and the fold's draw on the other, the after-loop fold
-    (``dynr_late_cf``) on one side of a fold-at edge and the late-draw fold on the other, on B200 at 5120 the warp-3
-    arrival fold (``dynr_os_late_cf_w3``, 449 to 576 tokens) on one side of an arrival edge and ``dynr_os`` on the
-    other, on B200 at 4096 the static-first-unit fold (``dynr_late_cf_fs``, 128 to 1664 tokens) on one side of a
-    first-unit edge, on B200 at 7168 the folds without the dX-store delay (``dynr_late_cf_sd0``, 128 to 576 tokens;
-    ``dynr_sd0``, 4097 to 4160) on one side of a store-delay edge and the two-size record (``lpt__h7168``, 4033 to 4096
-    tokens) on one side of a two-size edge, and the ``"dep1"`` fn split in
-    the ``"dep1"`` bands of the chain cells (B200: to 4096 tokens at 4096, but not from 1665 to 1728, and at 7168, from
-    2048 to 4096 tokens at 5120; GB300: from 4096 to 8192 tokens at 4096, from 1024 to 49152 tokens at 7168) and the
-    ``"dep"`` one elsewhere; every other device runs its records of record."""
+    (``dynr_late_cf``) on one side of a fold-at edge and the late-draw fold on the other, on B200 at 5120 the
+    EVICT_NORMAL form of the warp-3 arrival fold (``dynr_os_en_late_cf_w3``, 449 to 576 tokens) on one side of an
+    arrival edge and the slot-drop copy of ``dynr_os`` (``dynr_os_dl``, 577 to 4096 tokens) on the other, on B200 at
+    4096 the static-first-unit fold (``dynr_late_cf_fs``, 128 to 1024 tokens; its EVICT_NORMAL form
+    ``dynr_en_late_cf_fs`` from 1025 to 1664) on one side of a first-unit or slot-store-hint edge and the slot-drop copy
+    ``dynr_os_dl`` (3713 to 5184 tokens) on one side of a slot-drop edge, on B200 at 7168 the folds without the
+    dX-store delay (``dynr_late_cf_sd0``, 128 to 511 tokens, its EVICT_NORMAL form ``dynr_en_late_cf_sd0`` from 512 to
+    576; ``dynr_sd0``, 4097 to 4160) on one side of a store-delay or slot-store-hint edge, the EVICT_NORMAL form of
+    the after-loop fold (``dynr_en_late_cf``, 961 to 1024 tokens) and the two-size record (``lpt__h7168``, 4033 to 4096
+    tokens) on one side of a two-size edge, on GB300 at 7168 the slot-drop copy of the warp-3 dX-store fold without
+    the dX-store delay (``dynr_dl_dxw_sd0``: 513 to 544 tokens over five chunks, 577 to 1023 and 1537 to 1600) on one
+    side of a dX-store, slot-drop or part-count edge, the slot-drop copy of its per-box X-stage fold
+    (``dynr_dl_dxw_xrb_xfb_sd0``, 1024 to 1152 and 1408 to 1536 tokens) and that fold (``dynr_dxw_xrb_xfb_sd0``, 1153
+    to 1407) on one side of an X-stage or slot-drop edge, the slot-drop copy of ``dynr`` (``dynr_dl``, 1601 to 4096)
+    on one side of a slot-drop edge, the EVICT_NORMAL form of the per-box fold's unit-end copy
+    (``dynr_en_dxw_xrb_xfb_ues_srs_sd0``, 385 to 512 tokens) on one side of the unit-end, X-stage and dX-store edges
+    384 / 385 and 512 / 513 and the EVICT_NORMAL form of the late draw with the count reset (``dynr_en_late_srs``, 257
+    to 384 and 545 to 576 tokens) on one side of the reset and slot-store-hint edges 256 / 257, 544 / 545 and
+    576 / 577, on GB300 at 5120 the two-size record's EVICT_NORMAL form with the count reset
+    (``lpt_en_srs``, its two geometries from 449 to 512 and from 513 to 576 tokens) on one side of the reset,
+    slot-store-hint and two-size edges 448 / 449 and 576 / 577 (each record with the count reset with the fn split
+    ``dep_srs``; a caller workspace's arrival-count word 127 holds its launch's unit count after it), and the
+    ``"dep1"`` fn
+    split in the ``"dep1"`` bands of the chain cells (B200: to 4096 tokens at 4096, but not from 1665 to 1728, and at
+    7168, from 2048 to 4096 tokens at 5120; GB300: from 4096 to 8192 tokens at 4096, from 1024 to 49152 tokens at
+    7168) and the ``"dep"`` one elsewhere; every other device runs its records of record."""
     _require_hidden(hidden)
     _judge_nd(
         lambda s: _make_inputs(T, hidden=hidden, seed=s), record_property, seed=SEED
@@ -822,17 +927,22 @@ def test_single_cast_cancellation(T: int, record_property) -> None:
 
 @pytest.fixture
 def forced_order():
-    """``force(hidden, order)``: the board cells of ``cake_jit.BWD_SLAB_ORDER_OVERRIDES`` and
-    ``cake_jit.BWD_SLAB_LPT_OVERRIDES`` emptied (a board cell would replace the forced order, as on sm_107a with 212
-    SMs at hidden 4096 and on sm_103a with 152 SMs at 7168, and its calibration the architecture's) and
-    ``cake_jit.BWD_SLAB_ORDER`` of the device's architecture at ``hidden`` set to ``order`` (``"chunk"`` or
-    ``"slab"``) at every token count, with the package's route-plan caches cleared on entry, after each edit and after
-    the restore (a plan binds the selection of its token count)."""
+    """``force(hidden, order)``: the board cells of ``cake_jit.BWD_SLAB_ORDER_OVERRIDES``,
+    ``cake_jit.BWD_SLAB_LPT_OVERRIDES``, ``cake_jit.BWD_SLAB_SLOT_L2_OVERRIDES`` and
+    ``cake_jit.BWD_SLAB_SLOT_DROP_OVERRIDES`` emptied (a board cell would replace the forced order, as on sm_107a with
+    212 SMs at hidden 4096 and on sm_103a with 152 SMs at 7168, and its calibration the architecture's; a slot cell
+    would rename the forced order's record to its ``_en`` / ``_dl`` copy, which a board ships only in the order of
+    record of the cell's bands, as ``dynr_os_dl__h5120`` on sm_100a with 148 SMs and ``dynr_dl__h7168`` on sm_103a
+    with 152 SMs from 1601 to 4096 tokens) and ``cake_jit.BWD_SLAB_ORDER`` of the device's architecture at ``hidden``
+    set to ``order`` (``"chunk"`` or ``"slab"``) at every token count, with the package's route-plan caches cleared on
+    entry, after each edit and after the restore (a plan binds the selection of its token count)."""
     with pytest.MonkeyPatch.context() as patch:
 
         def force(hidden: int, order: str) -> None:
             patch.setattr(loader, "BWD_SLAB_ORDER_OVERRIDES", {})
             patch.setattr(loader, "BWD_SLAB_LPT_OVERRIDES", {})
+            patch.setattr(loader, "BWD_SLAB_SLOT_L2_OVERRIDES", {})
+            patch.setattr(loader, "BWD_SLAB_SLOT_DROP_OVERRIDES", {})
             patch.setitem(loader.BWD_SLAB_ORDER[hidden], _arch(), ((None, order),))
             pkg._PLANS.clear()
             pkg._FAST_ROUTES.clear()
@@ -1083,11 +1193,12 @@ def test_launches_are_this_packages_records(monkeypatch, hidden: int) -> None:
     autograd connection with the statistics saved and replayed, a run-time Sinkhorn count) is one of this package's
     records for the local architecture and the call's hidden size, and the deterministic package launches nothing
     (its launch paths refuse); ``backward_finish`` loads exactly its ``bwd_finish`` selection, in launch order: one
-    token-owner record, the atomic fn split of the architecture and size (its ``"dep1"`` copy where
+    token-owner record, the atomic fn split of the architecture and size (its ``"dep1"`` or ``"dep_srs"`` copy where
     ``fn_split_bwd_program`` names it) and the column slab's form of the call (``bwd_slab_atomic_program``: the
     size's ``dynr``, ``lpt``, ``dynr_os`` or ``lpt_os`` record, the late-draw copy of a fold, the after-loop copy of
-    ``dynr_late``, its static-first-unit copy, a copy without the dX-store delay or the warp-3 arrival copy of
-    ``dynr_os``, on SM107 the reduction form ``dynr_red`` / ``dynr_os_red``)."""
+    ``dynr_late``, its static-first-unit copy, a copy without the dX-store delay, the warp-3 dX-store copy of ``dynr``,
+    its per-box X-stage copy, that copy's unit-end copy or the warp-3 arrival copy of ``dynr_os``, on SM107 the
+    reduction form ``dynr_red`` / ``dynr_os_red``)."""
     _require_hidden(hidden)
 
     def refuse(*_args, **_kwargs):
@@ -1154,12 +1265,16 @@ def test_deterministic_algorithms_launch_the_fold(
     deterministic_algorithms, monkeypatch, hidden: int
 ) -> None:
     """The column slab's form follows PyTorch's deterministic algorithms call by call, by launch trace (every FFI
-    entry the route plans call is recorded under its record's name; fresh plan caches).  At 576, 1152, 2049, 16263
+    entry the route plans call is recorded under its record's name; fresh plan caches).  At 448, 576, 1152, 2049, 16263
     and 40960 tokens (40960: a "slab" band of the R200 board's cell at every hidden size; 576 and 1152: "late" bands of
     the B200 and GB300 draw cells at 4096, 576 at 7168 too, and "cta_end" bands of the B200 and GB300 fold-at cells at
     4096 and of the B200 one at 7168, on B200 also the "static" band of the first-unit cell at 4096 and a 0-ns band
-    of the store-delay cell at 7168 (576 only); 576 at 5120: the "w3" band of the B200 arrival cell, whose warp-3
-    arrival copy keeps the fold under the mode too),
+    of the store-delay cell at 7168 (576 only), and on B200 the "normal" bands of the slot-store-hint cell at 4096
+    (576, 1152) and 7168 (576); 576 at 5120: the "w3" band of the B200 arrival cell, whose warp-3 arrival copy (in
+    its EVICT_NORMAL form) keeps the fold under the mode too; 1152 at 7168: the "box" band of the GB300 X-stage cell,
+    inside a "w3" band of its dX-store cell and a "discard" band of its slot-drop cell; 2049: a "discard" band of the
+    B200 slot-drop cell at 5120 and of the GB300 one at 7168; 448 at 7168: the "stg_first" and "split" bands of the
+    GB300 unit-end and reset cells, whose column slab runs with the "_srs" fn split under the mode and without it),
     ``backward_finish`` with the mode off launches its ``bwd_finish`` selection of record -- the token-owner record,
     the atomic fn split and the column slab's record (``bwd_slab_atomic_program``; on an architecture whose
     ``BWD_SLAB_DFN`` form is ``"red"``, SM107, the reduction form ``cake_mhc_train_bwd_slab_red__*``) -- and under
@@ -1195,7 +1310,7 @@ def test_deterministic_algorithms_launch_the_fold(
     monkeypatch.setattr(
         loader, "load", lambda name, record_arch: _Traced(name, load(name, record_arch))
     )
-    for T in (576, 1152, 2049, 16263, 40960):
+    for T in (448, 576, 1152, 2049, 16263, 40960):
         i = _make_inputs(T, hidden=hidden, seed=SEED + 90)
         prep = _forward(i)
         ws = pkg.cake_mhc_nondet_train_backward_workspace(T, _device(), hidden=hidden)

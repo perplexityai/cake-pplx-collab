@@ -19,16 +19,19 @@ Backend suite of the Cake non-deterministic GDN chunked-training package
 Accuracy has no tolerance.  Every floating output (``o``, the gradients, the final state and ``dh0``) is judged by
 ``tests/cake_naive.py`` over 32 random draws per case: its error against the FP64 token recurrence (:func:`_reference`,
 the oracle) beside the error of the PyTorch BF16 naive tier (``token_recurrence``) against the same oracle, median and
-largest over the draws, in the L2 and the max norm.  The package is not run-to-run bitwise, and no test holds one of
-its outputs to the bits of another call: where a test runs several routes, forms or calls (the table routes, the
-longest-first order, one stream and two, the preps, the tails, CUDA graph replays, packed views, checkpointing, plan
-replays, the forward and adjoint forms), each arm is judged against the oracle under its own name
-(``<arm>.<output>``), and the launches repeated on one draw are judged by the worst of them.  The cases are sized for
-the oracle (about 1000 tokens; up to about 4000 where a split route needs it); one production-size case on the
-production route, the device route (test_the_production_route_naive_tier_verdict, 12750 tokens), is judged against
-the checkpointed FP64 reference of the shared helpers; the cases far beyond that size keep their table and launch
-checks only.  Bit-level checks remain for plumbing alone: counters left zero, byte copies, byte patterns of
-workspaces.  No output of this package is compared with the deterministic package.
+largest over the draws, in the L2 and the max norm.  The package is not run-to-run bitwise, and a test holds one of
+its outputs to the bits of another call only where both calls run the same programs on the same inputs: a
+checkpointed call with a final-state gradient and the plain call, the low-level forward and backward and the autograd
+call, the package tail on unfilled and on zeroed workspace slots, and the split forward on wy_a's A on its layout's
+flag buffer and on the pooled one (eager calls and CUDA graph replays).  Elsewhere, where a test runs several routes,
+forms or calls (the table routes, the longest-first order, one stream and two, the preps, the tails, CUDA graph
+replays, packed views, checkpointing, plan replays, the forward and adjoint forms), each arm is judged against the
+oracle under its own name (``<arm>.<output>``), and the launches repeated on one draw are judged by the worst of
+them.  The cases are sized for the oracle (about 1000 tokens; up to about 4000 where a split route needs it); one
+production-size case on the production route, the device route (test_the_production_route_naive_tier_verdict, 12750
+tokens), is judged against the checkpointed FP64 reference of the shared helpers; the cases far beyond that size keep
+their table and launch checks only.  The other bit-level checks are of plumbing: counters left zero, byte copies,
+byte patterns of workspaces.  No output of this package is compared with the deterministic package.
 
 The non-deterministic contract: the mode in the names only (the exact package names, each with ``nondet``; no
 ``deterministic`` parameter; the old names gone) and the backward's refusal of a tape without this package's tag, the
@@ -84,8 +87,10 @@ cake_jit = cake_package("cake_gdn_nondet_train", "cake_jit")
 cake_plan = cake_package("cake_gdn_nondet_train", "cake_plan")
 cake_gdn_nondet_train = cake_package("cake_gdn_nondet_train")
 cake_gdn_nondet = cake_gdn_nondet_train.cake_gdn_nondet
-# The deterministic package, for the mode contracts only: its names are not this package's, its launch path never
-# serves this package, and its tape is refused here.  No output of it is compared with this package's.
+# The deterministic package, for the mode contracts and for the programs and table rules this package takes from it
+# (the vtape walk and gm2 records, the table and form of a backward whose final state receives a gradient:
+# _det_registry): its names are not this package's, its launch path never serves this package, and its tape is
+# refused here.  No output of it is compared with this package's.
 cake_gdn_det_train = cake_package("cake_gdn_det_train")
 det_backend = cake_package("cake_gdn_det_train", "cake_backend")
 
@@ -175,6 +180,27 @@ def _prep_forward(monkeypatch) -> None:
     tests)."""
     monkeypatch.setattr(cake_chain, "FWD_A_ARCHS", ())
     monkeypatch.setattr(cake_chain, "FWD_SPLIT_ARCHS", ())
+
+
+# The switch values of the pv_tf32 section's route: cake_chain's four walk, table and form switches of a backward whose
+# final state receives a gradient (every value-head group walks vn32 on every tape, on this package's tables and
+# forms), and TAIL_WS_ZERO, which acts on every call that runs the package tail (its slots are zeroed).  The tests of
+# that route's programs, forms, streams and launches run on it (:func:`vn32_route`); the switch tests compare the
+# other values against it.
+VN32_ROUTE = {
+    "PV_VN32_GROUPS": None,
+    "PV_VN32_U_FP32_GROUPS": (),
+    "PV_DHT_FORMS": False,
+    "PV_DHT_KEEP": frozenset(),
+    "TAIL_WS_ZERO": True,
+}
+
+
+@pytest.fixture
+def vn32_route(monkeypatch) -> None:
+    """Run a test on the switch values of :data:`VN32_ROUTE`."""
+    for name, value in VN32_ROUTE.items():
+        monkeypatch.setattr(cake_chain, name, value)
 
 
 def _run(inputs, seq_lens, *, route="host", initial_state=None, output_final_state=False, dht=None,
@@ -422,7 +448,8 @@ FUSED_TAIL_STAGES = {
 
 # The stages the package launches with programmatic dependent launch (their kernels wait on the producer grid first
 # and trigger the dependent launch last): the backward chain of the one-wave adjoint split and of the FP32 dv_local
-# adjoint pair, and the stitch in every use.
+# adjoint pair but the deterministic package's walk and maps it ships (dhu_tc2_dvl32_pv_tf32_vtape, dhu_tc2_dvl32_gm2),
+# and the stitch in every use.
 PDL_STAGES = frozenset(
     {
         "stitch",
@@ -445,6 +472,7 @@ PDL_STAGES = frozenset(
         "tail_g2_f32x_bf16_dvlo",
         "tail_g3_f32x_dvlo",
         "tail_g3_f32x_bf16_dvlo",
+        "dhu_tc2_dvl32_modes_dvlo_slo",
     }
 )
 
@@ -515,15 +543,18 @@ def test_the_wy_stage_follows_the_architecture() -> None:
 def test_the_stages_that_read_v_by_rows_take_its_pitch() -> None:
     # wy_tc2, wy_bwd, the package tail and the fixed-order cluster tails read v in place through its token pitch in
     # heads (their last parameter); the FP32-partial cluster tails take v's token-row stride in elements; a pv_tf32
-    # or dvlo stage reads v as the stage it is named after
+    # or dvlo stage reads v as the stage it is named after; the vn32 rebuild reads v in place as well, its pitch
+    # before its u rounding word
     in_place = ("wy_tc2", "wy_bwd", "wy_bwd_bf16", "tail", "tail_bf16", "tail_g2", "tail_g2_bf16", "tail_g3",
                 "tail_g3_bf16")  # fmt: skip
     for stage in cake_jit.STAGES:
         args = cake_chain.LAUNCH_ARGS[stage]
         base = stage.removesuffix("_dvlo").removesuffix("_pv_tf32")
-        assert ("v_row_heads" in args) == (base in in_place), stage
+        assert ("v_row_heads" in args) == (base in in_place or stage == "vn32"), stage
         if base in in_place:
             assert args[-1] == "v_row_heads" and "v" in args, stage
+    vn32 = cake_chain.LAUNCH_ARGS["vn32"]
+    assert vn32[-2:] == ("v_row_heads", "round_u") and "v" in vn32
     for stage in cake_chain.F32X_TAILS:
         assert "v_row_stride" in cake_chain.LAUNCH_ARGS[stage]
 
@@ -1592,8 +1623,10 @@ def _on_device(stages: list[str]) -> list[str]:
 def _pv_twins(arch: str, heads, beta_dtype, tail: str | None = None) -> dict[str, str]:
     """The stages that a backward with a final-state gradient launches on ``arch`` in place of the tcgen05 adjoint scan
     (:func:`cake_chain.dhu_tc2_stage`) and the tail of ``heads`` (``tail``: a pinned form; dbeta in ``beta_dtype``) on a
-    route of that scan: stage -> its pv_tf32 twin (:func:`cake_chain.pv_tf32_stages`, under PV_TF32 as it is set when
-    called); empty where the route has no pv_tf32 pair."""
+    route of that scan, on the switch values of :data:`VN32_ROUTE`: stage -> its pv_tf32 twin
+    (:func:`cake_chain.pv_tf32_stages`, under PV_TF32 as it is set when called); empty where the route has no pv_tf32
+    pair.  A call whose walk is the vtape walk (:func:`cake_chain.pv_dht_walk`) launches cake_chain.PV_VTAPE_SCAN in
+    place of the scan instead."""
     form = cake_chain.tail_form(*heads, tail, arch=arch)
     bf16 = "_bf16" if beta_dtype == torch.bfloat16 else ""
     base = "dqkwg" if form == "unfused" else form + bf16
@@ -1605,6 +1638,7 @@ def _pv_twins(arch: str, heads, beta_dtype, tail: str | None = None) -> dict[str
 @pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
 @pytest.mark.parametrize("lpt", [True, False], ids=["lpt", "caller-order"])
 @pytest.mark.parametrize("heads", sorted(STREAM_CASES), ids=["g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_two_streams_match_one_stream(
     heads, lpt, save_state, device, monkeypatch, record_property
 ) -> None:
@@ -1646,6 +1680,55 @@ def test_two_streams_match_one_stream(
     _judge(record_property, 61, draw)
 
 
+@pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
+@pytest.mark.parametrize("heads", sorted(STREAM_CASES), ids=["g2", "g3"])
+def test_two_streams_match_one_stream_on_the_shipped_walks(
+    heads, save_state, device, monkeypatch, record_property
+) -> None:
+    # The test above on the package's switch values and the prep forward's tape (u rounded to BF16): every call walks
+    # vtape (a group of two on its own table and form, a group of three on the deterministic package's) and launches
+    # neither vn32 nor the pv_tf32 scan.  One stream keeps every launch on the caller's; two put the forward's group A
+    # (wy_tc, fwd_ho) on the side stream, then at most the vtape walk of the adjoint's group B (a group of two's R form:
+    # that walk).  Two runs on two streams (the worst judged) and one on one stream, each judged with the final state
+    # and dh0
+    _pv_or_skip()
+    seq_lens = STREAM_JUDGE_LAYOUT
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    vtape = cake_chain.PV_VTAPE_SCAN
+    if not cake_chain._available(vtape, arch):
+        pytest.skip(f"this build has no {vtape} record on {arch}")
+    _prep_forward(monkeypatch)
+    _small_device(monkeypatch, device, STREAM_CASES[heads])
+    monkeypatch.setattr(cake_chain, "_DHT_META", {})
+    main = torch.cuda.current_stream(device).cuda_stream
+    launches = _record_streams(monkeypatch)
+    vn32 = {"vn32", cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]}
+    forward = _on_device(["wy_tc", "fwd_ho"])
+
+    def draw(j, s):
+        inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s)
+        h0, dht = _states(seq_lens, heads[1], device, s + 6)
+        runs = {"streams2": [], "streams1": []}
+        for streams in (2, 1, 2):
+            launches.clear()
+            got = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht, streams=streams,
+                       save_state=save_state, **STREAM_PINS)  # fmt: skip
+            runs[f"streams{streams}"].append(got)
+            stages = {stage for stage, _stream in launches}
+            assert vtape in stages and not vn32 & stages, (streams, launches)
+            side = [stage for stage, stream in launches if stream != main]
+            if streams == 1:
+                assert not side, launches
+                continue
+            assert side[:2] == forward and set(side[2:]) <= {vtape}, launches
+            if heads[1] == 2 * heads[0]:
+                assert side[2:] == [vtape], launches
+        oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
+        return _judged(runs, oracle, STATE_OUTPUTS)
+
+    _judge(record_property, 67, draw)
+
+
 # a split adjoint table on dhu_tc2 beside tail_g3_f32x (pins: (64, 1) tables of 4-chunk segments, pass 2 on dhu_tc2): 10
 # segments of HV 6 on 7 SMs group as 7 + 3, so on an architecture of SPLIT_R_FORM the adjoint runs the R form over the
 # segments (dhu_tc2 of the last 3 on the side stream); the R form on two streams and on one, and one dhu_tc2 launch,
@@ -1659,6 +1742,7 @@ SPLIT_R_PINS = {
 
 
 @pytest.mark.parametrize("lpt", [True, False], ids=["lpt", "caller-order"])
+@pytest.mark.usefixtures("vn32_route")
 def test_split_r_form_naive_tier_verdict(
     lpt, device, monkeypatch, record_property
 ) -> None:
@@ -2212,13 +2296,18 @@ def test_the_saved_list_keeps_its_arity(device, monkeypatch, record_property) ->
                                cu_seqlens=torch.tensor(cu, dtype=torch.int64, device=device),
                                cu_seqlens_cpu=torch.tensor(cu, dtype=torch.int64), save_state=save_state)  # fmt: skip
         saved = _saved_list(o)
-        # the last entry: the M-share segment state, a placeholder on this layout (no split forward)
-        assert len(saved) == 10 + len(cake_plan.STATE_NAMES)
+        # the last two entries: the M-share segment state, a placeholder on this layout (no split forward), and raw k,
+        # a placeholder of k's shape and dtype for a call without the final state
+        assert len(saved) == 11 + len(cake_plan.STATE_NAMES)
         assert (
-            all(s == 0 for s in saved[-1].stride()) and saved[-1].dtype == torch.float32
+            all(s == 0 for s in saved[-2].stride()) and saved[-2].dtype == torch.float32
+        )
+        assert (
+            all(s == 0 for s in saved[-1].stride())
+            and saved[-1].shape == leaves["k"].shape
         )
         kept = cake_plan.tape_state(arch, save_state)
-        for name, t in zip(cake_plan.STATE_NAMES, saved[9:-1], strict=True):
+        for name, t in zip(cake_plan.STATE_NAMES, saved[9:-2], strict=True):
             placeholder = (
                 all(s == 0 for s in t.stride())
                 and t.untyped_storage().nbytes() == t.element_size()
@@ -2809,12 +2898,12 @@ def _bits_zero(t: torch.Tensor) -> bool:
 
 
 def _assert_tail_counters_zero() -> None:
-    """Every pooled tail counter buffer of the package is zero, bit for bit (the workspace slots are written before
-    they are read)."""
+    """Every pooled tail counter buffer of the package is zero, bit for bit (the workspace slots, zeroed or unfilled,
+    are written before they are read)."""
     torch.cuda.synchronize()
     for key, buffers in cake_chain._POOLED.zeroed.items():
         for role, t in buffers.items():
-            if role != "tail_ws":
+            if role not in ("tail_ws", "tail_rows"):
                 assert _bits_zero(t), (key, role)
 
 
@@ -3213,12 +3302,14 @@ def test_a_poisoned_tail_counter_breaks_dq_dk_a_poisoned_slot_does_not(
     # read through its misses) or break their contract, the counters stay nonzero, and o / dv / dg / dbeta (which the
     # counters do not gate) are judged.  Slots left at 64: every CTA overwrites its slot, so every output of the
     # poisoned call is judged (held to its contract, its verdict recorded).
-    # The clean call before the poison and the call after the counters are rebuilt are judged too
+    # The clean call before the poison and the call after the counters are rebuilt are judged too.  The slots are the
+    # zeroed ones, or the ones without a fill under TAIL_WS_ZERO off
     seq_lens, heads = TAIL_LAYOUT, (2, 4)
     key = (
         cake_chain._device_index(device),
         torch.cuda.current_stream(device).cuda_stream,
     )
+    slots = "tail_ws" if cake_chain.TAIL_WS_ZERO else "tail_rows"
     broken, breaks = TierJudge(), []
 
     def draw(j, s):
@@ -3231,7 +3322,7 @@ def test_a_poisoned_tail_counter_breaks_dq_dk_a_poisoned_slot_does_not(
             if poison == "counter":
                 buffers["tail_count"].view(torch.int32).fill_(heads[1] // heads[0])
             else:
-                buffers["tail_ws"].fill_(64.0)
+                buffers[slots].fill_(64.0)
             _poison_workspaces(device)
             bad = _run(inputs, seq_lens, streams=1, tail="tail")
             if poison == "counter":
@@ -3264,6 +3355,7 @@ def test_a_poisoned_tail_counter_breaks_dq_dk_a_poisoned_slot_does_not(
     "beta_dtype", [torch.bfloat16, torch.float32], ids=["bf16beta", "fp32beta"]
 )
 @pytest.mark.parametrize("heads", [(2, 4), (2, 6)], ids=["g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_split_pass2_on_dhu_tc2_and_the_register_pass2_naive_tier_verdict(
     heads, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -3307,6 +3399,7 @@ def test_split_pass2_on_dhu_tc2_and_the_register_pass2_naive_tier_verdict(
     "beta_dtype", [torch.bfloat16, torch.float32], ids=["bf16beta", "fp32beta"]
 )
 @pytest.mark.parametrize("heads", [(2, 4), (2, 6)], ids=["g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_split_pass2_on_dhu_tc2_dvl32_and_the_register_pass2_naive_tier_verdict(
     heads, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -3356,6 +3449,7 @@ def test_split_pass2_on_dhu_tc2_dvl32_and_the_register_pass2_naive_tier_verdict(
     "beta_dtype", [torch.bfloat16, torch.float32], ids=["bf16beta", "fp32beta"]
 )
 @pytest.mark.parametrize("route", ["host", "device"])
+@pytest.mark.usefixtures("vn32_route")
 def test_group_of_three_tail_and_the_unfused_tails_naive_tier_verdict(
     route, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -4408,7 +4502,7 @@ def test_changed_shapes_over_poisoned_workspaces(
             inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s + i)
             _poison_workspaces(device)
             got = _run(inputs, seq_lens, host_cache=host_cache)
-            _assert_tail_counters_zero()  # the self-cleaning tail buffers are not poisoned: they stay zero
+            _assert_tail_counters_zero()  # the tail's buffers are not poisoned: its counters stay zero
             entries += _judged(
                 {f"call{i}": got}, _oracle(inputs, seq_lens), OUTPUT_NAMES
             )
@@ -4450,12 +4544,13 @@ def test_concurrent_caller_streams(device, record_property) -> None:
         return entries
 
     _judge(record_property, 239, draw)
-    # each caller stream took its own tail workspace (chosen at the launch), and left it zero
+    # each caller stream took its own tail workspace (chosen at the launch: zeroed slots, or slots without a fill under
+    # TAIL_WS_ZERO off), and left its counters zero
     index = cake_chain._device_index(device)
     keys = [(index, stream.cuda_stream) for stream in streams]
-    assert len(
-        {cake_chain._POOLED.zeroed[key]["tail_ws"].data_ptr() for key in keys}
-    ) == len(keys)
+    slots = "tail_ws" if cake_chain.TAIL_WS_ZERO else "tail_rows"
+    owned = {cake_chain._POOLED.zeroed[key][slots].data_ptr() for key in keys}
+    assert len(owned) == len(keys)
     _assert_tail_counters_zero()
 
 
@@ -5424,7 +5519,12 @@ def test_one_wave_table_on_the_4x4096_hv16_rows(name, monkeypatch) -> None:
 SPLIT_LAYOUT = (700, 1500, 230)
 SPLIT_HEADS = (2, 4)
 SPLIT_SMS = 40
-_SPLIT_STAGES = ("dhu_tc2_dvl32_modes", "dhu_tc2_dvl32_gm", "dhu_tc2_dvl32_modes_dvlo")
+_SPLIT_STAGES = (
+    "dhu_tc2_dvl32_modes",
+    "dhu_tc2_dvl32_gm",
+    "dhu_tc2_dvl32_modes_dvlo",
+    "dhu_tc2_dvl32_modes_dvlo_slo",
+)
 
 
 def _split_device(monkeypatch, device, *, split: bool, chain: str | None = None) -> str:
@@ -5453,8 +5553,10 @@ def _split_device(monkeypatch, device, *, split: bool, chain: str | None = None)
 
 
 def _assert_pv_split_route(stages, twins: dict[str, str], arch: str) -> None:
-    """``stages``: the launches of one call with a final-state gradient planned on the adjoint split, PV_TF32 on.  The
-    call runs its table's split route on the tcgen05 pass 2 instead (cake_chain._pv_tf32_split_route): the pre-scan,
+    """``stages``: the launches of one call with a final-state gradient planned on the adjoint split, PV_TF32 on, on the
+    switch values of :data:`VN32_ROUTE` (on the package's values the call may walk cake_chain.PV_VTAPE_SCAN, and a
+    value-head group other than two on the deterministic package's table and form: cake_chain.pv_dht_walk).  The call
+    runs its table's split route on the tcgen05 pass 2 instead (cake_chain._pv_tf32_split_route): the pre-scan,
     one stitch after the forward and the pv_tf32 scan and tail (``twins``: :func:`_pv_twins`), and none of the split's
     forms, M-share's walk, the register pass 2 or the scan and tail that the pv_tf32 ones replace."""
     assert twins, arch
@@ -5483,6 +5585,7 @@ def _assert_pv_split_route(stages, twins: dict[str, str], arch: str) -> None:
         "lpt-h0-dht-piece-chain",
     ],
 )
+@pytest.mark.usefixtures("vn32_route")
 def test_adjoint_split_matches_the_fp64_recurrence_and_the_serial_walk(
     lpt, states, chain, device, monkeypatch, record_property
 ) -> None:
@@ -5567,6 +5670,7 @@ def test_adjoint_split_matches_the_fp64_recurrence_and_the_serial_walk(
     _judge(record_property, 7007, draw)
 
 
+@pytest.mark.usefixtures("vn32_route")
 def test_adjoint_split_end_adjoints_naive_tier_verdict(
     device, monkeypatch, record_property
 ) -> None:
@@ -5672,6 +5776,7 @@ def test_adjoint_split_one_wave_tables() -> None:
     [(True, True), (False, False)],
     ids=["lpt-h0-dht", "caller-order-no-states"],
 )
+@pytest.mark.usefixtures("vn32_route")
 def test_adjoint_split_one_wave_naive_tier_verdict(
     lpt, states, device, monkeypatch, record_property
 ) -> None:
@@ -5754,6 +5859,7 @@ def _one_wave_table_device(monkeypatch, device, *, listed: bool = True) -> str:
     return arch
 
 
+@pytest.mark.usefixtures("vn32_route")
 def test_one_wave_table_route_on_a_one_stream_row(
     device, monkeypatch, record_property
 ) -> None:
@@ -5838,6 +5944,7 @@ def test_one_wave_table_route_on_a_one_stream_row(
     _judge_forms(record_property, 7041, seq_lens, heads, device, forms, names=STATE_OUTPUTS, states=True)  # fmt: skip
 
 
+@pytest.mark.usefixtures("vn32_route")
 def test_planned_routes_plain_and_checkpointed_naive_tier_verdict(
     device, monkeypatch, record_property
 ) -> None:
@@ -6747,13 +6854,13 @@ def test_fwd_a_saved_list_keeps_its_arity(device) -> None:
                            cu_seqlens=torch.tensor(cu, dtype=torch.int64, device=device),
                            cu_seqlens_cpu=torch.tensor(cu, dtype=torch.int64))  # fmt: skip
     saved = _saved_list(o)
-    assert len(saved) == 10 + len(cake_plan.STATE_NAMES)
+    assert len(saved) == 11 + len(cake_plan.STATE_NAMES)
     kept = cake_plan.tape_state(arch, True)
     total, hv = sum(seq_lens), heads[1]
     chunks = sum(-(-n // 64) for n in seq_lens)
     shapes = {"w": (total, hv, HEAD_DIM), "u": (1, total, hv, HEAD_DIM), "h": (chunks, hv, HEAD_DIM, HEAD_DIM),
               "v_new": (1, total, hv, HEAD_DIM)}  # fmt: skip
-    for name, t in zip(cake_plan.STATE_NAMES, saved[9:-1], strict=True):
+    for name, t in zip(cake_plan.STATE_NAMES, saved[9:-2], strict=True):
         placeholder = (
             all(s == 0 for s in t.stride())
             and t.untyped_storage().nbytes() == t.element_size()
@@ -6937,7 +7044,39 @@ def test_fwd_split_route_rule(monkeypatch) -> None:
     assert route(meta(split), "sm_103a", *tensors(2, 6), True, opts)
     assert not route(meta(split), "sm_107a", *tensors(2, 6), True, opts)
     assert not route(meta(None), "sm_100a", *tensors(2, 6), True, opts)
-    assert not route(meta(split), "sm_100a", *tensors(2, 6, torch.bfloat16), True, opts)
+    # a BF16 beta where the split runs on wy_a's A (FWD_SPLIT_A_BF16_BETA_ARCHS), not on the waves of the WY stage's
+    # w / u (pieces of 48-62 chunks on sm_103a), and an FP16 beta nowhere
+    bf16 = tensors(2, 6, torch.bfloat16)
+    short = types.SimpleNamespace(length=48)
+    assert route(meta(split), "sm_100a", *bf16, True, opts)
+    assert route(meta(split), "sm_103a", *bf16, True, opts)
+    assert route(meta(short), "sm_100a", *bf16, True, opts)
+    assert route(meta(short), "sm_103a", *tensors(2, 6), True, opts)
+    assert not route(meta(short), "sm_103a", *bf16, True, opts)
+    assert not route(meta(split), "sm_107a", *bf16, True, opts)
+    assert not route(meta(split), "sm_100a", *bf16, False, opts)
+    assert not route(meta(split), "sm_100a", *tensors(2, 6, torch.float16), True, opts)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_ARCHS", ())
+        assert not route(meta(split), "sm_100a", *bf16, True, opts)
+        assert route(meta(split), "sm_100a", *tensors(2, 6), True, opts)
+    # a BF16 beta at a value-head group of FWD_SPLIT_A_BF16_BETA_GROUPS (three) alone: groups of one and two take the
+    # split with an FP32 beta and keep the prep forward with a BF16 one
+    bf16_g1, bf16_g2 = tensors(6, 6, torch.bfloat16), tensors(3, 6, torch.bfloat16)
+    for arch in ("sm_100a", "sm_103a"):
+        assert route(meta(split), arch, *tensors(6, 6), True, opts)
+        assert route(meta(split), arch, *tensors(3, 6), True, opts)
+        assert not route(meta(split), arch, *bf16_g1, True, opts)
+        assert not route(meta(split), arch, *bf16_g2, True, opts)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_GROUPS", (2, 3))
+        assert route(meta(split), "sm_100a", *bf16_g2, True, opts)
+        assert route(meta(split), "sm_100a", *bf16, True, opts)
+        assert not route(meta(split), "sm_100a", *bf16_g1, True, opts)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_GROUPS", ())
+        assert not route(meta(split), "sm_100a", *bf16, True, opts)
+        assert route(meta(split), "sm_100a", *tensors(2, 6), True, opts)
     assert not route(meta(split), "sm_100a", *tensors(2, 6), False, opts)
     assert not route(
         meta(split), "sm_100a", *tensors(2, 8), True, opts
@@ -6988,6 +7127,243 @@ def test_fwd_split_a_min_piece(monkeypatch) -> None:
     assert got == [False, False, True, True], got
     lengths = (cake_plan.FORWARD_SPLIT_MIN_PIECE["sm_100a"], 62, 63)
     assert all(cake_chain._fwd_split_a("sm_100a", n) for n in lengths)
+
+
+# (H, HV), tokens per sequence and whether the forward runs the split with an FP32 beta and with a BF16 beta (on wy_a's
+# A) on FWD_SPLIT_ARCHS at the SM counts of B200 and B300 (148) and GB200 / GB300 (152), for the timed lines with a
+# BF16 beta (L3, M2, G1h16, G4h4), the layouts of the timed split lines with an FP32 beta (L2, L6, M8: untimed with a
+# BF16 one) and L3's layout at value-head groups of one and two.  A BF16 beta takes the split on the groups of three
+# (FWD_SPLIT_A_BF16_BETA_GROUPS) whose FP32 call takes it: L3, L2, L6 and M8 (pieces of at least 63 chunks; M8 at 152
+# SMs too since 0.2.16, FWD_SPLIT_A_BF16_BETA_KEEP empty).  The pieces of M2 and G1h16 are shorter than the split's
+# shape class, G4h4 is a group of four, and the groups of one and two keep the prep forward with a BF16 beta
+FWD_SPLIT_BF16_LINES = {
+    "L3": ((2, 6), (131071, 87531, 43385), True, True),
+    "L2": (*FWD_SPLIT_CLASS_ROWS["long2_hv6"][:2], True, True),
+    "L6": (*FWD_SPLIT_CLASS_ROWS["long6_hv6"][:2], True, True),
+    "M8": ((8, 24), PAIR_SEQ_LENS, True, True),
+    "M2": ((2, 6), PAIR_SEQ_LENS, False, False),
+    "G1h16": ((16, 16), (4096,) * 4, False, False),
+    "G4h4": ((4, 16), (4096,) * 4, False, False),
+    "L3-g1": ((6, 6), (131071, 87531, 43385), True, False),
+    "L3-g2": ((3, 6), (131071, 87531, 43385), True, False),
+}
+# the device forms of FWD_SPLIT_A_BF16_BETA_KEEP in 0.2.15 (H = 8, HV = 24 on the 152-SM boards GB200 and GB300),
+# which a test sets to hold the switch's rule
+BF16_BETA_KEEP_0215 = frozenset({("sm_103a", 152, 8, 24), ("sm_100a", 152, 8, 24)})
+
+
+def test_fwd_split_a_bf16_beta_archs() -> None:
+    # the split forward on wy_a's A takes a BF16 beta on sm_100a and sm_103a (B200, GB200, GB300, B300), the
+    # architectures where it runs, at a value-head group of three (the timed L3 row's); the serial A form, sm_107a
+    # and the groups of one and two keep FP32 beta only
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS == ("sm_100a", "sm_103a")
+    archs = set(cake_chain.FWD_SPLIT_A_ARCHS) & set(cake_chain.FWD_SPLIT_ARCHS)
+    assert set(cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS) <= archs
+    assert "sm_107a" not in cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_GROUPS == (3,)
+    # no device form keeps the prep forward with a BF16 beta (0.2.15 kept the (8, 24) forms of the 152-SM boards:
+    # BF16_BETA_KEEP_0215); the backward of a BF16 beta's call whose final state receives a gradient on a kept state
+    # reads no M-share maps
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_KEEP == frozenset()
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE is False
+
+
+def test_fwd_plan_reaches_the_bf16_beta_switches() -> None:
+    # the forward plan replays only while the module globals of the forward are the recorded objects
+    # (cake_chain._fwd_plan_globals): the three switches of the BF16-beta split forward are among them.  The M-share
+    # switch of its backward is read by the general backward alone (split_a_m_share, only with a final-state gradient,
+    # whose backward records and replays no plan): neither plan reaches it, and the forward is the same either way
+    reached = cake_chain._reached_globals(cake_chain._FWD_PLAN_ROOTS)
+    switches = {
+        "FWD_SPLIT_A_BF16_BETA_ARCHS",
+        "FWD_SPLIT_A_BF16_BETA_GROUPS",
+        "FWD_SPLIT_A_BF16_BETA_KEEP",
+    }
+    assert switches <= reached, switches - reached
+    rule = {"split_a_m_share", "FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE"}
+    assert not rule & reached, rule & reached
+    backward = cake_chain._reached_globals(
+        cake_chain._PLAN_ROOTS, cake_chain._PLAN_SKIP
+    )
+    assert not rule & backward, rule & backward
+    assert rule <= cake_chain._reached_globals(("_general_backward",))
+
+
+def _bf16_beta_line_route(line, arch, sm_count, dtype) -> bool:
+    """Whether the call of a :data:`FWD_SPLIT_BF16_LINES` line with ``dtype`` beta takes the split forward on ``arch``
+    at ``sm_count`` SMs, from the host piece table and the route's rule alone (no device: the caller gives the SM
+    count that :data:`cake_chain.FWD_SPLIT_A_BF16_BETA_KEEP` reads)."""
+    (h, hv), seq_lens, _split32, _split16 = FWD_SPLIT_BF16_LINES[line]
+    length = cake_plan.forward_split_length(
+        arch, cake_plan.pieces(seq_lens, hv, sm_count)
+    )
+    meta = types.SimpleNamespace(
+        seq_lens=seq_lens,
+        num_seqs=len(seq_lens),
+        fwd_split=None if length is None else types.SimpleNamespace(length=length),
+    )
+    q = torch.empty(1, 64, h, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+    v = torch.empty(1, 64, hv, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+    beta = torch.empty(1, 64, hv, dtype=dtype, device="meta")
+    opts = cake_chain.make_options()
+    return cake_chain.fwd_split_route(meta, arch, q, q, v, beta, True, opts)
+
+
+def test_fwd_split_a_bf16_beta_keep_forms(monkeypatch) -> None:
+    # no device: as shipped (FWD_SPLIT_A_BF16_BETA_KEEP empty) a BF16 beta at H = 8, HV = 24 (the M8 line) takes the
+    # split on every class it runs on, GB200 and GB300 (152 SMs) too, without reading the SM count; R200 keeps the prep
+    # forward on every line.  With 0.2.15's forms set, GB200 and GB300 keep the prep forward there, B200 and B300 (148
+    # SMs) take the split, and the SM count is read only for a listed (architecture, H, HV) with a BF16 beta.  Every
+    # class takes L3 with a BF16 beta and M8 with an FP32 one either way
+    monkeypatch.setattr(cake_chain, "_available", lambda _stage, _arch: True)
+    monkeypatch.setattr(cake_chain, "_tensor_index", lambda _t: 0)
+    f32, bf16 = torch.float32, torch.bfloat16
+    for name, (arch, sm_count) in DEVICE_CLASSES.items():
+        reads = []
+
+        def props(index, sm_count=sm_count, reads=reads):
+            reads.append(index)
+            return (sm_count, 232448, 10)
+
+        monkeypatch.setattr(cake_chain, "_device_props", props)
+        on = arch in cake_chain.FWD_SPLIT_ARCHS
+        assert _bf16_beta_line_route("M8", arch, sm_count, f32) is on, name
+        assert _bf16_beta_line_route("L3", arch, sm_count, bf16) is on, name
+        assert _bf16_beta_line_route("M8", arch, sm_count, bf16) is on, name
+        assert not reads, name
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_KEEP", BF16_BETA_KEEP_0215)
+            want = on and name not in ("GB200", "GB300")
+            assert _bf16_beta_line_route("M8", arch, sm_count, f32) is on, name
+            assert _bf16_beta_line_route("L3", arch, sm_count, bf16) is on, name
+            assert not reads, name
+            assert _bf16_beta_line_route("M8", arch, sm_count, bf16) is want, name
+            assert len(reads) == (1 if on else 0), (name, reads)
+
+
+def test_split_a_m_share_rule(monkeypatch) -> None:
+    # the backward reads M-share's maps where the forward kept them (the table's plan), but not the backward of a call
+    # with a BF16 beta whose final state receives a gradient on a kept state ("dht": save_state on): under
+    # save_state=False ("ss0"), without states ("none") and with a final state that receives no gradient ("no-grad")
+    # it reads them, and so does an FP32 beta's backward in every state.  With FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE on,
+    # every planned call's backward reads them; an unplanned call's never does
+    rule = cake_chain.split_a_m_share
+    f32, bf16 = torch.float32, torch.bfloat16
+    # state -> (final_state_grad, save_state)
+    states = {
+        "dht": (True, True),
+        "ss0": (True, False),
+        "none": (False, True),
+        "no-grad": (False, True),
+    }
+    for state, (final, save) in states.items():
+        assert rule(True, bf16, final, save) is (state != "dht"), state
+        assert rule(True, f32, final, save) is True, state
+    cases = [
+        (planned, dtype, final, save)
+        for planned in (True, False)
+        for dtype in (f32, bf16)
+        for final in (True, False)
+        for save in (True, False)
+    ]
+    for planned, dtype, final, save in cases:
+        want = planned and not (dtype == bf16 and final and save)
+        assert rule(planned, dtype, final, save) is want, (planned, dtype, final, save)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE", True)
+    for planned, dtype, final, save in cases:
+        assert rule(planned, dtype, final, save) is planned, (dtype, final, save)
+
+
+def test_general_backward_reads_m_share_by_the_rule(monkeypatch) -> None:
+    # no device: the general backward puts the saved segment state on the chain's tape ("m_share") where the forward
+    # kept it (ctx.m_share) and split_a_m_share's rule lets the backward read it: not for a BF16 beta's backward with
+    # a final-state gradient on a kept state.  The saved list and ctx are the forward's in every case
+    tapes = []
+
+    def chain(tape, do, dht, saved_state, dbeta_dtype, grad_qkv, ex):
+        tapes.append(tape)
+        return dict.fromkeys(("dq", "dk", "dv", "dg", "dbeta", "dinitial_state"))
+
+    monkeypatch.setattr(cake_chain, "_backward_chain", chain)
+    seg_state = torch.zeros(2, 6, HEAD_DIM, 2 * HEAD_DIM)
+    state = [torch.zeros(4) for _ in cake_plan.STATE_NAMES]
+    saved = (*[torch.zeros(4) for _ in range(9)], *state, seg_state)
+    f32, bf16 = torch.float32, torch.bfloat16
+    cases = [
+        (planned, dtype, final, save)
+        for planned in (True, False)
+        for dtype in (f32, bf16)
+        for final in (True, False)
+        for save in (True, False)
+    ]
+    for case in cases:
+        planned, dtype, final, save = case
+        ctx = types.SimpleNamespace(arch="sm_100a", meta=None, scale=1.0, normalize_qk=True, grad_shapes=((4,), (4,)),
+                                    options=cake_chain.make_options(save_state=save), mode=cake_chain._TAPE_MODE,
+                                    dtypes=(f32, dtype), m_share=planned, u_fp32=True)  # fmt: skip
+        tapes.clear()
+        cake_chain._general_backward(
+            ctx, saved, torch.zeros(4), None, None, None, final
+        )
+        (tape,) = tapes
+        want = planned and not (dtype == bf16 and final and save)
+        assert ("m_share" in tape) is want, case
+        assert tape.get("m_share", seg_state) is seg_state, case
+        assert tape["final_state_grad"] is final, case
+
+
+@pytest.mark.parametrize("sm_count", [148, 152])
+@pytest.mark.parametrize("line", sorted(FWD_SPLIT_BF16_LINES))
+def test_fwd_split_bf16_beta_on_the_lines(line, sm_count, monkeypatch) -> None:
+    # from the host piece table and the route's input rule alone (no device): the FP32 and the BF16 call of each line
+    # of FWD_SPLIT_BF16_LINES take the split forward as listed on sm_100a and sm_103a, on wy_a's A where a BF16 call
+    # takes it (FWD_SPLIT_A_BF16_BETA_KEEP is empty: M8 at 152 SMs too); sm_107a keeps the prep forward on every line;
+    # with FWD_SPLIT_A_BF16_BETA_ARCHS or FWD_SPLIT_A_BF16_BETA_GROUPS empty no BF16 call takes the split, with 0.2.15's
+    # forms in FWD_SPLIT_A_BF16_BETA_KEEP a BF16 call of a form listed (M8 at 152 SMs) keeps the prep forward
+    monkeypatch.setattr(cake_chain, "_available", lambda _stage, _arch: True)
+    # the SM count FWD_SPLIT_A_BF16_BETA_KEEP reads
+    monkeypatch.setattr(
+        cake_chain, "_device_props", lambda _index: (sm_count, 232448, 10)
+    )
+    monkeypatch.setattr(cake_chain, "_tensor_index", lambda _t: 0)
+    (h, hv), seq_lens, split32, split16 = FWD_SPLIT_BF16_LINES[line]
+    table = cake_plan.pieces(seq_lens, hv, sm_count)
+    opts = cake_chain.make_options()
+
+    def routes(arch) -> dict:
+        length = cake_plan.forward_split_length(arch, table)
+        meta = types.SimpleNamespace(
+            seq_lens=seq_lens,
+            num_seqs=len(seq_lens),
+            fwd_split=None if length is None else types.SimpleNamespace(length=length),
+        )
+        got = {}
+        for dtype in (torch.float32, torch.bfloat16):
+            q = torch.empty(1, 64, h, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+            v = torch.empty(1, 64, hv, HEAD_DIM, dtype=torch.bfloat16, device="meta")
+            beta = torch.empty(1, 64, hv, dtype=dtype, device="meta")
+            got[dtype] = cake_chain.fwd_split_route(
+                meta, arch, q, q, v, beta, True, opts
+            )
+        if length is not None and got[torch.bfloat16]:
+            assert cake_chain._fwd_split_a(arch, length), (arch, length)
+        return got
+
+    for arch in (*cake_chain.FWD_SPLIT_ARCHS, "sm_107a"):
+        on = arch in cake_chain.FWD_SPLIT_ARCHS
+        want = {torch.float32: split32 and on, torch.bfloat16: split16 and on}
+        assert routes(arch) == want, (arch, table.length)
+    for switch in ("FWD_SPLIT_A_BF16_BETA_ARCHS", "FWD_SPLIT_A_BF16_BETA_GROUPS"):
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, switch, ())
+            for arch in cake_chain.FWD_SPLIT_ARCHS:
+                assert routes(arch)[torch.bfloat16] is False, (switch, arch)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_KEEP", BF16_BETA_KEEP_0215)
+        for arch in cake_chain.FWD_SPLIT_ARCHS:
+            kept = (arch, sm_count, h, hv) in BF16_BETA_KEEP_0215
+            want = {torch.float32: split32, torch.bfloat16: split16 and not kept}
+            assert routes(arch) == want, (arch, table.length)
 
 
 @pytest.mark.usefixtures("fwd_split_test_class")
@@ -7241,13 +7617,28 @@ def test_fwd_split_unnormalized_q_k_keep_the_prep_forward(
 
 
 @pytest.mark.usefixtures("fwd_split_judge_class")
-@pytest.mark.parametrize("reentrant", [False, True], ids=["non-reentrant", "reentrant"])
+@pytest.mark.parametrize(
+    ("reentrant", "beta_dtype"),
+    [
+        (False, torch.float32),
+        (True, torch.float32),
+        (False, torch.bfloat16),
+        (True, torch.bfloat16),
+    ],
+    ids=["non-reentrant", "reentrant", "non-reentrant-bf16beta", "reentrant-bf16beta"],
+)
 def test_fwd_split_checkpoint_writes_the_tape_once(
-    reentrant, device, monkeypatch, record_property
+    reentrant, beta_dtype, device, monkeypatch, record_property
 ) -> None:
     # under torch.utils.checkpoint the first pass keeps no tape and the recompute writes it; the checkpointed call and
-    # the plain call are judged
+    # the plain call are judged.  A BF16 beta runs the split forward on wy_a's A (every piece length on A here): both
+    # passes write its FP32 copy
     _fwd_split_or_skip(device)
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+        monkeypatch.setattr(
+            cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({})
+        )
     heads, seq_lens = FWD_SPLIT_JUDGE_CASES["g3"]
     cu = _cu(seq_lens)
     cu_seqlens = torch.tensor(cu, dtype=torch.int64, device=device)
@@ -7278,7 +7669,7 @@ def test_fwd_split_checkpoint_writes_the_tape_once(
         }
         return {"plain": want, "checkpoint": got}
 
-    _judge_forms(record_property, 433, seq_lens, heads, device, forms, beta_dtype=torch.float32)  # fmt: skip
+    _judge_forms(record_property, 433, seq_lens, heads, device, forms, beta_dtype=beta_dtype)  # fmt: skip
 
 
 @pytest.mark.usefixtures("fwd_split_judge_class")
@@ -7336,7 +7727,7 @@ def test_fwd_split_a_tape_and_the_w_form_naive_tier_verdict(
         saved = _saved_list(o)
         return {
             "o": o.detach(),
-            **dict(zip(cake_plan.STATE_NAMES, saved[9:-1], strict=True)),
+            **dict(zip(cake_plan.STATE_NAMES, saved[9:-2], strict=True)),
         }
 
     def draw(j, s):
@@ -7358,6 +7749,580 @@ def test_fwd_split_a_tape_and_the_w_form_naive_tier_verdict(
     _judge(record_property, 437, draw)
 
 
+# the states of the BF16-beta split tests: an initial state and a final-state gradient with the state kept ("dht") or
+# rebuilt on the forward's route ("ss0", save_state=False), and no state ("none")
+BF16_BETA_STATES = ("dht", "ss0", "none")
+
+
+def _bf16_beta_split_or_skip(device) -> str:
+    arch = _fwd_split_or_skip(device)
+    if arch not in cake_chain.FWD_SPLIT_A_BF16_BETA_ARCHS:
+        pytest.skip(f"the split forward on wy_a's A takes no BF16 beta on {arch}")
+    return arch
+
+
+def _state_kwargs(state: str, seq_lens, num_v_heads: int, device, seed: int) -> dict:
+    """The :func:`_run` arguments of a state of :data:`BF16_BETA_STATES` (``h0`` / ``dht`` from :func:`_states`)."""
+    if state == "none":
+        return {}
+    h0, dht = _states(seq_lens, num_v_heads, device, seed)
+    kwargs = {"initial_state": h0, "output_final_state": True, "dht": dht}
+    if state == "ss0":
+        kwargs["save_state"] = False
+    return kwargs
+
+
+def _bf16_dbeta_form(stages) -> bool:
+    """Whether the backward launched a tail or WY backward of the BF16 dbeta form."""
+    return any(s.startswith(("tail", "wy_bwd")) and "_bf16" in s for s in stages)
+
+
+@pytest.mark.usefixtures("fwd_split_judge_class")
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+@pytest.mark.parametrize("case", ["g3"])
+def test_fwd_split_a_bf16_beta_naive_tier_verdict(
+    case, state, device, monkeypatch, record_property
+) -> None:
+    # a BF16 beta on the split forward on wy_a's A (every piece length on A here) at a value-head group of three: no
+    # prep launch, the BF16 dbeta form, o and the final state with the bits of the same call with that beta in FP32
+    # (wy_a reads an exact FP32 copy) and the same bits again from the forward's recorded plan (the second call
+    # replays it); it and the prep forward (FWD_SPLIT_A_BF16_BETA_ARCHS empty: the 0.2.14 route) are judged on every
+    # output
+    _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({}))
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
+    names = OUTPUT_NAMES if state == "none" else STATE_OUTPUTS
+    forward = ("o",) if state == "none" else ("o", "final_state")
+    stages = _record_launches(monkeypatch)
+    replays = _counted_forward_replays(monkeypatch)
+
+    def draw(j, s):
+        inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s)
+        kwargs = _state_kwargs(state, seq_lens, heads[1], device, s + 1)
+        stages.clear()
+        got = _run(inputs, seq_lens, **kwargs)
+        assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+        assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+        replays.clear()
+        again = _run(inputs, seq_lens, **kwargs)
+        assert replays, "the second call did not replay the forward's plan"
+        fp32 = _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+        for name in forward:
+            assert torch.equal(again[name], got[name]), name
+            assert torch.equal(fp32[name], got[name]), name
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_ARCHS", ())
+            stages.clear()
+            want = _run(inputs, seq_lens, **kwargs)
+        preps = _preps(stages)
+        assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+        assert "fwd_ho_a" not in stages, stages
+        h0, dht = kwargs.get("initial_state"), kwargs.get("dht")
+        oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
+        return _judged({"split_a": got, "prep": want}, oracle, names)
+
+    _judge(record_property, 461, draw)
+
+
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+def test_fwd_split_a_bf16_beta_on_the_l3_row(state, device, monkeypatch) -> None:
+    # the timed L3 row (131,071 + 87,531 + 43,385 tokens at H = 2, HV = 6) with a BF16 beta at the package's values:
+    # the split forward on wy_a's A (no prep launch) and the BF16 dbeta form; the backward walks on M-share's maps
+    # (stitch_mt) where the device plans M-share (B200: sm_100a, 148 SMs) but with the final state's gradient on a
+    # kept state ("dht", split_a_m_share: there the same call with an FP32 beta walks M-share's maps), else on the
+    # adjoint's own maps (dhu_tc2_dvl32_gm), its seed_lo walks and the plain stitch, and under save_state=False
+    # rebuilds the state on the split forward's route (fwd_ho_a again); finite outputs, o and the final state with the
+    # bits of the same call with that beta in FP32; with FWD_SPLIT_A_BF16_BETA_ARCHS empty the prep forward.  With
+    # "dht" the backward's walk, stitch, tail and WY backward launches are those of the prep forward's call, in order
+    # (0.2.14's walk on every device)
+    arch = _bf16_beta_split_or_skip(device)
+    heads, seq_lens, _split32, _split16 = FWD_SPLIT_BF16_LINES["L3"]
+    index = cake_chain._device_index(device)
+    sms = int(torch.cuda.get_device_properties(index).multi_processor_count)
+    m_share = _m_share_meta(device, heads, seq_lens).m_share
+    assert m_share is ((arch, sms) == ("sm_100a", 148)), (arch, sms)
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=463)
+    kwargs = _state_kwargs(state, seq_lens, heads[1], device, 464)
+    stages = _record_launches(monkeypatch)
+    got = _run(inputs, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+    backward = stages[len(FWD_SPLIT_A_STAGES) :]
+    if m_share and state != "dht":
+        assert "stitch_mt" in backward, backward
+        assert "dhu_tc2_dvl32_gm" not in backward, backward
+    else:
+        assert "dhu_tc2_dvl32_gm" in backward and "stitch_mt" not in backward, backward
+        assert cake_chain.MODES_DV_LO_WALK not in backward, backward
+    if state == "ss0":
+        assert "fwd_ho_a" in backward and "wy_tc2" not in backward, backward
+    split_walk = _backward_walk_and_tails(stages)
+    for name, value in got.items():
+        assert bool(torch.isfinite(value).all()), name
+    stages.clear()
+    fp32 = _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+    assert ("stitch_mt" in stages) is m_share, stages
+    for name in ("o",) if state == "none" else ("o", "final_state"):
+        assert torch.equal(fp32[name], got[name]), name
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_ARCHS", ())
+    stages.clear()
+    _run(inputs, seq_lens, **kwargs)
+    preps = _preps(stages)
+    assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+    assert not {"wy_a", "fwd_ho_a", "fwd_summary_a"} & set(stages), stages
+    if state == "dht":
+        assert split_walk == _backward_walk_and_tails(stages), (split_walk, stages)
+
+
+def _backward_walk_and_tails(stages) -> list[str]:
+    """The adjoint walk, stitch, tail and WY backward launches of one call's backward (after its forward), in order."""
+    prefixes = ("dhu_", "stitch", "tail", "wy_bwd")
+    return [s for s in stages[len(_forward_stages(stages)) :] if s.startswith(prefixes)]
+
+
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+def test_fwd_split_bf16_beta_on_the_m8_row(state, device, monkeypatch) -> None:
+    # the (8, 24) pair of the M8 line (11,000 + 12,000 + 9,768 tokens at H = 8, HV = 24) with a BF16 beta at the
+    # package's values: the split forward on wy_a's A on every device (FWD_SPLIT_A_BF16_BETA_KEEP is empty; 0.2.15 kept
+    # the prep forward on GB200 and GB300, 152 SMs).  With the device's form listed in FWD_SPLIT_A_BF16_BETA_KEEP the
+    # call takes the prep forward (its BF16-beta preps, no stage of the A form).  The same call with an FP32 beta takes
+    # the split forward on wy_a's A either way; finite outputs
+    _bf16_beta_split_or_skip(device)
+    heads, seq_lens, _split32, _split16 = FWD_SPLIT_BF16_LINES["M8"]
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=469)
+    kwargs = _state_kwargs(state, seq_lens, heads[1], device, 470)
+    stages = _record_launches(monkeypatch)
+    got = _run(inputs, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+    for name, value in got.items():
+        assert bool(torch.isfinite(value).all()), name
+    stages.clear()
+    _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    form = frozenset({(*_device_key(device), *heads)})
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_KEEP", form)
+    # no backward plan the split call recorded: the prep forward's call records its own
+    monkeypatch.setattr(cake_chain, "_BWD_PLANS", {})
+    stages.clear()
+    got = _run(inputs, seq_lens, **kwargs)
+    preps = _preps(stages)
+    assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+    assert not {"wy_a", "fwd_ho_a", "fwd_summary_a"} & set(stages), stages
+    for name, value in got.items():
+        assert bool(torch.isfinite(value).all()), name
+    stages.clear()
+    _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+
+
+# layouts of value-head groups below three whose call with an FP32 beta takes the split forward on wy_a's A: the judged
+# g2 layout, and the judged g3 layout's tokens at a group of one (the same piece tables: HV 6)
+FWD_SPLIT_BF16_PREP_CASES = {
+    "g1": ((6, 6), FWD_SPLIT_JUDGE_CASES["g3"][1]),
+    "g2": FWD_SPLIT_JUDGE_CASES["g2"],
+}
+
+
+@pytest.mark.usefixtures("fwd_split_judge_class")
+@pytest.mark.parametrize("case", sorted(FWD_SPLIT_BF16_PREP_CASES))
+def test_fwd_split_bf16_beta_below_group_three_keeps_the_prep_forward(
+    case, device, monkeypatch
+) -> None:
+    # a BF16 beta at a value-head group of one or two (outside FWD_SPLIT_A_BF16_BETA_GROUPS) keeps the 0.2.14 route,
+    # the prep forward (its BF16-beta preps, no stage of the A form), with a final-state gradient; finite outputs; the
+    # same call with that beta in FP32 takes the split forward on wy_a's A
+    _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({}))
+    heads, seq_lens = FWD_SPLIT_BF16_PREP_CASES[case]
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=465)
+    kwargs = _state_kwargs("dht", seq_lens, heads[1], device, 466)
+    stages = _record_launches(monkeypatch)
+    got = _run(inputs, seq_lens, **kwargs)
+    preps = _preps(stages)
+    assert preps and all(p.endswith("_bf16beta") for p in preps), stages
+    assert not {"wy_a", "fwd_ho_a", "fwd_summary_a"} & set(stages), stages
+    for name, value in got.items():
+        assert bool(torch.isfinite(value).all()), name
+    stages.clear()
+    _run({**inputs, "beta": inputs["beta"].float()}, seq_lens, **kwargs)
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+
+
+@pytest.mark.usefixtures("fwd_split_judge_class")
+def test_fwd_split_a_bf16_beta_under_cuda_graph_capture(
+    device, monkeypatch, record_property
+) -> None:
+    # one capture of the forward and backward of a call with a BF16 beta on the split forward on wy_a's A (its FP32
+    # copy of beta a captured step), replayed three times on each draw's inputs copied into its static leaves and
+    # cotangent (the worst judged), beside an eager call: a replay that missed the copy reads the capture's beta
+    _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({}))
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES["g3"]
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=467)
+    leaves = _leaves(inputs)
+    do = inputs["do"].clone()
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+
+    def step():
+        for leaf in leaves.values():
+            leaf.grad = None
+        o, _ = cake_gdn_nondet(leaves["q"], leaves["k"], leaves["v"], leaves["g"], leaves["beta"],
+                               scale=1.0 / math.sqrt(HEAD_DIM), cu_seqlens=cu_seqlens,
+                               cu_seqlens_cpu=cu_seqlens_cpu, use_qk_l2norm_in_kernel=True)  # fmt: skip
+        (o.float() * do.float()).sum().backward()
+        return o
+
+    warmup = torch.cuda.Stream(device=device)
+    warmup.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(warmup):
+        for _ in range(2):
+            step()
+    torch.cuda.current_stream(device).wait_stream(warmup)
+    stages = _record_launches(monkeypatch)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        o = step()
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    assert not _preps(stages) and _bf16_dbeta_form(stages), stages
+
+    def draw(j, s):
+        new = _inputs(seq_lens, heads, torch.bfloat16, device, seed=s)
+        with torch.no_grad():
+            for name, leaf in leaves.items():
+                leaf.copy_(new[name])
+            do.copy_(new["do"])
+        replays = []
+        for _ in range(3):
+            graph.replay()
+            torch.cuda.synchronize()
+            replays.append({"o": o.detach().clone(), **{"d" + name: leaves[name].grad.clone() for name in leaves}})  # fmt: skip
+        runs = {"graph": replays, "eager": _run(new, seq_lens)}
+        return _judged(runs, _oracle(new, seq_lens), OUTPUT_NAMES)
+
+    _judge(record_property, 467, draw)
+
+
+# --------------------------------------------------------------------------- the layout's flags (SPLIT_A_FLAGS)
+# The split forward on wy_a's A and its state rebuild take a flag buffer per layout, value-head count and caller
+# stream, zeroed once (cake_chain._split_flags), instead of the buffer pooled for every layout with its first pieces'
+# flags filled per call: the same launches and bits on host work of their own.  The beta dtypes of these tests: the
+# FP32 beta of every value-head group and the BF16 beta of the groups of three (FWD_SPLIT_A_BF16_BETA_GROUPS)
+SPLIT_A_FLAG_BETAS = {"fp32beta": torch.float32, "bf16beta": torch.bfloat16}
+
+
+def test_split_a_flags_switch() -> None:
+    # the layout's flags are on, and both the forward plan and the state rebuild read the switch: a plan recorded under
+    # one value is not replayed under the other (cake_chain._fwd_plan_globals)
+    assert cake_chain.SPLIT_A_FLAGS is True
+    reached = cake_chain._reached_globals(cake_chain._FWD_PLAN_ROOTS)
+    assert {"SPLIT_A_FLAGS", "_split_flags", "_SPLIT_FLAGS"} <= reached, reached
+    rebuild = cake_chain._reached_globals(("_rebuild_state_on_route",))
+    assert {"SPLIT_A_FLAGS", "_split_flags", "_fork_events"} <= rebuild, rebuild
+
+
+def test_split_flags_take_the_pooled_buffer_off_the_eager_pool(monkeypatch) -> None:
+    # no device: fresh workspaces (a CUDA graph capture, host_cache off), a split built for its call (not of the host
+    # table cache: no ready) and the switch off take no layout buffer (the call takes the pooled buffer and the fill),
+    # before any read of the stream
+    split = types.SimpleNamespace(num_segments=5, ready=object())
+
+    def no_stream(_index):
+        raise AssertionError("the stream was read")
+
+    monkeypatch.setattr(cake_chain, "_stream_key", no_stream)
+    assert cake_chain._split_flags(split, 6, 0, cake_chain._FRESH) is None
+    assert cake_chain._split_flags(split, 6, 0, cake_chain.Workspaces()) is None
+    uncached = types.SimpleNamespace(num_segments=5, ready=None)
+    assert cake_chain._split_flags(uncached, 6, 0, cake_chain._POOLED) is None
+    monkeypatch.setattr(cake_chain, "SPLIT_A_FLAGS", False)
+    assert cake_chain._split_flags(split, 6, 0, cake_chain._POOLED) is None
+
+
+@pytest.mark.parametrize("length", [1, 2, 3, 5, 8, 63])
+def test_split_flags_first_and_middle_pieces(length) -> None:
+    # no device: the rule behind a flag buffer zeroed once per layout.  On every layout of random sequences, the stitch
+    # (reverse = 0) reads the flags of pieces 0..n-2 of each sequence of n pieces (prev of sidx = 1..n-1, and cur of
+    # sidx = 1..n-2), exactly the first pieces (read as 0: an end state) and the middle pieces; fwd_summary_a writes 1
+    # to the pieces of its walk alone, the middle pieces; so it never writes a first piece's flag, and every flag the
+    # stitch reads after the summary is the zeroed buffer's 0 or the summary's 1
+    gen = random.Random(4700 + length)
+    for _ in range(300):
+        chunks = [gen.randint(1, 4 * length + 3) for _ in range(gen.randint(1, 7))]
+        lists = cake_chain.forward_split_lists(chunks, length)
+        _starts, seg_seq, seq_seg_start, _first_end, first, middle, _rest = lists
+        read = set()
+        for seq in range(len(chunks)):
+            s0, s1 = seq_seg_start[seq], seq_seg_start[seq + 1]
+            read.update(range(s0, s1 - 1))
+            if s1 - s0 >= 2:
+                assert s0 in first, (chunks, seq)
+        assert not set(first) & set(middle), chunks
+        assert set(first) | set(middle) == read, chunks
+        assert all(seg_seq[s] == seg_seq[s - 1] for s in middle), chunks
+
+
+def _counted_index_fills(monkeypatch) -> list:
+    """The shape of every tensor ``Tensor.index_fill_`` fills from here on (the fill of the first pieces' flags): a
+    recording keeps this function, so its replays count too."""
+    fills = []
+    fill = torch.Tensor.index_fill_
+
+    def counted(self, *args):
+        fills.append(tuple(self.shape))
+        return fill(self, *args)
+
+    monkeypatch.setattr(torch.Tensor, "index_fill_", counted)
+    return fills
+
+
+@pytest.mark.parametrize("streams", [2, 1], ids=["side-stream", "one-stream"])
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+@pytest.mark.parametrize("beta", sorted(SPLIT_A_FLAG_BETAS))
+def test_split_a_flags_keep_the_bits_of_the_fill(
+    beta, state, streams, device, monkeypatch
+) -> None:
+    # eager calls of one layout on the split forward on wy_a's A (the judged layout, first pieces beside sequences of
+    # one piece): with the layout's flags (the general path that records the forward's plan, then two replays) no
+    # forward and no state rebuild (save_state=False with a final-state gradient, "ss0") fills a flag, and the
+    # launches, o, the final state and every gradient (the initial state's too) are those of 0.2.15's calls (the
+    # switch off: the pooled buffer, filled per forward and per rebuild; a recording and a replay), bit for bit, on the
+    # side stream and on one stream.  The replayed plan reads the layout's buffer and the B halves of the pooled
+    # segment state as constants (no view per call; a call under M-share keeps its own segment state, whose view stays
+    # a step) and returns the placeholders its recording made
+    beta_dtype = SPLIT_A_FLAG_BETAS[beta]
+    (heads, seq_lens), _marker = _route_or_skip("split_a", device, monkeypatch)
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "_FWD_PLANS", {})
+    monkeypatch.setattr(cake_chain, "_SPLIT_FLAGS", {})
+    fills = _counted_index_fills(monkeypatch)
+    stages = _record_launches(monkeypatch)
+    replays = _counted_forward_replays(monkeypatch)
+    inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=4711)
+    kwargs = _state_kwargs(state, seq_lens, heads[1], device, 4712)
+    names = OUTPUT_NAMES if state == "none" else STATE_OUTPUTS
+    rebuilds = 1 if state == "ss0" else 0
+
+    def calls(count):
+        runs, launched = [], []
+        for _ in range(count):
+            stages.clear()
+            runs.append(_run(inputs, seq_lens, streams=streams, **kwargs))
+            launched.append(list(stages))
+        return runs, launched
+
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "SPLIT_A_FLAGS", False)
+        want, want_launched = calls(2)
+        assert len(replays) == 1, replays
+        assert len(fills) == 2 * (1 + rebuilds), fills
+        assert not cake_chain._SPLIT_FLAGS
+    replays.clear()
+    fills.clear()
+    got, got_launched = calls(3)
+    # the switch is a global of the forward: the first call records again, the next two replay
+    assert len(replays) == 2, replays
+    assert not fills, fills
+    first = want_launched[0]
+    assert first[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, first
+    assert all(launched == first for launched in want_launched + got_launched)
+    for run in [*want[1:], *got]:
+        differing = _differing(run, want[0], names)
+        assert not differing, f"not bitwise equal: {differing}"
+    (plan,) = cake_chain._FWD_PLANS.values()
+    assert plan.ops is not None and replays[-1] is plan
+    flags = [entry[1] for entry in cake_chain._SPLIT_FLAGS.values()]
+    assert flags, cake_chain._SPLIT_FLAGS
+    for f in flags:
+        assert f.dtype == torch.int32 and f.shape[1] == heads[1], (f.dtype, f.shape)
+    held = [v for op in plan.ops if op[0] == cake_chain._OP_LAUNCH for v in op[4] if isinstance(v, torch.Tensor)]  # fmt: skip
+    assert any(v is f for v in held for f in flags), "the plan reads no layout flags"
+    called = [op[1] for op in plan.ops if op[0] == cake_chain._OP_CALL]
+    # the layout's ChunkMeta (the plan's): under M-share a taped forward's segment state is a slot of the call
+    assert (torch.Tensor.narrow in called) is bool(plan.meta.m_share), called
+    kept = {name: value for name, kind, value in plan.outputs if kind == 1}
+    assert "u" in kept, plan.outputs
+    assert all(cake_chain._is_placeholder(v) for v in kept.values()), kept
+
+
+@pytest.mark.parametrize("streams", [2, 1], ids=["side-stream", "one-stream"])
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+@pytest.mark.parametrize("beta", sorted(SPLIT_A_FLAG_BETAS))
+def test_split_a_flags_under_cuda_graph_capture(
+    beta, state, streams, device, monkeypatch
+) -> None:
+    # a capture of the forward and backward on the split forward on wy_a's A takes fresh workspaces and 0.2.15's
+    # steps: the pooled path's buffer and the fill of the first pieces' flags (in the forward, and in the state rebuild
+    # of "ss0").  Its replays on the capture's inputs give the bits of the eager calls on the layout's flags and of
+    # 0.2.15's eager calls (the switch off): o, the final state and every gradient (the initial state's too), on the
+    # side stream and on one stream
+    beta_dtype = SPLIT_A_FLAG_BETAS[beta]
+    (heads, seq_lens), _marker = _route_or_skip("split_a", device, monkeypatch)
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+    monkeypatch.setattr(cake_chain, "_FWD_PLANS", {})
+    monkeypatch.setattr(cake_chain, "_SPLIT_FLAGS", {})
+    inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=4713)
+    kwargs = _state_kwargs(state, seq_lens, heads[1], device, 4714)
+    names = OUTPUT_NAMES if state == "none" else STATE_OUTPUTS
+    want = _run(inputs, seq_lens, streams=streams, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "SPLIT_A_FLAGS", False)
+        old = _run(inputs, seq_lens, streams=streams, **kwargs)
+    leaves = _leaves(inputs)
+    h0 = kwargs.get("initial_state")
+    if h0 is not None:
+        leaves["h0"] = h0.detach().clone().requires_grad_(True)
+    dht, do = kwargs.get("dht"), inputs["do"].clone()
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    pins = {"streams": streams, "save_state": kwargs.get("save_state", True)}
+
+    def step():
+        for leaf in leaves.values():
+            leaf.grad = None
+        o, final = cake_gdn_nondet(leaves["q"], leaves["k"], leaves["v"], leaves["g"], leaves["beta"],
+                                   scale=1.0 / math.sqrt(HEAD_DIM), initial_state=leaves.get("h0"),
+                                   output_final_state=h0 is not None, cu_seqlens=cu_seqlens,
+                                   cu_seqlens_cpu=cu_seqlens_cpu, use_qk_l2norm_in_kernel=True, **pins)  # fmt: skip
+        loss = (o.float() * do.float()).sum()
+        if h0 is not None:
+            loss = loss + (final * dht).sum()
+        loss.backward()
+        return o, final
+
+    warmup = torch.cuda.Stream(device=device)
+    warmup.wait_stream(torch.cuda.current_stream(device))
+    with torch.cuda.stream(warmup):
+        for _ in range(2):
+            step()
+    torch.cuda.current_stream(device).wait_stream(warmup)
+    fills = _counted_index_fills(monkeypatch)
+    stages = _record_launches(monkeypatch)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        o, final = step()
+    assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, stages
+    assert len(fills) == 1 + (1 if state == "ss0" else 0), fills
+    for _ in range(2):
+        graph.replay()
+        torch.cuda.synchronize()
+        got = {"o": o.detach(), **{"d" + name: leaves[name].grad for name in ("q", "k", "v", "g", "beta")}}  # fmt: skip
+        if h0 is not None:
+            got.update(final_state=final.detach(), dh0=leaves["h0"].grad)
+        for ref in (want, old):
+            differing = _differing(got, ref, names)
+            assert not differing, f"not bitwise equal: {differing}"
+    differing = _differing(old, want, names)
+    assert not differing, f"not bitwise equal: {differing}"
+
+
+def test_split_flags_of_the_table_cache(device, monkeypatch) -> None:
+    # a split of the host table cache (ready set) takes one zeroed buffer per value-head count on the caller's stream,
+    # the same one on each call, while it stays among the _HOST_TABLES_LIMIT most recently used entries; a split built
+    # for its call (forward_split_tables alone, no ready) takes the pooled buffer and the fill
+    index = cake_chain._device_index(device)
+    monkeypatch.setattr(cake_chain, "_SPLIT_FLAGS", {})
+    monkeypatch.setattr(cake_chain, "_HOST_TABLES_LIMIT", 2)
+    pooled = cake_chain._POOLED
+    built = cake_chain.forward_split_tables((14, 7, 1), 3, index)
+    assert built.ready is None
+    assert cake_chain._split_flags(built, 6, index, pooled) is None
+    assert not cake_chain._SPLIT_FLAGS
+    one = dataclasses.replace(built, ready=cake_chain._table_ready(index))
+    two = dataclasses.replace(built, ready=cake_chain._table_ready(index))
+    flags = cake_chain._split_flags(one, 6, index, pooled)
+    assert flags.dtype == torch.int32, flags.dtype
+    assert tuple(flags.shape) == (one.num_segments, 6), flags.shape
+    assert cake_chain._split_flags(one, 6, index, pooled) is flags
+    other = cake_chain._split_flags(two, 6, index, pooled)
+    assert other is not flags
+    narrow = cake_chain._split_flags(one, 3, index, pooled)
+    assert tuple(narrow.shape) == (one.num_segments, 3), narrow.shape
+    stream = cake_chain._stream_key(index)
+    # the least recently used entry (one at six value heads) left first
+    assert list(cake_chain._SPLIT_FLAGS) == [(stream, id(two), 6), (stream, id(one), 3)]
+    again = cake_chain._split_flags(one, 6, index, pooled)
+    assert again is not flags
+    assert list(cake_chain._SPLIT_FLAGS) == [(stream, id(one), 3), (stream, id(one), 6)]
+    torch.cuda.synchronize(device)
+    for f in (flags, other, narrow, again):
+        assert not bool(f.any()), f
+    # dropping the split collects its entries (no strong reference pins an evicted split)
+    del one
+    gc.collect()
+    assert not cake_chain._SPLIT_FLAGS, cake_chain._SPLIT_FLAGS
+
+
+# a second layout of the judged class (heads (2, 6), pieces of three chunks): its first sequence is shorter, so its
+# second sequence's first piece sits where the judged layout has a middle piece (one buffer read by the two layouts
+# would hold a summary's 1 at that first piece)
+SPLIT_A_FLAG_SECOND_LAYOUT = (2000, 1250, 190, 64, 1)
+
+
+@pytest.mark.parametrize("state", BF16_BETA_STATES)
+@pytest.mark.parametrize("beta", sorted(SPLIT_A_FLAG_BETAS))
+def test_split_a_flags_of_two_layouts_past_the_cache(
+    beta, state, device, monkeypatch
+) -> None:
+    # two layouts called in turn on one stream while the flag cache keeps one entry (_HOST_TABLES_LIMIT = 1): the
+    # recording of one layout evicts the other's buffer, so a replayed forward plan reads the buffer of its recording,
+    # no longer cached, while the state rebuild ("ss0") makes a new one; then a call of each layout with host_cache off
+    # (fresh workspaces: the pooled buffer and the fill).  Every call has the bits of the same layout's call with the
+    # switch off (0.2.15's steps): o, the final state and every gradient (the initial state's too)
+    beta_dtype = SPLIT_A_FLAG_BETAS[beta]
+    (heads, seq_lens), _marker = _route_or_skip("split_a", device, monkeypatch)
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+    layouts = {"judged": seq_lens, "second": SPLIT_A_FLAG_SECOND_LAYOUT}
+    monkeypatch.setattr(cake_chain, "_FWD_PLANS", {})
+    monkeypatch.setattr(cake_chain, "_SPLIT_FLAGS", {})
+    monkeypatch.setattr(cake_chain, "_HOST_TABLES_LIMIT", 1)
+    fills = _counted_index_fills(monkeypatch)
+    stages = _record_launches(monkeypatch)
+    replays = _counted_forward_replays(monkeypatch)
+    names = OUTPUT_NAMES if state == "none" else STATE_OUTPUTS
+    rebuilds = 1 if state == "ss0" else 0
+    inputs, kwargs = {}, {}
+    for j, (name, lens) in enumerate(layouts.items()):
+        inputs[name] = _inputs(lens, heads, beta_dtype, device, seed=4715 + 2 * j)
+        kwargs[name] = _state_kwargs(state, lens, heads[1], device, 4716 + 2 * j)
+
+    def call(name, **pins):
+        stages.clear()
+        run = _run(inputs[name], layouts[name], **kwargs[name], **pins)
+        assert stages[: len(FWD_SPLIT_A_STAGES)] == FWD_SPLIT_A_STAGES, (name, stages)
+        return run
+
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "SPLIT_A_FLAGS", False)
+        want = {name: call(name) for name in layouts}
+        assert not cake_chain._SPLIT_FLAGS
+        assert len(fills) == 2 * (1 + rebuilds), fills
+    replays.clear()
+    fills.clear()
+    cached = []
+    for name in ("judged", "second", "judged", "second", "judged"):
+        differing = _differing(call(name), want[name], names)
+        assert not differing, f"{name}: not bitwise equal: {differing}"
+        cached.append([entry[1] for entry in cake_chain._SPLIT_FLAGS.values()])
+    # the first call of each layout records its plan (the switch is a global of the forward), the next three replay
+    assert not fills, fills
+    assert len(replays) == 3, replays
+    assert replays[0] is replays[2] and replays[1] is not replays[0], replays
+    assert all(len(buffers) == 1 for buffers in cached), cached
+    judged = cached[0][0]
+    assert cached[1][0] is not judged, "the two layouts share a buffer"
+    held = [v for op in replays[0].ops if op[0] == cake_chain._OP_LAUNCH for v in op[4] if isinstance(v, torch.Tensor)]  # fmt: skip
+    assert any(v is judged for v in held), "the plan reads another buffer"
+    assert all(buffers[0] is not judged for buffers in cached[1:]), "still cached"
+    for name in layouts:
+        fills.clear()
+        differing = _differing(call(name, host_cache=False), want[name], names)
+        assert not differing, f"{name}, host_cache off: not bitwise equal: {differing}"
+        assert len(fills) == 1 + rebuilds, fills
+
+
 # the forwards that run fwd_ho_a, which keeps u in FP32: the serial A form and the split forward on wy_a's A
 FWD_HO_A_ROUTES = ("a", "split_a")
 
@@ -7374,11 +8339,14 @@ def test_fwd_ho_a_without_a_tape_matches_the_fp64_recurrence(
     route, device, monkeypatch, record_property
 ) -> None:
     # save_state=False on the forwards that run fwd_ho_a: fwd_ho_a stores no tape (word 0) and keeps u in FP32 for o
-    # and the final state, and the backward rebuilds w, h and v_new with the WY stage on the tape's A (which rounds u
-    # to BF16) and the forward scan; o, the final state and every gradient (the initial state's too) are judged
+    # and the final state, and the backward of a call with a final-state gradient rebuilds w, h and v_new on the
+    # forward's route (fwd_ho_a with the taped word on the tape's A, u in FP32 as the forward forms it; the
+    # split's summary and stitch; no WY stage, no forward register scan); o, the final state and every gradient (the
+    # initial state's too) are judged
     (heads, seq_lens), _marker = _route_or_skip(route, device, monkeypatch)
     arch = cake_backend.device_arch(cake_chain._device_index(device))
     per_call = 1 if route == "a" else 2
+    taped = _fwd_ho_a_taped_word(device)
     launches = _record_launch_values(monkeypatch)
 
     def draw(j, s):
@@ -7388,11 +8356,12 @@ def test_fwd_ho_a_without_a_tape_matches_the_fp64_recurrence(
         got = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht, save_state=False)  # fmt: skip
         stages = [stage for stage, _values in launches]
         assert stages.count("wy_a") == 1, stages
-        assert stages.count("fwd_ho_a") == per_call, stages
-        assert _tape_words(launches) == [0] * per_call, _tape_words(launches)
-        backward = stages[len(_forward_stages(stages)) :]
-        assert cake_chain.wy_stage(arch) in backward, backward
-        assert any(stage.startswith("fwd_h_") for stage in backward), backward
+        assert stages.count("fwd_ho_a") == 2 * per_call, stages
+        assert _tape_words(launches) == [0] * per_call + [taped] * per_call, (
+            _tape_words(launches)
+        )
+        assert cake_chain.wy_stage(arch) not in stages, stages
+        assert not any(stage.startswith("fwd_h_") for stage in stages), stages
         launches.clear()
         oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
         return _judged({"": got}, oracle, STATE_OUTPUTS)
@@ -7652,6 +8621,7 @@ M_SHARE_ROWS = {
 _ADJOINT_WALK_STAGES = (
     "dhu_tc2_dvl32_modes",
     "dhu_tc2_dvl32_modes_dvlo",
+    "dhu_tc2_dvl32_modes_dvlo_slo",
     "dhu_tc2_dvl32_gm",
     "stitch",
     "stitch_mt",
@@ -7660,13 +8630,30 @@ _ADJOINT_WALK_STAGES = (
 
 
 def _force_m_share(
-    monkeypatch, device, min_piece: int = FWD_SPLIT_TEST_MIN_PIECE
+    monkeypatch,
+    device,
+    min_piece: int = FWD_SPLIT_TEST_MIN_PIECE,
+    beta_dtype=None,
+    keep_dht_rule: bool = False,
 ) -> str:
     """Let every layout of FWD_SPLIT_CASES (FWD_SPLIT_JUDGE_CASES with ``min_piece`` FWD_SPLIT_JUDGE_MIN_PIECE) take
     M-share on the device: the split forward's shape class lowered to ``min_piece`` (as :func:`fwd_split_test_class`),
     the adjoint's one-wave split priced on (its pieces are the forward's: the device's own SM count) on two waves (the
     judged layouts' pieces would fit one wave; the larger layouts' do not), the B200 M-share costs under the device's
-    (architecture, SM count) and no least saving; fresh layout and plan caches."""
+    (architecture, SM count) and no least saving; fresh layout and plan caches.  ``beta_dtype`` BF16: the split forward
+    on wy_a's A at every piece length (FWD_SPLIT_A_MIN_PIECE empty: the waves on the WY stage's w / u take no BF16
+    beta), skipped where it takes no BF16 beta (FWD_SPLIT_A_BF16_BETA_ARCHS), and M-share for the backwards of its
+    calls with a final-state gradient on a kept state too (FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE on: the package's rule
+    keeps those on the adjoint's own maps, test_split_a_m_share_rule), so the judged BF16 calls run M-share's walks and
+    tails; with ``keep_dht_rule`` the package's rule stays (the switch off), so those backwards walk the adjoint's own
+    maps on the forced plan."""
+    if beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
+        monkeypatch.setattr(
+            cake_chain, "FWD_SPLIT_A_MIN_PIECE", types.MappingProxyType({})
+        )
+        if not keep_dht_rule:
+            monkeypatch.setattr(cake_chain, "FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE", True)
     arch = _fwd_split_or_skip(device)
     if arch not in cake_chain.M_SHARE_ARCHS:
         pytest.skip(f"M-share is not planned on {arch}")
@@ -7804,7 +8791,17 @@ def test_m_share_plan_follows_the_rule(device, monkeypatch) -> None:
     assert arch in cake_chain.M_SHARE_ARCHS
 
 
-@pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+# The judged M-share calls: FWD_SPLIT_JUDGE_CASES with an FP32 beta, and the group of three with a BF16 beta (the split
+# forward on wy_a's A takes it at that group, FWD_SPLIT_A_BF16_BETA_GROUPS; with the final state on a kept state
+# through FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE, _force_m_share): case -> (FWD_SPLIT_JUDGE_CASES key, beta's dtype)
+M_SHARE_JUDGE_CASES = {
+    **{case: (case, torch.float32) for case in FWD_SPLIT_JUDGE_CASES},
+    "g3-bf16beta": ("g3", torch.bfloat16),
+}
+
+
+@pytest.mark.parametrize("case", sorted(M_SHARE_JUDGE_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_m_share_matches_the_fp64_recurrence(
     case, device, monkeypatch, record_property
 ) -> None:
@@ -7812,16 +8809,18 @@ def test_m_share_matches_the_fp64_recurrence(
     # state and every gradient (the initial state's too) are judged.  The call has a final-state gradient: it takes
     # M-share with PV_TF32 off; with it on (the arm "pv", judged too) the M-share forward is followed by the table's
     # split route on the pv_tf32 programs (:func:`_assert_pv_split_route`), or M-share on the dvlo walks and tail where
-    # that route does not serve the table (the arm "lo")
-    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
-    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
+    # that route does not serve the table (the arm "lo"); a BF16 beta's tails are the BF16 dbeta forms
+    layout, beta_dtype = M_SHARE_JUDGE_CASES[case]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
     assert _m_share_meta(device, heads, seq_lens).m_share
     stages = _record_launches(monkeypatch)
-    twins = _pv_twins(arch, heads, torch.float32)
+    twins = _pv_twins(arch, heads, beta_dtype)
+    bf16 = "_bf16" if beta_dtype == torch.bfloat16 else ""
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
 
     def draw(j, s):
-        inputs = _inputs(seq_lens, heads, torch.float32, device, seed=s)
+        inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=s)
         h0, dht = _states(seq_lens, heads[1], device, s + 1)
         stages.clear()
         got = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht)
@@ -7846,7 +8845,8 @@ def test_m_share_matches_the_fp64_recurrence(
         )
         _assert_pv_split_route(stages, twins, arch)
         # the arm "lo" (judged too): the pv_tf32 split route patched off (a table whose segments exceed the pre-scan's
-        # chunks), so the call keeps M-share's walks and tail as their dvlo twins
+        # chunks), so the call keeps M-share's walks and tail as their dvlo twins (the dvlo walk, not its seed_lo
+        # build: M-share keeps the dvlo walk's bits)
         stages.clear()
         with monkeypatch.context() as m:
             m.setattr(cake_chain, "PV_TF32", True)
@@ -7856,7 +8856,9 @@ def test_m_share_matches_the_fp64_recurrence(
             )
         walk = cake_chain.MODES_DV_LO_WALK
         assert _adjoint_walk(stages) == [walk, walk, "stitch_mt", walk], stages
-        tail = cake_chain.MODES_DV_LO_TAILS[cake_chain.tail_form(*heads, arch=arch)]
+        assert cake_chain.MODES_SEED_LO_WALK not in stages, stages
+        form = cake_chain.tail_form(*heads, arch=arch) + bf16
+        tail = cake_chain.MODES_DV_LO_TAILS[form]
         assert tail in stages and "dhu_tc2_dvl32_modes" not in stages, stages
         oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
         return _judged({"": got, "pv": pv, "lo": lo}, oracle, STATE_OUTPUTS)
@@ -7865,22 +8867,24 @@ def test_m_share_matches_the_fp64_recurrence(
 
 
 @pytest.mark.parametrize("states", [False, True], ids=["no-states", "h0-dht"])
-@pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+@pytest.mark.parametrize("case", sorted(M_SHARE_JUDGE_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_m_share_and_the_summary_naive_tier_verdict(
     case, states, device, monkeypatch, record_property
 ) -> None:
     # M-share and the same split backward on the adjoint's own maps (dhu_tc2_dvl32_gm and the plain stitch), both
     # judged.  A call with a final-state gradient takes both with PV_TF32 off; with it on (the arm "pv", judged too)
     # the M-share forward is followed by the table's split route on the pv_tf32 programs
-    # (:func:`_assert_pv_split_route`)
-    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
-    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
+    # (:func:`_assert_pv_split_route`); a BF16 beta's calls run the split forward on wy_a's A
+    layout, beta_dtype = M_SHARE_JUDGE_CASES[case]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
     names = STATE_OUTPUTS if states else OUTPUT_NAMES
-    twins = _pv_twins(arch, heads, torch.float32)
+    twins = _pv_twins(arch, heads, beta_dtype)
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
 
     def draw(j, s):
-        inputs = _inputs(seq_lens, heads, torch.float32, device, seed=s)
+        inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=s)
         h0 = dht = None
         if states:
             h0, dht = _states(seq_lens, heads[1], device, s + 1)
@@ -7913,17 +8917,19 @@ def test_m_share_and_the_summary_naive_tier_verdict(
     _judge(record_property, 443, draw)
 
 
-@pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
+@pytest.mark.parametrize("case", sorted(M_SHARE_JUDGE_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_m_share_runs_naive_tier_verdict(
     case, device, monkeypatch, record_property
 ) -> None:
     # M-share run after run (the second run on, the recorded backward plan; the worst of three judged), on one stream,
     # and with wave 1 as one launch (M_SHARE_ONE_LAUNCH), each judged with an initial state and a final-state gradient,
     # with PV_TF32 off; with it on (the arm "pv", judged too) the M-share forward is followed by the table's split route
-    # on the pv_tf32 programs (:func:`_assert_pv_split_route`)
-    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
-    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[case]
-    twins = _pv_twins(arch, heads, torch.float32)
+    # on the pv_tf32 programs (:func:`_assert_pv_split_route`); a BF16 beta's calls run the split forward on wy_a's A
+    layout, beta_dtype = M_SHARE_JUDGE_CASES[case]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
+    twins = _pv_twins(arch, heads, beta_dtype)
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
 
     def forms(inputs, h0, dht, j):
@@ -7945,15 +8951,87 @@ def test_m_share_runs_naive_tier_verdict(
         _assert_pv_split_route(pv_stages, twins, arch)
         return runs
 
-    _judge_forms(record_property, 445, seq_lens, heads, device, forms, beta_dtype=torch.float32, names=STATE_OUTPUTS,
+    _judge_forms(record_property, 445, seq_lens, heads, device, forms, beta_dtype=beta_dtype, names=STATE_OUTPUTS,
                  states=True)  # fmt: skip
+
+
+# the adjoint walk of the split backward on the adjoint's own maps with PV_TF32 off: the summaries, the last pieces'
+# walks, the plain stitch and the other pieces' walks; and on M-share's maps (the middle pieces walked from zero
+# beside the last pieces, stitch_mt)
+SPLIT_SUMMARY_WALK = [
+    "dhu_tc2_dvl32_gm",
+    "dhu_tc2_dvl32_modes",
+    "stitch",
+    "dhu_tc2_dvl32_modes",
+]
+M_SHARE_WALK = [
+    "dhu_tc2_dvl32_modes",
+    "dhu_tc2_dvl32_modes",
+    "stitch_mt",
+    "dhu_tc2_dvl32_modes",
+]
+
+
+@pytest.mark.usefixtures("vn32_route")
+def test_m_share_bf16_beta_dht_rule_naive_tier_verdict(
+    device, monkeypatch, record_property
+) -> None:
+    # the package's rule on the forced M-share plan (FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE off, split_a_m_share): a call
+    # with a BF16 beta, an initial state and a final-state gradient on a kept state runs the split forward on wy_a's A
+    # (M-share's maps on its tape, as planned), and its backward walks the adjoint's own maps (dhu_tc2_dvl32_gm and
+    # the plain stitch, no stitch_mt) with PV_TF32 off, and on the dvlo route (the arm "lo": the pv_tf32 split route
+    # patched off) their seed_lo walks, not M-share's dvlo walk; the second call replays the forward's recorded plan
+    # (the arm "again").  The same call whose final state receives no gradient (the arm "no-grad") reads M-share's
+    # maps (stitch_mt).  Every arm is judged
+    layout, beta_dtype = M_SHARE_JUDGE_CASES["g3-bf16beta"]
+    arch = _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype, keep_dht_rule=True)  # fmt: skip
+    assert cake_chain.FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE is False
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
+    assert _m_share_meta(device, heads, seq_lens).m_share
+    stages = _record_launches(monkeypatch)
+    replays = _counted_forward_replays(monkeypatch)
+    monkeypatch.setattr(cake_chain, "PV_TF32", False)
+    slo = cake_chain.MODES_SEED_LO_WALK
+    form = cake_chain.tail_form(*heads, arch=arch) + "_bf16"
+    tail = cake_chain.MODES_DV_LO_TAILS[form]
+
+    def draw(j, s):
+        inputs = _inputs(seq_lens, heads, beta_dtype, device, seed=s)
+        h0, dht = _states(seq_lens, heads[1], device, s + 1)
+        kwargs = {"initial_state": h0, "output_final_state": True}
+        runs = {}
+        for arm in ("", "again"):
+            stages.clear()
+            replays.clear()
+            runs[arm] = _run(inputs, seq_lens, dht=dht, **kwargs)
+            assert _forward_stages(stages) == FWD_SPLIT_A_STAGES, stages
+            assert _adjoint_walk(stages) == SPLIT_SUMMARY_WALK, stages
+            assert _bf16_dbeta_form(stages), stages
+        assert replays, "the second call did not replay the forward's plan"
+        stages.clear()
+        with monkeypatch.context() as m:
+            m.setattr(cake_chain, "PV_TF32", True)
+            m.setattr(cake_chain, "_pv_tf32_split_route", lambda _arch, _segs: False)
+            runs["lo"] = _run(inputs, seq_lens, dht=dht, **kwargs)
+        assert _adjoint_walk(stages) == ["dhu_tc2_dvl32_gm", slo, "stitch", slo], stages
+        assert cake_chain.MODES_DV_LO_WALK not in stages and tail in stages, stages
+        stages.clear()
+        nograd = _run(inputs, seq_lens, **kwargs)
+        assert _forward_stages(stages) == FWD_SPLIT_A_STAGES, stages
+        assert _adjoint_walk(stages) == M_SHARE_WALK, stages
+        oracle = _oracle(inputs, seq_lens, initial_state=h0, dht=dht)
+        entries = _judged(runs, oracle, STATE_OUTPUTS)
+        oracle = _oracle(inputs, seq_lens, initial_state=h0)
+        return entries + _judged({"no-grad": nograd}, oracle, STATE_OUTPUTS)
+
+    _judge(record_property, 453, draw)
 
 
 def test_m_share_keeps_the_segment_state_on_the_tape(
     device, monkeypatch, record_property
 ) -> None:
-    # the taped forward's segment state is the saved list's last entry (FP32 [segments, HV, 128, 256]); a call that
-    # keeps no M-share saves a placeholder there (checked on the first draw); retain_graph: a second backward on the
+    # the taped forward's segment state is the saved list's entry before raw k (FP32 [segments, HV, 128, 256]); a call
+    # that keeps no M-share saves a placeholder there (checked on the first draw); retain_graph: a second backward on the
     # same tape (wave 1 rewrites the B halves, the M halves stay the forward's).  Both backwards are judged
     _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
     heads, seq_lens = FWD_SPLIT_JUDGE_CASES["g3"]
@@ -7970,8 +9048,8 @@ def test_m_share_keeps_the_segment_state_on_the_tape(
         }
         o, _ = cake_gdn_nondet(*leaves.values(), **kwargs)
         saved = _saved_list(o)
-        assert len(saved) == 10 + len(cake_plan.STATE_NAMES)
-        seg_state = saved[-1]
+        assert len(saved) == 11 + len(cake_plan.STATE_NAMES)
+        seg_state = saved[-2]
         assert tuple(seg_state.shape) == (
             meta.fwd_split.num_segments,
             heads[1],
@@ -7991,7 +9069,7 @@ def test_m_share_keeps_the_segment_state_on_the_tape(
             with monkeypatch.context() as m:
                 m.setattr(cake_chain, "M_SHARE_ARCHS", frozenset())
                 o, _ = cake_gdn_nondet(*leaves.values(), **kwargs)
-                assert all(s == 0 for s in _saved_list(o)[-1].stride())
+                assert all(s == 0 for s in _saved_list(o)[-2].stride())
         return {"first": first, "second": second}
 
     _judge_forms(record_property, 447, seq_lens, heads, device, forms, beta_dtype=torch.float32)  # fmt: skip
@@ -8038,6 +9116,56 @@ def test_m_share_checkpoint_keeps_the_maps_of_the_recompute(
     _judge_forms(record_property, 449, seq_lens, heads, device, forms, beta_dtype=torch.float32)  # fmt: skip
 
 
+@pytest.mark.parametrize("reentrant", [False, True], ids=["non-reentrant", "reentrant"])
+@pytest.mark.usefixtures("vn32_route")
+def test_m_share_bf16_beta_checkpoint_with_a_final_state_gradient(
+    reentrant, device, monkeypatch, record_property
+) -> None:
+    # under torch.utils.checkpoint, a call with a BF16 beta, an initial state and the final state on the forced M-share
+    # plan with the package's rule (FWD_SPLIT_A_BF16_BETA_DHT_M_SHARE off): two split forwards on wy_a's A (the first
+    # pass keeps no tape, the recompute keeps M-share's maps), and with a final-state gradient on the kept state the
+    # backward walks the adjoint's own maps on the dvlo route (dhu_tc2_dvl32_gm, seed_lo walks, the plain stitch; no
+    # stitch_mt): the first pass's context and the recompute's saved list agree.  The checkpointed call and the plain
+    # call are judged
+    layout, beta_dtype = M_SHARE_JUDGE_CASES["g3-bf16beta"]
+    _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype, keep_dht_rule=True)  # fmt: skip
+    heads, seq_lens = FWD_SPLIT_JUDGE_CASES[layout]
+    assert _m_share_meta(device, heads, seq_lens).m_share
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    # the dvlo route of a backward with a final-state gradient (the L3 row's): the pv_tf32 split route patched off
+    monkeypatch.setattr(cake_chain, "PV_TF32", True)
+    monkeypatch.setattr(cake_chain, "_pv_tf32_split_route", lambda _arch, _segs: False)
+    slo = cake_chain.MODES_SEED_LO_WALK
+
+    def layer(q, k, v, g, beta, h0):
+        return cake_gdn_nondet(q, k, v, g, beta, scale=1.0 / math.sqrt(HEAD_DIM), initial_state=h0,
+                               output_final_state=True, cu_seqlens=cu_seqlens, cu_seqlens_cpu=cu_seqlens_cpu,
+                               use_qk_l2norm_in_kernel=True)  # fmt: skip
+
+    stages = _record_launches(monkeypatch)
+
+    def forms(inputs, h0, dht, j):
+        stages.clear()
+        want = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht)  # fmt: skip
+        assert _adjoint_walk(stages) == ["dhu_tc2_dvl32_gm", slo, "stitch", slo], stages
+        leaves = _leaves(inputs)
+        h0_leaf = h0.detach().clone().requires_grad_(True)
+        stages.clear()
+        o, final = checkpoint(layer, *leaves.values(), h0_leaf, use_reentrant=reentrant)
+        loss = (o.float() * inputs["do"].float()).sum() + (final * dht).sum()
+        loss.backward()
+        torch.cuda.synchronize()
+        assert stages.count("wy_a") == 2 and not _preps(stages), stages
+        assert stages.count("dhu_tc2_dvl32_gm") == 1, stages
+        assert "stitch_mt" not in stages and cake_chain.MODES_DV_LO_WALK not in stages, stages  # fmt: skip
+        got = {"o": o.detach(), "final_state": final.detach(), "dh0": h0_leaf.grad,
+               **{"d" + n: leaves[n].grad for n in leaves}}  # fmt: skip
+        return {"plain": want, "checkpoint": got}
+
+    _judge_forms(record_property, 457, seq_lens, heads, device, forms, beta_dtype=beta_dtype, names=STATE_OUTPUTS,
+                 states=True)  # fmt: skip
+
+
 @pytest.mark.parametrize("case", sorted(FWD_SPLIT_JUDGE_CASES))
 def test_m_share_packed_views_and_contiguous_copies_naive_tier_verdict(
     case, device, monkeypatch, record_property
@@ -8061,8 +9189,15 @@ def test_m_share_packed_views_and_contiguous_copies_naive_tier_verdict(
 # cached device tables and workspaces across streams and CUDA graph captures
 # --------------------------------------------------------------------------- #
 # the caches of host-built device tables: the chunk tables, the split tables of the adjoint walk and of the forward,
-# the identity walks of the forward scan
-TABLE_CACHES = ("_HOST_META", "_ADJOINT_SPLITS", "_FORWARD_SPLITS", "_WALKS")
+# the identity walks of the forward scan, the tables of a backward whose final state receives a gradient
+# (cake_chain._dht_meta)
+TABLE_CACHES = (
+    "_HOST_META",
+    "_ADJOINT_SPLITS",
+    "_FORWARD_SPLITS",
+    "_WALKS",
+    "_DHT_META",
+)
 # row -> (the cache of a table that a call reads, sequence lengths, (H, HV), pins, setup): "chunk" rows reach the chunk
 # tables through _META_FRONT or, under host_cache=False, through _HOST_META alone; setup "streams" lets the planner see
 # the SMs of the two-stream groups, "adjoint-split" / "forward-split" route the layout through the one-wave split of
@@ -8109,8 +9244,9 @@ def _table_setup(monkeypatch, device, setup) -> None:
 
 
 def _table_inputs(seq_lens, heads, setup, device, seed) -> dict:
-    """The operands of a :data:`TABLE_ROWS` / :data:`TABLE_LAYOUTS` call: FP32 beta under setup "forward-split" (a
-    condition of the split forward), else BF16."""
+    """The operands of a :data:`TABLE_ROWS` / :data:`TABLE_LAYOUTS` call: FP32 beta under setup "forward-split" (its
+    layout is FWD_SPLIT_JUDGE_CASES["g2"], a value-head group of two, whose split forward takes no BF16 beta:
+    FWD_SPLIT_A_BF16_BETA_GROUPS), else BF16."""
     beta_dtype = torch.float32 if setup == "forward-split" else torch.bfloat16
     return _inputs(seq_lens, heads, beta_dtype, device, seed=seed)
 
@@ -8183,6 +9319,9 @@ def _cached_tables(caches=TABLE_CACHES) -> list[torch.Tensor]:
     if "_HOST_META" in caches:
         metas += list(getattr(cake_chain, "_HOST_META", {}).values())
         tables += [m.chunk_start for m in metas]
+    if "_DHT_META" in caches:  # ChunkMetas over tables of _host_chunk_meta
+        dht = list(getattr(cake_chain, "_DHT_META", {}).values())
+        tables += [m.chunk_start for m in dht]
     if "_ADJOINT_SPLITS" in caches:
         splits = list(getattr(cake_chain, "_ADJOINT_SPLITS", {}).values())
         splits += [m.bwd_split for m in metas if m.bwd_split is not None]
@@ -8532,8 +9671,8 @@ def test_a_capture_takes_its_own_workspaces(
 ) -> None:
     # Eager calls on stream s fill s's pooled workspaces (and record and replay the backward's plan over them); a
     # capture on s must take workspaces of its own: once s's pooled buffers are filled with a byte pattern, the
-    # replays leave the pattern in place.  (The self-cleaning zeroed buffers are left alone: every launch leaves them
-    # zero.)  The eager call and two replays (the worst judged) are judged
+    # replays leave the pattern in place.  (The tail's counters and slots are left alone: a launch leaves the counters
+    # zero and writes the slots before it reads them.)  The eager call and two replays (the worst judged) are judged
     seq_lens, heads = (300, 77, 640), (2, 4)
     cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
     replays = _counted_replays(monkeypatch)
@@ -8886,7 +10025,10 @@ FWD_PLAN_CASES = {
     "split_a": ("split_a", None, torch.float32, "views", {}, False),
     # every sequence split (40 and 20 chunks: pieces of 3 chunks at 148 and 152 SMs)
     "split_a-every-sequence": ("split_a", ((2, 6), (2530, 1250)), torch.float32, "views", {}, False),
+    # a BF16 beta: the forward's FP32 copy of beta is a step of the plan
+    "split_a-bf16beta": ("split_a", None, torch.bfloat16, "views", {}, False),
     "m_share": ("m_share", None, torch.float32, "views", {}, False),
+    "m_share-bf16beta": ("m_share", None, torch.bfloat16, "views", {}, False),
     "p_form": ("p_form", None, torch.bfloat16, "views", STREAM_PINS, False),
     "one-stream": ("p_form", None, torch.bfloat16, "views", {**STREAM_PINS, "streams": 1}, False),
     "states-lpt": (None, FWD_A_CASES["g3"], torch.float32, "views", {}, True),
@@ -8903,8 +10045,10 @@ def _fwd_plan_case(case, mode, device, monkeypatch):
     replays of one call (none without a backward, or with the final state's gradient, whose backward has no plan)."""
     route, layout, beta_dtype, form, pins, states = FWD_PLAN_CASES[case]
     found = layout
+    if route == "split_a" and beta_dtype == torch.bfloat16:
+        _bf16_beta_split_or_skip(device)
     if route == "m_share":
-        _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE)
+        _force_m_share(monkeypatch, device, FWD_SPLIT_JUDGE_MIN_PIECE, beta_dtype)
         found = FWD_SPLIT_JUDGE_CASES["g3"]
     elif route == "p_form":
         _small_device(monkeypatch, device, STREAM_CASES[(2, 4)])
@@ -9185,10 +10329,17 @@ def test_calls_without_a_forward_plan_keep_the_general_path(
 
 # the module globals a test rebinds: cake_backend.device_arch (an equal function), FWD_A_ARCHS off (serial A takes the
 # prep's forward), FWD_A_SERIAL_KEEP emptied (a setting of the ChunkMeta key, not a global of the plan: the call gets a
-# new ChunkMeta, so a plan key of its own), FWD_SPLIT_A_MIN_PIECE above every piece (the A form takes the W form) and
-# VIEWS_TAKE_PREP_TMA off (packed q / k views follow the prep rule)
+# new ChunkMeta, so a plan key of its own), FWD_SPLIT_A_MIN_PIECE above every piece (the A form takes the W form),
+# VIEWS_TAKE_PREP_TMA off (packed q / k views follow the prep rule) and FWD_SPLIT_A_BF16_BETA_ARCHS off (a call with a
+# BF16 beta takes the prep forward)
 FWD_PLAN_GLOBAL_CHANGES = ("device_arch", "FWD_A_ARCHS", "FWD_A_SERIAL_KEEP", "FWD_SPLIT_A_MIN_PIECE",
-                           "VIEWS_TAKE_PREP_TMA")  # fmt: skip
+                           "VIEWS_TAKE_PREP_TMA", "FWD_SPLIT_A_BF16_BETA_ARCHS")  # fmt: skip
+# the changes whose new value changes the forward's launches
+FWD_PLAN_ROUTE_CHANGES = (
+    "FWD_A_ARCHS",
+    "FWD_SPLIT_A_MIN_PIECE",
+    "FWD_SPLIT_A_BF16_BETA_ARCHS",
+)
 
 
 @pytest.mark.parametrize("change", FWD_PLAN_GLOBAL_CHANGES)
@@ -9203,10 +10354,14 @@ def test_the_forward_plan_follows_the_module_globals(
     # general path (FWD_PLAN off) and its recording and replay are judged (each value's planned calls by the worst)
     arch = cake_backend.device_arch(cake_chain._device_index(device))
     heads, seq_lens = (2, 6), (300, 77, 640, 17)
-    target, value, packed = cake_chain, None, False
+    target, value, packed, beta_dtype = cake_chain, None, False, torch.float32
     if change == "FWD_A_ARCHS":
         (heads, seq_lens), _marker = _route_or_skip("a", device, monkeypatch)
         value = ()
+    elif change == "FWD_SPLIT_A_BF16_BETA_ARCHS":
+        (heads, seq_lens), _marker = _route_or_skip("split_a", device, monkeypatch)
+        _bf16_beta_split_or_skip(device)
+        value, beta_dtype = (), torch.bfloat16
     elif change == "FWD_SPLIT_A_MIN_PIECE":
         (heads, seq_lens), _marker = _route_or_skip("split_a", device, monkeypatch)
         stages = cake_chain.FWD_SPLIT_W_STAGES
@@ -9255,11 +10410,11 @@ def test_the_forward_plan_follows_the_module_globals(
             if change == "FWD_A_SERIAL_KEEP":
                 # the old layout's plan stays, the new ChunkMeta records its own
                 assert len(cake_chain._FWD_PLANS) == 2
-            if change in ("FWD_A_ARCHS", "FWD_SPLIT_A_MIN_PIECE"):
+            if change in FWD_PLAN_ROUTE_CHANGES:
                 assert [e[0] for e in after] != [e[0] for e in before], change
         return {"old": old, "new_general": general, "new": new}
 
-    _judge_forms(record_property, 7201, seq_lens, heads, device, forms, beta_dtype=torch.float32)  # fmt: skip
+    _judge_forms(record_property, 7201, seq_lens, heads, device, forms, beta_dtype=beta_dtype)  # fmt: skip
 
 
 # the dict-valued module globals of the forward: the cached walks, the tables kept by captures, the side streams, the
@@ -9464,7 +10619,8 @@ def test_a_stream_operation_outside_the_executor_refuses_the_forward_plan(
 def test_the_forward_plan_holds_no_tensor_of_a_call(device, monkeypatch) -> None:
     # a plan's operands are the call's slots and views of the stream's pooled workspaces, of the layout's chunk tables
     # and of the cached walk: once a replayed call's output and gradients are dropped, its inputs, its output and its
-    # saved tensors are freed and the device memory is where it was
+    # saved tensors are freed and the device memory is where it was (a placeholder aside: a storage-free view of one
+    # element per device and dtype, which a plan makes once and returns on every call)
     seq_lens, heads = (300, 77, 640, 17), (2, 6)
     inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=7185)
     cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
@@ -9510,7 +10666,9 @@ def test_the_forward_plan_holds_no_tensor_of_a_call(device, monkeypatch) -> None
     before = torch.cuda.memory_allocated(device)
     leaves, o = forward()
     assert len(replays) == 2
-    saved = [t for t in _saved_list(o) if t is not None]
+    saved = [
+        t for t in _saved_list(o) if t is not None and not cake_chain._is_placeholder(t)
+    ]
     alive = [weakref.ref(t) for t in (*leaves.values(), o, *saved)]
     (o.float() * inputs["do"].float()).sum().backward()
     del leaves, o, saved
@@ -9675,6 +10833,166 @@ def test_the_forward_plan_under_activation_checkpointing(
         return _judged(arms, _oracle(inputs, seq_lens), OUTPUT_NAMES)
 
     _judge(record_property, 7175, draw)
+
+
+# the forward of each of ROW_ROUTES, as a tape names it ("forward")
+ROW_ROUTE_FORWARD = {
+    "prep": "fwd_ho",
+    "a": "fwd_ho_a",
+    "split_a": "fwd_split",
+    "split_w": "fwd_split",
+}
+STATE_CALL_OUTPUTS = OUTPUT_NAMES + ("final_state", "dh0")
+
+
+def _differing(a: dict, b: dict, names) -> list[str]:
+    """The entries of ``names`` whose tensors are not bitwise equal."""
+    return [n for n in names if not torch.equal(a[n].reshape(b[n].shape), b[n])]
+
+
+@pytest.mark.parametrize("route", ROW_ROUTES)
+def test_a_final_state_call_saves_a_reference_to_k(route, device, monkeypatch) -> None:
+    # a call that outputs the final state saves raw k itself as the saved list's last entry (the pv dv_lo scans of a
+    # backward with a final-state gradient read it in place), no copy
+    (heads, seq_lens), _marker = _route_or_skip(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=416)
+    leaves = {
+        n: inputs[n].detach().clone().requires_grad_(True)
+        for n in ("q", "k", "v", "g", "beta")
+    }
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    o, _final = cake_gdn_nondet(*leaves.values(), scale=1.0 / math.sqrt(HEAD_DIM), output_final_state=True,
+                                cu_seqlens=cu_seqlens, cu_seqlens_cpu=cu_seqlens_cpu,
+                                use_qk_l2norm_in_kernel=True)  # fmt: skip
+    saved = _saved_list(o)
+    assert len(saved) == 11 + len(cake_plan.STATE_NAMES), len(saved)
+    assert not all(s == 0 for s in saved[-1].stride())
+    assert (
+        saved[-1].data_ptr() == leaves["k"].data_ptr()
+        and saved[-1].shape == leaves["k"].shape
+    )
+
+
+@pytest.mark.parametrize("reentrant", [False, True], ids=["non-reentrant", "reentrant"])
+@pytest.mark.parametrize("route", ROW_ROUTES)
+def test_checkpoint_of_a_final_state_gradient_call_is_the_plain_call(
+    route, reentrant, device, monkeypatch
+) -> None:
+    # a call with a final-state gradient under torch.utils.checkpoint reads raw k in its pv dv_lo scans as the plain
+    # call does (non-reentrant: autograd's context comes from the first pass, which keeps no tape; reentrant: from the
+    # recompute): o, the final state and every gradient (the initial state's too) are the plain call's bits (every
+    # launch of the package is fixed-order)
+    (heads, seq_lens), _marker = _route_or_skip(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=417)
+    h0, dht = _states(seq_lens, heads[1], device, 418)
+    want = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht)
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+
+    def layer(q, k, v, g, beta, h):
+        return cake_gdn_nondet(q, k, v, g, beta, scale=1.0 / math.sqrt(HEAD_DIM), initial_state=h,
+                               output_final_state=True, cu_seqlens=cu_seqlens, cu_seqlens_cpu=cu_seqlens_cpu,
+                               use_qk_l2norm_in_kernel=True)  # fmt: skip
+
+    for _ in range(2):  # the first call of the layout and a replayed one
+        leaves = {
+            n: inputs[n].detach().clone().requires_grad_(True)
+            for n in ("q", "k", "v", "g", "beta")
+        }
+        leaves["h0"] = h0.detach().clone().requires_grad_(True)
+        o, final = checkpoint(layer, *leaves.values(), use_reentrant=reentrant)
+        torch.autograd.backward((o, final), (inputs["do"], dht))
+        torch.cuda.synchronize()
+        got = {
+            "o": o.detach(),
+            "final_state": final.detach(),
+            **{"d" + n: leaves[n].grad for n in ("q", "k", "v", "g", "beta")},
+            "dh0": leaves["h0"].grad,
+        }
+        differing = _differing(got, want, STATE_CALL_OUTPUTS)
+        assert not differing, f"not bitwise equal: {differing}"
+
+
+def _low_level_final_state_call(
+    inputs, seq_lens, heads, h0, dht, device, options, *, keep_k=True
+) -> dict:
+    """o, the final state and every gradient (the initial state's too) of a call with a final-state gradient through
+    the low-level forward and backward on the table the autograd call takes (``keep_k=False``: a tape without
+    ``"k"``, whose scans read kn)."""
+    index = cake_chain._device_index(device)
+    arch = cake_backend.device_arch(index)
+    q, k, v, g, beta, do = (inputs[n] for n in ("q", "k", "v", "g", "beta", "do"))
+    cu_seqlens, cu_seqlens_cpu = _cu_tensors(seq_lens, device)
+    meta = cake_chain._chunk_meta(cu_seqlens, cu_seqlens_cpu, 1, sum(seq_lens), index, heads[1], options,
+                                  heads[1] // heads[0])  # fmt: skip
+    fwd = cake_chain.cake_gdn_nondet_train_forward(q, k, v, g, beta, meta=meta, arch=arch, initial_state=h0,
+                                                   output_final_state=True, options=options)  # fmt: skip
+    if keep_k:
+        assert fwd["k"] is k
+    else:
+        del fwd["k"]
+    grads = cake_chain.cake_gdn_nondet_train_backward(
+        fwd, do, dht, initial_state=h0, dbeta_dtype=beta.dtype
+    )
+    torch.cuda.synchronize()
+    return {
+        "forward": fwd["forward"],
+        "o": fwd["output"],
+        "final_state": fwd["final_state"],
+        **{name: grads[name] for name in GRAD_NAMES},
+        "dh0": grads["dinitial_state"],
+    }
+
+
+@pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
+@pytest.mark.parametrize("route", ROW_ROUTES)
+def test_low_level_final_state_gradient_call_is_the_autograd_call(
+    route, save_state, device, monkeypatch
+) -> None:
+    # the low-level forward of a call that outputs the final state keeps a reference to k in its tape ("k") beside its
+    # route ("forward"), and its backward with a final-state gradient gives the bits of the autograd call that keeps
+    # the same state: o, the final state and every gradient (the initial state's too)
+    (heads, seq_lens), _marker = _route_or_skip(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=419)
+    h0, dht = _states(seq_lens, heads[1], device, 420)
+    want = _run(
+        inputs,
+        seq_lens,
+        initial_state=h0,
+        output_final_state=True,
+        dht=dht,
+        save_state=save_state,
+    )
+    options = cake_chain.make_options(save_state=save_state)
+    got = _low_level_final_state_call(inputs, seq_lens, heads, h0, dht, device, options)
+    assert got["forward"] == ROW_ROUTE_FORWARD[route], got["forward"]
+    differing = _differing(got, want, STATE_CALL_OUTPUTS)
+    assert not differing, f"not bitwise equal: {differing}"
+
+
+@pytest.mark.parametrize("route", ROW_ROUTES)
+def test_a_nan_in_k_reaches_the_outputs_the_kn_operand_reaches(
+    route, device, monkeypatch
+) -> None:
+    # a NaN in one element of k of a call with a final-state gradient: the pv dv_lo scans' raw-k operand
+    # (rna_tf32(float(k) rstd_k)) leaves NaN in every element of o, the final state and the gradients (the initial
+    # state's too) where the operand they read before raw k (kn widened, a tape without "k") leaves it, and nowhere
+    # else
+    (heads, seq_lens), _marker = _route_or_skip(route, device, monkeypatch)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=421)
+    inputs["k"][0, seq_lens[0] + 70, 0, 5] = float("nan")
+    h0, dht = _states(seq_lens, heads[1], device, 422)
+    options = cake_chain.make_options()
+    raw = _low_level_final_state_call(inputs, seq_lens, heads, h0, dht, device, options)
+    kn = _low_level_final_state_call(
+        inputs, seq_lens, heads, h0, dht, device, options, keep_k=False
+    )
+    assert any(bool(kn[name].isnan().any()) for name in STATE_CALL_OUTPUTS)
+    differing = [
+        name
+        for name in STATE_CALL_OUTPUTS
+        if not torch.equal(raw[name].isnan(), kn[name].isnan())
+    ]
+    assert not differing, f"NaN elsewhere than the kn operand leaves it: {differing}"
 
 
 def _side_stream_case(route, device, monkeypatch):
@@ -9964,13 +11282,14 @@ def test_the_forward_and_backward_plan_flags(
 
 # --------------------------------------------------------------------------- PV_TF32 per call
 # With cake_chain.PV_TF32 on, only a backward whose final state receives a gradient runs the pv_tf32 adjoint scan and
-# tail (cake_chain.pv_tf32_stages), or on a one-wave split the pv_tf32 route cannot take the dvlo walk and tail
-# (cake_chain.modes_dv_lo_stages); every other call keeps the 0.2.8 programs and launches, and only those calls record
-# or replay a backward plan.  The package fixes no bits, so the calls compare by their launches (stage, grid, stream,
-# every value's shape, strides and dtype, every scalar: :func:`_logged_launches`).  The call kinds: (initial state,
-# output_final_state, a final-state gradient).  "h0-final" asks for the final state and gives it no gradient: autograd
-# then passes the backward no dht (the forward turns its zero fill off) and the chain reads the zeros that autograd
-# filled in before (cake_chain._grads_of).
+# tail (cake_chain.pv_tf32_stages; the scan is cake_chain.PV_VTAPE_SCAN where cake_chain.pv_dht_walk gives a vtape walk,
+# as on the package's values for every call but a value-head group of two on a tape with FP32 u), or on a one-wave
+# split the pv_tf32 route cannot take the dvlo walk and tail (cake_chain.modes_dv_lo_stages); every other call keeps
+# the 0.2.8 programs and launches, and only those calls record or replay a backward plan.  The package fixes no bits,
+# so the calls compare by their launches (stage, grid, stream, every value's shape, strides and dtype, every scalar:
+# :func:`_logged_launches`).  The call kinds: (initial state, output_final_state, a final-state gradient).  "h0-final"
+# asks for the final state and gives it no gradient: autograd then passes the backward no dht (the forward turns its
+# zero fill off) and the chain reads the zeros that autograd filled in before (cake_chain._grads_of).
 PV_CALLS = {
     "stateless": (False, False, False),
     "h0": (True, False, False),
@@ -9996,27 +11315,35 @@ def _pv_stages() -> set[str]:
 
 
 def _lo_route_stages() -> set[str]:
-    """The dvlo walk and tails of the one-wave split (:func:`cake_chain.modes_dv_lo_stages`)."""
-    return {cake_chain.MODES_DV_LO_WALK, *cake_chain.MODES_DV_LO_TAILS.values()}
+    """The dvlo walk, its seed_lo build and the dvlo tails of the one-wave split
+    (:func:`cake_chain.modes_dv_lo_stages`)."""
+    return {
+        cake_chain.MODES_DV_LO_WALK,
+        cake_chain.MODES_SEED_LO_WALK,
+        *cake_chain.MODES_DV_LO_TAILS.values(),
+    }
 
 
 def _pv_swap(off_stages) -> dict[str, str]:
     """The stages a call with a final-state gradient launches, PV_TF32 on, in place of those it launches with the flag
-    off (``off_stages``): the one-wave split's walk and tail by their dvlo twins where it walks the split, else the
-    tcgen05 scan and the tail by their pv_tf32 twins."""
+    off (``off_stages``): the one-wave split's walk and tail by their dvlo twins where it walks the split (the walk's
+    seed_lo build: the calls here run no split forward, so no M-share), else the tcgen05 scan and the tail by their
+    pv_tf32 twins; on the switch values of :data:`VN32_ROUTE` (on the package's values a vtape walk replaces the scan
+    by cake_chain.PV_VTAPE_SCAN, and a value-head group other than two may also change its table and form:
+    cake_chain.pv_dht_walk)."""
     if "dhu_tc2_dvl32_modes" in off_stages:
         return {
-            "dhu_tc2_dvl32_modes": cake_chain.MODES_DV_LO_WALK,
+            "dhu_tc2_dvl32_modes": cake_chain.MODES_SEED_LO_WALK,
             **cake_chain.MODES_DV_LO_TAILS,
         }
     return {**cake_chain.PV_TF32_SCANS, **cake_chain.PV_TF32_TAILS}
 
 
-def _pv_call(inputs, seq_lens, heads, kind, device, seed) -> dict:
+def _pv_call(inputs, seq_lens, heads, kind, device, seed, **pins) -> dict:
     with_h0, final, grad = PV_CALLS[kind]
     h0, dht = _states(seq_lens, heads[1], device, seed)
     return _run(inputs, seq_lens, initial_state=h0 if with_h0 else None, output_final_state=final,
-                dht=dht if grad else None)  # fmt: skip
+                dht=dht if grad else None, **pins)  # fmt: skip
 
 
 def test_grads_of_fills_the_zeros_of_autograd_and_reads_the_final_state_grad() -> None:
@@ -10047,12 +11374,14 @@ def test_grads_of_fills_the_zeros_of_autograd_and_reads_the_final_state_grad() -
 
 
 @pytest.mark.parametrize("case", ["g1", "g2", "g3"])
+@pytest.mark.usefixtures("vn32_route")
 def test_pv_tf32_runs_only_for_a_final_state_gradient(
     case, device, monkeypatch
 ) -> None:
     # PV_TF32 on against off, per call kind on one draw (BWD_PLAN off: the general path of every call): a call
     # without a final-state gradient makes the launches of the flag off (the 0.2.8 programs); a call with one launches
-    # the pv_tf32 scan and tail in place of the 0.2.8 ones and every other stage as the flag off does
+    # the pv_tf32 scan and tail in place of the 0.2.8 ones, the vn32 rebuild once ahead of the first pv_tf32 scan
+    # (none on the one-wave split's dvlo walks), and every other stage as the flag off does
     _pv_or_skip()
     heads, seq_lens = FWD_A_CASES[case]
     inputs = _inputs(seq_lens, heads, torch.float32, device, seed=41)
@@ -10069,27 +11398,34 @@ def test_pv_tf32_runs_only_for_a_final_state_gradient(
         swap = _pv_swap(off)
         if grad:
             stages = [entry[0] for entry in launched[True]]
-            assert stages == [swap.get(stage, stage) for stage in off], (kind, stages)
-            assert set(swap.values()) & set(stages), (kind, stages)
+            pv_scans = set(cake_chain.PV_TF32_SCANS.values())
+            scans = [i for i, stage in enumerate(stages) if stage in pv_scans]
+            rebuilds = [i for i, stage in enumerate(stages) if stage == "vn32"]
+            if scans:
+                assert len(rebuilds) == 1 and rebuilds[0] < scans[0], (kind, stages)
+            else:
+                assert not rebuilds, (kind, stages)
+            rest = [stage for stage in stages if stage != "vn32"]
+            assert rest == [swap.get(stage, stage) for stage in off], (kind, stages)
+            assert set(swap.values()) & set(rest), (kind, stages)
         else:
             assert launched[True] == launched[False], kind
-            twins = _pv_stages() | _lo_route_stages()
+            twins = _pv_stages() | _lo_route_stages() | {"vn32"}
             assert not twins & {e[0] for e in launched[True]}, kind
 
 
-def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
-    # PV_TF32 on, BWD_PLAN on: every call kind on one layout, interleaved in two orders from empty plan caches, makes
-    # the launches of the kind's first call; a call with a final-state gradient neither records nor replays a backward
-    # plan, the calls without one replay theirs and no recorded plan launches a pv_tf32 program; and three backwards
-    # over one graph each take their own path: with the final-state gradient the pv_tf32 programs, without it the
-    # h0-final call's backward launches, and with no gradient for o (do filled with zeros) the pv_tf32 programs again
-    _pv_or_skip()
-    heads, seq_lens = FWD_A_CASES["g2"]
+def _leak_free_calls(device, monkeypatch, heads, seq_lens, pins) -> dict:
+    """PV_TF32 on, BWD_PLAN on: every call kind on one layout (``pins``: the calls' plan pins), interleaved in two
+    orders from empty plan caches, makes the launches of the kind's first call; a call with a final-state gradient
+    neither records nor replays a backward plan, the calls without one replay theirs and no recorded plan launches a
+    pv_tf32 program or the vtape walk; and three backwards over one graph each take their own path: with the
+    final-state gradient the pv_tf32 programs, without it the h0-final call's backward launches, and with no gradient
+    for o (do filled with zeros) the pv_tf32 programs again.  Returns the stages of each kind's first call."""
     inputs = _inputs(seq_lens, heads, torch.float32, device, seed=43)
     monkeypatch.setattr(cake_chain, "PV_TF32", True)
     log = _logged_launches(monkeypatch)
     replays = _counted_replays(monkeypatch)
-    pv_stages = _pv_stages() | _lo_route_stages()
+    pv_stages = _pv_stages() | _lo_route_stages() | {cake_chain.PV_VTAPE_SCAN}
     first = {}
     kinds = list(PV_CALLS)
     for order in (kinds, kinds[::-1]):
@@ -10099,7 +11435,7 @@ def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
         for kind in (*order, *order):
             log.clear()
             replays.clear()
-            _pv_call(inputs, seq_lens, heads, kind, device, 44)
+            _pv_call(inputs, seq_lens, heads, kind, device, 44, **pins)
             if PV_CALLS[kind][2]:
                 assert not replays, kind
             elif replays:
@@ -10122,7 +11458,7 @@ def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
     o, final = cake_gdn_nondet(*(leaves[n] for n in ("q", "k", "v", "g", "beta")), scale=1.0 / math.sqrt(HEAD_DIM),
                                initial_state=h0_leaf, output_final_state=True, use_qk_l2norm_in_kernel=True,
                                cu_seqlens=torch.tensor(cu, dtype=torch.int64, device=device),
-                               cu_seqlens_cpu=torch.tensor(cu, dtype=torch.int64))  # fmt: skip
+                               cu_seqlens_cpu=torch.tensor(cu, dtype=torch.int64), **pins)  # fmt: skip
     wrt = [*(leaves[n] for n in ("q", "k", "v", "g", "beta")), h0_leaf]
     backwards = {}
     for name, outputs, grads in (("with", [o, final], [inputs["do"], dht]), ("without", [o], [inputs["do"]]),
@@ -10136,13 +11472,55 @@ def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
     assert pv_stages & {e[0] for e in backwards["no_do"]}
     assert backwards["without"] == first["h0-final"][-len(backwards["without"]) :]
     assert not pv_stages & {e[0] for e in backwards["without"]}
+    return {kind: [e[0] for e in launches] for kind, launches in first.items()}
+
+
+@pytest.mark.usefixtures("vn32_route")
+def test_pv_tf32_choice_does_not_leak_across_calls(device, monkeypatch) -> None:
+    # _leak_free_calls on VN32_ROUTE: a value-head group of two on the tape of the forward on the WY stage's A, the
+    # layout's own plans
+    _pv_or_skip()
+    heads, seq_lens = FWD_A_CASES["g2"]
+    _leak_free_calls(device, monkeypatch, heads, seq_lens, {})
+
+
+# the layouts of the leak test on the package's switch values (VTAPE_ROUTE_PINS): a value-head group of three on the
+# tape of the forward on the WY stage's A (the vtape walk on the deterministic package's table and form, built at the
+# first call into _DHT_META) and a group of two on the prep forward's tape, u rounded to BF16 (the vtape walk on its own
+# table and form): (H, HV) and tokens per sequence, and whether the call runs the prep forward
+SHIPPED_LEAK_CASES = {
+    "g3": (FWD_A_CASES["g3"], False),
+    "g2-prep": (FWD_A_CASES["g2"], True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SHIPPED_LEAK_CASES))
+def test_the_shipped_walks_do_not_leak_across_calls(case, device, monkeypatch) -> None:
+    # _leak_free_calls on the package's switch values from an empty _DHT_META: every call with a final-state gradient
+    # launches the vtape walk and neither vn32 nor the pv_tf32 scan, so the table and form it takes are those of the
+    # walks the package ships, and they leak into no other call
+    _pv_or_skip()
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    if not cake_chain._available(cake_chain.PV_VTAPE_SCAN, arch):
+        pytest.skip(f"this build has no {cake_chain.PV_VTAPE_SCAN} record on {arch}")
+    (heads, seq_lens), prep = SHIPPED_LEAK_CASES[case]
+    if prep:
+        _prep_forward(monkeypatch)
+    monkeypatch.setattr(cake_chain, "_DHT_META", {})
+    first = _leak_free_calls(device, monkeypatch, heads, seq_lens, VTAPE_ROUTE_PINS)
+    vn32 = {"vn32", cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]}
+    for kind, (_h0, _final, grad) in PV_CALLS.items():
+        if grad:
+            assert cake_chain.PV_VTAPE_SCAN in first[kind], (kind, first[kind])
+            assert not vn32 & set(first[kind]), (kind, first[kind])
 
 
 def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
     # On by default on every architecture of the package: each pv_tf32 stage is a stage of the registry with
     # one record per architecture (the pdl builds where the sibling is one), and its call site is its sibling's with
-    # the FP32 dg state operands inserted (the scan's h, v_new, hdh32_out, e_out after dh_out; the tail's hdh32, e32
-    # after dh) and dv2's low word dv2_lo after dv2
+    # the FP32 dg state operands inserted (the scan's h, v_new, hdh32_out, e_out after dh_out, then raw k and its rstd,
+    # k_raw and rstd_k, and the FP32 rebuild of v_new its e term reads, vn32, with k's row count k_rows last; the
+    # tail's hdh32, e32 after dh) and dv2's low word dv2_lo after dv2
     assert cake_chain.PV_TF32 is True and cake_chain.PV_TF32_ARCHS == ARCHES
     pairs = {**cake_chain.PV_TF32_SCANS, **cake_chain.PV_TF32_TAILS}
     assert set(pairs.values()) == {s for s in cake_jit.STAGES if s.endswith("_pv_tf32")}
@@ -10150,7 +11528,7 @@ def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
         assert pv == base + "_pv_tf32" and base in cake_jit.STAGES, (base, pv)
         assert (pv in PDL_STAGES) is (base in PDL_STAGES), pv
         extra = (
-            ("h", "v_new", "hdh32_out", "e_out")
+            ("h", "v_new", "hdh32_out", "e_out", "k_raw", "rstd_k", "vn32")
             if base in cake_chain.PV_TF32_SCANS
             else ("hdh32", "e32")
         )
@@ -10158,6 +11536,8 @@ def test_pv_tf32_tables_pair_every_scan_with_its_tails() -> None:
         args = cake_chain.LAUNCH_ARGS[base]
         i = args.index(after) + 1
         args = (*args[:i], *extra, *args[i:])
+        if base in cake_chain.PV_TF32_SCANS:
+            args = (*args, "k_rows")
         i = args.index("dv2") + 1
         assert cake_chain.LAUNCH_ARGS[pv] == (*args[:i], "dv2_lo", *args[i:]), pv
         for arch in ARCHES:
@@ -10193,11 +11573,11 @@ def test_modes_dv_lo_tables_pair_the_walk_with_its_tails() -> None:
 
 
 def test_dv_lo_records_are_their_twins_with_the_low_word() -> None:
-    # The records that take dv2's low word: each pv_tf32 record has dv2_lo right after dv2 in its arg plan; each dvlo
-    # record is its sibling's (the walk or the tail it is named after) with dv2_lo right after dv2, the same block,
-    # cluster, PDL and dynamic shared memory (the low word takes no shared memory of its own), a program of its own;
-    # no other record takes dv2_lo
-    lo_stages = _pv_stages() | _lo_route_stages()
+    # The records that take dv2's low word: each pv_tf32 record (the vtape walk too) has dv2_lo right after dv2 in its
+    # arg plan; each dvlo record is its sibling's (the walk or the tail it is named after) with dv2_lo right after dv2,
+    # the same block, cluster, PDL and dynamic shared memory (the low word takes no shared memory of its own), a program
+    # of its own; no other record takes dv2_lo
+    lo_stages = _pv_stages() | _lo_route_stages() | {cake_chain.PV_VTAPE_SCAN}
     for name, rec in cake_jit.MODULES.items():
         plan = [arg[1] for arg in rec["arg_plan"]]
         assert ("dv2_lo" in plan) is (rec["stage"] in lo_stages), name
@@ -10215,6 +11595,27 @@ def test_dv_lo_records_are_their_twins_with_the_low_word() -> None:
             assert plan == sib["arg_plan"], (lo, arch)
             assert rec["launch"] == sib["launch"], (lo, arch)
             assert rec["library"] != sib["library"], (lo, arch)
+
+
+def test_seed_lo_walk_is_the_dvlo_walk_with_the_seed_low_word() -> None:
+    # The dvlo walk's seed_lo build (cake_chain.MODES_SEED_LO_WALK): a stage of the registry with one record per
+    # architecture, the dvlo walk's call site, arguments, block, cluster and PDL, a program of its own (its dynamic
+    # shared memory holds one more barrier); the split routes walk it, M-share keeps the dvlo walk
+    walk, slo = cake_chain.MODES_DV_LO_WALK, cake_chain.MODES_SEED_LO_WALK
+    assert slo == walk + "_slo" and slo in cake_jit.STAGES and slo in PDL_STAGES
+    assert cake_chain.LAUNCH_ARGS[slo] == cake_chain.LAUNCH_ARGS[walk]
+    for arch in ARCHES:
+        assert cake_chain._available(slo, arch), arch
+        rec = cake_jit.MODULES[cake_backend.stage_record(slo, arch)]
+        sib = cake_jit.MODULES[cake_backend.stage_record(walk, arch)]
+        assert rec["arg_plan"] == sib["arg_plan"], arch
+        assert {
+            k: v for k, v in rec["launch"].items() if k != "dynamic_smem_bytes"
+        } == {k: v for k, v in sib["launch"].items() if k != "dynamic_smem_bytes"}, arch
+        assert (
+            rec["launch"]["dynamic_smem_bytes"] >= sib["launch"]["dynamic_smem_bytes"]
+        ), arch
+        assert rec["library"] != sib["library"], arch
 
 
 def test_modes_dv_lo_stages_follow_the_one_switch(monkeypatch) -> None:
@@ -10256,8 +11657,9 @@ LO_PAIR_CASES = {
 
 
 def _lo_stages() -> set[str]:
-    """The stages whose records take dv2's low word: the pv_tf32 scan and tails and the dvlo walk and tails."""
-    return _pv_stages() | _lo_route_stages()
+    """The stages whose records take dv2's low word: the pv_tf32 scan and tails, the vtape walk and the dvlo walk and
+    tails."""
+    return _pv_stages() | _lo_route_stages() | {cake_chain.PV_VTAPE_SCAN}
 
 
 def _record_launch_values(monkeypatch) -> list[tuple[str, tuple]]:
@@ -10301,6 +11703,7 @@ def _lo_route(m, device, heads, route) -> str:
 
 
 @pytest.mark.parametrize("case", sorted(LO_PAIR_CASES))
+@pytest.mark.usefixtures("vn32_route")
 def test_dv_lo_rides_every_launch_of_the_dv2_tape(case, device, monkeypatch) -> None:
     # A call with a final-state gradient: the launches that write the dv2 tape (the pv_tf32 scan, or every walk of the
     # one-wave split) and the tail that reads it take one BF16 tensor of dv2's shape as dv2_lo (not dv2 itself), the
@@ -10324,7 +11727,13 @@ def test_dv_lo_rides_every_launch_of_the_dv2_tape(case, device, monkeypatch) -> 
             writers = {cake_chain.PV_TF32_SCANS[cake_chain.dhu_tc2_stage(arch)]}
             reader = cake_chain.PV_TF32_TAILS[form]
         else:
-            writers = {cake_chain.MODES_DV_LO_WALK}
+            # the split routes walk the dvlo walk's seed_lo build; M-share keeps the dvlo walk
+            walk = (
+                cake_chain.MODES_SEED_LO_WALK
+                if route == "modes"
+                else cake_chain.MODES_DV_LO_WALK
+            )
+            writers = {walk}
             reader = cake_chain.MODES_DV_LO_TAILS[form]
             assert "dhu_tc2_dvl32_modes" not in stages, stages
             assert cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"] not in stages, stages
@@ -10375,6 +11784,7 @@ MODES_LO_HEADS = {"g1": (2, 2), "g2": SPLIT_HEADS, "g3": (2, 6), "g4": (1, 4)}
     "beta_dtype", [torch.float32, torch.bfloat16], ids=["fp32beta", "bf16beta"]
 )
 @pytest.mark.parametrize("group", sorted(MODES_LO_HEADS))
+@pytest.mark.usefixtures("vn32_route")
 def test_modes_dv_lo_route_naive_tier_verdict(
     group, beta_dtype, device, monkeypatch, record_property
 ) -> None:
@@ -10403,7 +11813,7 @@ def test_modes_dv_lo_route_naive_tier_verdict(
             walk, tail = "dhu_tc2_dvl32_modes", form
             if lo_on:
                 walk, tail = (
-                    cake_chain.MODES_DV_LO_WALK,
+                    cake_chain.MODES_SEED_LO_WALK,
                     cake_chain.MODES_DV_LO_TAILS[form],
                 )
             assert stages.count(walk) >= 2 and tail in stages, (label, stages)
@@ -10431,3 +11841,658 @@ def test_pv_tf32_stages_fall_back_to_the_other_programs(monkeypatch) -> None:
     assert cake_chain.pv_tf32_stages("sm_90a", "dhu_tc2_dvl32", "tail") is None
     monkeypatch.setattr(cake_chain, "PV_TF32", False)
     assert cake_chain.pv_tf32_stages(ARCHES[0], "dhu_tc2_dvl32", "tail") is None
+
+
+# --------------------------------------------------------------------------- the final-state gradient's walk and form
+# A call with a final-state gradient of a value-head group outside PV_VN32_GROUPS walks the deterministic package's
+# pv_tf32 walk (PV_VTAPE_SCAN, no vn32), and under PV_DHT_FORMS takes that package's adjoint table and form of its
+# layout (cake_chain._dht_form): the tables of dht_plans, the serial tcgen05 scan or the split pass 2 on it after
+# the segment maps (ADJOINT_MAP_STAGE, or ADJOINT_MAP_SPLIT_STAGE on a one-wave grid) or the fused pre-scan.  A call of
+# a group of PV_VN32_U_FP32_GROUPS on a tape whose u is BF16 walks PV_VTAPE_SCAN on its own table and form
+# (cake_chain.pv_dht_walk).  The package's values take these routes (a group of two keeps vn32 on a tape with FP32 u)
+# with TAIL_WS_ZERO off (the package tail's slots without a fill); VN32_ROUTE keeps every call on its route.  The
+# layouts: the timed lines, (H, HV) and tokens per sequence (the beta dtype enters no table).
+DHT_LINES = {
+    "L3": ((2, 6), (131071, 87531, 43385)),
+    "L2": ((2, 6), (128147, 131027)),
+    "L6": ((2, 6), (126565, 32714, 33696, 15081, 22979, 10782)),
+    "U64": ((2, 6), (4096,) * 64),
+    "M16a": ((16, 48), (11000, 12000, 9768)),
+    "M8": ((8, 24), (11000, 12000, 9768)),
+    "M4": ((4, 12), (11000, 12000, 9768)),
+    "M2": ((2, 6), (11000, 12000, 9768)),
+    "M1": ((1, 3), (11000, 12000, 9768)),
+    "R01h8": ((8, 16), (4096,) * 4),
+    "G1h16": ((16, 16), (4096,) * 4),
+    "G4h4": ((4, 16), (4096,) * 4),
+    "P1x16": ((1, 16), (4096,) * 4),
+}
+
+
+def _det_registry():
+    return (
+        cake_package("cake_gdn_det_train", "cake_jit"),
+        cake_package("cake_gdn_det_train", "cake_chain"),
+    )
+
+
+def test_the_package_values_of_the_switches() -> None:
+    # the package's values: a group of two walks vn32 on a tape with FP32 u and the vtape walk on its own table and
+    # form on a tape with BF16 u, every other group the vtape walk on the deterministic package's table and form on
+    # either tape, no layout keeps its route, the tail's slots take no fill; each value but the kept layouts differs
+    # from VN32_ROUTE's
+    assert cake_chain.PV_VN32_GROUPS == (2,)
+    assert cake_chain.PV_VN32_U_FP32_GROUPS == (2,)
+    assert cake_chain.PV_DHT_FORMS is True and cake_chain.TAIL_WS_ZERO is False
+    assert cake_chain.PV_DHT_KEEP == frozenset()
+    for name, value in VN32_ROUTE.items():
+        assert (getattr(cake_chain, name) == value) == (name == "PV_DHT_KEEP"), name
+    walk = cake_chain.pv_dht_walk
+    assert walk(2, True) is None and walk(2, False) == "vtape"
+    for group in (1, 3, 4, 16):
+        assert walk(group, True) == walk(group, False) == "vtape_form", group
+    assert cake_chain.PV_VTAPE_SCAN == "dhu_tc2_dvl32_pv_tf32_vtape"
+    assert cake_chain.ADJOINT_MAP_SPLIT_STAGE == "dhu_tc2_dvl32_gm2"
+    assert cake_chain.ADJOINT_MAP_STAGE == "dhu_tc2_dvl32_gm"
+
+
+def test_the_vtape_walk_and_gm2_are_the_det_packages_programs() -> None:
+    # no device: the vtape walk is the deterministic package's dhu_tc2_dvl32_pv_tf32 program and the two-CTA maps its
+    # dhu_tc2_dvl32_gm2 program, one record per architecture: the same 20-hex program, arg plan, block, cluster and
+    # dynamic shared memory, no programmatic dependent launch; the walk's call site is the pv_tf32 scan's without vn32
+    # (dv2_lo after dv2, k_rows last), the two-CTA maps' the one-CTA maps'
+    det_jit, _det_chain = _det_registry()
+    pv = cake_chain.LAUNCH_ARGS["dhu_tc2_dvl32_pv_tf32"]
+    vtape = cake_chain.LAUNCH_ARGS[cake_chain.PV_VTAPE_SCAN]
+    assert vtape == tuple(a for a in pv if a != "vn32") and "vn32" in pv
+    assert vtape[vtape.index("dv2") + 1] == "dv2_lo" and vtape[-1] == "k_rows"
+    gm, gm2 = cake_chain.ADJOINT_MAP_STAGE, cake_chain.ADJOINT_MAP_SPLIT_STAGE
+    assert cake_chain.LAUNCH_ARGS[gm2] == cake_chain.LAUNCH_ARGS[gm]
+    twins = {cake_chain.PV_VTAPE_SCAN: "dhu_tc2_dvl32_pv_tf32", gm2: gm2}
+    for stage, det_stage in twins.items():
+        assert stage in cake_jit.STAGES and stage not in PDL_STAGES, stage
+        for arch in ARCHES:
+            assert cake_chain._available(stage, arch), (stage, arch)
+            rec = cake_jit.MODULES[cake_backend.stage_record(stage, arch)]
+            det = det_jit.MODULES[det_backend.stage_record(det_stage, arch)]
+            ours = rec["library"].removeprefix("cake_gdn_train_")
+            theirs = det["library"].removeprefix("cake_gdn_det_train_")
+            assert ours == theirs, (stage, arch)
+            assert rec["arg_plan"] == det["arg_plan"], (stage, arch)
+            assert rec["launch"] == det["launch"], (stage, arch)
+            assert rec["launch"]["use_pdl"] is False, (stage, arch)
+
+
+def _cpu_tables(monkeypatch) -> None:
+    """Let :func:`cake_chain._dht_meta` build its tables on the host (no device): the chunk tables of
+    :func:`cake_chain.build_chunk_meta` on the CPU, no capture, fresh caches."""
+
+    def host(seq_lens, plans, device_index, lpt, summary=False):
+        return cake_chain.build_chunk_meta(
+            seq_lens, "cpu", scan_plans=plans, lpt=lpt, summary=summary
+        )
+
+    monkeypatch.setattr(cake_chain, "_host_chunk_meta", host)
+    monkeypatch.setattr(cake_chain, "_capturing", lambda _index: False)
+    monkeypatch.setattr(cake_chain, "_DHT_META", {})
+    monkeypatch.setattr(cake_chain, "_SDT_AUTO", {})
+
+
+def _det_form(det_chain, arch, sm_count, seq_lens, heads, options):
+    """The deterministic package's adjoint table and form of a host layout (its backward's rules): the table, the
+    serial and split flags, the tcgen05 scan, its pass 2 on the tcgen05 scan and the segment maps' launch."""
+    num_heads, num_v_heads = heads
+    plans, bwd_tc = det_chain.host_plans(
+        seq_lens, num_v_heads, 0, options, num_heads=num_heads
+    )
+    meta = det_chain.build_chunk_meta(
+        seq_lens, "cpu", scan_plans=plans, lpt=options.lpt
+    )
+    segs = meta.bwd_segments
+    serial = not (segs.segment_len > 0 and segs.num_segments > meta.num_seqs)
+    use_tc = serial and (
+        bwd_tc or det_chain._dhu_tc_selected(meta, num_v_heads, 0, options)
+    )
+    split_tc = not serial and (
+        bwd_tc or det_chain._sdt_selected(meta, segs, num_v_heads, 0, options, arch)
+    )
+    maps = (
+        det_chain._split_map_call(det_chain.ADJOINT_MAP_ARCHS, det_chain.DVL32_ARCHS,
+                                  det_chain.ADJOINT_MAP_SPLIT_ARCHS, det_chain.ADJOINT_MAP_ONE_WAVE_PRESCAN_ARCHS,
+                                  arch, num_heads, num_v_heads, segs.num_summary, sm_count)
+        if split_tc and segs.summary is not None
+        else None
+    )  # fmt: skip
+    table = (tuple(plans[1].config), int(plans[1].segment_len), bool(bwd_tc))
+    return table, segs, serial, use_tc, split_tc, maps
+
+
+@pytest.mark.parametrize("name", sorted(DEVICE_CLASSES))
+def test_the_final_state_gradient_table_and_form_are_the_deterministic_packages(
+    name, monkeypatch
+) -> None:
+    # no device: on each device class, for every timed layout, without pins and under a segment and a dhu_scan pin,
+    # dht_plans gives the deterministic package's adjoint table (host_plans, with its bwd_tc); _dht_form takes that
+    # table's scan, pass 2 and segment maps where the deterministic package's backward runs its tcgen05 walk there
+    # (and the pv_tf32 split route serves a split table), and keeps the call's route elsewhere; PV_DHT_KEEP keeps it
+    # for a listed layout (none listed here: the package's list is a choice of times); the key tells the timed layouts
+    # apart.  DHT_WARMUP_FORMS empty: its layout leaves the deterministic package's table (its own test below)
+    arch, sm_count = _device_class(monkeypatch, name)
+    monkeypatch.setattr(cake_chain, "PV_DHT_KEEP", frozenset())
+    monkeypatch.setattr(cake_chain, "DHT_WARMUP_FORMS", frozenset())
+    _det_jit, det_chain = _det_registry()
+    props = (sm_count, 232448, 10)
+    monkeypatch.setattr(det_chain, "_device_props", lambda _index: props)
+    monkeypatch.setattr(det_backend, "device_arch", lambda _index: arch)
+    monkeypatch.setattr(det_chain, "_DHU_AUTO", {})
+    monkeypatch.setattr(det_chain, "_SDT_AUTO", {})
+    _cpu_tables(monkeypatch)
+    keys = {
+        cake_chain.pv_dht_key(arch, sm_count, *heads, seq_lens)
+        for heads, seq_lens in DHT_LINES.values()
+    }
+    assert len(keys) == len(DHT_LINES), keys
+    taken = []
+    for pins in ({}, {"segment_chunks": 0}, {"dhu_scan": "reg"}):
+        options = cake_chain.make_options(**pins)
+        det_options = det_chain.make_options(**pins)
+        for line, (heads, seq_lens) in DHT_LINES.items():
+            table, segs, serial, use_tc, split_tc, maps = _det_form(
+                det_chain, arch, sm_count, seq_lens, heads, det_options
+            )
+            plans, bwd_tc = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+            got = (tuple(plans[1].config), int(plans[1].segment_len), bool(bwd_tc))
+            assert got == table, (name, line, pins)
+            planner = cake_chain.scan_plans(
+                sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens
+            )
+            meta = cake_chain.build_chunk_meta(
+                seq_lens, "cpu", scan_plans=planner, lpt=options.lpt
+            )
+            form = cake_chain._dht_form(meta, *heads, 0, options, arch)
+            routed = (use_tc or split_tc) and (
+                not split_tc or cake_chain._pv_tf32_split_route(arch, segs)
+            )
+            if not routed:
+                assert form is None, (name, line, pins)
+                continue
+            assert form is not None, (name, line, pins)
+            tables, f_serial, f_use_tc, f_split_tc, f_maps = form
+            got_form = (f_serial, f_use_tc, f_split_tc, f_maps)
+            assert got_form == (serial, use_tc, split_tc, maps), (name, line, pins)
+            assert tables.num_chunks == meta.num_chunks and tables.order == meta.order
+            assert tables.bwd_segments.num_segments == segs.num_segments
+            assert tables.bwd_segments.num_summary == segs.num_summary
+            taken.append((line, "serial" if serial else (maps or ("pre", 0))[0]))
+            key = cake_chain.pv_dht_key(arch, sm_count, *heads, seq_lens)
+            with monkeypatch.context() as m:
+                m.setattr(cake_chain, "PV_DHT_KEEP", frozenset({key}))
+                assert cake_chain._dht_form(meta, *heads, 0, options, arch) is None
+    assert taken, name
+
+
+# the layout of DHT_WARMUP_FORMS: the (8, 24) pair's chunks per sequence, and (8, 24) layouts of other chunks
+WARMUP_CHUNKS = (172, 188, 153)
+WARMUP_OTHER_LAYOUTS = {
+    "M8-reordered": ((8, 24), (12000, 11000, 9768)),
+    "S24x188": ((8, 24), (12032,)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DEVICE_CLASSES))
+def test_the_warmup_forms_take_the_warmup_price(name, monkeypatch) -> None:
+    # no device: the layout of DHT_WARMUP_FORMS (H = 8, HV = 24 over 11000 / 12000 / 9768 tokens on B200, GB200 and
+    # GB300) prices the final-state gradient's table with the warm-up price and keeps the one-round admission: the
+    # split table of 128-chunk pieces (two per sequence) on dhu_tc2, the table that an empty TC_PLAN_PRESCAN gives, on
+    # the two-CTA segment maps; every other line, (8, 24) layouts of other chunks, every other device class and every
+    # pin keep the table of an empty DHT_WARMUP_FORMS
+    arch, sm_count = _device_class(monkeypatch, name)
+    _cpu_tables(monkeypatch)
+    warm = (arch, sm_count, 8, 24, WARMUP_CHUNKS) in cake_chain.DHT_WARMUP_FORMS
+    assert warm is (name in ("B200", "GB200", "GB300"))
+    layouts = {form[2:] for form in cake_chain.DHT_WARMUP_FORMS}
+    assert layouts == {(8, 24, WARMUP_CHUNKS)}
+    lines = {**DHT_LINES, **WARMUP_OTHER_LAYOUTS}
+    for pins in ({}, {"segment_chunks": 0}, {"dhu_scan": "reg"}):
+        options = cake_chain.make_options(**pins)
+        for line, (heads, seq_lens) in lines.items():
+            got = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+            with monkeypatch.context() as m:
+                m.setattr(cake_chain, "DHT_WARMUP_FORMS", frozenset())
+                base = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+                m.setattr(cake_chain, "TC_PLAN_PRESCAN", {})
+                unpriced = cake_chain.dht_plans(seq_lens, *heads, 0, options)
+            if not (warm and line == "M8" and not pins):
+                assert got == base, (name, line, pins)
+                continue
+            assert got[1] is True and got[0][1] == cake_chain.ScanPlan((64, 1), 128)
+            assert got == unpriced and got != base, (name, got, base)
+            planner = cake_chain.scan_plans(
+                sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens
+            )
+            meta = cake_chain.build_chunk_meta(
+                seq_lens, "cpu", scan_plans=planner, lpt=options.lpt
+            )
+            tables, serial, use_tc, split_tc, maps = cake_chain._dht_form(
+                meta, *heads, 0, options, arch
+            )
+            assert (serial, use_tc, split_tc) == (False, False, True)
+            assert maps == (cake_chain.ADJOINT_MAP_SPLIT_STAGE, 2)
+            assert tables.bwd_segments.num_segments == 6
+            assert tables.bwd_segments.num_summary == 3
+
+
+def _device_key(device) -> tuple[str, int]:
+    """(architecture, SM count) of the test's device."""
+    index = cake_chain._device_index(device)
+    return cake_backend.device_arch(index), int(cake_chain._device_props(index)[0])
+
+
+@pytest.mark.parametrize("save_state", [True, False], ids=["state", "ss0"])
+def test_the_warmup_form_runs_the_split_table_on_the_device(
+    save_state, device, monkeypatch
+) -> None:
+    # on a device of DHT_WARMUP_FORMS the (8, 24) pair with a final-state gradient runs the two-CTA segment maps, the
+    # stitch and the vtape walk of its split table, the state kept or rebuilt, where an empty DHT_WARMUP_FORMS runs the
+    # serial vtape walk
+    arch, sm_count = _device_key(device)
+    if (arch, sm_count, 8, 24, WARMUP_CHUNKS) not in cake_chain.DHT_WARMUP_FORMS:
+        pytest.skip(f"no warm-up form on {arch} with {sm_count} SMs")
+    heads, seq_lens = DHT_LINES["M8"]
+    inputs = _inputs(seq_lens, heads, torch.bfloat16, device, seed=431)
+    h0, dht = _states(seq_lens, heads[1], device, 432)
+    stages = _record_launches(monkeypatch)
+    kwargs = {"initial_state": h0, "output_final_state": True, "dht": dht}
+    _run(inputs, seq_lens, save_state=save_state, **kwargs)
+    assert (
+        cake_chain.ADJOINT_MAP_SPLIT_STAGE in stages
+        and cake_chain.PV_VTAPE_SCAN in stages
+    ), stages
+    monkeypatch.setattr(cake_chain, "DHT_WARMUP_FORMS", frozenset())
+    stages.clear()
+    _run(inputs, seq_lens, save_state=save_state, **kwargs)
+    assert (
+        cake_chain.ADJOINT_MAP_SPLIT_STAGE not in stages
+        and cake_chain.PV_VTAPE_SCAN in stages
+    ), stages
+
+
+def test_a_device_built_table_keeps_its_route(monkeypatch) -> None:
+    # no device: a table built from cu_seqlens on the device has no layout on the host, so it keeps its route
+    _device_class(monkeypatch, "B200")
+    _cpu_tables(monkeypatch)
+    heads, seq_lens = DHT_LINES["M8"]
+    planner = cake_chain.scan_plans(sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens)
+    meta = cake_chain.build_chunk_meta(seq_lens, "cpu", scan_plans=planner)
+    device_built = dataclasses.replace(meta, seq_lens=None)
+    options = cake_chain.make_options()
+    assert cake_chain._dht_meta(device_built, *heads, 0, options) is device_built
+    assert cake_chain._dht_form(device_built, *heads, 0, options, "sm_100a") is None
+
+
+def test_the_map_entries_are_every_segment_but_each_sequences_first() -> None:
+    # no device: build_chunk_meta with summary lists the adjoint table's map entries (mode SPLIT_WARM) where it splits
+    # a sequence, and none without summary or on a serial table
+    plans = (cake_chain.ScanPlan((64, 1), 0), cake_chain.ScanPlan((64, 1), 4))
+    seq_lens = (64 * 10, 64 * 3, 64 * 9)
+    meta = cake_chain.build_chunk_meta(
+        seq_lens, "cpu", scan_plans=plans, lpt=False, summary=True
+    )
+    segs = meta.bwd_segments
+    assert segs.num_segments == 3 + 1 + 3
+    assert segs.seg_index.tolist() == [1, 2, 5, 6] and segs.num_summary == 4
+    assert segs.seg_mode.tolist() == [cake_chain.SPLIT_WARM] * 4
+    assert segs.summary.shape == (2, 4) and meta.fwd_segments.summary is None
+    plain = cake_chain.build_chunk_meta(seq_lens, "cpu", scan_plans=plans, lpt=False)
+    assert plain.bwd_segments.summary is None and plain.bwd_segments.num_summary == 0
+    assert plain.chunk_start.tolist() == meta.chunk_start.tolist()
+    serial = (plans[0], plans[0])
+    meta = cake_chain.build_chunk_meta(seq_lens, "cpu", scan_plans=serial, summary=True)
+    assert meta.bwd_segments.summary is None and meta.bwd_segments.num_summary == 0
+
+
+def test_the_unfilled_rows_are_made_without_a_fill(monkeypatch) -> None:
+    # no device: TAIL_WS_ZERO off takes the package tail's slots from take_unfilled: torch.empty with
+    # fill_uninitialized_memory off around the allocation, also under torch.use_deterministic_algorithms (restored
+    # after), one buffer per (device, stream) and role, grown to the largest call (letting go of every recorded plan),
+    # and a fresh one per call outside the pool
+    made = []
+    empty = torch.empty
+
+    def recorded(*args, **kwargs):
+        made.append(torch.utils.deterministic.fill_uninitialized_memory)
+        return empty(*args, **kwargs)
+
+    cleared = []
+    stream = [3]
+    monkeypatch.setattr(torch, "empty", recorded)
+    monkeypatch.setattr(cake_chain, "_clear_plans", lambda: cleared.append(1))
+    monkeypatch.setattr(cake_chain, "_stream_key", lambda index: (index, stream[0]))
+    pool = cake_chain.Workspaces()
+    with _deterministic_algorithms(True):
+        a = pool.take_unfilled(0, "tail_rows", 4, (8,), torch.float32, "cpu")
+        assert torch.utils.deterministic.fill_uninitialized_memory
+        b = pool.take_unfilled(0, "tail_rows", 3, (8,), torch.float32, "cpu")
+        c = pool.take_unfilled(0, "tail_rows", 6, (8,), torch.float32, "cpu")
+        stream[0] = 5
+        d = pool.take_unfilled(0, "tail_rows", 2, (8,), torch.float32, "cpu")
+    assert made == [False, False, False] and cleared == [1]
+    assert a.shape == (4, 8) and b.shape == (3, 8) and c.shape == (6, 8)
+    assert b.untyped_storage().data_ptr() == a.untyped_storage().data_ptr()
+    assert c.untyped_storage().data_ptr() != a.untyped_storage().data_ptr()
+    assert d.untyped_storage().data_ptr() != c.untyped_storage().data_ptr()
+    assert set(pool.zeroed) == {(0, 3), (0, 5)}
+    fresh = cake_chain.FreshWorkspaces()
+    e = fresh.take_unfilled(0, "tail_rows", 2, (8,), torch.float32, "cpu")
+    f = fresh.take_unfilled(0, "tail_rows", 2, (8,), torch.float32, "cpu")
+    assert e.untyped_storage().data_ptr() != f.untyped_storage().data_ptr()
+    assert made == [False, False, False, True, True]
+
+
+def test_the_walk_follows_the_group_and_the_tapes_u(monkeypatch) -> None:
+    # no device: under VN32_ROUTE every group walks vn32 on either tape; PV_VN32_U_FP32_GROUPS = (2,) gives a group of
+    # two the vtape walk on its own route on a tape whose u is BF16 and keeps vn32 where the tape's u is FP32, alone and
+    # beside PV_VN32_GROUPS = (2,) with PV_DHT_FORMS on; every other group walks as it does without it, and a group
+    # outside PV_VN32_GROUPS takes the vtape walk and the dht form on either tape
+    walk = cake_chain.pv_dht_walk
+    groups, tapes = (1, 2, 3, 4, 8, 16), (False, True)
+    form = {**VN32_ROUTE, "PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True}
+    for values in (VN32_ROUTE, form):
+        got = {}
+        for u_groups in ((), (2,)):
+            with monkeypatch.context() as m:
+                for attr, value in values.items():
+                    m.setattr(cake_chain, attr, value)
+                m.setattr(cake_chain, "PV_VN32_U_FP32_GROUPS", u_groups)
+                got[u_groups] = {(g, u): walk(g, u) for g in groups for u in tapes}
+        other = None if values["PV_VN32_GROUPS"] is None else "vtape_form"
+        for (g, u), off in got[()].items():
+            on = got[(2,)][g, u]
+            if g == 2:
+                assert off is None and on == (None if u else "vtape"), (values, u)
+            else:
+                assert off == on == other, (values, g, u)
+    with monkeypatch.context() as m:
+        m.setattr(cake_chain, "PV_VN32_GROUPS", ())
+        m.setattr(cake_chain, "PV_VN32_U_FP32_GROUPS", (2,))
+        assert walk(2, False) == walk(2, True) == "vtape_form"
+
+
+def _form_facts(form):
+    """The facts of a :func:`cake_chain._dht_form` result that tell two apart: None, or its serial / tcgen05 / split
+    flags, its segment maps' launch and its table's sizes."""
+    if form is None:
+        return None
+    tables, serial, use_tc, split_tc, maps = form
+    segs = tables.bwd_segments
+    sizes = (tables.num_chunks, segs.num_segments, segs.num_summary, segs.segment_len)
+    return serial, use_tc, split_tc, maps, sizes
+
+
+@pytest.mark.parametrize("name", sorted(DEVICE_CLASSES))
+def test_a_bf16_u_group_of_two_keeps_its_table_and_form(name, monkeypatch) -> None:
+    # no device: on each device class, with PV_VN32_GROUPS = (2,) and PV_DHT_FORMS on, PV_VN32_U_FP32_GROUPS = (2,)
+    # leaves every timed layout of another group its walk and its table and form on either tape (the deterministic
+    # package's, by the test above); the layout of a group of two walks the vtape walk on its own table and form on a
+    # tape whose u is BF16 (_pv_dht_form, the backward's choice of table and form, gives none) and keeps vn32 where the
+    # tape's u is FP32
+    arch, _sm_count = _device_class(monkeypatch, name)
+    _cpu_tables(monkeypatch)
+    monkeypatch.setattr(cake_chain, "PV_VN32_GROUPS", (2,))
+    monkeypatch.setattr(cake_chain, "PV_DHT_FORMS", True)
+    options = cake_chain.make_options()
+    pairs = 0
+    for line, (heads, seq_lens) in DHT_LINES.items():
+        group = heads[1] // heads[0]
+        planner = cake_chain.scan_plans(
+            sum(seq_lens), len(seq_lens), heads[1], 0, seq_lens
+        )
+        meta = cake_chain.build_chunk_meta(
+            seq_lens, "cpu", scan_plans=planner, lpt=options.lpt
+        )
+        for u_fp32 in (False, True):
+            got = {}
+            for u_groups in ((), (2,)):
+                monkeypatch.setattr(cake_chain, "PV_VN32_U_FP32_GROUPS", u_groups)
+                walk = cake_chain.pv_dht_walk(group, u_fp32)
+                form = cake_chain._pv_dht_form(walk, meta, *heads, 0, options, arch)
+                got[u_groups] = (walk, _form_facts(form))
+            if group == 2:
+                assert got[()] == (None, None), (name, line, u_fp32)
+                assert got[(2,)] == (None if u_fp32 else "vtape", None), (name, line)
+                pairs += 1
+            else:
+                assert got[(2,)] == got[()], (name, line, u_fp32)
+                assert got[()][0] == "vtape_form", (name, line, u_fp32)
+    assert pairs == 2, (name, pairs)
+
+
+def test_only_the_vtape_form_walk_asks_for_the_dht_form(monkeypatch) -> None:
+    # no device: _pv_dht_form passes a call's arguments to _dht_form and returns its table and form for the walk
+    # "vtape_form" under PV_DHT_FORMS only; the walk that reads vn32 (None), the vtape walk of a group of
+    # PV_VN32_U_FP32_GROUPS on a BF16-u tape ("vtape") and every walk with PV_DHT_FORMS off ask for none
+    asked = []
+    taken = object()
+
+    def dht_form(*args):
+        asked.append(args)
+        return taken
+
+    monkeypatch.setattr(cake_chain, "_dht_form", dht_form)
+    args = ("meta", 2, 4, 0, "options", "sm_100a")
+    for forms in (False, True):
+        monkeypatch.setattr(cake_chain, "PV_DHT_FORMS", forms)
+        for walk in (None, "vtape", "vtape_form"):
+            asked.clear()
+            got = cake_chain._pv_dht_form(walk, *args)
+            if forms and walk == "vtape_form":
+                assert got is taken and asked == [args], (forms, walk)
+            else:
+                assert got is None and not asked, (forms, walk)
+
+
+# the calls of the switch tests: (H, HV), tokens per sequence
+DHT_ROUTE_CASES = {
+    "g2": ((2, 4), (300, 77, 640, 1)),
+    "g3": ((2, 6), (300, 77, 640, 1)),
+    "g3-docs": ((2, 6), (11000, 12000, 9768)),
+    "g4": ((2, 8), (300, 77, 640, 1)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DHT_ROUTE_CASES))
+def test_the_vtape_walk_and_the_det_form_follow_their_switches(
+    case, device, monkeypatch
+) -> None:
+    # Each call kind on one draw (BWD_PLAN off), the values of VN32_ROUTE against PV_VN32_GROUPS = (2,) ("vtape")
+    # and with PV_DHT_FORMS on ("form"): a call without a final-state gradient, and any call of a group of two, keeps
+    # its launches; a call of another group with one launches the vtape walk in place of the pv_tf32 scan and no vn32
+    # ("vtape": every other launch kept), and under "form" the vtape walk, the default route's pv_tf32 tails and no
+    # vn32; every gradient is finite
+    _pv_or_skip()
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    needed = (cake_chain.PV_VTAPE_SCAN, cake_chain.ADJOINT_MAP_SPLIT_STAGE)
+    if not all(cake_chain._available(stage, arch) for stage in needed):
+        pytest.skip(f"this build has no {needed} record on {arch}")
+    heads, seq_lens = DHT_ROUTE_CASES[case]
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=47)
+    monkeypatch.setattr(cake_chain, "BWD_PLAN", False)
+    log = _logged_launches(monkeypatch)
+    settings = {
+        "default": VN32_ROUTE,
+        "vtape": {**VN32_ROUTE, "PV_VN32_GROUPS": (2,)},
+        "form": {**VN32_ROUTE, "PV_VN32_GROUPS": (2,), "PV_DHT_FORMS": True},
+    }
+    pv_scan = cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]
+    tails = set(cake_chain.PV_TF32_TAILS.values())
+    for kind, (_h0, _final, grad) in PV_CALLS.items():
+        launched = {}
+        for name, values in settings.items():
+            with monkeypatch.context() as m:
+                for attr, value in values.items():
+                    m.setattr(cake_chain, attr, value)
+                log.clear()
+                res = _pv_call(inputs, seq_lens, heads, kind, device, 48)
+                launched[name] = [entry[0] for entry in log]
+            for out, t in res.items():
+                assert bool(torch.isfinite(t).all()), (kind, name, out)
+        default = launched["default"]
+        if not grad or heads[1] == 2 * heads[0] or pv_scan not in default:
+            assert launched["vtape"] == default == launched["form"], kind
+            continue
+        vtape = [s for s in default if s != "vn32"]
+        vtape = [cake_chain.PV_VTAPE_SCAN if s == pv_scan else s for s in vtape]
+        assert launched["vtape"] == vtape, (kind, launched)
+        form = launched["form"]
+        assert cake_chain.PV_VTAPE_SCAN in form and not {"vn32", pv_scan} & set(form)
+        assert {s for s in form if s in tails} == {s for s in default if s in tails}
+
+
+# the pins of the route test of a group of two: a serial table on the tcgen05 adjoint scan, so every call with a
+# final-state gradient runs the pv_tf32 walk on each architecture of PV_TF32_ARCHS
+VTAPE_ROUTE_PINS = {"segment_chunks": 0, "dhu_scan": "tc"}
+
+
+@pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
+def test_a_group_of_two_walks_vtape_on_a_bf16_u_tape(
+    save_state, device, monkeypatch
+) -> None:
+    # Each call kind on one draw (BWD_PLAN off; VTAPE_ROUTE_PINS; the state saved on the tape or rebuilt) of a
+    # value-head group of two, on the tape of the forward on the WY stage's A (u in FP32) and on the prep forward's (u
+    # rounded to BF16), the values of VN32_ROUTE against PV_VN32_U_FP32_GROUPS = (2,) ("bf16u") and that beside
+    # PV_VN32_GROUPS = (2,) with PV_DHT_FORMS on ("form"): a call without a final-state gradient, and every call on the
+    # FP32-u tape, keeps its launches; each call with one on the BF16-u tape ("dht", "h0-dht") launches the vtape walk
+    # in place of the pv_tf32 scan and no vn32, every other launch kept (its own table and form, its pv_tf32 cluster
+    # tail), under both; no call of these asks _dht_form for a table and form, while the control ("dht_form":
+    # PV_VN32_GROUPS = () with PV_DHT_FORMS on, the walk "vtape_form") asks once per call with a final-state gradient
+    # on either tape; every gradient is finite
+    _pv_or_skip()
+    arch = _fwd_a_or_skip(device)
+    if not cake_chain._available(cake_chain.PV_VTAPE_SCAN, arch):
+        pytest.skip(f"this build has no {cake_chain.PV_VTAPE_SCAN} record on {arch}")
+    heads, seq_lens = FWD_A_CASES["g2"]
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=59)
+    monkeypatch.setattr(cake_chain, "BWD_PLAN", False)
+    log = _logged_launches(monkeypatch)
+    asked = []
+    dht_form = cake_chain._dht_form
+
+    def counted(*args):
+        asked.append(args)
+        return dht_form(*args)
+
+    monkeypatch.setattr(cake_chain, "_dht_form", counted)
+    settings = {
+        "default": VN32_ROUTE,
+        "bf16u": {**VN32_ROUTE, "PV_VN32_U_FP32_GROUPS": (2,)},
+        "form": {
+            **VN32_ROUTE,
+            "PV_VN32_GROUPS": (2,),
+            "PV_VN32_U_FP32_GROUPS": (2,),
+            "PV_DHT_FORMS": True,
+        },
+        "dht_form": {**VN32_ROUTE, "PV_VN32_GROUPS": (), "PV_DHT_FORMS": True},
+    }
+    pv_scan = cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]
+    pins = {**VTAPE_ROUTE_PINS, "save_state": save_state}
+    routed = []
+    for tape in ("fp32_u", "bf16_u"):
+        for kind, (_h0, _final, grad) in PV_CALLS.items():
+            launched, asks = {}, {}
+            for name, values in settings.items():
+                with monkeypatch.context() as m:
+                    if tape == "bf16_u":
+                        _prep_forward(m)
+                    for attr, value in values.items():
+                        m.setattr(cake_chain, attr, value)
+                    log.clear()
+                    asked.clear()
+                    res = _pv_call(inputs, seq_lens, heads, kind, device, 60, **pins)
+                    launched[name] = [entry[0] for entry in log]
+                    asks[name] = len(asked)
+                for out, t in res.items():
+                    assert bool(torch.isfinite(t).all()), (tape, kind, name, out)
+            default = launched["default"]
+            assert ("fwd_ho_a" in default) == (tape == "fp32_u"), (tape, default)
+            want = {**dict.fromkeys(settings, 0), "dht_form": int(grad)}
+            assert asks == want, (tape, kind, asks)
+            if tape == "fp32_u" or not grad:
+                assert launched["bf16u"] == default == launched["form"], (tape, kind)
+                continue
+            vtape = [s for s in default if s != "vn32"]
+            vtape = [cake_chain.PV_VTAPE_SCAN if s == pv_scan else s for s in vtape]
+            assert pv_scan in default and "vn32" in default, (kind, default)
+            assert launched["bf16u"] == vtape == launched["form"], (kind, launched)
+            routed.append(kind)
+    assert routed == ["dht", "h0-dht"], (arch, routed)
+
+
+# the arms of the tier test of a group of two on a BF16-u tape: the switch values (None: the package's) and the plan
+# pins of each; "vtape" and "split" walk vtape on the call's own table and form, the serial table on the tcgen05 scan
+# and a split (64, 1) plan's pass 2 on it after the stitch, "vn32" the walk that reads vn32 on the serial table
+BF16_U_ARMS = {
+    "vtape": (None, VTAPE_ROUTE_PINS),
+    "split": (None, {"scan_config": (64, 1), "segment_chunks": 6, "dhu_scan": "tc"}),
+    "vn32": (VN32_ROUTE, VTAPE_ROUTE_PINS),
+}
+
+
+@pytest.mark.parametrize("save_state", [True, False], ids=["saved", "recompute"])
+@pytest.mark.parametrize(
+    "beta_dtype", [torch.float32, torch.bfloat16], ids=["fp32beta", "bf16beta"]
+)
+def test_a_group_of_two_on_a_bf16_u_tape_naive_tier_verdict(
+    beta_dtype, save_state, device, monkeypatch, record_property
+) -> None:
+    # A value-head group of two on the prep forward's tape (u rounded to BF16), with an initial state and a final-state
+    # gradient, the state saved on the tape or rebuilt: each arm of BF16_U_ARMS launches its walk (the package's values
+    # the vtape walk and neither vn32 nor the pv_tf32 scan; VN32_ROUTE both of those) and the stitch on its split plan
+    # alone; o, the final state and every gradient (dh0 too) of each arm are judged (1007 tokens: a multi-chunk
+    # sequence and partial chunks)
+    _pv_or_skip()
+    arch = cake_backend.device_arch(cake_chain._device_index(device))
+    vtape = cake_chain.PV_VTAPE_SCAN
+    if not cake_chain._available(vtape, arch):
+        pytest.skip(f"this build has no {vtape} record on {arch}")
+    assert cake_chain.pv_dht_walk(2, False) == "vtape"
+    _prep_forward(monkeypatch)
+    seq_lens, heads = (800, 77, 130), (2, 4)
+    stages = _record_launches(monkeypatch)
+    vn32 = {"vn32", cake_chain.PV_TF32_SCANS["dhu_tc2_dvl32"]}
+
+    def forms(inputs, h0, dht, j):
+        runs = {}
+        for arm, (values, pins) in BF16_U_ARMS.items():
+            with monkeypatch.context() as m:
+                for name, value in (values or {}).items():
+                    m.setattr(cake_chain, name, value)
+                stages.clear()
+                runs[arm] = _run(inputs, seq_lens, initial_state=h0, output_final_state=True, dht=dht,
+                                 save_state=save_state, **pins)  # fmt: skip
+            walked = (vn32 | {vtape}) & set(stages)
+            assert walked == (vn32 if values else {vtape}), (arm, stages)
+            assert ("stitch" in stages) is (arm == "split"), (arm, stages)
+        return runs
+
+    _judge_forms(record_property, 409, seq_lens, heads, device, forms, beta_dtype=beta_dtype, names=STATE_OUTPUTS,
+                 states=True)  # fmt: skip
+
+
+def test_unfilled_tail_slots_keep_every_output(device, monkeypatch) -> None:
+    # TAIL_WS_ZERO off, under torch.use_deterministic_algorithms (BWD_PLAN off; a value-head group of four, the
+    # package tail): every output has the bits of the zeroed slots, the slots come from the stream's unfilled buffer
+    # and the arrival counters stay zero
+    heads, seq_lens = (2, 8), (300, 77, 640, 1)
+    inputs = _inputs(seq_lens, heads, torch.float32, device, seed=53)
+    monkeypatch.setattr(cake_chain, "BWD_PLAN", False)
+    runs = {}
+    for zero in (True, False):
+        monkeypatch.setattr(cake_chain, "TAIL_WS_ZERO", zero)
+        with _deterministic_algorithms(True):
+            runs[zero] = _run(inputs, seq_lens)
+    for out, t in runs[True].items():
+        bits = runs[False][out].contiguous().view(torch.uint8)
+        assert torch.equal(t.contiguous().view(torch.uint8), bits), out
+    key = cake_chain._stream_key(cake_chain._device_index(device))
+    assert "tail_rows" in cake_chain._POOLED.zeroed.get(key, {})
+    _assert_tail_counters_zero()

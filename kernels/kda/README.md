@@ -19,10 +19,31 @@ route, on the architectures and SM counts that `cake_jit.TOKEN_SEGMENTS` lists (
 [Kernel structure of one training step](cake_pplx/_backends/cake_kda_det_train/README.md#kernel-structure-of-one-training-step)).
 The context-parallel packages keep the occupancy rule. The token-aware rule changes the segment plan of some
 single-rank packs of 4, 8 and 16 heads, so on those packs the outputs of the deterministic single-rank package can
-differ in their bits from those of 0.2.1; within one version it gives the same bits from run to run. Since 0.2.2 the
-four packages also take 65 to 128 heads (before: 1..64, a limit the KCP entries enforced). That change alone changes no
-program, plan or record of a call of at most 64 heads: at a given version, such a call runs the same plan and programs
-with or without it. Above 64 heads the int32 offsets bound the tokens: see [docs/API.md](../../docs/API.md#kda).
+differ in their bits from those of 0.2.1; within one version it gives the same bits from run to run. Since 0.2.3 the
+token-aware rule also plans the 4-head packs of at most 4096 tokens on GB300 and VR200 (0.2.2 kept them on the
+occupancy rule), so on those packs the deterministic single-rank package can differ in its bits from 0.2.2. Since 0.2.3
+the context-parallel packages launch their KCP-owned records (`kcp_dav`, `kcp_dav_l2n`, `kcp_fwd_o`) on the trimmed
+host path of their other launches; that changes no program, plan or bit. Since 0.2.4 the single-rank packages send the
+packs of the short-pack serial band (`cake_jit.SERIAL_SHORT`) on B200, GB300 and VR200 to the serial walk instead of the
+segmented route: at most 4096 tokens with at least 16 (document, head) chains at 1 or 2 heads or at least 32 at 4 or 8
+heads, and at most 8192 tokens in at least 32 documents at 4 or 8 heads (see
+[Kernel structure of one training step](cake_pplx/_backends/cake_kda_det_train/README.md#kernel-structure-of-one-training-step)).
+On those packs the deterministic single-rank package can differ in its bits from 0.2.3. The context-parallel packages
+and `segment_rule="occupancy"` keep their plans. Every arena option serves the band's packs, and no arena of those
+packs is larger than in 0.2.3: with two or more tail passes, a lower-memory arena (`lean=True`) launches no separate
+dA program there, and each tail range's fused gradient forms that range's `dAqk` (its `davq` form). In the
+deterministic package that arena gives the default arena's bits there. Since 0.2.5 the single-rank packages also plan
+segmented multi-document packs in `cake_jit.PROP_SEG` (16 to 256 documents at 1, 2, 4 or 8 heads on B200, GB300 and
+VR200, outside `SERIAL_SHORT` and `occupancy_bands_by_arch`, where `P = max(2, S // (384 * N) + 1) < P_old` and
+`N * (P - 1) <= 80`) with the proportional block table (`proportional = 1`, `NSEG = N * P`), shrinking the workspace
+arena without growing the saved set. Batched arenas (`batch_tokens=...`) serve those packs with the default arena's bits
+by packing each document group's proportional block table on the host from the whole pack's segment counts, while
+few-chain proportional rows (`N * H <= 4`) keep refusing batching. On `PROP_SEG` packs the deterministic single-rank
+package can differ in its bits from 0.2.4; within one version it is bitwise identical from run to run. The
+context-parallel packages and `segment_rule="occupancy"` keep their plans. Since 0.2.2 the four packages also take 65 to
+128 heads (before: 1..64, a limit the KCP entries enforced). That change alone changes no program, plan or record of a
+call of at most 64 heads: at a given version, such a call runs the same plan and programs with or without it. Above 64
+heads the int32 offsets bound the tokens: see [docs/API.md](../../docs/API.md#kda).
 
 The tests judge every floating output of the four packages by its error against an FP64 reference over 32 random
 draws (`tests/cake_naive.py`). Two references run on the same inputs: a naive BF16 PyTorch implementation, and

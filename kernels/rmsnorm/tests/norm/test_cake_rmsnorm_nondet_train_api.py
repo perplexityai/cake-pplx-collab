@@ -942,7 +942,7 @@ def _no_workspace_bytes(
     ``public`` the :func:`cake_rmsnorm_nondet_train_backward_workspace_bytes`
     of its token count (the size that serves every window up to it)."""
     hidden, residual, token, tokens = window
-    _names, record, layout = backend._backward_plan(
+    _names, record, layout, _graph = backend._backward_plan(
         backend._device_index(_device()),
         arch,
         hidden,
@@ -1028,7 +1028,9 @@ def test_the_backward_given_no_workspace_allocates_only_its_rows(
     a deterministic pair's partial rows: exactly the ``total_bytes`` of its own
     call's layout (768 bytes more for H = 128, placed like the package's
     workspace); nothing in a single-kernel window.  The windows are those of
-    :func:`_no_workspace_windows` (H = 128 and another width).  ``dx`` is
+    :func:`_no_workspace_windows` (H = 128 and another width).  A pair at the
+    default placement takes its bytes from ``_pair_storage``, every other
+    buffer from ``_uninitialized``; both are recorded.  ``dx`` is
     bitwise the ``dx`` of the same call on a zeroed buffer of the public size,
     and so is a pair's fixed-order ``dw``."""
     arch = loader.device_arch(_device().index or 0)
@@ -1037,12 +1039,18 @@ def test_the_backward_given_no_workspace_allocates_only_its_rows(
         pytest.skip(f"no H 128 single-kernel or pair backward window on {arch}")
     sizes: list[int] = []
     uninitialized = backend._uninitialized
+    pair_storage = backend._pair_storage
 
     def recording(nbytes: int, device: torch.device) -> torch.Tensor:
         sizes.append(nbytes)
         return uninitialized(nbytes, device)
 
+    def recording_pair(nbytes: int, device: torch.device) -> torch.UntypedStorage:
+        sizes.append(nbytes)
+        return pair_storage(nbytes, device)
+
     monkeypatch.setattr(backend, "_uninitialized", recording)
+    monkeypatch.setattr(backend, "_pair_storage", recording_pair)
     generator = torch.Generator(device=_device()).manual_seed(SEED + 59)
     for kind, window, _smaller in found:
         hidden, residual, token, tokens = window

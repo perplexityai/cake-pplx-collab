@@ -95,26 +95,26 @@ kernel_cake_mhc_train_fwd_coef__st16_lp2_as_el_qd(float* __restrict__ spart, flo
     float sc = ((lane_0 < 4) ? sc0 : ((lane_0 < 8) ? sc1 : sc2));
     float bs = base[n64];
     int kq = ((lane_0 < p_k) ? lane_0 : 0);
-    int tokr[2];
+    alignas(8) int tokr[2];
     long long tcr[2];
-    float s_acc[2];
+    alignas(8) float s_acc[2];
     int tid_2 = (int)tid;
     int n_groups = (T + 7) / 8;
     int nf4 = 48 * p_k;
     int nq4 = 2 * p_k;
-    int tin[2];
+    alignas(8) int tin[2];
     #pragma unroll
     for (int j = 0; j < 2; j++) {
         tin[j] = 2 * warp_1 + j;
     }
-    float vbuf[24];
-    float qv4[4];
-    float qvl[2];
+    alignas(8) float vbuf[24];
+    alignas(8) float qv4[4];
+    alignas(8) float qvl[2];
     int g0 = (int)bid;
-    float qdn[2];
-    float qdc[2];
-    float rpre[2];
-    int it[1];
+    alignas(8) float qdn[2];
+    alignas(8) float qdc[2];
+    alignas(8) float rpre[2];
+    alignas(8) int it[1];
     it[0] = 0;
     int g_stop = g0 + 1;
     #pragma unroll 1
@@ -257,9 +257,9 @@ kernel_cake_mhc_train_fwd_coef__st16_lp2_as_el_qd(float* __restrict__ spart, flo
                 rpre[j_6] = _rcp_7;
             }
         }
-        float rr[2];
-        float zz[2];
-        float cc[2];
+        alignas(8) float rr[2];
+        alignas(8) float zz[2];
+        alignas(8) float cc[2];
         float pc_z0;
         asm("mul.rn.f32 %0, %1, %2;" : "=f"(pc_z0) : "f"(rpre[0]), "f"(s_acc[0]));
         float pc_a0;

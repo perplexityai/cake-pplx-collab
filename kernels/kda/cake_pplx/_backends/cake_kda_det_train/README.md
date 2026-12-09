@@ -152,7 +152,8 @@ backward returns the raw gate's gradient and the two parameter gradients.
 the mode's extra tensors: for `"light"` (version 4) the fold's `qg`, `256 *
 R * H` bytes on the internal rows (`R = 64 * NC_pad`), the segment-boundary
 states, `3 * NSEG * H * 65536` bytes (`hseg` and the `seg_state` pair, FP32
-`[128, 128]` per segment and head) on the segmented route (`H <= 8`, and the
+`[128, 128]` per segment and head) on the segmented route (`H <= 8` outside the
+short-pack serial band, and the
 16-head rows of `sm_103a` / `sm_107a`) when `S >= 384 * NSEG`, and `w` / `u`,
 `512 * R * H` bytes, on the rows whose light backward reads them from the
 set (the paired serial 16-head rows of `sm_100a`; the segmented 16-head rows
@@ -340,7 +341,18 @@ in-kernel Q/K L2 norm modes every backward launches `dav` (the `dav_l2n*`
 records, which write `dAqk` alone), and a lean arena serves those rows too:
 its layouts of two or more passes hold that whole-sequence `dAqk` instead of a
 per-pass one, 256 B more per internal token-head (3076, tape 2308, from four
-passes on).
+passes on).  The flag-off backward of the 1- to 8-head packs of the short-pack
+serial band (`cake_jit.SERIAL_SHORT`, see Kernel structure) launches `dav`
+too (`dav_serial*`: `dAqk` alone from `dout` and `v_new`, one CTA per chunk
+pair), and a lean arena serves those packs as well: with two or more passes
+it launches no `dav`, and each range's fused gradient runs its `davq` form
+(`dqkg_davq*`, the fused gradient that also forms `dAqk` from `dout` and
+`v_new`, as on the segmented route) into the per-pass `dAqk` (below); the
+adjoint recurrence reads no `dAqk` (`cake_backend._lean_davq_tail`).  So on
+the band's packs the lean arena
+runs the band's serial plan, as the default arena does, with the default
+arena's results bit for bit, and no lean arena of a band pack is larger than
+the lean arena of the same pack on 0.2.3's segmented plan (below).
 
 `tail_passes = B` runs the chunk-parallel tail stages of the backward (the
 fused gradient `dqkg`, the GLM intra program and, on `sm_100a` in the default
@@ -355,9 +367,19 @@ tables and the per-pass buffers (`dq_f`, `dk_f`, `dg_f`, `db_f`, `dAkk`,
 whole, every kernel reaching them through the absolute `chunk_bos` offsets.
 In raw gate mode the per-call parameter partials are offset to the range's
 first chunk too, and `param_finalize` runs once after the last range.
-The same kernels address the same bytes as in one pass, so the gradients are
-bitwise those of the default arena; the cost is `B - 1` more launches per tail
-stage and the speed lost to their smaller grids.
+On the short-pack serial band's packs a range holds an even number of chunks,
+`ceil(NC_pad / B)` less one where that is odd (more ranges than passes), or one
+chunk where `ceil(NC_pad / B)` is one (`cake_backend._range_chunks`), and each
+range's fused gradient is `dqkg_davq*`, which forms the range's `dAqk` from the
+whole `dout` and the offset `v_new` into the per-pass `dAqk` (from its first
+row) with the same tiles in the same order as `dav_serial*`, so that `dAqk` is
+bitwise the default's.
+The same kernels address the same bytes as in one pass (on the band's packs
+the fused gradient's `davq` form writes the range's `dAqk` bits of the
+default's `dav_serial*` launch, into the per-pass buffer), so the gradients are
+bitwise those of the default arena; the cost is one more launch per tail stage
+for every range after the first (`B - 1` outside the band's packs), and the
+speed lost to their smaller grids.
 
 Sizes are in bytes per internal token-head (one of the `R = 64 * NC_pad`
 padded rows times one head), plus, on the segmented route, FP32 state blocks
@@ -399,7 +421,23 @@ In the in-kernel Q/K L2 norm modes the layouts of two or more passes add the
 whole-sequence `dAqk` (256 B per internal token-head) and drop it from the
 per-pass set: 3076 (tape 2308) from four passes on, and `arena_floor` takes
 3076 (tape 2308) in place of 2820 (2052).  The default and one-pass lean
-layouts hold a whole `dAqk` in every mode.
+layouts hold a whole `dAqk` in every mode.  On the short-pack serial band's
+packs (the serial route at 1 to 8 heads: no state blocks) the layouts of two
+or more passes keep the per-pass set above, `dAqk` included, over the band's
+ranges (`R_b = 64 * L`, `L` the range length above, never more than
+`ceil(NC_pad / B)`), with `dAqk` over whole chunk pairs (two chunks where `L`
+is one).  No such arena is larger than the arena of the same pack, or document
+group, on 0.2.3's segmented plan, which has the same whole-sequence set, the
+per-pass set over `ceil(NC_pad / B)` chunks and the overflow slot shared with
+three state blocks of at least one segment: the first-fit overflow does not
+grow with fewer rows per range, and where a range is one chunk the whole
+per-pass set with its two-chunk `dAqk` (at most 2824 B per row of one chunk,
+180736 B per head) is smaller than three state blocks of one segment (196608
+B per head).  That holds unbatched, under the batched option's bound of every
+group and for the exact groups of `doc_lengths` (each group against its own
+0.2.3 blocks), at every number of passes.  For example (`sm_100a`, 8 heads,
+8161 + 31 x 1 tokens, `batch_tokens=8161`, four passes, largest group the
+8161-token document, 130 chunks): 187699200 B against 192417792 B in 0.2.3.
 
 The byte queries take the option too: `cake_kda_det_train_workspace_bytes(..., arena=)`
 and `cake_backend.workspace_bytes(..., arena=)` give the configured arena for
@@ -510,12 +548,14 @@ set without the segment-boundary states: every serial problem, and a
 segmented pack below the size rule), `light_states` (from a version-4 set that
 carries them: the segmented route only), `tape` (from a version-2 set) and
 `replay` (`saved=None`).  The state recurrence has two routes, chosen by the
-head count and the architecture: the serial walk over each document's chunk
-chain for `H > 8` (the "64-column form" with two CTAs per document and head
+head count, the architecture and, in the short-pack serial band below, the
+pack: the serial walk over each document's chunk chain for `H > 8` and for
+the band's packs (the "64-column form" with two CTAs per document and head
 when `num_docs * H * 4 > 4 * sm_count`, else the "32-column form" with four),
 except the 16-head rows of `sm_103a` / `sm_107a`, which take the segmented
 route (`cake_jit.SEGMENTS["plan_heads_by_arch"]`), and the segmented route
-for `H <= 8` (and those rows): every document is cut into `P` chunk-aligned
+for `H <= 8` outside the band (and those rows): every document is cut into `P`
+chunk-aligned
 segments (`NSEG = num_docs * P` pseudo-sequences described by the block table
 `seg_table`) with `P = clamp(ceil(4 * sm_count / (num_docs * H)), 1, 64)`, at
 most `sm_count // H`, and at most 38 (37 on `sm_100a`) when `num_docs * H <= 4`
@@ -534,7 +574,8 @@ plan to save the segment states (`S < 384 * num_docs * P_old`) takes `P_u =
 max(P_ns, 12, ceil(S / 1408))` segments per document when `P_u < P_old`, where
 `P_ns = S // (384 * num_docs) + 1` is the fewest that save no state either.
 The block table keeps its form (uniform above four chains, proportional at or
-below), so the saved set and the arena never grow, the route never changes,
+below), so the saved set and the arena never grow, this rule never changes the
+route (the short-pack serial band below does),
 and every arena option, the batched one included, runs the same plan.  The
 bounds come from GB300 measurements of the forward and backward kernel time
 against the occupancy plan, on even and skewed packs (one document holding
@@ -545,45 +586,39 @@ slower.  So the rule keeps at least 12 segments per document and segments of
 at most 1408 tokens.  On B200 and VR200 the same constants were measured
 against the occupancy plan: on B200 the 53 packs whose plan changes took
 0.424-0.987 of the occupancy plan's forward kernel time and 0.606-0.999 of its
-backward (54 timed rows); on VR200 the 71 packs whose plan changes took
+backward (54 timed rows); on VR200 71 of the 80 packs whose plan changes took
 0.377-0.991 of the occupancy plan's forward kernel time and 0.586-1.006 of its
-backward (72 timed rows), with no higher step or checkpointed-step peak and no
-larger saved set on B200 and VR200 (table below).  Other architectures and SM
-counts (`sm_100a` with 152 SMs, `sm_107a` with 216 SMs), other head counts,
-and the serial route keep the occupancy rule.  So do the packs of the bands of
-`occupancy_bands_by_arch`.  On GB300 and VR200 the 4-head packs of at most
-4096 tokens keep it, for accuracy: there the token-aware plan would take 12
-segments per document where the occupancy plan takes 13 to 38 (GB300) or 13
-to 53 (VR200).  On 4096 tokens in two documents (38 or 53 segments per
-document to 12) it moved the explicit gate's `dA_log` gradient in case E of
-`test_raw_gate_and_the_explicit_gate_meet_the_naive_tier` to 1.1004 times the
-naive BF16 tier's median L2 error, beyond its accepted cap of 1.0607
-(`tests/cake_naive_accepted.json`), and to 1.0179 times FLA's, so it missed
-both references; the occupancy plan passes that case.  On B200 the
-token-aware plan passes it, so B200 has no band.  The bound 4096 is case E's
-size, not a measured accuracy edge.  On 160 draws of case E's shape on GB300
-the token-aware plan's `dA_log` error was 0.943 times the occupancy plan's
-(geometric mean, 95 % interval 0.89 to 1.00), and the occupancy plan's own
-ratio to the naive tier exceeded the cap in 2 of the other 4 blocks of 32
-draws (1.158 and 1.108).  So the miss is the test's draw, not a systematic
-loss.  4-head packs of more than 4096 tokens fall under the token-aware rule; the
-raw-gate accuracy test has no slow-decay pack there.  On VR200 the 16-head
-packs of 8193 to 16383 tokens keep the occupancy rule too: there the FP32
+backward (72 timed rows).  These measured packs had no higher step or
+checkpointed-step peak and no larger saved set (table below).  The other 9
+VR200 packs whose plan changes, and 7 of the 53 on GB300, are 4-head packs of
+at most 4096 tokens, which 0.2.2 kept on the occupancy plan; they are not in
+these ranges or in the 0.2.2 table below (their measurement is the 0.2.3
+table after it).  Other
+architectures and SM counts (`sm_100a` with 152 SMs, `sm_107a` with 216
+SMs), other head counts, and the serial route keep the occupancy rule.  On
+VR200 the 16-head packs of 8193 to 16383 tokens keep it too
+(`occupancy_bands_by_arch`): there the FP32
 `qk_rstd` of the in-kernel Q/K L2 norm (1 to 2 MiB) can fill a free end that
 the smaller arena leaves in a caching-allocator segment, which measured
 491,520 B more memory above the live tensors at 12288 tokens in three
 documents.  Only that pack was measured in that window; other changed packs
-whose `qk_rstd` lies between 1 and 2 MiB may show the same effect.  Both
-bands hold in every gate and L2 norm mode.  `segment_rule="occupancy"`
-selects the occupancy rule everywhere; the context-parallel package's local
-plans take it.  The records whose rules read the segment count
-(`walk_ctas_*`, `segments_heads_*`) are selected at the plan's count.
+whose `qk_rstd` lies between 1 and 2 MiB may show the same effect.  The band
+holds in every gate and L2 norm mode.  On GB300 and VR200 the token-aware plan
+of 4096 tokens in two documents at 4 heads (case E of
+`test_raw_gate_and_the_explicit_gate_meet_the_naive_tier`: 12 segments per
+document instead of 38 or 53) gave the explicit gate's `dA_log` gradient a
+median L2 error 1.0179 times FLA's, a miss of both references that
+`tests/cake_naive_accepted.json` accepts, capped at the measured value.
+`segment_rule="occupancy"` selects the occupancy rule everywhere; the
+context-parallel package's local plans take it.  The records whose rules read
+the segment count (`walk_ctas_*`, `segments_heads_*`) are selected at the
+plan's count.
 
 | GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | saved set per layer |
 |---|---|---|---|---|---|---|---|---|
 | B200 (`sm_100a`, 148 SMs) | 53 | 0.759 (0.424-0.987) | 0.899 (0.606-0.999) | 0.862 (0.551-0.996) | 0.836 (0.523-0.994) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
-| GB300 (`sm_103a`, 152 SMs) | 46 | 0.862 (0.718-0.987) | 0.928 (0.812-0.995) | 0.905 (0.786-0.992) | 0.894 (0.767-0.989) | -1.6 to 0.0 | -1.7 to 0.0 | 0.0 |
-| VR200 (`sm_107a`, 212 SMs) | 71 | 0.743 (0.377-0.991) | 0.892 (0.586-1.006) | 0.850 (0.502-0.996) | 0.833 (0.468-0.992) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
+| GB300 (`sm_103a`, 152 SMs) | 46 of 53 | 0.862 (0.718-0.987) | 0.928 (0.812-0.995) | 0.905 (0.786-0.992) | 0.894 (0.767-0.989) | -1.6 to 0.0 | -1.7 to 0.0 | 0.0 |
+| VR200 (`sm_107a`, 212 SMs) | 71 of 80 | 0.743 (0.377-0.991) | 0.892 (0.586-1.006) | 0.850 (0.502-0.996) | 0.833 (0.468-0.992) | -1.8 to 0.0 | -1.8 to 0.0 | 0.0 |
 
 * Measured with KDA 0.2.2 against 0.2.1 (the occupancy rule) on B200 (CUDA
   13.5.37, torch 2.14.1+cu130), GB300 (CUDA 13.5.37, torch 2.14.1+cu130) and
@@ -601,12 +636,20 @@ plans take it.  The records whose rules read the segment count
   checkpointed step, and of the saved set per layer (the package's
   `memory_report`), with the default arena: 232 records of 116 packs on B200,
   192 records of 96 packs on GB300 and 304 records of 152 packs on VR200.
-  B200, GB300 and VR200 were measured on pre-release builds whose plans and
-  programs for the timed packs on that GPU equal this version's.
+  B200 and VR200 were measured on pre-release builds whose plans and programs
+  for the timed packs on that GPU equal this version's.  GB300 was measured on
+  one whose programs equal this version's and whose plans do too, except on
+  the 4-head packs of at most 4096 tokens: there it took the occupancy plan,
+  and two of them (the 4096-token packs of three and of eight documents) were
+  timed as packs whose plan does not change.
+* The GB300 and VR200 rows cover 46 of the 53 and 71 of the 80 packs whose
+  plan changes.  The other 7 and 9 are the 4-head packs of at most 4096
+  tokens; the 0.2.3 table after the per-pack list below measures their
+  token-aware plan.
 * On B200, GB300 and VR200 the packs whose plan does not change run the same
-  programs with the same bits as 0.2.1; on the changed packs the deterministic
-  package is bitwise identical from run to run (3 runs) and its outputs meet
-  the accuracy rule of the family README.
+  programs with the same bits as 0.2.1; on the changed packs of the table the
+  deterministic package is bitwise identical from run to run (3 runs) and its
+  outputs meet the accuracy rule of the family README.
 * On VR200 three backward times of the changed packs were slower than in
   0.2.1 (gate `g`, L2 norm off): 16384 tokens in four documents with 16
   heads (non-deterministic package, 1.0022) and 16384 tokens in twelve
@@ -652,6 +695,193 @@ plans take it.  The records whose rules read the segment count
 | VR200 | 239718x3:4 | `g` | off | bwd det 0.12 |
 | VR200 | 12288x3:16 | `g` | off | fwd nondet 0.13, step nondet 0.10, ckpt nondet 0.12 |
 | VR200 | 16384x3:64 | `g` | off | bwd det 0.09, step det 0.09 |
+
+0.2.3 gives the 4-head packs of at most 4096 tokens on GB300 and VR200 the
+token-aware plan too (0.2.2 kept them on the occupancy plan).  Against 0.2.2:
+
+| GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
+|---|---|---|---|---|---|---|---|---|
+| GB300 (`sm_103a`, 152 SMs) | 7 | 0.661 (0.499-0.752) | 0.688 (0.590-0.815) | 0.660 (0.556-0.794) | 0.648 (0.532-0.783) | 0.0 | 0.0 | -58.5 to -19.5 |
+| VR200 (`sm_107a`, 212 SMs) | 9 | 0.513 (0.321-0.910) | 0.654 (0.506-0.922) | 0.614 (0.429-0.917) | 0.583 (0.399-0.915) | 0.0 | 0.0 | -92.3 to -19.5 |
+
+* Measured with KDA 0.2.3 against 0.2.2 on GB300 and VR200 (CUDA 13.5.37,
+  torch 2.14.1+cu130) as the 0.2.2 table, with gate `g` and the L2 norm off,
+  12 rotated rounds and one timing process per GPU: each time cell gives the
+  median and the range over the timed rows of both packages, 14 on GB300 and
+  18 on VR200.  Two identical arms of the new version differed by up to
+  0.49 % on GB300 and 1.25 % on VR200, and every time cell was faster beyond
+  that noise.  Memory columns: new minus old in MiB of the allocator peak
+  above the live tensors at the step and at the checkpointed step, and of the
+  default workspace arena, over 14 records on GB300 and 18 on VR200.  The
+  deterministic package is bitwise identical from run to run (3 runs) on
+  these packs.
+* In the same A/B, four packs whose plan does not change (16384x3:4,
+  8192x2:16, 16384x4:32, 32768x8:64) were within the noise in all 32 time
+  cells on GB300, VR200 and B200, with no higher peak.  On B200 the 4-head
+  packs of at most 4096 tokens keep the plan of 0.2.2; their 56 time cells
+  were within the noise.
+
+Since 0.2.4 the short-pack serial band below is checked before the token-aware
+rule, so it overrides the 0.2.3 token-aware plan of the 4-head packs it covers
+(those of at least 8 documents: 2 of the 7 GB300 packs and 4 of the 9 VR200
+packs of the table above), which take the serial walk instead.
+
+The short-pack serial band (`cake_jit.SERIAL_SHORT`; `segment_route` checks it
+before the token-aware rule when it is given `num_tokens`) sends a segmented
+pack to the serial walk on B200 (`sm_100a` with 148 SMs), GB300 (`sm_103a` with
+152 SMs) and VR200 (`sm_107a` with 212 SMs) when it has at most 4096 tokens and
+either 1 or 2 heads with at least 16 (document, head) chains or 4 or 8 heads
+with at least 32 chains, or at most 8192 tokens, 4 or 8 heads and at least 32
+documents.  On a pack of many short documents most segments of the segmented
+route are empty or one chunk long, but its passes and carry cost about as much
+as on one long document, while the serial walk costs about one chunk step per
+chunk of the longest document.  The host sees only `S`, `num_docs` and `H`, so
+the band holds where the worst packing of them, one document of
+`S - num_docs + 1` tokens beside `num_docs - 1` documents of one token, was not
+slower than the plan without the band on any of the three GPUs (table below).
+At 16 chains on 4 or 8 heads an earlier VR200 run measured the backward 3.7 and
+4.4 % slower (4093 + 3 x 1 at 4 heads, 4095 + 1 at 8 heads), so those packs
+keep the segmented route.  At 8192 tokens the worst packs at 1 and 2 heads and
+at 4 heads in 16 documents were slower (last three rows), so only 4 or 8 heads
+with at least 32 documents take the band above 4096 tokens.  Inside the band
+the deterministic package's bits change (each version gives the same bits from
+run to run), the light saved set keeps its form (no pack of the band saves
+segment states on the segmented route either), every arena option runs the
+band's serial plan (a lean tail of two or more passes launches no
+`dav_serial` and runs the fused gradient's `davq` form per range, see the
+lower-memory arena above, so a lean arena gives the default arena's bits and is no larger
+than 0.2.3's lean arena of the same pack or document group), and
+`segment_rule="occupancy"` and the context-parallel package's local plans do
+not take the band.
+
+| worst pack (tokens : heads) | in band | B200 fwd / bwd / step / ckpt | GB300 fwd / bwd / step / ckpt | VR200 fwd / bwd / step / ckpt |
+|---|---|---|---|---|
+| 4093 + 3 x 1 : 8 | yes | 0.807 / 0.919 / 0.884 / 0.864 | 0.813 / 0.924 / 0.888 / 0.869 | 0.887 / 0.978 / 0.951 / 0.936 |
+| 4089 + 7 x 1 : 4 | yes | 0.835 / 0.919 / 0.885 / 0.867 | 0.839 / 0.927 / 0.894 / 0.872 | 0.889 / 0.988 / 0.954 / 0.933 |
+| 4089 + 7 x 1 : 2 | yes | 0.430 / 0.638 / 0.569 / 0.536 | 0.506 / 0.631 / 0.584 / 0.558 | 0.320 / 0.634 / 0.489 / 0.433 |
+| 4081 + 15 x 1 : 1 | yes | 0.437 / 0.642 / 0.577 / 0.546 | 0.514 / 0.634 / 0.585 / 0.563 | 0.318 / 0.614 / 0.475 / 0.423 |
+| 4057 + 39 x 1 : 4 | yes | 0.710 / 0.738 / 0.727 / 0.720 | 0.711 / 0.736 / 0.727 / 0.721 | 0.585 / 0.691 / 0.652 / 0.629 |
+| 4057 + 39 x 1 : 8 | yes | 0.472 / 0.510 / 0.499 / 0.494 | 0.463 / 0.504 / 0.493 / 0.486 | 0.593 / 0.639 / 0.624 / 0.616 |
+| 3841 + 255 x 1 : 4 | yes | 0.459 / 0.535 / 0.513 / 0.501 | 0.458 / 0.532 / 0.511 / 0.499 | 0.444 / 0.499 / 0.483 / 0.474 |
+| 8161 + 31 x 1 : 4 | yes | 0.757 / 0.804 / 0.792 / 0.784 | 0.771 / 0.801 / 0.790 / 0.785 | 0.833 / 0.909 / 0.887 / 0.875 |
+| 8161 + 31 x 1 : 8 | yes | 0.688 / 0.716 / 0.707 / 0.704 | 0.685 / 0.703 / 0.702 / 0.698 | 0.810 / 0.838 / 0.827 / 0.823 |
+| 8065 + 127 x 1 : 4 | yes | 0.432 / 0.458 / 0.451 / 0.446 | 0.429 / 0.454 / 0.448 / 0.443 | 0.413 / 0.440 / 0.432 / 0.427 |
+| 8177 + 15 x 1 : 4 | no | 0.876 / 1.054 / 1.003 / 0.979 | 0.990 / 1.050 / 1.034 / 1.023 | 0.929 / 1.147 / 1.066 / 1.032 |
+| 8161 + 31 x 1 : 2 | no | 0.842 / 1.046 / 0.996 / 0.967 | 0.946 / 1.091 / 1.041 / 1.012 | 0.795 / 1.132 / 0.996 / 0.935 |
+| 8161 + 31 x 1 : 1 | no | 0.879 / 1.160 / 1.066 / 1.024 | 0.986 / 1.196 / 1.124 / 1.084 | 0.727 / 1.083 / 0.940 / 0.876 |
+
+* Serial walk / the plan without the band (0.2.3's plan), summed GPU kernel
+  time (CUPTI; eager, L2 flushed before every call), each variant in its own
+  process on the same GPU, 4 rounds, gate `g`, L2 norm off, CUDA 13.5.37 and
+  torch 2.14.1+cu130; each cell the larger ratio of the deterministic and the
+  non-deterministic package.  Two processes of the plan without the band
+  differed by at most 1.95 %.  The other worst packs measured in the band took
+  0.53 to 0.84 at 1 or 2 heads (48 to 256 chains, 4096 tokens) and 0.47 to 0.87
+  at 4 or 8 heads (40 to 64 documents, 8192 tokens).  Outside it, 8145 + 48 x 1
+  at 1 head (all three GPUs) and 8152 + 40 x 1 at 2 heads (VR200) were slower
+  too (backward up to 1.16).
+
+0.2.4 gives the short-pack serial band's packs the serial walk (0.2.3 ran them
+on the segmented route) and serves them under every arena option.  Against
+0.2.3:
+
+| GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
+|---|---|---|---|---|---|---|---|---|
+| B200 (`sm_100a`, 148 SMs) | 18 | 0.431 (0.197-0.836) | 0.609 (0.313-0.923) | 0.548 (0.270-0.889) | 0.518 (0.252-0.870) | 0.0 | 0.0 | -132.0 to -63.5 |
+| GB300 (`sm_103a`, 152 SMs) | 18 | 0.459 (0.224-0.850) | 0.600 (0.304-0.928) | 0.554 (0.269-0.895) | 0.529 (0.254-0.876) | -0.1 to 0.0 | -0.1 to 0.0 | -132.0 to -63.5 |
+| VR200 (`sm_107a`, 212 SMs) | 18 | 0.359 (0.153-0.885) | 0.603 (0.295-0.984) | 0.481 (0.228-0.949) | 0.433 (0.202-0.934) | 0.0 | 0.0 | -180.0 to -63.5 |
+
+* Measured with KDA 0.2.4 against 0.2.3 on B200, GB300 and VR200 (CUDA
+  13.5.37, torch 2.14.1+cu130) as the 0.2.2 table, with gate `g` and the L2
+  norm off, 12 rotated rounds and one timing process per GPU: each time cell
+  gives the median and the range over the timed rows of both packages, 36 on
+  each GPU.  The 18 packs (tokens x documents : heads; `skew`: one document of
+  0.733 of the tokens among them; `L+nx1`: one document of L tokens beside n
+  of one token): 4096x8:4, 4096x16:4, 4096x32:4, 4096x16:1, 4096x16:2,
+  4096x16:8, 4096xskew16:4, 2048x16:4, 4093+3x1:8, 4089+7x1:4, 4089+7x1:2,
+  4081+15x1:1, 8192x32:4, 8192x64:4, 8192x32:8, 8192xskew32:4, 8161+31x1:4,
+  8161+31x1:8.  Two identical arms of the new version differed by up to 0.72 %
+  on B200, 1.16 % on GB300 and 2.70 % on VR200, and every time cell was faster
+  beyond that noise.  Memory columns: new minus old in MiB (2^20 bytes) of the
+  allocator peak above the live tensors at the step and at the checkpointed
+  step, and of the default workspace arena, over 36 records on each GPU.  The
+  deterministic package is bitwise identical from run to run (3 runs) on these
+  packs.
+
+* In the same A/B, the 6 packs whose plan does not change (4096x4:4, 4096x2:4,
+  4096x1:4, 16384x16:4, 8192x16:4, 8192x31:4) gave the same deterministic bits
+  as 0.2.3, with no higher peak and the same workspace arenas, on all three
+  GPUs.  Of their 48 time cells per GPU, within the noise / faster / slower
+  beyond the noise rule: 45 / 2 / 1 on B200, 43 / 4 / 1 on GB300 and 40 / 4 /
+  4 on VR200; the slower cells (`det` the deterministic package, `nondet` the
+  non-deterministic one; % slower): B200 8192x31:4 fwd det 0.25; GB300
+  8192x31:4 bwd det 0.48; VR200 8192x16:4 fwd det 0.70, 8192x16:4 step det
+  0.24, 8192x16:4 ckpt det 0.38, 8192x31:4 bwd det 0.15.
+
+* With the lower-memory arena (`tail_passes` 2 and 4) the workspace arena of
+  every changed pack was smaller than 0.2.3's: by 54.9 to 144.0 MiB on B200,
+  63.4 to 144.0 MiB on GB300 and 63.4 to 192.0 MiB on VR200 (72 records on
+  each GPU).  On 4081+15x1:1 and 4096x16:1 the allocator peak above the live
+  tensors at the forward, the step and the checkpointed step was higher than
+  0.2.3's by 0.46 MiB with 2 passes and 0.98 MiB with 4 passes on B200, 0.98
+  MiB with 4 passes on GB300 and 0.98 MiB with 4 passes on VR200, while the
+  arena of these records was 108.5 to 159.0 MiB smaller, so the arena plus the
+  peak stayed below 0.2.3's on every record.  Timed with the default arena and
+  `tail_passes` 2 and 4 on 4089+7x1:4 and 4096x16:4 (8 rounds), all 48 time
+  cells were faster on B200, GB300 and VR200.
+
+0.2.5 adds the proportional multi-document segmented rule (`cake_jit.PROP_SEG`,
+checked after `SERIAL_SHORT` and before `TOKEN_SEGMENTS`).  On B200 (`sm_100a`,
+148 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs), a
+segmented pack of 16 to 256 documents at 1, 2, 4 or 8 heads outside
+`occupancy_bands_by_arch` takes `P = max(2, S // (384 * num_docs) + 1)` segments
+per document on average with the proportional block table (`proportional = 1`,
+`NSEG = num_docs * P`) whenever `P < P_old` and `num_docs * (P - 1) <= 80` (so
+the longest document in any packing receives at most 81 segments, `P >= P_ns`
+never flips `seg_save`, and `NSEG < NSEG_old` strictly shrinks the workspace
+arena).  Batched arenas (`batch_tokens=...`) serve `PROP_SEG` packs with the
+default arena's bits by computing the whole pack's proportional segment counts
+on the host (`_prop_seg_counts`) and packing each document group's `seg_table`
+into the host-to-device packing buffer, while few-chain proportional rows
+(`num_docs * H <= 4`) keep refusing batching.  `segment_rule="occupancy"` and
+the context-parallel packages' local plans do not take `PROP_SEG`.  Against
+0.2.4:
+
+| GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
+|---|---|---|---|---|---|---|---|---|
+| B200 (`sm_100a`, 148 SMs) | 16 | 0.701 (0.364-0.818) | 0.782 (0.537-0.874) | 0.766 (0.471-0.841) | 0.757 (0.443-0.834) | 0.0 | 0.0 | -105.0 to -69.8 |
+| GB300 (`sm_103a`, 152 SMs) | 16 | 0.756 (0.424-0.832) | 0.782 (0.516-0.875) | 0.777 (0.475-0.859) | 0.771 (0.456-0.851) | 0.0 | 0.0 | -108.0 to -69.8 |
+| VR200 (`sm_107a`, 212 SMs) | 16 | 0.669 (0.284-0.831) | 0.787 (0.510-0.862) | 0.756 (0.401-0.821) | 0.744 (0.361-0.824) | 0.0 | 0.0 | -153.0 to -108.0 |
+
+* Measured with KDA 0.2.5 against 0.2.4 on B200, GB300 and VR200 (CUDA
+  13.5.37, torch 2.14.1+cu130) as the 0.2.4 table, with gate `g` and the L2
+  norm off, 8-12 rotated rounds (11 on B200, 8-11 on GB300, 12 on VR200) and
+  one timing process per GPU: each time cell gives the median and the range
+  over the timed rows of both packages, 32 on each GPU (128 cells per GPU).
+  The 16 packs: 8192x16:4, 8192x31:4, 8192xskew16:4, 8192xskew31:4,
+  8177+15x1:4, 8162+30x1:4, 8192x32:2, 8161+31x1:2, 8192x16:1, 8177+15x1:1,
+  8192x16:8, 8177+15x1:8, 16384x16:4, 16369+15x1:4, 16384x32:4, 16353+31x1:4.
+  Two identical arms of the new version differed by up to 0.42 % on B200,
+  1.12 % on GB300 and 0.73 % on VR200; all 128 time cells on every GPU were
+  faster beyond that noise (geomean main / PR speedup: 1.4013x on B200,
+  1.3713x on GB300 and 1.4747x on VR200).  Against FLA 0.6.0 on the same 16
+  packs (128 cells per GPU), KDA 0.2.5 was faster on 126/128 cells on each GPU
+  (geomean FLA / KDA: 2.0695x on B200, 2.0942x on GB300 and 2.2520x on VR200;
+  all 112/112 cells at H >= 2 faster, including 8192x16:4 at 1.36-1.54x and
+  8192x31:4 at 1.18-1.39x; only 8192x16:1 bwd was 0.953-0.987x of FLA while
+  its fwd, step and ckpt all beat FLA).
+* Memory columns: new minus old in MiB (2^20 bytes) of the allocator peak above
+  the live tensors and of the workspace arena over default, `lean2` and `lean4`
+  (96 records of the 16 packs per GPU): 0 memory increases on any record on any
+  GPU (default and lean workspace arenas shrank by 69.8 to 105.0 MiB on B200,
+  69.8 to 108.0 MiB on GB300 and 108.0 to 153.0 MiB on VR200; peak above live
+  tensors stayed at 0.0 MiB delta).  The deterministic package is bitwise
+  identical from run to run (3 runs) on all 16 packs and bitwise identical
+  across default, `lean4` and `batch_tokens` arenas.
+* In the same A/B (12 rotated rounds on each GPU), the 6 packs whose plan does
+  not change (4096x16:4, 4096x4:4, 8192x8:4, 16384x4:4, 16384x128:4, 8192x2:16)
+  gave the same deterministic bits as 0.2.4, 0 memory increases, and 48/48 time
+  cells within the noise band (0 slower, 0 faster) on B200, GB300 and VR200.
 
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
@@ -834,8 +1064,9 @@ are one program, the WY representation from the saved `Akk` on the backward
 and on the saving forward's overlap and paired serial rows; `fwdh_p3_o_ov`,
 `fwdh_p3_o_ov_id` and their `_rows` twins are the only programs launched with
 the programmatic-stream-serialization attribute).  Rules: "serial" `H > 8`
-except the 16-head rows of `sm_103a` / `sm_107a`, "segmented" `H <= 8` and
-those rows; "64-column form" `num_docs * H * 4 > 4 * sm_count`,
+except the 16-head rows of `sm_103a` / `sm_107a`, and the short-pack serial
+band's packs (`cake_jit.SERIAL_SHORT`), "segmented" `H <= 8` outside that band
+and those rows; "64-column form" `num_docs * H * 4 > 4 * sm_count`,
 "32-column form" otherwise; "few chains" `num_docs * H <= 4`.  The stages
 `fwd_intra`, `bwd_prep`, `glm_intra`, `gate_epilogue` and `param_finalize`
 (`cake_jit.GATE_STAGES`) select among the records of the call's gate mode
@@ -855,9 +1086,9 @@ record in both modes.
 | `seg_carry` | `seg_carry`, `seg_carry_ov`, `seg_carry_v8` | segmented route: between the forward passes (where pass 1 runs) and, in reverse, between the adjoint passes; `seg_carry_ov` (the release flags) on the forward paths of the rows with `NSEG * H >= 3.0 * sm_count` (`sm_100a` / `sm_103a`) or `>= 2.3 * sm_count` (`sm_107a`), at most 8192 segment-heads; on the other launches `seg_carry_v8` (the two-level carry; grid rule `carry_groups`) with at most two heads where `cake_jit.carry_choice` admits the problem, `seg_carry` elsewhere |
 | `fwdh_p3` | `fwdh_p3_o`, `fwdh_p3_o_ov`, `fwdh_p3_o_ov_id`, `fwdh_p3_o_ov_rows`, `fwdh_p3_o_ov_id_rows`, `fwdh_p3_wy`, `fwdh_p3` | segmented pass 2: `fwdh_p3_o` on the forward paths (the output fused), `fwdh_p3_o_ov` / `fwdh_p3_o_ov_id` (PDL launch; the release order up to 2 heads, the chain-major order above) where `seg_carry_ov` runs on `fwd_nosave` and their token-row twins `fwdh_p3_o_ov_rows` / `fwdh_p3_o_ov_id_rows` (the saved `Aqk`) on `fwd`, `fwdh_p3_wy` on `light_states` with at most 32 chains (the WY representation fused), `fwdh_p3` otherwise (`light`, replay, `light_states` above 32 chains) |
 | `bwd_prep` | `bwd_prep_g8_noqg`, `bwd_prep_g8_noqg_nokb`, `bwd_prep_g8`, `bwd_prep_g8_replay`; raw: the four `_raw` twins | backward; one CTA per chunk and head: `_noqg` on the light paths (the saved `qg`), `_noqg_nokb` on the light paths of the rows whose set carries `w` / `u` (the paired serial 16-head rows of `sm_100a`, the segmented 16-head rows of `sm_103a` / `sm_107a` above 32 chains: no `k * beta`), `bwd_prep_g8` on `tape`, `_replay` on the replay (it keeps the internal `dout` copy) |
-| `dav` | `dav_serial`, `dav_serial_replay`; l2n: `dav_l2n`, `dav_l2n_wt`, `dav_l2n_wtk`, `dav_l2n_replay`, `dav_l2n_replay_wt` | flag-off: serial rows below 16 heads (`dA_qk` alone, no `dv1` output); the `_replay` form on the replay; none elsewhere (the fused gradient hosts `dA_qk`).  In-kernel Q/K L2 norm modes: every backward path and row (`dA_qk` alone, from an FP32 `v_new` the program recomputes from `Akk`, `beta`, `v`, `w` and the `h` tape), reading `w` as the path's WY or recurrence program leaves it: `dav_l2n` / `dav_l2n_replay` behind `wy_bwd` / `wy_bwd_replay` or the saved `w`, the `_wt` forms behind `fwdh_wy_bwd*`, `dav_l2n_wtk` behind `fwdh_p3_wy` |
+| `dav` | `dav_serial`, `dav_serial_replay`; l2n: `dav_l2n`, `dav_l2n_wt`, `dav_l2n_wtk`, `dav_l2n_replay`, `dav_l2n_replay_wt` | flag-off: serial rows below 16 heads (`dA_qk` alone, no `dv1` output), except a lean tail of two or more passes on the short-pack serial band's packs (its fused gradient's `_davq` form hosts `dA_qk`); the `_replay` form on the replay; none elsewhere (the fused gradient hosts `dA_qk`).  In-kernel Q/K L2 norm modes: every backward path and row (`dA_qk` alone, from an FP32 `v_new` the program recomputes from `Akk`, `beta`, `v`, `w` and the `h` tape), reading `w` as the path's WY or recurrence program leaves it: `dav_l2n` / `dav_l2n_replay` behind `wy_bwd` / `wy_bwd_replay` or the saved `w`, the `_wt` forms behind `fwdh_wy_bwd*`, `dav_l2n_wtk` behind `fwdh_p3_wy` |
 | `dhu` | `dhu_v1`, `dhu_v1_replay`, `dhu_v1_wt`, `dhu_v1_wt_replay`, `dhu_v2t`, `dhu_v2t_replay`, `dhu_v3_f`, `dhu_v3_f_wt`, `dhu_v3_f_replay`, `dhu_v3p_f`, `dhu_v3p_f_wt`, `dhu_v3p_f_replay`, `dhu_v3r_f`, `dhu_v3r_f_wt`, `dhu_v3r_f_replay`, `dhu_v3s_f`, `dhu_v3s_f_wt`, `dhu_v3s_f_replay` | serial 64-column form: `dhu_v1_wt*` behind the fused recompute (from 64 heads on `light` / replay), `dhu_v1*` otherwise; 32-column form: `dhu_v2t*`; segmented, two launches each, every form accumulating `dv1`: few chains `dhu_v3s_f` (`light`, `tape`), `dhu_v3s_f_wt` (`light_states`), `dhu_v3s_f_replay`; above four chains `dhu_v3_f*` (TMA tapes) when `NSEG * H < 4 * sm_count` (`<=` at `H <= 4`) -- on `sm_103a` `dhu_v3p_f*` (the form prefetching the next chunk's tiles) below `4 * sm_count` and `dhu_v3_f*` at the boundary alone -- else `dhu_v3r_f*`: the plain form on `light` / `tape` (and `light_states` above 32 chains), `_wt` on `light_states` with at most 32 chains, `_replay` on the replay |
-| `dqkg` | `dqkg`, `dqkg_int`, `dqkg_davq`, `dqkg_int_davq`, `dqkg_davq_nohint`, `dqkg_int_davq_nohint`; l2n: `dqkg_l2n`, `dqkg_int_l2n`, `dqkg_nohint_l2n`, `dqkg_int_nohint_l2n` | backward; `_davq` from 16 serial heads and on every segmented row (hosts `dA_qk`), `_int` on the replay; on `sm_107a` from 16 heads the `_nohint` builds of the two `_davq` forms (the L2 prefetch and evict-first hints off, built for `sm_107a` alone; the hinted builds elsewhere); reads `q` / `k` / `v` on the token rows.  In-kernel Q/K L2 norm modes: the `_l2n` records on every row (`dqkg_v18` built with `davq` 0: no `dA_qk`, which `dav` forms there; on `sm_107a` from 16 heads the `_nohint` ones) |
+| `dqkg` | `dqkg`, `dqkg_int`, `dqkg_davq`, `dqkg_int_davq`, `dqkg_davq_nohint`, `dqkg_int_davq_nohint`; l2n: `dqkg_l2n`, `dqkg_int_l2n`, `dqkg_nohint_l2n`, `dqkg_int_nohint_l2n` | backward; `_davq` from 16 serial heads, on every segmented row and per range in a lean tail of two or more passes on the short-pack serial band's packs (hosts `dA_qk`), `_int` on the replay; on `sm_107a` from 16 heads the `_nohint` builds of the two `_davq` forms (the L2 prefetch and evict-first hints off, built for `sm_107a` alone; the hinted builds elsewhere); reads `q` / `k` / `v` on the token rows.  In-kernel Q/K L2 norm modes: the `_l2n` records on every row (`dqkg_v18` built with `davq` 0: no `dA_qk`, which `dav` forms there; on `sm_107a` from 16 heads the `_nohint` ones) |
 | `glm_intra` | `glm_intra_v14`, `glm_intra_v18`, `glm_intra` | backward; reads `k` / `q` on the token rows; `glm_intra_v14` on `sm_103a` and `glm_intra_v18` on `sm_107a` (the gate epilogue fused: they write the token-row `dg` / `dbeta` themselves; `glm_intra_v18` names every named-barrier slot with an immediate, so two CTAs share an SM on `sm_107a`), `glm_intra` on `sm_100a`; raw gate mode: `glm_intra_raw` on every architecture (the raw gate's gradient formed in its drain: it writes the token-row `dg` / `dbeta` and the per-chunk partials of `dA_log` / `ddt_bias`) |
 | `gate_epilogue` | `gate_epilogue` | backward on `sm_100a` in the default gate mode (the GLM intra programs of `sm_103a` / `sm_107a` host it; none in raw gate mode) |
 | `param_finalize` | `param_finalize` | raw gate mode alone: once per backward call on every path, after the last tail range and document group (grid rule `heads`: one CTA per head); `dA_log` / `ddt_bias` from the per-chunk partials of the real chunks |

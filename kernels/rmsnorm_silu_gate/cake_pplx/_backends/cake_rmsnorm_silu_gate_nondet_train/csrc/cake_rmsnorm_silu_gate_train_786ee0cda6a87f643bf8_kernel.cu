@@ -105,7 +105,7 @@ kernel_cake_rmsnorm_silu_gate_train_786ee0cda6a87f643bf8(__nv_bfloat16* __restri
     // === Task calls (declaration order) ===
     int group = tid >> 3;
     int col = (tid & 7) * 16;
-    float wv[16];
+    alignas(8) float wv[16];
     {
         const uint4* _vptr_0 = reinterpret_cast<const uint4*>(w + col + 0);
         uint4 _vld_0[1];
@@ -143,8 +143,8 @@ kernel_cake_rmsnorm_silu_gate_train_786ee0cda6a87f643bf8(__nv_bfloat16* __restri
         uint32_t th_0 = (uint32_t)((unsigned int)src_0) - tq_0 * (uint32_t)(heads.divisor);
         long long xoff_0 = (long long)tq_0 * x_tok + (long long)th_0 * x_head + (long long)col;
         long long zoff_0 = (long long)tq_0 * z_tok + (long long)th_0 * z_head + (long long)col;
-        float xs_0[16];
-        float zs_0[16];
+        alignas(8) float xs_0[16];
+        alignas(8) float zs_0[16];
         {
             const uint4* _vptr_2 = reinterpret_cast<const uint4*>(x + xoff_0 + 0);
             uint4 _vld_2[1];
@@ -382,7 +382,7 @@ kernel_cake_rmsnorm_silu_gate_train_786ee0cda6a87f643bf8(__nv_bfloat16* __restri
         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&y2_7) : "l"(*(const unsigned long long*)&_f32x2_mul_a_71), "l"(*(const unsigned long long*)&_f32x2_mul_b_72));
         xs_0[14] = y2_7.x;
         xs_0[15] = y2_7.y;
-        unsigned int packed[8];
+        alignas(8) unsigned int packed[8];
         #pragma unroll
         for (int _lp = 0; _lp < 1; _lp++) {
             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs_0[_lp*2 + 0], xs_0[_lp*2+1 + 0]));

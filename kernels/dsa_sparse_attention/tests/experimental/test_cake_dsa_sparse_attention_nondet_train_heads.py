@@ -264,12 +264,28 @@ def _check_dkv(case, roles, total, *, direct):
 
 
 def _check_dout_operand(launches, inp):
-    """The ``dout`` the delta launch of a host backward reads: at 64 heads the caller's own at its own strides;
+    """The ``dout`` the delta launch of a host backward reads (the fused-delta main launch's, where it runs): at 64 heads
+    the caller's own at its own strides;
     above 64 heads the caller's own at the virtual strides ``(64 * hs, hs)`` when its token stride is ``H`` head
     strides (``hs``: its head stride), else -- the head-major view -- the dense ``[T, H, 512]`` copy holding the
     caller's values at ``(64 * 512, 512)`` (the main launches read the same buffer: :func:`hl.check_backward`)."""
     H, dout = inp.heads, inp.dout
-    delta = next(rec for rec in launches if hl.family(rec.stage) == "delta")
+    delta = next((rec for rec in launches if hl.family(rec.stage) == "delta"), None)
+    if delta is None:
+        # a fused-delta backward (sm_103a, 128 heads): no delta launch; its main launch reads dout as [T, H, 512] --
+        # the caller's own when dense over its rows, else the dense copy
+        (main,) = [rec for rec in launches if hl.is_fused_delta(rec.stage)]
+        got = main.values["dout"]
+        own = got.untyped_storage().data_ptr() == dout.untyped_storage().data_ptr()
+        assert own == (dout.stride(0) == H * dout.stride(1)), (
+            "above 64 heads a dout dense over its rows is read in place and any other is copied"
+        )
+        if not own:
+            assert got.is_contiguous() and tuple(got.shape) == tuple(dout.shape)
+            assert torch.equal(got, dout), (
+                "the dout copy does not hold the caller's dout"
+            )
+        return
     got = delta.values["dout"]
     strides = (
         int(delta.values["dout_token_stride"]),
@@ -466,11 +482,14 @@ def test_head_window_build_launches(monkeypatch, name, arch, heads, forward):
     as well (``forward="single_pass"``, ``hl.register_single_pass_builds``) -- one launch of ``fwd_h128``
     (``fwd_h128_no_olo``) over the ``T`` tokens on its persistent grid, writing every query head's ``out`` / ``lse`` /
     ``o_lo`` in the call's ``[T, H]`` tensors; the backward runs the ``"dout_copy"`` aside, one delta launch over the
-    ``T * H`` rows, then the main stage's head-window build -- one launch over the ``2 T`` items (descending from
-    item ``2 T - 1`` on sm_103a / sm_107a), or per token chunk and pass a compaction over the chunk's tokens and the
-    pass build over its items (item-space first item ``2 * token_base``) --, reading the call's ``lse`` and the delta's
-    rows, every query head adding once per pass into one accumulator, then one cast (none when direct); every
-    query head's ``dq`` is its own.  No window launch, window scratch or window statistics."""
+    ``T * H`` rows (none on the fused-delta build, last sentence), then the main stage's head-window build -- one
+    launch over the ``2 T`` items (descending from item ``2 T - 1`` on sm_103a / sm_107a), or per token chunk and pass a
+    compaction over the chunk's tokens and the pass build over its items (item-space first item ``2 * token_base``) --,
+    reading the call's ``lse`` and the delta's rows, every query head adding once per pass into one accumulator,
+    then one cast (none when direct); every query head's ``dq`` is its own.  No window launch, window scratch or
+    window statistics.  On sm_103a at 128 heads a one-pass, non-direct case with ``o_lo`` runs the fused-delta build
+    ``bwd_main_hw_fused_delta`` in place of ``bwd_main_hw``: it forms the delta's rows in its own launch, so there is
+    no delta launch (:func:`hl.check_backward_hw`)."""
     if arch == "sm_107a" and forward == "head_window":
         pytest.skip("sm_107a has no head-window forward (WINDOW_ARCHES)")
     case = HOST_CASES[name]
@@ -915,7 +934,12 @@ def test_single_pass_forward_plan(monkeypatch, arch, heads):
                 assert plan.stage_values["fwd_h128"] == dict(
                     num_queries=T, num_heads=heads
                 )
-                assert plan.stage_values["bwd_main_hw"]["num_queries"] == 2 * T
+                # the head-window main stage: on sm_103a at 128 heads its fused-delta build (no delta stage)
+                main = (
+                    cake_backend.fused_delta_stage("bwd_main_hw", arch, heads)
+                    or "bwd_main_hw"
+                )
+                assert plan.stage_values[main]["num_queries"] == 2 * T
                 assert (
                     plan.entries["fwd_h128"].grid
                     == cake_backend.single_pass_grid(T, hl.SM_COUNT)
@@ -3142,7 +3166,10 @@ def test_head_window_builds_match_the_bridge(
     forced passes run the head-window build over two token chunks (2,176 tokens at two items per token) and the
     bridge over one.  The head-window calls' outputs, key gradients included, are judged at the naive tier.  The
     single-pass forward, which replaces the head-window forward where it ships (another kernel, not the bridge's
-    bits: :func:`test_single_pass_forward_through_the_loader`), is set aside for this test."""
+    bits: :func:`test_single_pass_forward_through_the_loader`), is set aside for this test.  Where the main stage has
+    a fused-delta build (:func:`cake_backend.fused_delta_stage`: sm_103a, 128 heads, ``o_lo`` kept), the one-pass
+    backward with permuted accumulation and the runner run that build in place of the delta stage and the main
+    stage's build, and their per-head outputs are held to the same bits."""
     _require_heads(heads, backward=True)
     _require_key_passes_and_direct()
     monkeypatch.setattr(cake_backend, "single_pass_stage", lambda stage, arch: None)
@@ -3154,6 +3181,10 @@ def test_head_window_builds_match_the_bridge(
         pytest.skip(
             "the registered program ships no head-window backward builds for this device"
         )
+    # the runner's one-pass main stage: the fused-delta build where it ships
+    main = (
+        cake_backend.fused_delta_stage(main, arch, heads, with_o_lo=with_o_lo) or main
+    )
     head_window_stage = cake_backend.head_window_stage
 
     def calls(inp, *, bridge: bool, passes=(1, 2), direct=True, runner=True):

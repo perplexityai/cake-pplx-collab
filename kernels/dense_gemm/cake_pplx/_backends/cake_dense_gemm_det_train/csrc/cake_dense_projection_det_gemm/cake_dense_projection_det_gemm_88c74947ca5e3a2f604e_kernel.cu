@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -560,8 +560,8 @@ kernel_cake_dense_projection_det_gemm_88c74947ca5e3a2f604e(const __grid_constant
             int num_tiles_e = num_l * tiles_l_e;
             int k_iters_e = (K + 64 - 1) / 64;
             int slice_id = cta_rank * 8 + (warp - 2);
-            float vals[128];
-            float part[32];
+            alignas(8) float vals[128];
+            alignas(8) float part[32];
             unsigned int _phase_acc_full = 0;
             #pragma unroll 1
             for (unsigned int item_2 = cluster_id; item_2 < num_tiles_e * num_splits; item_2 += num_clusters) {

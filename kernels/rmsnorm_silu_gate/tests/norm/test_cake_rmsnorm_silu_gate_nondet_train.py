@@ -25,32 +25,38 @@ implementation of the operation, each against a float64 oracle of the BF16
 inputs, over 32 random inputs of a case
 (:mod:`tests.cake.test_helpers.silu_reference`, the ``TIER`` lines of the
 terminal summary); no output has an error bound of its own, and no test
-compares this package with the deterministic one.  ``y``, ``dx``, ``dz`` and an
-FP32 weight gradient (accumulated or not) must be the same bits on every
+compares this package with the deterministic one.  ``y``, ``dx`` and ``dz``
+must be the same bits on every
 launch and on every path: streams, CUDA Graph replays, autograd,
 ``compute_grad_weight`` (``False`` the bits of the module of the BF16 bands
 it takes, every one but the solo band, but on the packed rows of the build
 of packed rows only, the repeatable backward's), grids
-smaller than the work (the static backward of an FP32 weight gradient on
-sm_100a and sm_103a, the fused backward and the repeatable backwards of
+smaller than the work (the fused backwards and the repeatable backwards of
 both weight-gradient dtypes and their long roles at 1, 3 and 7
-CTAs; the libraries no band selects, ``UNBANDED_LIBRARIES``, only at the
-host's grid on a forced route; a repeatable backward's
+CTAs; the libraries no band selects, ``UNBANDED_LIBRARIES``, the static
+backward of an FP32 weight gradient on sm_100a and sm_103a among them, only
+at the host's grid on a forced route; a repeatable backward's
 weight gradient the bits of its grid, whose chunks follow it), a workspace
-reused across shapes; so must a BF16 weight gradient of every backward but
-the fused backward (``bwd_bf16_fused``, which runs a BF16 weight gradient's
-rows in a band of ``BACKWARD_BANDS`` past the small-row bands on every
-architecture, on sm_107a between two repeatable bands) and the row-claims backwards (``_rc``
+reused across shapes; so must a weight gradient of either dtype (accumulated
+or not) of every backward but the fused backwards (``bwd_bf16_fused``, which
+runs a BF16 weight gradient's rows in a band of ``BACKWARD_BANDS`` past the
+small-row bands on every architecture, on sm_107a between two repeatable
+bands, and since version 0.2.21 ``bwd_f32_fused``, which runs an FP32 weight
+gradient's rows in a band past the repeatable band of its small rows on
+sm_100a and sm_103a, since version 0.2.22 on sm_107a too) and the row-claims
+backwards (``_rc``
 and ``_rc_mid``, :func:`_varies`), whose CTAs claim 16-row blocks at run time
 and add FP32 runs of rows into FP32 replicas with FP32 atomic adds,
-so that their BF16 weight gradient may vary in its last bits from run to run:
-there every launch's BF16 weight gradient, alone and accumulated, is judged
-against the naive implementation instead.  The matrix covers dynamic token and head
+so that their weight gradient may vary in its last bits from run to run:
+there every launch's weight gradient, alone and accumulated, is judged
+against the naive implementation instead, and the fused backward of an FP32
+weight gradient still repeats ``dx`` and ``dz`` bit for bit.  The matrix
+covers dynamic token and head
 counts (``H = 48`` and small or irregular row counts), ``[T, H, 128]`` strided
-and flattened layouts (also in the bands of the static backward of an FP32
-weight gradient and of the fused and the repeatable backwards of both
-weight-gradient dtypes; the BF16 claimed and the
-row-claims programs, which no band runs, only on the forced route, on
+and flattened layouts (also in the bands of the fused and the repeatable
+backwards of both weight-gradient dtypes; the BF16 claimed, the
+row-claims programs and the static backward of an FP32 weight gradient,
+which no band runs, only on the forced route, on
 contiguous and projection inputs),
 near-zero variance, saturated gates, weight-gradient terms that cancel per
 column (each into a BF16 and an FP32 weight gradient), FP32 and BF16 weight
@@ -77,7 +83,9 @@ checkpointed step keeps, the registry's routes (a
 module for every call, which the support query requires; none of the programs
 the package no longer ships, the claimed backwards of an FP32 weight
 gradient and its static backward of sm_107a among them), bands, chunks and
-grids (the forward's tables: ``FORWARD_BANDS`` of packed rows, and of rows
+grids (the forward's tables: ``FORWARD_BANDS`` of packed rows (since
+version 0.2.21 the table of their packed class,
+``PACKED_LAYOUT_FORWARD_BANDS``, where the architecture has one), and of rows
 that are not packed the table of their class, ``forward_layout``, where
 the architecture has one: a gate sliced from a wider projection, head-major
 rows, whole-token rows of one head and of more heads, ``x`` and ``z`` both
@@ -86,10 +94,10 @@ heads, head-major ``x`` beside a sliced ``z`` and padded heads, else
 ``STRIDED_FORWARD_BANDS``, the
 host passing the class of the call's strides;
 in the bands of ``fwd_keep_pipe`` rows broadcast over tokens run
-``fwd_pipe``; the pipelined forwards of 0.2.17, run by name, give the ``y``
-bits of their base programs on packed, projection, head-major, one-token and
-broadcast rows on both sides of their persistent cuts, and the same bits on
-both of their grids; the first and the last
+``fwd_pipe``; the pipelined forwards of 0.2.17 and of 0.2.21, run by name,
+give the ``y`` bits of their base programs on packed, projection,
+head-major, one-token and broadcast rows on both sides of their persistent
+cuts, and the same bits on both of their grids; the first and the last
 rows of every band of ``BACKWARD_BANDS`` run the band's program (on packed rows
 up to its long role's first rows); packed rows of the last repeatable band
 of either weight gradient (of a BF16 one, of the fused band too:
@@ -110,7 +118,11 @@ ending at 256 rows per SM, ``NODW_BAND_LAST``, as in 0.2.19) the strided
 program up to ``NODW_STRIDED_ROWS_PER_SM`` rows per SM (on packed rows its
 128-thread
 build where routed: the repeatable band's on sm_107a) and the claimed one
-past it, or the one of them the architecture routes, and the long role's;
+past it (on sm_100a the fused band's rows past the strided cut up to
+``NODW_REP_STRIDED_ROWS_PER_SM`` first the repeatable band's strided
+programs, with the repeatable backward's bits, but for one token broadcast
+over the tokens with fewer heads than ``NODW_REP_BROADCAST_MIN_HEADS``),
+or the one of them the architecture routes, and the long role's;
 the ``dx`` and ``dz`` bits of the BF16 call around the cut
 on packed and strided rows, in the small-row bands and at grids of 1, 3 and
 7 CTAs; the strided and the one-cluster ones with no stream or reserve
@@ -125,8 +137,10 @@ plans ``nodw_module`` reads, read once at import, those of the tables), and the 
 policy: the mode is in the name, so no entry point takes a ``deterministic``
 keyword (passing one, of any value, is a ``TypeError`` before any launch); under
 ``torch.use_deterministic_algorithms(True)`` a backward that computes the
-weight gradient on the fused or a row-claims backward (grid kind
-``row_claims``) raises PyTorch's alert immediately
+weight gradient on a fused backward (of a BF16 weight gradient or, since
+version 0.2.21 on sm_100a and sm_103a and 0.2.22 on sm_107a, of an FP32 one)
+or a row-claims
+backward (grid kind ``row_claims``) raises PyTorch's alert immediately
 before its launch (a ``RuntimeError``; with ``warn_only=True`` a
 ``UserWarning``, after which it runs; a CUDA Graph warns when it is captured
 and not when it is replayed), and every other call (the other bands,
@@ -149,7 +163,7 @@ import gc
 import inspect
 import math
 import warnings
-from itertools import pairwise
+from itertools import pairwise, product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -191,10 +205,10 @@ WORKSPACE_LAYOUTS = {
 MODULE_WORKSPACE_BYTES = {4: 29192, 5: 36360}
 # The slots of each static and claimed backward module, by architecture and
 # role: on sm_100a and sm_103a 4 for the static backward of an FP32 weight
-# gradient and the claimed backward (``_mid``) of a BF16 one; on sm_107a 5 for
-# the static backward and 4 for the claimed backward of a BF16 weight
-# gradient (no claimed backward of an FP32 weight gradient ships, nor a
-# static one on sm_107a).
+# gradient (routed, in no band since version 0.2.21) and the claimed backward
+# (``_mid``) of a BF16 one; on sm_107a 5 for the static backward and 4 for
+# the claimed backward of a BF16 weight gradient (no claimed backward of an
+# FP32 weight gradient ships, nor a static one on sm_107a).
 BACKWARD_SLOTS = {
     "sm_100a": {"bwd_f32": 4, "bwd_bf16_mid": 4},
     "sm_103a": {"bwd_f32": 4, "bwd_bf16_mid": 4},
@@ -222,17 +236,19 @@ ROW_CLAIMS_GRID_RULES = {
 ROW_CLAIMS_REPLICAS = 4
 ROW_CLAIMS_LAYOUT = (("dw_sums", 0, 4 * D), ("dw_done", 2048, 2))
 ROW_CLAIMS_WORKSPACE_BYTES = 2056
-# The fused backward of a BF16 weight gradient on every architecture
+# The fused backwards: of a BF16 weight gradient on every architecture
 # (``bwd_bf16_fused``: the row arithmetic of the deterministic package's BF16
 # backward program, the claimed 16-row block schedule, the weight gradient
-# added into FP32 replicas with FP32 atomic adds; an FP32 weight gradient runs
-# no fused backward) and its grid rule: at most 4 CTAs per SM claiming 16-row
-# blocks, the grid kind and the rule of ``bwd_bf16_rc``; and its workspace: 8
-# FP32 replicas of the 128 column sums and the two words, 4104 bytes.
+# added into FP32 replicas with FP32 atomic adds) and, since version 0.2.21,
+# of an FP32 one on sm_100a and sm_103a, since version 0.2.22 also on sm_107a
+# (``bwd_f32_fused``: that build with an FP32 weight gradient), and their
+# grid rule: at most 4 CTAs per SM claiming 16-row blocks, the grid kind and
+# the rule of ``bwd_bf16_rc``; and their workspace: 8 FP32 replicas of the
+# 128 column sums and the two words, 4104 bytes.
 FUSED_ROLES = {
-    "sm_100a": ("bwd_bf16_fused",),
-    "sm_103a": ("bwd_bf16_fused",),
-    "sm_107a": ("bwd_bf16_fused",),
+    "sm_100a": ("bwd_bf16_fused", "bwd_f32_fused"),
+    "sm_103a": ("bwd_bf16_fused", "bwd_f32_fused"),
+    "sm_107a": ("bwd_bf16_fused", "bwd_f32_fused"),
 }
 FUSED_GRID_RULE = {"ctas_per_sm": 4, "kind": "row_claims", "rows_per_cta": 16}
 FUSED_REPLICAS = 8
@@ -263,8 +279,11 @@ LONG_ROWS_PER_SM = {"sm_100a": 2560, "sm_103a": 2560, "sm_107a": 1536}
 # The band whose long role and cut of packed rows a band role without one of
 # its own takes (version 0.2.20): the fused band of a BF16 weight gradient
 # runs the repeatable backward's long role on packed rows from
-# ``LONG_ROWS_PER_SM``, the programs version 0.2.19 ran there.
-PACKED_LONG_BANDS = {"bwd_bf16_fused": "bwd_bf16_rep"}
+# ``LONG_ROWS_PER_SM``, the programs version 0.2.19 ran there; and since
+# version 0.2.22 the fused band of an FP32 weight gradient takes the FP32
+# repeatable backward's long role on packed rows the same way (sm_107a: from
+# 1536 rows per SM, inside its band, which ends at 2000).
+PACKED_LONG_BANDS = {"bwd_bf16_fused": "bwd_bf16_rep", "bwd_f32_fused": "bwd_f32_rep"}
 # The rows per SM from which the repeatable backward's long role of a BF16
 # weight gradient (``bwd_bf16_rep_long``) runs rows of other layouts of its
 # band in a call that computes the weight gradient
@@ -348,7 +367,9 @@ SMALL_ROWS_PER_SM = {
 }
 # The bands with a strided program, which has a cut
 # (``NODW_STRIDED_ROWS_PER_SM``) where the band's architecture routes both
-# its strided and its claimed program.
+# its strided and its claimed program for the band's own rows (since version
+# 0.2.22 sm_100a routes both of the repeatable band, its strided programs for
+# the fused band's step only, and that band has no cut).
 NODW_CUT_BANDS = ("bwd_bf16_fused", "bwd_bf16_rep")
 
 # The accuracy matrix (shapes, layouts, edge data and epsilons judged against
@@ -484,27 +505,35 @@ def _packed(T: int, H: int, layout: str = "contiguous") -> bool:
 
 
 def _layout_class(T: int, H: int, layout: str = "contiguous") -> str | None:
-    """The class ``forward_layout`` gives ``make(T, H, layout=layout)``'s ``x``
-    and ``z`` where they do not hold packed rows (:func:`_packed`): the gate
-    columns of a wider projection with packed ``x`` of more than one head
-    (``projection``), head-major ``x`` and ``z`` (``head_major``),
-    whole-token rows (``projection`` of one head; ``both_sliced``: ``x`` and
-    ``z`` both sliced from wider projections, of at least
-    ``SLICED_MIN_HEADS`` heads) and ``x`` and ``z`` both sliced of 2 heads
-    (``SLICED_FEW_LAYOUT``) and of 3 heads (``SLICED_FEW3_LAYOUT``;
-    ``both_sliced``, whose token strides are past twice the row); of one head
-    ``both_sliced`` None."""
+    """The refined class ``forward_class`` gives ``make(T, H, layout=layout)``'s
+    ``x`` and ``z`` (version 0.2.21): packed rows (:func:`_packed`; no layout
+    of ``make`` broadcasts over tokens) PACKED_CONT_LAYOUT; the gate columns
+    of a projection ``2 * H * 128 + 16`` wide with packed ``x``
+    (``projection``) of more than one head PROJECTION_W2_HI_LAYOUT from
+    REFINE_MIN_HEADS heads, else PROJECTION_W2_LO_LAYOUT, of one head
+    whole-token rows of no wider projection (SLICED_REST_LAYOUT); head-major
+    ``x`` and ``z`` (``head_major``) HEAD_MAJOR_LAYOUT; ``x`` and ``z`` both
+    sliced from wider projections (``both_sliced``, whose token strides are
+    past twice the row) SLICED_HEADS_BOTH_HI_LAYOUT from REFINE_MIN_HEADS
+    heads, SLICED_HEADS_BOTH_LO_LAYOUT from ``SLICED_MIN_HEADS``,
+    SLICED_FEW3_LAYOUT of 3 heads, SLICED_FEW_LAYOUT of 2 and
+    STRIDED_LO_LAYOUT of one."""
     if _packed(T, H, layout):
-        return None
+        return PACKED_CONT_LAYOUT
+    hi = H >= REFINE_MIN_HEADS
     if layout == "projection":
-        return PROJECTION_LAYOUT if H > 1 else SLICED_LAYOUT
+        if H == 1:
+            return SLICED_REST_LAYOUT
+        return PROJECTION_W2_HI_LAYOUT if hi else PROJECTION_W2_LO_LAYOUT
     if layout == "both_sliced":
         if H >= SLICED_MIN_HEADS:
-            return SLICED_HEADS_LAYOUT
+            return SLICED_HEADS_BOTH_HI_LAYOUT if hi else SLICED_HEADS_BOTH_LO_LAYOUT
         if H == 3:
             return SLICED_FEW3_LAYOUT
-        return SLICED_FEW_LAYOUT if H > 1 else None
-    return {"head_major": HEAD_MAJOR_LAYOUT}.get(layout)
+        return SLICED_FEW_LAYOUT if H > 1 else STRIDED_LO_LAYOUT
+    if layout == "head_major":
+        return HEAD_MAJOR_LAYOUT
+    raise ValueError(layout)
 
 
 def _backward_packed(T: int, H: int, layout: str = "contiguous") -> bool:
@@ -528,9 +557,11 @@ def _backward_packed(T: int, H: int, layout: str = "contiguous") -> bool:
 
 def _forward_module(rows: int, packed: bool = True, layout: str | None = None) -> str:
     """The forward module ``module_for_rows`` runs for ``rows`` rows on this
-    device (the program of the architecture's ``FORWARD_BANDS`` band, where
-    the rows are not ``packed`` of the band of the table of their class
-    ``layout``, :func:`_forward_table`)."""
+    device (the program of the band of the table of the rows' class
+    ``layout``, :func:`_forward_table`; packed rows of no named class are
+    PACKED_CONT_LAYOUT, contiguous ``x`` and ``z``)."""
+    if packed and layout is None:
+        layout = PACKED_CONT_LAYOUT
     return _module("fwd", rows, packed=packed, layout=layout)
 
 
@@ -623,6 +654,18 @@ def _past_small_cut(T: int, H: int) -> int:
 def _is_small(name: str) -> bool:
     """Whether module ``name`` is the build of packed rows only."""
     return loader.MODULES[name]["role"] == NODW_SMALL
+
+
+def _rep_step(nodw: str, name: str) -> bool:
+    """Whether ``nodw``, run by a call without the weight gradient whose BF16
+    bands' module is ``name``, gives the repeatable backward's ``dx`` and
+    ``dz`` bits rather than ``name``'s: the build of packed rows only, or a
+    strided program of the repeatable band run in another band's rows (the
+    fused band's step of ``NODW_REP_STRIDED_ROWS_PER_SM``)."""
+    if _is_small(nodw):
+        return True
+    twin = NODW_TWINS.get(loader.MODULES[nodw]["role"])
+    return twin == "bwd_bf16_rep" and loader.MODULES[name]["role"] != twin
 
 
 def _rep_bits(dy, x, z, w, *, workspace=None) -> tuple[torch.Tensor, torch.Tensor]:
@@ -865,8 +908,8 @@ def _band_shape(band: str) -> tuple[int, int] | None:
     band narrower than that) the band's first rows as tokens of one head;
     ``None`` where this device routes no such band of packed rows.  The
     first band of the role where it has more than one (on sm_107a the BF16
-    repeatable role runs on both sides of the fused band, on sm_100a and
-    sm_103a the FP32 one on both sides of the static band;
+    repeatable role runs on both sides of the fused band, on every
+    architecture the FP32 one on both sides of the FP32 fused band;
     :func:`_range_shape` takes any); these shapes are packed rows, so a
     band's rows are those that run its own module and a long role's its
     packed rows (:func:`_device_band`)."""
@@ -918,10 +961,11 @@ def _device_band_first(rows: int, dw_dtype: torch.dtype) -> tuple[str, int]:
 
 
 def _varies(name: str) -> bool:
-    """Whether the BF16 weight gradient of backward module ``name`` may vary
-    in its last bits from run to run: the fused backward's and a row-claims
-    backward's (``_fused``, ``_rc`` and ``_rc_mid``, grid kind
-    ``row_claims``), whose CTAs claim 16-row blocks at run time and add the
+    """Whether the weight gradient of backward module ``name`` may vary in
+    its last bits from run to run: a fused backward's (``bwd_bf16_fused``, and
+    since version 0.2.21 ``bwd_f32_fused`` of an FP32 weight gradient) and a
+    row-claims backward's (``_rc`` and ``_rc_mid``), grid kind
+    ``row_claims``, whose CTAs claim 16-row blocks at run time and add the
     FP32 sums of their rows into FP32 replicas with FP32 atomic adds.  Every
     other backward repeats its bits: the small-row backwards sum on chip in a
     fixed order, the static
@@ -946,7 +990,8 @@ def _dw_varies(
     """Whether the ``dw_dtype`` weight gradient of ``rows`` rows on this
     device (``packed``: the backward's test, :func:`_backward_packed`) may
     vary in its last bits from run to run (:func:`_varies` of the module
-    ``module_for_rows`` runs; never for an FP32 weight gradient)."""
+    ``module_for_rows`` runs; for an FP32 weight gradient only in its fused
+    band, on every architecture since version 0.2.22)."""
     return _varies(_backward_module(rows, dw_dtype, packed=packed))
 
 
@@ -1179,10 +1224,12 @@ def test_layouts(layout, record_property):
 # (``bwd_bf16_rc``, ``bwd_bf16_rc_mid``, ``bwd_bf16_mid``): their cases skip.
 # One token of many heads (its token stride passed as 0) and contiguous tokens
 # are packed rows.  The static backward of an FP32 weight gradient
-# (``bwd_f32``, sm_100a and sm_103a; no band of sm_107a: its cases skip) and
+# (``bwd_f32``, sm_100a and sm_103a, which since version 0.2.21 no band runs,
+# and none on sm_107a: its cases skip) and
 # the row-claims backward (``bwd_bf16_rc``) warm no rows;
 # the fused and the repeatable backwards (``bwd_bf16_fused``,
-# ``bwd_bf16_rep``, ``bwd_f32_rep``) warm the next block of a claim on every
+# ``bwd_f32_fused``, ``bwd_bf16_rep``,
+# ``bwd_f32_rep``) warm the next block of a claim on every
 # architecture (one bulk prefetch per tensor for packed rows, else a prefetch
 # per thread); all run the same checks.  The repeatable backwards' long roles
 # (``bwd_bf16_rep_long``, ``bwd_f32_rep_long``, which look ahead along a
@@ -1193,6 +1240,7 @@ BULK_BANDS = (
     "bwd_bf16_rc_mid",
     "bwd_bf16_mid",
     "bwd_bf16_fused",
+    "bwd_f32_fused",
     "bwd_bf16_rep",
     "bwd_bf16_rep_long",
     "bwd_f32_rep",
@@ -1311,8 +1359,10 @@ def test_weight_gradient_accumulation(record_property):
     """Two backwards accumulating into one FP32 or BF16 ``grad_weight`` that
     starts at 0.25, three times: every repeat judged against the naive
     implementation's BF16 sum of the starting value and the two gradients,
-    and the same bits on every repeat but for a BF16 accumulator in a fused
-    or a row-claims band (:func:`_dw_varies`); autograd's ``.grad`` over two
+    and the same bits on every repeat but for an accumulator in a fused or a
+    row-claims band of its dtype (:func:`_dw_varies`; on sm_100a and sm_103a
+    these rows lie in the fused band of an FP32 weight gradient too, since
+    version 0.2.21); autograd's ``.grad`` over two
     microbatches the sums of the functional backward's gradients (``dw``
     where its band repeats it), its weight gradient judged against the naive
     implementation's BF16 sum of the two gradients."""
@@ -1321,6 +1371,10 @@ def test_weight_gradient_accumulation(record_property):
         x, z, w, dy = make(1031, 48, seed=s)
         x2, z2, _, dy2 = make(1031, 48, seed=s + 1)
         varies = _dw_varies(1031 * 48)
+        varies_by_dtype = {
+            torch.float32: _dw_varies(1031 * 48, torch.float32),
+            torch.bfloat16: varies,
+        }
         launched = []
         for dtype, name in (
             (torch.float32, "accumulated FP32 dw"),
@@ -1334,7 +1388,7 @@ def test_weight_gradient_accumulation(record_property):
                         *args, w, EPS, grad_weight=main, accumulate_grad_weight=True
                     )
                 results.append(main)
-            if dtype == torch.float32 or not varies:
+            if not varies_by_dtype[dtype]:
                 for other in results[1:]:
                     assert torch.equal(other, results[0]), dtype
             launched += [{name: main} for main in results]
@@ -1373,17 +1427,20 @@ def test_weight_gradient_accumulation(record_property):
 
 
 def _nodw_claimed_rows() -> int | None:
-    """Rows of one head a row past the largest strided cut of this device
-    (``NODW_STRIDED_ROWS_PER_SM``), where a call without the weight gradient
-    runs a claimed program (on a workspace); ``None`` where it does not or
-    the device's architecture has no cut."""
+    """Rows of one head a row past the largest cut of this device (the
+    strided cuts, ``NODW_STRIDED_ROWS_PER_SM``, and the cuts of the
+    repeatable band's strided program, ``NODW_REP_STRIDED_ROWS_PER_SM``),
+    where a call without the weight gradient runs a claimed program (on a
+    workspace); ``None`` where it does not or the device's architecture has
+    no strided cut."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     sms = loader.device_sm_count(device_index)
     cuts = loader.NODW_STRIDED_ROWS_PER_SM[arch]
     if not cuts:
         return None
-    rows = max(cuts.values()) * sms + 1
+    rep_cuts = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch]
+    rows = max([*cuts.values(), *rep_cuts.values()]) * sms + 1
     nodw = _nodw_module(_backward_module(rows, compute_grad_weight=False), rows)
     if loader.MODULES[nodw]["role"] not in loader.NODW_ROLES:
         return None
@@ -1560,10 +1617,19 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
     strided program up to the cut (on packed rows its strided program of
     packed rows where routed) and its claimed program past it (where
     routed, :func:`nodw_module`), gives the ``dx`` and ``dz`` bits of the BF16
-    call on the band's module and leaves a caller workspace zero.  A band
-    without a cut (no claimed program routed) runs its strided program
-    instead at a row per SM fewer than the repeatable band's long cut
-    (``LONG_BACKWARD_ROWS_PER_SM``) and at a row fewer than it."""
+    call on the band's module and leaves a caller workspace zero.  Where the
+    band has a ``NODW_REP_STRIDED_ROWS_PER_SM`` cut and the repeatable band's
+    strided program is routed, the rows past the strided cut up to that cut
+    run that program (on packed rows its build of packed rows where routed)
+    with the ``dx`` and ``dz`` bits of the BF16 call on the repeatable
+    backward (:func:`_rep_bits`), also at that cut, and the claimed program
+    a row past it.  A band
+    without a cut runs, at a row per SM fewer than the repeatable band's long
+    cut (``LONG_BACKWARD_ROWS_PER_SM``) and at a row fewer than it, its
+    strided program where no claimed program is routed, else its claimed
+    program (the repeatable band on sm_100a, whose strided programs run only
+    in the fused band's step of ``NODW_REP_STRIDED_ROWS_PER_SM`` since
+    version 0.2.22), with the same bits and workspace checks."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     routes = loader.ROUTES[arch]
@@ -1571,6 +1637,11 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
         pytest.skip(f"{arch} routes no strided program of {band}")
     sm_count = sm_count or loader.device_sm_count(device_index)
     cut = loader.NODW_STRIDED_ROWS_PER_SM[arch].get(band)
+    claimed = routes.get(band + loader.NODW)
+    rep_role = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
+    rep_cut = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch].get(band)
+    if rep_role not in routes:
+        rep_cut = None
     if cut is None:
         last = loader.LONG_BACKWARD_ROWS_PER_SM[arch]["bwd_bf16_rep"]
         row_counts = ((last - 1) * sm_count, last * sm_count - 1)
@@ -1581,6 +1652,8 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
             cut * sm_count + 1,
             (cut + 1) * sm_count,
         )
+        if rep_cut is not None:
+            row_counts += (rep_cut * sm_count, rep_cut * sm_count + 1)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pkg, "device_sm_count", lambda index: sm_count)
         patch.setattr(pkg, "module_for_rows", _forcing(band))
@@ -1588,22 +1661,36 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
             what = f"{band}: {rows} rows on {sm_count} SMs ({layout})"
             x, z, w, dy = make(rows, 1, layout=layout, seed=14)
             ws = workspace_for(rows, x.device)
-            launches.clear()
-            dx_d, dz_d, _ = backward(dy, x, z, w, EPS, workspace=ws)
-            dx, dz, dw = backward(
-                dy, x, z, w, EPS, compute_grad_weight=False, workspace=ws
-            )
             packed = layout == "flat"
             nodw = loader.nodw_module(
                 arch, routes[band], rows, sm_count, packed=packed
             )
-            if cut is None or rows <= cut * sm_count:
+            rep_bits = _rep_step(nodw, routes[band])
+            if rep_bits:
+                dx_r, dz_r = _rep_bits(dy, x, z, w, workspace=ws)
+            launches.clear()
+            dx_d, dz_d, _ = backward(dy, x, z, w, EPS, workspace=ws)
+            if rep_bits:
+                dx_d, dz_d = dx_r, dz_r
+            dx, dz, dw = backward(
+                dy, x, z, w, EPS, compute_grad_weight=False, workspace=ws
+            )
+            if cut is None and claimed is not None:
+                assert nodw == claimed and not rep_bits, what
+            elif cut is None or rows <= cut * sm_count:
                 strided = routes[band + loader.NODW + loader.STRIDED]
                 if packed:
                     strided = routes.get(
                         band + loader.NODW + loader.STRIDED + loader.PACKED, strided
                     )
                 assert nodw == strided, what
+            elif rep_cut is not None and rows <= rep_cut * sm_count:
+                rep = routes[rep_role]
+                if packed:
+                    rep = routes.get(rep_role + loader.PACKED, rep)
+                assert nodw == rep and rep_bits, what
+            else:
+                assert not rep_bits, what
             assert launches == [routes[band], nodw], what
             assert dw is None
             assert torch.equal(dx, dx_d), f"{what}: dx"
@@ -1616,8 +1703,10 @@ def test_programs_without_the_weight_gradient_give_the_bits_at_the_cut(
 # ``(band, program, layout)``, the build of packed rows only (packed rows,
 # contiguous, up to its cut), the strided one (on packed rows past that cut,
 # contiguous, its strided program of packed rows where routed; on a gate and
-# ``grad_out`` sliced from projections the strided one) or (the strided ones
-# and the build of packed rows only unrouted) the claimed one of the band.
+# ``grad_out`` sliced from projections the strided one; with the claimed one
+# unrouted where the band has no strided cut but routes it) or (the strided
+# ones, the repeatable band's of the fused band's step among them, and the
+# build of packed rows only unrouted) the claimed one of the band.
 NODW_GRID_CASES = [
     pytest.param(band, program, layout, id=f"{band}-{program}-{layout}")
     for band in NODW_CUT_BANDS
@@ -1641,8 +1730,14 @@ def test_programs_without_the_weight_gradient_at_forced_grids(
     program on packed rows), the build of packed rows only (packed rows up to
     its cut, where routed), the band's strided program (on packed rows its
     strided program of packed rows where routed, on a gate and ``grad_out``
-    sliced from projections the strided one) and its claimed program (the
-    strided ones and the build of packed rows only unrouted, ``ROUTES``
+    sliced from projections the strided one; where the band routes its
+    claimed program too but has no strided cut, ``NODW_STRIDED_ROWS_PER_SM``,
+    so that its own rows run the claimed program, the claimed program
+    unrouted, ``ROUTES`` patched: the repeatable band on sm_100a, whose
+    strided programs run only in the fused band's step of
+    ``NODW_REP_STRIDED_ROWS_PER_SM`` since version 0.2.22) and its claimed
+    program (the strided ones, the repeatable band's strided programs of that
+    step among them, and the build of packed rows only unrouted, ``ROUTES``
     patched), the band's module forced through ``module_for_rows``
     (:func:`_forcing`), give the ``dx`` and ``dz`` bits of the BF16 call on
     the band's module at the host's grid (on the repeatable backward for the
@@ -1654,6 +1749,12 @@ def test_programs_without_the_weight_gradient_at_forced_grids(
     strided = band + loader.NODW + loader.STRIDED
     strided_packed = strided + loader.PACKED
     claimed = band + loader.NODW
+    # the repeatable band's strided programs, which since version 0.2.22 a
+    # call in the fused band runs past the band's strided cut where routed
+    # (``NODW_REP_STRIDED_ROWS_PER_SM``)
+    rep_strided = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
+    rep_strided_packed = rep_strided + loader.PACKED
+    cut = loader.NODW_STRIDED_ROWS_PER_SM[arch].get(band)
     T, H = 257, 48
     if program == "small":
         own = strided in routes or claimed in routes
@@ -1675,8 +1776,11 @@ def test_programs_without_the_weight_gradient_at_forced_grids(
     if program != "small":
         dx_d, dz_d, _ = backward(dy, x, z, w, EPS)
     if program == "claimed":
-        drop = (strided, strided_packed, NODW_SMALL)
+        drop = (strided, strided_packed, rep_strided, rep_strided_packed, NODW_SMALL)
         table = {r: name for r, name in routes.items() if r not in drop}
+        _patch_routes(monkeypatch, arch, table)
+    elif program == "strided" and claimed in routes and cut is None:
+        table = {r: name for r, name in routes.items() if r != claimed}
         _patch_routes(monkeypatch, arch, table)
     monkeypatch.setattr(pkg, "backward_ctas", lambda name, rows, sm_count: ctas)
     launches.clear()
@@ -1760,18 +1864,21 @@ def _check_nodw_layout(band: str, T: int, H: int, layout: str, nodw: str, launch
     """A call with ``compute_grad_weight=False`` on ``make(T, H,
     layout=layout)`` runs ``nodw`` after the BF16 call on the band's module
     (``launches``), gives that call's ``dx`` and ``dz`` bits (the BF16 call's
-    on the repeatable backward for the build of packed rows only,
-    :func:`_rep_bits`) and leaves a caller workspace zero."""
+    on the repeatable backward for the build of packed rows only and the
+    repeatable band's strided programs in another band's rows,
+    :func:`_rep_step`, :func:`_rep_bits`) and leaves a caller workspace
+    zero."""
     rows = T * H
     name = _routes()[band]
     x, z, w, dy = make(T, H, layout=layout, seed=91)
     ws = workspace_for(rows, x.device)
-    if _is_small(nodw):
-        # the build of packed rows only: the repeatable backward's bits
+    if _rep_step(nodw, name):
+        # the build of packed rows only, or the repeatable band's strided
+        # program in the fused band's rows: the repeatable backward's bits
         dx_r, dz_r = _rep_bits(dy, x, z, w, workspace=ws)
     launches.clear()
     dx_d, dz_d, _ = backward(dy, x, z, w, EPS, workspace=ws)
-    if _is_small(nodw):
+    if _rep_step(nodw, name):
         dx_d, dz_d = dx_r, dz_r
     dx, dz, dw = backward(dy, x, z, w, EPS, compute_grad_weight=False, workspace=ws)
     what = f"{band} ({layout}, {T} x {H})"
@@ -1815,40 +1922,64 @@ def test_claimed_programs_without_the_weight_gradient_on_strided_layouts(
     layout, launches
 ):
     """For each band with a cut on this device (``NODW_STRIDED_ROWS_PER_SM``:
-    its strided program up to the cut, its claimed program past it), the
-    ``NODW_LAYOUTS`` layout just past the cut (the fewest tokens of 64 heads
-    past it; one token of a head past it, a row past the cut): a call with
-    ``compute_grad_weight=False`` runs the band's
-    claimed program without the weight gradient, gives the ``dx`` and ``dz``
-    bits of the BF16 call on the band's module on the same inputs and leaves
-    a caller workspace zero (skipped where this device has no cut)."""
+    its strided program up to the cut, its claimed program past it; where
+    the band has a ``NODW_REP_STRIDED_ROWS_PER_SM`` cut and the repeatable
+    band's strided program is routed, that program up to that cut first),
+    the ``NODW_LAYOUTS`` layout just past each cut (the fewest tokens of 64
+    heads past it; one token of a head past it, a row past the cut): a call
+    with ``compute_grad_weight=False`` runs, past the last cut, the band's
+    claimed program without the weight gradient, which takes a workspace,
+    and just past the strided cut where the band has the second cut the
+    repeatable band's strided program (its build of packed rows on packed
+    rows where routed), which takes none, gives the ``dx`` and ``dz`` bits
+    of the BF16 call on the band's module on the same inputs (on the
+    repeatable backward for the repeatable band's program,
+    :func:`_rep_step`) and leaves a caller workspace zero (skipped where
+    this device has no cut)."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     cuts = loader.NODW_STRIDED_ROWS_PER_SM[arch]
     if not cuts:
         pytest.skip(f"{arch} routes no claimed program without the weight gradient")
     sms = loader.device_sm_count(device_index)
+    routes = _routes()
+    rep_role = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
     for band, cut in sorted(cuts.items()):
-        if layout == "one_token":
-            T, H, make_layout = 1, cut * sms + 1, "contiguous"
-        else:
-            T, H, make_layout = cut * sms // 64 + 1, 64, layout
-        rows = T * H
-        packed = _backward_packed(T, H, make_layout)
-        name = _backward_module(rows, packed=packed, compute_grad_weight=False)
-        assert name == _routes()[band], (band, rows, name)
-        nodw = _nodw_module(name, rows, packed=_nodw_packed(T, H, make_layout))
-        assert nodw == _routes()[band + loader.NODW], (band, rows, nodw)
-        assert loader.workspace_bytes(nodw), (band, nodw)
-        _check_nodw_layout(band, T, H, make_layout, nodw, launches)
+        rep_cut = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch].get(band)
+        steps = [cut]
+        if rep_cut is not None and rep_role in routes:
+            steps.append(rep_cut)
+        for step in steps:
+            if layout == "one_token":
+                T, H, make_layout = 1, step * sms + 1, "contiguous"
+            else:
+                T, H, make_layout = step * sms // 64 + 1, 64, layout
+            rows = T * H
+            packed = _backward_packed(T, H, make_layout)
+            name = _backward_module(rows, packed=packed, compute_grad_weight=False)
+            assert name == routes[band], (band, rows, name)
+            nodw_packed = _nodw_packed(T, H, make_layout)
+            nodw = _nodw_module(name, rows, packed=nodw_packed)
+            if step == steps[-1]:
+                assert nodw == routes[band + loader.NODW], (band, rows, nodw)
+                assert loader.workspace_bytes(nodw), (band, nodw)
+            else:
+                want = routes[rep_role]
+                if nodw_packed:
+                    want = routes.get(rep_role + loader.PACKED, want)
+                assert nodw == want, (band, rows, nodw)
+                assert not loader.workspace_bytes(nodw), (band, nodw)
+                assert _rep_step(nodw, name), (band, nodw)
+            _check_nodw_layout(band, T, H, make_layout, nodw, launches)
 
 
 # The band roles of the backwards that run on a workspace: the static
-# backwards (the call roles: ``bwd_f32`` on sm_100a and sm_103a; ``bwd_bf16``,
-# which no band runs: skipped), the row-claims backwards and the claimed
+# backwards (the call roles ``bwd_bf16`` and ``bwd_f32``, which no band runs
+# since version 0.2.21: skipped), the row-claims backwards and the claimed
 # backward of a BF16 weight gradient (no band runs them: skipped), the fused
-# backward, the repeatable backwards of both weight-gradient dtypes and their
-# long roles (on their packed rows).
+# backwards (``bwd_f32_fused`` too), the repeatable
+# backwards of both weight-gradient dtypes and their long roles (on their
+# packed rows).
 GRID_BANDS = (
     "bwd_bf16",
     "bwd_f32",
@@ -1856,6 +1987,7 @@ GRID_BANDS = (
     "bwd_bf16_rc_mid",
     "bwd_bf16_mid",
     "bwd_bf16_fused",
+    "bwd_f32_fused",
     "bwd_bf16_rep",
     "bwd_bf16_rep_long",
     "bwd_f32_rep",
@@ -1904,12 +2036,13 @@ def test_backward_at_grids_smaller_than_the_chunks(
     # compute_grad_weight=False runs the program without the weight gradient
     # of the BF16 bands' module, whose dx and dz are another program's where
     # that is not the band's module (an FP32 band's rows in the fused band)
-    # or where it is the build of packed rows only (the repeatable
-    # backward's): the bits of its call at the host's grid
+    # or where it is the build of packed rows only or the repeatable band's
+    # strided program in the fused band's rows (the repeatable backward's,
+    # _rep_step): the bits of its call at the host's grid
     bf16 = _backward_module(rows, packed=packed, compute_grad_weight=False)
     nodw = _nodw_module(bf16, rows, packed=_nodw_packed(T, H, layout))
     dx_n, dz_n = dx_d, dz_d
-    if bf16 != name or _is_small(nodw):
+    if bf16 != name or _rep_step(nodw, bf16):
         dx_n, dz_n, _ = backward(dy, x, z, w, EPS, compute_grad_weight=False)
     ws = workspace_for(rows, x.device)
     monkeypatch.setattr(pkg, "backward_ctas", lambda name, rows, sm_count: ctas)
@@ -2229,8 +2362,8 @@ def test_workspace_errors():
 @pytest.mark.parametrize("role", ["bwd_bf16", "bwd_f32"])
 def test_workspace_errors_in_every_band(role, launches):
     """In every ``BACKWARD_BANDS`` band of ``role`` on this device that runs
-    packed rows (:func:`_device_packed_bands`: the small-row, the static, the
-    fused and the repeatable backwards, whatever part of the workspace the
+    packed rows (:func:`_device_packed_bands`: the small-row, the fused and
+    the repeatable backwards, whatever part of the workspace the
     band's module uses), on the packed rows of
     its long roles (:func:`_device_long_bands`) and on the rows that are not
     packed of a band without packed rows of its own
@@ -2496,11 +2629,14 @@ def test_side_stream_and_no_host_sync(record_property):
 def test_cuda_graph_capture_and_replay(record_property):
     """A forward, a backward on a caller workspace and an FP32 accumulating
     backward without one, captured in a graph, replayed once on the inputs of
-    each draw of ``judge`` (copied into the captured inputs): ``y``, ``dx``,
-    ``dz`` and the accumulated FP32 weight gradient the bits of eager calls
-    on the same inputs (the accumulator through every replay so far), the
-    BF16 weight gradient too where its band repeats it
-    (:func:`assert_dw_repeats`), the workspace zero after each; ``y``,
+    each draw of ``judge`` (copied into the captured inputs): ``y``, ``dx``
+    and ``dz`` the bits of eager calls on the same inputs, and so the BF16
+    weight gradient and the accumulated FP32 one (the accumulator through
+    every replay so far) where the band of their dtype repeats them
+    (:func:`assert_dw_repeats`; on sm_100a and sm_103a since version 0.2.21,
+    and on a 212-SM sm_107a since version 0.2.22, these rows lie in the
+    fused band of an FP32 weight gradient), the
+    workspace zero after each; ``y``,
     ``dx``, ``dz``, the BF16 weight gradient and the accumulated one (from
     its value before the replay) judged against the naive
     implementation."""
@@ -2533,6 +2669,7 @@ def test_cuda_graph_capture_and_replay(record_property):
         step()
     main_e = torch.zeros(D, dtype=torch.float32, device="cuda")
     varies = _dw_varies(T * H)
+    varies_f32 = _dw_varies(T * H, torch.float32)
 
     def run(k, s):
         xn, zn, _, dyn = make(T, H, seed=s)
@@ -2549,7 +2686,7 @@ def test_cuda_graph_capture_and_replay(record_property):
         assert torch.equal(dx, dx_e) and torch.equal(dz, dz_e), k
         assert_dw_repeats(dw, dw_e, varies=varies, what=f"replay {k} dw")
         backward(dyn, xn, zn, w, EPS, grad_weight=main_e, accumulate_grad_weight=True)
-        assert torch.equal(main, main_e), k
+        assert_dw_repeats(main, main_e, varies=varies_f32, what=f"replay {k} main")
         assert not bool(ws.any()), k
         return silu_draw(
             xn,
@@ -2642,6 +2779,7 @@ def test_capture_without_workspace_takes_a_reserve_workspace(reserve, record_pro
     assert len(taken) == 1 and len(reserve["ready"]) == len(ready) - 1
     ws = taken[0]
     varies = _dw_varies(T * H)
+    varies_f32 = _dw_varies(T * H, torch.float32)
 
     def run(k, s):
         for captured, new in zip((x, z, w, dy), make(T, H, seed=s), strict=True):
@@ -2656,7 +2794,7 @@ def test_capture_without_workspace_takes_a_reserve_workspace(reserve, record_pro
         for dx, dz, dw in outs:
             assert torch.equal(dx, dx_d) and torch.equal(dz, dz_d), k
             assert_dw_repeats(dw, dw_d, varies=varies, what=f"replay {k}")
-        assert torch.equal(main, main_e), k
+        assert_dw_repeats(main, main_e, varies=varies_f32, what=f"replay {k} main")
         assert not bool(ws.any()), k
         return silu_draw(
             x,
@@ -2960,8 +3098,10 @@ def test_empty_and_errors():
 # (a8cfbb391df971a9cb59) and the claimed backwards of an FP32 weight gradient
 # (f2f608aa8d7a81906c9b, 75a7f19a91e6ec05dffc): past its small-row band an
 # FP32 weight gradient runs the repeatable backward (``bwd_f32_rep``, the
-# deterministic package's FP32 backward program), and on sm_100a and sm_103a
-# the static backward 421e73578399336342e3 in a band of rows per SM.
+# deterministic package's FP32 backward program), and on every architecture
+# its fused backward in a band of rows per SM (on sm_107a since version
+# 0.2.22; the static backward 421e73578399336342e3 stays routed on sm_100a
+# and sm_103a, in no band since version 0.2.21).
 REMOVED_PROGRAMS = tuple(
     f"cake_rmsnorm_silu_gate_train_{digest}"
     for digest in (
@@ -2992,13 +3132,15 @@ def test_registry_records_reference_the_build_manifest():
     and the roles of its ``BACKWARD_BANDS`` bands, one module a role, and
     besides them only the long role of each band role
     ``LONG_BACKWARD_ROWS_PER_SM`` names (of either weight gradient, which
-    runs in its place on long packed rows) and backward roles of a BF16
-    weight gradient that no band runs (programs kept routed for
-    measurement; the call role ``bwd_bf16`` on sm_107a only: no static
-    backward of a BF16 weight gradient ships on sm_100a and sm_103a); the
-    call role ``bwd_f32`` (the static backward of an FP32 weight gradient) is
-    routed on sm_100a and sm_103a only, where a band runs it, and no claimed
-    backward of an FP32 weight gradient ships; every
+    runs in its place on long packed rows) and backward roles that no band
+    runs (programs kept routed for measurement: of a BF16 weight gradient,
+    the call role ``bwd_bf16`` on sm_107a only, no static backward of a BF16
+    weight gradient shipping on sm_100a and sm_103a; and the call role
+    ``bwd_f32``, the static backward of an FP32 weight gradient, routed on
+    sm_100a and sm_103a only, where since version 0.2.21 no band runs it and
+    the fused backward of an FP32 weight gradient, ``bwd_f32_fused``, runs a
+    band, as it does on sm_107a since version 0.2.22); no claimed backward
+    of an FP32 weight gradient ships; every
     module record names its ``build.json`` library (schema ``cake-build/1``),
     whose entries carry the package's kernel and binding sources and the
     precise-arithmetic flags; no record, library or source file names a
@@ -3013,8 +3155,10 @@ def test_registry_records_reference_the_build_manifest():
     column sums (``ROW_CLAIMS_REPLICAS``, the fused backward's
     ``FUSED_REPLICAS``) and the two words (``ROW_CLAIMS_LAYOUT``,
     ``FUSED_LAYOUT``) and no chunks, and ship on the
-    architectures that route them (the fused backward on every architecture,
-    ``FUSED_ROLES``); the repeatable backward records claim 16-row blocks by
+    architectures that route them (the fused backward of a BF16 weight
+    gradient on every architecture, that of an FP32 one too (on sm_107a
+    since version 0.2.22), ``FUSED_ROLES``); the repeatable backward records
+    claim 16-row blocks by
     their grid rule (``REP_GRID_RULE``), launch 256-thread CTAs, take the
     fixed-point digits, the flag words and the two words (``REP_LAYOUT``) and
     no chunks, and ship on every architecture (``REP_ROLES``; the long role's
@@ -3028,7 +3172,11 @@ def test_registry_records_reference_the_build_manifest():
     ``NODW_STRIDED_THREADS`` threads and which takes no workspace; the strided
     cuts (``NODW_STRIDED_ROWS_PER_SM``) of an architecture name exactly the
     bands of ``NODW_CUT_BANDS`` whose strided and claimed programs it both
-    routes, and an architecture routes a band's strided program of packed
+    routes (but the repeatable band where its strided program is routed for
+    the fused band's step of ``NODW_REP_STRIDED_ROWS_PER_SM``, whose cuts,
+    of the fused band only, lie past its strided cut and whose
+    ``NODW_REP_BROADCAST_MIN_HEADS`` heads are those of its bands only),
+    and an architecture routes a band's strided program of packed
     rows only where it routes the band's strided program.  The repeatable
     band's build of packed rows only (``PACKED_SMALL_ROLE``, ``NODW_SMALL``)
     is routed exactly where ``PACKED_SMALL_ROWS_PER_SM`` (the pinned
@@ -3048,14 +3196,30 @@ def test_registry_records_reference_the_build_manifest():
         assert routed == bool(cuts.get("bwd_bf16")), (arch, cuts)
     assert "strided_row_blocks" in loader.GRID_KINDS
     assert set(loader.NODW_STRIDED_ROWS_PER_SM) == set(loader.ARCHES)
+    assert set(loader.NODW_REP_STRIDED_ROWS_PER_SM) == set(loader.ARCHES)
+    assert set(loader.NODW_REP_BROADCAST_MIN_HEADS) == set(loader.ARCHES)
+    rep_strided = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
     for arch, cuts in loader.NODW_STRIDED_ROWS_PER_SM.items():
+        rep_cuts = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch]
         both = {
             band
             for band in NODW_CUT_BANDS
             if {band + loader.NODW, band + loader.NODW + loader.STRIDED}
             <= set(loader.ROUTES[arch])
         }
+        if rep_cuts:
+            # the repeatable band's strided program is routed for the fused
+            # band's step only: the repeatable band has no cut there
+            both.discard("bwd_bf16_rep")
         assert set(cuts) == both, (arch, cuts)
+        assert set(rep_cuts) <= {"bwd_bf16_fused"}, (arch, rep_cuts)
+        for band, rep_cut in rep_cuts.items():
+            assert isinstance(rep_cut, int), (arch, band, rep_cut)
+            assert rep_cut > cuts.get(band, 0), (arch, band, rep_cut)
+            assert rep_strided in loader.ROUTES[arch], (arch, band)
+        heads = loader.NODW_REP_BROADCAST_MIN_HEADS[arch]
+        assert set(heads) <= set(rep_cuts), (arch, heads)
+        assert all(isinstance(v, int) and v >= 1 for v in heads.values()), arch
         assert all(isinstance(v, int) and v >= 1 for v in cuts.values()), arch
         for band in NODW_CUT_BANDS:
             strided = band + loader.NODW + loader.STRIDED
@@ -3090,18 +3254,23 @@ def test_registry_records_reference_the_build_manifest():
         assert set(cuts) <= backward_bands, (arch, cuts)
         longs = {band + loader.LONG for band in cuts}
         assert longs <= unbanded, (arch, longs - unbanded)
-        # besides the long roles, only roles of a BF16 weight gradient run in
-        # no band
-        assert all(role.startswith("bwd_bf16") for role in unbanded - longs), (
-            arch,
-            unbanded,
-        )
+        # besides the long roles, only roles of a BF16 weight gradient and,
+        # since version 0.2.21, the static backward of an FP32 one run in no
+        # band
+        assert all(
+            role.startswith("bwd_bf16") or role == "bwd_f32"
+            for role in unbanded - longs
+        ), (arch, unbanded)
         assert not unbanded & set(loader.BAND_ROLES), (arch, unbanded)
         # the static backward of an FP32 weight gradient on sm_100a and
-        # sm_103a only, in a band; no claimed backward of an FP32 weight
-        # gradient ships
+        # sm_103a only, routed in no band, and the fused backward of an FP32
+        # weight gradient on every architecture (on sm_107a since version
+        # 0.2.22), in a band; no claimed backward of an FP32 weight gradient
+        # ships
         assert ("bwd_f32" in routed) == (arch != "sm_107a"), arch
-        assert ("bwd_f32" in backward_bands) == (arch != "sm_107a"), arch
+        assert "bwd_f32" not in backward_bands, arch
+        assert "bwd_f32_fused" in routed, arch
+        assert "bwd_f32_fused" in backward_bands, arch
         assert "bwd_f32_mid" not in routed, arch
         assert ("bwd_bf16" in routed) == (arch == "sm_107a"), arch
         for role, name in loader.ROUTES[arch].items():
@@ -3167,6 +3336,11 @@ def test_registry_records_reference_the_build_manifest():
             "fwd_keep_pipe_packed",
             "fwd_layout_pipe",
             "fwd_layout_keep_pipe",
+            "fwd_layout_xef_pipe",
+            "fwd_layout_znp2_pipe",
+            "fwd_layout_flush_pipe",
+            "fwd_flush_pipe",
+            "fwd_flush_pipe_packed",
         ):
             assert record["grid_rule"]["kind"] == "persistent_row_blocks"
             assert record.get("workspace") is None
@@ -3377,9 +3551,10 @@ def test_row_claims_backward_cta_rule(rows, sm_count, blocks, ctas4, ctas5):
     ("rows", "sm_count", "blocks", "ctas4", "_ctas5"), ROW_CLAIMS_GRIDS
 )
 def test_fused_backward_cta_rule(rows, sm_count, blocks, ctas4, _ctas5):
-    """The fused backward (``FUSED_ROLES``: ``bwd_bf16_fused`` on every
-    architecture, grid kind ``row_claims``) and its claimed program without
-    the weight gradient (``bwd_bf16_fused_nodw``): ``min(ceil(rows / 16), 4 * SMs)``
+    """The fused backwards (``FUSED_ROLES``: ``bwd_bf16_fused`` on every
+    architecture and ``bwd_f32_fused`` on every architecture, grid kind
+    ``row_claims``) and the claimed program without the weight gradient of
+    the BF16 one (``bwd_bf16_fused_nodw``): ``min(ceil(rows / 16), 4 * SMs)``
     CTAs (``ROW_CLAIMS_GRIDS`` at 4 CTAs per SM; past one wave the CTAs
     claim the blocks at run time), a grid of that many CTAs, and no chunks."""
     assert -(-rows // 16) == blocks, rows
@@ -3455,7 +3630,11 @@ def test_repeatable_backward_cta_rule(rows, sm_count, blocks, ctas4, _ctas5):
 # past which it is slower than the tiny forward, then the tiny forward up to
 # 36; the pipelined forward with ``x`` and ``z`` loaded with the L2's default
 # policy, ``fwd_keep_pipe``, on sm_100a from 37 to 85 rows per SM, and
-# ``fwd_keep_pipe_packed`` on sm_107a past 8192).
+# ``fwd_keep_pipe_packed`` on sm_107a past 8192).  Version 0.2.21 moves bands
+# of this table on sm_100a to ``fwd_flush_pipe``, the deterministic package's
+# forward build of packed rows (``V0220_FORWARD_BANDS`` holds 0.2.20's), and
+# packed rows of a class of PACKED_LAYOUT_FORWARD_BANDS run its table where
+# it has one for the architecture.
 # The forward's band roles, the call role ``fwd`` among them (the plain
 # forward, the last band of other layouts); the backward's are
 # ``BACKWARD_BANDS``.
@@ -3467,6 +3646,7 @@ FORWARD_BANDS = {
         (160, "fwd_mid"),
         (400, "fwd_long"),
         (520, "fwd_xlong"),
+        (3500, "fwd_flush_pipe"),
         (None, "fwd_pipe"),
     ),
     "sm_103a": (
@@ -3499,11 +3679,14 @@ FORWARD_TINY_GAP = {"sm_107a": (16, 32, "fwd_short")}
 # stride 128 with both token strides past the row of one head, or of 2 or 3
 # heads with a token stride below twice the row, as padded rows; and a class
 # whose table has no entry for the architecture: head-major rows on sm_100a
-# and sm_103a, whole-token rows of one head on sm_107a, SLICED_FEW_LAYOUT on
-# sm_100a and sm_107a, MIXED_LAYOUT and PADH_LAYOUT on sm_100a and sm_107a,
-# SLICED_FEW3_LAYOUT on sm_107a; the tiny forwards read packed rows only), and
-# of packed rows from
-# PACKED_ROWS on, as FORWARD_BANDS.
+# (and on sm_103a up to version 0.2.20), whole-token rows of one head on
+# sm_107a, SLICED_FEW_LAYOUT and MIXED_LAYOUT on sm_100a (and on sm_107a up
+# to version 0.2.20), PADH_LAYOUT on sm_100a and sm_107a (SLICED_FEW3_LAYOUT
+# on sm_107a up to version 0.2.20); the
+# refined classes of such rows, STRIDED_BTOK_LAYOUT, STRIDED_LO_LAYOUT and
+# STRIDED_HI_LAYOUT, where they have no table of their own; the tiny
+# forwards read packed rows only), and of packed rows from PACKED_ROWS on,
+# as FORWARD_BANDS.
 STRIDED_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
@@ -3533,15 +3716,18 @@ STRIDED_FORWARD_BANDS = {
 # policy; on sm_100a and sm_107a), in the place of parts of the extra-long
 # and the plain forward of STRIDED_FORWARD_BANDS on sm_100a and sm_103a, and
 # of parts of its mid forward and all of its plain forward on sm_107a.
-# The extra-long forward ends at 599 rows per SM on sm_100a and 623 on sm_103a
-# (version 0.2.20; 0.2.19: 599 and 624; 0.2.18: 599 and 629; 0.2.17: 650 and
-# 699).
+# The extra-long forward ends at 579 rows per SM on sm_100a and 605 on sm_103a
+# (version 0.2.21; 0.2.20: 599 and 623; 0.2.19: 599 and 624; 0.2.18: 599 and
+# 629; 0.2.17: 650 and 699); since version 0.2.21 ``fwd_layout_flush_pipe``
+# (the deterministic package's ``fwd_layout_pipe`` build) runs bands of
+# sm_103a, and the refined classes of these rows (LAYOUT_PARENT) run their
+# own tables where they have one (``V0220_FORWARD_BANDS`` holds 0.2.20's).
 PROJECTION_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (599, "fwd_xlong"),
+        (579, "fwd_xlong"),
         (2000, "fwd_layout_pipe"),
         (3000, "fwd_layout_keep_pipe"),
         (None, "fwd"),
@@ -3549,8 +3735,12 @@ PROJECTION_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (623, "fwd_xlong"),
-        (2000, "fwd_layout_pipe"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
@@ -3563,10 +3753,22 @@ PROJECTION_FORWARD_BANDS = {
 }
 # The forward bands of head-major rows (``x`` and ``z`` of token stride 128
 # and head stride ``T * 128``: ``forward_layout`` gives HEAD_MAJOR_LAYOUT), by
-# architecture; an architecture without an entry (sm_100a, sm_103a) runs
-# STRIDED_FORWARD_BANDS.  On sm_107a ``fwd_layout_keep_pipe`` runs up to 100
-# rows per SM; past it the bands of STRIDED_FORWARD_BANDS.
+# architecture; an architecture without an entry (sm_100a; sm_103a up to
+# version 0.2.20) runs STRIDED_FORWARD_BANDS.  On sm_107a
+# ``fwd_layout_keep_pipe`` runs up to 100 rows per SM; past it the bands of
+# STRIDED_FORWARD_BANDS.  Since version 0.2.21 sm_103a runs
+# STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 726 to 1100 rows
+# per SM (its two release measurements put 0.2.20's plain forward back in
+# (1100, 1175]).
 HEAD_MAJOR_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (700, "fwd_xlong"),
+        (725, "fwd"),
+        (1100, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
     "sm_107a": (
         (59, "fwd_short"),
         (100, "fwd_layout_keep_pipe"),
@@ -3581,13 +3783,17 @@ HEAD_MAJOR_FORWARD_BANDS = {
 # architecture (versions 0.2.19 and 0.2.20 keep 0.2.18's bands,
 # V0218_SLICED_BANDS): on sm_100a and sm_103a STRIDED_FORWARD_BANDS but for
 # ``fwd_layout_pipe`` from 701 to 1500 rows per SM; an architecture without
-# an entry (sm_107a) runs STRIDED_FORWARD_BANDS.
+# an entry (sm_107a) runs STRIDED_FORWARD_BANDS.  Version 0.2.21 moves bands
+# of this table on sm_100a (``V0220_FORWARD_BANDS`` holds 0.2.20's), and the
+# refined classes of these rows run their own tables where they have one.
 SLICED_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (700, "fwd_xlong"),
+        (578, "fwd_xlong"),
+        (675, "fwd"),
+        (700, "fwd_layout_xef_pipe"),
         (1500, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3604,31 +3810,45 @@ SLICED_FORWARD_BANDS = {
 # PROJECTION_LAYOUT, and either the other ``H * 128`` or at least
 # SLICED_MIN_HEADS heads: ``forward_layout`` gives SLICED_HEADS_LAYOUT; ``x``
 # sliced beside packed ``z``, and from 4 heads ``x`` and ``z`` both sliced and
-# padded rows), by architecture (version 0.2.20; 0.2.19's bands on sm_103a
-# and sm_107a are V0219_FORWARD_BANDS', on sm_100a these):
-# ``fwd_layout_pipe`` from 601 to 2000 rows per SM on sm_100a (the extra-long
-# forward up to 600), from 631 to 1850 on sm_103a and from 481 to 1001 on
-# sm_107a.
+# padded rows), by architecture (version 0.2.20; 0.2.19 ran other bands on
+# sm_103a and sm_107a, on sm_100a these): ``fwd_layout_pipe`` from 601 to
+# 2000 rows per SM on sm_100a (the extra-long forward up to 600), from 631 to
+# 1850 on sm_103a and from 481 to 1001 on sm_107a.  Version 0.2.21 moves
+# bands of this table on every architecture (``V0220_FORWARD_BANDS`` holds
+# 0.2.20's), and the refined classes of these rows run their own tables
+# where they have one.
 SLICED_HEADS_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (600, "fwd_xlong"),
+        (594, "fwd_xlong"),
         (2000, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (630, "fwd_xlong"),
-        (1850, "fwd_layout_pipe"),
+        (615, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (620, "fwd_xlong"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (480, "fwd_mid"),
-        (1001, "fwd_layout_pipe"),
+        (409, "fwd_mid"),
+        (410, "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_pipe"),
+        (500, "fwd_layout_flush_pipe"),
+        (1100, "fwd_layout_pipe"),
+        (1642, "fwd"),
+        (1643, "fwd_layout_keep_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3638,13 +3858,23 @@ SLICED_HEADS_FORWARD_BANDS = {
 # architecture (version 0.2.20; 0.2.19: the same class of 2 or 3 heads with
 # the extra-long forward up to 700 rows per SM; 0.2.18: no class): on sm_103a
 # STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 640 to 1500 rows per
-# SM; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.
+# SM; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.  Version 0.2.21 moves
+# bands of this table on sm_103a and gives sm_107a a table
+# (``V0220_FORWARD_BANDS`` holds 0.2.20's).
 SLICED_FEW_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (590, "fwd_xlong"),
+        (639, "fwd_layout_pipe"),
+        (1500, "fwd_layout_flush_pipe"),
+        (1750, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (479, "fwd_mid"),
+        (565, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3653,21 +3883,31 @@ SLICED_FEW_FORWARD_BANDS = {
 # by architecture (version 0.2.20; 0.2.19 ran these rows by
 # SLICED_FEW_FORWARD_BANDS of 0.2.19): STRIDED_FORWARD_BANDS but for
 # ``fwd_layout_pipe`` from 701 to 1500 rows per SM on sm_100a and from 640 to
-# 1600 on sm_103a; sm_107a runs STRIDED_FORWARD_BANDS.
+# 1600 on sm_103a; sm_107a runs STRIDED_FORWARD_BANDS.  Version 0.2.21 moves
+# bands of this table on sm_100a and sm_103a and gives sm_107a a table
+# (``V0220_FORWARD_BANDS`` holds
+# 0.2.20's).
 SLICED_FEW3_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
-        (700, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (576, "fwd_xlong"),
+        (1501, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1600, "fwd_layout_pipe"),
+        (601, "fwd_xlong"),
+        (1675, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (480, "fwd_mid"),
+        (999, "fwd"),
+        (1050, "fwd_layout_keep_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3677,13 +3917,16 @@ SLICED_FEW3_FORWARD_BANDS = {
 # BCASTH_LAYOUT), by architecture (version 0.2.20; 0.2.18: no class):
 # STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 1200 to 1600 rows per
 # SM on sm_100a, from 701 to 1750 on sm_103a and from 481 to 2000 on sm_107a.
+# Version 0.2.21 moves bands of this table on every architecture
+# (``V0220_FORWARD_BANDS`` holds 0.2.20's), and the refined classes of these
+# rows run their own tables where they have one.
 BCASTH_FORWARD_BANDS = {
     "sm_100a": (
         (12, "fwd_short"),
         (140, "fwd_mid"),
         (400, "fwd_long"),
         (700, "fwd_xlong"),
-        (1199, "fwd"),
+        (1050, "fwd"),
         (1600, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
@@ -3691,27 +3934,43 @@ BCASTH_FORWARD_BANDS = {
         (12, "fwd_short"),
         (250, "fwd_mid"),
         (700, "fwd_xlong"),
-        (1750, "fwd_layout_pipe"),
-        (None, "fwd"),
+        (1487, "fwd_layout_flush_pipe"),
+        (None, "fwd_layout_pipe"),
     ),
     "sm_107a": (
         (59, "fwd_short"),
-        (480, "fwd_mid"),
-        (2000, "fwd_layout_pipe"),
-        (None, "fwd"),
+        (255, "fwd_mid"),
+        (256, "fwd_layout_keep_pipe"),
+        (479, "fwd_mid"),
+        (480, "fwd_layout_keep_pipe"),
+        (None, "fwd_layout_pipe"),
     ),
 }
 # The forward bands of head-major ``x`` beside ``z`` of head stride 128 and a
 # token stride past ``H * 128`` (more than one head: ``forward_layout`` gives
 # MIXED_LAYOUT), by architecture (version 0.2.20; 0.2.18: no class):
 # STRIDED_FORWARD_BANDS but for ``fwd_layout_pipe`` from 681 to 1400 rows per
-# SM on sm_103a; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.
+# SM on sm_103a; sm_100a and sm_107a run STRIDED_FORWARD_BANDS.  Version
+# 0.2.21 moves bands of this table on sm_103a and gives sm_107a a table
+# (``V0220_FORWARD_BANDS`` holds
+# 0.2.20's), and the refined classes of these rows run their own tables
+# where they have one.
 MIXED_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (680, "fwd_xlong"),
-        (1400, "fwd_layout_pipe"),
+        (619, "fwd_xlong"),
+        (681, "fwd_layout_pipe"),
+        (699, "fwd_layout_flush_pipe"),
+        (700, "fwd_layout_pipe"),
+        (1000, "fwd_layout_flush_pipe"),
+        (1425, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (410, "fwd_mid"),
+        (565, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3720,13 +3979,14 @@ MIXED_FORWARD_BANDS = {
 # ``forward_layout`` gives PADH_LAYOUT), by architecture (version 0.2.20;
 # 0.2.18: no class): on sm_103a STRIDED_FORWARD_BANDS but for
 # ``fwd_layout_pipe`` from 640 to 1500 rows per SM; sm_100a and sm_107a run
-# STRIDED_FORWARD_BANDS.
+# STRIDED_FORWARD_BANDS.  Version 0.2.21 moves bands of this table on sm_103a
+# (``V0220_FORWARD_BANDS`` holds 0.2.20's).
 PADH_FORWARD_BANDS = {
     "sm_103a": (
         (12, "fwd_short"),
         (250, "fwd_mid"),
-        (639, "fwd_xlong"),
-        (1500, "fwd_layout_pipe"),
+        (619, "fwd_xlong"),
+        (1625, "fwd_layout_pipe"),
         (None, "fwd"),
     ),
 }
@@ -3746,7 +4006,485 @@ PADH_LAYOUT = "padh"
 # number of heads, rows with packed ``x`` at one head only (more heads:
 # PROJECTION_LAYOUT).
 SLICED_MIN_HEADS = 4
-# The table of each class of ``forward_layout``.
+# The refined forward classes (``forward_class``; version 0.2.21): the
+# rows of each class that are not packed split by the call's form and
+# heads (``_hi``: REFINE_MIN_HEADS heads or more; ``_w4``: a ``z`` token
+# stride of REFINE_W4_ROWS rows or more), rows of no class split the same
+# way, and packed rows split by whether ``x`` or ``z`` is broadcast over
+# tokens.
+REFINE_MIN_HEADS = 16
+REFINE_W4_ROWS = 3
+PACKED_CONT_LAYOUT = "packed_cont"
+PACKED_BCAST_LAYOUT = "packed_bcast"
+PROJECTION_W2_LO_LAYOUT = "projection_w2_lo"
+PROJECTION_W2_HI_LAYOUT = "projection_w2_hi"
+PROJECTION_W4_LO_LAYOUT = "projection_w4_lo"
+PROJECTION_W4_HI_LAYOUT = "projection_w4_hi"
+SLICED_W4_LAYOUT = "sliced_w4"
+SLICED_REST_LAYOUT = "sliced_rest"
+SLICED_HEADS_XS_LO_LAYOUT = "sliced_heads_xs_lo"
+SLICED_HEADS_XS_HI_LAYOUT = "sliced_heads_xs_hi"
+SLICED_HEADS_PAD_LO_LAYOUT = "sliced_heads_pad_lo"
+SLICED_HEADS_PAD_HI_LAYOUT = "sliced_heads_pad_hi"
+SLICED_HEADS_BOTH_LO_LAYOUT = "sliced_heads_both_lo"
+SLICED_HEADS_BOTH_HI_LAYOUT = "sliced_heads_both_hi"
+BCASTH_LO_LAYOUT = "bcasth_lo"
+BCASTH_HI_LAYOUT = "bcasth_hi"
+MIXED_LO_LAYOUT = "mixed_lo"
+MIXED_HI_LAYOUT = "mixed_hi"
+STRIDED_BTOK_LAYOUT = "strided_btok"
+STRIDED_LO_LAYOUT = "strided_lo"
+STRIDED_HI_LAYOUT = "strided_hi"
+LAYOUT_PARENT = {
+    PROJECTION_W2_LO_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W2_HI_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W4_LO_LAYOUT: PROJECTION_LAYOUT,
+    PROJECTION_W4_HI_LAYOUT: PROJECTION_LAYOUT,
+    SLICED_W4_LAYOUT: SLICED_LAYOUT,
+    SLICED_REST_LAYOUT: SLICED_LAYOUT,
+    SLICED_HEADS_XS_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_XS_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_PAD_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_PAD_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_BOTH_LO_LAYOUT: SLICED_HEADS_LAYOUT,
+    SLICED_HEADS_BOTH_HI_LAYOUT: SLICED_HEADS_LAYOUT,
+    BCASTH_LO_LAYOUT: BCASTH_LAYOUT,
+    BCASTH_HI_LAYOUT: BCASTH_LAYOUT,
+    MIXED_LO_LAYOUT: MIXED_LAYOUT,
+    MIXED_HI_LAYOUT: MIXED_LAYOUT,
+    STRIDED_BTOK_LAYOUT: None,
+    STRIDED_LO_LAYOUT: None,
+    STRIDED_HI_LAYOUT: None,
+}
+# The refined classes' tables: a refined class with no entry for an
+# architecture runs its parent class's table there (LAYOUT_PARENT; the
+# packed classes FORWARD_BANDS).
+PACKED_CONT_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_l32_tiny"),
+        (36, "fwd_tiny"),
+        (240, "fwd_mid"),
+        (600, "fwd_xlong"),
+        (2560, "fwd_pipe"),
+        (2780, "fwd_flush_pipe"),
+        (6000, "fwd_pipe"),
+        (8192, "fwd_mid"),
+        (None, "fwd_pipe"),
+    ),
+    "sm_107a": (
+        (65, "fwd_tiny"),
+        (175, "fwd_mid"),
+        (280, "fwd_xlong"),
+        (8192, "fwd_flush_pipe_packed"),
+        (None, "fwd_keep_pipe_packed"),
+    ),
+}
+PACKED_BCAST_FORWARD_BANDS = {}
+PROJECTION_W2_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2250, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+PROJECTION_W2_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (550, "fwd_xlong"),
+        (565, "fwd_layout_xef_pipe"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2780, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+PROJECTION_W4_LO_FORWARD_BANDS = {}
+PROJECTION_W4_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (579, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd_layout_keep_pipe"),
+        (3000, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (599, "fwd_xlong"),
+        (604, "fwd_layout_pipe"),
+        (606, "fwd_xlong"),
+        (615, "fwd_layout_flush_pipe"),
+        (623, "fwd_layout_pipe"),
+        (624, "fwd_layout_flush_pipe"),
+        (627, "fwd_layout_pipe"),
+        (2000, "fwd_layout_flush_pipe"),
+        (2001, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_W4_FORWARD_BANDS = {}
+SLICED_REST_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (599, "fwd_xlong"),
+        (675, "fwd_layout_pipe"),
+        (700, "fwd_layout_xef_pipe"),
+        (1500, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (675, "fwd_layout_flush_pipe"),
+        (1781, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_XS_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (591, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2309, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (409, "fwd_mid"),
+        (410, "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_pipe"),
+        (481, "fwd_layout_flush_pipe"),
+        (1113, "fwd_layout_pipe"),
+        (1313, "fwd"),
+        (1500, "fwd_layout_keep_pipe"),
+        (1519, "fwd"),
+        (1643, "fwd_layout_keep_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_XS_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (2375, "fwd_layout_znp2_pipe"),
+        (2530, "fwd"),
+        (3499, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (599, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (255, "fwd_mid"),
+        (272, "fwd_layout_keep_pipe"),
+        (391, "fwd_mid"),
+        (410, "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_pipe"),
+        (500, "fwd_layout_flush_pipe"),
+        (1313, "fwd_layout_pipe"),
+        (1500, "fwd_layout_keep_pipe"),
+        (None, "fwd_layout_pipe"),
+    ),
+}
+SLICED_HEADS_PAD_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2001, "fwd_layout_xef_pipe"),
+        (2530, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (616, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (409, "fwd_mid"),
+        (410, "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_pipe"),
+        (500, "fwd_layout_flush_pipe"),
+        (1113, "fwd_layout_pipe"),
+        (1313, "fwd"),
+        (1500, "fwd_layout_keep_pipe"),
+        (1519, "fwd"),
+        (1643, "fwd_layout_keep_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_PAD_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2051, "fwd_layout_pipe"),
+        (3500, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (620, "fwd_xlong"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1851, "fwd_layout_pipe"),
+        (1925, "fwd"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2530, "fwd"),
+        (2560, "fwd_layout_znp2_pipe"),
+        (2999, "fwd"),
+        (3462, "fwd_layout_znp2_pipe"),
+        (6000, "fwd"),
+        (None, "fwd_layout_znp2_pipe"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (255, "fwd_mid"),
+        (267, "fwd_layout_keep_pipe"),
+        (391, "fwd_mid"),
+        (410, "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_pipe"),
+        (500, "fwd_layout_flush_pipe"),
+        (1113, "fwd_layout_pipe"),
+        (1313, "fwd"),
+        (1500, "fwd_layout_keep_pipe"),
+        (1519, "fwd"),
+        (None, "fwd_layout_pipe"),
+    ),
+}
+SLICED_HEADS_BOTH_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2000, "fwd_layout_pipe"),
+        (2530, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (590, "fwd_xlong"),
+        (620, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1925, "fwd_layout_pipe"),
+        (2309, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+}
+SLICED_HEADS_BOTH_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (594, "fwd_xlong"),
+        (2050, "fwd_layout_pipe"),
+        (2051, "fwd"),
+        (3999, "fwd_layout_znp2_pipe"),
+        (None, "fwd"),
+    ),
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (605, "fwd_xlong"),
+        (619, "fwd_layout_pipe"),
+        (623, "fwd_layout_flush_pipe"),
+        (630, "fwd_layout_pipe"),
+        (900, "fwd_layout_flush_pipe"),
+        (1170, "fwd_layout_pipe"),
+        (1850, "fwd_layout_flush_pipe"),
+        (1851, "fwd_layout_pipe"),
+        (1925, "fwd"),
+        (2125, "fwd_layout_znp2_pipe"),
+        (2780, "fwd"),
+        (3462, "fwd_layout_znp2_pipe"),
+        (5500, "fwd"),
+        (None, "fwd_layout_znp2_pipe"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (256, "fwd_mid"),
+        (257, "fwd_layout_keep_pipe"),
+        (409, "fwd_mid"),
+        (410, "fwd_layout_keep_pipe"),
+        (480, "fwd_layout_pipe"),
+        (500, "fwd_layout_flush_pipe"),
+        (1313, "fwd_layout_pipe"),
+        (1500, "fwd_layout_keep_pipe"),
+        (None, "fwd_layout_pipe"),
+    ),
+}
+BCASTH_LO_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (700, "fwd_xlong"),
+        (1050, "fwd"),
+        (1600, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+BCASTH_HI_FORWARD_BANDS = {
+    "sm_100a": (
+        (12, "fwd_short"),
+        (140, "fwd_mid"),
+        (400, "fwd_long"),
+        (700, "fwd_xlong"),
+        (1050, "fwd"),
+        (2075, "fwd_layout_pipe"),
+        (2200, "fwd"),
+        (3400, "fwd_layout_pipe"),
+        (3900, "fwd"),
+        (None, "fwd_layout_pipe"),
+    ),
+}
+MIXED_LO_FORWARD_BANDS = {}
+MIXED_HI_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (619, "fwd_xlong"),
+        (680, "fwd_layout_pipe"),
+        (1001, "fwd_layout_flush_pipe"),
+        (1100, "fwd_layout_pipe"),
+        (1220, "fwd_layout_flush_pipe"),
+        (1425, "fwd_layout_pipe"),
+        (1475, "fwd"),
+        (1737, "fwd_layout_pipe"),
+        (1987, "fwd"),
+        (2000, "fwd_layout_pipe"),
+        (5500, "fwd"),
+        (6000, "fwd_layout_znp2_pipe"),
+        (None, "fwd_layout_xef_pipe"),
+    ),
+    "sm_107a": (
+        (59, "fwd_short"),
+        (409, "fwd_mid"),
+        (410, "fwd_layout_keep_pipe"),
+        (565, "fwd_layout_pipe"),
+        (660, "fwd_layout_flush_pipe"),
+        (950, "fwd"),
+        (1050, "fwd_layout_flush_pipe"),
+        (None, "fwd"),
+    ),
+}
+STRIDED_BTOK_FORWARD_BANDS = {}
+STRIDED_LO_FORWARD_BANDS = {}
+STRIDED_HI_FORWARD_BANDS = {
+    "sm_103a": (
+        (12, "fwd_short"),
+        (250, "fwd_mid"),
+        (700, "fwd_xlong"),
+        (950, "fwd"),
+        (1100, "fwd_layout_pipe"),
+        (None, "fwd"),
+    ),
+}
+PACKED_LAYOUT_FORWARD_BANDS = {
+    PACKED_CONT_LAYOUT: PACKED_CONT_FORWARD_BANDS,
+    PACKED_BCAST_LAYOUT: PACKED_BCAST_FORWARD_BANDS,
+}
+# The table of each class of ``forward_layout`` and of each refined class.
 LAYOUT_FORWARD_BANDS = {
     PROJECTION_LAYOUT: PROJECTION_FORWARD_BANDS,
     HEAD_MAJOR_LAYOUT: HEAD_MAJOR_FORWARD_BANDS,
@@ -3757,6 +4495,25 @@ LAYOUT_FORWARD_BANDS = {
     BCASTH_LAYOUT: BCASTH_FORWARD_BANDS,
     MIXED_LAYOUT: MIXED_FORWARD_BANDS,
     PADH_LAYOUT: PADH_FORWARD_BANDS,
+    PROJECTION_W2_LO_LAYOUT: PROJECTION_W2_LO_FORWARD_BANDS,
+    PROJECTION_W2_HI_LAYOUT: PROJECTION_W2_HI_FORWARD_BANDS,
+    PROJECTION_W4_LO_LAYOUT: PROJECTION_W4_LO_FORWARD_BANDS,
+    PROJECTION_W4_HI_LAYOUT: PROJECTION_W4_HI_FORWARD_BANDS,
+    SLICED_W4_LAYOUT: SLICED_W4_FORWARD_BANDS,
+    SLICED_REST_LAYOUT: SLICED_REST_FORWARD_BANDS,
+    SLICED_HEADS_XS_LO_LAYOUT: SLICED_HEADS_XS_LO_FORWARD_BANDS,
+    SLICED_HEADS_XS_HI_LAYOUT: SLICED_HEADS_XS_HI_FORWARD_BANDS,
+    SLICED_HEADS_PAD_LO_LAYOUT: SLICED_HEADS_PAD_LO_FORWARD_BANDS,
+    SLICED_HEADS_PAD_HI_LAYOUT: SLICED_HEADS_PAD_HI_FORWARD_BANDS,
+    SLICED_HEADS_BOTH_LO_LAYOUT: SLICED_HEADS_BOTH_LO_FORWARD_BANDS,
+    SLICED_HEADS_BOTH_HI_LAYOUT: SLICED_HEADS_BOTH_HI_FORWARD_BANDS,
+    BCASTH_LO_LAYOUT: BCASTH_LO_FORWARD_BANDS,
+    BCASTH_HI_LAYOUT: BCASTH_HI_FORWARD_BANDS,
+    MIXED_LO_LAYOUT: MIXED_LO_FORWARD_BANDS,
+    MIXED_HI_LAYOUT: MIXED_HI_FORWARD_BANDS,
+    STRIDED_BTOK_LAYOUT: STRIDED_BTOK_FORWARD_BANDS,
+    STRIDED_LO_LAYOUT: STRIDED_LO_FORWARD_BANDS,
+    STRIDED_HI_LAYOUT: STRIDED_HI_FORWARD_BANDS,
 }
 # The class version 0.2.20 added, a layout that 0.2.19 classed as
 # SLICED_FEW_LAYOUT (``x`` and ``z`` both sliced of 3 heads).
@@ -3780,75 +4537,128 @@ V0218_SLICED_BANDS = {
         (None, "fwd"),
     ),
 }
-# Version 0.2.19's ``x`` and ``z`` both sliced of 2 or 3 heads on sm_103a
-# (SLICED_FEW_FORWARD_BANDS of 0.2.19, which also ran the rows of 3 heads).
-V0219_FEW_BANDS = (
-    (12, "fwd_short"),
-    (250, "fwd_mid"),
-    (700, "fwd_xlong"),
-    (1500, "fwd_layout_pipe"),
-    (None, "fwd"),
-)
-# Version 0.2.19's bands of the tables version 0.2.20 changed or added, by
-# table name and architecture (every other table and architecture is
-# unchanged; None: no entry, so the class runs STRIDED_FORWARD_BANDS): the
-# extra-long forward of a gate sliced from a projection up to 624 rows per SM
-# on sm_103a; whole-token rows of more than one head (sm_103a and sm_107a:
-# sm_100a runs 0.2.19's); ``x`` and ``z`` both
-# sliced of 2 heads; the new class of 3 heads, whose rows 0.2.19 ran by its
-# SLICED_FEW_FORWARD_BANDS (V0219_FEW_BANDS on sm_103a, no entry on sm_100a);
-# ``x`` broadcast over heads; head-major ``x`` beside a sliced ``z``; padded
-# heads.
-V0219_FORWARD_BANDS = {
+# Version 0.2.20's bands of the tables version 0.2.21 changed, by table name
+# and architecture (every other table and architecture is unchanged): an
+# entry None is one version 0.2.20 did not have (a refined class's table,
+# HEAD_MAJOR_FORWARD_BANDS on sm_103a, or SLICED_FEW_FORWARD_BANDS,
+# SLICED_FEW3_FORWARD_BANDS and MIXED_FORWARD_BANDS on sm_107a), whose rows
+# ran the table of their parent class (LAYOUT_PARENT), FORWARD_BANDS (packed
+# rows) or STRIDED_FORWARD_BANDS.
+V0220_FORWARD_BANDS = {
+    "FORWARD_BANDS": {
+        "sm_100a": (
+            (4, "fwd_l32_tiny"),
+            (36, "fwd_tiny"),
+            (85, "fwd_keep_pipe"),
+            (160, "fwd_mid"),
+            (400, "fwd_long"),
+            (520, "fwd_xlong"),
+            (None, "fwd_pipe"),
+        ),
+    },
     "PROJECTION_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (599, "fwd_xlong"),
+            (2000, "fwd_layout_pipe"),
+            (3000, "fwd_layout_keep_pipe"),
+            (None, "fwd"),
+        ),
         "sm_103a": (
             (12, "fwd_short"),
             (250, "fwd_mid"),
-            (624, "fwd_xlong"),
+            (623, "fwd_xlong"),
             (2000, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
     },
+    "HEAD_MAJOR_FORWARD_BANDS": {
+        "sm_103a": None,
+    },
+    "SLICED_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (700, "fwd_xlong"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
     "SLICED_HEADS_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (600, "fwd_xlong"),
+            (2000, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
         "sm_103a": (
             (12, "fwd_short"),
             (250, "fwd_mid"),
-            (649, "fwd_xlong"),
-            (1750, "fwd_layout_pipe"),
+            (630, "fwd_xlong"),
+            (1850, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
         "sm_107a": (
             (59, "fwd_short"),
             (480, "fwd_mid"),
-            (649, "fwd"),
-            (1000, "fwd_layout_pipe"),
+            (1001, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
     },
-    "SLICED_FEW_FORWARD_BANDS": {"sm_103a": V0219_FEW_BANDS},
-    "SLICED_FEW3_FORWARD_BANDS": {"sm_100a": None, "sm_103a": V0219_FEW_BANDS},
+    "SLICED_FEW_FORWARD_BANDS": {
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (639, "fwd_xlong"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+        "sm_107a": None,
+    },
+    "SLICED_FEW3_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (700, "fwd_xlong"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (639, "fwd_xlong"),
+            (1600, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+        "sm_107a": None,
+    },
     "BCASTH_FORWARD_BANDS": {
         "sm_100a": (
             (12, "fwd_short"),
             (140, "fwd_mid"),
             (400, "fwd_long"),
             (700, "fwd_xlong"),
-            (1249, "fwd"),
-            (1500, "fwd_layout_pipe"),
+            (1199, "fwd"),
+            (1600, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
         "sm_103a": (
             (12, "fwd_short"),
             (250, "fwd_mid"),
             (700, "fwd_xlong"),
-            (1500, "fwd_layout_pipe"),
+            (1750, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
         "sm_107a": (
             (59, "fwd_short"),
             (480, "fwd_mid"),
-            (649, "fwd"),
-            (1500, "fwd_layout_pipe"),
+            (2000, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
     },
@@ -3856,19 +4666,82 @@ V0219_FORWARD_BANDS = {
         "sm_103a": (
             (12, "fwd_short"),
             (250, "fwd_mid"),
-            (700, "fwd_xlong"),
-            (1250, "fwd_layout_pipe"),
+            (680, "fwd_xlong"),
+            (1400, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
+        "sm_107a": None,
     },
     "PADH_FORWARD_BANDS": {
         "sm_103a": (
             (12, "fwd_short"),
             (250, "fwd_mid"),
-            (700, "fwd_xlong"),
+            (639, "fwd_xlong"),
             (1500, "fwd_layout_pipe"),
             (None, "fwd"),
         ),
+    },
+    "PACKED_CONT_FORWARD_BANDS": {
+        "sm_103a": None,
+        "sm_107a": None,
+    },
+    "PROJECTION_W2_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "PROJECTION_W2_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "PROJECTION_W4_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_REST_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_XS_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+        "sm_107a": None,
+    },
+    "SLICED_HEADS_XS_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+        "sm_107a": None,
+    },
+    "SLICED_HEADS_PAD_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+        "sm_107a": None,
+    },
+    "SLICED_HEADS_PAD_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+        "sm_107a": None,
+    },
+    "SLICED_HEADS_BOTH_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+    },
+    "SLICED_HEADS_BOTH_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+        "sm_103a": None,
+        "sm_107a": None,
+    },
+    "BCASTH_LO_FORWARD_BANDS": {
+        "sm_100a": None,
+    },
+    "BCASTH_HI_FORWARD_BANDS": {
+        "sm_100a": None,
+    },
+    "MIXED_HI_FORWARD_BANDS": {
+        "sm_103a": None,
+        "sm_107a": None,
+    },
+    "STRIDED_HI_FORWARD_BANDS": {
+        "sm_103a": None,
     },
 }
 # The rows per SM ``(lo, hi]`` whose forward module version 0.2.20 moved, by
@@ -3908,6 +4781,460 @@ V0220_MOVED_BANDS = {
         (1250, 1400, "fwd", "fwd_layout_pipe"),
     ),
     ("sm_103a", PADH_LAYOUT): ((639, 700, "fwd_xlong", "fwd_layout_pipe"),),
+}
+# The rows per SM ``(lo, hi]`` whose forward module version 0.2.21 moved, by
+# architecture and refined class (``forward_class``; packed rows fewer than
+# PACKED_ROWS by their packed class): each ``(lo, hi, 0.2.20 role, 0.2.21
+# role)``, ``hi`` None for a band with no end (the decided bands of version
+# 0.2.21).  Every other class, architecture and row count moves nowhere.
+V0221_MOVED_BANDS = {
+    ("sm_100a", PACKED_CONT_LAYOUT): (
+        (520, 700, "fwd_pipe", "fwd_flush_pipe"),
+        (775, 2125, "fwd_pipe", "fwd_flush_pipe"),
+        (2375, 3500, "fwd_pipe", "fwd_flush_pipe"),
+    ),
+    ("sm_100a", PACKED_BCAST_LAYOUT): (
+        (520, 700, "fwd_pipe", "fwd_flush_pipe"),
+        (775, 2125, "fwd_pipe", "fwd_flush_pipe"),
+        (2375, 3500, "fwd_pipe", "fwd_flush_pipe"),
+    ),
+    ("sm_100a", PROJECTION_W2_LO_LAYOUT): (
+        (579, 599, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+        (2530, 3000, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", PROJECTION_W2_HI_LAYOUT): (
+        (550, 565, "fwd_xlong", "fwd_layout_xef_pipe"),
+        (579, 599, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+        (2780, 3000, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", PROJECTION_W4_LO_LAYOUT): ((579, 599, "fwd_xlong", "fwd_layout_pipe"),),
+    ("sm_100a", PROJECTION_W4_HI_LAYOUT): (
+        (579, 599, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+        (2530, 3000, "fwd_layout_keep_pipe", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_W4_LAYOUT): ((675, 700, "fwd_xlong", "fwd_layout_xef_pipe"),),
+    ("sm_100a", SLICED_REST_LAYOUT): (
+        (599, 675, "fwd_xlong", "fwd_layout_pipe"),
+        (675, 700, "fwd_xlong", "fwd_layout_xef_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_XS_LO_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2375, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_XS_HI_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2051, "fwd", "fwd_layout_pipe"),
+        (2051, 2375, "fwd", "fwd_layout_znp2_pipe"),
+        (2530, 3499, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_PAD_LO_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2001, "fwd", "fwd_layout_xef_pipe"),
+        (2001, 2530, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_PAD_HI_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2051, "fwd", "fwd_layout_pipe"),
+        (2051, 3500, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_BOTH_LO_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2530, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", SLICED_HEADS_BOTH_HI_LAYOUT): (
+        (594, 600, "fwd_xlong", "fwd_layout_pipe"),
+        (2000, 2050, "fwd", "fwd_layout_pipe"),
+        (2051, 3999, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_100a", BCASTH_LO_LAYOUT): ((1050, 1199, "fwd", "fwd_layout_pipe"),),
+    ("sm_100a", BCASTH_HI_LAYOUT): (
+        (1050, 1199, "fwd", "fwd_layout_pipe"),
+        (1600, 2075, "fwd", "fwd_layout_pipe"),
+        (2200, 3400, "fwd", "fwd_layout_pipe"),
+        (3900, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_100a", SLICED_FEW3_LAYOUT): (
+        (699, 700, "fwd_xlong", "fwd_layout_pipe"),
+        (1500, 1501, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", PACKED_CONT_LAYOUT): ((2560, 2780, "fwd_pipe", "fwd_flush_pipe"),),
+    ("sm_103a", PROJECTION_W2_LO_LAYOUT): (
+        (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (2000, 2250, "fwd", "fwd_layout_znp2_pipe"),
+        (2780, 3500, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", PROJECTION_W2_HI_LAYOUT): (
+        (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (2000, 2125, "fwd", "fwd_layout_znp2_pipe"),
+        (2780, 3000, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", PROJECTION_W4_LO_LAYOUT): (
+        (605, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+    ),
+    ("sm_103a", PROJECTION_W4_HI_LAYOUT): (
+        (599, 604, "fwd_xlong", "fwd_layout_pipe"),
+        (606, 615, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (615, 623, "fwd_xlong", "fwd_layout_pipe"),
+        (623, 624, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (627, 2000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (2000, 2001, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_REST_LAYOUT): (
+        (590, 619, "fwd_xlong", "fwd_layout_pipe"),
+        (619, 675, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (675, 700, "fwd_xlong", "fwd_layout_pipe"),
+        (1500, 1781, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_XS_LO_LAYOUT): (
+        (591, 620, "fwd_xlong", "fwd_layout_pipe"),
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2309, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_XS_HI_LAYOUT): (
+        (599, 620, "fwd_xlong", "fwd_layout_pipe"),
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_PAD_LO_LAYOUT): (
+        (616, 619, "fwd_xlong", "fwd_layout_pipe"),
+        (619, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_PAD_HI_LAYOUT): (
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1851, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+        (2530, 2560, "fwd", "fwd_layout_znp2_pipe"),
+        (2999, 3462, "fwd", "fwd_layout_znp2_pipe"),
+        (6000, None, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_BOTH_LO_LAYOUT): (
+        (590, 620, "fwd_xlong", "fwd_layout_pipe"),
+        (620, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1925, "fwd", "fwd_layout_pipe"),
+        (1925, 2309, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", SLICED_HEADS_BOTH_HI_LAYOUT): (
+        (605, 619, "fwd_xlong", "fwd_layout_pipe"),
+        (619, 623, "fwd_xlong", "fwd_layout_flush_pipe"),
+        (623, 630, "fwd_xlong", "fwd_layout_pipe"),
+        (630, 900, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1170, 1850, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1850, 1851, "fwd", "fwd_layout_pipe"),
+        (1925, 2125, "fwd", "fwd_layout_znp2_pipe"),
+        (2780, 3462, "fwd", "fwd_layout_znp2_pipe"),
+        (5500, None, "fwd", "fwd_layout_znp2_pipe"),
+    ),
+    ("sm_103a", BCASTH_LO_LAYOUT): (
+        (700, 1487, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1750, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", BCASTH_HI_LAYOUT): (
+        (700, 1487, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1750, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", MIXED_LO_LAYOUT): (
+        (619, 680, "fwd_xlong", "fwd_layout_pipe"),
+        (681, 699, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (700, 1000, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1400, 1425, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", MIXED_HI_LAYOUT): (
+        (619, 680, "fwd_xlong", "fwd_layout_pipe"),
+        (680, 1001, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1100, 1220, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1400, 1425, "fwd", "fwd_layout_pipe"),
+        (1475, 1737, "fwd", "fwd_layout_pipe"),
+        (1987, 2000, "fwd", "fwd_layout_pipe"),
+        (5500, 6000, "fwd", "fwd_layout_znp2_pipe"),
+        (6000, None, "fwd", "fwd_layout_xef_pipe"),
+    ),
+    ("sm_103a", STRIDED_HI_LAYOUT): ((950, 1100, "fwd", "fwd_layout_pipe"),),
+    ("sm_103a", HEAD_MAJOR_LAYOUT): ((725, 1100, "fwd", "fwd_layout_pipe"),),
+    ("sm_103a", PADH_LAYOUT): (
+        (619, 639, "fwd_xlong", "fwd_layout_pipe"),
+        (1500, 1501, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_FEW_LAYOUT): (
+        (590, 639, "fwd_xlong", "fwd_layout_pipe"),
+        (639, 1500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1500, 1750, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_103a", SLICED_FEW3_LAYOUT): (
+        (638, 639, "fwd_xlong", "fwd_layout_pipe"),
+        (1600, 1675, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", PACKED_CONT_LAYOUT): (
+        (280, 825, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (950, 1536, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (1643, 1875, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (2000, 8192, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+    ),
+    ("sm_107a", SLICED_HEADS_XS_LO_LAYOUT): (
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 481, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1001, 1113, "fwd", "fwd_layout_pipe"),
+        (1313, 1500, "fwd", "fwd_layout_keep_pipe"),
+        (1519, 1643, "fwd", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", SLICED_HEADS_XS_HI_LAYOUT): (
+        (255, 267, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1001, 1113, "fwd", "fwd_layout_pipe"),
+        (1313, 1500, "fwd", "fwd_layout_keep_pipe"),
+        (1519, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", SLICED_HEADS_PAD_LO_LAYOUT): (
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1001, 1113, "fwd", "fwd_layout_pipe"),
+        (1313, 1500, "fwd", "fwd_layout_keep_pipe"),
+        (1519, 1643, "fwd", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", SLICED_HEADS_PAD_HI_LAYOUT): (
+        (255, 257, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1001, 1113, "fwd", "fwd_layout_pipe"),
+        (1313, 1500, "fwd", "fwd_layout_keep_pipe"),
+        (1519, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", SLICED_HEADS_BOTH_LO_LAYOUT): (
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1001, 1100, "fwd", "fwd_layout_pipe"),
+        (1642, 1643, "fwd", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", SLICED_HEADS_BOTH_HI_LAYOUT): (
+        (256, 257, "fwd_mid", "fwd_layout_keep_pipe"),
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 500, "fwd_layout_pipe", "fwd_layout_flush_pipe"),
+        (1001, 1113, "fwd", "fwd_layout_pipe"),
+        (1313, 1500, "fwd", "fwd_layout_keep_pipe"),
+        (1519, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", BCASTH_LO_LAYOUT): (
+        (255, 256, "fwd_mid", "fwd_layout_keep_pipe"),
+        (479, 480, "fwd_mid", "fwd_layout_keep_pipe"),
+        (2000, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", BCASTH_HI_LAYOUT): (
+        (255, 256, "fwd_mid", "fwd_layout_keep_pipe"),
+        (479, 480, "fwd_mid", "fwd_layout_keep_pipe"),
+        (2000, None, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", MIXED_LO_LAYOUT): (
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 565, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", MIXED_HI_LAYOUT): (
+        (409, 410, "fwd_mid", "fwd_layout_keep_pipe"),
+        (410, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 565, "fwd", "fwd_layout_pipe"),
+        (565, 660, "fwd", "fwd_layout_flush_pipe"),
+        (950, 1050, "fwd", "fwd_layout_flush_pipe"),
+    ),
+    ("sm_107a", SLICED_FEW_LAYOUT): (
+        (479, 480, "fwd_mid", "fwd_layout_pipe"),
+        (480, 565, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", SLICED_FEW3_LAYOUT): ((999, 1050, "fwd", "fwd_layout_keep_pipe"),),
+}
+# Version 0.2.21's bands of the forward tables version 0.2.22 changed, by
+# table name and architecture (every other table and architecture is
+# unchanged; version 0.2.20's are those of ``V0220_FORWARD_BANDS`` where it
+# has an entry, else these).
+V0221_FORWARD_BANDS = {
+    "FORWARD_BANDS": {
+        "sm_100a": (
+            (4, "fwd_l32_tiny"),
+            (36, "fwd_tiny"),
+            (85, "fwd_keep_pipe"),
+            (160, "fwd_mid"),
+            (400, "fwd_long"),
+            (520, "fwd_xlong"),
+            (700, "fwd_flush_pipe"),
+            (775, "fwd_pipe"),
+            (2125, "fwd_flush_pipe"),
+            (2375, "fwd_pipe"),
+            (3500, "fwd_flush_pipe"),
+            (None, "fwd_pipe"),
+        ),
+    },
+    "SLICED_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (675, "fwd_xlong"),
+            (700, "fwd_layout_xef_pipe"),
+            (1500, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "SLICED_FEW3_FORWARD_BANDS": {
+        "sm_100a": (
+            (12, "fwd_short"),
+            (140, "fwd_mid"),
+            (400, "fwd_long"),
+            (699, "fwd_xlong"),
+            (1501, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (638, "fwd_xlong"),
+            (1675, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "PADH_FORWARD_BANDS": {
+        "sm_103a": (
+            (12, "fwd_short"),
+            (250, "fwd_mid"),
+            (619, "fwd_xlong"),
+            (1501, "fwd_layout_pipe"),
+            (None, "fwd"),
+        ),
+    },
+    "PACKED_CONT_FORWARD_BANDS": {
+        "sm_107a": (
+            (65, "fwd_tiny"),
+            (175, "fwd_mid"),
+            (280, "fwd_xlong"),
+            (825, "fwd_flush_pipe_packed"),
+            (950, "fwd_pipe_packed"),
+            (1536, "fwd_flush_pipe_packed"),
+            (1643, "fwd_pipe_packed"),
+            (1875, "fwd_flush_pipe_packed"),
+            (2000, "fwd_pipe_packed"),
+            (8192, "fwd_flush_pipe_packed"),
+            (None, "fwd_keep_pipe_packed"),
+        ),
+    },
+    "SLICED_HEADS_XS_HI_FORWARD_BANDS": {
+        "sm_107a": (
+            (59, "fwd_short"),
+            (255, "fwd_mid"),
+            (267, "fwd_layout_keep_pipe"),
+            (409, "fwd_mid"),
+            (410, "fwd_layout_keep_pipe"),
+            (480, "fwd_layout_pipe"),
+            (500, "fwd_layout_flush_pipe"),
+            (1113, "fwd_layout_pipe"),
+            (1313, "fwd"),
+            (1500, "fwd_layout_keep_pipe"),
+            (1519, "fwd"),
+            (None, "fwd_layout_pipe"),
+        ),
+    },
+    "SLICED_HEADS_PAD_HI_FORWARD_BANDS": {
+        "sm_107a": (
+            (59, "fwd_short"),
+            (255, "fwd_mid"),
+            (257, "fwd_layout_keep_pipe"),
+            (409, "fwd_mid"),
+            (410, "fwd_layout_keep_pipe"),
+            (480, "fwd_layout_pipe"),
+            (500, "fwd_layout_flush_pipe"),
+            (1113, "fwd_layout_pipe"),
+            (1313, "fwd"),
+            (1500, "fwd_layout_keep_pipe"),
+            (1519, "fwd"),
+            (None, "fwd_layout_pipe"),
+        ),
+    },
+    "SLICED_HEADS_BOTH_HI_FORWARD_BANDS": {
+        "sm_107a": (
+            (59, "fwd_short"),
+            (256, "fwd_mid"),
+            (257, "fwd_layout_keep_pipe"),
+            (409, "fwd_mid"),
+            (410, "fwd_layout_keep_pipe"),
+            (480, "fwd_layout_pipe"),
+            (500, "fwd_layout_flush_pipe"),
+            (1113, "fwd_layout_pipe"),
+            (1313, "fwd"),
+            (1500, "fwd_layout_keep_pipe"),
+            (1519, "fwd"),
+            (None, "fwd_layout_pipe"),
+        ),
+    },
+}
+# The rows per SM ``(lo, hi]`` whose forward module version 0.2.22 moved, by
+# architecture and refined class, as ``V0221_MOVED_BANDS``: each ``(lo, hi,
+# 0.2.21 role, 0.2.22 role)``.  Every other class, architecture and row
+# count moves nowhere.
+V0222_MOVED_BANDS = {
+    ("sm_100a", PACKED_CONT_LAYOUT): (
+        (700, 775, "fwd_pipe", "fwd_flush_pipe"),
+        (2125, 2375, "fwd_pipe", "fwd_flush_pipe"),
+    ),
+    ("sm_100a", PACKED_BCAST_LAYOUT): (
+        (700, 775, "fwd_pipe", "fwd_flush_pipe"),
+        (2125, 2375, "fwd_pipe", "fwd_flush_pipe"),
+    ),
+    ("sm_100a", SLICED_W4_LAYOUT): ((578, 675, "fwd_xlong", "fwd"),),
+    ("sm_100a", SLICED_FEW3_LAYOUT): ((576, 699, "fwd_xlong", "fwd_layout_pipe"),),
+    ("sm_103a", PADH_LAYOUT): ((1501, 1625, "fwd", "fwd_layout_pipe"),),
+    ("sm_103a", SLICED_FEW3_LAYOUT): ((601, 638, "fwd_xlong", "fwd_layout_pipe"),),
+    ("sm_107a", PACKED_CONT_LAYOUT): (
+        (825, 950, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (1536, 1643, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+        (1875, 2000, "fwd_pipe_packed", "fwd_flush_pipe_packed"),
+    ),
+    ("sm_107a", SLICED_HEADS_XS_HI_LAYOUT): (
+        (267, 272, "fwd_mid", "fwd_layout_keep_pipe"),
+        (391, 409, "fwd_mid", "fwd_layout_keep_pipe"),
+        (1113, 1313, "fwd", "fwd_layout_pipe"),
+        (1500, 1519, "fwd", "fwd_layout_pipe"),
+    ),
+    ("sm_107a", SLICED_HEADS_PAD_HI_LAYOUT): (
+        (257, 267, "fwd_mid", "fwd_layout_keep_pipe"),
+        (391, 409, "fwd_mid", "fwd_layout_keep_pipe"),
+    ),
+    ("sm_107a", SLICED_HEADS_BOTH_HI_LAYOUT): (
+        (1113, 1313, "fwd", "fwd_layout_pipe"),
+        (1500, 1519, "fwd", "fwd_layout_pipe"),
+    ),
 }
 # The ``fwd_layout_pipe`` band ``(lo, hi]`` of rows per SM of each class table
 # but PROJECTION_FORWARD_BANDS and HEAD_MAJOR_FORWARD_BANDS, by class and
@@ -3956,57 +5283,39 @@ BF16_BANDS = {
         (None, "bwd_bf16_rep"),
     ),
 }
-# The BF16 bands of ``BACKWARD_BANDS`` of version 0.2.19, by architecture
-# (the fused band up to 1000 rows per SM on sm_100a and sm_103a and up to 256
-# on sm_107a; no band of ``PACKED_LONG_BANDS``); the FP32 bands are 0.2.20's.
-V0219_BF16_BANDS = {
-    "sm_100a": (
-        (("rows", 16), "bwd_bf16_solo"),
-        (("rows", 256), "bwd_bf16_short"),
-        (("rows", 512), "bwd_bf16_t512"),
-        (1000, "bwd_bf16_fused"),
-        (None, "bwd_bf16_rep"),
-    ),
-    "sm_103a": (
-        (("rows", 16), "bwd_bf16_solo"),
-        (("rows", 256), "bwd_bf16_short"),
-        (1000, "bwd_bf16_fused"),
-        (None, "bwd_bf16_rep"),
-    ),
-    "sm_107a": (
-        (("rows", 16), "bwd_bf16_solo"),
-        (("rows", 256), "bwd_bf16_short"),
-        (("rows", 512), "bwd_bf16_t512"),
-        (64, "bwd_bf16_rep"),
-        (256, "bwd_bf16_fused"),
-        (None, "bwd_bf16_rep"),
-    ),
+# The FP32 bands of ``BACKWARD_BANDS`` of version 0.2.20 on the architectures
+# whose FP32 bands version 0.2.21 changed: a first repeatable band up to 64
+# rows per SM and the static backward up to 128 (``F32_STATIC_LAST``), the
+# repeatable backward past it; the BF16 bands are 0.2.21's (``BF16_BANDS``),
+# and so are sm_107a's FP32 bands.
+V0220_F32_BANDS = {
+    arch: (
+        (("rows", 512), "bwd_f32_t512"),
+        (64, "bwd_f32_rep"),
+        (128, "bwd_f32"),
+        (None, "bwd_f32_rep"),
+    )
+    for arch in ("sm_100a", "sm_103a")
 }
-# The rows whose BF16 backward module version 0.2.20 moved from the
-# repeatable backward to the fused backward, by architecture: ``(lo, hi,
-# cut)``, rows ``lo * SMs < rows <= hi * SMs`` (rows per SM: the fused band's
-# 0.2.19 and 0.2.20 ends) that are not packed, and packed rows of them below
-# ``cut * SMs`` (``LONG_ROWS_PER_SM``: from it both versions run the
-# repeatable backward's long role).  Every other row count, and every row
-# count of an FP32 weight gradient, runs 0.2.19's module.
-V0220_MOVED_BACKWARD = {
-    "sm_100a": (1000, 6000, 2560),
-    "sm_103a": (1000, 6000, 2560),
-    "sm_107a": (256, 2000, 1536),
-}
-# The rows whose program a call without the weight gradient version 0.2.20
-# moved, by architecture: those of ``V0220_MOVED_BACKWARD``, where it runs
-# the fused band's program without the weight gradient (``nodw_module``) in
-# the place of the repeatable band's; sm_107a moves none (its fused band of
-# such a call ends at 256 rows per SM, ``NODW_BAND_LAST``, as in 0.2.19).
-V0220_MOVED_NODW = {
-    "sm_100a": (1000, 6000, 2560),
-    "sm_103a": (1000, 6000, 2560),
+# The rows whose FP32 backward module version 0.2.21 moved, by architecture:
+# ``(lo, hi, 0.2.20 role, 0.2.21 role)``, rows ``lo * SMs < rows <= hi *
+# SMs`` (rows per SM) past the small-row band (512 rows), packed or not, run
+# the fused backward of an FP32 weight gradient (``bwd_f32_fused``) in the
+# place of 0.2.20's static backward (past 64 rows per SM up to 128) and
+# repeatable backward (past 128 up to 1500).  Every other row count, every
+# row count of a BF16 weight gradient and every call without the weight
+# gradient (which takes the BF16 bands) runs 0.2.20's module.
+V0221_MOVED_F32 = {
+    arch: (
+        (64, 128, "bwd_f32", "bwd_f32_fused"),
+        (128, 1500, "bwd_f32_rep", "bwd_f32_fused"),
+    )
+    for arch in ("sm_100a", "sm_103a")
 }
 # The end, in rows per SM, of a band for a call without the weight gradient
 # where it ends before the band's own end (``NODW_BAND_LAST``), by
 # architecture and band role (version 0.2.20): on sm_107a the fused band of
-# such a call ends at 256 rows per SM, as in 0.2.19 (``V0219_BF16_BANDS``),
+# such a call ends at 256 rows per SM, as in 0.2.19,
 # where a call that computes the weight gradient runs it up to 2000
 # (``BF16_BANDS``); past it such a call takes the repeatable band.
 NODW_BAND_LAST = {
@@ -4019,7 +5328,11 @@ NODW_BAND_LAST = {
 # package's forward of rows of any layout with the gate that does not flush
 # (``fwd_layout_pipe``, ``fwd_layout_keep_pipe``) or of ``fwd_pipe_packed``
 # (``fwd_keep_pipe_packed``), with the y bits of ``fwd_pipe`` (sm_100a,
-# sm_103a) or ``fwd_pipe_packed`` (sm_107a): ``{role: {arch: base role}}``.
+# sm_103a) or ``fwd_pipe_packed`` (sm_107a); and those of 0.2.21 on sm_100a
+# and sm_103a, ``fwd_layout_xef_pipe`` and ``fwd_layout_znp2_pipe``:
+# ``fwd_layout_pipe``'s builds with ``z`` loaded with the L2's default
+# policy, in every row block or in those of the first half of the rows, with
+# the y bits of ``fwd_layout_pipe``: ``{role: {arch: base role}}``.
 NEW_PIPE_BASES = {
     "fwd_layout_pipe": {
         "sm_100a": "fwd_pipe",
@@ -4032,11 +5345,42 @@ NEW_PIPE_BASES = {
     },
     "fwd_keep_pipe": {"sm_100a": "fwd_pipe"},
     "fwd_keep_pipe_packed": {"sm_107a": "fwd_pipe_packed"},
+    "fwd_layout_xef_pipe": {
+        "sm_100a": "fwd_layout_pipe",
+        "sm_103a": "fwd_layout_pipe",
+    },
+    "fwd_layout_znp2_pipe": {
+        "sm_100a": "fwd_layout_pipe",
+        "sm_103a": "fwd_layout_pipe",
+    },
 }
 NEW_PIPE_ROLES = tuple(NEW_PIPE_BASES)
+# The deterministic package's forward builds version 0.2.21 runs under this
+# package's names (the deterministic gate, whose ``y`` is +-0 where ``z`` is
+# about -87.34 or below), with the record and grid rule of the role they take
+# the place of: ``fwd_flush_pipe`` of packed rows on sm_100a and sm_103a
+# (``fwd_pipe``'s), ``fwd_layout_flush_pipe`` of rows of any layout on
+# sm_103a and sm_107a (``fwd_layout_pipe``'s; on sm_107a that package's
+# sm_107a program of any layout) and ``fwd_flush_pipe_packed`` of packed
+# rows on sm_107a (``fwd_pipe_packed``'s; that package's sm_107a program of
+# packed rows): ``{role: {arch: base role}}``.  Their ``y`` bits are not
+# their base's.
+FLUSH_PIPE_BASES = {
+    "fwd_flush_pipe": {"sm_100a": "fwd_pipe", "sm_103a": "fwd_pipe"},
+    "fwd_layout_flush_pipe": {
+        "sm_103a": "fwd_layout_pipe",
+        "sm_107a": "fwd_layout_pipe",
+    },
+    "fwd_flush_pipe_packed": {"sm_107a": "fwd_pipe_packed"},
+}
+FLUSH_ROLES = tuple(FLUSH_PIPE_BASES)
 # The pipelined forwards of packed rows only (no cut of rows not read as
 # packed; token stride ``H * 128``).
-PACKED_ONLY_PIPES = ("fwd_pipe_packed", "fwd_keep_pipe_packed")
+PACKED_ONLY_PIPES = (
+    "fwd_pipe_packed",
+    "fwd_keep_pipe_packed",
+    "fwd_flush_pipe_packed",
+)
 FORWARD_ROLES = (
     "fwd",
     "fwd_tiny",
@@ -4048,6 +5392,7 @@ FORWARD_ROLES = (
     "fwd_pipe",
     "fwd_pipe_packed",
     *NEW_PIPE_ROLES,
+    *FLUSH_ROLES,
 )
 # The first ``FORWARD_BANDS`` band of each architecture (packed rows): the
 # 32-lane tiny forward on sm_100a and sm_103a, the tiny forward on sm_107a.
@@ -4080,10 +5425,12 @@ def _short_end(arch, sm_count):
 def _tiny_band(arch, sm_count, role="fwd_tiny"):
     """``(first, last)``: the fewest and the most rows the tiny forward
     ``role`` (``fwd_tiny``, or ``fwd_l32_tiny`` on sm_100a and sm_103a) runs
-    on ``arch`` by ``FORWARD_BANDS``, whose first bands are the tiny
-    forwards'."""
+    on ``arch`` by the table of contiguous packed rows (:func:`_forward_table`
+    of PACKED_CONT_LAYOUT: ``PACKED_CONT_FORWARD_BANDS`` where the
+    architecture has one, else ``FORWARD_BANDS``), whose first bands are the
+    tiny forwards'."""
     first = 1
-    for last, band in FORWARD_BANDS[arch]:
+    for last, band in _forward_table(arch, True, PACKED_CONT_LAYOUT):
         assert band in ("fwd_tiny", "fwd_l32_tiny"), (arch, role, band)
         if band == role:
             return first, last * sm_count
@@ -4107,38 +5454,107 @@ def _band_module(arch, role, rows, sm_count, packed=True):
 
 
 def _forward_table(arch, packed=True, layout=None):
-    """The forward bands of ``arch`` for rows ``packed`` (``FORWARD_BANDS``)
-    or not: the table of the rows' class ``layout`` (``LAYOUT_FORWARD_BANDS``)
-    where it has an entry for ``arch``, else ``STRIDED_FORWARD_BANDS``."""
+    """The forward bands of ``arch`` for rows ``packed`` or not of the class
+    ``layout`` (``forward_class``): packed rows the table of their packed
+    class (``PACKED_LAYOUT_FORWARD_BANDS``) where it has an entry for
+    ``arch``, else ``FORWARD_BANDS``; other rows the table of their class
+    (``LAYOUT_FORWARD_BANDS``) where it has an entry for ``arch``, else its
+    parent class's (``LAYOUT_PARENT``), else ``STRIDED_FORWARD_BANDS``."""
     if packed:
-        return FORWARD_BANDS[arch]
-    return LAYOUT_FORWARD_BANDS.get(layout, {}).get(arch) or STRIDED_FORWARD_BANDS[arch]
+        packed_table = PACKED_LAYOUT_FORWARD_BANDS.get(layout, {})
+        return packed_table.get(arch) or FORWARD_BANDS[arch]
+    parent = LAYOUT_FORWARD_BANDS.get(LAYOUT_PARENT.get(layout), {})
+    return (
+        LAYOUT_FORWARD_BANDS.get(layout, {}).get(arch)
+        or parent.get(arch)
+        or STRIDED_FORWARD_BANDS[arch]
+    )
 
 
 def _forward_tables(arch):
     """Every forward table of ``arch``: ``FORWARD_BANDS``,
-    ``STRIDED_FORWARD_BANDS`` and the class tables with an entry for it."""
+    ``STRIDED_FORWARD_BANDS`` and the class tables (of
+    ``LAYOUT_FORWARD_BANDS`` and ``PACKED_LAYOUT_FORWARD_BANDS``) with an
+    entry for it."""
     tables = [FORWARD_BANDS[arch], STRIDED_FORWARD_BANDS[arch]]
     tables += [t[arch] for t in LAYOUT_FORWARD_BANDS.values() if arch in t]
+    tables += [t[arch] for t in PACKED_LAYOUT_FORWARD_BANDS.values() if arch in t]
     return tables
 
 
 def _loader_forward_tables(arch):
     """Every forward table of ``arch`` the registry holds now:
     ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS`` and the class tables of
-    ``LAYOUT_FORWARD_BANDS`` with an entry for it."""
+    ``LAYOUT_FORWARD_BANDS`` and ``PACKED_LAYOUT_FORWARD_BANDS`` with an
+    entry for it."""
     tables = [loader.FORWARD_BANDS[arch], loader.STRIDED_FORWARD_BANDS[arch]]
-    for table in loader.LAYOUT_FORWARD_BANDS.values():
+    for table in (
+        *loader.LAYOUT_FORWARD_BANDS.values(),
+        *loader.PACKED_LAYOUT_FORWARD_BANDS.values(),
+    ):
         if arch in table:
             tables.append(table[arch])
     return tables
 
 
+def _table_name(table):
+    """The name of the suite's forward table ``table`` (a mirror of the
+    registry's table of that name)."""
+    (name,) = (
+        name
+        for name, value in globals().items()
+        if name.endswith("_FORWARD_BANDS") and value is table
+    )
+    return name
+
+
+def _v0220_table(table):
+    """Version 0.2.20's entries of the suite's forward table ``table``: its
+    entries with those of ``V0221_FORWARD_BANDS`` and then those of
+    ``V0220_FORWARD_BANDS`` put back (an entry None removed)."""
+    entries = dict(table)
+    name = _table_name(table)
+    entries.update(V0221_FORWARD_BANDS.get(name, {}))
+    for arch, bands in V0220_FORWARD_BANDS.get(name, {}).items():
+        if bands is None:
+            entries.pop(arch, None)
+        else:
+            entries[arch] = bands
+    return entries
+
+
+def _put_back_0_2_21_forward_tables(monkeypatch):
+    """Put version 0.2.21's bands back in the registry's forward tables
+    (``V0221_FORWARD_BANDS``, the tables version 0.2.22 changed), restored by
+    ``monkeypatch``."""
+    for name, by_arch in V0221_FORWARD_BANDS.items():
+        current = getattr(loader, name)
+        for arch, bands in by_arch.items():
+            monkeypatch.setitem(current, arch, bands)
+
+
+def _put_back_0_2_20_forward_tables(monkeypatch):
+    """Put version 0.2.20's bands back in the registry's forward tables
+    (version 0.2.21's first, :func:`_put_back_0_2_21_forward_tables`, then
+    ``V0220_FORWARD_BANDS``: an entry None is removed, so its rows run the
+    table of their parent class, ``FORWARD_BANDS`` or
+    ``STRIDED_FORWARD_BANDS``, as 0.2.20 ran them), restored by
+    ``monkeypatch``."""
+    _put_back_0_2_21_forward_tables(monkeypatch)
+    for name, by_arch in V0220_FORWARD_BANDS.items():
+        current = getattr(loader, name)
+        for arch, bands in by_arch.items():
+            if bands is None:
+                monkeypatch.delitem(current, arch)
+            else:
+                monkeypatch.setitem(current, arch, bands)
+
+
 def _tier_module(arch, role, rows, sm_count, packed=True, layout=None):
-    """The module of ``role`` for ``rows`` rows: the forward's by
-    ``FORWARD_BANDS`` (where the rows are not ``packed``, by the table of
-    their class ``layout``, :func:`_forward_table`; packed rows of
-    ``PACKED_ROWS`` or more by ``STRIDED_FORWARD_BANDS``), the module of the
+    """The module of ``role`` for ``rows`` rows: the forward's by the table
+    of the rows' class ``layout``, packed or not (:func:`_forward_table`;
+    packed rows of ``PACKED_ROWS`` or more by ``STRIDED_FORWARD_BANDS``,
+    whatever their class), the module of the
     first forward band whose rows per SM hold ``rows``, but on packed rows in
     the architecture's ``FORWARD_TINY_GAP`` the module of its role; a
     backward role's by :func:`_band_module` (its long roles of ``packed``
@@ -4148,8 +5564,8 @@ def _tier_module(arch, role, rows, sm_count, packed=True, layout=None):
         small = packed and rows < PACKED_ROWS
         if small and gap is not None and gap[0] < rows <= gap[1]:
             return loader.ROUTES[arch][gap[2]]
-        if packed:
-            # packed rows read no class: STRIDED_FORWARD_BANDS from PACKED_ROWS
+        if packed and not small:
+            # packed rows from PACKED_ROWS on: STRIDED_FORWARD_BANDS
             layout = None
         table = _forward_table(arch, small, layout)
         for last, band in table:
@@ -4160,15 +5576,18 @@ def _tier_module(arch, role, rows, sm_count, packed=True, layout=None):
 
 
 @pytest.mark.parametrize("sm_count", [148, 152, 212, 216])
-def test_forward_and_backward_modules_run_in_their_bands(sm_count):
-    """``module_for_rows``: the forward's module of the first
-    ``FORWARD_BANDS`` band (where the rows are not packed, of the table of
-    their class ``layout``, ``LAYOUT_FORWARD_BANDS``: ``PROJECTION_FORWARD_BANDS``,
+def test_forward_and_backward_modules_run_in_their_bands(sm_count, monkeypatch):
+    """``module_for_rows``: the forward's module of the first band of the
+    table of the rows' class (:func:`_forward_table`: packed rows the table
+    of their packed class, ``PACKED_LAYOUT_FORWARD_BANDS``, where the
+    architecture has one, else ``FORWARD_BANDS``; other rows the table of
+    their class, ``LAYOUT_FORWARD_BANDS``: ``PROJECTION_FORWARD_BANDS``,
     ``HEAD_MAJOR_FORWARD_BANDS``, ``SLICED_FORWARD_BANDS``,
     ``SLICED_HEADS_FORWARD_BANDS``, ``SLICED_FEW_FORWARD_BANDS``,
     ``SLICED_FEW3_FORWARD_BANDS``, ``BCASTH_FORWARD_BANDS``,
-    ``MIXED_FORWARD_BANDS`` and
-    ``PADH_FORWARD_BANDS`` where the architecture has one, else
+    ``MIXED_FORWARD_BANDS``, ``PADH_FORWARD_BANDS`` and the refined classes'
+    tables of version 0.2.21, where the architecture has one, else the table
+    of the class's parent, ``LAYOUT_PARENT``, else
     ``STRIDED_FORWARD_BANDS``) with
     ``rows <= last * sm_count`` (rows per SM; the tiny forwards of 32 lanes a
     row, sm_100a and sm_103a, and of 16, the
@@ -4189,8 +5608,12 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     backward of either weight gradient (of a BF16 one after the fused band,
     of an FP32 one after its one small-row band, ``bwd_f32_t512`` up to 512
     rows, on sm_100a and sm_103a after a first repeatable band up to 64 rows
-    per SM and the static backward up to 128, on sm_107a right after the
-    small-row band: no claimed backward of an FP32 weight gradient ships);
+    per SM and, since version 0.2.21, the fused backward up to 1500
+    (version 0.2.20: the static backward up to 128), on sm_107a, since
+    version 0.2.22, after a first repeatable band up to 64 rows per SM the
+    fused backward up to 2000 (version 0.2.21: the repeatable backward right
+    after the small-row band): no claimed backward of an FP32 weight
+    gradient ships);
     packed rows of the last repeatable band from
     ``LONG_BACKWARD_ROWS_PER_SM`` rows per SM on (``LONG_ROWS_PER_SM``, both
     weight-gradient dtypes) run its long role (:func:`_long_bands`), so do
@@ -4205,7 +5628,11 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     rows per SM or a chunks-per-SM cut (the pipelined forwards'
     ``persistent_from_rows_per_sm`` shapes their grid only): the bands and
     the long roles' cuts are host plan only.  Packed rows of
-    ``PACKED_ROWS`` or more run by ``STRIDED_FORWARD_BANDS``."""
+    ``PACKED_ROWS`` or more run by ``STRIDED_FORWARD_BANDS``.  The lists of
+    each architecture's bands below are version 0.2.20's, checked with its
+    tables put back (:func:`_put_back_0_2_20_forward_tables`); the bands
+    version 0.2.21 moved (``V0221_MOVED_BANDS``) and every cut of its tables
+    on both sides (``V0221_CUTS``) are checked by the API tests."""
     assert loader.PACKED_ROWS == PACKED_ROWS == 2**31 // D
     assert loader.FORWARD_BANDS == FORWARD_BANDS
     assert loader.FORWARD_TINY_GAP == FORWARD_TINY_GAP
@@ -4229,8 +5656,45 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     assert loader.MIXED_LAYOUT == MIXED_LAYOUT
     assert loader.PADH_LAYOUT == PADH_LAYOUT
     assert loader.SLICED_MIN_HEADS == SLICED_MIN_HEADS
+    # the refined classes of version 0.2.21 (``forward_class``): their
+    # constants, parents and tables; on sm_107a only PACKED_CONT_LAYOUT,
+    # MIXED_HI_LAYOUT and the refined classes of SLICED_HEADS_LAYOUT but
+    # SLICED_HEADS_BOTH_LO_LAYOUT have a table
+    sm107_tables = {
+        PACKED_CONT_LAYOUT,
+        MIXED_HI_LAYOUT,
+        SLICED_HEADS_XS_LO_LAYOUT,
+        SLICED_HEADS_XS_HI_LAYOUT,
+        SLICED_HEADS_PAD_LO_LAYOUT,
+        SLICED_HEADS_PAD_HI_LAYOUT,
+        SLICED_HEADS_BOTH_HI_LAYOUT,
+    }
+    assert loader.REFINE_MIN_HEADS == REFINE_MIN_HEADS
+    assert loader.REFINE_W4_ROWS == REFINE_W4_ROWS
+    for layout in (*LAYOUT_PARENT, *PACKED_LAYOUT_FORWARD_BANDS):
+        (name,) = (
+            name
+            for name, value in globals().items()
+            if name.endswith("_LAYOUT") and value == layout
+        )
+        assert getattr(loader, name) == layout, name
+    assert loader.LAYOUT_PARENT == LAYOUT_PARENT
+    assert len(LAYOUT_PARENT) == 19
+    assert set(LAYOUT_PARENT.values()) - {None} <= set(LAYOUT_FORWARD_BANDS)
+    assert loader.PACKED_LAYOUT_FORWARD_BANDS == PACKED_LAYOUT_FORWARD_BANDS
     assert loader.LAYOUT_FORWARD_BANDS == LAYOUT_FORWARD_BANDS
-    assert len(set(LAYOUT_FORWARD_BANDS)) == 9
+    assert len(set(LAYOUT_FORWARD_BANDS)) == 9 + len(LAYOUT_PARENT)
+    assert set(LAYOUT_PARENT) <= set(LAYOUT_FORWARD_BANDS)
+    for layouts, tables in (
+        (LAYOUT_FORWARD_BANDS, loader.LAYOUT_FORWARD_BANDS),
+        (PACKED_LAYOUT_FORWARD_BANDS, loader.PACKED_LAYOUT_FORWARD_BANDS),
+    ):
+        for layout, table in layouts.items():
+            name = _table_name(table)
+            assert tables[layout] is getattr(loader, name), (layout, name)
+            assert getattr(loader, name) == table, name
+            if layout in LAYOUT_PARENT or layout in PACKED_LAYOUT_FORWARD_BANDS:
+                assert ("sm_107a" in table) == (layout in sm107_tables), layout
     for layout, table in (
         (PROJECTION_LAYOUT, loader.PROJECTION_FORWARD_BANDS),
         (HEAD_MAJOR_LAYOUT, loader.HEAD_MAJOR_FORWARD_BANDS),
@@ -4244,19 +5708,20 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     ):
         assert loader.LAYOUT_FORWARD_BANDS[layout] is table, layout
     assert set(PROJECTION_FORWARD_BANDS) == set(loader.ARCHES)
-    assert set(HEAD_MAJOR_FORWARD_BANDS) == {"sm_107a"}
+    assert set(HEAD_MAJOR_FORWARD_BANDS) == {"sm_103a", "sm_107a"}
     assert set(SLICED_FORWARD_BANDS) == {"sm_100a", "sm_103a"}
     assert set(SLICED_HEADS_FORWARD_BANDS) == set(loader.ARCHES)
-    assert set(SLICED_FEW_FORWARD_BANDS) == {"sm_103a"}
-    assert set(SLICED_FEW3_FORWARD_BANDS) == {"sm_100a", "sm_103a"}
+    assert set(SLICED_FEW_FORWARD_BANDS) == {"sm_103a", "sm_107a"}
+    assert set(SLICED_FEW3_FORWARD_BANDS) == set(loader.ARCHES)
     assert set(BCASTH_FORWARD_BANDS) == set(loader.ARCHES)
-    assert set(MIXED_FORWARD_BANDS) == {"sm_103a"}
+    assert set(MIXED_FORWARD_BANDS) == {"sm_103a", "sm_107a"}
     assert set(PADH_FORWARD_BANDS) == {"sm_103a"}
-    # whole-token rows of one head run 0.2.18's bands
-    assert SLICED_FORWARD_BANDS == V0218_SLICED_BANDS
-    # the class 0.2.20 added: every class with a table but 0.2.19's eight; the
-    # classes of the moved bands: every class but whole-token rows of one head
-    # and head-major rows, which move nowhere
+    # whole-token rows of one head ran 0.2.18's bands up to version 0.2.20
+    assert _v0220_table(SLICED_FORWARD_BANDS) == V0218_SLICED_BANDS
+    # the class 0.2.20 added: every class with a table but 0.2.19's eight and
+    # the refined classes of 0.2.21; the classes of 0.2.20's moved bands:
+    # every class of 0.2.20 but whole-token rows of one head and head-major
+    # rows, which moved nowhere
     new_classes = set(V0220_NEW_CLASSES)
     assert len(new_classes) == len(V0220_NEW_CLASSES) == 1
     old_classes = {
@@ -4269,10 +5734,10 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         MIXED_LAYOUT,
         PADH_LAYOUT,
     }
-    assert set(LAYOUT_FORWARD_BANDS) - old_classes == new_classes
+    assert set(LAYOUT_FORWARD_BANDS) - old_classes - set(LAYOUT_PARENT) == new_classes
     moved_classes = {layout for _, layout in V0220_MOVED_BANDS}
     assert new_classes <= moved_classes
-    assert moved_classes == set(LAYOUT_FORWARD_BANDS) - {
+    assert moved_classes == set(LAYOUT_FORWARD_BANDS) - set(LAYOUT_PARENT) - {
         SLICED_LAYOUT,
         HEAD_MAJOR_LAYOUT,
     }
@@ -4296,8 +5761,9 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
             assert isinstance(last, int) and isinstance(before, int), (arch, band)
             assert before < end < last, (arch, band, end)
 
-    # every class table but PROJECTION_FORWARD_BANDS and
-    # HEAD_MAJOR_FORWARD_BANDS runs, at every number of rows per SM, the
+    # every class table of version 0.2.20 (its bands put back,
+    # :func:`_v0220_table`) but PROJECTION_FORWARD_BANDS and
+    # HEAD_MAJOR_FORWARD_BANDS ran, at every number of rows per SM, the
     # module of STRIDED_FORWARD_BANDS
     # of its architecture but for ``fwd_layout_pipe`` in its band ``(lo, hi]``
     # of V0220_PIPE_BANDS, with no two adjacent bands of one role
@@ -4305,9 +5771,10 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         return next(role for top, role in bands if top is None or per_sm <= top)
 
     for layout, by_arch in V0220_PIPE_BANDS.items():
-        assert set(by_arch) == set(LAYOUT_FORWARD_BANDS[layout]), layout
+        table = _v0220_table(LAYOUT_FORWARD_BANDS[layout])
+        assert set(by_arch) == set(table), layout
         for arch, (lo, hi) in by_arch.items():
-            bands = LAYOUT_FORWARD_BANDS[layout][arch]
+            bands = table[arch]
             assert bands[-1] == (None, "fwd"), (layout, arch)
             for left, right in pairwise(bands):
                 assert left[1] != right[1], (layout, arch, left, right)
@@ -4337,8 +5804,15 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     assert set(loader.BACKWARD_BANDS) == set(loader.ARCHES)
     for arch in loader.ARCHES:
         forward = {"fwd"}
+        # the tables of packed rows (FORWARD_BANDS and the packed classes'
+        # tables) start with the tiny forward's band
+        packed_tables = [FORWARD_BANDS[arch]]
+        packed_tables += [
+            t[arch] for t in PACKED_LAYOUT_FORWARD_BANDS.values() if arch in t
+        ]
         for bands in _forward_tables(arch):
-            first = FIRST_FORWARD_BAND[arch] if bands is FORWARD_BANDS[arch] else None
+            packed = any(bands is t for t in packed_tables)
+            first = FIRST_FORWARD_BAND[arch] if packed else None
             lasts = [last for last, _ in bands[:-1]]
             assert lasts == sorted(set(lasts)) and bands[-1][0] is None, arch
             if first is None:
@@ -4362,24 +5836,39 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
             # backward of either weight gradient, of a BF16 one after the
             # fused band, of an FP32 one after its small-row band and, on
             # sm_100a and sm_103a, a first repeatable band up to 64 rows per
-            # SM and the static backward up to 128 (the two cuts on the
-            # repeatable backward's waves of 64 rows per SM)
+            # SM (a cut on the repeatable backward's waves of 64 rows per SM)
+            # and, since version 0.2.21, the fused backward of an FP32 weight
+            # gradient up to 1500 in place of version 0.2.20's static
+            # backward up to 128 (``F32_STATIC_LAST``, kept for a later start
+            # of the fused band) and the repeatable backward past it; on
+            # sm_107a, since version 0.2.22, the same first repeatable band
+            # and the fused backward of an FP32 weight gradient up to 2000
+            # (``SM107A_F32_FUSED_LAST``; version 0.2.21: the repeatable
+            # backward right after the small-row band)
             final = {"bwd_bf16": "bwd_bf16_rep", "bwd_f32": "bwd_f32_rep"}[role]
             assert bands[-1] == (None, final), (arch, role, bands[-1])
             if role == "bwd_bf16":
                 assert bands[-2][1] == "bwd_bf16_fused", (arch, bands)
                 assert type(bands[-2][0]) in (int, float), (arch, bands)
             elif arch == "sm_107a":
-                assert bands == (
-                    ((loader.ROWS, 512), "bwd_f32_t512"),
-                    (None, "bwd_f32_rep"),
-                ), (arch, bands)
-            else:
-                assert (loader.F32_REP_LAST, loader.F32_STATIC_LAST) == (64, 128)
+                assert loader.F32_REP_LAST == 64
+                assert loader.SM107A_F32_FUSED_LAST == 2000
                 assert bands == (
                     ((loader.ROWS, 512), "bwd_f32_t512"),
                     (64, "bwd_f32_rep"),
-                    (128, "bwd_f32"),
+                    (2000, "bwd_f32_fused"),
+                    (None, "bwd_f32_rep"),
+                ), (arch, bands)
+            else:
+                assert (
+                    loader.F32_REP_LAST,
+                    loader.F32_STATIC_LAST,
+                    loader.F32_FUSED_LAST,
+                ) == (64, 128, 1500)
+                assert bands == (
+                    ((loader.ROWS, 512), "bwd_f32_t512"),
+                    (64, "bwd_f32_rep"),
+                    (1500, "bwd_f32_fused"),
                     (None, "bwd_f32_rep"),
                 ), (arch, bands)
             counts, per_sm = [], []
@@ -4415,13 +5904,14 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
             # gradient, from its cut on; of a BF16 one the fused band's packed
             # rows from the same cut run it too (PACKED_LONG_BANDS, version
             # 0.2.20: the fused band ends past the cut and the last band
-            # starts past it)
+            # starts past it), and so do those of an FP32 one on sm_107a
+            # (version 0.2.22: its fused band ends past the cut too)
             longs = _long_bands(arch, role, sm_count)
             cut = LONG_ROWS_PER_SM[arch] * sm_count
             ordered = _backward_bands(arch, role, sm_count)
-            if role == "bwd_bf16":
+            if role == "bwd_bf16" or arch == "sm_107a":
                 fused, _, fused_end = ordered[-2]
-                assert fused == "bwd_bf16_fused", (arch, ordered)
+                assert fused == role + "_fused", (arch, ordered)
                 assert cut < fused_end and ordered[-1][1] == fused_end + 1, arch
                 assert loader.PACKED_LONG_BANDS == PACKED_LONG_BANDS
                 want = [
@@ -4448,7 +5938,12 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         for role in loader.BACKWARD_BANDS[arch]:
             for _, _, end in _backward_bands(arch, role, sm_count)[:-1]:
                 edges |= {end - 1, end, end + 1}
-        tables = (FORWARD_BANDS, STRIDED_FORWARD_BANDS, *LAYOUT_FORWARD_BANDS.values())
+        tables = (
+            FORWARD_BANDS,
+            STRIDED_FORWARD_BANDS,
+            *LAYOUT_FORWARD_BANDS.values(),
+            *PACKED_LAYOUT_FORWARD_BANDS.values(),
+        )
         for table in tables:
             for bands in table.values():
                 for last, _ in bands[:-1]:
@@ -4481,12 +5976,23 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                         arch, role, rows, sm_count, packed=False, layout=layout
                     )
                     assert got == want, (arch, role, rows, layout)
-                    # a call of packed rows reads no class
+                    # a call of packed rows reads no class but a packed one
                     want = _tier_module(arch, role, rows, sm_count)
                     got = loader.module_for_rows(
                         arch, role, rows, sm_count, packed=True, layout=layout
                     )
                     assert got == want, (arch, role, rows, layout, "packed")
+                for layout in PACKED_LAYOUT_FORWARD_BANDS:
+                    want = _tier_module(arch, role, rows, sm_count, layout=layout)
+                    got = loader.module_for_rows(
+                        arch, role, rows, sm_count, packed=True, layout=layout
+                    )
+                    assert got == want, (arch, role, rows, layout, "packed")
+    # the lists of each architecture's bands below: version 0.2.20's, with
+    # its tables put back (version 0.2.21 moves the bands of
+    # V0221_MOVED_BANDS, and the API tests check every cut of its tables on
+    # both sides, V0221_CUTS)
+    _put_back_0_2_20_forward_tables(monkeypatch)
     # the forward on sm_100a: packed rows the 32-lane tiny forward up to 4
     # rows per SM, the tiny forward up to 36, the pipelined forward with the
     # L2's default policy up to 85 (the pipelined forward until version
@@ -4630,7 +6136,7 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
     # (MIXED_FORWARD_BANDS), padded heads (PADH_FORWARD_BANDS) and head-major
     # rows (HEAD_MAJOR_FORWARD_BANDS), where the architecture has the table,
     # and head-major ``x`` beside sliced ``z`` on sm_107a, which has no entry
-    # (STRIDED_FORWARD_BANDS)
+    # in version 0.2.20's tables (STRIDED_FORWARD_BANDS)
     for arch, layout, cases in (
         (
             "sm_100a",
@@ -4639,13 +6145,21 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 (12 * sm_count, "fwd_short"),
                 (12 * sm_count + 1, "fwd_mid"),
                 (140 * sm_count + 1, "fwd_long"),
+                (400 * sm_count - 1, "fwd_long"),
+                (400 * sm_count, "fwd_long"),
                 (400 * sm_count + 1, "fwd_xlong"),
+                (579 * sm_count - 1, "fwd_xlong"),
+                (579 * sm_count, "fwd_xlong"),
+                (579 * sm_count + 1, "fwd_xlong"),
+                (580 * sm_count, "fwd_xlong"),
+                (599 * sm_count - 1, "fwd_xlong"),
                 (599 * sm_count, "fwd_xlong"),
                 (599 * sm_count + 1, "fwd_layout_pipe"),
                 (600 * sm_count, "fwd_layout_pipe"),
                 (650 * sm_count, "fwd_layout_pipe"),
                 (650 * sm_count + 1, "fwd_layout_pipe"),
                 (651 * sm_count, "fwd_layout_pipe"),
+                (2000 * sm_count - 1, "fwd_layout_pipe"),
                 (2000 * sm_count, "fwd_layout_pipe"),
                 (2000 * sm_count + 1, "fwd_layout_keep_pipe"),
                 (3000 * sm_count, "fwd_layout_keep_pipe"),
@@ -5063,9 +6577,11 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 arch, "fwd", rows, sm_count, packed=False, layout=layout
             )
             assert got == routes[role], (arch, layout, rows, role)
-            # the same rows of packed x and z run FORWARD_BANDS
+            # the same rows of packed x and z run the table of packed rows
+            # (a class of rows that are not packed is no packed class)
             got = loader.module_for_rows(arch, "fwd", rows, sm_count, layout=layout)
-            assert got == _tier_module(arch, "fwd", rows, sm_count), (arch, rows)
+            want = loader.module_for_rows(arch, "fwd", rows, sm_count)
+            assert got == want, (arch, rows)
     # head-major rows on sm_107a past 100 rows per SM run the programs of
     # STRIDED_FORWARD_BANDS
     for rows in (101, 120, 442, 443, 480, 481, 1000, 1001):
@@ -5075,31 +6591,31 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
         )
         want = loader.module_for_rows("sm_107a", "fwd", rows, sm_count, packed=False)
         assert got == want, rows
-    # a class whose table has no entry for the architecture runs the programs
-    # of STRIDED_FORWARD_BANDS: head-major rows on sm_100a and sm_103a,
-    # whole-token rows of one head on sm_107a, SLICED_FEW_LAYOUT, MIXED_LAYOUT
-    # and PADH_LAYOUT on sm_100a and sm_107a, SLICED_FEW3_LAYOUT on sm_107a
+    # version 0.2.21's tables from here on
+    monkeypatch.undo()
+    # a class of ``forward_layout`` whose table has no entry for the
+    # architecture runs the programs of STRIDED_FORWARD_BANDS: head-major rows
+    # on sm_100a (since version 0.2.21; on sm_103a too up to 0.2.20),
+    # whole-token rows of one head on sm_107a, SLICED_FEW_LAYOUT and
+    # MIXED_LAYOUT on sm_100a (on sm_107a too up to 0.2.20), PADH_LAYOUT on
+    # sm_100a and sm_107a (SLICED_FEW3_LAYOUT on sm_107a up to 0.2.20)
     no_table = {
         (arch, layout)
         for arch in loader.ARCHES
         for layout, table in LAYOUT_FORWARD_BANDS.items()
-        if arch not in table
+        if arch not in table and layout not in LAYOUT_PARENT
     }
     assert no_table == {
         ("sm_100a", HEAD_MAJOR_LAYOUT),
-        ("sm_103a", HEAD_MAJOR_LAYOUT),
         ("sm_107a", SLICED_LAYOUT),
         ("sm_100a", SLICED_FEW_LAYOUT),
-        ("sm_107a", SLICED_FEW_LAYOUT),
-        ("sm_107a", SLICED_FEW3_LAYOUT),
         ("sm_100a", MIXED_LAYOUT),
-        ("sm_107a", MIXED_LAYOUT),
         ("sm_100a", PADH_LAYOUT),
         ("sm_107a", PADH_LAYOUT),
     }
     per_sm_edges = (12, 59, 140, 250, 400, 480, 599, 600, 619, 623, 624, 629, 639)
     per_sm_edges += (649, 700, 999, 1000, 1001, 1199, 1249, 1250, 1400, 1500)
-    per_sm_edges += (1600, 1750, 1850, 2000, 2001, 2999, 3000)
+    per_sm_edges += (1600, 1750, 1850, 2000, 2001, 2999, 3000, 579, 580)
     for arch, layout in sorted(no_table):
         for per_sm in per_sm_edges:
             for rows in (per_sm * sm_count, per_sm * sm_count + 1):
@@ -5108,8 +6624,35 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                 )
                 want = loader.module_for_rows(arch, "fwd", rows, sm_count, packed=False)
                 assert got == want, (arch, layout, rows)
-    # a class table of V0220_PIPE_BANDS runs apart from STRIDED_FORWARD_BANDS
-    # only in its ``fwd_layout_pipe`` band, there ``fwd_layout_pipe``
+    # a refined class whose table has no entry for the architecture runs the
+    # table of its parent class (LAYOUT_PARENT; a refined class of rows of no
+    # class STRIDED_FORWARD_BANDS), a packed class FORWARD_BANDS, at every cut
+    # of that table and a row either side
+    for layout, table in (
+        *LAYOUT_FORWARD_BANDS.items(),
+        *PACKED_LAYOUT_FORWARD_BANDS.items(),
+    ):
+        packed = layout in PACKED_LAYOUT_FORWARD_BANDS
+        if not packed and layout not in LAYOUT_PARENT:
+            continue
+        parent = None if packed else LAYOUT_PARENT[layout]
+        for arch in loader.ARCHES:
+            if arch in table:
+                continue
+            cuts = {last for last, _ in _forward_table(arch, packed, parent)[:-1]}
+            for per_sm in sorted(cuts | set(per_sm_edges)):
+                for rows in range(per_sm * sm_count - 1, per_sm * sm_count + 2):
+                    got = loader.module_for_rows(
+                        arch, "fwd", rows, sm_count, packed=packed, layout=layout
+                    )
+                    want = loader.module_for_rows(
+                        arch, "fwd", rows, sm_count, packed=packed, layout=parent
+                    )
+                    assert got == want, (arch, layout, rows)
+    # a class table of V0220_PIPE_BANDS ran (version 0.2.20's tables put
+    # back) apart from STRIDED_FORWARD_BANDS only in its ``fwd_layout_pipe``
+    # band, there ``fwd_layout_pipe``
+    _put_back_0_2_20_forward_tables(monkeypatch)
     for layout, by_arch in V0220_PIPE_BANDS.items():
         for arch, (lo, hi) in by_arch.items():
             routes = loader.ROUTES[arch]
@@ -5125,6 +6668,7 @@ def test_forward_and_backward_modules_run_in_their_bands(sm_count):
                     assert (got != want) == apart, (layout, arch, rows)
                     if apart:
                         assert got == routes["fwd_layout_pipe"], (layout, arch, rows)
+    monkeypatch.undo()
     for arch in ("sm_100a", "sm_103a"):
         for rows in (PACKED_ROWS, 2**31 - 1):
             # packed rows from PACKED_ROWS on: STRIDED_FORWARD_BANDS
@@ -5262,7 +6806,10 @@ def test_backward_bands_run_their_modules_from_their_first_to_their_last_rows(
     on sm_100a and sm_103a and the call role ``bwd_f32`` none on sm_107a
     (``route_module`` raises ``ValueError``): there the bands of the role
     cover every row count without it.  On sm_100a and sm_103a the call role
-    ``bwd_f32`` (the static backward) is the module of a band."""
+    ``bwd_f32`` (the static backward) is routed and, since version 0.2.21,
+    the module of no band.  On every architecture (on sm_107a since version
+    0.2.22) the fused band of an FP32 weight gradient (``bwd_f32_fused``)
+    runs in one band, between two repeatable ones."""
     for arch in loader.ARCHES:
         _check_backward_bands(arch, sm_count)
     for arch, role in (
@@ -5273,10 +6820,14 @@ def test_backward_bands_run_their_modules_from_their_first_to_their_last_rows(
         assert role not in loader.ROUTES[arch], (arch, role)
         with pytest.raises(ValueError, match="no exported"):
             loader.route_module(arch, role)
-    for arch in ("sm_100a", "sm_103a"):
+    for arch in loader.ARCHES:
         banded = [band for _, band in loader.BACKWARD_BANDS[arch]["bwd_f32"]]
-        assert banded.count("bwd_f32") == 1, (arch, banded)
-        assert "bwd_f32" in loader.ROUTES[arch], arch
+        assert banded.count("bwd_f32") == 0, (arch, banded)
+        assert banded.count("bwd_f32_fused") == 1, (arch, banded)
+        at = banded.index("bwd_f32_fused")
+        assert banded[at - 1] == banded[at + 1] == "bwd_f32_rep", (arch, banded)
+        assert ("bwd_f32" in loader.ROUTES[arch]) == (arch != "sm_107a"), arch
+        assert "bwd_f32_fused" in loader.ROUTES[arch], arch
 
 
 def test_backward_bands_run_their_modules_on_this_device(launches, record_property):
@@ -5359,7 +6910,11 @@ def test_backward_runs_the_long_role_on_packed_rows_below_the_strided_cut(
     single token (token stride 0), a token stride of 0 in any one tensor, a
     gate or a ``dy`` sliced from a projection, head-major rows and a head
     stride other than 128: of an FP32 weight gradient the repeatable
-    backward (every row count here is in its last repeatable band), of a
+    backward (every row count here is in its last repeatable band) but on
+    sm_107a, since version 0.2.22, the fused backward (``bwd_f32_fused``:
+    every row count here is in its fused band, past 64 up to 2000 rows per
+    SM, whose packed rows from the cut run the repeatable backward's long
+    role, ``PACKED_LONG_BANDS``), of a
     BF16 one the fused backward (since version 0.2.20 every row count here is
     in the fused band, whose packed rows from the cut run the repeatable
     backward's long role, ``PACKED_LONG_BANDS``; from the strided cut:
@@ -5386,6 +6941,14 @@ def test_backward_runs_the_long_role_on_packed_rows_below_the_strided_cut(
         start = LONG_ROWS_PER_SM[arch] * sm_count
         assert start - 1 > 512, (arch, sm_count)
         assert start < LONG_STRIDED_ROWS_PER_SM[arch] * sm_count, (arch, sm_count)
+        # an FP32 weight gradient's band of these rows: on sm_107a the fused
+        # band (version 0.2.22: past 64 up to 2000 rows per SM), which holds
+        # the cut, elsewhere the last repeatable band
+        f32_band = f32_rep
+        if arch == "sm_107a":
+            assert 64 * sm_count < start - 1, (arch, sm_count)
+            assert start < loader.SM107A_F32_FUSED_LAST * sm_count, (arch, sm_count)
+            f32_band = loader.ROUTES[arch]["bwd_f32_fused"]
         # the fused band holds the cut (BF16_BANDS)
         fused_last = BF16_BANDS[arch][-2]
         assert fused_last[1] == "bwd_bf16_fused", arch
@@ -5415,7 +6978,7 @@ def test_backward_runs_the_long_role_on_packed_rows_below_the_strided_cut(
             f32 = loader.module_for_rows(
                 arch, "bwd_f32", rows, sm_count, packed=is_packed
             )
-            assert f32 == (f32_long if want == long else f32_rep), what
+            assert f32 == (f32_long if want == long else f32_band), what
             want_f32 = _band_module(arch, "bwd_f32", rows, sm_count, is_packed)
             assert f32 == want_f32, what
 
@@ -5435,7 +6998,9 @@ def test_backward_runs_the_bf16_long_role_on_other_rows_from_its_strided_cut(
     fused band, ``BF16_BANDS``) and the fused backward at the long role's cut
     of packed rows (since version 0.2.20 in the fused band); an FP32 weight
     gradient runs the repeatable backward on those rows at every row count
-    (its long role runs packed rows only); a call without the weight
+    but, on sm_107a since version 0.2.22, the fused backward up to 2000 rows
+    per SM (``SM107A_F32_FUSED_LAST``: at the long role's cut of packed rows
+    here) (its long role runs packed rows only); a call without the weight
     gradient (``compute_grad_weight=False``: the BF16 bands) runs the module
     of its band there (the fused or the repeatable backward; on sm_107a the
     fused band of such a call ends at 256 rows per SM, ``NODW_BAND_LAST``),
@@ -5470,8 +7035,14 @@ def test_backward_runs_the_bf16_long_role_on_other_rows_from_its_strided_cut(
         fused_end = fused_last * sm_count
         assert packed_start < fused_end < start - 1, (arch, sm_count)
         nodw_end = NODW_BAND_LAST[arch].get("bwd_bf16_fused", fused_last) * sm_count
+        # an FP32 weight gradient's fused band on sm_107a (version 0.2.22)
+        f32_end = 0
+        if arch == "sm_107a":
+            f32_end = loader.SM107A_F32_FUSED_LAST * sm_count
+            assert packed_start <= f32_end < start - 1, (arch, sm_count)
         for rows in (packed_start, start - 1, start, start + 1, loader.INT32_MAX):
             band = fused if rows <= fused_end else rep
+            f32_band = routes["bwd_f32_fused"] if rows <= f32_end else f32_rep
             nodw_band = fused if rows <= min(fused_end, nodw_end) else rep
             cases = [(H, strides) for strides in others]
             cases.append((rows, (0, D, 0, D, 0, D)))
@@ -5486,7 +7057,7 @@ def test_backward_runs_the_bf16_long_role_on_other_rows_from_its_strided_cut(
                 got = loader.module_for_rows(
                     arch, "bwd_f32", rows, sm_count, packed=is_packed
                 )
-                assert got == f32_rep, what
+                assert got == f32_band, what
                 name = loader.module_for_rows(
                     arch,
                     "bwd_bf16",
@@ -5602,6 +7173,187 @@ def test_bf16_backward_plan_around_the_0_2_20_cuts(sm_count):
                 assert got == routes["bwd_bf16_" + nodw_role], what
 
 
+# The FP32 backward's modules around version 0.2.21's cuts on sm_100a and
+# sm_103a: ``(rows per SM, delta, packed role, other role)`` at ``rows per SM
+# * SMs + delta`` rows, a role ``bwd_f32_<role>``, on more than 8 SMs (where
+# 64 rows per SM pass the small-row band's 512 rows): the end of the first
+# repeatable band (64 rows per SM, ``F32_REP_LAST``), version 0.2.20's end of
+# the static band (128, ``F32_STATIC_LAST``, inside the fused band since
+# 0.2.21), the end of the fused band (1500, ``F32_FUSED_LAST``) and the long
+# cut of packed rows (2560, ``LONG_ROWS_PER_SM``).
+V0221_F32_ROWS = (
+    (64, -1, "rep", "rep"),
+    (64, 0, "rep", "rep"),
+    (64, 1, "fused", "fused"),
+    (128, -1, "fused", "fused"),
+    (128, 0, "fused", "fused"),
+    (128, 1, "fused", "fused"),
+    (1500, -1, "fused", "fused"),
+    (1500, 0, "fused", "fused"),
+    (1500, 1, "rep", "rep"),
+    (2560, -1, "rep", "rep"),
+    (2560, 0, "rep_long", "rep"),
+    (2560, 1, "rep_long", "rep"),
+)
+
+
+# The FP32 backward's modules around version 0.2.22's cuts on sm_107a, as
+# ``V0221_F32_ROWS``: the end of the first repeatable band (64 rows per SM,
+# ``F32_REP_LAST``), the long cut of packed rows (1536, ``LONG_ROWS_PER_SM``,
+# which since version 0.2.22 the fused band's packed rows take too,
+# ``PACKED_LONG_BANDS``) and the end of the fused band (2000,
+# ``SM107A_F32_FUSED_LAST``); version 0.2.21 ran the repeatable backward
+# there.
+V0222_SM107A_F32_ROWS = (
+    (64, 0, "rep", "rep"),
+    (64, 1, "fused", "fused"),
+    (1536, -1, "fused", "fused"),
+    (1536, 0, "rep_long", "fused"),
+    (2000, 0, "rep_long", "fused"),
+    (2000, 1, "rep_long", "rep"),
+)
+
+
+def _f32_role(arch: str, rows: int, sm_count: int, packed: bool) -> str:
+    """The FP32 weight gradient's band role of version 0.2.22 for ``rows``
+    rows on ``arch`` with ``sm_count`` SMs, ``packed`` or not: the exact tiny
+    backward up to 512 rows; the repeatable backward up to 64 rows per SM
+    and the fused backward up to 1500 on sm_100a and sm_103a (since version
+    0.2.21) and up to 2000 on sm_107a (since version 0.2.22); past them the
+    repeatable backward; of packed rows from ``LONG_ROWS_PER_SM`` the
+    repeatable backward's long role, in the fused band too."""
+    if rows <= 512:
+        return "bwd_f32_t512"
+    if rows <= 64 * sm_count:
+        return "bwd_f32_rep"
+    long = packed and rows >= LONG_ROWS_PER_SM[arch] * sm_count
+    fused_last = 2000 if arch == "sm_107a" else 1500
+    if rows <= fused_last * sm_count and not long:
+        return "bwd_f32_fused"
+    return "bwd_f32_rep_long" if long else "bwd_f32_rep"
+
+
+@pytest.mark.parametrize("sm_count", [1, 2, 7, 148, 152, 212, 216])
+def test_fp32_backward_plan_around_the_0_2_21_cuts(sm_count):
+    """The host (no launch), a row either side of each cut of an FP32 weight
+    gradient's bands on every architecture (the small-row band's 512 rows,
+    64, 128, 1500, 2000 rows per SM and the long cut), of packed rows and of
+    rows that are not packed: ``module_for_rows`` of an FP32 weight gradient
+    (``bwd_f32``) runs, since version 0.2.21, the fused backward of an FP32
+    weight gradient (``bwd_f32_fused``) past 64 rows per SM up to 1500 on
+    sm_100a and sm_103a (where 0.2.20 ran its static backward up to 128 and
+    the repeatable backward past it) and, since version 0.2.22, up to 2000
+    on sm_107a (where 0.2.21 ran the repeatable backward), the repeatable
+    backward before and past it, the exact tiny backward up to 512 rows
+    whatever the SMs, the repeatable backward's long role on packed rows
+    from the long cut (on sm_107a in the fused band too); no row count runs
+    the static backward (``bwd_f32``, routed in no band); ``V0221_F32_ROWS``
+    on sm_100a and sm_103a and ``V0222_SM107A_F32_ROWS`` on sm_107a on more
+    than 8 SMs and :func:`_f32_role` on every SM count."""
+    assert (loader.F32_REP_LAST, loader.F32_STATIC_LAST, loader.F32_FUSED_LAST) == (
+        64,
+        128,
+        1500,
+    )
+    assert loader.SM107A_F32_FUSED_LAST == 2000
+    for arch in loader.ARCHES:
+        routes = loader.ROUTES[arch]
+        cuts = {64, 128, 1500, 2000, 2560, LONG_ROWS_PER_SM[arch]}
+        rows_set = {511, 512, 513, 514}
+        rows_set |= {cut * sm_count + d for cut in cuts for d in (-1, 0, 1)}
+        for rows in sorted(r for r in rows_set if r >= 1):
+            for packed in (True, False):
+                what = (arch, sm_count, rows, packed)
+                got = loader.module_for_rows(
+                    arch, "bwd_f32", rows, sm_count, packed=packed
+                )
+                assert got == routes[_f32_role(arch, rows, sm_count, packed)], what
+                assert got != routes.get("bwd_f32"), what
+        if sm_count <= 8:
+            continue
+        table = V0222_SM107A_F32_ROWS if arch == "sm_107a" else V0221_F32_ROWS
+        for per_sm, delta, packed_role, other_role in table:
+            rows = per_sm * sm_count + delta
+            for packed, role in ((True, packed_role), (False, other_role)):
+                got = loader.module_for_rows(
+                    arch, "bwd_f32", rows, sm_count, packed=packed
+                )
+                what = (arch, sm_count, per_sm, delta, packed)
+                assert got == routes["bwd_f32_" + role], what
+
+
+@pytest.mark.parametrize("layout", ["contiguous", "projection"])
+@pytest.mark.parametrize("where", ["first", "middle", "last"])
+def test_fp32_fused_backward_repeats_dx_and_dz(
+    where, layout, launches, record_property
+):
+    """The fused backward of an FP32 weight gradient (``bwd_f32_fused``,
+    since version 0.2.21 on sm_100a and sm_103a, since 0.2.22 on sm_107a) at
+    the first, a middle and the last rows of its band on this device
+    (:func:`_device_band`; tokens of one head, packed rows, and ``dy`` and
+    ``z`` as the gate columns of wider projections, rows that are not
+    packed): launches into a fresh FP32 weight gradient and into one
+    accumulating onto 0.25, on this package's workspace, give ``dx`` and
+    ``dz`` the bits of the first launch on the same inputs (the package's
+    contract: a fused backward varies only in the weight gradient's last
+    bits), every weight gradient FP32 and finite, the workspace zero after
+    each; on the inputs of every draw of ``judge`` (``REPEATS`` launches of
+    each on the first draw, two on the others) every launch's ``dx``,
+    ``dz`` and weight gradients are judged against the naive
+    implementation.  No test compares these ``dx`` and ``dz`` with another
+    program's."""
+    found = _device_band("bwd_f32_fused")
+    if found is None:
+        pytest.skip("this device routes no bwd_f32_fused band")
+    first, last = found
+    assert last is not None, found
+    rows = {"first": first, "middle": (first + last) // 2, "last": last}[where]
+    T, H = rows, 1
+    packed = _backward_packed(T, H, layout)
+    assert packed == (layout == "contiguous"), layout
+    name = _backward_module(rows, torch.float32, packed=packed)
+    assert name == _routes()["bwd_f32_fused"] and _varies(name), (rows, name)
+    ws = workspace_for(rows, torch.device("cuda"))
+    kinds = {"dx": "dx", "dz": "dz", "dw": "dw", "accumulated dw": "dw"}
+    starts = {"accumulated dw": torch.full((D,), 0.25, dtype=torch.float32)}
+
+    def run(j, s):
+        x, z, w, dy = make(T, H, layout=layout, seed=s)
+        launched = []
+        want = None
+        for i in range(REPEATS if j == 0 else 2):
+            at = f"{where} {layout} {rows} rows: draw {j}, launch {i}"
+            dw = torch.empty(D, dtype=torch.float32, device="cuda")
+            dx, dz, _ = backward(dy, x, z, w, EPS, grad_weight=dw, workspace=ws)
+            assert not bool(ws.any()), at
+            main = torch.full((D,), 0.25, dtype=torch.float32, device="cuda")
+            gx, gz, _ = backward(
+                dy,
+                x,
+                z,
+                w,
+                EPS,
+                grad_weight=main,
+                accumulate_grad_weight=True,
+                workspace=ws,
+            )
+            assert not bool(ws.any()), f"accumulating {at}"
+            if want is None:
+                want = (dx, dz)
+            for got in ((dx, dz), (gx, gz)):
+                assert torch.equal(got[0], want[0]), f"dx {at}"
+                assert torch.equal(got[1], want[1]), f"dz {at}"
+            for what, t in (("dw", dw), ("accumulated dw", main)):
+                assert t.dtype == torch.float32, f"{what} {at}"
+                assert bool(t.isfinite().all()), f"{what} {at}: not finite"
+            launched.append({"dx": dx, "dz": dz, "dw": dw, "accumulated dw": main})
+        return silu_draw(x, z, w, dy, EPS, launched, kinds, starts=starts)
+
+    judge(record_property, run, seed=110)
+    assert set(launches) == {name}, sorted(set(launches))
+    assert len(launches) == 2 * (REPEATS + 2 * (DRAWS - 1)), len(launches)
+
+
 def _forcing(band: str, role: str = "bwd_bf16"):
     """A ``module_for_rows`` that names the routed module of the backward band
     role ``band`` for every call of the backward ``role`` (``bwd_bf16``, a
@@ -5690,15 +7442,18 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
     rows from ``LONG_ROWS_PER_SM * SMs`` rows on (of a BF16 weight gradient
     also in the fused band, which holds the cut since version 0.2.20:
     ``PACKED_LONG_BANDS``) and a row fewer the module of the band there (of
-    an FP32 weight gradient the repeatable backward, of a BF16 one the fused
-    backward); forced through ``module_for_rows`` (:func:`_forcing`), the
+    an FP32 weight gradient the repeatable backward, on sm_107a since version
+    0.2.22 the fused backward, whose band holds the cut: :func:`_f32_role`;
+    of a BF16 one the fused backward); forced through ``module_for_rows``
+    (:func:`_forcing`), the
     long role gives the bits of the repeatable backward on the same packed
     inputs and grid, and so do the host's calls where the host runs the
     repeatable backward or its long role: ``dx``, ``dz``, the weight
     gradient, accumulated or not, and for a BF16 weight gradient
     ``compute_grad_weight=False`` (:func:`_rep_calls`; the programs without
     the weight gradient of the two, :func:`_rep_launches`); where the host
-    runs the fused backward (a BF16 weight gradient a row below the cut) a
+    runs the fused backward (a BF16 weight gradient a row below the cut, and
+    an FP32 one there on sm_107a) a
     second host call gives the same ``dx`` and ``dz`` bits and weight
     gradients of the same dtype and shape, finite (:func:`assert_dw_repeats`:
     they may vary).  The host's call without the weight gradient runs the
@@ -5712,14 +7467,18 @@ def test_long_role_gives_the_bits_of_the_repeatable_backward(
     role = "bwd_f32" if dw_dtype == torch.float32 else "bwd_bf16"
     band = role + "_rep"
     rep, long = routes[band], routes[band + loader.LONG]
-    # a row below the cut: the repeatable backward of an FP32 weight gradient,
-    # the fused backward of a BF16 one (its bits need not be the repeatable
-    # backward's: its launches are checked, and its outputs against a second
-    # host call)
-    fewer = routes["bwd_bf16_fused"] if role == "bwd_bf16" else rep
+    # a row below the cut: the fused backward of a BF16 weight gradient, of an
+    # FP32 one the band of version 0.2.22 there (:func:`_f32_role`: the
+    # repeatable backward, on sm_107a the fused backward); a fused backward's
+    # bits need not be the repeatable backward's: its launches are checked,
+    # and its outputs against a second host call
     calls = 3 if dw_dtype == torch.bfloat16 else 2
     for sm_count in (loader.device_sm_count(device_index), *LONG_BIT_SM_COUNTS):
         start = LONG_ROWS_PER_SM[arch] * sm_count
+        if role == "bwd_bf16":
+            fewer = routes["bwd_bf16_fused"]
+        else:
+            fewer = routes[_f32_role(arch, start - 1, sm_count, True)]
         if shape.startswith("long"):
             rows = start + {"long-1": -1, "long": 0, "long+1": 1}[shape]
             x, z, w, dy = make(rows, 1, layout="flat", seed=46)
@@ -5942,7 +7701,10 @@ def test_support_query_needs_a_route_for_every_call(monkeypatch):
     every call (the role of every band of its ``FORWARD_BANDS``,
     ``STRIDED_FORWARD_BANDS``, the class tables of ``LAYOUT_FORWARD_BANDS`` (a
     role only they run, the pipelined forwards with the per-layout walk,
-    among them) and ``BACKWARD_BANDS``, and the long role of
+    among them), the packed classes' tables of
+    ``PACKED_LAYOUT_FORWARD_BANDS`` (a role only they run, ``fwd_flush_pipe``
+    on sm_103a and ``fwd_flush_pipe_packed`` on sm_107a, among them) and
+    ``BACKWARD_BANDS``, and the long role of
     every band role of its ``LONG_BACKWARD_ROWS_PER_SM`` and
     ``LONG_BACKWARD_STRIDED_ROWS_PER_SM``; a role whose bands
     end without a ``None`` band, its own module), so the support query is
@@ -5978,6 +7740,10 @@ def test_support_query_needs_a_route_for_every_call(monkeypatch):
         }
         assert "fwd_layout_pipe" in layout_pipes, arch
         assert layout_pipes <= classed - plain, arch
+        # every build of the deterministic package's forward the architecture
+        # routes (``FLUSH_PIPE_BASES``) runs in a band of its forward tables
+        flush = {role for role, bases in FLUSH_PIPE_BASES.items() if arch in bases}
+        assert flush <= band_roles, (arch, flush - band_roles)
         band_roles |= {
             band for bands in loader.BACKWARD_BANDS[arch].values() for _, band in bands
         }
@@ -6083,7 +7849,11 @@ def test_long_forward_grid_is_whole_waves_of_at_most_six_blocks_a_cta(
 def test_extra_long_forward_is_the_long_forwards_grid():
     # the extra-long forward: the long forward's grid rule (32-row blocks,
     # whole waves of 3 CTAs per SM walking at most 6 blocks), 256 threads, no
-    # PDL, routed on every architecture (FORWARD_BANDS gives it its rows)
+    # PDL, routed on every architecture (FORWARD_BANDS gives it its rows, or
+    # the table of their packed class where it has the architecture:
+    # PACKED_CONT_FORWARD_BANDS on sm_103a and sm_107a; on sm_100a and
+    # sm_103a STRIDED_FORWARD_BANDS and the class tables give it rows that
+    # are not packed)
     name = loader.ROUTES["sm_103a"]["fwd_xlong"]
     assert loader.ROUTES["sm_107a"]["fwd_xlong"] == name
     assert loader.ROUTES["sm_100a"]["fwd_xlong"] == name
@@ -6203,13 +7973,14 @@ STRIDED_CUT = "persistent_from_rows_per_sm_strided"
 # the bands of packed rows that ``fwd_pipe`` and ``fwd_pipe_packed`` ran
 # before, with the same grid rule).  On sm_100a the pipelined forward's band
 # from 521 rows per SM has no end since version 0.2.17 (it ended at 6500, past
-# which the mid forward ran), so it runs packed rows one CTA a block below the
-# cut and whole waves from it there too.
+# which the mid forward ran; since version 0.2.21 ``fwd_flush_pipe``, of the
+# same grid rule, runs some of its rows), so it runs packed rows one CTA a
+# block below the cut and whole waves from it there too.
 PIPE_FORWARD_GRIDS = [
     (1, 148, "sm_100a", 1),
     (36 * 148 + 1, 148, "sm_100a", 334),  # B200 fwd_keep_pipe band's first row
     (85 * 148, 148, "sm_100a", 787),  # its last row: 787 blocks
-    (520 * 148 + 1, 148, "sm_100a", 4811),  # B200 fwd_pipe band's first row
+    (520 * 148 + 1, 148, "sm_100a", 4811),  # B200 first pipelined row
     (6500 * 148, 148, "sm_100a", 60125),  # its last row to 0.2.16: a CTA a block
     (32737 * 48, 212, "sm_100a", 98211),  # 7412 rows per SM: a CTA a block
     (8192 * 148 - 1, 148, "sm_100a", 75776),  # a row below the cut: a CTA a block
@@ -6246,12 +8017,13 @@ PIPE_FORWARD_GRIDS = [
 # one token): its cut of such rows, 500 rows per SM on sm_100a and 400 on
 # sm_103a, a row less than it times the SMs and it times the SMs on 148, 152
 # and 212 SMs, and rows of the pipelined bands (the band of sm_100a from 521
-# rows per SM and the first of sm_103a, from 601, lie past the cut: whole
+# rows per SM, since version 0.2.21 ``fwd_flush_pipe`` up to 700, and the
+# first of sm_103a, from 601, lie past the cut: whole
 # waves from their first rows on; the rows of ``fwd_keep_pipe`` on sm_100a, up
 # to 85 rows per SM, below it).
 STRIDED_PIPE_FORWARD_GRIDS = [
     (85 * 148, 148, "sm_100a", 787),  # B200 fwd_keep_pipe band's last row
-    (520 * 148 + 1, 148, "sm_100a", 2664),  # B200 fwd_pipe band's first row: 3 waves
+    (520 * 148 + 1, 148, "sm_100a", 2664),  # B200 first pipelined row: 3 waves
     (500 * 148 - 1, 148, "sm_100a", 4625),  # a row below the cut: a CTA a block
     (500 * 148, 148, "sm_100a", 2664),  # the cut: 4625 blocks, 3 waves of 888
     (500 * 152 - 1, 152, "sm_100a", 4750),
@@ -6596,6 +8368,100 @@ def test_forward_layout_classes(strides, want):
     assert loader.forward_layout(*strides) == want, strides
 
 
+# Calls of ``FORWARD_CLASS_CASES``: (tokens, heads, ``x``'s token and head
+# strides, ``z``'s token and head strides, whether the host reads the rows
+# as packed) and the refined class ``forward_class`` gives them (version
+# 0.2.21).
+FORWARD_CLASS_CASES = [
+    pytest.param((64, 16, 2048, 128, 2048, 128, True), PACKED_CONT_LAYOUT, id="packed"),
+    pytest.param((1, 16, 0, 128, 0, 128, True), PACKED_CONT_LAYOUT, id="one_token"),
+    pytest.param(
+        (64, 16, 0, 128, 2048, 128, True), PACKED_BCAST_LAYOUT, id="packed_x_bcast"
+    ),
+    pytest.param(
+        (64, 16, 2048, 128, 0, 128, True), PACKED_BCAST_LAYOUT, id="packed_z_bcast"
+    ),
+    pytest.param(
+        (64, 16, 2048, 128, 4112, 128, False), PROJECTION_W2_HI_LAYOUT, id="w2_hi"
+    ),
+    pytest.param(
+        (64, 2, 256, 128, 528, 128, False), PROJECTION_W2_LO_LAYOUT, id="w2_lo"
+    ),
+    pytest.param(
+        (64, 4, 512, 128, 1520, 128, False), PROJECTION_W2_LO_LAYOUT, id="w2_lo_wide"
+    ),
+    pytest.param(
+        (64, 16, 2048, 128, 8192, 128, False), PROJECTION_W4_HI_LAYOUT, id="w4_hi"
+    ),
+    pytest.param(
+        (64, 4, 512, 128, 1536, 128, False), PROJECTION_W4_LO_LAYOUT, id="w4_lo"
+    ),
+    pytest.param((64, 1, 128, 128, 384, 128, False), SLICED_W4_LAYOUT, id="sliced_w4"),
+    pytest.param(
+        (64, 1, 128, 128, 272, 128, False), SLICED_REST_LAYOUT, id="sliced_rest"
+    ),
+    pytest.param(
+        (64, 1, 272, 128, 128, 128, False), SLICED_REST_LAYOUT, id="sliced_rest_x"
+    ),
+    pytest.param(
+        (64, 16, 4112, 128, 2048, 128, False), SLICED_HEADS_XS_HI_LAYOUT, id="xs_hi"
+    ),
+    pytest.param(
+        (64, 2, 528, 128, 256, 128, False), SLICED_HEADS_XS_LO_LAYOUT, id="xs_lo"
+    ),
+    pytest.param(
+        (64, 16, 2064, 128, 2064, 128, False), SLICED_HEADS_PAD_HI_LAYOUT, id="pad_hi"
+    ),
+    pytest.param(
+        (64, 4, 528, 128, 528, 128, False), SLICED_HEADS_PAD_LO_LAYOUT, id="pad_lo"
+    ),
+    pytest.param(
+        (64, 16, 4112, 128, 4112, 128, False), SLICED_HEADS_BOTH_HI_LAYOUT, id="both_hi"
+    ),
+    pytest.param(
+        (64, 4, 1040, 128, 1040, 128, False), SLICED_HEADS_BOTH_LO_LAYOUT, id="both_lo"
+    ),
+    pytest.param((64, 16, 128, 0, 2048, 128, False), BCASTH_HI_LAYOUT, id="bcasth_hi"),
+    pytest.param((64, 2, 128, 0, 256, 128, False), BCASTH_LO_LAYOUT, id="bcasth_lo"),
+    pytest.param((64, 16, 128, 8192, 4112, 128, False), MIXED_HI_LAYOUT, id="mixed_hi"),
+    pytest.param((64, 2, 128, 8192, 528, 128, False), MIXED_LO_LAYOUT, id="mixed_lo"),
+    pytest.param(
+        (64, 16, 0, 128, 4112, 128, False), STRIDED_BTOK_LAYOUT, id="strided_btok"
+    ),
+    pytest.param(
+        (64, 16, 128, 16384, 128, 16384, False), STRIDED_HI_LAYOUT, id="strided_hi"
+    ),
+    pytest.param(
+        (64, 1, 272, 128, 272, 128, False), STRIDED_LO_LAYOUT, id="strided_lo"
+    ),
+    pytest.param(
+        (64, 16, 128, 8192, 128, 8192, False), HEAD_MAJOR_LAYOUT, id="head_major"
+    ),
+    pytest.param((64, 2, 528, 128, 528, 128, False), SLICED_FEW_LAYOUT, id="few"),
+    pytest.param((64, 3, 784, 128, 784, 128, False), SLICED_FEW3_LAYOUT, id="few3"),
+    pytest.param((64, 2, 288, 144, 288, 144, False), PADH_LAYOUT, id="padh"),
+]
+
+
+@pytest.mark.parametrize(("strides", "want"), FORWARD_CLASS_CASES)
+def test_forward_classes_refine_the_classes_of_forward_layout(strides, want):
+    """``forward_class`` (host only) gives each call of
+    ``FORWARD_CLASS_CASES`` its refined class: packed rows ``packed_bcast``
+    where ``x`` or ``z`` is broadcast over more than one token, else
+    ``packed_cont``; other rows the class of ``forward_layout`` refined by
+    heads (``_hi`` from REFINE_MIN_HEADS heads), by the width of a
+    projection (``_w4`` where ``z``'s token stride is REFINE_W4_ROWS rows or
+    more) and by form (``x`` sliced beside packed ``z``, padded rows, both
+    sliced), rows of no class ``strided_btok``, ``strided_hi`` or
+    ``strided_lo``, and the classes it keeps; the parent of each refined
+    class (``LAYOUT_PARENT``) is the class of ``forward_layout``."""
+    *call, packed = strides
+    assert loader.forward_class(*strides) == want, strides
+    if not packed:
+        parent = LAYOUT_PARENT.get(want, want)
+        assert loader.forward_layout(*call) == parent, strides
+
+
 def _host_forward(monkeypatch, arch: str, sm_count: int) -> list:
     """Run the backend's forward on CPU tensors with no device and no kernel:
     the device's architecture ``arch`` and ``sm_count`` SMs, each launch
@@ -6669,57 +8535,75 @@ def _host_inputs(T: int, H: int, layout: str):
     return x, z, torch.ones(D, dtype=torch.bfloat16)
 
 
-# The heads of the forms of ``HOST_FORM_CLASSES``: SLICED_MIN_HEADS and fewer.
-HOST_FORM_HEADS = (4, 3, 2, 1)
-# The forward class the host gives each form of ``_host_inputs`` of each of
-# ``HOST_FORM_HEADS`` heads (more than one token): "packed" (rows the host
-# reads as packed, which take no class), or the class of ``forward_layout``.
-# ``x`` and ``z`` both sliced (token strides ``2 * H * 128 + 16``) are
-# SLICED_HEADS_LAYOUT from 4 heads, SLICED_FEW3_LAYOUT of 3 and
-# SLICED_FEW_LAYOUT of 2; padded rows (token strides ``H * 128 + 16``)
-# SLICED_HEADS_LAYOUT from 4 heads and
-# of no class below; ``x`` sliced beside packed ``z`` SLICED_HEADS_LAYOUT;
-# a gate of one head sliced from a projection, ``x`` of one head sliced beside
-# packed ``z`` and a head-major ``x`` of one head beside such a gate (one input
-# of packed rows) SLICED_LAYOUT; padded heads PADH_LAYOUT and of one head
-# (token strides 144) no class; head-major ``x`` beside a gate sliced from a
-# projection MIXED_LAYOUT; ``x`` broadcast over heads BCASTH_LAYOUT; one head
-# of head-major rows, of padded head-major planes or broadcast over heads is
-# packed.
+# The heads of the forms of ``HOST_FORM_CLASSES``: REFINE_MIN_HEADS,
+# SLICED_MIN_HEADS and fewer.
+HOST_FORM_HEADS = (16, 4, 3, 2, 1)
+# The refined forward class (``forward_class``, version 0.2.21) the host gives
+# each form of ``_host_inputs`` of each of ``HOST_FORM_HEADS`` heads (more
+# than one token): a class of ``forward_layout`` refined by heads (``_hi``
+# from 16) and form.  Rows the host reads as packed are PACKED_CONT_LAYOUT;
+# a gate sliced from a projection ``2 * H * 128 + 16`` wide
+# PROJECTION_W2_HI_LAYOUT or PROJECTION_W2_LO_LAYOUT, of one head (and a
+# head-major ``x`` of one head beside such a gate) SLICED_REST_LAYOUT; ``x``
+# and ``z`` both sliced (token strides ``2 * H * 128 + 16``) the ``both``
+# classes of SLICED_HEADS_LAYOUT from 4 heads, SLICED_FEW3_LAYOUT of 3,
+# SLICED_FEW_LAYOUT of 2 and STRIDED_LO_LAYOUT of one; padded rows (token
+# strides ``H * 128 + 16``) the ``pad`` classes from 4 heads and
+# STRIDED_LO_LAYOUT below; ``x`` sliced beside packed ``z`` the ``xs``
+# classes, of one head SLICED_REST_LAYOUT; padded heads PADH_LAYOUT and of
+# one head (token strides 144) STRIDED_LO_LAYOUT; padded head-major planes
+# STRIDED_HI_LAYOUT or STRIDED_LO_LAYOUT; head-major ``x`` beside a gate
+# sliced from a projection the MIXED classes; ``x`` broadcast over heads the
+# BCASTH classes; ``x`` or ``z`` broadcast over tokens beside rows that are
+# not packed STRIDED_BTOK_LAYOUT; one head of head-major rows, of padded
+# head-major planes or broadcast over heads is packed.
 HOST_FORM_CLASSES = {
-    "contiguous": ("packed", "packed", "packed", "packed"),
+    "contiguous": (PACKED_CONT_LAYOUT,) * 5,
     "projection": (
-        PROJECTION_LAYOUT,
-        PROJECTION_LAYOUT,
-        PROJECTION_LAYOUT,
-        SLICED_LAYOUT,
+        PROJECTION_W2_HI_LAYOUT,
+        PROJECTION_W2_LO_LAYOUT,
+        PROJECTION_W2_LO_LAYOUT,
+        PROJECTION_W2_LO_LAYOUT,
+        SLICED_REST_LAYOUT,
     ),
-    "head_major": (HEAD_MAJOR_LAYOUT, HEAD_MAJOR_LAYOUT, HEAD_MAJOR_LAYOUT, "packed"),
+    "head_major": (HEAD_MAJOR_LAYOUT,) * 4 + (PACKED_CONT_LAYOUT,),
     "both_sliced": (
-        SLICED_HEADS_LAYOUT,
+        SLICED_HEADS_BOTH_HI_LAYOUT,
+        SLICED_HEADS_BOTH_LO_LAYOUT,
         SLICED_FEW3_LAYOUT,
         SLICED_FEW_LAYOUT,
-        None,
+        STRIDED_LO_LAYOUT,
     ),
-    "padded": (SLICED_HEADS_LAYOUT, None, None, None),
+    "padded": (
+        SLICED_HEADS_PAD_HI_LAYOUT,
+        SLICED_HEADS_PAD_LO_LAYOUT,
+        STRIDED_LO_LAYOUT,
+        STRIDED_LO_LAYOUT,
+        STRIDED_LO_LAYOUT,
+    ),
     "x_sliced": (
-        SLICED_HEADS_LAYOUT,
-        SLICED_HEADS_LAYOUT,
-        SLICED_HEADS_LAYOUT,
-        SLICED_LAYOUT,
+        SLICED_HEADS_XS_HI_LAYOUT,
+        SLICED_HEADS_XS_LO_LAYOUT,
+        SLICED_HEADS_XS_LO_LAYOUT,
+        SLICED_HEADS_XS_LO_LAYOUT,
+        SLICED_REST_LAYOUT,
     ),
-    "padded_heads": (PADH_LAYOUT, PADH_LAYOUT, PADH_LAYOUT, None),
-    "padded_head_major": (None, None, None, "packed"),
-    "mixed": (MIXED_LAYOUT, MIXED_LAYOUT, MIXED_LAYOUT, SLICED_LAYOUT),
-    "x_broadcast_heads": (BCASTH_LAYOUT, BCASTH_LAYOUT, BCASTH_LAYOUT, "packed"),
-    "x_broadcast_projection": (None, None, None, None),
-    "z_broadcast_x_sliced": (None, None, None, None),
+    "padded_heads": (PADH_LAYOUT,) * 4 + (STRIDED_LO_LAYOUT,),
+    "padded_head_major": (STRIDED_HI_LAYOUT,)
+    + (STRIDED_LO_LAYOUT,) * 3
+    + (PACKED_CONT_LAYOUT,),
+    "mixed": (MIXED_HI_LAYOUT,) + (MIXED_LO_LAYOUT,) * 3 + (SLICED_REST_LAYOUT,),
+    "x_broadcast_heads": (BCASTH_HI_LAYOUT,)
+    + (BCASTH_LO_LAYOUT,) * 3
+    + (PACKED_CONT_LAYOUT,),
+    "x_broadcast_projection": (STRIDED_BTOK_LAYOUT,) * 5,
+    "z_broadcast_x_sliced": (STRIDED_BTOK_LAYOUT,) * 5,
 }
 
 
 def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
     """Without a device or a kernel (``_host_forward``, 2 SMs): the backend's
-    forward of every form of ``HOST_FORM_CLASSES`` of 4, 3, 2 and 1 heads
+    forward of every form of ``HOST_FORM_CLASSES`` of 16, 4, 3, 2 and 1 heads
     (packed rows, a gate sliced from a projection, head-major rows, ``x`` and
     ``z`` both sliced, padded rows, ``x`` sliced beside packed ``z``, padded
     heads, padded head-major planes, a mixed layout, ``x`` broadcast over
@@ -6727,16 +8611,19 @@ def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
     and ``z`` broadcast over tokens beside a sliced ``x``) at each cut of every
     forward table of the architecture and a row either side launches the
     module of the table of the rows' class (:func:`_tier_module`):
-    ``forward_layout`` of the host's strides reaches ``module_for_rows``.  The
-    rows of a class run another module than the same rows of no class at
-    some row count exactly on the architectures where the class's table has
-    an entry (``LAYOUT_FORWARD_BANDS``, version 0.2.20): a gate sliced from a
-    projection and SLICED_HEADS_LAYOUT and BCASTH_LAYOUT rows on every
-    architecture, head-major rows on sm_107a only, whole-token rows of one
-    head and SLICED_FEW3_LAYOUT rows on sm_100a and sm_103a only, and
-    SLICED_FEW_LAYOUT, MIXED_LAYOUT and PADH_LAYOUT rows on sm_103a only;
-    padded rows of 1 to 3 heads and ``x``
-    and ``z`` both sliced of one head run the table of no class."""
+    ``forward_class`` of the host's strides reaches ``module_for_rows``.  The
+    rows of a class that are not packed run another module than the same
+    rows of no class at some row count exactly on the architectures where
+    the table of the class or of its parent (``LAYOUT_PARENT``) has an entry
+    (``LAYOUT_FORWARD_BANDS``): a gate sliced from a projection and the
+    classes of SLICED_HEADS_LAYOUT and BCASTH_LAYOUT on every architecture,
+    head-major rows on sm_103a (since version 0.2.21) and sm_107a, whole-token
+    rows of one head on sm_100a and sm_103a only, SLICED_FEW3_LAYOUT rows on
+    every architecture (sm_107a since version 0.2.21), SLICED_FEW_LAYOUT and
+    the MIXED classes on sm_103a and sm_107a (since version 0.2.21),
+    PADH_LAYOUT on sm_103a only, and padded head-major planes of 16 heads
+    (STRIDED_HI_LAYOUT) on sm_103a only; padded rows of 1 to 3 heads and
+    ``x`` and ``z`` both sliced of one head run the table of no class."""
     sm_count = 2
     for arch in loader.ARCHES:
         calls = _host_forward(monkeypatch, arch, sm_count)
@@ -6744,7 +8631,7 @@ def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
         for bands in _forward_tables(arch):
             for last, _ in bands[:-1]:
                 edges |= {last * sm_count + d for d in (-1, 0, 1)}
-        apart = dict.fromkeys(LAYOUT_FORWARD_BANDS, 0)
+        apart = {}
         for edge in sorted(edges):
             for layout, classes in HOST_FORM_CLASSES.items():
                 for heads, cls in zip(HOST_FORM_HEADS, classes, strict=True):
@@ -6753,23 +8640,22 @@ def test_forward_runs_the_table_of_the_rows_class(monkeypatch):
                     x, z, w = _host_inputs(T, heads, layout)
                     calls.clear()
                     pkg._forward(x, z, w, EPS, out=None)
-                    packed = cls == "packed"
-                    layout_class = None if packed else cls
-                    want = _tier_module(
-                        arch, "fwd", rows, sm_count, packed, layout_class
-                    )
+                    packed = cls in PACKED_LAYOUT_FORWARD_BANDS
+                    want = _tier_module(arch, "fwd", rows, sm_count, packed, cls)
                     assert [name for name, _ in calls] == [want], (
                         arch,
                         layout,
                         heads,
                         rows,
                     )
-                    if layout_class is not None:
+                    if not packed:
                         other = _tier_module(arch, "fwd", rows, sm_count, False)
-                        apart[layout_class] += want != other
-        for layout_class, table in LAYOUT_FORWARD_BANDS.items():
-            assert bool(apart[layout_class]) == (arch in table), (arch, layout_class)
-        assert apart[PROJECTION_LAYOUT], arch
+                        apart[cls] = apart.get(cls, 0) + (want != other)
+        for layout_class, count in apart.items():
+            parent = LAYOUT_FORWARD_BANDS.get(LAYOUT_PARENT.get(layout_class), {})
+            tabled = arch in LAYOUT_FORWARD_BANDS[layout_class] or arch in parent
+            assert bool(count) == tabled, (arch, layout_class)
+        assert apart[PROJECTION_W2_LO_LAYOUT], arch
 
 
 # Calls in the bands of the pipelined forwards with the L2's default policy:
@@ -6834,21 +8720,28 @@ def test_forward_of_rows_broadcast_over_tokens_keeps_its_program_in_the_keep_ban
 
 
 def test_new_pipelined_forward_records_keep_their_base_grid_rule():
-    """Each pipelined forward of 0.2.17 (``NEW_PIPE_BASES``) is routed on the
-    architectures of its entry there (``fwd_keep_pipe`` and
-    ``fwd_layout_keep_pipe`` not on sm_103a), built for those it is routed on,
-    and launches as its base (128 threads, the same arguments): on sm_100a and
-    sm_103a ``fwd_pipe``'s grid rule, both cuts, keyed by the record's
-    architectures; on sm_107a ``fwd_keep_pipe_packed`` ``fwd_pipe_packed``'s
-    (packed rows only, no cut of rows not read as packed) and
-    ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe`` that rule with the cut of
-    rows not read as packed of a program of rows of any layout (400 rows per
-    SM); none takes a workspace, and its grid is its base's at the rows of
+    """Each pipelined forward of 0.2.17 and of 0.2.21 (``NEW_PIPE_BASES``)
+    and each build of the deterministic package's forward of 0.2.21
+    (``FLUSH_PIPE_BASES``) is routed on the architectures of its entry there
+    (``fwd_keep_pipe`` and ``fwd_layout_keep_pipe`` not on sm_103a,
+    ``fwd_layout_flush_pipe`` on sm_103a and sm_107a, ``fwd_flush_pipe_packed``
+    on sm_107a only), built for those it is routed on, and launches as its
+    base (128 threads, the same arguments): on sm_100a and sm_103a
+    ``fwd_pipe``'s grid rule (``fwd_layout_xef_pipe``,
+    ``fwd_layout_znp2_pipe`` and ``fwd_layout_flush_pipe``:
+    ``fwd_layout_pipe``'s, which is ``fwd_pipe``'s there), both cuts, keyed
+    by the record's architectures;
+    on sm_107a ``fwd_keep_pipe_packed`` and ``fwd_flush_pipe_packed``
+    ``fwd_pipe_packed``'s (packed rows only, no cut of rows not read as
+    packed), ``fwd_layout_pipe`` and ``fwd_layout_keep_pipe`` that rule with
+    the cut of rows not read as packed of a program of rows of any layout (400
+    rows per SM) and ``fwd_layout_flush_pipe`` ``fwd_layout_pipe``'s; none
+    takes a workspace, and its grid is its base's at the rows of
     ``PIPE_FORWARD_GRIDS`` and ``STRIDED_PIPE_FORWARD_GRIDS`` (rows read as
     packed or not, but on sm_107a ``fwd_layout_pipe`` and
     ``fwd_layout_keep_pipe`` on rows read as packed only: their cut of other
     rows is not their base's)."""
-    for role, bases in NEW_PIPE_BASES.items():
+    for role, bases in {**NEW_PIPE_BASES, **FLUSH_PIPE_BASES}.items():
         for arch in loader.ARCHES:
             name = loader.ROUTES[arch].get(role)
             assert (name is not None) == (arch in bases), (role, arch)
@@ -7229,7 +9122,8 @@ def test_run_module_reads_the_forward_rule_at_each_call():
 # passed as 0: on sm_100a and sm_103a rows the kernel does not read as packed;
 # on sm_107a the program of packed rows runs it, passed the token stride
 # ``H * 128``).  Tokens of 47 heads: partial last row blocks.  The same for
-# each pipelined forward of 0.2.17 (``NEW_PIPE_ROLES``) the device routes, on a
+# each pipelined forward of 0.2.17 and of 0.2.21 (``NEW_PIPE_ROLES``) the
+# device routes, on a
 # forced route (``_force_route``: every forward call runs it), at the rows of
 # its own bands and of the pipelined forward's; no call runs
 # ``fwd_keep_pipe`` on rows broadcast over tokens (``fwd_pipe`` runs them) and
@@ -7243,18 +9137,24 @@ PIPE_GRID_LAYOUTS = (
     "one_token",
 )
 PIPE_GRID_HEADS = 47
-PIPE_GRID_ROLES = ("pipe", *NEW_PIPE_ROLES)
+PIPE_GRID_ROLES = ("pipe", *NEW_PIPE_ROLES, *FLUSH_ROLES)
 
 
-def _pipe_grid_tokens(arch: str, sm_count: int, role: str | None = None) -> list[int]:
+def _pipe_grid_tokens(
+    arch: str,
+    sm_count: int,
+    role: str | None = None,
+    tables: tuple[tuple[tuple[int | None, str], ...], ...] | None = None,
+) -> list[int]:
     """Token counts of ``PIPE_GRID_HEADS`` heads in each band of ``role``
     (default: ``arch``'s pipelined forward, ``fwd_pipe`` or
     ``fwd_pipe_packed``) on ``sm_count`` SMs, in every forward table of
-    ``arch``: the fewest past the band's first row per SM, the most up to its
-    last (four times its first where it has no end) and their middle."""
+    ``arch`` (or in each table of ``tables``): the fewest past the band's
+    first row per SM, the most up to its last (four times its first where it
+    has no end) and their middle."""
     roles = ("fwd_pipe", "fwd_pipe_packed") if role is None else (role,)
     tokens = []
-    for bands in _loader_forward_tables(arch):
+    for bands in _loader_forward_tables(arch) if tables is None else tables:
         first = 1
         for last, band in bands:
             if band in roles:
@@ -7273,8 +9173,12 @@ def test_pipelined_forward_gives_the_same_bits_on_both_grids(
     layout, role, launches, monkeypatch
 ):
     """The pipelined forward of this device (``pipe``: ``fwd_pipe`` or
-    ``fwd_pipe_packed``; or a role of ``NEW_PIPE_ROLES`` the device routes, on
-    a forced route), at ``_pipe_grid_tokens`` of ``PIPE_GRID_HEADS`` heads, in
+    ``fwd_pipe_packed``, in the bands of the table the call's rows run, or,
+    where that table holds none of its bands, on a forced route at the rows
+    of its bands in every forward table of the architecture: since version
+    0.2.22 sm_107a's contiguous packed rows; or a
+    role of ``NEW_PIPE_ROLES`` the device routes, on a forced route), at
+    ``_pipe_grid_tokens`` of ``PIPE_GRID_HEADS`` heads, in
     each of ``PIPE_GRID_LAYOUTS``: with its cuts forced to whole waves and to
     one CTA a block (the rule changed at run time) and as shipped, the call
     launches the pipelined forward on ``launch_grid``'s grid
@@ -7290,9 +9194,22 @@ def test_pipelined_forward_gives_the_same_bits_on_both_grids(
     sms = loader.device_sm_count(device_index)
     routes = loader.ROUTES[arch]
     broadcast = layout.endswith("broadcast")
+    # the packed class of the call's rows (``forward_class``): ``x`` or ``z``
+    # broadcast over tokens, else contiguous rows (one token among them)
+    packed_class = PACKED_BCAST_LAYOUT if broadcast else PACKED_CONT_LAYOUT
     if role == "pipe":
         role = "fwd_pipe" if "fwd_pipe" in routes else "fwd_pipe_packed"
-        tokens = _pipe_grid_tokens(arch, sms)
+        # the table the call's rows run: their packed class's where it has an
+        # entry for the architecture, else FORWARD_BANDS
+        packed_table = loader.PACKED_LAYOUT_FORWARD_BANDS[packed_class]
+        bands = packed_table.get(arch) or loader.FORWARD_BANDS[arch]
+        tokens = _pipe_grid_tokens(arch, sms, tables=(bands,))
+        if not tokens:
+            # that table holds no band of it (since version 0.2.22 sm_107a's
+            # table of contiguous packed rows): on a forced route, at the rows
+            # of its bands in every forward table of the architecture
+            tokens = _pipe_grid_tokens(arch, sms)
+            _force_route(monkeypatch, role, routes[role])
     else:
         if role not in routes:
             pytest.skip(f"{arch} routes no {role} module")
@@ -7316,7 +9233,8 @@ def test_pipelined_forward_gives_the_same_bits_on_both_grids(
     differ = other_reading = 0
     for T in tokens:
         rows = T * PIPE_GRID_HEADS
-        assert loader.module_for_rows(arch, "fwd", rows, sms) == name, rows
+        got = loader.module_for_rows(arch, "fwd", rows, sms, layout=packed_class)
+        assert got == name, rows
         if layout == "one_token":
             tokens_, heads = 1, rows
         else:
@@ -7367,7 +9285,8 @@ def test_pipelined_forward_gives_the_same_bits_on_both_grids(
     )
 
 
-# The inputs of the pipelined forwards of 0.2.17 against their bases: packed
+# The inputs of the pipelined forwards of 0.2.17 and of 0.2.21 against their
+# bases: packed
 # rows, a gate sliced from a projection, head-major rows, one token and ``x``
 # and ``z`` broadcast over tokens (a program of packed rows only: packed rows
 # and one token); normal values, saturated gates and the gate's tail (``z`` of
@@ -7423,14 +9342,16 @@ def _new_pipe_inputs(T: int, H: int, layout: str, data: str, seed: int):
 def test_new_pipelined_forwards_give_their_base_programs_bits(
     role, layout, data, monkeypatch
 ):
-    """Each pipelined forward of 0.2.17 this device routes, run by name
-    (:func:`_forward_as`) on ``NEW_PIPE_LAYOUTS`` with ``NEW_PIPE_DATA``, at a
-    row count below and one above its record's persistent cut for the rows'
-    reading (``forward_packed``: ``persistent_from_rows_per_sm``, else the cut
-    of rows not read as packed where the rule has one), gives the ``y`` bits
-    of its base program (``NEW_PIPE_BASES``: ``fwd_pipe`` on the same inputs on
-    sm_100a and sm_103a; ``fwd_pipe_packed``, a program of packed rows only, on
-    contiguous copies on sm_107a).  One token of the band of
+    """Each pipelined forward of 0.2.17 and of 0.2.21 this device routes, run
+    by name (:func:`_forward_as`) on ``NEW_PIPE_LAYOUTS`` with
+    ``NEW_PIPE_DATA``, at a row count below and one above its record's
+    persistent cut for the rows' reading (``forward_packed``:
+    ``persistent_from_rows_per_sm``, else the cut of rows not read as packed
+    where the rule has one), gives the ``y`` bits of its base program
+    (``NEW_PIPE_BASES``: ``fwd_pipe`` on the same inputs on sm_100a and
+    sm_103a, but for ``fwd_layout_xef_pipe`` (sm_100a) ``fwd_layout_pipe``;
+    ``fwd_pipe_packed``, a program of packed rows only, on contiguous copies
+    on sm_107a).  One token of the band of
     ``fwd_keep_pipe_packed`` (sm_107a, past 8192 rows per SM) also runs it on
     its own route with those bits."""
     device_index = torch.cuda.current_device()
@@ -7617,10 +9538,11 @@ TINY_ARGUMENTS = ["x", "z", "w", "y", "rows", "eps", "grid_x", "grid_y", "grid_z
 @pytest.mark.parametrize("sm_count", [148, 152, 212, 216])
 def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
     """The 32-lane tiny forward, delivered and routed on sm_100a and sm_103a
-    only, in the first band of packed rows there, for packed rows only: one
-    128-thread CTA per 4-row block whatever the SMs, reading no stride (the
-    tiny forward's arguments: ``x``, ``z``, ``w``, ``y``, the rows and
-    ``eps``); the tiny forward runs the rows past its band."""
+    only, in the first band of packed rows there (:func:`_tiny_band`; rows of
+    the class of contiguous packed rows, PACKED_CONT_LAYOUT), for packed rows
+    only: one 128-thread CTA per 4-row block whatever the SMs, reading no
+    stride (the tiny forward's arguments: ``x``, ``z``, ``w``, ``y``, the rows
+    and ``eps``); the tiny forward runs the rows past its band."""
     name = loader.ROUTES["sm_100a"]["fwd_l32_tiny"]
     record = loader.MODULES[name]
     assert record["role"] == "fwd_l32_tiny"
@@ -7638,7 +9560,10 @@ def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
         first, end = _tiny_band(arch, sm_count, "fwd_l32_tiny")
         assert first == 1, (arch, first)
         for rows in (1, 3, 4, 5, 7, 8, 9, end - 1, end):
-            assert loader.module_for_rows(arch, "fwd", rows, sm_count) == name
+            got = loader.module_for_rows(
+                arch, "fwd", rows, sm_count, layout=PACKED_CONT_LAYOUT
+            )
+            assert got == name, (arch, rows)
             got = loader.module_for_rows(arch, "fwd", rows, sm_count, packed=False)
             assert got != name, (arch, rows)
             grid = loader.launch_grid(record, rows=rows, sm_count=sm_count, arch=arch)
@@ -7647,7 +9572,9 @@ def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
                 record, rows=rows, sm_count=sm_count, ctas=7, arch=arch
             )
             assert got == grid
-        got = loader.module_for_rows(arch, "fwd", end + 1, sm_count)
+        got = loader.module_for_rows(
+            arch, "fwd", end + 1, sm_count, layout=PACKED_CONT_LAYOUT
+        )
         assert got == loader.ROUTES[arch]["fwd_tiny"], (arch, got)
 
 
@@ -7655,9 +9582,10 @@ def test_l32_tiny_forward_runs_packed_rows_one_cta_a_4_row_block(sm_count):
 def test_tiny_forward_runs_packed_rows_one_cta_an_8_row_block(sm_count):
     """The tiny forward, delivered and routed on every architecture for packed
     rows only (on sm_100a and sm_103a in the band past the 32-lane tiny
-    forward's, on sm_107a in the first band): one 128-thread CTA per 8-row
-    block whatever the SMs, reading no stride (its arguments are ``x``,
-    ``z``, ``w``, ``y``, the rows and ``eps``)."""
+    forward's, on sm_107a in the first band, :func:`_tiny_band`; rows of the
+    class of contiguous packed rows, PACKED_CONT_LAYOUT): one 128-thread CTA
+    per 8-row block whatever the SMs, reading no stride (its arguments are
+    ``x``, ``z``, ``w``, ``y``, the rows and ``eps``)."""
     name = loader.ROUTES["sm_100a"]["fwd_tiny"]
     record = loader.MODULES[name]
     assert record["grid_rule"] == {"kind": "row_blocks", "rows_per_cta": 8}
@@ -7670,10 +9598,15 @@ def test_tiny_forward_runs_packed_rows_one_cta_an_8_row_block(sm_count):
         first, end = _tiny_band(arch, sm_count)
         assert (first == 1) == (arch == "sm_107a"), (arch, first)
         if first > 1:
-            got = loader.module_for_rows(arch, "fwd", first - 1, sm_count)
+            got = loader.module_for_rows(
+                arch, "fwd", first - 1, sm_count, layout=PACKED_CONT_LAYOUT
+            )
             assert got != name, (arch, first)
         for rows in sorted({first, first + 6, first + 7, first + 8, end}):
-            assert loader.module_for_rows(arch, "fwd", rows, sm_count) == name
+            got = loader.module_for_rows(
+                arch, "fwd", rows, sm_count, layout=PACKED_CONT_LAYOUT
+            )
+            assert got == name, (arch, rows)
             got = loader.module_for_rows(arch, "fwd", rows, sm_count, packed=False)
             assert got != name, (arch, rows)
             grid = loader.launch_grid(record, rows=rows, sm_count=sm_count, arch=arch)
@@ -7682,7 +9615,10 @@ def test_tiny_forward_runs_packed_rows_one_cta_an_8_row_block(sm_count):
                 record, rows=rows, sm_count=sm_count, ctas=7, arch=arch
             )
             assert got == grid
-        assert loader.module_for_rows(arch, "fwd", end + 1, sm_count) != name
+        got = loader.module_for_rows(
+            arch, "fwd", end + 1, sm_count, layout=PACKED_CONT_LAYOUT
+        )
+        assert got != name, (arch, end)
 
 
 # (T, H) whose rows both a tiny forward (packed rows) and the short forward
@@ -7698,18 +9634,20 @@ def test_tiny_forward_gives_the_short_forwards_bits(
 ):
     """The tiny forwards have the short forward's arithmetic (the 32-lane
     one its sum of squares on the lane pairs of the 16-lane row): on the same
-    rows, ``z`` once packed (the tiny forward of the rows'
-    ``FORWARD_BANDS`` band) and once the gate columns of a wider projection
-    (the short forward), ``y`` is the same bits.  On sm_100a and sm_103a,
-    which route both tiny forwards, the packed rows run once more with the
-    other tiny forward as the one band of packed rows (the bands of other
-    layouts unchanged): the same bits."""
+    rows, ``z`` once packed (the tiny forward of the rows' band of packed
+    rows: ``FORWARD_BANDS``, or the table of their packed class,
+    ``PACKED_LAYOUT_FORWARD_BANDS``, where the architecture has one) and once
+    the gate columns of a wider projection (the short forward), ``y`` is the
+    same bits.  On sm_100a and sm_103a, which route both tiny forwards, the
+    packed rows run once more with the other tiny forward as the one band of
+    packed rows (of ``FORWARD_BANDS`` and of each packed class's table; the
+    bands of other layouts unchanged): the same bits."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     rows, end = T * H, _short_end(arch, loader.device_sm_count(device_index))
     if rows > end:
         pytest.skip(f"{rows} rows are past the short forward's band on {arch}")
-    tiny = _module("fwd", rows)
+    tiny = _forward_module(rows)
     role = loader.MODULES[tiny]["role"]
     assert role in ("fwd_l32_tiny", "fwd_tiny"), (arch, tiny)
     x, z, w, _ = make(max(T, 2), H, layout="projection", seed=90)
@@ -7727,6 +9665,11 @@ def test_tiny_forward_gives_the_short_forwards_bits(
     if other in routes:
         bands = {**loader.FORWARD_BANDS, arch: ((None, other),)}
         monkeypatch.setattr(loader, "FORWARD_BANDS", bands)
+        packed = {
+            layout: {**by_arch, arch: ((None, other),)}
+            for layout, by_arch in loader.PACKED_LAYOUT_FORWARD_BANDS.items()
+        }
+        monkeypatch.setattr(loader, "PACKED_LAYOUT_FORWARD_BANDS", packed)
         launches.clear()
         y_other = forward(x, z.contiguous(), w, EPS)
         assert launches == [routes[other]], launches
@@ -8485,34 +10428,91 @@ def test_no_entry_point_takes_a_mode_keyword(launches):
     assert not bool(ws.any())
 
 
+# The forms of ``make`` whose forward :func:`_forward_rows` runs: ``(layout,
+# heads)``.  Contiguous rows of one head are packed (PACKED_CONT_LAYOUT); the
+# others, of 2 tokens or more, are not packed and run the table of their class
+# (:func:`_layout_class`): a gate sliced from a wider projection of 2 heads
+# (PROJECTION_W2_LO_LAYOUT) and of REFINE_MIN_HEADS heads
+# (PROJECTION_W2_HI_LAYOUT), head-major rows of 2 heads (HEAD_MAJOR_LAYOUT),
+# and ``x`` and ``z`` both sliced from wider projections of SLICED_MIN_HEADS
+# heads (SLICED_HEADS_BOTH_LO_LAYOUT) and of REFINE_MIN_HEADS heads
+# (SLICED_HEADS_BOTH_HI_LAYOUT).
+FORWARD_ROWS_FORMS = (
+    ("contiguous", 1),
+    ("projection", 2),
+    ("projection", REFINE_MIN_HEADS),
+    ("head_major", 2),
+    ("both_sliced", SLICED_MIN_HEADS),
+    ("both_sliced", REFINE_MIN_HEADS),
+)
+# The roles of an architecture's forward tables that no form of
+# ``FORWARD_ROWS_FORMS`` runs, each with the classes whose tables alone run it
+# there: on sm_103a ``fwd_layout_xef_pipe``, which only
+# MIXED_HI_FORWARD_BANDS runs (past 6000 rows per SM), the class of a
+# head-major ``x`` beside a gate sliced from a projection, of
+# REFINE_MIN_HEADS heads or more, which ``make`` does not build (its route:
+# test_forward_runs_the_table_of_the_rows_class, on the host); on sm_107a,
+# since version 0.2.22, ``fwd_pipe_packed``, which only FORWARD_BANDS runs
+# there (past 280 rows per SM up to 8192), for packed rows with ``x`` or
+# ``z`` broadcast over the tokens (PACKED_BCAST_LAYOUT, without a table of
+# its own there), which ``make`` does not build either: contiguous packed
+# rows run PACKED_CONT_FORWARD_BANDS, whose band there runs
+# ``fwd_flush_pipe_packed``.
+FORWARD_ROWS_UNREACHED = {
+    "sm_103a": {"fwd_layout_xef_pipe": (MIXED_HI_LAYOUT,)},
+    "sm_107a": {"fwd_pipe_packed": ("FORWARD_BANDS",)},
+}
+
+
 def _forward_rows() -> dict[str, tuple[int, int, str]]:
-    """One shape of each forward module this device's bands run: the first
-    row of the module's first band of ``FORWARD_BANDS`` (contiguous rows),
-    else of ``PROJECTION_FORWARD_BANDS`` (two heads, ``z`` sliced from a
-    wider projection), of ``HEAD_MAJOR_FORWARD_BANDS`` where the
-    architecture has one (two heads, head-major) or of
-    ``SLICED_HEADS_FORWARD_BANDS`` (``SLICED_MIN_HEADS`` heads, ``x`` and
-    ``z`` both sliced: whole-token rows; every architecture has an entry,
-    and the other class tables run no other forward module), at least 2
-    tokens so that the rows of the last three are not
-    packed: ``{module: (T, H, make's layout)}``."""
+    """One shape of each forward module the forms of ``FORWARD_ROWS_FORMS``
+    run on this device: each form's rows at the first row of every band of
+    the table they run by (:func:`_forward_table` of their class: for the
+    contiguous rows, packed, ``PACKED_CONT_FORWARD_BANDS`` where the
+    architecture has one, else ``FORWARD_BANDS``; for the others the table of
+    their class where the architecture has one, else its parent class's, else
+    ``STRIDED_FORWARD_BANDS``), at least 2 tokens for the forms of more than
+    one head, so that their rows are not packed: ``{module: (T, H, make's
+    layout)}``.  These are every forward module of this device's forward
+    tables but those of :func:`_forward_rows_unreached`."""
     device_index = torch.cuda.current_device()
     arch = loader.device_arch(device_index)
     sm_count = loader.device_sm_count(device_index)
     found: dict[str, tuple[int, int, str]] = {}
-    for layout, heads, bands in (
-        ("contiguous", 1, loader.FORWARD_BANDS[arch]),
-        ("projection", 2, loader.PROJECTION_FORWARD_BANDS[arch]),
-        ("head_major", 2, loader.HEAD_MAJOR_FORWARD_BANDS.get(arch, ())),
-        ("both_sliced", SLICED_MIN_HEADS, loader.SLICED_HEADS_FORWARD_BANDS[arch]),
-    ):
-        start = 1 if layout == "contiguous" else 2 * heads
+    for layout, heads in FORWARD_ROWS_FORMS:
+        packed = _packed(2, heads, layout)
+        bands = _forward_table(arch, packed, _layout_class(2, heads, layout))
+        start = 1 if packed else 2 * heads
         for last, _role in bands:
             T = -(-start // heads)
             found.setdefault(_made_forward_module(T, heads, layout), (T, heads, layout))
             if last is not None:
                 start = last * sm_count + 1
     return found
+
+
+def _forward_rows_unreached(arch: str) -> set[str]:
+    """The modules on ``arch`` of the roles of ``FORWARD_ROWS_UNREACHED``,
+    each role checked to be run, of every forward table of the registry
+    (``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS``
+    and ``PACKED_LAYOUT_FORWARD_BANDS``), by the tables of its named classes
+    only."""
+    tables = {
+        "FORWARD_BANDS": loader.FORWARD_BANDS,
+        "STRIDED_FORWARD_BANDS": loader.STRIDED_FORWARD_BANDS,
+        **loader.LAYOUT_FORWARD_BANDS,
+        **loader.PACKED_LAYOUT_FORWARD_BANDS,
+    }
+    modules = set()
+    for role, classes in FORWARD_ROWS_UNREACHED.get(arch, {}).items():
+        running = {
+            name
+            for name, table in tables.items()
+            if any(band == role for _, band in table.get(arch, ()))
+        }
+        assert running == set(classes), (arch, role, running)
+        modules.add(loader.ROUTES[arch][role])
+    return modules
 
 
 @pytest.mark.parametrize("warn_only", [False, True], ids=["strict", "warn_only"])
@@ -8522,10 +10522,16 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     ``torch.use_deterministic_algorithms(True)`` (strict and
     ``warn_only``) with every warning an error, those calls run without an
     alert and return the bits they return with the setting off, launching the
-    same modules: the forward on every forward module this device routes; at
+    same modules: the forward on every forward module of this device's
+    forward tables (:func:`_forward_rows`, the modules of every table's roles
+    but those of ``FORWARD_ROWS_UNREACHED``, which no layout of ``make``
+    runs); at
     the fewest rows of every ``BACKWARD_BANDS`` band of this device and of
-    every long role's packed rows (:func:`_range_shape`) an FP32 weight
-    gradient (accumulation included),
+    every long role's packed rows (:func:`_range_shape`), where the band
+    repeats an FP32 weight gradient (:func:`_dw_varies`: every band but, since
+    version 0.2.21, the fused band of an FP32 weight gradient on sm_100a and
+    sm_103a, whose calls alert), an FP32 weight gradient (accumulation
+    included),
     ``compute_grad_weight=False`` (the program without the weight gradient
     of the BF16 bands' module, the fused backward's included, or the build
     of packed rows only on its packed rows; where that build runs and the
@@ -8543,9 +10549,20 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     among the launches, and so is the module of a band without packed rows
     of its own, run on its first rows that are not packed
     (:func:`_device_other_rows_bands`: ``dy`` and ``z`` the gate columns of
-    wider projections)."""
+    wider projections); so is the module of a band whose FP32 weight
+    gradient may vary only where a call of the other dtype or without the
+    weight gradient runs it (no call here launches the fused backward of an
+    FP32 weight gradient)."""
     forward_rows = _forward_rows()
-    assert len(forward_rows) >= 3, forward_rows
+    arch = loader.device_arch(torch.cuda.current_device())
+    every = {
+        loader.ROUTES[arch][band]
+        for bands in _loader_forward_tables(arch)
+        for _, band in bands
+    }
+    unreached = _forward_rows_unreached(arch)
+    assert unreached <= every, (arch, unreached)
+    assert set(forward_rows) == every - unreached, (arch, forward_rows)
     ranges = [
         (band, first, last, "contiguous")
         for role in ("bwd_bf16", "bwd_f32")
@@ -8556,7 +10573,13 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
         for role in ("bwd_bf16", "bwd_f32")
         for band, first, last in _device_other_rows_bands(role)
     ]
-    bands = [band for band, _, _, _ in ranges]
+    # the band roles whose module a call here launches: every band's but the
+    # fused band's of an FP32 weight gradient (its calls alert)
+    bands = [
+        band
+        for band, _, _, _ in ranges
+        if not (band.startswith("bwd_f32") and _varies(_routes()[band]))
+    ]
     shapes = []
     for _, first, last, layout in ranges:
         shape = (*_range_shape(first, last), layout)
@@ -8564,11 +10587,16 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
             shapes.append(shape)
     cases = []
     repeats = []
+    f32_repeats = []
     for i, (T, H, layout) in enumerate(shapes):
         cases.append(make(T, H, layout=layout, seed=69 + i))
-        name = _backward_module(T * H, packed=_backward_packed(T, H, layout))
+        packed = _backward_packed(T, H, layout)
+        name = _backward_module(T * H, packed=packed)
         repeats.append(not _varies(name))
+        f32_name = _backward_module(T * H, torch.float32, packed=packed)
+        f32_repeats.append(not _varies(f32_name))
     assert any(repeats), shapes
+    assert any(f32_repeats), shapes
     # where the build of packed rows only runs these packed rows and no BF16
     # call launches the band's module (its weight gradient may vary), the
     # same rows as gate columns (not packed) launch the band's own program
@@ -8596,14 +10624,18 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
 
     def run(nodes):
         out = [forward(x, z, w, EPS) for x, z, w, _ in inputs]
-        for (x, z, w, dy), bf16, gate in zip(cases, repeats, gates, strict=True):
+        for (x, z, w, dy), bf16, f32, gate in zip(
+            cases, repeats, f32_repeats, gates, strict=True
+        ):
             if bf16:
                 out += backward(dy, x, z, w, EPS)
-            out += backward(dy, x, z, w, EPS, grad_weight=torch.empty(D, device="cuda"))
-            main = torch.full((D,), 0.25, dtype=torch.float32, device="cuda")
-            out += backward(
-                dy, x, z, w, EPS, grad_weight=main, accumulate_grad_weight=True
-            )
+            if f32:
+                f32_dw = torch.empty(D, device="cuda")
+                out += backward(dy, x, z, w, EPS, grad_weight=f32_dw)
+                main = torch.full((D,), 0.25, dtype=torch.float32, device="cuda")
+                out += backward(
+                    dy, x, z, w, EPS, grad_weight=main, accumulate_grad_weight=True
+                )
             out += backward(dy, x, z, w, EPS, compute_grad_weight=False)[:2]
             if gate:
                 out += backward(
@@ -8662,12 +10694,15 @@ def test_no_entry_point_alerts_under_deterministic_algorithms(warn_only, launche
     assert launches == want_launches, launches
     modules = set(launches)
     assert set(forward_rows) <= modules, forward_rows
-    for (T, H, layout), gate in zip(shapes, gates, strict=True):
+    for (T, H, layout), f32_repeat, gate in zip(
+        shapes, f32_repeats, gates, strict=True
+    ):
         packed = _backward_packed(T, H, layout)
         base = _backward_module(T * H, packed=packed, compute_grad_weight=False)
         nodw = _nodw_module(base, T * H, packed=_nodw_packed(T, H, layout))
         f32 = _backward_module(T * H, torch.float32, packed=packed)
-        assert {nodw, f32} <= modules, (T, H, layout)
+        assert nodw in modules, (T, H, layout)
+        assert (f32 in modules) == f32_repeat, (T, H, layout, f32)
         if gate:
             base = _backward_module(T * H, packed=False, compute_grad_weight=False)
             own = _nodw_module(base, T * H, packed=False)
@@ -8751,15 +10786,21 @@ def test_graph_capture_under_deterministic_algorithms(warn_only, record_property
 
 
 # The bands whose backward of a weight gradient alerts under PyTorch's
-# deterministic algorithms (the fused and the row-claims backwards; the
-# row-claims backwards where a band runs them), and the rows of each band a
-# test runs: its first, its last (a band with an end) and the first rows past
-# one wave of claims (more 16-row blocks than 4 CTAs per SM, a band without
-# an end).
+# deterministic algorithms (the fused backwards, of a BF16 weight gradient
+# and, since version 0.2.21, of an FP32 one on sm_100a and sm_103a and,
+# since version 0.2.22, on sm_107a, and the row-claims backwards; the
+# row-claims backwards where a band runs them), and
+# the rows of each band a test runs: its first, its last (a band with an end)
+# and the first rows past one wave of claims (more 16-row blocks than 4 CTAs
+# per SM, a band without an end; of the fused band of an FP32 weight
+# gradient those are its first rows, so it has no such case).
 ALERT_BAND_CASES = [
     pytest.param(band, edge, id=f"{band}-{edge}")
     for band in ("bwd_bf16_fused", "bwd_bf16_rc", "bwd_bf16_rc_mid")
     for edge in ("first", "last", "claims")
+] + [
+    pytest.param("bwd_f32_fused", edge, id=f"bwd_f32_fused-{edge}")
+    for edge in ("first", "last")
 ]
 
 
@@ -8771,20 +10812,25 @@ def test_backward_alerts_under_deterministic_algorithms(band, edge, launches):
     or, in a band without an end, the first rows past one wave of claims, as
     tokens of one head, packed rows, so of the band's packed rows that run its
     module, :func:`_device_band`; skipped where this device routes no such
-    band or the band has no such rows) -- the backward
-    with ``compute_grad_weight=True`` (also accumulating) and the autograd
-    backward when ``weight`` needs a gradient, also for a node built before
-    the mode was enabled -- raise PyTorch's alert immediately before the
-    launch, which never runs; under ``warn_only=True`` they warn and run the
-    non-deterministic backward (never a fallback): ``dx`` and ``dz`` the bits
-    of the call with the mode off, ``dw`` a finite BF16 weight gradient (the
-    accuracy of these bands' weight gradient is judged by the band tests).  The
-    forward, the workspace entry points, the reset, the support query, the
-    backward without the weight gradient (the program ``nodw_module`` names
-    for the module of its own band: the band's program built without it, but
-    on sm_107a past 256 rows per SM, ``NODW_BAND_LAST``, the repeatable
-    band's) and with an FP32 one, and the autograd backward of a weight that
-    needs no gradient run without a warning."""
+    band or the band has no such rows) -- the backward into a weight gradient
+    of the band's dtype with ``compute_grad_weight=True`` (also
+    accumulating) and, where the band of a BF16 weight gradient at these rows
+    may vary (every case of a BF16 band, and the rows of the fused band of an
+    FP32 weight gradient that the fused band of a BF16 one holds), the
+    autograd backward when ``weight`` needs a gradient (a BF16 one), also for
+    a node built before the mode was enabled -- raise PyTorch's alert
+    immediately before the launch, which never runs; under ``warn_only=True``
+    they warn and run the non-deterministic backward (never a fallback):
+    ``dx`` and ``dz`` the bits of the call with the mode off, ``dw`` a finite
+    weight gradient of the band's dtype (the accuracy of these bands' weight
+    gradient is judged by the band tests).  The forward, the workspace entry
+    points, the reset, the support query, the backward without the weight
+    gradient (the program ``nodw_module`` names for the module of the BF16
+    bands: the band's program built without it, but on sm_107a past 256 rows
+    per SM, ``NODW_BAND_LAST``, the repeatable band's), the backward into a
+    weight gradient of the other dtype where that dtype's band repeats it
+    (:func:`_dw_varies`), and the autograd backward of a weight that needs no
+    gradient run without a warning."""
     found = _device_band(band)
     if found is None:
         pytest.skip(f"this device routes no {band} band")
@@ -8799,12 +10845,31 @@ def test_backward_alerts_under_deterministic_algorithms(band, edge, launches):
         rows = 64 * loader.device_sm_count(torch.cuda.current_device()) + 1
         if rows < first or (last is not None and rows > last):
             pytest.skip(f"the {band} band holds no rows past one wave of claims")
-    name = _backward_module(rows)
+    dtype = torch.float32 if band.startswith("bwd_f32") else torch.bfloat16
+    other = torch.bfloat16 if dtype == torch.float32 else torch.float32
+    name = _backward_module(rows, dtype)
     assert name == _routes()[band] and _varies(name), (rows, name)
+    # the autograd backward computes a BF16 weight gradient
+    bf16_name = _backward_module(rows)
+    autograd_alerts = _varies(bf16_name)
+    assert autograd_alerts or dtype == torch.float32, (rows, bf16_name)
+    other_repeats = not _dw_varies(rows, other)
+
+    def grad(dt, fill=None):
+        if fill is None:
+            return torch.empty(D, dtype=dt, device="cuda")
+        return torch.full((D,), fill, dtype=dt, device="cuda")
+
     x, z, w, dy = make(rows, 1, seed=65)
-    dx_d, dz_d, dw_d = backward(dy, x, z, w, EPS)
+    dx_d, dz_d, dw_d = backward(dy, x, z, w, EPS, grad_weight=grad(dtype))
+    # the autograd backward's dx and dz: the bits of the BF16 call's module
+    # (for a band of an FP32 weight gradient another program's)
+    if dtype == torch.bfloat16:
+        dx_b, dz_b = dx_d, dz_d
+    else:
+        dx_b, dz_b, _ = backward(dy, x, z, w, EPS)
     # the bits of compute_grad_weight=False: of the program nodw_module names
-    # for the module of its own band (on sm_107a past 256 rows per SM the
+    # for the module of the BF16 bands (on sm_107a past 256 rows per SM the
     # repeatable band's, NODW_BAND_LAST; the repeatable backward's where the
     # build of packed rows only runs these packed rows)
     nodw = _nodw_module(_backward_module(rows, compute_grad_weight=False), rows)
@@ -8829,15 +10894,17 @@ def test_backward_alerts_under_deterministic_algorithms(band, edge, launches):
         dx, dz, dw = backward(dy, x, z, w, EPS, compute_grad_weight=False)
         assert dw is None
         assert torch.equal(dx, dx_n) and torch.equal(dz, dz_n)
-        f32 = torch.empty(D, dtype=torch.float32, device="cuda")
-        backward(dy, x, z, w, EPS, grad_weight=f32, workspace=ws)
+        if other_repeats:
+            backward(dy, x, z, w, EPS, grad_weight=grad(other), workspace=ws)
         xa, za, wa = leaves(weight_grad=False)
         gated_rmsnorm(xa, za, wa, EPS).backward(dy)
         assert xa.grad is not None and wa.grad is None
+        if not autograd_alerts:
+            node.backward(dy)
     launches.clear()
     with pytest.raises(RuntimeError, match=ALERT):
-        backward(dy, x, z, w, EPS)
-    main = torch.full((D,), 0.25, dtype=torch.bfloat16, device="cuda")
+        backward(dy, x, z, w, EPS, grad_weight=grad(dtype))
+    main = grad(dtype, 0.25)
     with pytest.raises(RuntimeError, match=ALERT):
         backward(
             dy,
@@ -8849,25 +10916,30 @@ def test_backward_alerts_under_deterministic_algorithms(band, edge, launches):
             accumulate_grad_weight=True,
             workspace=ws,
         )
-    with pytest.raises(RuntimeError, match=ALERT):
-        node.backward(dy)
+    if autograd_alerts:
+        with pytest.raises(RuntimeError, match=ALERT):
+            node.backward(dy)
     assert launches == []
     torch.cuda.synchronize()
     assert torch.equal(main, torch.full_like(main, 0.25))
     assert not bool(ws.any())
     torch.use_deterministic_algorithms(True, warn_only=True)
     with pytest.warns(UserWarning, match=ALERT):
-        dx, dz, dw = backward(dy, x, z, w, EPS)
+        dx, dz, dw = backward(dy, x, z, w, EPS, grad_weight=grad(dtype))
     assert torch.equal(dx, dx_d) and torch.equal(dz, dz_d)
+    assert dw.dtype == dtype
     assert_dw_repeats(dw, dw_d, varies=True, what="warn_only dw")
-    xa, za, wa = leaves()
-    y = gated_rmsnorm(xa, za, wa, EPS)
-    with pytest.warns(UserWarning, match=ALERT):
-        y.backward(dy)
-    assert torch.equal(xa.grad, dx_d) and torch.equal(za.grad, dz_d)
-    assert_dw_repeats(wa.grad, dw_d, varies=True, what="warn_only autograd dw")
-    fwd = _forward_module(rows)
-    assert launches == [name, fwd, name], launches
+    want_launches = [name]
+    if autograd_alerts:
+        xa, za, wa = leaves()
+        y = gated_rmsnorm(xa, za, wa, EPS)
+        with pytest.warns(UserWarning, match=ALERT):
+            y.backward(dy)
+        assert torch.equal(xa.grad, dx_b) and torch.equal(za.grad, dz_b)
+        assert wa.grad.dtype == torch.bfloat16
+        assert bool(wa.grad.isfinite().all()), "warn_only autograd dw"
+        want_launches += [_forward_module(rows), bf16_name]
+    assert launches == want_launches, launches
 
 
 def _alert(entry: str, deterministic_entry: str, *, warn_only: bool) -> str:
@@ -9073,19 +11145,24 @@ def test_deterministic_workspace_is_refused_naming_both_modes():
 
 # The libraries (a module record built for one architecture, ``build.json``'s
 # ``<library>_<arch>``) that no band of their architecture selects: no
-# ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS`` or
-# ``BACKWARD_BANDS`` band names their role, they are no long role of
+# ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS``,
+# ``PACKED_LAYOUT_FORWARD_BANDS`` or ``BACKWARD_BANDS`` band names their role,
+# they are no long role of
 # ``LONG_BACKWARD_ROWS_PER_SM`` and no role whose bands end without a ``None``
 # band falls back to them, so no call of the public API runs them and the band
 # tests skip them.  ``(module role,
 # architecture)``: the long forward on sm_103a and sm_107a (routed on sm_100a
-# only), the static backward of a BF16 weight gradient on sm_107a, the
+# only), the static backward of a BF16 weight gradient on sm_107a and, since
+# version 0.2.21, that of an FP32 weight gradient on sm_100a and sm_103a
+# (whose band the fused backward of an FP32 weight gradient took), the
 # row-claims backwards on sm_100a and sm_103a and the claimed backward of a
 # BF16 weight gradient on every architecture.
 UNBANDED_LIBRARIES = {
     ("fwd_long", "sm_103a"),
     ("fwd_long", "sm_107a"),
     ("bwd_bf16", "sm_107a"),
+    ("bwd_f32", "sm_100a"),
+    ("bwd_f32", "sm_103a"),
     ("bwd_bf16_rc", "sm_100a"),
     ("bwd_bf16_rc", "sm_103a"),
     ("bwd_bf16_rc_mid", "sm_100a"),
@@ -9098,7 +11175,10 @@ UNBANDED_LIBRARIES = {
 # ``UNBANDED_LIBRARIES``, inside the module's intended range: the long
 # forward's sm_100a band (past 160 rows per SM up to 400); the sm_107a static
 # backward up to 64 rows per SM (one row block a CTA of its grid of 8 CTAs per
-# SM); the row-claims backwards past one wave of their CTAs (64 and 80 rows per
+# SM); the static backward of an FP32 weight gradient in version 0.2.20's band
+# (past 64 rows per SM up to 128, ``F32_STATIC_LAST``: 2 row blocks a CTA of
+# its grid of 8 CTAs per SM); the row-claims backwards past one wave of their
+# CTAs (64 and 80 rows per
 # SM) up to 1000 rows per SM (until version 0.2.19 the end of the band of a
 # BF16 weight gradient that may vary on sm_100a and sm_103a, the fused band,
 # which version 0.2.20 runs up to 6000); the claimed backward past every
@@ -9110,19 +11190,26 @@ UNBANDED_LIBRARIES = {
 FORCED_ROWS_PER_SM = {
     "fwd_long": {"mid": 280, "large": 400},
     "bwd_bf16": {"mid": 32, "large": 64},
+    "bwd_f32": {"mid": 96, "large": 128},
     "bwd_bf16_rc": {"mid": 128, "large": 1000},
     "bwd_bf16_rc_mid": {"mid": 128, "large": 1000},
     "bwd_bf16_mid": {"mid": 512, "large": 4096},
 }
 FORCED_SIZES = ("mid", "large")
-FORCED_BACKWARD_ROLES = ("bwd_bf16", "bwd_bf16_rc", "bwd_bf16_rc_mid", "bwd_bf16_mid")
+FORCED_BACKWARD_ROLES = (
+    "bwd_bf16",
+    "bwd_f32",
+    "bwd_bf16_rc",
+    "bwd_bf16_rc_mid",
+    "bwd_bf16_mid",
+)
 
 
 def _unbanded_libraries() -> set[tuple[str, str]]:
     """``(module role, architecture)`` of every module record built for an
     architecture whose bands never select it: not the route of a role of its
-    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS`` or
-    ``BACKWARD_BANDS`` bands,
+    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, ``LAYOUT_FORWARD_BANDS``,
+    ``PACKED_LAYOUT_FORWARD_BANDS`` or ``BACKWARD_BANDS`` bands,
     of a long role of ``LONG_BACKWARD_ROWS_PER_SM``, of a backward role
     whose bands end without a ``None`` band (:func:`module_for_rows` falls
     back to its own module), or of a program without the weight gradient
@@ -9175,9 +11262,11 @@ def _forced_module(role: str) -> str:
 def _force_route(monkeypatch: pytest.MonkeyPatch, role: str, name: str) -> None:
     """Route every call of ``role``'s kind on this device's architecture to
     module ``name``: ``ROUTES[arch][role]`` names it, and the forward's
-    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS`` and the tables of
-    ``LAYOUT_FORWARD_BANDS`` (a forward role) or the
-    BF16 weight gradient's ``BACKWARD_BANDS`` (a backward role; also the
+    ``FORWARD_BANDS``, ``STRIDED_FORWARD_BANDS``, the tables of
+    ``LAYOUT_FORWARD_BANDS`` and the packed classes' tables of
+    ``PACKED_LAYOUT_FORWARD_BANDS`` (a forward role) or the
+    ``BACKWARD_BANDS`` of the role's weight-gradient dtype (a backward role:
+    a ``bwd_f32`` role's the FP32 table, any other the BF16 table, also the
     bands of ``compute_grad_weight=False``) are the one band ``(None,
     role)``.  Copies of the tables, restored by ``monkeypatch``."""
     arch = loader.device_arch(torch.cuda.current_device())
@@ -9193,14 +11282,16 @@ def _force_route(monkeypatch: pytest.MonkeyPatch, role: str, name: str) -> None:
             bands = dict(getattr(loader, table))
             bands[arch] = ((None, role),)
             monkeypatch.setattr(loader, table, bands)
-        layouts = {
-            layout: {**by_arch, arch: ((None, role),)}
-            for layout, by_arch in loader.LAYOUT_FORWARD_BANDS.items()
-        }
-        monkeypatch.setattr(loader, "LAYOUT_FORWARD_BANDS", layouts)
+        for table in ("LAYOUT_FORWARD_BANDS", "PACKED_LAYOUT_FORWARD_BANDS"):
+            layouts = {
+                layout: {**by_arch, arch: ((None, role),)}
+                for layout, by_arch in getattr(loader, table).items()
+            }
+            monkeypatch.setattr(loader, table, layouts)
     else:
         bands = {a: dict(by_role) for a, by_role in loader.BACKWARD_BANDS.items()}
-        bands[arch]["bwd_bf16"] = ((None, role),)
+        table = "bwd_f32" if role.startswith("bwd_f32") else "bwd_bf16"
+        bands[arch][table] = ((None, role),)
         monkeypatch.setattr(loader, "BACKWARD_BANDS", bands)
 
 
@@ -9225,8 +11316,9 @@ def test_forced_routes_cover_every_library_no_band_selects():
     """The libraries no band selects are ``UNBANDED_LIBRARIES``, each one a
     ``build.json`` library, and the forced-route tests cover each one's role
     (``FORCED_ROWS_PER_SM``); every unbanded backward writes a BF16 weight
-    gradient (a ``bwd_bf16`` role), so an FP32 weight gradient, which takes
-    the ``bwd_f32`` bands, never runs it."""
+    gradient (a ``bwd_bf16`` role) but, since version 0.2.21, the static
+    backward of an FP32 weight gradient (``bwd_f32``, sm_100a and sm_103a),
+    whose forced route takes the FP32 bands."""
     found = _unbanded_libraries()
     assert found == UNBANDED_LIBRARIES, sorted(found ^ UNBANDED_LIBRARIES)
     assert {role for role, _ in found} == set(FORCED_ROWS_PER_SM)
@@ -9240,7 +11332,7 @@ def test_forced_routes_cover_every_library_no_band_selects():
         ]
         assert len(names) == 1, (role, arch, names)
         assert loader.library_name(names[0], arch) in libraries, (role, arch)
-        assert role == "fwd_long" or role.startswith("bwd_bf16"), role
+        assert role in ("fwd_long", "bwd_f32") or role.startswith("bwd_bf16"), role
 
 
 @pytest.mark.parametrize("size", FORCED_SIZES)
@@ -9288,34 +11380,42 @@ def test_backward_libraries_no_band_selects_run_through_a_forced_route(
     """A backward module that no band selects (``UNBANDED_LIBRARIES``) on a
     forced route (:func:`_force_route`; skipped where it has no build) for
     ``FORCED_ROWS_PER_SM`` rows.  Each is a build of a BF16 weight gradient
-    (an FP32 one takes the ``bwd_f32`` bands, another program): ``dx``,
-    ``dz``, the BF16 weight gradient and the weight gradient accumulated onto
+    (an FP32 one takes the ``bwd_f32`` bands, another program) but the static
+    backward of an FP32 weight gradient (``bwd_f32``, whose band the fused
+    backward of an FP32 weight gradient took in version 0.2.21; a BF16 one
+    takes other programs), each run on a weight gradient of its dtype:
+    ``dx``,
+    ``dz``, the weight gradient and the weight gradient accumulated onto
     0.25 judged against the naive implementation over the draws of
     ``judge``, ``dx`` and ``dz`` (and the weight gradient where the module
     repeats it, :func:`_varies`) the same bits on every launch
     (``check_all``), the stream's workspace zero after them.  On a caller
     workspace, over the same draws of ``judge`` (two launches on the first
     draw, one on the others) and on a launch with ``dy`` and ``z`` as the
-    gate columns of a wider projection: the BF16 weight gradient, the one
+    gate columns of a wider projection: the weight gradient, the one
     accumulated onto 0.25 and the projection's judged against the naive
     implementation (every launch's: the judge keeps the larger error),
     ``dx`` and ``dz`` the bits of the draw's first launch (on the first draw
     ``check_all``'s judged ones), and so is the weight gradient, alone and
     accumulated, where the module repeats it (:func:`assert_dw_repeats`).
-    ``compute_grad_weight=False`` returns ``None``, leaves ``grad_weight`` as
-    it is and gives the same ``dx`` and ``dz``; the workspace is zero after
-    every call."""
+    ``compute_grad_weight=False`` returns ``None`` and leaves ``grad_weight``
+    as it is, and for a BF16 module it runs the module with ``weight_grad``
+    0 and gives the same ``dx`` and ``dz`` (such a call takes the BF16 bands:
+    for the FP32 module the BF16 bands' program without the weight
+    gradient); the workspace is zero after every call."""
     name = _forced_module(role)
     T, H = _forced_shape(role, size)
     rows = T * H
+    dtype = torch.float32 if role.startswith("bwd_f32") else torch.bfloat16
+    other = torch.bfloat16 if dtype == torch.float32 else torch.float32
     _force_route(monkeypatch, role, name)
-    assert _backward_module(rows) == name
-    assert _backward_module(rows, packed=False) == name
-    assert _backward_module(rows, torch.float32) != name
+    assert _backward_module(rows, dtype) == name
+    assert _backward_module(rows, dtype, packed=False) == name
+    assert _backward_module(rows, other) != name
     varies = _varies(name)
     what = f"{role} ({name}) at {rows} rows"
     (x, z, w, dy), (_, dx, dz, dw) = check_all(
-        record_property, lambda s: make(T, H, seed=s), seed=100
+        record_property, lambda s: make(T, H, seed=s), dw_dtype=dtype, seed=100
     )
     fwd = _forward_module(rows)
     assert launches == [fwd, name, name] * _launch_count(), launches
@@ -9330,10 +11430,10 @@ def test_backward_libraries_no_band_selects_run_through_a_forced_route(
     launches.clear()
     ws = workspace_for(rows, x.device)
 
-    def bf16(fill=None):
+    def grad(fill=None):
         if fill is None:
-            return torch.empty(D, dtype=torch.bfloat16, device=x.device)
-        return torch.full((D,), fill, dtype=torch.bfloat16, device=x.device)
+            return torch.empty(D, dtype=dtype, device=x.device)
+        return torch.full((D,), fill, dtype=dtype, device=x.device)
 
     # The weight gradients of the caller-workspace and projection launches,
     # judged like check_all's: a row-claims module's may vary from launch to
@@ -9344,9 +11444,7 @@ def test_backward_libraries_no_band_selects_run_through_a_forced_route(
         "caller-workspace accumulated dw": "dw",
         "projection dw": "dw",
     }
-    starts = {
-        "caller-workspace accumulated dw": torch.full((D,), 0.25, dtype=torch.bfloat16)
-    }
+    starts = {"caller-workspace accumulated dw": torch.full((D,), 0.25, dtype=dtype)}
 
     def run(j, s):
         x, z, w, dy = make(T, H, seed=s)
@@ -9356,13 +11454,13 @@ def test_backward_libraries_no_band_selects_run_through_a_forced_route(
         launched = []
         for i in range(2 if j == 0 else 1):
             at = f"{what}: draw {j}, launch {i}"
-            gx, gz, gw = backward(dy, x, z, w, EPS, grad_weight=bf16(), workspace=ws)
+            gx, gz, gw = backward(dy, x, z, w, EPS, grad_weight=grad(), workspace=ws)
             assert not bool(ws.any()), at
             if want is None:
                 want = (gx, gz, gw)
             assert torch.equal(gx, want[0]) and torch.equal(gz, want[1]), at
             assert_dw_repeats(gw, want[2], varies=varies, what=f"dw {at}")
-            main = bf16(0.25)
+            main = grad(0.25)
             backward(
                 dy,
                 x,
@@ -9385,7 +11483,7 @@ def test_backward_libraries_no_band_selects_run_through_a_forced_route(
             )
         at = f"{what}: draw {j}, projection"
         dyp, zp = _gate_columns(dy), _gate_columns(z)
-        gx, gz, gw = backward(dyp, x, zp, w, EPS, grad_weight=bf16(), workspace=ws)
+        gx, gz, gw = backward(dyp, x, zp, w, EPS, grad_weight=grad(), workspace=ws)
         assert not bool(ws.any()), at
         assert torch.equal(gx, want[0]) and torch.equal(gz, want[1]), at
         assert_dw_repeats(gw, want[2], varies=varies, what=f"dw {at}")
@@ -9393,17 +11491,21 @@ def test_backward_libraries_no_band_selects_run_through_a_forced_route(
         return silu_draw(x, z, w, dy, EPS, launched, kinds, starts=starts)
 
     judge(record_property, run, seed=100)
-    main = bf16(3.0)
+    main = grad(3.0)
     gx, gz, gw = backward(
         dy, x, z, w, EPS, grad_weight=main, compute_grad_weight=False, workspace=ws
     )
     assert gw is None, what
-    assert torch.equal(gx, dx) and torch.equal(gz, dz), what
+    nodw = _nodw_module(_backward_module(rows, compute_grad_weight=False), rows)
+    if dtype == torch.bfloat16:
+        # the forced module with weight_grad 0: the same dx and dz
+        assert nodw == name, (what, nodw)
+        assert torch.equal(gx, dx) and torch.equal(gz, dz), what
     assert torch.equal(main, torch.full_like(main, 3.0)), what
     assert not bool(ws.any()), f"{what}: compute_grad_weight=False"
     # Per caller-workspace launch a backward and an accumulating one, a
     # projection backward a draw, and the compute_grad_weight=False call.
-    assert launches == [name] * (2 * _launch_count(2) + DRAWS + 1), launches
+    assert launches == [name] * (2 * _launch_count(2) + DRAWS) + [nodw], launches
 
 
 # Without a device: SM counts of small MIG-like instances and the products'.
@@ -9421,7 +11523,11 @@ def test_nodw_module_and_the_strided_ctas(sm_count):
     strided or a claimed one, a small-row band its one-cluster one); else for
     the module of a band with a strided program (``NODW_CUT_BANDS``) the
     strided program up to ``NODW_STRIDED_ROWS_PER_SM * SMs`` rows where
-    routed (at every row count where the band has no cut), else the claimed
+    routed (at every row count where the band has no cut), else the
+    repeatable band's strided program (packed rows: its build of packed rows
+    where routed) up to ``NODW_REP_STRIDED_ROWS_PER_SM * SMs`` rows where
+    routed and the band has that cut, but for a broadcast token of fewer
+    heads than ``NODW_REP_BROADCAST_MIN_HEADS``, else the claimed
     program where routed, else the strided one, else the module itself; for
     a small-row band's module its one-cluster program where routed, else the
     module; for the long role's module the long program where routed, else
@@ -9447,12 +11553,19 @@ def test_nodw_module_and_the_strided_ctas(sm_count):
             strided_role = band + loader.NODW + loader.STRIDED
             packed_role = strided_role + loader.PACKED
             claimed_role = band + loader.NODW
+            rep_per_sm = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch].get(band)
+            rep_cut = None if rep_per_sm is None else rep_per_sm * sm_count
+            rep_heads = loader.NODW_REP_BROADCAST_MIN_HEADS[arch].get(band, 0)
+            rep_role = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
+            rep_packed_role = rep_role + loader.PACKED
             edges = {1, 7, 8, 9, 15, 16, 17, 16 * wave - 1, 16 * wave, 16 * wave + 1}
             edges |= small_edges
             if cut is not None:
                 edges |= {cut - 1, cut, cut + 1}
+            if rep_cut is not None:
+                edges |= {rep_cut - 1, rep_cut, rep_cut + 1}
             rows_list = sorted(r for r in edges | {2**31 - 1} if r >= 1)
-            for drop in (
+            drops = [
                 (),
                 (NODW_SMALL,),
                 (packed_role,),
@@ -9460,7 +11573,19 @@ def test_nodw_module_and_the_strided_ctas(sm_count):
                 (claimed_role,),
                 (strided_role, claimed_role),
                 (NODW_SMALL, strided_role, claimed_role),
-            ):
+            ]
+            heads_list = (0,)
+            if rep_cut is not None:
+                drops += [
+                    (rep_role,),
+                    (rep_packed_role,),
+                    (rep_role, claimed_role),
+                    (strided_role, rep_role),
+                    (strided_role, rep_role, claimed_role),
+                ]
+                heads_list = tuple(sorted({0, 1, rep_heads - 1, rep_heads, 48}))
+                heads_list = tuple(h for h in heads_list if h >= 0)
+            for drop in drops:
                 table = {r: n for r, n in routes.items() if r not in drop}
                 claimed = table.get(claimed_role)
                 small = None
@@ -9472,19 +11597,33 @@ def test_nodw_module_and_the_strided_ctas(sm_count):
                         strided = table.get(strided_role)
                         if packed and strided is not None:
                             strided = table.get(packed_role, strided)
-                        for rows in rows_list:
+                        rep = None if rep_cut is None else table.get(rep_role)
+                        if packed and rep is not None:
+                            rep = table.get(rep_packed_role, rep)
+                        for rows, heads in product(rows_list, heads_list):
                             if packed and small is not None and rows <= small_cut:
                                 want = small
                             elif strided is not None and cut is not None and rows <= cut:
                                 want = strided
+                            elif (
+                                rep is not None
+                                and rows <= rep_cut
+                                and not 0 < heads < rep_heads
+                            ):
+                                want = rep
                             else:
                                 want = claimed or strided or name
-                            what = (arch, band, drop, packed, rows)
+                            what = (arch, band, drop, packed, rows, heads)
                             got = loader.nodw_module(
-                                arch, name, rows, sm_count, packed=packed
+                                arch,
+                                name,
+                                rows,
+                                sm_count,
+                                packed=packed,
+                                broadcast_heads=heads,
                             )
                             assert got == want, (*what, got)
-                            if not packed:
+                            if not packed and not heads:
                                 got = loader.nodw_module(arch, name, rows, sm_count)
                                 assert got == want, (*what, got)
             for role in (strided_role, packed_role):
@@ -9596,12 +11735,18 @@ def test_strided_programs_follow_the_layout(sm_count):
     to a row short of the long role's first rows) runs on packed rows up to
     ``PACKED_SMALL_ROWS_PER_SM * SMs`` the build of packed rows only where
     routed (sm_100a and sm_103a, 128-thread CTAs), past it the band's
-    strided program of packed rows where routed (sm_107a routes the
-    repeatable band's, 128-thread CTAs, and no other architecture or band
-    routes one), and the band's strided program (256-thread CTAs) on each of
-    ``OTHER_STRIDES`` at every row count below the cut (which without a cut
-    runs them at every row count), never the build of packed rows only; past
-    a cut both run the band's claimed program."""
+    strided program of packed rows where routed (sm_107a and sm_100a route
+    the repeatable band's, 128-thread CTAs, and no other architecture or
+    band routes one), and the band's strided program (256-thread CTAs) on
+    each of ``OTHER_STRIDES`` at every row count below the cut (which without
+    a cut runs them at every row count), never the build of packed rows
+    only; past a cut both run the band's claimed program, but where the band
+    has a ``NODW_REP_STRIDED_ROWS_PER_SM`` cut (the fused band on sm_100a)
+    up to that cut the repeatable band's strided programs (of packed rows on
+    packed rows; 48 heads broadcast reach ``NODW_REP_BROADCAST_MIN_HEADS``),
+    and its claimed program a row past it.  A band that routes its claimed
+    program and has no cut (the repeatable band on sm_100a, whose strided
+    programs run the fused band's step only) runs its claimed program."""
     for arch in loader.ARCHES:
         routes = loader.ROUTES[arch]
         packed_roles = {
@@ -9610,7 +11755,7 @@ def test_strided_programs_follow_the_layout(sm_count):
             if role.endswith(loader.NODW + loader.STRIDED + loader.PACKED)
         }
         want_roles = set()
-        if arch == "sm_107a":
+        if arch in ("sm_100a", "sm_107a"):
             want_roles = {"bwd_bf16_rep_nodw_strided_packed"}
         assert packed_roles == want_roles, (arch, packed_roles)
         small = routes.get(NODW_SMALL)
@@ -9625,6 +11770,19 @@ def test_strided_programs_follow_the_layout(sm_count):
                 continue
             name = routes[band]
             per_sm = loader.NODW_STRIDED_ROWS_PER_SM[arch].get(band)
+            claimed_role = band + loader.NODW
+            if per_sm is None and claimed_role in routes:
+                # its strided programs run another band's step only
+                for packed in (False, True):
+                    for rows in (1, 16 * sm_count, start - 1, start, 2**31 - 1):
+                        got = loader.nodw_module(
+                            arch, name, rows, sm_count, packed=packed
+                        )
+                        want = routes[claimed_role]
+                        if packed and small is not None and rows <= small_cut:
+                            want = small
+                        assert got == want, (arch, band, rows, packed, got)
+                continue
             last = start - 1 if per_sm is None else per_sm * sm_count
             below = {1, 7, 8, 9, 16, 17, ROUTE_H, 65 * ROUTE_H, last // 2, last}
             below |= {small_cut - 1, small_cut, small_cut + 1}
@@ -9649,12 +11807,30 @@ def test_strided_programs_follow_the_layout(sm_count):
                     else:
                         assert got == want, (arch, band, rows, strides, got)
                 if per_sm is not None:
-                    rows = per_sm * sm_count + 1
-                    got = loader.nodw_module(arch, name, rows, sm_count, packed=packed)
+                    rep_role = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
+                    rep_per_sm = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch].get(band)
                     claimed = routes[band + loader.NODW]
-                    if packed and small is not None and rows <= small_cut:
-                        claimed = small
-                    assert got == claimed, (arch, band, rows, got)
+                    steps = [(per_sm * sm_count + 1, claimed)]
+                    if rep_per_sm is not None and rep_role in routes:
+                        rep = routes[rep_role]
+                        if packed:
+                            rep = routes.get(rep_role + loader.PACKED, rep)
+                        rep_last = rep_per_sm * sm_count
+                        steps = [(per_sm * sm_count + 1, rep), (rep_last, rep)]
+                        steps.append((rep_last + 1, claimed))
+                    heads = ROUTE_H if strides[2] == 0 or strides[4] == 0 else 0
+                    for rows, want in steps:
+                        if packed and small is not None and rows <= small_cut:
+                            want = small
+                        got = loader.nodw_module(
+                            arch,
+                            name,
+                            rows,
+                            sm_count,
+                            packed=packed,
+                            broadcast_heads=heads,
+                        )
+                        assert got == want, (arch, band, rows, strides, got)
 
 
 def test_nodw_plans_read_at_import_are_the_tables():
@@ -9663,7 +11839,10 @@ def test_nodw_plans_read_at_import_are_the_tables():
     reads from ``ROUTES`` and the cut tables now: on sm_100a and sm_103a the
     fused and the repeatable band's carry the build of packed rows only and
     its cut (``PACKED_SMALL_ROWS_PER_SM``), on sm_107a none (cut -1, which no
-    row count is at most); an architecture without plans (none routed) gets
+    row count is at most); on sm_100a the fused band's carry the repeatable
+    band's strided programs, their cut (``NODW_REP_STRIDED_ROWS_PER_SM``) and
+    heads (``NODW_REP_BROADCAST_MIN_HEADS``), every other none (cut -1);
+    an architecture without plans (none routed) gets
     one read on the call, the module itself."""
     assert set(loader._NODW_PLANS) == set(loader.ROUTES)
     for arch, plans in loader._NODW_PLANS.items():
@@ -9672,12 +11851,23 @@ def test_nodw_plans_read_at_import_are_the_tables():
             assert plan == loader._nodw_plan(arch, name), (arch, name, plan)
         routes = loader.ROUTES[arch]
         per_sm = loader.PACKED_SMALL_ROWS_PER_SM[arch].get("bwd_bf16", 0)
+        rep_cuts = loader.NODW_REP_STRIDED_ROWS_PER_SM[arch]
+        rep_role = "bwd_bf16_rep" + loader.NODW + loader.STRIDED
         for band in NODW_CUT_BANDS:
             _, small, small_cut, *_ = plans[routes[band]]
             if per_sm:
                 assert (small, small_cut) == (routes[NODW_SMALL], per_sm), arch
             else:
                 assert (small, small_cut) == (None, -1), arch
+            rep, packed_rep, rep_cut, rep_heads = plans[routes[band]][7:]
+            if band in rep_cuts and rep_role in routes:
+                packed_want = routes.get(rep_role + loader.PACKED, routes[rep_role])
+                want = (routes[rep_role], packed_want, rep_cuts[band])
+            else:
+                want = (None, None, -1)
+            assert (rep, packed_rep, rep_cut) == want, (arch, band)
+            heads = loader.NODW_REP_BROADCAST_MIN_HEADS[arch].get(band, 0)
+            assert rep_heads == heads, (arch, band)
     name = loader.ROUTES["sm_100a"]["bwd_bf16_fused"]
     assert loader.nodw_module("sm_90a", name, 1, 132, packed=True) == name
 

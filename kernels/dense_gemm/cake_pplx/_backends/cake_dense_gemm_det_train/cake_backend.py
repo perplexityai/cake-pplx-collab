@@ -3049,6 +3049,14 @@ ROW_RULES_BY_SM: dict[tuple[str, int], dict[tuple, dict]] = {
             "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "store_ef": False, "store_hint": "none",
             "stt": False, "sw": 0,
         },
+        # 7168 -> 896 forward, FP32 output, T 16380: kk_n256_f32_tma1_pro7, paired median 1.048
+        ('sm_100a', False, False, True, False, False, 896, 7168, 16380): {
+            "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+            "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+            "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+            "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+            "store_hint": "none", "stt": False, "sw": 0,
+        },
     },
     ("sm_100a", 152): {
         # 4096 -> 512 forward, BF16 output, T 32736: kk_n256_ht_cg_pro15, paired median 1.106
@@ -3389,13 +3397,13 @@ ROW_RULES_BY_SM: dict[tuple[str, int], dict[tuple, dict]] = {
             "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "store_ef": False, "store_hint": "none",
             "stt": False, "sw": 0,
         },
-        # 128 -> 12288 forward, BF16 output, T 16380: kk_n256_q_pro7, paired median 1.474
+        # 128 -> 12288 forward, BF16 output, T 16380: kk_n256_m256_ov_ht_tma1_cg_pro7, paired median 1.178
         ('sm_103a', False, False, False, False, False, 12288, 128, 16380): {
-            "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
-            "epi": "reg", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
-            "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": True,
-            "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "store_ef": False, "store_hint": "none",
-            "stt": False, "sw": 0,
+            "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": True, "cta1": False, "cta_rows": 256,
+            "epi": 'tma', "f32_v8": False, "form": '', "hints": ('none', 'none'), "htail": True,
+            "lw": False, "mg": False, "ovl": True, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7,
+            "quad_store": False, "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1,
+            "store_ef": False, "store_hint": 'none', "stt": False, "sw": 0,
         },
         # 7168 -> 12288 forward, BF16 output, T 16380: kk_n256_m256_ht_cg_or_pro7, paired median 1.011
         ('sm_103a', False, False, False, False, False, 12288, 7168, 16380): {
@@ -3851,6 +3859,14 @@ ROW_RULES_BY_SM: dict[tuple[str, int], dict[tuple, dict]] = {
             "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
             "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
             "sh": 0, "sk_first": False, "sk_slab": 3, "sk_sync": True, "slots": 1, "store_ef": False,
+            "store_hint": "none", "stt": False, "sw": 0,
+        },
+        # 7168 -> 896 forward, FP32 output, T 16380: kk_n128_hen_f32_tma1_pro7, paired median 1.097
+        ('sm_103a', False, False, True, False, False, 896, 7168, 16380): {
+            "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+            "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+            "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+            "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
             "store_hint": "none", "stt": False, "sw": 0,
         },
     },

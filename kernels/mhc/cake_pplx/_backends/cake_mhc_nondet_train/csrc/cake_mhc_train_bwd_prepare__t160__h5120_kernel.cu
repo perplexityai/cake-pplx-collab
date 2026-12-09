@@ -118,7 +118,7 @@ kernel_cake_mhc_train_bwd_prepare__t160__h5120(__nv_bfloat16* __restrict__ dy, _
     #pragma unroll 1
     for (int row0 = bid; row0 < T; row0 += num_bids) {
         int row = row0 + group;
-        float accs[20];
+        alignas(8) float accs[20];
         #pragma unroll
         for (int q = 0; q < 20; q++) {
             accs[q] = zero;
@@ -127,7 +127,7 @@ kernel_cake_mhc_train_bwd_prepare__t160__h5120(__nv_bfloat16* __restrict__ dy, _
             long long row64 = (long long)row;
             long long xbase = row64 * 20480ll + col0;
             long long bbase = row64 * 5120ll + col0;
-            unsigned int cache[144];
+            alignas(8) unsigned int cache[144];
             #pragma unroll
             for (int r = 0; r < 9; r++) {
                 #pragma unroll
@@ -151,7 +151,7 @@ kernel_cake_mhc_train_bwd_prepare__t160__h5120(__nv_bfloat16* __restrict__ dy, _
                 }
             }
             long long sbase = row64 * 64ll;
-            float _vec_load_0[4];
+            alignas(8) float _vec_load_0[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(stats + (sbase + 28ll) + 0);
                 _vec_load_0[0 + 0] = _v4.x;
@@ -159,7 +159,7 @@ kernel_cake_mhc_train_bwd_prepare__t160__h5120(__nv_bfloat16* __restrict__ dy, _
                 _vec_load_0[0 + 2] = _v4.z;
                 _vec_load_0[0 + 3] = _v4.w;
             }
-            float _vec_load_1[4];
+            alignas(8) float _vec_load_1[4];
             {
                 float4 _v4 = *reinterpret_cast<const float4*>(stats + (sbase + 32ll) + 0);
                 _vec_load_1[0 + 0] = _v4.x;
@@ -167,14 +167,14 @@ kernel_cake_mhc_train_bwd_prepare__t160__h5120(__nv_bfloat16* __restrict__ dy, _
                 _vec_load_1[0 + 2] = _v4.z;
                 _vec_load_1[0 + 3] = _v4.w;
             }
-            float post[4];
+            alignas(8) float post[4];
             post[0] = _vec_load_0[1];
             post[1] = _vec_load_0[2];
             post[2] = _vec_load_0[3];
             post[3] = _vec_load_1[0];
             #pragma unroll
             for (int v_1 = 0; v_1 < 2; v_1++) {
-                unsigned int dbw[8];
+                alignas(8) unsigned int dbw[8];
                 #pragma unroll
                 for (int k = 0; k < 8; k++) {
                     float2 cvt_f32 = cake_bf16x2_to_f32x2(__as_bf16x2(cache[v_1 * 8 + k]));
@@ -422,7 +422,7 @@ kernel_cake_mhc_train_bwd_prepare__t160__h5120(__nv_bfloat16* __restrict__ dy, _
         it += 1;
         if (row < T) {
             if (gtid < 32) {
-                float vals[1];
+                alignas(8) float vals[1];
                 vals[0] = zero;
                 if (lane_1 < 20) {
                     float p0 = partials[par + group * 5 * 20 + lane_1];

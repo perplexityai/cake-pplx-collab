@@ -30,7 +30,13 @@ other window runs a fixed-order form, whose ``dw`` is bitwise reproducible for
 a given token count on devices with the same SM count: the one-cluster kernel
 of small token counts, a column-task program (its CTAs sum whole columns of
 ``dw`` over every row) or the deterministic package's backward pair (main
-kernel and fixed-order ``dw`` reduce), rendered here.  The mode is part of the
+kernel and fixed-order ``dw`` reduce), rendered here.  Inside CUDA graph
+capture, a backward call given no workspace (and no ``g_residual``) runs, in
+the graph windows of its route (``cake_jit.GRAPH_ROUTES``), this package's
+copy of the fixed-order program the deterministic package runs there, except
+in the upper sm_103a H = 1280 graph windows, which run a single kernel with four
+replicas of the FP32 ``dw`` sums; eager calls and calls given a workspace run
+the forms above.  The mode is part of the
 name only: every public name carries ``nondet`` (the constants excepted) and no
 entry point takes a ``deterministic`` keyword (passing one raises Python's
 ``TypeError`` for an unexpected keyword argument); the deterministic package is
@@ -39,8 +45,12 @@ entry point takes a ``deterministic`` keyword (passing one raises Python's
 ``RuntimeError`` naming the deterministic package's backward (the autograd
 function's backward, when it runs, names ``cake_rmsnorm_det``), or, with
 ``warn_only=True``, warns once and runs this package's backward; the forward,
-the workspace helpers, the route helper and the support query do not consult
-the setting.  The stable, ``@cake_api``-decorated entry points and the
+the workspace helpers, the route helper and the support query never alert.
+Where a call allocates an output or a host copy, it reads the setting (and,
+while it is on, ``torch.utils.deterministic.fill_uninitialized_memory``) for
+one purpose: to skip PyTorch's NaN fill of that new memory while it asks for
+one.  The kernels write every element, so no launch and no bit changes.  The
+stable, ``@cake_api``-decorated entry points and the
 full user-facing documentation live in
 :mod:`cake_pplx.cake_rmsnorm_nondet_train`; import that module.
 
@@ -178,6 +188,99 @@ def _validate_tensor(
         raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
 
 
+# PyTorch's deterministic-mode query, bound once at import: the binding
+# ``torch.are_deterministic_algorithms_enabled`` returns (that function where
+# PyTorch has no such binding).  Where a call allocates an output or a host
+# copy, it calls this first, then, only while the mode is on,
+# :func:`_fills_new_memory`.
+_deterministic_mode = getattr(
+    torch._C,
+    "_get_deterministic_algorithms",
+    torch.are_deterministic_algorithms_enabled,
+)
+
+# The same binding under its own name: the public backward's alert (one
+# check per call, before :func:`_check_deterministic_algorithms`).  Only the
+# calls that allocate an output or a host copy read the setting through
+# ``_deterministic_mode`` (once per call).
+_ALERT_MODE = _deterministic_mode
+
+
+def _fills_new_memory() -> bool:
+    """While deterministic mode is on (:data:`_deterministic_mode`), whether
+    ``torch.empty`` fills the memory of a new tensor:
+    ``torch.utils.deterministic.fill_uninitialized_memory`` (on by default;
+    PyTorch then writes NaN into every new tensor before returning it).  Where
+    a call allocates an output or a host copy, it asks
+    ``_deterministic_mode() and _fills_new_memory()``, only to choose how:
+    when true, the tensor is an :func:`_unfilled` tensor; otherwise the
+    allocation is the one of 0.3.19.  A zeroed buffer is always 0.3.19's
+    ``torch.zeros``.  The launches, the bits and the messages of a call do not
+    depend on it.
+    The backward's alert (:data:`_ALERT_MODE` in the public backward, then
+    :func:`_check_deterministic_algorithms`) and the buffer of a backward
+    given no workspace (:func:`_uninitialized`) read the deterministic
+    setting on their own, as in 0.3.19."""
+
+    return bool(torch.utils.deterministic.fill_uninitialized_memory)
+
+
+# ``torch._C._dynamo.guards._empty_strided_cuda(size, stride, dtype)``: the
+# binding PyTorch's compiled code allocates its CUDA buffers with.  Its tensor
+# comes from ATen's ``at::detail::empty_strided_cuda`` on the current device:
+# the caching allocator's memory on the current stream (inside a CUDA Graph
+# capture from the graph's pool), as ``torch.empty`` takes it, without the
+# dispatcher and without the fill.  None where PyTorch has no such binding.
+_EMPTY_STRIDED_CUDA = getattr(
+    getattr(getattr(torch._C, "_dynamo", None), "guards", None),
+    "_empty_strided_cuda",
+    None,
+)
+# The index of the current CUDA device (the binding ``torch.cuda.current_device``
+# returns, or that function where PyTorch has no such binding).
+_CURRENT_DEVICE = getattr(torch._C, "_cuda_getDevice", torch.cuda.current_device)
+
+
+def _unfilled(
+    shape: tuple[int, ...], dtype: torch.dtype, device: torch.device
+) -> torch.Tensor:
+    """A new contiguous ``shape`` tensor whose memory no kernel fills.
+    On the current CUDA device it is a tensor of :data:`_EMPTY_STRIDED_CUDA`
+    with contiguous strides: the memory ``torch.empty`` takes (the caching
+    allocator's, on the current stream; inside a CUDA Graph capture from the
+    graph's pool) without the fill.  On another device, or where PyTorch has
+    no such binding, it is an empty tensor set (``Tensor.set_``) to itself
+    with ``shape``, which grows its own 0-byte storage to exactly its bytes
+    from the same allocator.  Neither path fills memory, whatever the
+    deterministic settings; the empty tensor's fill has no element to write.
+    Every tensor made here is written in full before it is read: an output by
+    the launch (the kernels store every element), a copy by the copy that
+    makes it."""
+
+    if device.type == "cuda" and _EMPTY_STRIDED_CUDA is not None:
+        index = device.index
+        if index is None or index == _CURRENT_DEVICE():
+            if len(shape) == 2:
+                strides = (max(shape[1], 1), 1)
+            else:
+                strides, step = [], 1
+                for size in reversed(shape):
+                    strides.append(step)
+                    step *= max(size, 1)
+                strides = tuple(reversed(strides))
+            return _EMPTY_STRIDED_CUDA(tuple(shape), strides, dtype)
+    tensor = torch.empty(0, dtype=dtype, device=device)
+    return tensor.set_(tensor, 0, shape)
+
+
+def _unfilled_copy(tensor: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """A contiguous copy of ``tensor`` as ``dtype`` in an :func:`_unfilled`
+    tensor: the copy kernel of ``Tensor.contiguous`` / ``Tensor.clone`` /
+    ``Tensor.to`` without the fill before it."""
+
+    return _unfilled(tuple(tensor.shape), dtype, tensor.device).copy_(tensor)
+
+
 def _row_view(
     tensor: torch.Tensor, name: str, *, copy: bool = False
 ) -> tuple[torch.Tensor, tuple[int, ...]]:
@@ -218,6 +321,8 @@ def _row_view(
         for outer, inner in zip(dims, dims[1:], strict=False)
     )
     if not collapsible and copy:
+        if _deterministic_mode() and _fills_new_memory():
+            return _unfilled_copy(tensor, tensor.dtype).view(rows, hidden), lead
         return tensor.contiguous().view(rows, hidden), lead
     if not collapsible:
         raise ValueError(
@@ -273,6 +378,11 @@ def _rows_view(
 def _materialize(tensor: torch.Tensor, alignment: int) -> torch.Tensor:
     """A contiguous copy whose storage satisfies ``alignment`` (fresh allocations are 256-byte aligned)."""
 
+    if _deterministic_mode() and _fills_new_memory():
+        out = tensor if tensor.is_contiguous() else _unfilled_copy(tensor, tensor.dtype)
+        if out.data_ptr() % alignment:
+            out = _unfilled_copy(out, out.dtype)
+        return out
     out = tensor.contiguous()
     if out.data_ptr() % alignment:
         out = out.clone(memory_format=torch.contiguous_format)
@@ -462,12 +572,16 @@ def _output_buffer(
     reads), otherwise into a temporary that is copied back into the caller's
     view after the launch.  ``lead`` (an N-D call) is the leading shape the
     caller's buffer and the returned tensor have in place of the ``shape[0]``
-    rows of the kernel buffer.
+    rows of the kernel buffer.  A buffer the call makes is an :func:`_unfilled`
+    tensor while deterministic mode fills new memory, else ``torch.empty``.
     """
 
     user_shape = shape if lead is None else (*lead, *shape[1:])
     if tensor is None:
-        kernel = torch.empty(shape, dtype=dtype, device=device)
+        if _deterministic_mode() and _fills_new_memory():
+            kernel = _unfilled(shape, dtype, device)
+        else:
+            kernel = torch.empty(shape, dtype=dtype, device=device)
         return kernel, (kernel if lead is None else kernel.view(user_shape)), None
     _validate_tensor(tensor, name, shape=user_shape, device=device, dtype=dtype)
     numel = tensor.numel()
@@ -479,6 +593,8 @@ def _output_buffer(
             first, first + numel * tensor.element_size(), reads
         ):
             return (tensor if lead is None else tensor.reshape(shape)), tensor, None
+    if _deterministic_mode() and _fills_new_memory():
+        return _unfilled(shape, dtype, device), tensor, tensor
     return torch.empty(shape, dtype=dtype, device=device), tensor, tensor
 
 
@@ -490,19 +606,21 @@ def _copy_back(pairs: list[tuple[torch.Tensor, Optional[torch.Tensor]]]) -> None
 
 # Entries of each host-path memo (``_backward_plan``, ``_workspace_bytes_of``,
 # ``_launch_plan``, ``_route_ok``, ``_forward_names``): one per (device, width,
-# residual flag, weight dtype, token count) a process calls with; a training
-# run repeats a handful.
+# residual flag, weight dtype, token count) a process calls with, and one more
+# backward plan for a call captured in a graph window; a training run repeats
+# a handful.
 _PLAN_CACHE_SIZE = 256
 
 
 def _registry_objects() -> tuple:
-    """The registry objects a memoised host plan reads: the module, route and
-    capability tables, the SM-count function and the workspace offsets that
-    follow the module table."""
+    """The registry objects a memoised host plan reads: the module, route,
+    graph-route and capability tables, the SM-count function and the workspace
+    offsets that follow the module table."""
 
     return (
         _loader.MODULES,
         _loader.ROUTES,
+        _loader.GRAPH_ROUTES,
         _loader.ARCH_BY_CAPABILITY,
         _loader.sm_count,
         _loader.SUMS_BYTES,
@@ -523,16 +641,18 @@ def _registry_token() -> int:
     for, a number never issued before once one is replaced.  A plan computed
     against a replaced table or SM-count function is therefore never served
     for another, also not for a table that takes the ``id`` of a replaced one
-    after it is freed (the token holds no ``id``)."""
+    after it is freed (the token holds no ``id``).  The check below compares
+    each object of :func:`_registry_objects`, in its order."""
 
     objects, token = _REGISTRY
     if (
         objects[0] is _loader.MODULES
         and objects[1] is _loader.ROUTES
-        and objects[2] is _loader.ARCH_BY_CAPABILITY
-        and objects[3] is _loader.sm_count
-        and objects[4] is _loader.SUMS_BYTES
-        and objects[5] is _loader.PAIR_ROWS_OFFSET
+        and objects[2] is _loader.GRAPH_ROUTES
+        and objects[3] is _loader.ARCH_BY_CAPABILITY
+        and objects[4] is _loader.sm_count
+        and objects[5] is _loader.SUMS_BYTES
+        and objects[6] is _loader.PAIR_ROWS_OFFSET
     ):
         return token
     return _next_registry_token()
@@ -593,14 +713,21 @@ def _forward_names(
     return tuple(select(arch, hidden, "fwd", residual, rows=rows, w_dtype=w_dtype))
 
 
-def _backward_owners(arch: str, hidden: int, residual: bool, rows: int) -> list[dict]:
+def _backward_owners(
+    arch: str, hidden: int, residual: bool, rows: int, captured: bool = False
+) -> list[dict]:
     """The workspace-owning backward records (single kernels and pair main
     kernels) of the width's backward routes on ``arch`` -- both weight dtypes --
-    whose window admits a token count of at most ``rows``."""
+    whose window admits a token count of at most ``rows``; with ``captured``
+    (a call inside CUDA graph capture given no workspace) also those of the
+    routes' graph windows (``cake_jit.GRAPH_ROUTES``)."""
 
     owners = []
     for w_dtype in _loader.weight_dtypes(arch, hidden, "bwd", residual):
-        for name in _loader.route_modules(arch, hidden, "bwd", residual, w_dtype):
+        names = _loader.route_modules(arch, hidden, "bwd", residual, w_dtype)
+        if captured:
+            names += _loader.graph_route_modules(arch, hidden, "bwd", residual, w_dtype)
+        for name in names:
             record = _loader.MODULES[name]
             rule = record["select_rule"]
             if record["workspace_rule"] is None:
@@ -886,6 +1013,9 @@ def _partial_view(
 # a width of ``_WORKSPACE_RESIDUES``) placement, so they keep the address a
 # package workspace gives them.  A part-row call zero-fills its scratch rows:
 # its helper CTAs also read, and discard, the rows of CTAs that took no chunk.
+# A pair call at the default placement (a ``(det pair)`` window) binds with the
+# deterministic package's host steps for that call (``_pair_views``): its rows
+# one tensor set over a new storage of those bytes, its counter view kept.
 # The areas of one placement are ``_quiescent_bytes`` long: the whole quiescent
 # region (132352 bytes) at the default placement (0 modulo 1024), and the
 # largest quiescent bytes of the widths placed at a residue of
@@ -909,14 +1039,16 @@ _AREA_MODULUS = 1024
 # (capture ids from cuda-python; without it, each captured call takes its own).
 # No graph can tell this package when it is destroyed, so the reserve's memory
 # is kept for the process: at most ``_RESERVE_LIMITS`` areas per device and
-# placement (256 x 132352 bytes at the default placement, 128 x 34048 at H 128's).
+# placement (1024 x 132352 bytes at the default placement, 1024 x 34048 at H 128's:
+# the deterministic package's count, so a process may capture as many graphs as
+# with it before a replay pays a fill).
 # With none ready (the reserve still filling or used up), a captured call
 # zero-fills an area from the graph's pool inside the graph: one fill kernel of
 # its quiescent bytes per replay, never of its rows.  ``_AREA_LOCK`` serializes
 # the areas' bookkeeping between threads.
 _RESERVE_SIZE = 64
-_RESERVE_LIMITS = {0: 256}
-_RESERVE_LIMIT_PLACED = 128
+_RESERVE_LIMITS = {0: 1024}
+_RESERVE_LIMIT_PLACED = 1024
 # (device index, raw stream, placement, bytes) -> the stream's area
 _STREAM_AREAS: dict[tuple[int, int, int, int], torch.Tensor] = {}
 # ids of the stream areas made (kept for the process), and the views calls bind
@@ -1069,12 +1201,21 @@ def _capture_area(
     return area
 
 
-def _quiescent_area(device: torch.device, residue: int, nbytes: int) -> torch.Tensor:
+def _quiescent_area(
+    device: torch.device,
+    residue: int,
+    nbytes: int,
+    capturing: bool | None = None,
+) -> torch.Tensor:
     """The area at rest that a call given no workspace binds its quiescent
-    bytes to: the current stream's (eager), or the capture's."""
+    bytes to: the current stream's (eager), or the capture's.  ``capturing``:
+    whether the current stream is capturing, when the call has already asked
+    (queried here when None), so that a call asks once."""
 
     index = _device_index(device)
-    if torch.cuda.is_current_stream_capturing():
+    if capturing is None:
+        capturing = torch.cuda.is_current_stream_capturing()
+    if capturing:
         return _capture_area(index, device, residue, nbytes)
     _refill_reserve(index, device, residue, nbytes)
     if _RAW_STREAM is not None:
@@ -1153,6 +1294,104 @@ def _call_buffer(
     return buffer, (residue - buffer.data_ptr()) % _WORKSPACE_MODULUS
 
 
+def _pair_rows(
+    buffer: torch.Tensor, start: int, record: dict, layout: dict[str, int]
+) -> torch.Tensor:
+    """The ``[n_chunks, hidden]`` FP32 partial rows of a pair call in
+    ``buffer`` from ``start`` on (:func:`_call_buffer`): the rows
+    :func:`_partial_view` binds there, made with one dtype view and one strided
+    view.  A buffer whose bytes do not fall on FP32 words, or that is too short
+    for the rows, takes :func:`_partial_view` (and its check)."""
+
+    hidden = int(record["hidden"])
+    chunks = int(layout["n_chunks"])
+    begin = start + int(layout["partial_offset"])
+    if (
+        begin % 4
+        or buffer.numel() % 4
+        or buffer.storage_offset() % 4
+        or begin + 4 * chunks * hidden > buffer.numel()
+    ):
+        return _partial_view(buffer, start, record, layout)
+    words = buffer.view(torch.float32)
+    return words.as_strided(
+        (chunks, hidden), (hidden, 1), words.storage_offset() + begin // 4
+    )
+
+
+def _pair_storage(nbytes: int, device: torch.device) -> torch.UntypedStorage:
+    """``nbytes`` bytes on ``device`` that no kernel fills, for the partial rows
+    of a pair call given no workspace at the default placement
+    (:func:`_pair_views`): a new ``UntypedStorage`` (the deterministic
+    package's buffer of such a call), never filled whatever
+    ``torch.use_deterministic_algorithms`` asks."""
+
+    return torch.UntypedStorage(nbytes, device=device)
+
+
+# The counter views of the pair calls of :func:`_pair_views`, per (stream area
+# id, counters offset, word count): made once and kept, as the deterministic
+# package keeps its own.  Only stream areas get entries (an area taken during
+# capture may come from the graph's pool, which an entry would keep); an entry
+# holds its area, so the id of its key names no other object while it lives.
+_PAIR_COUNTERS: dict[tuple[int, int, int], tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def _pair_views(
+    record: dict,
+    *,
+    layout: dict[str, int],
+    device: torch.device,
+    registry: int,
+    capturing: bool | None,
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """``(partial, counters)`` of a pair call -- a ``(det pair)`` window: the
+    deterministic package's main kernel and fixed-order dw reduce, workspace
+    rule ``chunk_partials`` -- given no workspace at the default placement,
+    bound with the deterministic package's host steps for such a call: the
+    counter words in the area at rest of the call's stream or capture
+    (:func:`_quiescent_area`), their view kept per stream area; the partial
+    rows one ``[n_chunks, hidden]`` FP32 tensor set over a new storage of the
+    layout's ``total_bytes`` (:func:`_pair_storage`, not filled) at the
+    layout's ``partial_offset`` -- the rows :func:`_partial_view` binds in a
+    buffer of those bytes.  None for a layout whose counters do not fit the
+    area, or whose rows do not fall on FP32 words or do not fit its bytes (a
+    replaced registry): the caller binds those through
+    :func:`_bound_workspace`."""
+
+    nbytes = _quiescent_bytes(0, registry)
+    begin = int(layout["counters_offset"])
+    words = max(int(layout["counters"]), 1)
+    total = int(layout["total_bytes"])
+    offset = int(layout["partial_offset"])
+    chunks = int(layout["n_chunks"])
+    hidden = int(record["hidden"])
+    if (
+        begin + 4 * words > nbytes
+        or offset % 4
+        or total % 4
+        or offset + 4 * chunks * hidden > total
+    ):
+        return None
+    area = _quiescent_area(device, 0, nbytes, capturing=capturing)
+    if id(area) in _STREAM_AREA_IDS:
+        key = (id(area), begin, words)
+        held = _PAIR_COUNTERS.get(key)
+        if held is not None and held[0] is area:
+            counters = held[1]
+        else:
+            counters = area[begin : begin + 4 * words].view(torch.uint32)
+            if len(_PAIR_COUNTERS) >= _AREA_VIEWS_LIMIT:
+                _PAIR_COUNTERS.clear()
+            _PAIR_COUNTERS[key] = (area, counters)
+    else:
+        counters = area[begin : begin + 4 * words].view(torch.uint32)
+    partial = torch.empty(0, dtype=torch.float32, device=device).set_(
+        _pair_storage(total, device), offset // 4, (chunks, hidden), (hidden, 1)
+    )
+    return partial, counters
+
+
 def _bound_workspace(
     workspace: torch.Tensor | None,
     *,
@@ -1163,13 +1402,16 @@ def _bound_workspace(
     residual: bool,
     device: torch.device,
     registry: int | None = None,
+    capturing: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(partial, counters)`` a backward call binds: of the caller's
     ``workspace``; else the counters (and a single kernel's sums) in the area
     at rest of the call's stream and placement (:func:`_quiescent_area`), and a
     pair's or part-row kernel's rows in a buffer of the call's own layout bytes
     (not filled; a part-row kernel's scratch rows zero-filled).  ``registry``:
-    the caller's registry token (:func:`_registry_token` when omitted)."""
+    the caller's registry token (:func:`_registry_token` when omitted);
+    ``capturing``: the capture state the caller has already asked for, handed
+    to the area (None: the area asks)."""
 
     if workspace is not None:
         return _workspace_views(workspace, record, layout=layout, device=device)
@@ -1186,11 +1428,13 @@ def _bound_workspace(
         # a layout past the area (a replaced registry): a zeroed workspace of its own
         workspace = _package_workspace(int(layout["total_bytes"]), device, hidden)
         return _workspace_views(workspace, record, layout=layout, device=device)
-    area = _quiescent_area(device, residue, nbytes)
+    area = _quiescent_area(device, residue, nbytes, capturing=capturing)
     sums, counters = _area_views(area, record, layout)
     if sums is not None:
         return sums, counters
     buffer, start = _call_buffer(int(layout["total_bytes"]), device, residue)
+    if kind == "chunk_partials":
+        return _pair_rows(buffer, start, record, layout), counters
     partial = _partial_view(buffer, start, record, layout)
     if kind == "claim_part_f32":
         partial.zero_()
@@ -1206,17 +1450,29 @@ def _backward_plan(
     w_dtype: str,
     rows: int,
     registry: int,
-) -> tuple[tuple[str, ...], dict, dict[str, int]]:
-    """``(module names, workspace owner record, its workspace layout)`` of the
-    backward call of ``rows`` tokens: the window of ``rows`` runs one workspace
-    owner, a single kernel or the main kernel of a deterministic pair followed
-    by its dw reduce record.  Memoised per device, width, residual flag, weight
-    dtype and token count: it reads only registry constants and the device's SM
-    count (no tensor, pointer or stream); an error is raised again on every
-    call.  The layout is shared: callers read it only."""
+    captured: bool = False,
+) -> tuple[tuple[str, ...], dict, dict[str, int], bool]:
+    """``(module names, workspace owner record, its workspace layout, graph)``
+    of the backward call of ``rows`` tokens: the window of ``rows`` runs one
+    workspace owner, a single kernel or the main kernel of a deterministic pair
+    followed by its dw reduce record.  With ``captured`` (a call inside CUDA
+    graph capture given no workspace) the window is the route's graph window
+    of ``rows`` (``cake_jit.GRAPH_ROUTES``) when one admits it.  ``graph``:
+    whether such a captured call selects other modules than this plan's (only
+    without ``captured``), so that only a call in a graph window queries the
+    capture state to choose its modules; it hands the answer to its area at
+    rest (:func:`_quiescent_area`, which asks itself for any other call given
+    no workspace), so a call given no workspace queries it once and a call
+    given a workspace never.  Memoised per device, width, residual flag,
+    weight dtype and token count (and the capture flag, which only a captured
+    call in a graph window passes): it reads only registry constants and the
+    device's SM count (no tensor, pointer or stream); an error is raised again
+    on every call.  The layout is shared: callers read it only."""
 
     names = tuple(
-        selected_modules(arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype)
+        selected_modules(
+            arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype, captured=captured
+        )
     )
     owners = [
         _loader.MODULES[name]
@@ -1230,12 +1486,17 @@ def _backward_plan(
         )
     record = owners[0]
     capacity = _capacity_record(
-        _backward_owners(arch, hidden, residual, rows), rows, device_index
+        _backward_owners(arch, hidden, residual, rows, captured), rows, device_index
     )
     layout = _loader.workspace_layout(
         record, rows, device_index=device_index, capacity_record=capacity
     )
-    return names, record, layout
+    graph = not captured and names != tuple(
+        selected_modules(
+            arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype, captured=True
+        )
+    )
+    return names, record, layout, graph
 
 
 # The loader functions a launch reads, as this module imported them.  A launch
@@ -1434,7 +1695,9 @@ def _forward(
     rstd: Optional[torch.Tensor],
     residual_out: Optional[torch.Tensor],
 ) -> tuple[torch.Tensor, ...]:
-    """The forward of this package's programs (no determinism check)."""
+    """The forward of this package's programs (no determinism check): the
+    autograd forward's; :func:`cake_rmsnorm_nondet_train_forward` holds a copy
+    of this body (kept equal)."""
 
     x, lead = _row_view(x, "x")
     nd = lead if len(lead) > 1 else None
@@ -1476,11 +1739,22 @@ def _forward(
         _read_ranges(x, residual, w, rows=rows, hidden=hidden) if caller_buffers else ()
     )
     # An output the caller does not give, of a [T, H] call, is the
-    # ``torch.empty`` ``_output_buffer`` makes for it.
+    # ``torch.empty`` ``_output_buffer`` makes for it (an :func:`_unfilled`
+    # tensor while ``torch.empty`` would fill it).  The settings are read
+    # only when the call makes such an output.
+    unfilled = (
+        nd is None
+        and (out is None or rstd is None or (has_residual and residual_out is None))
+        and _deterministic_mode()
+        and _fills_new_memory()
+    )
     if out is None and nd is None:
-        out = y_result = torch.empty(
-            (rows, hidden), dtype=torch.bfloat16, device=device
-        )
+        if unfilled:
+            out = y_result = _unfilled((rows, hidden), torch.bfloat16, device)
+        else:
+            out = y_result = torch.empty(
+                (rows, hidden), dtype=torch.bfloat16, device=device
+            )
         out_user = None
     else:
         out, y_result, out_user = _output_buffer(
@@ -1494,7 +1768,12 @@ def _forward(
             reads=reads,
         )
     if rstd is None and nd is None:
-        rstd = rstd_result = torch.empty((rows,), dtype=torch.float32, device=device)
+        if unfilled:
+            rstd = rstd_result = _unfilled((rows,), torch.float32, device)
+        else:
+            rstd = rstd_result = torch.empty(
+                (rows,), dtype=torch.float32, device=device
+            )
         rstd_user = None
     else:
         rstd, rstd_result, rstd_user = _output_buffer(
@@ -1511,9 +1790,14 @@ def _forward(
     results: tuple[torch.Tensor, ...] = (y_result, rstd_result)
     if has_residual:
         if residual_out is None and nd is None:
-            residual_out = h_new_result = torch.empty(
-                (rows, hidden), dtype=torch.bfloat16, device=device
-            )
+            if unfilled:
+                residual_out = h_new_result = _unfilled(
+                    (rows, hidden), torch.bfloat16, device
+                )
+            else:
+                residual_out = h_new_result = torch.empty(
+                    (rows, hidden), dtype=torch.bfloat16, device=device
+                )
         else:
             residual_out, h_new_result, residual_out_user = _output_buffer(
                 residual_out,
@@ -1574,8 +1858,11 @@ def cake_rmsnorm_nondet_train_forward(
 
     This package's forward programs: the deterministic package's programs
     rendered here (the forward has no cross-row reduction, so its outputs are
-    bitwise reproducible).  ``torch.use_deterministic_algorithms`` does not
-    affect the forward.
+    bitwise reproducible).  ``torch.use_deterministic_algorithms`` changes
+    neither its launches nor its outputs: with it on (and
+    ``torch.utils.deterministic.fill_uninitialized_memory``, its default) the
+    outputs skip PyTorch's NaN fill of new memory, as the kernels write every
+    element.
 
     Parameters
     ----------
@@ -1623,9 +1910,149 @@ def cake_rmsnorm_nondet_train_forward(
     output takes the copy described above.
     """
 
-    return _forward(
-        x, w, eps, residual=residual, out=out, rstd=rstd, residual_out=residual_out
+    x, lead = _row_view(x, "x")
+    nd = lead if len(lead) > 1 else None
+    device = x.device
+    rows, hidden = int(x.shape[0]), int(x.shape[1])
+    arch = _device_arch(device)
+    has_residual = residual is not None
+    align = FORWARD_ALIGNMENT_BYTES
+    x = _own_rows(
+        x, "x", rows=rows, hidden=hidden, dtype=torch.bfloat16, alignment=align
     )
+    w, w_dtype = _weight(w, hidden=hidden, device=device, alignment=align)
+    if has_residual:
+        residual = _kernel_input(
+            _companion_view(residual, "residual", lead=lead, hidden=hidden),
+            "residual",
+            rows=rows,
+            hidden=hidden,
+            device=device,
+            dtype=torch.bfloat16,
+            alignment=align,
+        )
+    registry = _registry_token()
+    if not _route_ok(
+        _device_capability(device),
+        hidden,
+        "fwd",
+        has_residual,
+        w_dtype,
+        registry,
+        route_applies,
+    ):
+        raise _route_error("fwd", hidden, has_residual, w, arch)
+    # A caller's output that shares memory with an input is written through a
+    # temporary: a forward program may read an input again after it stores an
+    # output, and every kernel takes its pointers as not aliased.
+    caller_buffers = out is not None or rstd is not None or residual_out is not None
+    reads = (
+        _read_ranges(x, residual, w, rows=rows, hidden=hidden) if caller_buffers else ()
+    )
+    # An output the caller does not give, of a [T, H] call, is the
+    # ``torch.empty`` ``_output_buffer`` makes for it (an :func:`_unfilled`
+    # tensor while ``torch.empty`` would fill it).  The settings are read
+    # only when the call makes such an output.
+    unfilled = (
+        nd is None
+        and (out is None or rstd is None or (has_residual and residual_out is None))
+        and _deterministic_mode()
+        and _fills_new_memory()
+    )
+    if out is None and nd is None:
+        if unfilled:
+            out = y_result = _unfilled((rows, hidden), torch.bfloat16, device)
+        else:
+            out = y_result = torch.empty(
+                (rows, hidden), dtype=torch.bfloat16, device=device
+            )
+        out_user = None
+    else:
+        out, y_result, out_user = _output_buffer(
+            out,
+            "out",
+            shape=(rows, hidden),
+            device=device,
+            dtype=torch.bfloat16,
+            alignment=align,
+            lead=nd,
+            reads=reads,
+        )
+    if rstd is None and nd is None:
+        if unfilled:
+            rstd = rstd_result = _unfilled((rows,), torch.float32, device)
+        else:
+            rstd = rstd_result = torch.empty(
+                (rows,), dtype=torch.float32, device=device
+            )
+        rstd_user = None
+    else:
+        rstd, rstd_result, rstd_user = _output_buffer(
+            rstd,
+            "rstd",
+            shape=(rows,),
+            device=device,
+            dtype=torch.float32,
+            alignment=BACKWARD_ALIGNMENT_BYTES,
+            lead=nd,
+            reads=reads,
+        )
+    residual_out_user = None
+    results: tuple[torch.Tensor, ...] = (y_result, rstd_result)
+    if has_residual:
+        if residual_out is None and nd is None:
+            if unfilled:
+                residual_out = h_new_result = _unfilled(
+                    (rows, hidden), torch.bfloat16, device
+                )
+            else:
+                residual_out = h_new_result = torch.empty(
+                    (rows, hidden), dtype=torch.bfloat16, device=device
+                )
+        else:
+            residual_out, h_new_result, residual_out_user = _output_buffer(
+                residual_out,
+                "residual_out",
+                shape=(rows, hidden),
+                device=device,
+                dtype=torch.bfloat16,
+                alignment=align,
+                lead=nd,
+                reads=reads,
+            )
+        results = (y_result, rstd_result, h_new_result)
+    if rows == 0:
+        return results
+    # The plain kernel keeps the residual parameters in its signature and never
+    # reads them: bind them to ``x`` / ``y`` / 0 exactly like the source launcher.
+    values: dict[str, object] = {
+        "x": x,
+        "w": w,
+        "y": out,
+        "r": rstd,
+        "rows": rows,
+        "eps": float(eps),
+        "x_stride": int(x.stride(0)),
+        "u": residual if has_residual else x,
+        "h_new": residual_out if has_residual else out,
+        "u_stride": int(residual.stride(0)) if has_residual else 0,
+    }
+    device_index = _device_index(device)
+    _run(
+        _forward_names(
+            arch, hidden, has_residual, w_dtype, rows, registry, selected_modules
+        ),
+        values,
+        arch=arch,
+        rows=rows,
+        device_index=device_index,
+        registry=registry,
+    )
+    if out_user is not None or rstd_user is not None or residual_out_user is not None:
+        _copy_back(
+            [(out, out_user), (rstd, rstd_user), (residual_out, residual_out_user)]
+        )
+    return results
 
 
 def _backward(
@@ -1639,7 +2066,9 @@ def _backward(
     dx: Optional[torch.Tensor],
     dw: Optional[torch.Tensor],
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """The backward of this package's kernels (no determinism check)."""
+    """The backward of this package's kernels (no determinism check): the
+    autograd backward's; :func:`cake_rmsnorm_nondet_train_backward` holds a
+    copy of this body (kept equal)."""
 
     x, lead = _row_view(x, "x")
     nd = lead if len(lead) > 1 else None
@@ -1693,11 +2122,21 @@ def _backward(
     ):
         raise _route_error("bwd", hidden, has_residual, w, arch)
     # An output the caller does not give (``dx`` of a [T, H] call) is the
-    # ``torch.empty`` ``_output_buffer`` makes for it.
+    # ``torch.empty`` ``_output_buffer`` makes for it (an :func:`_unfilled`
+    # tensor while ``torch.empty`` would fill it).  The settings are read
+    # only when the call makes such an output.
+    unfilled = (
+        ((dx is None and nd is None) or dw is None)
+        and _deterministic_mode()
+        and _fills_new_memory()
+    )
     if dx is None and nd is None:
-        dx = dx_result = torch.empty(
-            (rows, hidden), dtype=torch.bfloat16, device=device
-        )
+        if unfilled:
+            dx = dx_result = _unfilled((rows, hidden), torch.bfloat16, device)
+        else:
+            dx = dx_result = torch.empty(
+                (rows, hidden), dtype=torch.bfloat16, device=device
+            )
         dx_user = None
     else:
         dx, dx_result, dx_user = _output_buffer(
@@ -1710,7 +2149,10 @@ def _backward(
             lead=nd,
         )
     if dw is None:
-        dw = dw_result = torch.empty((hidden,), dtype=torch.float32, device=device)
+        if unfilled:
+            dw = dw_result = _unfilled((hidden,), torch.float32, device)
+        else:
+            dw = dw_result = torch.empty((hidden,), dtype=torch.float32, device=device)
         dw_user = None
     else:
         dw, dw_result, dw_user = _output_buffer(
@@ -1725,19 +2167,54 @@ def _backward(
         dw_result.zero_()
         return dx_result, dw_result
     device_index = _device_index(device)
-    names, record, layout = _backward_plan(
+    names, record, layout, graph = _backward_plan(
         device_index, arch, hidden, has_residual, w_dtype, rows, registry
     )
-    partial, counters = _bound_workspace(
-        workspace,
-        record=record,
-        layout=layout,
-        rows=rows,
-        hidden=hidden,
-        residual=has_residual,
-        device=device,
-        registry=registry,
-    )
+    # The capture state, asked once per call: here for a call given no
+    # workspace in a graph window, and handed to the area at rest (which asks
+    # itself when given None).
+    capturing = None
+    if graph and workspace is None:
+        capturing = torch.cuda.is_current_stream_capturing()
+        if capturing:
+            # Inside CUDA graph capture a call given no workspace runs the graph
+            # window of its token count (``cake_jit.GRAPH_ROUTES``): this
+            # package's copy of the program the deterministic package runs there
+            # (upper sm_103a H = 1280 windows: a single kernel with four replicas of the dw sums).
+            names, record, layout, _graph = _backward_plan(
+                device_index, arch, hidden, has_residual, w_dtype, rows, registry, True
+            )
+    # A (det pair) window given no workspace at the default placement binds
+    # as the deterministic package binds the same call (:func:`_pair_views`);
+    # every other call, and a layout that does not fit there, through
+    # :func:`_bound_workspace`.
+    views = None
+    if (
+        workspace is None
+        and record["workspace_rule"]["kind"] == "chunk_partials"
+        and hidden not in _WORKSPACE_RESIDUES
+    ):
+        views = _pair_views(
+            record,
+            layout=layout,
+            device=device,
+            registry=registry,
+            capturing=capturing,
+        )
+    if views is not None:
+        partial, counters = views
+    else:
+        partial, counters = _bound_workspace(
+            workspace,
+            record=record,
+            layout=layout,
+            rows=rows,
+            hidden=hidden,
+            residual=has_residual,
+            device=device,
+            registry=registry,
+            capturing=capturing,
+        )
     # The plain kernels keep the residual-gradient parameters in their signature
     # and never read them: bind them to ``g`` exactly like the source launcher.
     # The single kernel's last CTA (a part-row single kernel's helper CTAs), or
@@ -1817,6 +2294,16 @@ def cake_rmsnorm_nondet_train_backward(
     one-cluster kernel there and, in every other window that starts below T
     31, a column-task program.
 
+    Inside CUDA graph capture, a call given no workspace (and no
+    ``g_residual``) runs, in the graph windows the notes list
+    (``GRAPH_WINDOWS``), this package's copy of the fixed-order program the
+    deterministic package runs there (a column-task program or its pair), so
+    its ``dw`` is bitwise reproducible for a given token count on devices
+    with the same SM count; in the upper sm_103a H = 1280 graph windows it runs a
+    single kernel with four replicas of the FP32 ``dw`` sums instead, whose
+    ``dw`` is not bitwise reproducible.  Eager calls and calls given a
+    workspace run the windows above.
+
     While ``torch.use_deterministic_algorithms(True)`` is in effect every call
     raises ``RuntimeError`` naming
     :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det_train_backward`,
@@ -1869,8 +2356,8 @@ def cake_rmsnorm_nondet_train_backward(
         window zero-fills its scratch rows).  The process keeps, per device,
         the area of every stream that ran such a backward (132352 bytes, and
         34048 bytes more for H 128) and a reserve of zero-filled areas for
-        calls during CUDA Graph capture, filled by eager calls (at most 256 of
-        132352 bytes and 128 of 34048 bytes); a call captured while the
+        calls during CUDA Graph capture, filled by eager calls (at most 1024 of
+        132352 bytes and 1024 of 34048 bytes); a call captured while the
         reserve has none ready zero-fills its area inside the graph.
         ``workspace`` must not share memory with ``g``, ``x``, ``w``, ``rstd``
         or ``g_residual``; the call does not check this.
@@ -1888,19 +2375,188 @@ def cake_rmsnorm_nondet_train_backward(
     ``T == 0`` launches nothing and returns an empty ``dx`` and a zero ``dw``.
     """
 
-    _check_deterministic_algorithms(
-        "cake_rmsnorm_nondet_train_backward", "cake_rmsnorm_det_train_backward"
+    if _ALERT_MODE():
+        _check_deterministic_algorithms(
+            "cake_rmsnorm_nondet_train_backward", "cake_rmsnorm_det_train_backward"
+        )
+    x, lead = _row_view(x, "x")
+    nd = lead if len(lead) > 1 else None
+    device = x.device
+    rows, hidden = int(x.shape[0]), int(x.shape[1])
+    arch = _device_arch(device)
+    has_residual = g_residual is not None
+    align = BACKWARD_ALIGNMENT_BYTES
+    x = _own_rows(
+        x, "x", rows=rows, hidden=hidden, dtype=torch.bfloat16, alignment=align
     )
-    return _backward(
-        g,
-        x,
-        w,
-        rstd,
-        g_residual=g_residual,
-        workspace=workspace,
-        dx=dx,
-        dw=dw,
+    w, w_dtype = _weight(w, hidden=hidden, device=device, alignment=align)
+    rstd = _contiguous_input(
+        _rows_view(rstd, lead=lead, rows=rows),
+        "rstd",
+        shape=(rows,),
+        device=device,
+        dtype=torch.float32,
+        alignment=4,
     )
+    g = _kernel_input(
+        _companion_view(g, "g", lead=lead, hidden=hidden, copy=True),
+        "g",
+        rows=rows,
+        hidden=hidden,
+        device=device,
+        dtype=torch.bfloat16,
+        alignment=align,
+    )
+    if has_residual:
+        g_residual = _kernel_input(
+            _companion_view(
+                g_residual, "g_residual", lead=lead, hidden=hidden, copy=True
+            ),
+            "g_residual",
+            rows=rows,
+            hidden=hidden,
+            device=device,
+            dtype=torch.bfloat16,
+            alignment=align,
+        )
+    registry = _registry_token()
+    if not _route_ok(
+        _device_capability(device),
+        hidden,
+        "bwd",
+        has_residual,
+        w_dtype,
+        registry,
+        route_applies,
+    ):
+        raise _route_error("bwd", hidden, has_residual, w, arch)
+    # An output the caller does not give (``dx`` of a [T, H] call) is the
+    # ``torch.empty`` ``_output_buffer`` makes for it (an :func:`_unfilled`
+    # tensor while ``torch.empty`` would fill it).  The settings are read
+    # only when the call makes such an output.
+    unfilled = (
+        ((dx is None and nd is None) or dw is None)
+        and _deterministic_mode()
+        and _fills_new_memory()
+    )
+    if dx is None and nd is None:
+        if unfilled:
+            dx = dx_result = _unfilled((rows, hidden), torch.bfloat16, device)
+        else:
+            dx = dx_result = torch.empty(
+                (rows, hidden), dtype=torch.bfloat16, device=device
+            )
+        dx_user = None
+    else:
+        dx, dx_result, dx_user = _output_buffer(
+            dx,
+            "dx",
+            shape=(rows, hidden),
+            device=device,
+            dtype=torch.bfloat16,
+            alignment=align,
+            lead=nd,
+        )
+    if dw is None:
+        if unfilled:
+            dw = dw_result = _unfilled((hidden,), torch.float32, device)
+        else:
+            dw = dw_result = torch.empty((hidden,), dtype=torch.float32, device=device)
+        dw_user = None
+    else:
+        dw, dw_result, dw_user = _output_buffer(
+            dw,
+            "dw",
+            shape=(hidden,),
+            device=device,
+            dtype=torch.float32,
+            alignment=align,
+        )
+    if rows == 0:
+        dw_result.zero_()
+        return dx_result, dw_result
+    device_index = _device_index(device)
+    names, record, layout, graph = _backward_plan(
+        device_index, arch, hidden, has_residual, w_dtype, rows, registry
+    )
+    # The capture state, asked once per call: here for a call given no
+    # workspace in a graph window, and handed to the area at rest (which asks
+    # itself when given None).
+    capturing = None
+    if graph and workspace is None:
+        capturing = torch.cuda.is_current_stream_capturing()
+        if capturing:
+            # Inside CUDA graph capture a call given no workspace runs the graph
+            # window of its token count (``cake_jit.GRAPH_ROUTES``): this
+            # package's copy of the program the deterministic package runs there.
+            names, record, layout, _graph = _backward_plan(
+                device_index, arch, hidden, has_residual, w_dtype, rows, registry, True
+            )
+    # A (det pair) window given no workspace at the default placement binds
+    # as the deterministic package binds the same call (:func:`_pair_views`);
+    # every other call, and a layout that does not fit there, through
+    # :func:`_bound_workspace`.
+    views = None
+    if (
+        workspace is None
+        and record["workspace_rule"]["kind"] == "chunk_partials"
+        and hidden not in _WORKSPACE_RESIDUES
+    ):
+        views = _pair_views(
+            record,
+            layout=layout,
+            device=device,
+            registry=registry,
+            capturing=capturing,
+        )
+    if views is not None:
+        partial, counters = views
+    else:
+        partial, counters = _bound_workspace(
+            workspace,
+            record=record,
+            layout=layout,
+            rows=rows,
+            hidden=hidden,
+            residual=has_residual,
+            device=device,
+            registry=registry,
+            capturing=capturing,
+        )
+    # The plain kernels keep the residual-gradient parameters in their signature
+    # and never read them: bind them to ``g`` exactly like the source launcher.
+    # The single kernel's last CTA (a part-row single kernel's helper CTAs), or
+    # the pair's dw reduce, stores all of ``dw``, so a caller's ``dw`` buffer may
+    # hold anything.
+    g_h = g_residual if has_residual else g
+    values: dict[str, object] = {
+        "g": g,
+        "x": x,
+        "w": w,
+        "r": rstd,
+        "dx": dx,
+        "dw": dw,
+        "partial": partial,
+        "counters": counters,
+        "g_h": g_h,
+        "rows": rows,
+        "g_stride": int(g.stride(0)),
+        "x_stride": int(x.stride(0)),
+        "g_h_stride": int(g_h.stride(0)),
+        "n_chunks": int(layout["n_chunks"]),
+        "slots": int(layout["slots"]),
+    }
+    _run(
+        names,
+        values,
+        arch=arch,
+        rows=rows,
+        device_index=device_index,
+        registry=registry,
+    )
+    if dx_user is not None or dw_user is not None:
+        _copy_back([(dx, dx_user), (dw, dw_user)])
+    return dx_result, dw_result
 
 
 class CakeRMSNormNondetFunction(torch.autograd.Function):
@@ -1910,7 +2566,7 @@ class CakeRMSNormNondetFunction(torch.autograd.Function):
     runs this package's kernels in both directions (the deterministic
     package's is
     :class:`cake_pplx.cake_rmsnorm_det_train.CakeRMSNormDetFunction`).  The
-    forward does not consult ``torch.use_deterministic_algorithms``; the
+    forward never alerts under ``torch.use_deterministic_algorithms``; the
     backward does when it runs, as :func:`cake_rmsnorm_nondet_train_backward`
     does (``RuntimeError`` naming
     :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det`; with
@@ -1940,9 +2596,22 @@ class CakeRMSNormNondetFunction(torch.autograd.Function):
         normalized, w, rstd = ctx.saved_tensors
         grad_h = None
         if ctx.has_residual and grad_rest and grad_rest[0] is not None:
-            grad_h = grad_rest[0].to(torch.bfloat16)
+            if (
+                grad_rest[0].dtype != torch.bfloat16
+                and _deterministic_mode()
+                and _fills_new_memory()
+            ):
+                grad_h = _unfilled_copy(grad_rest[0], torch.bfloat16)
+            else:
+                grad_h = grad_rest[0].to(torch.bfloat16)
         if grad_y is None:
             grad_y = torch.zeros_like(normalized)
+        if (
+            grad_y.dtype != torch.bfloat16
+            and _deterministic_mode()
+            and _fills_new_memory()
+        ):
+            grad_y = _unfilled_copy(grad_y, torch.bfloat16)
         dx, dw = _backward(
             grad_y.to(torch.bfloat16),
             normalized,
@@ -1953,6 +2622,8 @@ class CakeRMSNormNondetFunction(torch.autograd.Function):
             dx=None,
             dw=None,
         )
+        if w.dtype != torch.float32 and _deterministic_mode() and _fills_new_memory():
+            dw = _unfilled_copy(dw, w.dtype)
         dw = dw if w.dtype == torch.float32 else dw.to(w.dtype)
         return dx, dw, None, (dx if ctx.has_residual else None)
 
@@ -1992,7 +2663,7 @@ def cake_rmsnorm_nondet(
     reproducible (some token-count windows sum it over the CTAs in a
     scheduling-dependent order); the deterministic package's autograd entry
     point is :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det`.  The
-    forward does not consult ``torch.use_deterministic_algorithms``; while it
+    forward never alerts under ``torch.use_deterministic_algorithms``; while it
     is ``True`` the backward raises ``RuntimeError`` naming that entry point
     when it runs, or, with ``warn_only=True``, warns once and runs this
     package's backward.

@@ -24013,3 +24013,815 @@ def test_k1_det_0330_rows_follow_the_det_tables(monkeypatch):
     generic = sum((op, view[0]) == ("wgrad", "proj") for _part, _key, op, _dtype, _T, view in DET_0330_ROWS)
     assert cells == sum(seen.values()) == len(DET_0330_ROWS) + generic, seen
     assert seen.get(("entry", "det, changed")), seen
+
+
+def test_0332_fp32_forward_plans(monkeypatch):
+    """The forward with an FP32 output of version 0.3.32 (``X[T, K] @ W[N, K].T``, both operands K-major) through this
+    package, on every part of sm_100a (148 and 152 SMs), sm_103a (148, 152 and 160 SMs) and sm_107a (208, 212, 216 and
+    224 SMs) at three L2 sizes: the two rows ``7168 -> 32`` and ``7168 -> 896`` at 1, 17, 129, 1001, 4100, 16380,
+    16381 and 32768 tokens, and the ``6144 -> 576`` row at 257 tokens.  At every point this package keeps the call
+    on the deterministic plan (no forward program of this package, no knobs) and its plan is the deterministic
+    package's plan, a program that package registers for the architecture, of the class (K-major operands, FP32
+    output, direct store); at 16380 tokens the program of the row (``kk_n128_hen_f32_tma1_pro7`` for 32 columns,
+    ``kk_n256_f32_tma1_pro7`` for 896)."""
+    _det_tables_0332(monkeypatch)
+    rows = {
+        (7168, 32): ("dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
+        (7168, 896): ("dense_proj_det_gemm_kk_n256_f32_tma1_pro7", (1, 17, 129, 1001, 4100, 16380, 16381, 32768)),
+        (6144, 576): (None, (257,)),
+    }
+    parts = {"sm_100a": (148, 152), "sm_103a": (148, 152, 160), "sm_107a": (208, 212, 216, 224)}
+    points = 0
+    for arch, sm_counts in parts.items():
+        registered = {t for t in det_jit.KERNELS.get(arch, {}) if t.startswith("dense_proj_det_gemm_")}
+        for sm_count in sm_counts:
+            for (K, N), (template, tokens) in rows.items():
+                for T in tokens:
+                    X = torch.empty(T, K, dtype=torch.bfloat16)
+                    W = torch.empty(N, K, dtype=torch.bfloat16)
+                    out = torch.empty(T, N, dtype=torch.float32)
+                    assert cake_backend._k1_forward_program_of(X, W, out) is None, (arch, sm_count, K, N, T)
+                    assert cake_backend._k1_forward_knobs_of(X, W, out) == (), (arch, sm_count, K, N, T)
+                    for l2_bytes in (132120576, 132644864, 135528448):
+                        kw = dict(sm_count=sm_count, l2_bytes=l2_bytes, arch=arch)
+                        where = (arch, sm_count, K, N, T, l2_bytes)
+                        nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+                        det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+                        assert nd == det, (where, nd.template, det.template)
+                        assert nd.template in registered, (where, nd.template)
+                        assert det_backend._template_class(det_backend._template_tokens(nd.template)) == (
+                            "kk",
+                            True,
+                            False,
+                        ), (where, nd.template)
+                        if template is not None and T == 16380:
+                            assert nd.template == template, (where, nd.template)
+                        points += 1
+    assert points == 9 * (2 * 8 + 1) * 3, points
+    print(f"PLANS_0332_ND: {points} points on the deterministic plan")
+
+
+@pytest.mark.parametrize(
+    "row",
+    [("7168x32", 16380, 7168, 32), ("7168x896", 16380, 7168, 896), ("6144x576", 257, 6144, 576)],
+    ids=lambda row: row[0],
+)
+def test_gpu_0332_fp32_forward_rows_meet_the_naive_tier(row, record_property, monkeypatch):
+    """The forward with an FP32 output of version 0.3.32 through this package on this device: the rows ``7168 -> 32``
+    and ``7168 -> 896`` at 16380 tokens and the ``6144 -> 576`` row at 257 tokens.  The call stays on the
+    deterministic plan (no forward program of this package, no knobs) and the prepared launch plans the deterministic
+    package's plan, a program that package registers for this device (for the two 7168 rows the row's program,
+    ``kk_n128_hen_f32_tma1_pro7`` or ``kk_n256_f32_tma1_pro7``).  For each seed 758, 1, 2, 3 and 20260930 its output
+    is judged against the FP64 oracle beside the naive BF16 tier over the draws (written in place into the bound
+    operands); the convenience forward is judged the same way over the draws of 20260930.  No bit rule: whether
+    three more launches repeat the bits is printed as data only.  Skips only on a device the deterministic package
+    registers no program for."""
+    _det_tables_0332(monkeypatch)
+    name, T, K, N = row
+    device = _det_device_or_skip()
+    arch = det_backend.arch_for(device)
+    want = {
+        (7168, 32): "dense_proj_det_gemm_kk_n128_hen_f32_tma1_pro7",
+        (7168, 896): "dense_proj_det_gemm_kk_n256_f32_tma1_pro7",
+    }.get((K, N))
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    assert cake_backend._k1_forward_program_of(X, W, out) is None, name
+    assert cake_backend._k1_forward_knobs_of(X, W, out) == (), name
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    facts = det_backend.device_facts(device)
+    det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(
+        X, W.t(), out, sm_count=facts.sm_count, l2_bytes=facts.l2_bytes, arch=facts.arch
+    )
+    where = (name, arch, T, K, N, prepared.template)
+    assert prepared.template == det.template, (where, det.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    if want is not None:
+        assert prepared.template == want, where
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def launch_convenience(_inputs):
+        nan_fill([out])
+        cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out)
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, 20260930):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+    first = out.clone()
+    repeats = []
+    for _ in range(3):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        repeats.append(bool(torch.equal(out.view(torch.int32), first.view(torch.int32))))
+    judge_gemm(record_property, seed=20260930, draw=draw, launch=launch_convenience, product=product)
+    print(f"ROWS_0332_ND {where}: repeats the bits (data only) {repeats}")
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+
+
+@pytest.mark.parametrize("T", [1, 17, 129, 1001, 4100, 16380, 16381, 32768])
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_dynamic_t(N, T, record_property):
+    """The rows ``7168 -> N`` (N 32 and 896) of the forward with an FP32 output of version 0.3.32 through this package
+    at a token count of the sweep: the prepared launch plans a program the deterministic package registers for this
+    device (no "not registered" refusal), of the class (K-major operands, FP32 output, direct store); its output is
+    judged against the FP64 oracle beside the naive BF16 tier over the draws of 20260930.  No bit rule.  The planned
+    program is printed.  Skips only on a device the deterministic package registers no program for."""
+    K = 7168
+    device = _det_device_or_skip()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    assert det_backend._template_class(det_backend._template_tokens(prepared.template)) == ("kk", True, False), where
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    judge_gemm(record_property, seed=20260930, draw=draw, launch=launch, product=product)
+    print(f"DYNAMIC_T_0332_ND {where}")
+
+
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_graph_replay(N, record_property):
+    """The prepared launch of the row ``7168 -> N`` (N 32 and 896, 16380 tokens) of the forward with an FP32 output of
+    version 0.3.32 through this package, captured into a CUDA graph, replays on new values written into the bound
+    operands: every replay into NaN is one draw, judged against the FP64 oracle beside the naive BF16 tier over the
+    draws of 20260930.  No bit rule.  Skips only on a device the deterministic package registers no program for."""
+    T, K = 16380, 7168
+    device = _det_device_or_skip()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    prepared.launch()
+    torch.cuda.synchronize()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        prepared.launch()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        graph.replay()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    judge_gemm(record_property, seed=20260930, draw=draw, launch=launch, product=product)
+    print(f"GRAPH_0332_ND {where}")
+
+
+@pytest.mark.parametrize("N", [32, 896])
+def test_gpu_0332_fp32_forward_no_host_sync(N):
+    """In steady state (after one warm-up call of each) the prepared launch and the convenience forward of the row
+    ``7168 -> N`` (N 32 and 896, 16380 tokens) of the forward with an FP32 output of version 0.3.32 through this
+    package make no host synchronization (``torch.cuda.set_sync_debug_mode("error")`` around five calls of each)
+    and allocate nothing on the device; both outputs are finite.  No bit rule.  Skips only on a device the
+    deterministic package registers no program for."""
+    T, K = 16380, 7168
+    device = _det_device_or_skip()
+    g = torch.Generator(device=device).manual_seed(20260930 + 32)
+    X = torch.randn(T, K, device=device, generator=g).to(torch.bfloat16)
+    W = (torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    out2 = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    prepared.launch()
+    cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out2)
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_stats()["allocation.all.allocated"]
+    mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for _ in range(5):
+            prepared.launch()
+            cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out2)
+    finally:
+        torch.cuda.set_sync_debug_mode(mode)
+    torch.cuda.synchronize()
+    assert torch.cuda.memory_stats()["allocation.all.allocated"] == before, where
+    assert bool(out.isfinite().all()) and bool(out2.isfinite().all()), where
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Version 0.3.33 of the deterministic package: an exact key in the part rules of its 148-SM sm_100a part and of its
+# 152-SM sm_103a part for the forward ``7168 -> 896`` with an FP32 output at 16380 tokens (no other table changes).
+# Each test holds the constants of that version it reads in its body, derived from its measurements and its planner
+# (never typed by hand): ``DET_0333_PART_KEYS`` (part -> its keys of the version), ``DET_0333_PRIOR`` ((part, key) ->
+# its rule of version 0.3.32 at a key the version changes), ``DET_0333_NEW_PARTS`` (the parts its version 0.3.32 did
+# not have) and ``DET_0333_ROWS`` (the measured rows of the keys: part, key, op, output dtype, T and view; a view is
+# ``("proj", d_in, d_out)``).
+# ---------------------------------------------------------------------------
+
+
+def test_0333_fp32_forward_rule_plans(monkeypatch):
+    """The forward with an FP32 output (``X[T, K] @ W[N, K].T``, both operands K-major) through this package with the
+    deterministic package's version 0.3.33, on every part of sm_100a (148 and 152 SMs), sm_103a (148, 152 and 160 SMs)
+    and sm_107a (208, 212, 216 and 224 SMs) at the L2 sizes 132120576, 132644864 and 135528448: the rows of that
+    version and ``7168 -> 32`` at 1, 17, 129, 1001, 4100, 16379, 16380, 16381, 32736 and 32768 tokens and the token
+    counts of the cases of the GPU tests (the rows of ``DET_0333_ROWS`` and, for the token-count test, one token below
+    and above; checked here).  This package keeps the call on the deterministic plan (no forward program of this
+    package, no knobs): its plan is the deterministic package's plan, a program that package registers for the
+    architecture, with either version of that package's tables.  The deterministic plan reads the same key with either
+    tables and differs from its plan of version 0.3.32 exactly at the keys of ``DET_0333_PART_KEYS`` on their parts
+    (without a fallback there), every one of which is reached.  The rows of ``DET_0333_ROWS`` are the FP32-output
+    forward rows of the keys."""
+    _det_tables_0333(monkeypatch)
+    # fmt: off
+    DET_0333_PART_KEYS = {
+        ("sm_100a", 148): (
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+        ("sm_103a", 152): (
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+    }
+    DET_0333_PRIOR = {
+    }
+    DET_0333_NEW_PARTS = ()
+    DET_0333_ROWS = (
+        (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380), "fwd", "f32", 16380, ("proj", 7168, 896)),
+        (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380), "fwd", "f32", 16380, ("proj", 7168, 896)),
+    )
+    # fmt: on
+    parts_sweep = (
+        ("sm_100a", 148),
+        ("sm_100a", 152),
+        ("sm_103a", 148),
+        ("sm_103a", 152),
+        ("sm_103a", 160),
+        ("sm_107a", 208),
+        ("sm_107a", 212),
+        ("sm_107a", 216),
+        ("sm_107a", 224),
+    )
+    cases = sorted({(view[1], view[2], T) for _part, _key, _op, _dtype, T, view in DET_0333_ROWS})
+    cases_t = sorted({(K, N, T + d) for K, N, T in cases for d in (-1, 0, 1)})
+    sweep_rows = sorted({*((K, N) for K, N, _T in cases), (7168, 32)})
+    sweep_tokens = sorted({1, 17, 129, 1001, 4100, 16379, 16380, 16381, 32736, 32768, *(T for _K, _N, T in cases_t)})
+    fallbacks = ("rule_fallback", "knob_fallback", "swap_fallback", "wave_fallback")
+
+    def det_tables_0332(m):
+        # the deterministic package's tables of version 0.3.32 (m: a monkeypatch context; again changes nothing)
+        for part, keys in DET_0333_PART_KEYS.items():
+            if part in DET_0333_NEW_PARTS:
+                m.delitem(det_backend.ROW_RULES_BY_SM, part, raising=False)
+                continue
+            table = det_backend.ROW_RULES_BY_SM.get(part)
+            if table is None:
+                continue
+            for key in keys:
+                if (part, key) not in DET_0333_PRIOR:
+                    m.delitem(table, key, raising=False)
+                elif key in table:
+                    m.setitem(table, key, DET_0333_PRIOR[(part, key)])
+
+    for test, want in (
+        (test_gpu_0333_fp32_forward_rule_rows_meet_the_naive_tier, cases),
+        (test_gpu_0333_fp32_forward_rule_dynamic_t, cases_t),
+        (test_gpu_0333_fp32_forward_rule_graph_replay, cases),
+        (test_gpu_0333_fp32_forward_rule_no_host_sync, cases),
+    ):
+        (mark,) = [mark for mark in test.pytestmark if mark.name == "parametrize"]
+        assert sorted(mark.args[1]) == want, (test.__name__, mark.args[1], want)
+    new = {(part, key) for part, keys in DET_0333_PART_KEYS.items() for key in keys}
+    assert new and {(part, key) for part, key, *_ in DET_0333_ROWS} == new
+    for part, key, op, out_dtype, T, view in DET_0333_ROWS:
+        assert (op, out_dtype, view[0]) == ("fwd", "f32", "proj"), (part, key, op, out_dtype, view)
+        assert key == (part[0], False, False, True, False, False, view[2], view[1], T), (part, key, view, T)
+    reached, at_keys, points = set(), 0, 0
+    for arch, sm_count in parts_sweep:
+        part = (arch, sm_count)
+        registered = {t for t in det_jit.KERNELS.get(arch, {}) if t.startswith("dense_proj_det_gemm_")}
+        for K, N in sweep_rows:
+            for T in sweep_tokens:
+                X = torch.empty(T, K, dtype=torch.bfloat16)
+                W = torch.empty(N, K, dtype=torch.bfloat16)
+                out = torch.empty(T, N, dtype=torch.float32)
+                assert cake_backend._k1_forward_program_of(X, W, out) is None, (part, K, N, T)
+                assert cake_backend._k1_forward_knobs_of(X, W, out) == (), (part, K, N, T)
+                for l2_bytes in (132120576, 132644864, 135528448):
+                    kw = dict(sm_count=sm_count, l2_bytes=l2_bytes, arch=arch)
+                    where = (arch, sm_count, K, N, T, l2_bytes)
+                    nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+                    det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+                    with monkeypatch.context() as m:
+                        det_tables_0332(m)
+                        old_nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+                        old, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+                    assert nd == det, (where, nd.template, det.template)
+                    assert old_nd == old, (where, old_nd.template, old.template)
+                    assert nd.template in registered, (where, nd.template)
+                    key = _det_key_0328(old, arch)
+                    assert _det_key_0328(det, arch) == key, (where, _det_key_0328(det, arch), key)
+                    points += 1
+                    if (part, key) not in new:
+                        assert det == old, (where, det.template, old.template)
+                        continue
+                    assert key == (arch, False, False, True, False, False, N, K, T), (where, key)
+                    assert det != old, (where, det.template)
+                    assert not [f for f in fallbacks if getattr(det, f)], (where, det.template)
+                    reached.add((part, key))
+                    at_keys += 1
+    assert reached == new, sorted(new - reached)
+    assert points == len(parts_sweep) * len(sweep_rows) * len(sweep_tokens) * 3, points
+    print(f"PLANS_0333_ND: {points} points on the deterministic plan, {at_keys} at a key of its version 0.3.33")
+
+
+@pytest.mark.parametrize("case", [(7168, 896, 16380)], ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}")
+def test_gpu_0333_fp32_forward_rule_rows_meet_the_naive_tier(case, monkeypatch, record_property):
+    """Each forward row of the deterministic package's version 0.3.33 with an FP32 output (``7168 -> 896`` at 16380
+    tokens; the rows of ``DET_0333_ROWS``, checked by ``test_0333_fp32_forward_rule_plans``) through this package on
+    this device.  The call stays on the deterministic plan (no forward program of this package, no knobs) and the
+    prepared launch runs the deterministic package's plan with the device's SM count and L2 capacity, a program that
+    package registers for this device: on a part of ``DET_0333_PART_KEYS`` the plan of the key (without a fallback),
+    another plan than its tables of version 0.3.32 give; on every other part the plan of its version 0.3.32.  For each
+    seed 758, 1, 2, 3 and 20260930 its output is judged against the FP64 oracle beside the naive BF16 tier over the
+    draws (written in place into the bound operands); the convenience forward is judged the same way over the draws of
+    20260930.  No bit rule: whether three more launches repeat the bits is printed as data only.  Skips only on a
+    device the deterministic package registers no program for."""
+    K, N, T = case
+    device = _det_device_or_skip()
+    # fmt: off
+    DET_0333_PART_KEYS = {
+        ("sm_100a", 148): (
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+        ("sm_103a", 152): (
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+    }
+    DET_0333_PRIOR = {
+    }
+    DET_0333_NEW_PARTS = ()
+    # fmt: on
+
+    def det_want_0333(X, W, out, prepared):
+        # "key" at a key of the deterministic package's version 0.3.33 on this part (its plan there is not its plan
+        # of version 0.3.32 and has no fallback), else "as version 0.3.32"; the same key with either tables
+        dev = det_backend.device_facts(device)
+        part = (dev.arch, int(dev.sm_count))
+        kw = dict(sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=dev.arch)
+        det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+        assert nd == det, (part, nd.template, det.template)
+        with monkeypatch.context() as m:
+            for p, keys in DET_0333_PART_KEYS.items():
+                if p in DET_0333_NEW_PARTS:
+                    m.delitem(det_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = det_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in DET_0333_PRIOR:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, DET_0333_PRIOR[(p, key)])
+            old, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        key = _det_key_0328(det, dev.arch)
+        where = (part, key, prepared.template)
+        assert prepared.template == det.template, (where, det.template)
+        assert _det_key_0328(old, dev.arch) == key, (where, _det_key_0328(old, dev.arch))
+        if key not in DET_0333_PART_KEYS.get(part, ()):
+            assert det == old, (where, old.template)
+            return "as version 0.3.32"
+        assert det != old, (where, old.template)
+        assert not [f for f in ("rule_fallback", "knob_fallback", "swap_fallback", "wave_fallback") if getattr(det, f)]
+        return "key"
+
+    arch = det_backend.arch_for(device)
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    assert cake_backend._k1_forward_program_of(X, W, out) is None, case
+    assert cake_backend._k1_forward_knobs_of(X, W, out) == (), case
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (arch, T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    kind = det_want_0333(X, W, out, prepared)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def launch_convenience(_inputs):
+        nan_fill([out])
+        cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out)
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, 20260930):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+    first = out.clone()
+    repeats = []
+    for _ in range(3):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        repeats.append(bool(torch.equal(out.view(torch.int32), first.view(torch.int32))))
+    judge_gemm(record_property, seed=20260930, draw=draw, launch=launch_convenience, product=product)
+    print(f"ROWS_0333_ND {where}: {kind}, repeats the bits (data only) {repeats}")
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [(7168, 896, 16379), (7168, 896, 16380), (7168, 896, 16381)],
+    ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}",
+)
+def test_gpu_0333_fp32_forward_rule_dynamic_t(case, monkeypatch, record_property):
+    """Each forward row of the deterministic package's version 0.3.33 with an FP32 output at its token count and one
+    token below and above it (``7168 -> 896`` at 16379, 16380 and 16381 tokens; checked against ``DET_0333_ROWS`` by
+    ``test_0333_fp32_forward_rule_plans``) through this package on this device: the prepared launch runs the
+    deterministic package's plan (at the key's token count on a part of ``DET_0333_PART_KEYS`` the plan of the key, at
+    every other token count and on every other part the plan of that package's version 0.3.32), a program that package
+    registers for this device, of the class (K-major operands, FP32 output, direct store); for each seed 758, 1, 2, 3
+    and 20260930 its output is judged against the FP64 oracle beside the naive BF16 tier over the draws.  No bit rule.
+    Skips only on a device the deterministic package registers no program for."""
+    K, N, T = case
+    device = _det_device_or_skip()
+    # fmt: off
+    DET_0333_PART_KEYS = {
+        ("sm_100a", 148): (
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+        ("sm_103a", 152): (
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+    }
+    DET_0333_PRIOR = {
+    }
+    DET_0333_NEW_PARTS = ()
+    # fmt: on
+
+    def det_want_0333(X, W, out, prepared):
+        # "key" at a key of the deterministic package's version 0.3.33 on this part (its plan there is not its plan
+        # of version 0.3.32 and has no fallback), else "as version 0.3.32"; the same key with either tables
+        dev = det_backend.device_facts(device)
+        part = (dev.arch, int(dev.sm_count))
+        kw = dict(sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=dev.arch)
+        det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+        assert nd == det, (part, nd.template, det.template)
+        with monkeypatch.context() as m:
+            for p, keys in DET_0333_PART_KEYS.items():
+                if p in DET_0333_NEW_PARTS:
+                    m.delitem(det_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = det_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in DET_0333_PRIOR:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, DET_0333_PRIOR[(p, key)])
+            old, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        key = _det_key_0328(det, dev.arch)
+        where = (part, key, prepared.template)
+        assert prepared.template == det.template, (where, det.template)
+        assert _det_key_0328(old, dev.arch) == key, (where, _det_key_0328(old, dev.arch))
+        if key not in DET_0333_PART_KEYS.get(part, ()):
+            assert det == old, (where, old.template)
+            return "as version 0.3.32"
+        assert det != old, (where, old.template)
+        assert not [f for f in ("rule_fallback", "knob_fallback", "swap_fallback", "wave_fallback") if getattr(det, f)]
+        return "key"
+
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    assert det_backend._template_class(det_backend._template_tokens(prepared.template)) == ("kk", True, False), where
+    kind = det_want_0333(X, W, out, prepared)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        prepared.launch()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, 20260930):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+    print(f"DYNAMIC_T_0333_ND {where}: {kind}")
+
+
+@pytest.mark.parametrize("case", [(7168, 896, 16380)], ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}")
+def test_gpu_0333_fp32_forward_rule_graph_replay(case, monkeypatch, record_property):
+    """The prepared launch of each forward row of the deterministic package's version 0.3.33 with an FP32 output
+    (``7168 -> 896`` at 16380 tokens; checked against ``DET_0333_ROWS`` by ``test_0333_fp32_forward_rule_plans``)
+    through this package on this device, with the deterministic package's plan (the plan of the key on a part of
+    ``DET_0333_PART_KEYS``, the plan of its version 0.3.32 elsewhere), captured into a CUDA graph, replays on new values
+    written into the bound operands: every replay into NaN is one draw, judged against the FP64 oracle beside the naive
+    BF16 tier over the draws of each seed 758, 1, 2, 3 and 20260930.  No bit rule.  Skips only on a device the
+    deterministic package registers no program for."""
+    K, N, T = case
+    device = _det_device_or_skip()
+    # fmt: off
+    DET_0333_PART_KEYS = {
+        ("sm_100a", 148): (
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+        ("sm_103a", 152): (
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+    }
+    DET_0333_PRIOR = {
+    }
+    DET_0333_NEW_PARTS = ()
+    # fmt: on
+
+    def det_want_0333(X, W, out, prepared):
+        # "key" at a key of the deterministic package's version 0.3.33 on this part (its plan there is not its plan
+        # of version 0.3.32 and has no fallback), else "as version 0.3.32"; the same key with either tables
+        dev = det_backend.device_facts(device)
+        part = (dev.arch, int(dev.sm_count))
+        kw = dict(sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=dev.arch)
+        det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+        assert nd == det, (part, nd.template, det.template)
+        with monkeypatch.context() as m:
+            for p, keys in DET_0333_PART_KEYS.items():
+                if p in DET_0333_NEW_PARTS:
+                    m.delitem(det_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = det_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in DET_0333_PRIOR:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, DET_0333_PRIOR[(p, key)])
+            old, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        key = _det_key_0328(det, dev.arch)
+        where = (part, key, prepared.template)
+        assert prepared.template == det.template, (where, det.template)
+        assert _det_key_0328(old, dev.arch) == key, (where, _det_key_0328(old, dev.arch))
+        if key not in DET_0333_PART_KEYS.get(part, ()):
+            assert det == old, (where, old.template)
+            return "as version 0.3.32"
+        assert det != old, (where, old.template)
+        assert not [f for f in ("rule_fallback", "knob_fallback", "swap_fallback", "wave_fallback") if getattr(det, f)]
+        return "key"
+
+    X = torch.zeros(T, K, dtype=torch.bfloat16, device=device)
+    W = torch.zeros(N, K, dtype=torch.bfloat16, device=device)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    kind = det_want_0333(X, W, out, prepared)
+    prepared.launch()
+    torch.cuda.synchronize()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        prepared.launch()
+    torch.cuda.current_stream().wait_stream(stream)
+
+    def draw(s):
+        g = torch.Generator(device=device).manual_seed(s)
+        X.copy_(torch.randn(T, K, device=device, generator=g).to(torch.bfloat16))
+        W.copy_((torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16))
+        return SimpleNamespace(X=X, W=W)
+
+    def launch(_inputs):
+        nan_fill([out])
+        graph.replay()
+        torch.cuda.synchronize()
+        return {"out": out}
+
+    def product(v, dtype):
+        return {"out": torch.matmul(v.X.to(dtype), v.W.to(dtype).t())}
+
+    for seed in (758, 1, 2, 3, 20260930):
+        judge_gemm(record_property, seed=seed, draw=draw, launch=launch, product=product)
+    print(f"GRAPH_0333_ND {where}: {kind}")
+
+
+@pytest.mark.parametrize("case", [(7168, 896, 16380)], ids=lambda case: f"{case[0]}x{case[1]}-T{case[2]}")
+def test_gpu_0333_fp32_forward_rule_no_host_sync(case, monkeypatch):
+    """In steady state (after one warm-up call of each) the prepared launch and the convenience forward of each forward
+    row of the deterministic package's version 0.3.33 with an FP32 output (``7168 -> 896`` at 16380 tokens; checked
+    against ``DET_0333_ROWS`` by ``test_0333_fp32_forward_rule_plans``) through this package on this device, with the
+    deterministic package's plan (the plan of the key on a part of ``DET_0333_PART_KEYS``, the plan of its version
+    0.3.32 elsewhere), make no host synchronization (``torch.cuda.set_sync_debug_mode("error")`` around five calls of
+    each) and allocate nothing on the device; both outputs are finite.  No bit rule.  Skips only on a device the
+    deterministic package registers no program for."""
+    K, N, T = case
+    device = _det_device_or_skip()
+    # fmt: off
+    DET_0333_PART_KEYS = {
+        ("sm_100a", 148): (
+            ("sm_100a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+        ("sm_103a", 152): (
+            ("sm_103a", False, False, True, False, False, 896, 7168, 16380),
+        ),
+    }
+    DET_0333_PRIOR = {
+    }
+    DET_0333_NEW_PARTS = ()
+    # fmt: on
+
+    def det_want_0333(X, W, out, prepared):
+        # "key" at a key of the deterministic package's version 0.3.33 on this part (its plan there is not its plan
+        # of version 0.3.32 and has no fallback), else "as version 0.3.32"; the same key with either tables
+        dev = det_backend.device_facts(device)
+        part = (dev.arch, int(dev.sm_count))
+        kw = dict(sm_count=dev.sm_count, l2_bytes=dev.l2_bytes, arch=dev.arch)
+        det, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        nd, *_ = cake_backend.cake_dense_gemm_nondet_train_projection_plan(X, W.t(), out, **kw)
+        assert nd == det, (part, nd.template, det.template)
+        with monkeypatch.context() as m:
+            for p, keys in DET_0333_PART_KEYS.items():
+                if p in DET_0333_NEW_PARTS:
+                    m.delitem(det_backend.ROW_RULES_BY_SM, p, raising=False)
+                    continue
+                table = det_backend.ROW_RULES_BY_SM.get(p)
+                for key in keys if table is not None else ():
+                    if (p, key) not in DET_0333_PRIOR:
+                        m.delitem(table, key, raising=False)
+                    elif key in table:
+                        m.setitem(table, key, DET_0333_PRIOR[(p, key)])
+            old, *_ = det_backend.cake_dense_gemm_det_train_projection_plan(X, W.t(), out, **kw)
+        key = _det_key_0328(det, dev.arch)
+        where = (part, key, prepared.template)
+        assert prepared.template == det.template, (where, det.template)
+        assert _det_key_0328(old, dev.arch) == key, (where, _det_key_0328(old, dev.arch))
+        if key not in DET_0333_PART_KEYS.get(part, ()):
+            assert det == old, (where, old.template)
+            return "as version 0.3.32"
+        assert det != old, (where, old.template)
+        assert not [f for f in ("rule_fallback", "knob_fallback", "swap_fallback", "wave_fallback") if getattr(det, f)]
+        return "key"
+
+    g = torch.Generator(device=device).manual_seed(20260930 + 33)
+    X = torch.randn(T, K, device=device, generator=g).to(torch.bfloat16)
+    W = (torch.randn(N, K, device=device, generator=g) * K**-0.5).to(torch.bfloat16)
+    out = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    out2 = torch.full((T, N), float("nan"), dtype=torch.float32, device=device)
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+    prepared = cake_backend.cake_dense_gemm_nondet_train_projection_prepare(X, W.t(), out)
+    where = (det_backend.arch_for(device), T, K, N, prepared.template)
+    assert det_backend.generated_program_available(device, prepared.template), where
+    kind = det_want_0333(X, W, out, prepared)
+    prepared.launch()
+    cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out2)
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_stats()["allocation.all.allocated"]
+    mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        for _ in range(5):
+            prepared.launch()
+            cake_backend.cake_dense_gemm_nondet_train_projection_forward(X, W, out2)
+    finally:
+        torch.cuda.set_sync_debug_mode(mode)
+    torch.cuda.synchronize()
+    assert torch.cuda.memory_stats()["allocation.all.allocated"] == before, where
+    assert bool(out.isfinite().all()) and bool(out2.isfinite().all()), where
+    print(f"NO_HOST_SYNC_0333_ND {where}: {kind}")
+    cake_backend.cake_dense_gemm_nondet_train_convenience_cache_clear()
+
+
+# The deterministic package's tables of version 0.3.32 for the pins of the existing tests that plan the changed
+# key.
+# fmt: off
+DET_0333_PART_KEYS = {
+    ("sm_100a", 148): (
+        ("sm_100a", False, False, True, False, False, 896, 7168, 16380),
+    ),
+    ("sm_103a", 152): (
+        ("sm_103a", False, False, True, False, False, 896, 7168, 16380),
+    ),
+}
+DET_0333_PRIOR = {
+}
+DET_0333_NEW_PARTS = ()
+# fmt: on
+
+
+def _det_tables_0332(m):
+    """Put the deterministic package's tables of version 0.3.32 back (``m``: a monkeypatch context; applying it again
+    in a nested context changes nothing): in each part of ``DET_0333_PART_KEYS`` its rule of version 0.3.32 at a key
+    its version 0.3.33 changes (``DET_0333_PRIOR``) and no other key of that version, and no part of
+    ``DET_0333_NEW_PARTS``."""
+    _det_tables_0333(m)
+    for part, keys in DET_0333_PART_KEYS.items():
+        if part in DET_0333_NEW_PARTS:
+            m.delitem(det_backend.ROW_RULES_BY_SM, part, raising=False)
+            continue
+        table = det_backend.ROW_RULES_BY_SM.get(part)
+        if table is None:
+            continue
+        for key in keys:
+            if (part, key) not in DET_0333_PRIOR:
+                m.delitem(table, key, raising=False)
+            elif key in table:
+                m.setitem(table, key, DET_0333_PRIOR[(part, key)])
+
+
+# Version 0.3.34 deterministic chain pin for nondet tests.
+# fmt: off
+DET_0334_PART_KEYS = {('sm_103a', 152): (('sm_103a', False, False, False, False, False, 12288, 128, 16380),)}
+DET_0334_PRIOR = {(('sm_103a', 152), ('sm_103a', False, False, False, False, False, 12288, 128, 16380)): {'b_swz': 128, 'batch_group': 0, 'block_n': 256, 'cgrp': False, 'cta1': False, 'cta_rows': 128, 'epi': 'reg', 'f32_v8': False, 'form': '', 'hints': ('none', 'none'), 'htail': False, 'lw': False, 'mg': False, 'ovl': False, 'ovr': False, 'park': False, 'pd': 0, 'pf': 0, 'pro': 7, 'quad_store': True, 'sh': 0, 'sk_first': False, 'sk_slab': 0, 'sk_sync': False, 'store_ef': False, 'store_hint': 'none', 'stt': False, 'sw': 0}}
+DET_0334_NEW_PARTS = ()
+# fmt: on
+
+
+def _det_tables_0333(m):
+    """Restore deterministic version 0.3.33 part rules from version 0.3.34."""
+    for part, keys in DET_0334_PART_KEYS.items():
+        if part in DET_0334_NEW_PARTS:
+            m.delitem(det_backend.ROW_RULES_BY_SM, part, raising=False)
+            continue
+        table = det_backend.ROW_RULES_BY_SM.get(part)
+        if table is None:
+            continue
+        for key in keys:
+            if (part, key) not in DET_0334_PRIOR:
+                m.delitem(table, key, raising=False)
+            elif key in table:
+                m.setitem(table, key, DET_0334_PRIOR[(part, key)])
+
+
+def test_0334_pra2_gb300_nondet_plans():
+    """Verify nondet delegates to the updated 0.3.34 deterministic GB300 plan."""
+    for key in DET_0334_PART_KEYS[("sm_103a", 152)]:
+        N, K, T = key[6], key[7], key[8]
+        x = torch.empty((T, K), dtype=torch.bfloat16, device="meta")
+        w = torch.empty((N, K), dtype=torch.bfloat16, device="meta")
+        y = torch.empty((T, N), dtype=torch.bfloat16, device="meta")
+        p_det, _, _, _ = det_backend.cake_dense_gemm_det_train_projection_plan(
+            x, w.t(), y, sm_count=152, l2_bytes=135528448, arch="sm_103a"
+        )
+        assert p_det.template == "dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7" and not p_det.knob_fallback, p_det

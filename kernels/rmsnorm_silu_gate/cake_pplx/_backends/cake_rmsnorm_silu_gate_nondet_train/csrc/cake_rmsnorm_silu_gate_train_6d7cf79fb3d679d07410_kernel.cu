@@ -160,7 +160,7 @@ kernel_cake_rmsnorm_silu_gate_train_6d7cf79fb3d679d07410(__nv_bfloat16* __restri
     long long heads_i64 = (long long)((uint32_t)(heads.divisor));
     unsigned long long row_stride = (unsigned long long)(unsigned int)dy_head;
     int shared_rows = ((dy_head >= 0ll) ? 1 : 0) * ((dy_head < 2147483648ll) ? 1 : 0) * ((dy_tok == heads_i64 * dy_head) ? 1 : 0) * ((x_tok == dy_tok) ? 1 : 0) * ((z_tok == dy_tok) ? 1 : 0) * ((x_head == dy_head) ? 1 : 0) * ((z_head == dy_head) ? 1 : 0);
-    float wv[8];
+    alignas(8) float wv[8];
     {
         const uint4* _vptr_0 = reinterpret_cast<const uint4*>(w + col + 0);
         uint4 _vld_0[1];
@@ -185,7 +185,7 @@ kernel_cake_rmsnorm_silu_gate_train_6d7cf79fb3d679d07410(__nv_bfloat16* __restri
     win[640 + tid] = 0ll;
     win[768 + tid] = 0ll;
     float spec = 0.0f;
-    float acc[8];
+    alignas(8) float acc[8];
     int parity = 0;
     int mine = (nchunks - bid + num_bids - 1) / num_bids;
     #pragma unroll 1
@@ -202,9 +202,9 @@ kernel_cake_rmsnorm_silu_gate_train_6d7cf79fb3d679d07410(__nv_bfloat16* __restri
         int _min_1 = ((sb0 + blocks_per_chunk) < (ndb) ? (sb0 + blocks_per_chunk) : (ndb));
         #pragma unroll 1
         for (int u = sb0; u < _min_1; u++) {
-            float gs[8];
-            float xs[8];
-            float zs[8];
+            alignas(8) float gs[8];
+            alignas(8) float xs[8];
+            alignas(8) float zs[8];
             int row = u * 8 + group;
             int src = ((row) < (rows - 1) ? (row) : (rows - 1));
             if (shared_rows != 0) {
@@ -777,8 +777,8 @@ kernel_cake_rmsnorm_silu_gate_train_6d7cf79fb3d679d07410(__nv_bfloat16* __restri
                 float2 dx2_3 = fma_f32x2_rn_noftz(make_float2(xs[6], xs[7]), coef2, mul_f32x2_noftz(make_float2(gs[6], gs[7]), rstd2b));
                 xs[6] = dx2_3.x;
                 xs[7] = dx2_3.y;
-                unsigned int packed_dx[4];
-                unsigned int packed_dz[4];
+                alignas(8) unsigned int packed_dx[4];
+                alignas(8) unsigned int packed_dz[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs[_lp*2 + 0], xs[_lp*2+1 + 0]));
@@ -1302,8 +1302,8 @@ kernel_cake_rmsnorm_silu_gate_train_6d7cf79fb3d679d07410(__nv_bfloat16* __restri
                 float2 dx2_7 = fma_f32x2_rn_noftz(make_float2(xs[6], xs[7]), coef2_1, mul_f32x2_noftz(make_float2(gs[6], gs[7]), rstd2b_1));
                 xs[6] = dx2_7.x;
                 xs[7] = dx2_7.y;
-                unsigned int packed_dx_1[4];
-                unsigned int packed_dz_1[4];
+                alignas(8) unsigned int packed_dx_1[4];
+                alignas(8) unsigned int packed_dz_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(xs[_lp*2 + 0], xs[_lp*2+1 + 0]));
@@ -1496,7 +1496,7 @@ kernel_cake_rmsnorm_silu_gate_train_6d7cf79fb3d679d07410(__nv_bfloat16* __restri
         flag[1] = seen;
     }
     __syncthreads();
-    int flag_word[2];
+    alignas(8) int flag_word[2];
     asm volatile("ld.shared.v2.b32 {%0,%1}, [%2];"
         : "=r"(*reinterpret_cast<uint32_t*>(&flag_word[0])), "=r"(*reinterpret_cast<uint32_t*>(&flag_word[(0) + 1]))
         : "r"(flag_addr));
@@ -1835,7 +1835,7 @@ kernel_cake_rmsnorm_silu_gate_train_6d7cf79fb3d679d07410(__nv_bfloat16* __restri
             long long top = carry << 10ll & 281474976710655ll;
             digits[6] = digits[6] >> 38ll | top;
             carry = carry >> 38ll;
-            unsigned int vwords[12];
+            alignas(8) unsigned int vwords[12];
             unsigned long long dlo_0 = (unsigned long long)digits[0];
             unsigned long long dhi_0 = (unsigned long long)digits[1];
             vwords[0] = (unsigned int)(dlo_0 & 4294967295ull);

@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -80,8 +80,8 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
         int word0 = e_lat[row];
         int e = word0 << 16 >> 16;
         int touched = (int)(e != 127);
-        int n[20];
-        float prev[20];
+        alignas(8) int n[20];
+        alignas(8) float prev[20];
         unsigned long long worst = 0ull;
         unsigned int pairs = 0;
         int e_r = 0;
@@ -221,7 +221,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
             s_lat = __uint_as_float((unsigned int)(e + 127) << 23);
         }
         int col_0 = lane_1 * 4;
-        float v4[4];
+        alignas(8) float v4[4];
         v4[0] = mul_f32_rn_noftz((float)n[0], s_lat);
         if (bad != 0) {
             v4[0] = nan;
@@ -271,7 +271,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
                 *reinterpret_cast<float4*>(dst_latent_f32 + (long long)row * (long long)dst_lat_stride + (long long)col_0) = _v4;
             }
         } else {
-            unsigned int packed[2];
+            alignas(8) unsigned int packed[2];
             #pragma unroll
             for (int _lp = 0; _lp < 2; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(v4[_lp*2 + 0], v4[_lp*2+1 + 0]));
@@ -280,7 +280,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
             reinterpret_cast<int2*>(dst_latent + ((long long)row * (long long)dst_lat_stride + (long long)col_0))[0] = reinterpret_cast<int2*>(packed)[0];
         }
         int col_1 = 128 + lane_1 * 4;
-        float v4_0[4];
+        alignas(8) float v4_0[4];
         v4_0[0] = mul_f32_rn_noftz((float)n[4], s_lat);
         if (bad != 0) {
             v4_0[0] = nan;
@@ -330,7 +330,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
                 *reinterpret_cast<float4*>(dst_latent_f32 + (long long)row * (long long)dst_lat_stride + (long long)col_1) = _v4;
             }
         } else {
-            unsigned int packed_1[2];
+            alignas(8) unsigned int packed_1[2];
             #pragma unroll
             for (int _lp = 0; _lp < 2; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(v4_0[_lp*2 + 0], v4_0[_lp*2+1 + 0]));
@@ -339,7 +339,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
             reinterpret_cast<int2*>(dst_latent + ((long long)row * (long long)dst_lat_stride + (long long)col_1))[0] = reinterpret_cast<int2*>(packed_1)[0];
         }
         int col_2 = 256 + lane_1 * 4;
-        float v4_1[4];
+        alignas(8) float v4_1[4];
         v4_1[0] = mul_f32_rn_noftz((float)n[8], s_lat);
         if (bad != 0) {
             v4_1[0] = nan;
@@ -389,7 +389,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
                 *reinterpret_cast<float4*>(dst_latent_f32 + (long long)row * (long long)dst_lat_stride + (long long)col_2) = _v4;
             }
         } else {
-            unsigned int packed_2[2];
+            alignas(8) unsigned int packed_2[2];
             #pragma unroll
             for (int _lp = 0; _lp < 2; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(v4_1[_lp*2 + 0], v4_1[_lp*2+1 + 0]));
@@ -398,7 +398,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
             reinterpret_cast<int2*>(dst_latent + ((long long)row * (long long)dst_lat_stride + (long long)col_2))[0] = reinterpret_cast<int2*>(packed_2)[0];
         }
         int col_3 = 384 + lane_1 * 4;
-        float v4_2[4];
+        alignas(8) float v4_2[4];
         v4_2[0] = mul_f32_rn_noftz((float)n[12], s_lat);
         if (bad != 0) {
             v4_2[0] = nan;
@@ -448,7 +448,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
                 *reinterpret_cast<float4*>(dst_latent_f32 + (long long)row * (long long)dst_lat_stride + (long long)col_3) = _v4;
             }
         } else {
-            unsigned int packed_3[2];
+            alignas(8) unsigned int packed_3[2];
             #pragma unroll
             for (int _lp = 0; _lp < 2; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(v4_2[_lp*2 + 0], v4_2[_lp*2+1 + 0]));
@@ -462,7 +462,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
                 s_rope = __uint_as_float((unsigned int)(e_r + 127) << 23);
             }
             int rcol = lane_1 * 4;
-            float v4_3[4];
+            alignas(8) float v4_3[4];
             v4_3[0] = mul_f32_rn_noftz((float)n[16], s_rope);
             if (bad != 0) {
                 v4_3[0] = nan;
@@ -512,7 +512,7 @@ kernel_cake_dsa_h64_det_train_9a9e7e6b8ea3cd322457(int* dkv_acc, int* dkr_acc, i
                     *reinterpret_cast<float4*>(dst_rope_f32 + (long long)row * (long long)dst_rope_stride + (long long)rcol) = _v4;
                 }
             } else {
-                unsigned int packed_4[2];
+                alignas(8) unsigned int packed_4[2];
                 #pragma unroll
                 for (int _lp = 0; _lp < 2; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(v4_3[_lp*2 + 0], v4_3[_lp*2+1 + 0]));

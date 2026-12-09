@@ -32,7 +32,12 @@ the last CTA of a launch leaves both words zero; under the after-loop folds
 ``dynr_late_cf`` (with its copies ``_fs`` and ``_sd0``) and
 ``dynr_os_late_cf_w3`` (whose spare warp 3 makes each unit's arrival) one word
 per column slab counts the slab's arrived units, and
-the slab's last unit leaves it zero).  The deterministic regions
+the slab's last unit leaves it zero; the grid fold without departures ``_srs``
+(GB300 at hidden 7168 from 257 to 512 and from 545 to 576 tokens and at hidden
+5120 from 449 to 576 tokens) counts its units on word 127 alone, after the fn split of its call
+(``_srs``) stored 0 there, and leaves there its launch's unit count, which no
+other program reads or writes).  The
+deterministic regions
 follow (the token owner's records and parameter rows: the per-CTA partials, or
 the group rows inside ``BWD_ROW_BANDS``), then the column slab's per-chunk
 ``dfn`` slots, so
@@ -55,10 +60,15 @@ where the tier's is zero (the outputs of each call of a sequence under the name
 prefix ``call <n> T=<T>``).  On one buffer reused over realistic token-count
 sequences:
 
-* every call finds the zero prefix of its layout zero and leaves it zero;
+* every call finds the zero prefix of its layout zero and leaves it zero, but
+  arrival-count word 127, which holds the unit count of the last launch whose
+  column slab carries ``_srs`` (two sequences cross the edges of those GB300
+  bands);
 * a CUDA Graph captured at a smaller token count on the large buffers, its
   replays (new inputs copied in place) interleaved with eager calls at the
-  large token count, keeps both properties at every replay;
+  large token count, keeps both properties at every replay (two graphs replay
+  in those GB300 bands, one in GB300's five-chunk band at hidden 7168 from 513
+  to 544 tokens);
 * the default workspaces (``workspace=None``: one buffer per hidden size and
   power-of-two token-count bucket) across the token counts of one bucket, the
   reported sequences (7832 then 7435 tokens, and the reverse order) among
@@ -112,9 +122,12 @@ backward_finish = pkg.cake_mhc_nondet_train_backward_finish
 SUPPORTED_CAPABILITIES = ((10, 0), (10, 3), (10, 7))
 STREAMS, HIDDEN, MAPPING_ROWS = 4, 4096, 24
 HIDDEN_SIZES = (4096, 5120, 7168)
-# The backward workspace's zero prefix: the ticket region (256 bytes) and the column slab's arrival counts (512 bytes),
-# first for every token count and hidden size; every call finds it zero and leaves it zero.
+# The backward workspace's prefix: the ticket region (256 bytes) and the column slab's arrival counts (512 bytes),
+# first for every token count and hidden size; every call finds it zero and leaves it zero but arrival-count word 127
+# (bytes 764 to 767), where the column slab that counts its units there (program key with "_srs") leaves the unit
+# count of its launch: no other program reads the word, and the fn split of the next such call stores 0 there first.
 ZERO_PREFIX_BYTES = 768
+UNIT_COUNT_BYTE = 764
 SLAB_CNT_WORDS = 128
 BF16, F32, F64 = torch.bfloat16, torch.float32, torch.float64
 SEED = 7046
@@ -122,19 +135,52 @@ SEED = 7046
 # sequences of the deterministic suite's dynamic-schedule column-slab rows on sm_103a / sm_100a (this package's
 # column slab draws its units from the ticket word on every architecture, but its static-first-unit form, on B200 at
 # hidden 4096 from 128 to 1664 tokens, starts each CTA on unit bid without a draw); the third is the per-step token
-# count of a GLM-style training run.
+# count of a GLM-style training run; the fourth and the fifth cross the edges of GB300's bands at hidden 7168 from 257
+# to 512 and from 545 to 576 tokens and at hidden 5120 from 449 to 576 tokens (the two-size schedule there: its unit
+# count is that of its geometry), whose column slab counts its units on arrival-count word 127 (between calls of other
+# programs, which leave the word as they find it, and of other unit counts; the fifth also crosses GB300's five-chunk
+# band at hidden 7168 from 513 to 544 tokens).
 SEQUENCES = {
     "slab_dynamic_sm103": (4096, 3000, 1024, 4096, 2049, 3000),
     "slab_dynamic_sm100": (8192, 6000, 4500, 8192, 5000),
     "glm_rows": (16263, 14928, 15566, 16263, 15288, 16164),
+    "unit_count_word": (1024, 448, 640, 512, 385, 577, 384, 448, 1),
+    "unit_count_word_bands": (
+        1023,
+        256,
+        257,
+        576,
+        577,
+        320,
+        513,
+        545,
+        544,
+        449,
+        448,
+        512,
+        1,
+    ),
 }
-GRAPHS = ((4096, 3000), (8192, 4500), (16263, 14928))
+# Graphs captured at a smaller token count on the buffers of a larger one; (640, 448) and (1024, 545): a replay in
+# those GB300 bands after an eager call outside them; (1024, 513): a replay in GB300's five-chunk band at 7168.
+GRAPHS = (
+    (4096, 3000),
+    (8192, 4500),
+    (16263, 14928),
+    (640, 448),
+    (1024, 513),
+    (1024, 545),
+)
 # The reported backward token-count sequences (one 8192-token default bucket).
 REPORTED_SEQUENCES = ((7832, 7435), (7435, 7832))
+# Token counts of one default bucket each; the last two cross the GB300 bands at hidden 7168 from 257 to 512 and from
+# 545 to 576 tokens (and the five-chunk band from 513 to 544) and at hidden 5120 from 449 to 576 tokens.
 DEFAULT_BUCKETS = (
     (4096, 3000, 2100, 4096),
     (8192, 6000, 4500, 8192),
     *REPORTED_SEQUENCES,
+    (512, 448, 300, 385, 512),
+    (1024, 544, 545, 576, 577, 640, 1023),
 )
 # One caller workspace over token counts within and across the 64-token tiles, down to one token.
 RAGGED_SEQUENCE = (4096, 1, 777, 2049, 4096)
@@ -317,18 +363,46 @@ def _poison_workspace(ws: torch.Tensor) -> None:
     ws[ZERO_PREFIX_BYTES:].fill_(0xFF)
 
 
-def _assert_zero_prefix(ws: torch.Tensor, what: str) -> None:
-    torch.cuda.synchronize()
-    nonzero = int(torch.count_nonzero(ws[:ZERO_PREFIX_BYTES]))
-    assert nonzero == 0, (
-        f"{what}: {nonzero} non-zero bytes in the ticket region and the arrival counts"
+def _unit_count(T: int, hidden: int, before: int) -> int:
+    """Arrival-count word 127 of a backward workspace after one backward of ``T`` tokens at ``hidden`` on this
+    device, the word holding ``before`` until then: the launch's unit count (the column slabs of ``k7_chunks`` times
+    the chunk count of ``slab_plan``, the two-size geometry's where the call runs one) where the call's column slab
+    carries ``"_srs"`` (the fn split of the call stores 0 there first), else ``before`` (no other program writes or
+    reads the word)."""
+    program = loader.bwd_slab_atomic_program(T, _sm_count(), _arch(), hidden)
+    if "_srs" not in program:
+        return before
+    parts, units = loader.k7_chunks(T, _sm_count(), hidden=hidden)[:2]
+    return (
+        int(units)
+        // int(parts)
+        * int(loader.slab_plan(T, _sm_count(), _arch(), hidden)["lpt_parts"])
     )
 
 
-def _assert_zero_words(fwd_ws, bwd_ws, T: int, hidden: int, what: str) -> None:
-    """The ticket words of the forward layout (the deterministic package's layout) and the zero prefix of this
-    package's backward layout for ``T`` tokens of hidden size ``hidden`` (the ticket region at offset 0, the arrival
-    counts right after it) are zero."""
+def _word127(ws: torch.Tensor) -> int:
+    """Arrival-count word 127 (bytes 764 to 767) of a backward workspace."""
+    torch.cuda.synchronize()
+    return int(ws[UNIT_COUNT_BYTE:ZERO_PREFIX_BYTES].cpu().view(torch.int32)[0])
+
+
+def _assert_zero_prefix(ws: torch.Tensor, what: str, unit_count: int = 0) -> None:
+    """The ticket region and the arrival counts but word 127 are zero, and word 127 holds ``unit_count``."""
+    torch.cuda.synchronize()
+    nonzero = int(torch.count_nonzero(ws[:UNIT_COUNT_BYTE]))
+    word = _word127(ws)
+    assert nonzero == 0 and word == unit_count, (
+        f"{what}: {nonzero} non-zero bytes in the ticket region and the arrival counts but word 127, "
+        f"word 127 = {word} (want {unit_count})"
+    )
+
+
+def _assert_zero_words(
+    fwd_ws, bwd_ws, T: int, hidden: int, what: str, unit_count: int = 0
+) -> None:
+    """The ticket words of the forward layout (the deterministic package's layout) and the prefix of this package's
+    backward layout for ``T`` tokens of hidden size ``hidden`` (the ticket region at offset 0, the arrival counts
+    right after it) are zero, but arrival-count word 127, which holds ``unit_count``."""
     torch.cuda.synchronize()
     bwd = loader.workspace_regions("bwd", T, _sm_count(), _arch(), hidden)["regions"]
     assert bwd["ticket"]["offset"] == 0 and bwd["ticket"]["bytes"] == 256
@@ -337,12 +411,16 @@ def _assert_zero_words(fwd_ws, bwd_ws, T: int, hidden: int, what: str) -> None:
     fwd = _layout("fwd", T, hidden)["regions"]["ticket"]
     for ws, kind, lo, hi in (
         (fwd_ws, "fwd ticket words", fwd["offset"], fwd["offset"] + fwd["bytes"]),
-        (bwd_ws, "bwd zero prefix", 0, ZERO_PREFIX_BYTES),
+        (bwd_ws, "bwd prefix but word 127", 0, UNIT_COUNT_BYTE),
     ):
         nonzero = int(torch.count_nonzero(ws[lo:hi]))
         assert nonzero == 0, (
             f"{what}: {nonzero} non-zero bytes in the {kind} of T={T} H={hidden}"
         )
+    word = _word127(bwd_ws)
+    assert word == unit_count, (
+        f"{what}: arrival-count word 127 = {word} (want {unit_count}) at T={T} H={hidden}"
+    )
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -356,6 +434,7 @@ def test_caller_workspace_reused_across_token_counts(
     Ts = SEQUENCES[name]
     t_max = max(Ts)
     fwd_ws, bwd_ws = _workspaces(t_max, hidden)
+    word = [0]  # arrival-count word 127 of bwd_ws, carried across the draws
 
     def case(j: int, s: int):
         for n, T in enumerate(Ts):
@@ -364,9 +443,14 @@ def test_caller_workspace_reused_across_token_counts(
                 f"{name} H={hidden} draw {j} call {n} (T={T} on a buffer of T={t_max})"
             )
             _poison_workspace(bwd_ws)
-            _assert_zero_words(fwd_ws, bwd_ws, T, hidden, what + " before the call")
+            _assert_zero_words(
+                fwd_ws, bwd_ws, T, hidden, what + " before the call", word[0]
+            )
             got = package_outputs(_snapshot(_step(i, fwd_ws, bwd_ws)))
-            _assert_zero_words(fwd_ws, bwd_ws, T, hidden, what + " after the call")
+            word[0] = _unit_count(T, hidden, word[0])
+            _assert_zero_words(
+                fwd_ws, bwd_ws, T, hidden, what + " after the call", word[0]
+            )
             yield _judged(f"call {n} T={T} ", i, got)
 
     judge_draws(case, record_property, seed=SEED)
@@ -378,7 +462,8 @@ def test_graph_captured_at_a_smaller_token_count(
 ) -> None:
     """A graph of one forward + backward captured at ``t_small`` on the buffers of ``t_max``; on each of 32 inputs an
     eager call at ``t_max`` on the same buffers, then a replay on new inputs copied in place: both keep the zero
-    words zero, and the outputs of both are judged (the eager call's under ``eager T=<t_max>``, the replay's under
+    words zero (arrival-count word 127 at the unit count of the last launch whose column slab carries "_srs"), and
+    the outputs of both are judged (the eager call's under ``eager T=<t_max>``, the replay's under
     ``replay T=<t_small>``)."""
     fwd_ws, bwd_ws = _workspaces(t_max, hidden)
     small = _make_inputs(t_small, hidden, SEED + t_small)
@@ -393,6 +478,8 @@ def test_graph_captured_at_a_smaller_token_count(
     with torch.cuda.graph(graph):
         out = _step(small, fwd_ws, bwd_ws)
     torch.cuda.synchronize()
+    # arrival-count word 127 of bwd_ws after the warm-up (the capture launches nothing), carried across the draws
+    word = [_unit_count(t_small, hidden, 0)]
 
     def case(j: int, s: int):
         what = f"H={hidden} replay {j} at T={t_small} after an eager call at T={t_max}"
@@ -400,18 +487,20 @@ def test_graph_captured_at_a_smaller_token_count(
         big = _make_inputs(t_max, hidden, s + 1)
         _poison_workspace(bwd_ws)
         got = package_outputs(_snapshot(_step(big, fwd_ws, bwd_ws)))
-        _assert_zero_words(fwd_ws, bwd_ws, t_max, hidden, eager)
+        word[0] = _unit_count(t_max, hidden, word[0])
+        _assert_zero_words(fwd_ws, bwd_ws, t_max, hidden, eager, word[0])
         yield _judged(f"eager T={t_max} ", big, got)
         del big, got
         new = _make_inputs(t_small, hidden, s)
         for k, v in new.items():
             small[k].copy_(v)
         _poison_workspace(bwd_ws)
-        _assert_zero_words(fwd_ws, bwd_ws, t_small, hidden, what + " (before)")
+        _assert_zero_words(fwd_ws, bwd_ws, t_small, hidden, what + " (before)", word[0])
         for t in out.values():
             t.fill_(float("nan"))
         graph.replay()
-        _assert_zero_words(fwd_ws, bwd_ws, t_small, hidden, what + " (after)")
+        word[0] = _unit_count(t_small, hidden, word[0])
+        _assert_zero_words(fwd_ws, bwd_ws, t_small, hidden, what + " (after)", word[0])
         yield _judged(f"replay T={t_small} ", new, package_outputs(_snapshot(out)))
 
     judge_draws(case, record_property, seed=SEED + t_small)
@@ -424,7 +513,8 @@ def test_default_workspace_bucket_across_token_counts(
     """``workspace=None`` over the token counts of one power-of-two bucket (the reported sequences among them): the
     bucket's default buffer of the hidden size (keyed by device, kind, hidden size and bucket; allocated on the first
     call) has its bytes past the zero prefix overwritten with 0xFF before every later call and its zero prefix zero
-    before and after every call; every output of every call is judged over 32 inputs."""
+    before and after every call but arrival-count word 127, which a call leaves as it finds it or, where its column
+    slab carries "_srs", at its launch's unit count; every output of every call is judged over 32 inputs."""
     index = _device().index
 
     def case(j: int, s: int):
@@ -433,11 +523,18 @@ def test_default_workspace_bucket_across_token_counts(
             what = f"default workspace draw {j} call {n} (T={T}, H={hidden}) of {Ts}"
             key = (index, "bwd", hidden, 1 << (T - 1).bit_length())
             default = pkg._DEFAULT_WORKSPACES.get(key)
+            # arrival-count word 127 before the call: what an earlier call of the process left there (a new buffer: 0)
+            before = 0
             if default is not None:
                 _poison_workspace(default)
-                _assert_zero_prefix(default, what + " before the call")
+                before = _word127(default)
+                _assert_zero_prefix(default, what + " before the call", before)
             got = package_outputs(_snapshot(_step(i, None, None)))
-            _assert_zero_prefix(pkg._DEFAULT_WORKSPACES[key], what + " after the call")
+            _assert_zero_prefix(
+                pkg._DEFAULT_WORKSPACES[key],
+                what + " after the call",
+                _unit_count(T, hidden, before),
+            )
             yield _judged(f"call {n} T={T} ", i, got)
 
     judge_draws(case, record_property, seed=SEED + Ts[0])

@@ -88,7 +88,8 @@ digits of the program name.
 | `bwd_h1280` | (1, 128] | a5f2942d | column task | - | - |
 | `bwd_h1280` | (128, 512] | 809235a3 | column task | - | - |
 | `bwd_h1280` | (512, 4096] | 12bbedff | plain | row-strided slots | 59474336 (chain) |
-| `bwd_h1280` | (4096, inf) | 72a918b0 | plain | row-strided slots | 326ac9f3 (chain) |
+| `bwd_h1280` | (4096, 81920] | 72a918b0 | plain | row-strided slots | 326ac9f3 (chain) |
+| `bwd_h1280` | (81920, inf) | 72a918b0 | plain | row-strided slots, 1 SMs left out | 326ac9f3 (chain) |
 | `bwd_h1536` | (0, 1] | f6233ff8 | column task | - | - |
 | `bwd_h1536` | (1, 768] | 4176a24f | column task | - | - |
 | `bwd_h1536` | (768, 1024] | 7dc29629 | plain | tail_div 12, max_halving 5 | 9b727c2c (tree) |
@@ -181,12 +182,14 @@ digits of the program name.
 | `bwd_h1280` | (1, 128] | a5f2942d | column task | - | - |
 | `bwd_h1280` | (128, 512] | 809235a3 | column task | - | - |
 | `bwd_h1280` | (512, 2048] | 12bbedff | plain | row-strided slots | 59474336 (chain) |
-| `bwd_h1280` | (2048, inf) | c646e097 | plain | row-strided slots | 59474336 (chain) |
+| `bwd_h1280` | (2048, 49152] | c646e097 | plain | row-strided slots | 59474336 (chain) |
+| `bwd_h1280` | (49152, inf) | c646e097 | plain | row-strided slots, 1 SMs left out | 59474336 (chain) |
 | `bwd_w32_h1280` | (0, 1] | 103805d9 | column task | - | - |
 | `bwd_w32_h1280` | (1, 128] | 8d8ef930 | column task | - | - |
 | `bwd_w32_h1280` | (128, 512] | e476d0b2 | column task | - | - |
 | `bwd_w32_h1280` | (512, 4096] | 80956d25 | plain | row-strided slots | 59474336 (chain) |
-| `bwd_w32_h1280` | (4096, inf) | c66b8cbd | plain | row-strided slots | 59474336 (chain) |
+| `bwd_w32_h1280` | (4096, 49152] | c66b8cbd | plain | row-strided slots | 59474336 (chain) |
+| `bwd_w32_h1280` | (49152, inf) | c66b8cbd | plain | row-strided slots, 1 SMs left out | 59474336 (chain) |
 | `bwd_h1536` | (0, 1] | e254714a | column task | - | - |
 | `bwd_h1536` | (1, 31] | 4aef8d1f | column task | - | - |
 | `bwd_h1536` | (31, 214] | 4aef8d1f | column task | - | - |
@@ -278,9 +281,10 @@ digits of the program name.
 | `bwd_h2048` | (0, 1] | 92def3f9 | column task | - | - |
 | `bwd_h2048` | (1, 256] | 6720b4a1 | column task | - | - |
 | `bwd_h2048` | (256, 1024] | 845cdcd8 | plain | tail_div 12, max_halving 5 | 271082c5 (tree) |
-| `bwd_h2048` | (1024, 16384] | cc26e316 | plain | row-strided slots | c4d8be67 (tree) |
-| `bwd_h2048` | (16384, 32768] | c2fb3bd9 | plain | row-strided slots | c4d8be67 (tree) |
-| `bwd_h2048` | (32768, inf) | 845cdcd8 | plain | tail_div 12, max_halving 5 | c4d8be67 (tree) |
+| `bwd_h2048` | (1024, 14336] | cc26e316 | plain | row-strided slots | c4d8be67 (tree) |
+| `bwd_h2048` | (14336, 32768] | c2fb3bd9 | plain | row-strided slots | ab6cb455 (tree) |
+| `bwd_h2048` | (32768, 98305] | c2fb3bd9 | plain | row-strided slots, 1 SMs left out | ab6cb455 (tree) |
+| `bwd_h2048` | (98305, inf) | 845cdcd8 | plain | tail_div 12, max_halving 5 | c4d8be67 (tree) |
 | `bwd_h256` | (0, 1572864] | a385ae16 | plain | tail_div 4, max_halving 5 | 312bbe08 (tree) |
 | `bwd_h256` | (1572864, inf) | a385ae16 | plain | tail_div 4, max_halving 5 | 312bbe08 (tree) |
 | `bwd_h4096` | (0, 256] | c1de7e41 | column task | - | - |

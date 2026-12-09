@@ -96,11 +96,23 @@ program prefixes the names with `nope_`); no stage is chosen by a tensor value:
    12-bit term to one word, and a pair whose 12-bit term is small adds its
    full-resolution term to a second word, so `B_row` keeps the full resolution
    (global word 10 records the packed launch for `bwd_grid`); a larger launch
-   uses one word per part and a count word.
+   uses one word per part and a count word.  Above 64 heads, while
+   `T * topk < 2 ** 26`, the shared-grid build `bwd_bound_shared` runs in its
+   place: one bound for both parts, a pair's term the larger of its latent and
+   rope terms, in one packed reduction (see "96 and 128 query heads").  The
+   rope row bound splits a token's 128-slot blocks over `slots` warps
+   (`cake_backend.bound_slots`:
+   `clamp(ceil(2048 / ceil(T / 8)), 1, ceil(topk / 128))`, on
+   `ceil(T * slots / 8)` CTAs) and keeps its words in a dense region of their
+   own (`[R, P]` u64; `P` 4 words, or 12 where the pair slots per row
+   `T * topk / R` reach 256: `cake_backend.bound_pitch`).  The words are
+   integer sums: every split and pitch gives the same bits.
 4. `bwd_grid`: the row's grid exponent `e = ceil(log2 B_row) - 30 - L` with
    `L = 12` (`cake_backend.GRID_SHIFT`) and the overflow counters' skip
    threshold `2 ** (30 - ceil(log2 N))`; it zeroes the accumulator row and
-   counters of every row a pair touches.
+   counters of every row a pair touches.  Its shared-grid build
+   `bwd_grid_shared` gives the latent and rope parts the exponent of that one
+   bound.
 5. `bwd_main`: dQ, and each pair's contribution `x` added to the int32
    accumulator of its destination row as `n = rni(x * 2 ** -e)`
    (round-to-nearest-even; the scaling by a power of two is exact).  Integer
@@ -113,7 +125,8 @@ program prefixes the names with `nope_`); no stage is chosen by a tensor value:
    kernel's redo build, which visits every token and adds only the pairs of the
    flagged rows (no dQ).  Both stages are launched on every backward; the redo
    runs one persistent CTA per SM (`cake_backend.redo_launch_grid`) and
-   returns at once when no row is flagged (no host synchronization).
+   returns at once when no row is flagged (no host synchronization).  The
+   rope redo preparation tests one destination row per lane (256 rows per CTA).
 7. `bwd_fold`: `v = float(n) * 2 ** e` (one rounding) into the fresh outputs
    (every row; a row no pair touches is `+0.0`), or `dkv_acc[r] = prev + v`
    (one IEEE FP32 addition with subnormals kept; an element whose integer is
@@ -136,7 +149,42 @@ so it can differ from the dQ of one launch in the last FP32 places.  `P`
 follows that package's policy (`cake_backend.plan_key_passes`); a row of more
 than one token chunk (4224 tokens at top-k 2048 for rope) takes one pass here,
 because every pass runs all tokens in one launch, and so does a rope backward
-above 64 heads (from 0.13.1; see "96 and 128 query heads").  The NoPE
+above 64 heads (from 0.13.1; see "96 and 128 query heads").  From 0.14.1 a
+short 64-head rope backward takes one pass too: on `sm_100a` and `sm_103a`
+a row of at most 524,288 pair slots (`T * topk`: 256 tokens at top-k 2048,
+4,096 at top-k 128) plans one pass where the policy plans two to four
+(`cake_backend.ONE_PASS_PAIR_SLOTS` / `ONE_PASS_ARCHES`).  There the
+compaction and the per-pass launches cost more than the passes gain.  Timed
+on B200 and GB300 against the policy's two to four passes (backward and
+training step, both forms), one pass was faster or within the noise on every
+row timed: 4-13 % faster at top-k 2048 (`T = 128` / `256`, `S = 49,152` to
+`180,224` keys) and 6-111 % faster at top-k 1024 to 64 (`T = 512` to
+`4,480`, `S = 65,536` to `163,840`).  The cells within the noise are short
+rows (`T = 128` / `256` at top-k 2048, `T = 1,024` at top-k 128), where the
+B200 run-to-run noise was up to 58 %; there the B200 acc backward at
+`T = 128` was 6-9 % slower by the median of same-round ratios in two runs
+(noise 20-28 %); in a third run one pass was 8 % faster there by the summed
+GPU time of the kernels (noise 0.5 %) and 17 % faster by the span (noise
+28 %).  Above the threshold at top-k 2048 the policy's passes stay: at
+`T = 512` one pass won at most 1.8 % (`S = 65,536`) and lost or tied
+at `S = 131,072`, and from `T = 1,024` the policy's passes were up to 13 %
+faster.  dQ takes the one-pass FP32 summation order there; dK / dV keep their
+bits.  `sm_107a` keeps the policy.  From 0.14.2 the limit is 2,097,152
+pair slots at top-k up to 1,024 (`cake_backend.one_pass_pair_slots`:
+2,048 tokens at top-k 1024, 4,096 at top-k 512, every row of one token chunk
+at top-k 256 and below); top-k above 1,024 keeps 524,288.  Timed with one
+pass forced against the policy's passes (backward and training step, both
+forms; same kernels) on 30 rows from 573,440 to 2,097,152 pair slots (top-k
+1024 to 128, `T = 768` to `4,480`, `S = 65,536` to `180,224`), one pass was
+faster on every row: 6-109 % on GB300 and 4-109 % on B200; three B200 cells
+were within their span noise (17-64 %) and faster beyond the noise by the
+summed GPU time of the kernels.  Timed 0.14.2 against 0.14.1 (backward,
+training step and recompute, both forms) on 15 rows from 537,600 to
+2,097,152 pair slots (top-k 1024 to 120, `T = 576` to `4,480`, `S = 45,512`
+to `182,044`), 0.14.2 was faster or within the noise in every cell.  The rule
+also covers the top-k, `T` and `S` values between the rows timed; no row was
+timed at top-k 118 to 127 (but 120) or at `S = 45,512` to `65,535` at top-k
+128 to 768.  The NoPE
 record's policy is that package's NoPE policy, which never plans a second
 pass.  `key_passes` overrides `P` in both programs.  The redo stays one
 launch.
@@ -166,8 +214,9 @@ all pairs (without dQ).
 ## Storage and the `o_lo` rule
 
 The accumulator region of one backward holds, per destination row, the int32
-accumulator (576 columns; 512 for NoPE; the row-bound words live in the row
-until the grid stage reads them), 32 B of overflow counters, the grid words
+accumulator (576 columns; 512 for NoPE, whose row-bound words live in the row
+until the grid stage reads them), the rope row-bound words (`8 P` B: `P` 4 or
+12 words, `cake_backend.bound_pitch`), 32 B of overflow counters, the grid words
 (8 B; 4 B for NoPE) and the pair count (4 B).  `delta` and the global words
 are never part of the region.  The rest lives in output storage that is dead
 while it is used:
@@ -195,9 +244,10 @@ while it is used:
 Peak memory against the non-deterministic package (same binding, allocated
 bytes).  A prepared rope runner with fresh outputs holds the int32
 accumulator where that package holds its FP32 accumulator (2304 B per row)
-plus the counters, grid words and pair counts (44 B per destination row), and
-no `delta`: it needs `align(R * 32) + align(R * 8) + align(R * 4) + 256 -
-align(T * 256)` bytes more, which is less whenever `R <= ~5.8 T`.  A prepared
+plus the row-bound words, counters, grid words and pair counts (`44 + 8 P` B
+per destination row), and no `delta`: it needs `align(R * 8 P) +
+align(R * 32) + align(R * 8) + align(R * 4) + 256 - align(T * 256)` bytes
+more, which is less whenever `R <= ~3.4 T` (`P` 4; `~1.8 T` at `P` 12).  A prepared
 NoPE runner needs 48 B per destination row and the global words (one 256-byte
 part) more: its fresh `dkv` is the integer accumulator through the fold, the
 main stage writes dQ before the redo, and the redo reads `delta`, so no output
@@ -214,18 +264,18 @@ zeroes them while it reads `o_lo`).
   `o_lo` (no later kernel reads `out` or `o_lo`).  The exact condition
   (`cake_backend.carve_fits`, 256-byte aligned parts) with every part in the
   region is
-  `align(R * 2304) + align(R * 32) + align(R * 8) + 3 * align(R * 4) + align(S * 4) <= 65536 * T`
-  for the rope program (`R` destination rows, `S` keys, `T` query tokens);
+  `align(R * 2304) + align(R * 8 P) + align(R * 32) + align(R * 8) + 3 * align(R * 4) + align(S * 4) <= 65536 * T`
+  for the rope program (`R` destination rows, `S` keys, `T` query tokens, `P` the row-bound pitch);
   for NoPE `align(R * 2048) + align(R * 32) + 4 * align(R * 4) +
   align(S * 4) <= 65536 * T`; the key norms and the redo lists drop out when
-  they live in dQ or the output.  At `S = R` this is about `R <= 27.7 T`
-  (rope) and `R <= 31.2 T` (NoPE).  A fresh NoPE `dkv` is its own integer
+  they live in dQ or the output.  At `S = R` this is about `R <= 27.4 T`
+  (rope, `P` 4; `26.7 T` at `P` 12) and `R <= 31.2 T` (NoPE).  A fresh NoPE `dkv` is its own integer
   accumulator (the fold rewrites it as FP32 in place), so only the per-row
   words go to the region.  A larger region is allocated per call.  Rows with
   more destination rows per query token than that therefore use more memory
   than the non-deterministic package, which adds into `dkv_acc` directly; for
   example a 4096-query backward chunk over 268757 keys mapped to 260611
-  destination rows (a region of about 614 MB), a 2123-query segment over 67923
+  destination rows (a region of about 614 MB plus `8 P` B of row-bound words per row), a 2123-query segment over 67923
   keys (about 160 MB) and a NoPE 4096-query chunk over 269564 keys into
   `dkv_acc` (about 565 MB).
 * After such a backward, `o_lo` no longer holds the forward's residual.  A
@@ -377,7 +427,9 @@ The kernels compute 64 query heads of a token per work item.  A rope call over
 `H` = 96 or 128 heads (`cake_backend.SUPPORTED_HEADS`) runs, on `sm_100a`,
 `sm_103a` and `sm_107a` (`cake_backend.HEAD_COUNT_ARCHES`), the head-count
 builds of the record (`cake_jit.HEAD_COUNT_STAGES`,
-`cake_backend.head_count_stages`) in place of five stages; a 64-head call
+`cake_backend.head_count_stages`) in place of five stages, and while
+`T * topk < 2 ** 26` the shared-grid row bound and grid
+(`cake_jit.SHARED_STAGES`; from 0.13.5) in place of two more; a 64-head call
 launches what it launched before (same stages, grids and arguments).  Without
 one of the builds for the device's architecture (or on another architecture)
 such a call raises `NotImplementedError` before any launch (also without query
@@ -391,6 +443,7 @@ rows, on CUDA tensors); the NoPE program refuses 96 and 128 heads with
 | `bwd_main` | `bwd_main_hw` | both 64-head windows of every token: `2 T` work items, item `i` = window `i & 1` of token `i >> 1`, `wsel = -1`, one CTA per item |
 | `bwd_redo` | `bwd_redo_hw` | the redo over both windows of every flagged row's pairs, `redo_launch_grid(2 T, SMs)` |
 | `bwd_main_pass` | `bwd_main_pass_hw` | a key-range pass over the `2 T` items, one FP32 dQ partial block (36,864 elements) per item |
+| `bwd_bound` / `bwd_grid` | `bwd_bound_shared` / `bwd_grid_shared` | while `T * topk < 2 ** 26`: the row bound and its grid with one shared grid (a pair's bound term is the larger of its latent and rope terms, one packed reduction per pair where the pack build issues two; both grid words take that bound's exponent); the arguments, grids and words of the pack builds |
 
 The head-window builds read the caller's `[T, H, *]` tensors through tensor
 maps whose head extent is `H`: the rows of `W1 = [64, 128)` past `H` load
@@ -402,8 +455,8 @@ window to its row, so the builds skip the overflow counter below `tau / 2`:
 the skipped contributions add at most `N tau`, the slack of the redo
 preparation's flag rule, and the counters certify the int32 range as at 64
 heads.  The key norms, the row bound and its grid (over `T * topk` pair
-slots: the pack / pack27 choice reads `T`), the redo preparation, the fold and
-the compaction run over the `T` tokens unchanged.  The accumulator is an
+slots: the pack / pack27 / shared choice reads `T`), the redo preparation, the
+fold and the compaction run over the `T` tokens.  The accumulator is an
 integer sum, so dK / dV repeat bit for bit whatever the grid, the window
 order or the key-pass count.
 
@@ -460,8 +513,9 @@ runner.
   units, one pair per library, compiled once per library and architecture
   (`.clang-format` disables formatting: the sources are identity-checked by
   the digests in `build.json`).  A library whose `sm_107a` binding differs
-  from its other bindings (the NoPE backward's main kernel) also ships its own
-  `sm_107a` binding unit.
+  from its other bindings (the NoPE backward's main kernel and, from 0.13.6,
+  the head-window main `bwd_main_hw`) also ships its own `sm_107a` binding
+  unit.
 
 The package imports only itself, `torch` and `tvm_ffi`; `cake_build.py`
 imports the package's JIT shim (`_cake_pplx_jit.py`) only for the JIT

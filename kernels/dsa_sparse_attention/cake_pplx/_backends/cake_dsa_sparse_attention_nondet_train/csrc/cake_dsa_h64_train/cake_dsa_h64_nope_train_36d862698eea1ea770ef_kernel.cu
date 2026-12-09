@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -133,7 +133,7 @@ kernel_cake_dsa_h64_nope_train_36d862698eea1ea770ef(float* __restrict__ lse, flo
         __threadfence();
         #pragma unroll 4
         for (int done = lane_row; done < n_chunks; done += 4) {
-            float value[1];
+            alignas(8) float value[1];
             {
                 uint32_t _scalar_bits_1;
                 asm volatile("ld.global.cg.b32 %0, [%1];"

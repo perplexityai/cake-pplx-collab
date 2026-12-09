@@ -51,8 +51,10 @@ The mode is part of the name: no entry takes a ``deterministic`` keyword
 (passing one is a ``TypeError``).  Every sum has one fixed order: each launch
 group of the backward writes its own FP32 row of ``dw`` partial sums and a
 second kernel adds the rows in one order, so every output repeats bit for bit
-for identical inputs on one device.  Nothing consults
-``torch.use_deterministic_algorithms`` (there is nothing to alert about).
+for identical inputs on one device.  A backward of one value launches no Cake
+kernel: ``p = 1`` exactly, so ``dv_0 = dout`` (bit for bit) and ``dw`` is a
+zero fill.  Nothing consults ``torch.use_deterministic_algorithms`` (there is
+nothing to alert about).
 
 A stable API (``@cake_api``; no ``ExperimentalWarning``) of thin wrappers:
 the checks, the launch plan, the autograd Function and the generated kernels
@@ -63,17 +65,19 @@ keyword argument: kernel selection and launches read no environment variable
 ``CAKE_PPLX_*`` build settings of the root README).  The token count, ``n``
 and ``eps`` are run-time values: the forward and backward stages each ship
 one program per value bound from 2 to 9 (``dw_reduce`` one program) and a call
-runs the one of the smallest bound at least ``n``, so the libraries are a fixed
-set and no shape compiles a new one; no call reads
+runs the one of the smallest bound at least ``n`` (the program of a bound may
+differ per architecture), so the libraries are a fixed set and no shape
+compiles a new one; no call reads
 device memory to the host or synchronizes; the calls are CUDA-graph
 capturable after one eager call of the same ``n``.
 
 Memory: the state kept for the backward is references to the inputs and the
 forward's FP32 ``p``, ``r`` and ``d`` (``[T, n]`` each, ``12 T n`` bytes:
-:func:`cake_attn_res_det_train_retained_bytes`).  A backward call allocates
-FP32 ``[7168]`` rows of ``dw`` partial sums beside its outputs, one per launch
-group of its grid, so their count follows ``T``, ``n`` and the device
-(:func:`cake_attn_res_det_train_workspace_bytes`).
+:func:`cake_attn_res_det_train_retained_bytes`).  A backward call of two to
+nine values allocates FP32 ``[7168]`` rows of ``dw`` partial sums beside its
+outputs, one per launch group of its grid, so their count follows ``T``, ``n``
+and the device (:func:`cake_attn_res_det_train_workspace_bytes`); one of one
+value allocates its outputs alone.
 
 Usage::
 
@@ -179,6 +183,8 @@ def cake_attn_res_det(values: Sequence[torch.Tensor], w: torch.Tensor, *, eps: f
     (``[T, n]`` each).  Every output repeats bit for bit for identical inputs on one device;
     ``torch.use_deterministic_algorithms`` is not consulted.  ``T == 0`` launches no Cake kernel: the backward's
     ``dw`` is a zero fill (``torch.zeros``).
+    For one value (``n == 1``) the backward launches no Cake kernel either: ``p = 1`` exactly, so the gradient of the
+    value is the incoming gradient itself (bit for bit; BF16 and contiguous) and ``dw`` is a zero fill.
     """
     return _pkg().cake_attn_res_det(values, w, eps=eps)
 
@@ -257,6 +263,8 @@ def cake_attn_res_det_train_backward(
     -----
     Every output repeats bit for bit for identical inputs on one device; ``torch.use_deterministic_algorithms`` is not
     consulted.  ``T == 0`` launches no Cake kernel and returns a zero ``dw`` (a ``torch.zeros`` fill).
+    ``n == 1`` launches no Cake kernel either: ``dv[0]`` is a copy of ``dout`` (bit for bit; ``dv`` given: written in
+    place) and ``dw`` a zero fill.
     """
     return _pkg().cake_attn_res_det_train_backward(dout, values, w, p, r, d, dv=dv)
 
@@ -278,9 +286,10 @@ def cake_attn_res_det_train_workspace_bytes(T: int, n: int, device: Union[torch.
     Returns
     -------
     28 KiB (``7168`` FP32) for each ``[7168]`` row of ``dw`` partial sums, one per launch group (one CTA) of the
-    backward grid; 0 for ``T == 0``.  The grid has ``min(T, resident groups)`` groups, and ``n`` picks the backward
-    program and so its resident groups: two per SM for ``n <= 2``, one per SM for ``n >= 3``.  On B200 (148 SMs),
-    ``min(T, 296)`` rows for ``n <= 2`` and ``min(T, 148)`` for ``n >= 3``.
+    backward grid; 0 for ``T == 0`` and for ``n == 1`` (its backward launches no kernel).  The grid has
+    ``min(T, resident groups)`` groups, and ``n`` and the device pick the backward program and so its resident groups:
+    two per SM for ``n == 2``, one per SM for ``n >= 3``.  On B200 (148 SMs), ``min(T, 296)`` rows for ``n == 2`` and
+    ``min(T, 148)`` for ``n >= 3``.
 
     Notes
     -----

@@ -267,7 +267,10 @@ device, direction, knobs) and keeps the ``pool[:n]`` views of an unchanged pool
 tensor; the local stages launch from a per-(arena, table set, direction) value
 template with a cached argument plan, arch and raw-stream FFI context; the
 K1-K4 launches skip the positional ABI that the ``run_program`` provider form
-discards and pass the table set's own device tables.  Every cache is keyed on
+discards and pass the table set's own device tables; the KCP-owned local
+records (``kcp_fwd_o``, ``kcp_dav``, ``kcp_dav_l2n``) take the trimmed
+``run_module`` of :mod:`.cake_kcp_jit` (its cached arch and raw-stream FFI
+context).  Every cache is keyed on
 object identity plus host integers and never reads a tensor's contents:
 ``_Tables.dev_list`` (the walk / chunk-start list object, device, dtype),
 ``_Tables.indexed_meta`` (the index and tile list objects, H, device),
@@ -1539,11 +1542,18 @@ class KernelBackend(Backend):
                 call.scratch["kcp_dav"] = "launched" if launch else "skipped"
                 if not launch:
                     return
-            self.programs().run_record(
+            # on the trimmed host path the package provider launches the record as the KCP walks and merges do (the
+            # cached architecture and the raw-stream FFI context: same module, same arguments, same stream); host_trim
+            # 0 and any other provider keep the previous call, without the trim keyword (as _run_trim keeps the base
+            # path for another provider)
+            programs = self.programs()
+            trim = {"trim": True} if call.host_trim and isinstance(programs, _PackagePrograms) else {}
+            programs.run_record(
                 kcp_local_record(name, p),
                 {**values, **extra},
                 grid=kcp_local_grid(name, p),
                 device_index=local.device_index,
+                **trim,
             )
             return
         if name in L2N_FALLBACK_STAGES and not p.dispatched(name, path):
@@ -2829,10 +2839,13 @@ class _PackagePrograms:
         *,
         grid: tuple[int, int, int],
         device_index: int,
+        trim: bool = False,
     ) -> None:
         """A KCP-owned local record (:data:`KCP_LOCAL_RECORDS`) with logical ``values`` on ``grid``: the registry's
-        ``run_module`` (the record maps its kernel parameters onto the logical vocabulary)."""
-        self.jit.run_module(record, values, grid=grid, device_index=device_index)
+        ``run_module`` (the record maps its kernel parameters onto the logical vocabulary).  ``trim``: the trimmed host
+        path's launch of ``run_module`` (the cached architecture and the raw-stream FFI context; same module, same
+        arguments, same stream)."""
+        self.jit.run_module(record, values, grid=grid, device_index=device_index, trim=trim)
 
     def set_cache_config(self, program: str, device_index: int, config: int) -> None:
         """One side of a capped launch's bracket.  The first brackets of a (program, device) go through

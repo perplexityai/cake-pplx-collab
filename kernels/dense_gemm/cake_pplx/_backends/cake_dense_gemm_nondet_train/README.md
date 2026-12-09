@@ -1641,6 +1641,23 @@ left the result unjudged; on the 216-SM part the A/B was stopped part way, befor
 judged, and no changed cell was slower.  Against version 0.3.26 its bits change where the deterministic package's do.
 Every other row, architecture and SM count plans as in version 0.3.26.
 
+Version 0.3.32 keeps every table of this package.  A forward call with an FP32 output (`X[T, K] @ W[N, K].T`, both
+operands K-major) stays on the deterministic plan, with no knobs of this package, so it runs the two programs the
+deterministic package registers in its version 0.3.32 on `sm_100a`, `sm_103a` and `sm_107a` (see that package's
+README); up to version 0.3.30 such a call raised `NotImplementedError`.  Measured parts:
+B200, GB200, GB300 and VR200.  On each of them the rows `7168 -> 32` and `7168 -> 896` at 16380 tokens and `6144 -> 576` at 257 tokens meet the naive BF16 tier against the FP64 oracle for the seeds 758, 1, 2, 3 and 20260930; the rows `7168 -> 32` and `7168 -> 896` also meet the tier at 1, 17, 129, 1001, 4100, 16380, 16381 and 32768 tokens and in CUDA graph replay, and in steady state they make no host synchronization and allocate nothing on the device.  No bit rule applies to this package.  The other parts of
+these architectures and the forward shapes with an FP32 output other than the tested rows run the same programs
+unmeasured.  Every other row, architecture and SM count plans as in version 0.3.30.
+
+Version 0.3.33 keeps every table of this package.  A forward call with an FP32 output (`X[T, K] @ W[N, K].T`, both
+operands K-major) stays on the deterministic plan, so it follows the deterministic package's version 0.3.33: on the
+148-SM `sm_100a` part and on the 152-SM `sm_103a` part, `7168 -> 896` at 16380 tokens runs the plan of that package's
+new exact key of the part (see that package's README).  Measured parts: B200 (`sm_100a`, 148 SMs) and GB300 (`sm_103a`, 152 SMs).
+On B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs) the package tests of version 0.3.33 pass, including every required new test of the forward rule.  No bit rule applies to this package; against version 0.3.32 its bits may change where
+the deterministic package's do.  Every other row, architecture and SM count plans as in version 0.3.32.
+
+Version 0.3.34 keeps every table of this package. A BF16 forward call stays on the deterministic plan, so on the 152-SM `sm_103a` part (GB300), `128 -> 12288` at 16380 tokens runs the updated deterministic plan (`dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7`).
+
 ## Helpers of this package
 
 | name (`cake_pplx._backends.cake_dense_gemm_nondet_train`) | reaches |

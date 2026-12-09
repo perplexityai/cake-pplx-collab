@@ -249,43 +249,106 @@ pullback (`wy_bwd_dvlo`), adds it on the diagonal before the `beta` scale, so
 `dv` and `dbeta` of these calls take other bits than in 0.2.10 and every other
 output keeps its 0.2.10 bits.
 
-A call with a final-state gradient costs more time in 0.2.11 than in 0.2.10.
-Of 204 timed rows, the table counts those that ran slower than 0.2.10 beyond
-the noise band (none ran faster) and gives the median and the largest ratio
-of the 0.2.11 time to the 0.2.10 time over all 204.  The rows cover both
-packages: 13 layouts with an FP32 `beta` and 4 of them with a BF16 `beta`,
-each with decays log-spaced per value head, an initial state and a
+In 0.2.12 `dhu_tc2_pv_tf32` and `dhu_tc2_dvl32_pv_tf32`, the `pv_tf32`
+builds of the tcgen05 adjoint scan (`dhu_tc2`, `dhu_tc2_dvl32`), form the `k`
+operand of `P_v` from the input `k` instead of the widened BF16 `kn`: each
+word is the TF32 rounding of `float(k) * rstd_k`, an FP32 product whose
+denormals are not flushed.  The scans round with integer operations that give
+the bits of `cvt.rna.tf32.f32` for every FP32 input, NaN included.  Both are
+built from newer kernel source under the same program names; no other program
+of this package changes.  On these calls `dk`, `dv`, `dg`, `dbeta` and the
+initial-state gradient take other bits than in 0.2.11, `o`, `dq` and the
+final state keep their 0.2.11 bits, and the bits repeat run to run; `dg` now
+meets the BF16 naive tier on the two routes that 0.2.11 listed (below).
+Every call without a final-state gradient, every route that the fix does not
+reach and every call under `PV_TF32 = False` keeps the 0.2.11 programs and
+bits, except that with `save_state=False` a call with a final-state gradient
+rebuilds its state as the next paragraph describes.  The scans read `k` in
+place where its rows are whole heads at a 16-byte aligned base; otherwise
+the backward first copies `k` into a contiguous buffer at such a base (the
+scans load `k` in 16-byte words).  The
+tape that `cake_gdn_det_train_forward` returns for a call that outputs the
+final state (`tape` and `PV_TF32` on) holds `"k"`, a reference to `k`; a tape
+without `"k"`, such as one the caller built, runs these scans on `kn` with a
+unit `rstd_k`, the operand of 0.2.11.
+
+In 0.2.12 a backward with a final-state gradient (`PV_TF32` on) on a tape
+without the state (`save_state=False`) rebuilds `w`, `h` and `v_new` with the
+state-producing launches of the forward's own route, on the tape's `A`, `qn`,
+`kn`, `g_cs` and `beta32`: the WY stage and `fwd_ho` after the prep forward,
+`fwd_ho_a` after the serial forward on the A of `wy_a`, and the waves, the
+summary and the stitch of the split forward.  The output and the final state
+that these launches also compute go to scratch buffers.  Every output of such
+a call has the bits of the same call under `save_state=True`.  0.2.11 rebuilt
+the state with the WY stage and the register forward scan, where `dq`, `dk`,
+`dg` and `dbeta` could take other bits than under `save_state=True`; so
+against 0.2.11 with `save_state=False`, `dq` of such a call changes too, to
+the `dq` of `save_state=True`.  A call without a final-state gradient, a call
+under `PV_TF32 = False` and a tape that does not name its forward route keep
+the 0.2.11 rebuild and its bits; `SAME_ROUTE_REBUILD = False` keeps it for
+every call.  `save_state=False` still retains less memory than
+`save_state=True`.
+
+A call with a final-state gradient costs more time in 0.2.12 than in 0.2.11.
+The timed rows are 13 layouts with an FP32 `beta` and 4 of them with a BF16
+`beta`, each with decays log-spaced per value head, an initial state and a
 final-state gradient, under the backward, the forward + backward and the
-checkpointed step, eager and in a CUDA graph (CUPTI GPU time with a cold L2,
-both versions interleaved in each of 12 fresh processes per row).  The
+checkpointed step, eager and in a CUDA graph: 102 rows per package (CUPTI GPU
+time with a cold L2, both versions interleaved in each of 12 fresh processes
+per row; a CUDA graph row is the slowest of the medians of 12 captures).  A
+row counts as slower or faster only when both halves of its processes clear
+the noise band of a second 0.2.11 install timed in the same processes.  Of
+this package's 102 rows, the table counts those that ran slower than 0.2.11
+(none ran faster) and gives the median and the largest ratio of the 0.2.12
+time to the 0.2.11 time over all 102.  R200 was timed on two nodes.  The
 example is this package's backward in a CUDA graph over 131,071 + 87,531 +
 43,385 tokens at `H = 2`, `HV = 6` with an FP32 `beta`.
 
-| GPU | rows slower | median ratio | largest ratio | example: 0.2.10 / 0.2.11 |
+| GPU | rows slower | median ratio | largest ratio | example: 0.2.11 / 0.2.12 |
 |---|---|---|---|---|
-| B200 (`sm_100a`) | 159 of 204 | 1.025 | 1.057 | 2.9128 / 3.0204 ms |
-| GB300 (`sm_103a`) | 150 of 204 | 1.023 | 1.052 | 2.6584 / 2.7575 ms |
-| R200 (`sm_107a`) | 175 of 204 | 1.015 | 1.037 | 1.9217 / 1.9643 ms |
+| B200 (`sm_100a`) | 83 of 102 | 1.0347 | 1.0740 | 3.0085 / 3.1453 ms |
+| GB300 (`sm_103a`) | 79 of 102 | 1.0349 | 1.0776 | 2.7480 / 2.8798 ms |
+| R200 (`sm_107a`), node 1 | 93 of 102 | 1.0313 | 1.0600 | 2.0063 / 2.0951 ms |
+| R200 (`sm_107a`), node 2 | 93 of 102 | 1.0311 | 1.0659 | 2.0068 / 2.0954 ms |
 
-Some calls on the `pv_tf32` programs miss the BF16 naive tier on `dg`, and
-the 0.2.8 programs miss it on the same calls.  On B200, GB300 and R200 these
-are:
+The added time is the `pv_tf32` scan: on the layouts measured (CUPTI, the
+backward in a CUDA graph, B200, GB300 and R200 node 1),
+`dhu_tc2_dvl32_pv_tf32` takes 9.2 to 145.7 us more than in 0.2.11 and
+`dhu_tc2_pv_tf32` 16.2 to 24.4 us more.  Calls without a final-state
+gradient, and calls with one under `PV_TF32 = False` on both versions, ran
+within the noise band on all 102 rows on every GPU.
+
+With `save_state=False` on both versions the same rows give the table below
+(the lowest and the largest ratio over all 102).  On B200 and GB300 the
+rebuild above takes less time than 0.2.11's where the forward runs on the A
+of `wy_a` (the serial forward and the split forward), and more after a
+segmented prep forward, where it runs `fwd_ho` in place of 0.2.11's register
+scan.
+
+| GPU | rows slower | rows faster | median ratio | lowest / largest ratio | example: 0.2.11 / 0.2.12 |
+|---|---|---|---|---|---|
+| B200 (`sm_100a`) | 40 of 102 | 32 | 1.0077 | 0.9297 / 1.0714 | 4.2677 / 4.0342 ms |
+| GB300 (`sm_103a`) | 41 of 102 | 33 | 1.0092 | 0.9288 / 1.1045 | 3.9077 / 3.7077 ms |
+| R200 (`sm_107a`), node 1 | 80 of 102 | 7 | 1.0170 | 0.9719 / 1.0363 | 2.6965 / 2.7272 ms |
+| R200 (`sm_107a`), node 2 | 80 of 102 | 10 | 1.0174 | 0.9768 / 1.0375 | 2.6968 / 2.7296 ms |
+
+In 0.2.12 `dg` meets the BF16 naive tier on both routes that 0.2.11 listed.
+On B200, GB300 and R200, with or without an initial state:
 
 - the `(64, 1)` split adjoint on the tcgen05 pass 2 at `G = 3`: the largest
-  L2 error of `dg` is 1.092 times the tier's (0.2.8: 1.028 to 1.032 times).
-  This largest error is about 6 % above that of 0.2.8, and the median is
-  14 % below it;
+  L2 error of `dg` is 0.8796 to 0.8799 times the tier's (0.2.11: 1.0919 to
+  1.0922 times);
 - the two-stream split adjoint at `G = 2`: the largest L2 error of `dg` is
-  1.015 to 1.016 times the tier's (0.2.8: 1.016 to 1.019 times).
+  0.7260 to 0.7311 times the tier's (0.2.11: 1.0154 to 1.0161 times).
 
-Both hold with or without an initial state.  On the small layout of 300, 77
-and 640 tokens at `G = 3` under a `finalize` pin (the `dqkwg` tail and the WY
-pullback) with an FP32 `beta`, an initial state and a final-state gradient,
-the max-norm error of the forward output `o` meets the tier on 14 of 32
-draws; 0.2.10 gives the same bits.  The tests reach these routes with plan
-pins or a patched planner on small layouts.  A call that the fix does not
-reach keeps the 0.2.8 programs, bits and accuracy, including the misses of
-0.2.8.
+One call on the `pv_tf32` programs still misses the tier.  On the small
+layout of 300, 77 and 640 tokens at `G = 3` under a `finalize` pin (the
+`dqkwg` tail and the WY pullback) with an FP32 `beta`, an initial state and a
+final-state gradient, the max-norm error of the forward output `o` meets the
+tier on 14 of 32 draws; 0.2.11 gives the same bits.  The tests reach these
+routes with plan pins or a patched planner on small layouts.  A call that the
+fix does not reach keeps the 0.2.8 programs, bits and accuracy, including the
+misses of 0.2.8.
 
 In 0.2.8 the segment maps of a split pass 2 at `G = 3` on `dhu_tc2_dvl32` come
 from `dhu_tc2_dvl32_gm` or `dhu_tc2_dvl32_gm2` (above), where 0.2.3 to 0.2.7
@@ -359,7 +422,9 @@ launch records and output bits are those of 0.2.10.
 
 The route is chosen from shapes, dtypes, the architecture, the SM count and the
 pins, never from an address or a value: a Q, K or V that a kernel cannot read
-in place, or a `g` / `beta` not at a 16-byte aligned base, is copied first.
+in place, or a `g` / `beta` not at a 16-byte aligned base, is copied first,
+and so is a `k` that the `pv_tf32` scans cannot read in place (backward only;
+see above).
 Both forwards are fixed-order (no atomic, wave 1 and the maps write disjoint
 segments), so they are bitwise run to run with one or two streams.  Their
 bits differ from the prep forward's, so the outputs and gradients of these
@@ -378,9 +443,22 @@ level (`T_full`: `w`, `h` and `v_new`; `u` is read only to rebuild `h` and
 missing).  A call that records no backward (grad mode off, or no input that
 requires grad) and the first pass of a non-reentrant activation checkpoint
 (`torch.utils.checkpoint` with `use_reentrant=False`) keep no tape: the forwards
-on the A of `wy_a` then store no `w`, `h` or `v_new`.  The saved list keeps its
-13 entries with placeholders of the same shape, dtype and device in place of
-the state not kept, which the backward never reads.
+on the A of `wy_a` then store no `w`, `h` or `v_new`.  The saved list keeps 14
+entries: `qn`, `kn`, `rstd_q`, `rstd_k`, `v`, `g_cs`, `beta32`, `A`, the
+initial state, the four state tensors `w`, `u`, `h` and `v_new`, and last
+`k`.  Placeholders of the same shape, dtype and device stand in for the state
+not kept, which the backward never reads.  `k` is a reference to the caller's
+`k` (no copy) when the call outputs the final state, records a backward and
+`PV_TF32` is on, and a placeholder otherwise.  The rule reads whether the call
+records a backward, not whether it keeps a tape, so the first pass of a
+non-reentrant checkpoint saves `k` too (the checkpoint's backward runs on that
+pass's context); whether the final state will receive a gradient is not known
+at forward time and does not enter the rule.  With separate `q`, `k` and `v`
+the reference keeps `k` alive until the backward: 256 B per token and key
+head, 134,137,344 B (127.92 MiB) per layer over 131,071 + 87,531 + 43,385
+tokens at `H = 2`, and 32 MiB over four 4,096-token sequences at `H = 8`.
+Where `q`, `k` and `v` are the head views of one packed row, no increase was
+measured on B200, GB300 or R200.
 
 The autograd forward of a host-table or equal-length call with
 `host_cache=True` records its steps once its layout recurs: from the second
@@ -515,7 +593,7 @@ per-stream ones.
 | `warmup_log2` | `-10 / ln 2` | warm-up threshold of the pre-scans and of the `dhu_tc2_dvl32_gm` segment maps |
 | `dhu_scan` | rule | adjoint scan of a serial plan: `"reg"` (`dv_local` + register scan) or `"tc"` (`dhu_tc2`; `dhu_tc2_dvl32` for `HV != 2 * H` on `DVL32_ARCHS`); also the second pass of a split `(64, 1)` plan on the host-table route (`"tc"` with the fused pre-scan, or at `HV == 3 * H` on `dhu_tc2_dvl32` with the `dhu_tc2_dvl32_gm` segment maps where the rule above names them); `"tc"` gives the bits of `"reg"` on `dhu_tc2`, and on `dhu_tc2_dvl32` the same `o` and final state with other gradient bits |
 | `prep` | rule | forward prep: `"plain"` or `"tma"` (`prep_tma`; Q or K not 16-byte aligned still take the plain prep); keeps the call on the prep forward |
-| `save_state` | `True` | keep the forward state of the tape level (`w`, `h`, `v_new`) for the backward; `False` recomputes them |
+| `save_state` | `True` | keep the forward state of the tape level (`w`, `h`, `v_new`) for the backward; `False` recomputes them: on the forward's own route, with the bits of `True`, in a backward with a final-state gradient (`PV_TF32` on), else with the WY stage and the register forward scan (see Chain) |
 | `host_cache` | `True` | keep the chunk tables, the `dhu_tc2` selections and the per-stream workspaces between calls, the package tail's among them (a CUDA graph capture takes its own workspaces) |
 | `lpt` | `True` | host-table route: dispatch the sequences and the forward segments longest first; `False` keeps the caller's order (the same bits) |
 | `streams` | `2` | host-table route: `2` lets a serial scan run as two sequence groups on two streams where the rule above splits it; `1` keeps one stream (the same bits) |
@@ -525,8 +603,13 @@ per-stream ones.
 - Head dimension 128 and chunk 64 only; `q`, `k`, `v` BF16.
 - No context parallelism and no cross-rank state passing.
 - `sm_100a`, `sm_103a` and `sm_107a` only (`sm_107a` with CUDA 13.5 or newer).
-- Some calls with a final-state gradient miss the BF16 naive tier on `dg`,
-  and one small layout on the max-norm error of `o`; Chain lists them.
+- One small layout with a final-state gradient misses the BF16 naive tier on
+  the max-norm error of `o`; Chain lists it.
+- A call with a final-state gradient costs more time than in 0.2.11, up to
+  1.0776 times on the timed rows (Chain gives the table).
+- A call that outputs the final state and records a backward keeps a
+  reference to `k` until its backward; with separate `q`, `k` and `v` that
+  keeps `k` alive (Chain).
 
 ## Names
 

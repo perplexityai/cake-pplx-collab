@@ -177,7 +177,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     long long gh_stride = g_h_stride_p0;
     int rg = warp;
     int tir = tid - rg * 32;
-    float ww[40];
+    alignas(8) float ww[40];
     {
         unsigned _ldv8_1_0;
         unsigned _ldv8_1_1;
@@ -283,7 +283,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
         ww[32 + 6] = __uint_as_float(_ldv8_5_6);
         ww[32 + 7] = __uint_as_float(_ldv8_5_7);
     }
-    float acc[40];
+    alignas(8) float acc[40];
     acc[0] = 0.0f;
     acc[1] = 0.0f;
     acc[2] = 0.0f;
@@ -371,10 +371,10 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     int pend = 0;
     unsigned int pnxt = 0;
     int ring_at = (int)ring_addr;
-    unsigned int gw[20];
-    unsigned int xw[20];
-    unsigned int hw[1];
-    float rr[2];
+    alignas(8) unsigned int gw[20];
+    alignas(8) unsigned int xw[20];
+    alignas(8) unsigned int hw[1];
+    alignas(8) float rr[2];
     int row0_n = 0;
     int nval_n = 0;
     if (tid == 0) {
@@ -848,7 +848,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     if (nval_2 > rg) {
         rr[0] = r[row0 + rg];
     }
-    float dot[1];
+    alignas(8) float dot[1];
     #pragma unroll 1
     for (int k_4 = 0; k_4 < T + n_chunks; k_4++) {
         if (nval_2 < 1) {
@@ -1160,7 +1160,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
         float kx = rq * rq * rq * cq;
         float nkx = -kx;
         if (row0 + rg < row0 + nval_2) {
-            float out_0[8];
+            alignas(8) float out_0[8];
             float g0_0 = __uint_as_float(gw[0] << 16);
             float g1_0 = __uint_as_float(gw[0] & 4294901760u);
             float x0_0 = __uint_as_float(xw[0] << 16);
@@ -1201,14 +1201,14 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
             float y1_3 = __fmaf_rn(nkx, x1_3, rq * (g1_3 * ww[7]));
             out_0[6] = y0_3;
             out_0[7] = y1_3;
-            unsigned int packed_0[4];
+            alignas(8) unsigned int packed_0[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_0[_lp*2 + 0], out_0[_lp*2+1 + 0]));
                 packed_0[_lp] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int4*>(dx + ((unsigned long long)(row0 + rg) * 1280ull + (unsigned long long)(tir * 8)))[0] = reinterpret_cast<int4*>(packed_0)[0];
-            float out_1[8];
+            alignas(8) float out_1[8];
             float g0_4 = __uint_as_float(gw[4] << 16);
             float g1_4 = __uint_as_float(gw[4] & 4294901760u);
             float x0_4 = __uint_as_float(xw[4] << 16);
@@ -1249,14 +1249,14 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
             float y1_7 = __fmaf_rn(nkx, x1_7, rq * (g1_7 * ww[15]));
             out_1[6] = y0_7;
             out_1[7] = y1_7;
-            unsigned int packed_1[4];
+            alignas(8) unsigned int packed_1[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_1[_lp*2 + 0], out_1[_lp*2+1 + 0]));
                 packed_1[_lp] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int4*>(dx + ((unsigned long long)(row0 + rg) * 1280ull + (unsigned long long)((32 + tir) * 8)))[0] = reinterpret_cast<int4*>(packed_1)[0];
-            float out_2[8];
+            alignas(8) float out_2[8];
             float g0_8 = __uint_as_float(gw[8] << 16);
             float g1_8 = __uint_as_float(gw[8] & 4294901760u);
             float x0_8 = __uint_as_float(xw[8] << 16);
@@ -1297,14 +1297,14 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
             float y1_11 = __fmaf_rn(nkx, x1_11, rq * (g1_11 * ww[23]));
             out_2[6] = y0_11;
             out_2[7] = y1_11;
-            unsigned int packed_2[4];
+            alignas(8) unsigned int packed_2[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_2[_lp*2 + 0], out_2[_lp*2+1 + 0]));
                 packed_2[_lp] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int4*>(dx + ((unsigned long long)(row0 + rg) * 1280ull + (unsigned long long)((64 + tir) * 8)))[0] = reinterpret_cast<int4*>(packed_2)[0];
-            float out_3[8];
+            alignas(8) float out_3[8];
             float g0_12 = __uint_as_float(gw[12] << 16);
             float g1_12 = __uint_as_float(gw[12] & 4294901760u);
             float x0_12 = __uint_as_float(xw[12] << 16);
@@ -1345,14 +1345,14 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
             float y1_15 = __fmaf_rn(nkx, x1_15, rq * (g1_15 * ww[31]));
             out_3[6] = y0_15;
             out_3[7] = y1_15;
-            unsigned int packed_3[4];
+            alignas(8) unsigned int packed_3[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_3[_lp*2 + 0], out_3[_lp*2+1 + 0]));
                 packed_3[_lp] = *(uint32_t*)&_bf2;
             }
             reinterpret_cast<int4*>(dx + ((unsigned long long)(row0 + rg) * 1280ull + (unsigned long long)((96 + tir) * 8)))[0] = reinterpret_cast<int4*>(packed_3)[0];
-            float out_4[8];
+            alignas(8) float out_4[8];
             float g0_16 = __uint_as_float(gw[16] << 16);
             float g1_16 = __uint_as_float(gw[16] & 4294901760u);
             float x0_16 = __uint_as_float(xw[16] << 16);
@@ -1393,7 +1393,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
             float y1_19 = __fmaf_rn(nkx, x1_19, rq * (g1_19 * ww[39]));
             out_4[6] = y0_19;
             out_4[7] = y1_19;
-            unsigned int packed_4[4];
+            alignas(8) unsigned int packed_4[4];
             #pragma unroll
             for (int _lp = 0; _lp < 4; _lp++) {
                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_4[_lp*2 + 0], out_4[_lp*2+1 + 0]));
@@ -1572,7 +1572,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     int nrep = ((_min_52) < (2) ? (_min_52) : (2));
     __syncthreads();
     int at_0 = tid;
-    float rv_0[4];
+    alignas(8) float rv_0[4];
     rv_0[0] = sums[at_0];
     rv_0[1] = sums[1280 + at_0];
     rv_0[2] = sums[2560 + at_0];
@@ -1582,7 +1582,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_0[0] = rv_0[0] + rv_0[2];
     sums[at_0] = rv_0[0];
     int at_1 = 128 + tid;
-    float rv_1[4];
+    alignas(8) float rv_1[4];
     rv_1[0] = sums[at_1];
     rv_1[1] = sums[1280 + at_1];
     rv_1[2] = sums[2560 + at_1];
@@ -1592,7 +1592,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_1[0] = rv_1[0] + rv_1[2];
     sums[at_1] = rv_1[0];
     int at_2 = 256 + tid;
-    float rv_2[4];
+    alignas(8) float rv_2[4];
     rv_2[0] = sums[at_2];
     rv_2[1] = sums[1280 + at_2];
     rv_2[2] = sums[2560 + at_2];
@@ -1602,7 +1602,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_2[0] = rv_2[0] + rv_2[2];
     sums[at_2] = rv_2[0];
     int at_3 = 384 + tid;
-    float rv_3[4];
+    alignas(8) float rv_3[4];
     rv_3[0] = sums[at_3];
     rv_3[1] = sums[1280 + at_3];
     rv_3[2] = sums[2560 + at_3];
@@ -1612,7 +1612,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_3[0] = rv_3[0] + rv_3[2];
     sums[at_3] = rv_3[0];
     int at_4 = 512 + tid;
-    float rv_4[4];
+    alignas(8) float rv_4[4];
     rv_4[0] = sums[at_4];
     rv_4[1] = sums[1280 + at_4];
     rv_4[2] = sums[2560 + at_4];
@@ -1622,7 +1622,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_4[0] = rv_4[0] + rv_4[2];
     sums[at_4] = rv_4[0];
     int at_5 = 640 + tid;
-    float rv_5[4];
+    alignas(8) float rv_5[4];
     rv_5[0] = sums[at_5];
     rv_5[1] = sums[1280 + at_5];
     rv_5[2] = sums[2560 + at_5];
@@ -1632,7 +1632,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_5[0] = rv_5[0] + rv_5[2];
     sums[at_5] = rv_5[0];
     int at_6 = 768 + tid;
-    float rv_6[4];
+    alignas(8) float rv_6[4];
     rv_6[0] = sums[at_6];
     rv_6[1] = sums[1280 + at_6];
     rv_6[2] = sums[2560 + at_6];
@@ -1642,7 +1642,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_6[0] = rv_6[0] + rv_6[2];
     sums[at_6] = rv_6[0];
     int at_7 = 896 + tid;
-    float rv_7[4];
+    alignas(8) float rv_7[4];
     rv_7[0] = sums[at_7];
     rv_7[1] = sums[1280 + at_7];
     rv_7[2] = sums[2560 + at_7];
@@ -1652,7 +1652,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_7[0] = rv_7[0] + rv_7[2];
     sums[at_7] = rv_7[0];
     int at_8 = 1024 + tid;
-    float rv_8[4];
+    alignas(8) float rv_8[4];
     rv_8[0] = sums[at_8];
     rv_8[1] = sums[1280 + at_8];
     rv_8[2] = sums[2560 + at_8];
@@ -1662,7 +1662,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     rv_8[0] = rv_8[0] + rv_8[2];
     sums[at_8] = rv_8[0];
     int at_9 = 1152 + tid;
-    float rv_9[4];
+    alignas(8) float rv_9[4];
     rv_9[0] = sums[at_9];
     rv_9[1] = sums[1280 + at_9];
     rv_9[2] = sums[2560 + at_9];
@@ -1722,7 +1722,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
     }
     __syncthreads();
     if (flags[2] != 0) {
-        float buf[40];
+        alignas(8) float buf[40];
         buf[0] = 0.0f;
         if (0 < nrep) {
             {
@@ -1996,7 +1996,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
         __syncthreads();
         int col_0 = tid * 4;
         if (col_0 < 1280) {
-            float o4_0[4];
+            alignas(8) float o4_0[4];
             o4_0[0] = dwbuf[col_0];
             o4_0[1] = dwbuf[col_0 + 1];
             o4_0[2] = dwbuf[col_0 + 2];
@@ -2008,7 +2008,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
         }
         int col_1 = (128 + tid) * 4;
         if (col_1 < 1280) {
-            float o4_1[4];
+            alignas(8) float o4_1[4];
             o4_1[0] = dwbuf[col_1];
             o4_1[1] = dwbuf[col_1 + 1];
             o4_1[2] = dwbuf[col_1 + 2];
@@ -2020,7 +2020,7 @@ kernel_cake_rmsnorm_train_f6956a41e69eb126197e(__nv_bfloat16* __restrict__ g, __
         }
         int col_2 = (256 + tid) * 4;
         if (col_2 < 1280) {
-            float o4_2[4];
+            alignas(8) float o4_2[4];
             o4_2[0] = dwbuf[col_2];
             o4_2[1] = dwbuf[col_2 + 1];
             o4_2[2] = dwbuf[col_2 + 2];

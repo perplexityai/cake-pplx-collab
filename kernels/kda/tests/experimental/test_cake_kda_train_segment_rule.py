@@ -17,23 +17,31 @@ The token-aware segment rule of the KDA training packages on the host (no CUDA
 device): ``cake_jit.segment_route`` / ``segment_plan`` / ``segment_args`` given
 the pack's token count, the plans of ``cake_backend.plan`` (its
 ``segment_rule``), the byte queries and the document groups of the batched
-arena option, in the deterministic and the non-deterministic package.
+arena option, in the deterministic and the non-deterministic package; and its
+short-pack serial band (``cake_jit.SERIAL_SHORT``), whose packs take the
+serial route.
 
 - :data:`MEASURED_ROWS` are the rows measured on GB300 (``sm_103a``, 152 SMs)
   with the plan of each: the occupancy rule's segments per document and the
   token-aware rule's choice (``P<n>`` a uniform table of ``n`` segments per
-  document, ``=`` the occupancy plan).  :data:`MEASURED_BY_ENVELOPE` gives the
+  document, ``=`` the occupancy plan, ``S`` the serial route of the short-pack
+  band).  :data:`MEASURED_BY_ENVELOPE` gives the
   same rows with their plans on every entry of the rule's envelope: B200
   (``sm_100a``, 148 SMs), GB300 and VR200 (``sm_107a``, 212 SMs).  Every row
   takes its plan in both packages on each entry, with every record selected
   at that plan's segment count.
 - One row per branch of the rule and the values at each bound.
-- Over a grid of scalars: the route and the block table form never change, the
-  segment count never grows, the light set saves the segment states exactly
-  where the occupancy plan does, and the rule changes nothing outside its
-  envelope nor in its bands that keep the occupancy plan (GB300's and VR200's
-  4-head packs of at most 4096 tokens, VR200's 16-head packs of 8193 to 16383
-  tokens).
+- Over a grid of scalars: outside the short-pack serial band the route and the
+  block table form never change, the segment count never grows, the light set
+  saves the segment states exactly where the occupancy plan does, and the rule
+  changes nothing outside its envelope nor in its bands that keep the
+  occupancy plan (VR200's 16-head packs of 8193 to 16383 tokens); inside the
+  band the segmented route turns serial, and the occupancy plan saves no
+  segment state there either.
+- The short-pack serial band at its edges and on its worst packs (one long
+  document beside one-token documents) on every entry of its envelope: the
+  route, the records, memory at or below the occupancy plan's, the document
+  groups of the batched arena option.
 - The memory of the token-aware plan (saved set, tables, arenas, the totals of
   the memory report) is at or below the occupancy plan's on every measured row
   of every entry of the envelope.
@@ -83,31 +91,62 @@ DOCS3_LENGTHS, DOCS3_HEADS = (4096, 8192, 4096), 4
 # the issue's pack (four documents at 4 heads): a pack whose occupancy plan
 # saves the segment states, so both rules give that plan
 ISSUE_LENGTHS, ISSUE_HEADS = (120001, 70707, 65537, 5148), 4
+# The short-pack serial band (``cake_jit.SERIAL_SHORT``) and the measured worst
+# packs at its edges, ``(S, N, H)``: one document of ``S - N + 1`` tokens beside
+# ``N - 1`` documents of one token (the packing of ``(S, N)`` whose serial walk
+# is the longest), at the bands' least chain counts, at the document counts
+# where the occupancy plan of 1 or 2 heads has 9 to 18 segments per document,
+# and at 8192 tokens in 32 to 128 documents at 4 and 8 heads.
+SERIAL_SHORT = {
+    "sm_counts_by_arch": {"sm_100a": [148], "sm_103a": [152], "sm_107a": [212]},
+    "bands": [
+        {"heads": [1, 2], "max_tokens": 4096, "min_chains": 16, "min_docs": 1},
+        {"heads": [4, 8], "max_tokens": 4096, "min_chains": 32, "min_docs": 1},
+        {"heads": [4, 8], "max_tokens": 8192, "min_chains": 32, "min_docs": 32},
+    ],
+}
+SERIAL_SHORT_WORST = (
+    (4096, 4, 8),
+    (4096, 8, 4),
+    (4096, 8, 2),
+    (4096, 16, 1),
+    (4096, 24, 2),
+    (4096, 36, 2),
+    (4096, 48, 1),
+    (4096, 72, 1),
+    (8192, 32, 4),
+    (8192, 32, 8),
+    (8192, 40, 4),
+    (8192, 40, 8),
+    (8192, 48, 4),
+    (8192, 56, 4),
+    (8192, 64, 4),
+    (8192, 128, 4),
+)
 
 # The measured rows on GB300: (row, the occupancy plan's segments per document
 # (``None``: the serial route), the token-aware plan).  A row is ``S x docs : H
 # : gate : l2n`` (``skew``: one document holds most of the tokens, which the
 # host rule cannot see); ``P<n>`` is the uniform table of ``n`` segments per
 # document (proportional only at most four (document, head) chains, as the
-# occupancy plan's table there), ``=`` the occupancy plan.  The 4-head rows of
-# at most 4096 tokens keep the occupancy plan, a band of
-# ``occupancy_bands_by_arch``.
+# occupancy plan's table there), ``=`` the occupancy plan, ``S`` the serial
+# route of the short-pack band (``cake_jit.SERIAL_SHORT``).
 MEASURED_ROWS = (
-    ("2048x1:4:g:0", 38, "="),
+    ("2048x1:4:g:0", 38, "P12"),
     ("2048x3:16:g:0", 9, "="),
-    ("4096x16:4:g:0", 10, "="),
-    ("4096x1:4:g:0", 38, "="),
-    ("4096x2:4:g:0", 38, "="),
+    ("4096x16:4:g:0", 10, "S"),
+    ("4096x1:4:g:0", 38, "P12"),
+    ("4096x2:4:g:0", 38, "P12"),
     ("4096x2:8:g:0", 19, "P12"),
-    ("4096x3:4:g:0", 38, "="),
+    ("4096x3:4:g:0", 38, "P12"),
     ("4096x4:16:g:0", 9, "="),
-    ("4096x8:4:g:0", 19, "="),
-    ("4096x8:8:g:0", 10, "="),
-    ("4096xskew16:4:g:0", 10, "="),
-    ("4096xskew3:4:g:0", 38, "="),
-    ("4096xskew8:4:g:0", 19, "="),
+    ("4096x8:4:g:0", 19, "S"),
+    ("4096x8:8:g:0", 10, "S"),
+    ("4096xskew16:4:g:0", 10, "S"),
+    ("4096xskew3:4:g:0", 38, "P12"),
+    ("4096xskew8:4:g:0", 19, "S"),
     ("8192x12:8:g:0", 7, "="),
-    ("8192x16:4:g:0", 10, "="),
+    ("8192x16:4:g:0", 10, "Q2"),
     ("8192x1:4:g:0", 38, "P22"),
     ("8192x2:16:g:0", 9, "="),
     ("8192x2:4:g:0", 38, "P12"),
@@ -117,37 +156,37 @@ MEASURED_ROWS = (
     ("8192x8:4:g:0", 19, "P12"),
     ("8192x8:8:g:0", 10, "="),
     ("8192xskew12:8:g:0", 7, "="),
-    ("8192xskew16:4:g:0", 10, "="),
+    ("8192xskew16:4:g:0", 10, "Q2"),
     ("8192xskew3:4:g:0", 38, "P12"),
     ("8192xskew3:8:g:0", 19, "P12"),
     ("8192xskew8:4:g:0", 19, "P12"),
     ("8192xskew8:8:g:0", 10, "="),
-    ("12288x16:4:g:0", 10, "="),
+    ("12288x16:4:g:0", 10, "Q3"),
     ("12288x1:4:g:0", 38, "P33"),
     ("12288x2:4:g:0", 38, "P17"),
     ("12288x3:16:g:0", 9, "="),
     ("12288x6:8:g:0", 13, "P12"),
     ("12288x8:4:g:0", 19, "P12"),
-    ("12288xskew16:4:g:0", 10, "="),
+    ("12288xskew16:4:g:0", 10, "Q3"),
     ("12288xskew2:4:g:0", 38, "P17"),
     ("12288xskew6:8:g:0", 13, "P12"),
     ("12288xskew8:4:g:0", 19, "P12"),
-    ("14336x16:4:g:0", 10, "="),
-    ("14336xskew16:4:g:0", 10, "="),
+    ("14336x16:4:g:0", 10, "Q3"),
+    ("14336xskew16:4:g:0", 10, "Q3"),
     ("16384x10:4:g:0", 16, "P12"),
     ("16384x12:4:g:0", 13, "P12"),
     ("16384x16:16:g:0", 3, "="),
-    ("16384x16:4:g:0", 10, "="),
-    ("16384x16:4:g:1", 10, "="),
-    ("16384x16:4:raw:0", 10, "="),
-    ("16384x16:8:g:0", 5, "="),
+    ("16384x16:4:g:0", 10, "Q3"),
+    ("16384x16:4:g:1", 10, "Q3"),
+    ("16384x16:4:raw:0", 10, "Q3"),
+    ("16384x16:8:g:0", 5, "Q3"),
     ("16384x1:4:g:0", 38, "="),
-    ("16384x24:4:g:0", 7, "="),
+    ("16384x24:4:g:0", 7, "Q2"),
     ("16384x2:16:g:0", 9, "="),
     ("16384x2:4:g:0", 38, "P22"),
     ("16384x2:8:g:0", 19, "="),
-    ("16384x32:4:g:0", 5, "="),
-    ("16384x32:8:g:0", 3, "="),
+    ("16384x32:4:g:0", 5, "Q2"),
+    ("16384x32:8:g:0", 3, "Q2"),
     ("16384x3:16:g:0", 9, "="),
     ("16384x3:4:g:0", 38, "P15"),
     ("16384x3:4:g:1", 38, "P15"),
@@ -157,7 +196,7 @@ MEASURED_ROWS = (
     ("16384x4:16:g:0", 9, "="),
     ("16384x4:4:g:0", 38, "P12"),
     ("16384x5:4:g:0", 31, "P12"),
-    ("16384x64:4:g:0", 3, "="),
+    ("16384x64:4:g:0", 3, "Q2"),
     ("16384x6:4:g:0", 26, "P12"),
     ("16384x7:4:g:0", 22, "P12"),
     ("16384x8:4:g:0", 19, "P12"),
@@ -165,43 +204,43 @@ MEASURED_ROWS = (
     ("16384x8:4:raw:0", 19, "P12"),
     ("16384xskew10:4:g:0", 16, "P12"),
     ("16384xskew12:4:g:0", 13, "P12"),
-    ("16384xskew16:4:g:0", 10, "="),
-    ("16384xskew16:4:g:1", 10, "="),
-    ("16384xskew16:8:g:0", 5, "="),
-    ("16384xskew24:4:g:0", 7, "="),
+    ("16384xskew16:4:g:0", 10, "Q3"),
+    ("16384xskew16:4:g:1", 10, "Q3"),
+    ("16384xskew16:8:g:0", 5, "Q3"),
+    ("16384xskew24:4:g:0", 7, "Q2"),
     ("16384xskew2:16:g:0", 9, "="),
     ("16384xskew2:4:g:0", 38, "P22"),
     ("16384xskew2:8:g:0", 19, "="),
-    ("16384xskew32:4:g:0", 5, "="),
-    ("16384xskew32:8:g:0", 3, "="),
+    ("16384xskew32:4:g:0", 5, "Q2"),
+    ("16384xskew32:8:g:0", 3, "Q2"),
     ("16384xskew3:4:g:0", 38, "P15"),
     ("16384xskew3:8:g:0", 19, "P15"),
     ("16384xskew4:16:g:0", 9, "="),
     ("16384xskew4:4:g:0", 38, "P12"),
     ("16384xskew5:4:g:0", 31, "P12"),
-    ("16384xskew64:4:g:0", 3, "="),
+    ("16384xskew64:4:g:0", 3, "Q2"),
     ("16384xskew6:4:g:0", 26, "P12"),
     ("16384xskew7:4:g:0", 22, "P12"),
     ("16384xskew8:4:g:0", 19, "P12"),
-    ("20480x16:4:g:0", 10, "="),
-    ("20480x32:4:g:0", 5, "="),
-    ("20480xskew16:4:g:0", 10, "="),
-    ("20480xskew32:4:g:0", 5, "="),
-    ("24576x16:4:g:0", 10, "="),
-    ("24576x24:4:g:0", 7, "="),
+    ("20480x16:4:g:0", 10, "Q4"),
+    ("20480x32:4:g:0", 5, "Q2"),
+    ("20480xskew16:4:g:0", 10, "Q4"),
+    ("20480xskew32:4:g:0", 5, "Q2"),
+    ("24576x16:4:g:0", 10, "Q5"),
+    ("24576x24:4:g:0", 7, "Q3"),
     ("24576x3:4:g:0", 38, "P22"),
     ("24576x8:4:g:0", 19, "P18"),
-    ("24576xskew16:4:g:0", 10, "="),
-    ("24576xskew24:4:g:0", 7, "="),
+    ("24576xskew16:4:g:0", 10, "Q5"),
+    ("24576xskew24:4:g:0", 7, "Q3"),
     ("24576xskew3:4:g:0", 38, "P22"),
     ("24576xskew8:4:g:0", 19, "P18"),
-    ("32768x16:4:g:0", 10, "="),
+    ("32768x16:4:g:0", 10, "Q6"),
     ("32768x2:4:g:0", 38, "="),
-    ("32768x32:4:g:0", 5, "="),
+    ("32768x32:4:g:0", 5, "Q3"),
     ("32768x3:4:g:0", 38, "P29"),
     ("32768x8:4:g:0", 19, "="),
     ("32768xskew2:4:g:0", 38, "="),
-    ("32768xskew32:4:g:0", 5, "="),
+    ("32768xskew32:4:g:0", 5, "Q3"),
     ("49152x16:4:g:0", 10, "="),
     ("49152x8:4:g:0", 19, "="),
     ("57344x16:4:g:0", 10, "="),
@@ -225,30 +264,28 @@ MEASURED_ROWS = (
     ("261393xskew8:4:g:0", 19, "="),
     ("262144x16:4:g:0", 10, "="),
 )
-MEASURED_KINDS = {"P": 46, "=": 85}
+MEASURED_KINDS = {"P": 51, "=": 43, "S": 5, "Q": 32}
 
 # The same rows on B200 (``sm_100a``, 148 SMs; 16 heads take the serial route
-# there, and no band: its 4-head rows of at most 4096 tokens take the
-# token-aware plan) and on VR200 (``sm_107a``, 212 SMs; the 4-head rows of at
-# most 4096 tokens and the 16-head pack of 12288 tokens keep the occupancy plan
-# there, bands of ``occupancy_bands_by_arch``), in the columns of
-# :data:`MEASURED_ROWS`.
+# there) and on VR200 (``sm_107a``, 212 SMs; the 16-head pack of 12288 tokens
+# keeps the occupancy plan there, a band of ``occupancy_bands_by_arch``), in the
+# columns of :data:`MEASURED_ROWS`.
 MEASURED_ROWS_B200 = (
     ("2048x1:4:g:0", 37, "P12"),
     ("2048x3:16:g:0", None, "="),
-    ("4096x16:4:g:0", 10, "="),
+    ("4096x16:4:g:0", 10, "S"),
     ("4096x1:4:g:0", 37, "P12"),
     ("4096x2:4:g:0", 37, "P12"),
     ("4096x2:8:g:0", 18, "P12"),
     ("4096x3:4:g:0", 37, "P12"),
     ("4096x4:16:g:0", None, "="),
-    ("4096x8:4:g:0", 19, "P12"),
-    ("4096x8:8:g:0", 10, "="),
-    ("4096xskew16:4:g:0", 10, "="),
+    ("4096x8:4:g:0", 19, "S"),
+    ("4096x8:8:g:0", 10, "S"),
+    ("4096xskew16:4:g:0", 10, "S"),
     ("4096xskew3:4:g:0", 37, "P12"),
-    ("4096xskew8:4:g:0", 19, "P12"),
+    ("4096xskew8:4:g:0", 19, "S"),
     ("8192x12:8:g:0", 7, "="),
-    ("8192x16:4:g:0", 10, "="),
+    ("8192x16:4:g:0", 10, "Q2"),
     ("8192x1:4:g:0", 37, "P22"),
     ("8192x2:16:g:0", None, "="),
     ("8192x2:4:g:0", 37, "P12"),
@@ -258,37 +295,37 @@ MEASURED_ROWS_B200 = (
     ("8192x8:4:g:0", 19, "P12"),
     ("8192x8:8:g:0", 10, "="),
     ("8192xskew12:8:g:0", 7, "="),
-    ("8192xskew16:4:g:0", 10, "="),
+    ("8192xskew16:4:g:0", 10, "Q2"),
     ("8192xskew3:4:g:0", 37, "P12"),
     ("8192xskew3:8:g:0", 18, "P12"),
     ("8192xskew8:4:g:0", 19, "P12"),
     ("8192xskew8:8:g:0", 10, "="),
-    ("12288x16:4:g:0", 10, "="),
+    ("12288x16:4:g:0", 10, "Q3"),
     ("12288x1:4:g:0", 37, "P33"),
     ("12288x2:4:g:0", 37, "P17"),
     ("12288x3:16:g:0", None, "="),
     ("12288x6:8:g:0", 13, "P12"),
     ("12288x8:4:g:0", 19, "P12"),
-    ("12288xskew16:4:g:0", 10, "="),
+    ("12288xskew16:4:g:0", 10, "Q3"),
     ("12288xskew2:4:g:0", 37, "P17"),
     ("12288xskew6:8:g:0", 13, "P12"),
     ("12288xskew8:4:g:0", 19, "P12"),
-    ("14336x16:4:g:0", 10, "="),
-    ("14336xskew16:4:g:0", 10, "="),
+    ("14336x16:4:g:0", 10, "Q3"),
+    ("14336xskew16:4:g:0", 10, "Q3"),
     ("16384x10:4:g:0", 15, "P12"),
     ("16384x12:4:g:0", 13, "P12"),
     ("16384x16:16:g:0", None, "="),
-    ("16384x16:4:g:0", 10, "="),
-    ("16384x16:4:g:1", 10, "="),
-    ("16384x16:4:raw:0", 10, "="),
-    ("16384x16:8:g:0", 5, "="),
+    ("16384x16:4:g:0", 10, "Q3"),
+    ("16384x16:4:g:1", 10, "Q3"),
+    ("16384x16:4:raw:0", 10, "Q3"),
+    ("16384x16:8:g:0", 5, "Q3"),
     ("16384x1:4:g:0", 37, "="),
-    ("16384x24:4:g:0", 7, "="),
+    ("16384x24:4:g:0", 7, "Q2"),
     ("16384x2:16:g:0", None, "="),
     ("16384x2:4:g:0", 37, "P22"),
     ("16384x2:8:g:0", 18, "="),
-    ("16384x32:4:g:0", 5, "="),
-    ("16384x32:8:g:0", 3, "="),
+    ("16384x32:4:g:0", 5, "Q2"),
+    ("16384x32:8:g:0", 3, "Q2"),
     ("16384x3:16:g:0", None, "="),
     ("16384x3:4:g:0", 37, "P15"),
     ("16384x3:4:g:1", 37, "P15"),
@@ -298,7 +335,7 @@ MEASURED_ROWS_B200 = (
     ("16384x4:16:g:0", None, "="),
     ("16384x4:4:g:0", 37, "P12"),
     ("16384x5:4:g:0", 30, "P12"),
-    ("16384x64:4:g:0", 3, "="),
+    ("16384x64:4:g:0", 3, "Q2"),
     ("16384x6:4:g:0", 25, "P12"),
     ("16384x7:4:g:0", 22, "P12"),
     ("16384x8:4:g:0", 19, "P12"),
@@ -306,43 +343,43 @@ MEASURED_ROWS_B200 = (
     ("16384x8:4:raw:0", 19, "P12"),
     ("16384xskew10:4:g:0", 15, "P12"),
     ("16384xskew12:4:g:0", 13, "P12"),
-    ("16384xskew16:4:g:0", 10, "="),
-    ("16384xskew16:4:g:1", 10, "="),
-    ("16384xskew16:8:g:0", 5, "="),
-    ("16384xskew24:4:g:0", 7, "="),
+    ("16384xskew16:4:g:0", 10, "Q3"),
+    ("16384xskew16:4:g:1", 10, "Q3"),
+    ("16384xskew16:8:g:0", 5, "Q3"),
+    ("16384xskew24:4:g:0", 7, "Q2"),
     ("16384xskew2:16:g:0", None, "="),
     ("16384xskew2:4:g:0", 37, "P22"),
     ("16384xskew2:8:g:0", 18, "="),
-    ("16384xskew32:4:g:0", 5, "="),
-    ("16384xskew32:8:g:0", 3, "="),
+    ("16384xskew32:4:g:0", 5, "Q2"),
+    ("16384xskew32:8:g:0", 3, "Q2"),
     ("16384xskew3:4:g:0", 37, "P15"),
     ("16384xskew3:8:g:0", 18, "P15"),
     ("16384xskew4:16:g:0", None, "="),
     ("16384xskew4:4:g:0", 37, "P12"),
     ("16384xskew5:4:g:0", 30, "P12"),
-    ("16384xskew64:4:g:0", 3, "="),
+    ("16384xskew64:4:g:0", 3, "Q2"),
     ("16384xskew6:4:g:0", 25, "P12"),
     ("16384xskew7:4:g:0", 22, "P12"),
     ("16384xskew8:4:g:0", 19, "P12"),
-    ("20480x16:4:g:0", 10, "="),
-    ("20480x32:4:g:0", 5, "="),
-    ("20480xskew16:4:g:0", 10, "="),
-    ("20480xskew32:4:g:0", 5, "="),
-    ("24576x16:4:g:0", 10, "="),
-    ("24576x24:4:g:0", 7, "="),
+    ("20480x16:4:g:0", 10, "Q4"),
+    ("20480x32:4:g:0", 5, "Q2"),
+    ("20480xskew16:4:g:0", 10, "Q4"),
+    ("20480xskew32:4:g:0", 5, "Q2"),
+    ("24576x16:4:g:0", 10, "Q5"),
+    ("24576x24:4:g:0", 7, "Q3"),
     ("24576x3:4:g:0", 37, "P22"),
     ("24576x8:4:g:0", 19, "P18"),
-    ("24576xskew16:4:g:0", 10, "="),
-    ("24576xskew24:4:g:0", 7, "="),
+    ("24576xskew16:4:g:0", 10, "Q5"),
+    ("24576xskew24:4:g:0", 7, "Q3"),
     ("24576xskew3:4:g:0", 37, "P22"),
     ("24576xskew8:4:g:0", 19, "P18"),
-    ("32768x16:4:g:0", 10, "="),
+    ("32768x16:4:g:0", 10, "Q6"),
     ("32768x2:4:g:0", 37, "="),
-    ("32768x32:4:g:0", 5, "="),
+    ("32768x32:4:g:0", 5, "Q3"),
     ("32768x3:4:g:0", 37, "P29"),
     ("32768x8:4:g:0", 19, "="),
     ("32768xskew2:4:g:0", 37, "="),
-    ("32768xskew32:4:g:0", 5, "="),
+    ("32768xskew32:4:g:0", 5, "Q3"),
     ("49152x16:4:g:0", 10, "="),
     ("49152x8:4:g:0", 19, "="),
     ("57344x16:4:g:0", 10, "="),
@@ -367,21 +404,21 @@ MEASURED_ROWS_B200 = (
     ("262144x16:4:g:0", 10, "="),
 )
 MEASURED_ROWS_VR200 = (
-    ("2048x1:4:g:0", 38, "="),
+    ("2048x1:4:g:0", 38, "P12"),
     ("2048x3:16:g:0", 13, "P12"),
-    ("4096x16:4:g:0", 14, "="),
-    ("4096x1:4:g:0", 38, "="),
-    ("4096x2:4:g:0", 53, "="),
+    ("4096x16:4:g:0", 14, "S"),
+    ("4096x1:4:g:0", 38, "P12"),
+    ("4096x2:4:g:0", 53, "P12"),
     ("4096x2:8:g:0", 26, "P12"),
-    ("4096x3:4:g:0", 53, "="),
+    ("4096x3:4:g:0", 53, "P12"),
     ("4096x4:16:g:0", 13, "P12"),
-    ("4096x8:4:g:0", 27, "="),
-    ("4096x8:8:g:0", 14, "P12"),
-    ("4096xskew16:4:g:0", 14, "="),
-    ("4096xskew3:4:g:0", 53, "="),
-    ("4096xskew8:4:g:0", 27, "="),
+    ("4096x8:4:g:0", 27, "S"),
+    ("4096x8:8:g:0", 14, "S"),
+    ("4096xskew16:4:g:0", 14, "S"),
+    ("4096xskew3:4:g:0", 53, "P12"),
+    ("4096xskew8:4:g:0", 27, "S"),
     ("8192x12:8:g:0", 9, "="),
-    ("8192x16:4:g:0", 14, "P12"),
+    ("8192x16:4:g:0", 14, "Q2"),
     ("8192x1:4:g:0", 38, "P22"),
     ("8192x2:16:g:0", 13, "P12"),
     ("8192x2:4:g:0", 53, "P12"),
@@ -391,37 +428,37 @@ MEASURED_ROWS_VR200 = (
     ("8192x8:4:g:0", 27, "P12"),
     ("8192x8:8:g:0", 14, "P12"),
     ("8192xskew12:8:g:0", 9, "="),
-    ("8192xskew16:4:g:0", 14, "P12"),
+    ("8192xskew16:4:g:0", 14, "Q2"),
     ("8192xskew3:4:g:0", 53, "P12"),
     ("8192xskew3:8:g:0", 26, "P12"),
     ("8192xskew8:4:g:0", 27, "P12"),
     ("8192xskew8:8:g:0", 14, "P12"),
-    ("12288x16:4:g:0", 14, "P12"),
+    ("12288x16:4:g:0", 14, "Q3"),
     ("12288x1:4:g:0", 38, "P33"),
     ("12288x2:4:g:0", 53, "P17"),
     ("12288x3:16:g:0", 13, "="),
     ("12288x6:8:g:0", 18, "P12"),
     ("12288x8:4:g:0", 27, "P12"),
-    ("12288xskew16:4:g:0", 14, "P12"),
+    ("12288xskew16:4:g:0", 14, "Q3"),
     ("12288xskew2:4:g:0", 53, "P17"),
     ("12288xskew6:8:g:0", 18, "P12"),
     ("12288xskew8:4:g:0", 27, "P12"),
-    ("14336x16:4:g:0", 14, "P12"),
-    ("14336xskew16:4:g:0", 14, "P12"),
+    ("14336x16:4:g:0", 14, "Q3"),
+    ("14336xskew16:4:g:0", 14, "Q3"),
     ("16384x10:4:g:0", 22, "P12"),
     ("16384x12:4:g:0", 18, "P12"),
     ("16384x16:16:g:0", 4, "="),
-    ("16384x16:4:g:0", 14, "P12"),
-    ("16384x16:4:g:1", 14, "P12"),
-    ("16384x16:4:raw:0", 14, "P12"),
-    ("16384x16:8:g:0", 7, "="),
+    ("16384x16:4:g:0", 14, "Q3"),
+    ("16384x16:4:g:1", 14, "Q3"),
+    ("16384x16:4:raw:0", 14, "Q3"),
+    ("16384x16:8:g:0", 7, "Q3"),
     ("16384x1:4:g:0", 38, "="),
-    ("16384x24:4:g:0", 9, "="),
+    ("16384x24:4:g:0", 9, "Q2"),
     ("16384x2:16:g:0", 13, "="),
     ("16384x2:4:g:0", 53, "P22"),
     ("16384x2:8:g:0", 26, "P22"),
-    ("16384x32:4:g:0", 7, "="),
-    ("16384x32:8:g:0", 4, "="),
+    ("16384x32:4:g:0", 7, "Q2"),
+    ("16384x32:8:g:0", 4, "Q2"),
     ("16384x3:16:g:0", 13, "="),
     ("16384x3:4:g:0", 53, "P15"),
     ("16384x3:4:g:1", 53, "P15"),
@@ -431,7 +468,7 @@ MEASURED_ROWS_VR200 = (
     ("16384x4:16:g:0", 13, "P12"),
     ("16384x4:4:g:0", 53, "P12"),
     ("16384x5:4:g:0", 43, "P12"),
-    ("16384x64:4:g:0", 4, "="),
+    ("16384x64:4:g:0", 4, "Q2"),
     ("16384x6:4:g:0", 36, "P12"),
     ("16384x7:4:g:0", 31, "P12"),
     ("16384x8:4:g:0", 27, "P12"),
@@ -439,43 +476,43 @@ MEASURED_ROWS_VR200 = (
     ("16384x8:4:raw:0", 27, "P12"),
     ("16384xskew10:4:g:0", 22, "P12"),
     ("16384xskew12:4:g:0", 18, "P12"),
-    ("16384xskew16:4:g:0", 14, "P12"),
-    ("16384xskew16:4:g:1", 14, "P12"),
-    ("16384xskew16:8:g:0", 7, "="),
-    ("16384xskew24:4:g:0", 9, "="),
+    ("16384xskew16:4:g:0", 14, "Q3"),
+    ("16384xskew16:4:g:1", 14, "Q3"),
+    ("16384xskew16:8:g:0", 7, "Q3"),
+    ("16384xskew24:4:g:0", 9, "Q2"),
     ("16384xskew2:16:g:0", 13, "="),
     ("16384xskew2:4:g:0", 53, "P22"),
     ("16384xskew2:8:g:0", 26, "P22"),
-    ("16384xskew32:4:g:0", 7, "="),
-    ("16384xskew32:8:g:0", 4, "="),
+    ("16384xskew32:4:g:0", 7, "Q2"),
+    ("16384xskew32:8:g:0", 4, "Q2"),
     ("16384xskew3:4:g:0", 53, "P15"),
     ("16384xskew3:8:g:0", 26, "P15"),
     ("16384xskew4:16:g:0", 13, "P12"),
     ("16384xskew4:4:g:0", 53, "P12"),
     ("16384xskew5:4:g:0", 43, "P12"),
-    ("16384xskew64:4:g:0", 4, "="),
+    ("16384xskew64:4:g:0", 4, "Q2"),
     ("16384xskew6:4:g:0", 36, "P12"),
     ("16384xskew7:4:g:0", 31, "P12"),
     ("16384xskew8:4:g:0", 27, "P12"),
-    ("20480x16:4:g:0", 14, "="),
-    ("20480x32:4:g:0", 7, "="),
-    ("20480xskew16:4:g:0", 14, "="),
-    ("20480xskew32:4:g:0", 7, "="),
-    ("24576x16:4:g:0", 14, "="),
-    ("24576x24:4:g:0", 9, "="),
+    ("20480x16:4:g:0", 14, "Q4"),
+    ("20480x32:4:g:0", 7, "Q2"),
+    ("20480xskew16:4:g:0", 14, "Q4"),
+    ("20480xskew32:4:g:0", 7, "Q2"),
+    ("24576x16:4:g:0", 14, "Q5"),
+    ("24576x24:4:g:0", 9, "Q3"),
     ("24576x3:4:g:0", 53, "P22"),
     ("24576x8:4:g:0", 27, "P18"),
-    ("24576xskew16:4:g:0", 14, "="),
-    ("24576xskew24:4:g:0", 9, "="),
+    ("24576xskew16:4:g:0", 14, "Q5"),
+    ("24576xskew24:4:g:0", 9, "Q3"),
     ("24576xskew3:4:g:0", 53, "P22"),
     ("24576xskew8:4:g:0", 27, "P18"),
-    ("32768x16:4:g:0", 14, "="),
+    ("32768x16:4:g:0", 14, "Q6"),
     ("32768x2:4:g:0", 53, "P43"),
-    ("32768x32:4:g:0", 7, "="),
+    ("32768x32:4:g:0", 7, "Q3"),
     ("32768x3:4:g:0", 53, "P29"),
     ("32768x8:4:g:0", 27, "P24"),
     ("32768xskew2:4:g:0", 53, "P43"),
-    ("32768xskew32:4:g:0", 7, "="),
+    ("32768xskew32:4:g:0", 7, "Q3"),
     ("49152x16:4:g:0", 14, "="),
     ("49152x8:4:g:0", 27, "="),
     ("57344x16:4:g:0", 14, "="),
@@ -503,8 +540,8 @@ MEASURED_ROWS_VR200 = (
 # count of each plan kind among them.
 MEASURED_BY_ENVELOPE = {
     (ARCH, SM): (MEASURED_ROWS, MEASURED_KINDS),
-    ("sm_100a", 148): (MEASURED_ROWS_B200, {"P": 53, "=": 78}),
-    ("sm_107a", 212): (MEASURED_ROWS_VR200, {"P": 71, "=": 60}),
+    ("sm_100a", 148): (MEASURED_ROWS_B200, {"P": 51, "=": 43, "S": 5, "Q": 32}),
+    ("sm_107a", 212): (MEASURED_ROWS_VR200, {"P": 64, "=": 30, "S": 5, "Q": 32}),
 }
 ENVELOPE_IDS = tuple(f"{arch}-{sm}" for arch, sm in MEASURED_BY_ENVELOPE)
 
@@ -551,8 +588,11 @@ def _check_records(jit, p, gate: str, l2n: str, num_tokens: int | None, tag) -> 
 
 def _expected_route(N: int, H: int, p_old: int | None, arm: str):
     """The token-aware route of a measured row from its plan columns."""
-    if p_old is None:
+    if p_old is None or arm == "S":
         return ("serial", 1, 0, 0)
+    if arm.startswith("Q"):
+        count = int(arm.removeprefix("Q"))
+        return ("seg", count, N * count, 1)
     count = p_old if arm == "=" else int(arm.removeprefix("P"))
     return ("seg", count, N * count, int(N * H <= 4))
 
@@ -573,14 +613,21 @@ def test_the_rule_constants() -> None:
             "save_min_tokens_per_seg": 384,
             "min_uniform_segments": 12,
             "max_segment_tokens": 1408,
-            "occupancy_bands_by_arch": {
-                "sm_103a": [{"heads": 4, "tokens_above": -1, "tokens_below": 4097}],
-                "sm_107a": [
-                    {"heads": 16, "tokens_above": 8192, "tokens_below": 16384},
-                    {"heads": 4, "tokens_above": -1, "tokens_below": 4097},
-                ],
-            },
+            "occupancy_bands_by_arch": {"sm_107a": [{"heads": 16, "tokens_above": 8192, "tokens_below": 16384}]},
         }
+        assert jit.SERIAL_SHORT == SERIAL_SHORT
+        assert jit.SERIAL_SHORT["sm_counts_by_arch"] == jit.TOKEN_SEGMENTS["sm_counts_by_arch"]
+        assert "SERIAL_SHORT" in jit.__all__
+        assert jit.PROP_SEG == {
+            "sm_counts_by_arch": jit.TOKEN_SEGMENTS["sm_counts_by_arch"],
+            "heads": [1, 2, 4, 8],
+            "min_docs": 16,
+            "max_docs": 256,
+            "min_segments": 2,
+            "save_min_tokens_per_seg": backend.SEG_SAVE_MIN_TOKENS_PER_SEG,
+            "max_carry_extra": 80,
+        }
+        assert "PROP_SEG" in jit.__all__
         assert set(MEASURED_BY_ENVELOPE) == {
             (arch, sm)
             for arch, sms in jit.TOKEN_SEGMENTS["sm_counts_by_arch"].items()
@@ -696,11 +743,10 @@ def test_the_bounds_of_each_branch() -> None:
     whose occupancy plan saves the segment states keeps that plan; a short pack
     takes the uniform table of ``P_u = max(P_ns, 12, ceil(S / 1408))`` segments
     per document below ``P_old`` (proportional only at most four chains, as the
-    occupancy plan's table), else the occupancy plan; the packs of a band keep
-    the occupancy plan (on GB300 the 4-head packs of at most 4096 tokens); the
-    occupancy plan outside the envelope (other architectures, SM counts and head
-    counts, the serial route, no token count); the rule and its bands on the
-    B200 and VR200 entries of the envelope."""
+    occupancy plan's table), else the occupancy plan; the occupancy plan outside
+    the envelope (other architectures, SM counts and head counts, the serial
+    route, no token count); the rule on the B200 and VR200 entries of the
+    envelope."""
     cases = (
         # (S, N, H, (route, segments, num_segments, proportional))
         # packs whose occupancy plan saves the states: the occupancy plan
@@ -726,24 +772,20 @@ def test_the_bounds_of_each_branch() -> None:
         (16897, 8, 4, ("seg", 13, 104, 0)),
         (25344, 8, 4, ("seg", 18, 144, 0)),
         (25345, 8, 4, ("seg", 19, 152, 0)),  # 19 = P_old
-        # GB300's band: 4 heads and at most 4096 tokens keep the occupancy plan
-        # (proportional at four chains); above it and at 8 heads the rule decides
-        (0, 3, 4, ("seg", 38, 114, 0)),  # an empty pack
-        (1, 1, 4, ("seg", 38, 38, 1)),
-        (64, 3, 4, ("seg", 38, 114, 0)),
-        (4096, 1, 4, ("seg", 38, 38, 1)),
-        (4096, 2, 4, ("seg", 38, 76, 0)),  # case E of the raw-gate accuracy test
-        (4096, 12, 4, ("seg", 13, 156, 0)),  # P_old 13, the band's last N
-        (4097, 1, 4, ("seg", 12, 12, 1)),  # four chains: the proportional table
-        (4097, 2, 4, ("seg", 12, 24, 0)),
-        (4096, 2, 8, ("seg", 12, 24, 0)),  # P_old 19
+        # four chains: the proportional table, as the occupancy plan's
+        (1, 1, 4, ("seg", 12, 12, 1)),
+        (4096, 1, 4, ("seg", 12, 12, 1)),
+        (64, 3, 4, ("seg", 12, 36, 0)),
+        (0, 3, 4, ("seg", 12, 36, 0)),  # an empty pack is a short pack
+        (4096, 2, 4, ("seg", 12, 24, 0)),  # P_old 38; the pack of raw-gate case E
+        (4097, 12, 4, ("seg", 12, 144, 0)),  # P_old 13 (4096 tokens: the serial band)
         (16384, 3, 4, ("seg", 15, 45, 0)),
         # P_u at or above P_old: the occupancy plan (no proportional count)
         (16384, 13, 4, ("seg", 12, 156, 0)),
         (4096, 4, 16, ("seg", 9, 36, 0)),
         (2048, 3, 16, ("seg", 9, 27, 0)),
-        (16384, 16, 4, ("seg", 10, 160, 0)),
-        (4096, 16, 4, ("seg", 10, 160, 0)),
+        (16384, 16, 4, ("seg", 3, 48, 1)),
+        (4097, 16, 4, ("seg", 2, 32, 1)),  # (4096 tokens: the serial band)
         (8192, 1, 16, ("seg", 9, 9, 0)),
     )
     for name in PACKAGES:
@@ -773,27 +815,23 @@ def test_the_bounds_of_each_branch() -> None:
         for arch, sm, S, N, H, want in (
             ("sm_100a", 148, 16384, 3, 4, ("seg", 15, 45, 0)),  # P_old 37
             ("sm_100a", 148, 4096, 1, 4, ("seg", 12, 12, 1)),  # P_old 37
-            # no band on B200: 4 heads and at most 4096 tokens take the rule
+            # short 4-head packs: the floor of 12 segments per document
             ("sm_100a", 148, 0, 3, 4, ("seg", 12, 36, 0)),  # P_old 37
             ("sm_100a", 148, 1, 1, 4, ("seg", 12, 12, 1)),
             ("sm_100a", 148, 64, 3, 4, ("seg", 12, 36, 0)),
             ("sm_100a", 148, 4096, 2, 4, ("seg", 12, 24, 0)),  # P_old 37
-            ("sm_100a", 148, 16384, 16, 4, ("seg", 10, 160, 0)),  # P_u 12 >= 10
+            ("sm_100a", 148, 16384, 16, 4, ("seg", 3, 48, 1)),
             ("sm_100a", 148, 16384, 3, 16, ("serial", 1, 0, 0)),
             ("sm_107a", 212, 16384, 3, 4, ("seg", 15, 45, 0)),  # P_old 53
-            ("sm_107a", 212, 16384, 16, 4, ("seg", 12, 192, 0)),  # P_old 14
+            ("sm_107a", 212, 16384, 16, 4, ("seg", 3, 48, 1)),
             ("sm_107a", 212, 65536, 4, 4, ("seg", 47, 188, 0)),  # P_old 53
-            # VR200's 4-head band: at most 4096 tokens keep the occupancy plan;
-            # above it and at 8 heads the rule decides
-            ("sm_107a", 212, 0, 3, 4, ("seg", 53, 159, 0)),
-            ("sm_107a", 212, 4096, 1, 4, ("seg", 38, 38, 1)),
-            ("sm_107a", 212, 4096, 2, 4, ("seg", 53, 106, 0)),  # case E
-            ("sm_107a", 212, 4096, 17, 4, ("seg", 13, 221, 0)),  # the last N
-            ("sm_107a", 212, 4097, 2, 4, ("seg", 12, 24, 0)),  # P_old 53
-            ("sm_107a", 212, 4096, 2, 8, ("seg", 12, 24, 0)),  # P_old 26
-            # VR200's 16-head band: 16 heads and 8192 < S < 16384 keep the
-            # occupancy plan (P_old 13); at its bounds and at 8 heads the rule
-            # decides
+            # short 4-head packs: the floor of 12 segments per document
+            ("sm_107a", 212, 0, 3, 4, ("seg", 12, 36, 0)),  # P_old 53
+            ("sm_107a", 212, 4096, 1, 4, ("seg", 12, 12, 1)),  # P_old 38
+            ("sm_107a", 212, 4096, 2, 4, ("seg", 12, 24, 0)),  # P_old 53
+            ("sm_107a", 212, 4097, 17, 4, ("seg", 2, 34, 1)),
+            # VR200's band: 16 heads and 8192 < S < 16384 keep the occupancy
+            # plan (P_old 13); at its bounds and at 8 heads the rule decides
             ("sm_107a", 212, 8192, 3, 16, ("seg", 12, 36, 0)),
             ("sm_107a", 212, 8193, 3, 16, ("seg", 13, 39, 0)),
             ("sm_107a", 212, 12288, 3, 16, ("seg", 13, 39, 0)),
@@ -832,25 +870,35 @@ def test_the_bounds_of_each_branch() -> None:
 def test_the_rule_never_grows_the_plan() -> None:
     """Over a grid of scalars (every architecture and none, six SM counts, ten
     head counts, document counts up to 300, packs at and around the size rule's
-    and the segment bound's thresholds): the token-aware route and block table
+    and the segment bound's thresholds and the serial band's token bounds):
+    outside the short-pack serial band the token-aware route and block table
     form are the occupancy rule's, its segment count is at most the occupancy
     count, the light set saves the segment states exactly where the occupancy
     plan's does, and outside the envelope and in a band of
-    ``occupancy_bands_by_arch`` the occupancy plan itself; the two packages
-    agree everywhere."""
+    ``occupancy_bands_by_arch`` the occupancy plan itself; inside the serial
+    band (on its envelope, one of its bands' head counts, token bound, chain
+    and document counts) a segmented problem takes the serial route, whose
+    light set saves no segment state, as the occupancy plan's does not either;
+    the two packages agree everywhere."""
     det, nondet = JIT[PACKAGES[0]], JIT[PACKAGES[1]]
     rule = BACKEND[PACKAGES[0]].seg_states_saved
     per_seg = det.TOKEN_SEGMENTS["save_min_tokens_per_seg"]
-    changed = banded = 0
+    changed = banded = serial = prop_changed = 0
     envelope = det.TOKEN_SEGMENTS["sm_counts_by_arch"]
     bands = det.TOKEN_SEGMENTS["occupancy_bands_by_arch"]
+    short = det.SERIAL_SHORT
+    prop = det.PROP_SEG
+    tops = {int(b["max_tokens"]) for b in short["bands"]}
     sm_counts = (132, 148, 152, 160, 212, 216)
     for arch, sm in itertools.product((*det.ARCHES, None), sm_counts):
         served = arch is not None and sm in envelope.get(arch, ())
+        short_served = arch is not None and sm in short["sm_counts_by_arch"].get(arch, ())
+        prop_served = arch is not None and sm in prop["sm_counts_by_arch"].get(arch, ())
         for H in (1, 2, 3, 4, 5, 8, 12, 16, 32, 64):
-            for N in (*range(1, 18), 31, 64, 100, 257, 300):
+            for N in (*range(1, 18), 24, 31, 32, 33, 48, 64, 100, 257, 300):
                 occupancy = det.segment_route(N, H, sm, arch)
                 packs = {0, 1, 63, 1000, 4096, 16384, 65536, 262144}
+                packs |= {t + d for t in tops for d in (-1, 0, 1)}
                 if occupancy[0] == "seg":
                     for k in (1, 2, 3, occupancy[1] - 1, occupancy[1]):
                         packs |= {per_seg * N * k + d for d in (-1, 0, 1)}
@@ -860,22 +908,47 @@ def test_the_rule_never_grows_the_plan() -> None:
                     route = det.segment_route(N, H, sm, arch, num_tokens=S)
                     key = (arch, sm, H, N, S)
                     assert nondet.segment_route(N, H, sm, arch, num_tokens=S) == route
+                    in_band = short_served and any(
+                        H in b["heads"] and S <= b["max_tokens"] and N * H >= b["min_chains"] and N >= b["min_docs"]
+                        for b in short["bands"]
+                    )
+                    if in_band:
+                        assert occupancy[0] == "seg", key
+                        assert route == ("serial", 1, 0, 0), key
+                        assert not rule(S, occupancy[2]), key
+                        serial += 1
+                        continue
                     assert route[0] == occupancy[0], key
-                    assert route[3] == occupancy[3], key
                     assert route[2] <= occupancy[2], key
                     assert route[0] == "serial" or route[2] == N * route[1], key
                     assert rule(S, route[2]) == rule(S, occupancy[2]), key
-                    if route != occupancy:
-                        assert served and H in det.TOKEN_SEGMENTS["heads"], key
-                        assert route[1] >= det.TOKEN_SEGMENTS["min_uniform_segments"]
-                        changed += 1
-                    if served and any(
+                    is_occ_band = served and any(
                         H == b["heads"] and b["tokens_above"] < S < b["tokens_below"]
                         for b in bands.get(arch, ())
-                    ):
+                    )
+                    p_prop = max(int(prop["min_segments"]), S // (per_seg * N) + 1)
+                    in_prop = (
+                        occupancy[0] == "seg"
+                        and prop_served
+                        and not is_occ_band
+                        and H in prop["heads"]
+                        and int(prop["min_docs"]) <= N <= int(prop["max_docs"])
+                        and p_prop < occupancy[1]
+                        and N * (p_prop - 1) <= int(prop["max_carry_extra"])
+                    )
+                    if in_prop:
+                        assert route == ("seg", p_prop, N * p_prop, 1), key
+                        prop_changed += 1
+                    else:
+                        assert route[3] == occupancy[3], key
+                        if route != occupancy:
+                            assert served and H in det.TOKEN_SEGMENTS["heads"], key
+                            assert route[1] >= det.TOKEN_SEGMENTS["min_uniform_segments"]
+                            changed += 1
+                    if is_occ_band:
                         assert route == occupancy, key
                         banded += occupancy[0] == "seg"
-    assert changed > 0 and banded > 0
+    assert changed > 0 and banded > 0 and serial > 0 and prop_changed > 0
 
 
 def _saved_state_bytes(backend, S: int, H: int, p, save_mode: str) -> int:
@@ -1075,22 +1148,29 @@ def test_the_context_parallel_local_plans_keep_the_occupancy_rule(
     name, monkeypatch
 ) -> None:
     """The context-parallel package plans each rank's local problem with the
-    occupancy rule (``LOCAL_SEGMENT_RULE``) where the token-aware rule may
-    decide (its SM and head counts), and passes no rule elsewhere, where both
-    rules give the same plan.  The keyword follows the SM counts of the
-    envelope (148, 152 and 212).  On a CUDA device of GB300's architecture
-    faked on the host: the workspace's local plan, and the plan, arena and
-    table calls of the byte query, at 152 SMs with 4 heads (the keyword), at
-    160 SMs and at 64 heads (none)."""
+    occupancy rule (``LOCAL_SEGMENT_RULE``) where the token-aware rule or its
+    short-pack serial band may decide (their SM and head counts: 1, 2, 4, 8
+    and 16 heads), and passes no rule elsewhere, where both rules give the same
+    plan.  The keyword follows the SM counts of the envelope (148, 152 and
+    212).  So a local problem never takes the serial band's route: a 4-head
+    local pack of 4096 tokens in 16 documents keeps its segmented occupancy
+    plan.  On a CUDA device of GB300's architecture faked on the host: the
+    workspace's local plan, and the plan, arena and table calls of the byte
+    query, at 152 SMs with 4 heads (the keyword), at 160 SMs and at 64 heads
+    (none)."""
     kcp_plan, backend, jit = KCP_PLAN[name], BACKEND[name], JIT[name]
     kcp = cake_package(KCP_PACKAGE[name], "cake_kcp")
     assert kcp_plan.LOCAL_SEGMENT_RULE == "occupancy"
     assert kcp_plan.LOCAL_SEGMENT_RULE in backend.SEGMENT_RULES
     rule = {"segment_rule": "occupancy"}
-    for sm, H in itertools.product((148, SM, 212), (4, 8, 16)):
+    for sm, H in itertools.product((148, SM, 212), (1, 2, 4, 8, 16)):
         assert kcp_plan.local_segment_rule_kwargs(sm, H) == rule, (sm, H)
-    for sm, H in ((160, 4), (216, 8), (SM, 2), (SM, 12), (SM, 64)):
+    for sm, H in ((160, 4), (216, 8), (160, 1), (216, 2), (SM, 3), (SM, 12), (SM, 64)):
         assert kcp_plan.local_segment_rule_kwargs(sm, H) == {}, (sm, H)
+    for (arch, sm), H in itertools.product(MEASURED_BY_ENVELOPE, (1, 2, 4, 8)):
+        local = backend.plan(4096, 16, H, sm, arch, **kcp_plan.local_segment_rule_kwargs(sm, H))
+        assert local.recur == "seg", (arch, sm, H)
+        assert backend.plan(4096, 16, H, sm, arch).recur == "serial", (arch, sm, H)
     S, N = sum(DOCS3_LENGTHS), len(DOCS3_LENGTHS)
     tokens = backend.plan(S, N, DOCS3_HEADS, SM, ARCH)
     local = backend.plan(S, N, DOCS3_HEADS, SM, ARCH, segment_rule="occupancy")
@@ -1133,3 +1213,152 @@ def test_the_context_parallel_local_plans_keep_the_occupancy_rule(
         assert workspace_bytes(_context_on_cuda(name, sm), H=H) > 0
         want = kw.get("segment_rule", "not passed")
         assert seen == [(call, want) for call in LOCAL_BYTE_QUERY_CALLS], (sm, H)
+
+
+@pytest.mark.parametrize(("arch", "sm"), tuple(MEASURED_BY_ENVELOPE), ids=ENVELOPE_IDS)
+@pytest.mark.parametrize("name", PACKAGES, ids=PACKAGE_IDS)
+def test_the_short_pack_serial_band(name, arch, sm) -> None:
+    """The short-pack serial band on an entry of its envelope (``arch`` with
+    ``sm`` SMs): the packs at the bands' corners and the measured worst packs
+    (:data:`SERIAL_SHORT_WORST`) take the serial route in ``segment_route`` /
+    ``segment_plan`` / ``segment_args`` and in the backend's plan of every gate
+    and l2n mode, with every record selected at that route
+    (:func:`_check_records`), while the occupancy rule's plans of the same packs
+    stay segmented and save no segment state; the packs one document, head or
+    token outside keep the occupancy rule's route.  A band pack needs at most
+    the occupancy plan's bytes (the saved set in both modes, the tables, the
+    arenas and the totals of the memory report), and the document groups of the
+    batched arena option keep its serial plan and records."""
+    jit, backend, Arena = JIT[name], BACKEND[name], ARENA[name]
+    serial = ("serial", 1, 0, 0)
+    corners = ((4096, 16, 1), (4096, 8, 2), (4096, 8, 4), (4096, 4, 8), (64, 16, 2), (4096, 300, 4), (2048, 64, 8))
+    corners += ((8192, 32, 4), (8192, 32, 8), (4097, 32, 4), (8192, 300, 8))
+    outside = ((4096, 15, 1), (4096, 7, 2), (4096, 7, 4), (4096, 3, 8), (4097, 8, 4), (4097, 16, 1), (4096, 16, 3))
+    outside += ((8192, 31, 4), (8193, 32, 4), (8192, 31, 8), (8192, 64, 2), (4097, 31, 4))
+    q = {"sm_count": sm, "arch": arch}
+    occ = {**q, "segment_rule": "occupancy"}
+    totals = (
+        "saved",
+        "arena_fwd",
+        "arena_bwd",
+        "fwd_total_fwd_arena",
+        "fwd_total_bwd_arena",
+        "bwd_total",
+        "replay_total",
+    )
+    assert jit.segment_route(16, 1, sm, arch, num_tokens=0) == serial  # an empty pack is a short pack
+    for S, N, H in (*corners, *SERIAL_SHORT_WORST):
+        key = (S, N, H)
+        assert jit.segment_route(N, H, sm, arch, num_tokens=S) == serial, key
+        assert jit.segment_plan(N, H, sm, arch, num_tokens=S) == serial[:3], key
+        assert jit.segment_args(N, H, sm, arch, num_tokens=S) == (0, 1), key
+        assert jit.segment_route(N, H, sm, arch)[0] == "seg", key
+        for gate, l2n in itertools.product(("g", "raw"), ("off", "fused")):
+            p = backend.plan(S, N, H, sm, arch, gate=gate, l2n=l2n)
+            assert (p.recur, p.P, p.NSEG, p.proportional) == serial, (key, gate, l2n)
+            assert "light_states" not in p.records, (key, gate, l2n)
+            _check_records(jit, p, gate, l2n, S, (key, gate, l2n))
+            po = backend.plan(S, N, H, sm, arch, gate=gate, l2n=l2n, segment_rule="occupancy")
+            assert po.recur == "seg" and not po.seg_save, (key, gate, l2n)
+        tables = backend.tables_bytes(S, N, H, **q)
+        assert tables <= backend.tables_bytes(S, N, H, **occ), key
+        for save_mode in backend.SAVE_MODES:
+            mine = backend.saved_bytes(S, H, N, save_mode=save_mode, **q)
+            assert mine <= backend.saved_bytes(S, H, N, save_mode=save_mode, **occ), (key, save_mode)
+            for backward in (False, True):
+                kw = {"backward": backward, "save_mode": save_mode}
+                mine = backend.workspace_bytes(S, N, H, **kw, **q)
+                assert mine <= backend.workspace_bytes(S, N, H, **kw, **occ), (key, kw)
+            mine = backend.memory_report(S, N, H, save_mode, **q)
+            theirs = backend.memory_report(S, N, H, save_mode, **occ)
+            assert mine["num_segments"] == 0 < theirs["num_segments"], (key, save_mode)
+            assert not mine["seg_states_saved"] and not theirs["seg_states_saved"], (key, save_mode)
+            for total in totals:
+                assert mine[total] <= theirs[total], (key, save_mode, total)
+    for S, N, H in outside:
+        route = jit.segment_route(N, H, sm, arch, num_tokens=S)
+        assert route[0] == jit.segment_route(N, H, sm, arch)[0] == "seg", (S, N, H)
+        assert backend.plan(S, N, H, sm, arch).recur == "seg", (S, N, H)
+    # the batched arena option: every document group runs the whole pack's serial plan and records, though a group
+    # planned on its own tokens (four documents at 4 heads: 16 chains) would take the segmented route
+    lengths, H = (256,) * 16, 4
+    S, N = sum(lengths), len(lengths)
+    p = backend.plan(S, N, H, sm, arch)
+    assert p.recur == "serial"
+    option = Arena(batch_tokens=1024)
+    p.check_arena(option)
+    groups = p.batches(option, lengths)
+    assert len(groups) >= 2 and sum(b.N for b in groups) == N
+    for b in groups:
+        g = p.batch_plan(b)
+        assert (g.recur, g.NSEG) == ("serial", 0) and g.records is p.records, b
+        assert backend.plan(b.S, b.N, H, sm, arch).recur == "seg", b
+
+
+@pytest.mark.parametrize(("arch", "sm"), tuple(MEASURED_BY_ENVELOPE), ids=ENVELOPE_IDS)
+@pytest.mark.parametrize("name", PACKAGES, ids=PACKAGE_IDS)
+def test_the_prop_seg_rule_and_batched_packing(name, arch, sm) -> None:
+    """The proportional multi-document segmented rule (``cake_jit.PROP_SEG``) on each entry of its envelope: corners,
+    memory monotonicity, host proportional segment counts / group seg_table invariants, and batched arena admission
+    (while few-chain proportional rows ``N * H <= 4`` keep refusing batching)."""
+    jit, backend = JIT[name], BACKEND[name]
+    Arena = ARENA[name]
+    q = {"sm_count": sm, "arch": arch}
+    occ = {**q, "segment_rule": "occupancy"}
+    prop_cases = (
+        (8192, 16, 4, 2),
+        (8192, 31, 4, 2),
+        (8192, 32, 2, 2),
+        (8192, 16, 1, 2),
+        (8192, 16, 8, 2),
+        (16384, 16, 4, 3),
+        (16384, 32, 4, 2),
+        (16384, 64, 4, 2),
+        (32768, 16, 4, 6),
+        (32768, 32, 4, 3),
+        (32768, 64, 4, 2),
+    )
+    for S, N, H, want_p in prop_cases:
+        key = (arch, sm, S, N, H)
+        route = jit.segment_route(N, H, sm, arch, num_tokens=S)
+        assert route == ("seg", want_p, N * want_p, 1), key
+        assert jit.segment_args(N, H, sm, arch, num_tokens=S) == (1, -N), key
+        for gate, l2n in itertools.product(("g", "raw"), ("off", "fused")):
+            p = backend.plan(S, N, H, sm, arch, gate=gate, l2n=l2n)
+            assert (p.recur, p.P, p.NSEG, p.proportional, p.seg_arg) == ("seg", want_p, N * want_p, 1, -N), key
+            assert not p.seg_save, key
+            _check_records(jit, p, gate, l2n, S, (key, gate, l2n))
+        for save_mode in backend.SAVE_MODES:
+            s_q = backend.saved_bytes(S, H, N, save_mode=save_mode, **q)
+            assert s_q <= backend.saved_bytes(S, H, N, save_mode=save_mode, **occ), key
+            for backward in (False, True):
+                kw = {"backward": backward, "save_mode": save_mode}
+                assert backend.workspace_bytes(S, N, H, **kw, **q) < backend.workspace_bytes(S, N, H, **kw, **occ), key
+    # outside PROP_SEG: N < 16, N > 256, H = 3 / 16, or p_prop >= p_old (16384x128:4 has P_old == 2)
+    for S, N, H in ((8192, 15, 4), (8192, 257, 4), (8192, 16, 3), (16384, 16, 16), (16384, 128, 4)):
+        assert jit.segment_route(N, H, sm, arch, num_tokens=S)[3] == 0, (arch, sm, S, N, H)
+    # host proportional counts, group seg_table and batched admission on PROP_SEG rows (few-chain rows still refuse)
+    for lengths, H, bt in (
+        ((512,) * 16, 4, 4096),
+        ((8177,) + (1,) * 15, 4, 8177),
+        ((16353,) + (1,) * 31, 4, 16353),
+    ):
+        S, N = sum(lengths), len(lengths)
+        p = backend.plan(S, N, H, sm, arch)
+        assert p.proportional == 1
+        k_by_doc = backend._prop_seg_counts(lengths, p.NSEG)
+        assert len(k_by_doc) == N and sum(k_by_doc) == p.NSEG and min(k_by_doc) >= 1
+        option = Arena(batch_tokens=bt, lean=True, tail_passes=2)
+        p.check_arena(option)
+        nbytes = p.arena_bytes(arena=option, doc_lengths=lengths)
+        packing = backend._host_packing(p, option, lengths, nbytes=nbytes, save_mode="light")
+        assert sum(packing.group_nsegs) == p.NSEG
+        for i, b in enumerate(packing.batches):
+            g_nseg = packing.group_nseg(i)
+            pb = p.batch_plan(b, nseg=g_nseg)
+            assert pb.proportional == 1 and pb.seg_arg == -b.N and pb.NSEG == g_nseg
+            assert packing.seg_table_at[i][1] == g_nseg + 2 * b.N + 1
+    few = backend.plan(4096, 1, 4, sm, arch)
+    assert few.proportional == 1
+    with pytest.raises(ValueError, match="proportional"):
+        few.check_arena(Arena(batch_tokens=2048))

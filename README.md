@@ -18,15 +18,15 @@ All modules live under `cake_pplx.`. `{det,nondet}` means that both a determinis
 | engram_gate | `cake-pplx-engram-gate` | `cake_engram_gate_{det,nondet}_train` | Four-stream Engram context gate, width 5120 | [API](docs/API.md#engram_gate) |
 | attn_res | `cake-pplx-attn-res` | `cake_attn_res_{det,nondet}_train` | Attention residuals: softmax-weighted sum of 1 to 9 BF16 values, width 7168 | [API](docs/API.md#attn_res) |
 | gqa | `cake-pplx-gqa` | `cake_gqa_{det,nondet}_train` | Packed-varlen causal GQA attention, head dim 256 | [API](docs/API.md#gqa) |
-| fmha | `cake-pplx-fmha` | `cake_fmha_nondet_train` | Dense multi-head attention, head dim 64/128 (backward only) | [API](docs/API.md#fmha) |
+| fmha | `cake-pplx-fmha` | `cake_fmha_{det,nondet}_train`, `cake_fmha_{det,nondet}_train_kcp` | Dense multi-head attention, head dim 64/128 (backward only; the KCP modules take the caller's forward) | [API](docs/API.md#fmha) |
 | gated_kv_compression | `cake-pplx-gated-kv-compression` | `cake_gated_kv_compression_det_train` | Ratio-2 gated KV compression: per-document token-pair softmax pooling, width 512 | [API](docs/API.md#gated_kv_compression) |
 | dsa_indexer | `cake-pplx-dsa-indexer` | `cake_dsa_indexer_{det,nondet}_train` | DSA indexer scores + exact top-k (forward only) | [API](docs/API.md#dsa_indexer) |
-| dsa_sparse_attention | `cake-pplx-dsa-sparse-attention` | `cake_dsa_sparse_attention_{det,nondet}_train` | Top-k sparse MLA attention: rope forms 64, 96 or 128 heads (96/128 run a single-pass forward and a head-window backward, det and nondet, on sm_100a/sm_103a/sm_107a), NoPE form 64 heads | [API](docs/API.md#dsa_sparse_attention) |
+| dsa_sparse_attention | `cake-pplx-dsa-sparse-attention` | `cake_dsa_sparse_attention_{det,nondet}_train[_kcp]` | Top-k sparse MLA attention: rope forms 64, 96 or 128 heads (96/128 run a single-pass forward and a head-window backward, det and nondet, on sm_100a/sm_103a/sm_107a), NoPE form 64 heads; KCP rope form over a gathered sequence | [API](docs/API.md#dsa_sparse_attention) |
 | dense_gemm | `cake-pplx-dense-gemm` | `cake_dense_gemm_{det,nondet}_train` | BF16 projection GEMM, FP32 router GEMM | [API](docs/API.md#dense_gemm) |
 | moe_grouped_gemm | `cake-pplx-moe-grouped-gemm` | `cake_moe_grouped_gemm_{det,nondet}_train` | Ragged BF16 MoE grouped GEMM | [API](docs/API.md#moe_grouped_gemm) |
 | gated_act_mxfp8 | `cake-pplx-gated-act-mxfp8` | `cake_gated_act_mxfp8_det_train` | Fused SwiGLU + MXFP8 quantization | [API](docs/API.md#gated_act_mxfp8) |
 | clamped_swiglu | `cake-pplx-clamped-swiglu` | `cake_clamped_swiglu_det_train` | Routed-expert clamped SwiGLU, FP32 route weight before the one BF16 rounding (I = 2304) | [API](docs/API.md#clamped_swiglu) |
-| situ_glu | `cake-pplx-situ-glu` | `cake_situ_glu_det_train` | SiTU-GLU of an MLP, FP32 math and one BF16 rounding (I a multiple of 256: 3072, 6144, 33,792), with a fused checkpoint backward | [API](docs/API.md#situ_glu) |
+| situ_glu | `cake-pplx-situ-glu` | `cake_situ_glu_det_train`, `cake_situ_glu_mlp_det_train` | SiTU-GLU of an MLP (I a multiple of 256: 3072, 6144, 33,792), fused checkpoint backward, and fused down-projection dgrad + SiTU-GLU backward | [API](docs/API.md#situ_glu) |
 | engram_lookup | `cake-pplx-engram-lookup` | `cake_engram_lookup_det_train` | Engram row lookup: FP8 E4M3 rows with E8M0 scales to BF16 (forward only) | [API](docs/API.md#engram_lookup) |
 | mok | `cake-pplx-mok` | `cake_mok_det_train` | Expert-parallel MoE layer training (BF16 or MXFP8 routed experts) | [API](docs/API.md#mok) |
 | lm_head | `cake-pplx-lm-head` | `cake_lm_head_{det,nondet}_train` | Chunked LM-head loss, log-probs and support KL | [API](docs/API.md#lm_head) |
@@ -115,7 +115,9 @@ The KCP (context-parallel) route of causal_conv1d uses the KCP context object th
 |---|---|
 | Validated | NVIDIA GB300 (`sm_103a`), driver 580.159.03, CUDA 13.4.92, torch 2.14.1+cu130, apache-tvm-ffi 0.1.15 |
 | Supported by the code, not yet validated here | `sm_100a`, `sm_107a` |
-| fmha, causal_conv1d, mhc, mhc_head, mok, rmsnorm | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
+| fmha (single-rank modules), causal_conv1d, mhc, mhc_head, mok, rmsnorm | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
+| fmha nondet KCP module (`cake_fmha_nondet_train_kcp`) | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) at 2 and 4 ranks on one node, both splits (`split="heads"` new in 0.3.6) (64 ranks emulated on 4 GPUs in the benchmark); runs above 4 ranks not validated yet |
+| fmha det KCP module (`cake_fmha_det_train_kcp`) | Validated on NVIDIA GB200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) at 2 and 4 ranks on one node, both splits (`split="heads"` new in 0.3.6); runs above 4 ranks not validated yet |
 | engram_lookup | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
 | act_qdq | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |
 | clamped_swiglu | Validated on NVIDIA B200 (`sm_100a`), GB300 (`sm_103a`) and VR200 (`sm_107a`) |

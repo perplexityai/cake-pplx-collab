@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -357,7 +357,7 @@ kernel_cake_dense_projection_det_gemm_02803e1d2393113c0f6c(const __grid_constant
             mbarrier_wait(mma_epi_full_addr, 0);
             asm volatile("tcgen05.fence::after_thread_sync;");
             unsigned int tmem_addr = taddr + (unsigned int)(epi_warp * 32 << 16);
-            float _tmem_load_0[32];
+            alignas(8) float _tmem_load_0[32];
             asm volatile(
                 "tcgen05.ld.sync.aligned.16x32bx2.x32.b32"
                 " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32], 32;"
@@ -563,7 +563,7 @@ kernel_cake_dense_projection_det_gemm_02803e1d2393113c0f6c(const __grid_constant
             int m_row = blockIdx.y * 64 + t_row;
             int n_col = blockIdx.x * 64 + c % 8 * 8;
             if (m_row < M && n_col < N) {
-                unsigned int words[4];
+                alignas(8) unsigned int words[4];
                 asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&words[0])), "=r"(*reinterpret_cast<uint32_t*>(&words[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&words[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&words[(0) + 3]))
                     : "r"(staging_addr + (unsigned int)(c * 16)));
@@ -574,7 +574,7 @@ kernel_cake_dense_projection_det_gemm_02803e1d2393113c0f6c(const __grid_constant
             int m_row_0 = blockIdx.y * 64 + t_row_0;
             int n_col_0 = blockIdx.x * 64 + c_0 % 8 * 8;
             if (m_row_0 < M && n_col_0 < N) {
-                unsigned int words_1[4];
+                alignas(8) unsigned int words_1[4];
                 asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&words_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&words_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&words_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&words_1[(0) + 3]))
                     : "r"(staging_addr + (unsigned int)(c_0 * 16)));
@@ -585,7 +585,7 @@ kernel_cake_dense_projection_det_gemm_02803e1d2393113c0f6c(const __grid_constant
             int m_row_1 = blockIdx.y * 64 + t_row_1;
             int n_col_1 = blockIdx.x * 64 + c_1 % 8 * 8;
             if (m_row_1 < M && n_col_1 < N) {
-                unsigned int words_2[4];
+                alignas(8) unsigned int words_2[4];
                 asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&words_2[0])), "=r"(*reinterpret_cast<uint32_t*>(&words_2[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&words_2[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&words_2[(0) + 3]))
                     : "r"(staging_addr + (unsigned int)(c_1 * 16)));
@@ -596,7 +596,7 @@ kernel_cake_dense_projection_det_gemm_02803e1d2393113c0f6c(const __grid_constant
             int m_row_2 = blockIdx.y * 64 + t_row_2;
             int n_col_2 = blockIdx.x * 64 + c_2 % 8 * 8;
             if (m_row_2 < M && n_col_2 < N) {
-                unsigned int words_3[4];
+                alignas(8) unsigned int words_3[4];
                 asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                     : "=r"(*reinterpret_cast<uint32_t*>(&words_3[0])), "=r"(*reinterpret_cast<uint32_t*>(&words_3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&words_3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&words_3[(0) + 3]))
                     : "r"(staging_addr + (unsigned int)(c_2 * 16)));

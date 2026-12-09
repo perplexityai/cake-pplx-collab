@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -85,8 +85,8 @@ kernel_cake_dsa_h64_det_nope_train_335494a34f38973c492c(unsigned long long* __re
         unsigned long long worst_all = 0ull;
         int fold_bad = 0;
         int e_r = 0;
-        int n[16];
-        float prev[16];
+        alignas(8) int n[16];
+        alignas(8) float prev[16];
         if (e != 127) {
             unsigned long long cq_0 = cnt64[(long long)row * 4ll];
             if (cq_0 >> 63ull != 0ull) {
@@ -213,7 +213,7 @@ kernel_cake_dsa_h64_det_nope_train_335494a34f38973c492c(unsigned long long* __re
                     redo_rows[(int)slot] = row;
                 }
             }
-            int zero4[4];
+            alignas(8) int zero4[4];
             zero4[0] = 0;
             zero4[1] = 0;
             zero4[2] = 0;
@@ -242,7 +242,7 @@ kernel_cake_dsa_h64_det_nope_train_335494a34f38973c492c(unsigned long long* __re
         if (flagged == 0 && e != 127) {
             float nan = __uint_as_float(2143289344);
             float s_lat = __uint_as_float((unsigned int)(e + 127) << 23);
-            float v4[4];
+            alignas(8) float v4[4];
             v4[0] = mul_f32_rn_noftz((float)n[0], s_lat);
             if (fold_bad != 0) {
                 v4[0] = nan;
@@ -283,7 +283,7 @@ kernel_cake_dsa_h64_det_nope_train_335494a34f38973c492c(unsigned long long* __re
                 float4 _v4 = make_float4(prev[0 + 0], prev[0 + 1], prev[0 + 2], prev[0 + 3]);
                 *reinterpret_cast<float4*>(dst_packed + (long long)row * (long long)dst_row_stride + (long long)(lane_1 * 4)) = _v4;
             }
-            float v4_0[4];
+            alignas(8) float v4_0[4];
             v4_0[0] = mul_f32_rn_noftz((float)n[4], s_lat);
             if (fold_bad != 0) {
                 v4_0[0] = nan;
@@ -324,7 +324,7 @@ kernel_cake_dsa_h64_det_nope_train_335494a34f38973c492c(unsigned long long* __re
                 float4 _v4 = make_float4(prev[4 + 0], prev[4 + 1], prev[4 + 2], prev[4 + 3]);
                 *reinterpret_cast<float4*>(dst_packed + (long long)row * (long long)dst_row_stride + (long long)(128 + lane_1 * 4)) = _v4;
             }
-            float v4_1[4];
+            alignas(8) float v4_1[4];
             v4_1[0] = mul_f32_rn_noftz((float)n[8], s_lat);
             if (fold_bad != 0) {
                 v4_1[0] = nan;
@@ -365,7 +365,7 @@ kernel_cake_dsa_h64_det_nope_train_335494a34f38973c492c(unsigned long long* __re
                 float4 _v4 = make_float4(prev[8 + 0], prev[8 + 1], prev[8 + 2], prev[8 + 3]);
                 *reinterpret_cast<float4*>(dst_packed + (long long)row * (long long)dst_row_stride + (long long)(256 + lane_1 * 4)) = _v4;
             }
-            float v4_2[4];
+            alignas(8) float v4_2[4];
             v4_2[0] = mul_f32_rn_noftz((float)n[12], s_lat);
             if (fold_bad != 0) {
                 v4_2[0] = nan;

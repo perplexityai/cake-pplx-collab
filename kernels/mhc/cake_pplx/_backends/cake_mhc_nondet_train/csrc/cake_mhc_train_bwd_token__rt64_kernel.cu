@@ -116,7 +116,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
     int lc4 = ((lane_1 < 4) ? lane_1 : 3);
     int gcol = ((lane_1 >= 4) ? lane_1 - 4 : 0);
     long long col_off = (long long)tid_2 * 16ll;
-    float acc[2];
+    alignas(8) float acc[2];
     #pragma unroll
     for (int e = 0; e < 2; e++) {
         acc[e] = 0.0f;
@@ -135,7 +135,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_0 = g0;
         if (tok_a_0 < t1) {
             long long ta64_0 = (long long)tok_a_0;
-            float vec_load[16];
+            alignas(8) float vec_load[16];
             {
                 const void* _v8p_0 = (const void*)(dU + (ta64_0 * 4096ll + col_off) + (0));
                 uint32_t _v8_0_0[8];
@@ -158,7 +158,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_0_0[7]) << 16);
                 (&vec_load[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_0_0[7]) & 0xffff0000u);
             }
-            float vec_load_1[16];
+            alignas(8) float vec_load_1[16];
             {
                 const void* _v8p_1 = (const void*)(X + (ta64_0 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_1_0[8];
@@ -181,7 +181,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_1_0[7]) << 16);
                 (&vec_load_1[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_1_0[7]) & 0xffff0000u);
             }
-            float vec_load_2[16];
+            alignas(8) float vec_load_2[16];
             {
                 const void* _v8p_2 = (const void*)(X + ((ta64_0 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_2_0[8];
@@ -204,7 +204,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_2_0[7]) << 16);
                 (&vec_load_2[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_2_0[7]) & 0xffff0000u);
             }
-            float vec_load_3[16];
+            alignas(8) float vec_load_3[16];
             {
                 const void* _v8p_3 = (const void*)(X + ((ta64_0 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_3_0[8];
@@ -227,7 +227,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_3_0[7]) << 16);
                 (&vec_load_3[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_3_0[7]) & 0xffff0000u);
             }
-            float vec_load_4[16];
+            alignas(8) float vec_load_4[16];
             {
                 const void* _v8p_4 = (const void*)(X + ((ta64_0 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_4_0[8];
@@ -250,7 +250,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_4_0[7]) << 16);
                 (&vec_load_4[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_4_0[7]) & 0xffff0000u);
             }
-            float dots_p[4];
+            alignas(8) float dots_p[4];
             dots_p[0] = mul_f32_rn_noftz(vec_load_1[0], vec_load[0]);
             float _fma_5;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_5) : "f"(vec_load_1[1]), "f"(vec_load[1]), "f"(dots_p[0]));
@@ -468,7 +468,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_1 = g0 + 1;
         if (tok_a_1 < t1) {
             long long ta64_1 = (long long)tok_a_1;
-            float vec_load_5[16];
+            alignas(8) float vec_load_5[16];
             {
                 const void* _v8p_71 = (const void*)(dU + (ta64_1 * 4096ll + col_off) + (0));
                 uint32_t _v8_71_0[8];
@@ -491,7 +491,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_5[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_71_0[7]) << 16);
                 (&vec_load_5[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_71_0[7]) & 0xffff0000u);
             }
-            float vec_load_1_1[16];
+            alignas(8) float vec_load_1_1[16];
             {
                 const void* _v8p_72 = (const void*)(X + (ta64_1 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_72_0[8];
@@ -514,7 +514,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1_1[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_72_0[7]) << 16);
                 (&vec_load_1_1[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_72_0[7]) & 0xffff0000u);
             }
-            float vec_load_2_1[16];
+            alignas(8) float vec_load_2_1[16];
             {
                 const void* _v8p_73 = (const void*)(X + ((ta64_1 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_73_0[8];
@@ -537,7 +537,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2_1[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_73_0[7]) << 16);
                 (&vec_load_2_1[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_73_0[7]) & 0xffff0000u);
             }
-            float vec_load_3_1[16];
+            alignas(8) float vec_load_3_1[16];
             {
                 const void* _v8p_74 = (const void*)(X + ((ta64_1 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_74_0[8];
@@ -560,7 +560,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3_1[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_74_0[7]) << 16);
                 (&vec_load_3_1[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_74_0[7]) & 0xffff0000u);
             }
-            float vec_load_4_1[16];
+            alignas(8) float vec_load_4_1[16];
             {
                 const void* _v8p_75 = (const void*)(X + ((ta64_1 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_75_0[8];
@@ -583,7 +583,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4_1[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_75_0[7]) << 16);
                 (&vec_load_4_1[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_75_0[7]) & 0xffff0000u);
             }
-            float dots_p_1[4];
+            alignas(8) float dots_p_1[4];
             dots_p_1[0] = mul_f32_rn_noftz(vec_load_1_1[0], vec_load_5[0]);
             float _fma_76;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_76) : "f"(vec_load_1_1[1]), "f"(vec_load_5[1]), "f"(dots_p_1[0]));
@@ -801,7 +801,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_2 = g0 + 2;
         if (tok_a_2 < t1) {
             long long ta64_2 = (long long)tok_a_2;
-            float vec_load_6[16];
+            alignas(8) float vec_load_6[16];
             {
                 const void* _v8p_142 = (const void*)(dU + (ta64_2 * 4096ll + col_off) + (0));
                 uint32_t _v8_142_0[8];
@@ -824,7 +824,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_6[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_142_0[7]) << 16);
                 (&vec_load_6[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_142_0[7]) & 0xffff0000u);
             }
-            float vec_load_1_2[16];
+            alignas(8) float vec_load_1_2[16];
             {
                 const void* _v8p_143 = (const void*)(X + (ta64_2 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_143_0[8];
@@ -847,7 +847,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1_2[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_143_0[7]) << 16);
                 (&vec_load_1_2[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_143_0[7]) & 0xffff0000u);
             }
-            float vec_load_2_2[16];
+            alignas(8) float vec_load_2_2[16];
             {
                 const void* _v8p_144 = (const void*)(X + ((ta64_2 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_144_0[8];
@@ -870,7 +870,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2_2[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_144_0[7]) << 16);
                 (&vec_load_2_2[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_144_0[7]) & 0xffff0000u);
             }
-            float vec_load_3_2[16];
+            alignas(8) float vec_load_3_2[16];
             {
                 const void* _v8p_145 = (const void*)(X + ((ta64_2 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_145_0[8];
@@ -893,7 +893,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3_2[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_145_0[7]) << 16);
                 (&vec_load_3_2[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_145_0[7]) & 0xffff0000u);
             }
-            float vec_load_4_2[16];
+            alignas(8) float vec_load_4_2[16];
             {
                 const void* _v8p_146 = (const void*)(X + ((ta64_2 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_146_0[8];
@@ -916,7 +916,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4_2[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_146_0[7]) << 16);
                 (&vec_load_4_2[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_146_0[7]) & 0xffff0000u);
             }
-            float dots_p_2[4];
+            alignas(8) float dots_p_2[4];
             dots_p_2[0] = mul_f32_rn_noftz(vec_load_1_2[0], vec_load_6[0]);
             float _fma_147;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_147) : "f"(vec_load_1_2[1]), "f"(vec_load_6[1]), "f"(dots_p_2[0]));
@@ -1134,7 +1134,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_3 = g0 + 3;
         if (tok_a_3 < t1) {
             long long ta64_3 = (long long)tok_a_3;
-            float vec_load_7[16];
+            alignas(8) float vec_load_7[16];
             {
                 const void* _v8p_213 = (const void*)(dU + (ta64_3 * 4096ll + col_off) + (0));
                 uint32_t _v8_213_0[8];
@@ -1157,7 +1157,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_7[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_213_0[7]) << 16);
                 (&vec_load_7[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_213_0[7]) & 0xffff0000u);
             }
-            float vec_load_1_3[16];
+            alignas(8) float vec_load_1_3[16];
             {
                 const void* _v8p_214 = (const void*)(X + (ta64_3 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_214_0[8];
@@ -1180,7 +1180,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1_3[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_214_0[7]) << 16);
                 (&vec_load_1_3[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_214_0[7]) & 0xffff0000u);
             }
-            float vec_load_2_3[16];
+            alignas(8) float vec_load_2_3[16];
             {
                 const void* _v8p_215 = (const void*)(X + ((ta64_3 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_215_0[8];
@@ -1203,7 +1203,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2_3[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_215_0[7]) << 16);
                 (&vec_load_2_3[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_215_0[7]) & 0xffff0000u);
             }
-            float vec_load_3_3[16];
+            alignas(8) float vec_load_3_3[16];
             {
                 const void* _v8p_216 = (const void*)(X + ((ta64_3 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_216_0[8];
@@ -1226,7 +1226,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3_3[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_216_0[7]) << 16);
                 (&vec_load_3_3[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_216_0[7]) & 0xffff0000u);
             }
-            float vec_load_4_3[16];
+            alignas(8) float vec_load_4_3[16];
             {
                 const void* _v8p_217 = (const void*)(X + ((ta64_3 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_217_0[8];
@@ -1249,7 +1249,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4_3[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_217_0[7]) << 16);
                 (&vec_load_4_3[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_217_0[7]) & 0xffff0000u);
             }
-            float dots_p_3[4];
+            alignas(8) float dots_p_3[4];
             dots_p_3[0] = mul_f32_rn_noftz(vec_load_1_3[0], vec_load_7[0]);
             float _fma_218;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_218) : "f"(vec_load_1_3[1]), "f"(vec_load_7[1]), "f"(dots_p_3[0]));
@@ -1467,7 +1467,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_4 = g0 + 4;
         if (tok_a_4 < t1) {
             long long ta64_4 = (long long)tok_a_4;
-            float vec_load_8[16];
+            alignas(8) float vec_load_8[16];
             {
                 const void* _v8p_284 = (const void*)(dU + (ta64_4 * 4096ll + col_off) + (0));
                 uint32_t _v8_284_0[8];
@@ -1490,7 +1490,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_8[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_284_0[7]) << 16);
                 (&vec_load_8[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_284_0[7]) & 0xffff0000u);
             }
-            float vec_load_1_4[16];
+            alignas(8) float vec_load_1_4[16];
             {
                 const void* _v8p_285 = (const void*)(X + (ta64_4 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_285_0[8];
@@ -1513,7 +1513,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1_4[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_285_0[7]) << 16);
                 (&vec_load_1_4[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_285_0[7]) & 0xffff0000u);
             }
-            float vec_load_2_4[16];
+            alignas(8) float vec_load_2_4[16];
             {
                 const void* _v8p_286 = (const void*)(X + ((ta64_4 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_286_0[8];
@@ -1536,7 +1536,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2_4[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_286_0[7]) << 16);
                 (&vec_load_2_4[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_286_0[7]) & 0xffff0000u);
             }
-            float vec_load_3_4[16];
+            alignas(8) float vec_load_3_4[16];
             {
                 const void* _v8p_287 = (const void*)(X + ((ta64_4 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_287_0[8];
@@ -1559,7 +1559,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3_4[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_287_0[7]) << 16);
                 (&vec_load_3_4[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_287_0[7]) & 0xffff0000u);
             }
-            float vec_load_4_4[16];
+            alignas(8) float vec_load_4_4[16];
             {
                 const void* _v8p_288 = (const void*)(X + ((ta64_4 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_288_0[8];
@@ -1582,7 +1582,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4_4[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_288_0[7]) << 16);
                 (&vec_load_4_4[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_288_0[7]) & 0xffff0000u);
             }
-            float dots_p_4[4];
+            alignas(8) float dots_p_4[4];
             dots_p_4[0] = mul_f32_rn_noftz(vec_load_1_4[0], vec_load_8[0]);
             float _fma_289;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_289) : "f"(vec_load_1_4[1]), "f"(vec_load_8[1]), "f"(dots_p_4[0]));
@@ -1800,7 +1800,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_5 = g0 + 5;
         if (tok_a_5 < t1) {
             long long ta64_5 = (long long)tok_a_5;
-            float vec_load_9[16];
+            alignas(8) float vec_load_9[16];
             {
                 const void* _v8p_355 = (const void*)(dU + (ta64_5 * 4096ll + col_off) + (0));
                 uint32_t _v8_355_0[8];
@@ -1823,7 +1823,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_9[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_355_0[7]) << 16);
                 (&vec_load_9[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_355_0[7]) & 0xffff0000u);
             }
-            float vec_load_1_5[16];
+            alignas(8) float vec_load_1_5[16];
             {
                 const void* _v8p_356 = (const void*)(X + (ta64_5 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_356_0[8];
@@ -1846,7 +1846,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1_5[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_356_0[7]) << 16);
                 (&vec_load_1_5[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_356_0[7]) & 0xffff0000u);
             }
-            float vec_load_2_5[16];
+            alignas(8) float vec_load_2_5[16];
             {
                 const void* _v8p_357 = (const void*)(X + ((ta64_5 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_357_0[8];
@@ -1869,7 +1869,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2_5[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_357_0[7]) << 16);
                 (&vec_load_2_5[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_357_0[7]) & 0xffff0000u);
             }
-            float vec_load_3_5[16];
+            alignas(8) float vec_load_3_5[16];
             {
                 const void* _v8p_358 = (const void*)(X + ((ta64_5 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_358_0[8];
@@ -1892,7 +1892,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3_5[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_358_0[7]) << 16);
                 (&vec_load_3_5[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_358_0[7]) & 0xffff0000u);
             }
-            float vec_load_4_5[16];
+            alignas(8) float vec_load_4_5[16];
             {
                 const void* _v8p_359 = (const void*)(X + ((ta64_5 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_359_0[8];
@@ -1915,7 +1915,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4_5[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_359_0[7]) << 16);
                 (&vec_load_4_5[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_359_0[7]) & 0xffff0000u);
             }
-            float dots_p_5[4];
+            alignas(8) float dots_p_5[4];
             dots_p_5[0] = mul_f32_rn_noftz(vec_load_1_5[0], vec_load_9[0]);
             float _fma_360;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_360) : "f"(vec_load_1_5[1]), "f"(vec_load_9[1]), "f"(dots_p_5[0]));
@@ -2133,7 +2133,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_6 = g0 + 6;
         if (tok_a_6 < t1) {
             long long ta64_6 = (long long)tok_a_6;
-            float vec_load_10[16];
+            alignas(8) float vec_load_10[16];
             {
                 const void* _v8p_426 = (const void*)(dU + (ta64_6 * 4096ll + col_off) + (0));
                 uint32_t _v8_426_0[8];
@@ -2156,7 +2156,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_10[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_426_0[7]) << 16);
                 (&vec_load_10[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_426_0[7]) & 0xffff0000u);
             }
-            float vec_load_1_6[16];
+            alignas(8) float vec_load_1_6[16];
             {
                 const void* _v8p_427 = (const void*)(X + (ta64_6 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_427_0[8];
@@ -2179,7 +2179,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1_6[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_427_0[7]) << 16);
                 (&vec_load_1_6[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_427_0[7]) & 0xffff0000u);
             }
-            float vec_load_2_6[16];
+            alignas(8) float vec_load_2_6[16];
             {
                 const void* _v8p_428 = (const void*)(X + ((ta64_6 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_428_0[8];
@@ -2202,7 +2202,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2_6[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_428_0[7]) << 16);
                 (&vec_load_2_6[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_428_0[7]) & 0xffff0000u);
             }
-            float vec_load_3_6[16];
+            alignas(8) float vec_load_3_6[16];
             {
                 const void* _v8p_429 = (const void*)(X + ((ta64_6 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_429_0[8];
@@ -2225,7 +2225,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3_6[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_429_0[7]) << 16);
                 (&vec_load_3_6[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_429_0[7]) & 0xffff0000u);
             }
-            float vec_load_4_6[16];
+            alignas(8) float vec_load_4_6[16];
             {
                 const void* _v8p_430 = (const void*)(X + ((ta64_6 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_430_0[8];
@@ -2248,7 +2248,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4_6[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_430_0[7]) << 16);
                 (&vec_load_4_6[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_430_0[7]) & 0xffff0000u);
             }
-            float dots_p_6[4];
+            alignas(8) float dots_p_6[4];
             dots_p_6[0] = mul_f32_rn_noftz(vec_load_1_6[0], vec_load_10[0]);
             float _fma_431;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_431) : "f"(vec_load_1_6[1]), "f"(vec_load_10[1]), "f"(dots_p_6[0]));
@@ -2466,7 +2466,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok_a_7 = g0 + 7;
         if (tok_a_7 < t1) {
             long long ta64_7 = (long long)tok_a_7;
-            float vec_load_11[16];
+            alignas(8) float vec_load_11[16];
             {
                 const void* _v8p_497 = (const void*)(dU + (ta64_7 * 4096ll + col_off) + (0));
                 uint32_t _v8_497_0[8];
@@ -2489,7 +2489,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_11[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_497_0[7]) << 16);
                 (&vec_load_11[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_497_0[7]) & 0xffff0000u);
             }
-            float vec_load_1_7[16];
+            alignas(8) float vec_load_1_7[16];
             {
                 const void* _v8p_498 = (const void*)(X + (ta64_7 * 4ll * 4096ll + col_off) + (0));
                 uint32_t _v8_498_0[8];
@@ -2512,7 +2512,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_1_7[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_498_0[7]) << 16);
                 (&vec_load_1_7[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_498_0[7]) & 0xffff0000u);
             }
-            float vec_load_2_7[16];
+            alignas(8) float vec_load_2_7[16];
             {
                 const void* _v8p_499 = (const void*)(X + ((ta64_7 * 4ll + 1ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_499_0[8];
@@ -2535,7 +2535,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_2_7[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_499_0[7]) << 16);
                 (&vec_load_2_7[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_499_0[7]) & 0xffff0000u);
             }
-            float vec_load_3_7[16];
+            alignas(8) float vec_load_3_7[16];
             {
                 const void* _v8p_500 = (const void*)(X + ((ta64_7 * 4ll + 2ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_500_0[8];
@@ -2558,7 +2558,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_3_7[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_500_0[7]) << 16);
                 (&vec_load_3_7[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_500_0[7]) & 0xffff0000u);
             }
-            float vec_load_4_7[16];
+            alignas(8) float vec_load_4_7[16];
             {
                 const void* _v8p_501 = (const void*)(X + ((ta64_7 * 4ll + 3ll) * 4096ll + col_off) + (0));
                 uint32_t _v8_501_0[8];
@@ -2581,7 +2581,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
                 (&vec_load_4_7[0 + 14])[0] = __uint_as_float(static_cast<uint32_t>(_v8_501_0[7]) << 16);
                 (&vec_load_4_7[0 + 14])[1] = __uint_as_float(static_cast<uint32_t>(_v8_501_0[7]) & 0xffff0000u);
             }
-            float dots_p_7[4];
+            alignas(8) float dots_p_7[4];
             dots_p_7[0] = mul_f32_rn_noftz(vec_load_1_7[0], vec_load_11[0]);
             float _fma_502;
             asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_502) : "f"(vec_load_1_7[1]), "f"(vec_load_11[1]), "f"(dots_p_7[0]));
@@ -2800,7 +2800,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         int tok = g0 + warp_0;
         int tokc = ((tok < t1) ? tok : t_last);
         long long tok64 = (long long)tokc;
-        float dp[1];
+        alignas(8) float dp[1];
         long long srow = tok64 * 64ll;
         float r = stats[srow];
         float z_load = stats[srow + 1ll + n64];
@@ -3048,7 +3048,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
     __syncthreads();
     if (warp_0 == 0) {
         long long prow = (long long)bid * 32ll;
-        float o[2];
+        alignas(8) float o[2];
         #pragma unroll
         for (int e_1 = 0; e_1 < 2; e_1++) {
             o[e_1] = 0.0f;
@@ -3071,7 +3071,7 @@ kernel_cake_mhc_train_bwd_token__rt64(__nv_bfloat16* __restrict__ X, __nv_bfloat
         if (lane_1 < 3) {
             int glo = ((lane_1 < 2) ? lane_1 * 4 : 8);
             int ghi = ((lane_1 < 2) ? lane_1 * 4 + 4 : 24);
-            float ga[1];
+            alignas(8) float ga[1];
             ga[0] = 0.0f;
             #pragma unroll 1
             for (int mrow = glo; mrow < ghi; mrow++) {

@@ -38,7 +38,9 @@ chunk's slots of the backward workspace, and once the units of a column slab
 have stored their sums it adds that slab's slots (``P <= 32`` token chunks, the deterministic
 package's chunks per token count and device, but on SM100 with 148 SMs at
 hidden 7168 from 4033 to 4096 tokens: five chunks of 768 tokens, then two of
-128) per element in ascending chunk
+128, and on SM103 with 152 SMs at hidden 5120 from 449 to 512 tokens: three
+chunks of 128 tokens, then two of 64, and at hidden 7168 from 513 to 576
+tokens: five chunks of 128 tokens) per element in ascending chunk
 order as one FP32 sum from +0.0, the caller's ``dfn`` last under
 ``accumulate=True``: within ``gamma_n (|start| + sum |x_p|)`` of the exact
 sum (``x_p`` the partials, ``n`` the additions, ``gamma_n = n u / (1 - n
@@ -91,8 +93,13 @@ caller-owned workspaces.  No default buffer is created while the current stream
 of the buffer's device is capturing a CUDA graph (``ValueError``): warm up with
 the same token count and hidden size before the capture.  Every completed
 launch leaves the ticket words and the arrival counts of its workspace at
-zero, so a replay needs no reset; :func:`cake_mhc_nondet_train_reset_workspace`
-zeroes the buffer it is given.
+zero, so a replay needs no reset, except arrival-count word 127 (byte 764):
+the GB300 column slab at hidden 7168 from 257 to 512 tokens
+and at hidden 5120 from 449 to 576 tokens counts its units there and
+leaves that count, no other
+kernel reads the word, and the fn split of every such call stores 0 there
+before its column slab reads it.
+:func:`cake_mhc_nondet_train_reset_workspace` zeroes the buffer it is given.
 
 Name map (the same verbs in both modes)::
 
@@ -253,7 +260,9 @@ def cake_mhc_nondet_train_backward_workspace_bytes(
 
     This package's backward layout: a 256-byte ticket region and 512 bytes of
     column-slab arrival counts first (zero on first use; every completed
-    launch leaves them zero), the deterministic package's regions without its
+    launch leaves them zero but word 127, which only the column slab that
+    counts its units there reads, after the fn split of its call stored 0
+    there), the deterministic package's regions without its
     per-chunk FP32 ``dfn`` partials, then the column slab's per-chunk FP32
     ``dfn`` slots (``min(32, ceil(T / 64)) x 24 x 4H x 4`` bytes at hidden
     size ``H``).  A deterministic backward workspace

@@ -37,6 +37,9 @@ weights; residual routes at their narrowest width) and check:
   inside the graph (one fill kernel per replay) and keeps those bits.
 * Two streams, and two threads each with its own stream, get areas of their
   own, and their calls keep the bits of sequential calls.
+
+Device-free: the reserve of each package holds at most 1024 areas per device
+and placement.
 """
 
 from __future__ import annotations
@@ -211,14 +214,22 @@ def test_a_backward_given_no_workspace_keeps_the_bits_of_a_zeroed_one(
     arch = _arch_or_skip(mode)
     pkg = _package(mode)
     real = pkg._uninitialized
+    # the nondet package's pair calls at the default placement take their
+    # bytes from ``_pair_storage``
+    real_pair = getattr(pkg, "_pair_storage", None)
 
     def ones(nbytes: int, device: torch.device) -> torch.Tensor:
         return real(nbytes, device).fill_(255)
+
+    def pair_ones(nbytes: int, device: torch.device) -> torch.UntypedStorage:
+        return real_pair(nbytes, device).fill_(255)
 
     checked = 0
     for poisoned in (False, True):
         if poisoned:
             monkeypatch.setattr(pkg, "_uninitialized", ones)
+            if real_pair is not None:
+                monkeypatch.setattr(pkg, "_pair_storage", pair_ones)
         for case in _cases(mode, arch):
             kind = case[-1]
             inputs = _inputs(mode, case, SEED + 7 * case[3])
@@ -366,3 +377,14 @@ def test_streams_and_threads_get_areas_of_their_own(mode: str, no_determinism) -
     areas = {pkg._STREAM_AREAS[key].data_ptr() for key in keys}
     assert len(keys) >= 2 and len(areas) == len(keys), keys
     assert _areas_at_rest(mode)
+
+
+@pytest.mark.cpu_only
+def test_the_capture_reserves_hold_the_same_count_in_both_packages() -> None:
+    """The reserve of zero-filled areas for calls during CUDA Graph capture
+    holds at most 1024 areas per device and placement in both packages (the
+    non-deterministic package's at the default placement and at H 128's)."""
+    nondet, det = _package("nondet"), _package("det")
+    assert nondet._RESERVE_LIMITS == {0: 1024}
+    assert nondet._RESERVE_LIMIT_PLACED == 1024
+    assert det._RESERVE_LIMIT == 1024

@@ -69,6 +69,10 @@ the launches on a device.)
   repeats, and does not follow a freed table's ``id``; the memoised route
   answer and forward modules follow the token and the function they are
   given, and the route answer every item of its key.
+* Repeated forward and backward calls (the device functions faked) take the
+  registry token's fast path: no call after a warm-up issues a token while
+  the registry objects stay, and replacing any one of them (or putting it
+  back) issues exactly one new token.
 * The non-deterministic backward given no workspace binds the views of the
   path through its workspace helpers (or calls either helper replaced
   alone), at the H = 128 placement, also for a layout the call's bytes do
@@ -598,7 +602,9 @@ def _nondet_per_call_plan(
 ):
     """The non-deterministic backward's plan computed for one call on device
     ``device_index``: the modules of ``rows``, their workspace owner and its
-    layout, with the partial capacity of the route's largest pair record."""
+    layout, with the partial capacity of the route's largest pair record, and
+    whether a call captured in a CUDA graph selects other modules (a graph
+    window of ``rows``)."""
     names = tuple(
         pkg.selected_modules(arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype)
     )
@@ -614,7 +620,12 @@ def _nondet_per_call_plan(
     layout = loader.workspace_layout(
         owners[0], rows, device_index=device_index, capacity_record=capacity
     )
-    return names, owners[0], layout
+    graph = names != tuple(
+        pkg.selected_modules(
+            arch, hidden, "bwd", residual, rows=rows, w_dtype=w_dtype, captured=True
+        )
+    )
+    return names, owners[0], layout, graph
 
 
 def test_the_det_backward_plan_is_the_per_call_plan(
@@ -748,8 +759,12 @@ def test_the_backward_plan_and_architecture_are_per_device(
                     plan = pkg._backward_plan(*key, token)
                     want = _nondet_per_call_plan(pkg, loader, *key)
                 label = (mode, arch, sms, *key)
-                records = zip(plan[1:-1], want[1:-1], strict=True)
-                assert plan[0] == want[0] and plan[-1] == want[-1], label
+                if mode == "det":
+                    records = zip(plan[1:-1], want[1:-1], strict=True)
+                    assert plan[0] == want[0] and plan[-1] == want[-1], label
+                else:
+                    records = zip(plan[1:2], want[1:2], strict=True)
+                    assert plan[0] == want[0] and plan[2:] == want[2:], label
                 assert all(mine is its for mine, its in records), label
                 assert plans.setdefault(device_index, plan) is plan, label
             checked += 1
@@ -1113,7 +1128,11 @@ def test_the_registry_token_follows_the_objects_not_their_ids(mode: str) -> None
         (loader, "sm_count"),
     ]
     if mode == "nondet":
-        owners += [(loader, "SUMS_BYTES"), (loader, "PAIR_ROWS_OFFSET")]
+        owners += [
+            (loader, "GRAPH_ROUTES"),
+            (loader, "SUMS_BYTES"),
+            (loader, "PAIR_ROWS_OFFSET"),
+        ]
     else:
         owners += [(windows, "ACCURACY_EDGES"), (windows, "ACCURACY_MIN_SMS")]
     for owner, attr in owners:
@@ -1355,7 +1374,12 @@ def test_a_backward_given_no_workspace_binds_the_package_offsets(
     areas: list = []
     buffers: list = []
 
-    def area_of(device, residue: int = 0, nbytes: int | None = None):
+    def area_of(
+        device,
+        residue: int = 0,
+        nbytes: int | None = None,
+        capturing: bool | None = None,
+    ):
         size = loader.COUNTERS_BYTES if nbytes is None else nbytes
         areas.append((residue, size, _cpu_bytes(size, residue, 0)))
         return areas[-1][2]
@@ -1384,7 +1408,7 @@ def test_a_backward_given_no_workspace_binds_the_package_offsets(
                 )
                 record, layout = plan[1], plan[3]
             else:
-                _names, record, layout = pkg._backward_plan(
+                _names, record, layout, _graph = pkg._backward_plan(
                     0, arch, hidden, residual, w_dtype, rows, token
                 )
             rule = record["workspace_rule"]["kind"]
@@ -1706,7 +1730,7 @@ def test_a_call_returns_and_writes_back_its_outputs(
                             patch.setattr(
                                 pkg,
                                 "_quiescent_area",
-                                lambda device, residue=0, nbytes=None: _cpu_bytes(
+                                lambda device, residue=0, nbytes=None, **_: _cpu_bytes(
                                     nbytes or _loader(mode).COUNTERS_BYTES, residue, 0
                                 ),
                             )
@@ -1717,3 +1741,131 @@ def test_a_call_returns_and_writes_back_its_outputs(
                         )
                         checked += 1
     assert checked and residuals, (mode, checked, residuals)
+
+
+def _registry_owners(mode: str) -> list[tuple[types.ModuleType, str]]:
+    """``(module, attribute)`` of each object of the package's
+    ``_registry_objects()``, in its order."""
+    loader = _loader(mode)
+    if mode == "det":
+        windows = cake_package("cake_rmsnorm_det_train", "cake_windows")
+        return [
+            (loader, "MODULES"),
+            (loader, "ROUTES"),
+            (loader, "ARCH_BY_CAPABILITY"),
+            (loader, "sm_count"),
+            (windows, "ACCURACY_EDGES"),
+            (windows, "ACCURACY_MIN_SMS"),
+        ]
+    return [
+        (loader, "MODULES"),
+        (loader, "ROUTES"),
+        (loader, "GRAPH_ROUTES"),
+        (loader, "ARCH_BY_CAPABILITY"),
+        (loader, "sm_count"),
+        (loader, "SUMS_BYTES"),
+        (loader, "PAIR_ROWS_OFFSET"),
+    ]
+
+
+def _replacement(original):
+    """A stand-in for a registry object: a copy of a table, another number,
+    or a function that calls the original."""
+    if isinstance(original, dict):
+        return dict(original)
+    if isinstance(original, int):
+        return original + 256
+
+    def replacement(*args, original=original, **kwargs):
+        return original(*args, **kwargs)
+
+    return replacement
+
+
+def _faked_device(pkg, fake, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The package's device queries answer for the architecture of ``fake``
+    (device 0, the lowest compute capability of the architecture)."""
+    arch = fake.arch
+    capability = min(
+        each for each, its in fake.loader.ARCH_BY_CAPABILITY.items() if its == arch
+    )
+    monkeypatch.setattr(pkg, "_device_arch", lambda device: arch)
+    monkeypatch.setattr(pkg, "_device_capability", lambda device: capability)
+    monkeypatch.setattr(pkg, "_device_index", lambda device: 0)
+    monkeypatch.setattr(pkg, "_capability", lambda index: capability)
+
+
+@pytest.mark.parametrize("arch", sorted(BOARD_SMS))
+@pytest.mark.parametrize("mode", MODES)
+def test_repeated_calls_keep_the_registry_token_s_fast_path(
+    mode: str, arch: str, fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """:func:`_registry_owners` names the objects of ``_registry_objects()``
+    in its order.  With the device functions faked, after a warm-up forward
+    and backward call (H = 128), three more of each issue no registry token:
+    the token's check holds for every registry object while it stays, so no
+    call takes ``_next_registry_token``.  With any one registry object
+    replaced, the next call issues one new token and the calls after it none;
+    with the object back, the same."""
+    pkg = _package(mode)
+    owners = _registry_owners(mode)
+    objects = pkg._registry_objects()
+    assert len(owners) == len(objects), mode
+    for (owner, attr), its in zip(owners, objects, strict=True):
+        assert getattr(owner, attr) is its, (mode, attr)
+    if arch not in _loader(mode).ARCHES:
+        pytest.skip(f"no {mode} route on {arch}")
+    forward = getattr(pkg, f"cake_rmsnorm_{mode}_train_forward")
+    backward = getattr(pkg, f"cake_rmsnorm_{mode}_train_backward")
+    fake = fakes(mode, arch, {0: BOARD_SMS[arch][0]})
+    load = _writing(fake.loader, fake.events)
+    monkeypatch.setattr(fake.loader, "load", load)
+    monkeypatch.setattr(pkg, "_LOAD", load)
+    _faked_device(pkg, fake, monkeypatch)
+    issued: list[int] = []
+    next_token = pkg._next_registry_token
+
+    def counting() -> int:
+        issued.append(next_token())
+        return issued[-1]
+
+    monkeypatch.setattr(pkg, "_next_registry_token", counting)
+    rows = 8
+    x = torch.randn((rows, HIDDEN)).to(torch.bfloat16)
+    w = torch.randn(HIDDEN).to(torch.bfloat16)
+    g = torch.randn((rows, HIDDEN)).to(torch.bfloat16)
+    rstd = torch.rand(rows) + 0.5
+
+    def step() -> None:
+        forward(x, w, 1e-6)
+        with pytest.MonkeyPatch.context() as patch:
+            # the area and the rows the call binds, at an address where a
+            # device allocation may start
+            patch.setattr(torch, "zeros", _placed_zeros(0, []))
+            patch.setattr(
+                pkg,
+                "_quiescent_area",
+                lambda device, residue=0, nbytes=None, **_: _cpu_bytes(
+                    nbytes or fake.loader.COUNTERS_BYTES, residue, 0
+                ),
+            )
+            backward(g, x, w, rstd)
+
+    step()  # the fakes replaced the SM-count function: a new token
+    issued.clear()
+    for _ in range(3):
+        step()
+    assert issued == [], (mode, arch, issued)
+    held = pkg._registry_token()
+    for owner, attr in owners:
+        label = (mode, arch, attr)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(owner, attr, _replacement(getattr(owner, attr)))
+            for _ in range(3):
+                forward(x, w, 1e-6)
+            assert len(issued) == 1 and issued[0] != held, (label, issued)
+            replaced = issued.pop()
+        for _ in range(3):
+            forward(x, w, 1e-6)
+        assert len(issued) == 1 and issued[0] not in (held, replaced), (label, issued)
+        held = issued.pop()

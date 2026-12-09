@@ -3,9 +3,17 @@
 Cake `dsa_sparse_attention` training kernels. Public modules:
 
 - `cake_pplx.cake_dsa_sparse_attention_det_train`
+- `cake_pplx.cake_dsa_sparse_attention_det_train_kcp`
 - `cake_pplx.cake_dsa_sparse_attention_nondet_train`
+- `cake_pplx.cake_dsa_sparse_attention_nondet_train_kcp`
 
-The rope forms of both modules take 64, 96 or 128 query heads on `sm_100a`, `sm_103a` and `sm_107a`; the NoPE form
+Since 0.14.0 the two `_kcp` modules are the context-parallel route of the rope form: one sequence is split over the
+ranks of a `torch.distributed` group (contiguous or zigzag layout). Each call all-gathers the BF16 key rows, runs the
+same-mode single-rank kernels over them and reduces the FP32 dK / dV partials across the ranks; the det module
+reduces with an all-to-all and one fixed-order sum, so its outputs repeat bit for bit. They are Python only and need
+their single-rank sibling packages; see the [API reference](../../docs/API.md#dsa_sparse_attention).
+
+The rope forms of both single-rank modules take 64, 96 or 128 query heads on `sm_100a`, `sm_103a` and `sm_107a`; the NoPE form
 takes 64. In the det module, 96 and 128 heads run the single-pass forward and the det
 head-window backward builds (both 64-head windows of every token in one launch), and every output repeats bit for bit as
 at 64 heads. In the nondet module, at 96 and 128 heads the call runs, where the package ships them for the device

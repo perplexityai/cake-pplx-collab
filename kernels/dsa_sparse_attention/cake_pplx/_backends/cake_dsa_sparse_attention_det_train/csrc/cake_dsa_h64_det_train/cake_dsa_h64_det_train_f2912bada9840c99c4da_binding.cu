@@ -103,7 +103,7 @@ CUtensorMap EncodeTma_q_latent(const TensorView& t, int64_t p_num_heads) {
       << KERNEL_NAME << ": descriptor 'q_latent' requires (d2 == static_cast<int64_t>(static_cast<int64_t>(p_num_heads)))";
   cuuint64_t global_dim[4] = {Extent(64LL, "q_latent"), Extent(d2, "q_latent"), Extent(CDiv(d1, 64LL), "q_latent"), Extent(d3, "q_latent")};
   cuuint64_t global_strides[3] = {Stride(s2, "q_latent"), Stride(128LL, "q_latent"), Stride(s3, "q_latent")};
-  cuuint32_t box_dim[4] = {64u, 64u, 1u, 1u};
+  cuuint32_t box_dim[4] = {64u, 16u, 1u, 1u};
   cuuint32_t elem_strides[4] = {1u, 1u, 1u, 1u};
   const bool allow_oob_box[4] = {false, true, false, false};
   for (int axis = 0; axis < 4; ++axis) {
@@ -177,7 +177,7 @@ CUtensorMap EncodeTma_dout(const TensorView& t, int64_t p_num_heads) {
       << KERNEL_NAME << ": descriptor 'dout' requires (d2 == static_cast<int64_t>(static_cast<int64_t>(p_num_heads)))";
   cuuint64_t global_dim[4] = {Extent(64LL, "dout"), Extent(d2, "dout"), Extent(CDiv(d1, 64LL), "dout"), Extent(d3, "dout")};
   cuuint64_t global_strides[3] = {Stride(s2, "dout"), Stride(128LL, "dout"), Stride(s3, "dout")};
-  cuuint32_t box_dim[4] = {64u, 64u, 1u, 1u};
+  cuuint32_t box_dim[4] = {64u, 16u, 1u, 1u};
   cuuint32_t elem_strides[4] = {1u, 1u, 1u, 1u};
   const bool allow_oob_box[4] = {false, true, false, false};
   for (int axis = 0; axis < 4; ++axis) {

@@ -35,20 +35,24 @@ The autograd function saves only its inputs, which keeps
 No call synchronizes the host or the device; ``T`` and ``H`` are runtime
 values.
 
-``y``, ``dx``, ``dz`` and an FP32 weight gradient repeat bit for bit: the
-same inputs on the same device give the same bits on every call, whatever the
-order in which CTAs run and the work beside the call on other streams.  A
-BF16 weight gradient repeats bit for bit too, except in the fused band
-(below: past 512 rows on SM100, past 256 rows on SM103, up to 6000 rows per
-SM; on SM107 past 64 up to 2000 rows per SM; packed rows only below 2560
-rows per SM, 1536 on SM107), where its last bits may vary from run to run.
+``y``, ``dx`` and ``dz`` repeat bit for bit: the same inputs on the same
+device give the same bits on every call, whatever the order in which CTAs
+run and the work beside the call on other streams.  The weight gradient
+repeats bit for bit too, except in the fused bands, where its last bits may
+vary from run to run: of a BF16 weight gradient (below: past 512 rows on
+SM100, past 256 rows on SM103, up to 6000 rows per SM; on SM107 past 64 up
+to 2000 rows per SM; packed rows only below 2560 rows per SM, 1536 on
+SM107) and, since version 0.2.21, of an FP32 weight gradient (below: past
+512 rows, past 64 up to 1500 rows per SM on SM100 and SM103 and, since
+version 0.2.22, up to 2000 on SM107, packed rows only below 1536).
 ``y``, ``dx`` and ``dz`` are the same bits whatever the
 grid, and so is the weight gradient but in the repeatable bands (below: a
 BF16 weight gradient past 6000 rows per SM on SM100 and SM103, on SM107 past
 512 rows up to 64 rows per SM and past 2000, and packed rows from 2560 rows
 per SM, 1536 on SM107; an FP32 weight gradient past 512
-rows on every architecture but in the static band of SM100 and SM103, past
-64 up to 128 rows per SM), where the rows and the SM count fix the grid
+rows on every architecture but in its fused band, past 64 up to 1500 rows per
+SM on SM100 and SM103 and up to 2000 on SM107, packed rows there below
+1536), where the rows and the SM count fix the grid
 and so the weight gradient's bits: the same bits for the same rows and SM
 count, possibly other bits on a device with another SM count.  From version
 0.2.2 to 0.2.3 a call with an FP32 weight gradient of more than 512 rows
@@ -256,20 +260,20 @@ the 8-thread forward, ``y`` differed from that forward's bits in every
 compared case, its accuracy against a float64 reference passed, and ``dx``,
 ``dz`` and the weight gradient were the same bits.  ``dx``, ``dz`` and the
 weight gradient did not change.
-Version 0.2.20 changes no kernel, only host bands, one class of rows that
+Version 0.2.20 changed no kernel, only host bands, one class of rows that
 are not packed and two rules of the backward's plan.  A BF16 weight gradient
-runs the fused backward up to 6000 rows per SM on SM100 and SM103 (0.2.19:
+ran the fused backward up to 6000 rows per SM on SM100 and SM103 (0.2.19:
 up to 1000) and up to 2000 on SM107 (0.2.19: up to 256), where 0.2.19 ran
 the repeatable backward; on packed rows from the repeatable backward's long
 cut (2560 rows per SM on SM100 and SM103, 1536 on SM107) the fused band
-runs the repeatable backward's long program, as 0.2.19 did there.  A call
-with ``compute_grad_weight=False`` follows this version's band (the cuts of
-its programs without the weight gradient are 0.2.19's), but on SM107 takes
+ran the repeatable backward's long program, as 0.2.19 did there.  A call
+with ``compute_grad_weight=False`` followed 0.2.20's band (the cuts of
+its programs without the weight gradient were 0.2.19's), but on SM107 took
 the fused band only up to 256 rows per SM, as
-0.2.19, and the repeatable band past it: such a call runs 0.2.19's programs
-there.  ``x`` and ``z`` both sliced from wider tensors of 3 heads take
-bands of their own (2 heads keep theirs).  The pipelined forward that warms
-rows by their layout now runs, in rows per SM: on SM100 ``x`` broadcast
+0.2.19, and the repeatable band past it: such a call ran 0.2.19's programs
+there.  ``x`` and ``z`` both sliced from wider tensors of 3 heads took
+bands of their own (2 heads kept theirs).  The pipelined forward that warms
+rows by their layout ran in 0.2.20, in rows per SM: on SM100 ``x`` broadcast
 over the heads from 1200 to 1600 (0.2.19: from 1250 to 1500) and ``x`` and
 ``z`` both sliced of 3 heads from 701 to 1500 (0.2.19: the 8-thread
 forward); on
@@ -282,7 +286,7 @@ padded heads from 640 to 1500 (0.2.19: from 701), of 3 heads from 640 to
 to 1400 (0.2.19: from 701 to 1250); on SM107 whole-token rows of more than
 one head from 481 to 1001 (0.2.19: from 650 to 1000) and ``x`` broadcast
 over the heads from 481 to 2000 (0.2.19: from 650 to 1500).  Every other
-call runs the program of 0.2.19.  A measurement against 0.2.19 on the same
+call ran the program of 0.2.19.  A measurement against 0.2.19 on the same
 GPU (B200, GB300 and VR200; CUDA Graph replays, CUPTI, cold L2, two runs on
 each GPU) moved a band only over points where, in both runs, the changed op
 (the forward, or the backward for the fused band) was faster than 0.2.19's
@@ -291,8 +295,8 @@ beyond noise and no op whose programs differ from 0.2.19's was slower than
 apart, each beside 0.2.19's programs of the other part, and timed no call
 without the weight gradient: the checkpointed step at rows where both a
 forward band and the fused band moved, and the backward without the weight
-gradient, are timed by the release measurement (below).  A forward band
-also keeps a point where every op
+gradient, were timed by the release measurement (below).  A forward band
+also kept a point where every op
 passed so but the forward of one form stayed slower than the deterministic
 package's in a run (partial rows: ``x`` and ``z`` both sliced of 4 heads at
 1750.03 rows per SM on GB300, padded rows of 4 heads at 600 on VR200).  On
@@ -300,38 +304,38 @@ packed rows from the long cut the
 fused backward was slower than the long program at the cut on B200 and
 GB300 (and faster at no point measured past it) and no faster at the cut on
 VR200 (though at 2000 rows per SM it took 0.9755 to 0.9805 of 0.2.19's time
-there), so those rows keep the long program on every architecture.
+there), so those rows kept the long program on every architecture.
 Release measurements against 0.2.19 on the same GPUs (CUDA Graph replays,
 CUPTI, cold L2, two runs on each GPU, a point kept only where both runs
 passed, the backward without the weight gradient timed too), run at earlier
 commits with wider bands, shrank four bands where an op whose programs
 differ from 0.2.19's was slower beyond noise: the pipelined forward of
-whole-token rows of more heads ends at 2000 rows per SM on SM100, not 2001
+whole-token rows of more heads ended at 2000 rows per SM on SM100, not 2001
 (the checkpointed step with an FP32 weight gradient of ``x`` sliced of 2
 heads at 2001.00 rows per SM: 1.0030 and 1.0026 of 0.2.19's time in the two
-runs); on SM103 the extra-long forward runs those rows up to 630, not 619 or
+runs); on SM103 the extra-long forward ran those rows up to 630, not 619 or
 620 (the checkpointed step with a BF16 weight gradient of padded rows of 48
 heads at 619.26 rows per SM: 1.0052 in a run; of 4 heads at 620.03: 1.0049
 and 1.0091 in the two runs), and head-major ``x`` beside a sliced ``z`` up
 to 680, not 639 (the checkpointed step of 2 heads at 640.00 rows per SM:
 1.0039 of 0.2.19's time with an FP32 weight gradient in one run and 1.0052
 with a BF16 one in the other); on SM107 a call without the weight gradient
-takes the fused band only up to 256 rows per SM, not 2000 (its program
+took the fused band only up to 256 rows per SM, not 2000 (its program
 without the weight gradient slower than 0.2.19's at 290 and 297 of 422
 points from 256.98 to 2000.00 rows per SM).  The last release measurement on
-each GPU (on B200 and VR200 at an earlier commit with this version's host
+each GPU (on B200 and VR200 at an earlier commit with 0.2.20's host
 routes and programs there) found no such op slower than 0.2.19's beyond
 noise in either run.
-Where the pipelined forward runs in the place of the
+Where the pipelined forward ran in the place of the
 8-thread or the extra-long forward, ``y`` can differ from 0.2.19's in its
-last bits (in the release record, this version and 0.2.19 each run twice on
+last bits (in the release record, 0.2.20 and 0.2.19 each run twice on
 the same inputs: the same bits in all 16 compared cases on SM100 and all 34
 on SM103 in the place of the 8-thread forward, other bits in 42 of 44 on
 SM103 in the place of the extra-long forward and in 52 of 53 on SM107 in the
 place of the 8-thread forward; its accuracy against a float64 reference
 passed in each case where the forward changed).
-Where the fused backward runs in the place
-of the repeatable backward, the weight gradient is no longer the
+Where the fused backward ran in the place
+of the repeatable backward, the weight gradient was no longer the
 deterministic package's bits (its last bits may vary from run to run, and
 the call alerts under ``torch.use_deterministic_algorithms(True)``), and
 ``dx`` and ``dz`` are the fused backward's bits: on SM100 the repeatable
@@ -344,21 +348,123 @@ SM107 they differed in the release record too (``dx`` in all 139, ``dz`` in
 in 140 of 150 compared cases on SM100, 282 of 297 on SM103 and 180 of 192 on
 SM107, and every output of the fused band passed its accuracy against a
 float64 reference.
-Every other call keeps 0.2.19's bits.
+Every other call kept 0.2.19's bits.
+Version 0.2.21 adds seven programs and changes host bands of every
+architecture (the backward bands of SM107, the bands of a BF16 weight
+gradient and those of a call with ``compute_grad_weight=False`` are
+0.2.20's).  On SM100 and SM103 an
+FP32 weight gradient of more than 512 rows runs, past 64 and up to 1500 rows
+per SM, a fused backward of its own (the fused backward's build with an FP32
+weight gradient: its FP32 replicas summed in FP32 by the CTA that arrives
+last and stored as FP32), where 0.2.20 ran the static backward up to 128
+rows per SM and the repeatable backward past it.  There the FP32 weight
+gradient no longer repeats bit for bit: its last bits may vary from run to
+run, and the call alerts under ``torch.use_deterministic_algorithms(True)``;
+``dx`` and ``dz`` are the fused backward's bits, which can differ in their
+last bits from 0.2.20's.  The forward routes rows by a refined class
+(packed rows by whether ``x`` or ``z`` is broadcast over more than one
+token, other rows by their layout's class refined by form and heads), whose
+tables move forward bands on SM100, SM103 and SM107 (the package README's
+"What moved"): to two builds of the pipelined forward that warms rows by
+their layout with ``z`` loaded with the L2's default policy (in every row
+block, or in those of the first half of the rows; ``x`` keeps
+``evict_first``; SM100 and SM103), which change no value, so ``y`` is that
+pipelined forward's bits; to that pipelined forward; to its build with ``x``
+and ``z`` loaded with the L2's default policy (SM107), the same bits; and to
+builds of the deterministic package's forward with that package's gate (of
+packed rows on every architecture, of rows of any layout on SM103 and
+SM107), which give that package's bits, so ``y`` is +-0 there where ``z``
+is about -87.34 or below.  Where a band moved, ``y`` can differ from
+0.2.20's in its last bits.  Every other call runs the program of 0.2.20.  A
+measurement against 0.2.19 on the same GPU (B200 and GB300, two runs) chose
+the fused band of an FP32 weight gradient; a measurement against 0.2.20 on
+the same GPU (B200, GB300 and VR200; two runs) chose every moved forward
+band, where no op whose programs differ from 0.2.20's was slower beyond
+noise.  The release measurement of 0.2.21 against 0.2.20 on B200 and GB300
+(the same protocol, two runs) then put 0.2.20's program back in the rows per
+SM where such an op (the forward, or the checkpointed step with either
+weight gradient) was slower beyond noise in both runs; a second release
+measurement, which also measured the rows per SM next to those, put it back in
+more rows per SM the same way, each range reaching the next measured rows per
+SM that keep the band (the rows per SM between were not measured), or taking
+the whole band where no measured rows per SM keep it (padded rows of 16 heads
+or more on SM103 from 617 to 618 rows per SM); a third release measurement,
+which also measured the rows per SM next to the second's ranges, put it back
+the same way in two more whole bands, where no measured rows per SM keep them
+(``x`` of one head broadcast over fewer than 16 heads on SM100 at 1000 rows
+per SM and gates of 16 heads or more sliced from a projection under three rows
+wide on SM103 at 6000 rows per SM); the release measurement of 0.2.21 against
+0.2.20 on VR200 (the same protocol, two runs) and a second one, which also
+measured the rows per SM next to the first one's ranges, put it back the same
+way on SM107 in 17 ranges of 11 tables (``x`` of one head broadcast over the
+heads from 376 to 479 rows per SM, head-major ``x`` beside a sliced ``z`` of
+fewer than 16 heads from 376 to 410 rows per SM, head-major ``x`` beside a
+sliced ``z`` of 16 heads or more from 376 to 409 rows per SM, ``x`` and ``z``
+both sliced of 3 heads from 951 to 999 rows per SM, ``x`` and ``z`` both
+sliced of 2 heads from 376 to 479 rows per SM, ``x`` and ``z`` both sliced of
+16 heads or more from 258 to 278 rows per SM and from 376 to 409 rows per SM,
+``x`` and ``z`` both sliced of fewer than 16 heads from 376 to 409 rows per
+SM, from 1101 to 1113 rows per SM and from 1520 to 1642 rows per SM, padded
+rows of 16 heads or more from 258 to 278 rows per SM and from 376 to 409 rows
+per SM, padded rows of fewer than 16 heads from 376 to 409 rows per SM, ``x``
+sliced beside packed ``z`` of 16 heads or more from 268 to 278 rows per SM and
+from 376 to 409 rows per SM and ``x`` sliced beside packed ``z`` of fewer than
+16 heads from 376 to 409 rows per SM and from 482 to 500 rows per SM); a band
+keeps its program where such an op was slower in one run only.
+Version 0.2.22 adds no program; it builds three programs for one more
+architecture each and changes host bands.  On SM107 an FP32 weight gradient
+of more than 512 rows runs, past 64 and up to 2000 rows per SM, the fused
+backward of an FP32 weight gradient of SM100 and SM103 (packed rows only
+below 1536 rows per SM, where the repeatable backward's long program takes
+them, as before), where 0.2.21 ran the repeatable backward.  There the FP32
+weight gradient no longer repeats bit for bit: its last bits may vary from
+run to run, and the call alerts under
+``torch.use_deterministic_algorithms(True)``; ``dx`` and ``dz`` are the
+fused backward's bits, which can differ in their last bits from 0.2.21's.
+On SM100 a call with ``compute_grad_weight=False`` in the fused band past
+512 and up to 560 rows per SM runs the repeatable backward built without
+the weight gradient, strided (on packed rows its 128-thread build), where
+0.2.21 ran the fused backward built without it, but not where ``x`` or
+``z`` is one token broadcast over the tokens with fewer than 16 heads;
+``dx`` and ``dz`` there are the repeatable backward's bits, which can differ
+in their last bits from 0.2.21's.  The forward moves bands on SM100, SM103
+and SM107 (the package README's "What moved"): packed rows to the
+deterministic package's forward with its gate (SM100 past 700 up to 775
+and past 2125 up to 2375 rows per SM, so past 520 up to 3500; SM107 packed
+rows of contiguous tokens past 825 up to 950, past 1536 up to 1643 and past
+1875 up to 2000, so past 280 up to 8192), which gives that package's bits,
+so ``y`` is +-0 there where ``z`` is about -87.34 or below; and some
+sliced, padded and few-head bands to the pipelined forward that warms rows
+by their layout or its build with ``x`` and ``z`` at the L2's default
+policy, or to the plain forward (a gate of one head sliced from a
+projection of three or more rows on SM100 past 578 up to 675 rows per SM).
+Where a band moved, ``y`` can differ from 0.2.21's in its last bits.  Every
+other call runs the program of 0.2.21.  Every change passed the release
+measurement against 0.2.21 on the same GPU (B200, GB300 and VR200; four
+GPUs in each of two runs, on two nodes), where no op whose programs differ
+from 0.2.21's was slower beyond noise.  The deterministic package's kernel
+sources changed only by alignment specifiers; its machine code is
+unchanged.
 A band runs a backward whose weight gradient may vary only where a
 measurement found it faster: until version 0.2.19 where the band-selection
 measurement found the checkpointed training step (2 x forward + backward)
 about 3 % or more faster than with the repeatable backward (near a band's
-edges the gain can be smaller), and from 0.2.20 also where the measurement
+edges the gain can be smaller), from 0.2.20 also where the measurement
 against 0.2.19 (above) found the backward faster than with 0.2.19's
-programs and no op slower.  The kernels are those of the standalone package
+programs and no op slower, and from 0.2.21, for an FP32 weight gradient on
+SM100 and SM103, where the measurement that chose its fused band (above)
+passed every point it measured, and from 0.2.22 on SM107, where the
+release measurement against 0.2.21 (above) found the backward faster at
+every point it measured.  The kernels are those of the standalone package
 ``cake_pplx._backends.cake_rmsnorm_silu_gate_nondet_train``:
 
 - The forward computes ``rstd`` with ``rsqrt.approx`` and the SiLU gate with
   ``ex2.approx`` of ``-z log2(e)`` and ``rcp.approx`` of a scaled ``1 + e``
   (the deterministic forward's split gate: a nonzero sigmoid down to ``z``
-  about -88.72, where ``ex2.approx`` overflows); its bits need not be the
-  deterministic package's.
+  about -88.72, where ``ex2.approx`` overflows; since version 0.2.21 but in
+  the bands that run builds of the deterministic package's forward with its
+  own gate, which is -0 where ``z`` is about -87.34 or below); its bits need
+  not be the deterministic package's.
   Where ``x`` and ``z`` hold packed rows (row ``n`` at element ``128 n``) a
   forward with 32 threads to a row runs up to 4 rows per SM on SM100 and 12
   on SM103, and a forward with 16 threads to a row from there up to 36 rows
@@ -367,7 +473,8 @@ programs and no op slower.  The kernels are those of the standalone package
   forward with 16 threads to a row up to 12 rows per SM on SM100 and SM103
   (59 on SM107); and past that, in bands of rows per SM, the pipelined
   forwards (builds of the deterministic package's forward program with a gate
-  that does not flush), forwards whose CTAs each walk several row blocks and,
+  that does not flush, and since version 0.2.21 three with that package's own
+  gate), forwards whose CTAs each walk several row blocks and,
   for other layouts past 700 rows per SM on SM100 and SM103 (480 on SM107),
   a forward with 8 threads to a row and one CTA per 8-row block.  Rows that
   are not packed take the bands of their class where the architecture has
@@ -380,7 +487,8 @@ programs and no op slower.  The kernels are those of the standalone package
   of one head broadcast over the heads, head-major ``x`` beside a sliced
   ``z`` (SM103) and a padded head stride (SM103) have bands of their own,
   which run pipelined forwards that warm rows of any layout in L2 by their
-  layout (the projection's past 599 rows per SM on SM100 and 623 on SM103
+  layout (in version 0.2.20: the projection's past 599 rows per SM on SM100
+  and past 623 on SM103
   and past 59 on SM107 but from 301 to 442; the head-major one from 60 to
   100 rows per SM; the whole-token one of one head from 701 to 1500; that of
   more heads from 601 to 2000 on SM100, from 631 to 1850 on SM103 and from
@@ -390,7 +498,11 @@ programs and no op slower.  The kernels are those of the standalone package
   that of 3 sliced heads from 701 to 1500 on SM100 and from 640 to 1600 on
   SM103) and otherwise the bands of other layouts (the 8-thread forward past
   their pipelined bands); past 100 rows per SM head-major rows run the
-  bands of other layouts.  An ``x`` or ``z``
+  bands of other layouts.  Since version 0.2.21 the class of the rows is
+  refined by form and heads, and the tables of the classes move bands on
+  SM100, SM103 and SM107 (above; head-major rows run a table of their own on
+  SM103 too, and on SM107 so do ``x`` and ``z`` both sliced of 2 and of 3
+  heads and head-major ``x`` beside a sliced ``z``).  An ``x`` or ``z``
   broadcast over more than one token (token stride 0) counts as packed rows,
   but where the band of packed rows runs a forward that reads rows at their
   linear offsets (the 32- and 16-thread forwards of packed rows, and on SM107
@@ -437,9 +549,11 @@ programs and no op slower.  The kernels are those of the standalone package
   SM107.  Past those rows the rows (``T * H``) and the SM count pick the
   kernel by bands of rows per SM.  Past 512 rows an FP32 weight gradient
   runs the repeatable backward on every architecture (below), but on SM100
-  and SM103 past 64 and up to 128 rows per SM the static backward, where the
-  band-selection measurement found it saving about 2 to 7 % (SM100) and 5 to
-  8 % (SM103) of the checkpointed training step.  The static backward runs
+  and SM103 past 64 and up to 1500 rows per SM its fused backward (below);
+  version 0.2.20 ran the static backward there up to 128 rows per SM, where
+  the band-selection measurement found it saving about 2 to 7 % (SM100) and
+  5 to 8 % (SM103) of the checkpointed training step, and since 0.2.21 no
+  band runs it.  The static backward runs
   over the chunks of rows of the deterministic backward at 2e989556 (8-row
   blocks, ``max(1, ceil(blocks / 8192))`` blocks a chunk), at most 8 CTAs
   per SM, CTA ``b`` running the chunks ``b``, ``b + grid``, ...: the chunks'
@@ -457,8 +571,12 @@ programs and no op slower.  The kernels are those of the standalone package
   faster than the repeatable backward (packed rows only below 2560 rows per
   SM, 1536 on SM107, from where the repeatable backward's look-ahead program
   runs: at that cut the fused backward was slower on SM100 and SM103 and no
-  faster on SM107; below).  An FP32 weight gradient runs no
-  fused backward.  It
+  faster on SM107; below).  An FP32 weight gradient runs, past 512 rows,
+  past 64 and up to 1500 rows per SM on SM100 and SM103 and, since version
+  0.2.22, up to 2000 on SM107 (packed rows there below 1536), the fused
+  backward's build with an FP32 weight gradient (``bwd_f32_fused``; the
+  repeatable backward up to 64 rows per SM and past the band).  The fused
+  backward
   runs the deterministic package's fused backward's schedule and row
   arithmetic: 256-thread CTAs (16 lanes a row, 16-row blocks,
   ``min(ceil(rows / 16), 4 * SMs)`` of them), which claim the blocks in chunks
@@ -469,8 +587,10 @@ programs and no op slower.  The kernels are those of the standalone package
   adds each thread's FP32 runs of at most 16 rows into FP32 words and each
   CTA's FP32 column sums into 8 FP32 replicas with FP32 atomic adds; the CTA
   that arrives last sums the replicas in FP32 and rounds the sum to BF16 (no
-  FP64).  The order of that sum depends on scheduling, so the BF16 weight
-  gradient's last bits may vary from run to run.
+  FP64), or, in the FP32 build, stores that FP32 sum (and reads an FP32
+  weight gradient it accumulates into as FP32).  The order of that sum
+  depends on scheduling, so the weight gradient's last bits may vary from
+  run to run.
 - Past 6000 rows per SM a BF16 weight gradient (or, built without it,
   ``compute_grad_weight=False``) runs the repeatable backward on SM100 and
   SM103 (on SM107 past 512 rows up to 64 rows per SM and past 2000, built
@@ -492,7 +612,7 @@ programs and no op slower.  The kernels are those of the standalone package
   call that computes the weight gradient, rows of other layouts from 6145
   rows per SM on SM100 and SM103 and from 4097 on SM107, with the same bits.
 - Past 512 rows an FP32 weight gradient runs, on every architecture but in
-  the static band of SM100 and SM103 (above), the repeatable backward of an
+  its fused band (above), the repeatable backward of an
   FP32 weight gradient, this package's copy of the
   deterministic package's FP32 backward: the same grid, chunks, FP32 runs
   and fixed-point digits as the BF16 one, the CTA that arrives last
@@ -511,10 +631,12 @@ programs and no op slower.  The kernels are those of the standalone package
   band's program built without the weight gradient (all weight-gradient
   work removed at build time), so its ``dx`` and ``dz`` are the bits of the
   BF16 call that computes the weight gradient (but on the packed rows of the
-  build of packed rows only, below, and on SM107 from 257 to 2000 rows per
-  SM, where it runs the repeatable band's program and the call that computes
-  the weight gradient the fused backward: there the repeatable backward's
-  bits, which may differ in their last bits from the fused backward's): in
+  build of packed rows only, below, on SM107 from 257 to 2000 rows per SM,
+  where it runs the repeatable band's program and the call that computes
+  the weight gradient the fused backward, and on SM100 where it runs the
+  repeatable band's strided program in the fused band, below: there the
+  repeatable backward's bits, which may differ in their last bits from the
+  fused backward's): in
   the one-cluster bands that
   cluster program without its column sums and cluster synchronization; a
   strided program (CTAs walking their row blocks with no claim, no ticket
@@ -522,7 +644,10 @@ programs and no op slower.  The kernels are those of the standalone package
   8-row blocks on the repeatable band's packed rows, more than one token)
   in the fused band up
   to 512 rows per SM on SM100 and 448 on SM103, and in the fused band (up
-  to 256 rows per SM) and the repeatable bands on SM107; the
+  to 256 rows per SM) and the repeatable bands on SM107; on SM100, since
+  version 0.2.22, the repeatable band's strided program in the fused band
+  past 512 and up to 560 rows per SM (not where ``x`` or ``z`` is one token
+  broadcast over more than one token with fewer than 16 heads); the
   claimed program on the workspace past those cuts and in the repeatable
   band on SM100 and SM103; where packed rows run the look-ahead program,
   that program without the weight gradient (other layouts run no
@@ -563,8 +688,9 @@ Mode and dispatch rules:
 2. No entry point takes a ``deterministic`` keyword: passing one is a
    ``TypeError``.  A call of one package never runs the other package.
 3. Under ``torch.use_deterministic_algorithms(True)`` a backward call of this
-   module that computes a BF16 weight gradient where the fused backward runs
-   (above) raises PyTorch's alert immediately before that launch (``RuntimeError``;
+   module that computes the weight gradient where a fused backward runs (a
+   BF16 weight gradient's or an FP32 one's; above)
+   raises PyTorch's alert immediately before that launch (``RuntimeError``;
    with ``warn_only=True`` a ``UserWarning``, then the call runs); no other
    call of this module alerts.  The check runs on the host: a CUDA Graph
    checks it when it is captured, not when it is replayed.
@@ -584,7 +710,7 @@ zero-filled ``torch.uint8`` tensor of 29192 bytes on SM100 and SM103 and 36360
 bytes on SM107, whatever ``T * H``: the largest layout of the architecture's
 backward kernels) holds, for a chunked backward, the integer windows of the
 exact sum, 128 FP32 class words, the arrival ticket and the claim counter,
-and, for a row-claims or the fused backward, its FP32 replicas (4 x 128 or
+and, for a row-claims or a fused backward, its FP32 replicas (4 x 128 or
 8 x 128 FP32 sums) and the same two words (2056 or 4104 bytes), and, for a
 repeatable backward (either weight gradient), its fixed-point digits, a
 flag word a column and the same two words (18952 bytes); every launch of the
@@ -721,13 +847,13 @@ def cake_rmsnorm_silu_gate_nondet_train_forward(
     each walk several row blocks and (other layouts past 700 rows per SM on
     SM100 / SM103, 480 on SM107) a forward of one CTA per 8-row block; a
     gate of more than one head sliced from a wider projection with packed
-    ``x``, head-major ``x`` and ``z`` (SM107), whole-token rows of wider
-    tensors (``x`` sliced beside packed ``z``, a gate of one head, and from 4
-    heads ``x`` and ``z`` both sliced or padded rows), ``x`` and ``z`` both
-    sliced of 2 heads (SM103) and of 3 heads (SM100, SM103), ``x`` of one
-    head broadcast over the
-    heads, head-major ``x`` beside a sliced ``z`` (SM103) and a padded
-    head stride (SM103) take bands of their own where the architecture has
+    ``x``, head-major ``x`` and ``z`` (SM103, SM107), whole-token rows of
+    wider tensors (``x`` sliced beside packed ``z``, a gate of one head, and
+    from 4 heads ``x`` and ``z`` both sliced or padded rows), ``x`` and ``z``
+    both sliced of 2 heads (SM103, SM107) and of 3 heads (every
+    architecture), ``x`` of one head broadcast over the heads, head-major
+    ``x`` beside a sliced ``z`` (SM103, SM107) and a padded head stride
+    (SM103) take bands of their own where the architecture has
     them, with pipelined forwards that warm rows of any layout in L2; the
     programs
     associate a row's sum of squares differently (the row count, the SM count
@@ -772,7 +898,7 @@ def cake_rmsnorm_silu_gate_nondet_train_backward_workspace_bytes(
     """Bytes of the caller-owned workspace of the non-deterministic backward
     for ``rows`` rows (``T * H``) on ``device``: the integer windows of the
     exact weight-gradient sum, 128 FP32 class words, the arrival ticket and the
-    claim counter (the fused backward's FP32 replicas and two words and
+    claim counter (the fused backwards' FP32 replicas and two words and
     the repeatable backwards' fixed-point digits, flag words and two words fit
     within it), whatever ``rows``: about 29 KiB on SM100 and SM103 (29192
     bytes) and 36 KiB on SM107 (36360 bytes).
@@ -896,14 +1022,13 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     chains for a row's sums differ by program and by architecture, so their
     last bits can differ between bands (the fused, the solo and the
     repeatable bands run the deterministic package's row arithmetic; the
-    solo and the repeatable bands give its bits).  On SM100 and SM103 an
-    FP32 ``dw`` past 64 and up to 128 rows per SM runs the static backward
-    over the chunks of rows of the deterministic backward at 2e989556: the
-    chunks' FP32 weight-gradient
-    partials are added exactly as 64-bit integer windows; the CTA that
-    arrives last rounds the exact sum once into ``dw`` in integer arithmetic
-    (adding ``grad_weight``'s value first when accumulating), the same bits
-    at any grid.  Up to 16 rows a BF16 ``dw`` runs the solo backward (one
+    solo and the repeatable bands give its bits).  An FP32 ``dw`` of more
+    than 512 rows past 64 and up to 1500 rows per SM on SM100 and SM103 and,
+    since version 0.2.22, up to 2000 on SM107 runs the fused backward's build
+    with an FP32 weight gradient (below): the
+    last bits of that ``dw`` may vary from run to run (version 0.2.20 ran
+    the static backward up to 128 rows per SM there, which no band runs
+    since 0.2.21).  Up to 16 rows a BF16 ``dw`` runs the solo backward (one
     CTA, no workspace, the repeatable backward's bits).  Another call of few
     rows runs one cluster of 16 CTAs that adds the partials of a ``dw``
     column in a fixed order in FP32 and uses no workspace: up to 256 rows
@@ -916,14 +1041,21 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     it for an FP32 ``dw`` only).  The fused band (a BF16 ``dw`` or, built
     without it, ``compute_grad_weight=False`` past 512 rows on SM100 and past
     256 rows on SM103 up to 6000 rows per SM, on SM107 past 64 up to 2000 rows
-    per SM, up to 256 built without it; an FP32 ``dw`` has none) runs, but on
+    per SM, up to 256 built without it, and built without it on SM100 past
+    512 up to 560 rows per SM the repeatable band's strided program instead
+    (not for ``x`` or ``z`` one token broadcast over the tokens with fewer
+    than 16 heads); an FP32 ``dw`` past 512 rows on SM100 and SM103 past 64
+    up to 1500 rows per SM and on SM107 past 64 up to 2000, its own build)
+    runs, but on
     packed rows from 2560 rows
     per SM on SM100 and SM103 and from 1536 on SM107 (below),
     the fused backward, the deterministic package's fused backward's schedule
     and row arithmetic (``dx`` and ``dz`` the same bits at any grid) with
     FP32 runs of rows added into FP32 words and the
-    CTAs' FP32 column sums added into FP32 replicas with FP32 atomic adds:
-    the last bits of that ``dw`` may vary from run to run.
+    CTAs' FP32 column sums added into FP32 replicas with FP32 atomic adds,
+    summed in FP32 (and stored as FP32 for an FP32 ``dw``, added to
+    ``grad_weight``'s value when accumulating): the last bits of that ``dw``
+    may vary from run to run.
     Past 6000 rows per SM (on SM107 past 512 rows up to 64 rows per SM and past
     2000, built without ``dw`` past 256) the repeatable backward, this
     package's copy of the deterministic
@@ -936,8 +1068,8 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     rows per SM on SM100 and
     SM103 and from 4097 on SM107, run its look-ahead program, with the same
     bits).  Past 512 rows
-    an FP32 ``dw`` runs, on every architecture but in the static band of
-    SM100 and SM103, the repeatable backward of an
+    an FP32 ``dw`` runs, on every architecture but in its fused band, the
+    repeatable backward of an
     FP32 weight gradient, this package's copy of the deterministic package's
     FP32 backward: the same runs, chunks and fixed-point digits, the CTA that
     arrives last rounding each column's exact sum once to FP32 (adding
@@ -950,8 +1082,10 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
     run and, but in the repeatable bands, whatever the grid.
     The deterministic backward is
     :func:`cake_pplx.cake_rmsnorm_silu_gate_det_train.cake_rmsnorm_silu_gate_det_train_backward`.
-    Under ``torch.use_deterministic_algorithms(True)`` a call that computes a
-    BF16 ``dw`` where the fused backward runs raises PyTorch's alert (``RuntimeError``;
+    Under ``torch.use_deterministic_algorithms(True)`` a call that computes
+    ``dw`` where a fused backward runs (a BF16 ``dw``'s or an FP32 one's, the
+    FP32 one on SM107 since version 0.2.22) raises PyTorch's alert
+    (``RuntimeError``;
     a ``UserWarning`` under ``warn_only=True``, then the call runs) after the
     argument checks, immediately before the launch; no other call alerts.
 
@@ -971,10 +1105,10 @@ def cake_rmsnorm_silu_gate_nondet_train_backward(
         tensor).  Without it a new BF16 tensor is returned.
     accumulate_grad_weight : bool
         Add the gradient to ``grad_weight``'s current value before the
-        rounding (exactly in the static band of an FP32 weight gradient, in
-        the repeatable bands of either weight gradient and in the solo band
-        of a BF16 one; in FP32 before the rounding in the other small-row
-        bands and the fused bands;
+        rounding (exactly in the repeatable bands of either weight gradient
+        and in the solo band of a BF16 one; in FP32 before the rounding in
+        the other small-row bands and the fused bands of either weight
+        gradient;
         needs ``grad_weight``).
         A call with no rows leaves the accumulator as it is.
     compute_grad_weight : bool

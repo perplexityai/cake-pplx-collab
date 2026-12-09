@@ -18,22 +18,25 @@ The deterministic package's RoPE form at 96 and 128 query heads (and its 64-head
 On sm_100a / sm_103a / sm_107a a call over ``H`` = 96 or 128 heads runs the head-count builds of the record
 (``cake_jit.HEAD_COUNT_STAGES``): the single-pass forward ``fwd_h128``, the delta stage's heads build
 ``bwd_delta_heads`` (``delta [T, H]``) and the main kernel's head-window builds ``bwd_main_hw`` / ``bwd_redo_hw`` /
-``bwd_main_pass_hw`` (both 64-head windows of every token in one launch: ``2 T`` work items, window selector -1).  The
-key norms, the row bound and its grid, the redo preparation, the fold and the compaction run over the ``T`` tokens
-unchanged.  The NoPE program serves 64 heads.
+``bwd_main_pass_hw`` (both 64-head windows of every token in one launch: ``2 T`` work items, window selector -1), and
+while ``T * topk < 2 ** 26`` the shared-grid row bound and grid ``bwd_bound_shared`` / ``bwd_grid_shared``
+(``cake_jit.SHARED_STAGES``: one bound and one grid exponent for the latent and rope parts) in place of ``bwd_bound`` /
+``bwd_grid``.  The key norms, the row bound and its grid, the redo preparation, the fold and the compaction run over
+the ``T`` tokens.  The NoPE program serves 64 heads.
 
 Host tests (CPU, no device; the planners see the architecture and SM count a test stands in, and every launch goes
 through its generated launcher into a recorder): the records of the five builds; 64-head plans and launches equal with
 and without the builds registered; above 64 heads the stage order, the grids (``fwd_h128``'s persistent grid, one CTA
-per item for the main and pass builds, the redo's persistent grid over ``2 T`` items) and the launch values (head
-count, window selector, item order, ``[T, H]`` operands) on every architecture; the pack / pack27 choice from
-``T * topk``; the key-pass rule above 64 heads (one pass unless ``key_passes`` selects more); the workspace (``2 T``
-dQ partial blocks of 36,864 FP32, ``delta [T, H]``); validation; the architecture rule, the refusals without the
-builds (also a registry without the sm_107a builds) and calls without query rows.  Device tests (sm_100a / sm_103a /
-sm_107a): every floating output against the FP64 oracle at the naive BF16 tier (``tests/cake_naive.py``), and
+per item for the main and pass builds, the redo's persistent grid over ``2 T`` items) and the launch values (head count,
+window selector, item order, ``[T, H]`` operands) on every architecture; the pack / pack27 / shared choice from ``T *
+topk``; the shared builds' records; the key-pass rule above 64 heads (one pass unless ``key_passes`` selects more); the
+workspace (``2 T`` dQ partial blocks of 36,864 FP32, ``delta [T, H]``); validation; the architecture rule, the refusals
+without the builds (also a registry without the sm_107a builds) and calls without query rows.  Device tests (sm_100a /
+sm_103a / sm_107a): every floating output against the FP64 oracle at the naive BF16 tier (``tests/cake_naive.py``), and
 bit-for-bit repeats -- eager, autograd, the prepared runner and its CUDA-graph replay, dK / dV over 1, 2 and 3 key
-passes, the forward over other grids, and a forced redo of most rows over its persistent and a per-item grid; on
-sm_107a the plan on the device's SM count.
+passes, the forward over other grids, and a forced redo of most rows over its persistent and a per-item grid; rope- and
+latent-heavy inputs at the naive tier (one part's bound far above the other's: the shared grid's worst case); on sm_107a
+the plan on the device's SM count.
 "Bitwise" is bit-pattern equality (integer views).
 """
 
@@ -64,6 +67,7 @@ D_ROPE = cake_backend.D_ROPE
 D_QK = cake_backend.D_QK
 SUPPORTED_COMPUTE_CAPABILITIES = cake_backend.SUPPORTED_COMPUTE_CAPABILITIES
 HEAD_COUNT_STAGES = cake_jit.HEAD_COUNT_STAGES
+SHARED_STAGES = cake_jit.SHARED_STAGES
 HEAD_COUNT_ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 #: The architectures whose main launches walk the items down with one key pass (``DESCENDING_TOKEN_PLANS``).
 DESCENDING_ARCHES = ("sm_103a", "sm_107a")
@@ -232,6 +236,32 @@ def test_head_count_records_are_the_builds_the_backend_launches():
     assert body("bwd_delta_heads") == body("bwd_delta") + ["num_heads"]
 
 
+def test_shared_records_take_the_pack_stages_arguments():
+    """The record registers the shared-grid row bound and grid after its other alternate builds (before the scanner
+    and head-count builds) on every architecture of the record, each with the launcher arguments, grid rule and
+    launch record of the pack stage it replaces."""
+    record = cake_jit.record()
+    stages = cake_jit.registered_stages()
+    assert SHARED_STAGES == {
+        "bwd_bound": "bwd_bound_shared",
+        "bwd_grid": "bwd_grid_shared",
+    }
+    assert (
+        stages.index("bwd_grid_shared")
+        == stages.index("bwd_bound_shared") + 1
+        < stages.index("fwd_scan")
+    )
+    for base, shared in SHARED_STAGES.items():
+        assert cake_jit.stage_arches(shared) == tuple(record["arches"]), shared
+        assert cake_launch.STAGE_ARGS[shared] == cake_launch.STAGE_ARGS[base], shared
+        assert record[shared]["launch"] == record[base]["launch"], shared
+        assert record[shared]["library"] != record[base]["library"], shared
+        for q in (1, 40, 16380):
+            assert cake_launch.GRID[shared](q, 96, 2048, 96) == cake_launch.GRID[base](
+                q, 96, 2048, 96
+            )
+
+
 H64_CASES = {
     "one_pass": dict(),
     "two_passes": dict(key_passes=2),
@@ -245,13 +275,16 @@ H64_CASES = {
 @pytest.mark.parametrize("arch", ("sm_100a", "sm_103a", "sm_107a"))
 @pytest.mark.parametrize("name", list(H64_CASES))
 def test_h64_plans_ignore_the_head_count_builds(monkeypatch, name, arch):
-    """A 64-head binding plans and launches the same with the head-count builds registered and without them: the
-    stage order, every grid, every launch value (tensors by shape, strides and dtype) and the workspace layout --
-    prepared runner and eager entries."""
+    """A 64-head binding plans and launches the same with the head-count and shared-grid builds registered and without
+    them: the stage order, every grid, every launch value (tensors by shape, strides and dtype) and the workspace
+    layout -- prepared runner and eager entries."""
     inp = _host_inputs(8, 64, 16, NUM_HEADS)
     kw = H64_CASES[name]
     found = []
-    for strip in ((), tuple(HEAD_COUNT_STAGES.values())):
+    for strip in (
+        (),
+        tuple(HEAD_COUNT_STAGES.values()) + tuple(SHARED_STAGES.values()),
+    ):
         with monkeypatch.context() as mp:
             host = _Host(mp, arch, strip=strip)
             runner = _runner_case(inp, **kw)
@@ -286,7 +319,9 @@ def test_h64_plans_ignore_the_head_count_builds(monkeypatch, name, arch):
     assert found[0][0] == ("fwd",)
 
 
-def _expected_order(passes: int, accumulate: bool) -> tuple:
+def _expected_order(passes: int, accumulate: bool, shared: bool = True) -> tuple:
+    """The head-count backward order of a host case (``T * topk < 2 ** 26``: the shared-grid builds unless
+    ``shared`` is False)."""
     order = list(cake_jit.BACKWARD_STAGES)
     if accumulate:
         order = [cake_jit.ACCUMULATE_STAGES.get(s, s) for s in order]
@@ -296,6 +331,8 @@ def _expected_order(passes: int, accumulate: bool) -> tuple:
             (stage, i) for i in range(passes) for stage in cake_jit.KEY_PASS_STAGES
         ]
     swap = {k: v for k, v in HEAD_COUNT_STAGES.items() if k != "fwd"}
+    if shared:
+        swap.update(SHARED_STAGES)
     return tuple(
         (swap.get(k[0], k[0]), k[1]) if isinstance(k, tuple) else swap.get(k, k)
         for k in order
@@ -307,14 +344,15 @@ def _expected_order(passes: int, accumulate: bool) -> tuple:
 @pytest.mark.parametrize("heads", (96, 128))
 @pytest.mark.parametrize("arch", HEAD_COUNT_ARCHES)
 def test_head_count_plan_launches(monkeypatch, arch, heads, passes, accumulate):
-    """Above 64 heads a prepared step launches ``fwd_h128`` and the 64-head backward order with the head-count
-    builds in place of the delta, main, redo and pass stages.  Grids: ``fwd_h128`` the persistent single-pass grid
-    ``2 * min(T, SMs // 2)``; the heads delta one CTA per token; the main and pass builds one CTA per work item
-    (``2 T``); the redo ``redo_launch_grid(2 T, SMs)``; every other stage the grid of a 64-head plan of the same
+    """Above 64 heads a prepared step launches ``fwd_h128`` and the 64-head backward order with the head-count builds in
+    place of the delta, main, redo and pass stages and the shared-grid row bound and grid in place of the pack
+    stages.  Grids: ``fwd_h128`` the persistent single-pass grid ``2 * min(T, SMs // 2)``; the heads delta one CTA per
+    token; the main and pass builds one CTA per work item (``2 T``); the redo ``redo_launch_grid(2 T, SMs)``; every
+    other stage (a shared build: that of the pack stage it replaces) the grid of a 64-head plan of the same
     ``T``.  Values: ``num_heads = H`` and ``wsel = -1`` where the build takes them; ``num_queries`` / ``num_tokens`` =
-    ``T``; the main and redo items descending from ``2 T - 1`` on sm_103a and sm_107a with one pass, else ascending
-    from 0 (the compaction from token 0); ``lse`` / ``delta`` ``[T, H]``; dQ ``[T, H, *]``; the pass dQ partial
-    ``2 T`` blocks of 36,864 FP32."""
+    ``T``; the main and redo items descending from ``2 T - 1`` on sm_103a and sm_107a with one pass, else ascending from
+    0 (the compaction from token 0); ``lse`` / ``delta`` ``[T, H]``; dQ ``[T, H, *]``; the pass dQ partial ``2 T``
+    blocks of 36,864 FP32."""
     T, S, topk = 40, 96, 16
     host = _Host(monkeypatch, arch)
     inp = _host_inputs(T, S, topk, heads)
@@ -344,10 +382,11 @@ def test_head_count_plan_launches(monkeypatch, arch, heads, passes, accumulate):
             accumulate=accumulate,
         )
         base = {k: tuple(v.grid) for k, v in small.launches.items()}
+    replaced = {shared: base_stage for base_stage, shared in SHARED_STAGES.items()}
     for key, grid in grids.items():
         stage = key[0] if isinstance(key, tuple) else key
         if stage not in cake_jit.HEAD_COUNT_STAGES.values():
-            assert grid == base[key], key
+            assert grid == base[replaced.get(key, key)], key
     descending = passes == 1 and arch in DESCENDING_ARCHES
     order = (2 * T - 1, -1) if descending else (0, 1)
     for stage, values in host.launches:
@@ -433,9 +472,10 @@ def test_pack_choice_reads_the_token_count(monkeypatch, heads):
     runner = _runner_case(inp)
     assert seen == [(40, 16)]
     runner.step()
-    assert [v["num_queries"] for v in host.values("bwd_bound")] == [40]
+    assert [v["num_queries"] for v in host.values("bwd_bound_shared")] == [40]
     assert [v["num_tokens"] for v in host.values("bwd_norm")] == [40]
-    order = runner.backward_order
+    assert runner.backward_order == _expected_order(1, False)
+    order = _expected_order(1, False, shared=False)
     for T, topk, swapped in (
         ((1 << 26) // 2048 - 1, 2048, False),
         ((1 << 26) // 2048, 2048, True),
@@ -449,6 +489,50 @@ def test_pack_choice_reads_the_token_count(monkeypatch, heads):
             for k in order
         )
         assert got == want, (T, topk)
+
+
+@pytest.mark.parametrize("heads", (96, 128))
+@pytest.mark.parametrize("arch", HEAD_COUNT_ARCHES)
+def test_shared_choice_reads_the_token_count(monkeypatch, arch, heads):
+    """Above 64 heads the shared-grid row bound and grid run in place of ``bwd_bound`` / ``bwd_grid`` exactly where the
+    pack builds pack the count (``T * topk < 2 ** 26`` over the ``T`` tokens, not the ``2 T`` items), with the pack
+    stages' launch values; the pack27 range keeps the pack27 builds and a 64-head plan never asks."""
+    seen = []
+    real = cake_backend._shared_order
+
+    def spy(order, program, num_queries, topk, arch_):
+        seen.append((int(num_queries), int(topk), arch_))
+        return real(order, program, num_queries, topk, arch_)
+
+    host = _Host(monkeypatch, arch)
+    monkeypatch.setattr(cake_backend, "_shared_order", spy)
+    runner = _runner_case(_host_inputs(40, 96, 16, heads))
+    assert seen == [(40, 16, arch)]
+    assert runner.backward_order == _expected_order(1, False)
+    runner.step()
+    assert [v["num_queries"] for v in host.values("bwd_bound_shared")] == [40]
+    assert len(host.values("bwd_grid_shared")) == 1
+    assert not host.values("bwd_bound") and not host.values("bwd_grid")
+    small = _runner_case(_host_inputs(40, 96, 16, NUM_HEADS))
+    assert seen == [(40, 16, arch)]
+    assert not set(small.backward_order) & set(SHARED_STAGES.values())
+    order = _expected_order(1, False, shared=False)
+    for T, topk, swapped in (
+        ((1 << 25) // 2048, 2048, True),
+        ((1 << 26) // 2048 - 1, 2048, True),
+        ((1 << 26) // 2048, 2048, False),
+        ((1 << 27) // 2048 - 1, 2048, False),
+        ((1 << 27) // 2048, 2048, False),
+    ):
+        got = real(order, cake_jit.PROGRAM, T, topk, arch)
+        want = tuple(
+            SHARED_STAGES.get(k, k) if swapped and isinstance(k, str) else k
+            for k in order
+        )
+        assert got == want, (T, topk)
+    pack27 = cake_backend._pack27_order(order, cake_jit.PROGRAM, 1 << 15, 2048)
+    assert "bwd_bound_pack27" in pack27
+    assert real(pack27, cake_jit.PROGRAM, 1 << 15, 2048, arch) == pack27
 
 
 def test_redo_grid_walks_the_items():
@@ -535,9 +619,9 @@ def test_key_pass_rule_above_64_heads(monkeypatch, arch):
 def test_prepared_plan_takes_one_pass_above_64_heads(monkeypatch, arch):
     """A prepared runner plans its key passes as :func:`test_key_pass_rule_above_64_heads` states, through the
     planner a call uses: with the record's policy cut to an L2 budget of 32 key rows and the R1 rule (three passes for
-    96 keys), a 40-token runner over 96 keys takes three passes at 64 heads (``bwd_compact`` and ``bwd_main_pass``
-    per pass, the dQ partial) and one pass at 96 and 128 heads (``bwd_main_hw``, no dQ partial); ``key_passes`` 2 / 3
-    above 64 heads runs that many passes of ``bwd_main_pass_hw``."""
+    96 keys) and the short-row rule set off, a 40-token runner over 96 keys takes three passes at 64 heads
+    (``bwd_compact`` and ``bwd_main_pass`` per pass, the dQ partial) and one pass at 96 and 128 heads (``bwd_main_hw``,
+    no dQ partial); ``key_passes`` 2 / 3 above 64 heads runs that many passes of ``bwd_main_pass_hw``."""
     real_record = cake_jit.record
 
     def record(program=cake_jit.PROGRAM):
@@ -549,6 +633,8 @@ def test_prepared_plan_takes_one_pass_above_64_heads(monkeypatch, arch):
         return dict(rec, key_pass_policy=policy)
 
     monkeypatch.setattr(cake_jit, "record", record)
+    # the policy's passes on this short row: the short-row rule off
+    monkeypatch.setattr(cake_backend, "ONE_PASS_ARCHES", ())
     _Host(monkeypatch, arch)
     unswap = {v: k for k, v in HEAD_COUNT_STAGES.items() if k != "fwd"}
     for heads, forced, want in (
@@ -560,7 +646,7 @@ def test_prepared_plan_takes_one_pass_above_64_heads(monkeypatch, arch):
     ):
         runner = _runner_case(_host_inputs(40, 96, 16, heads), key_passes=forced)
         assert runner.key_passes == want, (heads, forced, runner.key_passes)
-        order = _expected_order(want, False)
+        order = _expected_order(want, False, shared=heads != NUM_HEADS)
         if heads == NUM_HEADS:
             order = tuple(
                 (unswap.get(k[0], k[0]), k[1])
@@ -926,6 +1012,47 @@ def test_naive_tier_heads(heads, validity, record_property):
 
     nv.judge_draws(
         record_property, case, seed=SEED + heads + (7 if validity == "some" else 0)
+    )
+
+
+@pytest.mark.parametrize(
+    "rope_scale", (64.0, 1 / 64), ids=("rope_heavy", "latent_heavy")
+)
+@pytest.mark.parametrize("heads", (96, 128))
+def test_naive_tier_heads_one_part_heavy(heads, rope_scale, record_property):
+    """The shared-grid row bound and grid give both parts the grid of the larger bound: ``q_rope`` scaled by
+    ``rope_scale`` and ``k_rope`` by its inverse (the logits unchanged, the rope gradients and bound terms 64x up or
+    down), so the rope part's bound sits far above or below the latent part's.  The forward, the backward with fresh
+    BF16 key gradients and with the caller's ``dkv_acc`` meet the naive BF16 tier against the FP64 oracle on every
+    draw."""
+    _require_heads(heads)
+
+    def case(s, j):
+        inp = make_inputs([256], [4096], seed=s, topk=TOPK, heads=heads)
+        q_rope = (inp.q_rope.float() * rope_scale).bfloat16()
+        k_rope = (inp.k_rope.float() / rope_scale).bfloat16()
+        idx = inp.idx_global
+        args = (inp.q_latent, q_rope, inp.kv_latent, k_rope, idx)
+        fwd = cake_backend.forward(*args, softmax_scale=SCALE)
+        out, lse, o_lo = fwd
+        bwd = args + (out, o_lo, lse, inp.dout)
+        runs = {"forward": _rope_outputs(fwd)}
+        grads = cake_backend.backward(*bwd, softmax_scale=SCALE)
+        runs["fresh"] = _rope_outputs(grads=grads)
+        acc = torch.zeros(inp.total_k, D_QK, device="cuda")
+        grads = cake_backend.backward(*bwd, softmax_scale=SCALE, dkv_acc=acc)
+        runs["dkv_acc"] = _rope_outputs(
+            grads=grads, dkv_acc=nv.Acc(before=torch.zeros_like(acc), after=acc)
+        )
+        torch.cuda.synchronize()
+        problem = nv.Problem(
+            q_latent=inp.q_latent, q_rope=q_rope, kv_latent=inp.kv_latent, k_rope=k_rope,
+            indices=idx, dout=inp.dout, scale=SCALE,
+        )  # fmt: skip
+        return nv.judged(problem, runs)
+
+    nv.judge_draws(
+        record_property, case, seed=SEED + heads + (11 if rope_scale > 1 else 13)
     )
 
 

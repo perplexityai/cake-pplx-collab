@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -84,7 +84,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
             #pragma unroll 1
             for (int it = 0; it < search_iters; it++) {
                 int mid = (lo + hi) / 2;
-                int _vec_load_0[1];
+                alignas(8) int _vec_load_0[1];
                 {
                     _vec_load_0[0] = *reinterpret_cast<const int*>(cu_seqlens_q + (long long)mid + 0);
                 }
@@ -93,11 +93,11 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                 lo = ((go_lo != 0) ? mid : lo);
                 hi = ((go_hi != 0) ? mid : hi);
             }
-            int _vec_load_1[1];
+            alignas(8) int _vec_load_1[1];
             {
                 _vec_load_1[0] = *reinterpret_cast<const int*>(cu_seqlens_k + (long long)lo + 0);
             }
-            int _vec_load_2[1];
+            alignas(8) int _vec_load_2[1];
             {
                 _vec_load_2[0] = *reinterpret_cast<const int*>(cu_seqlens_k + (long long)(lo + 1) + 0);
             }
@@ -105,7 +105,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
             int k_end = _vec_load_2[0];
             bound = k_end - key_base - 1;
             if (causal != 0) {
-                int _vec_load_3[1];
+                alignas(8) int _vec_load_3[1];
                 {
                     _vec_load_3[0] = *reinterpret_cast<const int*>(cu_seqlens_q + (long long)(lo + 1) + 0);
                 }
@@ -131,9 +131,9 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
             for (int sblk = 0; sblk < (active_in + 255) / 256; sblk++) {
                 int spos = sblk * 256 + lane_0 * 8;
                 int whole = (int)(spos + 8 <= topk) & aligned;
-                int vals[8];
+                alignas(8) int vals[8];
                 if (whole != 0) {
-                    int vec_load[4];
+                    alignas(8) int vec_load[4];
                     {
                         const int4* _ivptr_2 = reinterpret_cast<const int4*>(indices + (row_base + (long long)spos) + 0);
                         int4 _ivld_2;
@@ -143,7 +143,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                         vec_load[0 + 2] = _ivld_2.z;
                         vec_load[0 + 3] = _ivld_2.w;
                     }
-                    int vec_load_1[4];
+                    alignas(8) int vec_load_1[4];
                     {
                         const int4* _ivptr_3 = reinterpret_cast<const int4*>(indices + (row_base + (long long)spos + 4ll) + 0);
                         int4 _ivld_3;
@@ -203,8 +203,8 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                     }
                     vals[7] = sv_7_7;
                 }
-                int outv[8];
-                int ok[8];
+                alignas(8) int outv[8];
+                alignas(8) int ok[8];
                 unsigned int hit = 0;
                 int v_7_0 = vals[0];
                 ok[0] = (int)(v_7_0 >= 0 && v_7_0 <= bound && active_in > spos);
@@ -297,7 +297,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                         long long dst = out_base + (long long)(count - pend);
                         int q_1_0 = lane_0;
                         if (qb > q_1_0 * 4) {
-                            int quad_1_0[4];
+                            alignas(8) int quad_1_0[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&quad_1_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&quad_1_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&quad_1_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&quad_1_0[(0) + 3]))
                                 : "r"(stage_addr + (unsigned int)((wbuf + q_1_0 * 4) * 4)));
@@ -308,7 +308,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                         }
                         int q_1_1 = lane_0 + 32;
                         if (qb > q_1_1 * 4) {
-                            int quad_1_1[4];
+                            alignas(8) int quad_1_1[4];
                             asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                                 : "=r"(*reinterpret_cast<uint32_t*>(&quad_1_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&quad_1_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&quad_1_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&quad_1_1[(0) + 3]))
                                 : "r"(stage_addr + (unsigned int)((wbuf + q_1_1 * 4) * 4)));
@@ -348,7 +348,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                         out[out_base + (long long)g] = w_1;
                     }
                 }
-                int neg4[4];
+                alignas(8) int neg4[4];
                 neg4[0] = -1;
                 neg4[1] = -1;
                 neg4[2] = -1;
@@ -383,9 +383,9 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
             for (int sblk_1 = 0; sblk_1 < (topk + 255) / 256; sblk_1++) {
                 int spos_1 = sblk_1 * 256 + lane_0 * 8;
                 int whole_1 = (int)(spos_1 + 8 <= topk) & aligned;
-                int vals_1[8];
+                alignas(8) int vals_1[8];
                 if (whole_1 != 0) {
-                    int vec_load_2[4];
+                    alignas(8) int vec_load_2[4];
                     {
                         const int4* _ivptr_5 = reinterpret_cast<const int4*>(indices + (row_base + (long long)spos_1) + 0);
                         int4 _ivld_5;
@@ -395,7 +395,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                         vec_load_2[0 + 2] = _ivld_5.z;
                         vec_load_2[0 + 3] = _ivld_5.w;
                     }
-                    int vec_load_1_1[4];
+                    alignas(8) int vec_load_1_1[4];
                     {
                         const int4* _ivptr_6 = reinterpret_cast<const int4*>(indices + (row_base + (long long)spos_1 + 4ll) + 0);
                         int4 _ivld_6;
@@ -455,7 +455,7 @@ kernel_cake_dsa_h64_det_nope_train_db791110b21a91be1388(int* __restrict__ indice
                     }
                     vals_1[7] = sv_7_15;
                 }
-                int outv_1[8];
+                alignas(8) int outv_1[8];
                 int v_7_8 = vals_1[0];
                 int ok_2_0 = (int)(v_7_8 >= 0 && v_7_8 <= bound);
                 outv_1[0] = -1;

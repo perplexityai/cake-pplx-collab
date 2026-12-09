@@ -15,13 +15,14 @@ limitations under the License.
 
 Public-API suite of ``cake_pplx.cake_fmha_nondet_train``, the dense multi-head attention backward of the Cake
 non-deterministic training package: ``cake_fmha_nondet_train_backward(q, k, v, out, lse, dout, *, softmax_scale=None,
-causal=False) -> (dq, dk, dv)``.
+causal=False, dkv_fp32=False) -> (dq, dk, dv)``.
 
 Without a device: the entry is a stable API (no ``ExperimentalWarning``) and the module's only public name, importing
 the module imports no backend, the module reads no environment variable, every keyword of the entry is the backend's
 keyword of the same name, the entry documents its behaviour under ``torch.use_deterministic_algorithms``, a
-``deterministic`` keyword is a ``TypeError`` before any work, operands on the CPU are a ``ValueError``, and a device
-of capability (10, 7) maps to ``sm_107a``, for which ``build.json`` lists every record's library.
+``deterministic`` keyword is a ``TypeError`` before any work, operands on the CPU are a ``ValueError``,
+``dkv_fp32=True`` without the mask is a ``ValueError`` before the operand checks, and a device of capability (10, 7)
+maps to ``sm_107a``, for which ``build.json`` lists every record's library.
 
 On SM100 / SM103 / SM107: the entry's ``dq``, ``dk`` and ``dv`` for every variant (head dimension 64 or 128, causal or
 not) meet the naive BF16 tier against an FP64 oracle (``tests/cake_naive.py``, 32 independent draws), with the default
@@ -75,6 +76,8 @@ VARIANTS = ((128, False), (128, True), (64, False), (64, True))
 VARIANT_IDS = ["d128", "d128_causal", "d64", "d64_causal"]
 # The alert of this package (PyTorch's wording, naming the entry).
 ALERT = f"{ENTRY} does not have a deterministic implementation"
+# The deterministic module the alert names.
+DET_HINT = "cake_pplx.cake_fmha_det_train is the deterministic module"
 # Cycles of the sleep kernel queued before a call on a side stream (about 0.1 s): the call returns long before it ends.
 SLEEP_CYCLES = 200_000_000
 # Head-dimension 128 calls without the mask on three routes: 256 queries and 384 keys (an odd key-block count: the
@@ -97,8 +100,8 @@ def _pin_route(monkeypatch, pair: bool) -> None:
     """Every call in a pair region of every architecture and mask (``pair`` True: the pair route wherever the head
     dimension, the key length and ``Sq >= Skv`` allow it) or in none (False: ``variant`` gives every call the 1-CTA
     route); with True and with False ``PAIR_FEWER_QUERIES`` holds no bounds on any architecture (no call with fewer
-    queries than keys on the pair route) and ``QSPLIT_REGION`` no piece (no call on the split route).  The shipped
-    regions and bounds hold long sequences only."""
+    queries than keys on the pair route), ``QSPLIT_REGION`` no piece and ``QSPLIT_WIDE`` no call (no call on the split
+    route).  The shipped regions, bounds and calls hold long sequences only."""
     from cake_pplx._backends.cake_fmha_nondet_train import cake_jit
 
     regions = ((1, None, 2 * cake_jit.BLOCK),) if pair else ()
@@ -108,6 +111,7 @@ def _pin_route(monkeypatch, pair: bool) -> None:
         monkeypatch.setitem(cake_jit.PAIR_LEAST, arch, {False: least, True: least})
         monkeypatch.setitem(cake_jit.PAIR_FEWER_QUERIES, arch, None)
     monkeypatch.setattr(cake_jit, "QSPLIT_REGION", {})
+    monkeypatch.setattr(cake_jit, "QSPLIT_WIDE", {})
 
 
 def _assert_route(device: torch.device, case: Case, pair: bool, causal: bool = False) -> None:
@@ -207,7 +211,7 @@ def _route(label: str, case: Case, device: torch.device, monkeypatch, D: int = 1
         assert record is None, (label, record)
         _assert_route(device, case, label == "pair")
     else:
-        assert record == cake_jit.FUSED_OF[(D, False)], (case, D, record)
+        assert record in (cake_jit.FUSED_OF[(D, False)], cake_jit.FUSED_LPT_OF[(D, False)]), (case, D, record)
     launches = []
     launch = backend.launch_bwd_fused
 
@@ -263,17 +267,31 @@ def test_the_module_reads_no_environment_variable() -> None:
 def test_keywords_match_the_backend() -> None:
     ours = inspect.signature(inspect.unwrap(getattr(api, ENTRY))).parameters
     theirs = inspect.signature(getattr(_backend(), ENTRY)).parameters
-    assert list(ours) == list(theirs) == [*OPERANDS, "softmax_scale", "causal"]
+    assert list(ours) == list(theirs) == [*OPERANDS, "softmax_scale", "causal", "dkv_fp32"]
     for name, param in ours.items():
         assert param.kind == theirs[name].kind, name
         assert param.default == theirs[name].default, name
     assert ours["softmax_scale"].kind is inspect.Parameter.KEYWORD_ONLY and ours["softmax_scale"].default is None
     assert ours["causal"].kind is inspect.Parameter.KEYWORD_ONLY and ours["causal"].default is False
+    assert ours["dkv_fp32"].kind is inspect.Parameter.KEYWORD_ONLY and ours["dkv_fp32"].default is False
 
 
 def test_the_entry_documents_its_determinism() -> None:
     """The entry states its behaviour under ``torch.use_deterministic_algorithms``."""
     assert "use_deterministic_algorithms" in getattr(api, ENTRY).__doc__
+
+
+def test_dkv_fp32_without_the_mask_is_a_value_error() -> None:
+    """``dkv_fp32=True`` without ``causal=True`` is a ``ValueError`` from the entry and from the backend, raised
+    before the operand checks: CPU operands (refused by those checks) and operands of a head dimension the package
+    does not take get this error."""
+    backend = getattr(_backend(), ENTRY)
+    for ops in (_operands("cpu"), _operands("cpu", D=96)):
+        for kwargs in ({"dkv_fp32": True}, {"dkv_fp32": True, "causal": False}):
+            with pytest.raises(ValueError, match="dkv_fp32 needs causal=True"):
+                _call(ops, **kwargs)
+            with pytest.raises(ValueError, match="dkv_fp32 needs causal=True"):
+                backend(*(ops[name] for name in OPERANDS), **kwargs)
 
 
 def test_a_deterministic_keyword_is_a_type_error() -> None:
@@ -578,7 +596,7 @@ def test_a_workspace_that_does_not_fit_is_torch_out_of_memory_error(monkeypatch)
 
 def test_deterministic_mode_raises_the_alert(monkeypatch) -> None:
     """Under ``torch.use_deterministic_algorithms(True)`` the call raises PyTorch's ``RuntimeError``, naming the entry
-    and no other package to fall back to; outside the mode the same call runs.  On the pair route, with the one-launch
+    and the deterministic module; outside the mode the same call runs.  On the pair route, with the one-launch
     route turned off (``fused_record`` patched to give None)."""
     from cake_pplx._backends.cake_fmha_nondet_train import cake_jit
 
@@ -590,7 +608,7 @@ def test_deterministic_mode_raises_the_alert(monkeypatch) -> None:
     with _torch_deterministic(warn_only=False):
         with pytest.raises(RuntimeError, match=ALERT) as info:
             api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
-    assert "_det_train" not in str(info.value)
+    assert DET_HINT in str(info.value)
     got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
     assert_backward_contract("outside the mode", x, _grads(*got))
 
@@ -606,7 +624,7 @@ def test_deterministic_mode_raises_the_alert_on_a_three_kernel_route(monkeypatch
     x = make_inputs(Case(1, 2, 256), 128, causal=False, seed=5, device=device)
     with _torch_deterministic(warn_only=False), pytest.raises(RuntimeError, match=ALERT) as info:
         api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
-    assert "_det_train" not in str(info.value)
+    assert DET_HINT in str(info.value)
     got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
     assert_backward_contract("outside the mode", x, _grads(*got))
 
@@ -619,7 +637,7 @@ def test_deterministic_mode_raises_the_alert_on_the_one_launch_route(monkeypatch
     x = make_inputs(Case(1, 2, 256), 128, causal=False, seed=5, device=device)
     with _torch_deterministic(warn_only=False), pytest.raises(RuntimeError, match=ALERT) as info:
         api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
-    assert "_det_train" not in str(info.value)
+    assert DET_HINT in str(info.value)
     assert launches == [], launches
     got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
     assert launches == [record], launches
@@ -628,9 +646,9 @@ def test_deterministic_mode_raises_the_alert_on_the_one_launch_route(monkeypatch
 
 @pytest.mark.parametrize("causal", (False, True), ids=("plain", "causal"))
 def test_warn_only_warns_once_and_runs(causal, monkeypatch, record_property) -> None:
-    """With ``warn_only=True`` each call warns once (``UserWarning``, naming the entry and no other package) and runs:
-    its gradients meet the tier.  On the pair route, with the one-launch route turned off (``fused_record`` patched to
-    give None)."""
+    """With ``warn_only=True`` each call warns once (``UserWarning``, naming the entry and the deterministic module)
+    and runs: its gradients meet the tier.  On the pair route, with the one-launch route turned off (``fused_record``
+    patched to give None)."""
     from cake_pplx._backends.cake_fmha_nondet_train import cake_jit
 
     device = _device_or_skip()
@@ -645,7 +663,7 @@ def test_warn_only_warns_once_and_runs(causal, monkeypatch, record_property) -> 
                 got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout, causal=causal)
         ours = [str(w.message) for w in record if ALERT in str(w.message)]
         assert len(ours) == 1 and ours[0].startswith(ALERT), ours
-        assert "_det_train" not in ours[0]
+        assert DET_HINT in ours[0]
         return judged_backward(x, {"warn_only": _grads(*got)})
 
     judge_draws(record_property, draw)
@@ -664,7 +682,7 @@ def test_warn_only_warns_once_and_runs_on_the_one_launch_route(monkeypatch, reco
             got = api.cake_fmha_nondet_train_backward(x.q, x.k, x.v, x.out, x.lse, x.dout)
         ours = [str(w.message) for w in warned if ALERT in str(w.message)]
         assert len(ours) == 1 and ours[0].startswith(ALERT), ours
-        assert "_det_train" not in ours[0]
+        assert DET_HINT in ours[0]
         assert launches == [record], launches
         return judged_backward(x, {"warn_only": _grads(*got)})
 

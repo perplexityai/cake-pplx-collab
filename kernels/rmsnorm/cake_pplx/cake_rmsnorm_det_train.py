@@ -26,10 +26,17 @@ Mode and dispatch rules:
 * The non-deterministic package is :mod:`cake_pplx.cake_rmsnorm_nondet_train`
   (names with ``nondet``; its entry points take no ``deterministic`` keyword
   either).  Neither package runs the other.
-* ``torch.use_deterministic_algorithms`` changes nothing here (every launch
-  is fixed-order).  The non-deterministic package's backward alerts
-  under it (``RuntimeError``; ``warn_only=True``: one ``UserWarning``, then its
-  own backward); its forward and helpers never alert.
+* ``torch.use_deterministic_algorithms`` changes no launch and no bit here
+  (every launch is fixed-order) and never alerts.  Where a call allocates an
+  output or a host copy, it reads it (and, while it is on,
+  ``torch.utils.deterministic.fill_uninitialized_memory``) only to choose how
+  it allocates: with both on (PyTorch then fills new memory with NaN) its
+  outputs and host copies are allocated without that fill (the kernels write
+  every output element); zeroed buffers stay ``torch.zeros``.  A call
+  launches the same kernels and returns the same bits with the setting on or
+  off.  The non-deterministic package's backward alerts under it
+  (``RuntimeError``; ``warn_only=True``: one ``UserWarning``, then its own
+  backward); its forward and helpers never alert.
 * There are no aliases: a name without ``det`` never runs this package, and
   the former helper names ``route_key``, ``program_windows`` and
   ``weight_dtypes`` do not exist (use
@@ -101,7 +108,7 @@ alike unless noted, because one of their kernels needs a whole SM:
 
 - SM100 / SM103: none.
 - SM107: the backward of H 1536 above 12288 tokens, the backward of H 2048
-  above 256 up to 1024 tokens and above 32768 tokens, the backward of H 4096
+  above 256 up to 1024 tokens and above 98305 tokens, the backward of H 4096
   above 1024 tokens (except with BF16 weights from 24064 to 50176 tokens) and
   the forward of H 6144 above 4096 tokens.
 

@@ -174,7 +174,7 @@ kernel_cake_rmsnorm_det_train_e23083c7af388f9e2f50(__nv_bfloat16* __restrict__ g
             int hb = lane >> 4;
             int ln = lane & 15;
             int ring_at = (int)ring_addr;
-            float ww[8];
+            alignas(8) float ww[8];
             {
                 unsigned _ldv8_0_0;
                 unsigned _ldv8_0_1;
@@ -196,12 +196,12 @@ kernel_cake_rmsnorm_det_train_e23083c7af388f9e2f50(__nv_bfloat16* __restrict__ g
                 ww[0 + 6] = __uint_as_float(_ldv8_0_6);
                 ww[0 + 7] = __uint_as_float(_ldv8_0_7);
             }
-            float acc[8];
-            unsigned int gw[8];
-            unsigned int xw[8];
-            float rq[2];
-            float rn[2];
-            float part[8];
+            alignas(8) float acc[8];
+            alignas(8) unsigned int gw[8];
+            alignas(8) unsigned int xw[8];
+            alignas(8) float rq[2];
+            alignas(8) float rn[2];
+            alignas(8) float part[8];
             int n_tiles = (T + 15) / 16;
             int k = 0;
             #pragma unroll 1
@@ -316,7 +316,7 @@ kernel_cake_rmsnorm_det_train_e23083c7af388f9e2f50(__nv_bfloat16* __restrict__ g
                     int row_0 = tile * 16 + wr + hb;
                     if (row_0 < T) {
                         unsigned long long dx_base_0 = (unsigned long long)row_0 * 128ull;
-                        float out_0[8];
+                        alignas(8) float out_0[8];
                         float g0_0 = __uint_as_float(gw[0] << 16);
                         float g1_0 = __uint_as_float(gw[0] & 4294901760u);
                         float x0_0 = __uint_as_float(xw[0] << 16);
@@ -349,7 +349,7 @@ kernel_cake_rmsnorm_det_train_e23083c7af388f9e2f50(__nv_bfloat16* __restrict__ g
                         out_0[7] = __fmaf_rn(nkx_0, x1_3, rq[0] * (g1_3 * ww[7]));
                         acc[6] = __fmaf_rn(g0_3 * x0_3, rq[0], acc[6]);
                         acc[7] = __fmaf_rn(g1_3 * x1_3, rq[0], acc[7]);
-                        unsigned int packed_0[4];
+                        alignas(8) unsigned int packed_0[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_0[_lp*2 + 0], out_0[_lp*2+1 + 0]));
@@ -397,7 +397,7 @@ kernel_cake_rmsnorm_det_train_e23083c7af388f9e2f50(__nv_bfloat16* __restrict__ g
                     int row_1 = tile * 16 + wr + 2 + hb;
                     if (row_1 < T) {
                         unsigned long long dx_base_1 = (unsigned long long)row_1 * 128ull;
-                        float out_1[8];
+                        alignas(8) float out_1[8];
                         float g0_4 = __uint_as_float(gw[4] << 16);
                         float g1_4 = __uint_as_float(gw[4] & 4294901760u);
                         float x0_4 = __uint_as_float(xw[4] << 16);
@@ -430,7 +430,7 @@ kernel_cake_rmsnorm_det_train_e23083c7af388f9e2f50(__nv_bfloat16* __restrict__ g
                         out_1[7] = __fmaf_rn(nkx_1, x1_7, rq[1] * (g1_7 * ww[7]));
                         acc[6] = __fmaf_rn(g0_7 * x0_7, rq[1], acc[6]);
                         acc[7] = __fmaf_rn(g1_7 * x1_7, rq[1], acc[7]);
-                        unsigned int packed_1[4];
+                        alignas(8) unsigned int packed_1[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 4; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out_1[_lp*2 + 0], out_1[_lp*2+1 + 0]));

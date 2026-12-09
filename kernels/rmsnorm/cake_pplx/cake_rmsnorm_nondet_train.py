@@ -39,7 +39,14 @@ Mode and dispatch rules:
   forward never alerts; the backward alerts when it runs, by the same rule,
   naming ``cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det``.  The
   workspace helpers, :func:`cake_rmsnorm_nondet_train_route_key` and
-  :func:`is_cake_rmsnorm_nondet_train_supported` never consult the setting.
+  :func:`is_cake_rmsnorm_nondet_train_supported` never alert.
+* Apart from that alert, where a call allocates an output or a host copy,
+  it reads ``torch.use_deterministic_algorithms`` (and, while it is on,
+  ``torch.utils.deterministic.fill_uninitialized_memory``) only to choose how
+  it allocates: with both on (PyTorch then fills new memory with NaN) its
+  outputs and host copies are allocated without that fill (the kernels write
+  every output element); zeroed buffers stay ``torch.zeros``.  The setting
+  adds no kernel to a call and changes no output bit.
 * The ``cake_pplx`` namespace binds none of this package's names; reach it
   as the module ``cake_pplx.cake_rmsnorm_nondet_train``.
 * There are no aliases: no name here resolves to an object of the
@@ -149,7 +156,7 @@ deterministic package's whole-SM programs where this package runs them -- the
 residual-fused hidden 6144 backward in its deterministic-pair windows, and on
 R200 (``sm_107a``) the backward of hidden 1536 above 12288 tokens, of hidden
 4096 above 1024 tokens and of hidden 2048 above 256 up to 1024 tokens and above
-32768 tokens in deterministic-pair windows (FP32-weight twins included) and the
+98305 tokens in deterministic-pair windows (FP32-weight twins included) and the
 forward of hidden 6144 above 4096 tokens.
 ``cake_windows.WHOLE_SM`` and the backend's forward and backward notes list them
 per architecture, route and token range; no single-kernel window of this
@@ -241,8 +248,11 @@ def cake_rmsnorm_nondet_train_forward(
 
     This package's forward programs: the deterministic package's programs
     rendered here (the forward has no cross-row reduction, so its outputs are
-    bitwise reproducible).  ``torch.use_deterministic_algorithms`` does not
-    affect the forward.
+    bitwise reproducible).  ``torch.use_deterministic_algorithms`` changes
+    neither its launches nor its outputs: with it on (and
+    ``torch.utils.deterministic.fill_uninitialized_memory``, its default) the
+    outputs skip PyTorch's NaN fill of new memory, as the kernels write every
+    element.
 
     Parameters
     ----------
@@ -351,6 +361,16 @@ def cake_rmsnorm_nondet_train_backward(
     one-cluster kernel there and, in every other window that starts below T
     31, a column-task program.
 
+    Inside CUDA graph capture, a call given no workspace (and no
+    ``g_residual``) runs, in the graph windows the notes list
+    (``GRAPH_WINDOWS``), this package's copy of the fixed-order program the
+    deterministic package runs there (a column-task program or its pair), so
+    its ``dw`` is bitwise reproducible for a given token count on devices
+    with the same SM count; in the upper sm_103a H = 1280 graph windows it runs a
+    single kernel with four replicas of the FP32 ``dw`` sums instead, whose
+    ``dw`` is not bitwise reproducible.  Eager calls and calls given a
+    workspace run the windows above.
+
     While ``torch.use_deterministic_algorithms(True)`` is in effect every call
     raises ``RuntimeError`` naming
     :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det_train_backward`,
@@ -403,8 +423,8 @@ def cake_rmsnorm_nondet_train_backward(
         window zero-fills its scratch rows).  The process keeps, per device,
         the area of every stream that ran such a backward (132352 bytes, and
         34048 bytes more for H 128) and a reserve of zero-filled areas for
-        calls during CUDA Graph capture, filled by eager calls (at most 256 of
-        132352 bytes and 128 of 34048 bytes); a call captured while the
+        calls during CUDA Graph capture, filled by eager calls (at most 1024 of
+        132352 bytes and 1024 of 34048 bytes); a call captured while the
         reserve has none ready zero-fills its area inside the graph.
         ``workspace`` must not share memory with ``g``, ``x``, ``w``, ``rstd``
         or ``g_residual``; the call does not check this.
@@ -476,7 +496,7 @@ def cake_rmsnorm_nondet(
     reproducible (some token-count windows sum it over the CTAs in a
     scheduling-dependent order); the deterministic package's autograd entry
     point is :func:`cake_pplx.cake_rmsnorm_det_train.cake_rmsnorm_det`.  The
-    forward does not consult ``torch.use_deterministic_algorithms``; while it
+    forward never alerts under ``torch.use_deterministic_algorithms``; while it
     is ``True`` the backward raises ``RuntimeError`` naming that entry point
     when it runs, or, with ``warn_only=True``, warns once and runs this
     package's backward.

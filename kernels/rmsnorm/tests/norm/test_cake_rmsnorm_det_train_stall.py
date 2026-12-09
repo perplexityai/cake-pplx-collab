@@ -299,7 +299,7 @@ WHOLE_SM = {
     "sm_107a": (
         ("bwd", 1536, False, 12288, None),
         ("bwd", 2048, False, 256, 1024),
-        ("bwd", 2048, False, 32768, None),
+        ("bwd", 2048, False, 98305, None),
         ("bwd", 4096, False, 1024, None),
         ("fwd", 6144, False, 4096, None),
     ),

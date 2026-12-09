@@ -18,7 +18,7 @@ typedef signed char        int8_t;
 typedef unsigned char      uint8_t;
 typedef unsigned short     uint16_t;
 typedef unsigned int       uint32_t;
-#if defined(__CUDACC_RTC__)
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
 typedef unsigned long long uint64_t;
 #else
 typedef unsigned long      uint64_t;
@@ -695,7 +695,7 @@ kernel_cake_dense_projection_det_gemm_9269f6841d7aeb58471c(const __grid_constant
                 int off_m_1 = (pair_m_1 * 2 + rank_1) * 128;
                 int off_n_1 = bid_n_1 * 128;
                 int num_chunks = (k_iters_split + 1) / 2;
-                float run[64];
+                alignas(8) float run[64];
                 #pragma unroll
                 for (int j = 0; j < 64; j++) {
                     run[j] = 0.0f;
@@ -707,7 +707,7 @@ kernel_cake_dense_projection_det_gemm_9269f6841d7aeb58471c(const __grid_constant
                     int big_addr = (unsigned int)lane_base + chunk_stage_1 * 128;
                     #pragma unroll
                     for (int piece = 0; piece < 2; piece++) {
-                        float _tmem_load_0[32];
+                        alignas(8) float _tmem_load_0[32];
                         asm volatile(
                             "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                             " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -733,7 +733,7 @@ kernel_cake_dense_projection_det_gemm_9269f6841d7aeb58471c(const __grid_constant
                 int small_addr = (unsigned int)(lane_base + 256) + epi_stage * 128;
                 #pragma unroll
                 for (int piece_1 = 0; piece_1 < 2; piece_1++) {
-                    float _tmem_load_1[32];
+                    alignas(8) float _tmem_load_1[32];
                     asm volatile(
                         "tcgen05.ld.sync.aligned.32x32b.x32.b32"
                         " {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, [%32];"
@@ -834,10 +834,10 @@ kernel_cake_dense_projection_det_gemm_9269f6841d7aeb58471c(const __grid_constant
                     unsigned int base3 = a3_addr + p_stage * 53248 + (unsigned int)dst_off;
                     #pragma unroll
                     for (int h = 0; h < 2; h++) {
-                        unsigned int w0[4];
-                        unsigned int w1[4];
-                        unsigned int w2[4];
-                        unsigned int w3[4];
+                        alignas(8) unsigned int w0[4];
+                        alignas(8) unsigned int w1[4];
+                        alignas(8) unsigned int w2[4];
+                        alignas(8) unsigned int w3[4];
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&w0[0])), "=r"(*reinterpret_cast<uint32_t*>(&w0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&w0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&w0[(0) + 3]))
                             : "r"(src_row + (unsigned int)((4 * h ^ swz8) * 16)));
@@ -850,9 +850,9 @@ kernel_cake_dense_projection_det_gemm_9269f6841d7aeb58471c(const __grid_constant
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&w3[0])), "=r"(*reinterpret_cast<uint32_t*>(&w3[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&w3[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&w3[(0) + 3]))
                             : "r"(src_row + (unsigned int)((4 * h + 3 ^ swz8) * 16)));
-                        unsigned int ph[8];
-                        unsigned int pm[8];
-                        unsigned int pl[8];
+                        alignas(8) unsigned int ph[8];
+                        alignas(8) unsigned int pm[8];
+                        alignas(8) unsigned int pl[8];
                         float v0 = __uint_as_float(w0[0]);
                         float v1 = __uint_as_float(w0[1]);
                         unsigned int pk = __as_u32(__float22bfloat162_rn(make_float2(v0, v1)));

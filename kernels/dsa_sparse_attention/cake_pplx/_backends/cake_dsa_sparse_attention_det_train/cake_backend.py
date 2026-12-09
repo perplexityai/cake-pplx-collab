@@ -100,12 +100,17 @@ limitations under the License.
 #   27-bit count with 10-bit terms, :func:`_pack27_order`), chosen from the
 #   shapes.  On sm_100a and sm_103a the NoPE program's row bound runs its
 #   pipelined build (two 128-slot blocks in flight, the same words,
-#   :func:`_nope_pipe_order`), chosen from the device's architecture.
+#   :func:`_nope_pipe_order`), chosen from the device's architecture.  Above 64
+#   heads, while ``T * topk < 2 ** 26``, the RoPE program runs the shared-grid
+#   build in place of the pack build: one bound for both parts, a pair's term
+#   the larger of its latent and rope terms (:func:`_shared_order`, see "Query
+#   heads" below).
 # * ``bwd_grid``: per destination row the grid exponents ``e = ceil(log2 B_row)
 #   - 30 - L`` (``L`` = :data:`GRID_SHIFT`), latent and rope, and the counter
 #   skip threshold ``2 ** t`` with ``t = 30 - ceil(log2 N)`` (packed into the
 #   latent grid word); it zeroes the accumulator rows and counters of every
-#   touched row (a row no pair touches is never read).
+#   touched row (a row no pair touches is never read).  Its shared-grid build
+#   gives the latent and rope words the exponent of the one shared bound.
 # * ``bwd_main``: dQ, and every pair's dK / dV contribution ``x`` added as
 #   ``n = rni(x * 2 ** -e)`` with ``red.add.s32`` into the int32 accumulator of
 #   its destination row, plus per row overflow counters that certify that no
@@ -131,7 +136,8 @@ limitations under the License.
 #
 # Query heads.  Every kernel of the program computes 64 query heads (``NUM_HEADS``) of a token per work item.  A
 # RoPE call over ``H`` = 96 or 128 heads runs the head-count builds of ``cake_jit.HEAD_COUNT_STAGES`` in place of
-# five stages; a 64-head call launches what it launched before (the same stages, grids and arguments):
+# five stages and, while ``T * topk < 2 ** 26``, the shared-grid builds of ``cake_jit.SHARED_STAGES`` in place of
+# two more; a 64-head call launches what it launched before (the same stages, grids and arguments):
 #
 # * ``fwd_h128`` in place of ``fwd``: the non-deterministic package's single-pass forward, every head of a token in
 #   one ``(2, 1, 1)`` cluster, ``out`` / ``lse`` / ``o_lo`` written at ``t * H + h`` (``num_queries = T`` tokens,
@@ -152,15 +158,22 @@ limitations under the License.
 #   counters certify the int32 range as at 64 heads.  A key-range-pass backward compacts every token's keys per
 #   pass as at 64 heads (token space) and keeps one dQ partial block (36,864 FP32) per item, ``2 T`` blocks; the
 #   policy plans one pass above 64 heads, so only ``key_passes`` runs it (:func:`plan_key_passes`).
-# * The key norms, the row bound and its grid (over ``T * topk`` pair slots: the pack27 rule reads ``T``), the redo
-#   preparation, the fold and the compaction run unchanged over the ``T`` tokens.
+# * ``bwd_bound_shared`` / ``bwd_grid_shared`` in place of ``bwd_bound`` / ``bwd_grid`` while ``T * topk < 2 ** 26``
+#   (:func:`_shared_order`): the row bound and its grid with one shared grid, a pair's bound term the larger of its
+#   latent and rope terms in one packed reduction (the pack build issues two), the latent and rope grid words one
+#   exponent.  The same arguments, grids and words as the pack builds.  At ``2 ** 26 <= T * topk < 2 ** 27`` the pack27
+#   builds run as at 64 heads.
+# * The key norms, the row bound and its grid (over ``T * topk`` pair slots: the pack27 and shared rules read ``T``),
+#   the redo preparation, the fold and the compaction run over the ``T`` tokens.
 #
 # The accumulator is an integer sum whatever the grid and the window order, so dK / dV repeat bit for bit as at 64
 # heads.  The storage plan below scales with ``H``: ``o_lo`` and dQ hold ``H`` KiB per token, ``delta`` ``4 H`` B.
 #
 # Storage.  The accumulator region of one backward -- per destination row the
-# int32 accumulator (576 columns; 512 for NoPE; the row-bound words live in the
-# row until the grid stage reads them), 32 B of overflow counters, the grid
+# int32 accumulator (576 columns; 512 for NoPE, whose row-bound words live in the
+# row until the grid stage reads them), the RoPE row-bound words (32 B, or 96 B
+# where the pair slots per row reach DENSE_BOUND_PAIRS: :func:`bound_pitch`),
+# 32 B of overflow counters, the grid
 # words (8 B; 4 B for NoPE) and the pair count, plus the redo mark and the redo
 # list slot (4 B each) and 4 B of key norm per key row where no dead output
 # storage holds them -- is carved from the storage of ``o_lo`` when the call
@@ -309,6 +322,23 @@ def _check_key_passes(key_passes: Optional[int], num_kv: int) -> None:
 # S = 131,072; three passes) 6-12 %, GB300 (T = 2,048 with S = 65,536 / 131,072 and T = 1,024 with S = 163,840; two /
 # three / four passes) 5-19 %, VR200 (T = 1,024 to 2,176 with S = 131,072 to 1,048,320; two passes) 5-10 %.  One pass
 # also needs no pass scratch.
+# A short 64-head backward plans one pass too: on sm_100a and sm_103a (:data:`ONE_PASS_ARCHES`) a row of at most
+# :func:`one_pass_pair_slots` pair slots (``T * topk``) takes one pass where the record's rule plans two to four:
+# :data:`ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to :data:`ONE_PASS_WIDE_TOPK` (2,048 tokens at top-k 1024, 4,096
+# at top-k 512, every row of one token chunk at top-k 256 and below), else :data:`ONE_PASS_PAIR_SLOTS` (256 tokens
+# at top-k 2048).  On such a row the passes' compaction and per-pass launches cost more than the L2 locality of the
+# int32 accumulator rows gains.  Forced one pass against the rule's passes on B200 and GB300 (backward and training
+# step, acc and fresh; medians of same-round ratios) was faster or within the noise on every row timed up to 2 ** 19
+# pair slots (0.14.1): 4-13 % faster at top-k 2048 (T = 128 / 256, S = 49,152 to 180,224) and 6-111 % at top-k 1024
+# to 64 (T = 512 to 4,480, S = 65,536 to 163,840); the cells within the noise are short rows (B200 noise up to 58 %).
+# Above 2 ** 19 and up to 2 ** 21 pair slots at top-k 1024 to 128 (0.14.2), forced one pass was faster on every one of
+# 30 rows timed (T = 768 to 4,480, S = 65,536 to 180,224): GB300 6-109 %, B200 4-109 % (three B200 cells within a span
+# noise of 17-64 % were faster beyond the noise by the summed GPU time of the kernels).  0.14.2 against 0.14.1
+# (backward, training step and recompute, acc and fresh) was faster or within the noise in every cell of 15 rows from
+# 537,600 to 2 ** 21 pair slots (top-k 1024 to 120, T = 576 to 4,480, S = 45,512 to 182,044).  No row was timed at
+# top-k 118 to 127 (but 120) or at S = 45,512 to 65,535 at top-k 128 to 768.  At top-k 2048 and T = 512 the rule's
+# passes were as fast or faster at S = 131,072 (one pass won at most 1.8 % at S = 65,536), and from T = 1,024 up to
+# 13 % faster.  sm_107a keeps the record's rule.
 # one FP32 dQ / dQ_rope partial row (147,456 B)
 DQ_PARTIAL_BYTES_PER_TOKEN = NUM_HEADS * D_QK * 4
 # The NoPE program carries no rope part: one FP32 dQ partial row is 64 x 512 x 4 B (131,072 B); its record states the
@@ -330,6 +360,22 @@ KEY_PASS_RULE_FIELDS = (
     "tail_cap",
 )
 _R1_RULE: dict[str, int] = dict.fromkeys(KEY_PASS_RULE_FIELDS, 0)
+# The short-row rule of the RoPE program's 64-head backward (see the comment above): one pass for at most this many
+# pair slots (T * topk), on these architectures; at top-k up to ONE_PASS_WIDE_TOPK the limit is
+# ONE_PASS_WIDE_PAIR_SLOTS (:func:`one_pass_pair_slots`).
+ONE_PASS_PAIR_SLOTS = 1 << 19
+ONE_PASS_WIDE_PAIR_SLOTS = 1 << 21
+ONE_PASS_WIDE_TOPK = 1024
+ONE_PASS_ARCHES = ("sm_100a", "sm_103a")
+
+
+def one_pass_pair_slots(topk: int) -> int:
+    """The short-row rule's limit on ``T * topk`` at ``topk``: :data:`ONE_PASS_WIDE_PAIR_SLOTS` at top-k up to
+    :data:`ONE_PASS_WIDE_TOPK`, else :data:`ONE_PASS_PAIR_SLOTS` (see the comment above
+    :class:`KeyPassPolicy`)."""
+    if int(topk) <= ONE_PASS_WIDE_TOPK:
+        return ONE_PASS_WIDE_PAIR_SLOTS
+    return ONE_PASS_PAIR_SLOTS
 
 
 @dataclass(frozen=True)
@@ -463,7 +509,10 @@ def plan_key_passes(
     serves one pass only.  Otherwise a backward of more than one dQ partial block per token (``items_per_token``:
     ``HEAD_WINDOW_ITEMS`` above 64 heads) takes one pass (see the comment above :class:`KeyPassPolicy`), and
     the record's policy (:meth:`KeyPassPolicy.passes`) decides for a row whose pass scratch fits one token chunk
-    (``T`` within :meth:`KeyPassPolicy.token_chunk`); a longer row, or a record without a policy, takes one pass."""
+    (``T`` within :meth:`KeyPassPolicy.token_chunk`); a longer row, or a record without a policy, takes one pass.  On
+    :data:`ONE_PASS_ARCHES` a RoPE-program row of at most :func:`one_pass_pair_slots` pair slots
+    (``T * topk``: 2 ** 21 at top-k up to 1,024, else 2 ** 19) takes one pass where the policy plans more (the
+    short-row rule, see the comment above :class:`KeyPassPolicy`)."""
     pass_stages = cake_jit.KEY_PASS_STAGES_OF[program]
     multi_pass = all(stage in stages for stage in pass_stages)
     if key_passes is not None:
@@ -481,9 +530,17 @@ def plan_key_passes(
     policy = KeyPassPolicy.from_record(record)
     if policy is None or int(num_queries) > policy.token_chunk(topk):
         return 1
-    return policy.passes(
+    passes = policy.passes(
         num_queries, num_kv, topk, num_segments=num_segments, arch=arch
     )
+    if (
+        passes > 1
+        and program == cake_jit.PROGRAM
+        and arch in ONE_PASS_ARCHES
+        and int(num_queries) * int(topk) <= one_pass_pair_slots(topk)
+    ):
+        return 1
+    return passes
 
 
 def key_pass_ranges(num_kv: int, passes: int) -> tuple[tuple[int, int], ...]:
@@ -588,6 +645,25 @@ def _pack27_order(order: tuple, program: str, num_queries: int, topk: int) -> tu
     if not all(stage in cake_jit.registered_stages(program) for stage in swap.values()):
         return order
     return tuple(swap.get(key, key) if isinstance(key, str) else key for key in order)
+
+
+def _shared_order(
+    order: tuple, program: str, num_queries: int, topk: int, arch: str | None
+) -> tuple:
+    """``order`` with the shared-grid builds of the row bound and its grid (``cake_jit.SHARED_STAGES``) in place of
+    the pack builds when the backward has ``num_queries * topk < 2 ** 26`` pair slots (where the pack builds pack the
+    count) and ``program``'s record registers them for ``arch``: the shapes alone choose.  The planner applies it above
+    64 query heads only, so a 64-head backward launches the stages it launched before."""
+    if program != cake_jit.PROGRAM or int(num_queries) * int(topk) >= (1 << 26):
+        return order
+    shared = cake_jit.SHARED_STAGES
+    registered = cake_jit.registered_stages(program)
+    if not all(
+        stage in registered and arch in cake_jit.stage_arches(stage, program)
+        for stage in shared.values()
+    ):
+        return order
+    return tuple(shared.get(key, key) if isinstance(key, str) else key for key in order)
 
 
 def _nope_pipe_order(order: tuple, program: str, arch: Optional[str]) -> tuple:
@@ -1122,11 +1198,46 @@ def _layout_of(sizes: list[tuple[str, int]]) -> dict:
     return layout
 
 
-# u64 words between the row-bound words of one accumulator row (latent, rope and the pair count; NoPE latent and the
-# pair count; a packed launch keeps the count in the latent word and the small terms in the count word): words in
-# different 128-byte lines spread the row-bound stage's reductions over more of L2.  The RoPE program packs them 4
-# words apart (a shorter whole backward on the packed trainer rows); the NoPE program keeps 128 (no measured effect).
-BOUND_PART_STRIDE = {cake_jit.PROGRAM: 4, cake_jit.NOPE_PROGRAM: 128}
+# u64 words between the row-bound words of one NoPE accumulator row (the latent word and the pair count; a packed
+# launch keeps the count in the latent word and the small terms in the count word): words in different 128-byte lines
+# spread the row-bound stage's reductions over more of L2 (no measured effect).  The RoPE program keeps its words in
+# a dense region of its own (:func:`bound_pitch`).
+BOUND_PART_STRIDE = {cake_jit.NOPE_PROGRAM: 128}
+# The RoPE program's row-bound words (latent, rope and the pair count) live in a dense region of their own, ``[num_dst,
+# bound_stride]`` u64 in the accumulator region (the ``bound`` part, apart from the accumulator; the row grids'
+# ``dense`` builds read row ``r``'s words at ``r * bound_stride``).  The pitch ``(bound_stride, part_stride)`` follows
+# the pair slots per destination row, ``num_queries * topk / num_dst``: below ``DENSE_BOUND_PAIRS`` a row's three
+# words share one 32-byte sector (4, 1); from it on each word takes a sector of its own (12, 4), where the bound
+# reductions of many pairs on one row would contend in one sector.  Every pitch gives the same words and outputs.
+BOUND_PITCH_SPARSE = (4, 1)
+BOUND_PITCH_DENSE = (12, 4)
+DENSE_BOUND_PAIRS = 256
+# The RoPE row bound's slot split: ``slots`` = Y warps walk one token's 128-slot blocks (warp item ``i`` takes token
+# ``i / Y`` and the blocks ``b`` with ``b mod Y = i mod Y``), on ``ceil(T Y / 8)`` CTAs of 8 warps.  Y = clamp(ceil(
+# SLOT_SPLIT_CTAS / ceil(T / 8)), 1, ceil(topk / 128)): a short backward launches about that many CTAs, a long
+# one keeps Y = 1.  The words are integer sums, the same bits for every Y.
+SLOT_SPLIT_CTAS = 2048
+SLOT_SPLIT_STAGES = frozenset({"bwd_bound", "bwd_bound_pack27", "bwd_bound_shared"})
+
+
+def bound_pitch(num_queries: int, topk: int, num_dst: int) -> tuple[int, int]:
+    """``(bound_stride, part_stride)`` (u64 words) of the RoPE program's dense row-bound region for ``num_queries``
+    tokens of ``topk`` slots over ``num_dst`` destination rows: :data:`BOUND_PITCH_DENSE` when the pair slots per row
+    reach :data:`DENSE_BOUND_PAIRS`, else :data:`BOUND_PITCH_SPARSE`."""
+    if int(num_queries) * int(topk) >= DENSE_BOUND_PAIRS * max(1, int(num_dst)):
+        return BOUND_PITCH_DENSE
+    return BOUND_PITCH_SPARSE
+
+
+def bound_slots(num_queries: int, topk: int) -> int:
+    """The RoPE row bound's ``slots`` (warps per token) for ``num_queries`` tokens of ``topk`` slots."""
+    ctas = max(1, -(-int(num_queries) // 8))
+    return max(1, min(-(-SLOT_SPLIT_CTAS // ctas), -(-int(topk) // 128)))
+
+
+def bound_grid(num_queries: int, topk: int) -> int:
+    """CTAs (x) of a RoPE row-bound launch: ``ceil(num_queries * bound_slots / 8)``, at least one."""
+    return max(1, -(-int(num_queries) * bound_slots(num_queries, topk) // 8))
 
 
 def accumulator_columns(program: str = cake_jit.PROGRAM) -> int:
@@ -1142,23 +1253,28 @@ def accumulator_region_layout(
     accumulator: bool = True,
     knorm: bool = True,
     redo: bool = True,
+    bound_stride: int | None = None,
 ) -> dict:
     """Byte ``(offset, size)`` of every part of the accumulator region of one backward over ``num_kv`` key rows and
     ``num_dst`` destination rows, plus ``"total"``.
 
     In order: the int32 accumulator ``acc [num_dst, 576 | 512]`` (absent with ``accumulator=False``: a fresh NoPE
-    ``dkv`` is its own accumulator; the row-bound words live in its rows), the overflow counters ``[num_dst, 4]``
-    u64, the grid words ``[parts, num_dst]`` int32 (``parts``: 2 for RoPE, latent and rope; 1 for NoPE), the pair
-    counts, the redo marks and the redo list ``[num_dst]`` (4 bytes each; absent with ``redo=False``: they live in
-    the fresh dK/dV output, :func:`redo_lists_fit`) and the key norms ``[num_kv]`` FP32 (absent with
-    ``knorm=False``: they live in dQ, :func:`dq_scratch_layout`).  Nothing is zero-filled: the key-norm stage
-    zeroes the bound words and the grid stage the accumulator rows and counters of the rows the later stages
-    read."""
+    ``dkv`` is its own accumulator; the NoPE row-bound words live in its rows), the RoPE program's row-bound words
+    ``bound [num_dst, bound_stride]`` u64 (:func:`bound_pitch`; ``bound_stride=None``: the dense pitch, the larger),
+    the overflow counters ``[num_dst, 4]`` u64, the grid words ``[parts, num_dst]`` int32 (``parts``: 2 for RoPE,
+    latent and rope; 1 for NoPE), the pair counts, the redo marks and the redo list ``[num_dst]`` (4 bytes each;
+    absent with ``redo=False``: they live in the fresh dK/dV output, :func:`redo_lists_fit`) and the key norms
+    ``[num_kv]`` FP32 (absent with ``knorm=False``: they live in dQ, :func:`dq_scratch_layout`).  Nothing is
+    zero-filled: the key-norm stage zeroes the bound words and the grid stage the accumulator rows and counters of
+    the rows the later stages read."""
     parts = 2 if program == cake_jit.PROGRAM else 1
     R, S = int(num_dst), int(num_kv)
     sizes: list[tuple[str, int]] = []
     if accumulator:
         sizes.append(("acc", R * accumulator_columns(program) * 4))
+    if program == cake_jit.PROGRAM:
+        words = BOUND_PITCH_DENSE[0] if bound_stride is None else int(bound_stride)
+        sizes.append(("bound", R * words * 8))
     sizes += [
         ("counters", R * COUNTER_BYTES_PER_ROW),
         ("grids", R * 4 * parts),
@@ -1236,15 +1352,19 @@ def carve_fits(
     knorm: bool = True,
     redo: bool = True,
     num_heads: int = NUM_HEADS,
+    topk: int | None = None,
 ) -> bool:
     """Whether the accumulator region (:func:`accumulator_region_layout` with the same ``accumulator`` / ``knorm`` /
     ``redo``) fits the storage of ``o_lo`` (``num_queries * num_heads`` KiB: ``T * 64 KiB`` at 64 heads; the
-    inequalities below are those of 64 heads).  With every part: ``align(R * 2304) +
-    align(R * 32) + align(R * 8) + 3 * align(R * 4) + align(S * 4) <= 65536 * T`` for RoPE (with 256-byte
-    alignment), ``align(R * 2048) + align(R * 32) + 4 * align(R * 4) + align(S * 4) <= 65536 * T`` for NoPE;
-    without the accumulator (a fresh NoPE ``dkv``) only the per-row words and the key norms count, and the key
-    norms (``knorm=False``) and the redo lists (``redo=False``) drop out when they live elsewhere.  At ``S = R``
-    that is ``R <= ~27.7 T`` (RoPE) and ``R <= ~31.2 T`` (NoPE)."""
+    inequalities below are those of 64 heads).  The RoPE row-bound region takes the pitch of ``topk`` slots per
+    token (:func:`bound_pitch`; ``topk=None``: the dense pitch, the larger, so a fit holds at either).  With every
+    part: ``align(R * 2304) + align(R * 8 P) + align(R * 32) + align(R * 8) + 3 * align(R * 4) + align(S * 4) <=
+    65536 * T`` for RoPE (``P`` 4 or 12 words, with 256-byte alignment), ``align(R * 2048) + align(R * 32) + 4 *
+    align(R * 4) + align(S * 4) <= 65536 * T`` for NoPE; without the accumulator (a fresh NoPE ``dkv``) only the
+    per-row words and the key norms count, and the key norms (``knorm=False``) and the redo lists (``redo=False``)
+    drop out when they live elsewhere.  At ``S = R`` that is ``R <= ~27.4 T`` (RoPE, ``P`` 4), ``R <= ~26.7 T``
+    (RoPE, ``P`` 12) and ``R <= ~31.2 T`` (NoPE)."""
+    pitch = None if topk is None else bound_pitch(num_queries, topk, num_dst)[0]
     region = accumulator_region_layout(
         num_kv,
         num_dst,
@@ -1252,6 +1372,7 @@ def carve_fits(
         accumulator=accumulator,
         knorm=knorm,
         redo=redo,
+        bound_stride=pitch,
     )
     return region["total"] <= int(num_queries) * int(num_heads) * D_LATENT * 2
 
@@ -1322,6 +1443,7 @@ def workspace_layout(
                         accumulator=accumulator,
                         knorm=not dq_scratch,
                         redo=not redo_in_output,
+                        bound_stride=bound_pitch(num_queries, topk, R)[0],
                     )["total"],
                 )
             )
@@ -1387,10 +1509,11 @@ def _storage(
     dq_scratch: bool = False,
     redo_in_output: bool = False,
     num_heads: int = NUM_HEADS,
+    topk: int | None = None,
 ) -> str:
     """Where the accumulator region of a backward lives: ``"o_lo"`` when the call consumes ``o_lo`` and the region
-    fits it (:func:`carve_fits`), else ``"workspace"`` (a workspace region of a prepared runner, one allocation per
-    eager call)."""
+    fits it (:func:`carve_fits`, at the row-bound pitch of ``topk``), else ``"workspace"`` (a workspace region of a
+    prepared runner, one allocation per eager call)."""
     if o_lo_scratch and carve_fits(
         num_queries,
         num_kv,
@@ -1400,6 +1523,7 @@ def _storage(
         knorm=not dq_scratch,
         redo=not redo_in_output,
         num_heads=num_heads,
+        topk=topk,
     ):
         return "o_lo"
     return "workspace"
@@ -1470,6 +1594,7 @@ def dsa_train_workspace_size(
         dq_scratch=dq_scratch,
         redo_in_output=redo_in_output,
         num_heads=H,
+        topk=topk,
     )
     return int(
         workspace_layout(
@@ -1574,6 +1699,46 @@ def _carve(flat: torch.Tensor, layout: dict, name: str, dtype, shape) -> torch.T
             f"workspace region {name!r} holds {nbytes} bytes, {needed} needed"
         )
     return flat[offset : offset + needed].view(dtype).view(shape)
+
+
+class _Carver:
+    """The carves of one flat byte region (:func:`_carve`), each one view: the region is viewed once per dtype and a
+    carve is a row-major ``as_strided`` window of that view -- the tensor :func:`_carve` returns (same storage,
+    offset, shape and strides) for a few host operations less per call.  A dtype the region cannot be viewed as
+    (its length or start not a multiple of the item size) carves through :func:`_carve`."""
+
+    __slots__ = ("flat", "typed")
+
+    def __init__(self, flat: torch.Tensor):
+        self.flat = flat
+        self.typed: dict = {}
+
+    def __call__(self, layout: dict, name: str, dtype, shape) -> torch.Tensor:
+        offset, nbytes = layout[name]
+        size = dtype.itemsize
+        typed = self.typed.get(dtype)
+        if typed is None:
+            flat = self.flat
+            typed = (
+                flat.view(dtype)
+                if flat.numel() % size == 0 and flat.storage_offset() % size == 0
+                else False
+            )
+            self.typed[dtype] = typed
+        if typed is False or offset % size:
+            return _carve(self.flat, layout, name, dtype, shape)
+        needed = math.prod(shape) * size
+        if needed > nbytes:
+            raise ValueError(
+                f"workspace region {name!r} holds {nbytes} bytes, {needed} needed"
+            )
+        stride, step = [], 1
+        for extent in reversed(shape):
+            stride.append(step)
+            step *= int(extent)
+        return typed.as_strided(
+            shape, stride[::-1], typed.storage_offset() + offset // size
+        )
 
 
 def _o_lo_bytes(o_lo: torch.Tensor) -> torch.Tensor:
@@ -1911,7 +2076,7 @@ def accumulate_stages(stages, program: str, accumulate: bool) -> list:
 
 
 # Per-architecture grids of the stages whose CTA covers a per-architecture count of rows: the row grids
-# (``ROWS[arch]`` destination rows per CTA, the pack27 build too) and the key norms (``UNITS[arch]`` units per CTA)
+# (``ROWS[arch]`` rows per CTA, the pack27 and shared builds too) and the key norms (``UNITS[arch]`` units per CTA)
 # of the sm_107a builds.  sm_100a and sm_103a build the warp-per-row row grid and the shipped two-unit key norm and
 # keep the generated rules (``ceil(num_dst / 8)``, ``ceil(max(num_kv, num_queries, num_dst) / 16)``), as does every
 # other (stage, arch).
@@ -1922,7 +2087,10 @@ _UNITS_PER_CTA = {"sm_107a": 32}
 def _arch_grid(stage: str, arch: str, scalars: dict) -> Optional[tuple[int, int, int]]:
     base = stage.removeprefix("nope_")
     num_dst = scalars.get("num_dst", scalars["num_kv"])
-    if base in ("bwd_grid", "bwd_grid_pack27") and arch in _ROWS_PER_CTA:
+    if (
+        base in ("bwd_grid", "bwd_grid_pack27", "bwd_grid_shared")
+        and arch in _ROWS_PER_CTA
+    ):
         return (max(1, -(-int(num_dst) // _ROWS_PER_CTA[arch])), 1, 1)
     if base == "bwd_norm" and arch in _UNITS_PER_CTA:
         units = max(int(scalars["num_kv"]), int(scalars["num_queries"]), int(num_dst))
@@ -2076,13 +2244,21 @@ def _det_constants(
     q_latent: Optional[torch.Tensor],
     q_rope: Optional[torch.Tensor],
     kv_latent: torch.Tensor,
+    topk: int = 0,
 ) -> dict[str, Any]:
     """The launch constants the deterministic backward stages read besides the forward's: the query strides of the
     bound terms, the accumulator geometry (one natural ``[num_dst, 576 | 512]`` int32 row per destination row; the
-    rope columns of a RoPE row start at 512; the row-bound words at u64 ``row * bound_stride + part * part_stride``
-    of the same rows), the grid shift and redo bump, and the fold's output form."""
+    rope columns of a RoPE row start at 512), the row-bound words at u64 ``row * bound_stride + part * part_stride``
+    (RoPE: of the dense region at the pitch of ``topk`` slots per token, :func:`bound_pitch`, and the row bound's
+    ``slots``, :func:`bound_slots`; NoPE: of the accumulator rows), the grid shift and redo bump, and the fold's
+    output form."""
     columns = accumulator_columns(program)
     R = int(num_dst)
+    rope = program == cake_jit.PROGRAM
+    if rope:
+        bound_stride, part_stride = bound_pitch(num_queries, topk, R)
+    else:
+        bound_stride, part_stride = columns // 2, BOUND_PART_STRIDE[program]
     constants: dict[str, Any] = dict(
         num_tokens=int(num_queries),
         num_dst=R,
@@ -2096,9 +2272,9 @@ def _det_constants(
         zero_acc=1,  # the grid stage zeroes every touched row's accumulator and counters
         dkv_stride=columns,
         dkr_stride=columns,
-        dkr_col0=D_LATENT if program == cake_jit.PROGRAM else 0,
-        bound_stride=columns // 2,
-        part_stride=BOUND_PART_STRIDE[program],
+        dkr_col0=D_LATENT if rope else 0,
+        bound_stride=bound_stride,
+        part_stride=part_stride,
         dkv_has_map=int(bool(has_map)),
         kv_stride=int(kv_latent.stride(0)),
         dst_lat_stride=D_LATENT,
@@ -2107,6 +2283,8 @@ def _det_constants(
         out_f32=int(fold_mode in (FOLD_FP32, FOLD_IN_PLACE)),
         accumulate=int(fold_mode == FOLD_ACCUMULATE),
     )
+    if rope:
+        constants["slots"] = bound_slots(num_queries, topk)
     if q_latent is not None:
         constants.update(
             q_token_stride=_check_int32(
@@ -2286,13 +2464,18 @@ def _plan(
             dq_scratch=dq_scratch,
             redo_in_output=redo_in_output,
             num_heads=H,
+            topk=topk,
         )
         if backward
         else "workspace"
     )
     region = (
         accumulator_region_layout(
-            num_kv, num_dst, knorm=not dq_scratch, redo=not redo_in_output
+            num_kv,
+            num_dst,
+            knorm=not dq_scratch,
+            redo=not redo_in_output,
+            bound_stride=bound_pitch(num_queries, topk, num_dst)[0],
         )
         if backward
         else {"total": 0}
@@ -2386,6 +2569,7 @@ def _plan(
                 q_latent=q_latent,
                 q_rope=q_rope,
                 kv_latent=kv_latent,
+                topk=topk,
             )
         )
     sm_count = _sm_count(_device_index(device)) if swap or backward else 0
@@ -2427,12 +2611,20 @@ def _plan(
                 for key in stage_list
             ]
         backward_order = _pack27_order(tuple(stage_list), cake_jit.PROGRAM, T, topk)
+        if swap:
+            # above 64 heads: the shared-grid row bound and grid where the pack builds pack
+            backward_order = _shared_order(
+                backward_order, cake_jit.PROGRAM, T, topk, arch
+            )
         for key in backward_order:
             stage = key[0] if isinstance(key, tuple) else key
             if stage in entries:
                 continue
             rule = PERSISTENT_GRIDS.get(stage)
             grid = (rule(T, S, sm_count), 1, 1) if rule is not None else None
+            if stage in SLOT_SPLIT_STAGES:
+                # the slot-split row bound: ceil(T * slots / 8) CTAs (bound_grid)
+                grid = (bound_grid(T, topk), 1, 1)
             # the head-window main and pass builds: one CTA per work item, the generated rule over 2 T items
             stage_scalars = (
                 dict(scalars, num_queries=HEAD_WINDOW_ITEMS * T)
@@ -2492,34 +2684,36 @@ def _inert_operand(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
 
 def _carve_region(plan: _Plan, flat: torch.Tensor) -> dict[str, torch.Tensor]:
     """The tensors of the accumulator region of ``plan`` over the bytes ``flat`` (the front of ``o_lo``'s storage or
-    a workspace region): ``acc`` (int32 ``[R, 576 | 512]``, absent for a fresh NoPE ``dkv``), the overflow counters
-    ``cnt64`` (u64 ``[R, 4]``) with their u32 view ``cnt``, the grid words ``e_lat`` / ``e_rope`` (int32 ``[R]``;
-    NoPE ``e_lat`` only, ``e_rope`` aliases it), the pair counts ``row_pairs`` (u32), the redo marks and list
-    ``redo_mark`` / ``redo_rows`` (int32 ``[R]``) and the key norms ``knorm`` (FP32 ``[S]``) -- the last three when
-    the region holds them (else :func:`_carve_moved` places them)."""
+    a workspace region): ``acc`` (int32 ``[R, 576 | 512]``, absent for a fresh NoPE ``dkv``), the RoPE row-bound
+    words ``bound`` (u64 ``[R, bound_stride]``, the plan's pitch), the overflow counters ``cnt64`` (u64 ``[R, 4]``)
+    with their u32 view ``cnt``, the grid words ``e_lat`` / ``e_rope`` (int32 ``[R]``; NoPE ``e_lat`` only,
+    ``e_rope`` aliases it), the pair counts ``row_pairs`` (u32), the redo marks and list ``redo_mark`` /
+    ``redo_rows`` (int32 ``[R]``) and the key norms ``knorm`` (FP32 ``[S]``) -- the last three when the region holds
+    them (else :func:`_carve_moved` places them)."""
     R, S, region = plan.num_dst, plan.num_kv, plan.region
     parts = 2 if plan.program == cake_jit.PROGRAM else 1
+    carve = _Carver(flat)
     t: dict[str, torch.Tensor] = {}
     if "acc" in region:
-        t["acc"] = _carve(
-            flat, region, "acc", torch.int32, (R, accumulator_columns(plan.program))
+        t["acc"] = carve(
+            region, "acc", torch.int32, (R, accumulator_columns(plan.program))
         )
-    counters = _carve(
-        flat, region, "counters", torch.int64, (R, COUNTER_BYTES_PER_ROW // 8)
+    if "bound" in region:
+        words = plan.constants["bound_stride"]
+        t["bound"] = carve(region, "bound", torch.uint64, (R, words))
+    t["cnt64"] = carve(
+        region, "counters", torch.uint64, (R, COUNTER_BYTES_PER_ROW // 8)
     )
-    t["cnt64"] = counters.view(torch.uint64)
-    t["cnt"] = counters.view(torch.int32).view(torch.uint32)
-    grids = _carve(flat, region, "grids", torch.int32, (parts, R))
+    t["cnt"] = carve(region, "counters", torch.uint32, (R, COUNTER_BYTES_PER_ROW // 4))
+    grids = carve(region, "grids", torch.int32, (parts, R))
     t["e_lat"] = grids[0]
     t["e_rope"] = grids[parts - 1]
-    t["row_pairs"] = _carve(flat, region, "row_pairs", torch.int32, (R,)).view(
-        torch.uint32
-    )
+    t["row_pairs"] = carve(region, "row_pairs", torch.uint32, (R,))
     if "redo_mark" in region:
-        t["redo_mark"] = _carve(flat, region, "redo_mark", torch.int32, (R,))
-        t["redo_rows"] = _carve(flat, region, "redo_rows", torch.int32, (R,))
+        t["redo_mark"] = carve(region, "redo_mark", torch.int32, (R,))
+        t["redo_rows"] = carve(region, "redo_rows", torch.int32, (R,))
     if "knorm" in region:
-        t["knorm"] = _carve(flat, region, "knorm", torch.float32, (S,))
+        t["knorm"] = carve(region, "knorm", torch.float32, (S,))
     return t
 
 
@@ -2534,10 +2728,11 @@ def _carve_moved(plan: _Plan, t: dict[str, torch.Tensor]) -> None:
         dq = t["dq_latent"].view(-1).view(torch.uint8)
         layout = dq_scratch_layout(plan.num_queries, plan.num_kv, plan.num_heads)
         assert layout is not None and dq.data_ptr() % 16 == 0
-        t["qstat"] = _carve(
-            dq, layout, "qstat", torch.float32, (plan.num_queries, QSTAT_WORDS)
+        carve = _Carver(dq)
+        t["qstat"] = carve(
+            layout, "qstat", torch.float32, (plan.num_queries, QSTAT_WORDS)
         )
-        t["knorm"] = _carve(dq, layout, "knorm", torch.float32, (plan.num_kv,))
+        t["knorm"] = carve(layout, "knorm", torch.float32, (plan.num_kv,))
     if plan.redo_in_output:
         out = t["dkv_latent_fp32"] if plan.dkv_fp32 else t["dkv_latent"]
         flat = out.view(-1).view(torch.uint8)
@@ -2546,11 +2741,12 @@ def _carve_moved(plan: _Plan, t: dict[str, torch.Tensor]) -> None:
         layout = output_scratch_layout(
             plan.num_queries, R, delta=plan.delta_in_output, num_heads=plan.num_heads
         )
-        t["redo_mark"] = _carve(flat, layout, "redo_mark", torch.int32, (R,))
-        t["redo_rows"] = _carve(flat, layout, "redo_rows", torch.int32, (R,))
+        carve = _Carver(flat)
+        t["redo_mark"] = carve(layout, "redo_mark", torch.int32, (R,))
+        t["redo_rows"] = carve(layout, "redo_rows", torch.int32, (R,))
         if plan.delta_in_output:
-            t["delta"] = _carve(
-                flat, layout, "delta", torch.float32, (plan.num_queries, plan.num_heads)
+            t["delta"] = carve(
+                layout, "delta", torch.float32, (plan.num_queries, plan.num_heads)
             )
 
 
@@ -2587,38 +2783,33 @@ def _scratch(
     are bound."""
     T = plan.num_queries
     layout = plan.layout if layout is None else layout
+    carve = _Carver(flat)
     t: dict[str, torch.Tensor] = dict(
-        det_globals=_carve(flat, layout, "globals", torch.int32, (GLOBAL_WORDS,)).view(
-            torch.uint32
-        ),
+        det_globals=carve(layout, "globals", torch.uint32, (GLOBAL_WORDS,)),
     )
     if "delta" in layout:
-        t["delta"] = _carve(flat, layout, "delta", torch.float32, (T, plan.num_heads))
+        t["delta"] = carve(layout, "delta", torch.float32, (T, plan.num_heads))
     if "qstat" in layout:
-        t["qstat"] = _carve(flat, layout, "qstat", torch.float32, (T, QSTAT_WORDS))
+        t["qstat"] = carve(layout, "qstat", torch.float32, (T, QSTAT_WORDS))
     if "dsink_partial" in layout:
-        t["dsink_partial"] = _carve(
-            flat,
+        t["dsink_partial"] = carve(
             layout,
             "dsink_partial",
             torch.float32,
             (nope_dsink_partial_rows(T), NUM_HEADS),
         )
-        t["dsink_ticket"] = _carve(flat, layout, "dsink_ticket", torch.int32, (1,))
+        t["dsink_ticket"] = carve(layout, "dsink_ticket", torch.int32, (1,))
     if "dq_partial" in layout:
         # one block per work item: two per token (both windows) above 64 heads
         items = HEAD_WINDOW_ITEMS if plan.num_heads != NUM_HEADS else 1
-        t["dq_partial"] = _carve(
-            flat,
+        t["dq_partial"] = carve(
             layout,
             "dq_partial",
             torch.float32,
             (items * T, dq_partial_bytes(plan.program) // 4),
         )
-        t["key_scratch"] = _carve(
-            flat, layout, "key_scratch", torch.int32, (T, plan.topk)
-        )
-        t["pass_counts"] = _carve(flat, layout, "pass_counts", torch.int32, (T,))
+        t["key_scratch"] = carve(layout, "key_scratch", torch.int32, (T, plan.topk))
+        t["pass_counts"] = carve(layout, "pass_counts", torch.int32, (T,))
     region = _region_bytes(plan, o_lo, flat, layout, flat.device)
     t.update(_carve_region(plan, region))
     return t
@@ -2628,9 +2819,10 @@ def _bound_values(plan: _Plan, t: dict[str, torch.Tensor]) -> dict[str, Any]:
     """Launch values of ``plan`` over the tensors ``t`` (the kernels' own argument names).
 
     The integer accumulator reaches the stages as ``dkv_acc`` / ``dkr_acc`` (the same natural rows, rope columns
-    from ``dkr_col0``) and, as u64 words, as the row bounds ``bound``; the caller's FP32 ``dkv_acc`` reaches the
-    fold as ``dst_packed``; the redo reads its flagged-row count from the global words (``redo_count``).  Every
-    pointer a stage's scalars tell it not to touch is a zero-size placeholder of its dtype."""
+    from ``dkr_col0``); the row bounds ``bound`` are the RoPE region's dense words (NoPE: the accumulator's rows as
+    u64 words); the caller's FP32 ``dkv_acc`` reaches the fold as ``dst_packed``; the redo reads its flagged-row
+    count from the global words (``redo_count``).  Every pointer a stage's scalars tell it not to touch is a
+    zero-size placeholder of its dtype."""
     indices, _ = _pointer_operand(t["indices"])
     # a forward launch binds no backward scratch
     backward = plan.backward and "det_globals" in t
@@ -2647,11 +2839,12 @@ def _bound_values(plan: _Plan, t: dict[str, torch.Tensor]) -> dict[str, Any]:
     # int32 placeholder (dkv_has_map = has_dst_map = 0)
     dst_map = t["dkv_dst_map"] if t.get("dkv_dst_map") is not None else t["topk_length"]
     acc = t["acc"] if "acc" in t else t["dkv"].view(torch.int32)
+    bound = t["bound"] if "bound" in t else acc.view(torch.int64).view(torch.uint64)
     values.update(
         dkv_dst_map=dst_map,
         dkv_acc=acc,
         dkr_acc=acc,
-        bound=acc.view(torch.int64).view(torch.uint64),
+        bound=bound,
         redo_count=t["det_globals"].view(torch.int32)[REDO_WORD : REDO_WORD + 1],
         dst_packed=t["dkv_acc"] if plan.accumulate_dkv else f32,
         dst_latent=t.get("dkv_latent", bf16),
@@ -2804,7 +2997,8 @@ class DSATrainRunner:
     # Host flag of an ``"o_lo"`` runner: ``o_lo`` holds the residual of the last ``forward()``.
     o_lo_fresh: bool = field(default=False, repr=False)
     # The binding's query head count ``H`` (``SUPPORTED_HEADS``); above 64 heads ``forward_stages`` is
-    # ``("fwd_h128",)`` and the backward launches the head-count builds (see "Query heads" above).
+    # ``("fwd_h128",)`` and the backward launches the head-count builds and, while ``T * topk < 2 ** 26``, the
+    # shared-grid row bound and grid (see "Query heads" above).
     num_heads: int = NUM_HEADS
 
     @property
