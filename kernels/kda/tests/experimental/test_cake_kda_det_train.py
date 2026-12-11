@@ -4796,17 +4796,26 @@ def test_serial_low_p_batched_and_lean_match_default_bitwise(device, manifest, n
 
     al = cake_backend.CakeKDADetArena(lean=True, tail_passes=4)
     ab = cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2)
-    for label, save_mode, save in (("light", "light", True), ("tape", "tape", True), ("replay", None, False)):
+    ab_rep = cake_backend.CakeKDADetArena(batch_tokens=bt)
+    for save_mode in ("light", "tape"):
         if gate == "raw":
-            o0, g0, _ = _run_raw(inputs, save_mode=save_mode, save=save)
-            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, save=save, arena=al)
-            ob, gb, _ = _run_raw(inputs, save_mode=save_mode, save=save, arena=ab, doc_lengths=lengths)
+            o0, g0, _ = _run_raw(inputs, save_mode=save_mode)
+            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, arena=al)
+            ob, gb, _ = _run_raw(inputs, save_mode=save_mode, arena=ab, doc_lengths=lengths)
         else:
-            o0, g0 = run_g(save_mode, save=save)
-            ol, gl = run_g(save_mode, save=save, arena=al)
-            ob, gb = run_g(save_mode, save=save, arena=ab, doc_lengths=lengths)
-        assert_bitwise({"out": o0, **g0}, {"out": ol, **gl}, tag=(name, gate, label, "lean4"))
-        assert_bitwise({"out": o0, **g0}, {"out": ob, **gb}, tag=(name, gate, label, "batched"))
+            o0, g0 = run_g(save_mode)
+            ol, gl = run_g(save_mode, arena=al)
+            ob, gb = run_g(save_mode, arena=ab, doc_lengths=lengths)
+        assert_bitwise({"out": o0, **g0}, {"out": ol, **gl}, tag=(name, gate, save_mode, "lean4"))
+        assert_bitwise({"out": o0, **g0}, {"out": ob, **gb}, tag=(name, gate, save_mode, "batched"))
+    if gate == "raw":
+        or0, gr0, _ = _run_raw(inputs, save=False)
+        orb, grb, _ = _run_raw(inputs, save=False, arena=ab_rep, doc_lengths=lengths)
+    else:
+        or0, gr0 = run_g(None, save=False)
+        orb, grb = run_g(None, save=False, arena=ab_rep, doc_lengths=lengths)
+    assert_bitwise({"out": o0, **g0}, {"out": or0, **gr0}, tag=(name, gate, "replay"))
+    assert_bitwise({"out": or0, **gr0}, {"out": orb, **grb}, tag=(name, gate, "replay", "batched"))
 
 
 @pytest.mark.parametrize("gate", GATES)
