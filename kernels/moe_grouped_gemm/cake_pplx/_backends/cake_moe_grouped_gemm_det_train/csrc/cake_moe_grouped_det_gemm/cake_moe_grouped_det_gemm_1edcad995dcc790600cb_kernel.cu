@@ -351,10 +351,10 @@ kernel_cake_moe_grouped_det_gemm_1edcad995dcc790600cb(const __grid_constant__ CU
                     }
                     mbarrier_wait(epilogue_done_addr + (mma_epi_stage) * 8, _phase_epilogue_done);
                     #pragma unroll 1
-                    for (int iter_k_m = 0; iter_k_m < num_iters_m; iter_k_m++) {
+                    for (int iter_k_m_0 = 0; iter_k_m_0 < num_iters_m; iter_k_m_0++) {
                         mbarrier_wait(tma_full_addr + (mma_tma_stage) * 8, _phase_tma_full);
                         asm volatile("tcgen05.fence::after_thread_sync;");
-                        int init_flag = ((iter_k_m == 0) ? 1 : 0);
+                        int init_flag = ((iter_k_m_0 == 0) ? 1 : 0);
                         int _mma_a_lo_0 = (((smem_a_addr) >> 4) & 0x7FFF) + (mma_tma_stage) * 2048;
                         int _mma_b_lo_0 = ((((smem_b_addr) >> 4) & 0x7FFF) | 0x2000000) + (mma_tma_stage) * 2048;
                         asm volatile(
