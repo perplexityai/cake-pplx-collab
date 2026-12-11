@@ -47,7 +47,12 @@ serial walk instead of the 1- or 2-segment segmented route, eliminating segment 
 workspace arena across even and worst-case packs (including packs where occupancy saves segment states). On
 `SERIAL_LOW_P` packs the deterministic single-rank package can differ in its bits from 0.2.5; within one version it is
 bitwise identical from run to run and across default, `lean4` and `batch_tokens` arenas. The context-parallel packages
-and `segment_rule="occupancy"` keep their plans. Since 0.2.2 the four packages also take 65 to
+and `segment_rule="occupancy"` keep their plans. Since 0.2.7 all seven raw-gate and in-kernel Q/K L2-norm forward
+intra records (`fwd_intra_raw`, `fwd_intra_v14_raw`, `fwd_intra_raw_l2n`, `fwd_intra_v14_raw_l2n`, `fwd_intra_l2n`,
+`fwd_intra_v37_l2n` on `sm_103a`, and `fwd_intra_v14_l2n`) ship reduced-SMEM producer kernels (`v40..v46`) in both
+`cake_kda_det_train` and `cake_kda_nondet_train` (and by inheritance both KCP packages). They keep every plan,
+workspace size and deterministic output bit identical to 0.2.6 across all modes while accelerating raw-gate and
+in-kernel L2-norm forward passes. Since 0.2.2 the four packages also take 65 to
 128 heads (before: 1..64, a limit the KCP entries enforced). That change alone changes no program, plan or record of a
 call of at most 64 heads: at a given version, such a call runs the same plan and programs with or without it. Above 64
 heads the int32 offsets bound the tokens: see [docs/API.md](../../docs/API.md#kda).
