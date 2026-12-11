@@ -335,6 +335,9 @@ forms of such a key keep the overlapped pair:
 
 | Device | World size | Channels: tokens on the rank | Call forms | SMs left free |
 | --- | --- | --- | --- | --- |
+| B200 (148 SMs) | 2 | 264: 32768 | contiguous single-tensor and multi-tensor calls (from 0.2.30) | 3 |
+| GB200 (152 SMs) | 2 | 264: 32768 | contiguous single-tensor calls (from 0.2.30) | 3 |
+| GB300 (152 SMs) | 2 | 264: 32768 | contiguous single-tensor and multi-tensor calls (from 0.2.30) | 10 |
 | VR200 (212 SMs) | 2 | 256: 32768 | contiguous multi-tensor calls | none |
 | VR200 (212 SMs) | 2 | 512: 24576 | contiguous multi-tensor calls | none |
 | VR200 (212 SMs) | 2 | 512: 24576 | contiguous and zigzag single-tensor calls (from 0.2.29) | 1 |

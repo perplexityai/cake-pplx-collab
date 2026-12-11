@@ -297,20 +297,20 @@ kernel_cake_causal_conv1d_train_4fb1b7f750457bfedfdb_kcp(__nv_bfloat16* __restri
             asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
             int warp_1 = tid >> 5;
             long long C64 = (long long)C;
-            int dl[1];
-            int ov[1];
-            float wr[32];
-            float w4[4];
-            float win[32];
-            float pend[32];
-            float acc[32];
-            float tailf[8];
-            unsigned int pkx[4];
-            unsigned int pkd[4];
-            float dyf[8];
-            float dp[8];
-            float a4[4];
-            float lw[128];
+            alignas(8) int dl[1];
+            alignas(8) int ov[1];
+            alignas(8) float wr[32];
+            alignas(8) float w4[4];
+            alignas(8) float win[32];
+            alignas(8) float pend[32];
+            alignas(8) float acc[32];
+            alignas(8) float tailf[8];
+            alignas(8) unsigned int pkx[4];
+            alignas(8) unsigned int pkd[4];
+            alignas(8) float dyf[8];
+            alignas(8) float dp[8];
+            alignas(8) float a4[4];
+            alignas(8) float lw[128];
             unsigned int fin = 0;
             int cur_ct = -1;
             int run_t0 = 0;
@@ -679,7 +679,7 @@ kernel_cake_causal_conv1d_train_4fb1b7f750457bfedfdb_kcp(__nv_bfloat16* __restri
                                     pend[u % 4 * 8 + 2 * h + 1] = r2.y;
                                 }
                                 long long row3 = (long long)(tb + (u - 3)) * C64 + c64;
-                                unsigned int packed[4];
+                                alignas(8) unsigned int packed[4];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend + (u % 4 + 1) % 4 * 8)[_lp*2 + 0], (pend + (u % 4 + 1) % 4 * 8)[_lp*2+1 + 0]));
@@ -774,7 +774,7 @@ kernel_cake_causal_conv1d_train_4fb1b7f750457bfedfdb_kcp(__nv_bfloat16* __restri
                                 }
                                 if (u_1 >= 3) {
                                     long long row3_1 = (long long)(tb + (u_1 - 3)) * C64 + c64;
-                                    unsigned int packed_1[4];
+                                    alignas(8) unsigned int packed_1[4];
                                     #pragma unroll
                                     for (int _lp = 0; _lp < 1; _lp++) {
                                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend + (u_1 % 4 + 1) % 4 * 8)[_lp*2 + 0], (pend + (u_1 % 4 + 1) % 4 * 8)[_lp*2+1 + 0]));
@@ -964,7 +964,7 @@ kernel_cake_causal_conv1d_train_4fb1b7f750457bfedfdb_kcp(__nv_bfloat16* __restri
                                                 int tm = tcur - m;
                                                 if (own_rows != 0 && tm >= run_t0 && tm < t1 && tm >= doc_start) {
                                                     long long rowm = (long long)tm * C64 + c64;
-                                                    unsigned int _packed_4[4];
+                                                    alignas(8) unsigned int _packed_4[4];
                                                     #pragma unroll
                                                     for (int _lp = 0; _lp < 1; _lp++) {
                                                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend + (v + 4 - m) % 4 * 8)[_lp*2 + 0], (pend + (v + 4 - m) % 4 * 8)[_lp*2+1 + 0]));
@@ -1144,7 +1144,7 @@ kernel_cake_causal_conv1d_train_4fb1b7f750457bfedfdb_kcp(__nv_bfloat16* __restri
                                             int t3 = tcur - 3;
                                             if (t3 >= run_t0 && t3 >= doc_start) {
                                                 long long row3_2 = (long long)t3 * C64 + c64;
-                                                unsigned int _packed_5[4];
+                                                alignas(8) unsigned int _packed_5[4];
                                                 #pragma unroll
                                                 for (int _lp = 0; _lp < 1; _lp++) {
                                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend + (v + 1) % 4 * 8)[_lp*2 + 0], (pend + (v + 1) % 4 * 8)[_lp*2+1 + 0]));
@@ -1238,7 +1238,7 @@ kernel_cake_causal_conv1d_train_4fb1b7f750457bfedfdb_kcp(__nv_bfloat16* __restri
                     }
                     int _shfl_sync_76 = __shfl_sync(0xFFFFFFFF, l1, 0);
                     if (_shfl_sync_76 != 0) {
-                        fin = fin | 1 << (unsigned int)ct;
+                        fin = fin | 1u << (unsigned int)ct;
                     }
                 }
             }
@@ -1312,7 +1312,7 @@ kernel_cake_causal_conv1d_train_4fb1b7f750457bfedfdb_kcp(__nv_bfloat16* __restri
         { // sched_main
             asm volatile("griddepcontrol.wait;" ::: "memory");
             asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
-            unsigned int cv[1];
+            alignas(8) unsigned int cv[1];
             int g_own = -1;
             if (bid < L) {
                 g_own = bid;
