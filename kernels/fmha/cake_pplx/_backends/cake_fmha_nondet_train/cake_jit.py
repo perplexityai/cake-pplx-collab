@@ -822,12 +822,25 @@ QSPLIT_QUARTER: dict[str, tuple[tuple[int, int, int, int, int, bool], ...]] = {
 # piece of ``QSPLIT_REGION``.  The FP32 dK and dV partials of a call are ``[B * q_split, Skv, H, D]``, as on every
 # split call.  No call of the table is inside a piece of ``FUSED_REGION``.  Constants of the package version.
 QSPLIT_WIDE: dict[str, dict[tuple[int, int, int], int] | None] = {
-    "sm_100a": None,
-    "sm_103a": None,
+    "sm_100a": {
+        (5, 5760, 1280): 2,
+        (6, 10752, 1280): 2,
+        (6, 5760, 3840): 4,
+        (7, 6528, 1280): 2,
+    },
+    "sm_103a": {
+        (6, 5760, 3840): 2,
+        (6, 6784, 4096): 2,
+    },
     "sm_107a": {
         (8, 32768, 2048): 4,
         (4, 16384, 8192): 4,
         (2, 16384, 16384): 4,
+        (6, 13824, 2304): 4,
+        (7, 11392, 2304): 4,
+        (8, 5760, 3840): 2,
+        (8, 6784, 4096): 2,
+        (9, 5760, 1280): 2,
     },
 }
 # The least ``least_q`` of all pieces of ``QSPLIT_REGION`` (0 when it has none): a call with fewer queries is inside
@@ -1061,9 +1074,15 @@ FUSED_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...] | None
 FUSED_CAUSAL_REGION: dict[tuple[str, int], tuple[tuple[int, int, int, int], ...] | None] = {
     ("sm_100a", 128): ((0, 128, 0, 4096), (0, 512, 0, 256)),
     ("sm_100a", 64): ((0, 128, 0, 4096),),
-    ("sm_103a", 128): ((0, 128, 0, 4096), (256, 256, 128, 256)),
+    ("sm_103a", 128): (
+        (0, 128, 0, 4096),
+        (256, 256, 128, 256),
+        (192, 512, 1024, 1024),
+        (256, 256, 512, 512),
+        (192, 192, 2048, 2048),
+    ),
     ("sm_103a", 64): ((0, 128, 0, 4096), (0, 256, 0, 256)),
-    ("sm_107a", 128): ((0, 128, 0, 4096), (512, 1024, 256, 512), (256, 256, 4096, 4096)),
+    ("sm_107a", 128): ((0, 128, 0, 4096), (512, 1024, 256, 512), (256, 256, 4096, 4096), (256, 512, 128, 128)),
     ("sm_107a", 64): ((0, 128, 0, 4096), (512, 512, 256, 256)),
 }
 
@@ -1088,7 +1107,7 @@ FUSED_LPT_REGION: dict[tuple[str, int, bool], tuple[tuple[int, int, int, int, in
     ("sm_100a", 64, True): None,
     ("sm_103a", 128, False): ((153, 301, 0, 2, 0), (0, 96, 0, 0, 2)),
     ("sm_103a", 64, False): ((0, 528, 0, 0, 3), (0, 528, 0, 2, 0)),
-    ("sm_103a", 128, True): None,
+    ("sm_103a", 128, True): ((153, 2432, 512, 0, 0),),
     ("sm_103a", 64, True): None,
     ("sm_107a", 128, False): None,
     ("sm_107a", 64, False): None,
