@@ -2042,6 +2042,24 @@ SWAP_BANDS = {
                 "max_rows_per_group": 385,
                 "stages": ["main_wide", "main_wide_ts22"],
             },
+            {
+                "min_reduction": 1024,
+                "max_reduction": 4096,
+                "min_width": 2048,
+                "max_width": 7168,
+                "min_rows_per_group": 257,
+                "max_rows_per_group": 480,
+                "stages": ["main_wide", "main_wide_ts22"],
+            },
+            {
+                "min_reduction": 1024,
+                "max_reduction": 4096,
+                "min_width": 2048,
+                "max_width": 7168,
+                "min_rows_per_group": 513,
+                "max_rows_per_group": 704,
+                "stages": ["main_wide", "main_wide_ts22"],
+            },
         ],
     },
     "sm_103a": {
@@ -2077,6 +2095,24 @@ SWAP_BANDS = {
                 "min_width": 2048,
                 "max_width": 3072,
                 "max_rows_per_group": 768,
+                "stages": ["main_wide"],
+            },
+            {
+                "min_reduction": 3648,
+                "max_reduction": 4096,
+                "min_width": 3584,
+                "max_width": 7168,
+                "min_rows_per_group": 257,
+                "max_rows_per_group": 480,
+                "stages": ["main_wide"],
+            },
+            {
+                "min_reduction": 3648,
+                "max_reduction": 4096,
+                "min_width": 3584,
+                "max_width": 7168,
+                "min_rows_per_group": 513,
+                "max_rows_per_group": 704,
                 "stages": ["main_wide"],
             },
         ],
@@ -2126,7 +2162,8 @@ SWAP_EDGES = (
     ("d103_r3584_rows257", "sm_103a", "dgrad", 3584, 4096, 64, 16448, True),
     ("d103_r3648_rows257", "sm_103a", "dgrad", 3648, 4096, 64, 16448, True),
     ("d103_r3712_rows257", "sm_103a", "dgrad", 3712, 4096, 64, 16448, True),
-    ("d103_r3776_rows257", "sm_103a", "dgrad", 3776, 4096, 64, 16448, False),
+    ("d103_r3776_rows257", "sm_103a", "dgrad", 3776, 4096, 64, 16448, True),
+    ("d103_r4160_rows257", "sm_103a", "dgrad", 4160, 4096, 64, 16448, False),
     ("d103_r3648_w1792", "sm_103a", "dgrad", 3648, 1792, 64, 16448, False),
     ("d103_r3648_w2048", "sm_103a", "dgrad", 3648, 2048, 64, 16448, True),
     ("d103_r3648_w4352", "sm_103a", "dgrad", 3648, 4352, 64, 16448, True),
@@ -2165,13 +2202,19 @@ SWAP_EDGES = (
     ("d100_r1024_rows257", "sm_100a", "dgrad", 1024, 4096, 64, 16448, True),
     ("d100_r576_rows257", "sm_100a", "dgrad", 576, 4096, 64, 16448, True),
     ("d100_r512_rows257", "sm_100a", "dgrad", 512, 4096, 64, 16448, False),
-    ("d100_r1088_rows257", "sm_100a", "dgrad", 1088, 4096, 64, 16448, False),
+    ("d100_r1088_rows257", "sm_100a", "dgrad", 1088, 4096, 64, 16448, True),
+    ("d100_r4160_rows257", "sm_100a", "dgrad", 4160, 4096, 64, 16448, False),
     ("d100_r1024_rows256", "sm_100a", "dgrad", 1024, 4096, 64, 16384, False),
     ("d100_r1024_rows385", "sm_100a", "dgrad", 1024, 4096, 64, 24640, True),
-    ("d100_r1024_rows386", "sm_100a", "dgrad", 1024, 4096, 64, 24704, False),
+    ("d100_r1024_rows386", "sm_100a", "dgrad", 1024, 4096, 64, 24704, True),
+    ("d100_r1024_rows512", "sm_100a", "dgrad", 1024, 4096, 64, 32768, False),
+    ("d100_r1024_rows513", "sm_100a", "dgrad", 1024, 4096, 64, 32832, True),
+    ("d100_r1024_rows705", "sm_100a", "dgrad", 1024, 4096, 64, 45120, False),
     ("d100_r576_rows385", "sm_100a", "dgrad", 576, 4096, 64, 24640, True),
-    ("d100_w3840_rows257", "sm_100a", "dgrad", 1024, 3840, 64, 16448, False),
-    ("d100_w4352_rows257", "sm_100a", "dgrad", 1024, 4352, 64, 16448, False),
+    ("d100_w3840_rows257", "sm_100a", "dgrad", 1024, 3840, 64, 16448, True),
+    ("d100_w1792_rows257", "sm_100a", "dgrad", 1024, 1792, 64, 16448, False),
+    ("d100_w4352_rows257", "sm_100a", "dgrad", 1024, 4352, 64, 16448, True),
+    ("d100_w7424_rows257", "sm_100a", "dgrad", 1024, 7424, 64, 16448, False),
     ("d100_e1_rows385", "sm_100a", "dgrad", 576, 4096, 1, 385, True),
     ("d100_e128_rows320", "sm_100a", "dgrad", 768, 4096, 128, 40960, True),
     ("d107_r1024_rows257", "sm_107a", "dgrad", 1024, 4096, 64, 16448, False),
@@ -2332,7 +2375,7 @@ def check_swap_bases(P: ds.Package) -> None:
     assert bases["d100_r1024_rows257"] == "main_wide_ts22", bases
     assert bases["d100_r1024_rows385"] == "main_wide_ts22", bases
     sm100 = {v for label, v in bases.items() if label.startswith("d100")}
-    assert sm100 == {"main_wide", "main_wide_ts22"}, bases
+    assert sm100 == {"main", "main_wide", "main_wide_ts22"}, bases
 
 
 def check_swap_grid(P: ds.Package, arch: str) -> None:
