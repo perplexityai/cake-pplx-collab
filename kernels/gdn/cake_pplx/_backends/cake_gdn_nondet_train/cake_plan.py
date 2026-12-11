@@ -44,6 +44,7 @@ from . import cake_backend, cake_jit
 
 __all__ = [
     "ADJOINT_FORMS",
+    "FORWARD_SPLIT_GRAPH_MIN_PIECE",
     "FORWARD_SPLIT_MIN_PIECE",
     "LEVEL_STATE",
     "STATE_NAMES",
@@ -247,13 +248,29 @@ def pieces(seq_lens: Sequence[int], num_v_heads: int, sm_count: int) -> Pieces:
 FORWARD_SPLIT_MIN_PIECE: Mapping[str, int] = MappingProxyType(
     {"sm_100a": 48, "sm_103a": 48}
 )
+# The shortest piece (chunks) of the host piece table on which a CUDA graph capture runs the split forward, per
+# architecture: outside a capture, pieces below FORWARD_SPLIT_MIN_PIECE are host-issue bound on forward + backward and
+# checkpointed steps and keep the prep forward; inside a capture, host issue leaves the replay, so pieces down to 10
+# chunks (M4 38, G1h16/R01h8 22 or 32, M2 20, M1 10 or 11) run faster on the split forward on sm_100a and sm_103a.
+# Empty restores 0.2.16 (FORWARD_SPLIT_MIN_PIECE in captures too).
+FORWARD_SPLIT_GRAPH_MIN_PIECE: Mapping[str, int] = MappingProxyType(
+    {"sm_100a": 10, "sm_103a": 10}
+)
 
 
-def forward_split_length(arch: str, table: Pieces) -> int | None:
+def forward_split_length(
+    arch: str, table: Pieces, *, capturing: bool = False
+) -> int | None:
     """The piece length of the forward's one-wave split of a call on ``arch`` with the host piece table ``table``:
-    ``table.length`` where the table splits and its pieces reach the architecture's :data:`FORWARD_SPLIT_MIN_PIECE`,
-    ``None`` elsewhere (the prep forward's split scan)."""
-    if not table.split or table.length < FORWARD_SPLIT_MIN_PIECE.get(arch, 1 << 30):
+    ``table.length`` where the table splits and its pieces reach the architecture's :data:`FORWARD_SPLIT_MIN_PIECE`
+    (or :data:`FORWARD_SPLIT_GRAPH_MIN_PIECE` when ``capturing``), ``None`` elsewhere (the prep forward's split
+    scan)."""
+    if not table.split:
+        return None
+    floor = FORWARD_SPLIT_MIN_PIECE.get(arch, 1 << 30)
+    if capturing:
+        floor = min(floor, FORWARD_SPLIT_GRAPH_MIN_PIECE.get(arch, 1 << 30))
+    if table.length < floor:
         return None
     return table.length
 

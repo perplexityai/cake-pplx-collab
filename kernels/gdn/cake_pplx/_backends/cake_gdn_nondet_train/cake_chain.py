@@ -818,6 +818,8 @@ class ChunkMeta:
     bwd_split: AdjointSplit | None = None
     # the one-wave split of the forward scan on the host plan's piece table (:func:`forward_split_tables`)
     fwd_split: ForwardSplit | None = None
+    # the split forward tables for a CUDA graph capture on pieces below FORWARD_SPLIT_MIN_PIECE
+    fwd_split_graph: ForwardSplit | None = None
     # M-share on this table (:data:`M_SHARE_ARCHS`)
     m_share: bool = False
     ready: TableReady | None = None
@@ -1032,6 +1034,8 @@ def _use_tables(found, device_index: int) -> None:
             _use_tables(found.bwd_split, device_index)
         if found.fwd_split is not None:
             _use_tables(found.fwd_split, device_index)
+        if found.fwd_split_graph is not None:
+            _use_tables(found.fwd_split_graph, device_index)
     elif isinstance(found, AdjointSplit):
         _use_table(found.ready, device_index, found.walk)
     else:
@@ -1042,7 +1046,7 @@ def _written_on(meta: ChunkMeta) -> int | None:
     """The ``written_on`` of a ``_META_FRONT`` entry: the stream that wrote every cached table ``meta`` reads (its chunk
     table and split tables; 0 where it reads none), else ``None``.  A hit on that stream needs nothing of
     :func:`_use_tables` where it is the default stream (the only one :func:`_chunk_meta` compares with)."""
-    splits = (meta, meta.bwd_split, meta.fwd_split)
+    splits = (meta, meta.bwd_split, meta.fwd_split, meta.fwd_split_graph)
     streams = {s.ready.stream for s in splits if s is not None and s.ready is not None}
     if not streams:
         return 0
@@ -4137,6 +4141,12 @@ FWD_SPLIT_A_ARCHS = ("sm_100a", "sm_103a")
 # (sm_100a) takes the A form on every split row, 63-chunk pieces included (pair_h8_hv24: 0.85 / 0.95 / 0.98).  B300
 # (sm_103a, 148 SMs; the pair_h8_hv24 row cuts 63-chunk pieces there too) is not measured.
 FWD_SPLIT_A_MIN_PIECE: Mapping[str, int] = MappingProxyType({"sm_103a": 63})
+# The shortest piece (chunks) whose split forward runs on wy_a's A inside a CUDA graph capture, per architecture (none
+# listed: every captured split forward outside PV_VN32_U_FP32_GROUPS in the graph-only short-piece band).  Inside a
+# capture host issue is absent, so sm_103a takes wy_a's A on short pieces too (faster than the W form and admits
+# BF16 beta at HV = 3 H); in the graph-only band (< FORWARD_SPLIT_MIN_PIECE), value-head groups in
+# PV_VN32_U_FP32_GROUPS (G = 2) keep the W form so a dht backward stays on pv_tf32 instead of walking vn32.
+FWD_SPLIT_A_GRAPH_MIN_PIECE: Mapping[str, int] = MappingProxyType({})
 # On an architecture of ``FWD_SPLIT_A_BF16_BETA_ARCHS``, at a value-head group of ``FWD_SPLIT_A_BF16_BETA_GROUPS``, the
 # split forward on wy_a's A (:func:`_fwd_split_a`) also takes a call with BF16 beta: the forward writes an FP32 copy of
 # beta (``beta32``, exact) into its allocation right before ``wy_a``, and the launches and the tape read that copy as
@@ -4324,7 +4334,12 @@ def forward_split_tables(
 
 
 def forward_split_length(
-    meta: ChunkMeta, arch: str, num_v_heads: int, device_index: int
+    meta: ChunkMeta,
+    arch: str,
+    num_v_heads: int,
+    device_index: int,
+    *,
+    capturing: bool = False,
 ) -> int | None:
     """The piece length of the split forward of a host-built ``meta`` on ``arch``: the host plan's
     (:func:`cake_plan.pieces`) where ``meta``'s forward segment table splits a sequence and the row is in the split's
@@ -4337,7 +4352,7 @@ def forward_split_length(
     plan = cake_plan.host_plan(
         tuple(meta.seq_lens), int(num_v_heads), int(device_index)
     )
-    return cake_plan.forward_split_length(arch, plan.pieces)
+    return cake_plan.forward_split_length(arch, plan.pieces, capturing=capturing)
 
 
 def _m_share_planned(meta: ChunkMeta, num_v_heads: int, device_index: int) -> bool:
@@ -4365,7 +4380,12 @@ def _m_share_planned(meta: ChunkMeta, num_v_heads: int, device_index: int) -> bo
 
 
 def _host_forward_split(
-    meta: ChunkMeta, num_v_heads: int, device_index: int, options: ChainOptions
+    meta: ChunkMeta,
+    num_v_heads: int,
+    device_index: int,
+    options: ChainOptions,
+    *,
+    capturing: bool = False,
 ) -> ForwardSplit | None:
     """:func:`forward_split_tables` of a host-built ``meta`` (its sequences in table order; wave 1 on one stream under
     ``streams = 1``), cached (:func:`_cached_tables`), or ``None`` where :func:`forward_split_length` gives none or
@@ -4375,7 +4395,11 @@ def _host_forward_split(
         return None
     one_stream = options.streams == 1
     length = forward_split_length(
-        meta, cake_backend.device_arch(int(device_index)), num_v_heads, device_index
+        meta,
+        cake_backend.device_arch(int(device_index)),
+        num_v_heads,
+        device_index,
+        capturing=capturing,
     )
     if length is None:
         return None
@@ -4387,17 +4411,39 @@ def _host_forward_split(
                           lambda: forward_split_tables(*key))  # fmt: skip
 
 
+def _active_fwd_split(meta: ChunkMeta, capturing: bool) -> ForwardSplit | None:
+    """The split forward tables active for a call on ``meta``: ``meta.fwd_split`` always, or
+    ``meta.fwd_split_graph`` inside a CUDA graph capture."""
+    if meta.fwd_split is not None:
+        return meta.fwd_split
+    return getattr(meta, "fwd_split_graph", None) if capturing else None
+
+
 def fwd_split_route(
-    meta: ChunkMeta, arch: str, q, k, v, beta, normalize_qk: bool, options: ChainOptions
+    meta: ChunkMeta,
+    arch: str,
+    q,
+    k,
+    v,
+    beta,
+    normalize_qk: bool,
+    options: ChainOptions,
+    *,
+    capturing: bool = False,
 ) -> bool:
     """Whether a forward on ``meta`` runs the split forward (see :data:`FWD_SPLIT_ARCHS`): ``meta`` carries its tables
-    (:attr:`ChunkMeta.fwd_split`) and the call meets :func:`fwd_a_route`'s other conditions, a BF16 beta included where
-    the split runs on wy_a's A on an architecture of :data:`FWD_SPLIT_A_BF16_BETA_ARCHS` at a value-head group of
-    :data:`FWD_SPLIT_A_BF16_BETA_GROUPS`, outside the device forms of :data:`FWD_SPLIT_A_BF16_BETA_KEEP`."""
-    if meta.fwd_split is None or arch not in FWD_SPLIT_ARCHS:
+    (:attr:`ChunkMeta.fwd_split`, or :attr:`ChunkMeta.fwd_split_graph` when ``capturing``) and the call meets
+    :func:`fwd_a_route`'s other conditions, a BF16 beta included where the split runs on wy_a's A on an architecture of
+    :data:`FWD_SPLIT_A_BF16_BETA_ARCHS` at a value-head group of :data:`FWD_SPLIT_A_BF16_BETA_GROUPS`, outside the
+    device forms of :data:`FWD_SPLIT_A_BF16_BETA_KEEP`."""
+    split = _active_fwd_split(meta, capturing)
+    if split is None or arch not in FWD_SPLIT_ARCHS:
         return False
-    a_form = _fwd_split_a(arch, meta.fwd_split.length)
     num_heads, num_v_heads = int(q.shape[-2]), int(v.shape[-2])
+    group = (
+        num_v_heads // num_heads if num_heads and num_v_heads % num_heads == 0 else None
+    )
+    a_form = _fwd_split_a(arch, split.length, capturing=capturing, group=group)
     bf16_beta = (
         a_form
         and beta.dtype == torch.bfloat16
@@ -4412,14 +4458,32 @@ def fwd_split_route(
     return a_form or all(_available(stage, arch) for stage in FWD_SPLIT_W_STAGES)
 
 
-def _fwd_split_a(arch: str, length: int) -> bool:
+def _fwd_split_a(
+    arch: str,
+    length: int,
+    *,
+    capturing: bool = False,
+    group: int | None = None,
+) -> bool:
     """Whether the split forward on ``arch`` at piece length ``length`` (chunks) runs on wy_a's A
-    (:data:`FWD_SPLIT_A_ARCHS`, pieces of at least :data:`FWD_SPLIT_A_MIN_PIECE` chunks, its stages delivered): a
-    shape-only choice, from the host plan's piece length."""
-    return (
-        arch in FWD_SPLIT_A_ARCHS
-        and int(length) >= FWD_SPLIT_A_MIN_PIECE.get(arch, 0)
-        and all(_available(stage, arch) for stage in FWD_SPLIT_A_STAGES)
+    (:data:`FWD_SPLIT_A_ARCHS`, pieces of at least :data:`FWD_SPLIT_A_MIN_PIECE` chunks, or
+    :data:`FWD_SPLIT_A_GRAPH_MIN_PIECE` when ``capturing``, its stages delivered): a shape-only choice from the host
+    plan's piece length (in the graph-only band below :data:`cake_plan.FORWARD_SPLIT_MIN_PIECE`, groups in
+    :data:`PV_VN32_U_FP32_GROUPS` keep the W form so a dht backward avoids ``vn32``)."""
+    if arch not in FWD_SPLIT_A_ARCHS:
+        return False
+    if capturing:
+        floor = FWD_SPLIT_A_GRAPH_MIN_PIECE.get(arch, 0)
+        if (
+            int(length) < cake_plan.FORWARD_SPLIT_MIN_PIECE.get(arch, 1 << 30)
+            and group is not None
+            and int(group) in PV_VN32_U_FP32_GROUPS
+        ):
+            return False
+    else:
+        floor = FWD_SPLIT_A_MIN_PIECE.get(arch, 0)
+    return int(length) >= floor and all(
+        _available(stage, arch) for stage in FWD_SPLIT_A_STAGES
     )
 
 
@@ -4510,17 +4574,18 @@ def _fork_events(device_index: int, main) -> tuple[torch.cuda.Event, torch.cuda.
 
 
 def _forward_split(q, k, v, g32, beta, *, meta, arch, scale, initial_state, output_final_state, normalize_qk, options,
-                   tape, ex) -> dict[str, Any]:  # fmt: skip
+                   tape, ex, capturing: bool = False) -> dict[str, Any]:  # fmt: skip
     """The forward of :func:`fwd_split_route`'s calls (:data:`FWD_SPLIT_ARCHS`); the tape of
     :func:`cake_gdn_nondet_train_forward`.  ``beta``: FP32 rows, or BF16 ones on wy_a's A
     (:data:`FWD_SPLIT_A_BF16_BETA_ARCHS`).  ``ex``: the forward's executor (:func:`_train_forward`)."""
-    split = cast("ForwardSplit", meta.fwd_split)
-    if _fwd_split_a(arch, split.length):
+    split = cast("ForwardSplit", _active_fwd_split(meta, capturing))
+    num_heads, num_v_heads = q.shape[-2], v.shape[-2]
+    group = num_v_heads // num_heads
+    if _fwd_split_a(arch, split.length, capturing=capturing, group=group):
         return _forward_split_a(q, k, v, g32, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
                                 output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
-                                tape=tape, ex=ex)  # fmt: skip
+                                tape=tape, ex=ex, split=split)  # fmt: skip
     beta32 = beta  # FP32 (fwd_split_route)
-    num_heads, num_v_heads = q.shape[-2], v.shape[-2]
     total_tokens = q.numel() // (num_heads * HEAD_DIM)
     device = q.device
     index = _tensor_index(q)
@@ -4735,7 +4800,7 @@ def _forward_split(q, k, v, g32, beta, *, meta, arch, scale, initial_state, outp
 
 
 def _forward_split_a(q, k, v, g32, beta, *, meta, arch, scale, initial_state, output_final_state, normalize_qk,
-                     options, tape, ex) -> dict[str, Any]:  # fmt: skip
+                     options, tape, ex, split: ForwardSplit | None = None) -> dict[str, Any]:  # fmt: skip
     """The split forward on wy_a's A (:data:`FWD_SPLIT_A_ARCHS`): ``wy_a``, then wave 1 (``fwd_ho_a`` on the first
     pieces, their end states as the final states) beside the middle pieces' maps (``fwd_summary_a``, side stream), the
     copy of those end states into the segment state, the stitch and wave 2 (``fwd_ho_a`` on every other piece from its
@@ -4743,7 +4808,7 @@ def _forward_split_a(q, k, v, g32, beta, *, meta, arch, scale, initial_state, ou
     ``beta``: FP32 rows, which the launches read, or BF16 ones (:data:`FWD_SPLIT_A_BF16_BETA_ARCHS`), whose FP32 copy
     (``beta32``, a piece of the forward's allocation) is written right before ``wy_a``.  ``ex``: the forward's executor
     (:func:`_train_forward`)."""
-    split = cast("ForwardSplit", meta.fwd_split)
+    split = cast("ForwardSplit", split if split is not None else meta.fwd_split)
     num_heads, num_v_heads = q.shape[-2], v.shape[-2]
     total_tokens = q.numel() // (num_heads * HEAD_DIM)
     device = q.device
@@ -4981,10 +5046,13 @@ def _train_forward(q, k, v, g, beta, *, meta, arch, scale, initial_state, output
     # words
     g32 = ex.rows(_float_rows, g)
     beta = ex.rows(_aligned_rows, beta)
-    if fwd_split_route(meta, arch, q, k, v, beta, normalize_qk, options):
+    capturing = q.is_cuda and _capturing(_tensor_index(q))
+    if fwd_split_route(
+        meta, arch, q, k, v, beta, normalize_qk, options, capturing=capturing
+    ):
         return _forward_split(q, k, v, g32, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
                               output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
-                              tape=tape, ex=ex)  # fmt: skip
+                              tape=tape, ex=ex, capturing=capturing)  # fmt: skip
     if fwd_a_route(meta, arch, q, k, v, beta, normalize_qk, options):
         return _forward_a(q, k, v, g32, beta, meta=meta, arch=arch, scale=scale, initial_state=initial_state,
                           output_final_state=output_final_state, normalize_qk=normalize_qk, options=options,
@@ -6181,7 +6249,10 @@ def _rebuild_state_on_route(forward, qn, kn, v, v_rows, g_cs, beta32, A, initial
                 v_new, o, o, final_state, w, w, meta.chunk_start, meta.chunk_len, segs.seg_chunk_start, segs.seg_seq,
                 meta.seq_chunk_start, walk, num_heads, hv, use_init, 0, 0, scale, word)  # fmt: skip
         return w, h, v_new
-    split = cast("ForwardSplit", meta.fwd_split)
+    split = cast(
+        "ForwardSplit",
+        meta.fwd_split if meta.fwd_split is not None else meta.fwd_split_graph,
+    )
     seg_state = workspaces.take(
         table,
         "f_seg_state",
@@ -6189,7 +6260,11 @@ def _rebuild_state_on_route(forward, qn, kn, v, v_rows, g_cs, beta32, A, initial
         f32,
         device,
     )
-    a_form = _fwd_split_a(arch, split.length)
+    a_form = (
+        bool(forward["u_fp32"])
+        if "u_fp32" in forward
+        else _fwd_split_a(arch, split.length)
+    )
     # on wy_a's A the layout's flags, zeroed once (SPLIT_A_FLAGS), else the pooled buffer (filled below on A)
     flags = _split_flags(split, hv, index, workspaces) if a_form else None
     seg_flag = (
@@ -7603,6 +7678,7 @@ def _chunk_meta(
         id(cake_plan.ADJOINT_FORMS),
         FWD_SPLIT_ARCHS,
         tuple(sorted(cake_plan.FORWARD_SPLIT_MIN_PIECE.items())),
+        tuple(sorted(cake_plan.FORWARD_SPLIT_GRAPH_MIN_PIECE.items())),
         tuple(sorted(FWD_A_SERIAL_KEEP.items())),
         tuple(sorted(M_SHARE_ARCHS)),
         id(cake_plan.M_SHARE_COSTS),
@@ -7660,6 +7736,12 @@ def _chunk_meta(
         meta = replace(meta, fwd_split=fwd_split)
         if _m_share_planned(meta, int(num_v_heads), int(index)):
             meta = replace(meta, m_share=True)
+    else:
+        fwd_split_graph = _host_forward_split(
+            meta, int(num_v_heads), int(index), options, capturing=True
+        )
+        if fwd_split_graph is not None:
+            meta = replace(meta, fwd_split_graph=fwd_split_graph)
     if options.streams == 2:
         split_adjoint = _split_r_groups(
             cake_backend.device_arch(int(index)), group, options
