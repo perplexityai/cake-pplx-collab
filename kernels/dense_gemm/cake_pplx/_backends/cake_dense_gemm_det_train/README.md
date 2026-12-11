@@ -518,6 +518,24 @@ Times: the median over 21 paired rounds per launch mode, the two versions, cuBLA
 there; the VR200 rows of the speed table above keep their plans, are not measured again in this version and stay open
 optimization items.
 
+
+Version 0.3.35 registers one new K-major FP32-output forward program (`dense_proj_det_gemm_kk_n224_hne_f32_v8_ef_cg_pro15`,
+`cake_dense_projection_det_gemm_26a3ae6a31a83ce1f32b`, on `sm_100a`, `sm_103a` and `sm_107a`: 224-column tiles that divide
+`N = 896` evenly with zero column waste, column-grouped raster, evict-first B loads and direct FP32 v8 evict-first stores)
+and plans `7168 -> 896` at 16380 tokens with a 2-part stream-K tail split (`sk_parts = 2`) by exact part rules on all four
+measured parts: B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`,
+212 SMs).  Every other row, token count, architecture and SM count keeps its plan of version 0.3.34.  Speed of the
+deterministic entry at `7168 -> 896` FP32 `T = 16380` (21 interleaved paired rounds per launch mode, cold L2, prepared launches;
+in brackets: version 0.3.34 and best of first 8 cuBLASLt heuristics over version 0.3.35): B200 eager 130.333 us (0.3.34 149.566 us,
+1.1467x, 21/21; cuBLASLt 133.758 us, 1.0254x, 20/21) and CUDA graph 130.510 us (0.3.34 149.709 us, 1.1469x, 21/21; cuBLASLt
+133.806 us, 1.0257x, 21/21); GB200 eager 152.719 us (0.3.34 174.816 us, 1.1421x, 21/21; cuBLASLt 153.761 us, 1.0103x, 15/21) and
+CUDA graph 151.297 us (0.3.34 174.272 us, 1.1486x, 21/21; cuBLASLt 152.191 us, 1.0042x, 15/21); GB300 eager 125.999 us (0.3.34
+134.673 us, 1.0695x, 21/21; cuBLASLt 129.423 us, 1.0330x, 21/21) and CUDA graph 126.159 us (0.3.34 135.136 us, 1.0723x, 21/21;
+cuBLASLt 130.225 us, 1.0333x, 21/21); VR200 eager 72.081 us (0.3.34 87.393 us, 1.2125x, 21/21; cuBLASLt 73.809 us, 1.0233x, 21/21)
+and CUDA graph 72.993 us (0.3.34 87.345 us, 1.1964x, 21/21; cuBLASLt 74.017 us, 1.0145x, 21/21).  Four identical-plan A/A null
+controls per GPU measured maximum deviation <= 0.61% (0.61% B200, 0.42% GB200, 0.28% GB300, 0.45% VR200).  All package tests
+of version 0.3.35 pass on all four parts (14/14 GPU tests per part; 1485 CPU tests), with 3x bitwise repeatability and FP64
+oracle accuracy across 5 seeds.  VR200 `7168 -> 32` keeps its plan of version 0.3.32.
 CUDA Graphs: prepare outside capture and replay the prepared launch
 (`*_prepare` once, `launch` many times).  The convenience entry points
 (`cake_dense_gemm_det_train_{projection,router}` and their `_forward` / `_dgrad` / `_wgrad`) reuse a cached planned

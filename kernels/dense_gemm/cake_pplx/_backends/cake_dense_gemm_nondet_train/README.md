@@ -1658,6 +1658,8 @@ the deterministic package's do.  Every other row, architecture and SM count plan
 
 Version 0.3.34 keeps every table of this package. A BF16 forward call stays on the deterministic plan, so on the 152-SM `sm_103a` part (GB300), `128 -> 12288` at 16380 tokens runs the updated deterministic plan (`dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7`).
 
+Version 0.3.35 keeps every table of this package. An FP32-output forward call stays on the deterministic plan, so on B200 (`sm_100a`, 148 SMs), GB200 (`sm_100a`, 152 SMs), GB300 (`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs), `7168 -> 896` at 16380 tokens runs the updated deterministic 224-column plan (`dense_proj_det_gemm_kk_n224_hne_f32_v8_ef_cg_pro15`, `sk_parts = 2`, 1.113x–1.212x over 0.3.34 across all four parts; faster than cuBLASLt on B200/GB300/VR200 and GB200 eager, 0.9973x parity on GB200 CUDA graph).
+
 ## Helpers of this package
 
 | name (`cake_pplx._backends.cake_dense_gemm_nondet_train`) | reaches |

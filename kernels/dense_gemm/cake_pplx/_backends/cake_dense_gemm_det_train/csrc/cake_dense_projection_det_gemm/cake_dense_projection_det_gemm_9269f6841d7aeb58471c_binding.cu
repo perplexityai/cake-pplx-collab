@@ -59,6 +59,24 @@ void CheckUnitInnerStride(const TensorView& t, const char* name) {
                             << " has no int64 value in a host check";
 }
 
+int64_t CheckedAdd(int64_t a, int64_t b) {
+  int64_t sum;
+  if (__builtin_add_overflow(a, b, &sum)) NoInt64(a, "+", b);
+  return sum;
+}
+
+int64_t CheckedSub(int64_t a, int64_t b) {
+  int64_t difference;
+  if (__builtin_sub_overflow(a, b, &difference)) NoInt64(a, "-", b);
+  return difference;
+}
+
+int64_t CheckedMul(int64_t a, int64_t b) {
+  int64_t product;
+  if (__builtin_mul_overflow(a, b, &product)) NoInt64(a, "*", b);
+  return product;
+}
+
 int64_t CMod(int64_t a, int64_t b) {
   if (b == 0) NoInt64(a, "%", b);
   return b == -1 ? 0 : a % b;
@@ -180,6 +198,30 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_out32, int64_t a_M, int64_
   check_same_device(a_B, a_A, "B", "A");
   check_contiguous(a_out32, "out32");
   check_same_device(a_out32, a_A, "out32", "A");
+  TVM_FFI_CHECK((a_M >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (M >= 1)";
+  TVM_FFI_CHECK((a_N >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (N >= 1)";
+  TVM_FFI_CHECK((a_m_tiles >= 2LL), ValueError)
+      << KERNEL_NAME << ": requires (m_tiles >= 2)";
+  TVM_FFI_CHECK((CMod(a_m_tiles, 2LL) == 0LL), ValueError)
+      << KERNEL_NAME << ": requires (CMod(m_tiles, 2) == 0)";
+  TVM_FFI_CHECK((CheckedMul(a_m_tiles, 128LL) <= CheckedSub(CheckedAdd(a_M, 256LL), 1LL)), ValueError)
+      << KERNEL_NAME << ": requires ((m_tiles * 128) <= ((M + 256) - 1))";
+  TVM_FFI_CHECK((a_n_tiles >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (n_tiles >= 1)";
+  TVM_FFI_CHECK((CheckedMul(a_n_tiles, 128LL) <= CheckedAdd(a_N, 127LL)), ValueError)
+      << KERNEL_NAME << ": requires ((n_tiles * 128) <= (N + 127))";
+  TVM_FFI_CHECK((a_k_iters_split >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (k_iters_split >= 1)";
+  TVM_FFI_CHECK((a_num_cluster_tiles >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (num_cluster_tiles >= 1)";
+  TVM_FFI_CHECK((CheckedMul(a_m_tiles, a_n_tiles) <= 2147483647LL), ValueError)
+      << KERNEL_NAME << ": requires ((m_tiles * n_tiles) <= 2147483647)";
+  TVM_FFI_CHECK((a_ldo >= a_M), ValueError)
+      << KERNEL_NAME << ": requires (ldo >= M)";
+  TVM_FFI_CHECK((a_out_l >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (out_l >= 0)";
   TVM_FFI_CHECK(a_enable_pdl == 0LL || a_enable_pdl == 1LL, ValueError)
       << KERNEL_NAME << ": 'enable_pdl' = " << a_enable_pdl << " is not 0 or 1";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)

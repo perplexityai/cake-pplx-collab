@@ -307,10 +307,14 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_OUT32, TensorView a_OUT16,
   check_same_device(a_counters, a_A, "counters", "A");
   TVM_FFI_CHECK((a_k_iters >= 1LL), ValueError)
       << KERNEL_NAME << ": requires (k_iters >= 1)";
+  TVM_FFI_CHECK((a_num_cluster_tiles >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (num_cluster_tiles >= 1)";
   TVM_FFI_CHECK((a_num_full >= 0LL), ValueError)
       << KERNEL_NAME << ": requires (num_full >= 0)";
   TVM_FFI_CHECK((a_iters_per_unit >= 1LL), ValueError)
       << KERNEL_NAME << ": requires (iters_per_unit >= 1)";
+  TVM_FFI_CHECK((a_sk_iters >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (sk_iters >= 0)";
   TVM_FFI_CHECK((a_M >= 1LL), ValueError)
       << KERNEL_NAME << ": requires (M >= 1)";
   TVM_FFI_CHECK((a_N >= 1LL), ValueError)
