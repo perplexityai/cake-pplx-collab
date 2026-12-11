@@ -260,7 +260,7 @@ def _overwrite_copy(stage):
     """Whether ``stage`` is a deterministic copy of an overwrite build (``cake_backend``
     module docstring, overwrite copies): a main stage's or the tail reduce's at the
     512-wide k tile (``TAIL_REDUCE_ST``), not an accumulate build's copy."""
-    copy = cb.ACC_SUFFIX + cb.DET_COPY_SUFFIX
+    copy = (cb.ACC_SUFFIX + cb.DET_COPY_SUFFIX, cb.ACC_SUFFIX + "_gaddr" + cb.DET_COPY_SUFFIX)
     return stage.endswith(cb.DET_COPY_SUFFIX) and not stage.endswith(copy)
 
 
@@ -1902,7 +1902,7 @@ def test_k512_tile_rules_name_the_storage_class():
                 moved = dict(acc, sm_count=count, align=align)
                 assert tile(k, arch, rows, groups, **moved) == 256, count
         for part in ("sm_100a", "sm_107a"):
-            assert tile(k, part, rows, groups, **acc, align=align) == 256, part
+            assert tile(k, part, rows, groups, **acc, align=align) == (512 if part == "sm_107a" else 256), part
         for d_rows, d_groups, d_n, d_k in K512_TILE_STEPS:
             r, e, kk = rows + d_rows, groups + d_groups, k + d_k
             moved = dict(acc, n=n + d_n, align=align)

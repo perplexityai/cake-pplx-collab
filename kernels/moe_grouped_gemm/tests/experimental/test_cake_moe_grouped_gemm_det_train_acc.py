@@ -284,7 +284,7 @@ def _promised(arch, form, out_dtype):
     """Whether this release ships the accumulate build of the 512-wide k tile's ``form`` for
     ``out_dtype`` on ``arch`` (and so the tail reduce's, which every such route ships)."""
     name = cake_jit.record_name("wgrad", out_dtype=DTYPE_NAMES[out_dtype], tile_k=512)
-    return form + ACC in SHIPPED_ACC_STAGES.get(name, {}).get(arch, ())
+    return form.removesuffix("_gaddr") + ACC in SHIPPED_ACC_STAGES.get(name, {}).get(arch, ())
 
 
 def _tail_route(plan, out_dtype):
@@ -376,7 +376,10 @@ def _assert_twin_launch(ovw, acc, arch, rows):
                 and cake_jit.stage_served(acc.record_name, queue_acc, arch)
                 and cb.acc_library_loadable(acc.record_name, queue_acc, arch)
             ), (selected, arch, acc.stages)
-        assert acc.stages == tuple(stage + suffix for stage in stages)
+        assert acc.stages == tuple(
+            (stage.removesuffix("_gaddr") + suffix + "_gaddr" if stage.endswith("_gaddr") else stage + suffix)
+            for stage in stages
+        )
         assert acc.add_from is None and acc.bump_version
     else:
         assert acc.stages == ovw.stages and not acc.bump_version
@@ -809,7 +812,7 @@ def test_k256_tile_and_forced_forms_compose(arch, sm_count, monkeypatch):
                     assert case is not None, (form, split)
                     g, x, offs, out = _operands(*case, out_dtype, meta)
                     ovw, acc = _prepare_pair(g, x, offs, out)
-                    assert ovw.stages[0] == stage, (form, ovw.stages)
+                    assert ovw.stages[0].removesuffix("_gaddr") == stage, (form, ovw.stages)
                     mode = _assert_twin_launch(ovw, acc, arch, g.shape[0])
                     if ovw.plan["tile_k"] == 256:
                         want = ("composed", "tile_k")
@@ -1189,14 +1192,24 @@ def test_split_tail_fuses_with_the_tail_reduce_acc(arch, sm_count, monkeypatch):
                         tile_k=acc.plan["tail_tile_k"],
                     )
                     assert tail == (k256 if form == "main_halves_k256t" else k512)
-                    assert acc.stages == (form + ACC, TAIL_REDUCE_ACC)
+                    acc_st = (
+                        form + ACC + "_gaddr"
+                        if arch == "sm_107a" and cake_jit.stage_served(k512, form + ACC + "_gaddr", arch)
+                        else form + ACC
+                    )
+                    assert acc.stages == (acc_st, TAIL_REDUCE_ACC)
                     assert [(n, st) for n, st, _ in bound] == [
-                        (k512, form + ACC),
+                        (k512, acc_st),
                         (tail, TAIL_REDUCE_ACC),
                     ]
                 else:
-                    assert acc.stages == (form + ACC,)
-                    assert [(n, st) for n, st, _ in bound] == [(k512, form + ACC)]
+                    acc_st = (
+                        form + ACC + "_gaddr"
+                        if arch == "sm_107a" and cake_jit.stage_served(k512, form + ACC + "_gaddr", arch)
+                        else form + ACC
+                    )
+                    assert acc.stages == (acc_st,)
+                    assert [(n, st) for n, st, _ in bound] == [(k512, acc_st)]
                 for _n, _st, kwargs in bound:
                     assert kwargs["C"] is out
                 mp.setattr(
@@ -2744,8 +2757,10 @@ def test_accumulate_is_the_overwrite_plus_add(
     route = _device_route(device, ovw.plan, stage, out_dtype)
     assert acc.plan["accumulate"] == route, acc.plan
     suffix = ACC if route == "fused" else ""
-    assert ovw.stages[0] == stage
-    assert acc.stages == tuple(name + suffix for name in ovw.stages)
+    assert ovw.stages[0].removesuffix("_gaddr") == stage
+    assert tuple(s.replace("_gaddr", "") for s in acc.stages) == tuple(
+        name.removesuffix("_gaddr") + suffix for name in ovw.stages
+    )
     assert (acc.plan["tail_splits"] > 1) == split
     assert (TAIL_REDUCE + suffix in acc.stages) == split
     assert _plan_without(acc.plan, "accumulate", "accumulate_reason") == _plan_without(
@@ -2898,7 +2913,9 @@ def test_fused_equals_composed_bitwise(form, out_dtype, case, monkeypatch):
     if case == "unsplit":
         assert not split
     assert fused.plan["accumulate"] == "fused", fused.plan
-    assert fused.stages == ((form + ACC, TAIL_REDUCE_ACC) if split else (form + ACC,))
+    assert tuple(s.replace("_gaddr", "") for s in fused.stages) == (
+        (form + ACC, TAIL_REDUCE_ACC) if split else (form + ACC,)
+    )
     with monkeypatch.context() as mp:
         _force_composed(mp)
         composed = prepare_wgrad(g, x, offs, out=out, accumulate=True)
@@ -2964,7 +2981,7 @@ def test_accumulate_on_the_owner_rows(proj, n, k, label, sizes, monkeypatch):
         del dw
         out = out0.clone()
         launch = prepare_wgrad(g, x, offs, out=out, accumulate=True)
-        twin = launch.stages[0].removesuffix(ACC)
+        twin = launch.stages[0].replace("_gaddr", "").removesuffix(ACC)
         route = _device_route(device, launch.plan, twin, out_dtype)
         assert launch.plan["accumulate"] == route, launch.plan
         assert route == "fused", (label, proj, out_dtype)

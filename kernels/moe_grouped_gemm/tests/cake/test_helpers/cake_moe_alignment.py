@@ -397,6 +397,7 @@ F32_STORES_32 = {
     ("nondet", "sm_100a", "main_halves"): (16, 32),
     ("nondet", "sm_103a", "main_halves"): (16, 32),
     ("nondet", "sm_107a", "main_halves"): (16, 32),
+    ("nondet", "sm_107a", "main_halves_gaddr"): (16, 32),
 }
 
 

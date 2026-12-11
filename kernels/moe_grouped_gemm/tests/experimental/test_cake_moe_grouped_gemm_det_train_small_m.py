@@ -226,12 +226,13 @@ def test_preparation_plans_the_class(arch, out_dtype, accumulate, monkeypatch):
     launch = prepare_wgrad(g, x, offs, out=out, accumulate=accumulate)
     f32 = out_dtype == torch.float32
     small = _in_class(arch)
-    assert launch.plan["tile_k"] == (512 if small and f32 else 256), launch.plan
+    want_k512 = (small and f32) or (accumulate and (f32 or arch == "sm_107a"))
+    assert launch.plan["tile_k"] == (512 if want_k512 else 256), launch.plan
     if small:
         assert launch.plan["wave_mode"] == 0, launch.plan
         assert not any("wave" in stage for stage in launch.stages), launch.stages
     if accumulate:
-        assert launch.plan["accumulate"] == ("fused" if small and f32 else "composed")
+        assert launch.plan["accumulate"] == ("fused" if want_k512 else "composed")
 
 
 def _class_cases():

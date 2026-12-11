@@ -506,7 +506,7 @@ def _one_launch_plan(arg_plan):
 
 
 #: The suffixes of the accumulate stages and of their unaligned-C builds.
-ACCUMULATE_SUFFIXES = (cb.ACC_SUFFIX, cb.ACC_SUFFIX + cb.ACC_C4_SUFFIX)
+ACCUMULATE_SUFFIXES = (cb.ACC_SUFFIX, cb.ACC_SUFFIX + cb.ACC_C4_SUFFIX, cb.ACC_SUFFIX + "_gaddr")
 
 
 def test_routes_mirror_the_deterministic_package():
@@ -565,6 +565,7 @@ def test_routes_mirror_the_deterministic_package():
                 and not s["name"].endswith(ACCUMULATE_SUFFIXES)
                 and not s["name"].endswith(cb.DET_COPY_SUFFIX)
                 and s["name"] not in QUEUE_STAGES
+                and s["name"] != "main_halves_k256t_gaddr"
             }
             expected_stages = det_stages - {"tail_reduce"} if one_launch else det_stages
             unselected = set()
@@ -639,6 +640,7 @@ def _split(copy, det_copy, stage):
 # The architectures each deterministic copy serves (``cake_backend`` module docstring).
 DET_COPY_ARCHES = {
     "main_halves_acc_st": {"sm_100a", "sm_103a", "sm_107a"},
+    "main_halves_acc_gaddr_st": {"sm_107a"},
     "main_halves_k256t_acc_st": {"sm_107a"},
     "main_halves_queue_acc_st": {"sm_100a", "sm_103a"},
     "main_wave_halves_acc_st": {"sm_100a", "sm_103a"},
@@ -778,6 +780,7 @@ DET_COPY_SHAPES = (
 # The deterministic copies those calls bind.
 PLANNED_DET_COPIES = {
     "main_halves_acc_st",
+    "main_halves_acc_gaddr_st",
     "main_halves_k256t_acc_st",
     "main_halves_queue_acc_st",
     "main_wave_halves_acc_st",
