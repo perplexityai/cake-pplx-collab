@@ -1,0 +1,1064 @@
+/*
+ * Copyright (c) 2026, NVIDIA CORPORATION.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+typedef signed char        int8_t;
+typedef unsigned char      uint8_t;
+typedef unsigned short     uint16_t;
+typedef unsigned int       uint32_t;
+#if defined(__CUDACC_RTC__) || defined(_MSC_VER)
+typedef unsigned long long uint64_t;
+#else
+typedef unsigned long      uint64_t;
+#endif
+static_assert(sizeof(uint64_t) == 8, "Cake requires an LP64 CUDA host ABI");
+typedef signed int         int32_t;
+typedef short int          int16_t;
+struct __align__(64) CakeTensorMap64 { uint64_t opaque[16]; };
+static_assert(sizeof(CakeTensorMap64) == 128, "64-aligned tensor-map ABI size");
+static_assert(alignof(CakeTensorMap64) == 64, "64-aligned tensor-map ABI alignment");
+
+#if defined(__CUDACC_RTC__)
+typedef struct __align__(128) { uint64_t opaque[16]; } CUtensorMap;
+#else
+#include <cuda.h>
+#endif
+
+static_assert(sizeof(CUtensorMap) == 128, "CUtensorMap CUDA ABI must be 128 bytes");
+#include <cuda_bf16.h>
+#include <cuda_fp8.h>
+
+__device__ __forceinline__ int make_warp_uniform(int x) {
+    int result;
+    asm volatile("shfl.sync.idx.b32 %0, %1, 0, 0x1F, 0xFFFFFFFF;"
+                 : "=r"(result) : "r"(x));
+    return result;
+}
+
+#define LAUNCH_MIN_BLOCKS 1
+
+#include <math_constants.h>
+
+__device__ __forceinline__ float max_noftz(float a, float b) {
+    float c;
+    asm("max.f32 %0, %1, %2;" : "=f"(c) : "f"(a), "f"(b));
+    return c;
+}
+
+
+__device__ __forceinline__ float2 mul_f32x2_noftz(float2 a, float2 b) {
+    float2 r;
+    asm("mul.rn.f32x2 %0, %1, %2;"
+        : "=l"(*(unsigned long long*)&r)
+        : "l"(*(unsigned long long*)&a), "l"(*(unsigned long long*)&b));
+    return r;
+}
+
+
+// ex2_emulation_f32x2 defined in softmax_frag_exp2_cast helper (or standalone)
+
+__device__ __forceinline__ float2 fma_f32x2_rn_noftz(float2 a, float2 b, float2 c) {
+    float2 r;
+    asm("fma.rn.f32x2 %0, %1, %2, %3;"
+        : "=l"(*(unsigned long long*)&r)
+        : "l"(*(const unsigned long long*)&a),
+          "l"(*(const unsigned long long*)&b),
+          "l"(*(const unsigned long long*)&c));
+    return r;
+}
+
+
+__device__ __forceinline__ __nv_bfloat162 __as_bf16x2(unsigned int v) {
+    __nv_bfloat162_raw raw;
+    raw.x = static_cast<unsigned short>(v);
+    raw.y = static_cast<unsigned short>(v >> 16);
+    return __nv_bfloat162(raw);
+}
+
+__device__ __forceinline__ float2 cake_bf16x2_to_f32x2(__nv_bfloat162 v) {
+    const unsigned int w = *reinterpret_cast<const unsigned int*>(&v);
+    return make_float2(__uint_as_float(w << 16), __uint_as_float(w & 0xffff0000u));
+}
+
+extern "C" {
+
+__global__ __launch_bounds__(448, LAUNCH_MIN_BLOCKS) void
+kernel_cake_attn_res_rmsnorm_det_train_9ab6fd81e3e1796b3a11(__nv_bfloat16* __restrict__ dout, __nv_bfloat16* __restrict__ v0, __nv_bfloat16* __restrict__ v1, __nv_bfloat16* __restrict__ v2, __nv_bfloat16* __restrict__ v3, __nv_bfloat16* __restrict__ v4, __nv_bfloat16* __restrict__ v5, __nv_bfloat16* __restrict__ v6, __nv_bfloat16* __restrict__ v7, __nv_bfloat16* __restrict__ v8, float* __restrict__ w, __nv_bfloat16* __restrict__ norm_w, float* __restrict__ p, float* __restrict__ r, float* __restrict__ d, float* __restrict__ r_norm, __nv_bfloat16* __restrict__ dv0, __nv_bfloat16* __restrict__ dv1, __nv_bfloat16* __restrict__ dv2, __nv_bfloat16* __restrict__ dv3, __nv_bfloat16* __restrict__ dv4, __nv_bfloat16* __restrict__ dv5, __nv_bfloat16* __restrict__ dv6, __nv_bfloat16* __restrict__ dv7, __nv_bfloat16* __restrict__ dv8, float* __restrict__ dw_out, float* __restrict__ dnorm_w_out, int T, int n)
+{
+    const int tid = threadIdx.x;
+    const int warp = make_warp_uniform(tid / 32);
+    const int lane = tid % 32;
+
+    extern __shared__ __align__(1024) char smem_raw[];
+    int smem;
+#if __CUDA_ARCH__ == 1000
+    asm volatile("{ .reg .u64 smem_ptr; cvta.to.shared.u64 smem_ptr, %1; cvt.u32.u64 %0, smem_ptr; }" : "=r"(smem) : "l"(smem_raw));
+    smem = make_warp_uniform(smem);
+#else
+    smem = (int)(unsigned long long)__cvta_generic_to_shared(smem_raw);
+#endif
+
+    const int bid = blockIdx.x;
+    const int num_bids = gridDim.x;
+
+    const int cta_rank = 0;
+
+    // Prologue
+    float* wtab = reinterpret_cast<float*>(smem_raw + 0);
+    const int _wtab_addr = smem + 0;
+    unsigned int* _wsm = reinterpret_cast<unsigned int*>(smem_raw + 560);
+    const int wsm_addr = smem + 560;
+    unsigned int* _nwm = reinterpret_cast<unsigned int*>(smem_raw + 29232);
+    const int nwm_addr = smem + 29232;
+    unsigned int* _ring = reinterpret_cast<unsigned int*>(smem_raw + 43568);
+    const int ring_addr = smem + 43568;
+
+    // === Task calls (declaration order) ===
+    asm volatile("griddepcontrol.wait;" ::: "memory");
+    int first = bid;
+    int step = num_bids;
+    int base = tid * 8;
+    int jl = ((lane) < (3) ? (lane) : (3));
+    int act = ((lane < n) ? 1 : 0);
+    unsigned int my_at = ring_addr + (unsigned int)(16 * tid);
+    unsigned int my_wsm = wsm_addr + (unsigned int)(16 * tid);
+    alignas(8) float w_tmp_0[8];
+    #pragma unroll
+    for (int half_0 = 0; half_0 < 2; half_0++) {
+        {
+            unsigned _v4_0_0;
+            unsigned _v4_0_1;
+            unsigned _v4_0_2;
+            unsigned _v4_0_3;
+            asm volatile("ld.global.nc.v4.b32 {%0, %1, %2, %3}, [%4];"
+                : "=r"(_v4_0_0), "=r"(_v4_0_1), "=r"(_v4_0_2), "=r"(_v4_0_3) : "l"((const void*)(w + (base + 4 * half_0) + (0))) : "memory");
+            w_tmp_0[4 * half_0 + 0] = __uint_as_float(_v4_0_0);
+            w_tmp_0[4 * half_0 + 1] = __uint_as_float(_v4_0_1);
+            w_tmp_0[4 * half_0 + 2] = __uint_as_float(_v4_0_2);
+            w_tmp_0[4 * half_0 + 3] = __uint_as_float(_v4_0_3);
+        }
+        asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(my_wsm + (unsigned int)(7168 * half_0)), "f"(w_tmp_0[4 * half_0]), "f"(w_tmp_0[4 * half_0 + 1]), "f"(w_tmp_0[4 * half_0 + 2]), "f"(w_tmp_0[4 * half_0 + 3]) : "memory");
+    }
+    alignas(8) float w_tmp_1[8];
+    #pragma unroll
+    for (int half_1 = 0; half_1 < 2; half_1++) {
+        {
+            unsigned _v4_1_0;
+            unsigned _v4_1_1;
+            unsigned _v4_1_2;
+            unsigned _v4_1_3;
+            asm volatile("ld.global.nc.v4.b32 {%0, %1, %2, %3}, [%4];"
+                : "=r"(_v4_1_0), "=r"(_v4_1_1), "=r"(_v4_1_2), "=r"(_v4_1_3) : "l"((const void*)(w + (base + (3584 + 4 * half_1)) + (0))) : "memory");
+            w_tmp_1[4 * half_1 + 0] = __uint_as_float(_v4_1_0);
+            w_tmp_1[4 * half_1 + 1] = __uint_as_float(_v4_1_1);
+            w_tmp_1[4 * half_1 + 2] = __uint_as_float(_v4_1_2);
+            w_tmp_1[4 * half_1 + 3] = __uint_as_float(_v4_1_3);
+        }
+        asm volatile("st.shared.v4.f32 [%0], {%1,%2,%3,%4};" :: "r"(my_wsm + (unsigned int)(7168 * (2 + half_1))), "f"(w_tmp_1[4 * half_1]), "f"(w_tmp_1[4 * half_1 + 1]), "f"(w_tmp_1[4 * half_1 + 2]), "f"(w_tmp_1[4 * half_1 + 3]) : "memory");
+    }
+    unsigned int my_nwm = nwm_addr + (unsigned int)(16 * tid);
+    asm volatile("cp.async.ca.shared::cta.global [%0], [%1], 16;"
+        :: "r"(my_nwm + 0), "l"(norm_w + base));
+    asm volatile("cp.async.ca.shared::cta.global [%0], [%1], 16;"
+        :: "r"(my_nwm + 7168), "l"(norm_w + (base + 3584)));
+    asm volatile("cp.async.commit_group;");
+    asm volatile("cp.async.wait_group 0;");
+    alignas(8) float dw_acc[16];
+    alignas(8) float dnw_acc[16];
+    #pragma unroll
+    for (int i = 0; i < 16; i++) {
+        dw_acc[i] = 0.0f;
+        dnw_acc[i] = 0.0f;
+    }
+    alignas(8) float h_reg[16];
+    alignas(8) float gw_reg[16];
+    alignas(8) unsigned int dy_w[8];
+    alignas(8) unsigned int v_w[8];
+    alignas(8) float part[4];
+    int xs = 0;
+    int st = 0;
+    if (first < T) {
+        asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+            :: "r"(my_at + 0 + 0), "l"(dout + ((long long)first * 7168ll + (long long)base)));
+        asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+            :: "r"(my_at + 0 + 7168), "l"(dout + ((long long)first * 7168ll + (long long)(base + 3584))));
+    }
+    if (0 < n) {
+        if (first < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 14336 + 0), "l"(v0 + ((long long)first * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 14336 + 7168), "l"(v0 + ((long long)first * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    if (1 < n) {
+        if (first < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 28672 + 0), "l"(v1 + ((long long)first * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 28672 + 7168), "l"(v1 + ((long long)first * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    if (2 < n) {
+        if (first < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 43008 + 0), "l"(v2 + ((long long)first * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 43008 + 7168), "l"(v2 + ((long long)first * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    if (3 < n) {
+        if (first < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 57344 + 0), "l"(v3 + ((long long)first * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 57344 + 7168), "l"(v3 + ((long long)first * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    asm volatile("cp.async.commit_group;");
+    if (first + step < T) {
+        asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+            :: "r"(my_at + 71680 + 0 + 0), "l"(dout + ((long long)(first + step) * 7168ll + (long long)base)));
+        asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+            :: "r"(my_at + 71680 + 0 + 7168), "l"(dout + ((long long)(first + step) * 7168ll + (long long)(base + 3584))));
+    }
+    if (0 < n) {
+        if (first + step < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 14336 + 0), "l"(v0 + ((long long)(first + step) * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 14336 + 7168), "l"(v0 + ((long long)(first + step) * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    if (1 < n) {
+        if (first + step < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 28672 + 0), "l"(v1 + ((long long)(first + step) * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 28672 + 7168), "l"(v1 + ((long long)(first + step) * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    if (2 < n) {
+        if (first + step < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 43008 + 0), "l"(v2 + ((long long)(first + step) * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 43008 + 7168), "l"(v2 + ((long long)(first + step) * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    if (3 < n) {
+        if (first + step < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 57344 + 0), "l"(v3 + ((long long)(first + step) * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(my_at + 71680 + 57344 + 7168), "l"(v3 + ((long long)(first + step) * 7168ll + (long long)(base + 3584))));
+        }
+    }
+    asm volatile("cp.async.commit_group;");
+    #pragma unroll 1
+    for (int t = first; t < T; t += step) {
+        unsigned int cur_at = my_at + (unsigned int)(st * 71680);
+        int nxt = t + 2 * step;
+        float tp_l = 0.0f;
+        float tr_l = 0.0f;
+        float td_l = 0.0f;
+        if (act != 0) {
+            long long sc_at = (long long)t * (long long)n + (long long)jl;
+            tp_l = p[sc_at];
+            tr_l = r[sc_at];
+            td_l = d[sc_at];
+        }
+        float rn_t = r_norm[(long long)t];
+        asm volatile("cp.async.wait_group 1;");
+        asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+            : "=r"(*reinterpret_cast<uint32_t*>(&dy_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&dy_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&dy_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&dy_w[(0) + 3]))
+            : "r"(cur_at + 0));
+        asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+            : "=r"(*reinterpret_cast<uint32_t*>(&dy_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&dy_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&dy_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&dy_w[(4) + 3]))
+            : "r"(cur_at + 7168));
+        alignas(8) unsigned int nw_pk_0[4];
+        asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+            : "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_0[0])), "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_0[(0) + 3]))
+            : "r"(my_nwm + 0));
+        #pragma unroll
+        for (int m_0 = 0; m_0 < 4; m_0++) {
+            float2 dy_f2_0 = cake_bf16x2_to_f32x2(__as_bf16x2(dy_w[m_0]));
+            float2 nw_f2_0 = cake_bf16x2_to_f32x2(__as_bf16x2(nw_pk_0[m_0]));
+            float2 gw_f2_0;
+            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&gw_f2_0) : "l"(*(const unsigned long long*)&dy_f2_0), "l"(*(const unsigned long long*)&nw_f2_0));
+            gw_reg[2 * m_0] = gw_f2_0.x;
+            gw_reg[2 * m_0 + 1] = gw_f2_0.y;
+        }
+        alignas(8) unsigned int nw_pk_1[4];
+        asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+            : "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_1[0])), "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_1[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_1[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&nw_pk_1[(0) + 3]))
+            : "r"(my_nwm + 7168));
+        #pragma unroll
+        for (int m_1 = 0; m_1 < 4; m_1++) {
+            float2 dy_f2_1 = cake_bf16x2_to_f32x2(__as_bf16x2(dy_w[4 + m_1]));
+            float2 nw_f2_1 = cake_bf16x2_to_f32x2(__as_bf16x2(nw_pk_1[m_1]));
+            float2 gw_f2_1;
+            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&gw_f2_1) : "l"(*(const unsigned long long*)&dy_f2_1), "l"(*(const unsigned long long*)&nw_f2_1));
+            gw_reg[8 + 2 * m_1] = gw_f2_1.x;
+            gw_reg[8 + 2 * m_1 + 1] = gw_f2_1.y;
+        }
+        #pragma unroll
+        for (int i_1 = 0; i_1 < 16; i_1++) {
+            h_reg[i_1] = 0.0f;
+        }
+        #pragma unroll
+        for (int i_2 = 0; i_2 < 4; i_2++) {
+            part[i_2] = 0.0f;
+        }
+        float pj_s_0 = __shfl_sync(0xFFFFFFFF, tp_l, 0);
+        if (0 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 14336 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 14336 + 7168));
+            float2 pj2_0 = make_float2(pj_s_0, pj_s_0);
+            alignas(8) float u_sum_0[2];
+            u_sum_0[0] = 0.0f;
+            u_sum_0[1] = 0.0f;
+            #pragma unroll
+            for (int m_2 = 0; m_2 < 4; m_2++) {
+                float2 vf2_0 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_2]));
+                float2 hf2_0 = fma_f32x2_rn_noftz(pj2_0, vf2_0, make_float2(h_reg[2 * m_2], h_reg[2 * m_2 + 1]));
+                h_reg[2 * m_2] = hf2_0.x;
+                h_reg[2 * m_2 + 1] = hf2_0.y;
+                float2 uf2_0 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_2], gw_reg[2 * m_2 + 1]), vf2_0, make_float2(u_sum_0[0], u_sum_0[1]));
+                u_sum_0[0] = uf2_0.x;
+                u_sum_0[1] = uf2_0.y;
+            }
+            #pragma unroll
+            for (int m_3 = 0; m_3 < 4; m_3++) {
+                float2 vf2_1 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_3]));
+                float2 hf2_1 = fma_f32x2_rn_noftz(pj2_0, vf2_1, make_float2(h_reg[8 + 2 * m_3], h_reg[8 + 2 * m_3 + 1]));
+                h_reg[8 + 2 * m_3] = hf2_1.x;
+                h_reg[8 + 2 * m_3 + 1] = hf2_1.y;
+                float2 uf2_1 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_3], gw_reg[8 + 2 * m_3 + 1]), vf2_1, make_float2(u_sum_0[0], u_sum_0[1]));
+                u_sum_0[0] = uf2_1.x;
+                u_sum_0[1] = uf2_1.y;
+            }
+            float _add_2;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_2) : "f"(u_sum_0[0]), "f"(u_sum_0[1]));
+            part[0] = _add_2;
+        }
+        float pj_s_1 = __shfl_sync(0xFFFFFFFF, tp_l, 1);
+        if (1 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 28672 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 28672 + 7168));
+            float2 pj2_1 = make_float2(pj_s_1, pj_s_1);
+            alignas(8) float u_sum_1[2];
+            u_sum_1[0] = 0.0f;
+            u_sum_1[1] = 0.0f;
+            #pragma unroll
+            for (int m_4 = 0; m_4 < 4; m_4++) {
+                float2 vf2_2 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_4]));
+                float2 hf2_2 = fma_f32x2_rn_noftz(pj2_1, vf2_2, make_float2(h_reg[2 * m_4], h_reg[2 * m_4 + 1]));
+                h_reg[2 * m_4] = hf2_2.x;
+                h_reg[2 * m_4 + 1] = hf2_2.y;
+                float2 uf2_2 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_4], gw_reg[2 * m_4 + 1]), vf2_2, make_float2(u_sum_1[0], u_sum_1[1]));
+                u_sum_1[0] = uf2_2.x;
+                u_sum_1[1] = uf2_2.y;
+            }
+            #pragma unroll
+            for (int m_5 = 0; m_5 < 4; m_5++) {
+                float2 vf2_3 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_5]));
+                float2 hf2_3 = fma_f32x2_rn_noftz(pj2_1, vf2_3, make_float2(h_reg[8 + 2 * m_5], h_reg[8 + 2 * m_5 + 1]));
+                h_reg[8 + 2 * m_5] = hf2_3.x;
+                h_reg[8 + 2 * m_5 + 1] = hf2_3.y;
+                float2 uf2_3 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_5], gw_reg[8 + 2 * m_5 + 1]), vf2_3, make_float2(u_sum_1[0], u_sum_1[1]));
+                u_sum_1[0] = uf2_3.x;
+                u_sum_1[1] = uf2_3.y;
+            }
+            float _add_3;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_3) : "f"(u_sum_1[0]), "f"(u_sum_1[1]));
+            part[1] = _add_3;
+        }
+        float pj_s_2 = __shfl_sync(0xFFFFFFFF, tp_l, 2);
+        if (2 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 43008 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 43008 + 7168));
+            float2 pj2_2 = make_float2(pj_s_2, pj_s_2);
+            alignas(8) float u_sum_2[2];
+            u_sum_2[0] = 0.0f;
+            u_sum_2[1] = 0.0f;
+            #pragma unroll
+            for (int m_6 = 0; m_6 < 4; m_6++) {
+                float2 vf2_4 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_6]));
+                float2 hf2_4 = fma_f32x2_rn_noftz(pj2_2, vf2_4, make_float2(h_reg[2 * m_6], h_reg[2 * m_6 + 1]));
+                h_reg[2 * m_6] = hf2_4.x;
+                h_reg[2 * m_6 + 1] = hf2_4.y;
+                float2 uf2_4 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_6], gw_reg[2 * m_6 + 1]), vf2_4, make_float2(u_sum_2[0], u_sum_2[1]));
+                u_sum_2[0] = uf2_4.x;
+                u_sum_2[1] = uf2_4.y;
+            }
+            #pragma unroll
+            for (int m_7 = 0; m_7 < 4; m_7++) {
+                float2 vf2_5 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_7]));
+                float2 hf2_5 = fma_f32x2_rn_noftz(pj2_2, vf2_5, make_float2(h_reg[8 + 2 * m_7], h_reg[8 + 2 * m_7 + 1]));
+                h_reg[8 + 2 * m_7] = hf2_5.x;
+                h_reg[8 + 2 * m_7 + 1] = hf2_5.y;
+                float2 uf2_5 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_7], gw_reg[8 + 2 * m_7 + 1]), vf2_5, make_float2(u_sum_2[0], u_sum_2[1]));
+                u_sum_2[0] = uf2_5.x;
+                u_sum_2[1] = uf2_5.y;
+            }
+            float _add_4;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_4) : "f"(u_sum_2[0]), "f"(u_sum_2[1]));
+            part[2] = _add_4;
+        }
+        float pj_s_3 = __shfl_sync(0xFFFFFFFF, tp_l, 3);
+        if (3 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 57344 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 57344 + 7168));
+            float2 pj2_3 = make_float2(pj_s_3, pj_s_3);
+            alignas(8) float u_sum_3[2];
+            u_sum_3[0] = 0.0f;
+            u_sum_3[1] = 0.0f;
+            #pragma unroll
+            for (int m_8 = 0; m_8 < 4; m_8++) {
+                float2 vf2_6 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_8]));
+                float2 hf2_6 = fma_f32x2_rn_noftz(pj2_3, vf2_6, make_float2(h_reg[2 * m_8], h_reg[2 * m_8 + 1]));
+                h_reg[2 * m_8] = hf2_6.x;
+                h_reg[2 * m_8 + 1] = hf2_6.y;
+                float2 uf2_6 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_8], gw_reg[2 * m_8 + 1]), vf2_6, make_float2(u_sum_3[0], u_sum_3[1]));
+                u_sum_3[0] = uf2_6.x;
+                u_sum_3[1] = uf2_6.y;
+            }
+            #pragma unroll
+            for (int m_9 = 0; m_9 < 4; m_9++) {
+                float2 vf2_7 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_9]));
+                float2 hf2_7 = fma_f32x2_rn_noftz(pj2_3, vf2_7, make_float2(h_reg[8 + 2 * m_9], h_reg[8 + 2 * m_9 + 1]));
+                h_reg[8 + 2 * m_9] = hf2_7.x;
+                h_reg[8 + 2 * m_9 + 1] = hf2_7.y;
+                float2 uf2_7 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_9], gw_reg[8 + 2 * m_9 + 1]), vf2_7, make_float2(u_sum_3[0], u_sum_3[1]));
+                u_sum_3[0] = uf2_7.x;
+                u_sum_3[1] = uf2_7.y;
+            }
+            float _add_5;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_5) : "f"(u_sum_3[0]), "f"(u_sum_3[1]));
+            part[3] = _add_5;
+        }
+        float2 rn_t2 = make_float2(rn_t, rn_t);
+        #pragma unroll
+        for (int m_10 = 0; m_10 < 4; m_10++) {
+            float2 dy_f2_2 = cake_bf16x2_to_f32x2(__as_bf16x2(dy_w[m_10]));
+            float2 _f32x2_mul_a_6 = make_float2(h_reg[2 * m_10], h_reg[2 * m_10 + 1]);
+            float2 hn_f2_0;
+            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&hn_f2_0) : "l"(*(const unsigned long long*)&_f32x2_mul_a_6), "l"(*(const unsigned long long*)&rn_t2));
+            float2 dnw_f2_0 = fma_f32x2_rn_noftz(dy_f2_2, hn_f2_0, make_float2(dnw_acc[2 * m_10], dnw_acc[2 * m_10 + 1]));
+            dnw_acc[2 * m_10] = dnw_f2_0.x;
+            dnw_acc[2 * m_10 + 1] = dnw_f2_0.y;
+        }
+        #pragma unroll
+        for (int m_11 = 0; m_11 < 4; m_11++) {
+            float2 dy_f2_3 = cake_bf16x2_to_f32x2(__as_bf16x2(dy_w[4 + m_11]));
+            float2 _f32x2_mul_a_7 = make_float2(h_reg[8 + 2 * m_11], h_reg[8 + 2 * m_11 + 1]);
+            float2 hn_f2_1;
+            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&hn_f2_1) : "l"(*(const unsigned long long*)&_f32x2_mul_a_7), "l"(*(const unsigned long long*)&rn_t2));
+            float2 dnw_f2_1 = fma_f32x2_rn_noftz(dy_f2_3, hn_f2_1, make_float2(dnw_acc[8 + 2 * m_11], dnw_acc[8 + 2 * m_11 + 1]));
+            dnw_acc[8 + 2 * m_11] = dnw_f2_1.x;
+            dnw_acc[8 + 2 * m_11 + 1] = dnw_f2_1.y;
+        }
+        #pragma unroll
+        for (int i_0 = 0; i_0 < 2; i_0++) {
+            int ws_upper_0 = lane & 16;
+            float ws_keep_0 = ((ws_upper_0 != 0) ? part[2 + i_0] : part[i_0]);
+            float ws_send_0 = ((ws_upper_0 != 0) ? part[i_0] : part[2 + i_0]);
+            float _shfl_xor_sync_8 = __shfl_xor_sync(0xFFFFFFFF, ws_send_0, 16);
+            part[i_0] = ws_keep_0 + _shfl_xor_sync_8;
+        }
+        #pragma unroll
+        for (int i_1_1 = 0; i_1_1 < 1; i_1_1++) {
+            int ws_upper_1 = lane & 8;
+            float ws_keep_1 = ((ws_upper_1 != 0) ? part[1 + i_1_1] : part[i_1_1]);
+            float ws_send_1 = ((ws_upper_1 != 0) ? part[i_1_1] : part[1 + i_1_1]);
+            float _shfl_xor_sync_9 = __shfl_xor_sync(0xFFFFFFFF, ws_send_1, 8);
+            part[i_1_1] = ws_keep_1 + _shfl_xor_sync_9;
+        }
+        float ws_own = part[0];
+        float _shfl_xor_sync_10 = __shfl_xor_sync(0xFFFFFFFF, ws_own, 4);
+        ws_own = ws_own + _shfl_xor_sync_10;
+        float _shfl_xor_sync_11 = __shfl_xor_sync(0xFFFFFFFF, ws_own, 2);
+        ws_own = ws_own + _shfl_xor_sync_11;
+        float _shfl_xor_sync_12 = __shfl_xor_sync(0xFFFFFFFF, ws_own, 1);
+        ws_own = ws_own + _shfl_xor_sync_12;
+        float rn_word = ws_own;
+        int rn_row = xs * 70;
+        if ((lane & 7) == 0) {
+            wtab[rn_row + warp * 5 + (lane >> 3)] = rn_word;
+        }
+        __syncthreads();
+        alignas(8) float tr_w[14];
+        #pragma unroll
+        for (int wi = 0; wi < 14; wi++) {
+            tr_w[wi] = wtab[rn_row + jl + wi * 5];
+        }
+        tr_w[0] = tr_w[0] + tr_w[1];
+        tr_w[2] = tr_w[2] + tr_w[3];
+        tr_w[4] = tr_w[4] + tr_w[5];
+        tr_w[6] = tr_w[6] + tr_w[7];
+        tr_w[8] = tr_w[8] + tr_w[9];
+        tr_w[10] = tr_w[10] + tr_w[11];
+        tr_w[12] = tr_w[12] + tr_w[13];
+        tr_w[0] = tr_w[0] + tr_w[2];
+        tr_w[4] = tr_w[4] + tr_w[6];
+        tr_w[8] = tr_w[8] + tr_w[10];
+        tr_w[0] = tr_w[0] + tr_w[4];
+        tr_w[8] = tr_w[8] + tr_w[12];
+        tr_w[0] = tr_w[0] + tr_w[8];
+        float rn_tot = tr_w[0];
+        xs = 1 - xs;
+        float u_tot = rn_tot;
+        float pu_sum = ((act != 0) ? tp_l * u_tot : 0.0f);
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1)
+            pu_sum += __shfl_xor_sync(0xFFFFFFFF, pu_sum, offset);
+        float c_norm = rn_t * rn_t * 0.00013950893f * pu_sum;
+        float2 cn2 = make_float2(-c_norm, -c_norm);
+        #pragma unroll
+        for (int m_12 = 0; m_12 < 4; m_12++) {
+            float2 _f32x2_mul_b_13 = fma_f32x2_rn_noftz(cn2, make_float2(h_reg[2 * m_12], h_reg[2 * m_12 + 1]), make_float2(gw_reg[2 * m_12], gw_reg[2 * m_12 + 1]));
+            float2 dh_f2_0;
+            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&dh_f2_0) : "l"(*(const unsigned long long*)&rn_t2), "l"(*(const unsigned long long*)&_f32x2_mul_b_13));
+            gw_reg[2 * m_12] = dh_f2_0.x;
+            gw_reg[2 * m_12 + 1] = dh_f2_0.y;
+        }
+        #pragma unroll
+        for (int m_13 = 0; m_13 < 4; m_13++) {
+            float2 _f32x2_mul_b_14 = fma_f32x2_rn_noftz(cn2, make_float2(h_reg[8 + 2 * m_13], h_reg[8 + 2 * m_13 + 1]), make_float2(gw_reg[8 + 2 * m_13], gw_reg[8 + 2 * m_13 + 1]));
+            float2 dh_f2_1;
+            asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&dh_f2_1) : "l"(*(const unsigned long long*)&rn_t2), "l"(*(const unsigned long long*)&_f32x2_mul_b_14));
+            gw_reg[8 + 2 * m_13] = dh_f2_1.x;
+            gw_reg[8 + 2 * m_13 + 1] = dh_f2_1.y;
+        }
+        #pragma unroll
+        for (int i_3 = 0; i_3 < 4; i_3++) {
+            part[i_3] = 0.0f;
+        }
+        if (0 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 14336 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 14336 + 7168));
+            alignas(8) float dp_sum_0[2];
+            dp_sum_0[0] = 0.0f;
+            dp_sum_0[1] = 0.0f;
+            #pragma unroll
+            for (int m_14 = 0; m_14 < 4; m_14++) {
+                float2 vf2_8 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_14]));
+                float2 df2_0 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_14], gw_reg[2 * m_14 + 1]), vf2_8, make_float2(dp_sum_0[0], dp_sum_0[1]));
+                dp_sum_0[0] = df2_0.x;
+                dp_sum_0[1] = df2_0.y;
+            }
+            #pragma unroll
+            for (int m_15 = 0; m_15 < 4; m_15++) {
+                float2 vf2_9 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_15]));
+                float2 df2_1 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_15], gw_reg[8 + 2 * m_15 + 1]), vf2_9, make_float2(dp_sum_0[0], dp_sum_0[1]));
+                dp_sum_0[0] = df2_1.x;
+                dp_sum_0[1] = df2_1.y;
+            }
+            float _add_15;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_15) : "f"(dp_sum_0[0]), "f"(dp_sum_0[1]));
+            part[0] = _add_15;
+        }
+        if (1 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 28672 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 28672 + 7168));
+            alignas(8) float dp_sum_1[2];
+            dp_sum_1[0] = 0.0f;
+            dp_sum_1[1] = 0.0f;
+            #pragma unroll
+            for (int m_16 = 0; m_16 < 4; m_16++) {
+                float2 vf2_10 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_16]));
+                float2 df2_2 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_16], gw_reg[2 * m_16 + 1]), vf2_10, make_float2(dp_sum_1[0], dp_sum_1[1]));
+                dp_sum_1[0] = df2_2.x;
+                dp_sum_1[1] = df2_2.y;
+            }
+            #pragma unroll
+            for (int m_17 = 0; m_17 < 4; m_17++) {
+                float2 vf2_11 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_17]));
+                float2 df2_3 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_17], gw_reg[8 + 2 * m_17 + 1]), vf2_11, make_float2(dp_sum_1[0], dp_sum_1[1]));
+                dp_sum_1[0] = df2_3.x;
+                dp_sum_1[1] = df2_3.y;
+            }
+            float _add_16;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_16) : "f"(dp_sum_1[0]), "f"(dp_sum_1[1]));
+            part[1] = _add_16;
+        }
+        if (2 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 43008 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 43008 + 7168));
+            alignas(8) float dp_sum_2[2];
+            dp_sum_2[0] = 0.0f;
+            dp_sum_2[1] = 0.0f;
+            #pragma unroll
+            for (int m_18 = 0; m_18 < 4; m_18++) {
+                float2 vf2_12 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_18]));
+                float2 df2_4 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_18], gw_reg[2 * m_18 + 1]), vf2_12, make_float2(dp_sum_2[0], dp_sum_2[1]));
+                dp_sum_2[0] = df2_4.x;
+                dp_sum_2[1] = df2_4.y;
+            }
+            #pragma unroll
+            for (int m_19 = 0; m_19 < 4; m_19++) {
+                float2 vf2_13 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_19]));
+                float2 df2_5 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_19], gw_reg[8 + 2 * m_19 + 1]), vf2_13, make_float2(dp_sum_2[0], dp_sum_2[1]));
+                dp_sum_2[0] = df2_5.x;
+                dp_sum_2[1] = df2_5.y;
+            }
+            float _add_17;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_17) : "f"(dp_sum_2[0]), "f"(dp_sum_2[1]));
+            part[2] = _add_17;
+        }
+        if (3 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(cur_at + 57344 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(cur_at + 57344 + 7168));
+            alignas(8) float dp_sum_3[2];
+            dp_sum_3[0] = 0.0f;
+            dp_sum_3[1] = 0.0f;
+            #pragma unroll
+            for (int m_20 = 0; m_20 < 4; m_20++) {
+                float2 vf2_14 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_20]));
+                float2 df2_6 = fma_f32x2_rn_noftz(make_float2(gw_reg[2 * m_20], gw_reg[2 * m_20 + 1]), vf2_14, make_float2(dp_sum_3[0], dp_sum_3[1]));
+                dp_sum_3[0] = df2_6.x;
+                dp_sum_3[1] = df2_6.y;
+            }
+            #pragma unroll
+            for (int m_21 = 0; m_21 < 4; m_21++) {
+                float2 vf2_15 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_21]));
+                float2 df2_7 = fma_f32x2_rn_noftz(make_float2(gw_reg[8 + 2 * m_21], gw_reg[8 + 2 * m_21 + 1]), vf2_15, make_float2(dp_sum_3[0], dp_sum_3[1]));
+                dp_sum_3[0] = df2_7.x;
+                dp_sum_3[1] = df2_7.y;
+            }
+            float _add_18;
+            asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_18) : "f"(dp_sum_3[0]), "f"(dp_sum_3[1]));
+            part[3] = _add_18;
+        }
+        #pragma unroll
+        for (int i_2_1 = 0; i_2_1 < 2; i_2_1++) {
+            int ws_upper_2 = lane & 16;
+            float ws_keep_2 = ((ws_upper_2 != 0) ? part[2 + i_2_1] : part[i_2_1]);
+            float ws_send_2 = ((ws_upper_2 != 0) ? part[i_2_1] : part[2 + i_2_1]);
+            float _shfl_xor_sync_19 = __shfl_xor_sync(0xFFFFFFFF, ws_send_2, 16);
+            part[i_2_1] = ws_keep_2 + _shfl_xor_sync_19;
+        }
+        #pragma unroll
+        for (int i_3_1 = 0; i_3_1 < 1; i_3_1++) {
+            int ws_upper_3 = lane & 8;
+            float ws_keep_3 = ((ws_upper_3 != 0) ? part[1 + i_3_1] : part[i_3_1]);
+            float ws_send_3 = ((ws_upper_3 != 0) ? part[i_3_1] : part[1 + i_3_1]);
+            float _shfl_xor_sync_20 = __shfl_xor_sync(0xFFFFFFFF, ws_send_3, 8);
+            part[i_3_1] = ws_keep_3 + _shfl_xor_sync_20;
+        }
+        float ws_own_0 = part[0];
+        float _shfl_xor_sync_21 = __shfl_xor_sync(0xFFFFFFFF, ws_own_0, 4);
+        ws_own_0 = ws_own_0 + _shfl_xor_sync_21;
+        float _shfl_xor_sync_22 = __shfl_xor_sync(0xFFFFFFFF, ws_own_0, 2);
+        ws_own_0 = ws_own_0 + _shfl_xor_sync_22;
+        float _shfl_xor_sync_23 = __shfl_xor_sync(0xFFFFFFFF, ws_own_0, 1);
+        ws_own_0 = ws_own_0 + _shfl_xor_sync_23;
+        float rn_word_0 = ws_own_0;
+        int rn_row_0 = xs * 70;
+        if ((lane & 7) == 0) {
+            wtab[rn_row_0 + warp * 5 + (lane >> 3)] = rn_word_0;
+        }
+        __syncthreads();
+        alignas(8) float tr_w_0[14];
+        #pragma unroll
+        for (int wi_1 = 0; wi_1 < 14; wi_1++) {
+            tr_w_0[wi_1] = wtab[rn_row_0 + jl + wi_1 * 5];
+        }
+        tr_w_0[0] = tr_w_0[0] + tr_w_0[1];
+        tr_w_0[2] = tr_w_0[2] + tr_w_0[3];
+        tr_w_0[4] = tr_w_0[4] + tr_w_0[5];
+        tr_w_0[6] = tr_w_0[6] + tr_w_0[7];
+        tr_w_0[8] = tr_w_0[8] + tr_w_0[9];
+        tr_w_0[10] = tr_w_0[10] + tr_w_0[11];
+        tr_w_0[12] = tr_w_0[12] + tr_w_0[13];
+        tr_w_0[0] = tr_w_0[0] + tr_w_0[2];
+        tr_w_0[4] = tr_w_0[4] + tr_w_0[6];
+        tr_w_0[8] = tr_w_0[8] + tr_w_0[10];
+        tr_w_0[0] = tr_w_0[0] + tr_w_0[4];
+        tr_w_0[8] = tr_w_0[8] + tr_w_0[12];
+        tr_w_0[0] = tr_w_0[0] + tr_w_0[8];
+        float rn_tot_0 = tr_w_0[0];
+        xs = 1 - xs;
+        float dp_tot = rn_tot_0;
+        float p_max = ((act != 0) ? tp_l : -1.0f);
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1)
+            p_max = max_noftz(p_max, __shfl_xor_sync(0xFFFFFFFF, p_max, offset));
+        float _warp_reduce_24 = ((act != 0 && tp_l == p_max) ? lane : 32);
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1)
+            _warp_reduce_24 = fminf(_warp_reduce_24, __shfl_xor_sync(0xFFFFFFFF, _warp_reduce_24, offset));
+        int c_lane = _warp_reduce_24;
+        float dp_c = __shfl_sync(0xFFFFFFFF, dp_tot, c_lane);
+        float q_l = dp_tot - dp_c;
+        float s_prime = ((act != 0) ? tp_l * q_l : 0.0f);
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1)
+            s_prime += __shfl_xor_sync(0xFFFFFFFF, s_prime, offset);
+        float ds_l = tp_l * (q_l - s_prime);
+        float a_l = ds_l * tr_l;
+        float b_l = ds_l * td_l * (tr_l * tr_l * tr_l) * 0.00013950893f;
+        #pragma unroll
+        for (int half_2 = 0; half_2 < 2; half_2++) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&h_reg[4 * half_2])), "=r"(*reinterpret_cast<uint32_t*>(&h_reg[(4 * half_2) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&h_reg[(4 * half_2) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&h_reg[(4 * half_2) + 3]))
+                : "r"(my_wsm + (unsigned int)(7168 * half_2)));
+        }
+        #pragma unroll
+        for (int half_3 = 0; half_3 < 2; half_3++) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&h_reg[8 + 4 * half_3])), "=r"(*reinterpret_cast<uint32_t*>(&h_reg[(8 + 4 * half_3) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&h_reg[(8 + 4 * half_3) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&h_reg[(8 + 4 * half_3) + 3]))
+                : "r"(my_wsm + (unsigned int)(7168 * (2 + half_3))));
+        }
+        unsigned int vj_at_0 = cur_at + 14336;
+        if (0 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(vj_at_0 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(vj_at_0 + 7168));
+        }
+        float pj_s2_0 = __shfl_sync(0xFFFFFFFF, tp_l, 0);
+        float aj_s_0 = __shfl_sync(0xFFFFFFFF, a_l, 0);
+        float bj_s_0 = __shfl_sync(0xFFFFFFFF, b_l, 0);
+        if (0 < n) {
+            float2 pj2_4 = make_float2(pj_s2_0, pj_s2_0);
+            float2 aj2_0 = make_float2(aj_s_0, aj_s_0);
+            float2 nbj2_0 = make_float2(-bj_s_0, -bj_s_0);
+            alignas(8) float dv_f_0[8];
+            #pragma unroll
+            for (int m_22 = 0; m_22 < 4; m_22++) {
+                float2 vf2_16 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_22]));
+                float2 dw_f2_0 = fma_f32x2_rn_noftz(aj2_0, vf2_16, make_float2(dw_acc[2 * m_22], dw_acc[2 * m_22 + 1]));
+                dw_acc[2 * m_22] = dw_f2_0.x;
+                dw_acc[2 * m_22 + 1] = dw_f2_0.y;
+                float2 w_f2_0 = make_float2(h_reg[2 * m_22], h_reg[2 * m_22 + 1]);
+                float2 dv_t_0 = fma_f32x2_rn_noftz(aj2_0, w_f2_0, mul_f32x2_noftz(pj2_4, make_float2(gw_reg[2 * m_22], gw_reg[2 * m_22 + 1])));
+                float2 dv_o_0 = fma_f32x2_rn_noftz(nbj2_0, vf2_16, dv_t_0);
+                dv_f_0[2 * m_22] = dv_o_0.x;
+                dv_f_0[2 * m_22 + 1] = dv_o_0.y;
+            }
+            long long dv_off_0 = (long long)t * 7168ll + (long long)base;
+            alignas(8) unsigned int dv_pk_0[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_0[_lp*2 + 0], dv_f_0[_lp*2+1 + 0]));
+                dv_pk_0[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv0 + dv_off_0)[0] = reinterpret_cast<int4*>(dv_pk_0)[0];
+            alignas(8) float dv_f_1[8];
+            #pragma unroll
+            for (int m_23 = 0; m_23 < 4; m_23++) {
+                float2 vf2_17 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_23]));
+                float2 dw_f2_1 = fma_f32x2_rn_noftz(aj2_0, vf2_17, make_float2(dw_acc[8 + 2 * m_23], dw_acc[8 + 2 * m_23 + 1]));
+                dw_acc[8 + 2 * m_23] = dw_f2_1.x;
+                dw_acc[8 + 2 * m_23 + 1] = dw_f2_1.y;
+                float2 w_f2_1 = make_float2(h_reg[8 + 2 * m_23], h_reg[8 + 2 * m_23 + 1]);
+                float2 dv_t_1 = fma_f32x2_rn_noftz(aj2_0, w_f2_1, mul_f32x2_noftz(pj2_4, make_float2(gw_reg[8 + 2 * m_23], gw_reg[8 + 2 * m_23 + 1])));
+                float2 dv_o_1 = fma_f32x2_rn_noftz(nbj2_0, vf2_17, dv_t_1);
+                dv_f_1[2 * m_23] = dv_o_1.x;
+                dv_f_1[2 * m_23 + 1] = dv_o_1.y;
+            }
+            long long dv_off_1 = (long long)t * 7168ll + (long long)(base + 3584);
+            alignas(8) unsigned int dv_pk_1[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_1[_lp*2 + 0], dv_f_1[_lp*2+1 + 0]));
+                dv_pk_1[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv0 + dv_off_1)[0] = reinterpret_cast<int4*>(dv_pk_1)[0];
+        }
+        unsigned int vj_at_1 = cur_at + 28672;
+        if (1 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(vj_at_1 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(vj_at_1 + 7168));
+        }
+        float pj_s2_1 = __shfl_sync(0xFFFFFFFF, tp_l, 1);
+        float aj_s_1 = __shfl_sync(0xFFFFFFFF, a_l, 1);
+        float bj_s_1 = __shfl_sync(0xFFFFFFFF, b_l, 1);
+        if (1 < n) {
+            float2 pj2_5 = make_float2(pj_s2_1, pj_s2_1);
+            float2 aj2_1 = make_float2(aj_s_1, aj_s_1);
+            float2 nbj2_1 = make_float2(-bj_s_1, -bj_s_1);
+            alignas(8) float dv_f_2[8];
+            #pragma unroll
+            for (int m_24 = 0; m_24 < 4; m_24++) {
+                float2 vf2_18 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_24]));
+                float2 dw_f2_2 = fma_f32x2_rn_noftz(aj2_1, vf2_18, make_float2(dw_acc[2 * m_24], dw_acc[2 * m_24 + 1]));
+                dw_acc[2 * m_24] = dw_f2_2.x;
+                dw_acc[2 * m_24 + 1] = dw_f2_2.y;
+                float2 w_f2_2 = make_float2(h_reg[2 * m_24], h_reg[2 * m_24 + 1]);
+                float2 dv_t_2 = fma_f32x2_rn_noftz(aj2_1, w_f2_2, mul_f32x2_noftz(pj2_5, make_float2(gw_reg[2 * m_24], gw_reg[2 * m_24 + 1])));
+                float2 dv_o_2 = fma_f32x2_rn_noftz(nbj2_1, vf2_18, dv_t_2);
+                dv_f_2[2 * m_24] = dv_o_2.x;
+                dv_f_2[2 * m_24 + 1] = dv_o_2.y;
+            }
+            long long dv_off_2 = (long long)t * 7168ll + (long long)base;
+            alignas(8) unsigned int dv_pk_2[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_2[_lp*2 + 0], dv_f_2[_lp*2+1 + 0]));
+                dv_pk_2[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv1 + dv_off_2)[0] = reinterpret_cast<int4*>(dv_pk_2)[0];
+            alignas(8) float dv_f_3[8];
+            #pragma unroll
+            for (int m_25 = 0; m_25 < 4; m_25++) {
+                float2 vf2_19 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_25]));
+                float2 dw_f2_3 = fma_f32x2_rn_noftz(aj2_1, vf2_19, make_float2(dw_acc[8 + 2 * m_25], dw_acc[8 + 2 * m_25 + 1]));
+                dw_acc[8 + 2 * m_25] = dw_f2_3.x;
+                dw_acc[8 + 2 * m_25 + 1] = dw_f2_3.y;
+                float2 w_f2_3 = make_float2(h_reg[8 + 2 * m_25], h_reg[8 + 2 * m_25 + 1]);
+                float2 dv_t_3 = fma_f32x2_rn_noftz(aj2_1, w_f2_3, mul_f32x2_noftz(pj2_5, make_float2(gw_reg[8 + 2 * m_25], gw_reg[8 + 2 * m_25 + 1])));
+                float2 dv_o_3 = fma_f32x2_rn_noftz(nbj2_1, vf2_19, dv_t_3);
+                dv_f_3[2 * m_25] = dv_o_3.x;
+                dv_f_3[2 * m_25 + 1] = dv_o_3.y;
+            }
+            long long dv_off_3 = (long long)t * 7168ll + (long long)(base + 3584);
+            alignas(8) unsigned int dv_pk_3[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_3[_lp*2 + 0], dv_f_3[_lp*2+1 + 0]));
+                dv_pk_3[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv1 + dv_off_3)[0] = reinterpret_cast<int4*>(dv_pk_3)[0];
+        }
+        unsigned int vj_at_2 = cur_at + 43008;
+        if (2 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(vj_at_2 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(vj_at_2 + 7168));
+        }
+        float pj_s2_2 = __shfl_sync(0xFFFFFFFF, tp_l, 2);
+        float aj_s_2 = __shfl_sync(0xFFFFFFFF, a_l, 2);
+        float bj_s_2 = __shfl_sync(0xFFFFFFFF, b_l, 2);
+        if (2 < n) {
+            float2 pj2_6 = make_float2(pj_s2_2, pj_s2_2);
+            float2 aj2_2 = make_float2(aj_s_2, aj_s_2);
+            float2 nbj2_2 = make_float2(-bj_s_2, -bj_s_2);
+            alignas(8) float dv_f_4[8];
+            #pragma unroll
+            for (int m_26 = 0; m_26 < 4; m_26++) {
+                float2 vf2_20 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_26]));
+                float2 dw_f2_4 = fma_f32x2_rn_noftz(aj2_2, vf2_20, make_float2(dw_acc[2 * m_26], dw_acc[2 * m_26 + 1]));
+                dw_acc[2 * m_26] = dw_f2_4.x;
+                dw_acc[2 * m_26 + 1] = dw_f2_4.y;
+                float2 w_f2_4 = make_float2(h_reg[2 * m_26], h_reg[2 * m_26 + 1]);
+                float2 dv_t_4 = fma_f32x2_rn_noftz(aj2_2, w_f2_4, mul_f32x2_noftz(pj2_6, make_float2(gw_reg[2 * m_26], gw_reg[2 * m_26 + 1])));
+                float2 dv_o_4 = fma_f32x2_rn_noftz(nbj2_2, vf2_20, dv_t_4);
+                dv_f_4[2 * m_26] = dv_o_4.x;
+                dv_f_4[2 * m_26 + 1] = dv_o_4.y;
+            }
+            long long dv_off_4 = (long long)t * 7168ll + (long long)base;
+            alignas(8) unsigned int dv_pk_4[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_4[_lp*2 + 0], dv_f_4[_lp*2+1 + 0]));
+                dv_pk_4[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv2 + dv_off_4)[0] = reinterpret_cast<int4*>(dv_pk_4)[0];
+            alignas(8) float dv_f_5[8];
+            #pragma unroll
+            for (int m_27 = 0; m_27 < 4; m_27++) {
+                float2 vf2_21 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_27]));
+                float2 dw_f2_5 = fma_f32x2_rn_noftz(aj2_2, vf2_21, make_float2(dw_acc[8 + 2 * m_27], dw_acc[8 + 2 * m_27 + 1]));
+                dw_acc[8 + 2 * m_27] = dw_f2_5.x;
+                dw_acc[8 + 2 * m_27 + 1] = dw_f2_5.y;
+                float2 w_f2_5 = make_float2(h_reg[8 + 2 * m_27], h_reg[8 + 2 * m_27 + 1]);
+                float2 dv_t_5 = fma_f32x2_rn_noftz(aj2_2, w_f2_5, mul_f32x2_noftz(pj2_6, make_float2(gw_reg[8 + 2 * m_27], gw_reg[8 + 2 * m_27 + 1])));
+                float2 dv_o_5 = fma_f32x2_rn_noftz(nbj2_2, vf2_21, dv_t_5);
+                dv_f_5[2 * m_27] = dv_o_5.x;
+                dv_f_5[2 * m_27 + 1] = dv_o_5.y;
+            }
+            long long dv_off_5 = (long long)t * 7168ll + (long long)(base + 3584);
+            alignas(8) unsigned int dv_pk_5[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_5[_lp*2 + 0], dv_f_5[_lp*2+1 + 0]));
+                dv_pk_5[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv2 + dv_off_5)[0] = reinterpret_cast<int4*>(dv_pk_5)[0];
+        }
+        unsigned int vj_at_3 = cur_at + 57344;
+        if (3 < n) {
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[0])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(0) + 3]))
+                : "r"(vj_at_3 + 0));
+            asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(*reinterpret_cast<uint32_t*>(&v_w[4])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&v_w[(4) + 3]))
+                : "r"(vj_at_3 + 7168));
+        }
+        float pj_s2_3 = __shfl_sync(0xFFFFFFFF, tp_l, 3);
+        float aj_s_3 = __shfl_sync(0xFFFFFFFF, a_l, 3);
+        float bj_s_3 = __shfl_sync(0xFFFFFFFF, b_l, 3);
+        if (3 < n) {
+            float2 pj2_7 = make_float2(pj_s2_3, pj_s2_3);
+            float2 aj2_3 = make_float2(aj_s_3, aj_s_3);
+            float2 nbj2_3 = make_float2(-bj_s_3, -bj_s_3);
+            alignas(8) float dv_f_6[8];
+            #pragma unroll
+            for (int m_28 = 0; m_28 < 4; m_28++) {
+                float2 vf2_22 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[m_28]));
+                float2 dw_f2_6 = fma_f32x2_rn_noftz(aj2_3, vf2_22, make_float2(dw_acc[2 * m_28], dw_acc[2 * m_28 + 1]));
+                dw_acc[2 * m_28] = dw_f2_6.x;
+                dw_acc[2 * m_28 + 1] = dw_f2_6.y;
+                float2 w_f2_6 = make_float2(h_reg[2 * m_28], h_reg[2 * m_28 + 1]);
+                float2 dv_t_6 = fma_f32x2_rn_noftz(aj2_3, w_f2_6, mul_f32x2_noftz(pj2_7, make_float2(gw_reg[2 * m_28], gw_reg[2 * m_28 + 1])));
+                float2 dv_o_6 = fma_f32x2_rn_noftz(nbj2_3, vf2_22, dv_t_6);
+                dv_f_6[2 * m_28] = dv_o_6.x;
+                dv_f_6[2 * m_28 + 1] = dv_o_6.y;
+            }
+            long long dv_off_6 = (long long)t * 7168ll + (long long)base;
+            alignas(8) unsigned int dv_pk_6[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_6[_lp*2 + 0], dv_f_6[_lp*2+1 + 0]));
+                dv_pk_6[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv3 + dv_off_6)[0] = reinterpret_cast<int4*>(dv_pk_6)[0];
+            alignas(8) float dv_f_7[8];
+            #pragma unroll
+            for (int m_29 = 0; m_29 < 4; m_29++) {
+                float2 vf2_23 = cake_bf16x2_to_f32x2(__as_bf16x2(v_w[4 + m_29]));
+                float2 dw_f2_7 = fma_f32x2_rn_noftz(aj2_3, vf2_23, make_float2(dw_acc[8 + 2 * m_29], dw_acc[8 + 2 * m_29 + 1]));
+                dw_acc[8 + 2 * m_29] = dw_f2_7.x;
+                dw_acc[8 + 2 * m_29 + 1] = dw_f2_7.y;
+                float2 w_f2_7 = make_float2(h_reg[8 + 2 * m_29], h_reg[8 + 2 * m_29 + 1]);
+                float2 dv_t_7 = fma_f32x2_rn_noftz(aj2_3, w_f2_7, mul_f32x2_noftz(pj2_7, make_float2(gw_reg[8 + 2 * m_29], gw_reg[8 + 2 * m_29 + 1])));
+                float2 dv_o_7 = fma_f32x2_rn_noftz(nbj2_3, vf2_23, dv_t_7);
+                dv_f_7[2 * m_29] = dv_o_7.x;
+                dv_f_7[2 * m_29 + 1] = dv_o_7.y;
+            }
+            long long dv_off_7 = (long long)t * 7168ll + (long long)(base + 3584);
+            alignas(8) unsigned int dv_pk_7[4];
+            #pragma unroll
+            for (int _lp = 0; _lp < 4; _lp++) {
+                __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(dv_f_7[_lp*2 + 0], dv_f_7[_lp*2+1 + 0]));
+                dv_pk_7[_lp] = *(uint32_t*)&_bf2;
+            }
+            reinterpret_cast<int4*>(dv3 + dv_off_7)[0] = reinterpret_cast<int4*>(dv_pk_7)[0];
+        }
+        if (nxt < T) {
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(cur_at + 0 + 0), "l"(dout + ((long long)nxt * 7168ll + (long long)base)));
+            asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                :: "r"(cur_at + 0 + 7168), "l"(dout + ((long long)nxt * 7168ll + (long long)(base + 3584))));
+        }
+        if (0 < n) {
+            if (nxt < T) {
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 14336 + 0), "l"(v0 + ((long long)nxt * 7168ll + (long long)base)));
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 14336 + 7168), "l"(v0 + ((long long)nxt * 7168ll + (long long)(base + 3584))));
+            }
+        }
+        if (1 < n) {
+            if (nxt < T) {
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 28672 + 0), "l"(v1 + ((long long)nxt * 7168ll + (long long)base)));
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 28672 + 7168), "l"(v1 + ((long long)nxt * 7168ll + (long long)(base + 3584))));
+            }
+        }
+        if (2 < n) {
+            if (nxt < T) {
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 43008 + 0), "l"(v2 + ((long long)nxt * 7168ll + (long long)base)));
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 43008 + 7168), "l"(v2 + ((long long)nxt * 7168ll + (long long)(base + 3584))));
+            }
+        }
+        if (3 < n) {
+            if (nxt < T) {
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 57344 + 0), "l"(v3 + ((long long)nxt * 7168ll + (long long)base)));
+                asm volatile("cp.async.cg.shared::cta.global [%0], [%1], 16;"
+                    :: "r"(cur_at + 57344 + 7168), "l"(v3 + ((long long)nxt * 7168ll + (long long)(base + 3584))));
+            }
+        }
+        asm volatile("cp.async.commit_group;");
+        st = 1 - st;
+    }
+    asm volatile("cp.async.wait_group 0;");
+    asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
+    long long row_off = (long long)bid * 7168ll;
+    #pragma unroll
+    for (int half_4 = 0; half_4 < 2; half_4++) {
+        long long c_off_0 = row_off + (long long)(base + 4 * half_4);
+        {
+            float4 _v4 = make_float4(dw_acc[4 * half_4 + 0], dw_acc[4 * half_4 + 1], dw_acc[4 * half_4 + 2], dw_acc[4 * half_4 + 3]);
+            *reinterpret_cast<float4*>((dw_out + c_off_0) + 0) = _v4;
+        }
+        {
+            float4 _v4 = make_float4(dnw_acc[4 * half_4 + 0], dnw_acc[4 * half_4 + 1], dnw_acc[4 * half_4 + 2], dnw_acc[4 * half_4 + 3]);
+            *reinterpret_cast<float4*>((dnorm_w_out + c_off_0) + 0) = _v4;
+        }
+    }
+    #pragma unroll
+    for (int half_5 = 0; half_5 < 2; half_5++) {
+        long long c_off_1 = row_off + (long long)(base + 3584 + 4 * half_5);
+        {
+            float4 _v4 = make_float4(dw_acc[8 + 4 * half_5 + 0], dw_acc[8 + 4 * half_5 + 1], dw_acc[8 + 4 * half_5 + 2], dw_acc[8 + 4 * half_5 + 3]);
+            *reinterpret_cast<float4*>((dw_out + c_off_1) + 0) = _v4;
+        }
+        {
+            float4 _v4 = make_float4(dnw_acc[8 + 4 * half_5 + 0], dnw_acc[8 + 4 * half_5 + 1], dnw_acc[8 + 4 * half_5 + 2], dnw_acc[8 + 4 * half_5 + 3]);
+            *reinterpret_cast<float4*>((dnorm_w_out + c_off_1) + 0) = _v4;
+        }
+    }
+}
+
+} // extern "C"
