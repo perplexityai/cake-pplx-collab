@@ -324,6 +324,10 @@ SLAB_RECORDS = {
     "dynr_en_late_cf_sd0": SLAB_EN_LATE_CF_SD0,
     "dynr_en_late_cf_fs": SLAB_EN_LATE_CF_FS,
     "dynr_os_en_late_cf_w3": SLAB_OS_EN_LATE_CF_W3,
+    "dynr_os_en_late_cf_w3_sd0": "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3_sd0",
+    "dynr_en_late_cf_fs_sd0": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0",
+    "dynr_dxw_xrb_xfb_sd0_red": "cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0",
+    "dynr_os_dxw_xrb_xfb_sd0_red": "cake_mhc_train_bwd_slab_red__dynr_os_dxw_xrb_xfb_sd0",
 }
 # The lpt record's chunk scalars (cake_jit.slab_plan), in kernel-parameter order (P, rpc, p_big, rpc_small).
 LPT_HOST_KEYS = (
