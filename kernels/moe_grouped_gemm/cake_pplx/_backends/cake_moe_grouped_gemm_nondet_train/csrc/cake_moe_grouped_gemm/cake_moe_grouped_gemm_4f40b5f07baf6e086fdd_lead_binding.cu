@@ -63,12 +63,19 @@ int64_t NumelAbove(const TensorView& t, int trailing) {
 }
 
 // The step of the one physical axis the dims above the trailing `trailing` ones fold into: the stride of the innermost
-// of them longer than one, the longer ones above it dense over it.  A dim of extent one has no step of its own.
-int64_t FoldedStep(const TensorView& t, int trailing, const char* name) {
+// of them longer than one, the longer ones above it dense over it.  A dim of extent one has no step of its own.  With
+// no longer dim, the step addresses nothing.  It is the source's pitch, the innermost folded dim's stride, when that
+// spans the trailing block and is a valid map stride; else the trailing block's step, rounded up to `align` elements.
+int64_t FoldedStep(const TensorView& t, int trailing, const char* name, int64_t element_bytes, int64_t align) {
   const int block = t.ndim() - trailing;
   int inner = block - 1;
   while (inner >= 0 && t.size(inner) == 1) --inner;
-  if (inner < 0) return t.stride(block) * t.size(block);
+  if (inner < 0) {
+    const int64_t dense = t.stride(block) * t.size(block);
+    const int64_t pitch = block > 0 ? t.stride(block - 1) : 0;
+    if (pitch >= dense && pitch * element_bytes % align == 0) return pitch;
+    return (dense + align - 1) / align * align;
+  }
   TVM_FFI_CHECK(t.stride(inner) > 0, ValueError)
       << KERNEL_NAME << ": the folded dims of '" << name << "' need a positive stride, got stride(" << inner
       << ") = " << t.stride(inner);
@@ -115,7 +122,7 @@ CUtensorMap EncodeTma_A(const TensorView& t) {
   CheckUnitInnerStride(t, "A");
   int64_t d1 = t.size(-1);
   int64_t outer1 = NumelAbove(t, 1);
-  int64_t fold1 = FoldedStep(t, 1, "A");
+  int64_t fold1 = FoldedStep(t, 1, "A", 2, 16);
   int64_t s2 = fold1 * 2;
   TVM_FFI_CHECK((CMod(d1, 64LL) == 0LL), ValueError)
       << KERNEL_NAME << ": descriptor 'A' requires (CMod(d1, 64) == 0)";
@@ -150,7 +157,7 @@ CUtensorMap EncodeTma_B(const TensorView& t) {
   int64_t d1 = t.size(-1);
   int64_t d2 = t.size(-2);
   int64_t outer2 = NumelAbove(t, 2);
-  int64_t fold2 = FoldedStep(t, 2, "B");
+  int64_t fold2 = FoldedStep(t, 2, "B", 2, 16);
   int64_t s2 = t.stride(-2) * 2;
   int64_t s3 = fold2 * 2;
   TVM_FFI_CHECK((CMod(d1, 64LL) == 0LL), ValueError)
@@ -226,8 +233,18 @@ void Run(TensorView a_A, TensorView a_B, TensorView a_C, TensorView a_offs, Tens
   check_same_device(a_sched, a_A, "sched", "A");
   TVM_FFI_CHECK((CMod(a_N, 512LL) == 0LL), ValueError)
       << KERNEL_NAME << ": requires (CMod(N, 512) == 0)";
+  TVM_FFI_CHECK((a_N >= 512LL), ValueError)
+      << KERNEL_NAME << ": requires (N >= 512)";
   TVM_FFI_CHECK((a_K >= 256LL), ValueError)
       << KERNEL_NAME << ": requires (K >= 256)";
+  TVM_FFI_CHECK((CMod(a_K, 64LL) == 0LL), ValueError)
+      << KERNEL_NAME << ": requires (CMod(K, 64) == 0)";
+  TVM_FFI_CHECK((a_ldc >= a_N), ValueError)
+      << KERNEL_NAME << ": requires (ldc >= N)";
+  TVM_FFI_CHECK((a_num_groups >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (num_groups >= 1)";
+  TVM_FFI_CHECK((a_sum_m >= 0LL), ValueError)
+      << KERNEL_NAME << ": requires (sum_m >= 0)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)
