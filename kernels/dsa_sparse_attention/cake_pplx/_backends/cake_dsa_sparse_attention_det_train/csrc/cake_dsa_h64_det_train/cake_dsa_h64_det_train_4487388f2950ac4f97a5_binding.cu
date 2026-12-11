@@ -61,6 +61,27 @@ int64_t NumelAbove(const TensorView& t, int trailing) {
   return product;
 }
 
+// The step of the one physical axis the dims above the trailing `trailing` ones fold into: the stride of the innermost
+// of them longer than one, the longer ones above it dense over it.  A dim of extent one has no step of its own.  With
+// no longer dim, the step addresses nothing: the trailing block's, rounded up to `align` elements, a valid map stride.
+int64_t FoldedStep(const TensorView& t, int trailing, const char* name, int64_t align) {
+  const int block = t.ndim() - trailing;
+  int inner = block - 1;
+  while (inner >= 0 && t.size(inner) == 1) --inner;
+  if (inner < 0) return (t.stride(block) * t.size(block) + align - 1) / align * align;
+  TVM_FFI_CHECK(t.stride(inner) > 0, ValueError)
+      << KERNEL_NAME << ": the folded dims of '" << name << "' need a positive stride, got stride(" << inner
+      << ") = " << t.stride(inner);
+  int64_t expected = t.stride(inner);
+  for (int axis = inner - 1; axis >= 0; --axis) {
+    expected *= t.size(axis + 1);
+    TVM_FFI_CHECK(t.size(axis) == 1 || t.stride(axis) == expected, ValueError)
+        << KERNEL_NAME << ": the dims of '" << name << "' above its trailing " << trailing
+        << " must be dense; stride(" << axis << ") is " << t.stride(axis) << ", not " << expected;
+  }
+  return t.stride(inner);
+}
+
 [[noreturn]] void NoInt64(int64_t a, const char* op, int64_t b) {
   TVM_FFI_THROW(ValueError) << KERNEL_NAME << ": " << a << " " << op << " " << b
                             << " has no int64 value in a host check";
@@ -269,8 +290,8 @@ CUtensorMap EncodeTma_kv_latent(const TensorView& t) {
   CheckUnitInnerStride(t, "kv_latent");
   int64_t d1 = t.size(-1);
   int64_t outer1 = NumelAbove(t, 1);
-  check_dense_leading_dims(t, 1, "kv_latent");
-  int64_t s2 = t.stride(-2) * 2;
+  int64_t fold1 = FoldedStep(t, 1, "kv_latent", 16);
+  int64_t s2 = fold1 * 2;
   cuuint64_t global_dim[2] = {Extent(d1, "kv_latent"), Extent(outer1, "kv_latent")};
   cuuint64_t global_strides[1] = {Stride(s2, "kv_latent")};
   cuuint32_t box_dim[2] = {64u, 1u};
@@ -301,8 +322,8 @@ CUtensorMap EncodeTma_k_rope(const TensorView& t) {
   CheckUnitInnerStride(t, "k_rope");
   int64_t d1 = t.size(-1);
   int64_t outer1 = NumelAbove(t, 1);
-  check_dense_leading_dims(t, 1, "k_rope");
-  int64_t s2 = t.stride(-2) * 2;
+  int64_t fold1 = FoldedStep(t, 1, "k_rope", 16);
+  int64_t s2 = fold1 * 2;
   cuuint64_t global_dim[2] = {Extent(d1, "k_rope"), Extent(outer1, "k_rope")};
   cuuint64_t global_strides[1] = {Stride(s2, "k_rope")};
   cuuint32_t box_dim[2] = {64u, 1u};

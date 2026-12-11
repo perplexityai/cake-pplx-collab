@@ -24,8 +24,12 @@ Query heads: the rope entries take ``H = q_latent.shape[1]`` heads, ``H`` in
 a token per work item: above 64 heads the forward runs the single-pass forward
 (every head of a token in one 2-CTA cluster) and the backward the head-window
 builds (both 64-head windows ``[0, 64)`` and ``[64, 128)`` of every token in
-one launch, the heads past ``H`` padding).  Their outputs repeat bit for bit
-like the 64-head ones.  The NoPE entries take 64 heads.
+one launch, the heads past ``H`` padding); a one-pass backward
+without ``dkv_dst_map`` at a top-k that is a multiple of 64 runs the backward
+pair on SM100 / SM103 instead (a main kernel over every head of a token in one
+2-CTA cluster, then a dQ kernel, over token chunks whose BF16 dS scratch fits
+1 GiB).  Their outputs repeat bit for bit like the 64-head ones.  The NoPE
+entries take 64 heads.
 
 Numerical mode: the module name chooses the package, and no entry point takes a
 mode keyword.  Every output repeats bit for bit for the same inputs, device
@@ -88,7 +92,9 @@ from 0.14.1 a rope row of at most 524,288 pair slots, ``T * topk``, takes one
 pass on ``sm_100a`` / ``sm_103a`` unless ``key_passes`` asks for more; from
 0.14.2 the limit is 2,097,152 pair slots at top-k up to 1,024).
 Every backward accumulates in one form, and its dK / dV do not depend on the
-pass count.  The flat entries and the step backwards of both forms take
+pass count, except above 64 heads on ``sm_100a`` / ``sm_103a``, where one pass
+runs the backward pair and its dK / dV can differ from those of more passes.
+The flat entries and the step backwards of both forms take
 ``num_segments``, the packed segment count of the key row (default 1): on
 the rope form a count above 1 plans one pass unless ``key_passes``
 overrides, as the packed entry does for the same rows; the NoPE form plans
@@ -295,7 +301,9 @@ def cake_dsa_sparse_attention_det(
         backward's main stage as that many
         key-range passes (a compaction and a main pass each, with their scratch
         in the backward's workspace).  dK / dV are bit for bit those of one
-        pass; dQ is summed through an FP32 partial between passes.
+        pass (above 64 heads on ``sm_100a`` / ``sm_103a``: those of two
+        passes, since one pass runs the backward pair there); dQ is summed
+        through an FP32 partial between passes.
     backend : str
         Only ``"cake"``.
     dkv_acc : Optional[torch.Tensor | Callable]
@@ -456,7 +464,8 @@ def cake_dsa_sparse_attention_det_varlen(
     key_passes : Optional[int]
         As in :func:`cake_dsa_sparse_attention_det`: the key-range passes of
         the backward's main stage (``None``: the key-pass policy chooses);
-        dK / dV are bit for bit those of one pass.
+        dK / dV are bit for bit those of one pass (with the same exception
+        above 64 heads).
     dkv_direct : Optional[bool]
         As in :func:`cake_dsa_sparse_attention_det`: accepted for parity,
         validated, without effect.

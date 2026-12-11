@@ -158,6 +158,25 @@ limitations under the License.
 #   counters certify the int32 range as at 64 heads.  A key-range-pass backward compacts every token's keys per
 #   pass as at 64 heads (token space) and keeps one dQ partial block (36,864 FP32) per item, ``2 T`` blocks; the
 #   policy plans one pass above 64 heads, so only ``key_passes`` runs it (:func:`plan_key_passes`).
+# * ``bwd_main_hw_fused_sdp`` in place of ``bwd_main_hw`` on ``FUSED_SDP_ARCHES`` (``sm_107a``) from
+#   ``FUSED_SDP_MIN_QUERIES`` query tokens up (:func:`fused_sdp_stage`): the head-window main build with S and dP fused
+#   into one M128 product, the form ``bwd_main_hw`` takes on ``sm_100a`` / ``sm_103a`` (on ``sm_107a`` it keeps the two
+#   M64 products).  Same arguments, grid and outputs, bit for bit.
+# * ``bwd_pair_main`` then ``bwd_pair_dq`` in place of ``bwd_main_hw`` (:func:`plans_pair`: one key pass, no
+#   destination-row map, ``topk`` a multiple of ``PAIR_TOPK_MULTIPLE``, on ``cake_jit.PAIR_ARCHES`` where the record
+#   registers both).  The pair's main kernel runs one ``(2, 1, 1)`` cluster per token over every head (``2 T`` CTAs,
+#   the generated rule counted in clusters): it adds the latent dK / dV integers and their overflow counters into the
+#   accumulator and stores ``dS`` (BF16, ``sm_scale`` included) into the workspace's ``ds`` region; the dQ kernel runs
+#   two CTAs per token (the generated rule over ``2 T`` items) and reads that ``dS`` for dQ and the rope dK integers
+#   and their counters.  Both use the head-window build's grids and counters, so the redo preparation, the
+#   head-window redo and the fold serve them unchanged.  A (token, key) pair adds one latent contribution over all
+#   ``H`` heads (not one per window), so the pair's dK / dV are not the head-window build's bits; a backward of more
+#   key passes, a destination-row map or ``sm_107a`` runs the head-window builds.  The pair runs over token chunks
+#   (:func:`pair_token_chunks`): while the dS of all ``T`` tokens (``2 H topk`` B per token) fits
+#   ``PAIR_DS_CAP_BYTES`` one chunk of ``T`` tokens (one main and one dQ launch), else the fewest chunks of equal size
+#   (the last one shorter) whose dS fits it, in token order, each chunk's main kernel then its dQ kernel over the
+#   chunk's tokens and one ``ds [Tc, H, topk]`` region of the largest chunk's ``Tc`` tokens.  The chunks add into the
+#   same integer accumulator and counters, so dK / dV, dQ and the flags are those of one chunk bit for bit.
 # * ``bwd_bound_shared`` / ``bwd_grid_shared`` in place of ``bwd_bound`` / ``bwd_grid`` while ``T * topk < 2 ** 26``
 #   (:func:`_shared_order`): the row bound and its grid with one shared grid, a pair's bound term the larger of its
 #   latent and rope terms in one packed reduction (the pack build issues two), the latent and rope grid words one
@@ -167,7 +186,9 @@ limitations under the License.
 #   the redo preparation, the fold and the compaction run over the ``T`` tokens.
 #
 # The accumulator is an integer sum whatever the grid and the window order, so dK / dV repeat bit for bit as at 64
-# heads.  The storage plan below scales with ``H``: ``o_lo`` and dQ hold ``H`` KiB per token, ``delta`` ``4 H`` B.
+# heads.  The storage plan below scales with ``H``: ``o_lo`` and dQ hold ``H`` KiB per token, ``delta`` ``4 H`` B; a
+# backward that runs the pair adds the ``ds`` region, ``2 H topk`` B per token of its largest token chunk (at most
+# ``PAIR_DS_CAP_BYTES`` but for a single token above it).
 #
 # Storage.  The accumulator region of one backward -- per destination row the
 # int32 accumulator (576 columns; 512 for NoPE, whose row-bound words live in the
@@ -263,10 +284,28 @@ TMA_ADDRESS_ALIGN = 16  # bytes: the descriptor's global address
 # or below the FP32-order sum's (the bound is loose by orders of magnitude on real rows); a row whose sums would leave
 # the int32 range on this grid is caught by its overflow counter and recomputed (``bwd_redo``).
 GRID_SHIFT = 12
+# Low-degree sparse shapes (average pair slots per destination row at most SPARSE_GRID_AVG_PAIRS, where single-pair
+# rows N = 1 occur) take SPARSE_GRID_SHIFT = 10 so single-pair rows do not trip the t = 30 slack = 2^30 redo flag
+# while keeping > 27 bits of mantissa precision (dense shapes keep GRID_SHIFT = 12 bit for bit).
+SPARSE_GRID_SHIFT = 10
+SPARSE_GRID_AVG_PAIRS = 16
 # The redo preparation moves a flagged row's grids up by ``max(bits(N) - 30 + BUMP_MARGIN, MIN_BUMP)`` bits: ``L + 1``
 # bits always suffice for one redo while the main kernel's counters saturate a pair at ``2 ** 31``.
 MIN_BUMP = GRID_SHIFT + 1
 BUMP_MARGIN = 1
+
+
+def grid_shift(num_queries: int, topk: int, num_dst: int) -> int:
+    """The fixed-point grid shift ``L`` passed to ``bwd_grid``: ``SPARSE_GRID_SHIFT`` on low-degree sparse shapes
+    (``num_queries * topk <= SPARSE_GRID_AVG_PAIRS * num_dst``) under the default ``GRID_SHIFT = 12``, else
+    ``GRID_SHIFT`` (preserving denser shapes bit for bit and any caller / test override of ``GRID_SHIFT``)."""
+    if (
+        GRID_SHIFT == 12
+        and int(num_dst) > 0
+        and int(num_queries) * int(topk) <= SPARSE_GRID_AVG_PAIRS * int(num_dst)
+    ):
+        return SPARSE_GRID_SHIFT
+    return GRID_SHIFT
 # The overflow counters of a destination row (4 x u64, one per reduce warp of the main kernel).
 COUNTER_BYTES_PER_ROW = 32
 QSTAT_WORDS = 4  # FP32 per-query bound terms of bwd_delta (a_lat, b_lat, a_rope, b_rope; NoPE uses the first two)
@@ -917,6 +956,38 @@ def head_count_stages(
     return swap
 
 
+# The head-window main build with S and dP fused (``cake_jit.FUSED_SDP_STAGES``): on ``FUSED_SDP_ARCHES`` a backward
+# over more than 64 query heads of at least ``FUSED_SDP_MIN_QUERIES`` query tokens runs it in place of
+# ``bwd_main_hw`` (one key pass; a key-range-pass backward runs its pass build).  ``bwd_main_hw`` keeps the two M64
+# products there.  Same arguments, grid and outputs (bit for bit).  On VR200 over 96 and 128 heads the fused form
+# measured faster at 16,380 query tokens (16,380 to 1,048,320 keys), at parity or faster at 16,384, and slower on
+# some rows of 65,536 and 131,072 keys from 256 to 12,288 tokens.
+FUSED_SDP_ARCHES = ("sm_107a",)
+FUSED_SDP_MIN_QUERIES = 16380
+
+
+def fused_sdp_stage(main: str | None, arch: str | None, num_queries: int) -> str | None:
+    """The fused S / dP build (``cake_jit.FUSED_SDP_STAGES``) that runs the head-window main stage ``main`` of a
+    backward over ``num_queries`` query tokens on ``arch``, or ``None`` when there is none: ``main`` is not
+    ``bwd_main_hw``, ``arch`` is outside ``FUSED_SDP_ARCHES``, ``num_queries`` is below ``FUSED_SDP_MIN_QUERIES``, or
+    the registry does not register the build (a record entry among the record's stages, shipping for ``arch``) with
+    its generated launcher and grid (``cake_launch``).  ``None`` keeps ``main``."""
+    stage = cake_jit.FUSED_SDP_STAGES.get(main) if main is not None else None
+    if (
+        stage is None
+        or arch not in FUSED_SDP_ARCHES
+        or int(num_queries) < FUSED_SDP_MIN_QUERIES
+    ):
+        return None
+    if stage not in cake_jit.record() or stage not in cake_jit.registered_stages():
+        return None
+    if arch not in cake_jit.stage_arches(stage):
+        return None
+    if stage not in cake_launch.LAUNCH or stage not in cake_launch.GRID:
+        return None
+    return stage
+
+
 def _pass_stages(stages: tuple[str, ...], swap: dict[str, str]) -> tuple[str, ...]:
     """The registered ``stages`` a backward plans its key-range passes from (:func:`plan_key_passes`): all of them at
     64 heads; above 64 heads (a non-empty head-count ``swap``) without the pass build of the main stage when its
@@ -924,6 +995,72 @@ def _pass_stages(stages: tuple[str, ...], swap: dict[str, str]) -> tuple[str, ..
     if not swap or "bwd_main_pass" in swap:
         return stages
     return tuple(stage for stage in stages if stage != "bwd_main_pass")
+
+
+# The top-k granule of the backward pair (``cake_jit.PAIR_STAGES``): its dQ kernel reads ``dS`` in tiles of 64 keys.
+PAIR_TOPK_MULTIPLE = 64
+
+
+def pair_stages(arch: str | None) -> bool:
+    """Whether the record registers the 96 / 128-head backward pair (``cake_jit.PAIR_STAGES``) for ``arch``: both
+    stages among the record's stages, shipping for ``arch``, with their generated launchers and grids."""
+    if arch not in cake_jit.PAIR_ARCHES:
+        return False
+    record, stages = cake_jit.record(), cake_jit.registered_stages()
+    for stage in cake_jit.PAIR_STAGES:
+        if stage not in record or stage not in stages:
+            return False
+        if arch not in cake_jit.stage_arches(stage):
+            return False
+        if stage not in cake_launch.LAUNCH or stage not in cake_launch.GRID:
+            return False
+    return True
+
+
+def plans_pair(
+    swap: dict[str, str],
+    arch: str | None,
+    passes: int,
+    topk: int,
+    *,
+    has_map: bool,
+) -> bool:
+    """Whether a RoPE backward runs the backward pair in place of ``bwd_main_hw`` (see "Query heads" above): above
+    64 heads (a head-count ``swap`` with its main build), one key pass, no destination-row map, ``topk`` a multiple
+    of :data:`PAIR_TOPK_MULTIPLE` and the pair registered for ``arch`` (:func:`pair_stages`)."""
+    return (
+        "bwd_main" in swap
+        and int(passes) == 1
+        and not has_map
+        and int(topk) % PAIR_TOPK_MULTIPLE == 0
+        and pair_stages(arch)
+    )
+
+
+# The byte cap of the backward pair's ``ds`` region (BF16 ``dS``, ``2 H topk`` B per token): a backward whose dS of
+# all ``T`` tokens exceeds it runs the pair over token chunks (:func:`pair_token_chunks`).
+PAIR_DS_CAP_BYTES = 1 << 30
+
+
+def pair_token_chunks(
+    num_queries: int, num_heads: int, topk: int
+) -> tuple[tuple[int, int], ...]:
+    """The token chunks ``(lo, hi)`` the backward pair runs over (see "Query heads" above), in token order: one chunk
+    ``(0, T)`` while the dS of the ``T`` tokens (``2 num_heads topk`` B per token) fits :data:`PAIR_DS_CAP_BYTES`,
+    else the fewest chunks whose dS fits it (at least one token per chunk), each ``ceil(T / chunks)`` tokens but the
+    last.  The shapes alone choose, so a binding stays capturable and its bits do not depend on the chunks."""
+    T = int(num_queries)
+    most = max(1, PAIR_DS_CAP_BYTES // (2 * int(num_heads) * int(topk)))
+    if T <= most:
+        return ((0, T),)
+    size = -(-T // -(-T // most))
+    return tuple((lo, min(T, lo + size)) for lo in range(0, T, size))
+
+
+def pair_ds_tokens(num_queries: int, num_heads: int, topk: int) -> int:
+    """The tokens of the backward pair's ``ds [Tc, H, topk]`` region: those of its largest token chunk
+    (:func:`pair_token_chunks`)."""
+    return max(hi - lo for lo, hi in pair_token_chunks(num_queries, num_heads, topk))
 
 
 def _check_nope_heads(q_latent: Any) -> None:
@@ -1394,6 +1531,7 @@ def workspace_layout(
     per_call: bool = False,
     sink: bool = False,
     num_heads: int = NUM_HEADS,
+    pair: bool = False,
 ) -> dict:
     """Byte ``(offset, size)`` of every workspace region of a prepared runner plus ``"total"``.
 
@@ -1410,7 +1548,9 @@ def workspace_layout(
     (token chunk, head) (:func:`nope_dsink_partial_rows` rows of 256 B), and ``dsink_ticket``, its 32-bit completion
     counter (zero-filled by the host before every backward).  ``num_heads`` is the binding's query head count ``H``:
     ``delta`` is ``[T, H]``, and above 64 heads the key-range-pass scratch holds ``HEAD_WINDOW_ITEMS`` dQ partial
-    blocks per token (one per (token, window) item)."""
+    blocks per token (one per (token, window) item).  A backward that runs the backward pair (``pair``,
+    :func:`plans_pair`) adds ``ds``, the BF16 ``dS [Tc, H, topk]`` its main kernel stores and its dQ kernel reads, over
+    the ``Tc`` tokens of its largest token chunk (:func:`pair_ds_tokens`)."""
     sizes = [] if per_call else [("topk_length", int(num_queries) * 4)]
     if backward:
         if not delta_in_output:
@@ -1431,6 +1571,9 @@ def workspace_layout(
                 ("key_scratch", T * int(topk) * 4),
                 ("pass_counts", T * 4),
             ]
+        if pair:
+            Tc = pair_ds_tokens(num_queries, num_heads, topk)
+            sizes.append(("ds", Tc * int(num_heads) * int(topk) * 2))
         if region:
             R = int(num_kv) if num_dst is None else int(num_dst)
             sizes.append(
@@ -1554,7 +1697,10 @@ def dsa_train_workspace_size(
     that does not needs the larger layout of :func:`prepare_dsa_train`'s plan.  ``key_passes`` and ``num_segments``
     select the key-range passes as there (:func:`plan_key_passes`; their scratch is part of the workspace);
     ``dkv_direct`` is accepted for parity with the non-deterministic package.  ``num_heads`` is the binding's query
-    head count ``H`` (64, 96 or 128; above 64 on ``HEAD_COUNT_ARCHES`` only, :func:`head_count_stages`)."""
+    head count ``H`` (64, 96 or 128; above 64 on ``HEAD_COUNT_ARCHES`` only, :func:`head_count_stages`).  Where a
+    one-pass backward runs the backward pair (:func:`plans_pair`) the size includes its ``ds`` region (the tokens of
+    its largest token chunk, :func:`pair_ds_tokens`); a binding that then passes a destination-row map runs the
+    head-window main build and leaves that region unused."""
     _module_name, record = record_for(device)
     _check_key_passes(key_passes, num_kv)
     _check_dkv_direct(dkv_direct)
@@ -1609,6 +1755,7 @@ def dsa_train_workspace_size(
             delta_in_output=delta_in_output,
             key_passes=passes,
             num_heads=H,
+            pair=backward and plans_pair(swap, arch, passes, topk, has_map=False),
         )["total"]
     )
 
@@ -2059,8 +2206,12 @@ PERSISTENT_GRIDS: dict[str, Callable[[int, int, int], int]] = {
 }
 
 
-# The head-window stages whose generated grid rule runs over the ``2 T`` work items (one CTA per item).
-ITEM_GRID_STAGES = frozenset({"bwd_main_hw", "bwd_main_pass_hw"})
+# The head-window stages whose generated grid rule runs over the ``2 T`` work items (one CTA per item), and the
+# backward pair's dQ kernel (two CTAs per token).  The pair's main kernel keeps the rule over the ``T`` tokens,
+# counted in ``(2, 1, 1)`` clusters.
+ITEM_GRID_STAGES = frozenset(
+    {"bwd_main_hw", "bwd_main_pass_hw", "bwd_main_hw_fused_sdp", "bwd_pair_dq"}
+)
 
 
 def accumulate_stages(stages, program: str, accumulate: bool) -> list:
@@ -2205,6 +2356,11 @@ class _Plan:
     sink: bool = False
     # The binding's query head count ``H`` (``SUPPORTED_HEADS``; the NoPE program: 64).
     num_heads: int = NUM_HEADS
+    # The backward runs the backward pair in place of ``bwd_main_hw`` (:func:`plans_pair`; its ``dS`` in ``ds``).
+    pair: bool = False
+    # The pair's token chunks ``(lo, hi)`` (:func:`pair_token_chunks`); above one chunk ``backward_order`` keys the
+    # pair's launches ``(stage, chunk index)``.
+    pair_chunks: tuple[tuple[int, int], ...] = ()
 
     def launch_keys(self) -> tuple:
         return tuple(self.forward_stages) + self.backward_order
@@ -2266,7 +2422,7 @@ def _det_constants(
         zero_rows=R,
         capacity=R,
         qstat_stride=QSTAT_WORDS,
-        shift=GRID_SHIFT,
+        shift=grid_shift(num_queries, topk, R),
         min_bump=MIN_BUMP,
         bump_margin=BUMP_MARGIN,
         zero_acc=1,  # the grid stage zeroes every touched row's accumulator and counters
@@ -2406,6 +2562,11 @@ def _plan(
     # above 64 heads: the head-count builds of this architecture (NotImplementedError outside HEAD_COUNT_ARCHES or
     # without them)
     swap = head_count_stages(H, arch, backward=backward)
+    # from FUSED_SDP_MIN_QUERIES tokens up on FUSED_SDP_ARCHES: the fused S / dP head-window main build in place of
+    # bwd_main_hw (a key-range-pass backward replaces bwd_main by its pass stages and keeps them)
+    fused = fused_sdp_stage(swap.get("bwd_main"), arch, num_queries)
+    if fused is not None:
+        swap["bwd_main"] = fused
     if backward and not generated_program_available(device, backward=True):
         raise NotImplementedError(
             f"the registered DSA training program {module_name!r} does not register every backward stage "
@@ -2497,6 +2658,10 @@ def _plan(
         if backward
         else 1
     )
+    # above 64 heads with one key pass and no destination-row map: the backward pair in place of bwd_main_hw
+    pair = backward and plans_pair(
+        swap, arch, passes, topk, has_map=dkv_dst_map is not None
+    )
     layout, call_layout = (
         workspace_layout(
             num_queries,
@@ -2511,6 +2676,7 @@ def _plan(
             key_passes=passes,
             per_call=per_call,
             num_heads=H,
+            pair=pair,
         )
         for per_call in (False, True)
     )
@@ -2585,6 +2751,7 @@ def _plan(
     }
     backward_order: tuple = ()
     pass_overrides: tuple[dict[str, int], ...] = ()
+    pair_chunks: tuple[tuple[int, int], ...] = ()
     if backward:
         # every registered backward stage, in the record's order, on every call; a multi-pass backward runs the
         # compaction and the pass build of the main stage per key range in place of bwd_main
@@ -2610,6 +2777,20 @@ def _plan(
                 else swap.get(key, key)
                 for key in stage_list
             ]
+        if pair:
+            # the backward pair: its main kernel, then its dQ kernel, in place of the head-window main build; over more
+            # than one token chunk both per chunk, in token order
+            pair_chunks = pair_token_chunks(T, H, topk)
+            main = stage_list.index(swap["bwd_main"])
+            stage_list[main : main + 1] = (
+                list(cake_jit.PAIR_STAGES)
+                if len(pair_chunks) == 1
+                else [
+                    (stage, index)
+                    for index in range(len(pair_chunks))
+                    for stage in cake_jit.PAIR_STAGES
+                ]
+            )
         backward_order = _pack27_order(tuple(stage_list), cake_jit.PROGRAM, T, topk)
         if swap:
             # above 64 heads: the shared-grid row bound and grid where the pack builds pack
@@ -2663,6 +2844,8 @@ def _plan(
         fold_mode=fold_mode,
         forward_stages=forward_stages,
         num_heads=H,
+        pair=bool(pair),
+        pair_chunks=pair_chunks,
     )
 
 
@@ -2810,6 +2993,11 @@ def _scratch(
         )
         t["key_scratch"] = carve(layout, "key_scratch", torch.int32, (T, plan.topk))
         t["pass_counts"] = carve(layout, "pass_counts", torch.int32, (T,))
+    if "ds" in layout:
+        # the backward pair's dS over the tokens of its largest chunk: each chunk's main kernel writes every slot of
+        # the tiles that chunk's dQ kernel reads
+        Tc = max(hi - lo for lo, hi in plan.pair_chunks)
+        t["ds"] = carve(layout, "ds", torch.bfloat16, (Tc, plan.num_heads, plan.topk))
     region = _region_bytes(plan, o_lo, flat, layout, flat.device)
     t.update(_carve_region(plan, region))
     return t
@@ -2854,6 +3042,17 @@ def _bound_values(plan: _Plan, t: dict[str, torch.Tensor]) -> dict[str, Any]:
         # the dQ partial of a multi-pass plan (the one-launch stages, dq_mode 0, never read it)
         dq_partial=t.get("dq_partial", f32),
     )
+    if plan.pair:
+        # the backward pair: its main kernel reads q_latent and dout through two tensor maps each and stores dS
+        # into the scratch its dQ kernel reads
+        values.update(
+            q_k=t["q_latent"],
+            q_mn=t["q_latent"],
+            do_k=t["dout"],
+            do_mn=t["dout"],
+            ds_out=t["ds"],
+            ds_in=t["ds"],
+        )
     return values
 
 
@@ -2878,26 +3077,87 @@ def _pass_values(
     )
 
 
+def _pair_chunk_values(
+    plan: _Plan, stage: str, index: int, values: dict[str, Any]
+) -> dict[str, Any]:
+    """The launch values of ``stage`` (``bwd_pair_main`` / ``bwd_pair_dq``) over token chunk ``index`` of the pair
+    (:func:`pair_token_chunks`): ``num_queries`` the chunk's tokens; the rows of the chunk of every per-token operand
+    (``q_latent`` and ``dout`` through the main kernel's tensor maps, ``q_rope``, ``lse``, ``delta``, the lengths,
+    dQ, and the indices as the vector-aligned view of :func:`_pointer_operand` with their element offset); the
+    chunk's first rows of ``ds``.  The keys, the accumulator, its grids and its counters are the backward's."""
+    lo, hi = plan.pair_chunks[index]
+    rows = slice(lo, hi)
+    whole = values["indices"]
+    indices, offset = _pointer_operand(
+        whole.as_strided(
+            whole.shape,
+            whole.stride(),
+            whole.storage_offset() + int(values["indices_offset"]),
+        )[rows]
+    )
+    chunk = dict(
+        values,
+        num_queries=hi - lo,
+        indices=indices,
+        indices_offset=offset,
+        q_rope=values["q_rope"][rows],
+        topk_length=values["topk_length"][rows],
+    )
+    ds = values["ds_out"][: hi - lo]
+    if stage == "bwd_pair_main":
+        q, do = values["q_k"][rows], values["do_k"][rows]
+        chunk.update(
+            q_k=q,
+            q_mn=q,
+            do_k=do,
+            do_mn=do,
+            lse=values["lse"][rows],
+            delta=values["delta"][rows],
+            ds_out=ds,
+        )
+    else:
+        chunk.update(
+            ds_in=ds,
+            dq_latent=values["dq_latent"][rows],
+            dq_rope=values["dq_rope"][rows],
+        )
+    return chunk
+
+
 def _stage_values(
     plan: _Plan, key: Any, values: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    """``(stage, launch values)`` of the launch ``key`` of ``plan``: a stage name, or ``(stage, pass index)``."""
+    """``(stage, launch values)`` of the launch ``key`` of ``plan``: a stage name, ``(stage, pass index)``, or
+    ``(stage, chunk index)`` for a pair stage over more than one token chunk."""
     if isinstance(key, tuple):
         stage, index = key
+        if stage in cake_jit.PAIR_STAGES:
+            return stage, _pair_chunk_values(plan, stage, index, values)
         return stage, _pass_values(plan, stage, index, values)
     if key in BOUND_SCALE_STAGES and values["sm_scale"] < 0:
         return key, {**values, "sm_scale": -values["sm_scale"]}
     return key, values
 
 
+def _launch_grid(plan: _Plan, key: Any, stage: str) -> tuple[int, int, int]:
+    """The grid of the launch ``key`` of ``stage``: the stage entry's, or for a pair stage over a token chunk the
+    generated rule over the chunk's tokens (the dQ kernel: its ``2 Tc`` items)."""
+    if isinstance(key, tuple) and stage in cake_jit.PAIR_STAGES:
+        lo, hi = plan.pair_chunks[key[1]]
+        items = (HEAD_WINDOW_ITEMS if stage in ITEM_GRID_STAGES else 1) * (hi - lo)
+        return cake_launch.GRID[stage](items, plan.num_kv, plan.topk, plan.num_dst)
+    return plan.entries[stage].grid
+
+
 def _launches(plan: _Plan, values: dict[str, Any]) -> dict[Any, _Launch]:
     """The launches of ``plan`` over ``values``, keyed as ``plan.launch_keys()`` (a stage name, or
-    ``(stage, pass index)`` for the launches of a key-range pass)."""
+    ``(stage, pass index)`` for the launches of a key-range pass, ``(stage, chunk index)`` for the pair's)."""
     launches: dict[Any, _Launch] = {}
     for key in plan.launch_keys():
         stage, stage_values = _stage_values(plan, key, values)
         e = plan.entries[stage]
-        launches[key] = _Launch(stage, e.launcher, e.run, stage_values, e.grid)
+        grid = _launch_grid(plan, key, stage)
+        launches[key] = _Launch(stage, e.launcher, e.run, stage_values, grid)
     return launches
 
 
@@ -2958,8 +3218,9 @@ class DSATrainRunner:
     may change freely.
 
     ``launches`` is keyed by stage name (``(stage, pass index)`` for the
-    launches of a key-range pass) and ``backward_order`` lists the backward
-    launches in order (every registered backward stage, see
+    launches of a key-range pass, ``(stage, chunk index)`` for those of the
+    backward pair over more than one token chunk) and ``backward_order`` lists
+    the backward launches in order (every registered backward stage, see
     ``cake_jit.BACKWARD_STAGES``; with ``key_passes > 1`` the compaction and
     the pass build of the main stage per pass in place of ``bwd_main``).
     ``storage`` tells where the integer
@@ -3408,7 +3669,7 @@ class _Binding:
             for key in keys:
                 stage, stage_values = _stage_values(plan, key, values)
                 e = plan.entries[stage]
-                e.launcher(e.run, stage_values, e.grid)
+                e.launcher(e.run, stage_values, _launch_grid(plan, key, stage))
 
     def forward(
         self,

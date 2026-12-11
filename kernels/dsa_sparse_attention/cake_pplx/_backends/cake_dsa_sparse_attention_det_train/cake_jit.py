@@ -76,6 +76,9 @@ MODULES: dict[str, dict[str, Any]] = {
             "bwd_main_hw",
             "bwd_redo_hw",
             "bwd_main_pass_hw",
+            "bwd_main_hw_fused_sdp",
+            "bwd_pair_main",
+            "bwd_pair_dq",
         ],
         # The key-range-pass policy: the non-deterministic package's record values (``cake_backend.KeyPassPolicy``).
         "key_pass_policy": {
@@ -365,6 +368,44 @@ MODULES: dict[str, dict[str, Any]] = {
                 "cluster": [1, 1, 1],
                 "cooperative": False,
                 "dynamic_smem_bytes": 231680,
+                "use_pdl": False,
+            },
+        },
+        # The head-window main build with S and dP fused on ``sm_107a`` (see the comment above
+        # ``FUSED_SDP_STAGES``): the arguments and grid of ``bwd_main_hw``.
+        "bwd_main_hw_fused_sdp": {
+            "library": "cake_dsa_h64_det_train_15ddff10e8949c6bccaa",
+            "ffi_entry": "run",
+            "arches": ["sm_107a"],
+            "launch": {
+                "block": [640, 1, 1],
+                "cluster": [1, 1, 1],
+                "cooperative": False,
+                "dynamic_smem_bytes": 231680,
+                "use_pdl": False,
+            },
+        },
+        "bwd_pair_main": {
+            "library": "cake_dsa_h64_det_train_74ece35580f5aeca9779",
+            "ffi_entry": "run",
+            "arches": ["sm_100a", "sm_103a"],
+            "launch": {
+                "block": [512, 1, 1],
+                "cluster": [2, 1, 1],
+                "cooperative": False,
+                "dynamic_smem_bytes": 232064,
+                "use_pdl": False,
+            },
+        },
+        "bwd_pair_dq": {
+            "library": "cake_dsa_h64_det_train_061d356cd9a8047d7360",
+            "ffi_entry": "run",
+            "arches": ["sm_100a", "sm_103a"],
+            "launch": {
+                "block": [640, 1, 1],
+                "cluster": [1, 1, 1],
+                "cooperative": False,
+                "dynamic_smem_bytes": 231552,
                 "use_pdl": False,
             },
         },
@@ -800,12 +841,32 @@ HEAD_COUNT_STAGES = {
     "bwd_redo": "bwd_redo_hw",
     "bwd_main_pass": "bwd_main_pass_hw",
 }
+# The head-window main build with S and dP fused on ``sm_107a`` (one M128 product over the interleaved Q / dO operand,
+# the form ``bwd_main_hw`` takes on ``sm_100a`` / ``sm_103a``; ``bwd_main_hw`` keeps the two M64 products on
+# ``sm_107a``): on the architectures of its stage entry's ``arches`` a backward over more than 64 query heads whose
+# head-window main stage is ``bwd_main_hw`` runs it in place of that stage from ``cake_backend.FUSED_SDP_MIN_QUERIES``
+# query tokens up (``cake_backend.fused_sdp_stage``).  Same arguments, grid and outputs (bit for bit) as the stage it
+# replaces.
+FUSED_SDP_STAGES = {"bwd_main_hw": "bwd_main_hw_fused_sdp"}
+# The RoPE program's backward pair over 96 and 128 query heads, registered for ``sm_100a`` and ``sm_103a``
+# (``PAIR_ARCHES``, the stage entries' ``arches``): the pair's main kernel (one ``(2, 1, 1)`` cluster per token over
+# every head: ``dS`` into a ``[T, H, topk]`` BF16 scratch over the ``T`` tokens of a launch (the backend launches the
+# pair per token chunk, ``cake_backend.pair_token_chunks``), and the latent dK / dV integers with their overflow
+# counters) and then its dQ kernel (two CTAs per token: dQ from that ``dS``, and the rope dK integers with their
+# counters), into the accumulator, grids and counters of the head-window main build.  A one-pass backward over
+# ``64 < H <= 128`` heads without a destination-row map, at a top-k that is a multiple of 64, runs them in place of
+# ``bwd_main_hw`` where the record registers them (``cake_backend.plans_pair``); the redo preparation, the
+# head-window redo and the fold serve them unchanged.  The record lists them after the head-count builds.
+PAIR_STAGES = ("bwd_pair_main", "bwd_pair_dq")
+PAIR_ARCHES = ("sm_100a", "sm_103a")
 STAGES_OF = {
     PROGRAM: STAGES
     + KEY_PASS_STAGES
     + _ROPE_ALTERNATES
     + (SCAN_STAGES["fwd"],)
-    + tuple(HEAD_COUNT_STAGES.values()),
+    + tuple(HEAD_COUNT_STAGES.values())
+    + tuple(FUSED_SDP_STAGES.values())
+    + PAIR_STAGES,
     NOPE_PROGRAM: NOPE_STAGES
     + NOPE_KEY_PASS_STAGES
     + _NOPE_ALTERNATES

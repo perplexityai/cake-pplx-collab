@@ -18,7 +18,8 @@ libraries need CUDA 13.5 or newer (`min_cuda` 13.5 in their `build.json`
 entries).  On `sm_100a` the libraries of the stages `fwd`, `bwd_main`,
 `bwd_main_pass`, `bwd_redo` and `bwd_compact`, each with its `nope_` form,
 of the head-count builds `fwd_h128`, `bwd_main_hw`, `bwd_main_pass_hw` and
-`bwd_redo_hw`, and of the NoPE sink build `nope_fwd_sink` need CUDA 12.9 or
+`bwd_redo_hw` (`bwd_main_hw_fused_sdp` ships for `sm_107a` only), and of the
+NoPE sink build `nope_fwd_sink` need CUDA 12.9 or
 newer (`min_cuda` 12.9); the other `sm_100a` libraries, the sink-gradient
 stage `nope_bwd_dsink` and the heads build `bwd_delta_heads` included, need
 12.8.  The feature does not participate in automatic backend
@@ -54,7 +55,8 @@ entries and the step backwards of both forms take the count as the keyword
 `num_segments` (default 1; on the rope form a count above 1 plans one pass
 unless `key_passes` overrides, as the varlen entry does for the same rows;
 the NoPE policy plans one pass whatever the count).  dK / dV
-do not depend on it; dQ is summed
+do not depend on it (except above 64 heads on `sm_100a` / `sm_103a`, where one
+pass runs the backward pair; see "96 and 128 query heads"); dQ is summed
 through an FP32 partial between passes, so its bits follow the plan, and
 every output repeats bit for bit for the same inputs, `key_passes` and
 `num_segments`.  `dkv_direct` is accepted and validated as there and has no
@@ -108,11 +110,13 @@ program prefixes the names with `nope_`); no stage is chosen by a tensor value:
    `T * topk / R` reach 256: `cake_backend.bound_pitch`).  The words are
    integer sums: every split and pitch gives the same bits.
 4. `bwd_grid`: the row's grid exponent `e = ceil(log2 B_row) - 30 - L` with
-   `L = 12` (`cake_backend.GRID_SHIFT`) and the overflow counters' skip
-   threshold `2 ** (30 - ceil(log2 N))`; it zeroes the accumulator row and
-   counters of every row a pair touches.  Its shared-grid build
-   `bwd_grid_shared` gives the latent and rope parts the exponent of that one
-   bound.
+   `L = cake_backend.grid_shift(T, topk, R)` (`12`, `cake_backend.GRID_SHIFT`,
+   or `10`, `cake_backend.SPARSE_GRID_SHIFT`, on low-degree sparse shapes with
+   `T * topk <= 16 * R` so single-pair rows do not trip the `t = 30` redo flag)
+   and the overflow counters' skip threshold `2 ** (30 - ceil(log2 N))`; it
+   zeroes the accumulator row and counters of every row a pair touches.  Its
+   shared-grid build `bwd_grid_shared` gives the latent and rope parts the
+   exponent of that one bound.
 5. `bwd_main`: dQ, and each pair's contribution `x` added to the int32
    accumulator of its destination row as `n = rni(x * 2 ** -e)`
    (round-to-nearest-even; the scaling by a power of two is exact).  Integer
@@ -225,7 +229,8 @@ while it is used:
   dQ (`dq_latent`; the NoPE `dq`; 64 KiB per query token) when they fit (`S`
   up to about `16380 T`) and dQ starts 16-byte aligned: `bwd_delta` and
   `bwd_norm` write them, `bwd_norm` and `bwd_bound` read them, and then the
-  main stage writes every dQ element (`cake_backend.dq_scratch_layout`).
+  main stage writes every dQ element (`cake_backend.dq_scratch_layout`; the
+  backward pair: its dQ kernel).
 * With fresh rope dK/dV outputs, the redo mark and the redo list slot (4 B
   each per row) at the front of `dkv_latent`: `bwd_redo_prep` writes them,
   `bwd_redo` reads them, and the fold writes the output last
@@ -440,10 +445,20 @@ rows, on CUDA tensors); the NoPE program refuses 96 and 128 heads with
 |---|---|---|
 | `fwd` | `fwd_h128` | the non-deterministic package's single-pass forward: one `(2, 1, 1)` cluster per token over every head, `num_queries = T`, `num_heads = H`, persistent grid `single_pass_grid(T, SMs) = 2 * max(1, min(T, SMs // 2))` |
 | `bwd_delta` | `bwd_delta_heads` | `delta [T, H]` (row `t * H + h`, each row the 64-head build's bits) and `qstat [T, 4]` over the token's `H` heads; one CTA of 16 warps per token |
-| `bwd_main` | `bwd_main_hw` | both 64-head windows of every token: `2 T` work items, item `i` = window `i & 1` of token `i >> 1`, `wsel = -1`, one CTA per item |
+| `bwd_main` | `bwd_main_hw` | both 64-head windows of every token: `2 T` work items, item `i` = window `i & 1` of token `i >> 1`, `wsel = -1`, one CTA per item; on `sm_107a` from `cake_backend.FUSED_SDP_MIN_QUERIES` query tokens up, `bwd_main_hw_fused_sdp` in its place (below) |
 | `bwd_redo` | `bwd_redo_hw` | the redo over both windows of every flagged row's pairs, `redo_launch_grid(2 T, SMs)` |
 | `bwd_main_pass` | `bwd_main_pass_hw` | a key-range pass over the `2 T` items, one FP32 dQ partial block (36,864 elements) per item |
 | `bwd_bound` / `bwd_grid` | `bwd_bound_shared` / `bwd_grid_shared` | while `T * topk < 2 ** 26`: the row bound and its grid with one shared grid (a pair's bound term is the larger of its latent and rope terms, one packed reduction per pair where the pack build issues two; both grid words take that bound's exponent); the arguments, grids and words of the pack builds |
+
+On `sm_100a` and `sm_103a`, `bwd_main_hw` computes S and dP of a key tile as
+one M128 product over Q and dO interleaved by 16 heads; on `sm_107a` it keeps
+two M64 products.  The `sm_107a`-only stage `bwd_main_hw_fused_sdp`
+(`cake_jit.FUSED_SDP_STAGES`) is `bwd_main_hw` with the M128 product there:
+same arguments, grid and outputs, bit for bit.  A one-pass backward over more
+than 64 heads of at least `cake_backend.FUSED_SDP_MIN_QUERIES` query tokens
+runs it in place of `bwd_main_hw` on `sm_107a`
+(`cake_backend.fused_sdp_stage`); a shorter call keeps `bwd_main_hw`, and a
+key-range-pass backward keeps `bwd_main_pass_hw`.
 
 The head-window builds read the caller's `[T, H, *]` tensors through tensor
 maps whose head extent is `H`: the rows of `W1 = [64, 128)` past `H` load
@@ -458,7 +473,43 @@ heads.  The key norms, the row bound and its grid (over `T * topk` pair
 slots: the pack / pack27 / shared choice reads `T`), the redo preparation, the
 fold and the compaction run over the `T` tokens.  The accumulator is an
 integer sum, so dK / dV repeat bit for bit whatever the grid, the window
-order or the key-pass count.
+order or the key-pass count of the head-window builds.
+
+A one-pass backward over 96 or 128 heads on `sm_100a` and
+`sm_103a` runs the backward pair (`cake_jit.PAIR_STAGES`, stage `arches`
+`cake_jit.PAIR_ARCHES`) in place of `bwd_main_hw`, when the call has no
+destination-row map and top-k is a multiple of 64
+(`cake_backend.plans_pair`, `cake_backend.PAIR_TOPK_MULTIPLE`):
+
+| Stage | Launch |
+|---|---|
+| `bwd_pair_main` | one `(2, 1, 1)` cluster per token of a token chunk over every head (`2 Tc` CTAs): the latent dK / dV integers and their overflow counters, and `dS = bf16(P (dP - delta) sm_scale)` stored into the workspace region `ds [Tc, H, topk]` |
+| `bwd_pair_dq` | two CTAs per token of the chunk (`2 Tc`): dQ from that `dS`, and the rope dK integers and their overflow counters |
+
+The pair runs over token chunks (`cake_backend.pair_token_chunks`): one
+chunk of all `T` tokens while their `dS` (`2 H topk` B per token) fits
+`cake_backend.PAIR_DS_CAP_BYTES` (1 GiB), else the fewest chunks of equal
+size (the last one shorter) whose `dS` fits it, in token order, each chunk's
+main kernel then its dQ kernel through one `ds` region of the largest chunk's
+`Tc` tokens.  At top-k 2048 a chunk holds up to 2,730 tokens at `H = 96`
+(`T = 16,380`: 6 chunks) and 2,048 at `H = 128` (8 chunks).
+
+The pair adds into the accumulator, grids and counters of the head-window
+main build, so the redo preparation, the head-window redo and the fold serve
+it unchanged: a flagged row is recomputed by `bwd_redo_hw`.  A (token, key)
+pair adds one latent contribution summed over all `H` heads (not one per
+64-head window), so the pair's dK / dV integers are not those of the
+head-window builds: on these architectures dK / dV of one pass can differ from
+those of `key_passes` 2 or more (another rounding of the same sums).  Every output still repeats
+bit for bit for the same inputs, `key_passes` and `num_segments`.  dQ is
+`dS K` from the BF16 `dS`, summed in FP32 over the token's 64-key tiles in a
+fixed order.  The chunks add into the same integer accumulator and counters,
+and every token's dQ is its own, so every output is that of one chunk bit
+for bit.  More key passes, a destination-row map, another top-k or
+`sm_107a` run the head-window builds as before.  The `ds` region takes
+`2 H topk` B per token of the largest chunk (at most 1 GiB; 1,023.75 MiB at
+`T = 16,380`, `H = 96`, top-k 2048): `cake_backend.dsa_train_workspace_size`
+includes it, and the eager and autograd entries allocate it per call.
 
 Storage scales with `H`: `o_lo` and dQ hold `H` KiB per query token (the
 dead-storage rules of "Storage and the `o_lo` rule" read that capacity),
