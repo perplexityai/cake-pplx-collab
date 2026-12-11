@@ -1332,7 +1332,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "gate": "raw",
         "grid_rule": {"kind": "chunks", "x_factor": 1},
-        "kernel_symbol": "kernel_cake_kda_train_ea5200a088abb13be8eb",
+        "kernel_symbol": "kernel_cake_kda_train_110b548d3e8140c5cf38",
         "l2n": ["off", "fallback", "fused"],
         "launch": {
             "block": (256, 1, 1),
@@ -1341,7 +1341,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 76160,
             "use_pdl": False,
         },
-        "library": "cake_kda_train_ea5200a088abb13be8eb",
+        "library": "cake_kda_train_110b548d3e8140c5cf38",
         "logical": {
             "A_log": "A_log",
             "akk_ext": "akk_ext",
@@ -1433,7 +1433,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "gate": "raw",
         "grid_rule": {"kind": "chunks", "x_factor": 1},
-        "kernel_symbol": "kernel_cake_kda_train_4a4e1d210f065174ae1f",
+        "kernel_symbol": "kernel_cake_kda_train_bae4782c52bb3f15eb45",
         "l2n": ["off", "fallback"],
         "launch": {
             "block": (256, 1, 1),
@@ -1442,7 +1442,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 76160,
             "use_pdl": False,
         },
-        "library": "cake_kda_train_4a4e1d210f065174ae1f",
+        "library": "cake_kda_train_bae4782c52bb3f15eb45",
         "logical": {
             "A_log": "A_log",
             "akk_ext": "akk_ext",
@@ -9031,7 +9031,7 @@ MODULES: dict[str, dict[str, Any]] = {
         ],
         "ffi_entry": "run",
         "grid_rule": {"kind": "chunks", "x_factor": 1},
-        "kernel_symbol": "kernel_cake_kda_train_01d883af20a753827af8",
+        "kernel_symbol": "kernel_cake_kda_train_e4f5e10a1079cf496ec7",
         "l2n": ["fused"],
         "launch": {
             "block": (256, 1, 1),
@@ -9040,7 +9040,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 76416,
             "use_pdl": False,
         },
-        "library": "cake_kda_train_01d883af20a753827af8",
+        "library": "cake_kda_train_e4f5e10a1079cf496ec7",
         "logical": {
             "akk_ext": "akk_ext",
             "akk_int": "akk_int",
@@ -9148,7 +9148,7 @@ MODULES: dict[str, dict[str, Any]] = {
         ],
         "ffi_entry": "run",
         "grid_rule": {"kind": "chunks", "x_factor": 1},
-        "kernel_symbol": "kernel_cake_kda_train_2d7f6059f7508d51845b",
+        "kernel_symbol": "kernel_cake_kda_train_d5f5ab31476998f7877c",
         "l2n": ["fused"],
         "launch": {
             "block": (256, 1, 1),
@@ -9157,7 +9157,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 76416,
             "use_pdl": False,
         },
-        "library": "cake_kda_train_2d7f6059f7508d51845b",
+        "library": "cake_kda_train_d5f5ab31476998f7877c",
         "logical": {
             "akk_ext": "akk_ext",
             "akk_int": "akk_int",
@@ -9272,7 +9272,7 @@ MODULES: dict[str, dict[str, Any]] = {
         ],
         "ffi_entry": "run",
         "grid_rule": {"kind": "chunks", "x_factor": 1},
-        "kernel_symbol": "kernel_cake_kda_train_843ee3bad02f25ce3403",
+        "kernel_symbol": "kernel_cake_kda_train_c8b04aaaa2caad75c29b",
         "l2n": ["fused"],
         "launch": {
             "block": (256, 1, 1),
@@ -9281,7 +9281,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 76160,
             "use_pdl": False,
         },
-        "library": "cake_kda_train_843ee3bad02f25ce3403",
+        "library": "cake_kda_train_c8b04aaaa2caad75c29b",
         "logical": {
             "akk_ext": "akk_ext",
             "akk_int": "akk_int",
@@ -10043,7 +10043,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "gate": "raw",
         "grid_rule": {"kind": "chunks", "x_factor": 1},
-        "kernel_symbol": "kernel_cake_kda_train_776ccf6bbfbae7339d5f",
+        "kernel_symbol": "kernel_cake_kda_train_930fca4d0b5eeeadaa68",
         "l2n": ["fused"],
         "launch": {
             "block": (256, 1, 1),
@@ -10052,7 +10052,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 76160,
             "use_pdl": False,
         },
-        "library": "cake_kda_train_776ccf6bbfbae7339d5f",
+        "library": "cake_kda_train_930fca4d0b5eeeadaa68",
         "logical": {
             "A_log": "A_log",
             "akk_ext": "akk_ext",
@@ -10168,7 +10168,7 @@ MODULES: dict[str, dict[str, Any]] = {
         "ffi_entry": "run",
         "gate": "raw",
         "grid_rule": {"kind": "chunks", "x_factor": 1},
-        "kernel_symbol": "kernel_cake_kda_train_7f9bc06233198d0a6a74",
+        "kernel_symbol": "kernel_cake_kda_train_e1aeabc88789bc1c5133",
         "l2n": ["fused"],
         "launch": {
             "block": (256, 1, 1),
@@ -10177,7 +10177,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 76160,
             "use_pdl": False,
         },
-        "library": "cake_kda_train_7f9bc06233198d0a6a74",
+        "library": "cake_kda_train_e1aeabc88789bc1c5133",
         "logical": {
             "A_log": "A_log",
             "akk_ext": "akk_ext",

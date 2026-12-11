@@ -929,6 +929,28 @@ not take `SERIAL_LOW_P`.  Against 0.2.5:
   within noise; B200 max ratio 1.0036x and GB300 max ratio 1.0029x under tight
   0.37 % / 0.58 % A/A bands).
 
+0.2.7 upgrades all seven raw-gate and in-kernel Q/K L2-norm forward intra
+programs (`fwd_intra_l2n` -> `e4f5e10a1079cf496ec7`, `fwd_intra_v37_l2n` ->
+`d5f5ab31476998f7877c`, `fwd_intra_v14_l2n` -> `c8b04aaaa2caad75c29b`,
+`fwd_intra_raw` -> `110b548d3e8140c5cf38`, `fwd_intra_v14_raw` ->
+`bae4782c52bb3f15eb45`, `fwd_intra_raw_l2n` -> `930fca4d0b5eeeadaa68`, and
+`fwd_intra_v14_raw_l2n` -> `e1aeabc88789bc1c5133`) in both the deterministic
+and non-deterministic packages (and by inheritance both KCP packages) to
+reduced-SMEM producer kernels (`det_train_v40..v46`).  Every output and
+gradient tensor is bitwise identical to 0.2.6 (`VS base vs new: differ = 0` on
+all measured rows on B200, GB300 and VR200), with zero workspace or peak memory
+changes (`0.00 MiB` across `default`, `lean2` and `lean4`) and `r2r = PASS`.
+Measured against 0.2.5 (`f14ff6cd`, unchanged on these 7 kernels from 0.2.6)
+on B200, GB300 and VR200 across `16384x1:4` and `16384x4:4` in `g:l2n=1`,
+`raw:l2n=0` and `raw:l2n=1` (CUDA 13.5.37, torch 2.14.1+cu130, 4 rotated rounds
+per group, A/A median 0.05-0.12 %):
+
+| GPU | `fwd` ratio (`new / base`) | `step` ratio (`new / base`) | `ckpt` ratio (`new / base`) | vs FLA 0.6.0 (`step` / `ckpt`) | Bitwise vs prior |
+|---|---|---|---|---|---|
+| B200 (`sm_100a`) | 0.957-0.976 (+2.5 to +4.5 %) | 0.986-0.993 | 0.980-0.989 (+1.1 to +2.0 %) | 2.07-4.66x faster | 420/420 `differ=0` |
+| GB300 (`sm_103a`) | 0.961-0.970 (+3.1 to +4.0 %) | 0.987-0.994 | 0.982-0.988 (+1.3 to +1.9 %) | 2.09-4.66x faster | 100% `differ=0` |
+| VR200 (`sm_107a`) | 0.943-0.976 (+2.5 to +6.1 %; 1 nondet `16384x1:4:raw:0` outlier 1.0063x / +0.8 us) | 0.983-0.997 | 0.978-0.996 (+0.4 to +2.3 %; same outlier 1.0011x) | 2.37-5.51x faster | 420/420 `differ=0` |
+
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
 first, computes the layout in its prologue and writes the chunk tables and the
