@@ -1110,7 +1110,10 @@ L1O_ROUTE: dict[tuple[str, int], frozenset[tuple[int, int, int]]] = {
         | {(8, 512, s) for s in (16384, 18432, 32768)}
     ),
     ("sm_100a", 152): frozenset(
-        {(w, c, s) for w in (2, 4) for c in (768, 1024) for s in (20480, 24576, 32768)}
+        {(2, 256, 32768)}
+        | {(2, 512, s) for s in (6144, 8192, 12288, 16384, 18432, 20480, 24576, 28672, 32768)}
+        | {(4, 512, s) for s in (8192, 12288, 16384, 18432, 20480, 24576, 28672, 32768)}
+        | {(w, c, s) for w in (2, 4) for c in (768, 1024) for s in (20480, 24576, 32768)}
     ),
     ("sm_103a", 152): frozenset(
         {(2, 256, 32768)}
@@ -1158,6 +1161,8 @@ L1O_ROUTE_FORMS: dict[tuple[str, int], dict[tuple[int, int, int], frozenset[tupl
     },
     ("sm_100a", 152): {
         (2, 264, 32768): frozenset({("single", "contiguous")}),
+        (2, 512, 4096): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+        (4, 512, 4096): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
         **{
             (w, c, s): frozenset({("single", "contiguous"), ("multi", "contiguous")})
             for w in (2, 4)
