@@ -3,7 +3,9 @@
 Cake `situ_glu` training kernels: the SiTU-GLU activation of an MLP, forward and backward, from BF16 gate and up
 inputs with FP32 math and one BF16 rounding of each output, at any width that is a multiple of 256 (3072, 6144 and
 33,792 among them), on `sm_100a`, `sm_103a` and `sm_107a`. `cake_situ_glu_det_train_backward_recompute` is the fused
-backward of a checkpointed step: `h` and both gradients in one launch. `cake_situ_glu_mlp_det_train_down_dgrad` fuses
+backward of a checkpointed step: `h` and both gradients in one launch. `cake_situ_glu_mlp_det_train_gate_up_forward`
+fuses the gate and up projections (`gate = bf16(x @ w_gate.T)`, `up = bf16(x @ w_up.T)`) with the SiTU-GLU forward
+(`h` and optional merged `gate_up`) in one deterministic launch. `cake_situ_glu_mlp_det_train_down_dgrad` fuses
 the down-projection input gradient `dh = bf16(grad_y @ w_down)` with the SiTU-GLU backward (and optional `h` and
 `dh_out`) in one deterministic launch. Public modules:
 

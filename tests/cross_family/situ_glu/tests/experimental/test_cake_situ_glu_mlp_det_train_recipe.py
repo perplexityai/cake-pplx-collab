@@ -32,16 +32,19 @@ import torch
 
 from cake_pplx.cake_dense_gemm_det_train import (
     cake_dense_gemm_det_train_projection_dgrad,
+    cake_dense_gemm_det_train_projection_forward,
     cake_dense_gemm_det_train_projection_wgrad,
     is_cake_dense_gemm_det_train_supported,
 )
 from cake_pplx.cake_situ_glu_det_train import (
     cake_situ_glu_det_train_backward,
     cake_situ_glu_det_train_backward_recompute,
+    cake_situ_glu_det_train_forward,
     is_cake_situ_glu_det_train_supported,
 )
 from cake_pplx.cake_situ_glu_mlp_det_train import (
     cake_situ_glu_mlp_det_train_down_dgrad,
+    cake_situ_glu_mlp_det_train_gate_up_forward,
     is_cake_situ_glu_mlp_det_train_supported,
 )
 
@@ -129,3 +132,63 @@ def test_checkpointed_mlp_backward_recipe_with_wgrad(merged: bool) -> None:
     # h_f == h_u bit-for-bit -> dW_down matches bit-for-bit!
     assert torch.equal(h_f.view(torch.int16), h_u.view(torch.int16))
     assert torch.equal(dw_f.view(torch.int16), dw_u.view(torch.int16))
+
+
+@requires_device
+@pytest.mark.parametrize("T,K,I", [(1024, 7168, 6144), (16380, 7168, 6144), (16380, 7168, 33792)])
+@pytest.mark.parametrize("merged_w", [True, False], ids=["merged_w", "split_w"])
+def test_gate_up_forward_matches_unfused_dense_gemm_plus_situ_glu(T: int, K: int, I: int, merged_w: bool) -> None:
+    """Compare fused gate_up_forward against unfused dense_gemm forward + situ_glu forward."""
+    g = torch.Generator(device="cuda").manual_seed(1100 + T + int(merged_w))
+    x = (torch.randn(T, K, device="cuda", generator=g) / math.sqrt(K)).bfloat16()
+    wg = (2.0 * torch.randn(I, K, device="cuda", generator=g)).bfloat16()
+    wu = (2.0 * torch.randn(I, K, device="cuda", generator=g)).bfloat16()
+    wgu = torch.cat([wg, wu], dim=0).contiguous()
+
+    h_f, gu_f = cake_situ_glu_mlp_det_train_gate_up_forward(
+        x, wgu if merged_w else wg, None if merged_w else wu, store_gate_up=True
+    )
+    assert gu_f is not None
+    gu_u = cake_dense_gemm_det_train_projection_forward(x, wgu)
+    h_u = cake_situ_glu_det_train_forward(gu_u)
+
+    # Exact bit match with situ_glu_forward on fused gate_up always holds.
+    assert torch.equal(h_f.view(torch.int16), cake_situ_glu_det_train_forward(gu_f).view(torch.int16))
+    if torch.equal(gu_f.view(torch.int16), gu_u.view(torch.int16)):
+        assert torch.equal(h_f.view(torch.int16), h_u.view(torch.int16))
+    else:
+        # Different dense_gemm schedule (e.g. stream-K or cta_rows=256): verify tight BF16 agreement.
+        assert (h_f.float() - h_u.float()).abs().max().item() < 0.25
+
+
+@requires_device
+@pytest.mark.parametrize("merged_w", [True, False], ids=["merged_w", "split_w"])
+def test_full_fused_mlp_forward_and_backward_recipe(merged_w: bool) -> None:
+    """End-to-end fused MLP forward + checkpointed backward recipe using BOTH Round 2 and Round 1 kernels."""
+    T, K, H, I = 1024, 7168, 7168, 6144
+    g = torch.Generator(device="cuda").manual_seed(1200 + int(merged_w))
+    x = (torch.randn(T, K, device="cuda", generator=g) / math.sqrt(K)).bfloat16()
+    wg = (2.0 * torch.randn(I, K, device="cuda", generator=g)).bfloat16()
+    wu = (2.0 * torch.randn(I, K, device="cuda", generator=g)).bfloat16()
+    wgu = torch.cat([wg, wu], dim=0).contiguous()
+    w_down = (torch.randn(H, I, device="cuda", generator=g) / math.sqrt(I)).bfloat16()
+    grad_y = (torch.randn(T, H, device="cuda", generator=g) / math.sqrt(H)).bfloat16()
+
+    # Fused MLP forward: 2 launches (gate_up_forward -> down_proj) instead of 3.
+    h_fwd, gate_up = cake_situ_glu_mlp_det_train_gate_up_forward(
+        x, wgu if merged_w else wg, None if merged_w else wu, store_gate_up=True
+    )
+    assert gate_up is not None
+    y_f = cake_dense_gemm_det_train_projection_forward(h_fwd, w_down)
+
+    # Fused checkpointed MLP backward: down_dgrad(store_h=True) + dW_down + dx + dW_gate_up.
+    h_bwd, d_gu_f, _ = cake_situ_glu_mlp_det_train_down_dgrad(grad_y, w_down, gate_up, store_h=True)
+    assert h_bwd is not None
+    # Recomputed h in backward is bit-identical to forward h!
+    assert torch.equal(h_bwd.view(torch.int16), h_fwd.view(torch.int16))
+    dw_down_f = cake_dense_gemm_det_train_projection_wgrad(grad_y, h_bwd)
+    dx_f = cake_dense_gemm_det_train_projection_dgrad(d_gu_f, wgu)
+    dw_gu_f = cake_dense_gemm_det_train_projection_wgrad(d_gu_f, x)
+    assert y_f.shape == (T, H) and dw_down_f.shape == (H, I) and dx_f.shape == (T, K) and dw_gu_f.shape == (2 * I, K)
+    assert not torch.isnan(y_f.float()).any() and not torch.isnan(dx_f.float()).any()
+    assert not torch.isnan(dw_down_f.float()).any() and not torch.isnan(dw_gu_f.float()).any()

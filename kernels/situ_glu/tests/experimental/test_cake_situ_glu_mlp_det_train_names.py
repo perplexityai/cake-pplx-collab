@@ -40,6 +40,7 @@ FACADE = f"cake_pplx.{MODULE}"
 BACKEND = f"cake_pplx._backends.{MODULE}"
 FACADE_FUNCTIONS = {
     f"{MODULE}_down_dgrad",
+    f"{MODULE}_gate_up_forward",
     f"is_{MODULE}_supported",
 }
 CONSTANTS = {"ARCHES", "WIDTH_MULTIPLE", "SUPPORTED_COMPUTE_CAPABILITIES"}

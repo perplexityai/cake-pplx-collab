@@ -43,6 +43,7 @@ from cake_pplx.cake_situ_glu_mlp_det_train import (
     SUPPORTED_COMPUTE_CAPABILITIES,
     WIDTH_MULTIPLE,
     cake_situ_glu_mlp_det_train_down_dgrad,
+    cake_situ_glu_mlp_det_train_gate_up_forward,
     is_cake_situ_glu_mlp_det_train_supported,
 )
 from tests.cake.test_helpers.cake_naive import judge_case
@@ -354,3 +355,163 @@ def test_cuda_graph_capture_and_replay_bit_exact() -> None:
     torch.cuda.synchronize()
     assert torch.equal(h_buf.view(torch.int16), h_eager.view(torch.int16))
     assert torch.equal(dg_buf.view(torch.int16), dg_eager.view(torch.int16))
+
+
+# --------------------------------------------------------------------------- gate_up_forward GPU tests
+
+
+def _make_gate_up(T: int, K: int, I: int, *, seed: int = 0, merged: bool = True, device: str = "cuda"):
+    g = torch.Generator(device=device).manual_seed(seed)
+    x = (torch.randn(T, K, device=device, generator=g) / math.sqrt(K)).bfloat16()
+    wg = (2.0 * torch.randn(I, K, device=device, generator=g)).bfloat16()
+    wu = (2.0 * torch.randn(I, K, device=device, generator=g)).bfloat16()
+    if merged:
+        return x, torch.cat([wg, wu], dim=0).contiguous(), None
+    return x, wg, wu
+
+
+@requires_device
+@pytest.mark.parametrize("T,K,I", [(1, 72, 256), (257, 256, 512), (257, 7168, 6144), (1024, 512, 3072)])
+@pytest.mark.parametrize("merged", [True, False], ids=["merged_w", "split_w"])
+@pytest.mark.parametrize("beta,lb", [(4.0, 25.0), (2.5, 10.0)], ids=["b4", "b25"])
+def test_gate_up_forward_bit_exact_with_situ_glu_forward(
+    T: int, K: int, I: int, merged: bool, beta: float, lb: float
+) -> None:
+    x, w_gu_or_g, wu = _make_gate_up(T, K, I, seed=1100 + T + int(merged), merged=merged)
+    h, gu = cake_situ_glu_mlp_det_train_gate_up_forward(x, w_gu_or_g, wu, beta=beta, lb=lb, store_gate_up=True)
+    assert gu is not None and gu.shape == (T, 2 * I)
+    ref_h = cake_situ_glu_det_train_forward(gu, beta=beta, lb=lb)
+    assert torch.equal(h.view(torch.int16), ref_h.view(torch.int16))
+    # B2': store_gate_up=False and enable_pdl=False produce identical h bits.
+    h_nostore, gu_none = cake_situ_glu_mlp_det_train_gate_up_forward(
+        x, w_gu_or_g, wu, beta=beta, lb=lb, store_gate_up=False, enable_pdl=False
+    )
+    assert gu_none is None
+    assert torch.equal(h_nostore.view(torch.int16), h.view(torch.int16))
+    # Preallocated out and gate_up_out match allocated outputs bit-for-bit.
+    h_buf = torch.empty(T, I, device="cuda", dtype=torch.bfloat16)
+    gu_buf = torch.empty(T, 2 * I, device="cuda", dtype=torch.bfloat16)
+    h2, gu2 = cake_situ_glu_mlp_det_train_gate_up_forward(
+        x, w_gu_or_g, wu, beta=beta, lb=lb, out=h_buf, gate_up_out=gu_buf
+    )
+    assert h2 is h_buf and gu2 is gu_buf
+    assert torch.equal(h2.view(torch.int16), h.view(torch.int16))
+    assert torch.equal(gu2.view(torch.int16), gu.view(torch.int16))
+
+
+@requires_device
+def test_gate_up_forward_t0_and_error_contracts() -> None:
+    x0, wgu, _ = _make_gate_up(0, 64, 256, seed=1201, merged=True)
+    h0, gu0 = cake_situ_glu_mlp_det_train_gate_up_forward(x0, wgu, store_gate_up=False)
+    assert h0.shape == (0, 256) and gu0 is None
+    h0b, gu0b = cake_situ_glu_mlp_det_train_gate_up_forward(x0, wgu, store_gate_up=True)
+    assert h0b.shape == (0, 256) and gu0b is not None and gu0b.shape == (0, 512)
+
+    x, wg, wu = _make_gate_up(32, 64, 256, seed=1202, merged=False)
+    # Nonconforming weights refused (never copied).
+    with pytest.raises(ValueError):
+        cake_situ_glu_mlp_det_train_gate_up_forward(x, wg.t().contiguous().t(), wu)
+    with pytest.raises(ValueError):
+        cake_situ_glu_mlp_det_train_gate_up_forward(x, wg, wu.t().contiguous().t())
+    # K > 8192 and non-multiple-of-256 I refused.
+    with pytest.raises(ValueError):
+        cake_situ_glu_mlp_det_train_gate_up_forward(
+            torch.empty(4, 8200, device="cuda", dtype=torch.bfloat16),
+            torch.empty(512, 8200, device="cuda", dtype=torch.bfloat16),
+        )
+    with pytest.raises(ValueError):
+        cake_situ_glu_mlp_det_train_gate_up_forward(
+            torch.empty(4, 64, device="cuda", dtype=torch.bfloat16),
+            torch.empty(256, 64, device="cuda", dtype=torch.bfloat16),
+        )
+    # Overlapping output buffers refused.
+    shared = torch.empty(32, 512, device="cuda", dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="overlap"):
+        cake_situ_glu_mlp_det_train_gate_up_forward(x, wg, wu, out=shared[:, :256], gate_up_out=shared)
+    # Nonconforming activation copied cleanly and matches contiguous input.
+    x_nc = x.t().contiguous().t()
+    h_ref, gu_ref = cake_situ_glu_mlp_det_train_gate_up_forward(x, wg, wu, store_gate_up=True)
+    h_nc, gu_nc = cake_situ_glu_mlp_det_train_gate_up_forward(x_nc, wg, wu, store_gate_up=True)
+    assert gu_ref is not None and gu_nc is not None
+    assert torch.equal(h_nc.view(torch.int16), h_ref.view(torch.int16))
+    assert torch.equal(gu_nc.view(torch.int16), gu_ref.view(torch.int16))
+
+
+@requires_device
+def test_gate_up_forward_repeat_and_row_count_invariance() -> None:
+    x_big, wgu, _ = _make_gate_up(300, 128, 512, seed=1303, merged=True)
+    h_big, gu_big = cake_situ_glu_mlp_det_train_gate_up_forward(x_big, wgu, store_gate_up=True)
+    h1, gu1 = cake_situ_glu_mlp_det_train_gate_up_forward(x_big[:137].contiguous(), wgu, store_gate_up=True)
+    h2, gu2 = cake_situ_glu_mlp_det_train_gate_up_forward(x_big[:137].contiguous(), wgu, store_gate_up=True)
+    assert gu_big is not None and gu1 is not None and gu2 is not None
+    assert torch.equal(h1.view(torch.int16), h2.view(torch.int16))
+    assert torch.equal(gu1.view(torch.int16), gu2.view(torch.int16))
+    assert torch.equal(h1.view(torch.int16), h_big[:137].view(torch.int16))
+    assert torch.equal(gu1.view(torch.int16), gu_big[:137].view(torch.int16))
+
+
+@requires_device
+def test_gate_up_forward_non_finite_matches_situ_glu_forward() -> None:
+    x, wg, wu = _make_gate_up(8, 64, 256, seed=1404, merged=False)
+    x[0, 0] = float("nan")
+    x[1, 0] = float("inf")
+    x[2, 0] = float("-inf")
+    wg[0, 0] = float("inf")
+    wu[1, 0] = float("nan")
+    h, gu = cake_situ_glu_mlp_det_train_gate_up_forward(x, wg, wu, store_gate_up=True)
+    assert gu is not None
+    ref_h = cake_situ_glu_det_train_forward(gu)
+    assert torch.equal(h.view(torch.int16), ref_h.view(torch.int16))
+
+
+@requires_device
+@pytest.mark.parametrize("T,K,I", [(1, 72, 256), (257, 256, 512), (257, 7168, 6144)])
+def test_gate_up_forward_32_draw_fp64_vs_naive_bf16_tier(record_property, T: int, K: int, I: int) -> None:
+    saved: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+
+    def run(draw: int, seed: int):
+        x, wg, wu = _make_gate_up(T, K, I, seed=seed, merged=False)
+        saved.append((x, wg, wu))
+        h, gu = cake_situ_glu_mlp_det_train_gate_up_forward(x, wg, wu, store_gate_up=True)
+        assert gu is not None
+        x64 = x.double()
+        g64 = x64 @ wg.double().t()
+        u64 = x64 @ wu.double().t()
+        h64 = 4.0 * torch.tanh(g64 / 4.0) * torch.sigmoid(g64) * (25.0 * torch.tanh(u64 / 25.0))
+        return (
+            {"h": h, "gate": gu[:, :I], "up": gu[:, I:]},
+            {"h": h64, "gate": g64, "up": u64},
+        )
+
+    def naive_tier(draw: int, tier: str):
+        x, wg, wu = saved[draw]
+        g_n = torch.matmul(x, wg.t())
+        u_n = torch.matmul(x, wu.t())
+        h_n = (4.0 * torch.tanh(g_n / 4.0) * torch.sigmoid(g_n) * (25.0 * torch.tanh(u_n / 25.0))).to(torch.bfloat16)
+        return {"h": h_n, "gate": g_n, "up": u_n}
+
+    judge, failures = judge_case(run, naive_tier, seed=8000 + T + K, draws=32)
+    judge.record(record_property)
+    assert not failures, "\n".join(failures)
+
+
+@requires_device
+def test_gate_up_forward_cuda_graph_capture_and_replay_bit_exact() -> None:
+    T, K, I = 257, 128, 512
+    x, wgu, _ = _make_gate_up(T, K, I, seed=1505, merged=True)
+    h_buf = torch.empty(T, I, device="cuda", dtype=torch.bfloat16)
+    gu_buf = torch.empty(T, 2 * I, device="cuda", dtype=torch.bfloat16)
+    cake_situ_glu_mlp_det_train_gate_up_forward(x, wgu, out=h_buf, gate_up_out=gu_buf)
+    torch.cuda.synchronize()
+    h_eager = h_buf.clone()
+    gu_eager = gu_buf.clone()
+
+    h_buf.zero_()
+    gu_buf.zero_()
+    g = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g):
+        cake_situ_glu_mlp_det_train_gate_up_forward(x, wgu, out=h_buf, gate_up_out=gu_buf)
+    g.replay()
+    torch.cuda.synchronize()
+    assert torch.equal(h_buf.view(torch.int16), h_eager.view(torch.int16))
+    assert torch.equal(gu_buf.view(torch.int16), gu_eager.view(torch.int16))

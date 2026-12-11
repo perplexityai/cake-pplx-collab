@@ -34,7 +34,7 @@ PACKAGE = "cake_pplx._backends.cake_situ_glu_mlp_det_train"
 LIBRARY_PREFIX = "cake_situ_glu_mlp_det_train"
 MANIFEST = "build.json"
 
-STAGES = ("down_dgrad", "down_dgrad_h")
+STAGES = ("down_dgrad", "down_dgrad_h", "gate_up_fwd")
 
 MODULES: dict[str, dict[str, Any]] = {
     "cake_situ_glu_mlp_det_train_aaceab1055a29be2977d": {
@@ -105,6 +105,21 @@ MODULES: dict[str, dict[str, Any]] = {
         "stage_gu": True,
         "store_h": True,
     },
+    "cake_situ_glu_mlp_det_train_8e286731d1d9ea3fc54d": {
+        "arches": ["sm_100a", "sm_103a", "sm_107a"],
+        "arg_plan": [["tma_buffer", "A"], ["tma_buffer", "W_GATE"], ["tma_buffer", "W_UP"], ["buffer", "h_out"], ["buffer", "gate_out"], ["buffer", "up_out"], ["parameter", "rows"], ["parameter", "width"], ["parameter", "m_tiles"], ["parameter", "n_tiles"], ["parameter", "group_m"], ["parameter", "promo_code"], ["parameter", "k_iters"], ["parameter", "num_cluster_tiles"], ["parameter", "store_gu"], ["parameter", "h_stride"], ["parameter", "gate_stride"], ["parameter", "up_stride"], ["parameter", "beta"], ["parameter", "lb"], ["parameter", "k1"], ["parameter", "k2"], ["launch", "enable_pdl"], ["grid", "grid_x"], ["grid", "grid_y"], ["grid", "grid_z"]],
+        "ffi_entry": "run",
+        "kernel_symbol": "kernel_cake_situ_glu_mlp_det_train_8e286731d1d9ea3fc54d",
+        "launch": {
+            "block": (320, 1, 1),
+            "cluster": (2, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 230528,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_situ_glu_mlp_det_train_8e286731d1d9ea3fc54d",
+        "stage": "gate_up_fwd",
+    },
 }
 
 KERNELS: dict[str, dict[str, str]] = {
@@ -118,6 +133,11 @@ KERNELS: dict[str, dict[str, str]] = {
         "sm_103a": "cake_situ_glu_mlp_det_train_b6cc53017743100a0cf7",
         "sm_107a": "cake_situ_glu_mlp_det_train_1b29d476f40ea9a5817f",
     },
+    "gate_up_fwd": {
+        "sm_100a": "cake_situ_glu_mlp_det_train_8e286731d1d9ea3fc54d",
+        "sm_103a": "cake_situ_glu_mlp_det_train_8e286731d1d9ea3fc54d",
+        "sm_107a": "cake_situ_glu_mlp_det_train_8e286731d1d9ea3fc54d",
+    },
 }
 
 WIDTH_MULTIPLE = 256
@@ -129,6 +149,7 @@ MAX_ROWS = 2**30
 CTA_ROWS = 128
 PAIR_ROWS = 2 * CTA_ROWS
 BLOCK_N = 256
+HALF_N = BLOCK_N // 2
 BLOCK_K = 64
 GROUP_M = 16
 
@@ -143,11 +164,20 @@ def select(stage: str, arch: str) -> str:
 
 
 def plan(rows: int, h_dim: int, width: int) -> tuple[int, int, int, int]:
-    """``(m_tiles, n_tiles, k_iters, num_cluster_tiles)`` for a whole-tile launch."""
+    """``(m_tiles, n_tiles, k_iters, num_cluster_tiles)`` for a whole-tile ``down_dgrad`` launch."""
     m_tiles = -(-rows // CTA_ROWS)
     m_tiles += m_tiles % 2
     n_tiles = width // BLOCK_N
     k_iters = -(-h_dim // BLOCK_K)
+    return m_tiles, n_tiles, k_iters, (m_tiles // 2) * n_tiles
+
+
+def plan_gate_up_fwd(rows: int, k_dim: int, width: int) -> tuple[int, int, int, int]:
+    """``(m_tiles, n_tiles, k_iters, num_cluster_tiles)`` for a whole-tile ``gate_up_fwd`` launch."""
+    m_tiles = -(-rows // CTA_ROWS)
+    m_tiles += m_tiles % 2
+    n_tiles = width // HALF_N
+    k_iters = -(-k_dim // BLOCK_K)
     return m_tiles, n_tiles, k_iters, (m_tiles // 2) * n_tiles
 
 
