@@ -524,8 +524,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                             } else {
                                 int j1 = (int)drawn;
                                 if (j1 < n_units) {
-                                    int s_1 = j1 / P;
-                                    int p_0 = j1 - s_1 * P;
+                                    int s_0 = j1 / P;
+                                    int p_0 = j1 - s_0 * P;
                                     int row0_0 = p_0 * rpc;
                                     int rows_0 = T - row0_0;
                                     if (rows_0 > rpc) {
@@ -537,15 +537,15 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                                     }
                                     int tt = nt - n_tiles;
                                     if (tt < n_tiles_0) {
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_1 * 64)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_1 * 64)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_1 * 64 + 7168)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_1 * 64 + 7168)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_1 * 64 + 14336)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_1 * 64 + 14336)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_1 * 64 + 21504)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_1 * 64 + 21504)), "r"((int)(row0_0 + tt * 64)) : "memory");
-                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dU))), "r"((int)(s_1 * 64)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_0 * 64)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_0 * 64)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_0 * 64 + 7168)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_0 * 64 + 7168)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_0 * 64 + 14336)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_0 * 64 + 14336)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&X))), "r"((int)(s_0 * 64 + 21504)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dY))), "r"((int)(s_0 * 64 + 21504)), "r"((int)(row0_0 + tt * 64)) : "memory");
+                                        asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dU))), "r"((int)(s_0 * 64)), "r"((int)(row0_0 + tt * 64)) : "memory");
                                         asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dzp))), "r"((int)(0)), "r"((int)(row0_0 + tt * 64)) : "memory");
                                         asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dzp))), "r"((int)(32)), "r"((int)(row0_0 + tt * 64)) : "memory");
                                         asm volatile("cp.async.bulk.prefetch.tensor.2d.L2.global.tile [%0, {%1, %2}];" :: "l"((uint64_t)((&dzp))), "r"((int)(64)), "r"((int)(row0_0 + tt * 64)) : "memory");
@@ -590,8 +590,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                 if (u_1 >= n_units_1) {
                     break;
                 }
-                int s_2 = u_1 / P;
-                int p_1 = u_1 - s_2 * P;
+                int s_1 = u_1 / P;
+                int p_1 = u_1 - s_1 * P;
                 int row0_1 = p_1 * rpc;
                 int rows_1 = T - row0_1;
                 if (rows_1 > rpc) {
@@ -1172,8 +1172,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                     if (ud3 >= n_units_2) {
                         break;
                     }
-                    int s_3 = ud3 / P;
-                    int p_2 = ud3 - s_3 * P;
+                    int s_2 = ud3 / P;
+                    int p_2 = ud3 - s_2 * P;
                     int row0_2 = p_2 * rpc;
                     int rows_2 = T - row0_2;
                     if (rows_2 > rpc) {
@@ -1188,25 +1188,25 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                         mbarrier_wait(dx_ready_addr + (dx_st) * 8, _phase_dx_ready);
                         unsigned int sx = xyu_addr + dx_st * 86016;
                         int t0_d = row0_2 + tile_d * 64;
-                        tma_store_2d((&dX), s_3 * 64, t0_d, sx);
-                        tma_store_2d((&dX), s_3 * 64, t0_d + 16, sx + 2048);
-                        tma_store_2d((&dX), s_3 * 64, t0_d + 32, sx + 4096);
-                        tma_store_2d((&dX), s_3 * 64, t0_d + 48, sx + 6144);
+                        tma_store_2d((&dX), s_2 * 64, t0_d, sx);
+                        tma_store_2d((&dX), s_2 * 64, t0_d + 16, sx + 2048);
+                        tma_store_2d((&dX), s_2 * 64, t0_d + 32, sx + 4096);
+                        tma_store_2d((&dX), s_2 * 64, t0_d + 48, sx + 6144);
                         asm volatile("cp.async.bulk.commit_group;");
-                        tma_store_2d((&dX), s_3 * 64 + 7168, t0_d, sx + 8192);
-                        tma_store_2d((&dX), s_3 * 64 + 7168, t0_d + 16, sx + 10240);
-                        tma_store_2d((&dX), s_3 * 64 + 7168, t0_d + 32, sx + 12288);
-                        tma_store_2d((&dX), s_3 * 64 + 7168, t0_d + 48, sx + 14336);
+                        tma_store_2d((&dX), s_2 * 64 + 7168, t0_d, sx + 8192);
+                        tma_store_2d((&dX), s_2 * 64 + 7168, t0_d + 16, sx + 10240);
+                        tma_store_2d((&dX), s_2 * 64 + 7168, t0_d + 32, sx + 12288);
+                        tma_store_2d((&dX), s_2 * 64 + 7168, t0_d + 48, sx + 14336);
                         asm volatile("cp.async.bulk.commit_group;");
-                        tma_store_2d((&dX), s_3 * 64 + 14336, t0_d, sx + 16384);
-                        tma_store_2d((&dX), s_3 * 64 + 14336, t0_d + 16, sx + 18432);
-                        tma_store_2d((&dX), s_3 * 64 + 14336, t0_d + 32, sx + 20480);
-                        tma_store_2d((&dX), s_3 * 64 + 14336, t0_d + 48, sx + 22528);
+                        tma_store_2d((&dX), s_2 * 64 + 14336, t0_d, sx + 16384);
+                        tma_store_2d((&dX), s_2 * 64 + 14336, t0_d + 16, sx + 18432);
+                        tma_store_2d((&dX), s_2 * 64 + 14336, t0_d + 32, sx + 20480);
+                        tma_store_2d((&dX), s_2 * 64 + 14336, t0_d + 48, sx + 22528);
                         asm volatile("cp.async.bulk.commit_group;");
-                        tma_store_2d((&dX), s_3 * 64 + 21504, t0_d, sx + 24576);
-                        tma_store_2d((&dX), s_3 * 64 + 21504, t0_d + 16, sx + 26624);
-                        tma_store_2d((&dX), s_3 * 64 + 21504, t0_d + 32, sx + 28672);
-                        tma_store_2d((&dX), s_3 * 64 + 21504, t0_d + 48, sx + 30720);
+                        tma_store_2d((&dX), s_2 * 64 + 21504, t0_d, sx + 24576);
+                        tma_store_2d((&dX), s_2 * 64 + 21504, t0_d + 16, sx + 26624);
+                        tma_store_2d((&dX), s_2 * 64 + 21504, t0_d + 32, sx + 28672);
+                        tma_store_2d((&dX), s_2 * 64 + 21504, t0_d + 48, sx + 30720);
                         asm volatile("cp.async.bulk.commit_group;");
                         asm volatile("cp.async.bulk.wait_group.read 3;");
                         mbarrier_arrive(stage_empty_addr + (dx_st) * 8);
@@ -1325,8 +1325,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                     break;
                 }
                 n_done = n_done + 1;
-                int s_4 = u_2 / P;
-                int p_3 = u_2 - s_4 * P;
+                int s_3 = u_2 / P;
+                int p_3 = u_2 - s_3 * P;
                 int row0_3 = p_3 * rpc;
                 int rows_3 = T - row0_3;
                 if (rows_3 > rpc) {
@@ -2889,8 +2889,8 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                         asm volatile("ld.shared.b32 %0, [%1];" : "=r"(*reinterpret_cast<uint32_t*>(&tkn[0])) : "r"(tkv_addr + ek_stage * 4) : "memory");
                         int j1_1 = (int)tkn[0];
                         if (j1_1 < n_units_3) {
-                            int s_2_1 = j1_1 / P;
-                            int p_1_1 = j1_1 - s_2_1 * P;
+                            int s_1_1 = j1_1 / P;
+                            int p_1_1 = j1_1 - s_1_1 * P;
                             int row0_1_1 = p_1_1 * rpc;
                             int rows_1_1 = T - row0_1_1;
                             if (rows_1_1 > rpc) {
@@ -3013,7 +3013,7 @@ kernel_cake_mhc_train_bwd_slab_fold__dynr_dxw_xrb_xfb_sd0__h7168(const __grid_co
                     if (ep_stage == 2) { ep_stage = 0; _phase_stage_full_x ^= 1; }
                 }
                 if (n_tiles_3 > 0) {
-                    unsigned long long kcol = (unsigned long long)(i_str * 7168 + s_4 * 64 + dl);
+                    unsigned long long kcol = (unsigned long long)(i_str * 7168 + s_3 * 64 + dl);
                     #pragma unroll
                     for (int n_3 = 0; n_3 < 24; n_3++) {
                         asm volatile("st.global.L2::cache_hint.f32 [%0], %1, %2;" :: "l"(dfn_slot + ((unsigned long long)(p_3 * 24 + n_3) * 28672ull + kcol)), "f"(acc[n_3]), "l"(0x14F0000000000000ULL));

@@ -121,7 +121,12 @@ BWD_FINISH_ONLY = {
         f"cake_mhc_train_bwd_slab_fold__{program}__h{HIDDEN}": (
             f"cake_mhc_train_bwd_slab_fold__dynr_os__h{HIDDEN}"
         )
-        for program in ("dynr_os_dl", "dynr_os_late_cf_w3", "dynr_os_en_late_cf_w3")
+        for program in (
+            "dynr_os_dl",
+            "dynr_os_dl_dxw_xrb_xfb_sd0",
+            "dynr_os_late_cf_w3",
+            "dynr_os_en_late_cf_w3",
+        )
     },
 }
 # The token counts of ROWS at which B200 (sm_100a with 148 SMs) selects a record of BWD_FINISH_ONLY on bwd_finish: the

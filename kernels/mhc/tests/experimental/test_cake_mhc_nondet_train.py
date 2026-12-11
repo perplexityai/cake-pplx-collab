@@ -318,6 +318,8 @@ SLAB_RECORDS = {
     "dynr_dl_dxw_xrb_xfb_sd0": SLAB_DL_DXW_XRB_XFB_SD0,
     "dynr_dl": SLAB_DL,
     "dynr_os_dl": SLAB_OS_DL,
+    "dynr_os_dl_dxw_xrb_xfb_sd0": "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0",
+    "dynr_os_late_sd0": "cake_mhc_train_bwd_slab_fold__dynr_os_late_sd0",
     "dynr_en_late_cf": SLAB_EN_LATE_CF,
     "dynr_en_late_cf_sd0": SLAB_EN_LATE_CF_SD0,
     "dynr_en_late_cf_fs": SLAB_EN_LATE_CF_FS,
@@ -1332,8 +1334,10 @@ def test_deterministic_algorithms_launch_the_fold(
         )
         assert want[True][-1] == SLAB_RECORDS[fold] + _suffix(hidden), want
         assert want[False][:-1] == want[True][:-1] and len(want[True]) == 3, want
-        assert want[False][-1] == (
-            want[True][-1].replace(SLAB, RED, 1) if red else want[True][-1]
+        assert (
+            want[False][-1] in (RED + _suffix(hidden), RED_OS + _suffix(hidden))
+            if red
+            else want[False][-1] == want[True][-1]
         ), want
         for on, warn_only in (
             (False, False),
