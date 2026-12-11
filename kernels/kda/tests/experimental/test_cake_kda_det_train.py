@@ -4741,11 +4741,72 @@ def test_prop_seg_batched_and_lean_match_default_bitwise(device, manifest, name,
 
 
 SERIAL_LOW_P_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
+    "even4608x256-h2": ((18,) * 256, 2),
+    "worst4608x448-h2": ((4161,) + (1,) * 447, 2),
+    "worst4608x512-h1": ((4097,) + (1,) * 511, 1),
+    "even8256x128-h4": ((64,) * 127 + (128,), 4),
+    "worst8256x64-h8": ((8193,) + (1,) * 63, 8),
+}
+SERIAL_LOW_P_BITWISE_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
     "even16384x128-h4": ((128,) * 128, 4),
     "worst16384x128-h4": ((16257,) + (1,) * 127, 4),
     "even16384x64-h8": ((256,) * 64, 8),
     "worst16384x64-h8": ((16321,) + (1,) * 63, 8),
+    "even16384x256-h2": ((64,) * 256, 2),
+    "worst16384x512-h1": ((15873,) + (1,) * 511, 1),
 }
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", list(SERIAL_LOW_P_BITWISE_ROWS))
+def test_serial_low_p_batched_and_lean_match_default_bitwise(device, manifest, name, gate) -> None:
+    """Lean (tail_passes 4) and batched (light, tape, replay) arenas match the default arena bit for bit on
+    ``SERIAL_LOW_P`` packs in both gate modes."""
+    lengths, heads = SERIAL_LOW_P_BITWISE_ROWS[name]
+    S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p_occ = cake_backend.plan(S, N, heads, sm, arch, gate=gate, segment_rule="occupancy")
+    assert p_occ.recur == "seg" and p_occ.P <= 2, (name, p_occ.recur, p_occ.P)
+    p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
+    assert (p.recur, p.NSEG) == ("serial", 0), (name, p.recur, p.P, p.NSEG)
+    inputs = draw_case(
+        lengths, heads, gate, False, _case_seed(f"serial_low_p_bit_{gate}", SERIAL_LOW_P_BITWISE_ROWS[name]), device
+    )
+    bt = max(max(lengths), S // 2)
+    q, k, v, g, beta, cu, dout = (inputs[x] for x in ("q", "k", "v", "g", "beta", "cu_seqlens", "dout"))
+
+    def run_g(save_mode, *, save=True, arena=None, doc_lengths=None):
+        out, saved = cake_backend.cake_kda_det_train_forward(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            cu,
+            scale=SCALE,
+            save_for_backward=save,
+            save_mode=save_mode,
+            arena=arena,
+            doc_lengths=doc_lengths,
+        )
+        dq, dk, dv, dbeta, dg = cake_backend.cake_kda_det_train_backward(
+            q, k, v, g, beta, cu, dout, saved=saved, scale=SCALE, arena=arena, doc_lengths=doc_lengths
+        )
+        return out, {"dq": dq, "dk": dk, "dv": dv, "dbeta": dbeta, "dg": dg}
+
+    al = cake_backend.CakeKDADetArena(lean=True, tail_passes=4)
+    ab = cake_backend.CakeKDADetArena(batch_tokens=bt, lean=True, tail_passes=2)
+    for label, save_mode, save in (("light", "light", True), ("tape", "tape", True), ("replay", None, False)):
+        if gate == "raw":
+            o0, g0, _ = _run_raw(inputs, save_mode=save_mode, save=save)
+            ol, gl, _ = _run_raw(inputs, save_mode=save_mode, save=save, arena=al)
+            ob, gb, _ = _run_raw(inputs, save_mode=save_mode, save=save, arena=ab, doc_lengths=lengths)
+        else:
+            o0, g0 = run_g(save_mode, save=save)
+            ol, gl = run_g(save_mode, save=save, arena=al)
+            ob, gb = run_g(save_mode, save=save, arena=ab, doc_lengths=lengths)
+        assert_bitwise({"out": o0, **g0}, {"out": ol, **gl}, tag=(name, gate, label, "lean4"))
+        assert_bitwise({"out": o0, **g0}, {"out": ob, **gb}, tag=(name, gate, label, "batched"))
 
 
 @pytest.mark.parametrize("gate", GATES)
@@ -4756,6 +4817,8 @@ def test_serial_low_p_matches_the_exact_reference(device, manifest, name, gate, 
     lengths, heads = SERIAL_LOW_P_ROWS[name]
     S, N = sum(lengths), len(lengths)
     sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p_occ = cake_backend.plan(S, N, heads, sm, arch, gate=gate, segment_rule="occupancy")
+    assert p_occ.recur == "seg" and p_occ.P <= 2, (name, p_occ.recur, p_occ.P)
     p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
     assert (p.recur, p.NSEG) == ("serial", 0), (name, p.recur, p.P, p.NSEG)
     record_property("sm_count", sm)

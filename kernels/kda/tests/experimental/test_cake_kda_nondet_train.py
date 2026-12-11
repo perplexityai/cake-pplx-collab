@@ -5245,10 +5245,11 @@ def test_prop_seg_band_matches_the_exact_reference(device, manifest, name, gate,
 
 
 SERIAL_LOW_P_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
-    "even16384x128-h4": ((128,) * 128, 4),
-    "worst16384x128-h4": ((16257,) + (1,) * 127, 4),
-    "even16384x64-h8": ((256,) * 64, 8),
-    "worst16384x64-h8": ((16321,) + (1,) * 63, 8),
+    "even4608x256-h2": ((18,) * 256, 2),
+    "worst4608x448-h2": ((4161,) + (1,) * 447, 2),
+    "worst4608x512-h1": ((4097,) + (1,) * 511, 1),
+    "even8256x128-h4": ((64,) * 127 + (128,), 4),
+    "worst8256x64-h8": ((8193,) + (1,) * 63, 8),
 }
 
 
@@ -5260,6 +5261,8 @@ def test_serial_low_p_matches_the_exact_reference(device, manifest, name, gate, 
     lengths, heads = SERIAL_LOW_P_ROWS[name]
     S, N = sum(lengths), len(lengths)
     sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p_occ = cake_backend.plan(S, N, heads, sm, arch, gate=gate, segment_rule="occupancy")
+    assert p_occ.recur == "seg" and p_occ.P <= 2, (name, p_occ.recur, p_occ.P)
     p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
     assert (p.recur, p.NSEG) == ("serial", 0), (name, p.recur, p.P, p.NSEG)
     record_property("sm_count", sm)
