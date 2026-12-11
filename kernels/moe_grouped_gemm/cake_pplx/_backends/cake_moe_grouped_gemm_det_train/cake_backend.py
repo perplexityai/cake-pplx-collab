@@ -163,7 +163,7 @@ need ``ACC_ALIGN`` (accumulate mode).  An fp32 overwrite on ``main_halves``
 with tail splits whose ``out`` is 16-byte aligned binds instead
 ``F32_OFF32_STAGES`` or the queue walk (``_off32_fits``), into ``out`` where
 their stores fit it, else through the scratch.  A forward pass or data gradient
-that launches in one piece into an ``out`` 16-byte but not 32-byte aligned binds
+(one launch or row-chunked) into an ``out`` 16-byte but not 32-byte aligned binds
 instead the 16-byte output twin of its stage where the route serves it
 (:func:`y16_stage`: the stage of the stage's name with ``Y16_SUFFIX``), into
 ``out``: the twin stores the stage's values to the same addresses, with the
@@ -549,7 +549,7 @@ F32_OFF32_MAX_GROUPS = {"sm_103a": 4}
 # ``ACC_C4_ALIGN[1]``-byte aligned (module docstring, accumulate mode).
 ACC_C4_SUFFIX = "_c4"
 ACC_C4_ALIGN = (4, 16)
-# A forward pass or data gradient launched in one piece into an ``out`` 16-byte but
+# A forward pass or data gradient (one launch or row-chunked) into an ``out`` 16-byte but
 # not 32-byte aligned binds the 16-byte output twin of its stage where the route
 # serves it: the stage of the stage's name with this suffix (``y16_stage``), which
 # stores the stage's values to the same addresses with its plan and bits and needs
@@ -3534,10 +3534,10 @@ def _prepare_row_op(
         return _finish(op, name, plan, out, (), [], [])
     need = stage_store_bytes(bound, stage, arch)
     y16 = None
-    if not wide and not _out_aligned(out, need):
+    if not _out_aligned(out, need):
         y16 = y16_stage(bound, stage, arch)
     if y16 is not None and _out_aligned(out, Y16_ALIGN):
-        # A call in one piece into an out 16-byte but not 32-byte aligned binds
+        # A call into an out 16-byte but not 32-byte aligned binds
         # the 16-byte output twin of its stage (module docstring, output
         # alignment): the stage's plan and bits.
         stage, need = y16, Y16_ALIGN

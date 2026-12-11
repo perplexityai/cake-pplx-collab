@@ -63,7 +63,7 @@ ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 SMS = {"sm_100a": 148, "sm_103a": 152, "sm_107a": 212}
 #: The architectures whose routes serve the 16-byte output twins (``y16_stage``)
 #: of the forward and data-gradient stages that :data:`SHAPES` ``[1]`` binds.
-Y16_ARCHES = ("sm_103a",)
+Y16_ARCHES = ("sm_100a", "sm_103a", "sm_107a")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -533,18 +533,18 @@ def check_rule(monkeypatch, P: ds.Package, arch: str) -> None:
                         assert _binding(launch) == _binding(bare), what
                         continue
                     twin = None
-                    if op != "wgrad" and "row_chunks" not in bare.plan:
+                    if op != "wgrad":
                         route = bare.bound_routes[0]
                         stage = bare.stages[0]
                         twin = P.cb.y16_stage(route, stage, arch)
                     if twin and layout.aligned(P.cb.Y16_ALIGN):
-                        # The 16-byte output twin: into out, the stage's plan.
+                        # The 16-byte output twin (one launch or row-chunked): into out, the stage's plan.
                         y16 += 1
                         assert arch in Y16_ARCHES, what
                         assert launch.copy_from is None, what
                         assert launch.row_copy is None, what
                         assert twin == stage + P.cb.Y16_SUFFIX, what
-                        assert launch.stages == (twin,), what
+                        assert launch.stages == (twin,) * len(bare.stages), what
                         assert launch.bound_routes[0] == route, what
                         assert launch.plan == bare.plan, what
                         continue
