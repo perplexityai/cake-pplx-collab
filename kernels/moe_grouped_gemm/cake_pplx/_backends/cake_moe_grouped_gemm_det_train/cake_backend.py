@@ -1085,6 +1085,7 @@ def select_wgrad_tile(
     output: str | None = None,
     sm_count: int | None = None,
     align: int | None = None,
+    c4: bool = False,
 ) -> int:
     """The production k-tile rule for a weight gradient ``dW[e]`` (``n`` x ``k``) of shape
     ``(sum_m, num_groups, k)`` into an output of ``out_dtype`` (``"bfloat16"`` / ``"float32"``; the FP32
@@ -1108,6 +1109,13 @@ def select_wgrad_tile(
     )
     if k % 512 == 0 and arch in k512_archs and rule is not None:
         return 512
+    if output == "accumulate" and k % 512 == 0 and arch in k512_archs:
+        if out_dtype == "float32" and num_groups >= 4 and (
+            align == ACC_ALIGN or (c4 and arch in ("sm_100a", "sm_103a"))
+        ):
+            return 512
+        if out_dtype == "bfloat16" and align == ACC_ALIGN and arch == "sm_107a" and num_groups >= 4:
+            return 512
     return wgrad_tile_k(
         k,
         arch,
@@ -2311,7 +2319,11 @@ def wgrad_accumulate_mode(
     (else ``"min_cuda"``)."""
     if tile_k != 512:
         return "composed", "tile_k"
-    acc_stage = stage + ACC_SUFFIX
+    acc_stage = (
+        stage.removesuffix("_gaddr") + ACC_SUFFIX + "_gaddr"
+        if stage.endswith("_gaddr")
+        else stage + ACC_SUFFIX
+    )
     if not stage_served(name, acc_stage, arch):
         return "composed", "stage"
     builds = [(name, acc_stage)]
@@ -4679,6 +4691,7 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
         output="accumulate" if accumulate else _DTYPE_NAMES[out_dtype],
         sm_count=sm_count(device),
         align=_storage_class(out),
+        c4=accumulate and out.dtype == torch.float32 and _accumulate_c4(out),
     )
     if n % block_n or k % tile_k:
         raise ValueError(
@@ -4897,7 +4910,10 @@ def cake_moe_grouped_gemm_det_train_prepare_wgrad(
     )
     if m_begin is not None:
         main_kwargs[M_BEGIN] = m_begin
-    stages = [queue_stage if queue else main_stage + suffix]
+    chosen = queue_stage if queue else main_stage + suffix
+    if arch == "sm_107a" and stage_served(bound, chosen + "_gaddr", arch):
+        chosen = chosen + "_gaddr"
+    stages = [chosen]
     launches = [_bind(bound, stages[0], main_kwargs, arch)]
     if splits > 1:
         reduce_kwargs = dict(

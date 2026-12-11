@@ -1748,7 +1748,7 @@ def test_k512_tile_rules_name_the_storage_class():
                 moved = dict(acc, sm_count=count, align=align)
                 assert tile(k, arch, rows, groups, **moved) == 256, count
         for part in ("sm_100a", "sm_107a"):
-            assert tile(k, part, rows, groups, **acc, align=align) == 256, part
+            assert tile(k, part, rows, groups, **acc, align=align) == (512 if part == "sm_107a" else 256), part
         for d_rows, d_groups, d_n, d_k in K512_TILE_STEPS:
             r, e, kk = rows + d_rows, groups + d_groups, k + d_k
             moved = dict(acc, n=n + d_n, align=align)
