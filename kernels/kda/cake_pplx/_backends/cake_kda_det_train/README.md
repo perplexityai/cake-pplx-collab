@@ -883,6 +883,52 @@ the context-parallel packages' local plans do not take `PROP_SEG`.  Against
   gave the same deterministic bits as 0.2.4, 0 memory increases, and 48/48 time
   cells within the noise band (0 slower, 0 faster) on B200, GB300 and VR200.
 
+0.2.6 adds the low-segment serial rule (`cake_jit.SERIAL_LOW_P`, checked after
+`SERIAL_SHORT` and before `PROP_SEG`).  On B200 (`sm_100a`, 148 SMs), GB300
+(`sm_103a`, 152 SMs) and VR200 (`sm_107a`, 212 SMs), whenever the occupancy
+plan yields at most 2 segments per document (`P_old <= 2`, i.e.
+`num_docs * H >= 2 * sm_count`) at 1, 2, 4 or 8 heads, the single-rank packages
+take the serial walk (`("serial", 1, 0, 0)`) instead of 1- or 2-segment
+recurrence, eliminating segment state blocks across both even and worst-case
+packs (including long packs where occupancy saves segment states).
+`segment_rule="occupancy"` and the context-parallel packages' local plans do
+not take `SERIAL_LOW_P`.  Against 0.2.5:
+
+| GPU | packs whose plan changes | fwd time | bwd time | step time | ckpt step time | peak, step | peak, ckpt step | workspace arena |
+|---|---|---|---|---|---|---|---|---|
+| B200 (`sm_100a`, 148 SMs) | 6 | 0.449 (0.373-0.551) | 0.518 (0.447-0.718) | 0.490 (0.442-0.667) | 0.476 (0.424-0.640) | -0.01 to 0.0 | -0.01 to 0.0 | -192.0 to -111.4 |
+| GB300 (`sm_103a`, 152 SMs) | 6 | 0.445 (0.367-0.544) | 0.508 (0.445-0.709) | 0.483 (0.438-0.657) | 0.470 (0.419-0.630) | -0.01 to 0.0 | -0.01 to 0.0 | -192.0 to -151.7 |
+| VR200 (`sm_107a`, 212 SMs) | 6 | 0.442 (0.387-0.542) | 0.532 (0.431-0.722) | 0.484 (0.428-0.667) | 0.471 (0.427-0.638) | -0.01 to 0.0 | -0.01 to 0.0 | -192.0 to -151.7 |
+
+* Measured with KDA 0.2.6 against 0.2.5 on B200, GB300 and VR200 (CUDA
+  13.5.37, torch 2.14.1+cu130) as the 0.2.5 table, with gate `g` and the L2
+  norm off, 3-4 rotated rounds (4 on B200 and VR200, 3 on GB300) and one timing
+  process per GPU: each time cell gives the median and the range over the timed
+  rows of both packages, 12 on each GPU (48 cells per GPU).  The 6 packs:
+  16384x128:4, 16257+127x1:4, 16384x64:8, 16321+63x1:8, 16384x256:2 and
+  16384x512:1.  Two identical arms of the new version differed by up to 0.35 %
+  on B200, 0.90 % on GB300 and 0.77 % on VR200; all 48 time cells on every GPU
+  were faster beyond that noise (geomean main / PR speedup: 2.0110x on B200,
+  2.0364x on GB300 and 2.0083x on VR200).  Against FLA 0.6.0 on the same 6
+  packs (48 cells per GPU), KDA 0.2.6 was faster on all 48/48 cells on every
+  GPU (geomean FLA / KDA: 1.8766x on B200, 1.8828x on GB300 and 1.9779x on
+  VR200).
+* Memory columns: new minus old in MiB (2^20 bytes) of the allocator peak above
+  the live tensors and of the workspace arena over default, `lean2` and `lean4`
+  (36 records of the 6 packs per GPU): 0 memory increases on any record on any
+  GPU (workspace arenas shrank by 111.4 to 192.0 MiB on B200 and 151.7 to
+  192.0 MiB on GB300 and VR200; peak above live tensors changed by -0.01 to
+  0.0 MiB).  On GB300 `seg_save=True` probes (131072x128:4 and 131072x256:4,
+  even and worst-case packs), serial beat occupancy 1.15-2.54x while reducing
+  peak memory by 192.0 MiB.  The deterministic package is bitwise identical
+  from run to run (3 runs) on all 6 packs and bitwise identical across default,
+  `lean4` and `batch_tokens` arenas on light, tape and checkpoint replay.
+* On 6 unchanged-plan control packs (4096x16:4, 4096x4:4, 8192x8:4, 8192x16:4,
+  16384x4:4, 8192x2:16), all three GPUs gave the exact same deterministic bits
+  as 0.2.5 (`xp_differ = 0`), 0 memory increases, and `r2r = PASS` (VR200 48/48
+  within noise; B200 max ratio 1.0036x and GB300 max ratio 1.0029x under tight
+  0.37 % / 0.58 % A/A bands).
+
 Forward (`fwd`): the chunk tables from `cu_seqlens` -- on the segmented route
 up to 256 documents no table launch: the intra program `fwd_intra_v14`, launched
 first, computes the layout in its prologue and writes the chunk tables and the

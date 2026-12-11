@@ -40,7 +40,14 @@ arena without growing the saved set. Batched arenas (`batch_tokens=...`) serve t
 by packing each document group's proportional block table on the host from the whole pack's segment counts, while
 few-chain proportional rows (`N * H <= 4`) keep refusing batching. On `PROP_SEG` packs the deterministic single-rank
 package can differ in its bits from 0.2.4; within one version it is bitwise identical from run to run. The
-context-parallel packages and `segment_rule="occupancy"` keep their plans. Since 0.2.2 the four packages also take 65 to
+context-parallel packages and `segment_rule="occupancy"` keep their plans. Since 0.2.6 the single-rank packages also
+route low-segment occupancy rows in `cake_jit.SERIAL_LOW_P` (1, 2, 4 or 8 heads on B200, GB300 and VR200 where the
+occupancy plan yields `P_old <= 2` segments per document, checked after `SERIAL_SHORT` and before `PROP_SEG`) to the
+serial walk instead of the 1- or 2-segment segmented route, eliminating segment state blocks and shrinking the
+workspace arena across even and worst-case packs (including packs where occupancy saves segment states). On
+`SERIAL_LOW_P` packs the deterministic single-rank package can differ in its bits from 0.2.5; within one version it is
+bitwise identical from run to run and across default, `lean4` and `batch_tokens` arenas. The context-parallel packages
+and `segment_rule="occupancy"` keep their plans. Since 0.2.2 the four packages also take 65 to
 128 heads (before: 1..64, a limit the KCP entries enforced). That change alone changes no program, plan or record of a
 call of at most 64 heads: at a given version, such a call runs the same plan and programs with or without it. Above 64
 heads the int32 offsets bound the tokens: see [docs/API.md](../../docs/API.md#kda).
