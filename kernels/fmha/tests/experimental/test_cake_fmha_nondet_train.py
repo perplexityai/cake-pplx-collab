@@ -1436,9 +1436,15 @@ def test_the_causal_one_launch_route_of_a_call(monkeypatch) -> None:
 SHIPPED_FUSED_CAUSAL_REGION = {
     ("sm_100a", 128): ((0, 128, 0, 4096), (0, 512, 0, 256)),
     ("sm_100a", 64): ((0, 128, 0, 4096),),
-    ("sm_103a", 128): ((0, 128, 0, 4096), (256, 256, 128, 256)),
+    ("sm_103a", 128): (
+        (0, 128, 0, 4096),
+        (256, 256, 128, 256),
+        (192, 512, 1024, 1024),
+        (256, 256, 512, 512),
+        (192, 192, 2048, 2048),
+    ),
     ("sm_103a", 64): ((0, 128, 0, 4096), (0, 256, 0, 256)),
-    ("sm_107a", 128): ((0, 128, 0, 4096), (512, 1024, 256, 512), (256, 256, 4096, 4096)),
+    ("sm_107a", 128): ((0, 128, 0, 4096), (512, 1024, 256, 512), (256, 256, 4096, 4096), (256, 512, 128, 128)),
     ("sm_107a", 64): ((0, 128, 0, 4096), (512, 512, 256, 256)),
 }
 # Causal calls on both sides of each bound of each shipped causal piece, as ((B, H, S), inside the piece), every other
@@ -1523,6 +1529,40 @@ SHIPPED_FUSED_CAUSAL_CALLS = {
         ((1, 256, 128), False),
         ((1, 128, 384), False),
     ),
+    (192, 512, 1024, 1024): (
+        ((1, 11, 1024), False),
+        ((1, 12, 1024), True),
+        ((1, 16, 1024), True),
+        ((1, 32, 1024), True),
+        ((32, 1, 1024), True),
+        ((1, 33, 1024), False),
+        ((1, 16, 896), False),
+        ((1, 16, 1152), False),
+    ),
+    (256, 256, 512, 512): (
+        ((1, 31, 512), False),
+        ((1, 32, 512), True),
+        ((32, 1, 512), True),
+        ((1, 33, 512), False),
+        ((1, 32, 384), False),
+        ((1, 32, 640), False),
+    ),
+    (192, 192, 2048, 2048): (
+        ((1, 5, 2048), False),
+        ((1, 6, 2048), True),
+        ((6, 1, 2048), True),
+        ((1, 7, 2048), False),
+        ((1, 6, 1920), False),
+        ((1, 6, 2176), False),
+    ),
+    (256, 512, 128, 128): (
+        ((1, 127, 128), False),
+        ((1, 128, 128), True),
+        ((1, 256, 128), True),
+        ((256, 1, 128), True),
+        ((1, 257, 128), False),
+        ((1, 128, 256), False),
+    ),
 }
 # The measured causal calls (``Sq == Skv``): every (B, H) of ``MEASURED_CAUSAL_HEADS`` at every length of
 # ``MEASURED_CAUSAL_LENGTHS`` on each architecture and head dimension, and the calls of ``DECIDED_CAUSAL_CALLS``.
@@ -1565,11 +1605,11 @@ DECIDED_CAUSAL_FUSED = {
         (1, 2): (128, 256, 512, 1024, 2048, 4096),
         (1, 4): (128, 256, 512, 1024, 2048),
         (1, 8): (128, 256, 512, 1024),
-        (1, 16): (128, 256, 512),
-        (1, 32): (128, 256),
+        (1, 16): (128, 256, 512, 1024),
+        (1, 32): (128, 256, 512, 1024),
         (1, 64): (128, 256),
         (1, 128): (128,),
-        (2, 16): (128, 256),
+        (2, 16): (128, 256, 512, 1024),
         (4, 16): (128, 256),
     },
     ("sm_103a", 64): {
@@ -1592,7 +1632,7 @@ DECIDED_CAUSAL_FUSED = {
         (1, 16): (128, 256, 512),
         (1, 32): (128, 256),
         (1, 64): (128, 512),
-        (1, 128): (256, 512),
+        (1, 128): (128, 256, 512),
         (2, 16): (128, 256),
         (4, 16): (128, 512),
     },
@@ -1712,9 +1752,26 @@ SHIPPED_QSPLIT_QUARTER = {"sm_100a": ((4, 1, 32, 8192, 8192, True),), "sm_103a":
 # architecture; on VR200 each was faster with the split than on the pair route and than the deterministic planes route
 # of the same call in every paired round, with CUDA graphs and eager.
 SHIPPED_QSPLIT_WIDE = {
-    "sm_100a": None,
-    "sm_103a": None,
-    "sm_107a": {(8, 32768, 2048): 4, (4, 16384, 8192): 4, (2, 16384, 16384): 4},
+    "sm_100a": {
+        (5, 5760, 1280): 2,
+        (6, 10752, 1280): 2,
+        (6, 5760, 3840): 4,
+        (7, 6528, 1280): 2,
+    },
+    "sm_103a": {
+        (6, 5760, 3840): 2,
+        (6, 6784, 4096): 2,
+    },
+    "sm_107a": {
+        (8, 32768, 2048): 4,
+        (4, 16384, 8192): 4,
+        (2, 16384, 16384): 4,
+        (6, 13824, 2304): 4,
+        (7, 11392, 2304): 4,
+        (8, 5760, 3840): 2,
+        (8, 6784, 4096): 2,
+        (9, 5760, 1280): 2,
+    },
 }
 # Calls of one batch at head dimension 128 without the mask on both sides of each bound of each shipped split piece,
 # as ((B, H, Sq, Skv), the q_split of the piece that holds the call, or 0 for none).  ``kv = H * Skv / 128`` is even
@@ -2141,8 +2198,8 @@ def test_the_wide_split_calls(arch, monkeypatch) -> None:
         if cake_jit.qsplit_piece(arch, B, H, Sq, Skv, 128, False) is None
     }
     assert set(changed) == moved, sorted(changed)
-    assert all(got == ((128, False, True), None) for got in changed.values()), changed
-    assert moved if arch == "sm_107a" else not moved, (arch, moved)
+    assert all(len(got[0]) == 3 and got[1] is None for got in changed.values()), changed
+    assert moved, (arch, moved)
 
 
 # The longest-first main route of the causal 1-CTA calls of head dimension 128: the (architecture, SM count) keys of
