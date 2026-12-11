@@ -1082,6 +1082,19 @@ The forward is det's. For bounds that use the atomic backward form, each thread 
 
 Other public names: `is_cake_attn_res_nondet_train_supported(device=None)`, `CakeAttnResNondetFunction`, `ARCHES`, `HIDDEN`, `MAX_VALUES`, `SUPPORTED_COMPUTE_CAPABILITIES`.
 
+### `cake_pplx.cake_attn_res_rmsnorm_det_train` and `cake_pplx.cake_attn_res_rmsnorm_nondet_train`
+
+Fused AttnRes + trailing `H = 7168` RMSNorm training modules (`cake-pplx-attn-res >= 0.2.0`, #445). Computes unrounded FP32 `h = sum_j p_j v_j` on chip and immediately applies `y = BF16(h * r_norm * norm_w)` in the same CTA, avoiding the `[T, 7168]` BF16 intermediate `h` round-trip unless `res_out` is explicitly passed. The backward takes `dy` directly and computes `dv_0 .. dv_{n-1}`, FP32 `dw`, and FP32 `dnorm_w` in a single HBM pass over `dy` and `values`, with optional in-place `dv` accumulation (`accumulate_dv=True`) into caller-owned uniform BF16 or FP32 buffers. Both modules ship fixed-order PDL-chained reductions (no alert under `torch.use_deterministic_algorithms(True)`; `det` repeats bit for bit on one device, while `nondet` makes no bit promise). Sources: [`kernels/attn_res/cake_pplx/cake_attn_res_rmsnorm_det_train.py`](../kernels/attn_res/cake_pplx/cake_attn_res_rmsnorm_det_train.py) and [`kernels/attn_res/cake_pplx/cake_attn_res_rmsnorm_nondet_train.py`](../kernels/attn_res/cake_pplx/cake_attn_res_rmsnorm_nondet_train.py).
+
+| Name (`<mode>` = `det` or `nondet`) | Signature | Returns / notes |
+|---|---|---|
+| `cake_attn_res_rmsnorm_<mode>` | `(values, w, norm_w, *, eps=1e-5, norm_eps=1e-5)` | Autograd. `norm_w` BF16 or FP32 `[7168]`. Returns BF16 `y [T, 7168]`. Saves `(values, w, norm_w, p, r, d, r_norm)` (`12*T*n + 4*T` bytes; no `h` saved). Gradients: BF16 `dv_j`, FP32 `dw`, `dnorm_w` in `norm_w.dtype`. |
+| `cake_attn_res_rmsnorm_<mode>_train_forward` | `(values, w, norm_w, *, eps=1e-5, norm_eps=1e-5, out=None, res_out=None)` | Returns `(y, p, r, d, r_norm)` (`r_norm` FP32 `[T]`). `res_out=None` keeps `h` on chip; if provided (BF16 `[T, 7168]`), also writes `BF16(h)`. `T == 0` launches nothing. |
+| `cake_attn_res_rmsnorm_<mode>_train_backward` | `(dy, values, w, norm_w, p, r, d, r_norm, *, dv=None, accumulate_dv=False, dw=None, dnorm_w=None)` | Returns `(dv, dw, dnorm_w)` (`dw` and `dnorm_w` always FP32 `[7168]`). When `accumulate_dv=True`, `dv` must be a list/tuple of `n` uniform BF16 or FP32 `[T, 7168]` tensors updated in place (`dv[j] += dv_j`). |
+| `cake_attn_res_rmsnorm_<mode>_train_workspace_bytes` | `(T, n, device=None)` | `2 * 28 KiB` per CTA for `dw_rows` + `dnorm_w_rows`; `0` for `T == 0`. |
+| `cake_attn_res_rmsnorm_<mode>_train_retained_bytes` | `(T, n)` | `12 * T * n + 4 * T` bytes (`p, r, d` FP32 `[T, n]` + `r_norm` FP32 `[T]`). |
+| `is_cake_attn_res_rmsnorm_<mode>_train_supported` | `(device=None)` | `sm_100a`, `sm_103a`, `sm_107a`. |
+
 **Options and environment.** The keyword options are `eps`, `out` and `dv`. This family has no environment variables of its own: kernel selection and launches read none. The JIT build reads the variables of the [README](../README.md#jit-build-and-cache) (`CUDA_HOME` / `CUDA_PATH`, `CXX` and the `CAKE_PPLX_*` build settings).
 
 **Cross-family.** None.

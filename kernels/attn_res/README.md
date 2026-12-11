@@ -5,6 +5,8 @@ values of width 7168 (forward, backward and an autograd entry) on `sm_100a`, `sm
 
 - `cake_pplx.cake_attn_res_det_train`
 - `cake_pplx.cake_attn_res_nondet_train`
+- `cake_pplx.cake_attn_res_rmsnorm_det_train` (fused AttnRes + trailing `H=7168` RMSNorm, deterministic)
+- `cake_pplx.cake_attn_res_rmsnorm_nondet_train` (fused AttnRes + trailing `H=7168` RMSNorm, non-deterministic)
 
 The values are separate BF16 `[T, 7168]` tensors (nothing is stacked) and the weight `w` is FP32 `[7168]`. `eps` is a
 run-time Python float or int (1e-5 by default), finite and at least 2**-84 (another type is a `TypeError`), so an
