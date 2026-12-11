@@ -385,14 +385,18 @@ OWN = {
     "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120": ("sm_100a",),
     "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_sd0__h7168": ("sm_100a",),
     "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168": ("sm_100a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf": ("sm_103a",),
     # The slot-drop copies of the grid folds (program-key ``_dl`` right after the base and its ``_os``: the folded dfn
     # slot lines dropped from the L2 after the grid fold): on the architectures of a board cell of
     # BWD_SLAB_SLOT_DROP_OVERRIDES at the size with a "discard" band (SLOT_DROP_CELLS): the warp-3 dX-store fold's
     # (each band inside a "w3" band of 0 ns), its per-box X-stage fold's (inside a "box" band), dynr's above the "w3"
-    # bands at 7168 on sm_103a, and the slab-fastest fold's at 4096 and 5120 on sm_100a (bwd_finish alone).
+    # bands at 7168 on sm_103a, dynr's at 4096 and 5120 on sm_103a, and the slab-fastest fold's at 4096 and 5120 on
+    # sm_100a (bwd_finish alone).
     "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_sd0__h7168": ("sm_103a",),
     "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168": ("sm_103a",),
     "cake_mhc_train_bwd_slab_fold__dynr_dl__h7168": ("sm_103a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_dl": ("sm_103a",),
+    "cake_mhc_train_bwd_slab_fold__dynr_dl__h5120": ("sm_103a",),
     "cake_mhc_train_bwd_slab_fold__dynr_os_dl": ("sm_100a",),
     "cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120": ("sm_100a",),
     # The two-size record of dynr (program key ``lpt``): on the architectures of a board cell of BWD_SLAB_LPT_OVERRIDES
@@ -613,6 +617,7 @@ SLOT_L2_CELLS = {
     ("sm_100a", 148, 7168): (
         (255, "evict_last"), (576, "normal"), (960, "evict_last"), (1024, "normal"), (None, "evict_last"),
     ),
+    ("sm_103a", 152, 4096): ((1023, "evict_last"), (1152, "normal"), (None, "evict_last")),
     ("sm_103a", 152, 5120): ((448, "evict_last"), (576, "normal"), (None, "evict_last")),
     ("sm_103a", 152, 7168): ((256, "evict_last"), (512, "normal"), (None, "evict_last")),
 }  # fmt: skip
@@ -620,6 +625,7 @@ SLOT_L2_SPANS = {
     ("sm_100a", 148, 4096): ((256, 511), (1025, 1664)),
     ("sm_100a", 148, 5120): ((449, 576),),
     ("sm_100a", 148, 7168): ((256, 576), (961, 1024)),
+    ("sm_103a", 152, 4096): ((1024, 1152),),
     ("sm_103a", 152, 5120): ((449, 576),),
     ("sm_103a", 152, 7168): ((257, 512),),
 }
@@ -633,11 +639,18 @@ SLOT_L2_SPANS = {
 SLOT_DROP_CELLS = {
     ("sm_100a", 148, 4096): ((3712, "none"), (5184, "discard"), (5248, "none"), (16384, "discard"), (None, "none")),
     ("sm_100a", 148, 5120): ((383, "none"), (448, "discard"), (576, "none"), (16384, "discard"), (None, "none")),
+    ("sm_103a", 152, 4096): (
+        (1152, "none"), (1344, "discard"), (1536, "none"), (1792, "discard"), (1920, "none"), (8192, "discard"),
+        (None, "none"),
+    ),
+    ("sm_103a", 152, 5120): ((1023, "none"), (10240, "discard"), (None, "none")),
     ("sm_103a", 152, 7168): ((512, "none"), (6144, "discard"), (None, "none")),
 }  # fmt: skip
 SLOT_DROP_SPANS = {
     ("sm_100a", 148, 4096): ((3713, 5184), (5249, 16384)),
     ("sm_100a", 148, 5120): ((384, 448), (577, 16384)),
+    ("sm_103a", 152, 4096): ((1153, 1344), (1537, 1792), (1921, 8192)),
+    ("sm_103a", 152, 5120): ((1024, 10240),),
     ("sm_103a", 152, 7168): ((513, 6144),),
 }
 # The route kinds of the boards whose slot cells (SLOT_L2_CELLS, SLOT_DROP_CELLS) apply on some kinds alone
@@ -661,11 +674,14 @@ SLOT_L2_EDGES = {
     ("sm_100a", 148, 4096): (255, 256, 511, 512, 1024, 1025, 1664, 1665),
     ("sm_100a", 148, 5120): (448, 449, 576, 577),
     ("sm_100a", 148, 7168): (255, 256, 576, 577, 960, 961, 1024, 1025),
+    ("sm_103a", 152, 4096): (1023, 1024, 1152, 1153),
     **RESET_EDGES,
 }
 SLOT_DROP_EDGES = {
     ("sm_100a", 148, 4096): (3712, 3713, 5184, 5185, 5248, 5249, 16384, 16385),
     ("sm_100a", 148, 5120): (383, 384, 448, 449, 576, 577, 16384, 16385),
+    ("sm_103a", 152, 4096): (1152, 1153, 1344, 1345, 1536, 1537, 1792, 1793, 1920, 1921, 8192, 8193),
+    ("sm_103a", 152, 5120): (1023, 1024, 10240, 10241),
     ("sm_103a", 152, 7168): (512, 513, 6144, 6145),
 }
 # The token-count spans (first, last, both included) where the fn split of a backward call is the "_srs" copy of its
@@ -2231,7 +2247,7 @@ def test_own_records_keep_the_deterministic_launch() -> None:
         or (n.startswith(SLAB) and "_en_late_cf" in n)
         or n.removesuffix(_suffix(5120)).endswith("_dl")
     ]
-    assert copies == len(own_copies) == 17, copies
+    assert copies == len(own_copies) == 20, copies
     for arch in det.ARCHES:
         for hidden in _arch_sizes(arch):
             what = (arch, hidden)
@@ -6946,7 +6962,9 @@ def test_dx_store_cell_points_of_record(deterministic_algorithms: bool) -> None:
         assert ("_srs" in splits[0]) == ("_srs" in want), (T, splits)
         for arch, sm, hidden in DX_STORE_OTHERS:
             got = nd.bwd_slab_atomic_program(T, sm, arch, hidden, **flag)
-            assert "_dxw" not in got and "_dl" not in got, (arch, sm, hidden, T, got)
+            assert "_dxw" not in got, (arch, sm, hidden, T, got)
+            drop = _slot_drop_want((arch, sm, hidden), T) == "discard"
+            assert ("_dl" in got) == drop, (arch, sm, hidden, T, got)
             split = _reset_want((arch, sm, hidden), T) == "split"
             assert ("_srs" in got) == split, (arch, sm, hidden, T, got)
             others[arch, sm, hidden, T] = got
