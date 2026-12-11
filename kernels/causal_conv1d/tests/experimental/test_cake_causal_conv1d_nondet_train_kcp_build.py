@@ -846,9 +846,19 @@ L1O_KEYS = {
         }
     ),
 }
-# The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``, from 0.2.27; the single forms and the world size 4 key
-# of 512: 24576 from 0.2.29), written out as in the backend README.
+# The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``, from 0.2.27; the VR200 512: 24576 single forms and
+# world size 4 key from 0.2.29; the B200, GB200 and GB300 264: 32768 keys with the f32x2 fallback from 0.2.30),
+# written out as in the backend README.
 L1O_FORM_KEYS = {
+    ("sm_100a", 148): {
+        (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+    },
+    ("sm_100a", 152): {
+        (2, 264, 32768): frozenset({("single", "contiguous")}),
+    },
+    ("sm_103a", 152): {
+        (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+    },
     ("sm_107a", 212): {
         (2, 256, 32768): frozenset({("multi", "contiguous")}),
         (2, 512, 24576): frozenset({("multi", "contiguous"), ("single", "contiguous"), ("single", "zigzag")}),
@@ -943,7 +953,9 @@ def test_l1o_route_forms_table() -> None:
             for f in listed:
                 assert route(None, sms, W, S, C, form=f) is None, label
                 assert route(arch, sms, None, S, C, form=f) is None, label
-                assert route(arch, sms + 4, W, S, C, form=f) is None, label
+                for other in (sms - 1, sms + 1, sms + 4, 132, 160, 188, 216):
+                    if (arch, other) not in forms_table:
+                        assert route(arch, other, W, S, C, form=f) is None, (label, other)
                 assert route(arch, sms, W + 1, S, C, form=f) is None, label
                 assert route(arch, sms, W, S + 8, C, form=f) is None, label
                 assert route(arch, sms, W, S, C + 1, form=f) is None, label
@@ -1133,7 +1145,7 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 assert seen["arch"] == arch and seen["world_size"] == W, (label, f)
                 assert seen["args"][:3] == (S, C, sms), (label, f)
             n_form_keys += 1
-    assert n_form_keys == 4
+    assert n_form_keys == 7
     # every other call keeps the overlapped pair, with the architecture in its work plan
     for arch, sms, W, S in (("sm_100a", 148, 2, 4096), ("sm_103a", 152, 4, 4096), ("sm_107a", 212, 4, 16384)):
         device.update(arch=arch, sms=sms)

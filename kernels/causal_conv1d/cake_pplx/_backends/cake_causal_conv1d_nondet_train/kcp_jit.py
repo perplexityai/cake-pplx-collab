@@ -201,15 +201,14 @@ MODULES: dict[str, dict[str, Any]] = {
         "role": "kcp_fwd",
         "workspace_rule": None,
     },
-    # Route ``kcp_bwd``: the KCP backward body of the det program
-    # ``cake_causal_conv1d_det_train_5288d132a5cc927ae729_kcp`` (the same build keywords and channel rule) whose
-    # cross-CTA dweight reduction is the accumulator form: an ORDINARY launch (no cooperative attribute, no grid
-    # barrier) of ``ctas_per_sm x SM count`` CTAs, each adding its FP32 CTA row into ``acc`` (FP32 ``[C x 4]``,
-    # ``red.global.add`` v4) and taking a ticket on its channel tile's ``work`` counter (uint32
-    # ``[n_ch_tiles]``); the tile's last CTA stores the rank-local FP32 ``dw`` and zeroes its accumulators and
-    # counter, so ``acc`` / ``work`` are zero before and after every launch.  ``dx`` (with the folded
-    # ``dpre_tail`` rows) is bitwise the det program's.
-    "cake_causal_conv1d_train_d994e1963ad7724c9c64_kcp": {
+    # Route ``kcp_bwd``: the f32x2 packed channel-pair build (``pair=True``) of the unordered-dweight KCP backward
+    # fallback on sm_100a and sm_103a (token arithmetic on packed f32x2 pairs of adjacent channels, same bits as the
+    # scalar build): an ORDINARY launch (no cooperative attribute, no grid barrier) of ``ctas_per_sm x SM count``
+    # CTAs, each adding its FP32 CTA row into ``acc`` (FP32 ``[C x 4]``, ``red.global.add`` v4) and taking a ticket on
+    # its channel tile's ``work`` counter (uint32 ``[n_ch_tiles]``); the tile's last CTA stores the rank-local FP32
+    # ``dw`` and zeroes its accumulators and counter, so ``acc`` / ``work`` are zero before and after every launch.
+    # ``dx`` (with the folded ``dpre_tail`` rows) is bitwise the det program's.
+    "cake_causal_conv1d_train_b86e08cbbdf39fcc9cb9_kcp": {
         "arches": [
             "sm_100a",
             "sm_103a",
@@ -254,8 +253,8 @@ MODULES: dict[str, dict[str, Any]] = {
             },
             "kind": "occupancy",
         },
-        "kernel": "cake_causal_conv1d_train_d994e1963ad7724c9c64_kcp",
-        "kernel_symbol": "kernel_cake_causal_conv1d_train_d994e1963ad7724c9c64_kcp",
+        "kernel": "cake_causal_conv1d_train_b86e08cbbdf39fcc9cb9_kcp",
+        "kernel_symbol": "kernel_cake_causal_conv1d_train_b86e08cbbdf39fcc9cb9_kcp",
         "launch": {
             "block": (128, 1, 1),
             "cluster": (1, 1, 1),
@@ -263,7 +262,7 @@ MODULES: dict[str, dict[str, Any]] = {
             "dynamic_smem_bytes": 50176,
             "use_pdl": False,
         },
-        "library": "cake_causal_conv1d_train_d994e1963ad7724c9c64_kcp",
+        "library": "cake_causal_conv1d_train_b86e08cbbdf39fcc9cb9_kcp",
         "logical": {
             "C": "C",
             "S": "S",
@@ -872,7 +871,7 @@ MODULES: dict[str, dict[str, Any]] = {
 ROUTES: dict[str, dict[str, list[str]]] = {
     "sm_100a": {
         "kcp_bwd": [
-            "cake_causal_conv1d_train_d994e1963ad7724c9c64_kcp",
+            "cake_causal_conv1d_train_b86e08cbbdf39fcc9cb9_kcp",
             "cake_causal_conv1d_train_584216799fed8caece3a_kcp",
         ],
         "kcp_bwd_dyn": [
@@ -896,7 +895,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
     },
     "sm_103a": {
         "kcp_bwd": [
-            "cake_causal_conv1d_train_d994e1963ad7724c9c64_kcp",
+            "cake_causal_conv1d_train_b86e08cbbdf39fcc9cb9_kcp",
             "cake_causal_conv1d_train_584216799fed8caece3a_kcp",
         ],
         "kcp_bwd_dyn": [
@@ -1124,6 +1123,15 @@ L1O_RESERVE_SMS = {"sm_100a": 3, "sm_103a": 10, "sm_107a": 0}
 # runs on different nodes, in every call it reaches (eager and graph replay, single calls and multi calls of one
 # tensor).
 L1O_ROUTE_FORMS: dict[tuple[str, int], dict[tuple[int, int, int], frozenset[tuple[str, str]]]] = {
+    ("sm_100a", 148): {
+        (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+    },
+    ("sm_100a", 152): {
+        (2, 264, 32768): frozenset({("single", "contiguous")}),
+    },
+    ("sm_103a", 152): {
+        (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+    },
     ("sm_107a", 212): {
         (2, 256, 32768): frozenset({("multi", "contiguous")}),
         (2, 512, 24576): frozenset({("multi", "contiguous"), ("single", "contiguous"), ("single", "zigzag")}),

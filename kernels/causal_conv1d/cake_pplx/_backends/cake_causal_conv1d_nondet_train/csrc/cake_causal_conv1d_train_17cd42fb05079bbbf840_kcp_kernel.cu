@@ -90,11 +90,11 @@ kernel_cake_causal_conv1d_train_17cd42fb05079bbbf840_kcp(__nv_bfloat16* __restri
     long long C64 = (long long)C;
     int n_cb = (C + 1023) / 1024;
     int n_items = num_docs * n_cb;
-    float wr[32];
-    float w4[4];
-    float win[32];
-    float dyf[8];
-    float dp[8];
+    alignas(8) float wr[32];
+    alignas(8) float w4[4];
+    alignas(8) float win[32];
+    alignas(8) float dyf[8];
+    alignas(8) float dp[8];
     #pragma unroll 1
     for (int item = bid; item < n_items; item += num_bids) {
         int f = item / n_cb;

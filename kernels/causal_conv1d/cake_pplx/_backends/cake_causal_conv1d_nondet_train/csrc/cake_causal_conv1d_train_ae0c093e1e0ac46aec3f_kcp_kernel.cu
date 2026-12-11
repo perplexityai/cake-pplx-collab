@@ -90,13 +90,13 @@ kernel_cake_causal_conv1d_train_ae0c093e1e0ac46aec3f_kcp(__nv_bfloat16* __restri
     long long C64 = (long long)C;
     int n_cb = (C + 1023) / 1024;
     int n_items = num_docs * n_cb;
-    float wr[32];
-    float w4[4];
-    float win[32];
-    float dyf[8];
-    float dp[24];
-    float tailf[8];
-    float acc[8];
+    alignas(8) float wr[32];
+    alignas(8) float w4[4];
+    alignas(8) float win[32];
+    alignas(8) float dyf[8];
+    alignas(8) float dp[24];
+    alignas(8) float tailf[8];
+    alignas(8) float acc[8];
     #pragma unroll 1
     for (int item = bid; item < n_items; item += num_bids) {
         int f = item / n_cb;
@@ -508,7 +508,7 @@ kernel_cake_causal_conv1d_train_ae0c093e1e0ac46aec3f_kcp(__nv_bfloat16* __restri
                         acc[j_7] = _fma_32;
                     }
                 }
-                unsigned int packed_0[4];
+                alignas(8) unsigned int packed_0[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));
@@ -639,7 +639,7 @@ kernel_cake_causal_conv1d_train_ae0c093e1e0ac46aec3f_kcp(__nv_bfloat16* __restri
                         acc[j_10] = _fma_39;
                     }
                 }
-                unsigned int packed_1[4];
+                alignas(8) unsigned int packed_1[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));
@@ -761,7 +761,7 @@ kernel_cake_causal_conv1d_train_ae0c093e1e0ac46aec3f_kcp(__nv_bfloat16* __restri
                         acc[j_13] = _fma_45;
                     }
                 }
-                unsigned int packed_2[4];
+                alignas(8) unsigned int packed_2[4];
                 #pragma unroll
                 for (int _lp = 0; _lp < 1; _lp++) {
                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));

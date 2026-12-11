@@ -108,6 +108,12 @@ void Run(TensorView a_x, TensorView a_w, TensorView a_cu, TensorView a_dy, Tenso
   check_same_device(a_dpre_tail, a_x, "dpre_tail", "x");
   check_contiguous(a_tail_row_off, "tail_row_off");
   check_same_device(a_tail_row_off, a_x, "tail_row_off", "x");
+  TVM_FFI_CHECK((a_n_ch_tiles >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (n_ch_tiles >= 1)";
+  TVM_FFI_CHECK((a_ct_vec >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (ct_vec >= 1)";
+  TVM_FFI_CHECK((a_n_sub >= 1LL), ValueError)
+      << KERNEL_NAME << ": requires (n_sub >= 1)";
   TVM_FFI_CHECK(grid_x > 0 && grid_y > 0 && grid_z > 0, ValueError)
       << KERNEL_NAME << ": the grid (" << grid_x << ", " << grid_y << ", " << grid_z << ") must be positive";
   TVM_FFI_CHECK(grid_x <= 2147483647 && grid_y <= 65535 && grid_z <= 65535, ValueError)

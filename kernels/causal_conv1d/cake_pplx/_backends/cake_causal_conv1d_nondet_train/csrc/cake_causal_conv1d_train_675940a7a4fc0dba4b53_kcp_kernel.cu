@@ -234,9 +234,9 @@ kernel_cake_causal_conv1d_train_675940a7a4fc0dba4b53_kcp(__nv_bfloat16* __restri
             }
         }
     }
-    float wr[32];
-    float w4[4];
-    float win[32];
+    alignas(8) float wr[32];
+    alignas(8) float w4[4];
+    alignas(8) float win[32];
     #pragma unroll
     for (int i_1 = 0; i_1 < 32; i_1++) {
         win[i_1] = 0.0f;
@@ -379,8 +379,8 @@ kernel_cake_causal_conv1d_train_675940a7a4fc0dba4b53_kcp(__nv_bfloat16* __restri
             }
         }
     }
-    unsigned int pk[4];
-    float out[8];
+    alignas(8) unsigned int pk[4];
+    alignas(8) float out[8];
     #pragma unroll 1
     for (int k = 0; k < n_stages; k++) {
         int slot = k % 2;
@@ -490,25 +490,25 @@ kernel_cake_causal_conv1d_train_675940a7a4fc0dba4b53_kcp(__nv_bfloat16* __restri
                         }
                     }
                     #pragma unroll
-                    for (int j_2 = 0; j_2 < 8; j_2++) {
+                    for (int j_0 = 0; j_0 < 8; j_0++) {
                         #pragma unroll
                         for (int kk_1 = 0; kk_1 < 4; kk_1++) {
-                            w4[kk_1] = wr[j_2 * 4 + kk_1];
+                            w4[kk_1] = wr[j_0 * 4 + kk_1];
                         }
                         float _fma_20;
-                        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_20) : "f"(w4[1]), "f"(win[(u % 4 + 2) % 4 * 8 + j_2]), "f"(mul_f32_rn_noftz(w4[0], win[(u % 4 + 1) % 4 * 8 + j_2])));
+                        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_20) : "f"(w4[1]), "f"(win[(u % 4 + 2) % 4 * 8 + j_0]), "f"(mul_f32_rn_noftz(w4[0], win[(u % 4 + 1) % 4 * 8 + j_0])));
                         float _fma_19;
-                        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_19) : "f"(w4[2]), "f"(win[(u % 4 + 3) % 4 * 8 + j_2]), "f"(_fma_20));
+                        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_19) : "f"(w4[2]), "f"(win[(u % 4 + 3) % 4 * 8 + j_0]), "f"(_fma_20));
                         float _fma_0;
-                        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_0) : "f"(w4[3]), "f"(win[u % 4 * 8 + j_2]), "f"(_fma_19));
+                        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(_fma_0) : "f"(w4[3]), "f"(win[u % 4 * 8 + j_0]), "f"(_fma_19));
                         float e = -_fma_0 * 1.442695f;
                         float _exp2_21 = approx_exp2(e);
                         float den = 1.0f + _exp2_21;
                         float _rcp_22 = approx_rcp(den);
-                        out[j_2] = _fma_0 * _rcp_22;
+                        out[j_0] = _fma_0 * _rcp_22;
                     }
                     long long row = (long long)tcur * C64 + c64;
-                    unsigned int _packed_0[4];
+                    alignas(8) unsigned int _packed_0[4];
                     #pragma unroll
                     for (int _lp = 0; _lp < 1; _lp++) {
                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(out[_lp*2 + 0], out[_lp*2+1 + 0]));

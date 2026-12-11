@@ -213,7 +213,7 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
     int streams = g_ct * n_sub;
     int L = (S + streams - 1) / streams;
     int t0 = (rank * n_sub + sub) * L;
-    float acc[32];
+    alignas(8) float acc[32];
     #pragma unroll
     for (int i = 0; i < 32; i++) {
         acc[i] = 0.0f;
@@ -268,11 +268,11 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                     fill += 1;
                     if (fill == (s * 2 + 2)) { fill = s * 2; }
                 }
-                float wr[32];
-                float w4[4];
-                float win[32];
-                float pend[32];
-                float tailf[8];
+                alignas(8) float wr[32];
+                alignas(8) float w4[4];
+                alignas(8) float win[32];
+                alignas(8) float pend[32];
+                alignas(8) float tailf[8];
                 #pragma unroll
                 for (int i_1 = 0; i_1 < 32; i_1++) {
                     win[i_1] = 0.0f;
@@ -418,10 +418,10 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                         }
                     }
                 }
-                unsigned int pkx[4];
-                unsigned int pkd[4];
-                float dyf[8];
-                float dp[8];
+                alignas(8) unsigned int pkx[4];
+                alignas(8) unsigned int pkd[4];
+                alignas(8) float dyf[8];
+                alignas(8) float dp[8];
                 int sbars_cursor = s * 2;
                 unsigned int _phase_stage_full_1 = 0;
                 #pragma unroll 1
@@ -514,7 +514,7 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                                     pend[u % 4 * 8 + j_1] = w4[3] * dp[j_1];
                                 }
                                 long long row3 = (long long)(tb + (u - 3)) * C64 + c64;
-                                unsigned int packed[4];
+                                alignas(8) unsigned int packed[4];
                                 #pragma unroll
                                 for (int _lp = 0; _lp < 1; _lp++) {
                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend + (u % 4 + 1) % 4 * 8)[_lp*2 + 0], (pend + (u % 4 + 1) % 4 * 8)[_lp*2+1 + 0]));
@@ -695,7 +695,7 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                                                 int tm = tcur - m;
                                                 if (tm >= t0 && tm < t_end && tm >= doc_start) {
                                                     long long rowm = (long long)tm * C64 + c64;
-                                                    unsigned int packed_m[4];
+                                                    alignas(8) unsigned int packed_m[4];
                                                     #pragma unroll
                                                     for (int _lp = 0; _lp < 1; _lp++) {
                                                         __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend + (u_1 % 4 + 4 - m) % 4 * 8)[_lp*2 + 0], (pend + (u_1 % 4 + 4 - m) % 4 * 8)[_lp*2+1 + 0]));
@@ -843,7 +843,7 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                                             int t3 = tcur - 3;
                                             if (t3 >= t0 && t3 >= doc_start) {
                                                 long long row3_1 = (long long)t3 * C64 + c64;
-                                                unsigned int packed_3[4];
+                                                alignas(8) unsigned int packed_3[4];
                                                 #pragma unroll
                                                 for (int _lp = 0; _lp < 1; _lp++) {
                                                     __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend + (u_1 % 4 + 1) % 4 * 8)[_lp*2 + 0], (pend + (u_1 % 4 + 1) % 4 * 8)[_lp*2+1 + 0]));
@@ -976,11 +976,11 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
             fill_1 += 1;
             if (fill_1 == (warp_1 * 2 + 2)) { fill_1 = warp_1 * 2; }
         }
-        float wr_1[32];
-        float w4_1[4];
-        float win_1[32];
-        float pend_1[32];
-        float tailf_1[8];
+        alignas(8) float wr_1[32];
+        alignas(8) float w4_1[4];
+        alignas(8) float win_1[32];
+        alignas(8) float pend_1[32];
+        alignas(8) float tailf_1[8];
         #pragma unroll
         for (int i_3 = 0; i_3 < 32; i_3++) {
             win_1[i_3] = 0.0f;
@@ -1126,10 +1126,10 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                 }
             }
         }
-        unsigned int pkx_1[4];
-        unsigned int pkd_1[4];
-        float dyf_1[8];
-        float dp_1[8];
+        alignas(8) unsigned int pkx_1[4];
+        alignas(8) unsigned int pkd_1[4];
+        alignas(8) float dyf_1[8];
+        alignas(8) float dp_1[8];
         int sbars_cursor_1 = warp_1 * 2;
         #pragma unroll 1
         for (int k_1 = 0; k_1 < n_stages_1; k_1++) {
@@ -1220,7 +1220,7 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                             pend_1[u_2 % 4 * 8 + j_9] = w4_1[3] * dp_1[j_9];
                         }
                         long long row3_2 = (long long)(tb_1 + (u_2 - 3)) * C64 + c64_1;
-                        unsigned int packed_1[4];
+                        alignas(8) unsigned int packed_1[4];
                         #pragma unroll
                         for (int _lp = 0; _lp < 1; _lp++) {
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend_1 + (u_2 % 4 + 1) % 4 * 8)[_lp*2 + 0], (pend_1 + (u_2 % 4 + 1) % 4 * 8)[_lp*2+1 + 0]));
@@ -1401,7 +1401,7 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                                         int tm_1 = tcur_1 - m_2;
                                         if (tm_1 >= t0 && tm_1 < t_end_1 && tm_1 >= doc_start_1) {
                                             long long rowm_1 = (long long)tm_1 * C64 + c64_1;
-                                            unsigned int packed_m_1[4];
+                                            alignas(8) unsigned int packed_m_1[4];
                                             #pragma unroll
                                             for (int _lp = 0; _lp < 1; _lp++) {
                                                 __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend_1 + (u_3 % 4 + 4 - m_2) % 4 * 8)[_lp*2 + 0], (pend_1 + (u_3 % 4 + 4 - m_2) % 4 * 8)[_lp*2+1 + 0]));
@@ -1549,7 +1549,7 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
                                     int t3_1 = tcur_1 - 3;
                                     if (t3_1 >= t0 && t3_1 >= doc_start_1) {
                                         long long row3_3 = (long long)t3_1 * C64 + c64_1;
-                                        unsigned int packed_3_1[4];
+                                        alignas(8) unsigned int packed_3_1[4];
                                         #pragma unroll
                                         for (int _lp = 0; _lp < 1; _lp++) {
                                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2((pend_1 + (u_3 % 4 + 1) % 4 * 8)[_lp*2 + 0], (pend_1 + (u_3 % 4 + 1) % 4 * 8)[_lp*2+1 + 0]));
@@ -1618,17 +1618,17 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
         }
     }
     #pragma unroll
-    for (int i_5 = 0; i_5 < 32; i_5++) {
-        red[tid * 32 + i_5] = acc[i_5];
+    for (int i_0 = 0; i_0 < 32; i_0++) {
+        red[tid * 32 + i_0] = acc[i_0];
     }
     __syncthreads();
 #if __CUDA_ARCH__ == 1070
     int c0_0 = (ct * ct_vec + v) * 8;
     if (sub == 0 && c0_0 < C) {
-        float tot[32];
+        alignas(8) float tot[32];
         #pragma unroll
-        for (int i_6 = 0; i_6 < 32; i_6++) {
-            tot[i_6] = red[v * 32 + i_6];
+        for (int i_5 = 0; i_5 < 32; i_5++) {
+            tot[i_5] = red[v * 32 + i_5];
         }
         #pragma unroll 1
         for (int s_2 = 1; s_2 < n_sub; s_2++) {
@@ -1638,12 +1638,12 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
     for (int k8 = 0; k8 < 8; k8++) {
         int q = tid + k8 * 128;
         if (q < ct_vec * 8 && cb0 + q < C) {
-            float t4[4];
+            alignas(8) float t4[4];
 #endif
             #pragma unroll
 #if __CUDA_ARCH__ == 1070
-            for (int i_7 = 0; i_7 < 32; i_7++) {
-                tot[i_7] = tot[i_7] + red[(s_2 * ct_vec + v) * 32 + i_7];
+            for (int i_6 = 0; i_6 < 32; i_6++) {
+                tot[i_6] = tot[i_6] + red[(s_2 * ct_vec + v) * 32 + i_6];
 #else
             for (int k_2 = 0; k_2 < 4; k_2++) {
                 t4[k_2] = red[q * 4 + k_2];
@@ -1681,8 +1681,8 @@ kernel_cake_causal_conv1d_train_584216799fed8caece3a_kcp(__nv_bfloat16* __restri
     float last = red[0];
     if (last != 0.0f) {
         int ch0 = ct * ct_vec * 8;
-        float a4[4];
-        float z4[4];
+        alignas(8) float a4[4];
+        alignas(8) float z4[4];
         #pragma unroll
         for (int e_4 = 0; e_4 < 4; e_4++) {
             z4[e_4] = 0.0f;
