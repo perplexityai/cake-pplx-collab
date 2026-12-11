@@ -2270,10 +2270,11 @@ Other public names:
 
 ### `cake_pplx.cake_situ_glu_mlp_det_train`
 
-Deterministic fused dense GEMM + SiTU-GLU training steps. Round 1 ships `cake_situ_glu_mlp_det_train_down_dgrad`, computing `dh = BF16(grad_y @ w_down)` and the SiTU-GLU backward `(d_gate, d_up)` (plus optional `h` and `dh_out`) in one persistent 2-CTA launch (whole tiles only, ascending K order in one FP32 accumulator, no split-K/stream-K/atomics, no workspace). `sm_100a` and `sm_103a` load `gate`/`up` through registers (`dynamic_smem_bytes = 230528`); `sm_107a` stages `gate`/`up` through TMA into oversized shared memory (`dynamic_smem_bytes = 296960`). Source: [`kernels/situ_glu/cake_pplx/cake_situ_glu_mlp_det_train.py`](../kernels/situ_glu/cake_pplx/cake_situ_glu_mlp_det_train.py).
+Deterministic fused dense GEMM + SiTU-GLU training steps (whole tiles only, ascending K order in one FP32 accumulator, no split-K/stream-K/atomics, no workspace). Provides `cake_situ_glu_mlp_det_train_gate_up_forward` (`gate = BF16(x @ w_gate.T)`, `up = BF16(x @ w_up.T)` and SiTU-GLU forward `h`, plus optional merged `gate_up`, in one persistent 2-CTA launch shared across `sm_100a`/`sm_103a`/`sm_107a` with `dynamic_smem_bytes = 230528`) and `cake_situ_glu_mlp_det_train_down_dgrad` (`dh = BF16(grad_y @ w_down)` and SiTU-GLU backward `(d_gate, d_up)`, plus optional `h` and `dh_out`, in one persistent 2-CTA launch; `sm_100a`/`sm_103a` load `gate`/`up` through registers at `dynamic_smem_bytes = 230528`, `sm_107a` stages through TMA at `dynamic_smem_bytes = 296960`). Source: [`kernels/situ_glu/cake_pplx/cake_situ_glu_mlp_det_train.py`](../kernels/situ_glu/cake_pplx/cake_situ_glu_mlp_det_train.py).
 
 | Name | Signature | Inputs | Returns / notes |
 |---|---|---|---|
+| `cake_situ_glu_mlp_det_train_gate_up_forward` | `(x, w_gate_up_or_gate, w_up=None, *, beta=4.0, lb=25.0, out=None, store_gate_up=False, gate_up_out=None, enable_pdl=None)` | `x` BF16 `[T, K]` (`K` multiple of 8, `<= 8192`); merged `w_gate_up` `[2I, K]` (`[w_gate; w_up]`) or separate `w_gate`/`w_up` `[I, K]` (`I` multiple of 256, conforming row-major layout, never copied); optional non-overlapping output buffers `out`, `gate_up_out`; run-time `enable_pdl` | Returns `(h, gate_up)` where `gate_up` is `None` unless `store_gate_up=True` or `gate_up_out` is given. `h` matches `cake_situ_glu_det_train_forward(gate_up)` bit for bit and `store_gate_up` changes no bit of `h`. Not autograd. `T == 0` returns empty tensors without a launch. |
 | `cake_situ_glu_mlp_det_train_down_dgrad` | `(grad_y, w_down, gate_up_or_gate, up=None, *, beta=4.0, lb=25.0, store_h=False, out=None, grad_gate_up_or_gate=None, grad_up=None, dh_out=None, enable_pdl=None)` | `grad_y` BF16 `[T, H]` (`H` multiple of 8, `<= 8192`); `w_down` BF16 `[H, I]` (`I` multiple of 256, conforming row-major layout, never copied); `gate_up` `[T, 2I]` or `gate`/`up` `[T, I]`; optional non-overlapping output buffers `out`, `grad_gate_up_or_gate`, `grad_up`, `dh_out`; run-time `enable_pdl` | Returns `(h, d_gate_up_or_gate, d_up)` where `h` is `None` unless `store_h=True` or `out` is given, and `d_up` is `None` for merged inputs. `d_gate`/`d_up` match `cake_situ_glu_det_train_backward(dh_out, ...)` bit for bit and `h` matches `cake_situ_glu_det_train_forward(...)` bit for bit. Not autograd. `T == 0` returns empty tensors without a launch. |
 
 Other public names:
@@ -2283,9 +2284,31 @@ Other public names:
 
 **Options and environment.** `beta`, `lb` and the optional output buffers are the only keywords. The facade reads no environment variable.
 
-**Cross-family.** None. The merged `[R, 2I]` form takes the output of a gate/up projection as is, and `h` is the down projection's input.
+**Cross-family.** `cake_situ_glu_mlp_det_train_gate_up_forward` produces `h` directly for `cake_dense_gemm_det_train_projection_forward` (`down_proj`) and optional merged `gate_up [T, 2I]` for `cake_situ_glu_mlp_det_train_down_dgrad`, which returns `(h, d_gate_up, None)` for `cake_dense_gemm_det_train_projection_wgrad` (`dW_down`, `dW_gate_up`) and `cake_dense_gemm_det_train_projection_dgrad` (`dx`).
 
-**Example.**
+**Example (activation standalone and fused MLP training step).**
+
+```python
+import torch
+from cake_pplx.cake_situ_glu_det_train import cake_situ_glu_det
+from cake_pplx.cake_situ_glu_mlp_det_train import (
+    cake_situ_glu_mlp_det_train_down_dgrad,
+    cake_situ_glu_mlp_det_train_gate_up_forward,
+)
+
+T, K, H, I = 16380, 7168, 7168, 6144
+x = torch.randn(T, K, device="cuda", dtype=torch.bfloat16)
+w_gate_up = torch.randn(2 * I, K, device="cuda", dtype=torch.bfloat16)
+w_down = torch.randn(H, I, device="cuda", dtype=torch.bfloat16)
+grad_y = torch.randn(T, H, device="cuda", dtype=torch.bfloat16)
+
+# Fused gate/up projection + SiTU-GLU forward (one launch; also accepts separate w_gate, w_up):
+h, gate_up = cake_situ_glu_mlp_det_train_gate_up_forward(x, w_gate_up, store_gate_up=True)
+# Fused down-projection dgrad + checkpointed SiTU-GLU backward (one launch):
+h_recomp, d_gate_up, _ = cake_situ_glu_mlp_det_train_down_dgrad(grad_y, w_down, gate_up, store_h=True)
+```
+
+Standalone activation example:
 
 ```python
 import torch

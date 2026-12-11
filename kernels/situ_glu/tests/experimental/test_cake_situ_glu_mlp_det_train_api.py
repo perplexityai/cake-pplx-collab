@@ -31,11 +31,13 @@ import cake_pplx._backends.cake_situ_glu_mlp_det_train as backend
 import cake_pplx.cake_situ_glu_mlp_det_train as facade
 from cake_pplx.cake_situ_glu_mlp_det_train import (
     cake_situ_glu_mlp_det_train_down_dgrad,
+    cake_situ_glu_mlp_det_train_gate_up_forward,
     is_cake_situ_glu_mlp_det_train_supported,
 )
 
 ENTRY_NAMES = (
     "cake_situ_glu_mlp_det_train_down_dgrad",
+    "cake_situ_glu_mlp_det_train_gate_up_forward",
     "is_cake_situ_glu_mlp_det_train_supported",
 )
 NAMESPACES = {"facade": facade, "backend": backend}
@@ -72,6 +74,8 @@ def test_deterministic_kw_raises_type_error(mode) -> None:
     with pytest.raises(TypeError):
         cake_situ_glu_mlp_det_train_down_dgrad(x, x, x, deterministic=mode)
     with pytest.raises(TypeError):
+        cake_situ_glu_mlp_det_train_gate_up_forward(x, x, deterministic=mode)
+    with pytest.raises(TypeError):
         is_cake_situ_glu_mlp_det_train_supported(torch.device("cpu"), deterministic=mode)
 
 
@@ -90,13 +94,18 @@ def test_cpu_tensors_raise_runtime_error_including_t0() -> None:
         gy = torch.zeros(T, 64, dtype=torch.bfloat16)
         wd = torch.zeros(64, 256, dtype=torch.bfloat16)
         gu = torch.zeros(T, 512, dtype=torch.bfloat16)
+        wgu = torch.zeros(512, 64, dtype=torch.bfloat16)
         with pytest.raises(RuntimeError):
             cake_situ_glu_mlp_det_train_down_dgrad(gy, wd, gu)
+        with pytest.raises(RuntimeError):
+            cake_situ_glu_mlp_det_train_gate_up_forward(gy, wgu)
 
 
 @requires_device
 def test_facade_and_backend_agree_and_deterministic_algorithms_clean() -> None:
     g = torch.Generator(device="cuda").manual_seed(7)
+    x = torch.randn(32, 128, device="cuda", generator=g, dtype=torch.bfloat16)
+    wgu = torch.randn(512, 128, device="cuda", generator=g, dtype=torch.bfloat16)
     gy = torch.randn(32, 128, device="cuda", generator=g, dtype=torch.bfloat16)
     wd = torch.randn(128, 256, device="cuda", generator=g, dtype=torch.bfloat16)
     gu = torch.randn(32, 512, device="cuda", generator=g, dtype=torch.bfloat16)
@@ -107,9 +116,14 @@ def test_facade_and_backend_agree_and_deterministic_algorithms_clean() -> None:
         torch.use_deterministic_algorithms(True, warn_only=False)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
+            hf1, gu1 = facade.cake_situ_glu_mlp_det_train_gate_up_forward(x, wgu, store_gate_up=True)
+            hf2, gu2 = backend.cake_situ_glu_mlp_det_train_gate_up_forward(x, wgu, store_gate_up=True)
             h1, dg1, du1 = facade.cake_situ_glu_mlp_det_train_down_dgrad(gy, wd, gu, store_h=True)
             h2, dg2, du2 = backend.cake_situ_glu_mlp_det_train_down_dgrad(gy, wd, gu, store_h=True)
         assert not caught
+        assert gu1 is not None and gu2 is not None
+        assert torch.equal(hf1.view(torch.int16), hf2.view(torch.int16))
+        assert torch.equal(gu1.view(torch.int16), gu2.view(torch.int16))
         assert du1 is None and du2 is None
         assert torch.equal(h1.view(torch.int16), h2.view(torch.int16))
         assert torch.equal(dg1.view(torch.int16), dg2.view(torch.int16))

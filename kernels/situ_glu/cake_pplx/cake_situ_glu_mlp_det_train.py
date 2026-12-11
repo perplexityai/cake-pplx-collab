@@ -15,10 +15,16 @@ limitations under the License.
 
 Cake SiTU-GLU MLP fused training kernels (SM100 / SM103 / SM107), deterministic.
 
-Round 1 provides :func:`cake_situ_glu_mlp_det_train_down_dgrad`, computing
-``dh = BF16(grad_y @ w_down)`` and the SiTU-GLU backward ``(d_gate, d_up)``
-(plus optional ``h`` when ``store_h=True`` or ``out`` is given, and optional
-``dh_out``) in one persistent 2-CTA launch.
+Provides two fused MLP training steps:
+
+- :func:`cake_situ_glu_mlp_det_train_gate_up_forward`, computing
+  ``gate = BF16(x @ w_gate.T)``, ``up = BF16(x @ w_up.T)`` and the SiTU-GLU
+  forward ``h`` (plus optional merged ``gate_up`` when ``store_gate_up=True``
+  or ``gate_up_out`` is given) in one persistent 2-CTA launch.
+- :func:`cake_situ_glu_mlp_det_train_down_dgrad`, computing
+  ``dh = BF16(grad_y @ w_down)`` and the SiTU-GLU backward ``(d_gate, d_up)``
+  (plus optional ``h`` when ``store_h=True`` or ``out`` is given, and optional
+  ``dh_out``) in one persistent 2-CTA launch.
 
 Mode rules:
 
@@ -33,9 +39,11 @@ Mode rules:
 3. Same inputs, architecture and version give identical bits across row counts,
    layouts, streams and CUDA graphs, and no call alerts under
    ``torch.use_deterministic_algorithms(True)``.
-4. ``d_gate`` and ``d_up`` match ``cake_situ_glu_det_train_backward(dh_out, ...)``
-   bit for bit, and ``h`` matches ``cake_situ_glu_det_train_forward(...)`` bit
-   for bit. Store options (``store_h``, ``dh_out``) change no other output bit.
+4. ``h`` from ``gate_up_forward`` matches ``cake_situ_glu_det_train_forward(gate_up)``
+   bit for bit; ``d_gate`` and ``d_up`` match ``cake_situ_glu_det_train_backward(dh_out, ...)``
+   bit for bit, and ``h`` from ``down_dgrad(..., store_h=True)`` matches
+   ``cake_situ_glu_det_train_forward(...)`` bit for bit. Store options
+   (``store_gate_up``, ``store_h``, ``dh_out``) change no other output bit.
 """
 
 from __future__ import annotations
@@ -66,6 +74,61 @@ _BACKEND_OBJECTS = (
 def is_cake_situ_glu_mlp_det_train_supported(device: torch.device) -> bool:
     """Whether ``device`` is a CUDA device of compute capability (10, 0), (10, 3) or (10, 7)."""
     return _backend().is_cake_situ_glu_mlp_det_train_supported(device)
+
+
+@cake_api
+def cake_situ_glu_mlp_det_train_gate_up_forward(
+    x: torch.Tensor,
+    w_gate_up_or_gate: torch.Tensor,
+    w_up: Optional[torch.Tensor] = None,
+    *,
+    beta: float = 4.0,
+    lb: float = 25.0,
+    out: Optional[torch.Tensor] = None,
+    store_gate_up: bool = False,
+    gate_up_out: Optional[torch.Tensor] = None,
+    enable_pdl: Optional[bool] = None,
+) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """Compute ``gate = BF16(x @ w_gate.T)``, ``up = BF16(x @ w_up.T)`` and SiTU-GLU forward ``h`` in one launch.
+
+    Parameters
+    ----------
+    x : torch.Tensor
+        BF16 ``[T, K]`` input activations (``K`` a positive multiple of 8, ``<= 8192``).
+    w_gate_up_or_gate : torch.Tensor
+        BF16 ``[2I, K]`` merged ``[w_gate; w_up]`` weight matrix when ``w_up is None``, or BF16 ``[I, K]``
+        ``w_gate`` weight matrix (``I`` a positive multiple of 256; conforming row-major layout).
+    w_up : Optional[torch.Tensor]
+        BF16 ``[I, K]`` ``w_up`` weight matrix for separate weights, or ``None`` for merged ``w_gate_up``.
+    beta : float
+        Positive finite FP32 gate scale (default ``4.0``).
+    lb : float
+        Positive finite FP32 up scale (default ``25.0``).
+    out : Optional[torch.Tensor]
+        Optional BF16 ``[T, I]`` output buffer for ``h``.
+    store_gate_up : bool
+        When ``True`` (or when ``gate_up_out`` is provided), also materialize and return merged ``gate_up [T, 2I]``.
+    gate_up_out : Optional[torch.Tensor]
+        Optional BF16 ``[T, 2I]`` output buffer for merged ``[gate, up]`` (implies ``store_gate_up=True``).
+    enable_pdl : Optional[bool]
+        Programmatic dependent launch switch (``None`` defaults to enabled on supported architectures).
+
+    Returns
+    -------
+    tuple[torch.Tensor, Optional[torch.Tensor]]
+        ``(h, gate_up)`` where ``gate_up`` is ``None`` unless stored.
+    """
+    return _backend().cake_situ_glu_mlp_det_train_gate_up_forward(
+        x,
+        w_gate_up_or_gate,
+        w_up,
+        beta=beta,
+        lb=lb,
+        out=out,
+        store_gate_up=store_gate_up,
+        gate_up_out=gate_up_out,
+        enable_pdl=enable_pdl,
+    )
 
 
 @cake_api
@@ -150,5 +213,6 @@ __all__ = [
     "SUPPORTED_COMPUTE_CAPABILITIES",
     "WIDTH_MULTIPLE",
     "cake_situ_glu_mlp_det_train_down_dgrad",
+    "cake_situ_glu_mlp_det_train_gate_up_forward",
     "is_cake_situ_glu_mlp_det_train_supported",
 ]

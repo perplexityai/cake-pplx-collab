@@ -673,8 +673,8 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                     gu_stage += 1;
                     if (gu_stage == 2) { gu_stage = 0; _phase_gu_full ^= 1; }
                     #pragma unroll 1
-                    for (int k = 0; k < 4; k++) {
-                        int c_off = k * 16;
+                    for (int k_0 = 0; k_0 < 4; k_0++) {
+                        int c_off = k_0 * 16;
                         alignas(8) float acc[16];
                         tmem_ld_x16(&acc[0], lane_addr + c_off);
                         asm volatile("tcgen05.wait::ld.sync.aligned;");
@@ -684,7 +684,7 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                             __nv_bfloat162 _bf2 = __float22bfloat162_rn(make_float2(acc[_lp*2 + 0], acc[_lp*2+1 + 0]));
                             dw[_lp] = *(uint32_t*)&_bf2;
                         }
-                        int col16_0 = 2 * k;
+                        int col16_0 = 2 * k_0;
                         unsigned int boff_0 = (unsigned int)(local_row * 128 + ((col16_0 ^ local_row & 7) << 4));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&g0[0])), "=r"(*reinterpret_cast<uint32_t*>(&g0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g0[(0) + 3]))
@@ -692,7 +692,7 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&u0[0])), "=r"(*reinterpret_cast<uint32_t*>(&u0[(0) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&u0[(0) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&u0[(0) + 3]))
                             : "r"(up_box_addr + boff_0));
-                        int col16_1 = 2 * k + 1;
+                        int col16_1 = 2 * k_0 + 1;
                         unsigned int boff_1 = (unsigned int)(local_row * 128 + ((col16_1 ^ local_row & 7) << 4));
                         asm volatile("ld.shared.v4.b32 {%0,%1,%2,%3}, [%4];"
                             : "=r"(*reinterpret_cast<uint32_t*>(&g0[4])), "=r"(*reinterpret_cast<uint32_t*>(&g0[(4) + 1])), "=r"(*reinterpret_cast<uint32_t*>(&g0[(4) + 2])), "=r"(*reinterpret_cast<uint32_t*>(&g0[(4) + 3]))
@@ -724,18 +724,18 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_1) : "f"(x_0.x));
                         float _abs_2;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_2) : "f"(x_0.y));
-                        float2 ax = make_float2(_abs_1, _abs_2);
+                        float2 ax_0 = make_float2(_abs_1, _abs_2);
                         float _abs_3;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_3) : "f"(v_0.x));
                         float _abs_4;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_4) : "f"(v_0.y));
-                        float2 av = make_float2(_abs_3, _abs_4);
+                        float2 av_0 = make_float2(_abs_3, _abs_4);
                         float2 _f32x2_mul_b_5 = make_float2(k1, k1);
                         float2 te;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te) : "l"(*(const unsigned long long*)&ax), "l"(*(const unsigned long long*)&_f32x2_mul_b_5));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te) : "l"(*(const unsigned long long*)&ax_0), "l"(*(const unsigned long long*)&_f32x2_mul_b_5));
                         float2 _f32x2_mul_b_6 = make_float2(k2, k2);
                         float2 tw;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw) : "l"(*(const unsigned long long*)&av), "l"(*(const unsigned long long*)&_f32x2_mul_b_6));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw) : "l"(*(const unsigned long long*)&av_0), "l"(*(const unsigned long long*)&_f32x2_mul_b_6));
                         float _exp2_7 = approx_exp2(te.x);
                         float _exp2_8 = approx_exp2(te.y);
                         float2 e = make_float2(_exp2_7, _exp2_8);
@@ -753,12 +753,12 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_11) : "f"(x_0.x));
                         float _abs_12;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_12) : "f"(x_0.y));
-                        float2 ax_0 = make_float2(_abs_11, _abs_12);
+                        float2 ax = make_float2(_abs_11, _abs_12);
                         float _abs_13;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_13) : "f"(v_0.x));
                         float _abs_14;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_14) : "f"(v_0.y));
-                        float2 av_0 = make_float2(_abs_13, _abs_14);
+                        float2 av = make_float2(_abs_13, _abs_14);
                         float2 d12;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&d12) : "l"(*(const unsigned long long*)&d1), "l"(*(const unsigned long long*)&d2));
                         float both = approx_rcp(mul_f32x2_noftz(d12, dw_0).x * mul_f32x2_noftz(d12, dw_0).y);
@@ -770,16 +770,16 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         float2 _f32x2_mul_b_17 = mul_f32x2_noftz(r_1, r_1);
                         float2 m1;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&m1) : "l"(*(const unsigned long long*)&d_0), "l"(*(const unsigned long long*)&_f32x2_mul_b_17));
-                        float2 _f32x2_mul_b_18 = fma_f32x2_rn_noftz(ax_0, make_float2(cg, cg), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_18 = fma_f32x2_rn_noftz(ax, make_float2(cg, cg), make_float2(2.0f, 2.0f));
                         float2 near;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near) : "l"(*(const unsigned long long*)&ax_0), "l"(*(const unsigned long long*)&_f32x2_mul_b_18));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near) : "l"(*(const unsigned long long*)&ax), "l"(*(const unsigned long long*)&_f32x2_mul_b_18));
                         float2 far = fma_f32x2_rn_noftz(e, make_float2(nb, nb), make_float2(sdb, sdb));
                         unsigned int lo = __as_u32(make_float2(max_noftz(near.x, far.x), max_noftz(near.y, far.y)).x) | __as_u32(x_0.x) & 2147483648u;
                         unsigned int hi = __as_u32(make_float2(max_noftz(near.x, far.x), max_noftz(near.y, far.y)).y) | __as_u32(x_0.y) & 2147483648u;
                         float2 bng = make_float2(__uint_as_float(lo), __uint_as_float(hi));
-                        float2 _f32x2_mul_b_19 = fma_f32x2_rn_noftz(av_0, make_float2(cu, cu), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_19 = fma_f32x2_rn_noftz(av, make_float2(cu, cu), make_float2(2.0f, 2.0f));
                         float2 near_0;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_0) : "l"(*(const unsigned long long*)&av_0), "l"(*(const unsigned long long*)&_f32x2_mul_b_19));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_0) : "l"(*(const unsigned long long*)&av), "l"(*(const unsigned long long*)&_f32x2_mul_b_19));
                         float2 far_0 = fma_f32x2_rn_noftz(w, make_float2(nl, nl), make_float2(sdl, sdl));
                         unsigned int lo_0 = __as_u32(make_float2(max_noftz(near_0.x, far_0.x), max_noftz(near_0.y, far_0.y)).x) | __as_u32(v_0.x) & 2147483648u;
                         unsigned int hi_0 = __as_u32(make_float2(max_noftz(near_0.x, far_0.x), max_noftz(near_0.y, far_0.y)).y) | __as_u32(v_0.y) & 2147483648u;
@@ -1461,12 +1461,12 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_182) : "f"(x_8.x));
                         float _abs_183;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_183) : "f"(x_8.y));
-                        float2 ax_15_1 = make_float2(_abs_182, _abs_183);
+                        float2 ax_16 = make_float2(_abs_182, _abs_183);
                         float _abs_184;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_184) : "f"(v_8.x));
                         float _abs_185;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_185) : "f"(v_8.y));
-                        float2 av_15_1 = make_float2(_abs_184, _abs_185);
+                        float2 av_16 = make_float2(_abs_184, _abs_185);
                         float2 d12_7;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&d12_7) : "l"(*(const unsigned long long*)&d1_7), "l"(*(const unsigned long long*)&d2_7));
                         float both_7 = approx_rcp(mul_f32x2_noftz(d12_7, dw_8_1).x * mul_f32x2_noftz(d12_7, dw_8_1).y);
@@ -1478,16 +1478,16 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         float2 _f32x2_mul_b_188 = mul_f32x2_noftz(r_16, r_16);
                         float2 m1_7;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&m1_7) : "l"(*(const unsigned long long*)&d_8), "l"(*(const unsigned long long*)&_f32x2_mul_b_188));
-                        float2 _f32x2_mul_b_189 = fma_f32x2_rn_noftz(ax_15_1, make_float2(cg, cg), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_189 = fma_f32x2_rn_noftz(ax_16, make_float2(cg, cg), make_float2(2.0f, 2.0f));
                         float2 near_15;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_15) : "l"(*(const unsigned long long*)&ax_15_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_189));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_15) : "l"(*(const unsigned long long*)&ax_16), "l"(*(const unsigned long long*)&_f32x2_mul_b_189));
                         float2 far_15 = fma_f32x2_rn_noftz(e_7, make_float2(nb, nb), make_float2(sdb, sdb));
                         unsigned int lo_15 = __as_u32(make_float2(max_noftz(near_15.x, far_15.x), max_noftz(near_15.y, far_15.y)).x) | __as_u32(x_8.x) & 2147483648u;
                         unsigned int hi_15 = __as_u32(make_float2(max_noftz(near_15.x, far_15.x), max_noftz(near_15.y, far_15.y)).y) | __as_u32(x_8.y) & 2147483648u;
                         float2 bng_7 = make_float2(__uint_as_float(lo_15), __uint_as_float(hi_15));
-                        float2 _f32x2_mul_b_190 = fma_f32x2_rn_noftz(av_15_1, make_float2(cu, cu), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_190 = fma_f32x2_rn_noftz(av_16, make_float2(cu, cu), make_float2(2.0f, 2.0f));
                         float2 near_15_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_15_1) : "l"(*(const unsigned long long*)&av_15_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_190));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_15_1) : "l"(*(const unsigned long long*)&av_16), "l"(*(const unsigned long long*)&_f32x2_mul_b_190));
                         float2 far_15_1 = fma_f32x2_rn_noftz(w_7, make_float2(nl, nl), make_float2(sdl, sdl));
                         unsigned int lo_15_1 = __as_u32(make_float2(max_noftz(near_15_1.x, far_15_1.x), max_noftz(near_15_1.y, far_15_1.y)).x) | __as_u32(v_8.x) & 2147483648u;
                         unsigned int hi_15_1 = __as_u32(make_float2(max_noftz(near_15_1.x, far_15_1.x), max_noftz(near_15_1.y, far_15_1.y)).y) | __as_u32(v_8.y) & 2147483648u;
@@ -1510,18 +1510,18 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_193) : "f"(x_9.x));
                         float _abs_194;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_194) : "f"(x_9.y));
-                        float2 ax_16 = make_float2(_abs_193, _abs_194);
+                        float2 ax_16_1 = make_float2(_abs_193, _abs_194);
                         float _abs_195;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_195) : "f"(v_9.x));
                         float _abs_196;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_196) : "f"(v_9.y));
-                        float2 av_16 = make_float2(_abs_195, _abs_196);
+                        float2 av_16_1 = make_float2(_abs_195, _abs_196);
                         float2 _f32x2_mul_b_197 = make_float2(k1, k1);
                         float2 te_7_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te_7_1) : "l"(*(const unsigned long long*)&ax_16), "l"(*(const unsigned long long*)&_f32x2_mul_b_197));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te_7_1) : "l"(*(const unsigned long long*)&ax_16_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_197));
                         float2 _f32x2_mul_b_198 = make_float2(k2, k2);
                         float2 tw_7_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw_7_1) : "l"(*(const unsigned long long*)&av_16), "l"(*(const unsigned long long*)&_f32x2_mul_b_198));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw_7_1) : "l"(*(const unsigned long long*)&av_16_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_198));
                         float _exp2_199 = approx_exp2(te_7_1.x);
                         float _exp2_200 = approx_exp2(te_7_1.y);
                         float2 e_7_1 = make_float2(_exp2_199, _exp2_200);
@@ -2253,12 +2253,12 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_356) : "f"(x_16.x));
                         float _abs_357;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_357) : "f"(x_16.y));
-                        float2 ax_30_1 = make_float2(_abs_356, _abs_357);
+                        float2 ax_31 = make_float2(_abs_356, _abs_357);
                         float _abs_358;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_358) : "f"(v_16.x));
                         float _abs_359;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_359) : "f"(v_16.y));
-                        float2 av_30_1 = make_float2(_abs_358, _abs_359);
+                        float2 av_31 = make_float2(_abs_358, _abs_359);
                         float2 d12_14;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&d12_14) : "l"(*(const unsigned long long*)&d1_14), "l"(*(const unsigned long long*)&d2_14));
                         float both_14 = approx_rcp(mul_f32x2_noftz(d12_14, dw_16_1).x * mul_f32x2_noftz(d12_14, dw_16_1).y);
@@ -2270,16 +2270,16 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         float2 _f32x2_mul_b_362 = mul_f32x2_noftz(r_31, r_31);
                         float2 m1_14;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&m1_14) : "l"(*(const unsigned long long*)&d_16), "l"(*(const unsigned long long*)&_f32x2_mul_b_362));
-                        float2 _f32x2_mul_b_363 = fma_f32x2_rn_noftz(ax_30_1, make_float2(cg, cg), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_363 = fma_f32x2_rn_noftz(ax_31, make_float2(cg, cg), make_float2(2.0f, 2.0f));
                         float2 near_30;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_30) : "l"(*(const unsigned long long*)&ax_30_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_363));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_30) : "l"(*(const unsigned long long*)&ax_31), "l"(*(const unsigned long long*)&_f32x2_mul_b_363));
                         float2 far_30 = fma_f32x2_rn_noftz(e_14, make_float2(nb, nb), make_float2(sdb, sdb));
                         unsigned int lo_30 = __as_u32(make_float2(max_noftz(near_30.x, far_30.x), max_noftz(near_30.y, far_30.y)).x) | __as_u32(x_16.x) & 2147483648u;
                         unsigned int hi_30 = __as_u32(make_float2(max_noftz(near_30.x, far_30.x), max_noftz(near_30.y, far_30.y)).y) | __as_u32(x_16.y) & 2147483648u;
                         float2 bng_14 = make_float2(__uint_as_float(lo_30), __uint_as_float(hi_30));
-                        float2 _f32x2_mul_b_364 = fma_f32x2_rn_noftz(av_30_1, make_float2(cu, cu), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_364 = fma_f32x2_rn_noftz(av_31, make_float2(cu, cu), make_float2(2.0f, 2.0f));
                         float2 near_30_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_30_1) : "l"(*(const unsigned long long*)&av_30_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_364));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_30_1) : "l"(*(const unsigned long long*)&av_31), "l"(*(const unsigned long long*)&_f32x2_mul_b_364));
                         float2 far_30_1 = fma_f32x2_rn_noftz(w_14, make_float2(nl, nl), make_float2(sdl, sdl));
                         unsigned int lo_30_1 = __as_u32(make_float2(max_noftz(near_30_1.x, far_30_1.x), max_noftz(near_30_1.y, far_30_1.y)).x) | __as_u32(v_16.x) & 2147483648u;
                         unsigned int hi_30_1 = __as_u32(make_float2(max_noftz(near_30_1.x, far_30_1.x), max_noftz(near_30_1.y, far_30_1.y)).y) | __as_u32(v_16.y) & 2147483648u;
@@ -2302,18 +2302,18 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_367) : "f"(x_17.x));
                         float _abs_368;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_368) : "f"(x_17.y));
-                        float2 ax_31 = make_float2(_abs_367, _abs_368);
+                        float2 ax_31_1 = make_float2(_abs_367, _abs_368);
                         float _abs_369;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_369) : "f"(v_17.x));
                         float _abs_370;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_370) : "f"(v_17.y));
-                        float2 av_31 = make_float2(_abs_369, _abs_370);
+                        float2 av_31_1 = make_float2(_abs_369, _abs_370);
                         float2 _f32x2_mul_b_371 = make_float2(k1, k1);
                         float2 te_14_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te_14_1) : "l"(*(const unsigned long long*)&ax_31), "l"(*(const unsigned long long*)&_f32x2_mul_b_371));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te_14_1) : "l"(*(const unsigned long long*)&ax_31_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_371));
                         float2 _f32x2_mul_b_372 = make_float2(k2, k2);
                         float2 tw_14_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw_14_1) : "l"(*(const unsigned long long*)&av_31), "l"(*(const unsigned long long*)&_f32x2_mul_b_372));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw_14_1) : "l"(*(const unsigned long long*)&av_31_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_372));
                         float _exp2_373 = approx_exp2(te_14_1.x);
                         float _exp2_374 = approx_exp2(te_14_1.y);
                         float2 e_14_1 = make_float2(_exp2_373, _exp2_374);
@@ -2322,7 +2322,7 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         float2 w_14_1 = make_float2(_exp2_375, _exp2_376);
                         float2 _f32x2_mul_b_377 = make_float2(-1.442695f, -1.442695f);
                         float2 tp_0;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tp_0) : "l"(*(const unsigned long long*)&ax_31), "l"(*(const unsigned long long*)&_f32x2_mul_b_377));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tp_0) : "l"(*(const unsigned long long*)&ax_31_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_377));
                         float _exp2_378 = approx_exp2_noftz(tp_0.x);
                         float _exp2_379 = approx_exp2_noftz(tp_0.y);
                         float2 p_14_1 = make_float2(_exp2_378, _exp2_379);
@@ -2993,12 +2993,12 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_551) : "f"(x_24.x));
                         float _abs_552;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_552) : "f"(x_24.y));
-                        float2 ax_45_1 = make_float2(_abs_551, _abs_552);
+                        float2 ax_46 = make_float2(_abs_551, _abs_552);
                         float _abs_553;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_553) : "f"(v_24.x));
                         float _abs_554;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_554) : "f"(v_24.y));
-                        float2 av_45_1 = make_float2(_abs_553, _abs_554);
+                        float2 av_46 = make_float2(_abs_553, _abs_554);
                         float2 d12_21;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&d12_21) : "l"(*(const unsigned long long*)&d1_21), "l"(*(const unsigned long long*)&d2_21));
                         float both_21 = approx_rcp(mul_f32x2_noftz(d12_21, dw_24_1).x * mul_f32x2_noftz(d12_21, dw_24_1).y);
@@ -3010,16 +3010,16 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         float2 _f32x2_mul_b_557 = mul_f32x2_noftz(r_46, r_46);
                         float2 m1_21;
                         asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&m1_21) : "l"(*(const unsigned long long*)&d_24), "l"(*(const unsigned long long*)&_f32x2_mul_b_557));
-                        float2 _f32x2_mul_b_558 = fma_f32x2_rn_noftz(ax_45_1, make_float2(cg, cg), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_558 = fma_f32x2_rn_noftz(ax_46, make_float2(cg, cg), make_float2(2.0f, 2.0f));
                         float2 near_45;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_45) : "l"(*(const unsigned long long*)&ax_45_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_558));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_45) : "l"(*(const unsigned long long*)&ax_46), "l"(*(const unsigned long long*)&_f32x2_mul_b_558));
                         float2 far_45 = fma_f32x2_rn_noftz(e_21, make_float2(nb, nb), make_float2(sdb, sdb));
                         unsigned int lo_45 = __as_u32(make_float2(max_noftz(near_45.x, far_45.x), max_noftz(near_45.y, far_45.y)).x) | __as_u32(x_24.x) & 2147483648u;
                         unsigned int hi_45 = __as_u32(make_float2(max_noftz(near_45.x, far_45.x), max_noftz(near_45.y, far_45.y)).y) | __as_u32(x_24.y) & 2147483648u;
                         float2 bng_21 = make_float2(__uint_as_float(lo_45), __uint_as_float(hi_45));
-                        float2 _f32x2_mul_b_559 = fma_f32x2_rn_noftz(av_45_1, make_float2(cu, cu), make_float2(2.0f, 2.0f));
+                        float2 _f32x2_mul_b_559 = fma_f32x2_rn_noftz(av_46, make_float2(cu, cu), make_float2(2.0f, 2.0f));
                         float2 near_45_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_45_1) : "l"(*(const unsigned long long*)&av_45_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_559));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&near_45_1) : "l"(*(const unsigned long long*)&av_46), "l"(*(const unsigned long long*)&_f32x2_mul_b_559));
                         float2 far_45_1 = fma_f32x2_rn_noftz(w_21, make_float2(nl, nl), make_float2(sdl, sdl));
                         unsigned int lo_45_1 = __as_u32(make_float2(max_noftz(near_45_1.x, far_45_1.x), max_noftz(near_45_1.y, far_45_1.y)).x) | __as_u32(v_24.x) & 2147483648u;
                         unsigned int hi_45_1 = __as_u32(make_float2(max_noftz(near_45_1.x, far_45_1.x), max_noftz(near_45_1.y, far_45_1.y)).y) | __as_u32(v_24.y) & 2147483648u;
@@ -3042,18 +3042,18 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         asm("abs.f32 %0, %1;" : "=f"(_abs_562) : "f"(x_25.x));
                         float _abs_563;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_563) : "f"(x_25.y));
-                        float2 ax_46 = make_float2(_abs_562, _abs_563);
+                        float2 ax_46_1 = make_float2(_abs_562, _abs_563);
                         float _abs_564;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_564) : "f"(v_25.x));
                         float _abs_565;
                         asm("abs.f32 %0, %1;" : "=f"(_abs_565) : "f"(v_25.y));
-                        float2 av_46 = make_float2(_abs_564, _abs_565);
+                        float2 av_46_1 = make_float2(_abs_564, _abs_565);
                         float2 _f32x2_mul_b_566 = make_float2(k1, k1);
                         float2 te_21_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te_21_1) : "l"(*(const unsigned long long*)&ax_46), "l"(*(const unsigned long long*)&_f32x2_mul_b_566));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&te_21_1) : "l"(*(const unsigned long long*)&ax_46_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_566));
                         float2 _f32x2_mul_b_567 = make_float2(k2, k2);
                         float2 tw_21_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw_21_1) : "l"(*(const unsigned long long*)&av_46), "l"(*(const unsigned long long*)&_f32x2_mul_b_567));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tw_21_1) : "l"(*(const unsigned long long*)&av_46_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_567));
                         float _exp2_568 = approx_exp2(te_21_1.x);
                         float _exp2_569 = approx_exp2(te_21_1.y);
                         float2 e_21_1 = make_float2(_exp2_568, _exp2_569);
@@ -3062,7 +3062,7 @@ kernel_cake_situ_glu_mlp_det_train_ed2fd9f71345f30af9d8(const __grid_constant__ 
                         float2 w_21_1 = make_float2(_exp2_570, _exp2_571);
                         float2 _f32x2_mul_b_572 = make_float2(-1.442695f, -1.442695f);
                         float2 tp_7_1;
-                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tp_7_1) : "l"(*(const unsigned long long*)&ax_46), "l"(*(const unsigned long long*)&_f32x2_mul_b_572));
+                        asm("mul.rn.f32x2 %0, %1, %2;" : "=l"(*(unsigned long long*)&tp_7_1) : "l"(*(const unsigned long long*)&ax_46_1), "l"(*(const unsigned long long*)&_f32x2_mul_b_572));
                         float _exp2_573 = approx_exp2_noftz(tp_7_1.x);
                         float _exp2_574 = approx_exp2_noftz(tp_7_1.y);
                         float2 p_21_1 = make_float2(_exp2_573, _exp2_574);

@@ -16,11 +16,10 @@ limitations under the License.
 Backend of :mod:`cake_pplx.cake_situ_glu_mlp_det_train`: fused dense GEMM +
 SiTU-GLU training steps (SM100 / SM103 / SM107), deterministic.
 
-Round 1 ships :func:`cake_situ_glu_mlp_det_train_down_dgrad`, computing
-``dh = bf16(grad_y @ w_down)`` and the SiTU-GLU backward ``(d_gate, d_up)``
-(and optionally ``h`` and ``dh_out``) in a single persistent 2-CTA launch.
-Every output tile accumulates its full K range in ascending K order inside one
-FP32 accumulator with no split-K, no stream-K, no atomics and no workspace.
+Ships :func:`cake_situ_glu_mlp_det_train_gate_up_forward` and
+:func:`cake_situ_glu_mlp_det_train_down_dgrad`. Every output tile accumulates
+its full K range in ascending K order inside one FP32 accumulator with no
+split-K, no stream-K, no atomics and no workspace.
 """
 
 from __future__ import annotations
@@ -58,6 +57,7 @@ __all__ = [
     "SUPPORTED_COMPUTE_CAPABILITIES",
     "WIDTH_MULTIPLE",
     "cake_situ_glu_mlp_det_train_down_dgrad",
+    "cake_situ_glu_mlp_det_train_gate_up_forward",
     "is_cake_situ_glu_mlp_det_train_supported",
 ]
 
@@ -173,6 +173,42 @@ def _dispatch(stage: str, device_index: int) -> tuple[Any, bool]:
     return _entry(name, arch), stage_gu
 
 
+@functools.cache
+def _dispatch_gate_up_fwd(device_index: int) -> Any:
+    """Cached FFI entry for ``gate_up_fwd``, verifying positional arg order once."""
+    arch = device_arch(device_index)
+    name = cake_jit.select("gate_up_fwd", arch)
+    expected = (
+        "A",
+        "W_GATE",
+        "W_UP",
+        "h_out",
+        "gate_out",
+        "up_out",
+        "rows",
+        "width",
+        "m_tiles",
+        "n_tiles",
+        "group_m",
+        "promo_code",
+        "k_iters",
+        "num_cluster_tiles",
+        "store_gu",
+        "h_stride",
+        "gate_stride",
+        "up_stride",
+        "beta",
+        "lb",
+        "k1",
+        "k2",
+        "enable_pdl",
+    )
+    got = parameters(name)
+    if got != expected:
+        raise RuntimeError(f"record {name}: unexpected arg_plan parameter order {got!r} != {expected!r}")
+    return _entry(name, arch)
+
+
 # ----------------------------------------------------------------------------------------------------------------
 # Validation (all checks run before any copy, allocation or launch)
 
@@ -259,9 +295,11 @@ def _row_stride(tensor: torch.Tensor) -> int:
 
 def _as_3d_tma(tensor: torch.Tensor) -> torch.Tensor:
     """View a conforming 2-D ``[R, C]`` tensor as ``[1, R, C]`` with a TMA-valid row stride (even at ``R == 1``)."""
-    rows, cols = int(tensor.shape[0]), int(tensor.shape[1])
-    s0 = int(tensor.stride(0)) if rows > 1 else cols
-    return tensor.as_strided((1, rows, cols), (max(rows, 1) * s0, s0, 1))
+    rows = tensor.shape[0]
+    if rows > 1:
+        return tensor.unsqueeze(0)
+    cols = tensor.shape[1]
+    return tensor.as_strided((1, rows, cols), (cols, cols, 1))
 
 
 def _prepare_activation(tensor: torch.Tensor) -> torch.Tensor:
@@ -282,6 +320,53 @@ def _view_info(t: torch.Tensor) -> _ViewInfo:
         int(t.stride(0)),
         int(t.stride(1)),
     )
+
+
+def _byte_bounds(t: torch.Tensor) -> tuple[int, int]:
+    """Conservative virtual-address byte span ``[lo, hi)`` of a 2-D BF16 tensor (no ``untyped_storage()`` call)."""
+    rows, cols = t.shape[0], t.shape[1]
+    base = t.data_ptr()
+    if rows == 0 or cols == 0:
+        return base, base
+    s0, s1 = t.stride(0) * 2, t.stride(1) * 2
+    lo = base
+    hi = base + 2
+    if rows > 1:
+        d0 = (rows - 1) * s0
+        if d0 >= 0:
+            hi += d0
+        else:
+            lo += d0
+    if cols > 1:
+        d1 = (cols - 1) * s1
+        if d1 >= 0:
+            hi += d1
+        else:
+            lo += d1
+    return lo, hi
+
+
+def _check_overlaps(outputs: list[tuple[str, torch.Tensor]], inputs: list[tuple[str, torch.Tensor]]) -> None:
+    """Refuse any output overlapping any input or other output; fast-paths disjoint virtual-address spans."""
+    out_bounds = [(name, t, *_byte_bounds(t)) for name, t in outputs]
+    in_bounds = [(name, t, *_byte_bounds(t)) for name, t in inputs]
+    info_cache: dict[int, _ViewInfo] = {}
+
+    def info(t: torch.Tensor) -> _ViewInfo:
+        key = id(t)
+        got = info_cache.get(key)
+        if got is None:
+            got = _view_info(t)
+            info_cache[key] = got
+        return got
+
+    for i, (oname, ot, olo, ohi) in enumerate(out_bounds):
+        for iname, it, ilo, ihi in in_bounds:
+            if olo < ihi and ilo < ohi and _infos_overlap(info(ot), info(it)):
+                raise ValueError(f"output {oname} overlaps input {iname}")
+        for oname2, ot2, olo2, ohi2 in out_bounds[i + 1 :]:
+            if olo < ohi2 and olo2 < ohi and _infos_overlap(info(ot), info(ot2)):
+                raise ValueError(f"output {oname} overlaps output {oname2}")
 
 
 def _infos_overlap(a: _ViewInfo, b: _ViewInfo) -> bool:
@@ -327,7 +412,178 @@ def _check_output(tensor: Any, name: str, *, rows: int, cols: int, device: torch
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# Public entry point body
+# Public entry point bodies
+
+
+def cake_situ_glu_mlp_det_train_gate_up_forward(
+    x: torch.Tensor,
+    w_gate_up_or_gate: torch.Tensor,
+    w_up: Optional[torch.Tensor] = None,
+    *,
+    beta: float = 4.0,
+    lb: float = 25.0,
+    out: Optional[torch.Tensor] = None,
+    store_gate_up: bool = False,
+    gate_up_out: Optional[torch.Tensor] = None,
+    enable_pdl: Optional[bool] = None,
+) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """Fused gate/up projection forward + SiTU-GLU forward in one deterministic launch."""
+    if not isinstance(store_gate_up, bool):
+        raise TypeError(f"store_gate_up must be a bool, got {type(store_gate_up).__name__}")
+    if enable_pdl is not None and not isinstance(enable_pdl, bool):
+        raise TypeError(f"enable_pdl must be a bool or None, got {type(enable_pdl).__name__}")
+
+    # 1. Check operands, device, architecture, shapes and scalars BEFORE any copy, allocation or launch.
+    x = _check_tensor(x, "x", None)
+    device = x.device
+    device_index = device.index if device.index is not None else torch.cuda.current_device()
+    w_gate_up_or_gate = _check_tensor(w_gate_up_or_gate, "w_gate_up_or_gate", device)
+    merged_w = w_up is None
+    if not merged_w:
+        w_up = _check_tensor(w_up, "w_up", device)
+
+    # Architecture check runs even when T == 0.
+    device_arch(device_index)
+
+    rows, k_dim = int(x.shape[0]), int(x.shape[1])
+    if k_dim <= 0 or k_dim % VECTOR_ELEMENTS != 0 or k_dim > MAX_H:
+        raise ValueError(f"K (x.shape[1]) must be a positive multiple of {VECTOR_ELEMENTS} up to {MAX_H}, got {k_dim}")
+    if rows > MAX_ROWS or rows > 2147483392:
+        raise ValueError(f"T (x.shape[0]) must be at most {min(MAX_ROWS, 2147483392)}, got {rows}")
+
+    if merged_w:
+        w_rows, w_k = int(w_gate_up_or_gate.shape[0]), int(w_gate_up_or_gate.shape[1])
+        if w_k != k_dim:
+            raise ValueError(
+                f"merged w_gate_up must have {k_dim} columns matching x.shape[1], got {tuple(w_gate_up_or_gate.shape)}"
+            )
+        if w_rows % 2 != 0:
+            raise ValueError(
+                f"merged w_gate_up must have an even row count 2*I, got {tuple(w_gate_up_or_gate.shape)}"
+            )
+        width = w_rows // 2
+        if width < WIDTH_MULTIPLE or width % WIDTH_MULTIPLE != 0 or width > MAX_WIDTH:
+            raise ValueError(
+                f"I (w_gate_up.shape[0] // 2) must be a positive multiple of {WIDTH_MULTIPLE} up to {MAX_WIDTH}, got {width}"
+            )
+        if not _conforming(w_gate_up_or_gate, require_non_overlapping_rows=False):
+            raise ValueError(
+                f"w_gate_up_or_gate must have unit last stride, row stride a multiple of {VECTOR_ELEMENTS} elements, "
+                f"and {ALIGNMENT_BYTES}-byte aligned base; got strides {tuple(w_gate_up_or_gate.stride())} at "
+                f"{w_gate_up_or_gate.data_ptr():#x}"
+            )
+        w_gate = w_gate_up_or_gate.narrow(0, 0, width)
+        w_up_t = w_gate_up_or_gate.narrow(0, width, width)
+    else:
+        assert w_up is not None
+        width, w_k = int(w_gate_up_or_gate.shape[0]), int(w_gate_up_or_gate.shape[1])
+        if w_k != k_dim:
+            raise ValueError(
+                f"w_gate must have {k_dim} columns matching x.shape[1], got {tuple(w_gate_up_or_gate.shape)}"
+            )
+        if width < WIDTH_MULTIPLE or width % WIDTH_MULTIPLE != 0 or width > MAX_WIDTH:
+            raise ValueError(
+                f"I (w_gate.shape[0]) must be a positive multiple of {WIDTH_MULTIPLE} up to {MAX_WIDTH}, got {width}"
+            )
+        if (int(w_up.shape[0]), int(w_up.shape[1])) != (width, k_dim):
+            raise ValueError(f"w_up must have shape [{width}, {k_dim}], got {tuple(w_up.shape)}")
+        for wname, wt in (("w_gate", w_gate_up_or_gate), ("w_up", w_up)):
+            if not _conforming(wt, require_non_overlapping_rows=False):
+                raise ValueError(
+                    f"{wname} must have unit last stride, row stride a multiple of {VECTOR_ELEMENTS} elements, and "
+                    f"{ALIGNMENT_BYTES}-byte aligned base; got strides {tuple(wt.stride())} at {wt.data_ptr():#x}"
+                )
+        w_gate = w_gate_up_or_gate
+        w_up_t = w_up
+
+    if rows > 0:
+        m_tiles, n_tiles, k_iters, tiles = cake_jit.plan_gate_up_fwd(rows, k_dim, width)
+        if (
+            2 * tiles > _I32_MAX
+            or m_tiles * n_tiles > _I32_MAX
+            or GROUP_M * n_tiles > _I32_MAX
+            or GROUP_M * m_tiles > _I32_MAX
+        ):
+            raise ValueError(f"grid size for T={rows}, I={width} exceeds 32-bit kernel bounds")
+
+    beta32, lb32, k1, k2 = _scalars(beta, lb)
+
+    want_gu = store_gate_up or (gate_up_out is not None)
+    checked_outputs: list[tuple[str, torch.Tensor]] = []
+    if out is not None:
+        out = _check_output(out, "out", rows=rows, cols=width, device=device)
+        checked_outputs.append(("out", out))
+    if gate_up_out is not None:
+        gate_up_out = _check_output(gate_up_out, "gate_up_out", rows=rows, cols=2 * width, device=device)
+        checked_outputs.append(("gate_up_out", gate_up_out))
+
+    if checked_outputs and rows > 0:
+        inputs: list[tuple[str, torch.Tensor]] = [("x", x), ("w_gate_up_or_gate", w_gate_up_or_gate)]
+        if not merged_w:
+            assert w_up is not None
+            inputs.append(("w_up", w_up))
+        _check_overlaps(checked_outputs, inputs)
+
+    # 2. Allocate missing outputs (after all checks pass).
+    h_ret = out if out is not None else torch.empty((rows, width), device=device, dtype=torch.bfloat16)
+    gu_ret: Optional[torch.Tensor] = None
+    if want_gu:
+        gu_ret = (
+            gate_up_out
+            if gate_up_out is not None
+            else torch.empty((rows, 2 * width), device=device, dtype=torch.bfloat16)
+        )
+
+    # 3. T == 0: launch nothing and load no library.
+    if rows == 0:
+        return h_ret, gu_ret
+
+    # 4. Prepare activations (copy once only if nonconforming) and launch directly with positional args.
+    x_r = _prepare_activation(x)
+    entry = _dispatch_gate_up_fwd(device_index)
+    use_pdl = True if enable_pdl is None else enable_pdl
+    h_stride = _row_stride(h_ret)
+    if want_gu:
+        assert gu_ret is not None
+        g_view = gu_ret.narrow(1, 0, width)
+        u_view = gu_ret.narrow(1, width, width)
+        g_stride = _row_stride(g_view)
+        u_stride = g_stride
+    else:
+        g_view = h_ret
+        u_view = h_ret
+        g_stride = h_stride
+        u_stride = h_stride
+
+    entry(
+        _as_3d_tma(x_r),
+        _as_3d_tma(w_gate),
+        _as_3d_tma(w_up_t),
+        h_ret,
+        g_view,
+        u_view,
+        rows,
+        width,
+        m_tiles,
+        n_tiles,
+        GROUP_M,
+        0,
+        k_iters,
+        tiles,
+        1 if want_gu else 0,
+        h_stride,
+        g_stride,
+        u_stride,
+        beta32,
+        lb32,
+        k1,
+        k2,
+        use_pdl,
+        2 * tiles,
+        1,
+        1,
+    )
+    return h_ret, gu_ret
 
 
 def cake_situ_glu_mlp_det_train_down_dgrad(
@@ -430,24 +686,17 @@ def cake_situ_glu_mlp_det_train_down_dgrad(
         dh_out = _check_output(dh_out, "dh_out", rows=rows, cols=width, device=device)
         checked_outputs.append(("dh_out", dh_out))
 
-    # Exact overlap refusal (only when caller provided at least one output buffer; compute storage ptr once per tensor).
+    # Exact overlap refusal (only when caller provided at least one output buffer; fast-paths disjoint byte spans).
     if checked_outputs and rows > 0:
-        out_infos = [(oname, _view_info(ot)) for oname, ot in checked_outputs]
-        in_infos = [
-            ("grad_y", _view_info(grad_y)),
-            ("w_down", _view_info(w_down)),
-            ("gate_up_or_gate", _view_info(gate_up_or_gate)),
+        inputs_d: list[tuple[str, torch.Tensor]] = [
+            ("grad_y", grad_y),
+            ("w_down", w_down),
+            ("gate_up_or_gate", gate_up_or_gate),
         ]
         if not merged:
             assert up is not None
-            in_infos.append(("up", _view_info(up)))
-        for i, (oname, oinfo) in enumerate(out_infos):
-            for iname, iinfo in in_infos:
-                if _infos_overlap(oinfo, iinfo):
-                    raise ValueError(f"output {oname} overlaps input {iname}")
-            for oname2, oinfo2 in out_infos[i + 1 :]:
-                if _infos_overlap(oinfo, oinfo2):
-                    raise ValueError(f"output {oname} overlaps output {oname2}")
+            inputs_d.append(("up", up))
+        _check_overlaps(checked_outputs, inputs_d)
 
     # 2. Allocate missing outputs (after all checks pass).
     h_ret: Optional[torch.Tensor] = None
