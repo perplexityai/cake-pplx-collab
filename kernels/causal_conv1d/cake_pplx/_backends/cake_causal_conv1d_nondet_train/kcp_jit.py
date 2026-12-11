@@ -1102,15 +1102,23 @@ L1O_ROUTE: dict[tuple[str, int], frozenset[tuple[int, int, int]]] = {
     ("sm_100a", 148): frozenset(
         {(2, 256, 32768)}
         | {(2, 512, s) for s in (4096, 8192, 12288, 16384, 18432, 20480, 24576, 26624, 28672, 32768)}
-        | {(2, 768, 16384), (2, 768, 32768), (2, 1024, 32768)}
+        | {(2, 768, s) for s in (16384, 20480, 24576, 32768)}
+        | {(2, 1024, s) for s in (20480, 24576, 32768)}
         | {(4, 512, s) for s in (4096, 16384, 18432, 24576, 32768)}
+        | {(4, 768, s) for s in (20480, 24576, 32768)}
+        | {(4, 1024, s) for s in (24576, 32768)}
         | {(8, 512, s) for s in (16384, 18432, 32768)}
+    ),
+    ("sm_100a", 152): frozenset(
+        {(w, c, s) for w in (2, 4) for c in (768, 1024) for s in (20480, 24576, 32768)}
     ),
     ("sm_103a", 152): frozenset(
         {(2, 256, 32768)}
         | {(2, 512, s) for s in (4096, 6144, 8192, 12288, 16384, 18432, 20480, 24576, 28672, 32768)}
-        | {(2, 768, 16384), (2, 768, 32768), (2, 1024, 32768)}
+        | {(2, 768, s) for s in (16384, 20480, 24576, 32768)}
+        | {(2, 1024, s) for s in (20480, 24576, 32768)}
         | {(4, 512, s) for s in (4096, 16384, 18432, 24576, 32768)}
+        | {(4, c, s) for c in (768, 1024) for s in (20480, 24576, 32768)}
     ),
     ("sm_107a", 212): frozenset(
         {(2, 512, s) for s in (14336, 16384, 18432, 20480, 28672, 32768)}
@@ -1140,12 +1148,31 @@ L1O_RESERVE_SMS = {"sm_100a": 3, "sm_103a": 10, "sm_107a": 0}
 L1O_ROUTE_FORMS: dict[tuple[str, int], dict[tuple[int, int, int], frozenset[tuple[str, str]]]] = {
     ("sm_100a", 148): {
         (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+        **{
+            (w, c, s): frozenset({("single", "contiguous"), ("multi", "contiguous")})
+            for w in (2, 4)
+            for c in (768, 1024)
+            for s in (12288, 28672)
+        },
+        (4, 1024, 20480): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
     },
     ("sm_100a", 152): {
         (2, 264, 32768): frozenset({("single", "contiguous")}),
+        **{
+            (w, c, s): frozenset({("single", "contiguous"), ("multi", "contiguous")})
+            for w in (2, 4)
+            for c in (768, 1024)
+            for s in (12288, 28672)
+        },
     },
     ("sm_103a", 152): {
         (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+        **{
+            (w, c, s): frozenset({("single", "contiguous"), ("multi", "contiguous")})
+            for w in (2, 4)
+            for c in (768, 1024)
+            for s in (12288, 28672)
+        },
     },
     ("sm_107a", 212): {
         (2, 256, 32768): frozenset({("multi", "contiguous")}),

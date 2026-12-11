@@ -845,16 +845,41 @@ L1O_KEYS = {
             (2, 512, 28672),
             (2, 512, 32768),
             (2, 768, 16384),
+            (2, 768, 20480),
+            (2, 768, 24576),
             (2, 768, 32768),
+            (2, 1024, 20480),
+            (2, 1024, 24576),
             (2, 1024, 32768),
             (4, 512, 4096),
             (4, 512, 16384),
             (4, 512, 18432),
             (4, 512, 24576),
             (4, 512, 32768),
+            (4, 768, 20480),
+            (4, 768, 24576),
+            (4, 768, 32768),
+            (4, 1024, 24576),
+            (4, 1024, 32768),
             (8, 512, 16384),
             (8, 512, 18432),
             (8, 512, 32768),
+        }
+    ),
+    ("sm_100a", 152): frozenset(
+        {
+            (2, 768, 20480),
+            (2, 768, 24576),
+            (2, 768, 32768),
+            (2, 1024, 20480),
+            (2, 1024, 24576),
+            (2, 1024, 32768),
+            (4, 768, 20480),
+            (4, 768, 24576),
+            (4, 768, 32768),
+            (4, 1024, 20480),
+            (4, 1024, 24576),
+            (4, 1024, 32768),
         }
     ),
     ("sm_103a", 152): frozenset(
@@ -871,13 +896,23 @@ L1O_KEYS = {
             (2, 512, 28672),
             (2, 512, 32768),
             (2, 768, 16384),
+            (2, 768, 20480),
+            (2, 768, 24576),
             (2, 768, 32768),
+            (2, 1024, 20480),
+            (2, 1024, 24576),
             (2, 1024, 32768),
             (4, 512, 4096),
             (4, 512, 16384),
             (4, 512, 18432),
             (4, 512, 24576),
             (4, 512, 32768),
+            (4, 768, 20480),
+            (4, 768, 24576),
+            (4, 768, 32768),
+            (4, 1024, 20480),
+            (4, 1024, 24576),
+            (4, 1024, 32768),
         }
     ),
     ("sm_107a", 212): frozenset(
@@ -896,17 +931,22 @@ L1O_KEYS = {
     ),
 }
 # The L1o route's per-form keys (``kcp_jit.L1O_ROUTE_FORMS``, from 0.2.27; the VR200 512: 24576 single forms and
-# world size 4 key from 0.2.29; the B200, GB200 and GB300 264: 32768 keys with the f32x2 fallback from 0.2.30),
-# written out as in the backend README.
+# world size 4 key from 0.2.29; the B200, GB200 and GB300 264: 32768 keys with the f32x2 fallback from 0.2.30;
+# B200/GB200/GB300 C=768/1024 contiguous keys from 0.2.32), written out as in the backend README.
+_CONTIG_BOTH = frozenset({("single", "contiguous"), ("multi", "contiguous")})
 L1O_FORM_KEYS = {
     ("sm_100a", 148): {
-        (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+        (2, 264, 32768): _CONTIG_BOTH,
+        **{(w, c, s): _CONTIG_BOTH for w in (2, 4) for c in (768, 1024) for s in (12288, 28672)},
+        (4, 1024, 20480): _CONTIG_BOTH,
     },
     ("sm_100a", 152): {
         (2, 264, 32768): frozenset({("single", "contiguous")}),
+        **{(w, c, s): _CONTIG_BOTH for w in (2, 4) for c in (768, 1024) for s in (12288, 28672)},
     },
     ("sm_103a", 152): {
-        (2, 264, 32768): frozenset({("single", "contiguous"), ("multi", "contiguous")}),
+        (2, 264, 32768): _CONTIG_BOTH,
+        **{(w, c, s): _CONTIG_BOTH for w in (2, 4) for c in (768, 1024) for s in (12288, 28672)},
     },
     ("sm_107a", 212): {
         (2, 256, 32768): frozenset({("multi", "contiguous")}),
@@ -943,7 +983,12 @@ def test_l1o_route_table() -> None:
     route = kcp_jit.l1o_route
     table = kcp_jit.L1O_ROUTE
     reserve = kcp_jit.L1O_RESERVE_SMS
-    assert {k: len(v) for k, v in table.items()} == {("sm_100a", 148): 22, ("sm_103a", 152): 19, ("sm_107a", 212): 10}
+    assert {k: len(v) for k, v in table.items()} == {
+        ("sm_100a", 148): 31,
+        ("sm_100a", 152): 12,
+        ("sm_103a", 152): 29,
+        ("sm_107a", 212): 10,
+    }
     # the key set of each device, written out (the backend README's table): any moved, added or dropped key fails
     assert table == L1O_KEYS
     assert reserve == {"sm_100a": 3, "sm_103a": 10, "sm_107a": 0}
@@ -1003,13 +1048,13 @@ def test_l1o_route_forms_table() -> None:
                 assert route(None, sms, W, S, C, form=f) is None, label
                 assert route(arch, sms, None, S, C, form=f) is None, label
                 for other in (sms - 1, sms + 1, sms + 4, 132, 160, 188, 216):
-                    if (arch, other) not in forms_table:
+                    if (arch, other) not in forms_table and (arch, other) not in kcp_jit.L1O_ROUTE:
                         assert route(arch, other, W, S, C, form=f) is None, (label, other)
                 assert route(arch, sms, W + 1, S, C, form=f) is None, label
                 assert route(arch, sms, W, S + 8, C, form=f) is None, label
                 assert route(arch, sms, W, S, C + 1, form=f) is None, label
                 for other_arch in ("sm_100a", "sm_103a", "sm_107a"):
-                    if (other_arch, sms) not in forms_table:
+                    if (other_arch, sms) not in forms_table and (other_arch, sms) not in kcp_jit.L1O_ROUTE:
                         assert route(other_arch, sms, W, S, C, form=f) is None, (label, other_arch)
 
 
@@ -1170,7 +1215,7 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 assert bool((state["no_tail"] == -1).all()), label
                 assert (state["halo"] is None) == (tail_rows == 0), label
             n_keys += 1
-    assert n_keys == 51
+    assert n_keys == 82
     # a per-form key (kcp_jit.L1O_ROUTE_FORMS): the L1o state in its listed call forms only, each launched with the
     # form's reserve (kcp_jit.L1O_RESERVE_FORMS, else the architecture's); every other form and a call without a form
     # get the overlapped pair's state
@@ -1194,7 +1239,7 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 assert seen["arch"] == arch and seen["world_size"] == W, (label, f)
                 assert seen["args"][:3] == (S, C, sms), (label, f)
             n_form_keys += 1
-    assert n_form_keys == 7
+    assert n_form_keys == 32
     # every other call keeps the overlapped pair, with the architecture in its work plan
     for arch, sms, W, S in (("sm_100a", 148, 2, 4096), ("sm_103a", 152, 4, 4096), ("sm_107a", 212, 4, 16384)):
         device.update(arch=arch, sms=sms)
