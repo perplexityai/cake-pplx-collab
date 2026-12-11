@@ -274,18 +274,18 @@ kernel_cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3(const __grid_constant__ CU
             int prank = cta_rank & 1;
             unsigned int grid_n_u = (unsigned int)(N / 512);
             unsigned int rows = 0;
-            int p_start = 0;
+            int p_start_0 = 0;
             #pragma unroll 1
-            for (int gp = 0; gp < (unsigned int)num_groups; gp++) {
-                int p_end = offs[gp];
-                rows = rows + (unsigned int)((p_end - p_start + CLUSTER_M - 1) / CLUSTER_M);
-                p_start = p_end;
+            for (int gp_0 = 0; gp_0 < (unsigned int)num_groups; gp_0++) {
+                int p_end = offs[gp_0];
+                rows = rows + (unsigned int)((p_end - p_start_0 + CLUSTER_M - 1) / CLUSTER_M);
+                p_start_0 = p_end;
             }
             unsigned int cl = (unsigned int)(c0 + c1);
             unsigned int w0 = grid_n_u * (unsigned int)c0;
             unsigned int w1 = grid_n_u * (unsigned int)c1;
-            unsigned int t0 = rows * w0 / cl;
-            unsigned int t1 = rows * grid_n_u - t0;
+            unsigned int t0_0 = rows * w0 / cl;
+            unsigned int t1_0 = rows * grid_n_u - t0_0;
             unsigned int g_cur = 0;
             unsigned int g_row0 = 0;
             int g_start = 0;
@@ -300,8 +300,8 @@ kernel_cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3(const __grid_constant__ CU
                 unsigned long long lat_b = 4294967295ll;
                 #pragma unroll
                 for (int _rnd = 0; _rnd < 2; _rnd++) {
-                    unsigned long long t0_0;
-                    asm volatile("mov.u64 %0, %%clock64;" : "=l"(t0_0));
+                    unsigned long long t0_0_0;
+                    asm volatile("mov.u64 %0, %%clock64;" : "=l"(t0_0_0));
                     if (lane == 0) {
                         unsigned int va = atomicAdd(&sched[word_a], 0);
                         asm volatile("st.shared.b32 [%0], %1;" :: "r"(probe_cell_addr), "r"(va) : "memory");
@@ -316,8 +316,8 @@ kernel_cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3(const __grid_constant__ CU
                     __syncwarp();
                     unsigned long long t2;
                     asm volatile("mov.u64 %0, %%clock64;" : "=l"(t2));
-                    if (lat_a > t1_1 - t0_0) {
-                        lat_a = t1_1 - t0_0;
+                    if (lat_a > t1_1 - t0_0_0) {
+                        lat_a = t1_1 - t0_0_0;
                     }
                     if (lat_b > t2 - t1_1) {
                         lat_b = t2 - t1_1;
@@ -337,18 +337,18 @@ kernel_cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3(const __grid_constant__ CU
                 }
                 unsigned int tiles_done = 0;
                 #pragma unroll 1
-                for (unsigned int _item = 0; _item < t0 + t1 + 1; _item++) {
+                for (unsigned int _item = 0; _item < t0_0 + t1_0 + 1; _item++) {
                     if (cta_rank == 0) {
                         mbarrier_wait_cluster_hint(work_empty_addr + (work_stage) * 8, _phase_work_empty, 10000000);
                         unsigned int fetched = atomicAdd(&sched[queue], 1);
                         unsigned int tk = fetched;
-                        if ((tk & 2147483647) >= ((queue == 1) ? t1 : t0)) {
+                        if ((tk & 2147483647) >= ((queue == 1) ? t1_0 : t0_0)) {
                             claim_ends = claim_ends + 1;
                             queue = queue ^ 1;
                             if (claim_ends < 2) {
                                 unsigned int fetched_0 = atomicAdd(&sched[queue], 1);
                                 tk = fetched_0;
-                                if ((tk & 2147483647) >= ((queue == 1) ? t1 : t0)) {
+                                if ((tk & 2147483647) >= ((queue == 1) ? t1_0 : t0_0)) {
                                     claim_ends = claim_ends + 1;
                                 }
                             }
@@ -477,25 +477,25 @@ kernel_cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3(const __grid_constant__ CU
             int num_iters_m = K / BLOCK_K;
             unsigned int grid_n_m = (unsigned int)(N / 512);
             unsigned int rows_1 = 0;
-            int p_start_1 = 0;
+            int p_start = 0;
             #pragma unroll 1
-            for (int gp_1 = 0; gp_1 < (unsigned int)num_groups; gp_1++) {
-                int p_end_1 = offs[gp_1];
-                rows_1 = rows_1 + (unsigned int)((p_end_1 - p_start_1 + CLUSTER_M - 1) / CLUSTER_M);
-                p_start_1 = p_end_1;
+            for (int gp = 0; gp < (unsigned int)num_groups; gp++) {
+                int p_end_1 = offs[gp];
+                rows_1 = rows_1 + (unsigned int)((p_end_1 - p_start + CLUSTER_M - 1) / CLUSTER_M);
+                p_start = p_end_1;
             }
             unsigned int cl_1 = (unsigned int)(c0 + c1);
             unsigned int w0_1 = grid_n_m * (unsigned int)c0;
             unsigned int w1_1 = grid_n_m * (unsigned int)c1;
             unsigned int t0_1 = rows_1 * w0_1 / cl_1;
-            unsigned int t1_2 = rows_1 * grid_n_m - t0_1;
+            unsigned int t1_1_1 = rows_1 * grid_n_m - t0_1;
             unsigned int _phase_work_full_1 = 0;
             unsigned int _phase_epi_free0 = 1;
             unsigned int _phase_tma_full = 0;
             if (cta_rank == 0) {
                 unsigned int tiles_done_m = 0;
                 #pragma unroll 1
-                for (unsigned int _item_m = 0; _item_m < t0_1 + t1_2 + 1; _item_m++) {
+                for (unsigned int _item_m = 0; _item_m < t0_1 + t1_1_1 + 1; _item_m++) {
                     mbarrier_wait(work_full_addr + (work_stage_m) * 8, _phase_work_full_1);
                     unsigned int ticket_1 = work_ring[work_stage_m * 4];
                     asm volatile("tcgen05.fence::before_thread_sync;");
@@ -1149,18 +1149,18 @@ kernel_cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3(const __grid_constant__ CU
             const int epi_half = (warp - 2) / 4;
             unsigned int grid_n_e = (unsigned int)(N / 512);
             unsigned int rows_2 = 0;
-            int p_start_2 = 0;
+            int p_start_1 = 0;
             #pragma unroll 1
-            for (int gp_2 = 0; gp_2 < (unsigned int)num_groups; gp_2++) {
-                int p_end_2 = offs[gp_2];
-                rows_2 = rows_2 + (unsigned int)((p_end_2 - p_start_2 + CLUSTER_M - 1) / CLUSTER_M);
-                p_start_2 = p_end_2;
+            for (int gp_1 = 0; gp_1 < (unsigned int)num_groups; gp_1++) {
+                int p_end_2 = offs[gp_1];
+                rows_2 = rows_2 + (unsigned int)((p_end_2 - p_start_1 + CLUSTER_M - 1) / CLUSTER_M);
+                p_start_1 = p_end_2;
             }
             unsigned int cl_2 = (unsigned int)(c0 + c1);
             unsigned int w0_2 = grid_n_e * (unsigned int)c0;
             unsigned int w1_2 = grid_n_e * (unsigned int)c1;
             unsigned int t0_2 = rows_2 * w0_2 / cl_2;
-            unsigned int t1_3 = rows_2 * grid_n_e - t0_2;
+            unsigned int t1_2 = rows_2 * grid_n_e - t0_2;
             unsigned int g_cur_e = 0;
             unsigned int g_row0_e = 0;
             int g_start_e = 0;
@@ -1170,7 +1170,7 @@ kernel_cake_moe_grouped_det_gemm_27a75f32c7a0e39f50f3(const __grid_constant__ CU
             unsigned int _phase_work_full_2 = 0;
             unsigned int _phase_acc_full0 = 0;
             #pragma unroll 1
-            for (unsigned int _item_e = 0; _item_e < t0_2 + t1_3 + 1; _item_e++) {
+            for (unsigned int _item_e = 0; _item_e < t0_2 + t1_2 + 1; _item_e++) {
                 mbarrier_wait(work_full_addr + (work_stage_e) * 8, _phase_work_full_2);
                 unsigned int ticket_2 = work_ring[work_stage_e * 4];
                 asm volatile("tcgen05.fence::before_thread_sync;");
