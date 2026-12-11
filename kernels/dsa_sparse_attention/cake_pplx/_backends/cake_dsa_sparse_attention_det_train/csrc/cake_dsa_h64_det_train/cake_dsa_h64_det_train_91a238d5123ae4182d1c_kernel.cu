@@ -564,7 +564,11 @@ kernel_cake_dsa_h64_det_train_91a238d5123ae4182d1c(const __grid_constant__ CUten
     }
     // ---- Role: compute ----
     if (warp >= 4 && warp <= 7) {
+#if __CUDA_ARCH__ == 1070
+        asm volatile("setmaxnreg.inc.sync.aligned.u32 112;");
+#else
         asm volatile("setmaxnreg.inc.sync.aligned.u32 128;");
+#endif
         { // compute_main
             int lane_0 = lane;
             int w = warp - 4;
@@ -4771,7 +4775,7 @@ kernel_cake_dsa_h64_det_train_91a238d5123ae4182d1c(const __grid_constant__ CUten
     // ---- Warpgroup: 4 ----
     if (warp >= 16 && warp <= 19) {
 #if __CUDA_ARCH__ == 1070
-        asm volatile("setmaxnreg.inc.sync.aligned.u32 104;");
+        asm volatile("setmaxnreg.inc.sync.aligned.u32 120;");
 #else
         asm volatile("setmaxnreg.dec.sync.aligned.u32 96;");
 #endif

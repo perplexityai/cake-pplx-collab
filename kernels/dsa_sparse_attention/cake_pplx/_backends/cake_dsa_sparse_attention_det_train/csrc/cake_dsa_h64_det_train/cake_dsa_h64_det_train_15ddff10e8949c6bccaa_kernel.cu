@@ -411,7 +411,7 @@ kernel_cake_dsa_h64_det_train_15ddff10e8949c6bccaa(const __grid_constant__ CUten
     }
     // ---- Role: compute ----
     if (warp >= 4 && warp <= 7) {
-        asm volatile("setmaxnreg.inc.sync.aligned.u32 128;");
+        asm volatile("setmaxnreg.inc.sync.aligned.u32 112;");
         { // compute_main
             int lane_0 = lane;
             int w = warp - 4;
@@ -3122,7 +3122,7 @@ kernel_cake_dsa_h64_det_train_15ddff10e8949c6bccaa(const __grid_constant__ CUten
     }
     // ---- Warpgroup: 4 ----
     if (warp >= 16 && warp <= 19) {
-        asm volatile("setmaxnreg.inc.sync.aligned.u32 104;");
+        asm volatile("setmaxnreg.inc.sync.aligned.u32 120;");
         // ---- Role: mma ----
         if (warp == 16) {
             { // mma_main

@@ -63,12 +63,13 @@ int64_t NumelAbove(const TensorView& t, int trailing) {
 }
 
 // The step of the one physical axis the dims above the trailing `trailing` ones fold into: the stride of the innermost
-// of them longer than one, the longer ones above it dense over it.  A dim of extent one has no step of its own.
-int64_t FoldedStep(const TensorView& t, int trailing, const char* name) {
+// of them longer than one, the longer ones above it dense over it.  A dim of extent one has no step of its own.  With
+// no longer dim, the step addresses nothing: the trailing block's, rounded up to `align` elements, a valid map stride.
+int64_t FoldedStep(const TensorView& t, int trailing, const char* name, int64_t align) {
   const int block = t.ndim() - trailing;
   int inner = block - 1;
   while (inner >= 0 && t.size(inner) == 1) --inner;
-  if (inner < 0) return t.stride(block) * t.size(block);
+  if (inner < 0) return (t.stride(block) * t.size(block) + align - 1) / align * align;
   TVM_FFI_CHECK(t.stride(inner) > 0, ValueError)
       << KERNEL_NAME << ": the folded dims of '" << name << "' need a positive stride, got stride(" << inner
       << ") = " << t.stride(inner);
@@ -182,7 +183,7 @@ CUtensorMap EncodeTma_kv_latent(const TensorView& t) {
   CheckUnitInnerStride(t, "kv_latent");
   int64_t d1 = t.size(-1);
   int64_t outer1 = NumelAbove(t, 1);
-  int64_t fold1 = FoldedStep(t, 1, "kv_latent");
+  int64_t fold1 = FoldedStep(t, 1, "kv_latent", 16);
   int64_t s2 = fold1 * 2;
   cuuint64_t global_dim[2] = {Extent(d1, "kv_latent"), Extent(outer1, "kv_latent")};
   cuuint64_t global_strides[1] = {Stride(s2, "kv_latent")};
