@@ -5022,6 +5022,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0": {
+        "arches": [
+            "sm_103a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 64,
+        },
+        "hidden": 4096,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dl_dxw_xrb_xfb_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__dynr_late": {
         "arches": [
             "sm_100a",
@@ -5189,6 +5270,7 @@ MODULES: dict[str, dict[str, Any]] = {
     "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf": {
         "arches": [
             "sm_103a",
+            "sm_107a",
         ],
         "arg_plan": [
             ["buffer", "X"],
@@ -5751,6 +5833,87 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 64,
+        },
+        "hidden": 4096,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_os_dl_dxw_xrb_xfb_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__dynr_os_late": {
         "arches": [
             "sm_100a",
@@ -5825,6 +5988,87 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dynr_os_late",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_os_late_sd0": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 64,
+        },
+        "hidden": 4096,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_os_late_sd0",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_os_late_sd0",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_os_late_sd0",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_os_late_sd0",
             "rule": "bwd_slab_atomic_program",
         },
         "workspace_rule": {
@@ -6052,6 +6296,7 @@ MODULES: dict[str, dict[str, Any]] = {
     "cake_mhc_train_fn_split_atomic__tv128_dep1__h5120": {
         "arches": [
             "sm_100a",
+            "sm_103a",
         ],
         "arg_plan": [
             ["buffer", "fn"],
@@ -6133,7 +6378,58 @@ MODULES: dict[str, dict[str, Any]] = {
             "fnTp": "fnTp",
         },
         "role": "fn_split_bwd",
-        "select_rule": None,
+        "select_rule": {
+            "kind": "program",
+            "program": "dep",
+            "rule": "fn_split_bwd_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h5120": {
+        "arches": [
+            "sm_107a",
+        ],
+        "arg_plan": [
+            ["buffer", "fn"],
+            ["buffer", "fnTp"],
+            ["buffer", "dfn"],
+            ["parameter", "accumulate"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas": 640,
+            "kind": "fixed",
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h5120",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": True,
+        },
+        "library": "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h5120",
+        "logical": {
+            "accumulate": "accumulate",
+            "dfn": "dfn",
+            "fn": "fn",
+            "fnTp": "fnTp",
+        },
+        "role": "fn_split_bwd",
+        "select_rule": {
+            "kind": "program",
+            "program": "dep1",
+            "rule": "fn_split_bwd_program",
+        },
         "workspace_rule": {
             "kind": "regions",
             "workspace": "bwd",
@@ -7365,6 +7661,170 @@ MODULES: dict[str, dict[str, Any]] = {
             "workspace": "bwd",
         },
     },
+    "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120": {
+        "arches": [
+            "sm_103a",
+            "sm_107a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 80,
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_en_late_cf",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120": {
+        "arches": [
+            "sm_103a",
+            "sm_107a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 80,
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_dl_dxw_xrb_xfb_sd0",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
     "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120": {
         "arches": [
             "sm_103a",
@@ -7682,6 +8142,87 @@ MODULES: dict[str, dict[str, Any]] = {
         "select_rule": {
             "kind": "program",
             "program": "dynr_os_dl",
+            "rule": "bwd_slab_atomic_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h5120": {
+        "arches": [
+            "sm_100a",
+        ],
+        "arg_plan": [
+            ["buffer", "X"],
+            ["buffer", "dY"],
+            ["buffer", "dU"],
+            ["buffer", "dzp"],
+            ["buffer", "fnTp"],
+            ["buffer", "dX"],
+            ["buffer", "tokp"],
+            ["buffer", "dfn"],
+            ["buffer", "param_partial"],
+            ["buffer", "dscale"],
+            ["buffer", "dbase"],
+            ["parameter", "T"],
+            ["parameter", "P"],
+            ["parameter", "rpc"],
+            ["parameter", "chunks"],
+            ["parameter", "accumulate"],
+            ["buffer", "ticket"],
+            ["buffer", "dfn_slot"],
+            ["buffer", "slab_cnt"],
+            ["parameter", "prow"],
+            ["launch", "enable_pdl"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "chunks_rule": "k7_chunks",
+            "kind": "slab_chunks",
+            "slabs": 80,
+        },
+        "hidden": 5120,
+        "kernel": "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h5120",
+        "kernel_symbol": "kernel_cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h5120",
+        "launch": {
+            "block": (384, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 228480,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": "runtime",
+        },
+        "library": "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h5120",
+        "logical": {
+            "P": "parts",
+            "T": "rows",
+            "X": "x_flat",
+            "accumulate": "accumulate",
+            "chunks": "param_rows",
+            "dU": "du",
+            "dX": "dx_flat",
+            "dY": "dy_flat",
+            "dbase": "dbase",
+            "dfn": "dfn",
+            "dfn_slot": "dfn_slot",
+            "dscale": "dscale",
+            "dzp": "dzp_rows",
+            "fnTp": "fnTp",
+            "param_partial": "param_partial",
+            "prow": "prow",
+            "rpc": "rows_per_chunk",
+            "slab_cnt": "slab_cnt",
+            "ticket": "ticket",
+            "tokp": "tokp",
+        },
+        "role": "bwd_slab",
+        "select_rule": {
+            "kind": "program",
+            "program": "dynr_os_dl_dxw_xrb_xfb_sd0",
             "rule": "bwd_slab_atomic_program",
         },
         "workspace_rule": {
@@ -8153,7 +8694,58 @@ MODULES: dict[str, dict[str, Any]] = {
             "fnTp": "fnTp",
         },
         "role": "fn_split_bwd",
-        "select_rule": None,
+        "select_rule": {
+            "kind": "program",
+            "program": "dep",
+            "rule": "fn_split_bwd_program",
+        },
+        "workspace_rule": {
+            "kind": "regions",
+            "workspace": "bwd",
+        },
+    },
+    "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h7168": {
+        "arches": [
+            "sm_107a",
+        ],
+        "arg_plan": [
+            ["buffer", "fn"],
+            ["buffer", "fnTp"],
+            ["buffer", "dfn"],
+            ["parameter", "accumulate"],
+            ["grid", "grid_x"],
+            ["grid", "grid_y"],
+            ["grid", "grid_z"],
+        ],
+        "ffi_entry": "run",
+        "grid_rule": {
+            "ctas": 896,
+            "kind": "fixed",
+        },
+        "hidden": 7168,
+        "kernel": "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h7168",
+        "kernel_symbol": "kernel_cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h7168",
+        "launch": {
+            "block": (128, 1, 1),
+            "cluster": (1, 1, 1),
+            "cooperative": False,
+            "dynamic_smem_bytes": 0,
+            "persistent_ctas_per_sm": 1,
+            "use_pdl": True,
+        },
+        "library": "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h7168",
+        "logical": {
+            "accumulate": "accumulate",
+            "dfn": "dfn",
+            "fn": "fn",
+            "fnTp": "fnTp",
+        },
+        "role": "fn_split_bwd",
+        "select_rule": {
+            "kind": "program",
+            "program": "dep1",
+            "rule": "fn_split_bwd_program",
+        },
         "workspace_rule": {
             "kind": "regions",
             "workspace": "bwd",
@@ -9645,6 +10237,7 @@ MODULES: dict[str, dict[str, Any]] = {
     },
     "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168": {
         "arches": [
+            "sm_100a",
             "sm_103a",
         ],
         "arg_plan": [
@@ -13241,7 +13834,9 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs",
             "cake_mhc_train_bwd_slab_fold__dynr_os",
             "cake_mhc_train_bwd_slab_fold__dynr_os_dl",
+            "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0",
             "cake_mhc_train_bwd_slab_fold__dynr_os_late",
+            "cake_mhc_train_bwd_slab_fold__dynr_os_late_sd0",
         ],
         "bwd_prepare_h4096": [
             "cake_mhc_train_bwd_prepare__g2sm_le1024",
@@ -13306,6 +13901,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os_dl__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os_late_cf_w3__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120",
         ],
@@ -13353,6 +13949,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_fn_split_atomic__tv128_dep1__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_sd0__h7168",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_late__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_late_cf__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h7168",
@@ -13445,6 +14042,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_fn_split_atomic__tv128_dep1",
             "cake_mhc_train_bwd_slab_fold__dynr",
             "cake_mhc_train_bwd_slab_fold__dynr_dl",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0",
             "cake_mhc_train_bwd_slab_fold__dynr_late",
             "cake_mhc_train_bwd_slab_fold__dynr_late_cf",
             "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf",
@@ -13507,8 +14105,11 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__rt64__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_dep__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120",
+            "cake_mhc_train_fn_split_atomic__tv128_dep1__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_dl__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120",
             "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
         ],
@@ -13605,8 +14206,11 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__rt64_ho__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_dep__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_dep_srs__h5120",
+            "cake_mhc_train_fn_split_atomic__tv128_dep1__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_dl__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120",
             "cake_mhc_train_bwd_slab_fold__lpt_en_srs__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
         ],
@@ -13649,6 +14253,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_fn_split_atomic__tv128_t128_dep1",
             "cake_mhc_train_bwd_slab_fold__dynr",
             "cake_mhc_train_bwd_slab_red__dynr",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf",
             "cake_mhc_train_bwd_slab_fold__dynr_os",
             "cake_mhc_train_bwd_slab_red__dynr_os",
         ],
@@ -13699,8 +14304,11 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__dot_ao8_l2l_iu__h5120",
             "cake_mhc_train_bwd_token__rt64__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_t128_dep__h5120",
+            "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
             "cake_mhc_train_bwd_slab_red__dynr__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
             "cake_mhc_train_bwd_slab_red__dynr_os__h5120",
         ],
@@ -13742,6 +14350,7 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__dot_ao8_l2l__h7168",
             "cake_mhc_train_bwd_token__rt64__h7168",
             "cake_mhc_train_fn_split_atomic__tv128_t128_dep__h7168",
+            "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr__h7168",
             "cake_mhc_train_bwd_slab_red__dynr__h7168",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h7168",
@@ -13785,8 +14394,11 @@ ROUTES: dict[str, dict[str, list[str]]] = {
             "cake_mhc_train_bwd_token__dot_ao8_l2l_iu_ho__h5120",
             "cake_mhc_train_bwd_token__rt64_ho__h5120",
             "cake_mhc_train_fn_split_atomic__tv128_t128_dep__h5120",
+            "cake_mhc_train_fn_split_atomic__tv128_t128_dep1__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr__h5120",
             "cake_mhc_train_bwd_slab_red__dynr__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h5120",
+            "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf__h5120",
             "cake_mhc_train_bwd_slab_fold__dynr_os__h5120",
             "cake_mhc_train_bwd_slab_red__dynr_os__h5120",
         ],
@@ -14985,10 +15597,22 @@ BWD_SLAB_DRAW_OVERRIDES: dict[
         (1920, "late"),
         (None, "ahead"),
     ),
+    ("sm_103a", 152, 5120): (
+        (128, "late"),
+        (None, "ahead"),
+    ),
     ("sm_103a", 152, 7168): (
         (192, "late"),
         (256, "ahead"),
         (384, "late"),
+        (None, "ahead"),
+    ),
+    ("sm_107a", 212, 4096): (
+        (1024, "late"),
+        (None, "ahead"),
+    ),
+    ("sm_107a", 212, 5120): (
+        (1024, "late"),
         (None, "ahead"),
     ),
 }
@@ -15029,9 +15653,28 @@ FN_SPLIT_CHAIN_OVERRIDES: dict[
         (8192, "dep1"),
         (None, "dep"),
     ),
+    ("sm_103a", 152, 5120): (
+        (448, "dep1"),
+        (2047, "dep"),
+        (12288, "dep1"),
+        (None, "dep"),
+    ),
     ("sm_103a", 152, 7168): (
         (1023, "dep"),
         (49152, "dep1"),
+        (None, "dep"),
+    ),
+    ("sm_107a", 212, 5120): (
+        (512, "dep"),
+        (4096, "dep1"),
+        (None, "dep"),
+    ),
+    ("sm_107a", 212, 7168): (
+        (448, "dep1"),
+        (576, "dep"),
+        (1536, "dep1"),
+        (2559, "dep"),
+        (8192, "dep1"),
         (None, "dep"),
     ),
 }
@@ -15078,6 +15721,18 @@ BWD_SLAB_FOLD_AT_OVERRIDES: dict[
         (768, "cta_end"),
         (1023, "grid"),
         (1152, "cta_end"),
+        (None, "grid"),
+    ),
+    ("sm_103a", 152, 5120): (
+        (128, "cta_end"),
+        (None, "grid"),
+    ),
+    ("sm_107a", 212, 4096): (
+        (1024, "cta_end"),
+        (None, "grid"),
+    ),
+    ("sm_107a", 212, 5120): (
+        (1024, "cta_end"),
         (None, "grid"),
     ),
 }
@@ -15159,9 +15814,55 @@ BWD_SLAB_FIRST_UNIT_OVERRIDES: dict[
 BWD_SLAB_DX_STORE_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, str], ...]
 ] = {
+    ("sm_100a", 148, 4096): (
+        (3712, "epi"),
+        (5184, "w3"),
+        (5248, "epi"),
+        (16384, "w3"),
+        (None, "epi"),
+    ),
+    ("sm_100a", 148, 5120): (
+        (383, "epi"),
+        (448, "w3"),
+        (576, "epi"),
+        (16384, "w3"),
+        (None, "epi"),
+    ),
+    ("sm_100a", 148, 7168): (
+        (576, "epi"),
+        (640, "w3"),
+        (704, "epi"),
+        (768, "w3"),
+        (832, "epi"),
+        (960, "w3"),
+        (1024, "epi"),
+        (4032, "w3"),
+        (4096, "epi"),
+        (5108, "w3"),
+        (None, "epi"),
+    ),
+    ("sm_103a", 152, 4096): (
+        (1152, "epi"),
+        (1344, "w3"),
+        (1536, "epi"),
+        (1792, "w3"),
+        (1920, "epi"),
+        (12288, "w3"),
+        (None, "epi"),
+    ),
+    ("sm_103a", 152, 5120): (
+        (1023, "epi"),
+        (8192, "w3"),
+        (None, "epi"),
+    ),
     ("sm_103a", 152, 7168): (
         (384, "epi"),
         (1600, "w3"),
+        (None, "epi"),
+    ),
+    ("sm_107a", 212, 5120): (
+        (2047, "epi"),
+        (8192, "w3"),
         (None, "epi"),
     ),
 }
@@ -15188,11 +15889,57 @@ BWD_SLAB_DX_STORE_OVERRIDES: dict[
 BWD_SLAB_X_STAGE_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, str], ...]
 ] = {
+    ("sm_100a", 148, 4096): (
+        (3712, "tile"),
+        (5184, "box"),
+        (5248, "tile"),
+        (16384, "box"),
+        (None, "tile"),
+    ),
+    ("sm_100a", 148, 5120): (
+        (383, "tile"),
+        (448, "box"),
+        (576, "tile"),
+        (16384, "box"),
+        (None, "tile"),
+    ),
+    ("sm_100a", 148, 7168): (
+        (576, "tile"),
+        (640, "box"),
+        (704, "tile"),
+        (768, "box"),
+        (832, "tile"),
+        (960, "box"),
+        (1024, "tile"),
+        (4032, "box"),
+        (4096, "tile"),
+        (5108, "box"),
+        (None, "tile"),
+    ),
+    ("sm_103a", 152, 4096): (
+        (1152, "tile"),
+        (1344, "box"),
+        (1536, "tile"),
+        (1792, "box"),
+        (1920, "tile"),
+        (12288, "box"),
+        (None, "tile"),
+    ),
+    ("sm_103a", 152, 5120): (
+        (1023, "tile"),
+        (8192, "box"),
+        (None, "tile"),
+    ),
     ("sm_103a", 152, 7168): (
         (384, "tile"),
         (512, "box"),
         (1023, "tile"),
         (1536, "box"),
+        (None, "tile"),
+    ),
+    ("sm_107a", 212, 5120): (
+        (2047, "tile"),
+        (8192, "box"),
         (None, "tile"),
     ),
 }
@@ -15309,6 +16056,7 @@ BWD_SLAB_SLOT_L2_OVERRIDES: dict[
         (None, "evict_last"),
     ),
     ("sm_103a", 152, 5120): (
+        (128, "normal"),
         (448, "evict_last"),
         (576, "normal"),
         (None, "evict_last"),
@@ -15316,6 +16064,14 @@ BWD_SLAB_SLOT_L2_OVERRIDES: dict[
     ("sm_103a", 152, 7168): (
         (256, "evict_last"),
         (512, "normal"),
+        (None, "evict_last"),
+    ),
+    ("sm_107a", 212, 4096): (
+        (1024, "normal"),
+        (None, "evict_last"),
+    ),
+    ("sm_107a", 212, 5120): (
+        (1024, "normal"),
         (None, "evict_last"),
     ),
 }
@@ -15366,13 +16122,26 @@ BWD_SLAB_SLOT_DROP_OVERRIDES: dict[
         (16384, "discard"),
         (None, "none"),
     ),
+    ("sm_100a", 148, 7168): (
+        (576, "none"),
+        (640, "discard"),
+        (704, "none"),
+        (768, "discard"),
+        (832, "none"),
+        (960, "discard"),
+        (1024, "none"),
+        (4032, "discard"),
+        (4096, "none"),
+        (5108, "discard"),
+        (None, "none"),
+    ),
     ("sm_103a", 152, 4096): (
         (1152, "none"),
         (1344, "discard"),
         (1536, "none"),
         (1792, "discard"),
         (1920, "none"),
-        (8192, "discard"),
+        (12288, "discard"),
         (None, "none"),
     ),
     ("sm_103a", 152, 5120): (
@@ -15383,6 +16152,11 @@ BWD_SLAB_SLOT_DROP_OVERRIDES: dict[
     ("sm_103a", 152, 7168): (
         (512, "none"),
         (6144, "discard"),
+        (None, "none"),
+    ),
+    ("sm_107a", 212, 5120): (
+        (2047, "none"),
+        (8192, "discard"),
         (None, "none"),
     ),
 }
@@ -15426,16 +16200,65 @@ BWD_SLAB_SLOT_KINDS: dict[tuple[str, int, int], tuple[str, ...]] = {
 BWD_SLAB_STORE_DELAY_OVERRIDES: dict[
     tuple[str, int, int], tuple[tuple[int | None, int | None], ...]
 ] = {
+    ("sm_100a", 148, 4096): (
+        (2047, None),
+        (2048, 0),
+        (2112, None),
+        (2176, 0),
+        (2304, None),
+        (2432, 0),
+        (2496, None),
+        (2688, 0),
+        (2880, None),
+        (2944, 0),
+        (3072, None),
+        (3200, 0),
+        (3520, None),
+        (16384, 0),
+        (None, None),
+    ),
+    ("sm_100a", 148, 5120): (
+        (383, None),
+        (448, 0),
+        (576, None),
+        (16384, 0),
+        (None, None),
+    ),
     ("sm_100a", 148, 7168): (
         (127, None),
-        (576, 0),
+        (640, 0),
+        (704, None),
+        (768, 0),
+        (832, None),
+        (960, 0),
+        (1024, None),
+        (4032, 0),
         (4096, None),
-        (4160, 0),
+        (5108, 0),
+        (None, None),
+    ),
+    ("sm_103a", 152, 4096): (
+        (1152, None),
+        (1344, 0),
+        (1536, None),
+        (1792, 0),
+        (1920, None),
+        (12288, 0),
+        (None, None),
+    ),
+    ("sm_103a", 152, 5120): (
+        (1023, None),
+        (8192, 0),
         (None, None),
     ),
     ("sm_103a", 152, 7168): (
         (384, None),
         (1600, 0),
+        (None, None),
+    ),
+    ("sm_107a", 212, 5120): (
+        (2047, None),
+        (8192, 0),
         (None, None),
     ),
 }
@@ -16071,13 +16894,13 @@ def bwd_slab_first_unit(
 
 
 def bwd_slab_dx_store(
-    T, arch, hidden=HIDDEN, *, sm_count=None
+    T, arch, hidden=HIDDEN, *, sm_count=None, kind="bwd_finish"
 ):  # -> which warps issue the column slab fold's dX bulk stores at T tokens: "epi" or "w3" (the board's
     # BWD_SLAB_DX_STORE_OVERRIDES cell; "epi" on every other board and without an SM count)
     if hidden not in HIDDEN_SIZES:
         raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
     board = _board_cell(BWD_SLAB_DX_STORE_OVERRIDES, arch, sm_count, hidden)
-    if board is None:
+    if board is None or (board[0] == ("sm_100a", 148, 5120) and not _slot_kind_applies(board[0], kind)):
         return "epi"
     key, bands = board
     table = f"BWD_SLAB_DX_STORE_OVERRIDES[{key!r}]"
@@ -16190,13 +17013,13 @@ def bwd_slab_slot_drop(
 
 
 def bwd_slab_store_delay(
-    T, arch, hidden=HIDDEN, *, sm_count=None
+    T, arch, hidden=HIDDEN, *, sm_count=None, kind="bwd_finish"
 ):  # -> the column slab fold's dX-store delay at T tokens: None (the record's own) or a delay in ns (the board's
     # BWD_SLAB_STORE_DELAY_OVERRIDES cell; None on every other board and without an SM count)
     if hidden not in HIDDEN_SIZES:
         raise ValueError(f"hidden must be one of {HIDDEN_SIZES}, got {hidden}")
     board = _board_cell(BWD_SLAB_STORE_DELAY_OVERRIDES, arch, sm_count, hidden)
-    if board is None:
+    if board is None or (board[0] == ("sm_100a", 148, 5120) and not _slot_kind_applies(board[0], kind)):
         return None
     key, bands = board
     table = f"BWD_SLAB_STORE_DELAY_OVERRIDES[{key!r}]"
@@ -16304,7 +17127,7 @@ def bwd_slab_atomic_program(
         base == "dynr"
         and not red
         and not late
-        and bwd_slab_dx_store(T, arch, hidden, sm_count=sm_count) == "w3"
+        and bwd_slab_dx_store(T, arch, hidden, sm_count=sm_count, kind=kind) == "w3"
     )
     xbox = dxw and bwd_slab_x_stage(T, arch, hidden, sm_count=sm_count) == "box"
     ues = dxw and bwd_slab_unit_end(T, arch, hidden, sm_count=sm_count) == "stg_first"
@@ -16314,7 +17137,7 @@ def bwd_slab_atomic_program(
         and bwd_slab_reset(T, arch, hidden, sm_count=sm_count) == "split"
     )
     delay = (
-        bwd_slab_store_delay(T, arch, hidden, sm_count=sm_count)
+        bwd_slab_store_delay(T, arch, hidden, sm_count=sm_count, kind=kind)
         if base == "dynr" and not red
         else None
     )

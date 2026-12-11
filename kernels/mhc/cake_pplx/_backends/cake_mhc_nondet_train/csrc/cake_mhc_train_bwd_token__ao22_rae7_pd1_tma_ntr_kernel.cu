@@ -409,19 +409,19 @@ kernel_cake_mhc_train_bwd_token__ao22_rae7_pd1_tma_ntr(const __grid_constant__ C
         asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_1) : "f"(acc[1]), "f"(pend[1]));
         acc[1] = _add_1;
 #endif
-        int tokc = ((tok < t1) ? tok : t_last);
-        long long tok64 = (long long)tokc;
-        alignas(8) float dp[1];
-        long long srow = tok64 * 64ll;
-        float r = stats[srow];
-        float z_load = stats[srow + 1ll + n64];
-        float gval = gstats[tok64 * 32ll + (long long)gcol];
-        float z = ((lane_1 < 24) ? z_load : 0.0f);
+        int tokc_0 = ((tok < t1) ? tok : t_last);
+        long long tok64_0 = (long long)tokc_0;
+        alignas(8) float dp_0[1];
+        long long srow_0 = tok64_0 * 64ll;
+        float r_0 = stats[srow_0];
+        float z_load_0 = stats[srow_0 + 1ll + n64];
+        float gval_0 = gstats[tok64_0 * 32ll + (long long)gcol];
+        float z_0 = ((lane_1 < 24) ? z_load_0 : 0.0f);
         float a_map;
-        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(a_map) : "f"(z), "f"(sc), "f"(bs));
+        asm("fma.rn.f32 %0, %1, %2, %3;" : "=f"(a_map) : "f"(z_0), "f"(sc), "f"(bs));
         float a = ((lane_1 < 24) ? a_map : 0.0f);
         float gtwo;
-        asm("mul.rn.f32 %0, %1, %2;" : "=f"(gtwo) : "f"(gval), "f"(2.0f));
+        asm("mul.rn.f32 %0, %1, %2;" : "=f"(gtwo) : "f"(gval_0), "f"(2.0f));
         alignas(8) float hist[40];
 #if __CUDA_ARCH__ == 1070
         float _sub_2;
@@ -3111,7 +3111,7 @@ kernel_cake_mhc_train_bwd_token__ao22_rae7_pd1_tma_ntr(const __grid_constant__ C
             : "r"(sa__1_0 + 3072 + tma_b));
         float dsig;
         asm("mul.rn.f32 %0, %1, %2;" : "=f"(dsig) : "f"(sig), "f"(sneg));
-        float G = ((lane_1 >= 8 && lane_1 < 24) ? gval : 0.0f);
+        float G = ((lane_1 >= 8 && lane_1 < 24) ? gval_0 : 0.0f);
 #if __CUDA_ARCH__ == 1070
         float _shfl_xor_sync_259 = __shfl_xor_sync(0xFFFFFFFF, hist[38], 4);
 #else
@@ -8688,60 +8688,60 @@ kernel_cake_mhc_train_bwd_token__ao22_rae7_pd1_tma_ntr(const __grid_constant__ C
         float da = ((lane_1 >= 8 && lane_1 < 24) ? mul_f32_rn_noftz(hist[0], _fma_755) : mul_f32_rn_noftz(1.0f, dsig));
 #endif
         __syncthreads();
-        dp[0] = dpre_part[cur_base + lc4];
+        dp_0[0] = dpre_part[cur_base + lc4];
 #if __CUDA_ARCH__ == 1070
 #else
         float _add_757;
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_757) : "f"(dp[0]), "f"(dpre_part[cur_base + 4 + lc4]));
-        dp[0] = _add_757;
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_757) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 4 + lc4]));
+        dp_0[0] = _add_757;
         float _add_758;
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_758) : "f"(dp[0]), "f"(dpre_part[cur_base + 8 + lc4]));
-        dp[0] = _add_758;
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_758) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 8 + lc4]));
+        dp_0[0] = _add_758;
 #endif
         float _add_759;
 #if __CUDA_ARCH__ == 1070
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_759) : "f"(dp[0]), "f"(dpre_part[cur_base + 4 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_759) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 4 + lc4]));
 #else
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_759) : "f"(dp[0]), "f"(dpre_part[cur_base + 12 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_759) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 12 + lc4]));
 #endif
-        dp[0] = _add_759;
+        dp_0[0] = _add_759;
         float _add_760;
 #if __CUDA_ARCH__ == 1070
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_760) : "f"(dp[0]), "f"(dpre_part[cur_base + 8 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_760) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 8 + lc4]));
 #else
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_760) : "f"(dp[0]), "f"(dpre_part[cur_base + 16 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_760) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 16 + lc4]));
 #endif
-        dp[0] = _add_760;
+        dp_0[0] = _add_760;
         float _add_761;
 #if __CUDA_ARCH__ == 1070
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_761) : "f"(dp[0]), "f"(dpre_part[cur_base + 12 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_761) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 12 + lc4]));
 #else
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_761) : "f"(dp[0]), "f"(dpre_part[cur_base + 20 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_761) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 20 + lc4]));
 #endif
-        dp[0] = _add_761;
+        dp_0[0] = _add_761;
         float _add_762;
 #if __CUDA_ARCH__ == 1070
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_762) : "f"(dp[0]), "f"(dpre_part[cur_base + 16 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_762) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 16 + lc4]));
 #else
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_762) : "f"(dp[0]), "f"(dpre_part[cur_base + 24 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_762) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 24 + lc4]));
 #endif
-        dp[0] = _add_762;
+        dp_0[0] = _add_762;
         float _add_763;
 #if __CUDA_ARCH__ == 1070
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_763) : "f"(dp[0]), "f"(dpre_part[cur_base + 20 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_763) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 20 + lc4]));
 #else
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_763) : "f"(dp[0]), "f"(dpre_part[cur_base + 28 + lc4]));
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_763) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 28 + lc4]));
 #endif
-        dp[0] = _add_763;
+        dp_0[0] = _add_763;
 #if __CUDA_ARCH__ == 1070
         float _add_764;
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_764) : "f"(dp[0]), "f"(dpre_part[cur_base + 24 + lc4]));
-        dp[0] = _add_764;
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_764) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 24 + lc4]));
+        dp_0[0] = _add_764;
         float _add_765;
-        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_765) : "f"(dp[0]), "f"(dpre_part[cur_base + 28 + lc4]));
-        dp[0] = _add_765;
+        asm("add.rn.f32 %0, %1, %2;" : "=f"(_add_765) : "f"(dp_0[0]), "f"(dpre_part[cur_base + 28 + lc4]));
+        dp_0[0] = _add_765;
 #endif
-        float gsig = ((lane_1 < 4) ? dp[0] : gtwo);
+        float gsig = ((lane_1 < 4) ? dp_0[0] : gtwo);
         float da_sig;
         asm("mul.rn.f32 %0, %1, %2;" : "=f"(da_sig) : "f"(gsig), "f"(da));
         float da_late = ((lane_1 >= 8 && lane_1 < 24) ? da : da_sig);
@@ -8749,19 +8749,19 @@ kernel_cake_mhc_train_bwd_token__ao22_rae7_pd1_tma_ntr(const __grid_constant__ C
         float dz;
         asm("mul.rn.f32 %0, %1, %2;" : "=f"(dz) : "f"(da_0), "f"(sc));
         float daz;
-        asm("mul.rn.f32 %0, %1, %2;" : "=f"(daz) : "f"(da_0), "f"(z));
+        asm("mul.rn.f32 %0, %1, %2;" : "=f"(daz) : "f"(da_0), "f"(z_0));
         float dzz;
-        asm("mul.rn.f32 %0, %1, %2;" : "=f"(dzz) : "f"(dz), "f"(z));
+        asm("mul.rn.f32 %0, %1, %2;" : "=f"(dzz) : "f"(dz), "f"(z_0));
         float _warp_reduce_0 = dzz;
         #pragma unroll
         for (int offset = 16; offset > 0; offset >>= 1)
             _warp_reduce_0 += __shfl_xor_sync(0xFFFFFFFF, _warp_reduce_0, offset);
         float rr;
-        asm("mul.rn.f32 %0, %1, %2;" : "=f"(rr) : "f"(r), "f"(r));
+        asm("mul.rn.f32 %0, %1, %2;" : "=f"(rr) : "f"(r_0), "f"(r_0));
         float c_t;
         asm("mul.rn.f32 %0, %1, %2;" : "=f"(c_t) : "f"(rr), "f"(mul_f32_rn_noftz(_warp_reduce_0, 6.1035156e-05f)));
         float dzr;
-        asm("mul.rn.f32 %0, %1, %2;" : "=f"(dzr) : "f"(dz), "f"(r));
+        asm("mul.rn.f32 %0, %1, %2;" : "=f"(dzr) : "f"(dz), "f"(r_0));
         float cvt_f32 = (float)(__nv_bfloat16)dzr;
         float sub;
         asm("sub.rn.f32 %0, %1, %2;" : "=f"(sub) : "f"(dzr), "f"(cvt_f32));
@@ -8775,23 +8775,23 @@ kernel_cake_mhc_train_bwd_token__ao22_rae7_pd1_tma_ntr(const __grid_constant__ C
         asm("sub.rn.f32 %0, %1, %2;" : "=f"(_sub_764) : "f"(sub), "f"(cvt_f32_1));
         float cvt_f32_2 = (float)(__nv_bfloat16)_sub_764;
 #endif
-        float p1 = ((lane_1 < 24) ? cvt_f32 : 0.0f);
-        float p2 = ((lane_1 < 24) ? cvt_f32_1 : 0.0f);
-        float p3 = ((lane_1 < 24) ? cvt_f32_2 : 0.0f);
-        long long drow = tok64 * 96ll + lane64;
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.b16 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&dzp[drow])), "h"(__bfloat16_as_ushort((__nv_bfloat16)p1)), "r"((unsigned int)(tok < t1)) : "memory");
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.b16 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&dzp[drow + 32ll])), "h"(__bfloat16_as_ushort((__nv_bfloat16)p2)), "r"((unsigned int)(tok < t1)) : "memory");
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.b16 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&dzp[drow + 64ll])), "h"(__bfloat16_as_ushort((__nv_bfloat16)p3)), "r"((unsigned int)(tok < t1)) : "memory");
-        long long trow = tok64 * 24ll;
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow])), "f"(r), "r"((unsigned int)(tok < t1 && lane_1 == 0)) : "memory");
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow + 1ll])), "f"(c_t), "r"((unsigned int)(tok < t1 && lane_1 == 0)) : "memory");
+        float p1_0 = ((lane_1 < 24) ? cvt_f32 : 0.0f);
+        float p2_0 = ((lane_1 < 24) ? cvt_f32_1 : 0.0f);
+        float p3_0 = ((lane_1 < 24) ? cvt_f32_2 : 0.0f);
+        long long drow_0 = tok64_0 * 96ll + lane64;
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.b16 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&dzp[drow_0])), "h"(__bfloat16_as_ushort((__nv_bfloat16)p1_0)), "r"((unsigned int)(tok < t1)) : "memory");
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.b16 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&dzp[drow_0 + 32ll])), "h"(__bfloat16_as_ushort((__nv_bfloat16)p2_0)), "r"((unsigned int)(tok < t1)) : "memory");
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.b16 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&dzp[drow_0 + 64ll])), "h"(__bfloat16_as_ushort((__nv_bfloat16)p3_0)), "r"((unsigned int)(tok < t1)) : "memory");
+        long long trow_0 = tok64_0 * 24ll;
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow_0])), "f"(r_0), "r"((unsigned int)(tok < t1 && lane_1 == 0)) : "memory");
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow_0 + 1ll])), "f"(c_t), "r"((unsigned int)(tok < t1 && lane_1 == 0)) : "memory");
 #if __CUDA_ARCH__ == 1070
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow + 2ll + lane64])), "f"(_add_1_1), "r"((unsigned int)(tok < t1 && lane_1 < 4)) : "memory");
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow_0 + 2ll + lane64])), "f"(_add_1_1), "r"((unsigned int)(tok < t1 && lane_1 < 4)) : "memory");
 #else
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow + 2ll + lane64])), "f"(_add_1), "r"((unsigned int)(tok < t1 && lane_1 < 4)) : "memory");
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow_0 + 2ll + lane64])), "f"(_add_1), "r"((unsigned int)(tok < t1 && lane_1 < 4)) : "memory");
 #endif
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow + lane64 - 2ll])), "f"(c_37), "r"((unsigned int)(tok < t1 && (lane_1 >= 8 && lane_1 < 24))) : "memory");
-        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow + lane64 - 2ll])), "f"(0.0f), "r"((unsigned int)(tok < t1 && (lane_1 >= 24 && lane_1 < 26))) : "memory");
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow_0 + lane64 - 2ll])), "f"(c_37), "r"((unsigned int)(tok < t1 && (lane_1 >= 8 && lane_1 < 24))) : "memory");
+        asm volatile("{ .reg .pred p_; setp.ne.b32 p_, %2, 0; @p_ st.global.f32 [%0], %1; }" :: "l"(reinterpret_cast<uint64_t>(&tokp[trow_0 + lane64 - 2ll])), "f"(0.0f), "r"((unsigned int)(tok < t1 && (lane_1 >= 24 && lane_1 < 26))) : "memory");
 #if __CUDA_ARCH__ == 1070
         pend[0] = ((tok < t1) ? da_0 : 0.0f);
         pend[1] = ((tok < t1) ? daz : 0.0f);
