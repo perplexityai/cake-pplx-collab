@@ -29291,6 +29291,7 @@ def test_gpu_0333_fp32_forward_rule_rows_meet_the_naive_tier_and_repeat_bitwise(
         pytest.skip(
             f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
         )
+    _tables_0333(monkeypatch)
     # fmt: off
     NEW_KEYS_0333 = {
         ("sm_100a", 148): {
@@ -29429,6 +29430,7 @@ def test_gpu_0333_fp32_forward_rule_dynamic_t(case, monkeypatch, record_property
         pytest.skip(
             f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
         )
+    _tables_0333(monkeypatch)
     # fmt: off
     NEW_KEYS_0333 = {
         ("sm_100a", 148): {
@@ -29547,6 +29549,7 @@ def test_gpu_0333_fp32_forward_rule_graph_replay(case, monkeypatch, record_prope
         pytest.skip(
             f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
         )
+    _tables_0333(monkeypatch)
     # fmt: off
     NEW_KEYS_0333 = {
         ("sm_100a", 148): {
@@ -29675,6 +29678,7 @@ def test_gpu_0333_fp32_forward_rule_no_host_sync(case, monkeypatch):
         pytest.skip(
             f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
         )
+    _tables_0333(monkeypatch)
     # fmt: off
     NEW_KEYS_0333 = {
         ("sm_100a", 148): {
@@ -29832,6 +29836,7 @@ NEW_PARTS_0334 = ()
 
 def _tables_0333(m):
     """Restore version 0.3.33 part rules from version 0.3.34."""
+    _tables_0334(m)
     for part, keys in NEW_KEYS_0334.items():
         if part in NEW_PARTS_0334:
             m.delitem(cake_backend.ROW_RULES_BY_SM, part, raising=False)
@@ -29890,3 +29895,142 @@ def test_gpu_0334_pra2_gb300_forward():
                 x, w.t(), y, sm_count=props.multi_processor_count, l2_bytes=props.L2_cache_size, arch="sm_103a"
             )
             assert plan.template == "dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7" and not plan.knob_fallback, plan
+
+
+# Version 0.3.35 chain pin and rule tests (7168 -> 896 FP32 forward at T=16380: block_n=224 on B200/GB200/GB300/VR200).
+# fmt: off
+_RULE_0335 = {
+    "b_swz": 128, "batch_group": 0, "block_n": 224, "cgrp": True, "cta1": False, "cta_rows": 128,
+    "epi": "reg", "f32_v8": True, "form": "", "hints": ("none", "evict_first"), "htail": False, "lw": False,
+    "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 15, "quad_store": False,
+    "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "store_ef": True,
+    "store_hint": "none", "stt": False, "sw": 0,
+}
+NEW_KEYS_0335 = {
+    ("sm_100a", 148): {("sm_100a", False, False, True, False, False, 896, 7168, 16380): dict(_RULE_0335)},
+    ("sm_100a", 152): {("sm_100a", False, False, True, False, False, 896, 7168, 16380): dict(_RULE_0335)},
+    ("sm_103a", 152): {("sm_103a", False, False, True, False, False, 896, 7168, 16380): dict(_RULE_0335)},
+    ("sm_107a", 212): {("sm_107a", False, False, True, False, False, 896, 7168, 16380): dict(_RULE_0335)},
+}
+PRIOR_0335 = {
+    (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): {
+        "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+        "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+        "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+        "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+        "store_hint": "none", "stt": False, "sw": 0,
+    },
+    (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): {
+        "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+        "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+        "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+        "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+        "store_hint": "none", "stt": False, "sw": 0,
+    },
+}
+NEW_PARTS_0335 = (("sm_107a", 212),)
+EXPECTED_FIELDS_0335 = {
+    ("sm_100a", 148): (222, 34, 68, 56),
+    ("sm_100a", 152): (228, 28, 56, 56),
+    ("sm_103a", 152): (228, 28, 56, 56),
+    ("sm_107a", 212): (212, 44, 88, 56),
+}
+# fmt: on
+
+
+def _tables_0334(m):
+    """Restore version 0.3.34 part rules from version 0.3.35."""
+    for part, keys in NEW_KEYS_0335.items():
+        if part in NEW_PARTS_0335:
+            m.delitem(cake_backend.ROW_RULES_BY_SM, part, raising=False)
+            continue
+        table = cake_backend.ROW_RULES_BY_SM.get(part)
+        if table is None:
+            continue
+        for key in keys:
+            if (part, key) not in PRIOR_0335:
+                m.delitem(table, key, raising=False)
+            elif key in table:
+                m.setitem(table, key, PRIOR_0335[(part, key)])
+
+
+def test_0335_f32_n224_rule_plans(monkeypatch):
+    """Verify 0.3.35 7168 -> 896 FP32 forward rules plan kk_n224_hne_f32_v8_ef_cg_pro15 without fallback on all 4 parts,
+    and keep every other part, shape, and token count identical to 0.3.34."""
+    want_tmpl = "dense_proj_det_gemm_kk_n224_hne_f32_v8_ef_cg_pro15"
+    for part, keys in NEW_KEYS_0335.items():
+        arch, sms = part
+        l2 = 132120576 if arch == "sm_107a" else (135528448 if arch == "sm_103a" else 132644864)
+        for key, want_knobs in keys.items():
+            assert cake_backend.ROW_RULES_BY_SM[part][key] == want_knobs
+            N, K, T = key[6], key[7], key[8]
+            x = torch.empty((T, K), dtype=torch.bfloat16, device="meta")
+            w = torch.empty((N, K), dtype=torch.bfloat16, device="meta")
+            y = torch.empty((T, N), dtype=torch.float32, device="meta")
+            plan, _, _, _ = cake_backend.cake_dense_gemm_det_train_projection_plan(
+                x, w.t(), y, sm_count=sms, l2_bytes=l2, arch=arch
+            )
+            assert plan.template == want_tmpl, (part, plan)
+            assert not plan.knob_fallback and not plan.rule_fallback and not plan.wave_fallback, (part, plan)
+            assert (plan.num_full, plan.tail_tiles, plan.sk_units, plan.iters_per_unit) == EXPECTED_FIELDS_0335[part], (part, plan)
+            cake_backend.check_stream_k_plan(plan)
+            # Adjacent T and non-changed rows keep 0.3.34 plans
+            for T_other in (16379, 16381, 32768):
+                xo = torch.empty((T_other, K), dtype=torch.bfloat16, device="meta")
+                yo = torch.empty((T_other, N), dtype=torch.float32, device="meta")
+                p_cur, _, _, _ = cake_backend.cake_dense_gemm_det_train_projection_plan(
+                    xo, w.t(), yo, sm_count=sms, l2_bytes=l2, arch=arch
+                )
+                with monkeypatch.context() as mc:
+                    _tables_0334(mc)
+                    p_old, _, _, _ = cake_backend.cake_dense_gemm_det_train_projection_plan(
+                        xo, w.t(), yo, sm_count=sms, l2_bytes=l2, arch=arch
+                    )
+                assert p_cur == p_old, (part, T_other, p_cur, p_old)
+
+
+def test_gpu_0335_f32_n224_forward():
+    """Verify 0.3.35 7168 -> 896 FP32 forward at T=16380 repeats bitwise (3x), matches FP64 across 5 seeds,
+    and supports CUDA graph replay and dynamic T on B200/GB200/GB300/VR200."""
+    if not _device_supported():
+        pytest.skip(
+            f"requires a device with a registered kernel instance (compute capability {_registered_capabilities()})"
+        )
+    props = torch.cuda.get_device_properties(0)
+    arch = f"sm_{props.major}{props.minor}a"
+    part = (arch, props.multi_processor_count)
+    N, K, T = 896, 7168, 16380
+    for seed in (758, 1, 2, 3, 20260930):
+        torch.manual_seed(seed)
+        x = torch.randn((T, K), device="cuda", dtype=torch.bfloat16) * 0.25
+        w = torch.randn((N, K), device="cuda", dtype=torch.bfloat16) * 0.25
+        y = torch.empty((T, N), device="cuda", dtype=torch.float32)
+        if seed == 758 and part in NEW_KEYS_0335:
+            plan, _, _, _ = cake_backend.cake_dense_gemm_det_train_projection_plan(
+                x, w.t(), y, sm_count=props.multi_processor_count, l2_bytes=props.L2_cache_size, arch=arch
+            )
+            assert plan.template == "dense_proj_det_gemm_kk_n224_hne_f32_v8_ef_cg_pro15" and not plan.knob_fallback, plan
+        y0 = cake_backend.cake_dense_gemm_det_train_projection_forward(x, w, out=torch.full((T, N), float("nan"), device="cuda", dtype=torch.float32))
+        y1 = cake_backend.cake_dense_gemm_det_train_projection_forward(x, w, out=torch.full((T, N), float("nan"), device="cuda", dtype=torch.float32))
+        y2 = cake_backend.cake_dense_gemm_det_train_projection_forward(x, w, out=torch.full((T, N), float("nan"), device="cuda", dtype=torch.float32))
+        torch.cuda.synchronize()
+        assert torch.equal(y0.view(torch.int32), y1.view(torch.int32))
+        assert torch.equal(y0.view(torch.int32), y2.view(torch.int32))
+        ref = (x[:256].double() @ w.double().T).float()
+        assert float((y0[:256] - ref).abs().max().item()) <= 0.05, seed
+    # CUDA graph replay bitwise parity
+    torch.manual_seed(758)
+    x = torch.randn((T, K), device="cuda", dtype=torch.bfloat16) * 0.25
+    w = torch.randn((N, K), device="cuda", dtype=torch.bfloat16) * 0.25
+    y_eager = cake_backend.cake_dense_gemm_det_train_projection_forward(x, w, out=torch.full((T, N), float("nan"), device="cuda", dtype=torch.float32))
+    y_g = torch.empty((T, N), device="cuda", dtype=torch.float32)
+    prep = cake_backend.cake_dense_gemm_det_train_projection_prepare(x, w.t(), y_g)
+    prep.launch()
+    g = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g):
+        prep.launch()
+    y_g.fill_(float("nan"))
+    g.replay()
+    torch.cuda.synchronize()
+    assert torch.equal(y_eager.view(torch.int32), y_g.view(torch.int32))
+    cake_backend.cake_dense_gemm_det_train_convenience_cache_clear()

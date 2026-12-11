@@ -24390,6 +24390,7 @@ def test_gpu_0333_fp32_forward_rule_rows_meet_the_naive_tier(case, monkeypatch, 
     device the deterministic package registers no program for."""
     K, N, T = case
     device = _det_device_or_skip()
+    _det_tables_0333(monkeypatch)
     # fmt: off
     DET_0333_PART_KEYS = {
         ("sm_100a", 148): (
@@ -24499,6 +24500,7 @@ def test_gpu_0333_fp32_forward_rule_dynamic_t(case, monkeypatch, record_property
     Skips only on a device the deterministic package registers no program for."""
     K, N, T = case
     device = _det_device_or_skip()
+    _det_tables_0333(monkeypatch)
     # fmt: off
     DET_0333_PART_KEYS = {
         ("sm_100a", 148): (
@@ -24585,6 +24587,7 @@ def test_gpu_0333_fp32_forward_rule_graph_replay(case, monkeypatch, record_prope
     deterministic package registers no program for."""
     K, N, T = case
     device = _det_device_or_skip()
+    _det_tables_0333(monkeypatch)
     # fmt: off
     DET_0333_PART_KEYS = {
         ("sm_100a", 148): (
@@ -24678,6 +24681,7 @@ def test_gpu_0333_fp32_forward_rule_no_host_sync(case, monkeypatch):
     deterministic package registers no program for."""
     K, N, T = case
     device = _det_device_or_skip()
+    _det_tables_0333(monkeypatch)
     # fmt: off
     DET_0333_PART_KEYS = {
         ("sm_100a", 148): (
@@ -24800,6 +24804,7 @@ DET_0334_NEW_PARTS = ()
 
 def _det_tables_0333(m):
     """Restore deterministic version 0.3.33 part rules from version 0.3.34."""
+    _det_tables_0334(m)
     for part, keys in DET_0334_PART_KEYS.items():
         if part in DET_0334_NEW_PARTS:
             m.delitem(det_backend.ROW_RULES_BY_SM, part, raising=False)
@@ -24825,3 +24830,63 @@ def test_0334_pra2_gb300_nondet_plans():
             x, w.t(), y, sm_count=152, l2_bytes=135528448, arch="sm_103a"
         )
         assert p_det.template == "dense_proj_det_gemm_kk_n256_m256_ov_ht_tma1_cg_pro7" and not p_det.knob_fallback, p_det
+
+
+# Version 0.3.35 deterministic chain pin for nondet tests.
+# fmt: off
+DET_0335_PART_KEYS = {
+    ("sm_100a", 148): (("sm_100a", False, False, True, False, False, 896, 7168, 16380),),
+    ("sm_100a", 152): (("sm_100a", False, False, True, False, False, 896, 7168, 16380),),
+    ("sm_103a", 152): (("sm_103a", False, False, True, False, False, 896, 7168, 16380),),
+    ("sm_107a", 212): (("sm_107a", False, False, True, False, False, 896, 7168, 16380),),
+}
+DET_0335_PRIOR = {
+    (("sm_100a", 148), ("sm_100a", False, False, True, False, False, 896, 7168, 16380)): {
+        "b_swz": 128, "batch_group": 0, "block_n": 256, "cgrp": False, "cta1": False, "cta_rows": 128,
+        "epi": "tma", "f32_v8": False, "form": "", "hints": ("none", "none"), "htail": False, "lw": False,
+        "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+        "sh": 0, "sk_first": False, "sk_parts": 2, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+        "store_hint": "none", "stt": False, "sw": 0,
+    },
+    (("sm_103a", 152), ("sm_103a", False, False, True, False, False, 896, 7168, 16380)): {
+        "b_swz": 128, "batch_group": 0, "block_n": 128, "cgrp": False, "cta1": False, "cta_rows": 128,
+        "epi": "tma", "f32_v8": False, "form": "", "hints": ("evict_first", "none"), "htail": False, "lw": False,
+        "mg": False, "ovl": False, "ovr": False, "park": False, "pd": 0, "pf": 0, "pro": 7, "quad_store": False,
+        "sh": 0, "sk_first": False, "sk_slab": 0, "sk_sync": False, "slots": 1, "store_ef": False,
+        "store_hint": "none", "stt": False, "sw": 0,
+    },
+}
+DET_0335_NEW_PARTS = (("sm_107a", 212),)
+# fmt: on
+
+
+def _det_tables_0334(m):
+    """Restore deterministic version 0.3.34 part rules from version 0.3.35."""
+    for part, keys in DET_0335_PART_KEYS.items():
+        if part in DET_0335_NEW_PARTS:
+            m.delitem(det_backend.ROW_RULES_BY_SM, part, raising=False)
+            continue
+        table = det_backend.ROW_RULES_BY_SM.get(part)
+        if table is None:
+            continue
+        for key in keys:
+            if (part, key) not in DET_0335_PRIOR:
+                m.delitem(table, key, raising=False)
+            elif key in table:
+                m.setitem(table, key, DET_0335_PRIOR[(part, key)])
+
+
+def test_0335_f32_n224_nondet_plans():
+    """Verify nondet delegates 7168 -> 896 FP32 forward at T=16380 to the updated 0.3.35 deterministic plans on all 4 parts."""
+    for part, keys in DET_0335_PART_KEYS.items():
+        arch, sms = part
+        l2 = 132120576 if arch == "sm_107a" else (135528448 if arch == "sm_103a" else 132644864)
+        for key in keys:
+            N, K, T = key[6], key[7], key[8]
+            x = torch.empty((T, K), dtype=torch.bfloat16, device="meta")
+            w = torch.empty((N, K), dtype=torch.bfloat16, device="meta")
+            y = torch.empty((T, N), dtype=torch.float32, device="meta")
+            p_det, _, _, _ = det_backend.cake_dense_gemm_det_train_projection_plan(
+                x, w.t(), y, sm_count=sms, l2_bytes=l2, arch=arch
+            )
+            assert p_det.template == "dense_proj_det_gemm_kk_n224_hne_f32_v8_ef_cg_pro15" and not p_det.knob_fallback, (part, p_det)
