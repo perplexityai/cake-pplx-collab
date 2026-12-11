@@ -302,6 +302,16 @@ cell was slower. Of the cells whose plan changes, 19 of 42 (B200), 30 of 46
 The others were equal within the noise band. Every other device, world size,
 channel count or sequence length keeps the plan above.
 
+From 0.2.31, for channels above 512 (`C >= 513`) on measured Blackwell devices
+(`kcp_jit.DYN_SHORT_WAVE_PARTS`: 148-SM B200 at world sizes 2, 4 and 8; 152-SM
+GB200 and GB300 at world sizes 2 and 4), whenever the default 64-token plan fits
+in one unit per lane (`NL == 1`) with idle SMs (`L < sms`), `kcp_jit.dyn_plan`
+shrinks the unit to 24 tokens (`S <= 1536`, when `n_tiles * ceil(S / 24) <= sms`)
+or 32 tokens (when `n_tiles * ceil(S / 32) <= sms`), keeping one unit per lane
+while filling 2x–2.6x more SMs (`kcp_jit.dyn_short_wave_unit`). Both default
+`fp32` and `dweight_sum="fp32_pair"` calls use this plan; `C <= 512`, `NL > 1`
+sequences, `sm_107a` and unmeasured parts do not change.
+
 On the keys of the L1o route table (`kcp_jit.L1O_ROUTE`, from 0.2.25) the
 overlapped backward runs the one-program backward (`kcp_bwd`) in place of
 `kcp_bwd_dyn`: launched before the wait, with every `tail_row_off` entry -1 and

@@ -1065,6 +1065,21 @@ DYN_CP_V2_UNIT_MAX_NL = 2
 DYN_CP_V2_LONG_TOKENS = 8192
 DYN_CP_V2_LONG4_ARCHES = ("sm_103a",)
 DYN_CP_V2_LONG4_WORLD = 4
+# Single-wave short-unit table for C > DYN_CP_MAX_CHANNELS on measured Blackwell devices (0.2.31): when the default
+# 64-token plan fits in one unit per lane (NL == 1) and leaves idle SMs (L < sms), shrinking the unit to 24 tokens
+# (S <= 1536) or 32 tokens while staying in one unit per lane (n_tiles * ceil(S / M) <= sms) launches 2x-2.6x more
+# active CTAs in a single wave with zero extra lane iterations and no kernel rebuild (both main programs check
+# M % 8 == 0 and M >= 24 at run time).  Applies to both default fp32 and dweight_sum="fp32_pair" calls; dx does not
+# depend on the plan.
+DYN_SHORT_WAVE_PARTS: dict[tuple[str, int], tuple[int, ...]] = {
+    ("sm_100a", 148): (2, 4, 8),
+    ("sm_100a", 152): (2, 4),
+    ("sm_103a", 152): (2, 4),
+}
+DYN_SHORT_WAVE_MIN_CHANNELS = 513
+DYN_SHORT_WAVE_UNIT = 32
+DYN_SHORT_WAVE_FINE_UNIT = 24
+DYN_SHORT_WAVE_FINE_MAX_TOKENS = 1536
 
 # The L1o route table (0.2.25): a backward call on one of these measured (architecture, SM count) devices whose
 # (world size, channels, tokens on the rank) is a listed key runs the one-program backward (kind ``kcp_bwd``) in place
@@ -1412,6 +1427,45 @@ def dyn_cp_units(
     return tuple(units)
 
 
+def dyn_short_wave_unit(
+    arch: str | None,
+    sms: int,
+    world_size: int | None,
+    S: int,
+    C: int,
+) -> int | None:
+    """Single-wave short unit ``M`` (:data:`DYN_SHORT_WAVE_PARTS`) for ``C >= DYN_SHORT_WAVE_MIN_CHANNELS`` on
+    measured Blackwell devices: returns :data:`DYN_SHORT_WAVE_FINE_UNIT` (24) when ``S <= DYN_SHORT_WAVE_FINE_MAX_TOKENS``
+    and the 24-token plan fits in one unit per lane with strictly more lanes than the 64-token plan; else
+    :data:`DYN_SHORT_WAVE_UNIT` (32) when the 32-token plan fits in one unit per lane with strictly more lanes than
+    the 64-token plan; ``None`` otherwise."""
+
+    if arch is None or world_size is None:
+        return None
+    sms = int(sms)
+    S, C = int(S), int(C)
+    if (
+        S < 1
+        or C < DYN_SHORT_WAVE_MIN_CHANNELS
+        or C > DYN_MAX_CHANNELS
+        or int(world_size) not in DYN_SHORT_WAVE_PARTS.get((arch, sms), ())
+    ):
+        return None
+    n_tiles = -(-C // DYN_TILE)
+    max_p = min(sms // n_tiles, DYN_MAX_LANES // n_tiles)
+    base_p = -(-S // DYN_UNIT)
+    if base_p > max_p or n_tiles * base_p >= sms:
+        return None
+    if S <= DYN_SHORT_WAVE_FINE_MAX_TOKENS:
+        fine_p = -(-S // DYN_SHORT_WAVE_FINE_UNIT)
+        if fine_p <= max_p and fine_p > base_p:
+            return DYN_SHORT_WAVE_FINE_UNIT
+    short_p = -(-S // DYN_SHORT_WAVE_UNIT)
+    if short_p <= max_p and short_p > base_p:
+        return DYN_SHORT_WAVE_UNIT
+    return None
+
+
 def dyn_plan(
     S: int, C: int, sms: int, *, world_size: int | None = None, arch: str | None = None
 ) -> dict[str, int]:
@@ -1463,6 +1517,11 @@ def dyn_plan(
         """A lane's run: its ``NL`` units of ``M`` tokens."""
         return p["NL"] * p["M"]
 
+    sw_unit = dyn_short_wave_unit(arch, sms, world_size, S, C)
+    if sw_unit is not None:
+        sw = plan_for(sw_unit)
+        if sw is not None:
+            return sw
     v2 = dyn_cp_v2_applies(arch, sms, world_size, S, C)
     for cp_unit in dyn_cp_units(world_size, S, C, arch=arch, sms=sms):
         cp = plan_for(cp_unit)
@@ -1633,6 +1692,11 @@ __all__ = [
     "DYN_TILE",
     "DYN_TILE_WORDS",
     "DYN_IDLE_UNIT",
+    "DYN_SHORT_WAVE_FINE_MAX_TOKENS",
+    "DYN_SHORT_WAVE_FINE_UNIT",
+    "DYN_SHORT_WAVE_MIN_CHANNELS",
+    "DYN_SHORT_WAVE_PARTS",
+    "DYN_SHORT_WAVE_UNIT",
     "DYN_UNIT",
     "DYN_TAIL_COST_TENTHS",
     "DYN_UNIT_COST_TENTHS",
@@ -1657,6 +1721,7 @@ __all__ = [
     "dyn_cp_units",
     "dyn_cp_v2_applies",
     "dyn_plan",
+    "dyn_short_wave_unit",
     "dyn_workspace_layout",
     "L1O_RESERVE_FORMS",
     "L1O_RESERVE_SMS",
