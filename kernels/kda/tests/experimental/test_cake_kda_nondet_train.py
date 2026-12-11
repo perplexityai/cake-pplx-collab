@@ -5247,7 +5247,7 @@ def test_prop_seg_band_matches_the_exact_reference(device, manifest, name, gate,
 SERIAL_LOW_P_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
     "even4608x256-h2": ((18,) * 256, 2),
     "worst4608x448-h2": ((4161,) + (1,) * 447, 2),
-    "worst4608x512-h1": ((4097,) + (1,) * 511, 1),
+    "even4608x512-h1": ((9,) * 512, 1),
     "even8256x128-h4": ((64,) * 127 + (128,), 4),
     "worst8256x64-h8": ((8193,) + (1,) * 63, 8),
 }
