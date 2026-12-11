@@ -2071,6 +2071,14 @@ SWAP_BANDS = {
                 "max_rows": 32768,
                 "stages": ["main_wide"],
             },
+            {
+                "min_reduction": 3648,
+                "max_reduction": 4096,
+                "min_width": 2048,
+                "max_width": 3072,
+                "max_rows_per_group": 768,
+                "stages": ["main_wide"],
+            },
         ],
     },
 }

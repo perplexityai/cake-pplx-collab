@@ -1114,8 +1114,16 @@ def select_wgrad_tile(
             align == ACC_ALIGN or (c4 and arch in ("sm_100a", "sm_103a"))
         ):
             return 512
-        if out_dtype == "bfloat16" and align == ACC_ALIGN and arch == "sm_107a" and num_groups >= 4:
-            return 512
+        if out_dtype == "bfloat16" and align == ACC_ALIGN:
+            if arch == "sm_107a" and num_groups >= 4:
+                return 512
+            if arch == "sm_103a" and num_groups >= 32 and sum_m >= 512 * num_groups:
+                return 512
+            if arch == "sm_100a" and (
+                (num_groups >= 32 and sum_m >= 1024 * num_groups)
+                or (num_groups >= 16 and sum_m >= 2048 * num_groups)
+            ):
+                return 512
     return wgrad_tile_k(
         k,
         arch,
