@@ -747,7 +747,9 @@ def test_dyn_plan_unit_table_measured_parts() -> None:
                         p = dyn(S, C, sms, world_size=ws, arch=arch)
                         label = (arch, sms, C, S, ws, p)
                         if not applies(arch, sms, ws, S, C):
-                            assert p == dyn(S, C, sms, world_size=ws), label
+                            sw = kcp_jit.dyn_short_wave_unit(arch, sms, ws, S, C)
+                            expected = plan_for(S, C, sms, sw) if sw is not None else dyn(S, C, sms, world_size=ws)
+                            assert p == expected, label
                             continue
                         ref = plan_for(S, C, sms, 64)
                         short = kcp_jit.DYN_CP_SHORT_TOKENS.get(ws)
@@ -778,6 +780,53 @@ def test_dyn_plan_unit_table_measured_parts() -> None:
                                 taken["other"] += 1
                         assert p == want, label
     assert all(n > 0 for n in taken.values()), taken
+
+
+@pytest.mark.cpu_only
+def test_dyn_short_wave_unit_table() -> None:
+    """Single-wave short-unit rule (``kcp_jit.dyn_short_wave_unit``, from 0.2.31): for ``C >= 513`` on measured
+    Blackwell devices (148-SM sm_100a at W=2/4/8; 152-SM sm_100a and sm_103a at W=2/4), picks 24-token units when
+    ``S <= 1536`` and one unit per lane fits with strictly more lanes than 64-token units, else 32-token units when
+    one unit per lane fits with strictly more lanes than 64-token units; leaves ``C <= 512``, ``NL > 1`` sequences,
+    unmeasured architectures/SM counts/world sizes, and ``world_size=None`` / ``arch=None`` unchanged."""
+
+    sw = kcp_jit.dyn_short_wave_unit
+    dyn = kcp_jit.dyn_plan
+    assert kcp_jit.DYN_SHORT_WAVE_PARTS == {
+        ("sm_100a", 148): (2, 4, 8),
+        ("sm_100a", 152): (2, 4),
+        ("sm_103a", 152): (2, 4),
+    }
+    for arch, sms, worlds in (("sm_100a", 148, (2, 4, 8)), ("sm_100a", 152, (2, 4)), ("sm_103a", 152, (2, 4))):
+        for ws in worlds:
+            assert sw(arch, sms, ws, 1000, 512) is None
+            assert sw(arch, sms, ws, 512, 1032) == 24
+            assert sw(arch, sms, ws, 1000, 1032) == 24
+            assert dyn(1000, 1032, sms, world_size=ws, arch=arch)["M"] == 24
+            assert dyn(1000, 1032, sms, world_size=ws, arch=arch)["NL"] == 1
+            assert sw(arch, sms, ws, 1536, 1032) == 24
+            assert sw(arch, sms, ws, 1537, 1032) == 32
+            assert sw(arch, sms, ws, 2048, 1032) == 32
+            assert sw(arch, sms, ws, 4096, 1032) == 32
+            assert dyn(4096, 1032, sms, world_size=ws, arch=arch)["M"] == 32
+            assert dyn(4096, 1032, sms, world_size=ws, arch=arch)["NL"] == 1
+            assert sw(arch, sms, ws, 8192, 1032) is None
+            assert sw(arch, sms, ws, 1000, 4096) == 24
+            assert sw(arch, sms, ws, 2048, 4096) == 32
+            assert sw(arch, sms, ws, 4096, 4096) is None
+            assert sw(arch, sms, ws, 512, 8192) == 24
+            assert sw(arch, sms, ws, 1000, 8192) == 32
+            assert sw(arch, sms, ws, 2048, 8192) is None
+            assert sw(arch, sms, ws, 24, 1032) is None
+        assert sw(arch, sms, 1, 1000, 1032) is None
+        assert sw(arch, sms, 3, 1000, 1032) is None
+        assert sw(arch, sms, 16, 1000, 1032) is None
+        assert sw(arch, sms, None, 1000, 1032) is None
+        assert sw(None, sms, 2, 1000, 1032) is None
+        assert sw(arch, 132, 2, 1000, 1032) is None
+    assert sw("sm_107a", 212, 2, 1000, 1032) is None
+    assert sw("sm_103a", 152, 8, 1000, 1032) is None
+    assert sw("sm_100a", 152, 8, 1000, 1032) is None
 
 
 # The L1o route table's keys per (architecture, SM count): (world size, channels, tokens on the rank).
