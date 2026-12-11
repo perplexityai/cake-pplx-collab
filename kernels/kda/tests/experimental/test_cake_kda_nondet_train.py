@@ -1224,6 +1224,8 @@ def _expected_segments(
         envelope = SEG_TOKEN_SM_COUNTS_BY_ARCH.get(arch, ()) if arch is not None else ()
         bands = SEG_TOKEN_OCCUPANCY_BANDS_BY_ARCH.get(arch, ())
         banded = S is not None and any(h == bh and lo < S < hi for bh, lo, hi in bands)
+        if band and S is not None and sm in short and h in (1, 2, 4, 8) and p <= 2:
+            return "serial", 1, 0
         if band and S is not None and sm in short and h in (1, 2, 4, 8) and 16 <= n <= 256 and not banded:
             p_prop = max(2, S // (SEG_TOKEN_SAVE_MIN_TOKENS_PER_SEG * n) + 1)
             if p_prop < p and n * (p_prop - 1) <= 80:
@@ -3347,9 +3349,8 @@ def test_launch_counts_of_the_paths() -> None:
         assert cake_backend.plan(4096, 1, 16, 148, arch).records["fwd"][
             "fwd_intra"
         ] == ("fwd_intra" if arch == "sm_100a" else "fwd_intra_v14")
-        # above the layout-table document bound the segmented route launches the block table on its own (4097
-        # tokens: one above the short-pack serial band, which runs 4096 tokens of 300 documents at 2 heads serially)
-        wide = cake_backend.plan(4097, 300, 2, 148, arch)
+        # above the layout-table document bound the segmented route launches the block table on its own
+        wide = cake_backend.plan(4097, 300, 2, 148, arch, segment_rule="occupancy")
         assert wide.records["fwd"]["table"] == "table" and wide.dispatched(
             "seg_table", "fwd"
         )
@@ -4410,7 +4411,7 @@ def test_lean_layouts_follow_the_byte_formulas() -> None:
                         # overflow (258 B per token-head), with dg_int / db_int 516
                         over = 258 if fused else 516
                         assert want == whole * R * H + max(over * R * H, 3 * block)
-                    elif t == 2:
+                    elif t == 2 and NC == 10:
                         # the band's row, on sm_100a alone (148 SMs is a band SM count there only; no fused gate
                         # epilogue): 10 chunks (ceil(140 / 64) + 7), ranges of 4, 4 and 2 (ceil(10 / 2) = 5 is
                         # odd); per token-head of one range (R / R_b = 2.5) the qg slot holds 1280 B and w 640:
@@ -4729,7 +4730,7 @@ def test_saved_set_path_records_bind_only_lean_layout_buffers() -> None:
                     name,
                     sorted(extra),
                 )
-    assert band_rows == 1  # the band's row on sm_100a
+    assert band_rows == 2  # the band and low-P rows on sm_100a
 
 
 def test_tail_stages_bind_only_range_safe_operands() -> None:
@@ -5241,6 +5242,69 @@ def test_prop_seg_band_matches_the_exact_reference(device, manifest, name, gate,
         return arms, inputs
 
     _judge(record_property, ("prop_seg", gate, name), draw)
+
+
+SERIAL_LOW_P_ROWS: dict[str, tuple[tuple[int, ...], int]] = {
+    "even4608x256-h2": ((18,) * 256, 2),
+    "worst4608x448-h2": ((4161,) + (1,) * 447, 2),
+    "even4608x512-h1": ((9,) * 512, 1),
+    "even8256x128-h4": ((64,) * 127 + (128,), 4),
+    "worst8256x64-h8": ((8193,) + (1,) * 63, 8),
+}
+
+
+@pytest.mark.parametrize("gate", GATES)
+@pytest.mark.parametrize("name", list(SERIAL_LOW_P_ROWS))
+def test_serial_low_p_matches_the_exact_reference(device, manifest, name, gate, record_property) -> None:
+    """Low-segment serial packs (``cake_jit.SERIAL_LOW_P``, ``P_old <= 2``) judged against the FP64 reference beside
+    the naive BF16 tier (light, tape, lean4 and batched arenas, both gate modes)."""
+    lengths, heads = SERIAL_LOW_P_ROWS[name]
+    S, N = sum(lengths), len(lengths)
+    sm, arch = cake_jit.sm_count(device.index), cake_jit.device_arch(device.index)
+    p_occ = cake_backend.plan(S, N, heads, sm, arch, gate=gate, segment_rule="occupancy")
+    assert p_occ.recur == "seg" and p_occ.P <= 2, (name, p_occ.recur, p_occ.P)
+    p = cake_backend.plan(S, N, heads, sm, arch, gate=gate)
+    assert (p.recur, p.NSEG) == ("serial", 0), (name, p.recur, p.P, p.NSEG)
+    record_property("sm_count", sm)
+    record_property("route", p.recur)
+    bt = max(max(lengths), S // 2)
+    al = cake_backend.CakeKDANondetArena(lean=True, tail_passes=4)
+    ab = cake_backend.CakeKDANondetArena(batch_tokens=bt, lean=True, tail_passes=2)
+
+    def run(inputs, save_mode, arena=None, doc_lengths=None):
+        if gate == "raw":
+            out, grads, _ = _rg_run(inputs, save_mode=save_mode, arena=arena, doc_lengths=doc_lengths)
+            return {"out": out, **grads}
+        q, k, v, g, beta, cu, dout = (inputs[x] for x in ("q", "k", "v", "g", "beta", "cu_seqlens", "dout"))
+        out, saved = cake_kda_nondet_train_forward(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            cu,
+            scale=SCALE,
+            save_for_backward=True,
+            save_mode=save_mode,
+            arena=arena,
+            doc_lengths=doc_lengths,
+        )
+        dq, dk, dv, dbeta, dg = cake_kda_nondet_train_backward(
+            q, k, v, g, beta, cu, dout, saved=saved, scale=SCALE, arena=arena, doc_lengths=doc_lengths
+        )
+        return {"out": out, "dq": dq, "dk": dk, "dv": dv, "dbeta": dbeta, "dg": dg}
+
+    def draw(j, s):
+        inputs = _draw(lengths, heads, s, device, gate=gate)
+        arms = {
+            "": run(inputs, None),
+            "tape": run(inputs, "tape"),
+            "lean4": run(inputs, None, arena=al),
+            "batched": run(inputs, None, arena=ab, doc_lengths=lengths),
+        }
+        return arms, inputs
+
+    _judge(record_property, ("serial_low_p", gate, name), draw)
 
 
 GRAD_ORDER = ("dq", "dk", "dv", "dbeta", "dg")  # the order the backward returns
@@ -9176,7 +9240,7 @@ def test_host_chain_ranks_and_block_runs_follow_the_tables_rule() -> None:
         groupings = list(RANK_GROUPINGS.get(lengths, ()))
         groupings += [kw for _label, kw in _partitions(lengths) if kw not in groupings]
         for arch in ARCHES:
-            p = cake_backend.plan(S, N, heads, 148, arch)
+            p = cake_backend.plan(S, N, heads, 148, arch, segment_rule="occupancy")
             assert p.recur == "seg" and not p.proportional, (lengths, arch)
             for kw in groupings:
                 for t in (1, 4):

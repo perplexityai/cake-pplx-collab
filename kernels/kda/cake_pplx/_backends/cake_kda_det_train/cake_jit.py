@@ -469,6 +469,18 @@ SERIAL_SHORT: dict[str, Any] = {
         {"heads": [4, 8], "max_tokens": 8192, "min_chains": 32, "min_docs": 32},
     ],
 }
+# The low-segment serial rule (:func:`segment_route` given ``num_tokens``,
+# checked after :data:`SERIAL_SHORT` and before :data:`PROP_SEG`).  Whenever
+# the occupancy plan yields at most ``max_segments`` (2) segments per document
+# at 1, 2, 4 or 8 heads on the measured SM counts (``N * H >= 2 * sm_count``),
+# the serial walk beats uniform 1- or 2-segment recurrence on both even and
+# worst-case packs at every token count (including packs where occupancy saves
+# segment states) while eliminating all segment state blocks.
+SERIAL_LOW_P: dict[str, Any] = {
+    "sm_counts_by_arch": {"sm_100a": [148], "sm_103a": [152], "sm_107a": [212]},
+    "heads": [1, 2, 4, 8],
+    "max_segments": 2,
+}
 # The proportional multi-document segmented rule (:func:`segment_route` given
 # ``num_tokens``, checked after :data:`SERIAL_SHORT` and before
 # :data:`TOKEN_SEGMENTS`).  On its envelope (16 to 256 documents at 1, 2, 4 or 8
@@ -9576,6 +9588,17 @@ def _serial_short(n: int, h: int, sm: int, arch: str | None, s: int) -> bool:
     return False
 
 
+def _serial_low_p(h: int, sm: int, arch: str | None, p_old: int, s: int) -> bool:
+    """Whether a segmented problem with occupancy segment count ``p_old`` takes
+    the serial walk under :data:`SERIAL_LOW_P`."""
+    sms = SERIAL_LOW_P["sm_counts_by_arch"].get(arch, ()) if arch else ()
+    if sm not in sms or h not in SERIAL_LOW_P["heads"] or p_old > int(SERIAL_LOW_P["max_segments"]):
+        return False
+    if s < 0:
+        raise ValueError(f"segment_plan: num_tokens={s} must be >= 0")
+    return True
+
+
 def _prop_seg(n: int, h: int, sm: int, arch: str | None, s: int, p_old: int) -> int | None:
     """Average segments per document of :data:`PROP_SEG` on a segmented pack of
     ``n`` documents, ``h`` heads and ``s`` tokens on ``arch`` with ``sm`` SMs,
@@ -9634,6 +9657,8 @@ def segment_route(
     few = n * h <= int(SEGMENTS["prop_max_chains"])
     occupancy = (route, p_old, nseg_old, int(route == "seg" and few))
     if num_tokens is not None and route == "seg" and _serial_short(n, h, sm, arch, int(num_tokens)):
+        return ("serial", 1, 0, 0)
+    if num_tokens is not None and route == "seg" and _serial_low_p(h, sm, arch, p_old, int(num_tokens)):
         return ("serial", 1, 0, 0)
     if num_tokens is not None and route == "seg":
         p_prop = _prop_seg(n, h, sm, arch, int(num_tokens), p_old)
@@ -10185,6 +10210,7 @@ __all__ = [
     "PATHS",
     "PROP_SEG",
     "SEGMENTS",
+    "SERIAL_LOW_P",
     "SERIAL_SHORT",
     "STAGES",
     "STAGES_BWD",

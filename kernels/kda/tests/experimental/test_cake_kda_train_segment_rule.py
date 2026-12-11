@@ -618,6 +618,12 @@ def test_the_rule_constants() -> None:
         assert jit.SERIAL_SHORT == SERIAL_SHORT
         assert jit.SERIAL_SHORT["sm_counts_by_arch"] == jit.TOKEN_SEGMENTS["sm_counts_by_arch"]
         assert "SERIAL_SHORT" in jit.__all__
+        assert jit.SERIAL_LOW_P == {
+            "sm_counts_by_arch": jit.TOKEN_SEGMENTS["sm_counts_by_arch"],
+            "heads": [1, 2, 4, 8],
+            "max_segments": 2,
+        }
+        assert "SERIAL_LOW_P" in jit.__all__
         assert jit.PROP_SEG == {
             "sm_counts_by_arch": jit.TOKEN_SEGMENTS["sm_counts_by_arch"],
             "heads": [1, 2, 4, 8],
@@ -883,16 +889,18 @@ def test_the_rule_never_grows_the_plan() -> None:
     det, nondet = JIT[PACKAGES[0]], JIT[PACKAGES[1]]
     rule = BACKEND[PACKAGES[0]].seg_states_saved
     per_seg = det.TOKEN_SEGMENTS["save_min_tokens_per_seg"]
-    changed = banded = serial = prop_changed = 0
+    changed = banded = serial = prop_changed = low_p_serial = 0
     envelope = det.TOKEN_SEGMENTS["sm_counts_by_arch"]
     bands = det.TOKEN_SEGMENTS["occupancy_bands_by_arch"]
     short = det.SERIAL_SHORT
+    low_p = det.SERIAL_LOW_P
     prop = det.PROP_SEG
     tops = {int(b["max_tokens"]) for b in short["bands"]}
     sm_counts = (132, 148, 152, 160, 212, 216)
     for arch, sm in itertools.product((*det.ARCHES, None), sm_counts):
         served = arch is not None and sm in envelope.get(arch, ())
         short_served = arch is not None and sm in short["sm_counts_by_arch"].get(arch, ())
+        low_p_served = arch is not None and sm in low_p["sm_counts_by_arch"].get(arch, ())
         prop_served = arch is not None and sm in prop["sm_counts_by_arch"].get(arch, ())
         for H in (1, 2, 3, 4, 5, 8, 12, 16, 32, 64):
             for N in (*range(1, 18), 24, 31, 32, 33, 48, 64, 100, 257, 300):
@@ -917,6 +925,17 @@ def test_the_rule_never_grows_the_plan() -> None:
                         assert route == ("serial", 1, 0, 0), key
                         assert not rule(S, occupancy[2]), key
                         serial += 1
+                        continue
+                    in_low_p = (
+                        occupancy[0] == "seg"
+                        and low_p_served
+                        and H in low_p["heads"]
+                        and occupancy[1] <= int(low_p["max_segments"])
+                    )
+                    if in_low_p:
+                        assert route == ("serial", 1, 0, 0), key
+                        assert not rule(S, route[2]), key
+                        low_p_serial += 1
                         continue
                     assert route[0] == occupancy[0], key
                     assert route[2] <= occupancy[2], key
@@ -948,7 +967,7 @@ def test_the_rule_never_grows_the_plan() -> None:
                     if is_occ_band:
                         assert route == occupancy, key
                         banded += occupancy[0] == "seg"
-    assert changed > 0 and banded > 0 and serial > 0 and prop_changed > 0
+    assert changed > 0 and banded > 0 and serial > 0 and prop_changed > 0 and low_p_serial > 0
 
 
 def _saved_state_bytes(backend, S: int, H: int, p, save_mode: str) -> int:
@@ -1362,3 +1381,50 @@ def test_the_prop_seg_rule_and_batched_packing(name, arch, sm) -> None:
     assert few.proportional == 1
     with pytest.raises(ValueError, match="proportional"):
         few.check_arena(Arena(batch_tokens=2048))
+
+
+@pytest.mark.parametrize(("arch", "sm"), tuple(MEASURED_BY_ENVELOPE), ids=ENVELOPE_IDS)
+@pytest.mark.parametrize("name", PACKAGES, ids=PACKAGE_IDS)
+def test_the_serial_low_p_rule(name, arch, sm) -> None:
+    """``cake_jit.SERIAL_LOW_P``: any segmented pack at 1, 2, 4 or 8 heads whose occupancy plan has ``P_old <= 2``
+    (``N * H >= 2 * sm``) takes the serial walk with strictly smaller workspace and non-growing saved set, under
+    default, lean4 and batched arenas, while ``segment_rule='occupancy'`` keeps the segmented plan."""
+    jit, backend = JIT[name], BACKEND[name]
+    Arena = ARENA[name]
+    q = {"sm_count": sm, "arch": arch}
+    occ = {**q, "segment_rule": "occupancy"}
+    n_h4 = -(-2 * sm // 4)
+    low_p_cases = (
+        (16384, n_h4, 4),
+        (16384, 128, 4),
+        (16384, 256, 4),
+        (16384, 64, 8),
+        (16384, 256, 2),
+        (16384, 512, 1),
+        (32768, 128, 4),
+        (131072, 128, 4),
+        (131072, 256, 4),
+    )
+    for S, N, H in low_p_cases:
+        key = (arch, sm, S, N, H)
+        oc = jit.segment_route(N, H, sm, arch)
+        assert oc[0] == "seg" and oc[1] <= 2, (key, oc)
+        assert jit.segment_route(N, H, sm, arch, num_tokens=S) == ("serial", 1, 0, 0), key
+        for gate, l2n in itertools.product(("g", "raw"), ("off", "fused")):
+            p = backend.plan(S, N, H, sm, arch, gate=gate, l2n=l2n)
+            assert (p.recur, p.P, p.NSEG, p.proportional) == ("serial", 1, 0, 0), (key, gate, l2n)
+            _check_records(jit, p, gate, l2n, S, (key, gate, l2n))
+            p.check_arena(Arena(lean=True, tail_passes=4))
+            p.check_arena(Arena(batch_tokens=4096, lean=True, tail_passes=2))
+        for save_mode in backend.SAVE_MODES:
+            s_q = backend.saved_bytes(S, H, N, save_mode=save_mode, **q)
+            assert s_q <= backend.saved_bytes(S, H, N, save_mode=save_mode, **occ), key
+            for backward in (False, True):
+                kw = {"backward": backward, "save_mode": save_mode}
+                assert backend.workspace_bytes(S, N, H, **kw, **q) < backend.workspace_bytes(S, N, H, **kw, **occ), key
+    # just below threshold (P_old == 3): stays segmented (PROP_SEG or occupancy)
+    assert jit.segment_route(n_h4 - 1, 4, sm, arch, num_tokens=16384)[0] == "seg"
+    # H = 3 and H = 16 outside SERIAL_LOW_P
+    assert jit.segment_route(200, 3, sm, arch, num_tokens=16384)[0] == "seg"
+    if arch != "sm_100a":
+        assert jit.segment_route(32, 16, sm, arch, num_tokens=16384)[0] == "seg"
