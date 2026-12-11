@@ -1499,8 +1499,8 @@ def test_storage_class_rule_fuses_the_queue_walk(monkeypatch):
         assert ovw.plan["tile_k"] == 512 and ovw.stages == (cb.QUEUE_STAGE,), what
         assert acc.stages == (cb.QUEUE_STAGE + ACC,) and route(acc) == ("fused", None)
         _ovw, before = prepare(torch.bfloat16, True, indptr, rules=bare)
-        assert before.plan["tile_k"] == 256, (what, before.plan)
-        assert route(before) == ("composed", "tile_k"), (what, before.plan)
+        assert before.plan["tile_k"] == 512, (what, before.plan)
+        assert route(before) == ("fused", None), (what, before.plan)
         _ovw, small = prepare(torch.bfloat16, False, indptr)
         _ovw, plain = prepare(torch.bfloat16, False, indptr, rules=bare)
         assert small.plan["tile_k"] == 256 and route(small) == ("composed", "tile_k")

@@ -1900,13 +1900,13 @@ def test_k512_tile_rules_name_the_storage_class():
         for count in (132, 144, 148, 160, 212):
             if count != sms:
                 moved = dict(acc, sm_count=count, align=align)
-                assert tile(k, arch, rows, groups, **moved) == 256, count
+                assert tile(k, arch, rows, groups, **moved) == 512, count
         for part in ("sm_100a", "sm_107a"):
-            assert tile(k, part, rows, groups, **acc, align=align) == (512 if part == "sm_107a" else 256), part
+            assert tile(k, part, rows, groups, **acc, align=align) == 512, part
         for d_rows, d_groups, d_n, d_k in K512_TILE_STEPS:
             r, e, kk = rows + d_rows, groups + d_groups, k + d_k
             moved = dict(acc, n=n + d_n, align=align)
-            assert tile(kk, arch, r, e, **moved) == 256, (arch, r, e, n + d_n, kk)
+            assert tile(kk, arch, r, e, **moved) == (512 if kk % 512 == 0 else 256), (arch, r, e, n + d_n, kk)
         assert cb.wgrad_small_m(n, k, arch, rows, groups, c)
         for value in (*STORAGE_CLASSES, None):
             ovw = dict(acc, output="bfloat16", align=value)
@@ -1927,7 +1927,7 @@ def test_k512_tile_rules_name_the_storage_class():
     for value in STORAGE_CLASSES:
         bare = {**c, "k512_tile_rules": [dict(classed[0], align=value)]}
         for got in (*STORAGE_CLASSES, None):
-            want = 512 if got == value else 256
+            want = 512 if got in (value, cb.ACC_ALIGN) else 256
             assert tile(k, arch, rows, groups, bare, **acc, align=got) == want, got
 
 

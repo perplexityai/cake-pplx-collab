@@ -1101,6 +1101,20 @@ def test_det_copy_shapes_bind_their_copies(monkeypatch):
                     other_dtype == torch.bfloat16
                     and part == DET_COPY_PART
                     and other_ovw.stages[0].removesuffix("_gaddr") in DET_COPY_RULE_FORMS
+                ) or (
+                    other_dtype == torch.bfloat16
+                    and bool(other.stages)
+                    and cb._bf16_det_copy_rule(
+                        other.stages[0].removesuffix(COPY),
+                        "bfloat16",
+                        part[0],
+                        part[1],
+                        len(sizes),
+                        c,
+                        total_rows=sum(sizes),
+                    )
+                    is not None
+                    and other.plan["tile_k"] == 512
                 )
                 assert copied(other) == by_stage, (what, other.stages)
         sizes = _rule_sizes(rows, groups, False)
@@ -1122,6 +1136,19 @@ def test_det_copy_shapes_bind_their_copies(monkeypatch):
                 dtype == torch.bfloat16
                 and moved[3] == DET_COPY_PART
                 and moved_ovw.stages[0].removesuffix("_gaddr") in DET_COPY_RULE_FORMS
+            ) or (
+                dtype == torch.bfloat16
+                and cb._bf16_det_copy_rule(
+                    other.stages[0].removesuffix(COPY),
+                    "bfloat16",
+                    moved[3][0],
+                    moved[3][1],
+                    len(moved[0]),
+                    c,
+                    total_rows=sum(moved[0]),
+                )
+                is not None
+                and other.plan["tile_k"] == 512
             )
             assert copied(other) == by_stage, (
                 dtype,

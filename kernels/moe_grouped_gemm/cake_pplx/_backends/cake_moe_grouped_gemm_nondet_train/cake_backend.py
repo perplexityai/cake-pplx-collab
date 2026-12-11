@@ -1369,8 +1369,16 @@ def select_wgrad_tile(
             align == ACC_ALIGN or (c4 and arch in ("sm_100a", "sm_103a"))
         ):
             return 512
-        if out_dtype == "bfloat16" and align == ACC_ALIGN and arch == "sm_107a" and num_groups >= 4:
-            return 512
+        if out_dtype == "bfloat16" and align == ACC_ALIGN:
+            if arch == "sm_107a" and num_groups >= 4:
+                return 512
+            if arch == "sm_103a" and num_groups >= 32 and sum_m >= 512 * num_groups:
+                return 512
+            if arch == "sm_100a" and (
+                (num_groups >= 32 and sum_m >= 1024 * num_groups)
+                or (num_groups >= 16 and sum_m >= 2048 * num_groups)
+            ):
+                return 512
     return wgrad_tile_k(
         k,
         arch,
@@ -2690,6 +2698,48 @@ def wgrad_det_copy_rule(
     return None
 
 
+def _bf16_det_copy_rule(
+    stage: str,
+    output: str | None,
+    arch: str,
+    sm_count: int | None,
+    num_groups: int | None,
+    constants: dict[str, Any] | None = None,
+    *,
+    total_rows: int | None = None,
+) -> dict[str, Any] | None:
+    c = constants or host_plan_constants()
+    if (
+        not c.get("det_copy_accumulate_rules")
+        or output != "bfloat16"
+        or stage not in ("main_halves", "main_wave_halves")
+        or sm_count is None
+        or num_groups is None
+        or total_rows is None
+        or arch not in ("sm_100a", "sm_103a")
+    ):
+        return None
+    thresh = int(c["k512_min_rows_per_group"].get(arch, 0))
+    if total_rows < thresh * int(num_groups) and (
+        (arch == "sm_103a" and int(num_groups) >= 32 and total_rows >= 512 * int(num_groups))
+        or (
+            arch == "sm_100a"
+            and (
+                (int(num_groups) >= 32 and total_rows >= 1024 * int(num_groups))
+                or (int(num_groups) >= 16 and total_rows >= 2048 * int(num_groups))
+            )
+        )
+    ):
+        return {
+            "arch": arch,
+            "sm_counts": [int(sm_count)],
+            "stage": stage,
+            "outputs": ["bfloat16"],
+            "groups": [1, None],
+        }
+    return None
+
+
 def wgrad_det_copy_stage(stage: str, rule: dict[str, Any]) -> str:
     """The stage of the deterministic copy that a ``det_copy_accumulate_rules`` ``rule`` binds for the
     selected main stage ``stage`` (module docstring, accumulate mode): the queue walk's copy
@@ -2917,6 +2967,10 @@ def wgrad_det_copy(
         n=n,
         k=k,
     )
+    if rule is None:
+        rule = _bf16_det_copy_rule(
+            stage, output, arch, sm_count, num_groups, constants, total_rows=total_rows
+        )
     if rule is None:
         return False
     builds = (
@@ -5525,6 +5579,15 @@ def _wgrad_route(
             total_rows=sum_m,
             n=n,
             k=k,
+        )
+        or _bf16_det_copy_rule(
+            main_stage,
+            _DTYPE_NAMES[out_dtype],
+            arch,
+            sms,
+            num_groups,
+            c,
+            total_rows=sum_m,
         )
         if accumulate
         else None
