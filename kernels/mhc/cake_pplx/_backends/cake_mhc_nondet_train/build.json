@@ -55,9 +55,9 @@
     }
   },
   "generator": {
-    "cake_revision": "884b289fb6b0f0b1cf930cf495b7ba9e423efa78",
+    "cake_revision": "b170648929af173c816d5e5bfd733ef47e62f925",
     "cuda": "13.5.37",
-    "rendered_at": "2026-12-11T05:31:38Z"
+    "rendered_at": "2026-12-11T10:44:55Z"
   },
   "libraries": [
     {
@@ -602,7 +602,7 @@
     },
     {
       "arch": "sm_100a",
-      "closure_sha256": "edde34202a62030332e8618e2bb70a44425dcb08a0232127e7be6a966f47719b",
+      "closure_sha256": "89094f735972f88f5cced90bc7430e06828b68fa91933117ab3dee14fc13a5eb",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
       "min_cuda": "12.8",
@@ -617,7 +617,7 @@
       "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_sm_100a.so",
       "sha256": {
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_binding.cu": "90689a5088cc903fa4e8fd8fd95c769a269a2f12270781987c81211fb6c948ac",
-        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu": "e916a7a0785f4b6d5fb7aafbf76ab7457dce265f0ef1d1737bcd051c1a32c2e8"
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu": "2a642a221d25d24dcccb753c1ef244080fdf207a7bffef284f03ee000ff35b28"
       },
       "sources": [
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu",
@@ -626,7 +626,7 @@
     },
     {
       "arch": "sm_103a",
-      "closure_sha256": "1e450ccb7af74e63177d9a087977144af5a876ad66fbd5ce5e1808a37234252e",
+      "closure_sha256": "66406438ba80a37bf579e83514e7d1da69fbb2f6f946412f5c5477ef9c1f0830",
       "entry": "run",
       "gencode": "-gencode=arch=compute_103a,code=sm_103a",
       "min_cuda": "12.9",
@@ -641,7 +641,31 @@
       "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_sm_103a.so",
       "sha256": {
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_binding.cu": "90689a5088cc903fa4e8fd8fd95c769a269a2f12270781987c81211fb6c948ac",
-        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu": "e916a7a0785f4b6d5fb7aafbf76ab7457dce265f0ef1d1737bcd051c1a32c2e8"
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu": "2a642a221d25d24dcccb753c1ef244080fdf207a7bffef284f03ee000ff35b28"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "a5178271d97a90e6e537e5c3a7668d310055a24b4179637ceb87b05ffd91e380",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_binding.cu": "90689a5088cc903fa4e8fd8fd95c769a269a2f12270781987c81211fb6c948ac",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu": "2a642a221d25d24dcccb753c1ef244080fdf207a7bffef284f03ee000ff35b28"
       },
       "sources": [
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu",
@@ -650,7 +674,7 @@
     },
     {
       "arch": "sm_103a",
-      "closure_sha256": "91c7d708e7fe1bc5899564d84ad58d91641147e1d707abdf6b3a97089ecea407",
+      "closure_sha256": "983b2d3fd0fcd3c9746a446e94829e4ae94317d992eceb7e2cf53aaac683cb00",
       "entry": "run",
       "gencode": "-gencode=arch=compute_103a,code=sm_103a",
       "min_cuda": "12.9",
@@ -665,7 +689,31 @@
       "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_sm_103a.so",
       "sha256": {
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_binding.cu": "f4ab38255c5183588dba589db023b4afd589a40f07eb9157e8dac10c445c4326",
-        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_kernel.cu": "6094c682aef0ff460340ba6f2969820ef328f30c923982a15be1ce6d1ebd6ade"
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_kernel.cu": "080510099e32893a228a844cfd693889a54db79cba9456ac475f691e09b784a5"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "b8181d6f0cf9a1468375efebee94addaad6b661323a3d48ca8e99b3d3bb3cdbc",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_binding.cu": "f4ab38255c5183588dba589db023b4afd589a40f07eb9157e8dac10c445c4326",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_kernel.cu": "080510099e32893a228a844cfd693889a54db79cba9456ac475f691e09b784a5"
       },
       "sources": [
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_dl_dxw_xrb_xfb_sd0_kernel.cu",
@@ -770,6 +818,30 @@
     },
     {
       "arch": "sm_103a",
+      "closure_sha256": "9337157e5f4f9115dde72d46a77738121fed075cfb9116fb3e1523864f2da5c1",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h5120_sm_103a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h5120_sm_103a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h5120_binding.cu": "df2c4282d26851fcab81d8aefb6b2c67049b4fe81471b92f15a74276a18f55d3",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h5120_kernel.cu": "e967e5be15428e0a8f16ba16c0227999e255d909f3a51898a3b8535ea6906622"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h5120_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_dxw_xrb_xfb_ues_srs_sd0__h5120_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
       "closure_sha256": "1f885b6c21a27b72c5b324cfdc84a5f6d9350cee145672a74f8d03c7692f665a",
       "entry": "run",
       "gencode": "-gencode=arch=compute_103a,code=sm_103a",
@@ -865,6 +937,150 @@
       ]
     },
     {
+      "arch": "sm_103a",
+      "closure_sha256": "bb5ae020766b650e97ef43ff307d39d6cfdc817223502e21ee3d3cb33dfea1b6",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs__h5120_sm_103a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs__h5120_sm_103a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs__h5120_binding.cu": "a57b61a3544dc005ec8da3c230a1bd65ec71da4699ff175951308aa1b1722baa",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs__h5120_kernel.cu": "ba05f5a0bc1fdb82e4fee4be607e457052331cb2d3042b4b2fa73833ee5eceac"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs__h5120_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs__h5120_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "0e43f55c3f3faec5b45556a4d744ef5f7db19188a336cfaf07cf7d979480ee6f",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h5120_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h5120_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h5120_binding.cu": "2805c8134b1a99cf6559e7994335188d96c0617c91eee509b9541a9d8ee2ee84",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h5120_kernel.cu": "b8d8983ed241024d326960aa436ca35dac4cabe89c6484fe12a8495da99a32bf"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h5120_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h5120_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "1288326764bbe8633134464dec2e9c2b00008d5b35c553a93358501162157661",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_sm_100a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_sm_100a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_binding.cu": "2e42efb3f91eb52cc8ec5cf87e7efa1127cfb3cdbbe9280f149fe7f495d6bfd1",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_kernel.cu": "4b94afe929dfc1f7194ed60f53dfbd27568320826473995b74ef12e4755d0cd7"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "17556d20c1754f81989fb1ccfb879f49eaaa2820df15d19edc21386d5da0d3a4",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_sm_103a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_sm_103a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_binding.cu": "2e42efb3f91eb52cc8ec5cf87e7efa1127cfb3cdbbe9280f149fe7f495d6bfd1",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_kernel.cu": "4b94afe929dfc1f7194ed60f53dfbd27568320826473995b74ef12e4755d0cd7"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "afcbd35bac43ae33e0d2b738614ff11fbe8a0c4e78635439d5a858bc0b18e3e3",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_binding.cu": "2e42efb3f91eb52cc8ec5cf87e7efa1127cfb3cdbbe9280f149fe7f495d6bfd1",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_kernel.cu": "4b94afe929dfc1f7194ed60f53dfbd27568320826473995b74ef12e4755d0cd7"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "8eca5c027de052fa90098886c314f29853e2a8f66d7360f950f173d7c9a5492b",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0_binding.cu": "d438e81d1a51b7f69fd29a864b522a8e2be5120fa43d68b6841a34a9d570ba71",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0_kernel.cu": "a54f0408b78c66f0b558e5e4993c4a91bcb6ea3904cf2c8870b4f90b89d7d428"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sd0_binding.cu"
+      ]
+    },
+    {
       "arch": "sm_100a",
       "closure_sha256": "e58ffeb387c95954f39ed2b3f0715effac35e88dc7765aa4b700fb869aa66a5e",
       "entry": "run",
@@ -879,6 +1095,30 @@
       ],
       "nvcc_flags_if": [],
       "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sm_100a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_binding.cu": "9f6c5ad9239d2ca677e720d46504bde40b8b7065b1e6638db29078eca969e939",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_kernel.cu": "38ec758817efae1bc0a8f15bdbf289c4c7b3f0d01cbb357b73067e130dd866bd"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "17a31adb9089fb681446964326a8cd7e1c6204cbd9b5c8e7260821437f34aa2a",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sm_103a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_sm_103a.so",
       "sha256": {
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_binding.cu": "9f6c5ad9239d2ca677e720d46504bde40b8b7065b1e6638db29078eca969e939",
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_en_late_cf_fs_kernel.cu": "38ec758817efae1bc0a8f15bdbf289c4c7b3f0d01cbb357b73067e130dd866bd"
@@ -1394,7 +1634,31 @@
     },
     {
       "arch": "sm_100a",
-      "closure_sha256": "9c7af0e0b42ba856642da6a4732810df406af2a40340e81d2579360d02b5f460",
+      "closure_sha256": "c0f60dfa32fcbc4b29348de9027334839e92aa9ba3ecd7bf74bee49b092c8864",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h7168_sm_100a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h7168_sm_100a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h7168_binding.cu": "7b5e290598e50f3605982d3ec92cfe16952c0b8eb1ae817a7d9fb6cd918fcf6f",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu": "c6ec04f3ce47e543a65e64bddf5c18942a497e11f1d27968123af97f3622449c"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h7168_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "e676404691bc7768bb263cedad4ae23f388f652260b50c0566171582d40de587",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
       "min_cuda": "12.8",
@@ -1409,7 +1673,31 @@
       "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_sm_100a.so",
       "sha256": {
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_binding.cu": "3465a5a7743bc6245c1704462fc39374b5ea077ff370c52240996e081841eea7",
-        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_kernel.cu": "a4f421edb9b6a61d9f0a166b6f5bbc98c6bd4671658666d95e274e6256725d16"
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_kernel.cu": "a57a0f070641c4714388f35c76eb6c18543b6354e5dce6d6df189428789adfd2"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "538deaac16a41fb1be0dfd95c014fe6b861bc46cb6ac1cb601c60330d9c41c4a",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_binding.cu": "3465a5a7743bc6245c1704462fc39374b5ea077ff370c52240996e081841eea7",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_kernel.cu": "a57a0f070641c4714388f35c76eb6c18543b6354e5dce6d6df189428789adfd2"
       },
       "sources": [
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_dl_dxw_xrb_xfb_sd0_kernel.cu",
@@ -1462,6 +1750,30 @@
       "sources": [
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120_kernel.cu",
         "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3__h5120_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "87e7f2d7789b2a3230c032d143d6d2c1b88060335d430f623408c883de389b3b",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.8",
+      "name": "cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3_sd0_sm_100a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3_sd0_sm_100a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3_sd0_binding.cu": "19879fcc59aa0719838c10dd4dc17e8ec636c212798f91c840049696fb03c9c2",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3_sd0_kernel.cu": "d12aae13ccf167a633f448f1b204901300ce559068beddffa56f283acc17d127"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3_sd0_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_fold__dynr_os_en_late_cf_w3_sd0_binding.cu"
       ]
     },
     {
@@ -1874,6 +2186,54 @@
     },
     {
       "arch": "sm_107a",
+      "closure_sha256": "96866d0a9b7b4b33f94e284d453f93c9a720687b62eb3b4d85a9e1e1135e63a0",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h5120_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h5120_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h5120_binding.cu": "19c7c439474cf4f1d38a4665c5c1663451ba8b22f5d598911a520c7367965551",
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h5120_kernel.cu": "c450423289d94f74ed2edb253900b8912a525da8068ab25536a6c936ae11e420"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h5120_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h5120_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "83eecf8ba78a507233e85dde048e2b3528e32c435732afc21b9f4e9f28b8f421",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h7168_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h7168_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h7168_binding.cu": "911d2f6fc88648165bdec9842cf8689e9e2a2b37df0b4acbe6fc9fe8cc805973",
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h7168_kernel.cu": "c600bca04e30995f6ddcc4b9b26e1b31b2512a7a6d7c843490c0a570247419c7"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h7168_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_dxw_xrb_xfb_sd0__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
       "closure_sha256": "05522b69864d6ed03259e2fdbfca813cb4e0630fa417d242d86aa78ead3eed08",
       "entry": "run",
       "gencode": "-gencode=arch=compute_107a,code=sm_107a",
@@ -1918,6 +2278,30 @@
       "sources": [
         "csrc/cake_mhc_train_bwd_slab_red__dynr_os__h7168_kernel.cu",
         "csrc/cake_mhc_train_bwd_slab_red__dynr_os__h7168_binding.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "723cc5da38f6e07b8353a2e3f5f3413a5489d565e838996e58ab8d960ac83ae9",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_mhc_train_bwd_slab_red__dynr_os_dxw_xrb_xfb_sd0_sm_107a",
+      "nvcc_flags": [
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--ftz=false",
+        "--ptxas-options=--maxrregcount=160"
+      ],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_mhc_train_bwd_slab_red__dynr_os_dxw_xrb_xfb_sd0_sm_107a.so",
+      "sha256": {
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_os_dxw_xrb_xfb_sd0_binding.cu": "1e7870b0177601bce45542aa08616649802efe829e45a124306b8acb9e65142f",
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_os_dxw_xrb_xfb_sd0_kernel.cu": "f46a8d594a4c1353bd4888faff173b8f9409556a5fa4927133c5a84107ad2d09"
+      },
+      "sources": [
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_os_dxw_xrb_xfb_sd0_kernel.cu",
+        "csrc/cake_mhc_train_bwd_slab_red__dynr_os_dxw_xrb_xfb_sd0_binding.cu"
       ]
     },
     {
