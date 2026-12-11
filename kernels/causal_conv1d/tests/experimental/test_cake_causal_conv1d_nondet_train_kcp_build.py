@@ -868,12 +868,30 @@ L1O_KEYS = {
     ),
     ("sm_100a", 152): frozenset(
         {
+            (2, 256, 32768),
+            (2, 512, 6144),
+            (2, 512, 8192),
+            (2, 512, 12288),
+            (2, 512, 16384),
+            (2, 512, 18432),
+            (2, 512, 20480),
+            (2, 512, 24576),
+            (2, 512, 28672),
+            (2, 512, 32768),
             (2, 768, 20480),
             (2, 768, 24576),
             (2, 768, 32768),
             (2, 1024, 20480),
             (2, 1024, 24576),
             (2, 1024, 32768),
+            (4, 512, 8192),
+            (4, 512, 12288),
+            (4, 512, 16384),
+            (4, 512, 18432),
+            (4, 512, 20480),
+            (4, 512, 24576),
+            (4, 512, 28672),
+            (4, 512, 32768),
             (4, 768, 20480),
             (4, 768, 24576),
             (4, 768, 32768),
@@ -942,6 +960,8 @@ L1O_FORM_KEYS = {
     },
     ("sm_100a", 152): {
         (2, 264, 32768): frozenset({("single", "contiguous")}),
+        (2, 512, 4096): _CONTIG_BOTH,
+        (4, 512, 4096): _CONTIG_BOTH,
         **{(w, c, s): _CONTIG_BOTH for w in (2, 4) for c in (768, 1024) for s in (12288, 28672)},
     },
     ("sm_103a", 152): {
@@ -985,7 +1005,7 @@ def test_l1o_route_table() -> None:
     reserve = kcp_jit.L1O_RESERVE_SMS
     assert {k: len(v) for k, v in table.items()} == {
         ("sm_100a", 148): 31,
-        ("sm_100a", 152): 12,
+        ("sm_100a", 152): 30,
         ("sm_103a", 152): 29,
         ("sm_107a", 212): 10,
     }
@@ -1215,7 +1235,7 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 assert bool((state["no_tail"] == -1).all()), label
                 assert (state["halo"] is None) == (tail_rows == 0), label
             n_keys += 1
-    assert n_keys == 82
+    assert n_keys == 100
     # a per-form key (kcp_jit.L1O_ROUTE_FORMS): the L1o state in its listed call forms only, each launched with the
     # form's reserve (kcp_jit.L1O_RESERVE_FORMS, else the architecture's); every other form and a call without a form
     # get the overlapped pair's state
@@ -1239,7 +1259,7 @@ def test_dyn_host_route_state(monkeypatch) -> None:
                 assert seen["arch"] == arch and seen["world_size"] == W, (label, f)
                 assert seen["args"][:3] == (S, C, sms), (label, f)
             n_form_keys += 1
-    assert n_form_keys == 32
+    assert n_form_keys == 34
     # every other call keeps the overlapped pair, with the architecture in its work plan
     for arch, sms, W, S in (("sm_100a", 148, 2, 4096), ("sm_103a", 152, 4, 4096), ("sm_107a", 212, 4, 16384)):
         device.update(arch=arch, sms=sms)
